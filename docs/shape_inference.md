@@ -285,9 +285,12 @@ positions but require different checks for a trailing axis. The operand `◇[3]`
 passes only the shorter check. Callers of the incremental solver must carry both
 the environment and its pending constraints into the next call.
 
-Closing by role chooses the stored bound's split. At that split the held longer
-results contribute their literal and symbolic axes from both outer edges. This
-includes bounds displaced earlier in the same pass. A conflict gives the broadcast
+Closing by role keeps the common outer flanks of the results. The solver
+records their lengths separately when a flat join would lose that choice.
+For example, `[3,5]◇[7]` and `[3]◇[8,7]` close an unpinned leaf to
+`[3]◇[7]`, while an explicit `[3,⊤]◇[7]` remains legal. Held results
+contribute literal and symbolic axes from both outer edges, including
+bounds displaced earlier in the same pass. A conflict gives the broadcast
 top. Packed totals size the draw counter using this same candidate. An unresolved
 composite comparison survives an equal-rank join until substitution can settle it.
 The candidate is local to closing. The held comparisons still

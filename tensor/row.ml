@@ -627,6 +627,7 @@ module Bounds_env : sig
         res : row_var list;
         opnd : row_var list;
         glb : t option;
+        closing_flanks : (int * int) option; [@sexp.option]
         constr : row_constraint;
         origin : constraint_origin list;
       }
@@ -787,6 +788,7 @@ module Bounds_env : sig
   val update_row_entry :
     row_entry ->
     ?glb:t option ->
+    ?closing_flanks:(int * int) option ->
     ?constr:row_constraint ->
     ?origin:constraint_origin list ->
     unit ->
@@ -798,6 +800,7 @@ module Bounds_env : sig
     environment ->
     key:row_var ->
     ?glb:t option ->
+    ?closing_flanks:(int * int) option ->
     ?constr:row_constraint ->
     ?origin:constraint_origin list ->
     unit ->
@@ -840,6 +843,7 @@ end = struct
         res : row_var list;
         opnd : row_var list;
         glb : t option;
+        closing_flanks : (int * int) option; [@sexp.option]
         constr : row_constraint;
         origin : constraint_origin list;
       }
@@ -1042,7 +1046,8 @@ end = struct
       { is_in_param = false; has_uniq_constr_unless; res = []; opnd = []; glb; constr; origin }
 
   let fresh_bounds_row ?(glb = None) ?(constr = Unconstrained) ~origin () =
-    Bounds_row { is_in_param = false; res = []; opnd = []; glb; constr; origin }
+    Bounds_row
+      { is_in_param = false; res = []; opnd = []; glb; closing_flanks = None; constr; origin }
 
   let set_fresh_dim env ~key ?has_uniq_constr_unless ?glb ?constr ~origin () =
     if Option.is_some (find_dim env.dim_env key) then
@@ -1092,7 +1097,7 @@ end = struct
           opnd,
           Bounds_dim { b with res; opnd; glb } )
 
-  let update_row_entry entry ?glb ?constr ?origin () =
+  let update_row_entry entry ?glb ?closing_flanks ?constr ?origin () =
     match entry with
     | Solved_row _ -> assert false
     | Bounds_row b ->
@@ -1100,14 +1105,16 @@ end = struct
           {
             b with
             glb = Option.value glb ~default:b.glb;
+            closing_flanks = Option.value closing_flanks ~default:b.closing_flanks;
             constr = Option.value constr ~default:b.constr;
             origin = Option.value origin ~default:b.origin;
           }
 
-  let update_row_bounds env ~key ?glb ?constr ?origin () =
+  let update_row_bounds env ~key ?glb ?closing_flanks ?constr ?origin () =
     match find_row env.row_env key with
     | None | Some (Solved_row _) -> invalid_arg "Bounds_env.update_row_bounds: no bounds entry"
-    | Some entry -> set_row env ~key ~data:(update_row_entry entry ?glb ?constr ?origin ())
+    | Some entry ->
+        set_row env ~key ~data:(update_row_entry entry ?glb ?closing_flanks ?constr ?origin ())
 
   let subst_row_bounds_links entry ~remove ~glb =
     match entry with
@@ -1186,6 +1193,7 @@ end = struct
                  res = [];
                  opnd = [];
                  glb = None;
+                 closing_flanks = None;
                  constr = Unconstrained;
                  origin = [];
                })
@@ -3157,8 +3165,8 @@ type row_constraint_outcome = Settled of Env_result.t | Pending of constraint_ l
    {!subst_row_constraint} (for both the incoming and stored sides), and [apply_rows_constraint]
    bounds the single-axis [Exact] peel structurally via [Substituted_row.group] ([Subst_three] ->
    [Subst_two] -> [Subst_one]). *)
-let%track5_sexp apply_row_constraint stage origin (r_subst : Substituted_row.t)
-    (constr : row_constraint) env : Env_result.t =
+let%track5_sexp apply_row_constraint ?(candidate = fun _ _ glb -> glb) stage origin
+    (r_subst : Substituted_row.t) (constr : row_constraint) env : Env_result.t =
   if is_unconstrained constr then Env_result.make [] env
   else
     (* Mark variables in Total_elems to prevent premature guessing *)
@@ -3341,8 +3349,11 @@ let%track5_sexp apply_row_constraint stage origin (r_subst : Substituted_row.t)
       when is_stage2_up stage -> (
         (* Check if we have a GLB and if it meets our conditions *)
         match find_row env.row_env v with
-        | Some (Bounds_row { glb = Some ({ dims = glb_dims; bcast = Broadcastable; _ } as glb); _ })
+        | Some (Bounds_row { glb = Some ({ bcast = Broadcastable; _ } as glb); _ })
           when Utils.is_safe_val coeff && Utils.safe_force coeff > denom -> (
+            (* A forced coefficient can trigger closing through the store phase. *)
+            let glb = candidate env v glb in
+            let glb_dims = glb.dims in
             (* Check if all GLB dimensions are known *)
             match collect_factors glb_dims with
             | Some (_known_product, []) ->
@@ -3381,7 +3392,7 @@ let%track5_sexp apply_row_constraint stage origin (r_subst : Substituted_row.t)
                        ];
                    ] ))
 
-let%track5_sexp apply_rows_constraint ~stage origin (rows : Substituted_row.group)
+let%track5_sexp apply_rows_constraint ~candidate ~stage origin (rows : Substituted_row.group)
     (constr : row_constraint) env : Env_result.t =
   (* Mark variables in Total_elems to prevent premature guessing *)
   let env = mark_total_elems_vars constr env in
@@ -3501,12 +3512,12 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : Substituted_row.grou
       | Either.First single_row -> single_row
       | Either.Second _ -> assert false
     in
-    apply_row_constraint stage origin single_row constr env
+    apply_row_constraint ~candidate stage origin single_row constr env
   in
   let apply_two r1 r2 env =
     let rows = Substituted_row.Subst_two (r1, r2) in
     match Substituted_row.group_to_row_or_vars rows with
-    | Either.First single_row -> apply_row_constraint stage origin single_row constr env
+    | Either.First single_row -> apply_row_constraint ~candidate stage origin single_row constr env
     | Either.Second (all_dims, row_vars) ->
         apply_multi_vars rows all_dims row_vars env ~peel_single:(fun single_dim env ->
             peel_last ~rows ~last:r2 ~prefix:[ r1 ] ~continue:(apply_one r1) single_dim env)
@@ -3516,7 +3527,8 @@ let%track5_sexp apply_rows_constraint ~stage origin (rows : Substituted_row.grou
   | Subst_two (r1, r2) -> apply_two r1 r2 env
   | Subst_three (r1, r2, r3) -> (
       match Substituted_row.group_to_row_or_vars rows with
-      | Either.First single_row -> apply_row_constraint stage origin single_row constr env
+      | Either.First single_row ->
+          apply_row_constraint ~candidate stage origin single_row constr env
       | Either.Second (all_dims, row_vars) ->
           apply_multi_vars rows all_dims row_vars env ~peel_single:(fun single_dim env ->
               peel_last ~rows ~last:r3 ~prefix:[ r2; r1 ] ~continue:(apply_two r1 r2) single_dim env)
@@ -5121,7 +5133,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
             match find_row env.row_env v with
             | None -> ([], env)
             | Some (Solved_row _) -> assert false
-            | Some (Bounds_row { is_in_param = _; res; opnd; glb; constr; origin = origin1 }) ->
+            | Some (Bounds_row { is_in_param = _; res; opnd; glb; constr; origin = origin1; _ }) ->
                 let origin = merge_origins origin origin1 in
                 List.iter res ~f:(fun res ->
                     ineqs :=
@@ -6021,7 +6033,8 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           let origin = merge_origins origin origin2 in
           ( forward_glb_to_operands r_res opnd2 @ ineqs,
             update_row_bounds env ~key:opnd_v ~glb:(Some r_res) ~origin () )
-      | Some (Bounds_row { opnd = opnd2; glb = Some glb2; origin = origin2; _ }) -> (
+      | Some (Bounds_row { opnd = opnd2; glb = Some glb2; closing_flanks; origin = origin2; _ })
+        -> (
           let origin = merge_origins origin origin2 in
           (* Row-level bound merge: prefer generality for broadcasting. The broadcast top
              [1_(bcast_if_1)] is most general; conflicting sizes or conflicting (named) bases
@@ -6161,7 +6174,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           let glb =
             if both_closed then (
               (* A closed result is rigid. Equal ranks join flat, independent of either result
-                 marker (gh-ocannl-2981). Keep the existing split for closing. At unequal ranks the
+                 marker (gh-ocannl-2981). Keep distinct splits for closing. At unequal ranks the
                  prefix and suffix obligations can disagree. Keep the shorter bound and hold the
                  longer one until we know the operand's split (gh-ocannl-2984). Retrying that
                  comparison just holds it again. *)
@@ -6208,7 +6221,19 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
               in
               { beg_dims = glb_beg_dims; dims = glb_dims; bcast = glb_bcast; prov = glb_prov }
           in
-          let env = update_row_bounds env ~key:opnd_v ~glb:(Some glb) ~origin () in
+          (* Flank minima describe the old leaf-closing choice. They are never a rank limit. Keeping
+             just these counts avoids parking a redundant equal-rank comparison that would trigger
+             stage 6b's empty guess. *)
+          let closing_flanks =
+            if not both_closed then None
+            else
+              let flanks r = (List.length r.beg_dims, List.length r.dims) in
+              let left, right = match closing_flanks with Some lr -> lr | None -> flanks glb2 in
+              let l, r = flanks r_res in
+              let choice = (min left l, min right r) in
+              if [%equal: int * int] choice (flanks glb) then None else Some choice
+          in
+          let env = update_row_bounds env ~key:opnd_v ~glb:(Some glb) ~closing_flanks ~origin () in
           let ineqs =
             (* Only a change of axes counts: the join mints a fresh broadcast top each time, and two
                GLBs differing only in their variables would otherwise trade places forever along a
@@ -6758,29 +6783,34 @@ let role_template ?(own = fun _ -> true) env origin (glb : row) : (row * constra
     in
     Some (template, [ Row_ineq { res = glb; opnd = template; origin } ])
 
-(* gh-ocannl-2984. At closing, the shortest cap supplies a candidate rank and split. For this
-   particular split the held results can now contribute their rigid bounds. A conflict at either
-   edge closes that axis to broadcast top. Keep the candidate out of the store: another split can
-   have different joins, and the original constraints must check the closing equation too. *)
-let closing_target ~held_caps env v glb =
+(* Use the common outer flanks only as a closing choice. The full flat cap and the held comparisons
+   still validate any explicit binding, including a longer one. Computing the candidate from the
+   outside in also handles the different ranks of gh-ocannl-2984 without treating the shorter word
+   as the only constraint. *)
+let closing_target ~held_caps env v (glb : row) =
+  let glb =
+    match find_row env.row_env v with
+    | Some (Bounds_row { closing_flanks = Some (l, r); _ }) when is_broadcastable glb.bcast ->
+        { glb with beg_dims = List.take glb.beg_dims l; dims = take_from_end glb.dims r }
+    | _ -> glb
+  in
   match Map.find !(Lazy.force held_caps) v with
   | None -> glb
   | Some caps ->
       let glb = subst_row env glb in
       if not (is_broadcastable glb.bcast) then glb
       else
-        let l = List.length glb.beg_dims and r = List.length glb.dims in
         let join stored extra = join_rigid extra stored in
         List.fold caps ~init:glb ~f:(fun target cap ->
             let cap = subst_row env cap in
-            let axes = cap.beg_dims @ cap.dims in
-            if List.length axes <= l + r then target
-            else
-              {
-                target with
-                beg_dims = List.map2_exn target.beg_dims (List.take axes l) ~f:join;
-                dims = List.map2_exn target.dims (take_from_end axes r) ~f:join;
-              })
+            let l = min (List.length target.beg_dims) (List.length cap.beg_dims) in
+            let r = min (List.length target.dims) (List.length cap.dims) in
+            {
+              target with
+              beg_dims =
+                List.map2_exn (List.take target.beg_dims l) (List.take cap.beg_dims l) ~f:join;
+              dims = List.map2_exn (take_from_end target.dims r) (take_from_end cap.dims r) ~f:join;
+            })
 
 (* The closing equation of row variable [v]'s row [r1] to [glb], by role ([role_template]). *)
 let close_to_glb_by_role ?own ~v ~held_caps env origin ~r1 ~glb =
@@ -6904,7 +6934,9 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims stage ori
      once directly rather than recursing through [eliminate_rows_constraint], which spun on
      unchanged deferrals until the old [depth > 4] guard stopped it (gh-ocannl-2678). *)
   let keep_constr () =
-    Env_result.bind (apply_row_constraint stage origin r_subst constr env) ~f:(fun ineqs env ->
+    Env_result.bind
+      (apply_row_constraint ~candidate:(closing_target ~held_caps) stage origin r_subst constr env)
+      ~f:(fun ineqs env ->
         Env_result.fold_concat_map env ineqs ~f:(fun env -> function
           | Rows_constr
               {
@@ -8309,7 +8341,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             (if is_stage3_up stage then
                eliminate_rows_constraint ~held_caps ~deferred_dims stage origin ~glb:None
                  substituted_rows constr env
-             else apply_rows_constraint ~stage origin substituted_rows constr env)
+             else
+               apply_rows_constraint ~candidate:(closing_target ~held_caps) ~stage origin
+                 substituted_rows constr env)
       | Terminal_dim (is_param, d, origin) ->
           let env = update_dim_is_param ~origin d is_param env in
           let d = subst_dim env d in
@@ -8360,7 +8394,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | _ -> ());
       try
         let more_ineqs, env = process_constraint env ineq in
-        if is_stage3_up stage then remember_caps more_ineqs;
+        if is_stage2_up stage then remember_caps more_ineqs;
         if is_stage6_up stage then remember_emitted_totals env more_ineqs;
         if is_stage4_up stage then remember_emitted_total_rows env more_ineqs;
         (more_ineqs @ ineqs, env)

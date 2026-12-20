@@ -77,3 +77,4 @@ a late concatenation must agree with the opposite literal: true
 closing sees a cap displaced earlier in the same pass: true
 a packed draw sizes its counter from both caps: true
 a rigid symbol and a held literal close to broadcast: true
+a forced packed coefficient uses both bounds: true

@@ -643,8 +643,8 @@ let () =
   pf "Stage6b draws defer when a row equality adds a pending total to the cached guard"
     (check Stage6b ~round_up:false ~reemit:true)
 
-(* gh-ocannl-2984. The shorter row fixes a candidate split only at closing. The longer result also
-   contributes at that split. *)
+(* gh-ocannl-2984. Closing retains the common outer flanks. Opposite flanks leave the scalar. Two
+   trailing flanks must join the conflicting literals. *)
 let () =
   let check (reverse, leading) =
     let l = fresh () in
@@ -654,7 +654,7 @@ let () =
     let env = solve ~leaves:[ l ] ~rows:[ l ] [ [ ineq first l ]; [ ineq second l ] ] in
     let actual = Row.subst_row env l in
     let want =
-      if leading then short else { (closed []) with dims = [ Row.get_bcast_dim ~d:1 () ] }
+      if leading then closed [] else { (closed []) with dims = [ Row.get_bcast_dim ~d:1 () ] }
     in
     Row.equal_modulo_proj actual { want with prov = actual.prov }
   in
@@ -723,3 +723,42 @@ let () =
   p "closing sees a cap displaced earlier in the same pass" (check same_pass);
   p "a packed draw sizes its counter from both caps" (check packed);
   p "a rigid symbol and a held literal close to broadcast" (check symbolic)
+
+(* Forcing a packed coefficient may close through the store phase. *)
+let () =
+  let v = fresh () in
+  let flank = Row.get_var () and counter = Row.get_var () in
+  let coeff = Utils.safe_lazy "packed coefficient" (fun () -> 4) in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [
+        ineq (closed [ 2 ]) v;
+        ineq (closed [ 2; 9 ]) v;
+        Row.Rows_constr
+          {
+            r = One_row v;
+            constr =
+              Total_elems
+                { numerator = Range_elems { lo = 1; hi = 8 }; divided_by = []; keep_axis = false };
+            origin;
+          };
+      ]
+      Row.empty_env
+  in
+  let r = { v with dims = [ Var flank ] } in
+  let total =
+    Row.Rows_constr
+      {
+        r = One_row r;
+        constr =
+          Total_elems
+            {
+              numerator = Strided_var { coeff; var = counter; denom = 1; round_up = true };
+              divided_by = [];
+              keep_axis = false;
+            };
+        origin;
+      }
+  in
+  let _, env = Row.solve_inequalities ~stage:Stage5 (total :: pending) env in
+  p "a forced packed coefficient uses both bounds" (broadcast_axis env v)
