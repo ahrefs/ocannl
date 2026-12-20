@@ -46,14 +46,20 @@ def rank_bound(store):
             for y in holes:
                 if (x, z) in dist and (z, y) in dist:
                     edge(x, y, dist[x, z] + dist[z, y])
-    if len(dist) != len(holes) ** 2:
-        return None
+    # A shared scalar leaves the groups independent for pumping. A term
+    # comparison across groups would couple their ranks during deletion.
+    groups = {x: {y for y in holes if (x, y) in dist and (y, x) in dist}
+              for x in holes}
+    for c in store:
+        x, y = c.result.hole, c.operand.hole
+        if x is not None and y is not None and groups[x] != groups[y]:
+            return None
 
     flank = max(1, max(map(width, terms)))
-    skew = max(dist.values())
+    skew = max(dist[x, y] for x in holes for y in groups[x])
     w = flank + skew
-    states = ((w + 1) * len(atoms)**w)**len(holes)
-    return dict.fromkeys(holes, skew + states + w + flank)
+    windows = (w + 1) * len(atoms)**w
+    return {x: skew + windows**len(groups[x]) + w + flank for x in holes}
 
 
 def check():
@@ -94,7 +100,21 @@ def check():
     assert rank_bound(linked) == {"x": 148, "y": 148}
     assert rank_bound([Constraint(Row((a,)), x), Constraint(x, y)]) == rank_bound(linked)
     assert rank_bound([Constraint(Row(("d",)), Row((a,)))]) == {}
-    print("crossed equation, asymmetric costs, absolute anchors and disconnected control checked")
+    print("crossed equation, asymmetric costs, absolute anchors and missing reverse path checked")
+
+    # Each equation lets the hole have any rank and fixes the same d.
+    def fix(hole, atom):
+        return Constraint(Row((), hole, ("d",)), Row((), hole, (atom,)), equal=True)
+
+    joint = [fix("x", a), fix("y", b)]
+    for c in joint:
+        assert next(branches([c], rank_bound([c])), None) is not None
+    assert rank_bound(joint) == {"x": 8, "y": 8}
+    assert not list(branches(joint, rank_bound(joint)))
+    consistent = [fix("x", a), fix("y", a)]
+    _, _, v = next(branches(consistent, rank_bound(consistent)))
+    assert v["d"] == a
+    print("independent ranks, shared scalar conflict and agreement checked")
 
 
 if __name__ == "__main__":

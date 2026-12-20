@@ -120,3 +120,38 @@ y to x. The script returns `None` for the missing certificate even though
 both holes can be empty. The theorem also gives no bound on the compiler's
 sequence of rewrites. Enumeration can be very expensive even within the
 certified fragment.
+
+## Independent ellipses can share dimensions
+
+Suppose two layer uses constrain different ellipses, with no bound on
+the difference of their ranks. A shared dimension name can still couple
+the answers. In `x[d] ≈ x[a]` and `y[d] ≈ y[b]`, each equation alone
+admits every row rank. The joint store has a solution exactly when
+a = b.
+
+[Shape.Components](../../lean/shape/Shape/Components.lean) derives a
+cutoff for this situation. Partition the row holes into groups. Whenever
+two holes occur together in one constraint they must belong to the
+same group. Require paths of cost at most K between each ordered pair
+**within** a group. The Python check uses the strongly connected
+components of the directed rank graph, rejecting the certificate if
+any constraint crosses components. Repeated dimension names alone
+never require a path.
+
+For a hole in a group of size h, use that h in the exponent of S and
+keep F, K and the alphabet global. Start from a single model of the whole
+store and reduce its alphabet once. A group's constraints mention only
+its own row names. Fill all other rows temporarily with a copy of one
+representative in the group. Since shortening preserves identical rows,
+only the group's representatives count towards its window bound.
+`SmallModel.compress` gives a smaller model with the exact same reduced
+dimension assignment. Pick one such model per group and read each row
+from its group's model. All uses in any constraint agree on a single
+group's rows and the same scalar assignment. This gives the joint
+bounded witness in `Components.small_model_path`.
+
+`Components.solve_iff` connects the cutoffs to `Decision.solveWith`.
+It proves that **one joint bounded search** is equivalent to satisfiability
+without absolute bounds. `Components.Control.pair_iff` proves the
+shared-dimension example for arbitrary exact atoms. Solving each group
+independently and forgetting the shared d would accept even when a ≠ b.

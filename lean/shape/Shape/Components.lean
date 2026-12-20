@@ -133,5 +133,50 @@ theorem solve_iff [DecidableEq D] (group : R → List R) (cover : ∀ x, x ∈ g
 
 #print axioms small_model_path
 #print axioms solve_iff
-end Shape.Components
 
+
+/-! ## Shared dimension control
+
+x[d] ≈ x[a] and y[d] ≈ y[b] leave both row ranks free and unrelated.
+Each store alone is satisfiable. Their conjunction requires a = b.
+-/
+
+namespace Control
+
+def pin (x : Bool) (a : A) : Constraint A Unit Bool :=
+  .flat ⟨[], some x, [.inl ()]⟩ ⟨[], some x, [.inr (some a)]⟩
+
+omit [DecidableEq A] in
+private theorem pins (g : Val A Unit Bool) (x : Bool) (a : A) :
+    (pin x a).holds g ↔ g.dim () = some a := by
+  simp [pin, Constraint.holds, Term.eval, Val.axis, Row.flat, ← List.append_assoc]
+
+def pair (a b : A) : Store A Unit Bool := [pin false a, pin true b]
+
+theorem pair_iff (a b : A) :
+    (Decision.solveWith (fun _ => SmallModel.bound 1 0 1 (Decision.alphabet (pair a b)).length)
+      (pair a b)).isSome = true ↔ a = b := by
+  let group (x : Bool) := [x]
+  have linked (x : Bool) (t : A) : Linked group (pin x t) := by
+    simp [Linked, names, pin]
+  have localities : ∀ c ∈ pair a b, Linked group c := by simp [pair, linked]
+  have widths : ∀ c ∈ pair a b, Within 1 c := by simp [pair, Within, pin, SmallModel.width]
+  have paths (x y z : Bool) (hy : y ∈ group x) (hz : z ∈ group x) :
+      ∃ n ≤ 0, Path (pair a b) y z n := by
+    simp [group] at hy hz
+    subst y z
+    exact ⟨0, Nat.le_refl _, Path.refl _⟩
+  have decidePair := solve_iff group (by simp [group]) localities (by omega) widths paths
+  refine decidePair.trans ?_
+  constructor
+  · rintro ⟨g, hg⟩
+    have ha := (pins g false a).mp (hg _ (by simp [pair]))
+    have hb := (pins g true b).mp (hg _ (by simp [pair]))
+    exact Option.some.inj (ha.symm.trans hb)
+  · rintro rfl
+    refine ⟨⟨fun _ => some a, fun _ => ⟨[], []⟩⟩, ?_⟩
+    simp [pair, Models, pins]
+
+#print axioms pair_iff
+end Control
+end Shape.Components
