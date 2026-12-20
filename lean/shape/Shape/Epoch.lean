@@ -83,6 +83,36 @@ theorem certified {n : Nat} {xs : List α}
     change run emit _ (step emit [_]) = run emit _ (step emit [_])
     simpa [Stable, step] using word_stable emit ih
 
+private theorem retained {x : α} (fixed : emit x = [x]) (n : Nat) :
+    Certificate emit n x := by
+  have dead : run emit n [] = [] := by
+    induction n with
+    | zero => rfl
+    | succ n ih => simpa [run, step] using ih
+  exact Certificate.retain fixed dead dead
+
+/-- The corrected sum and shifted traces issue the overlap once and
+retry the unmatched middle. An unresolved equation may persist. -/
+theorem factored {row i middle eq normal : α}
+    (split : emit row = [i, middle])
+    (retry : emit middle = [middle])
+    (compare : emit i = [eq])
+    (reduce : emit eq = [normal])
+    (wait : emit normal = [normal]) :
+    Stable emit 3 [row] := by
+  apply certified
+  simp only [List.mem_singleton, forall_eq]
+  apply Certificate.replace
+  rw [split]
+  simp only [List.mem_cons, List.not_mem_nil, or_false, forall_eq_or_imp, forall_eq]
+  refine ⟨Certificate.replace ?_, retained emit retry 2⟩
+  rw [compare]
+  simp only [List.mem_singleton, forall_eq]
+  apply Certificate.replace
+  rw [reduce]
+  simp only [List.mem_singleton, forall_eq]
+  exact retained emit wait 0
+
 /-- gh-ocannl-2986. If the stationary suffix produces an extra copy of a
 persistent job, every pass adds one occurrence. The job can be an old
 constraint, so no variable or distinct constraint needs to be allocated. -/
@@ -112,6 +142,7 @@ theorem never_stable {x : α} {q : List α}
 
 #print axioms fold_order
 #print axioms certified
+#print axioms factored
 #print axioms growing
 #print axioms never_stable
 
