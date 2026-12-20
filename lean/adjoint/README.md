@@ -22,7 +22,7 @@ weight and accumulates at `r i`. Repeated events contribute repeatedly.
   to the middle input.
 
 The model uses formal polynomial coefficients over integers. A mask is fixed for
-the pullback. The theorems make no choice of derivative at a tie and give no
+the pullback. The routing theorems leave ties to the gate producer and give no
 floating-point, parallel scheduling or compiler refinement guarantee.
 
 ## Which cells can be shared?
@@ -47,11 +47,39 @@ for one fixed layout over all inputs. Two inputs suffice to distinguish every
 pair of events. A winner index decoded on read, a packed bit encoding or
 recomputation uses a different model.
 
+## Deriving the key for max gates
+
+[MaxGate.lean](Adjoint/MaxGate.lean) treats each occurrence as a comparison
+between one address and all the taps in its window. Scores at distinct
+addresses are independent natural numbers. Every tied maximizer wins, as in
+the overlapping-window tests. A rival is a distinct address in that window
+other than the selected one.
+
+`same_iff` proves that two gates agree on **every** input exactly when their
+keys agree. Use the selected address and the set of rivals as the key. If
+there are no rivals, use one common always-true key. Raising one address over
+a background of zeros identifies the gates that count it as a rival. Lowering
+one address against a background of ones then distinguishes different selected
+addresses whenever the rival set is nonempty.
+
+`supports_iff_wins` turns the generic layout test into an exact decision for
+these gates. `optimal` proves that the packed layout uses the fewest cells
+of any fixed direct layout. Windows [0,1] and [1,2] need four cells. Windows
+[0,1] and [1,0,1] need only two for five events. This counts address sets
+without regard to tap order, but the backward pass keeps every occurrence.
+The reference key enumerates the whole address domain. Inferring windows from
+the compiler, handling padding, NaNs and binary tropical scores, and proving
+race-free writes are separate problems.
+
 ## What selection preserves
 
 [Backward.lean](Adjoint/Backward.lean) connects these results.
 `selected_pullbacks` proves that materializing a function of the supplied key
 and reading it at the chosen addresses leaves both pullbacks unchanged.
+`maxGate_pullbacks` specializes this to the mask computed by direct
+comparisons. With the five events above and all scores tied, reloading two
+cells gives contributions [2,3], preserving the repeated tap.
+
 The executable examples run selection through the backward assignment. With
 the same windows and cotangents, an output-only weight uses two cells and
 gives [14,47,33], while the max gate uses four and gives [7,11,0]. These are

@@ -1,5 +1,5 @@
 import Adjoint.Routing
-import Adjoint.Storage
+import Adjoint.MaxGate
 
 /-!
 # From a layout decision to the two pullbacks
@@ -46,6 +46,36 @@ theorem selected_pullbacks [DecidableEq K] [DecidableEq A] [DecidableEq B]
     pullRight events p q r saved x z = pullRight events p q r w x z :=
   pull_congr events p q r _ x y z (selected_read selected f)
 
+/-- For max gates the weight is computed from the comparison itself.
+The proof uses its exact key factorization on all events. -/
+theorem maxGate_pullbacks {n : Nat} [DecidableEq A] [DecidableEq B]
+    {events : List I} {desc : I → MaxGate.Event n}
+    {ps : List (Layout I)} {layout : Layout I}
+    (selected : choose events (MaxGate.key ∘ desc) ps = some layout)
+    (scores : Fin n → Nat)
+    (p : I → A) (q : I → B) (r : I → C) (x : A → Int) (y : B → Int) (z : C → Int) :
+    let w := fun i => if MaxGate.wins scores (desc i) then (1 : Int) else 0
+    let saved := reload events layout w
+    pullLeft events p q r saved y z = pullLeft events p q r w y z ∧
+    pullRight events p q r saved x z = pullRight events p q r w x z := by
+  let f := fun k => if MaxGate.eval scores k then (1 : Int) else 0
+  have weights : (fun i => if MaxGate.wins scores (desc i) then (1 : Int) else 0) =
+      f ∘ (MaxGate.key ∘ desc) := by
+    funext i
+    simp only [f, Function.comp_apply, MaxGate.eval_key]
+  rw [weights]
+  exact selected_pullbacks selected f p q r x y z
+
+-- The second window repeats address 1. All taps tie. Two cells suffice
+-- to save five gates, and both occurrences contribute to address 1.
+example :
+    let es := MaxGate.window (n := 2) [0,1] ++ MaxGate.window [1,0,1]
+    let layout := packed es MaxGate.key
+    let mask := reload es layout (fun e => if MaxGate.wins (fun _ => 7) e then 1 else 0)
+    let back := pullLeft es MaxGate.Event.addr (fun _ => ()) (fun _ => ())
+      mask (fun _ => 1) (fun _ => 1)
+    (layout.cells, back 0, back 1) = (2, 2, 3) := by decide
+
 -- Run the whole selection and reconstruction on overlapping windows.
 -- Compare a gate shared within each output to the max gate, which needs
 -- its own value at each event. The cotangents distinguish both windows.
@@ -66,5 +96,6 @@ example : evaluate key (fun k => if wins descending k then 1 else 0) =
 end
 
 #print axioms selected_pullbacks
+#print axioms maxGate_pullbacks
 
 end Adjoint.Backward
