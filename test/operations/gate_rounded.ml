@@ -44,30 +44,42 @@ let oracle () =
 (* Inspect the actual write domain. One assignment alone would still allow multiple writes from an
    unnecessary replica loop. For these non-singleton axes the destination must permute the full list
    of loops with matching extents. *)
-let single_writer (r : Tropical_routes.t) =
+let check_writer (r : Tropical_routes.t) =
   let writes =
     A.fold_leaves r.update.asgns ~init:[] ~f:(fun writes -> function
       | Accum_op { lhs; projections; _ } when N.equal lhs r.gate -> Lazy.force projections :: writes
       | _ -> writes)
   in
   match writes with
-  | [ p ] ->
-      let loops = I.iterator_sizes p in
+  | [ proj ] ->
+      let loops = I.iterator_sizes proj in
       let assigned =
         Array.to_list
-          (Array.map2_exn p.lhs_dims p.project_lhs ~f:(fun d -> function
+          (Array.map2_exn proj.lhs_dims proj.project_lhs ~f:(fun d -> function
             | I.Iterator s when Map.find_exn loops s = d -> s
             | _ -> failwith "expected a direct loop per gate dimension"))
       in
-      List.is_empty p.extent_syms
-      && List.equal I.equal_symbol (List.sort assigned ~compare:I.compare_symbol) (Map.keys loops)
-  | _ -> false
+      p_empty "the mask writer has static extents" ~over:assigned proj.extent_syms;
+      p "one writer per compact mask cell"
+        (Array.length proj.components = Map.length loops
+        && List.length (I.all_iterators proj) = Map.length loops
+        && List.equal I.equal_symbol (List.sort assigned ~compare:I.compare_symbol) (Map.keys loops)
+        )
+  | _ -> failwith "expected a single compact gate assignment"
 
-let run route name =
+type arm = Stored of Tropical_routes.route | Recompute
+
+let run arm name =
+  let route = match arm with Stored route -> route | Recompute -> Tropical_routes.Compact in
   Verdict.case name @@ fun () ->
   Tensor.unsafe_reinitialize ();
   let r = Tropical_routes.build route ~name ~rows ~cols ~repeats ~taps ~x ~z ~dy in
-  List.iter [ r.gate; r.dx; r.dz; r.output ] ~f:(fun n ->
+  (match arm with
+  | Stored _ ->
+      N.set_observable r.gate;
+      Train.set_materialized r.gate
+  | Recompute -> Train.set_virtual r.gate);
+  List.iter [ r.dx; r.dz; r.output ] ~f:(fun n ->
       N.set_observable n;
       Train.set_materialized n);
   let ctx = Train.run_once ~f:(fun _ -> r.update) (Context.auto ()) r.loss in
@@ -76,22 +88,33 @@ let run route name =
   exact (name ^ " rounded maxima") (get r.output) output;
   exact (name ^ " left gradient") (get r.dx) dx;
   exact (name ^ " right gradient") (get r.dz) dz;
-  let cells = match route with Product -> Array.length dy * taps | Compact -> Array.length bits in
-  let gate = get r.gate in
-  p
-    (name ^ " expected binary32 mask allocation")
-    (N.Placements.is_materialized_peek (Context.placements ctx) r.gate
-    && Array.length gate = cells
-    && N.size_in_bytes_peek r.gate = 4 * cells);
-  (match route with
-  | Product -> ()
-  | Compact ->
-      p "one writer per compact mask cell" (single_writer r);
-      exact "all compact mask cells match rounding before comparison" gate bits;
-      p "the second tap loses at 0 and ties at 2^24"
-        (Float.equal gate.(1) 0. && Float.equal gate.(taps + 1) 1.));
+  let plc = Context.placements ctx in
+  p_all (name ^ " binary32 results and mask") [ r.output; r.dx; r.dz; r.gate ] ~f:(fun n ->
+      Ir.Ops.equal_prec (Lazy.force n.storage_prec) Ir.Ops.single);
+  (match arm with
+  | Recompute ->
+      (* Placement only applies to the final comparison. Its input sums may still materialize. *)
+      p "recompute leaves no saved mask" (N.Placements.known_virtual plc r.gate)
+  | Stored route -> (
+      let cells =
+        match route with Product -> Array.length dy * taps | Compact -> Array.length bits
+      in
+      let gate = get r.gate in
+      p
+        (name ^ " expected binary32 mask allocation")
+        (N.Placements.is_materialized_peek plc r.gate
+        && Array.length gate = cells
+        && N.size_in_bytes_peek r.gate = 4 * cells);
+      match route with
+      | Product -> ()
+      | Compact ->
+          check_writer r;
+          exact "all compact mask cells match rounding before comparison" gate bits;
+          p "the second tap loses at 0 and ties at 2^24"
+            (Float.equal gate.(1) 0. && Float.equal gate.(taps + 1) 1.)));
   Context.release ctx
 
 let () =
-  run Product "gr_full";
-  run Compact "gr_compact"
+  run (Stored Product) "gr_full";
+  run (Stored Compact) "gr_compact";
+  run Recompute "gr_recompute"

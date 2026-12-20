@@ -1,11 +1,19 @@
 gr_full rounded maxima: true
 gr_full left gradient: true
 gr_full right gradient: true
+gr_full binary32 results and mask: true
 gr_full expected binary32 mask allocation: true
 gr_compact rounded maxima: true
 gr_compact left gradient: true
 gr_compact right gradient: true
+gr_compact binary32 results and mask: true
 gr_compact expected binary32 mask allocation: true
+the mask writer has static extents: true
 one writer per compact mask cell: true
 all compact mask cells match rounding before comparison: true
 the second tap loses at 0 and ties at 2^24: true
+gr_recompute rounded maxima: true
+gr_recompute left gradient: true
+gr_recompute right gradient: true
+gr_recompute binary32 results and mask: true
+recompute leaves no saved mask: true
