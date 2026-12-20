@@ -2,6 +2,14 @@
 
 The [ICFP 2027 working draft](papers/icfp-a1/README.md) asks when a later contraction can distinguish two identity views. The author notes include build instructions, a guide to the Lean results and a recipe for the review supplement. This is a draft, with no submission implied.
 
+## Global inference with row variables
+
+The [A0 proof guide](research/a0-solver.md) maps the revised solver claims
+to Lean and an executable reference. In particular, the historical workshop
+appendix and earlier formal-core notes overstate what follows from flat
+row equality and an empty worklist. Use the revised technical report for
+the current assumptions on binding, termination and closing.
+
 ## Background on shape inference
 
 The technical report and constraint-generation notes remain live. The earlier workshop submission was not accepted, and IFL 2026 was considered and ruled out. The workshop article and original outline are retained for historical context.

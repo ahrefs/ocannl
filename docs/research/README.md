@@ -13,6 +13,7 @@ Two kinds of entries:
 
 | Entry | Points to | Topic |
 |---|---|---|
+| [A0 solver results](a0-solver.md) | (regular file) | Checked theorems and a [bounded decision procedure](a0_bounded.py) for global shape inference |
 | [a0_cap_checks.py](a0_cap_checks.py) | (regular file) | Finite checks of closed row bounds and the counterexamples in the [A0 solver review](../../archive/docs/reviews/2026-12-20/A0-solver-metatheory-review.md) |
 | [a1-a2-revision-plan.md](a1-a2-revision-plan.md) | (regular file) | Proposed theorems and [executable checks](review_checks.py) following the [first manuscript reviews](../../archive/docs/reviews/README.md) |
 | [a2-related-work.md](a2-related-work.md) | (regular file) | Rounded tropical predicates and direct backward storage |

@@ -1,11 +1,21 @@
-# A1 · From shapes to iteration spaces
+# A0 and A1 · From shape inference to iteration spaces
 
 Run `lake build` in `lean/shape` with Elan. The project pins Lean 4.36.0, uses
 only Std, treats warnings as errors and prints the axioms of the main results.
-The [research umbrella](https://github.com/ahrefs/ocannl/issues/2976) tracks
-the correspondence to the compiler. The models build separately from OCaml.
+[A0](https://github.com/ahrefs/ocannl/issues/2983) tracks global inference.
+[A1](https://github.com/ahrefs/ocannl/issues/2976) tracks observable alignment
+and elaboration. The models build separately from OCaml.
 
 See the [related work and novelty assessment](../../docs/research/a1-related-work.md) for the closest prior results and remaining uncertainties.
+
+## Global inference
+
+The [A0 proof guide](../../docs/research/a0-solver.md) connects
+[Caps](Shape/Caps.lean), [Binding](Shape/Binding.lean),
+[Principal](Shape/Principal.lean) and [Scheduler](Shape/Scheduler.lean)
+to the technical report and the executable bounded solver. The proofs
+share the rank preflight and the semantics of marked operand expansion
+with the developments below.
 
 ## A decision before the first template request
 
@@ -171,9 +181,8 @@ alone checks the flat E and misses this distinction.
   axis and blocks a late rank-one witness. For equal total lengths the
   number of lost axes equals the distance between the two markers.
 
-The OCaml controls accept a future successful repair on the failing
-schedules. While the failure remains, they check its particular mismatch
-and report the affected cases on stderr. Neither case proves divergence.
+These observations describe revision `8c45729dc`. See the linked tests for
+current behavior. Neither case proves divergence.
 
 ## Computing an operation on closed shapes
 
