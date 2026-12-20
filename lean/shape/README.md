@@ -122,3 +122,22 @@ split after the 3. To *declare* this split write
 `i,..r..,j => i,..r..,j`, which captures an empty row and succeeds.
 These proofs model closed-input matching, without parser, variable-solving
 order, deferred substitutions or a general reconstruction theorem.
+
+## From composition to contraction events
+
+[Alignment.lean](Shape/Alignment.lean) labels the consumer axes from left
+to right. Project the operand prefix from the start and its suffix from
+the end. An explicit top reads coordinate zero. An inserted axis adds a
+consumer loop without adding an operand coordinate. This is the intended
+alignment in `Row.get_proj_equations` for the composition inequality.
+`accepts_iff_aligned` proves the shape check is exactly a rank check and
+equality of the generated operand extents with its declared widths.
+
+`events_iff` lifts the eight-probe test to equality of **all** ordered
+contraction traces, counting rejection as its own outcome. For any one
+consumer, successful alignment alone does not force equal traces. With
+[3,3,5] as consumer and [3,5] as operand, split 0 reads the second
+size-three coordinate and split 1 reads the first. The streaming fold
+on row-major range data gives 7770 and 9270 for the respective first
+output elements. The model uses exact arithmetic and one fixed order.
+It does not verify the OCaml projection solver or backend scheduling.
