@@ -204,3 +204,55 @@ without enumerating the resulting bounds or timing a solver. Even though
 the forest test covers 53 of 55 parts at depth eight, it misses the
 components containing the shared batch and input rows. A complete
 decision for those graphs with unrestricted markers needs more work.
+
+## A complete decision when every marker leads
+
+The attention translation has a property shared by all the variants
+above. Every explicit axis is **after** the hole, and closed terms also
+have empty left flanks. Restricting the assignments to leading markers
+now gives a complete decision even for the components with cycles.
+All 24 positive graphs have a solution in this fragment. The expanded
+solutions to the two batch controls show the cost of the restriction.
+
+[Shape.Leading](../../lean/shape/Shape/Leading.lean) proves this for
+arbitrary finite stores of the shape calculus. Dimension names and row
+names may repeat without restriction. Scalar constraints, flat equality,
+marked equality and directional comparison all remain available.
+
+1. Take any leading model and any smaller or equal vector of ranks that
+   satisfies the rank constraints. Replace each row with the suffix of
+   its new length, preserving the leading marker and all scalar variables.
+   Each term now evaluates to the corresponding suffix of its old value.
+   Equality takes equally long suffixes. A directional comparison still
+   fits because the operand suffix is no longer than the result suffix,
+   and every compared pair keeps its original offset from the right.
+   `restrict` proves that all comparisons survive simultaneously.
+2. The [rank preflight](../../lean/shape/Shape/GenerationRank.lean)
+   computes ranks that are least on all occurring names when the rank
+   constraints are feasible. By `minimum_model`, if a leading model
+   exists then this very vector works. It is enough to check one joint
+   rank choice, with no externally supplied rank limit.
+3. Replace each hole x with one fresh scalar (x,i) per surviving axis.
+   Reuse those scalars in every occurrence. `scalar_iff` proves equivalence
+   to a store with no row holes. `solve_iff` and `sound` certify the
+   executable search and its returned valuation. Lean uses finite
+   enumeration of scalar values. The Python experiment instead propagates
+   atom requirements and independently replays positives. Its
+   implementation is outside the Lean proof.
+
+For the [source operations](a0-generation.md), `generated` shows the
+syntactic condition follows from empty leading flanks on declared layouts
+and on every einsum pattern. `graph_iff` equates successful search with a
+leading assignment of visible variables accepted by the direct graph
+semantics. Local labels are unrestricted because only their flat words
+are observed. Extra size setters in the attention experiment are handled
+as store equations. The Lean graph theorem covers the parsed operation
+fragment before those extra equations.
+
+Both hypotheses matter. The Lean examples use two mutually refining holes
+x and y, with x required to refine ◇[2] and a two-axis result required
+to refine y. Result ◇[3,2] works at rank one with leading markers. Swap
+the result axes and [2]◇ works, but no leading model remains. Separately,
+allowing an explicit prefix in the result [2]x of a comparison with
+operand ◇[3] permits x = ◇[3] while the least rank zero fails. Thus
+leading assignments alone do not justify truncation.

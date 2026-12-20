@@ -176,7 +176,12 @@ def replay(store, rows, dims):
 
 
 def attempt(store, ranks):
-    """Test the supplied ranks with leading markers. Failure only rejects this choice."""
+    """Check the supplied ranks with leading markers and empty left flanks.
+
+    For the simultaneous least ranks this decides leading satisfiability.
+    A negative answer does not rule out nonleading solutions.
+    """
+    assert all(not r.left for c in store for r in (c.result, c.operand))
     rows = {}
     for x in holes(store):
         rows[x] = word(*(Slot(x, j) for j in range(ranks[x])))

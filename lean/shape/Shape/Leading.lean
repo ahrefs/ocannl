@@ -183,6 +183,83 @@ theorem sound {cs : Store A D R} {v : Val A D R} (h : solve cs = some v) :
 #print axioms scalar_iff
 #print axioms solve_iff
 
+section Graph
+open Generation
+
+def suffixSpec : Op → Prop
+  | .spec _ lhs args =>
+    (∀ k, (lhs k).before = []) ∧ ∀ a ∈ args, ∀ k, (a.2 k).before = []
+  | _ => True
+
+section
+omit [DecidableEq A] [DecidableEq R] [DecidableEq D]
+
+/-- No explicit leading axes in any layout or specification. -/
+theorem generated {s : Layout A D R} (i : Nat) (ops : List Op)
+    (layout : ∀ x k, (s x k).left = []) (spec : ∀ op ∈ ops, suffixSpec op) :
+    Fragment (generate s i ops) := by
+  have port (x k) : ((s x k).sub external).left = [] := by
+    cases h : (s x k).hole <;> simp [Term.sub, h, layout, external, Term.var]
+  induction ops generalizing i with
+  | nil => simp [generate, Fragment]
+  | cons op ops ih =>
+    obtain ⟨here, tail⟩ := List.forall_mem_cons.mp spec
+    rw [generate, Fragment, List.forall_mem_append]
+    refine ⟨?_, ih _ tail⟩
+    cases op with
+    | spec c lhs args =>
+      simp only [emit, List.forall_mem_append, List.forall_mem_map, List.forall_mem_flatMap,
+        Syntax, port, Generation.template, true_and, and_true]
+      exact ⟨fun k _ => by simp [here.1 k], fun a h k _ => by simp [here.2 a h k]⟩
+    | point =>
+      simp only [emit, List.forall_mem_flatMap, List.forall_mem_map, Syntax, port]
+      simp
+    | _ => simp [emit, Syntax, port]
+
+private def reset (v : Labels A) : Labels A :=
+  ⟨v.dim, fun x => ⟨[], (v.row x).flat⟩⟩
+
+private theorem resetWord (v : Labels A) (p : Pattern) : word (reset v) p = word v p := by
+  simp [word, reset, Row.flat]
+
+private theorem resetValid (t : Ground A) (v : Labels A) (op : Op) :
+    valid t (reset v) op ↔ valid t v op := by
+  cases op <;> simp only [valid, resetWord]
+
+private theorem resetLabels (s : Layout A D R) (i : Nat) (g : Val A D R)
+    (f : Nat → Labels A) (ops : List Op) :
+    Models (Generation.pack g (reset ∘ f)) (generate s i ops) ↔
+      Models (Generation.pack g f) (generate s i ops) := by
+  induction ops generalizing i with
+  | nil => simp [Models, generate]
+  | cons op ops ih =>
+    simp only [generated_cons, pull_pack, labels_pack, Function.comp_apply, resetValid, ih]
+
+end
+
+/-- Decide the source shape problem with leading visible assignments.
+Internal spec labels may have any split since they enter only as words. -/
+theorem graph_iff (s : Layout A D R) (i : Nat) (ops : List Op)
+    (frag : Fragment (generate s i ops)) :
+    (solve (generate s i ops)).isSome = true ↔
+      ∃ g, Leads g ∧ acceptsGraph (read s g) ops := by
+  rw [solve_iff frag]
+  constructor
+  · rintro ⟨v, lead, ok⟩
+    refine ⟨external.pull v, ?_, Generation.sound s i v ops ok⟩
+    intro x
+    simpa [external, Sub.pull] using lead (.inl x)
+  · rintro ⟨g, lead, ok⟩
+    obtain ⟨f, hf⟩ := Generation.complete s i g ops ok
+    refine ⟨_, ?_, (resetLabels s i g f ops).mpr hf⟩
+    rintro (x | y)
+    · exact lead x
+    · rfl
+
+#print axioms generated
+#print axioms graph_iff
+end Graph
+
 namespace Example
 
 private def lit (ns : List Nat) : Term Nat Empty Bool :=
