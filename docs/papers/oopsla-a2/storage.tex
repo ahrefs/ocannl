@@ -40,6 +40,17 @@ so no other neighborhood contributes that key. If $E$ is empty the
 formula gives zero and the empty layout attains it.
 \end{proof}
 
+For the seven occurrences in Figure~\ref{fig:corner}, the two distinct
+neighborhoods require $3+4=7$ cells. A layout indexed by the selected
+pair alone supplies only four. Under exact addition, by contrast, the
+two outlined gates can share. The two other shared pairs still cannot.
+For example, with $x_a=y_b=0$ and $x_i=y_j=1$, both adjacent pairs
+win in the smaller neighborhood and lose in the larger. Of any two
+different selections, at least one belongs to both neighborhoods. Give
+both its endpoints value one and all other inputs zero. It then wins
+uniquely in both neighborhoods, distinguishing the two selections.
+Thus exact arithmetic needs six cells.
+
 A compiler restricted to particular storage maps can test each
 candidate by~\eqref{eq:collision} and select a passing map with the
 smallest allocated capacity. Capacity includes unused cells in a
@@ -53,7 +64,7 @@ Direct construction of \eqref{eq:key} would copy a set of rivals per
 occurrence, potentially quadratic in one neighborhood. We can instead
 intern the entire neighborhood once per output. The identifier of a
 nonsingleton neighborhood together with the selected pair is a complete
-name for its key. Algorithm~\ref{fig:algo} uses that representation.
+name for its key. Figure~\ref{fig:algo} uses that representation.
 The two calls to \code{intern} maintain independent dictionaries. Each
 returns a dense index for an equal key, allocating the next unused index
 only on first encounter. Equality of lists is structural, including when
@@ -172,6 +183,41 @@ backward stream. Loading identical Boolean values in that stream
 preserves any fold, by induction on its length. No commutativity of
 the updates is required. Concurrent writes and changes of order require
 a separate justification.
+
+\subsection{A factored analysis for a common tap list}
+\label{sec:profiles}
+
+The enumeration in Figure~\ref{fig:algo} is avoidable for a useful
+class of maps. Suppose a Cartesian product of row indices $i\in I$
+and column indices $j\in J$ uses a common tap list $T$ at each output,
+with
+\[
+  p_{ijk}=((i,k),a(j,k)),\qquad o(i,j,k)=(i,j).
+\]
+The right address $a$ can identify different columns or taps. Write
+$P_j=(a(j,k))_{k\in T}$ for the right addresses in tap order, and $t$
+for the number of distinct tap indices. If $I,J$ are nonempty and
+$t\ge 2$, the minimum is
+\begin{equation}
+  K^*=|I|\cdot t\cdot|\{P_j\mid j\in J\}|.
+  \label{eq:profile}
+\end{equation}
+Indeed, each neighborhood projects on the left to exactly the pairs
+$(i,k)$ for this row and the distinct taps. Each such pair determines
+its right address in the neighborhood. Equality of two neighborhoods
+therefore forces equality of rows and agreement of the right addresses
+at every tap. Conversely those conditions give the same neighborhood.
+Each distinct neighborhood contributes $t$ cells in~\eqref{eq:min}.
+If $t=1$, every gate is constant, and if any axis is empty there are
+no gates.
+
+One can intern the $P_j$ and allocate a dense mask indexed by row,
+profile number and tap number. This requires inspecting $|J|\cdot|T|$
+right addresses, independently of $|I|$. In particular, when columns
+are pairs $(j,r)$ and $a((j,r),k)=j$, the profile number can be $j$
+itself. This gives the storage map used in \S\ref{sec:cpu}. The replica
+coordinate $r$ vanishes from the mask even though the same argument
+retains the coordinate $j$ of a tap-independent offset.
 
 \section{Can two correct backward sums conceal a wrong bit?}
 \label{sec:margins}

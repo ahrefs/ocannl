@@ -24,6 +24,7 @@ File & Declarations & Result\\
 \code{ProbeBound} & \code{upper}, \code{lower} & Theorem~\ref{thm:length}\\
 \code{IncidenceBinary} & \code{checked\_iff} & Proposition~\ref{prop:binary}\\
 \code{IncidenceSharp} & \code{binary\_insufficient}, \code{two\_by\_three} & Theorem~\ref{thm:alphabet}\\
+\code{RoundedLayout} & \code{capacity\_eq} & Eq.~\eqref{eq:profile}\\
 \code{RoundedReplica} & \code{compact\_eq}, \code{compact\_pullbacks} & Replica writer, \S\ref{sec:cpu}\\
 \bottomrule
 \end{tabular}
@@ -157,6 +158,16 @@ The packed map saves four cells before charging for the map itself.
 The outer sum makes every occurrence a winner. It requires one direct
 cell even though an implementation allowed to emit a literal can use zero.
 
+Two simpler criteria illustrate what the analysis contributes. Erasing
+only iteration axes unused by both addresses removes no dimension in
+these ten expressions. Every axis occurs in at least one address.
+Grouping occurrences just by the selected pair instead would give $m$
+slots. That rule misses the constant case and makes an unsafe prediction
+in the last row. Grouping by neighborhood and selected pair, with a
+special case for singletons, matches $K^*$ throughout. This last
+agreement is guaranteed by the theorem. The experiments check how the
+criterion transfers to extracted projections.
+
 The first two rows use the same projections and zero right inputs.
 For $x=[7,7,7]$, storing at the left address happens to recover every
 gate. For $x=[3,2,1]$ it fails as in \S\ref{sec:intro}. The disjoint
@@ -241,7 +252,7 @@ compiled code and storage outside the pool.
 \begin{table}[t]
 \caption{Compiled CPU results. Memory columns are bytes, identical in
 both windows. Times are microseconds per synchronized update, reported
-as the median [minimum, maximum] of eight process medians. Q repeats P.}
+as the median [minimum, maximum] of eight process medians. P and Q are runs of the same product code.}
 \label{tab:cpu}
 \centering
 \small

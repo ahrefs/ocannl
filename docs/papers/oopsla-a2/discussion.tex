@@ -99,7 +99,7 @@ sets or the recomputation route of \S\ref{sec:cpu}.
 The cost of a constant gate in~\eqref{eq:min} follows from requiring a
 literal load at every occurrence. Consider a slightly richer interface
 for gate preservation. Each event may return a constant or apply its
-own fixed unary Boolean function to one loaded bit. The minimum then
+own fixed unary Boolean function to one loaded bit. Under contrast the minimum then
 drops exactly the singleton term in~\eqref{eq:min}. Indeed, a nonconstant
 gate requires either identity or negation. If two different nonconstant
 gates shared a slot, their decoders would have to differ, making the
@@ -152,10 +152,18 @@ the minimum direct mask size from the projections alone and use this
 minimum to evaluate simple storage candidates before choosing whether
 to save a mask at all.
 
-\section*{AI Use}
-OpenAI Codex generated the manuscript draft and assisted with Lean proof
-development, test implementation, analysis of the measurements and the
-literature search.
+\section*{Use of Generative AI}
+OpenAI Codex generated this manuscript draft, including the mathematical
+exposition, pseudocode, tables, diagrams and bibliography. It assisted
+with the literature search and comparison to prior work, the development
+of definitions and proofs in Lean, and the implementation of test
+fixtures, reference checks and benchmark variants. For the CPU study, it assisted in setting up the interleaved process
+orders and repeated product control, running the benchmarks, and
+preparing a script to check the design and recompute timing and memory
+summaries from the recorded process measurements. It also
+assisted with packaging the proofs and data for anonymous review and
+checking the package build. The timings in Table~\ref{tab:cpu} come from
+executions of the compiled programs.
 
 \section*{Data-Availability Statement}
 The anonymous supplement contains the Lean project, including the

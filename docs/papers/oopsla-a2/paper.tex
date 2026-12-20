@@ -8,10 +8,9 @@
 \citestyle{acmauthoryear}
 \usepackage{booktabs}
 \usepackage{tikz}
-\usetikzlibrary{positioning,arrows.meta}
+\usetikzlibrary{arrows.meta}
 \definecolor{inkblue}{HTML}{164A72}
 \definecolor{rust}{HTML}{A23722}
-\newcommand{\pair}[2]{(#1,#2)}
 \newcommand{\obs}{\mathcal{S}}
 \newcommand{\scores}{\mathcal{N}}
 \newcommand{\key}{\kappa}
@@ -21,13 +20,11 @@
 \newcommand{\gate}{G}
 \newcommand{\rn}{\operatorname{rn}}
 \newcommand{\True}{\mathsf{always}}
-\newcommand{\cost}{\operatorname{cells}}
-\newcommand{\given}{\mid}
 \newcommand{\forces}{\mathrel{\Rightarrow_{\!s}}}
 \newcommand{\code}[1]{\texttt{#1}}
 
 \begin{document}
-\title[Which Winners Can Share a Bit?]{Which Winners Can Share a Bit?\\
+\title[Which Winners Can Share a Bit?]{Which Winners Can Share a Bit?\texorpdfstring{\\}{ }%
 Optimal Direct Masks for Rounded Max-Plus Contractions}
 \author{Anonymous Author}
 \begin{abstract}
@@ -40,7 +37,7 @@ that rounding can eliminate this redundancy completely.
 For finite max-plus contractions with independently assignable operands,
 we derive a complete sharing test from the three address maps of a
 contraction. The test applies to comparisons that can isolate one pair of
-addresses as uniquely high or uniquely low. Addition rounded to 24
+addresses as uniquely high and, on another input, uniquely low. Addition rounded to 24
 significant binary digits realizes both tests using small, finite input
 alphabets. The resulting layout uses the fewest Boolean cells among fixed
 layouts that read one cell directly per occurrence. The same lower bound
