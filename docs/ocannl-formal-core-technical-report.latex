@@ -147,8 +147,11 @@ What is proved here:
 \item
   The anchored rank model bounds growth for a fixed family of chains
   with bounded original offsets. A rank worklist with atomic growth
-  terminates across representative changes and finite passes. Extending
-  this to arbitrary solver runs remains open.
+  terminates across representative changes and finite passes.
+  For a separate worklist with deferred bindings, a signed rank
+  precheck gives a terminating procedure and bounds the number
+  of exposed axes. Extending either result to arbitrary solver
+  runs remains open.
 \item
   Projection inference is fully proved for the core projection language.
 \end{itemize}
@@ -1079,11 +1082,11 @@ preserve or decrease the potential because their rank facts are entailed
 by the model. Therefore each lineage fires RI-deficit finitely many
 times.
 
-No row rule forks a row-sort lineage: a consumed row constraint produces
-at most one row-sort continuation. Thus the number of lineages is
-bounded by the initial finite set plus continuations created by finite
-closing commitments; within the solving phase considered here, it is
-finite. Since deficit steps are finite, fresh row variables are finite.
+In this core, count \emph{inequality} lineages. Storing and re-emitting
+an inequality transfers its occurrence. No rule duplicates it.
+A deficit can create two row jobs, but only the retry is an inequality.
+The other job is a template equality. Thus there are finitely many
+deficits, and only finitely many new template equalities and variables.
 Each variable binds at most once, so binding events are finite. Between
 binding events, processing pending constraints strictly decreases the
 lexicographic measure consisting of the number of pending row
@@ -1094,6 +1097,70 @@ trigger. Hence the run terminates.
 Every rank-graph edge is an entailed rank fact. The fixed rank model
 satisfies all entailed facts, so by Proposition 4.7 no positive cycle
 can be recorded. $\square$
+
+\textbf{Proposition 5.4a (Checked entry to a deferred queue).}
+Take a finite initial list of row comparisons as in Definition 5.2.
+Keep both orientations of equalities. The following procedure either
+rejects an inconsistent rank system or computes its least model $R$.
+In the latter case, let $C$ be the sum over inequality occurrences
+of the $R$-ranks of their hidden result variables, counting a closed
+middle as zero. Every run of the deferred rank queue described below
+terminates and spends at most $C$ axes on deficit requests.
+
+\textbf{Proof.} Represent a closed middle by a distinguished vertex
+$z$ pinned to zero. For each edge $u\to v$ of signed weight $d$,
+require $R(v)\ge R(u)+d$. Start from all zeros and compute
+\[
+  P_{k+1}(v)=\max(\{0\}\cup
+      \{P_k(u)+d\mid u\xrightarrow{d}v\}).
+\]
+The sequence is nondecreasing and lies below every model. Let $N$
+count the distinct target vertices. After $N$ rounds check every edge
+and the pin on $z$. If a model $R$ exists, a strict increase at round
+$k+1$ requires a chain of $k+1$ distinct targets. Indeed, follow a
+maximizing edge backwards. For $k>0$ its source must have increased
+in round $k$, and
+$R(u)-P_k(u)\le R(v)-P_{k+1}(v)$.
+All vertices of the earlier chain therefore have slack by round $k$
+at most the new slack at $v$. This excludes $v$ itself, whose old
+slack was strictly greater. Thus no target increases after round $N$,
+and $P_N(z)=0$ by domination. The check is exact. If each weight
+is at most $B\ge0$, then $P_N(v)\le NB$.
+
+The queue may retain both a pending template equality and the retried
+inequality while other comparisons are processed. A request exposing
+$k$ axes names its child by the parent and the two signed flank
+differences, whose sum is $k$. The child's hidden rank is the
+parent's minus $k$, including on cache hits. Each retry spends $k$
+of its own occurrence's allowance. Oriented bindings substitute
+throughout the pending and parked jobs and never increase this sum.
+Equalities cannot initiate a deficit request. Inert dispatches must
+shorten the pending list or consume one of finitely many passes.
+An asymmetric crossing can expose axes in an equality independently
+of this allowance. For example, $[2]\langle a\rangle =
+\langle b\rangle[2,2,2]$ can bind $a=\langle f\rangle[2,2]$
+and retain $[2]\langle f\rangle=\langle b\rangle[2]$.
+Charge an equality the sum of its hidden ranks and an inequality
+$(2r+2)h$, where $r$ and $h$ are the full and hidden result ranks.
+A crossing decreases the former. A deficit spends at least $2r+2$,
+enough for the extra job and its equality charge of at most $2r$.
+Let $W$ sum all charges, job count and passes left. Then $W^2$ plus
+pending length decreases at every step, even if an active step wakes
+the entire queue.
+
+The proofs are in \texttt{Shape/RankCheck.lean},
+\texttt{Shape/DeferredQueue.lean} and \texttt{Shape/Preflight.lean}.
+An empty pending list need not be a solution. The precheck is a
+separate algorithm. The production rank graph omits negative edges
+and does not run this precheck. $\square$
+
+\textbf{Sharpness.} For $n$ inequalities $a_i\ge a_{i+1}+1$ the
+least ranks are $n,n-1,\ldots,0$. The total allowance $n(n+1)/2$
+is attained by processing from the bottom, exposing the entire deficit
+on each successive request (\texttt{Shape/DeferredControls.lean}).
+The number of cache entries need not equal this sum. Stage~1 on the
+five-edge unit staircase uses fifteen entries. Doubling every step
+width uses fifteen again and exposes thirty axes.
 
 \textbf{Lemma 5.5 (Conditional detection bound).}
 Consider a trace of strict growths on $m$ fixed chains, each with
@@ -1350,32 +1417,46 @@ not a principal unification theorem.
 The row join in step 1 is Proposition 2.7. Hole filling and "no further
 axes" are policy commitments.
 
-\textbf{Proposition 6.2 (Closing terminates and is sound).} Every
-re-solve launched by a closing commitment terminates. If closing
-finishes without $\mathsf{error}$ or $\mathsf{fail}$, the resulting total
+\textbf{Proposition 6.2 (Rank-checked closing).} Suppose each
+re-solve in Definition 6.1 first checks the full rank problem after
+the proposed bindings, rejecting rank inconsistency. Under the core
+solving hypotheses of Theorem 5.4, closing terminates. If it
+finishes without $\mathsf{error}$ or $\mathsf{fail}$, the resulting
 ground substitution satisfies $\Phi_0$.
 
-\textbf{Proof.} A closing commitment binds a variable to a ground value.
-After such a binding, split the rank abstraction into variable-variable
-facts and facts with at least one ground side. Ground substitution
-cannot create new variable-variable rank facts; it only removes
-variables from constraints or turns constraints into absolute facts.
-Therefore the variable-variable fragment keeps the rank model supplied
-by Proposition 5.7 and Lemma 5.3.
+\textbf{Proof.} A check takes finitely many rounds by Proposition 5.4a.
+Every admitted re-solve starts with a rank model, so Theorem 5.4
+applies. There are only the two rounds of commitments.
 
-The termination proof of Theorem 5.4 needs rank potentials only for
-lineages whose result side is still open. Those potentials live in the
-variable-variable fragment. Absolute facts can cause finite failure, but
-they cannot create the open-open feeding cycle responsible for unbounded
-growth. Thus each re-solve has finitely many deficits, finitely many
-mints, finitely many bindings, and terminates by the same
-pending-constraint measure.
+The check includes absolute facts. For example, the least ranks for
+$a\ge b$ are both zero. Closing $b$ to a one-axis row leaves no
+variable-variable edges but forces $a\ge1$. The old assignment no
+longer pays for growing $a$. Retaining just the old open-open
+potential does not justify termination. The claim here concerns
+the checked policy. Termination of arbitrary unchecked re-solves
+remains a separate obligation.
 
 Soundness follows from Lemma 5.1 for each re-solve and from the fact
 that each committed ground value is then checked by re-emission of its
 stored constraints. If no re-solve fails, all committed values satisfy
 the final denotation, which composes back to $\Phi_0$ along the
 sound direction of Lemma 5.1. $\square$
+
+\textbf{Proposition 6.2a (Two conflicting choices suffice).}
+Given a feasible rank problem, a finite collection of exact rank
+commitments is feasible together if and only if every pair is feasible,
+including pairs of a choice with itself.
+
+\textbf{Proof.} For each proposed $x=c$ impose only $x\ge c$ and
+compute the least extension. For every proposed $y=d$, feasibility
+of the pair supplies a model above that least extension with $y=d$.
+Thus each least extension respects every proposed upper bound.
+The pointwise maximum of these extensions and the base least model
+still satisfies each difference constraint and the pin at zero.
+It attains every proposed rank. Restriction gives the converse.
+In the example $a\ge b$, each of $a=0$ and $b=1$ works alone,
+but the pair fails. The proof in \texttt{Shape/Closing.lean}
+concerns ranks only. $\square$
 
 \textbf{Example 6.3 (Incomplete but intentional leaf closing).} Let
 
@@ -1976,7 +2057,7 @@ Proved in this report:
   representation and most-generality for semantic runs, policy-qualified
   for deterministic runs;
 \item
-  termination and soundness of closing;
+  termination and soundness of rank-checked closing (Proposition 6.2);
 \item
   core projection canonicity, coverage, and address safety.
 \end{itemize}

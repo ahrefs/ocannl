@@ -5,6 +5,33 @@ only Std, treats warnings as errors and prints the axioms of the main results.
 The [research umbrella](https://github.com/ahrefs/ocannl/issues/2976) tracks
 the correspondence to the compiler. The models build separately from OCaml.
 
+## A decision before the first template request
+
+[RankCheck.lean](Shape/RankCheck.lean) keeps both signed offsets and a
+pinned zero for closed rows. Start all ranks at zero. In each round
+each target takes its largest incoming requirement or zero if larger.
+If N distinct vertices occur as targets, N rounds suffice. A strict
+increase in the next round would require N+1 distinct targets, by
+following edges with nonincreasing slack against any satisfying assignment.
+The resulting ranks are pointwise least. They are at most N times
+the maximum positive offset (or zero if there is none).
+
+[Preflight.lean](Shape/Preflight.lean) translates both sides of each
+initial comparison, including both orientations of an equality.
+`dichotomy` either excludes every rank model or gives a witness, an
+exposure bound and a step bound for the deferred queue below. The
+separate OCaml rank graph records only certain nonnegative edges.
+Rejecting inconsistent ranks is sound, but accepting ranks says
+nothing about dimension compatibility or placement.
+
+[Closing.lean](Shape/Closing.lean) asks whether exact ground ranks can be
+chosen together. For an initially feasible problem, `pairs` proves that
+every conflict has a witness of one or two choices. For example, a ≥ b
+allows a = 0 alone and b = 1 alone. Their combination fails. The proof
+takes the least extension of each lower bound in turn and combines
+these by pointwise maximum. This also explains why the old least ranks
+cannot simply be reused after pinning b.
+
 ## A growth bound for the rank graph
 
 [Rank.lean](Shape/Rank.lean) models a fixed family of chains of row variables.
