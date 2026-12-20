@@ -315,6 +315,16 @@ medians. Pool bytes are the allocator high-water counter after a reset
 following warmup, including live allocations at reset. They exclude
 host arrays, compiled code and any storage outside the pool.
 
+A [second 96-process run](rounded-cc-checked.csv) repeated the same
+orders in a new measurement window on the same machine. This time
+the benchmark also queried `Context.mem` before and after timing to
+check the actual presence or absence of the gate buffer independently
+of the requested placement. All checks passed and every paired pool
+peak and mask size matched the first run. With 16 replicas the medians
+in μs were 730.5 (P), 736.7 (Q), 219.7 (C) and 200.3 (R). The absolute
+timings vary across windows. Both windows give the same ordering of
+the three strategies at each size.
+
 Run at the project root without a local configuration override.
 
 ```bash
