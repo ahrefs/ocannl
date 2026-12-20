@@ -564,7 +564,9 @@ is ground if it is variable-free. Each row term contains at most one row
 variable, at the marker.
 
 \textbf{Definition 3.2 (Substitution).} A substitution is a finite
-sort-respecting map from variables to terms. It is kept idempotent:
+sort-respecting map from variables to terms, extended by identity off
+its domain and applied simultaneously. A normalized solver environment
+is a substitution satisfying the idempotence invariant
 
 \[
 \dom(\sigma)\cap\vars(\operatorname{range}(\sigma))=\varnothing.
@@ -592,7 +594,13 @@ non-structural case is a row variable at the marker. Applying
 $\tau$ splices $\tau(\rho)$ into the outer row; applying
 $\sigma$ then splices any row variable in $\tau(\rho)$ at the
 same marker and maps the flank dimensions. This is exactly the row-term
-component of the composite substitution. $\square$
+component of the composite substitution. Composition applies to arbitrary
+maps. Even two normalized maps can compose to an unnormalized one,
+as $[z\mapsto x]\circ[x\mapsto y]$ illustrates. To maintain the
+invariant when binding an unsolved $x$, first normalize the right side
+through the old environment and exclude $x$ from that term. Replace
+$x$ in every old image before adjoining its binding. No image then
+mentions any variable in the enlarged domain. $\square$
 
 \textbf{Definition 3.4 (Constraint semantics).} Atomic constraints are:
 
@@ -630,7 +638,8 @@ a different atom. The substitutions
 $[\alpha\mapsto3_b]$ and
 $[\alpha\mapsto\oneempty]$ are both models, and
 neither factors through the other: ground dimensions cannot be rewritten
-by a later substitution. Thus solvable constraint sets need not have a
+by a later substitution. A common generalization must map $\alpha$
+to a variable, which admits a third, invalid atom. Thus solvable constraint sets need not have a
 least substitution model. The solver must return a substitution plus a
 residual bound store.
 
@@ -681,17 +690,21 @@ axis to the result batch row.
 \langle \Phi;\sigma;B\rangle.
 \]
 
-where $\Phi$ is the pending constraint list, $\sigma$ is the
-idempotent substitution, and $B$ is a bound store. The store
-records, for dimension variables, atom lower bounds and variable
-adjacencies; for row variables, row caps and row adjacencies. A failure
-configuration is written $\mathsf{fail}$.
+where $\Phi$ includes both runnable and parked constraints, $\sigma$
+is a normalized substitution and $B$ is a bound store. The store
+records atom lower bounds and dimension adjacencies, and a collection
+of row caps $R\preceq\langle\rho\rangle$ including bare row
+adjacencies. Every cap remains a constraint. In particular,
+Proposition 2.13 precludes arbitrary forwarding along row adjacencies.
+A failure configuration is written $\mathsf{fail}$.
 
-Binding a variable moves the equality into $\sigma$, substitutes
-through $\Phi$ and $B$, and re-emits all stored bounds for
-the bound variable, instantiated at its new value. This single
-re-emission discipline is the reason stored facts can be interpreted as
-constraints in the metatheory.
+Binding $x$ to $T$ requires the identity
+$\gamma(x)=\gamma(T)$, including the marker at row sort.
+Normalize as in Lemma 3.3, substitute through $\Phi$ and $B$, and
+return each stored constraint mentioning $x$ to the runnable list
+once, instantiated at its new value. Remove its old occurrence from
+the store. These moves maintain one copy of each row obligation.
+A flat row equation alone may justify several different bindings.
 
 \subsubsection{4.1 Dimension Rules}\label{41-dimension-rules}
 
@@ -720,7 +733,8 @@ constraints in the metatheory.
   by $\alpha=\oneempty$.
 \item
   \textbf{DI-cap:} $d\sqsubseteq\alpha$, with $d$ an
-  atom; record the lower bound. If a distinct atom is already recorded,
+  atom. Record the lower bound and propagate it along outgoing
+  dimension adjacencies. If a distinct atom is already recorded,
   bind $\alpha\mapsto\oneempty$.
 \item
   \textbf{DI-adj:} $\alpha\sqsubseteq\beta$,
@@ -775,7 +789,8 @@ dimensions emit the corresponding dimension equalities or inequalities.
   surpluses. Defer the residual word equation
   $s\cdot x_1=x_2\cdot t$ into closing.
 \item
-  \textbf{RE-same-empty:} same variable and no surplus; discard.
+  \textbf{RE-same-empty:} same variable and no surplus. Discard the
+  residual after emitting the overlap equalities.
 \item
   \textbf{RE-same-occurs:} same variable and unequal total flank
   lengths; fail.
@@ -787,11 +802,13 @@ dimensions emit the corresponding dimension equalities or inequalities.
 
 \textbf{Explanation.} RE-closed is flat equality, so marker placement is
 ignored. RE-open-closed forces the flat content of the row variable, but
-not its marker placement. The implementation chooses the closed
-side\textquotesingle s split when available and the left edge otherwise.
-That choice is a policy commitment: sound, but not complete for all
-$\approx$-solutions. RE-nested is the same phenomenon with another
-row variable in the middle.
+not its marker placement. If the closed marker is at $i$ and the
+captured interval of the flat word is $[a,b)$, the inherited marker
+within that interval is $\min(b,\max(a,i))-a$. For example,
+$\langle x\rangle[5]\approx[3,5]\diamond$ binds $x$ to
+$[3]\diamond$. This policy can exclude other $\approx$-solutions.
+RE-nested inherits the inner marker by splicing. Identical flank
+lengths on both sides allow either orientation of that binding.
 
 RE-cross is a two-variable word equation. Its solutions are the
 principal family
@@ -818,34 +835,43 @@ solve the variable or closing chooses the least-material branch.
 \begin{itemize}
 \tightlist
 \item
-  \textbf{RI-cap:} operand open and result supplies at least the operand
-  flanks. Record the result\textquotesingle s interior residue as a cap
-  on the operand row variable.
+  \textbf{RI-short-closed:} a closed result shorter than the
+  operand's explicit material fails.
 \item
-  \textbf{RI-closed-op:} operand closed and result rank is at least the
-  operand flanks. Compare explicit operand material against the result
-  flat row; inserted operand middle positions are unconstrained.
+  \textbf{RI-deficit:} an open result has $k>0$ fewer explicit
+  axes than the operand. Select $p,q\ge0$ with $p+q=k$, bind
+  the result variable to $p$ fresh leading dimensions, a fresh
+  row variable and $q$ fresh trailing dimensions, then retry
+  the entire substituted comparison.
 \item
-  \textbf{RI-short-closed:} result closed and shorter than the
-  operand\textquotesingle s known flanks; fail.
+  \textbf{RI-cap:} for an open operand, strip its explicit flanks
+  from the outer ends of the result, emitting their comparisons.
+  Store the residue as a cap on the operand variable. Stripping
+  is allowed on a closed result of sufficient total length, or
+  on an open result whose two flanks separately suffice.
 \item
-  \textbf{RI-deficit:} result open and shorter than operand known flanks
-  by $k>0$. Grow the result variable by a
-  template with fresh dimensions and a fresh row variable, then
-  reprocess.
+  \textbf{RI-closed-op:} for a closed operand under the same
+  stripping conditions, emit the outer comparisons and discard
+  the residue.
+\item
+  \textbf{RI-shift:} otherwise the result is open, without a total
+  deficit, but a required flank is too short. Park the comparison
+  intact. This includes shifted open-open comparisons.
 \end{itemize}
 
-RI-closed-op is easy to state incorrectly. The operand\textquotesingle s
-inserted broadcast positions are unconstrained because they are
-$\oneempty$, but the operand\textquotesingle s explicit axes still
-pin corresponding result positions, even across structural flanks. The
-current implementation performs this flat comparison.
+Here \emph{closed} means without a row hole. Dimensions can still be
+variables. A closed result is read flat, so stripping can cross
+its marker. An open result may hide axes at precisely that point.
+For example, $[2]\langle x\rangle\preceq\diamond[3]$ fails at
+$x=\diamond$ and succeeds at $x=[3]\diamond$. The comparison
+$[2]\langle x\rangle\preceq\langle y\rangle[3]$ also needs
+RI-shift. Bare right sides count as having two empty flanks.
 
-\textbf{Lemma 4.5 (Row rule preservation).} Every semantic row rule
-preserves solutions exactly up to extension on fresh variables. Semantic
-failures occur only when the denotation has no solution. The placement
-and deferred-equation steps are policy steps: every new solution
-restricts to an old solution, but some old solutions can be lost.
+\textbf{Lemma 4.5 (Row rule preservation).} Each non-failing rule preserves
+ground solutions up to extension on fresh variables and restriction to
+the chosen placements. The choices are in RE-open-closed, RE-nested
+and RI-deficit. Parking is exact. A failing check has no solution
+in its current branch.
 
 \textbf{Proof.}
 
@@ -854,14 +880,14 @@ to the pointwise dimension equalities. Unequal ranks are unsatisfiable.
 
 For RE-open-closed, write the open side as
 $l\cdot\langle\rho\rangle\cdot r$ and the closed flat
-word as $w$. The flat equation is
+word after evaluation as $w$. The flat equation is
 $\gamma(l)\cdot x\cdot\gamma(r)=w$, where
-$x=\flatrow(\gamma\rho)$. Since the flank lengths are fixed, a
-solution exists iff
-$|l|+|r|\le |w|$;
-then $x$ is the unique middle segment and the outer segments emit
-exact dimension equalities. Only the split of $x$ around a marker
-is policy.
+$x=\flatrow(\gamma\rho)$. It holds iff $|l|+|r|\le |w|$,
+the outer segments equal $\gamma(l)$ and $\gamma(r)$ respectively,
+and $x$ equals the unique middle segment. The length test alone
+would admit $[2]\langle x\rangle\approx\diamond[3]$.
+Emit the outer equalities and select the inherited split of the
+middle segment.
 
 For RE-nested, cancellation of common outer flanks leaves
 $x_1=m_l\cdot x_2\cdot m_r$. The flat content of the binding is
@@ -879,22 +905,81 @@ to the complementary suffix of $t$. These cases are exhaustive,
 so deferral preserves the denotation. Any later closing choice is
 policy.
 
-RE-same-empty removes a reflexive equation. RE-same-occurs with unequal
+RE-same-empty removes a reflexive residual after matching the
+outer axes. RE-same-occurs with unequal
 total flank lengths is unsatisfiable by length. RE-same-rot is a
 deferred word equation; deferral is exact, while the eventual
 least-material resolution is policy.
 
-For row-subtyping constraints, the aligned explicit overlaps are exactly the
-pointwise requirements of Definition 2.12. RI-cap packages the remaining
-interior requirement as a stored cap. RI-closed-op discards only
-positions where the operand expansion inserts $\oneempty$, and
-emits comparisons for explicit operand axes. RI-short-closed violates
-the rank requirement with a fixed-rank result. RI-deficit is exact because any
-solution must give the result variable at least the missing $k$
-axes; those axes decompose uniquely around the marker according to the
-template. Fresh dimensions and the fresh row variable are assigned from
-that decomposition, and conversely every solution after the template
-binding restricts to a solution before it. $\square$
+For RI-cap write the operand as $l\langle\rho\rangle r$.
+After the two outer comparisons, the middle of the flat result
+must refine $\gamma(\rho)$, including the requirement that its rank
+suffice. This is exactly the stored cap, since expansion of the
+operand inserts axes inside $\gamma(\rho)$. With a closed operand,
+the middle compares only against $\oneempty$, giving RI-closed-op.
+RI-short-closed violates the rank condition. RI-shift makes no change
+to satisfaction.
+
+In RI-deficit every solution assigns the result variable a marked
+row $u\diamond v$ of rank at least $k$. To extend that solution to
+the chosen template requires $|u|\ge p$ and $|v|\ge q$ separately.
+These inequalities suffice. Peel off the first $p$ and last $q$
+axes, retaining the old marker in the new middle. This determines
+the fresh witnesses, and the retried comparison checks precisely the
+old one. Conversely splicing back reconstructs the old solution.
+Taking all splits covers every solution, since $p=\min(|u|,k)$ works.
+A single choice can lose solutions. For
+\[
+  \langle\rho\rangle\preceq[2]\diamond,\qquad
+  [9,2]\diamond\preceq\langle\rho\rangle
+\]
+the value $\rho=\diamond[2]$ works. A leading exposure forces
+the first axis to be 2 while the second comparison requires
+$9\sqsubseteq 2$. $\square$
+
+\textbf{Proposition 4.5a (Which ground caps can be merged?).}
+Suppose RI-cap leaves a finite nonempty family of ground results on
+one operand variable. Write $C_j$ for their flat words and
+$n_j=|C_j|$. Define two tables, indexed from zero, by
+\[
+ m=\min_j n_j,\qquad
+ P_i=\bigvee_j C_j[i],\qquad
+ S_i=\bigvee_j C_j[n_j-1-i]\qquad (i<m).
+\]
+The common operands $u\diamond v$ are exactly those satisfying
+\[
+ \begin{aligned}
+ |u|+|v|&\le m,\\
+ P_i&\sqsubseteq u[i] && (i<|u|),\\
+ S_i&\sqsubseteq v[|v|-1-i] && (i<|v|).
+ \end{aligned}
+\]
+The triple $(m,P,S)$ is determined by this set of operands.
+A single ground result represents the conjunction iff
+$P_i=S_{m-1-i}$ for every $i<m$.
+
+\textbf{Proof.} The rank test permits every required expansion.
+Explicit dimensions compare from their respective outer edges.
+Every inserted position compares against $\oneempty$. Conjunction
+at each outer offset is comparison with the join by Proposition 1.3.
+This works also for $m=0$. Two triples combine by truncating to the
+smaller rank and joining corresponding entries on each side.
+
+An operand of $m$ tops witnesses the maximum rank. Place all $m$
+axes on the leading flank and vary just the $i$th top. The accepted
+values form the principal upper set of $P_i$, which determines
+$P_i$ by antisymmetry. All-trailing tests recover $S$ from the
+other end. A single result necessarily gives reversed tables.
+Conversely when they are reverses, $P$ with any marker suffices.
+$\square$
+
+For $[2,3,9]$ and $[2,3]$ the tables are $P=[2,3]$ and
+$S=[\oneempty,\oneempty]$. The operand $[\oneempty,3]\diamond$
+works while $\diamond[\oneempty,3]$ fails. No choice of marker on a
+single result can make this distinction at rank two. This theorem
+concerns the set of admissible operands. Choosing one member is a
+separate problem. For symbolic caps the rules here retain each
+comparison.
 
 \subsubsection{4.3 Rank-Fact Graph}\label{43-rank-fact-graph}
 
@@ -991,53 +1076,59 @@ graph records enough facts to catch every possible divergence.
 
 \subsection{5. Solver Metatheory}\label{5-solver-metatheory}
 
-Let the denotation of a configuration be
-
+For $C=\langle\Phi;\sigma;B\rangle$ over a set of names $V$,
+including solved and auxiliary names, put
 \[
-\Chat=\Phi\cup\Eqns(\sigma)\cup\Constr(B).
+ \Chat=\Phi\cup\Eqns(\sigma)\cup\Constr(B),\qquad
+ \mathcal M(C)=\Sol(\Chat).
 \]
+Here $\Eqns(\sigma)$ consists of the identities
+$\gamma(x)=\gamma(\sigma(x))$ for $x\in\dom(\sigma)$.
+Row identity fixes the marker. A source equation $R\approx S$
+still compares flat words.
 
-At row sort, $\Eqns(\sigma)$ is read using $\approx$.
+Why insist on this distinction? Solve
+\[
+ \langle\rho\rangle\approx[2]\diamond,\qquad
+ [2,9]\diamond\preceq\langle\rho\rangle
+\]
+by the binding $\rho\mapsto[2]\diamond$. The instantiated comparison
+holds. Reading the binding as a flat equation would now allow
+$\gamma(\rho)=\diamond[2]$, which fails the original comparison.
+Even the implication from final to initial satisfaction would be lost.
 
-\textbf{Lemma 5.1 (Solution preservation with policy coordinate).} For
-every solver step:
+\textbf{Lemma 5.1 (Preservation on a chosen branch).}
+For a non-failing transition $C\longrightarrow C'$ on scopes
+$V\subseteq V'$ and any valuation $\eta$ on $V'$,
+\[
+ \eta\in\mathcal M(C')
+ \quad\Longleftrightarrow\quad
+ \eta|_V\in\mathcal M(C)\ \land\ P_{\rm step}(\eta).
+\]
+For exact moves on the same names, $P_{\rm step}$ is true. For
+RE-open-closed and RE-nested it specifies the inherited placement.
+For RI-deficit it requires the old row to equal the chosen marked
+template evaluated on the fresh names. For a closing choice it
+asserts the selected values or branch equations, retaining the
+original obligation until checked. A failing semantic check witnesses
+emptiness of its current configuration.
 
-\begin{itemize}
-\tightlist
-\item
-  semantic steps preserve $\Sol(\Chat)$ exactly, up to extension to
-  fresh variables;
-\item
-  semantic failures imply $\Sol(\Chat)=\varnothing$;
-\item
-  policy steps refine the solution set: every new solution is an old
-  solution, but not every old solution necessarily survives.
-\end{itemize}
+\textbf{Proof.} Under the identity $x=T$, replacing $x$ by $T$
+in any term leaves its value unchanged. At a row hole the same left
+and right lists are concatenated onto the same marked middle by
+Lemma 3.3. This holds in either position of a refinement, in older
+binding identities and in re-emitted store constraints. Moving
+a constraint between queues or into the store leaves its meaning
+unchanged. Lemmas 4.2 and 4.5 now give the equivalence for each
+rewrite, including the precise witnesses for RI-deficit. Proposition
+4.7 rules out a solution when the guard fails, since each recorded
+fact follows from the branch constraints. $\square$
 
-\textbf{Proof.} Dimension rules are Lemma 4.2 and row rules are Lemma
-4.5. Moving constraints between $\Phi$, $\sigma$, and
-$B$ preserves the denotation because the moved equality or bound
-is retained in $\Eqns(\sigma)$ or $\Constr(B)$, and
-re-emitted constraints are the stored constraints instantiated through a
-binding already present in the denotation.
-
-The only non-semantic components are exactly:
-
-\begin{itemize}
-\tightlist
-\item
-  marker placement in RE-open-closed and RE-nested;
-\item
-  closing-stage resolution of RE-cross and RE-same-rot.
-\end{itemize}
-
-These choose one representative or branch from a family of
-$\approx$-solutions. The committed representative satisfies the
-original flat equality, so the step is sound. It can lose solutions
-because row-subtyping constraints can distinguish
-$\approx$-equivalent marker placements when the committed variable
-appears on the upper/operand side, and because the deferred
-word equations can have non-selected rank branches. $\square$
+Projecting onto $V$ existentially quantifies the fresh names.
+A split in RI-deficit therefore restricts the old valuation by the
+two flank tests of Lemma 4.5. Later choices can inspect the very same
+fresh witnesses, so a full trace must retain their identities until
+the final projection.
 
 \textbf{Definition 5.2 (Rank abstraction).} The rank abstraction of
 $\Chat$ is the finite set of rank facts obtained from row
