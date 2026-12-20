@@ -274,6 +274,8 @@ type row_entry = private
       glb : t option;
       closing_flanks : (int * int) option; [@sexp.option]
           (** Common outer lengths for a closing choice only. The full bound checks pins. *)
+      may_inherit : bool; [@sexp_drop_if fun _ -> true]
+          (** A result upstream may have a sizing hint. False guarantees no such path. *)
       constr : row_constraint;
       origin : constraint_origin list;
     }

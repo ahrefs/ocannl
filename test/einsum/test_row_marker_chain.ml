@@ -1,13 +1,25 @@
 (* gh-ocannl-2982. A rank fact propagates along a chain, but a marked broadcast comparison need not.
    V = [2,9], E = [2].<> and W = <>.[2] satisfy V <= E <= W. The direct comparison V <= W instead
-   pairs 9 and 2. Observe both propagation paths in Stage1. The order dependence is a limit of the
-   current implementation, not a requirement on future solvers. *)
+   pairs 9 and 2. Exercise the two propagation paths in Stage1, the direct negative control and the
+   corresponding public example. *)
 
 open Base
 open Ocannl
 open Verdict.Claims
 
-type history = Closed | Shortcut | Pinned | Stored | Reversed | Center_first | Forwarded
+type history =
+  | Closed
+  | Shortcut
+  | Pinned
+  | Stored
+  | Reversed
+  | Center_first
+  | Forwarded
+  | Split
+  | Cap_last
+  | Open
+  | Alias
+
 type outcome = Solved | Compared_nine_with_two
 
 let run ?(aligned = false) history =
@@ -31,6 +43,14 @@ let run ?(aligned = false) history =
     | Reversed -> [ b; a; pins ]
     | Center_first -> [ a; b; downstream; root ]
     | Forwarded -> [ root; a; b; downstream ]
+    | Split -> [ a; b; root; [ pin w last ]; [ pin e leading ] ]
+    | Cap_last -> [ b; root; a; downstream ]
+    | Open ->
+        let t = fresh () in
+        [ a; b; [ pin v { t with dims = wide.dims } ]; [ pin t (closed [] []) ]; downstream ]
+    | Alias ->
+        let x = fresh () in
+        [ a; [ le x w ]; [ pin x e ]; root; downstream ]
   in
   Row.reset_row_visit_emissions ();
   let verdict =
@@ -49,7 +69,7 @@ let run ?(aligned = false) history =
         let same (a, b) (x, y) = List.equal Int.equal a x && List.equal Int.equal b y in
         (match history with
         | Closed | Shortcut -> ()
-        | Pinned | Stored | Reversed | Center_first | Forwarded ->
+        | Pinned | Stored | Reversed | Center_first | Forwarded | Split | Cap_last | Open | Alias ->
             (* V appears only as a rigid result. When the intermediate is pinned first it may have
                exposed a leading 2 in V before the flat equality arrives. E and W both occur as
                operands and must retain their actual splits. *)
@@ -76,13 +96,23 @@ let () =
     ~f:solved;
   p "the transitive shortcut alone compares 9 with 2"
     (match run Shortcut with Compared_nine_with_two, 0 -> true | _ -> false);
-  p_all "late pins succeed or expose the specific mismatch after a visit" [ Stored; Reversed ]
-    ~f:(fun h -> match run h with Compared_nine_with_two, n -> n > 0 | Solved, _ -> true);
-  p "wide cap forwarding succeeds or exposes the mismatch without a visit emission"
-    (match run Forwarded with Solved, _ | Compared_nine_with_two, 0 -> true | _ -> false);
+  p_all "the two comparisons survive late pins in both edge orders"
+    [ Stored; Reversed; Forwarded; Split; Cap_last; Open; Alias ]
+    ~f:solved;
   p_all "aligning the last marker admits all schedules"
-    [ Closed; Shortcut; Pinned; Stored; Reversed; Center_first; Forwarded ] ~f:(fun h ->
-      match run ~aligned:true h with Solved, _ -> true | _ -> false)
+    [
+      Closed;
+      Shortcut;
+      Pinned;
+      Stored;
+      Reversed;
+      Center_first;
+      Forwarded;
+      Split;
+      Cap_last;
+      Open;
+      Alias;
+    ] ~f:(fun h -> match run ~aligned:true h with Solved, _ -> true | _ -> false)
 
 (* The same chain through public tensor operations. Capture each entire output row. The middle
    identity permutation of a vector moves its marker past the one explicit axis. The open leaf W
@@ -117,36 +147,26 @@ let surface (first, second, third) =
   pin second;
   pin third;
   let name = Printf.sprintf "marker_chain_%c%c%c" first second third in
-  let check = name ^ " computes the requested broadcast or reports the known late-pin mismatch" in
-  match Shape.to_dims v.Tensor.shape with
-  | exception Row.Shape_error (_, trace) ->
-      Stdlib.Printf.eprintf "(not part of the golden) %s rejected with %d visit emission(s)\n%!"
-        name (Row.row_visit_emissions ());
+  let check = name ^ " computes the requested broadcast" in
+  let dims = Shape.to_dims v.Tensor.shape in
+  let shape_ok =
+    Array.equal Int.equal dims [| 2; 9 |]
+    && List.length e.Tensor.shape.output.beg_dims = 1
+    && List.length w.Tensor.shape.output.beg_dims = 0
+  in
+  let forward t =
+    let comp = Train.forward t in
+    { comp with asgns = Ir.Assignments.Block_comment (name, comp.asgns) }
+  in
+  let ctx = Train.run_once ~f:forward (Context.cpu ()) out in
+  Exn.protect
+    ~finally:(fun () -> Context.release ctx)
+    ~f:(fun () ->
       p check
-        (Char.equal third 'v'
-        && Row.row_visit_emissions () > 0
-        && List.exists trace ~f:(function
-          | Row.Dim_mismatch [ Row.Dim { d = 9; _ }; Row.Dim { d = 2; _ } ] -> true
-          | _ -> false))
-  | dims ->
-      let shape_ok =
-        Array.equal Int.equal dims [| 2; 9 |]
-        && List.length e.Tensor.shape.output.beg_dims = 1
-        && List.length w.Tensor.shape.output.beg_dims = 0
-      in
-      let forward t =
-        let comp = Train.forward t in
-        { comp with asgns = Ir.Assignments.Block_comment (name, comp.asgns) }
-      in
-      let ctx = Train.run_once ~f:forward (Context.cpu ()) out in
-      Exn.protect
-        ~finally:(fun () -> Context.release ctx)
-        ~f:(fun () ->
-          p check
-            (shape_ok
-            && Array.equal Float.equal
-                 (Context.get_values ctx out.Tensor.value)
-                 (Array.init 18 ~f:(fun i -> Float.of_int (i / 9)))))
+        (shape_ok
+        && Array.equal Float.equal
+             (Context.get_values ctx out.Tensor.value)
+             (Array.init 18 ~f:(fun i -> Float.of_int (i / 9)))))
 
 let () =
   List.iter

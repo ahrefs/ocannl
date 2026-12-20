@@ -718,8 +718,8 @@ let () =
       Verdict.case "a residual stack's row bounds" (fun () ->
           p_all "a build closes the shapes the transitive emission closes" resnet_builds
             ~f:(fun (_, (b, o)) -> List.equal (List.equal Int.equal) b.t_dims o.t_dims);
-          p_all "per depth doubling, a build's row visits emit 1.8x-2.4x" resnet_doublings
-            ~f:(fun d -> Float.between (growth emissions fst d) ~low:1.8 ~high:2.4);
+          p_all "a resnet build emits no transitive row visits at any depth" resnet_builds
+            ~f:(fun (_, (b, _)) -> b.t_counts.row_visit_emissions = 0);
           p_all "per depth doubling, the transitive emission grows at least 4x" resnet_doublings
             ~f:(fun d -> Float.(growth emissions snd d >= 4.));
           in_leg ~leg "per depth doubling, a resnet build allocates 1.8x-2.6x" (fun label ->

@@ -1,13 +1,12 @@
 both local comparisons hold directly and with early pins: true
 the transitive shortcut alone compares 9 with 2: true
-late pins succeed or expose the specific mismatch after a visit: true
-wide cap forwarding succeeds or exposes the mismatch without a visit emission: true
+the two comparisons survive late pins in both edge orders: true
 aligning the last marker admits all schedules: true
-marker_chain_vew computes the requested broadcast or reports the known late-pin mismatch: true
-marker_chain_vwe computes the requested broadcast or reports the known late-pin mismatch: true
-marker_chain_evw computes the requested broadcast or reports the known late-pin mismatch: true
-marker_chain_wve computes the requested broadcast or reports the known late-pin mismatch: true
-marker_chain_ewv computes the requested broadcast or reports the known late-pin mismatch: true
-marker_chain_wev computes the requested broadcast or reports the known late-pin mismatch: true
+marker_chain_vew computes the requested broadcast: true
+marker_chain_vwe computes the requested broadcast: true
+marker_chain_evw computes the requested broadcast: true
+marker_chain_wve computes the requested broadcast: true
+marker_chain_ewv computes the requested broadcast: true
+marker_chain_wev computes the requested broadcast: true
 incompatible consumers reject before global shape publication: true
 compatible consumers reach publication with a leading pin: true
