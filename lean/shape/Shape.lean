@@ -11,3 +11,4 @@ import Shape.Preflight
 import Shape.DeferredControls
 import Shape.Closing
 import Shape.Forward
+import Shape.Contraction
