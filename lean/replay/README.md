@@ -84,8 +84,111 @@ capture 7 and successful result 7.
 OCANNL's [session protocol](../../docs/shape_inference.md#session-consistency-closure-taint-and-rewind-gh-ocannl-1301)
 has a much larger mutable frontier. This model assumes a usable checkpoint
 and represents all persistent inference state by equalities. It omits graph
-effects, stale handles, refused rewinds and closure commits. Definition checks
-here ignore caller constraints, including existing parameter sizes. The
+effects, stale handles, refused rewinds and closure commits. The basic client
+above ignores caller constraints at definition. The contextual variant
+below accounts for existing parameter sizes. The
 automatic OCaml scheme checks a call and still runs its body. This experiment
 isolates when a summary can replace fresh equality inference, without
 validating that replacement for the full implementation.
+
+## From a program to a summary
+
+[Surface.lean](Replay/Surface.lean) gives an axis language a direct evaluator.
+An identity copies an axis, optionally tying it to a shared capture. A
+contraction requires two sizes to agree. The body returns one surviving axis.
+Arguments, shared parameters, literal sizes and locals can all supply axes.
+Local indices can only name earlier copies. A body can therefore return an
+older axis even after introducing a newer one.
+
+The compiler emits an equality system with one private variable per copy.
+`summary_correct` proves under every assignment of the ports that solving
+the summary is equivalent to the direct evaluator returning the proposed
+result. `call_correct` transfers the result to both fresh and replayed calls
+under arbitrary valid wiring, including aliased arguments. This language
+describes axis effects. The data values of a contraction and OCaml object
+identity are outside its semantics.
+
+## Reading concrete shapes at closing
+
+[Closing.lean](Replay/Closing.lean) implements a policy for dimensions that
+must be determined. `resolve` follows a queried axis through elimination.
+For a consistent equality system, `resolve_exact` proves that the admitted
+sizes are either one concrete value or every natural number. The latter
+case leaves the size open. `close_exact` proves that `close` returns a list of
+dimensions precisely when at least one solution exists and all solutions
+agree on that list. In particular, aliasing two unknown axes leaves both
+open until some constraint supplies a size.
+
+The client supplies its required axes and may repeat them. This policy
+captures the obligation to determine dimensions. It does not reproduce
+OCANNL's defaults for unconstrained broadcast axes.
+
+## Three protocols and the phase of failure
+
+[Protocols.lean](Replay/Protocols.lean) compares one closure under three
+protocols. All three use caller checkpoints around attempts, then finish
+with a single closing boundary.
+
+* **Off** builds the body's equations afresh at every call.
+* **Explicit instance** checks the definition and replays the summary at
+  each call, including ties to the supplied result.
+* **Automatic check** checks the definition and tests the summary with the
+  formal result hidden. If this test passes, the body still runs afresh.
+
+`definable_iff` characterizes the eager definition check. Some assignment to
+the caller must admit a concrete evaluation with the same parameter sizes.
+Repeated uses of an external capture share one size while tracing, but its
+current caller value stays out of the trace. At application the check reads
+the caller's capture too. `precheck_iff` makes precise which inputs are
+shared. These distinctions model the reference inputs in
+[Shape.Scheme](../../tensor/shape.ml) and the speculative check in
+[Tensor.Scheme](../../tensor/tensor.ml).
+
+`check_run` proves the precheck preserves the recovered history of fresh
+inference. It cannot reject a successful application. It can pass when
+the caller's result port conflicts with the body. The formal result must be
+hidden *before* plugging in actual ports to avoid accidentally quantifying
+away an input that aliases the result.
+
+For every finite script, `automatic_explicit` proves the eager protocols give
+identical observations, including the final concrete readback or its failure.
+`automatic_off_iff` identifies exactly when the off protocol has the same
+observations. The definition must be admissible. An unused closure trying
+to contract a width-5 parameter against size 4 already separates the modes.
+
+[ProtocolControls.lean](Replay/ProtocolControls.lean) and
+[the OCaml experiment](../../test/operations/scheme_replay_history.ml) use two
+copies of the first axis with one shared capture and contract the second
+against a parameter of width 5. The calls (3,4), (7,5), (3,5), (7,5) fail,
+succeed, fail and succeed respectively. Both successful results close to 7.
+The OCaml experiment also observes that the failed first call leaves the
+capture at 3 with schemes off and unset with the automatic check. Inspecting
+the dirty state, taint or invocation counts distinguishes the protocols before
+rewind. The theorem compares application verdicts and recovered observations
+only. The Lean control with no shared capture accepts the third call too.
+The proofs assume exact equality solving at each step, so they do not predict
+the phase of failures deferred by the staged OCaml solver.
+
+## How many concrete pins reveal a missing equality?
+
+[Distinguish.lean](Replay/Distinguish.lean) compares **arbitrary** finite
+equality summaries. For each residual equation in one summary, try fixing
+its two sides at unequal sizes in the other. Repeat in the reverse direction.
+The sizes to test are finite. Include the literals of the equation and the
+system under test, zero, and two fresh sizes larger than all these. To shrink
+a countermodel, keep the constants, send one unmentioned size to the first
+fresh size and send the other unmentioned sizes to the second. This preserves
+every satisfied equality and can keep the selected pair distinct.
+
+`same_iff` proves that this executable test decides equality of visible
+solution sets. `contexts` equates passing it with agreement under **every**
+additional system of caller equalities. On failure, `distinguish` proves
+there is a separating pair of pins from those finite samples using only
+visible ports or constants. A single pin on a variable is insufficient in
+general. If the original ties an open parameter to an open result and the
+replacement forgets that tie, every individual size still works on either
+port. Pinning the parameter at 2 and the result at 3 exposes the loss.
+
+This is a bound on the size of a diagnostic in the equality model. Which
+boundary ports can be pinned by a particular OCaml program is a separate
+question.

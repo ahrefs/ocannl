@@ -1,1 +1,2 @@
-import Replay.Controls
+import Replay.ProtocolControls
+import Replay.Distinguish
