@@ -27,6 +27,10 @@ let normalize scores d =
       ("sum", sum);
     ] )
 
+(* Inline registration already measures each operation. Include the three explicit dimension
+   constraints in the same clock. *)
+let pin variable size = Shape.timed `Inline_step (fun () -> Shape.set_dim variable size)
+
 let block ~full x source =
   let w_q = TDSL.param "w_q" () in
   let w_k = TDSL.param "w_k" () in
@@ -36,11 +40,11 @@ let block ~full x source =
   let%op k = w_k * x in
   let%op v = w_v * source in
   let%op scores = q +* k " ... s | h d; ... t | h d => ... s | t -> h" [ "h"; "d" ] in
-  Shape.set_dim h 2;
-  Shape.set_dim d 4;
+  pin h 2;
+  pin d 4;
   let attn, extra = if full then normalize scores d else (scores, []) in
   let%op context = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
-  Shape.set_dim e 3;
+  pin e 3;
   let%op projected = w_o * context in
   let%op residual = x + projected in
   ( residual,
@@ -114,9 +118,11 @@ let export full rank (name, tensor) =
   Stdio.eprintf "A0_PORT\t%s\t%d\t%s\t%s\t%s\t%s\n" (variant full) rank name (row s.batch)
     (row s.input) (row s.output)
 
-let model ~full ~depth batch =
+let run ~full ~depth batch =
   Tensor.unsafe_reinitialize ();
   Shape.reset_registration_counts ();
+  Shape.reset_registration_times ();
+  Row.reset_trial_replays ();
   let layers = ref [] in
   let y =
     Fn.apply_n_times ~n:depth
@@ -126,15 +132,41 @@ let model ~full ~depth batch =
         y)
       (input batch)
   in
-  ignore (Shape.to_dims y.Tensor.shape : int array);
-  let c = Shape.registration_counts () in
+  let edges = List.Assoc.find_exn (Row.solver_census ()) ~equal:String.equal "global_rank_edges" in
+  (* Shape.to_dims forces one closure. The hook observes the applied solution before local
+     projections are derived. Full closure time includes this prefix. *)
+  let publication = ref None in
+  let started = Mtime_clock.counter () in
+  let published () =
+    publication := Some (Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9)
+  in
+  ignore
+    (Shape.For_testing.with_closure_publication_hook published (fun () ->
+         Shape.to_dims y.Tensor.shape)
+      : int array);
+  let t = Shape.registration_times () in
+  let times = (t.inline_steps_s, Option.value_exn ~here:[%here] !publication, t.closure_s) in
+  (y, !layers, Shape.registration_counts (), edges, Row.trial_replays (), times)
+
+let model ~full ~depth batch =
+  let y, layers, c, edges, trials, _ = run ~full ~depth batch in
   let label = Printf.sprintf "%s batch rank %d depth %d" (variant full) (List.length batch) depth in
   p
     (label ^ " one closure, four fresh weights per block")
     (c.closures = 1 && Set.length y.params = 4 * depth);
-  let ports = List.concat !layers in
+  let ports = List.concat layers in
   p_all (label ^ " closed shapes and markers") ports ~f:(shape_ok batch);
-  if depth = 1 then List.iter ports ~f:(export full (List.length batch))
+  if depth = 1 then List.iter ports ~f:(export full (List.length batch));
+  Stdio.eprintf "A0_COST %s %d %d %d %d %d %d %d %d %d %d (not part of the golden)\n" (variant full)
+    (List.length batch) depth c.inline_registrations c.inline_constraints c.closure_constraints
+    edges c.rank_search_visits c.row_visit_emissions c.subst_visits trials;
+  (* Keep time out of the verdict. Each measured run builds a fresh stack from scratch. *)
+  if List.equal Int.equal batch [ 2; 3 ] then
+    for rep = 1 to 7 do
+      let _, _, _, _, _, (registration, publication, closure) = run ~full ~depth batch in
+      Stdio.eprintf "A0_MS %s %d %d %.6f %.6f %.6f (not part of the golden)\n" (variant full) depth
+        rep (1000. *. registration) (1000. *. publication) (1000. *. closure)
+    done
 
 (* Use a separate source for V. Pair each change with an independent source of the original shape.
    The rejection claims describe the implementation's commitments. Some wider choices in the

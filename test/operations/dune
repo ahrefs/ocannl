@@ -1117,7 +1117,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules attention_inference)
- (libraries base ocannl stdio arrayjit.verdict)
+ (libraries base ocannl stdio mtime mtime.clock.os arrayjit.verdict)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
