@@ -116,7 +116,117 @@ theorem minimum_model {cs : Store A D R} {g : Val A D R}
     simpa only [minimum, Function.comp_apply, Row.flat, lead x, List.nil_append] using lower_bound ok h
   simp [lengths, Row.flat, cut, Nat.min_eq_left le]
 
+/-- Each hole becomes a leading row over shared scalar names (x,i).
+No row variables remain in the target store. -/
+def slots (n : R → Nat) : Sub A D R (D ⊕ R × Nat) Empty where
+  dim d := .inl (.inl d)
+  row x := ⟨[], none, (List.range (n x)).map fun i => .inl (.inr (x,i))⟩
+
+def scalar (cs : Store A D R) := cs.map (Constraint.sub (slots (minimum cs)))
+
+private def pack (g : Val A D R) : Val A (D ⊕ R × Nat) Empty :=
+  ⟨Sum.elim g.dim (fun p => ((g.row p.1).right[p.2]?).getD none), Empty.elim⟩
+
+omit [DecidableEq R] in
+private theorem pack_eq (n : R → Nat) (g : Val A D R) (x : R)
+    (lead : Leads g) (len : lengths g x = n x) :
+    ((slots n).pull (pack g)).row x = g.row x := by
+  have length : (g.row x).right.length = n x := by
+    simpa [lengths, Row.flat, lead x] using len
+  apply (marked_iff ..).mpr
+  simp only [Row.flat, Sub.pull, slots, pack, Term.eval, Val.axis, Option.map_none,
+    Option.getD_none, List.map_nil, List.nil_append, lead x, List.map_map,
+    Function.comp_def, Sum.elim_inl, Sum.elim_inr, and_true]
+  apply List.ext_getElem (by simp [length])
+  intro i _ hi
+  simp [List.getElem?_eq_getElem hi]
+
+theorem scalar_iff {cs : Store A D R} (frag : Fragment cs) :
+    (∃ v, Models v (scalar cs)) ↔ ∃ g, Leads g ∧ Models g cs := by
+  constructor
+  · rintro ⟨v,h⟩
+    exact ⟨_, fun _ => rfl, (models_sub (slots (minimum cs)) v cs).mp h⟩
+  · rintro ⟨g, lead, ok⟩
+    obtain ⟨model, exactRanks⟩ := minimum_model frag lead ok
+    let u := cut (minimum cs) g
+    refine ⟨pack u, (models_sub _ _ _).mpr ?_⟩
+    intro c mem
+    apply (Decision.agree u ((slots (minimum cs)).pull (pack u)) c (fun _ _ => rfl) ?_).mpr (model c mem)
+    intro x hx
+    exact pack_eq _ u x (fun _ => rfl) (exactRanks x (List.mem_flatMap.mpr ⟨c,mem,hx⟩))
+
+variable [DecidableEq A] [DecidableEq D]
+
+/-- The bound zero applies only to the empty set of remaining holes. -/
+def solve (cs : Store A D R) : Option (Val A D R) :=
+  (Decision.solve 0 (scalar cs)).map (slots (minimum cs)).pull
+
+theorem solve_iff {cs : Store A D R} (frag : Fragment cs) :
+    (solve cs).isSome = true ↔ ∃ g, Leads g ∧ Models g cs := by
+  rw [← scalar_iff frag, solve, Option.isSome_map, Decision.solve_iff]
+  constructor
+  · rintro ⟨g,h,_⟩
+    exact ⟨g,h⟩
+  · rintro ⟨g,h⟩
+    exact ⟨g,h,fun x => x.elim⟩
+
+theorem sound {cs : Store A D R} {v : Val A D R} (h : solve cs = some v) :
+    Leads v ∧ Models v cs ∧ lengths v = minimum cs := by
+  obtain ⟨u, ok, rfl⟩ := Option.map_eq_some_iff.mp h
+  refine ⟨fun _ => rfl, (models_sub _ _ _).mp (Decision.sound ok).1, ?_⟩
+  funext x
+  simp [lengths, slots, Sub.pull, Term.eval, Row.flat]
+
+#print axioms sound
 #print axioms restrict
 #print axioms minimum_model
+#print axioms scalar_iff
+#print axioms solve_iff
 
+namespace Example
+
+private def lit (ns : List Nat) : Term Nat Empty Bool :=
+  ⟨[], none, ns.map fun k => .inr (some k)⟩
+
+private def cycle (result : List Nat) : Store Nat Empty Bool :=
+  let x := Term.var false
+  let y := Term.var true
+  [.fits x y, .fits y x, .fits x (lit [2]), .fits (lit result) y]
+
+private theorem fragment (result : List Nat) : Fragment (cycle result) := by
+  simp [Fragment, cycle, Syntax, Term.var, lit]
+
+/-- The cycle allows ranks one and two. Rank one suffices. -/
+theorem cyclic :
+    (solve (cycle [3,2])).isSome = true ∧ minimum (cycle [3,2]) true = 1 := by
+  decide
+
+/-- Swapping the result axes requires a nonleading marker. -/
+theorem need_marker :
+    (∃ g, Models g (cycle [2,3])) ∧ ¬∃ g, Leads g ∧ Models g (cycle [2,3]) := by
+  constructor
+  · refine ⟨⟨Empty.elim, fun _ => ⟨[some 2],[]⟩⟩, ?_⟩
+    rw [← Decision.replay_iff]
+    decide
+  · rw [← solve_iff (fragment _)]
+    decide
+
+private def prefixStore : Store Nat Empty Bool :=
+  [.fits ⟨[.inr (some 2)], some true, []⟩ (lit [3])]
+
+/-- Allowing explicit axes before a hole breaks the minimum-rank
+conclusion even if the assigned hole itself has a leading marker. -/
+theorem need_syntax :
+    (∃ g, Leads g ∧ Models g prefixStore) ∧ (solve prefixStore).isSome = false := by
+  constructor
+  · refine ⟨⟨Empty.elim, fun _ => ⟨[],[some 3]⟩⟩, fun _ => rfl, ?_⟩
+    rw [← Decision.replay_iff]
+    decide
+  · decide
+
+#print axioms cyclic
+#print axioms need_marker
+#print axioms need_syntax
+
+end Example
 end Shape.Leading
