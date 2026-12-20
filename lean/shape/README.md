@@ -29,6 +29,7 @@ rank comparison even if the two marker positions differ.
 The proof counts growth steps, not solver passes. To deduce total termination
 one must still reduce every infinite solver execution to such traces, handling
 aliases, fresh variables, stored bounds, retries and the steps between growths.
+[Issue #2978](https://github.com/ahrefs/ocannl/issues/2978) tracks this reduction.
 
 ## Computing an operation on closed shapes
 
@@ -50,3 +51,23 @@ An empty factor can make the output map vacuously injective, so the positivity
 hypothesis matters. How the OCaml solver obtains these classes from open
 shapes, and what happens when a backend changes the order, remain separate
 questions.
+
+## Can two consumers share a marker?
+
+[Placement.lean](Shape/Placement.lean) enumerates every split of a flat operand
+row for the fragment with exact explicit axes and a single gap. `positions_iff`
+proves the enumeration exact for an arbitrary list of consumers. The row [3,5]
+can expand to [3,9,5] only with the marker in the middle, and to [9,3,5] only
+with the marker at the left. Each use is individually satisfiable, yet the two
+uses together admit no placement. The enumeration retains this distinction.
+
+`observable_eq_iff` characterizes equality under **all** such consumers.
+Two marked rows accept the same consumers exactly when both their prefixes
+and their suffixes agree. The shortest accepted row identifies the flat
+content. To distinguish splits, insert either 2 or 3 at the earlier marker.
+A longer prefix would have to prescribe both values at the same position.
+This works even when the row contains repeated dimensions.
+
+Which of these probes a surface program can declare or observe remains open.
+Singleton broadcasting on explicit axes and basis variables are outside this
+model.
