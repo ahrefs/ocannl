@@ -95,3 +95,30 @@ discharged. The observation is the shape verdict before projection inference.
 The statements concern mathematical widths, independent of allocation and
 machine limits. Other bases, symbolic dimensions and open consumers remain
 outside this model.
+
+## Which splits can the program declare?
+
+[Identity.lean](Shape/Identity.lean) models an identity `Permute` whose two
+sides repeat a row of fresh, pairwise distinct explicit names and one named
+ellipsis. `reassemble` follows the open/closed case of `Row.unify_row`. It
+matches both flanks against the flat input, keeps the unconsumed parts of
+the original flanks in the ellipsis, then splices them between the same names.
+
+For a rank-`n` input with marker `i`, put `a` names before the ellipsis and
+`b` after it. `permute_eq` proves failure for `a + b > n` and otherwise
+reconstructs the flat row with marker `i` clamped to `[a, n-b]`.
+
+* **Vary the spec.** Every split is declarable by writing all the axes
+  explicitly around an empty ellipsis (`declare_split`).
+* **Fix the spec on a left-marked literal.** The deterministic match selects
+  `a`. Flat matching alone permits every split of the captured block.
+  `policy_independent` proves that every such split agrees with the
+  deterministic one on all composition probes exactly when the captured
+  block consists entirely of broadcast tops.
+
+For [3,5], `..r.. => ..r..` captures both axes and inherits split 0.
+Composition against [3,9,5] fails. An arbitrary flat solution can instead
+split after the 3. To *declare* this split write
+`i,..r..,j => i,..r..,j`, which captures an empty row and succeeds.
+These proofs model closed-input matching, without parser, variable-solving
+order, deferred substitutions or a general reconstruction theorem.
