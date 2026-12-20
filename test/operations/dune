@@ -9747,6 +9747,21 @@
   arrayjit.context
   arrayjit.ir))
 
+; gh-ocannl-2977: opt-in process-per-arm CPU measurements. No timing run on the test aliases.
+
+(executable
+ (name gate_rounded_bench)
+ (modules gate_rounded_bench)
+ (libraries
+  base
+  mtime
+  mtime.clock.os
+  ocannl
+  stdio
+  tropical_routes
+  arrayjit.context
+  arrayjit.ir))
+
 ; gh-ocannl-734: the placement contract for a dynamic-gather table reaching optimize BEFORE cleanup
 ; -- an undecided table is materialized by the gather, a table declared virtual is refused with an
 ; actionable message. Picks its backend from the environment for the two executed legs.
