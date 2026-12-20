@@ -1,6 +1,7 @@
 import Shape.Rank
 import Shape.Projection
 import Shape.Placement
+import Shape.Leading
 import Shape.Surface
 import Shape.Identity
 import Shape.Alignment
