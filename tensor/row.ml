@@ -5889,6 +5889,16 @@ let join_rigid d1 d2 =
   | Sym _, Sym _ | Sym _, Dim _ | Dim _, Sym _ -> get_bcast_dim ~d:1 ~site:64 ()
   | _ -> d2
 
+(* Zero erasure can turn [Concat [a; z]] into [a] after an outer check was emitted but before it
+   runs. A positive literal component prevents this. *)
+let replayable_sum = function
+  | Concat dims -> not (List.exists dims ~f:(function Dim { d; _ } -> d > 0 | _ -> false))
+  | _ -> false
+
+let may_become_pair a b =
+  let flexible = function Var _ | Affine _ -> true | d -> replayable_sum d in
+  match (a, b) with Concat _, _ | _, Concat _ -> flexible a && flexible b | _ -> false
+
 let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) env :
     constraint_ list * _ =
   let l = List.length in
@@ -5926,10 +5936,13 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
      minima and sites through stored bounds. [from_] above retains the original rows for scalar
      diagnostics. *)
   let concat_pair = function
-    | Dim_ineq { res = Concat _; _ } | Dim_ineq { opnd = Concat _; _ } -> true
+    | Dim_ineq { res; opnd; _ } -> (
+        match (res, opnd) with
+        | Concat _, _ | _, Concat _ -> not (may_become_pair res opnd)
+        | _ -> false)
     | _ -> false
   in
-  let retry () =
+  let retry ?(origin = origin) () =
     if not (List.exists ineqs ~f:concat_pair) then Row_ineq { res; opnd; origin }
     else
       let keep pairs =
@@ -6341,6 +6354,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           in
           let ineqs =
             if not !hold_incoming then ineqs
+            else if not both_closed then retry ~origin () :: ineqs
             else Row_ineq { res = r_res; opnd = row_of_var opnd_v opnd.prov; origin } :: ineqs
           in
           let ineqs =
@@ -8427,6 +8441,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                       Option.iter (exact d2) ~f:(learn d1))))
       done
     in
+    let replayed_sum = ref false in
     (* Process a single constraint and return new constraints + updated env *)
     let process_constraint env ineq =
       match ineq with
@@ -8475,7 +8490,15 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Row_ineq { res; opnd; origin } ->
           let _ineq : constraint_ = ineq in
           let res = subst_row env res and opnd = subst_row env opnd in
-          solve_row_ineq ~stage origin ~res ~opnd env
+          let more, env = solve_row_ineq ~stage origin ~res ~opnd env in
+          (match more with
+          | Row_ineq _ :: _
+            when List.exists more ~f:(function
+                   | Dim_ineq { res; opnd; _ } -> may_become_pair res opnd
+                   | _ -> false) ->
+              replayed_sum := true
+          | _ -> ());
+          (more, env)
       | Dim_constr { d; constr = orig_constr; origin } ->
           let d = subst_dim env d in
           let extras, constr = apply_dim_constraint ~source:Direct ~stage d orig_constr env in
@@ -8608,6 +8631,22 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
     let pass_env = env in
     let ineqs', env = List.fold ineqs ~init:([], env) ~f in
     let ineqs' = List.rev ineqs' in
+    (* These pairs stay in the row for later variable-to-variable propagation. While a sum is still
+       open, keep just the first identical pending scalar job per pass. Distinct origins and
+       diagnostic payloads stay distinct. *)
+    let ineqs' =
+      if not !replayed_sum then ineqs'
+      else
+        let seen = ref [] in
+        List.filter ineqs' ~f:(function
+          | (Dim_ineq { res = a; opnd = b; _ } | Dim_eq { d1 = a; d2 = b; _ }) as job
+            when may_become_pair a b ->
+              if List.mem !seen job ~equal:equal_constraint_ then false
+              else (
+                seen := job :: !seen;
+                true)
+          | _ -> true)
+    in
     let settle () =
       match settle_window ~merge_pairs:false [] ineqs' with
       | Some _ as settled -> settled

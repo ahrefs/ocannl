@@ -44,8 +44,12 @@ when it can reduce, or verify the OCaml scalar solver.
 
 Removing every pair can affect which minima the solver chooses. The
 selective rule emits all the scalar checks, then keeps ordinary pairs in
-the deferred row comparison and removes pairs involving a composite axis
-such as `Concat`. In the example above there is only the composite pair.
+the deferred row comparison and removes Concat pairs where at least
+one axis cannot become a variable. A positive literal summand prevents
+a sum from collapsing to a variable. If zero erasure might expose a
+variable pair later, OCaml keeps the pair and coalesces repeated
+identical pending sum checks at the end of the pass. That worklist
+operation is outside the Lean proof. In the example above there is only the composite pair.
 With aligned leading axes `[a,b,c]` and `[u,v,w]`, removing the middle
 pair leaves `[a,c]` against `[u,w]`. The scalar store still contains
 `a ⊑ u`, `b ⊑ v` and `c ⊑ w`.

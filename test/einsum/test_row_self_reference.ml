@@ -727,3 +727,46 @@ let () =
             && String.equal b.basis Row.default_basis
         | _ -> false)
     | _ | (exception Row.Shape_error _) -> false)
+
+(* An open held cap can still have an aligned variable pair. A pair that becomes aligned only after
+   erasing a zero summand needs the same replay. *)
+let () =
+  let probe ~zero ~late =
+    Bounded_run.run "held pair replay" (fun () ->
+        let var () = Row.Var (Row.get_var ()) in
+        let v = fresh_rows () and w = fresh_rows () in
+        let a = var () and b = var () and z = var () in
+        let minimum d d_min =
+          Row.Dim_constr { d; constr = At_least_dim { d_min; sites = [] }; origin }
+        in
+        let env = Row.add_zero_permissions ~emptiable_vars:(Row.vars_of_dim z) Row.empty_env in
+        let erase = Row.Dim_eq { d1 = z; d2 = dim 0; origin } in
+        let first =
+          if zero then
+            [
+              ineq
+                (flanked v ~beg:[ dim 2 ] ~dims:[ Row.Concat [ a; z ] ])
+                (flanked v ~beg:[] ~dims:[ b ]);
+            ]
+            @ if late then [] else [ erase ]
+          else
+            [
+              ineq (closed [ 4 ]) w;
+              ineq (flanked v ~beg:[] ~dims:[ var (); a ]) (flanked w ~beg:[] ~dims:[ b ]);
+            ]
+        in
+        let solve = Row.solve_inequalities ~stage:Stage1 in
+        let pending, env = solve first env in
+        let pending, env = if late then solve (erase :: pending) env else (pending, env) in
+        let both = closed_row ~sh_id:68 ~beg_dims:[] ~dims:[ a; b ] in
+        match
+          through_stages
+            ((minimum a 2 :: minimum b 3 :: pending) @ [ Row.Shape_row (both, origin) ])
+            env
+        with
+        | [], env -> String.equal (show_axes env both) "3,3"
+        | _ | (exception Row.Shape_error _) -> false)
+  in
+  Verdict.p "open cap retains paired variables" (probe ~zero:false ~late:false);
+  Verdict.p "same-pass zero exposes a replayable pair" (probe ~zero:true ~late:false);
+  Verdict.p "late zero after stationary sum exposes a replayable pair" (probe ~zero:true ~late:true)
