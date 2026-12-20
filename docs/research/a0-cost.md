@@ -1,7 +1,15 @@
 # A0 search cost on a shared periodic row
 
-The [periodic example](a0-small-model.md) makes a small negative test
-of search. The equality forces an alternating word. Its two uses require
+Start from the [periodic example](a0-small-model.md). Replace the two
+explicit 3s in the minimum-rank condition by tops. The original ends
+already exclude a joint solution with the two marker tests, even if
+we drop the rotation. Here the rotation matters. The store is
+
+    x[5,3] ≈ [3,5]x     x ≼ [⊤]◇[⊤]     x[5] ≼ x     [5]x ≼ x.
+
+Without the rotation, all three placements of [5,5] work. The rank
+condition makes the shortest separate witnesses have rank three.
+The equality forces an alternating word. Its two uses require
 incompatible marker positions. Neither a length check nor separate tests
 of the two uses can refute the conjunction.
 
@@ -16,11 +24,11 @@ that fail before scalar propagation.
 
 | Rank limit | Pairs | Marked words | Symbolic CPU ms | Ground CPU ms |
 |---:|---:|---:|---:|---:|
-| 2 | 6 | 34 | 0.057 | 0.086 |
-| 4 | 15 | 547 | 0.220 | 1.263 |
-| 6 | 28 | 7,108 | 0.548 | 12.730 |
-| 8 | 45 | 83,653 | 0.710 | 126.973 |
-| 23 | 300 | 3,318,547,053,652 | 10.594 | count only |
+| 2 | 6 | 34 | 0.054 | 0.082 |
+| 4 | 15 | 547 | 0.210 | 1.231 |
+| 6 | 28 | 7,108 | 0.503 | 15.662 |
+| 8 | 45 | 83,653 | 0.995 | 128.440 |
+| 23 | 300 | 3,318,547,053,652 | 10.444 | count only |
 
 The first four rows refute only the chosen box. At 23 the small-model
 theorem supplies a sufficient bound. The final ground count is a formula.

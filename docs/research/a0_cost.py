@@ -125,10 +125,17 @@ def main(timing):
     a, b = Atom(3), Atom(5)
     x, y = Row(hole="x"), Row(hole="y")
     base = [Constraint(Row((), "x", (b, a)), Row((a, b), "x"), equal=True),
-            Constraint(x, Row((a,), None, (a,)))]
+            Constraint(x, Row((TOP,), None, (TOP,)))]
     left = Constraint(Row((), "x", (b,)), x)
     right = Constraint(Row((b,), "x"), x)
     conflict = base + [left, right]
+    # The two shift tests alone must not already refute both exact
+    # endpoints. Drop the rotation: [5,5] works at every split.
+    without_rotation = conflict[1:]
+    for k in range(3):
+        if not accepts(without_rotation, {"x": ((b, b), k)}, {}):
+            raise AssertionError("missing constant control")
+    compare("no-rotation", without_rotation, {"x": 2}, 3, repeat)
     for n in (2, 4, 6, 8):
         compare(f"conflict-{n}", conflict, {"x": n}, 0, repeat)
     compare("left-8", base + [left], {"x": 8}, 3, repeat)
