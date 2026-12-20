@@ -185,3 +185,162 @@ The binary32 control gives a reason to keep this optimization experimental.
 Adding 0 to scores 1 and 0 gives a unique winner. Adding 2^24 to both and
 rounding each sum to nearest even gives a tie. Even though the column adds
 one common offset, the gate can depend on the column in floating point.
+
+## Which winner bits still agree after rounding?
+
+[Rounded.lean](Adjoint/Rounded.lean) allows an arbitrary right address
+`addr(j,k)`. The tap list is common to every output `(i,j)`. Each tap k
+reads `x(i,k)` and `y(addr(j,k))`. Columns can share some or all addresses.
+The two arrays are independently assignable. A tap wins if it passes every
+pairwise comparison at that output, including ties.
+
+With multiple distinct taps the exact key is **(i, k, right profile)**.
+The profile lists `addr(j,l)` for every tap l in order. With one distinct
+tap the key is constant, even when that tap occurs many times.
+`key_sound` needs only deterministic pairwise comparisons that pass on
+identical input pairs. `key_iff` proves necessity when the comparison admits
+the following six scores, up to order and ties.
+
+| Left value | Zero offset | Unit offset | High offset |
+| --- | ---: | ---: | ---: |
+| 0 | 0 | 1 | 3 |
+| 1 | 1 | 2 | 3 |
+
+The table shows ranks. The high offset collapses a strict difference.
+The proof gives three small witnesses.
+
+* Lowering one left entry separates distinct selected left addresses.
+* If selected right addresses differ, give just one the high offset.
+  Its depressed selection now ties or beats each rival. The other loses.
+* If the selected addresses agree but a rival's addresses differ, boost
+  one of its offsets by one, choosing an address different from the
+  selection. Give only this rival and the selection a left one. No other
+  rival can reach two, even if it aliases the boosted address.
+
+Thus even a constant offset across taps can require different cells for
+different columns, unlike the integer rule above. An axis that merely
+repeats the entire profile can still be discarded. The assumptions exclude
+unordered comparisons such as NaN against itself.
+
+[RoundedLayout.lean](Adjoint/RoundedLayout.lean) proves that checking
+those probe inputs suffices for any fixed direct layout (`probe_iff`).
+`supports_iff_safe` replaces that input search with a test of addresses and
+bounds. `packed_optimal` and `capacity_eq` give the minimum cell count.
+
+* With no events the count is zero.
+* With one distinct tap and at least one event it is one.
+* Otherwise multiply the numbers of distinct rows, taps and right profiles.
+
+`capacity` computes this number without enumerating row-column pairs.
+`pullbacks` preserves both integer gradient scatters, including repeated
+events. `replay` also preserves any stateful fold that consumes this same
+sequence of events and winner bits. The step function can round its updates.
+The proof requires the same order and leaves concurrent writes open.
+
+## Computing one mask per group of replicas
+
+[RoundedReplica.lean](Adjoint/RoundedReplica.lean) turns the criterion
+into a writer for the replicated output in
+[gate_rounded.ml](../../test/operations/gate_rounded.ml). At each
+`(i,j,k)` it compares the score to the maximum at `(i,j,0)`. The
+`compact_eq` theorem requires that the representative exists and all
+replicas read identical right addresses at every active tap. It works
+with any linearly ordered score type, provided forward and backward use
+the same scoring function. `compact_pullbacks` retains each replica's
+own incoming cotangent.
+
+The checked example has two rows, two columns, three replicas and three
+taps. `Integral.minimum` proves 12 direct cells necessary and sufficient
+for its 36 product events. The offset 2^24 makes 1 and 0 tie in the second
+column. The computed gradients are `[[63,56,0],[0,4032,4032]]` and
+`[903,7280]`.
+
+`Integral.witness` checks all 36 comparisons of the six probe scores by
+rounding signed integer sums to 24 significant bits, nearest with ties
+to even. This model uses unbounded exponents. The probes and fixture stay
+in binary32 range and have exactly representable inputs. This leaves
+IEEE formats in general, compiler lowering and backend arithmetic outside
+the theorem.
+
+## Measuring saved masks and recomputation on the CPU
+
+The [compiled example](../../test/support/tropical_routes.ml) computes
+`y[i,j,r] = max_k (x[i,k] + z[j])`. P is the current tropical product
+route with the mask materialized. Q repeats exactly P as a control.
+C computes one mask per (i,j,k) and broadcasts it across replicas.
+R uses C's computation with the last comparison forced virtual. It
+can retain other intermediate values. Each route keeps the forward
+output and both gradients materialized and checks the placement of
+the mask. The stock production implementation is unchanged.
+
+The [benchmark](../../test/operations/gate_rounded_bench.ml) gives
+every row one 1 among zeros. Column offsets alternate between 0 and
+2^24, so every other column ties across all taps. Cotangents cycle
+through 1, 2, 3. The independent oracle checks both gradients before
+warmup and again after timing. One sample includes the forward and
+backward update plus synchronization, excluding compilation and host
+validation.
+
+| Replicas | Route | Saved gate (bytes) | Peak pool (bytes) | Median μs | Range of medians (μs) |
+| ---: | :--- | ---: | ---: | ---: | ---: |
+| 1 | P | 262,144 | 303,392 | 63.5 | 60.1–70.0 |
+| 1 | Q | 262,144 | 303,392 | 63.1 | 59.5–67.0 |
+| 1 | C | 262,144 | 303,392 | 44.2 | 42.9–44.8 |
+| 1 | R | 0 | 33,056 | 30.4 | 29.9–35.9 |
+| 4 | P | 1,048,576 | 1,163,552 | 215.1 | 195.5–235.4 |
+| 4 | Q | 1,048,576 | 1,163,552 | 215.7 | 196.0–235.6 |
+| 4 | C | 262,144 | 377,120 | 78.5 | 77.7–80.6 |
+| 4 | R | 0 | 114,976 | 65.9 | 64.0–70.0 |
+| 16 | P | 4,194,304 | 4,604,192 | 718.0 | 710.8–746.3 |
+| 16 | Q | 4,194,304 | 4,604,192 | 724.8 | 713.0–788.2 |
+| 16 | C | 262,144 | 672,032 | 222.3 | 213.0–223.5 |
+| 16 | R | 0 | 409,888 | 198.7 | 194.4–200.8 |
+
+At 16 replicas the compact layout removes 15/16 of the saved mask.
+Recomputing the final comparison used the least pool memory and had
+the lowest median at all three sizes. The one-replica control matters.
+P and C have the same mask and pool sizes there, yet C was faster.
+The specialized route also changes how sums and validity checks are
+computed for this unpadded family. These measurements cannot isolate
+a speedup due to mask size alone. They do not establish a general
+dispatch threshold, a default-placement result or a GPU result.
+
+The [96 process summaries](rounded-cc.csv) are from a reserved CPU
+measurement window on Minix (AMD Ryzen AI Max+ 395, 32 logical CPUs,
+Linux, OCaml 5.5.1, Dune 3.24.2, 2026-12-20). The runtime source
+was `16117ddfb` with this benchmark, helper and test registration
+applied. Each table entry uses eight fresh processes, eight warmups
+and 41 synchronized samples each. Times summarize the eight process
+medians. Pool bytes are the allocator high-water counter after a reset
+following warmup, including live allocations at reset. They exclude
+host arrays, compiled code and any storage outside the pool.
+
+A [second 96-process run](rounded-cc-checked.csv) repeated the same
+orders in a new measurement window on the same machine. This time
+the benchmark also queried `Context.mem` before and after timing to
+check the actual presence or absence of the gate buffer independently
+of the requested placement. All checks passed and every paired pool
+peak and mask size matched the first run. With 16 replicas the medians
+in μs were 730.5 (P), 736.7 (Q), 219.7 (C) and 200.3 (R). The absolute
+timings vary across windows. Both windows give the same ordering of
+the three strategies at each size.
+
+Run at the project root without a local configuration override.
+
+```bash
+set -e
+export OCANNL_BACKEND=cc
+dune build test/operations/gate_rounded_bench.exe
+for replicas in 1 4 16; do
+  for order in PCRQ QRCP CRQP PQRC RQPC CPQR QPCR RCPQ; do
+    for ((slot=0; slot<4; slot++)); do
+      case "${order:slot:1}" in
+        P|Q) arm=product ;;
+        C) arm=compact ;;
+        R) arm=recompute ;;
+      esac
+      _build/default/test/operations/gate_rounded_bench.exe "$arm" 64 32 "$replicas" 32 8 41
+    done
+  done
+done
+```
