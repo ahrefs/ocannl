@@ -113,3 +113,30 @@ rows in the Boolean implication matrix are equal. This key uses addresses
 alone. The proof requires independence between the two input arrays.
 Floating-point rounding can even change whether a common offset preserves
 a tie, so cancellation requires its own justification there.
+
+## Inferring a direct layout from the assignment
+
+[TropicalLayout.lean](Adjoint/TropicalLayout.lean) starts with active product
+occurrences and their three projections. `gate_iff` derives the max gate by
+collecting operand pairs with the same output. `supports_iff_gate` decides
+whether a candidate direct layout is safe for every pair of integer input
+arrays. `binary_safe` proves that safety on all binary arrays gives exactly
+the same answer. `selection` minimizes over a candidate list and
+`packed_optimal` gives the unrestricted minimum for direct layouts.
+`pullbacks` shows that the two scatters from any safe saved mask agree with
+recomputing each comparison. This includes every contribution in a tie.
+
+| Assignment | Active occurrences | Minimum gate cells | One cell per left address safe? |
+| --- | ---: | ---: | --- |
+| `o<+k; k => o`, two windows, width two | 4 | 4 | No |
+| `2*o<+k; k => o`, same extents | 4 | 4 | Yes |
+| `ik; j => ij`, 2 rows, 3 columns, 2 taps | 12 | 4 | Yes |
+| `ik; jk => ij`, same extents | 12 | 12 | No |
+
+The checked table concerns the **final gate alone**. In the third row a
+column adds a constant to every tap. The intermediate sums can change even
+when the gate is shared. This does not license switching to the existing
+`nonoverlapping` implementation in [Operation.tropical](../../tensor/operation.ml),
+which changes the placement of the sums as well. The model takes valid
+active occurrences as input, excludes sentinel scores and leaves physical
+allocation, parallel writes and scheduling open.
