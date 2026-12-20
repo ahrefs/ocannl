@@ -5,13 +5,12 @@ Run python3 docs/research/a0_driver.py --rev 066d80828. See a0-driver.md.
 
 import argparse
 import json
-import os
 import subprocess
 import tempfile
 from collections import Counter
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from a0_probe import checkout
 ARCHIVE = "066d80828b6bcfe527c3c1b8591422ec0d87b602"
 TARGET = "test_row_glb_reach"
 
@@ -161,20 +160,14 @@ def instrument(tree, output, passes):
 
 
 def capture(rev, passes):
-    sha = subprocess.check_output(
-        ["git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}"],
-        cwd=ROOT, text=True,
-    ).strip()
-    print("source", sha, flush=True)
     with tempfile.TemporaryDirectory(prefix="a0-driver-") as directory:
         output = Path(directory) / "events"
         tree = Path(directory) / "repo"
-        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", ROOT, tree], check=True)
-        subprocess.run(["git", "checkout", "-q", "--detach", sha], cwd=tree, check=True)
+        sha, env = checkout(rev, tree)
         instrument(tree, output, passes)
         subprocess.run(["tools/test-run.sh", "run", "--expect-backend", "cc", "build",
                         f"@test/einsum/runtest-{TARGET}", "-j", "3"],
-                       cwd=tree, env={**os.environ, "OCANNL_BACKEND": "cc"}, check=True)
+                       cwd=tree, env=env, check=True)
         return sha, output.read_text().splitlines()
 
 

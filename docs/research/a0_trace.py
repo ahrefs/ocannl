@@ -7,13 +7,12 @@ See a0-termination.md for the proof and limits of this experiment.
 
 import argparse
 import json
-import os
 import subprocess
 import tempfile
 from collections import Counter, defaultdict
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from a0_probe import checkout
 BASE = "066d80828b6bcfe527c3c1b8591422ec0d87b602"
 PROBE = "test_row_glb_reach"
 TESTS = ("test_row_crossed_templates", "test_row_rank_cycle")
@@ -132,13 +131,7 @@ def instrument(file, directory, steps):
 
 def capture(temp, rev, steps, bridge=False):
     tree = temp / "repo"
-    rev = subprocess.check_output(
-        ["git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}"],
-        cwd=ROOT, text=True,
-    ).strip()
-    print("source", rev, flush=True)
-    subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", ROOT, tree], check=True)
-    subprocess.run(["git", "checkout", "-q", "--detach", rev], cwd=tree, check=True)
+    rev, env = checkout(rev, tree)
     instrument(tree / "tensor/row.ml", temp, None if bridge else steps)
     probe = tree / "test/einsum" / PROBE
     ids = temp / "input_ids"
@@ -148,7 +141,7 @@ def capture(temp, rev, steps, bridge=False):
     targets = (PROBE,) if bridge else (*TESTS, PROBE)
     subprocess.run(["tools/test-run.sh", "run", "--expect-backend", "cc", "build",
                     *(f"@test/einsum/runtest-{name}" for name in targets), "-j", "3"],
-                   cwd=tree, env={**os.environ, "OCANNL_BACKEND": "cc"}, check=True)
+                   cwd=tree, env=env, check=True)
     traces = {name: (temp / (name + ".exe")).read_text().splitlines() for name in targets}
     if bridge:
         check_bridge(traces[PROBE], map(int, ids.read_text().splitlines()))
