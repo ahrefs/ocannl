@@ -7,6 +7,8 @@ import Shape.Alignment
 import Shape.Worklist
 import Shape.Deferred
 import Shape.DeferredQueue
+import Shape.EqualityPaths
+import Shape.Epoch
 import Shape.Preflight
 import Shape.DeferredControls
 import Shape.Closing
