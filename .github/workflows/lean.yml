@@ -1,0 +1,59 @@
+name: Lean proofs
+
+on:
+  pull_request:
+    paths:
+      - 'lean/**'
+      - '.github/workflows/lean.yml'
+  push:
+    branches: [master]
+    paths:
+      - 'lean/**'
+      - '.github/workflows/lean.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lean-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  proofs:
+    name: Build Lean projects
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install Elan 4.4.0
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/leanprover/elan/releases/download/v4.4.0/elan-x86_64-unknown-linux-gnu.tar.gz -o elan.tar.gz
+          echo '0e8250aa2be86c7af929ade68db617af9edc8b9ccf6eaf5ece228250d0d032e2  elan.tar.gz' | sha256sum --check
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none --no-modify-path
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      # Each directory is a standalone Lake project. Share toolchain downloads
+      # across projects, but resolve the version inside each project.
+      - name: Build all proofs and run their examples
+        shell: bash
+        run: |
+          shopt -s failglob
+          for project in lean/*/; do
+            echo "::group::$project"
+            (
+              cd "$project"
+              if [[ ! -s lean-toolchain ]]; then
+                echo "::error::Missing toolchain pin in $project"
+                exit 1
+              fi
+              lake check-build || { echo "::error::Check Lake's default targets in $project"; exit 1; }
+              lake --wfail build
+            )
+            echo "::endgroup::"
+          done

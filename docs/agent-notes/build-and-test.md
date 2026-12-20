@@ -5309,6 +5309,13 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
 
 ## What CI actually covers
 
+- **Lean proofs.** `lean.yml` runs on pull requests and master pushes touching `lean/**` or that
+  workflow, and on manual dispatch. Every immediate project directory under `lean/` has its own
+  `lean-toolchain` and Lake default targets. From that directory run `lake check-build` (a default
+  target must exist) and `lake --wfail build` (proofs, executable examples and axiom reports).
+  Import new proofs from a default target so CI checks them. A warning such as an unfinished
+  proof using `sorry` fails the job. Dune does not run these Lean checks.
+
 - **Shards that die before dune leave every merge in that span blind to their tests.** A green
   setup or side job supplies no substitute. The span's first coverage is the next full-matrix
   `ci` run on master's tip: the daily schedule, or a dispatch on `master` with `expected_sha`
