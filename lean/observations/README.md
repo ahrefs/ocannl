@@ -49,6 +49,20 @@ shared interpretation is a hypothesis. Arithmetic, store elimination, cloned
 accesses, changing layouts and arbitrary reductions need separate reasoning.
 The caller chooses the complete set of outputs.
 
+[Dataflow.lean](Observations/Dataflow.lean) allows a store to compute its
+value from previous events, including loads of other cells. Check both
+`validate` and `dataflow`. The latter checks the declared operand lists,
+which preserve order and multiplicity. `available` proves that these operands
+occur before the store in every legal execution. A load of one cell feeding
+a store to another illustrates why same-cell checks alone miss a dependency.
+
+`computedValues` proves that any two evaluations satisfying the same initial
+values, deterministic computations and operand lists agree at every event.
+The proof follows reference order, using the writer theorem for loads and
+the values of earlier operands for stores. It assumes the two evaluations
+exist and keeps the per-event computations fixed. Checking that a backend
+really implements those computations remains open.
+
 [Fusion.lean](Observations/Fusion.lean) models [#2951](https://github.com/ahrefs/ocannl/issues/2951)
 with two cells and two iterations. Each iteration zeros both cells and writes
 its own result. A forward memory interpreter computes the tail with bias 10.
