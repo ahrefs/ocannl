@@ -105,5 +105,57 @@ maxima and shared holes. For example, x[5,3] ≈ [3,5]x fails at rank zero
 and succeeds at rank one with x = [3]. A least feasible rank from
 preflight cannot serve as an upper bound. A negative answer excludes
 only the specified box unless its bounds are independently justified.
-This reference algorithm and the report’s full decision theorem have
-no end-to-end Lean proof here.
+The symbolic Python saturation algorithm has no end-to-end Lean proof
+here. A second algorithm decides the same bounded question by direct
+ground search and has a checked proof.
+
+## Certified search
+
+[Decision](../../lean/shape/Shape/Decision.lean) implements a small
+reference semantics. `replay_iff` checks all five constraint kinds on a
+ground answer, including a separate marked binding. `reduce` sends
+every atom absent from the syntax to the broadcast top at once. A satisfied
+axis comparison stays satisfied because the same map acts on both sides
+and fixes top. The map commutes with splicing, and the gap retains its
+length. This preserves existence and row lengths. It need not preserve
+the values of arbitrary solutions.
+
+`solveWith_iff` enumerates one common assignment to every mentioned name
+over that finite alphabet. Only row holes need upper bounds. `sound`
+checks the returned witness as well as the bounds. This is a slow
+decision procedure. For alphabet size a and rank limit n, a single row
+has ∑ᵢ₌₀ⁿ (i+1)aⁱ candidates. The verified negative result at the
+[fork](../../lean/shape/Shape/Fork.lean) uses a rank limit of two
+entailed by the input.
+
+[Generation](a0-generation.md) relates a parsed graph to the marked store.
+[GraphDecision.infer_iff](../../lean/shape/Shape/GraphDecision.lean)
+requires limits on visible holes only. A spec label can match an entire
+port including its fixed flanks. Its budget is the maximum rank of the
+ports in the specifications, computed from those flanks and the visible
+limits. Unused dictionary entries can be replaced by empty rows. The
+zero-budget control would reject a one-axis identity if its fresh local
+label also received zero.
+
+The [small-model argument](a0-small-model.md) derives bounds for certain
+stores with arbitrarily large solutions. The generated namespace has
+infinitely many possible label names. [Compact](../../lean/shape/Shape/Compact.lean)
+proves that restricting it to holes mentioned in the store preserves
+satisfiability. `graph_iff` needs a directed path for every ordered pair
+in that finite support. `groups_iff` permits separate groups of holes,
+with unused names in singleton groups. Two holes in one constraint must
+have the same group and each group needs its own paths. Dimension names
+can occur in more than one group. [Components](../../lean/shape/Shape/Components.lean)
+preserves a single scalar assignment throughout compression.
+
+## Reading the evidence
+
+* [Generation and rank checks](a0-generation.md) cover direct operations
+  and the exact projection of generated assignments. A successful rank
+  check can still leave no consistent placement.
+* [Forwarding and paths](a0-forwarding.md) explain when the hidden
+  intermediate can be eliminated. Direct propagation may reject a valid path.
+* [Rank guard experiments](a0-termination.md) compare specific production
+  transitions with a graph algorithm. They leave whole-driver termination open.
+* [A0 paper plan](a0-paper.md) organizes the results around one shared use
+  and records the evaluation and literature work still needed.

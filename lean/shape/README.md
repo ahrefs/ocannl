@@ -17,6 +17,12 @@ to the technical report and the executable bounded solver. The proofs
 share the rank preflight and the semantics of marked operand expansion
 with the developments below.
 
+The [inference results](../../docs/research/a0-solver.md#certified-search)
+link generation, replay, bounded search and componentwise cutoffs on the
+same store. See [forwarding](../../docs/research/a0-forwarding.md) for path
+and sharing laws and [the rank guard](../../docs/research/a0-termination.md)
+for a trace comparison with OCaml. The default build includes these modules.
+
 ## A decision before the first template request
 
 [RankCheck.lean](Shape/RankCheck.lean) keeps both signed offsets and a
