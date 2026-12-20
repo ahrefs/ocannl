@@ -1,0 +1,122 @@
+# A0 · Deciding satisfiability without an absolute rank limit
+
+A single shared row hole may have arbitrarily large rank. Nevertheless,
+for the source constraints below, one finite search decides whether a
+solution exists. The same argument works for several holes whose rank
+*differences* are bounded. It preserves every use of each hole during
+shortening, including uses as an operand with a visible marker.
+
+## Why a rank witness and a flat word are both insufficient
+
+Let juxtaposition mean word concatenation. Start with the equation
+`x[5,3] ≈ [3,5]x` from the report's RE-same-rot rule. Its ranks balance
+even at zero. Its actual solutions have flat word `[3,5]ⁿ[3]` for
+nonnegative n. To see this, peel off the forced `[3,5]` prefix from
+any solution of length at least two. Cancellation gives the same
+equation again. Only `[3]` solves the remaining cases of length zero
+or one.
+
+Now add `x ≼ [3]◇[3]`. The two explicit ends require at least two axes,
+so the first possible word is `[3,5,3]`. Each of these two further uses
+separately preserves **every** remaining flat word.
+
+| Additional use | Forced marker in x |
+|---|---|
+| `x[5] ≼ x` | After all axes. Any trailing 3 would face 5. |
+| `[5]x ≼ x` | Before all axes. Any leading 3 would face 5. |
+
+Together the uses are unsatisfiable. There is no shared placement.
+This example is a store of constraints. The pointwise addition example
+in §9.1 of the [technical report](../ocannl-formal-core-technical-report.latex)
+generates two inequalities, so the rotation equation itself needs a
+separate justification before applying this argument to that program.
+
+## Fragment and bound
+
+In [Shape.SmallModel](../../lean/shape/Shape/SmallModel.lean),
+`small_model_path` applies to [Binding.Store](../../lean/shape/Shape/Binding.lean)
+with dimension equality and order, flat equations and directional row
+comparisons. Each row term is closed or contains one hole between two
+explicit flanks. Hole names, scalar variables and exact atoms can repeat
+arbitrarily. A source equation ignores markers. A comparison inserts
+broadcast tops at the operand's marker to match the result's rank.
+Marked solver bindings are outside the fragment.
+
+Write |t|ₑ for the number of explicit axes on both flanks of term t.
+For `t ≼ u` with holes x and y respectively, the rank test gives
+
+    rank(y) ≤ rank(x) + max(0, |t|ₑ − |u|ₑ).
+
+Draw a directed edge from x to y with that cost. For an equation use
+both orientations. A closed result can give the same edge to y from
+any vertex because all ranks are nonnegative. A closed operand gives
+no edge. Compose these inequalities by adding costs (`Path.sound`).
+Only the rank implications compose this way. Forwarding dimension
+obligations along these edges can be [unsound](https://github.com/ahrefs/ocannl/issues/2982).
+
+Take K to bound the cost of one path for every ordered pair of holes.
+For example, use the greatest shortest-path cost. A single hole always
+has K = 0 by reflexivity (`one_hole`). Let h be the number of holes, F
+the maximum of 1 and all explicit widths, and a the number of different
+exact atoms plus one for broadcast top. Define
+
+    W = F + K
+    S = ((W + 1) · a^W)^h
+    N = K + S + W + F
+
+**The store has a model iff it has one with every hole of rank at most N.**
+The more general `small_model` accepts a proof of bounded differences
+from another source. The result decides existence. It neither enumerates
+all unbounded solutions nor establishes a principal substitution.
+
+## Why cutting works
+
+1. [Decision.reduce](../../lean/shape/Shape/Decision.lean) maps any
+   unseen exact atom to top throughout a model. This preserves both
+   flank lengths and leaves the input literals untouched.
+2. Suppose a hole is longer than N. Then every hole is longer than
+   S + W + F. At each position p from 0 to S, record in every hole
+   the next W axes and `min(W, max(0, marker − p))`. The joint record
+   has at most S values. Two positions i < j give identical records.
+3. Delete the interval [i,j) in every hole. Equality of the recorded
+   distances implies that each marker lies at or before i, or at or
+   beyond j + W. Thus the whole interval and both windows lie on one
+   side of that marker. The deletion shortens that flank only.
+4. Why do corresponding positions still match in two different terms?
+   In the flat result or expanded operand the hole's cut is offset by
+   the explicit prefix, plus any inserted gap before the cut. This
+   offset is between zero and W. Indeed, for two open terms the
+   operand's prefix plus gap equals the result's explicit width plus
+   the rank difference minus the operand's suffix length. Identical
+   windows let the cut slide right by any distance up to W within
+   the hole. Consequently every expanded word can be read as losing
+   the **same absolute interval** [i+W,j+W). Open ranks shrink equally,
+   so the expansion gap between two open terms stays fixed.
+5. A closed operand against an open result loses only inserted tops
+   in that absolute interval. The F-axis margin protects its suffix.
+   A closed result cannot cover a hole this long. Wholly closed checks
+   and scalar assignments are unchanged. The resulting shorter model
+   still has the same rank differences (`pump`). Iteration ends since
+   the maximum rank strictly decreases.
+
+## Executable checks
+
+From the repository root run
+
+```sh
+(cd lean/shape && lake build Shape.SmallModel)
+python3 -B docs/research/a0_small_model.py
+```
+
+[The Python check](a0_small_model.py) computes the path costs and feeds
+the derived bound into [the bounded reference](a0_bounded.py). For the
+rotation example F = 2, K = 0, a = 3, h = 1. The bound is 31, so the
+joint negative control examines 528 rank and marker choices. The Lean
+theorem supplies the cutoff. These runs independently exercise the
+Python implementation. They do not verify its translation to Lean.
+
+The path test is sufficient. For `[3]x ≼ y` alone there is no path from
+y to x. The script returns `None` for the missing certificate even though
+both holes can be empty. The theorem also gives no bound on the compiler's
+sequence of rewrites. Enumeration can be very expensive even within the
+certified fragment.
