@@ -169,27 +169,51 @@ def Verdict (es : List Edge) : Option Potential → Prop
   | some q => Valid q es
   | none => ¬ ∃ q, Valid q es
 
+/-- Among feasible decreases that keep the source fixed, the
+algorithm changes each potential by the least possible amount. -/
+structure Repair (es : List Edge) (a : Edge) (p r : Potential) : Prop where
+  valid : Valid r (a :: es)
+  lower : ∀ x, r x ≤ p x
+  fixed : r a.src = p a.src
+  greatest : ∀ q, Valid q (a :: es) → (∀ x, q x ≤ p x) → ∀ x, q x ≤ r x
+
+def Answer (es : List Edge) (a : Edge) (p : Potential) : Option Potential → Prop
+  | some r => Repair es a p r
+  | none => ¬ ∃ q, Valid q (a :: es)
+
 private theorem done (ok : Valid p es) (I : Inv es a p d todo)
     (zero : ∀ u ∈ todo, d u ≤ 0) :
-    Valid (fun x => p x - d x) (a :: es) := by
-  intro e m
-  rcases List.mem_cons.mp m with rfl | tail
-  · have src : d e.src ≤ 0 := I.source.elim (zero e.src) (fun h => by omega)
-    have := I.need
-    simp only [slack] at *
+    Repair es a p (fun x => p x - d x) := by
+  have src : d a.src ≤ 0 := I.source.elim (zero a.src) (fun h => by omega)
+  constructor
+  · intro e m
+    rcases List.mem_cons.mp m with rfl | tail
+    · have src : d e.src ≤ 0 := I.source.elim (zero e.src) (fun h => by omega)
+      have := I.need
+      simp only [slack] at *
+      omega
+    · have h : d e.src - slack p e ≤ d e.dst := by
+        by_cases hx : e.src ∈ todo
+        · have := ok e tail
+          have := zero e.src hx
+          have := I.nonneg e.dst
+          omega
+        · exact I.paid e tail hx
+      simp only [slack] at *
+      omega
+  · intro x
+    have := I.nonneg x
     omega
-  · have h : d e.src - slack p e ≤ d e.dst := by
-      by_cases hx : e.src ∈ todo
-      · have := ok e tail
-        have := zero e.src hx
-        have := I.nonneg e.dst
-        omega
-      · exact I.paid e tail hx
-    simp only [slack] at *
+  · have := I.nonneg a.src
+    omega
+  · intro q valid low x
+    have := low a.src
+    have := low x
+    have := I.forced q valid x
     omega
 
 private theorem exact_settle (ok : Valid p es) (I : Inv es a p d todo) :
-    Verdict (a :: es) (settle es a p d todo) := by
+    Answer es a p (settle es a p d todo) := by
   fun_induction settle es a p d todo with
   | case1 => exact done ok I (by simp_all)
   | case2 d todo h u stop =>
@@ -208,7 +232,7 @@ def insert (es : List Edge) (a : Edge) (p : Potential) :=
 /-- On any valid old potential, a successful insertion maintains
 the graph invariant. Failure rules out *all* integer potentials. -/
 theorem exact_insert (ok : Valid p es) (a : Edge) :
-    Verdict (a :: es) (insert es a p) :=
+    Answer es a p (insert es a p) :=
   exact_settle ok (initial ok a)
 
 /-- Newest edge first, so the tail is the graph just before insertion. -/
@@ -228,7 +252,11 @@ theorem exact_replay (es : List Edge) : Verdict es (replay es) := by
       exact ih ⟨q, fun e m => good e (by simp [m])⟩
     | some p =>
       rw [h] at ih
-      exact exact_insert ih a
+      change Verdict (a :: es) (insert es a p)
+      have answer := exact_insert (es := es) (p := p) ih a
+      cases result : insert es a p with
+      | none => rw [result] at answer; exact answer
+      | some q => rw [result] at answer; exact (show Repair es a p q from answer).valid
 
 private def floorAt (p : Potential) : List Edge → Int
   | [] => 0
@@ -310,5 +338,134 @@ theorem accepted_bound {C : Type} [DecidableEq C] {n B H : Nat} (s : Trace C n B
 #print axioms exact_replay
 #print axioms rank_iff
 #print axioms accepted_bound
+
+end Shape.Rank.Production
+
+namespace Shape.Rank.Production.Crossing
+open Worklist
+
+/-!
+A Stage1 obstruction with *equalities only*. Write 2 for an ordinary
+literal axis and 2^k for k copies. The active equation is
+`2 x = y 2^(1+s)`, followed by `2 y = x 2^(1+t)`. When s > 0,
+unification binds x to `fresh 2^s`, leaving `2 fresh = y 2` parked.
+Substitution in the second equation increases t to t+s. Inspect that
+equation next (a pending sibling, or the first equation of the next
+pass). The ordinary dimensions all agree, so no dimension work is
+needed for this rank projection.
+-/
+
+structure Pair where
+  x : Nat
+  y : Nat
+  s : Nat
+  t : Nat
+
+def equations (z : Pair) (r : Nat → Nat) : Prop :=
+  1 + r z.x = r z.y + (1 + z.s) ∧ 1 + r z.y = r z.x + (1 + z.t)
+
+def dispatch (z : Pair) (fresh : Nat) : Option (Pair × Edge) :=
+  if 0 < z.s then some (⟨z.y, fresh, z.t + z.s, 0⟩, ⟨z.x, fresh, z.s⟩)
+  else none
+
+/-- Under the actual suffix binding, each equation reduces to
+the corresponding equation in the swapped pair. -/
+theorem dispatched {z next : Pair} {fresh : Nat} {e : Edge}
+    (step : dispatch z fresh = some (next, e)) (r : Nat → Nat)
+    (bind : r z.x = r fresh + z.s) :
+    (1 + r z.x = r z.y + (1 + z.s) ↔ 1 + r next.y = r next.x + (1 + next.t)) ∧
+    (1 + r z.y = r z.x + (1 + z.t) ↔ 1 + r next.x = r next.y + (1 + next.s)) := by
+  unfold dispatch at step
+  split at step
+  · cases step; simp only; omega
+  · contradiction
+
+def atStep (i : Nat) : Pair :=
+  ⟨i, i+1, if i = 0 then 1 else 2, if i = 0 then 1 else 0⟩
+
+def binding (i : Nat) : Edge := ⟨i, i+2, (atStep i).s⟩
+
+theorem impossible (r : Nat → Nat) : ¬equations (atStep 0) r := by
+  simp only [equations, atStep, ↓reduceIte]
+  omega
+
+theorem keeps_growing (i : Nat) :
+    dispatch (atStep i) (i+2) = some (atStep (i+1), binding i) := by
+  cases i <;> simp [dispatch, atStep, binding]
+
+/-- The old guard accepts every finite prefix of the above growing run.
+No *single* natural-valued potential needs to work for all prefixes. -/
+theorem accepts_all (n : Nat) :
+    (replay ((List.range n).reverse.map binding)).isSome = true := by
+  apply (rank_iff _).mpr
+  refine ⟨fun i => n+1-i, ?_⟩
+  intro e m
+  obtain ⟨i, mem, rfl⟩ := List.mem_map.mp m
+  have := List.mem_range.mp (List.mem_reverse.mp mem)
+  simp only [Holds, binding, atStep]
+  split <;> omega
+
+/-- A zero edge from the first fresh head to its opposite head
+already precludes the very next deficit, even if its own binding
+has yet to be dispatched. -/
+theorem with_anchor :
+    (replay [⟨1, 2, 2⟩, ⟨2, 1, 0⟩]).isSome ≠ true := by
+  intro h
+  obtain ⟨r, ok⟩ := (rank_iff _).mp h
+  simp only [List.forall_mem_cons, Holds] at ok
+  omega
+
+#print axioms dispatched
+#print axioms impossible
+#print axioms keeps_growing
+#print axioms accepts_all
+#print axioms with_anchor
+
+/-- Alternative implementation: after each binding, add both
+orientations of zero edge at the balanced crossing. The second
+pair then closes a positive cycle. -/
+theorem balanced_refuses :
+    (replay [⟨2, 3, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 2⟩, ⟨1, 2, 0⟩,
+             ⟨2, 1, 0⟩, ⟨0, 2, 1⟩]).isSome ≠ true := by
+  intro h
+  obtain ⟨r, ok⟩ := (rank_iff _).mp h
+  simp only [List.forall_mem_cons, Holds] at ok
+  omega
+
+/-- At s = t the two middle ranks coincide. The check is
+independent of the eventual marker choices and does not itself
+identify any axes. -/
+theorem balanced_iff (left right n : Nat) :
+    n + left = right + n ↔
+      (left ≥ right + 0 ∧ right ≥ left + 0) := by
+  omega
+
+#print axioms balanced_refuses
+#print axioms balanced_iff
+
+end Shape.Rank.Production.Crossing
+
+namespace Shape.Rank.Production
+open Worklist
+
+/-- Deficits of a against b and c, both immediately anchored. Their
+two distinct residuals are f and g. The old graph commits a to f and
+leaves a shifted equality between f and g in the queue. Repeated
+alignment edges have been omitted. Vertex order is a,b,c,f,g. -/
+def siblings : List Edge :=
+  [⟨0, 3, 1⟩, ⟨4, 2, 0⟩, ⟨0, 2, 1⟩, ⟨3, 1, 0⟩, ⟨0, 1, 1⟩]
+
+/-- Even the completed persistent graph need not pay the weight of
+every *request*. A potential with a = g = 1 and b = c = f = 0
+violates the missing second binding. It need not satisfy the residual. -/
+theorem sibling_missing :
+    (replay siblings).isSome = true ∧ ¬Path siblings 0 4 1 := by
+  let r := fun i : Nat => if i = 0 ∨ i = 4 then 1 else 0
+  have ok : ∀ e ∈ siblings, Holds r e := by simp [siblings, Holds, r]
+  refine ⟨(rank_iff siblings).mpr ⟨r, ok⟩, fun h => ?_⟩
+  have := Path.valid ok h
+  simp [r] at this
+
+#print axioms sibling_missing
 
 end Shape.Rank.Production
