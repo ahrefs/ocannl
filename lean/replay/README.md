@@ -106,3 +106,18 @@ result. `call_correct` transfers the result to both fresh and replayed calls
 under arbitrary valid wiring, including aliased arguments. This language
 describes axis effects. The data values of a contraction and OCaml object
 identity are outside its semantics.
+
+## Reading concrete shapes at closing
+
+[Closing.lean](Replay/Closing.lean) implements a policy for dimensions that
+must be determined. `resolve` follows a queried axis through elimination.
+For a consistent equality system, `resolve_exact` proves that the admitted
+sizes are either one concrete value or every natural number. The latter
+case leaves the size open. `close_exact` proves that `close` returns a list of
+dimensions precisely when at least one solution exists and all solutions
+agree on that list. In particular, aliasing two unknown axes leaves both
+open until some constraint supplies a size.
+
+The client supplies its required axes and may repeat them. This policy
+captures the obligation to determine dimensions. It does not reproduce
+OCANNL's defaults for unconstrained broadcast axes.
