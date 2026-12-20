@@ -128,7 +128,10 @@ A0 ends at a shared assignment and its checkable consequences. A1 asks
 which distinctions in a closed assignment clients can observe and how
 to obtain local iteration maps. A3 studies what survives abstraction
 across calls. Include only enough of those questions to explain the
-boundary. Before submission compare the precise theorems with prior
-work on shape inference, sequence unification, word constraints and
-rank polymorphism. The [A1 literature review](a1-related-work.md)
-addresses a different question and does not establish priority here.
+boundary. Use the [A0 literature review](a0-related-work.md) to
+state the novelty precisely. Word alignment and finite-state
+decidability have strong precedents. The sharper claims concern the
+canonical summary and its representation cost, the exact conditions
+for forgetting a shared intermediate, and the explicit finite witness
+bound proved for the generated fragment. The proposed extension to
+forests of groups remains a separate conjecture for formalization.
