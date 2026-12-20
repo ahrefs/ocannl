@@ -3,9 +3,10 @@ import Shape.Binding
 /-!
 # Removing paired outer flanks from a deferred row comparison
 
-Emit each paired dimension inequality once and retain the smaller row
-comparison. These are independent store entries, so later substitutions
-must reach both. The two holes may coincide, differ or already be closed.
+Emit all paired dimension inequalities. The row comparison may retain
+any subsequence of pairs on each flank. Later substitutions must reach
+both the row and scalar checks. The two holes may coincide, differ or
+already be closed.
 -/
 
 namespace Shape.Peeling
@@ -140,7 +141,7 @@ theorem replay (σ : Sub A D R E S) (g : Val A E S) (t w : Term A D R) (cs : Sto
 #print axioms peel_iff
 #print axioms replay
 
-/-! ## Counting emitted scalar checks -/
+/-! ## Counting emitted scalar checks under maximal removal -/
 
 /-- Number of paired explicit axes currently visible from the two ends. -/
 def overlap (t w : Term A D R) := width t w + depth t w
@@ -216,6 +217,70 @@ theorem budget {t w : Term A D R} {u v : Term A E S} {n k : Nat}
 #print axioms stable
 #print axioms overlap_sub
 #print axioms budget
+
+/-! ## Selective removal with all checks emitted -/
+
+abbrev Block (A D : Type) := List (Dim A D × Dim A D)
+
+def frontPairs (t w : Term A D R) : Block A D :=
+  (t.left.take (width t w)).zip (w.left.take (width t w))
+
+def backPairs (t w : Term A D R) : Block A D :=
+  (t.right.reverse.take (depth t w)).reverse.zip (w.right.reverse.take (depth t w)).reverse
+
+/-- Retain the given ordered pairs around the maximally trimmed rows.
+Both components of a pair must be kept together. -/
+def selective (t w : Term A D R) (front back : Block A D) : Store A D R :=
+  .fits (wrap (front.map Prod.fst) (residual t w) (back.map Prod.fst))
+        (wrap (front.map Prod.snd) (residual w t) (back.map Prod.snd)) ::
+    emitted t w
+
+private theorem retained {g : Val A D R} {x y : List (Dim A D)} {z : Block A D}
+    (sel : z.Sublist (x.zip y)) (all : Models g (pairs x y)) :
+    Models g (pairs (z.map Prod.fst) (z.map Prod.snd)) := by
+  have sub := sel.map (Function.uncurry (Constraint.below (R := R)))
+  rw [List.map_uncurry_zip_eq_zipWith] at sub
+  rw [pairs, List.zipWith_map, List.zipWith_self]
+  exact fun c h => all c (sub.subset h)
+
+/-- Only the selected pairs remain visible on a retry. Keeping a pair
+duplicates its check inside the residual row, imposing no extra condition
+because the full list of scalar checks is still present. -/
+theorem selective_iff (g : Val A D R) (t w : Term A D R) {front back : Block A D}
+    (left : front.Sublist (frontPairs t w)) (right : back.Sublist (backPairs t w)) :
+    Models g (selective t w front back) ↔ (Constraint.fits t w).holds g := by
+  rw [← peel_iff, peel_eq, selective, models_cons, models_cons,
+    factor _ _ _ _ _ _ _ (by simp) (by simp), models_cons, models_append]
+  constructor
+  · rintro ⟨⟨row, _⟩, scalar⟩
+    exact ⟨row, scalar⟩
+  · rintro ⟨row, scalar⟩
+    have checks := (models_append g _ _).mp scalar
+    exact ⟨⟨row, retained left checks.1, retained right checks.2⟩, scalar⟩
+
+theorem selective_replay (σ : Sub A D R E S) (g : Val A E S) (t w : Term A D R)
+    (cs : Store A D R) {front back : Block A D}
+    (left : front.Sublist (frontPairs t w)) (right : back.Sublist (backPairs t w)) :
+    Models g ((selective t w front back ++ cs).map (Constraint.sub σ)) ↔
+    Models g ((.fits t w :: cs).map (Constraint.sub σ)) := by
+  rw [models_sub, models_sub, models_append, models_cons, selective_iff _ _ _ left right]
+
+/-- Immediately after selective removal, the only paired positions
+available for another emission are exactly those retained. -/
+theorem next_pairs (t w : Term A D R) (front back : Block A D) :
+    let u := wrap (front.map Prod.fst) (residual t w) (back.map Prod.fst)
+    let v := wrap (front.map Prod.snd) (residual w t) (back.map Prod.snd)
+    frontPairs u v = front ∧ backPairs u v = back := by
+  obtain ⟨l, r⟩ := exhausted t w
+  simp only [width, depth] at l r
+  simp only [wrap, frontPairs, backPairs, width, depth, List.length_append, List.length_map,
+    Nat.add_min_add_left, Nat.add_min_add_right, l, r, Nat.add_zero, Nat.zero_add,
+    List.reverse_append]
+  simp [List.zip_map']
+
+#print axioms next_pairs
+#print axioms selective_iff
+#print axioms selective_replay
 
 /-! In the example of issue 2986 a scalar variable stands for the
 eventual value of the composite axis. No arithmetic reduction is modeled. -/

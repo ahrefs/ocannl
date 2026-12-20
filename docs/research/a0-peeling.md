@@ -40,7 +40,30 @@ One can give a dimension variable the value of a composite axis in a
 ground assignment. These theorems do not interpret `Concat`, decide
 when it can reduce, or verify the OCaml scalar solver.
 
-## How many scalar checks a row can emit
+## Keeping ordinary pairs visible
+
+Removing every pair can affect which minima the solver chooses. The
+selective rule emits all the scalar checks, then keeps ordinary pairs in
+the deferred row comparison and removes pairs involving a composite axis
+such as `Concat`. In the example above there is only the composite pair.
+With aligned leading axes `[a,b,c]` and `[u,v,w]`, removing the middle
+pair leaves `[a,c]` against `[u,w]`. The scalar store still contains
+`a ⊑ u`, `b ⊑ v` and `c ⊑ w`.
+
+The theorem `selective_iff` permits any ordered subsequence of the
+aligned pairs on each flank, independently. Apply `factor` again to the
+retained pairs. Their scalar checks already occur in the full store,
+so the extra tests impose no new restriction. The theorem
+`selective_replay` carries this equivalence through simultaneous
+substitution. These are solution-set statements. They do not predict
+which solution a closing policy picks.
+
+An immediate retry sees exactly the retained pairs (`next_pairs`).
+The removed composite pair cannot be emitted again by that unchanged
+comparison. A retained pair can be emitted again, so the following
+bound on total emissions applies **only to maximal removal**.
+
+## How many scalar checks maximal removal can emit
 
 The theorem `controls` checks all three assignments above with a single
 variable for the eventual scalar value. The first peel emits one check.
