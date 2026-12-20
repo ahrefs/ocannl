@@ -1,0 +1,30 @@
+off at definition: body runs 0
+  [3,4] refused by body, tainted, body runs 1, capture 3
+  rewind, capture _
+  [7,5] ok, body runs 1, capture 7
+  [3,5] refused by body, tainted, body runs 1, capture 7
+  rewind, capture 7
+  [7,5] ok, body runs 1, capture 7
+only the two matching calls succeed: true
+both results close to the recovered capture: true
+the shared weight retains width five: true
+check at definition: body runs 1
+  [3,4] refused by scheme, open, body runs 0, capture _
+  rewind, capture _
+  [7,5] ok, body runs 1, capture 7
+  [3,5] refused by scheme, open, body runs 0, capture 7
+  rewind, capture 7
+  [7,5] ok, body runs 1, capture 7
+only the two matching calls succeed: true
+both results close to the recovered capture: true
+the shared weight retains width five: true
+instance at definition: body runs 1
+  [3,4] refused by scheme, tainted, body runs 0, capture _
+  rewind, capture _
+  [7,5] ok, body runs 0, capture 7
+  [3,5] refused by scheme, tainted, body runs 0, capture 7
+  rewind, capture 7
+  [7,5] ok, body runs 0, capture 7
+only the two matching calls succeed: true
+both results close to the recovered capture: true
+the shared weight retains width five: true

@@ -17708,6 +17708,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name scheme_replay_history)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules scheme_replay_history)
+ (libraries base ocannl stdio arrayjit.verdict)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ;; gh-ocannl-1820: cifar_resnet's downsampling residual block (valid stride-2 pool, padded stride-2
 ;; 1x1 shortcut, residual add) under op_shape_schemes=check: the trace's symbolic widths met a
 ;; stride-1 kernel-1 identity window as an occurs-check cycle. Traces, checks, and agrees with off.
