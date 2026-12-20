@@ -19,7 +19,7 @@ The [A0 solver agenda](https://github.com/ahrefs/ocannl/issues/2983) covers the 
 
 **Lead with the interface problem.** Given two separately built environments, which facts must a compiler cache to keep all future clients correct? The most persuasive running example uses two exported rows. One library shares a width between them, the other gives them independent widths. Both close to the same pair of singletons in isolation. A client asking for widths 2 and 3 distinguishes them immediately on re-solving. Show the compiler using the proposed criterion to reject that substitution and accept a genuinely nontrivial safe one.
 
-The [unpublished technical report](https://ahrefs.github.io/ocannl/docs/pdfs/ocannl-formal-core-technical-report.pdf#page=22), especially pp. 22–25, already covers the identity-view phenomenon, finite literal tests, reconstruction and ordered events. The distinction between that work and the client, numerical and solving results deserves a small table in the introduction. Cite the exact version being compared. Explain what these results add to the unpublished foundations and compare the overall contribution with independent prior work.
+The [unpublished technical report](../ocannl-formal-core-technical-report.latex), especially §§6.1 and 7, already covers the identity-view phenomenon, finite literal tests, reconstruction and ordered events. The distinction between that work and the client, numerical and solving results deserves a small table in the introduction. Cite the exact version being compared. Explain what these results add to the unpublished foundations and compare the overall contribution with independent prior work.
 
 ### First priority · Connect future clients to re-solving
 

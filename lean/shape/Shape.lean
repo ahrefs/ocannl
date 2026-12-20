@@ -18,3 +18,7 @@ import Shape.Values
 import Shape.Sharing
 import Shape.Data
 import Shape.Stripe
+import Shape.Caps
+import Shape.Principal
+import Shape.Binding
+import Shape.Scheduler
