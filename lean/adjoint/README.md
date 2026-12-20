@@ -344,3 +344,198 @@ for replicas in 1 4 16; do
   done
 done
 ```
+
+## Arbitrary neighborhoods under rounded addition
+
+[Incidence.lean](Adjoint/Incidence.lean) starts with a finite list of active
+occurrences and the projections to two operands and one output. Each output
+defines a **neighborhood**, the set of distinct operand address pairs it
+sees. An occurrence selects one pair. Its rivals are the other pairs in
+that neighborhood. A tie counts as a win. Outputs may have different numbers
+of taps, repeated pairs, holes and arbitrary overlap. This formulation
+requires padding or validity checks to have already determined the active list.
+
+**Implication.** Winning at e forces a win at f for all independently
+assignable inputs exactly when either f has no rivals, or both selections
+agree and every rival of f is a rival of e (`entails_iff`). The forward
+inference from addresses to wins needs only a reflexive comparison.
+The converse needs two small comparison tables.
+
+Let H = 2²³. Choose one pair (a,b) and give x[a] and y[b] the value H+1.
+Give every other entry in both arrays the same background value. Round
+each sum to 24 significant bits, nearest with ties to even.
+
+| Background | Neither address matches | One matches | Both match |
+| --- | ---: | ---: | ---: |
+| H | 2H | 2H | 2H+2 |
+| H+2 | 2H+4 | 2H+4 | 2H+2 |
+
+The first input isolates a single **high** pair. An occurrence loses
+precisely when that pair is a rival. This works even in the presence of
+both adjacent corners that imply the missing comparison under exact addition.
+The second input isolates a single **low** pair. An occurrence loses precisely
+when it selects that pair and has a rival. Thus two inputs per distinct
+pair decide all implications simultaneously (`tests_iff`). Lean checks
+all comparisons in both tables using the integer rounding model above.
+The proof applies to any reflexive comparison admitting these tables.
+
+**Equality and storage.** Mutual implication gives a canonical key
+(`key_iff`). Use a common constant key for empty rival sets. Otherwise
+use the selected pair and the set of rivals. It matters how left and right
+addresses are **paired**. Tap order and multiplicity disappear from this
+key, while every occurrence remains in the backward computation.
+
+[IncidenceLayout.lean](Adjoint/IncidenceLayout.lean) proves the resulting
+collision test exact for fixed direct storage and minimizes over a supplied
+family or all direct layouts. It preserves both integer scatters and any
+ordered fold over the original stream with the same winner bits. The
+optimality claim charges one cell per directly stored Boolean. It excludes
+decoding, recomputation, address lookup costs and the scheduling of writes.
+
+[IncidenceCapacity.lean](Adjoint/IncidenceCapacity.lean) counts this minimum
+by output neighborhood. Count each distinct set of at least two pairs
+**once**, adding its cardinality. Add one cell if any singleton set occurs.
+Empty outputs contribute nothing. Two different nontrivial neighborhoods
+cannot share even one bit, since selection and rivals recover the whole
+neighborhood. Every pair in a given neighborhood occurs as a selection.
+The reference count groups outputs and uses canonical finite lists. It
+requires no score data or enumeration of candidate layouts.
+
+| Assignment | Events | Minimum cells | Reason |
+| --- | ---: | ---: | --- |
+| x[i+j,k] + z[k] | 18 | 10 | Five anti-diagonals each use two pairs |
+| x[i,u+v] + z[j,u+v] | 16 | 12 | Each output sees three pairs in four taps |
+| x[i] + z[j] without reduction | 4 | 1 | Every event wins |
+| x[o+w] + z[j] | 8 | 8 | The two shared pairs change rivals across windows |
+
+## How many input levels does a probe need?
+
+[IncidenceBinary.lean](Adjoint/IncidenceBinary.lean) reduces **equality**
+to two values per operand, H and H+1. On these inputs the sum scores high
+exactly when both entries are high. Probe every pair as the unique peak to
+recover rivals. Then, against a high background, lower one left or right
+address at a time. If two nonconstant gates with the same rivals select
+different left addresses, at least one of those addresses differs from
+the left address of a common rival. Lowering that selection makes it lose
+and leaves the other selection high. The same argument applies on the
+right. The suite uses one input per distinct pair and one per distinct
+address on each side (`checked_iff`, `checked_levels`).
+
+Even when observing just both integer gradient arrays, the two levels
+suffice (`binary_margins`). Here each output can be isolated by a one-hot
+cotangent. Both scatters must read the same bit for a given occurrence,
+and the stored bits must work for every cotangent at fixed inputs. The proof uses the threshold
+argument in [Margins.lean](Adjoint/Margins.lean) with Boolean conjunction
+realized by thresholding the sum of two bits.
+
+[IncidenceSharp.lean](Adjoint/IncidenceSharp.lean) proves that **one-way
+implication** needs a larger fixed alphabet. Consider a single assignment
+with four outputs. The first two compare a selected corner to both adjacent
+corners, then add the opposite corner to the second output. To witness a win
+followed by a loss, a monotone two-by-two score table must make the low-low
+corner tie both adjacent corners and put high-high strictly above it. This
+forces the Boolean conjunction table up to score order. But for the last
+two outputs, selecting (0,1) against (1,0) then selecting (0,0) against
+(1,0), conjunction implies the second win from the first. The low-pair
+probe at (0,0) refutes that implication for rounded sums.
+
+Two left values and three right values suffice for all assignments
+(`two_by_three`). Use 33554424 and 33554426 on the left, 8, 10 and 11 on
+the right. Relative to 2²⁵ the rounded score rows are [0,0,4] and [0,4,4].
+The first two columns isolate the high pair and the last two isolate the
+low pair. A single value on either side already misses distinctions on
+the same four-output assignment. These bounds concern fixed alphabets
+shared by all addresses on each side. They do not constrain symbolic
+analysis of the projections.
+
+
+### How many inputs suffice to classify all gates?
+
+[ProbeBound.lean](Adjoint/ProbeBound.lean) asks for a single suite whose
+winner-bit signatures decide equality on all inputs for every pair of
+active gates. With the two contrast tables and m distinct active operand
+address pairs, `upper` supplies 2m input assignments. The worst case
+requires at least m − 1, even when the right operand has only one address.
+
+In `omissions`, one output compares a fixed selection against all m − 1
+rivals. Each other output removes just one rival. Raising the omitted
+rival alone distinguishes the corresponding gate from the full one.
+Conversely, any distinguishing input must make that rival the only one
+to beat the selection. Each input can therefore witness at most one
+omission (`pair_count`, `lower`). This bounds the number of simultaneous
+observations. It places no lower bound on a symbolic address analysis
+or on the work needed to evaluate a single input.
+
+## Can a smaller direct layout preserve just the two scatter results?
+
+[Margins.lean](Adjoint/Margins.lean) lets the writer choose arbitrary
+Boolean contents for each input. A fixed layout reads one bit per event.
+Both scatters use that bit for every incoming cotangent, with exact integer
+accumulation. Giving each tied winner the full cotangent is a convention.
+At a tie it need not give a subgradient of the maximum.
+
+`scatter_optimal` proves the same minimum even if only the two accumulated
+results must agree. To see why, apply a unit cotangent at one output. The
+two results count winners by left and right address. Pair these counts
+with potentials whose sum is strictly positive on every winning pair and
+strictly negative on every losing pair. Omitting a winner or adding a
+loser would strictly decrease the total, even with repeated occurrences.
+
+Every peak and pit probe admits such potentials. Thus the results force
+the original bits on all the probes, which already distinguish the keys
+(`margins_iff`). Separately, `monotone_forced` gives pointwise uniqueness
+on every input for any nondecreasing transformation of integer sums.
+The separating threshold lies half a unit below the least winning sum
+before transformation. This second result takes monotonicity as a
+hypothesis. These lower bounds require exact accumulation of
+integer counts.
+
+## Inferring layouts for rounded operations
+
+Run the [gate layout test](../../test/operations/gate_layouts.ml) from the
+repository root.
+
+```bash
+OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc build @test/operations/runtest-gate_layouts
+```
+
+The ten static, unpadded fixtures run the stock product implementation.
+The test joins both backward scatters on their actual mask addresses and
+checks the forward multiset including repeated occurrences. The analyzer
+uses no score data. It interns each output's sorted set of distinct address
+pairs. For a nonconstant gate the selected pair and the set identifier
+determine the class. Every singleton set gives the same always-true gate.
+If constant, left, right or product addressing attains this class count
+and passes a collision check, the analyzer chooses it in that order.
+Otherwise it keeps the packed class map.
+
+| Compiled operation | Product cells | Inferred cells | Direct address |
+| --- | ---: | ---: | --- |
+| Overlapping windows, with or without ties | 4 | 4 | Product |
+| Disjoint windows | 4 | 4 | Left |
+| Matrix, constant or varying column offset across taps | 12 | 12 | Product |
+| Left reads (i+j,k), right reads k | 18 | 10 | Left |
+| Left reads k, right reads (i+j,k) | 18 | 10 | Right |
+| Left reads (i,u+v), right reads (j,u+v) | 16 | 12 | Packed |
+| Outer sum | 4 | 1 | Constant |
+| Left reads o+w, right reads j | 8 | 8 | Product |
+
+The first affine examples share across anti-diagonals even though
+both output axes affect the addresses. The packed example shares
+within one output. Two different taps reach the same pair and both
+contribute whenever they win. The last example rejects storing by pair
+alone. The same pair loses in one window and wins in the next.
+
+For each fixture, binary32 peak and pit probes on the host distinguish
+exactly the inferred classes. Host replay writes one representative per
+class, then checks all gates and both gradients against compiled product
+results. Independent expected gradients also check the projections.
+In the last fixture, for each of the 12 probes, exactly one of the 256
+possible Boolean masks reproduces both gradients for all four one-hot
+cotangents. The right gradient alone misses some errors. Even checking
+both gradients with only the all-ones cotangent misses a wrong mask on
+the fixture's original data.
+
+These are logical capacities for the final gate. The proposed layouts
+run on the host and exclude the cost of address maps. This experiment
+does not measure device memory or time for those layouts.
