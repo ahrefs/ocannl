@@ -1,0 +1,8 @@
+name = "OcannlAdjoint"
+defaultTargets = ["Adjoint"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Adjoint"
