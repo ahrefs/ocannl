@@ -1,0 +1,274 @@
+\section{What a saved mask represents}
+\label{sec:model}
+
+\subsection{A contraction as a list of occurrences}
+
+Let $E$ be a finite list of active occurrences and let
+\[
+    \ell:E\to A,\qquad r:E\to B,\qquad o:E\to C
+\]
+be projections to left, right and output addresses. We write $e\in E$
+for a position in the list. Several positions may carry the same triple.
+A typical source is a loop nest in which the current iteration determines
+all three addresses. We assume the projections and activity are fixed
+independently of the data. A frontend can discharge bounds and remove
+invalid taps before this analysis. It must preserve a padded tap that
+can actually win, and account for any restricted value at that tap when
+applying a lower bound.
+
+The program reads arrays $x:A\to X$ and $y:B\to Y$. Their values may
+be chosen independently, including at different addresses of the same
+array. Repeated reads of an address always return the same value.
+A scoring operation $s:X\times Y\to D$ returns a value in a totally
+ordered set. For $p=(a,b)$ let $S_p=s(x_a,y_b)$. Write $p_e=(\ell(e),r(e))$,
+$E_c$ for the sublist with output $c$, and
+\[
+  \scores_c=\{p_e\mid e\in E_c\},
+  \qquad R_e=\scores_{o(e)}\setminus\{p_e\}.
+\]
+We call $\scores_c$ the \emph{neighborhood} of $c$ and $R_e$ the
+\emph{rivals} of $e$. Both are sets of pairs. Projecting a neighborhood
+onto its two coordinate sets separately loses information. For instance,
+$\{(0,0),(1,1)\}$ and $\{(0,1),(1,0)\}$ have the same projections.
+
+For a nonempty output fiber the forward value is
+$F_c=\max_{p\in\scores_c}S_p$. Its \emph{gate} at $e\in E_c$ is
+\begin{equation}
+ \gate_e(x,y)=\ind{S_{p_e}=F_c}
+             =\bigwedge_{q\in R_e}\ind{S_q\le S_{p_e}} .
+ \label{eq:gate}
+\end{equation}
+An empty neighborhood contributes no gate. We need no convention for
+the forward value of an empty maximum. The conjunction is true when
+$R_e=\varnothing$, even if the selected pair occurs many times.
+Most results below use only the right-hand side of
+\eqref{eq:gate}. They extend to a deterministic Boolean comparison on
+two pairs of input values that accepts every pair compared with itself.
+The total order justifies generating the bits by comparing with a
+stored maximum.
+
+\subsection{The backward observation}
+
+The caller supplies $z:C\to\Z$. For an assignment $b:E\to\bits$ of
+bits, the two arrays produced by the backward rule are
+\begin{equation}
+ \obs(b,z) = (L,U),\qquad
+ L_a=\sum_{e:\ell(e)=a} b_e z_{o(e)},\qquad
+ U_d=\sum_{e:r(e)=d} b_e z_{o(e)} .
+ \label{eq:scatter}
+\end{equation}
+The intended observation is
+$\obs(\gate(x,y),z)$. Each sum ranges over \emph{occurrences}. If two
+taps reach the same winning pair at the same output, each sends the full
+incoming weight. The distinction matters even for a singleton neighborhood.
+
+This is the transpose of an explicitly chosen local linear map.
+For fixed bits $b$, map input perturbations $(u,v)$ to
+$h_c=\sum_{e\in E_c} b_e (u_{\ell(e)}+v_{r(e)})$.
+Expanding the dot product gives
+$\sum_c z_c h_c=\sum_a L_a u_a+\sum_d U_d v_d$.
+With exact real addition and a unique maximizing occurrence, the
+corresponding map selects the ordinary local derivative. At ties we
+specify the \emph{all-winners rule}. For $\max(x_0,x_1)$ at equal
+arguments and unit incoming weight it returns $(1,1)$, outside the convex
+hull of $(1,0)$ and $(0,1)$. Thus a gradient or subgradient interpretation
+at ties would generally be incorrect. Nor do we differentiate through
+floating-point rounding. Our correctness question concerns preservation
+of a given backward program. MaxPool conventions such as choosing one
+winner or normalizing by the number of ties
+\citep{boustany} give other questions.
+
+Integer weights make every equality of backward sums exact. The
+sufficient direction of the storage test also works when each update
+is rounded, provided the implementation replays the same sequence
+of occurrences with the same step function. The necessary direction
+for observing just the two sums uses exact arithmetic.
+
+\subsection{Two compiler contracts}
+
+A \emph{direct layout} consists of a nonnegative capacity $K$ and an
+in-bounds map $\lambda:E\to\{0,\ldots,K-1\}$. A writer chooses
+$d\in\bits^K$, and each occurrence reads $b_e=d_{\lambda(e)}$. Both
+scatters read the same bit. The writer sees both arrays before the
+caller provides the incoming weights. A fixed layout can meet either
+of the following contracts.
+\begin{align}
+ \text{Gate preservation:}\quad &
+    \forall x,y\;\exists d\;\forall e\in E,\quad
+        d_{\lambda(e)}=\gate_e(x,y) . \label{eq:strict}\\
+ \text{Scatter preservation:}\quad &
+    \forall x,y\;\exists d\;\forall z,\quad
+        \obs(d\circ\lambda,z)=\obs(\gate(x,y),z) . \label{eq:weak}
+\end{align}
+The fixed map may depend on the entire address description, including
+extents. It cannot depend on $x,y$ or $z$. The writer need not save any
+particular occurrence's bit under \eqref{eq:weak}. For example, an
+alternative mask that moves one contribution along a row and cancels
+the change elsewhere might seem permissible. Section~\ref{sec:margins}
+will show why this relaxation saves no cells for the comparisons of
+interest.
+
+\section{Which comparisons are redundant?}
+\label{sec:contrast}
+
+Write $e\forces f$ if $\gate_e(x,y)=1$ implies $\gate_f(x,y)=1$ on every
+input. Two gates can share a slot under \eqref{eq:strict} precisely when
+each implies the other. Implication also describes which comparisons a
+compiler can omit once a predicate is known. We first give the exact
+arithmetic rule to identify the law that fails for rounded scores.
+
+\subsection{Exact max-plus scores}
+
+Let $s(u,v)=u+v$ over $\Z$. Fix the premise gate at $e$, selecting
+$(a,b)$ from $N=\scores_{o(e)}$. To decide implication, test each
+comparison $x_i+y_j\le x_u+y_v$ required by the target. The following
+table gives a complete procedure.
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Target indices & Necessary and sufficient condition for entailment\\
+\midrule
+$i=u,\ j=v$ & Always\\
+$i\ne u,\ j=v$ & $u=a$ and $(i,b)\in N$\\
+$i=u,\ j\ne v$ & $v=b$ and $(a,j)\in N$\\
+$i\ne u,\ j\ne v$ & $u=a,\ v=b$, and either $(i,j)\in N$\\
+ & or both $(i,b)\in N$ and $(a,j)\in N$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{proposition}[Exact comparison rule]
+The table decides each comparison. Every failed entailment has a
+counterexample using only zeros and ones.
+\label{prop:exact}
+\end{proposition}
+\begin{proof}
+For sufficiency cancel a common term, or add the two resulting
+one-sided comparisons in the last case. For necessity assume $i\ne u$.
+If $u\ne a$, lower only $x_u$ to zero against a background of ones
+and take all right inputs zero. The selection at $e$ still wins, but
+the target fails. Thus $u=a$. The symmetric argument gives $v=b$
+whenever $j\ne v$.
+
+In the left-only case, if $(i,b)$ is missing, raise just $x_i$ and
+$y_b$ to one over zeros. The selection scores one. Only the missing
+pair could exceed it, and $x_i>x_a$. The right-only case is symmetric.
+Finally suppose both coordinates differ and $(i,j)$ is missing. If
+$(i,b)$ is also missing, raise $x_i$, $y_b$ and $y_j$ to one over zeros.
+The selection scores one and every pair in $N$ scores at most one,
+yet $(i,j)$ scores two. The other missing corner is symmetric.
+\end{proof}
+
+The last row is the four-cycle phenomenon of
+Figure~\ref{fig:corner}. It also has a geometric explanation in terms
+of adjacency in edge polytopes (\S\ref{sec:prior}). A compiler can
+compare implication in both directions, or represent a gate by its row
+in the implication matrix of the active gates. Mutual implication gives
+identical rows by transitivity, and identical rows give mutual implication
+by reflexivity.
+
+\subsection{Two input patterns that expose the entire neighborhood}
+
+Given a pair $p=(a,b)$, mark addresses $a$ and $b$ in the respective
+inputs. A test chooses one common value for marked addresses on each
+side and one for all unmarked addresses on that side. The marks on
+different addresses can therefore induce only four distinct input
+combinations, however large the arrays.
+
+\begin{definition}[Contrast]
+The comparison admits \emph{contrast} if it realizes both tables below
+with possibly different choices of input values. Rows indicate whether
+the left address is marked and columns whether the right is marked.
+Here $\mathsf{lo}<\mathsf{hi}$ describes the order and ties within a
+table.
+\[
+\begin{array}{c|cc}
+  \text{Peak} & 0 & 1\\ \hline
+  0&\mathsf{lo}&\mathsf{lo}\\
+  1&\mathsf{lo}&\mathsf{hi}
+\end{array}
+\qquad\qquad
+\begin{array}{c|cc}
+  \text{Pit} & 0 & 1\\ \hline
+  0&\mathsf{hi}&\mathsf{hi}\\
+  1&\mathsf{hi}&\mathsf{lo}
+\end{array}
+\]
+Thus in a peak test only $p$ scores high. In a pit test only $p$ scores low.
+\end{definition}
+
+For a concrete instance, define $\rn(n)$ for signed integers by
+retaining 24 significant binary digits with nearest-even rounding.
+For $n\ne0$ round $|n|$ to a multiple of
+$2^{\max(0,\lfloor\log_2 |n|\rfloor-23)}$, choosing the even quotient
+at a midpoint, then restore the sign. Set $\rn(0)=0$.
+This model allows unbounded exponents. The following witnesses use
+exactly representable inputs and stay within normal binary32 range.
+Set $s(u,v)=\rn(u+v)$, and give the two marked addresses value $H+1$
+where $H=2^{23}$. Set the other addresses to $H$ for the peak test and
+$H+2$ for the pit test.
+\begin{center}
+\begin{tabular}{@{}lccc@{}}
+\toprule
+& Neither marked & One marked & Both marked\\
+\midrule
+Peak, exact & $2H$ & $2H+1$ & $2H+2$\\
+Peak, rounded & $2H$ & $2H$ & $2H+2$\\
+Pit, exact & $2H+4$ & $2H+3$ & $2H+2$\\
+Pit, rounded & $2H+4$ & $2H+4$ & $2H+2$\\
+\bottomrule
+\end{tabular}
+\end{center}
+The spacing is two. At the midpoints $2H+1$ and $2H+3$ the even
+quotient lies on opposite sides of the midpoint. This reversal enables
+both tests in spite of the shared operands.
+
+\begin{lemma}[Probe behavior]
+For every occurrence $e$, on the peak at $p$ the gate loses exactly when
+$p\in R_e$. On the pit at $p$ it loses exactly when $p_e=p$ and
+$R_e\ne\varnothing$.
+\label{lem:peak}
+\end{lemma}
+\begin{proof}
+At a peak, a selected low pair can lose only to the unique high pair.
+If the high pair is selected, every rival is low. At a pit the only
+possible loser is the low pair, and any distinct rival beats it.
+Duplicate occurrences of the same pair tie in both tests.
+\end{proof}
+
+\begin{theorem}[Complete implication test]
+For any comparison admitting contrast,
+\begin{equation}
+ e\forces f \quad\Longleftrightarrow\quad
+ R_f=\varnothing \quad\text{or}\quad
+ (p_e=p_f\ \land\ R_f\subseteq R_e).
+ \label{eq:imp}
+\end{equation}
+\label{thm:imp}
+\end{theorem}
+\begin{proof}
+The right-hand side suffices by inclusion of the required comparisons,
+using only reflexivity to discard comparisons of identical pairs.
+Conversely suppose $e\forces f$ and $f$ has a rival. The pit at $p_f$
+makes $f$ lose, so $e$ must lose. Lemma~\ref{lem:peak} forces $p_e=p_f$.
+For every $q\in R_f$, the peak at $q$ makes $f$ lose and therefore
+$e$ lose. It follows that $q\in R_e$.
+\end{proof}
+
+Define the key
+\begin{equation}
+ \key(e)=
+ \begin{cases}
+   \True & R_e=\varnothing,\\
+   (p_e,R_e) & \text{otherwise}.
+ \end{cases}
+ \label{eq:key}
+\end{equation}
+Mutual implication is exactly equality of keys. For comparators lacking
+contrast, identical keys still imply identical gates. The exact rule in
+Proposition~\ref{prop:exact} explains why the converse may fail.
+The rounded theorem is robust to enlarging the input domain, provided
+the comparison remains deterministic and reflexive and the witness
+tables survive. Restricting the inputs can invalidate necessity. An
+optimizer that knows all inputs are small enough for every sum to be
+exact can exploit the exact law instead.

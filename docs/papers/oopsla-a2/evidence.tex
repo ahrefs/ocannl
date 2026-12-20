@@ -1,0 +1,298 @@
+\section{Mechanization}
+\label{sec:lean}
+
+We formalized the semantic results in Lean 4.36.0 with the standard
+library. Table~\ref{tab:lean} identifies the main links between the
+paper and the proof files. There are three interfaces in the development.
+
+\begin{table}[t]
+\caption{Selected declarations in the proof supplement. Each row names
+a file in \code{Adjoint/} without its \code{.lean} suffix.}
+\label{tab:lean}
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+File & Declarations & Result\\
+\midrule
+\code{Storage} & \code{store\_iff}, \code{packed\_minimal} & Direct reads and packing\\
+\code{Tropical} & \code{covers\_iff}, \code{binary\_iff} & Proposition~\ref{prop:exact}\\
+\code{Incidence} & \code{entails\_iff}, \code{key\_iff} & Theorem~\ref{thm:imp}, Eq.~\eqref{eq:key}\\
+\code{IncidenceLayout} & \code{selection}, \code{replay} & Candidates and ordered folds\\
+\code{IncidenceCapacity} & \code{capacity\_eq}, \code{minimum} & Theorem~\ref{thm:min}\\
+\code{Margins} & \code{forced}, \code{scatter\_optimal} & Lemma~\ref{lem:force}, Theorem~\ref{thm:scatter}\\
+\code{ProbeBound} & \code{upper}, \code{lower} & Theorem~\ref{thm:length}\\
+\code{IncidenceBinary} & \code{checked\_iff} & Proposition~\ref{prop:binary}\\
+\code{IncidenceSharp} & \code{binary\_insufficient}, \code{two\_by\_three} & Theorem~\ref{thm:alphabet}\\
+\code{RoundedLayout} & \code{capacity\_eq} & Eq.~\eqref{eq:profile}\\
+\code{RoundedReplica} & \code{compact\_eq}, \code{compact\_pullbacks} & Replica writer, \S\ref{sec:cpu}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Occurrences and stores.}
+Lean uses a list of event identifiers and total functions for the three
+projections. Identifiers may repeat. One can always instantiate them by
+list positions, so two otherwise identical occurrences can still have
+distinct slots and distinct candidate bits. Bounds and agreement are
+required on active events only. The storage layer proves the collision
+criterion for a bit assignment and optimal packing from an arbitrary
+classification by keys. This allows the exact and rounded developments
+to share the argument about the number of cells.
+
+\paragraph{Gates and decision procedures.}
+The general rounded development packages a reflexive comparison and
+the witnesses for both contrast tables separately. The proof can
+instantiate the comparison with signed integer rounding and check the
+tables by evaluation on concrete integers. No reasoning principle about
+the host floating-point unit is needed. The stronger pointwise
+\code{monotone\_forced} result takes monotonicity as an explicit
+hypothesis. The proof of scatter optimality uses contrast directly.
+The executable reference capacity calculation represents finite sets by
+canonical lists. It proves that counting the neighborhoods gives exactly
+the size of the packed layout. The hash-table implementation in
+Figure~\ref{fig:algo} is separate.
+
+\paragraph{From bits to a writer.}
+For replicated outputs the proof also checks a concrete way to generate
+the bits. It requires a representative replica to exist and all replicas
+to read the same addresses at corresponding taps. Comparing the selected
+score with the representative's maximum then recovers the gate for each
+replica. The result is parametric in the linearly ordered score type.
+One checked instance has two rows, two columns, three taps and three
+replicas. A minimum of 12 cells serves 36 occurrences, including ties
+induced by a column offset of $2^{24}$.
+
+A clean build prints 77 axiom reports for selected declarations.
+The development proves properties of mathematical functions on the
+given projections. The extraction of events from compiler assignments,
+preservation of those events by lowering, generated arithmetic,
+parallel execution and the OCaml analyzer remain outside that proof.
+The integer rounding instance does not model exceptional IEEE values,
+exponent limits or compiler flags that change arithmetic.
+
+\section{Evaluation}
+\label{sec:eval}
+
+We ask two questions. Does the analysis identify both sharing opportunities
+and unsafe collisions in the maps a compiler actually generates? On a
+family where the optimal map has a simple indexing expression, how do
+three compiled implementations compare in storage and execution time?
+The first study uses host replay to check logical layouts. The second
+runs specialized compiled code for each alternative.
+
+\subsection{Recovering and classifying compiled occurrences}
+\label{sec:fixtures}
+
+Our testbed is an OCaml tensor compiler with reverse-mode differentiation
+and a CPU backend that generates C. Its general max-plus rule saves a
+mask over the iteration product. We use ten small unpadded fixtures
+chosen to exercise overlap, ties, repeated taps, affine indexing and
+changes of competitor. These are targeted tests of the semantic
+distinctions, with no sampling claim about their frequency in workloads.
+
+\paragraph{Recovering the maps.}
+The two backward assignments have the schematic form
+\[
+ L_{\ell(e)}\mathrel{+}=\operatorname{where}(d_{\lambda(e)},z_{o(e)},0),
+ \qquad
+ U_{r(e)}\mathrel{+}=\operatorname{where}(d_{\lambda(e)},z_{o(e)},0).
+\]
+Their iteration orders need not match. We check that both use the same
+mask tensor and that each product slot has exactly one reader per
+assignment. Joining the two readers by \emph{actual mask address} yields
+the paired input addresses, and both readers must name the same
+cotangent address. We separately enumerate the forward triples and check
+multiset equality with the recovered triples. A set comparison would
+hide a missing occurrence in the repeated-tap case.
+
+\begin{table}[t]
+\caption{Logical cells on ten compiled fixtures. Each expression gives
+the two summands before rounding, maximized over the taps. $n$ counts
+product cells, $m$ distinct input pairs, and $K^*$ inferred direct cells.
+The last column gives the selected address for host replay.}
+\label{tab:layouts}
+\centering
+\small
+\begin{tabular}{@{}llcrrrl@{}}
+\toprule
+Fixture & Summands & Output shape & $n$ & $m$ & $K^*$ & Address\\
+\midrule
+Overlap & $x_{o+k}+y_k$ & $2$ & 4 & 4 & 4 & product\\
+Overlap, ties & $x_{o+k}+y_k$ & $2$ & 4 & 4 & 4 & product\\
+Disjoint & $x_{2o+k}+y_k$ & $2$ & 4 & 4 & 4 & left\\
+Column offset & $x_{i,k}+y_j$ & $2\times3$ & 12 & 12 & 12 & product\\
+Tap offset & $x_{i,k}+y_{j,k}$ & $2\times3$ & 12 & 12 & 12 & product\\
+Anti-diagonals & $x_{i+j,k}+y_k$ & $3\times3$ & 18 & 10 & 10 & left\\
+Swapped & $x_k+y_{i+j,k}$ & $3\times3$ & 18 & 10 & 10 & right\\
+Repeated & $x_{i,u+v}+y_{j,u+v}$ & $2\times2$ & 16 & 12 & 12 & packed\\
+Outer sum & $x_i+y_j$ & $2\times2$ & 4 & 4 & 1 & constant\\
+Changing rivals & $x_{o+w}+y_j$ & $2\times2$ & 8 & 6 & 8 & product\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Independent checks.}
+For each fixture we execute the product implementation and check both
+backward arrays against explicit expected results. We independently
+recompute the gates from the triples on the host, rounding each sum to
+binary32, and compare with every executed mask cell. For inference we
+use only the triples. Among a constant address, the left address, the
+right address and the product address, we take the first that is safe
+and has capacity $K^*$. If none qualifies we use the packed class map.
+We write one recomputed bit per occupied slot, read out all the gates,
+and repeat both scatters on the host. Every bit and both arrays agreed.
+A second check forms the signatures on all $2m$ rounded probes using
+per-output maxima. Signature equality coincided with inferred slot
+equality for every pair of occurrences in every fixture.
+
+\paragraph{Where the minimum changes.}
+Table~\ref{tab:layouts} uses zero-based indices and two values per tap
+index $k,u,v,w$. The outer sum has no tap. Four fixtures admit fewer
+cells than the product. The two anti-diagonal layouts directly realize
+the bound of Figure~\ref{fig:diag}. The repeated case has four taps
+per output, but $(u,v)=(0,1)$ and $(1,0)$ have identical addresses.
+Both win at output $(0,0)$, so the backward rule must still add its
+weight twice. Here neither input alone identifies the selected pair.
+The packed map saves four cells before charging for the map itself.
+The outer sum makes every occurrence a winner. It requires one direct
+cell even though an implementation allowed to emit a literal can use zero.
+
+Two simpler criteria illustrate what the analysis contributes. Erasing
+only iteration axes unused by both addresses removes no dimension in
+these ten expressions. Every axis occurs in at least one address.
+Grouping occurrences just by the selected pair instead would give $m$
+slots. That rule misses the constant case and makes an unsafe prediction
+in the last row. Grouping by neighborhood and selected pair, with a
+special case for singletons, matches $K^*$ throughout. This last
+agreement is guaranteed by the theorem. The experiments check how the
+criterion transfers to extracted projections.
+
+The first two rows use the same projections and zero right inputs.
+For $x=[7,7,7]$, storing at the left address happens to recover every
+gate. For $x=[3,2,1]$ it fails as in \S\ref{sec:intro}. The disjoint
+version eliminates the collision. For the first five rows we also
+checked the exact rule of Proposition~\ref{prop:exact} against exhaustive
+binary inputs. The column offset gives a particularly large discrepancy.
+Exact addition admits four cells, one per $(i,k)$, where rounded addition
+requires twelve. The tap-dependent offset requires twelve under both
+rules.
+
+\paragraph{Why counting pairs fails.}
+For changing rivals, take $x=[2,1,0]$, $y=[0,2^{24}]$. The pair
+$(1,0)$ loses at output $(0,0)$ and wins at $(1,0)$. The observed
+difference already rules out using just the two operand addresses as a
+key. The general theorem rules out \emph{every} map to fewer than eight
+direct cells. To test the scatter argument independently we enumerate all
+$2^8$ masks on each of the twelve probes. For each mask we record both
+backward arrays under each of the four unit cotangents. On all twelve
+probes only the true mask matches every observation. The right arrays
+alone can miss a wrong mask.
+
+Even keeping both arrays can be insufficient with a single all-ones
+cotangent. In the displayed input, move the contribution of pair $(1,0)$
+from the second window to the first by swapping its two bits. It still
+contributes once to each operand address. With all weights one, both
+arrays are unchanged. A unit weight at the second window exposes the
+difference. This is why we quantify over incoming weights in
+\eqref{eq:weak}.
+
+\subsection{Compiled storage and recomputation across replicas}
+\label{sec:cpu}
+
+We evaluate
+\[
+ F_{ijr}=\max_{0\le k<32}\rn(x_{i,k}+y_j),
+ \qquad 0\le i<64,\quad 0\le j<32,\quad 0\le r<\rho,
+ \qquad \rho\in\{1,4,16\}.
+\]
+Each neighborhood is repeated $\rho$ times. Distinct $(i,j)$ give
+distinct neighborhoods of size 32. By~\eqref{eq:min} the minimum
+is $64\cdot32\cdot32=65{,}536$ direct cells at every size, for arbitrary
+inputs. The particular timed values exercise both ties and strict wins.
+Row $i$ has a single one at $k=i\bmod 32$ and zeros elsewhere.
+Offsets alternate between zero and $2^{24}$. Thus even columns select
+one tap, odd columns all 32. Incoming weights cycle through 1, 2, 3
+in row-major order.
+
+\paragraph{Implementations.}
+P materializes the compiler's product mask indexed by $(i,j,r,k)$.
+Q independently repeats the same implementation to measure run-to-run
+variation. C forms sums once per $(i,j,k)$ and materializes the test
+against $F_{ij0}$. Its two scatters read this shared mask while iterating
+over all replicas with their respective weights. R uses C's expressions
+but forces the final comparison to be inlined at use sites. R can still
+keep other intermediates. Each implementation materializes the forward
+result and both backward arrays. A saved Boolean in this experiment is
+represented by a four-byte single-precision cell.
+
+\paragraph{Protocol.}
+We ran two reserved CPU measurement windows on the same AMD Ryzen AI
+Max+ 395 machine with 32 logical CPUs, Linux, OCaml 5.5.1 and Dune 3.24.2.
+Each window used eight orders per size, each running all four tags in
+fresh processes, for 96 processes per window. The orders were
+\code{PCRQ}, \code{QRCP}, \code{CRQP}, \code{PQRC}, \code{RQPC},
+\code{CPQR}, \code{QPCR} and \code{RCPQ}. Each process compiled its
+program, executed and checked an initial update, warmed up for eight
+updates and timed 41 individual synchronized updates. Each update
+includes forward and backward execution. Compilation and host validation
+are outside the timed region. We report the median and range of eight
+process medians per size and tag.
+
+Both before warmup and after timing, an oracle checks the two arrays by
+summing replica weights and applying the known tap multiplicities.
+All partial sums are nonnegative integers within the consecutive
+binary32 integer range. Both runs checked compiler placement, and the
+second also queried the runtime for the presence or absence of the
+actual mask buffer before and after timing. All checks passed.
+The pool measurement is the allocator high-water count, reset after
+warmup including allocations still live. It excludes host arrays,
+compiled code and storage outside the pool.
+
+\begin{table}[t]
+\caption{Compiled CPU results. Memory columns are bytes, identical in
+both windows. Times are microseconds per synchronized update, reported
+as the median [minimum, maximum] of eight process medians. P and Q are runs of the same product code.}
+\label{tab:cpu}
+\centering
+\small
+\begin{tabular}{@{}rcrrrlrl@{}}
+\toprule
+&&&&\multicolumn{2}{c}{First window}&\multicolumn{2}{c}{Buffer-checked window}\\
+\cmidrule(lr){5-6}\cmidrule(l){7-8}
+$\rho$ & Tag & Mask & Peak pool & Median & Range & Median & Range\\
+\midrule
+1 & P & 262,144 & 303,392 & 63.5 & [60.1, 70.0] & 59.8 & [59.0, 68.7]\\
+  & Q & 262,144 & 303,392 & 63.1 & [59.5, 67.0] & 59.7 & [59.4, 61.0]\\
+  & C & 262,144 & 303,392 & 44.2 & [42.9, 44.8] & 43.4 & [42.9, 44.2]\\
+  & R & 0 & 33,056 & 30.4 & [29.9, 35.9] & 30.1 & [29.4, 31.1]\\
+\midrule
+4 & P & 1,048,576 & 1,163,552 & 215.1 & [195.5, 235.4] & 197.6 & [195.1, 199.3]\\
+  & Q & 1,048,576 & 1,163,552 & 215.7 & [196.0, 235.6] & 197.9 & [195.9, 200.3]\\
+  & C & 262,144 & 377,120 & 78.5 & [77.7, 80.6] & 78.5 & [76.4, 78.6]\\
+  & R & 0 & 114,976 & 65.9 & [64.0, 70.0] & 65.7 & [64.0, 66.1]\\
+\midrule
+16 & P & 4,194,304 & 4,604,192 & 718.0 & [710.8, 746.3] & 730.5 & [707.0, 748.6]\\
+   & Q & 4,194,304 & 4,604,192 & 724.8 & [713.0, 788.2] & 736.7 & [718.9, 788.6]\\
+   & C & 262,144 & 672,032 & 222.3 & [213.0, 223.5] & 219.7 & [210.8, 222.7]\\
+   & R & 0 & 409,888 & 198.7 & [194.4, 200.8] & 200.3 & [194.4, 200.9]\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Interpretation.}
+At sixteen replicas C removes $15/16$ of the saved mask and reduces
+the measured pool peak from 4,604,192 to 672,032 bytes
+(Table~\ref{tab:cpu}). R removes the remaining 262,144 bytes at that
+size. It also has the lowest median time at every size in both windows.
+Thus this family gives a concrete reason to consider crossing the
+direct-read boundary, even when the optimal direct map costs no lookup.
+
+The one-replica control cautions against attributing the timing
+differences to saved mask bytes. P and C then have the same mask size
+and pool peak, yet C is faster. C specializes sum construction and
+avoids general validity handling for this unpadded family. At four
+replicas even the two windows for P differ appreciably. The experiment
+compares complete implementations on one CPU. It establishes neither a
+general threshold for choosing a route nor the performance of a
+compiler running the general analysis. We have no GPU measurements.

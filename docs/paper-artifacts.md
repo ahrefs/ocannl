@@ -39,3 +39,7 @@ Any such paper needs working examples on OCANNL's mature frontend, all delivered
 - Consistent, documented API surface
 
 The deep semantic groundwork (the two-sorted ground algebra, the rank-fact graph and rank-cycle check, ≈-semantics for row equality) now lives in the formal core technical report and its appendix.
+
+## Storage in the backward pass
+
+The [OOPSLA 2027 working draft](papers/oopsla-a2/README.md) takes the iteration maps as input. It asks which winning predicates can share a stored Boolean under rounded arithmetic. The proof guide and measurement summaries distinguish the logical minimum from memory use in the compiled experiments.

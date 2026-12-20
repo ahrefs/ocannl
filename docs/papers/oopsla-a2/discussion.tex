@@ -1,0 +1,176 @@
+\section{Related work}
+\label{sec:prior}
+
+\paragraph{Computing one value for equal contributing sets.}
+\citet[Examples 4.3--4.4]{liu1997} identify equal sets of array
+references in aggregate computations and use canonical subscripts for
+auxiliary storage. They even derive a subscript of the form $i+k$.
+Our anti-diagonal example uses that same idea. Reuse along directions
+in which affine accesses are unchanged also plays a role in simplifying
+reductions \citep{rajopadhye}. These arguments supply good reasons to
+share. The question in Theorem~\ref{thm:imp} is when \emph{all} valid
+sharing of a selected term's winning predicate can be discovered this
+way. The selected pair must first be distinguished from its competitors.
+Even then the converse fails for exact sums. Contrast is a sufficient
+semantic condition for the converse.
+
+StructTensor \citep{structtensor} and DASTAC \citep{dastac} use unique
+sets and redundancy maps to represent structure and compile compressed
+computations. A class representative and the map from occurrences to
+representatives fit this design. Our contribution at this interface is
+a decision procedure for a specific kind of intermediate. These systems
+address further challenges in structure propagation and physical code
+generation. A second source of savings comes from reusing storage across
+lifetimes. For example, lattice-based memory allocation
+\citep{darte} constructs storage mappings subject to conflict
+constraints. Our logical problem allows equal values to share even
+when simultaneously live. A physical allocator must still handle
+lifetimes and interference.
+
+\paragraph{Winning an exact maximum.}
+For each pair $(i,j)$ form the point $e_i+f_j$ in the direct sum of
+two coordinate spaces, using a distinct basis vector for each address.
+The convex hull of the points in one neighborhood is the edge polytope
+of its bipartite graph. Exact scores are evaluations of the linear
+objective $(x,y)$ at these points. The objectives for which a given
+point wins form its closed normal cone. Testing the incident edges
+suffices, since their directions generate the tangent cone there.
+
+The adjacency result of \citet[Lemma~1.4]{ohsugi} gives a close
+geometric precedent for Proposition~\ref{prop:exact}. In a simple
+bipartite graph, incident graph edges give adjacent polytope vertices.
+Disjoint graph edges do so unless they lie opposite each other on a
+four-cycle. Add a proposed rival to the neighborhood. If that rival
+and the selection are opposite corners of a four-cycle, their comparison
+is redundant. The elementary proof also handles implication between
+different selections and provides binary counterexamples. Using binary
+assignments to separate multilinear max-plus expressions has precedent
+in tropical circuit complexity \citep{jukna}. Equality of \emph{values}
+is a different observable here. In Figure~\ref{fig:corner} set both
+selected inputs to zero and the others to one. The exact maxima are one
+and two, even though the two selected predicates coincide universally.
+
+\paragraph{Observations and test design.}
+In discrete tomography a binary matrix is uniquely determined by its
+two margins exactly when an additive threshold separates its entries
+\citep[Theorem~1.6]{tomography}. \citet{kuba} treats prescribed
+entries via switching chains. Our Lemma~\ref{lem:force} uses the
+sufficient direction of the additive argument with one term per
+occurrence, so holes and repeated edges are harmless. The connection to
+layout optimality is that a family of inputs complete for predicate
+equivalence also produces masks uniquely determined by their margins.
+It suffices to prove uniqueness on that family.
+
+For a fixed selection, a probe reports a loss precisely if its set of
+strictly better pairs intersects the rival set. This is the Boolean
+observation used in nonadaptive group testing \citep{aldridge}.
+The obstacle to applying arbitrary separating tests is that the scores
+share operands. Nearest-even rounding, with its familiar behavior at
+successive midpoints \citep{goldberg}, makes the required tests
+realizable. In compiler validation, TASO \citep{taso} uses fingerprints
+and randomized testing to filter graph substitutions. Here the finite
+signatures are complete within a restricted semantic class, including
+the distinction between equality and implication.
+
+\paragraph{Differentiation, masks and rematerialization.}
+Tensor indicator expressions \citep{bernstein} and the transposition
+of reads to accumulations in Dex \citep{dex} provide context for
+\eqref{eq:scatter}. Tropical tensor network methods already use
+differentiation and checkpointing \citep{spin}. In particular,
+\citet[Appendix~C]{generic} propagate Boolean support information
+to recover optimal configurations. A support bit recording whether an
+input participates in \emph{any} optimum need not identify which
+incoming weights reach it. The opening example requires the latter
+information. Further, numerical ties can change the backward result,
+and the choice of MaxPool tie convention matters \citep{boustany}.
+
+Checkmate \citep{checkmate} optimizes tensor rematerialization. MONeT
+\citep{monet} jointly considers checkpointing and operator implementations,
+including an eight-bit MaxPool index per output. One index is useful
+under a single-winner convention. With ties credited in full, an
+implementation must recover all winning occurrences. Our direct cells
+provide one option. A schedule optimizer could also consider decoded
+sets or the recomputation route of \S\ref{sec:cpu}.
+
+\section{Scope and implications}
+\label{sec:scope}
+
+\paragraph{What does one read buy?}
+The cost of a constant gate in~\eqref{eq:min} follows from requiring a
+literal load at every occurrence. Consider a slightly richer interface
+for gate preservation. Each event may return a constant or apply its
+own fixed unary Boolean function to one loaded bit. Under contrast the minimum then
+drops exactly the singleton term in~\eqref{eq:min}. Indeed, a nonconstant
+gate requires either identity or negation. If two different nonconstant
+gates shared a slot, their decoders would have to differ, making the
+gates complementary on all inputs. Uniform operands make all gates
+true, ruling this out. Conversely, a literal supplies every constant
+gate and the remaining classes use the original layout. This deduction
+is on paper. It helps delimit the model without placing a lower bound on
+general encodings.
+
+For example, allowing a decoder to read many bits changes the relevant
+count. Suppose a single output has $k$ distinct taps with independent
+left values and the same right address. Every nonempty subset can win
+by giving that subset higher values, so there are $2^k-1$ possible
+masks. At the other extreme, several outputs comparing subsets of the
+same pairs are constrained by one common ordering with ties. An encoding
+of that order could serve all outputs. Determining a useful decoding
+cost and integrating it with recomputation are open design questions.
+
+\paragraph{Which inputs can vary?}
+The universal tests rely on the ability to vary the two operands
+independently. For example, if $y$ aliases $x$ and addition is
+commutative, reversed pairs $(a,b)$ and $(b,a)$ always tie. Treating
+the arrays as independent can overestimate storage. Fixed zeros,
+bounded ranges and correlations established by upstream computations
+can have similar effects. Equality of keys is still sufficient under
+these restrictions. Conversely, an implementation exposing unordered
+comparisons, inconsistent rounding between passes or data-dependent
+validity needs a new semantic argument.
+
+\paragraph{What remains for a compiler?}
+Our input already specifies the three iteration maps. Recovering them
+from source-level shape declarations is a separate frontend problem.
+For static but large maps, an attractive next step is to derive
+neighborhood equality symbolically, avoiding the enumeration in
+Figure~\ref{fig:algo}. If a candidate map passes, the compiler must still
+schedule representative writes, choose a representation, and compare
+address and synchronization costs with the cost of repeating comparisons.
+The CPU experiment shows why minimizing the number of logical cells
+alone cannot choose among these implementations.
+
+\section{Conclusion}
+
+The exact and rounded analyses disagree about whether a fourth
+competitor matters. That disagreement leads to a complete sharing rule.
+Rounding lets us put any chosen pair above a tie among all other
+pairs, or below such a tie on a second input. These probes make both
+the rivals and the selection observable whenever the gate is
+nonconstant. The same inputs force the gates even through
+the two accumulated backward arrays. Consequently a compiler can read
+the minimum direct mask size from the projections alone and use this
+minimum to evaluate simple storage candidates before choosing whether
+to save a mask at all.
+
+\section*{Use of Generative AI}
+OpenAI Codex generated this manuscript draft, including the mathematical
+exposition, pseudocode, tables, diagrams and bibliography. It assisted
+with the literature search and comparison to prior work, the development
+of definitions and proofs in Lean, and the implementation of test
+fixtures, reference checks and benchmark variants. For the CPU study, it assisted in setting up the interleaved process
+orders and repeated product control, running the benchmarks, and
+preparing a script to check the design and recompute timing and memory
+summaries from the recorded process measurements. It also
+assisted with packaging the proofs and data for anonymous review and
+checking the package build. The timings in Table~\ref{tab:cpu} come from
+executions of the compiled programs.
+
+\section*{Data-Availability Statement}
+The anonymous supplement contains the Lean project, including the
+proofs and checked examples in \code{Adjoint/}, and two sets of
+process summaries with a Python analysis script in \code{data/}.
+These materials support proof checking and reanalysis of
+Table~\ref{tab:cpu}. They exclude the compiler, the executable fixture
+and benchmark harnesses, and individual update timings. The decision
+on submission to formal artifact evaluation is pending.
