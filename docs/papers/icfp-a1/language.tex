@@ -42,8 +42,8 @@ stay a singleton.
 
 A \emph{marked row} $p=L\gap R$ consists of two patterns. Juxtaposition
 concatenates words. We write brackets for lists and use $\gap[3,5]$
-when the left pattern is empty. Three operations forget successively
-different information:
+when the left pattern is empty. A marker can be expanded into $g$ inserted axes, erased,
+or forgotten along with the distinction between kinds of singleton.
 \begin{align*}
  \expd_g(p)&=L\,\topax^g R, &
  \fl(p)&=LR, &
@@ -151,10 +151,12 @@ restricted in each application to its physical domain. This convention
 lets us compare two expressions of different shapes by restricting
 the same functions. No out-of-bounds value contributes.
 
-More generally a use can fold a step $S\times(\text{address pair})\to S$
-over its ordered pairs, beginning with a designated state. The
-numerical theorem allows a separate weight array for each use. The
-metadata observations of the next section instead use a common
-arbitrary step and initial state, starting afresh for each use.
-They can inspect the address stream, including its order, without
-observing the representation of a binding.
+More generally a use can fold a step $S\times\mathbb N^*\to S$
+over its ordered pairs, beginning with a designated state. At each
+visit the step receives the state and the list $v\cat u$ of consumer
+coordinates followed by operand coordinates. At a particular use
+the split point $n$ is known. The numerical theorem allows a separate
+weight array for each use. The metadata observations of the next
+section use a common arbitrary step and initial state, starting afresh
+for each use. They can inspect the coordinate stream, including its
+order, without observing the representation of a binding.

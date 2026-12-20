@@ -66,6 +66,22 @@ the same scalar. Yet $[2,1]$ fits only the first. At zero excess rank
 the two candidate sources coincide regardless of width, explaining
 the strict length requirement in Corollary~\ref{cor:cross}.
 
+Allowing the consumer to vary brings us back to the closed signature.
+In this case a client can tell failure from the integer zero even when
+every entry in both arrays is zero.
+
+\begin{corollary}[Scalar observations over all consumers]
+If we return $\fail$ for a rejected use and the scalar otherwise,
+two rows agree for all consumers and all data exactly when they
+pass the mutual tests of Equation~\eqref{eq:tests}.
+\end{corollary}
+\begin{proof}
+Taking both arrays to be zero recovers acceptance for every consumer.
+Conversely the tests force the same acceptance and ordered address
+pairs by Lemma~\ref{lem:single}, hence the same sum for every pair
+of arrays.
+\end{proof}
+
 \subsection{Testing all displacements simultaneously}
 
 A generic method for distinguishing possible sources gives each
@@ -83,7 +99,7 @@ For a reference operand of rank $m$ at a consumer of rank $n$, let
 $g=n-m$. Each varying operand coordinate $j$ can only copy $j$ or
 $j+g$. If $g>0$ the graph joining these alternatives consists of paths,
 one for each residue modulo $g$. We color alternating vertices along
-each path. Define two valid consumer addresses $v^0,v^1$ by
+each path, as in Figure~\ref{fig:stripe}. Define two valid consumer addresses $v^0,v^1$ by
 \[
  v^b_i=
  \begin{cases}
@@ -104,7 +120,7 @@ does not require a new choice of input.
 \begin{tikzpicture}[x=0.82cm,y=0.74cm]
 \foreach \x in {0,...,7}{
   \pgfmathtruncatemacro{\colbit}{mod(floor(\x/2),2)}
-  \node at (\x,0.67) {\small $\x$};
+  \node at (\x,0.97) {\small $\x$};
   \ifnum\colbit=1
     \node[draw,circle,inner sep=2.2pt,fill=black,text=white] at (\x,0) {$1$};
   \else
@@ -115,9 +131,9 @@ does not require a new choice of input.
   \draw[thick] (\x,-0.30) to[bend right=30] (\x+2,-0.30);
 }
 \foreach \x in {1,3,5} {
-  \draw[thick,dashed] (\x,-0.30) to[bend right=30] (\x+2,-0.30);
+  \draw[thick,dashed] (\x,0.30) to[bend left=30] (\x+2,0.30);
 }
-\node[anchor=east] at (-0.55,0.67) {axis};
+\node[anchor=east] at (-0.55,0.97) {axis};
 \node[anchor=east] at (-0.55,0) {$v^0$};
 \end{tikzpicture}
 \caption{Alternating bits at excess rank two with every consumer width

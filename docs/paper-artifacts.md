@@ -1,6 +1,10 @@
 # Paper artifacts
 
-**No conference submission is scheduled.** The OCaml Workshop / FProPer submission was not accepted, and IFL 2026 was considered and decided against as a poor fit. The written material below is therefore maintained for its own sake — as the project's technical account, and as the starting point should a venue be chosen later. Only the formal core technical report and the constraint-generation notes are live work; the rest is archival.
+The [ICFP 2027 working draft](papers/icfp-a1/README.md) asks when a later contraction can distinguish two identity views. The author notes include build instructions, a guide to the Lean results and a recipe for the review supplement. This is a draft, with no submission implied.
+
+## Background on shape inference
+
+The technical report and constraint-generation notes remain live. The earlier workshop submission was not accepted, and IFL 2026 was considered and ruled out. The workshop article and original outline are retained for historical context.
 
 The paper-facing material, first assembled for the v0.7/v0.8 workshop submission:
 
@@ -9,7 +13,7 @@ The paper-facing material, first assembled for the v0.7/v0.8 workshop submission
 - Formal core technical report: [rendered PDF](https://ahrefs.github.io/ocannl/docs/pdfs/ocannl-formal-core-technical-report.pdf), LaTeX source in [docs/](ocannl-formal-core-technical-report.latex) — live, still developing.
 - Shape constraint generation notes: [docs/shape-constraint-generation.md](shape-constraint-generation.md) — live.
 
-The intended shape of a paper, should one be written, is recorded below.
+The original proposal covered a wider range of language features.
 
 ### Proposed Title
 *"Generalized Einsum with Row Variables: Shape Inference for Deep Learning in OCaml"*

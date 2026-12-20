@@ -117,7 +117,7 @@ It then issues a list of uses. References can name any available
 binding by position, counting from the most recent. An invalid
 reference, failed view or failed fit gives $\fail$. Otherwise the
 observation is the list of results obtained by folding over the
-ordered address pairs of each use. Write $E\simeq_\sigma F$ if
+ordered coordinate lists of each use. Write $E\simeq_\sigma F$ if
 these observations agree for every client, state type, step and
 initial state.
 \end{definition}
@@ -159,9 +159,8 @@ exactly for equal signatures, by Lemma~\ref{lem:single}.
 
 \paragraph{Boundary of the theorem.}
 The client observes shape metadata through its uses. It cannot
-distinguish two equal-shaped arrays by reading their stored numbers
-independently of those uses, or ask about aliasing between exported
-variables. Replacing their \emph{data} would require a separate
+read the stored values of a binding or ask about aliasing between
+exported variables. Replacing their \emph{data} would require a separate
 justification. Furthermore, the theorem freezes the width assignment.
 An input $[\alpha]$ with no uses might close to the same row as $[1]$.
 Adding a use at $[2]$ \emph{before} closing can set $\alpha=2$ but

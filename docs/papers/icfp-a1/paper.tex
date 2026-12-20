@@ -24,11 +24,9 @@
 \newcommand{\cat}{\mathbin{+\!\!+}}
 \newcommand{\pin}{\mathsf{pin}}
 \newcommand{\lab}{\mathsf{loop}}
-\newcommand{\mapstoat}[1]{\mathrel{\xrightarrow{#1}}}
-\newcommand{\lean}[1]{\texttt{#1}}
 \begin{document}
 
-\title[When Does an Identity Change a Contraction?]{When Does an Identity Change a Contraction?\\Observable Alignment in Array Programs}
+\title[When Does an Identity Change a Contraction?]{When Does an Identity Change a Contraction?\texorpdfstring{\\}{ }Observable Alignment in Array Programs}
 \author{Anonymous Author(s)}
 \begin{abstract}
 Two expressions that return the same array can select different loops in a
@@ -38,7 +36,7 @@ compiler erase? We give two answers for a first-order array language with
 shared symbolic widths, identity views and one variadic gap per row.
 Before the consumer is known, a pair of finite patterns characterizes
 exactly when two closed rows are interchangeable, even through further
-views. At most eight literal shape queries decide this equivalence.
+views. At most eight literal shape queries per row decide this equivalence.
 Once a consumer accepts both rows, a different criterion governs equality
 of scalar results. For operands of the same physical shape, one pair of
 one-hot arrays suffices to test agreement on all data. Two tests suffice

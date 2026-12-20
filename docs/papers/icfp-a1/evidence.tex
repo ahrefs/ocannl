@@ -179,9 +179,14 @@ check that map against every placement of the same physical operand.
 The link between these two criteria is the act of elaboration.
 Solving widths globally and reconstructing labels locally keeps
 each use faithful to the declaration that supplied its operand.
+A practical consequence is that a compiler can share a buffer between
+identity views even when it must distinguish them when caching a plan.
 
 \section{AI Use}
 
-OpenAI Codex generated this manuscript draft. AI assistance also
-contributed to developing Lean proofs, writing tests, searching the
-literature and comparing the results to prior work.
+OpenAI Codex generated this manuscript draft, including the diagrams
+and mathematical exposition. It assisted with developing the Lean
+proofs and examples, writing implementation tests, and preparing the
+anonymous proof supplement. It ran the Lean build and the OCaml test
+harness to check examples. Codex also searched the literature, compared
+the results with prior work and prepared the bibliography.

@@ -6,7 +6,7 @@ beg the question. Assuming a solution of the local projection equations
 would leave open whether global closing gives enough information to
 construct one. Testing the loop generator against an interpreter that
 takes the same inferred labels would leave open whether the labels
-came from the right declaration. We compare two paths that separate
+came from the right declaration. Figure~\ref{fig:paths} compares two paths that separate
 both choices.
 
 \begin{figure}[t]
@@ -16,7 +16,7 @@ both choices.
 \textbf{Reference at a given substitution} & \textbf{Elaborator}\\
 \midrule
 Instantiate widths in the source. &
-Propagate symbolic marked rows by clamping.\\[3pt]
+Clamp the markers of symbolic rows.\\[3pt]
 Strip names from each end and splice the captured flanks. &
 Expand rows at uses and solve all shared width equations.\\[3pt]
 Check fit against a literal consumer. &
@@ -151,8 +151,8 @@ of value equivalence across different admissible shapes.
 \subsection{Reconstructing local plans}
 
 A plan for $(p,c)$ starts with a fresh label $\lab(i)$ for each consumer
-axis $i$, of extent $c_i$. Follow that list by one descriptor per
-physical operand axis $j$:
+axis $i$, of extent $c_i$. Append the following descriptor for each
+physical operand axis $j$.
 \[
  A_j =
  \begin{cases}
@@ -236,8 +236,8 @@ group. Concatenating in the original group order gives list equality.
 For a successful use, starting from the empty environment, the generator
 emits $\tr(p,c)$ in order, splitting each tuple at $|c|$. Every emitted
 coordinate is in bounds. Streaming a fold over the generator gives
-the same state as folding over $\tr(p,c)$ for every step and initial
-state.
+the same state as folding over the concatenated addresses in $\tr(p,c)$
+for every step and initial state.
 \end{theorem}
 \begin{proof}
 By Lemma~\ref{lem:local} the independent descriptor ranges are exactly
