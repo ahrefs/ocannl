@@ -269,4 +269,137 @@ theorem replay_iff [DecidableEq A] (s : Layout A D R) (i : Nat) (g : Val A D R) 
 
 #print axioms replay_iff
 
+/-! ## A shared identity and two incompatible consumers -/
+
+namespace Example
+
+/-- Two exact bases suffice to exhibit the basis check. -/
+abbrev Atom := Nat × Bool
+
+def d (n : Nat) : Option Atom := some (n, false)
+
+def literal (xs : Caps.Word Atom) : Term Atom Empty Unit :=
+  ⟨[], none, xs.map Sum.inr⟩
+
+/-- 0 is x, 1 is y, 2 and 3 are the weights W and V. The two
+composition results 4 and 5 have output [2]. Only y.O is unknown. -/
+def graph : Layout Atom Empty Unit
+  | 0, .output => literal [d 3, d 5]
+  | 1, .output => .var ()
+  | 2, .input => literal [d 3, d 9, d 5]
+  | 3, .input => literal [d 9, d 3, d 5]
+  | _, .output => literal [d 2]
+  | _, _ => literal []
+
+def whole : Slot
+  | .output => ⟨[], some 0, []⟩
+  | .batch => ⟨[], some 1, []⟩
+  | .input => ⟨[], some 2, []⟩
+
+def identity := Op.spec 1 whole [(0, whole)]
+def first := Op.compose 4 2 1
+def second := Op.compose 5 3 1
+
+def chosen (u : Row Atom) : Val Atom Empty Unit := ⟨Empty.elim, fun _ => u⟩
+
+def middle : Row Atom := ⟨[d 3], [d 5]⟩
+def left : Row Atom := ⟨[], [d 3, d 5]⟩
+
+def witness (_ : Nat) : Labels Atom :=
+  ⟨fun _ => none, fun x => if x = 0 then left else ⟨[], []⟩⟩
+
+/-- The very same label dictionary works for both placements. Flattening
+the source and result of the identity does not force a split of y. -/
+theorem placements :
+    Decision.replay (pack (chosen middle) witness) (generate graph 0 [identity, first]) = true ∧
+    Decision.replay (pack (chosen left) witness) (generate graph 0 [identity, first]) = false ∧
+    Decision.replay (pack (chosen left) witness) (generate graph 0 [identity, second]) = true := by
+  decide
+
+/-- Even though the two uses work separately, no choice of local
+label dictionaries or common marked shape satisfies the combined graph. -/
+theorem incompatible :
+    ¬ ∃ h, Models h (generate graph 0 [identity, first, second]) := by
+  rintro ⟨h, ok⟩
+  have src := sound graph 0 h _ ok
+  let g : Val Atom Empty Unit := external.pull h
+  obtain ⟨ℓ, share⟩ := src identity (by simp)
+  obtain ⟨_, use₁⟩ := src first (by simp)
+  obtain ⟨_, use₂⟩ := src second (by simp)
+  have same : (g.row ()).flat = [d 3, d 5] := by
+    have e := (share.1 output).trans (share.2 (0, whole) (by simp) output)
+    simpa [read, graph, literal, Term.eval, Row.flat, Val.axis, Sum.elim, Term.var] using e
+  have a : Caps.fits [d 3, d 9, d 5] (g.row ()).left (g.row ()).right := by
+    simpa [read, graph, literal, Row.flat, Val.axis, Sum.elim, Term.eval, Term.var]
+      using (accepts_iff ..).mp use₁.1
+  have b : Caps.fits [d 9, d 3, d 5] (g.row ()).left (g.row ()).right := by
+    simpa [read, graph, literal, Row.flat, Val.axis, Sum.elim, Term.eval, Term.var]
+      using (accepts_iff ..).mp use₂.1
+  generalize g.row () = u at same a b
+  obtain ⟨l, r⟩ := u
+  cases l
+  · simp [Row.flat] at same
+    simp [same, Caps.fits, Caps.checks, d] at a
+  · simp [Row.flat] at same
+    simp [Caps.fits_iff, Caps.checks, same.1, d] at b
+
+/-- In the "i,..r..,j" variant, matching fixes i and j while
+the row label is empty. Choosing the output marker between i and j
+is consistent with both the inherited policy and the consumer. -/
+def between : Slot
+  | .output => ⟨[0], some 0, [1]⟩
+  | k => whole k
+
+def named (_ : Nat) : Labels Atom :=
+  ⟨fun k => if k = 0 then d 3 else d 5, fun _ => ⟨[], []⟩⟩
+
+theorem namedIdentity :
+    Decision.replay (pack (chosen middle) named)
+      (generate graph 0 [.spec 1 between [(0, between)], first]) = true := by
+  decide
+
+def singles : Layout Atom Empty Unit
+  | 0, .output => .var ()
+  | 1, .output => literal [d 2]
+  | _, _ => literal []
+
+def pointTest (a : Option Atom) :=
+  Decision.replay (pack (chosen ⟨[], [a]⟩) witness) (generate singles 0 [.point 1 [0]])
+
+/-- The rank budget is one on both sides in all four calls. -/
+theorem exactSingleton :
+    pointTest none = true ∧ pointTest (d 1) = false ∧
+    pointTest (d 2) = true ∧ pointTest (some (2, true)) = false := by
+  decide
+
+/-- The second identity repeats the spelling of every local label
+but uses the word [2] instead of [3,5]. -/
+theorem disjointScopes :
+    let ops := [identity, Op.spec 5 whole [(4, whole)]]
+    let localLabels : Labels Atom :=
+      ⟨fun _ => none, fun x => if x = 0 then ⟨[], [d 2]⟩ else ⟨[], []⟩⟩
+    let separate := fun i => if i = 0 then witness i else localLabels
+    Decision.replay (pack (chosen middle) separate) (generate graph 0 ops) = true ∧
+    Decision.replay (pack (chosen middle) witness) (generate graph 0 ops) = false := by
+  decide
+
+/-- The broadcast singleton is a valid operand at [2] above, but no
+shared instantiation of "..r.. => ..r.." turns [top] into [2]. -/
+theorem exactSpec :
+    ¬ ∃ f, Decision.replay (pack (chosen ⟨[], [none]⟩) f)
+      (generate singles 0 [identity]) = true := by
+  rw [replay_iff]
+  intro ok
+  obtain ⟨ℓ, op⟩ := ok identity (by simp)
+  have e := (op.1 output).trans (op.2 (0, whole) (by simp) output)
+  simp [read, singles, literal, Term.eval, Row.flat, Val.axis, Sum.elim, Term.var, chosen, d] at e
+
+#print axioms placements
+#print axioms incompatible
+#print axioms namedIdentity
+#print axioms exactSingleton
+#print axioms exactSpec
+#print axioms disjointScopes
+
+end Example
 end Shape.Generation
