@@ -121,7 +121,8 @@ let run name x k y loss =
    like the product assignment. *)
 let wins ?(round = Fn.id) es x k e =
   let score t = round (x.(t.a) +. k.(t.b)) in
-  List.for_all es ~f:(fun t -> t.out <> e.out || Float.(score t <= score e))
+  (not (List.is_empty es))
+  && List.for_all es ~f:(fun t -> t.out <> e.out || Float.(score t <= score e))
 
 let route es x k dy read =
   let ga = Array.create ~len:(Array.length x) 0. and gb = Array.create ~len:(Array.length k) 0. in
@@ -144,7 +145,8 @@ let check es bits x k dy (ga, gb) =
    coordinate cancels. Two separate one-coordinate comparisons also entail their sum. *)
 let implies es e f =
   let tap i j = List.exists es ~f:(fun t -> t.out = e.out && i = t.a && j = t.b) in
-  List.for_all es ~f:(fun t ->
+  (not (List.is_empty es))
+  && List.for_all es ~f:(fun t ->
       if t.out <> f.out then true
       else if t.a = f.a then t.b = f.b || (f.b = e.b && tap e.a t.b)
       else if t.b = f.b then f.a = e.a && tap t.a e.b
@@ -191,24 +193,21 @@ let study es x k dy (ga, gb) ~cells ~left_safe ~left_observed ~bytes_per_cell =
     let saved = Array.create ~len:size false in
     List.iter es ~f:(fun e -> saved.(address e) <- recompute e);
     let read e = saved.(address e) in
-    let matches = not (List.exists es ~f:(fun e -> Bool.(read e <> recompute e))) in
-    (matches, route es x k dy read)
+    (read, route es x k dy read)
   in
-  let ok, (da, db) = replay count slot in
-  p "packed direct reads recover every gate" ok;
+  let packed, (da, db) = replay count slot in
+  p_all "packed direct reads recover every gate" es ~f:(fun e ->
+      Bool.equal (packed e) (recompute e));
   exact "sharing preserves the left gradient" da ga;
   exact "sharing preserves the right gradient" db gb;
-  let conflict =
-    List.exists es ~f:(fun e -> List.exists es ~f:(fun f -> e.a = f.a && not (implies es e f)))
-  in
-  p
-    (if left_safe then "left address is universally safe" else "left address fails for some input")
-    (Bool.equal (not conflict) left_safe);
-  let agrees, (ua, ub) = replay (Array.length x) (fun e -> e.a) in
-  p
-    (if left_observed then "left address works on this input"
-     else "left address fails on this input")
-    (Bool.equal agrees left_observed);
+  let pairs = List.cartesian_product es es in
+  let conflict (e, f) = e.a = f.a && not (implies es e f) in
+  if left_safe then p_none "left address is universally safe" pairs ~f:conflict
+  else p_exists "left address fails for some input" pairs ~f:conflict;
+  let left, (ua, ub) = replay (Array.length x) (fun e -> e.a) in
+  let differs e = Bool.(left e <> recompute e) in
+  if left_observed then p_none "left address works on this input" es ~f:differs
+  else p_exists "left address fails on this input" es ~f:differs;
   p "the left-address experiment distinguishes wrong pullbacks"
     (Bool.equal (Array.equal Float.equal ua ga && Array.equal Float.equal ub gb) left_observed)
 
