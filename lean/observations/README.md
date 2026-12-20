@@ -56,3 +56,34 @@ Moving the first tail read beside its store changes [10,12] to [11,12]. The
 sequential candidate passes the conflict test and fails validation even without
 output probes. Zero only the current cell and the same relocation passes. An
 early read is also tested as an invalid report of final memory.
+
+## Two lanes and scoped barriers
+
+[Barriers.lean](Observations/Barriers.lean) models [#963](https://github.com/ahrefs/ocannl/issues/963).
+When both lanes read the old cell and only lane 0 updates it, one of three
+shuffles gives lane 1 the new value. A single writer is insufficient.
+
+In the two-lane model of the tensorized fallback, lanes zero separate cells,
+lane 0 writes back cell 1 and both lanes read cell 1. A uniform fence creates a
+new epoch only for covered memory. The checker uses lane order and epoch order.
+An independent replay enumerates lane shuffles, keeps nondecreasing epochs and
+runs the forward interpreter, using distinct tags for the stored values.
+
+| Fences covering device memory | Shuffles admitted by epoch order | Both reads agree | Checker |
+| --- | ---: | ---: | --- |
+| Both | 4 | 4 | Accept |
+| Trailing only | 6 | 4 | Refuse |
+| Leading only | 6 | 4 | Refuse |
+| Neither (threadgroup only) | 10 | 4 | Refuse |
+
+The threadgroup-only twin passes for threadgroup cells. The counts are checked
+by reduction on this example. The general proofs do not rely on shuffle
+enumeration. The checker and replay share the assumed epoch assignment.
+These are abstract memory orders, with missing visibility modeled by dropping
+order edges. The counts do not predict hardware behavior in a race.
+
+The [finished-kernel judgment](../../docs/design/gh-ocannl-1463.md) would need
+sound summaries of the actual emitted accesses, scopes and synchronization.
+This model accepts such facts as input. Extending it to multiple workgroups
+requires a separate account of cross-group conflicts. Checking cost on real
+schedules, conservative refusals and avoiding full enumeration remain open.
