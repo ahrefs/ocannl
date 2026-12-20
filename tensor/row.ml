@@ -6765,7 +6765,7 @@ let closing_target ~held_caps env v (glb : row) =
    candidate, including held comparisons and the common flanks of flat joins. A direct bound does
    not hide a shorter upstream bound. Follow [res] links once per node, also through diamonds and
    cycles. No speculative comparison enters the store. *)
-let sizing_entry ?(held_caps = lazy (ref (Map.empty (module Row_var)))) env v =
+let sizing_entry ~held_caps env v =
   let local v glb = closing_target ~held_caps env v (subst_row env glb) in
   match find_row env.row_env v with
   | Some (Bounds_row { may_inherit = true; res = _ :: _ as res; glb; _ } as entry) ->
@@ -6807,13 +6807,15 @@ let sizing_entry ?(held_caps = lazy (ref (Map.empty (module Row_var)))) env v =
       Some (update_row_entry entry ~glb:(Some (local v glb)) ())
   | entry -> entry
 
-(* gh-ocannl-2370: the blocks of [counter] the packed draw [w] needs once its GLB's axes close at
-   their least sizes: a concrete axis at its size, a {!pending_minimum} at its minimum when stage 7
-   closes it there first -- not an axis a held window or concatenation equation defers
-   ([deferred_dims]), nor one in a parameter's bound component. [None] when the GLB is missing, has
-   an open remainder or another axis, or [w]'s total is not a plain round-up over [counter]. *)
-let packed_minimum_demand ~deferred_dims env w counter =
-  match sizing_entry env w with
+(* gh-ocannl-2370: predict the demand of the same closing candidate used by [process_shape_row].
+   Held comparisons can turn a stored extent into a broadcast singleton and change the block count.
+   Count those axes at their least sizes: a concrete axis at its size, a {!pending_minimum} at its
+   minimum when stage 7 closes it there first -- not an axis a held window or concatenation equation
+   defers ([deferred_dims]), nor one in a parameter's bound component. [None] when the GLB is
+   missing, has an open remainder or another axis, or [w]'s total is not a plain round-up over
+   [counter]. *)
+let packed_minimum_demand ~held_caps ~deferred_dims env w counter =
+  match sizing_entry ~held_caps env w with
   | Some (Bounds_row { glb = Some glb; constr; _ }) -> (
       let glb = subst_row env glb in
       let least = function
@@ -6845,10 +6847,10 @@ let packed_minimum_demand ~deferred_dims env w counter =
    totals take no remainder. A counter with no stored sharer keeps gh-ocannl-2318's rule as it
    landed. Pinned at stages 6a and 6b in [test_row_glb_reach], including an in-pass counter rename
    (gh-ocannl-2420). *)
-let packed_minimum_policy ~deferred_dims ~held_totals env v constr =
+let packed_minimum_policy ~held_caps ~deferred_dims ~held_totals env v constr =
   match Option.map (packed_draw_counter constr) ~f:(fun c -> subst_dim env (Var c)) with
   | Some (Var counter) -> (
-      let demand w = packed_minimum_demand ~deferred_dims env w counter in
+      let demand w = packed_minimum_demand ~held_caps ~deferred_dims env w counter in
       match counter_sharers env ~draw:v counter with
       | [] -> `Size
       | _ :: _ when Set.mem (held_totals env) counter -> `Wait
@@ -6860,8 +6862,8 @@ let packed_minimum_policy ~deferred_dims ~held_totals env v constr =
           | _ -> `Wait))
   | _ -> `Wait
 
-let packed_counter_minimum_sizes ~deferred_dims ~held_totals env v constr =
-  match packed_minimum_policy ~deferred_dims ~held_totals env v constr with
+let packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v constr =
+  match packed_minimum_policy ~held_caps ~deferred_dims ~held_totals env v constr with
   | `Size -> true
   | `Wait | `Broadcast -> false
 
@@ -7748,7 +7750,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
         when equal_stage stage Stage6a && is_packed_draw_constr constr && is_resolve_at_use v
              && glb_has_bounded_axis ~minimum:true env glb
              &&
-             match packed_minimum_policy ~deferred_dims ~held_totals env v constr with
+             match packed_minimum_policy ~held_caps ~deferred_dims ~held_totals env v constr with
              | `Broadcast -> true
              | `Wait | `Size -> false ->
           (* All conversions have a known demand, but the demands conflict. A shared one-block draw
@@ -7763,7 +7765,8 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
              && glb_has_bounded_axis
                   ~minimum:
                     ((not is_in_param)
-                    && packed_counter_minimum_sizes ~deferred_dims ~held_totals env v constr)
+                    && packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v
+                         constr)
                   env glb ->
           (* gh-ocannl-2180: a packed draw's row closes to its GLB only once the GLB's axes are
              known, and an axis still open then is closed by its own rules (gh-ocannl-1961) -- for a
@@ -7787,7 +7790,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
              stage 7 (gh-ocannl-2229), and the draw's own axis follows it. *)
           let minimum =
             (not is_in_param)
-            && packed_counter_minimum_sizes ~deferred_dims ~held_totals env v constr
+            && packed_counter_minimum_sizes ~held_caps ~deferred_dims ~held_totals env v constr
           in
           let closing =
             close_to_glb_by_role ~own:(dim_has_use_bound ~minimum env) env origin ~r1 ~glb

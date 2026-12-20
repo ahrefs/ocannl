@@ -803,3 +803,84 @@ let () =
   in
   p_all "singleton shape closing respects the longer comparison in either order" [ false; true ]
     ~f:check
+
+(* A flat join keeps three axes for checking pins, but the common flanks of [2].<>.[3;m] and
+   <>.[2;3;m] close the draw to <>.[3;m]. At m=3 that takes three blocks, as does the peer. Counting
+   the leading 2 would predict five blocks, forcing both draws to broadcast a scalar. At unequal
+   ranks the stored axis 2 conflicts with the held axis 9 and closes to broadcast top, leaving the
+   same nine-cell demand. *)
+let () =
+  let check (held, reverse) =
+    let u = fresh () and v = fresh () in
+    let counter = Row.get_var () and m = Row.Var (Row.get_var ()) in
+    let peer = { (closed []) with dims = [ dim 3; m ] } in
+    let split = { peer with beg_dims = [ dim 2 ] } in
+    let flat = { peer with dims = [ dim 2; dim 3; m ] } in
+    let other = if held then { peer with dims = [ dim 7; dim 9; dim 3; m ] } else split in
+    let first, second = if reverse then (flat, other) else (other, flat) in
+    List.iter [ u; v ] ~f:(fun row -> Row.add_resolve_at_use (var_of row));
+    let env =
+      solve ~leaves:[] ~rows:[ u; v; peer ]
+        [
+          [
+            draw_with counter (One_row u);
+            draw_with counter (One_row v);
+            ineq first u;
+            ineq second u;
+            ineq peer v;
+            Row.Dim_constr { d = m; constr = At_least_dim { d_min = 3; sites = [] }; origin };
+          ];
+        ]
+    in
+    let blocks = Row.get_dim_val env counter in
+    let filled r ~extra =
+      let axes = [ dim 3; dim 3 ] in
+      let dims = if extra then Row.get_bcast_dim ~d:1 () :: axes else axes in
+      let actual = Row.subst_row env r in
+      Row.equal_modulo_proj actual { (closed []) with dims; prov = actual.prov }
+    in
+    Stdlib.Printf.eprintf
+      "(not part of the golden) held=%b reverse=%b u=%s v=%s peer=%s blocks=%s\n%!" held reverse
+      (axes env u) (axes env v) (axes env peer)
+      (Option.value_map blocks ~default:"?" ~f:Int.to_string);
+    filled u ~extra:held && filled v ~extra:false && Option.equal Int.equal blocks (Some 3)
+  in
+  p_all "both packed draws fill the common flanks with three shared blocks"
+    [ (false, false); (false, true); (true, false); (true, true) ]
+    ~f:check
+
+(* An inherited cap mentions its tail in the intermediate result's store. The indirect draws must
+   also veto a tail closing if their shared counter cannot take the three blocks required by the two
+   sites. *)
+let () =
+  let tails ~restricted =
+    let counter = Row.get_var () in
+    let fixture cells =
+      let t = fresh () and leaf = fresh () and middle = fresh () and operand = fresh () in
+      Row.add_resolve_at_use (var_of leaf);
+      ( t,
+        [
+          Row.Shape_row (leaf, origin);
+          ineq t operand;
+          ineq { t with beg_dims = [ dim cells ] } middle;
+          ineq middle leaf;
+          draw_with counter (One_row leaf);
+        ] )
+    in
+    let a, left = fixture 9 and b, right = fixture 12 in
+    let pin =
+      if restricted then
+        [ Row.Dim_ineq { res = dim 1; opnd = Var counter; from_ = Sexp.Atom "one block"; origin } ]
+      else []
+    in
+    let _, env =
+      List.fold
+        [ Row.Stage1; Stage2; Stage3; Stage4; Stage5; Stage6a ]
+        ~init:(pin @ left @ right, Row.empty_env)
+        ~f:(fun (cs, env) stage -> Row.solve_inequalities ~stage cs env)
+    in
+    List.map [ a; b ] ~f:(fun r -> Row.is_broadcastable (Row.subst_row env r).bcast)
+  in
+  p_all "both inherited remainders close with a free shared counter" (tails ~restricted:false)
+    ~f:Fn.id;
+  p_none "both inherited remainders wait with a one-block bound" (tails ~restricted:true) ~f:Fn.id
