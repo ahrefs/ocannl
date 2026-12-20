@@ -197,8 +197,11 @@ private def a : Dim Nat Empty := .inr (some 3)
 private def b : Dim Nat Empty := .inr (some 5)
 private def x : Term Nat Empty Unit := .var ()
 
-def base : Store Nat Empty Unit :=
-  [.flat ⟨[],some (),[b,a]⟩ ⟨[a,b],some (),[]⟩, .fits x ⟨[a],none,[a]⟩]
+def rotate : Constraint Nat Empty Unit :=
+  .flat ⟨[],some (),[b,a]⟩ ⟨[a,b],some (),[]⟩
+def rankTwo : Constraint Nat Empty Unit :=
+  .fits x ⟨[.inr none],none,[.inr none]⟩
+def base := [rotate,rankTwo]
 
 def after : Constraint Nat Empty Unit := .fits ⟨[],some (),[b]⟩ x
 def before : Constraint Nat Empty Unit := .fits ⟨[b],some (),[]⟩ x
@@ -207,15 +210,61 @@ def joint := base ++ [after,before]
 theorem joint_iff :
     (solveWith (fun _ => 23) joint).isSome = true ↔ ∃ g, Models g joint := by
   have ok : ∀ c ∈ joint, Within 2 c := by
-    simp [joint, base, after, before, x, Term.var, Within, width]
+    simp [joint, base, rotate, rankTwo, after, before, x, Term.var, Within, width]
   have cut : bound 2 0 [()].length (Decision.alphabet joint).length = 23 := by decide
   rw [← cut]
   exact unbounded_iff [()] (by simp) (by decide) ok (fun _ _ => ⟨0, by decide, .refl _⟩)
+
+private theorem empty_flank (l r : Caps.Word Nat)
+    (rot : (l ++ r) ++ [some 5,some 3] = [some 3,some 5] ++ (l ++ r))
+    (shift : Caps.checks (some 5 :: (l ++ r)) l) : l = [] := by
+  cases l with
+  | nil => rfl
+  | cons x xs =>
+    have e : x = some 3 := (List.cons.inj rot).1
+    simp [Caps.checks, e] at shift
+
+/-- The rotation forces any nonempty word to begin and end with 3.
+Each shift then excludes a nonempty flank. The empty word would
+require [5,3] = [3,5]. The rank guard forces the positive controls
+to have rank at least three. -/
+theorem joint_conflict : ¬ ∃ g, Models g joint := by
+  rintro ⟨g,h⟩
+  simp only [joint, base, rotate, rankTwo, List.cons_append, List.nil_append,
+    models_cons, after, before, Constraint.holds, x, eval_var, Caps.fits_iff] at h
+  obtain ⟨eqn,_,⟨_,_,suf⟩,⟨_,pre,_⟩,_⟩ := h
+  have rot : (g.row ()).flat ++ [some 5,some 3] = [some 3,some 5] ++ (g.row ()).flat := by
+    simpa [Term.eval, Val.axis, Row.flat, a, b] using eqn
+  have l : (g.row ()).left = [] := by
+    apply empty_flank _ (g.row ()).right rot
+    simpa [Term.eval, Val.axis, Row.flat, b] using pre
+  have r : (g.row ()).right.reverse = [] := by
+    apply empty_flank _ (g.row ()).left.reverse
+    · simpa [Row.flat] using (congrArg List.reverse rot).symm
+    · simpa [Term.eval, Val.axis, Row.flat, b] using suf
+  simp at r
+  simp [Row.flat, l, r] at rot
+
+/-- Deleting the rotation or either shift admits a ground solution. -/
+theorem deletions :
+    let g := fun l r => (⟨Empty.elim, fun _ => ⟨l,r⟩⟩ : Val Nat Empty Unit)
+    let w := [some 3,some 5,some 3]
+    Models (g [some 5] [some 5]) [rankTwo,after,before] ∧
+    Models (g w []) (base ++ [after]) ∧
+    Models (g [] w) (base ++ [before]) := by
+  simp only [← Decision.replay_iff]
+  decide
+
+theorem joint_result : (solveWith (fun _ => 23) joint).isSome = false := by
+  cases h : (solveWith (fun _ => 23) joint).isSome with
+  | false => rfl
+  | true => exact absurd (joint_iff.mp h) joint_conflict
 
 -- A large bound on the immediate reflexive case exercises early exit.
 #guard (solveWith (fun _ => 1000000) [Constraint.flat x x]).isSome
 #guard (choices 23).length == 300
 #guard !(solveWith (fun _ => 23) joint).isSome
+#guard (solveWith (fun _ => 2) [rankTwo,after,before]).isSome
 #guard !(solveWith (fun _ => 2) (base ++ [after])).isSome
 #guard !(solveWith (fun _ => 2) (base ++ [before])).isSome
 #guard match solveWith (fun _ => 23) (base ++ [after]) with
@@ -228,5 +277,8 @@ theorem joint_iff :
   | none => false
 
 #print axioms joint_iff
+#print axioms joint_conflict
+#print axioms deletions
+#print axioms joint_result
 end Rotation
 end Shape.Symbolic
