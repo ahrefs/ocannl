@@ -24,5 +24,6 @@ import Shape.Binding
 import Shape.Scheduler
 import Shape.GenerationRank
 import Shape.Compact
+import Shape.SymbolicTree
 import Shape.Fork
 import Shape.Production

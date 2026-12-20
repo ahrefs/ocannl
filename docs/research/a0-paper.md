@@ -94,7 +94,11 @@ experiment covers the stated pins and graph only.
    repeated windows while preserving a common placement, then handle
    independent groups under one dimension assignment. One repeated
    hole needs no absolute bound. For several holes state exactly which
-   directed rank paths certify the argument. Keep unrestricted skew open.
+   directed rank paths certify the argument. Then drop the return
+   path. Two [successive gaps](a0-bridges.md) can grow independently,
+   yet the shared middle marker still forces two constants to agree.
+   Show how to pass a cut down a directed tree. Separate the broader
+   [forest procedure](a0-forest.md) and leave unrestricted skew open.
 6. **What does a compiler answer mean?** Separate impossible ranks,
    impossible joint constraints, and a failed commitment under a particular
    closing policy. Prove acceptance from replay against every original
@@ -110,7 +114,7 @@ experiment covers the stated pins and graph only.
 | Does a real use observe the difference? | [OCaml placement probes](../../test/einsum/test_marker_composition.ml), including executed reads | Walk through one larger shared model. Use the workshop attention example with the shapes captured at each use. Identify each excluded feature. |
 | What goes wrong if a bound is forgotten? | [Replay corpus](../../test/einsum/test_row_cap_replay.ml) with 120,938 generated cases across overlapping alphabets. Before the repair, 1,440 invalid bindings and 11,850 rejected valid witnesses. After it, zero of either. | Report the rank domains, registration orders, controls and oracle. Include retained obligations and solve cost on actual models. |
 | Can direct forwarding change an answer? | [Marker chain](../../test/einsum/test_row_marker_chain.ml) and the formal fork | Repeat on the eventual release revision and distinguish a rejected program from a published but invalid shape. |
-| Does finite decision settle a truly unbounded instance? | The periodic family has a proved rank cutoff of 23. The symbolic reference checks 300 splits on the joint negative case. | The corresponding ground space has 3,318,547,053,652 marked words. Contrast this with the immediate positive control in Lean, which stops at the first witness. Give separate evidence for symbolic search. |
+| Does finite decision settle a truly unbounded instance? | The periodic family has a proved rank cutoff of 23. [Symbolic search](a0-symbolic.md) checks 300 placements on a joint negative case where dropping the rotation restores feasibility. | The corresponding ground space has 3,318,547,053,652 marked words. Contrast this with the immediate positive control in Lean, which stops at the first witness. Report [measured costs](a0-cost.md) separately from the proofs. |
 | How far does termination correspondence go? | The rank observer compares insertions and potential changes with independent graph algorithms. | Report the missing binding paths as well as the matches. A failed run and a successful one with a deferred sibling have different interpretations. |
 
 ## How to use the two seed documents

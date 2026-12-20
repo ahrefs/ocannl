@@ -248,7 +248,7 @@ bindings. [Compact](../../lean/shape/Shape/Compact.lean) connects it
 to generated stores with finite support. Report the explicit bound and
 its proof, without a minimality or practical complexity claim.
 
-### A further fragment suggested by the literature
+### From single bridges to forests
 
 [Barceló, Figueira and Libkin,
 Graph Logics with Rational Relations, Theorem 6.7](https://arxiv.org/pdf/1304.4150#page=27)
@@ -268,6 +268,11 @@ different transducers on different edges. It gives no general rule
 for parallel constraints or cycles and imports no complexity bound
 for the original syntax.
 
+The [forest procedure](a0-forest.md) handles parallel comparisons
+by tracking the still active pairs in one common traversal. The
+[directed tree theorem](a0-bridges.md) gives a separate Lean argument
+for a narrower class. It allows one signed width offset per child.
+
 ## What still needs evidence
 
 * Give one larger graph with declared layouts, fresh dictionaries,
@@ -275,13 +280,11 @@ for the original syntax.
   Count which real graphs satisfy the cutoff hypotheses. A failed path
   certificate leaves satisfiability open. The opening example alone
   tests placement even when every rank is fixed.
-* Report symbolic search and checked ground enumeration separately.
-  The [Python reference](a0_small_model.py) checks 300 rank and split
-  choices at cutoff 23 for the joint negative rotation control. Counting
-  all marker states independently would give 528 choices at rank 31. The Lean
-  decision theorem concerns a different, ground search. Measure the
-  symbolic cost and compare against an independent baseline before
-  making a scalability claim.
+* Keep the [symbolic theorem](a0-symbolic.md) separate from the
+  [measurements](a0-cost.md). The Lean algorithm proves the verdict,
+  whereas Python compares costs against ground enumeration on small
+  instances. At cutoff 23 only the symbolic run was timed. A single
+  family cannot establish scalability.
 * Incremental difference constraints have a long history, including
   [Ramalingam et al., Solving Systems of Difference Constraints
   Incrementally, Theorem 7 and Figure 1](https://citeseerx.ist.psu.edu/document?doi=0acc55f00d25949cf13812dab4acd8ad34e008b3&repid=rep1&type=pdf#page=8)
