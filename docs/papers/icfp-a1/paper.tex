@@ -1,0 +1,64 @@
+% Anonymous review draft. Suppress proceedings metadata until publication.
+\documentclass[acmsmall,screen,anonymous,review,nonacm]{acmart}
+\acmJournal{PACMPL}
+\citestyle{acmnumeric}
+\acmDOI{}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta}
+\newcommand{\gap}{\mathbin{\bullet}}
+\newcommand{\topax}{\mathord{\ast}}
+\newcommand{\sig}{\mathsf{sig}}
+\newcommand{\fl}{\mathsf{flat}}
+\newcommand{\phys}{\mathsf{shape}}
+\newcommand{\expd}{\mathsf{expand}}
+\newcommand{\view}{\mathsf{view}}
+\newcommand{\use}{\mathsf{use}}
+\newcommand{\lit}{\mathsf{input}}
+\newcommand{\boxof}[1]{\mathcal B(#1)}
+\newcommand{\rd}{\mathsf{read}}
+\newcommand{\fail}{\mathsf{fail}}
+\newcommand{\tr}{\mathsf{trace}}
+\newcommand{\val}{\mathsf{dot}}
+\newcommand{\sat}{\mathrel{\triangleleft}}
+\newcommand{\Npos}{\mathbb{N}_{>0}}
+\newcommand{\cat}{\mathbin{+\!\!+}}
+\newcommand{\pin}{\mathsf{pin}}
+\newcommand{\lab}{\mathsf{loop}}
+\begin{document}
+
+\title[When Does an Identity Change a Contraction?]{When Does an Identity Change a Contraction?\texorpdfstring{\\}{ }Observable Alignment in Array Programs}
+\author{Anonymous Author(s)}
+\begin{abstract}
+Two expressions that return the same array can select different loops in a
+later contraction. This happens when a binding retains the position at
+which its consumers may insert axes. Which part of that position can a
+compiler erase? We give two answers for a first-order array language with
+shared symbolic widths, identity views and one variadic gap per row.
+Before the consumer is known, a pair of finite patterns characterizes
+exactly when two closed rows are interchangeable, even through further
+views. At most eight literal shape queries per row decide this equivalence.
+Once a consumer accepts both rows, a different criterion governs equality
+of scalar results. For operands of the same physical shape, one pair of
+one-hot arrays suffices to test agreement on all data. Two tests suffice
+when the physical shapes may differ. We prove these statements in Lean,
+alongside an elaboration theorem from source programs to local iteration
+plans. The elaborator solves shared width equations, chooses the least
+positive closing, and produces contractions whose ordered address pairs
+and integer results agree with an independent Cartesian interpretation.
+\end{abstract}
+\ccsdesc[500]{Theory of computation~Program semantics}
+\ccsdesc[500]{Software and its engineering~Compilers}
+\ccsdesc[300]{Software and its engineering~Functional languages}
+\keywords{array programming, broadcasting, shape inference, observational equivalence, Lean}
+\maketitle
+
+\input{motivation}
+\input{language}
+\input{observation}
+\input{probes}
+\input{elaboration}
+\input{evidence}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+\end{document}

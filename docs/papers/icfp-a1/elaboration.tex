@@ -1,0 +1,298 @@
+\section{From width equations to contraction loops}\label{sec:elab}
+
+So far we have fixed the width substitution. We now obtain the loop
+plans directly from a source program. Two possible shortcuts would
+beg the question. Assuming a solution of the local projection equations
+would leave open whether global closing gives enough information to
+construct one. Testing the loop generator against an interpreter that
+takes the same inferred labels would leave open whether the labels
+came from the right declaration. Figure~\ref{fig:paths} compares two paths that separate
+both choices.
+
+\begin{figure}[t]
+\centering
+\begin{tabular}{@{}p{.455\linewidth}@{\hspace{.05\linewidth}}p{.455\linewidth}@{}}
+\toprule
+\textbf{Reference at a given substitution} & \textbf{Elaborator}\\
+\midrule
+Instantiate widths in the source. &
+Clamp the markers of symbolic rows.\\[3pt]
+Strip names from each end and splice the captured flanks. &
+Expand rows at uses and solve all shared width equations.\\[3pt]
+Check fit against a literal consumer. &
+Instantiate the solved rows, reconstruct local labels and check their extents.\\[3pt]
+Filter the ordered product of both physical address boxes. &
+Loop at the first occurrence of a label, then reuse its coordinate.\\[3pt]
+Look up operand data in the binding environment. &
+Resolve an origin for each operand by following the source references.\\
+\bottomrule
+\end{tabular}
+\caption{Two paths to the same list of scalar results. We first compare
+the paths at any given substitution, including rejection. We then close
+the diagram by constructing a least substitution or proving that none
+can work.}
+\Description{The reference uses grounded declaration replay, Cartesian
+addresses and a value environment. The elaborator uses symbolic rows,
+shared equations, local loops and static input routing.}
+\label{fig:paths}
+\end{figure}
+
+\subsection{Collecting constraints from a shared program}
+
+A template is a marked row that may still have width names. Starting
+at the earliest declaration, record a left-marked template for an
+input. For a view, look up its source, check the rank condition and
+clamp the source marker using Lemma~\ref{lem:clamp}. A missing
+reference fails. The flat sequence of width expressions survives
+this pass unchanged along each chain of views. We can therefore
+determine every marker without assigning any width.
+
+To process a use of template $p$ at a symbolic consumer $c$, first
+check the ranks and expand the template by $g$ wildcards. Generate
+one equation $d_i=c_i$ at each exact position $i$, where $d_i$ is
+the template expression at that position \emph{after} expansion.
+An explicit or inserted wildcard imposes no constraint. Concatenate
+the equations of all uses, retaining the identity of shared names.
+The resulting list is $E_P$. Structural failures such as an out-of-scope
+source or too few axes make the collection fail before unification.
+
+\begin{example}\label{ex:width}
+Consider the shared program
+\begin{align*}
+ x&=\lit[\alpha,\beta], & y&=\view_{1,1}(x),\\
+ U_1&=\use(y,[\gamma,\delta,5]), &
+ U_2&=\use(y,[3,5]).
+\end{align*}
+The template for $y$ is $[\alpha]\gap[\beta]$. The first use gives
+$\alpha=\gamma$ and $\beta=5$. It places no restriction on $\delta$.
+The second gives $\alpha=3$ and $\beta=5$. Thus $\gamma$ is fixed
+through a different use of the same binding. Making the last 5 in
+$U_2$ a 9 leads to a contradiction. Both uses in the modified program
+still have solutions in isolation.
+\end{example}
+
+\begin{lemma}[Collection]\label{lem:collect}
+For every $\sigma$, replay of the declarations at $\sigma$ followed
+by the fit checks of all uses succeeds exactly when collection succeeds
+and $\sigma$ satisfies $E_P$. When successful the replayed rows equal
+the instantiated templates, binding by binding.
+\end{lemma}
+\begin{proof}
+Instantiation maps widths without changing lengths or marker positions.
+It commutes with taking and dropping prefixes. In the view case,
+Lemma~\ref{lem:clamp} therefore equates instantiation after clamping to
+removing and splicing the concrete flanks after instantiation. An
+induction over declarations gives the environment equality, including
+agreement on lookup and rank failures. For one use, expansion commutes
+with instantiation. An induction over the expanded pattern equates fit
+with satisfaction of the generated equations. Each exact position adds
+one conjunct and a wildcard adds none. Concatenating the lists
+corresponds to conjunction, proving the result for all uses.
+\end{proof}
+
+\subsection{Solving and closing}
+
+A symbolic substitution $\theta$ sends each width name to a name or
+a positive constant. Write $\sigma\theta$ for the ground assignment
+obtained by evaluating the images under $\sigma$. Substitutions act
+as the identity on constants. The solver is ordinary first-order
+unification specialized to the absence of compound terms. The
+application here is to the equations left by the marker policy.
+
+\begin{quote}\itshape
+Solve the tail of the equation list, using the identity substitution
+for the empty list. Apply the solution $\theta$ of the tail to both
+sides of the head equation. If two constants remain, require equality
+and keep $\theta$. Otherwise bind one remaining name to the opposite
+side by a substitution $\phi$ and return the composite $\phi\theta$.
+Propagate any failure.
+\end{quote}
+
+\begin{theorem}[Principal and least closing]\label{thm:solve}
+If collection or solving fails, no width assignment admits the program.
+Otherwise the result $\theta$ satisfies both properties
+\[
+ \forall\sigma.\ \sigma\theta\models E_P,\qquad
+ \forall\sigma.\ \sigma\models E_P\ \Longrightarrow\ \sigma\theta=\sigma.
+\]
+Consequently $\mathbf{1}\theta$, where $\mathbf{1}$ maps every name
+to one, is the pointwise least positive solution. Permuting the list
+of uses preserves failure or this least assignment.
+\end{theorem}
+
+\begin{proof}
+For a single equation $\alpha=d$ the substitution mapping $\alpha$
+to $d$ fixes exactly the satisfying ground assignments and turns every
+assignment into one that satisfies the equation. This includes
+$\alpha=\alpha$. For two constants, either the identity suffices or
+there is no solution. Induct on the list. Given $\theta$ for the tail
+and $\phi$ for the transformed head, every $(\sigma\phi)\theta$
+satisfies the tail. Since $\sigma\phi$ satisfies the transformed head,
+the same composite satisfies the original head. Conversely a solution
+of the full list is fixed by $\theta$, hence satisfies the transformed
+head and is fixed by $\phi$ as well. This also excludes solutions
+when the transformed head fails. Lemma~\ref{lem:collect} transfers
+these results to program acceptance.
+
+Each image under $\theta$ is constant or a name. In the first case
+every solution has the same value there. In the second case it is
+at least one. Hence $\mathbf{1}\theta$ is least. Permuting uses
+preserves the conjunction of their validity checks. The solution sets
+are equal, so their least elements agree when present.
+\end{proof}
+
+In Example~\ref{ex:width}, the widths close to $(3,5,3,1)$ in the
+order $\alpha,\beta,\gamma,\delta$. The choice $\delta=1$ is a
+default. Choosing $\delta=7$ also admits the program and changes the
+domain of its first reduction. The least closing theorem gives a
+deterministic meaning to underspecified inputs. It makes no assertion
+of value equivalence across different admissible shapes.
+
+\subsection{Reconstructing local plans}
+
+A plan for $(p,c)$ starts with a fresh label $\lab(i)$ for each consumer
+axis $i$, of extent $c_i$. Append the following descriptor for each
+physical operand axis $j$.
+\[
+ A_j =
+ \begin{cases}
+  \pin(1,0) & \fl(p)_j=\topax,\\
+  \lab(j) & \fl(p)_j\ne\topax,\ j<|L|,\\
+  \lab(j+g) & \fl(p)_j\ne\topax,\ j\ge |L|.
+ \end{cases}
+\]
+A descriptor $\pin(d,k)$ fixes the coordinate to $k<d$. The plan
+checks that $n\ge m$ and that the list of operand descriptor extents
+is exactly $\phys(p)$. This independently checks the extent of each
+physical coordinate. Global unification never chooses these labels.
+
+\begin{lemma}[Reconstruction]\label{lem:local}
+The plan check succeeds exactly when $p\sat c$. Global success
+therefore yields a plan for every use, with one local label environment
+per use.
+\end{lemma}
+\begin{proof}
+Once the ranks fit, the left labels cover the first $|L|$ positions
+and the right labels the last $|R|$, omitting the inserted positions.
+A pin has the required physical extent one regardless of the corresponding
+consumer width. Each remaining comparison checks precisely the exact
+width demanded by the expanded pattern. Apply
+Lemma~\ref{lem:collect} to all uses.
+\end{proof}
+
+For example $c=[3,3,5]$ has labels $i,j,k$ even if the first two
+widths came from the same name. The two operand descriptor lists of
+Figure~\ref{fig:lead} are $[j,k]$ and $[i,k]$. Each full plan
+visits $3\cdot 3\cdot 5$ pairs. Accidentally identifying $i$ and $j$
+would give only $3\cdot 5$ pairs. In the other direction, assigning
+a fresh label to each of the five occurrences would read every
+combination of addresses independently, without checking agreement.
+
+\subsection{Generating the right list in the right order}
+
+For a list of descriptors, a valuation assigns a number to each label.
+It explains a tuple if evaluating every descriptor under that valuation
+gives the tuple. The following recursion generates tuples. The partial
+environment $\rho$ contains choices made earlier in the same tuple.
+An implementation can perform the innermost action immediately instead
+of constructing tuples in a list.
+\begin{verbatim}
+  visit([],          env, prefix) = emit(prefix)
+  visit(pin(d,k)::t, env, prefix) = visit(t, env, prefix ++ [k])
+  visit(loop(i)::t,  env, prefix) =
+      if env contains i then
+          let k = env[i] in
+          if k < size[i] then visit(t, env, prefix ++ [k])
+      else
+          for k in increasing order from 0 to size[i]-1 do
+              visit(t, env[i := k], prefix ++ [k])
+\end{verbatim}
+Extending the environment is local to the recursive call.
+In a contraction all the consumer labels occur before the operand
+descriptors. By the time the operand is reached, every varying source
+has already been chosen.
+
+\begin{lemma}[Ordered enumeration]\label{lem:generate}
+For any list of descriptors and starting environment $\rho$, the
+generated suffixes equal the ordered Cartesian product of their
+individual address ranges filtered by the existence of a single
+explaining valuation extending $\rho$.
+\end{lemma}
+\begin{proof}
+Induct on the descriptor list. For the empty list, any completion of
+$\rho$ explains the unique empty tuple. For a head descriptor, group
+the Cartesian product by first coordinate $k$ in increasing order.
+A pin eliminates all groups except its own index. A previously
+bound label keeps only its chosen group if in range. A fresh label
+allows every group. In each surviving group an explaining valuation
+for the whole tuple is exactly one explaining the tail under the
+updated environment. This follows by extending a choice at the fresh
+label, or retaining the existing choices for pins and bound labels.
+The induction hypothesis gives equal ordered suffixes within the
+group. Concatenating in the original group order gives list equality.
+\end{proof}
+
+\begin{theorem}[Local execution]\label{thm:local}
+For a successful use, starting from the empty environment, the generator
+emits $\tr(p,c)$ in order, splitting each tuple at $|c|$. Every emitted
+coordinate is in bounds. Streaming a fold over the generator gives
+the same state as folding over the concatenated addresses in $\tr(p,c)$
+for every step and initial state.
+\end{theorem}
+\begin{proof}
+By Lemma~\ref{lem:local} the independent descriptor ranges are exactly
+the consumer and physical operand boxes. An explaining valuation must
+agree with $v$ on the consumer labels because they occur first in the
+tuple. On the operand, evaluation of pins and repeated labels gives
+precisely Equation~\eqref{eq:read}. Conversely, if that equation holds,
+extending $v$ arbitrarily outside the consumer positions explains the
+pair. Hence the filter in Lemma~\ref{lem:generate} agrees with the
+Cartesian filter of \S\ref{sec:direct}. Bounds follow from membership
+in the boxes. Finally, folding over a concatenation processes each
+group from the state left by the preceding group. Induction through
+the generator replaces list construction with these state transitions
+without any commutativity assumption.
+\end{proof}
+
+\subsection{Keeping the input identity}\label{sec:route}
+
+There is one more dependency. Two views of different inputs may have
+identical plans. A compiler must still recover which data to use. The
+reference interpreter stores the actual array at each input binding
+and copies the reference at a view. The compiler instead computes a
+source position recursively. An input resolves to its own declaration
+position. A view resolves to the origin of the earlier binding it names.
+A kernel carries this position and a plan. The $j$th kernel receives
+the $j$th weight array, even if several uses name the same operand.
+
+\begin{theorem}[Numerical execution]\label{thm:execution}
+Given a source program, data for the inputs and weights for the uses,
+elaboration either fails, in which case no positive width assignment
+makes the reference interpreter succeed, or returns exactly one
+kernel per use. In the latter case their result list equals the
+reference result list at the least closing. In addition, given
+\emph{any} substitution, checking it and running the resulting kernels
+agrees with interpreting at that substitution, including failure.
+\end{theorem}
+\begin{proof}
+Induction on the bindings shows that retrieving an array from the
+interpreter environment agrees with loading the input at the resolved
+source position. For a supplied substitution,
+Lemmas~\ref{lem:collect} and~\ref{lem:local} align the failure cases.
+On success apply Theorem~\ref{thm:local} to each use, with initial
+state zero and a step adding the product of the two selected entries.
+Induction on uses preserves the pairing with their respective weights.
+Theorem~\ref{thm:solve} now supplies either the least substitution or
+the impossibility of success.
+\end{proof}
+
+The same argument for a common arbitrary fold relates the compiled
+plans to metadata observations. In particular
+Theorem~\ref{thm:interface} applies to the compiled clients of two
+successfully closed programs at a fixed $\sigma$. Keep all their
+bindings in scope, omit their original uses, and append the same
+new client. Replaying the definitions and then extending the resulting
+environment equals replaying the concatenated definitions. This follows
+by induction on the new bindings, since the lookup positions of every
+earlier source remain available. The compiled client observations then
+agree for every client exactly when the exported signatures agree.

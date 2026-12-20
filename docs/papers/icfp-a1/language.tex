@@ -1,0 +1,162 @@
+\section{A language of shared operands}\label{sec:lang}
+
+We use a small, pure language with two phases. A finite sequence of
+bindings introduces array inputs and views. A list of uses contracts
+selected bindings with independently supplied weight arrays. Each use
+returns a scalar, corresponding to one outer index of a larger
+contraction. Figure~\ref{fig:syntax} gives the syntax. Array variables
+range over earlier bindings. Multiple names may denote views of the
+same input. Width names have program-wide scope and range over positive
+integers. Occurrences of the same name constrain sizes without requiring
+the corresponding coordinates to vary together.
+
+\begin{figure}[t]
+\[
+\begin{array}{rcll}
+ d &::=& n \mid \alpha & \text{positive constant or width name}\\
+ h &::=& d \mid \topax & \text{exact axis or broadcast singleton}\\
+ D &::=& x=\lit[h_0,\ldots,h_{m-1}]
+             \mid x=\view_{a,b}(y) & \text{input or identity view}\\
+ U &::=& \use(x,[d_0,\ldots,d_{n-1}]) & \text{contraction}\\
+ P &::=& \mathsf{let}\ \overline D\ \mathsf{in}\ \overline U &
+                         \text{a list of results}
+\end{array}
+\]
+\caption{The source fragment. Counts $a,b$ are nonnegative.
+Both lists and axis sequences may be empty. The arrays of input values
+and per-use weights are parameters to execution.}
+\Description{A literal contains exact widths, width variables or broadcast
+singletons. An identity view references an earlier array. A contraction
+uses an array at a consumer row of exact widths or width variables.}
+\label{fig:syntax}
+\end{figure}
+
+\subsection{Three ways to see a row}
+
+First fix a substitution $\sigma$ for all width names. A \emph{pattern}
+is a word over $\Npos\cup\{\topax\}$. An exact axis $d$ has physical
+width $d$ and matches only $d$. A broadcast singleton $\topax$ has
+physical width one and matches any positive width. Keeping $1$ and
+$\topax$ separate lets a programmer declare that a singleton must
+stay a singleton.
+
+A \emph{marked row} $p=L\gap R$ consists of two patterns. Juxtaposition
+concatenates words. We write brackets for lists and use $\gap[3,5]$
+when the left pattern is empty. A marker can be expanded into $g$ inserted axes, erased,
+or forgotten along with the distinction between kinds of singleton.
+\begin{align*}
+ \expd_g(p)&=L\,\topax^g R, &
+ \fl(p)&=LR, &
+ \phys(p)&=\mathsf{map}\ \mathsf{width}\ (LR).
+\end{align*}
+Here $g$ is a natural number and $\mathsf{width}$ sends $\topax$ to one.
+The flat pattern preserves the distinction between $1$ and $\topax$.
+The physical shape is enough to index the stored array. An inserted
+wildcard in $\expd_g$ accounts for a new consumer coordinate and has
+no physical axis in that array.
+
+A \emph{consumer} is a list $c$ of positive widths, obtained by
+instantiating the second argument of a use. Let $m=|\fl(p)|$ and
+$n=|c|$. Write $p\sat c$ when $n\ge m$ and $c$ matches
+$\expd_{n-m}(p)$ pointwise. Call $g=n-m$ the \emph{excess rank} of
+a successful use. For example $[3]\gap[\topax,5]$ matches
+$[3,7,9,5]$. The 7 is inserted, while 9 matches a stored singleton.
+The physical array has shape $[3,1,5]$.
+
+\subsection{An identity can bind an empty sequence}
+
+Every input starts with the marker at the left. A view $\view_{a,b}$
+stands for an identity pattern with $a$ fresh axis names, one ellipsis,
+and $b$ more fresh names. Both sides of the identity use exactly the
+same names in the same order. Freshness here means that there are no
+other equalities between those names. The counts completely specify the
+binding. The two expressions in the introduction abbreviate
+$\view_{0,0}(x)$ and $\view_{1,1}(x)$.
+
+Define the view by matching and substitution. Take the first $a$ and
+last $b$ axes of the flat argument. If these overlap, reject.
+Bind the ellipsis to the remaining marked row, retaining on each
+side of its marker every unconsumed axis from that side of the
+argument. Splice this capture between the explicit names for the result.
+Axes explicitly named on the left go before the new marker and those
+on the right go after it. All data pass through unchanged.
+
+\begin{lemma}[Clamping]\label{lem:clamp}
+On a row of length $m$ with marker at $s=|L|$,
+$\view_{a,b}$ fails exactly when $a+b>m$. Otherwise it preserves
+the flat pattern and places the new marker at
+\[
+              \min(\max(a,s),m-b).
+\]
+\end{lemma}
+\begin{proof}
+Number axes from zero. The capture consists of positions $[a,m-b)$.
+Its left part has length $\max(0,\min(s,m-b)-a)$. Reinstating the
+$a$ left names gives the claimed position. The three consecutive
+pieces partition the original sequence in order.
+\end{proof}
+
+This formula handles an ellipsis that inherits axes from both sides
+as well as an empty ellipsis. For example, on $[2,3]\gap[5,7]$,
+$\view_{1,1}$ captures $[3]\gap[5]$ and keeps the marker at two.
+The view $\view_{3,0}$ takes the 5 from the right and puts the
+marker at three. The view $\view_{0,4}$ moves it to zero.
+
+For every $s\in[0,m]$ we can \emph{declare} a split by writing
+$\view_{s,m-s}$. This choice belongs to the source program. Given one
+binding $y$, every use sees the same marker. The consumers $[3,9,5]$
+and $[9,3,5]$ each admit a placement of the flat row $[3,5]$, but the
+first requires a middle marker and the second requires a left marker.
+We can serve both by declaring a further view of $y$. Inferring a fresh
+split separately at each use would silently change this language.
+
+\subsection{The independent meaning of a contraction}\label{sec:direct}
+
+For a shape $d$, let $\boxof{d}$ be the lexicographically ordered list
+of tuples $v$ with $0\le v_i<d_i$, the first axis outermost. There is
+one address in the empty shape, the empty tuple. For $p\sat c$, define
+the operand read at consumer coordinate $v$ by
+\begin{equation}\label{eq:read}
+ \rd_{p,c}(v)_j=
+ \begin{cases}
+   0 & \fl(p)_j=\topax,\\
+   v_j & \fl(p)_j\ne\topax,\ j<|L|,\\
+   v_{j+g} & \fl(p)_j\ne\topax,\ j\ge |L|.
+ \end{cases}
+\end{equation}
+The reference interpreter considers \emph{all} pairs of physical
+addresses. It retains a pair if the operand prefix copies the leading
+consumer coordinates and the suffix copies the trailing coordinates,
+with zero in every broadcast singleton. In list notation,
+\[
+ \tr(p,c)=
+ [\,(v,u)\mid v\leftarrow\boxof{c},\
+                    u\leftarrow\boxof{\phys(p)},\
+                    u=\rd_{p,c}(v)\,].
+\]
+A failed fit rejects the program before enumeration. A successful
+fit guarantees an in-bounds operand address for each $v$ by
+Equation~\eqref{eq:read}. Each $v$ therefore occurs in exactly one
+pair. The interpreter has no concept of loop identifiers or sets of
+axes to iterate together.
+
+For weights $W$ and operand data $X$, the scalar result is
+\begin{equation}\label{eq:dot}
+ \val(p,c,W,X)=
+ \sum_{(v,u)\leftarrow\tr(p,c)} W(v)\,X(u).
+\end{equation}
+Numerical statements use integer arrays and exact addition and
+multiplication. We model an array by a total function on address lists,
+restricted in each application to its physical domain. This convention
+lets us compare two expressions of different shapes by restricting
+the same functions. No out-of-bounds value contributes.
+
+More generally a use can fold a step $S\times\mathbb N^*\to S$
+over its ordered pairs, beginning with a designated state. At each
+visit the step receives the state and the list $v\cat u$ of consumer
+coordinates followed by operand coordinates. At a particular use
+the split point $n$ is known. The numerical theorem allows a separate
+weight array for each use. The metadata observations of the next
+section use a common arbitrary step and initial state, starting afresh
+for each use. They can inspect the coordinate stream, including its
+order, without observing the representation of a binding.

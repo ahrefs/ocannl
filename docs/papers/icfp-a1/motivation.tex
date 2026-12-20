@@ -1,0 +1,121 @@
+\section{An identity with two meanings}\label{sec:intro}
+
+Suppose a compiler sees a permutation whose input and output axis lists
+are identical. It can certainly avoid moving the array's elements. Can
+it replace the whole expression by its argument?
+
+Consider two views of a $3\times 5$ array $X$. Each view binds a sequence
+of axes $r$ and returns those axes unchanged. The second view explicitly
+binds the first and last axes as well.
+\begin{verbatim}
+   let a = permute "...r     -> ...r"     x in
+   let b = permute "i ...r k -> i ...r k" x in
+   (contract w a, contract w b)
+\end{verbatim}
+In the first declaration $r$ contains both axes. In the second $r$ is
+empty. Both views have the same elements in the same order. Now give
+$W$ shape $3\times 3\times 5$. Which of its two axes of width three
+corresponds to the first axis of $X$?
+
+In the convention we study, the position of an empty sequence still
+matters. It marks the point at which a later use may insert new axes.
+The first view inherits the input's initial insertion point, before
+both axes. The second puts the insertion point between them.
+Figure~\ref{fig:lead} shows the two possible readings of the same
+contraction expression. At a fixed output position they yield
+\[
+ \sum_{i,j,k} W[i,j,k]\,X[j,k]
+ \qquad\text{and}\qquad
+ \sum_{i,j,k} W[i,j,k]\,X[i,k].
+\]
+Put a single one at $W[0,1,0]$, another at $X[1,0]$, and set everything
+else to zero. The result pair is $(1,0)$. Erasing both identities at the
+source would produce $(1,1)$.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,
+   axis/.style={draw,rounded corners=1pt,minimum width=8mm,minimum height=6mm},
+   copy/.style={-{Stealth[length=1.6mm]},thick}]
+\foreach \z/\leftpos/\unused/\idx in {0/1/0/j,5.7/0/1/i}{
+  \begin{scope}[shift={(\z,0)}]
+    \foreach \x/\l/\n in {0/i/3,1/j/3,2/k/5}{
+      \node[axis] at (\x,0) {$\n$};
+      \node at (\x,0.58) {$\l$};
+    }
+    \node[left] at (-.55,0) {$W$};
+    \node[left] at (-.55,-1.45) {$X$};
+    \node[axis] at (\leftpos,-1.45) {$3$};
+    \node[axis] at (2,-1.45) {$5$};
+    \draw[copy] (\leftpos,-.31)--(\leftpos,-1.12);
+    \draw[copy] (2,-.31)--(2,-1.12);
+    \draw[densely dashed] (\unused,-.31)--(\unused,-1.42);
+    \node at (\unused,-1.45) {$\bullet$};
+    \node at (1,-2.1) {read $X[\idx,k]$};
+  \end{scope}
+}
+\end{tikzpicture}
+\caption{Two alignments of a shared operand. Each solid arrow copies a
+loop coordinate. The dashed line ends at the insertion point. That
+coordinate varies in the reduction while the operand read stays fixed.}
+\Description{The left alignment reads consumer coordinates j and k.
+The right alignment reads i and k. Both pairs have extents three and five.}
+\label{fig:lead}
+\end{figure}
+
+This convention arises in the interaction of permutation, row variables
+and composition in the OCaml array language OCANNL~\cite{core}. It moves
+a choice familiar from explicit broadcasting to a binding site. For
+example, StableHLO's \texttt{broadcast\_in\_dim} can express the two
+expansions above with dimension lists $[1,2]$ and $[0,2]$~\cite{stablehlo}.
+Both lists meet the extent constraints. A translator still has to decide
+which one follows from the earlier declaration. The source of that
+decision can be far from the use. In a functional program it can sit
+behind a chain of let-bound views shared by several consumers.
+
+There are two different optimization questions here.
+\begin{itemize}
+\item \emph{Can we simplify a binding before knowing its clients?}
+A future consumer may tell two views apart just by failing to type-check.
+Changing the first 3 of $W$ to 9 accepts only the first view.
+A future client can also construct new views of its own.
+\item \emph{Can we reuse one alignment at a particular successful use?}
+Both candidates already pass the shape check. What matters now is
+whether their reads yield the same answer for every input. Even axes
+that affect the first question can be invisible at this use.
+\end{itemize}
+
+We study these questions in a small language whose tensors have fixed
+ranks, possibly unknown positive widths, and a single position for
+insertion. Its size lets us follow the same program from source
+declarations through width inference to actual numerical results.
+The OCANNL report gives the literal matching criterion and shows
+when a marker shift preserves reads at a direct use~\cite[\S6.1]{core}.
+We build on that account in three ways.
+
+\begin{enumerate}
+\item We characterize the information about a closed environment that
+clients can observe (\S\ref{sec:clients}). For each exported binding,
+record two patterns, one at its own rank and one at the next rank.
+Equality of these signatures is necessary and sufficient even for
+clients that introduce further identities and observe ordered folds.
+A finite family of literal consumers decides the criterion.
+\item We give a complete scalar experiment at a fixed consumer
+(\S\ref{sec:probes}). A single weight spike and an operand spike verify a
+reference alignment against \emph{any} accepted candidate of the same
+physical shape. For differing shapes we give two tests and an example
+showing the limit of one-spike testing. The construction exploits the
+two possible sources of each varying coordinate.
+\item We derive contraction loops from the declarations
+(\S\ref{sec:elab}). A principal solution to the global width constraints
+allows a least closing. The local loop generators then visit exactly
+the ordered address pairs of a Cartesian interpreter. The numerical
+theorem also accounts for which input supplies each use.
+\end{enumerate}
+
+The proofs are mechanized in Lean. We exercise the distinctions in the
+OCaml implementation with numerical and rejection controls
+(\S\ref{sec:evidence}). The formal result concerns the specified
+fragment. In particular the elaborator need never search over all ways
+to insert a sequence of axes. The declaration and its argument determine
+that choice.
