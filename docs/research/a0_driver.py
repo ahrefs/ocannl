@@ -153,7 +153,7 @@ def capture(rev, passes):
     with tempfile.TemporaryDirectory(prefix="a0-driver-") as directory:
         output = Path(directory) / "events"
         tree = Path(directory) / "repo"
-        subprocess.run(["git", "clone", "-q", "--local", "--no-checkout", ROOT, tree], check=True)
+        subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", ROOT, tree], check=True)
         subprocess.run(["git", "checkout", "-q", "--detach", sha], cwd=tree, check=True)
         instrument(tree, output, passes)
         subprocess.run(["tools/test-run.sh", "run", "--expect-backend", "cc", "build",

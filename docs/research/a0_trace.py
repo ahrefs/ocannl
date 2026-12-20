@@ -137,7 +137,7 @@ def capture(temp, rev, steps, bridge=False):
         cwd=ROOT, text=True,
     ).strip()
     print("source", rev, flush=True)
-    subprocess.run(["git", "clone", "-q", "--local", "--no-checkout", ROOT, tree], check=True)
+    subprocess.run(["git", "clone", "-q", "--shared", "--no-checkout", ROOT, tree], check=True)
     subprocess.run(["git", "checkout", "-q", "--detach", rev], cwd=tree, check=True)
     instrument(tree / "tensor/row.ml", temp, None if bridge else steps)
     probe = tree / "test/einsum" / PROBE
