@@ -1169,61 +1169,88 @@ from row variables to natural numbers satisfying these facts.
 Every concrete solution induces a rank model. The converse fails because
 rank abstraction forgets dimensions and bases.
 
-\textbf{Lemma 5.3 (Rank conservativity).} Every non-failing rule maps a
-configuration with a rank model to one with a rank model agreeing on the
-old variables and extended to fresh variables.
+\textbf{Lemma 5.3 (Rank conservativity before closing).}
+During the rules of Sections 4.1--4.3, every non-failing step
+extends any given rank model to one agreeing on old variables.
+Here RI-deficit binds its template immediately. Subsequent choices
+of ranks for closing or resolving parked equations are excluded.
 
-\textbf{Proof.} Dimension rules do not change row ranks. RE-closed emits
-only dimension constraints. RE-open-closed and RE-nested replace a row
-equality by a binding whose rank equation is the consumed rank equation.
-RE-cross and RE-same-rot defer, so the denotation is unchanged.
+\textbf{Proof.} Dimension rules do not change row ranks.
+RE-closed checks equal lengths. RE-open-closed and RE-nested
+replace an equality by a binding with the same rank equation.
+RE-same-empty removes a rank tautology. Cancellation on both
+sides removes equal lengths and parking retains the residual.
 
-RI-cap stores the same rank condition that the original inequality
-contributed. RI-closed-op and RI-short-closed are ground-sided; the
-non-fail case contributes no new open-open rank obligation. RI-deficit
-with deficit $k$ is triggered only when the consumed rank fact
-entails $\rank(\rho_{\mathrm{res}})\ge k$; extend the model by
-$\rank(\rho_{\mathrm{fresh}})=\rank(\rho_{\mathrm{res}})-k$. Binding re-emission
-substitutes a term whose explicit flank length accounts for exactly the
-rank removed from the bound variable, so numeric rank facts are
-preserved. $\square$
+RI-cap subtracts the explicit operand length from both sides of
+the rank inequality, preserving it. RI-closed-op can discharge
+the rank inequality because the explicit material alone suffices.
+RI-shift parks the comparison unchanged. With deficit $k$ every
+rank model gives the result variable a rank at least $k$. Assign
+the fresh variable that rank minus $k$. This satisfies the binding
+and preserves every full row rank under substitution, including
+in re-emitted obligations. With an open operand the new rank is
+at least the operand's hidden rank, giving RG-anchor even when
+the chosen exposure loses marked solutions. The other graph edges
+follow directly from the corresponding rank constraints. $\square$
 
-\textbf{Theorem 5.4 (Termination on rank-satisfiable inputs).} If finite
-$\Phi_0$ has a rank model, then every fair run terminates, with or
-without the rank cycle check. The check never fires on such an input.
+Closing $\langle x\rangle[2]\approx[2]\langle x\rangle$ at
+$x=\diamond$ succeeds but excludes positive ranks. This illustrates
+the phase boundary in the lemma.
 
-\textbf{Proof.} Fix a rank model of the initial problem and extend it
-along the run using Lemma 5.3. Track each row-inequality lineage through
-storage, re-emission, substitution, and reprocessing. If the current
-result side of a lineage is
-$l\cdot\langle\rho\rangle\cdot r$, assign the potential
-$\psi=\rank(\rho)$ from the extended rank model; if the result
-side is closed, assign $\psi=0$.
+\textbf{Theorem 5.4 (Termination with atomic exposure).}
+Start with a finite input admitting a rank model. Run one solving
+phase as in Lemma 5.3, with or without the rank guard. Use the
+following scheduling rules.
+\begin{itemize}
+\tightlist
+\item
+  Transfer each row occurrence between runnable, parked and stored
+  states without copying. A deficit makes the binding and retries
+  that one comparison atomically. A deferred equation or inequality
+  can emit its explicit overlaps once per inspection. Wake parked
+  rows only on bindings. Re-emit stored constraints as in Definition 4.1.
+\item
+  Within each interval between bindings, insert a dimension edge
+  or cap only once. On first insertion propagate a cap along the
+  existing outgoing edges or an existing cap along the new edge.
+  A repeated fact is consumed without further emission.
+\item
+  Each inspection processes one runnable job by its rule. Stop on
+  failure or when none remain. No closing trial or speculative
+  retry takes place during the phase.
+\end{itemize}
+Every such run terminates. The rank guard never fires. A quiescent
+result is either solved as in Definition 5.6 or blocked on parked
+comparisons awaiting a decision.
 
-An RI-deficit step on that lineage with deficit
-$k>0$ binds the result variable to a template
-with a fresh row variable whose rank is $\rank(\rho)-k$, so the
-lineage potential strictly decreases. Other row bindings can only
-preserve or decrease the potential because their rank facts are entailed
-by the model. Therefore each lineage fires RI-deficit finitely many
-times.
+\textbf{Proof.} Extend one initial rank model along the run by
+Lemma 5.3. Charge each row inequality occurrence the assigned rank
+of its hidden result variable, or zero for a closed result. Keep
+this charge also in the parked list and bound store. Stripping
+outer flanks leaves the hidden result unchanged. A substitution
+replaces a hidden variable by a closed row or by another variable
+whose rank is at most the previous rank, since exposed lengths
+are nonnegative. A deficit of $k$ decreases the charge on its own
+occurrence by $k$. No new row inequality is created. The sum of
+the initial charges thus bounds the total number of axes exposed
+by deficits.
 
-In this core, count \emph{inequality} lineages. Storing and re-emitting
-an inequality transfers its occurrence. No rule duplicates it.
-A deficit can create two row jobs, but only the retry is an inequality.
-The other job is a template equality. Thus there are finitely many
-deficits, and only finitely many new template equalities and variables.
-Each variable binds at most once, so binding events are finite.
-Between consecutive events of either kind (a deficit or a binding),
-processing pending constraints strictly decreases the
-lexicographic measure consisting of the number of pending row
-constraints and then dimension constraints, because storing a bound
-moves it out of $\Phi$ and non-storing rules consume their
-trigger. Hence the run terminates.
+Only deficits introduce fresh names. Each introduces finitely many
+and each variable binds at most once. Thus there are finitely many
+bindings, each waking or re-emitting at most finitely many jobs.
+Between bindings, every inspected row job is consumed, stored or
+parked. Its dimension output is finite. With fixed names and the
+finite input atoms there are only finitely many distinct dimension
+edges and caps. Each first insertion generates finitely many jobs.
+DI-pin and DI-pin-top can each turn one inequality into an equality,
+which is consumed or triggers a clash or binding. No equality
+starts another propagation in the same interval. Thus each interval
+ends, even though one inspection can lengthen the queue.
 
-Every rank-graph edge is an entailed rank fact. The fixed rank model
-satisfies all entailed facts, so by Proposition 4.7 no positive cycle
-can be recorded. $\square$
+At quiescence all unprocessed obligations outside the store are
+parked. The store rules permit only the forms of Definition 5.6.
+Finally the extended model satisfies every recorded edge by Lemma
+5.3, so Proposition 4.7 excludes a guard failure. $\square$
 
 \textbf{Proposition 5.4a (Checked entry to a deferred queue).}
 Take a finite initial list of row comparisons as in Definition 5.2.
@@ -1235,7 +1262,9 @@ middle as zero. Every run of the deferred rank queue described below
 terminates and spends at most $C$ axes on deficit requests.
 
 \textbf{Proof.} Represent a closed middle by a distinguished vertex
-$z$ pinned to zero. For each edge $u\to v$ of signed weight $d$,
+$z$ pinned to zero. Here the arrows go from source of a lower
+bound to target, reversing Definition 4.6 to match the relaxation
+algorithm. For each edge $u\to v$ of signed weight $d$,
 require $R(v)\ge R(u)+d$. Start from all zeros and compute
 \[
   P_{k+1}(v)=\max(\{0\}\cup
@@ -1403,6 +1432,7 @@ no divergent run.
 
 Proposition 5.4a covers overlapping requests at the rank level.
 It does not simulate the entire bound store. Two Stage~1 examples
+at revision \texttt{8c45729dc}
 explain why this matters.
 
 \begin{itemize}
@@ -1420,172 +1450,223 @@ explain why this matters.
   the single-lineage assumption even when its rank consequence holds.
 \end{itemize}
 
-These witnesses concern preservation of solutions and scheduling,
-not divergence. Arbitrary additions to the store, stabilization of
-passes, branching in closing and rollback remain outside the proof.
+Neither witness exhibits divergence. Arbitrary additions to the
+store, stabilization of passes, branching in closing and rollback
+remain outside the proof (issue \#2978).
 
-\textbf{Definition 5.6 (Solved form).} A final configuration
-\(\langle\varnothing;\sigma_*;B_*\rangle\)
-is solved when $\sigma_*$ is idempotent, every variable in
-$B_*$ is unsolved, each dimension variable has at most one
-atom cap, and all stored row caps and adjacencies have no pending rule
-that can fire.
+\textbf{Definition 5.6 (Solved form).} A configuration
+$\langle\varnothing;\sigma_*;B_*\rangle$ is solved when both
+queues are empty, $\sigma_*$ is normalized and $B_*$ uses only
+unsolved variables in the following forms.
+\[
+ d\sqsubseteq\alpha,\qquad
+ \alpha\sqsubseteq\beta,\qquad
+ R\preceq\langle\rho\rangle .
+\]
+Here $d$ is an atom, with at most one such cap per variable,
+and $R$ may itself be a bare row variable. In particular a parked
+word equation or shifted comparison precludes solved form.
 
 \textbf{Proposition 5.7 (Residual store has a greatest solution).}
 Define $\gammaup$ on unsolved variables by
-
 \[
-\gammaup(\alpha)=\oneempty,
-\qquad
-\gammaup(\rho)=[]\cdot\diamond\cdot[].
+ \gammaup(\alpha)=\oneempty,\qquad
+ \gammaup(\rho)=[]\cdot\diamond\cdot[].
 \]
+Extend through $\sigma_*$. Then $\gammaup$ satisfies the final
+configuration and is pointwise greatest under $\sqsubseteq$ at
+both sorts.
 
-and extend through $\sigma_*$. Then $\gammaup$
-satisfies $\Constr(B_*)\cup\Eqns(\sigma_*)$ and is
-pointwise greatest for that final configuration: row variables compare
-by $\preceq$, and dimension variables compare by $\sqsubseteq$.
-
-\textbf{Proof.} Atom caps $d\sqsubseteq\alpha$ hold because
-$d\sqsubseteq\oneempty$. Dimension adjacencies hold because
-both sides are $\oneempty$. Row caps and row adjacencies hold
-because every row is below the empty row by Definition 2.12. Bindings
-hold by extension through $\sigma_*$.
-
-For greatestness, any solution maps unsolved dimension variables below
-$\oneempty$ and unsolved row variables below the empty row under
-$\preceq$. For
-solved variables, use structural induction on the solved term. Ground
-dimensions and ground flanks compare by equality; variable occurrences
-use the unsolved case; for an open row term, the lower side is
-flattened and the upper side under $\gammaup$ supplies
-$\oneempty$ in the middle, so shared flank entries compare by
-induction and middle positions compare against $\oneempty$.
+\textbf{Proof.} The right side of each stored comparison evaluates
+to top, and every row refines the empty row by Definition 2.12.
+Binding identities hold by normalization. Any other solution is
+pointwise below this one on unsolved variables. Every term is
+monotone for these pointwise orders. For a row with a hole, placing
+the same number of outer dimensions on each side preserves flank
+fit. At the larger rank, expansion compares these outer dimensions
+pointwise and the middle by the original marked comparison.
+Closed rows have fixed flanks, so only pointwise comparisons remain.
+Apply this argument to each solved image. The identity in Lemma 5.1
+fixes the marker of that image, giving the claimed marked comparison.
 $\square$
 
-The $\preceq$ comparison at row sort is forced, not merely convenient:
-$\Eqns(\sigma_*)$ is read under $\approx$, so a solution may re-place
-the marker of a solved row variable, and distinct placements of the same
-flat content are pairwise $\sqsubseteq$-incomparable (Proposition 2.9).
-Once a row variable is solved to a row of positive rank, the final
-configuration has no $\sqsubseteq$-greatest solution at all. When the
-solver substitutes for a row variable it commits to one marker
-placement; the commitment is a source of incompleteness (the policy
-steps of Lemma 5.1), not of order-theoretic strength.
+\textbf{Corollary 5.8 (Decision status).} Reaching solved form
+witnesses satisfiability of the input by Proposition 5.7 and
+restriction of solutions in Lemma 5.1.
+A failed semantic check refutes the current branch. It proves input
+unsatisfiability if all preceding steps were exact or if every
+branch of an exhaustive split has failed. A blocked state alone
+gives neither conclusion.
 
-\textbf{Corollary 5.8 (Decision status).} Successful solving implies
-$\Sol(\Phi_0)$ is non-empty. Semantic failure implies
-$\Sol(\Phi_0)$ is empty. Policy failure implies only that the
-policy-strengthened problem is empty. On satisfiable,
-placement-undiscriminated inputs, every fair run terminates and
-succeeds. For rank-unsatisfiable inputs the growth bound in
-Lemma 5.5 is conditional on the trace hypotheses stated there.
+Even in the absence of operand observations, a deferred equation
+can matter. The equation
+\[
+  \langle x\rangle[5,3]\approx[3,5]\langle x\rangle
+\]
+admits $x=[3]\diamond$. It remains parked under RE-same-rot,
+and a trial with the empty row fails. Termination of a solving
+phase therefore gives no general completeness result.
 
-\textbf{Theorem 5.9 (Representation and most generality,
-policy-qualified).} Let a fair run on finite $\Phi_0$ terminate in
-solved form
-\(\langle\varnothing;\sigma_*;B_*\rangle\).
-For the fragment of the run consisting only of semantic steps:
-
+\textbf{Theorem 5.9 (Representation of ground solutions).}
+For a finite run from $\Phi_0$ with empty bindings and store to
+solved form, let $V_0$ be the input names and $V_*$ all names used
+along the run. For a valuation $\gamma$ on $V_0$ the following
+are equivalent.
 \begin{enumerate}
-\def\labelenumi{\arabic{enumi}.}
 \tightlist
 \item
-  $\gamma\in\Sol(\Phi_0)$ iff $\gamma$ extends to a ground
-  $\widehat{\gamma}$ over fresh variables such that
-  $\widehat{\gamma}=\widehat{\gamma}\circ\sigma_*$ and
-  $\widehat{\gamma}$ satisfies $\Constr(B_*)$;
+  $\gamma$ solves $\Phi_0$ and has an extension to $V_*$ satisfying
+  all the step predicates of Lemma 5.1 at their respective scopes.
 \item
-  every binding in $\sigma_*$ is entailed by $\Phi_0$;
-\item
-  for every substitution $\sigma\modelsC\Phi_0$, there is
-  $u$ with $u\circ\sigma_*=\sigma$ on the original
-  variables.
+  $\gamma$ has an extension $\eta$ to $V_*$ such that
+  $\eta=\eta\circ\sigma_*$ on $V_*$ and
+  $\eta\modelsC\Constr(B_*)$.
 \end{enumerate}
 
-For full deterministic runs, these statements hold for the
-policy-strengthened system. Up to flat row content, $\sigma_*$
-is still most general; marker placements are the
-solver\textquotesingle s deterministic policy, not canonical semantics.
+\textbf{Proof.} Fix one valuation on $V_*$. At every transition
+restrict it to the two scopes and apply Lemma 5.1. Induction gives
+the equivalence between input satisfaction together with all step
+predicates and final satisfaction. Now existentially quantify the
+names outside $V_0$. The final binding identities give exactly the
+displayed fixed point condition. $\square$
 
-\textbf{Proof.} For semantic steps, Lemma 5.1 gives a chain of exact
-solution-preserving rewrites from the initial denotation to the final
-denotation. This proves the representation statement. A binding moved
-into $\sigma_*$ was introduced only when the corresponding
-equality or exact row-content equation was entailed by the current
-denotation; composing the preservation chain back to $\Phi_0$ gives
-entailment. If $\sigma\modelsC\Phi_0$, then every grounding of
-$\sigma$ is represented by the final configuration. Thus applying
-$\sigma$ to the residual variables witnesses
-$\sigma=\sigma\circ\sigma_*$ on the original variables.
+For an exact run every input solution has such an extension.
+Fresh names carry joint witnesses. An input need not entail a
+template equation with those names interpreted arbitrarily.
+Nor does pointwise ground extension supply a uniform symbolic
+factorization. For example,
+$\langle\rho\rangle\preceq[\oneempty]\diamond$ admits the
+symbolic model $\rho\mapsto\langle x\rangle[2]$. Even ignoring
+markers this image cannot factor through a leading template
+$[\alpha]\langle f\rangle$. Hold all dimension variables fixed
+and vary $x$ from the empty row to $[3]\diamond$. The first axis
+changes from 2 to 3, while the image of $\alpha$ is a dimension
+term independent of $x$. The leading placement already restricts
+the marked solutions.
 
-Policy steps are one-way refinements by Lemma 5.1, so the same proof
-applies after adding the policy commitments to the initial system.
-$\square$
+\textbf{Proposition 5.10 (Principality for normalized dimensions).}
+Consider a satisfiable dimension-only problem. Eliminate equalities,
+identify mutually reachable adjacency variables by antisymmetry,
+propagate lower bounds along edges and discharge pins to a fixed
+point. Remove reflexive edges and trivial comparisons. Suppose all
+remaining variables represent input dimensions, with no hidden
+auxiliaries. A least substitution model exists precisely when
+neither atom caps nor nontrivial edges remain.
 
-\textbf{Corollary 5.10 (Principal model recovered when no caps remain).}
-If the final bound store contains no atom caps and no row caps, then
-$\sigma_*$ itself is a least model of $\Phi_0$ in the
-substitution preorder, modulo the same policy qualification for marker
-placement.
+\textbf{Proof.} The normalizations preserve models under expansion
+of the bindings. Indeed they preserve each ground solution by
+Lemma 4.2 and antisymmetry. Any equality true under all groundings
+of dimension terms is syntactic equality, since independent
+variables can take distinct values. Hence every model respects
+the eliminated equalities syntactically. If the residual is empty,
+the equality substitution models the input and every model factors
+through it by assigning its representative images.
 
-\textbf{Proof.} With no caps, the residual store contains only
-adjacencies, which are valid under universally quantified free variables
-at top or are represented by remaining variables. The representation
-theorem therefore says $\sigma_*\modelsC\Phi_0$, and Theorem
-5.9 gives the factoring property for every other model. $\square$
+Otherwise the remaining graph is acyclic. Each representative $x$
+can take top by Proposition 5.7. It can also take an atom $d$.
+Choose its propagated cap if present, otherwise any atom. Assign
+$d$ to $x$ and all its predecessors, and top elsewhere. Every cap
+reaching $x$ agrees with $d$, since conflicting ones would have
+forced top. The cone is predecessor-closed, so every edge holds.
+Both ground assignments extend to models of the input. A least
+model must therefore map each representative to a variable.
+A cap rules that out since another atom would invalidate it.
+For an edge $x\to y$, universal validity requires the same variable
+image at both ends. Yet the predecessor assignment for $x$ gives
+$y$ top since there is no path back. This solution cannot factor
+through those identical images. $\square$
+
+In particular $\alpha\sqsubseteq\beta$ alone has no cap, but
+the identity substitution permits $(2,3)$, and identifying the
+variables loses $(2,\oneempty)$.
+
+\textbf{Corollary 5.11 (Bounded decision and representation).}
+Given a finite upper bound on each row variable's rank, any finite
+set of core constraints has an exact finite disjunction of scalar substitutions
+and residual stores within those bounds. Satisfiability within the bounds is
+decidable.
+
+\textbf{Proof.} For every row variable independently choose a rank
+$n$ within its bound and a marker $i$ from $0$ through $n$.
+Replace that variable everywhere by the same vector of $n$ fresh
+dimension variables split at $i$. Reject unequal ranks in flat
+equations and a shorter result in refinements. Expand each
+remaining operand to result rank and emit pointwise equalities or
+inequalities as appropriate. The dimension rules terminate by
+Theorem 5.4 with no rows. No parking rule applies, so each branch
+fails or reaches solved form with a witness by Proposition 5.7.
+
+Every bounded solution selects one rank and split per variable,
+and gives its axes to the shared fresh dimensions. It satisfies
+that scalar branch by Definitions 2.2 and 2.12. Conversely any
+scalar solution reconstructs rows at the selected splits and
+satisfies every original constraint by the same definitions.
+Each bound $h$ contributes $(h+1)(h+2)/2$ choices to the product,
+so there are finitely many branches. This proves both claims. $\square$
+
+An upper bound follows, for example, from a chain of rank
+inequalities bounding a variable by a closed rank plus a fixed
+offset. When the bounds follow from the input, this decides the
+unrestricted problem as well. A least rank model supplies
+lower bounds, which do not suffice.
 
 \subsection{6. Closing}\label{6-closing}
 
-Solving intentionally stops with residual caps. Closing turns a solved
-configuration into a total ground substitution. This is a policy stage,
-not a principal unification theorem.
+A solving phase may stop with caps alone or with equations and
+shifted comparisons still parked. Closing tries ground commitments
+in either case. The following two-round policy specifies a reference
+procedure for the core.
 
 \textbf{Definition 6.1 (Closing policy).}
-
 \begin{enumerate}
-\def\labelenumi{\arabic{enumi}.}
 \tightlist
 \item
-  Close leaf variables downward. A leaf dimension gets its saturated
-  atom cap if any, otherwise $\oneempty$; a parameter leaf without
-  a cap errors. A leaf row gets the join of the ground parts of its row
-  caps, holes filled with $\oneempty$, and no further axes beyond
-  cap extent; parameter holes error.
+  Close unsolved leaf variables downward. Give a dimension its
+  saturated atom cap if present, otherwise $\oneempty$. For a
+  row with caps, evaluate their result terms with unresolved
+  dimensions at $\oneempty$ and unresolved row holes empty.
+  Take the marked join of these rows (Proposition 2.7).
+  Use the empty row if uncapped. Report an error for a parameter
+  leaf requiring an uncapped choice or hole filling.
 \item
-  Re-solve after those bindings, because stored constraints are
-  re-emitted.
+  Commit these bindings together. Re-emit affected constraints,
+  wake parked jobs, check all rank facts including the new pins
+  and re-solve.
 \item
-  Close all remaining interior variables upward to top
-  ($\oneempty$ or the empty row) and re-solve once more.
+  Assign all remaining free variables, including any new ones,
+  their tops. Repeat the preceding check and re-solve. Require
+  solved form and a total ground answer. Validate that answer on
+  every original input constraint, rejecting on any mismatch.
 \end{enumerate}
 
-The row join in step 1 is Proposition 2.7. Hole filling and "no further
-axes" are policy commitments.
+The marked join is a choice of candidate. Even for ground caps,
+the set of legal operands is given by Proposition 4.5a. A chosen join
+or a hole filling may fail additional obligations.
 
-\textbf{Proposition 6.2 (Rank-checked closing).} Suppose each
-re-solve in Definition 6.1 first checks the full rank problem after
-the proposed bindings, rejecting rank inconsistency. Under the core
-solving hypotheses of Theorem 5.4, closing terminates. If it
-finishes without $\mathsf{error}$ or $\mathsf{fail}$, the resulting
-ground substitution satisfies $\Phi_0$.
+\textbf{Proposition 6.2 (Rank-checked closing).} With the scheduler
+of Theorem 5.4 and rejection of inconsistent rank checks, Definition
+6.1 terminates. Every accepted answer satisfies $\Phi_0$.
 
-\textbf{Proof.} A check takes finitely many rounds by Proposition 5.4a.
-Every admitted re-solve starts with a rank model, so Theorem 5.4
-applies. There are only the two rounds of commitments.
+\textbf{Proof.} Each rank check takes finitely many rounds by
+Proposition 5.4a. Every admitted re-solve starts with a rank model,
+so Theorem 5.4 applies. There are only two rounds of commitments.
+After the second assignment all terms are ground and every parked
+job has been awakened. There is no open result to grow. Validating
+the finite ground answer terminates by Definitions 2.2 and 3.4.
 
 The check includes absolute facts. For example, the least ranks for
 $a\ge b$ are both zero. Closing $b$ to a one-axis row leaves no
 variable-variable edges but forces $a\ge1$. The old assignment no
 longer pays for growing $a$. Retaining just the old open-open
-potential does not justify termination. The claim here concerns
-the checked policy. Termination of arbitrary unchecked re-solves
-remains a separate obligation.
+potential does not justify termination.
 
-Soundness follows from Lemma 5.1 for each re-solve and from the fact
-that each committed ground value is then checked by re-emission of its
-stored constraints. If no re-solve fails, all committed values satisfy
-the final denotation, which composes back to $\Phi_0$ along the
-sound direction of Lemma 5.1. $\square$
+The final validation implies soundness directly by Definition 3.4.
+For the abstract rules, solved form with no unsolved variables
+also gives the answer by Proposition 5.7, and Lemma 5.1 transports
+it back to $\Phi_0$. Validation allows a different search procedure
+to certify its positive answers without this simulation. A partial
+recheck would require a proof that it covers all original obligations.
+$\square$
 
 \textbf{Proposition 6.2a (Two conflicting choices suffice).}
 Given a feasible rank problem, a finite collection of exact rank
@@ -1618,47 +1699,28 @@ fails. This is a policy rejection, not semantic unsatisfiability. It is
 useful behavior for OCANNL because it avoids silently broadening a leaf
 tensor with a concrete lower bound unless the user asks for that shape.
 
-\textbf{Proposition 6.4 (Upward closing greatestness).} The
-uniform-upward solution $\gammaup$ of Proposition 5.7 is a
-solution of the final configuration, and pointwise greatest among its
-solutions with rows compared by $\preceq$ (Proposition 5.7). Moreover,
-for every solution of the rank-policy-strengthened initial system,
-$\gamma(x)\preceq\gammaup(x)$ at row sort and
-$\gamma(x)\sqsubseteq\gammaup(x)$ at dimension sort. There is no
-marked-order ($\sqsubseteq$) strengthening at row sort to state: by the
-remark after Proposition 5.7, re-placed markers already defeat it over
-the final configuration, hence over any larger solution set.
+\textbf{Proposition 6.4 (Upward closing on a branch).}
+Suppose solving reaches Definition 5.6. The restriction to input
+variables of the uniform-upward solution $\gammaup$ is greatest
+under $\sqsubseteq$ at both sorts among input solutions admitting
+all commitments of that run. This concerns the upward witness
+before any downward leaf choice.
 
-\textbf{Proof.} Membership and greatestness for the final
-configuration are Proposition 5.7. The rank-policy-strengthened initial
-system maps to the final configuration by Lemma 5.1 and Theorem
-5.9.
+\textbf{Proof.} By Theorem 5.9 the specified solutions are precisely
+the restrictions of final solutions. Proposition 5.7 supplies their
+greatest member, and restriction preserves pointwise comparisons.
+$\square$
 
-For the $\preceq$ statement, dimensions are immediate from
-topness or entailed ground bindings. For rows, if $x$ is
-unsolved, $\gammaup(x)$ is the empty row, and every rigidified
-flat row is below it. If $x$ is solved by a term $T$, the
-flat content of $T$ is entailed for every solution that respects
-the rank-policy commitments. Induct on $T$. For a closed row,
-compare equal-rank rigid flat content pointwise, using the dimension
-case. For an open row $l\cdot\langle\rho\rangle\cdot r$,
-the rigid flat content under $\gamma$ is
-$\gamma(l)\cdot\flatrow(\gamma\rho)\cdot\gamma(r)$, while
-$\gammaup(T)$ is
-$\gammaup(l)\cdot\diamond\cdot\gammaup(r)$ with the middle
-expanded by $\oneempty$; flank positions compare by induction and
-middle positions compare against $\oneempty$. $\square$
-
-The unqualified marked-order greatestness over $\Sol(\Phi_0)$ is
-false. The single constraint
-
+Rank commitments alone do not suffice. Take
 \[
-\langle\rho\rangle\approx []\cdot\diamond\cdot[3,5].
+ \langle\rho\rangle\approx[2]\diamond,\qquad
+ [\alpha,\beta]\diamond\preceq\langle\rho\rangle.
 \]
-
-has a solution with $\rho=[3]\cdot\diamond\cdot[5]$,
-incomparable with the implementation\textquotesingle s inherited-split
-choice.
+An inherited leading placement gives $\alpha=2$ and upward
+$\beta=\oneempty$. The solution $\rho=\diamond[2]$,
+$\alpha=3$, $\beta=2$ has the same ranks but incomparable
+$\alpha$. Even with no refinements, a flat pin of positive rank
+admits distinct splits incomparable in the marked order.
 
 \subsubsection{6.1 Marker Provenance and Surface
 Discharge}\label{61-marker-provenance-and-surface-discharge}
