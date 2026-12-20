@@ -89,3 +89,20 @@ here ignore caller constraints, including existing parameter sizes. The
 automatic OCaml scheme checks a call and still runs its body. This experiment
 isolates when a summary can replace fresh equality inference, without
 validating that replacement for the full implementation.
+
+## From a program to a summary
+
+[Surface.lean](Replay/Surface.lean) gives an axis language a direct evaluator.
+An identity copies an axis, optionally tying it to a shared capture. A
+contraction requires two sizes to agree. The body returns one surviving axis.
+Arguments, shared parameters, literal sizes and locals can all supply axes.
+Local indices can only name earlier copies. A body can therefore return an
+older axis even after introducing a newer one.
+
+The compiler emits an equality system with one private variable per copy.
+`summary_correct` proves under every assignment of the ports that solving
+the summary is equivalent to the direct evaluator returning the proposed
+result. `call_correct` transfers the result to both fresh and replayed calls
+under arbitrary valid wiring, including aliased arguments. This language
+describes axis effects. The data values of a contraction and OCaml object
+identity are outside its semantics.
