@@ -33,3 +33,6 @@ after default 1 on 3x1x9x5 reads the intended coordinates: true
 shared_forward reconstructs each reduction independently: true
 shared_reverse reconstructs each reduction independently: true
 a second consumer cannot choose another split of the shared binding: true
+stripe_left gives the predicted scalar: true
+stripe_middle gives the predicted scalar: true
+stripe_right gives the predicted scalar: true

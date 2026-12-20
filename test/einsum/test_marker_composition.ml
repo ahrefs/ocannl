@@ -178,3 +178,19 @@ let () =
     (match second () with
     | exception Row.Shape_error ("dimension comparison for axis: mismatch", _) -> true
     | _ -> false)
+
+(* Shape.Stripe.one_probe. At consumer coordinate 0011 the three possible reads are 11, 01 and 00.
+   Put the only nonzero operand value at the middle split's predicted read. *)
+let () =
+  let spike n k = Array.init n (fun i -> if i = k then 1. else 0.) in
+  let run label permute expected =
+    Tensor.unsafe_reinitialize ();
+    let x = NTDSL.ndarray (spike 4 1) ~output_dims:[ 2; 2 ] () in
+    let w = NTDSL.ndarray (spike 16 3) ~input_dims:[ 2; 2; 2; 2 ] ~output_dims:[] () in
+    let y = permute x in
+    let%op z = w * y in
+    p_all2 (label ^ " gives the predicted scalar") (read label z) [| expected |] ~f:Float.equal
+  in
+  run "stripe_left" left 0.;
+  run "stripe_middle" middle 1.;
+  run "stripe_right" right 0.

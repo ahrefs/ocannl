@@ -397,3 +397,34 @@ a variable and an exact singleton may both close to one. Adding a consumer
 requiring two **before** closing can separate them. The variable can
 adapt, while the singleton cannot. Re-solving an extended program and
 reusing a closed environment are different questions.
+
+## Can scalar answers alone distinguish placements?
+
+[Values.lean](Shape/Values.lean) answers this for exact integer contractions.
+For a given consumer accepted by both operands, the scalar answers agree for
+all weight and operand arrays exactly when every read agrees. A weight of
+one at a single coordinate and zero elsewhere queries that coordinate. An
+operand with a single one then tests the predicted read. Across all literal
+consumers, observing rejection as well as the scalar recovers the eight
+shape probes above. At one fixed consumer the shape verdict alone is too
+weak. Binary labels for the nontrivial consumer axes give a baseline of
+one test per bit of the rank, with one test at rank zero.
+
+[Stripe.lean](Shape/Stripe.lean) uses the single gap to do better.
+**One scalar test suffices for equal physical operand shapes**, given a
+reference placement and any candidate already accepted at the same
+consumer. Let g be the excess consumer rank. Each non-unit operand axis
+at position i reads either i or i+g. For positive g, put the weight spike
+at the consumer coordinate whose bits alternate in blocks of g, forcing
+singleton coordinates to zero. Put the operand spike at the reference
+read. Every displaced non-unit axis now reads the opposite bit. At zero
+gap there is no displacement. For instance, at coordinate 0011 the three
+placements of a 2×2 operand read 11, 01 and 00. Only the middle placement
+returns one for an operand spike at 01. The OCaml test runs all three.
+
+Without the equal-shape assumption, a second test complementing the bits
+on non-singletons suffices. The data are functions restricted to each
+operand's own domain. For a known reference and unknown candidate of equal
+rank but possibly different widths, `one_can_miss` shows why one consumer
+spike can fail, even allowing arbitrary operand spikes. This lower bound
+concerns that particular observation model.
