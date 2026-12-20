@@ -358,3 +358,42 @@ literals and consumers and uses the inherited marker policy. It excludes
 general einsum equations, open input ranks, feeding contraction results
 into further contractions, the OCaml solver implementation and backend
 reordering.
+
+## Running a program without supplying a width assignment
+
+[Solve.lean](Shape/Solve.lean) supplies a small equation solver for this
+grammar. Bind a variable to a variable or a constant, and reject two
+different constants. The returned symbolic substitution fixes every
+solution, and instantiating it at arbitrary positive widths always gives a
+solution. Instantiating the remaining representatives at one gives the
+pointwise least solution. It is independent of the order of the uses,
+even when the chosen representatives differ. This is ordinary unification
+on flat width equations after the declared marker policy has fixed the
+alignment. It does not search for other marker placements.
+
+[Data.lean](Shape/Data.lean) adds a source reference to each loop plan.
+Two different literals can have identical plans and different data.
+The reference evaluator carries array values through the bindings.
+Compiled kernels instead resolve identity chains to the original input
+positions. Each use has its own weight array. The theorem `end_to_end`
+starts from the program and these arrays alone.
+
+* On failure, no positive width assignment makes the reference evaluator
+  succeed under the declared policy.
+* On success, there is exactly one kernel per use. Executing them gives
+  the same list of exact integer scalars as the reference evaluator at
+  the least closing. The theorem `numerical` also compares both paths at
+  any supplied assignment, including failure.
+
+The executable [OCaml example](../../test/einsum/test_marker_composition.ml)
+uses one operand twice with different numbers of extra axes and takes an
+explicitly re-marked view for a third contraction. Reversing the order of
+construction leaves the three independently calculated results unchanged.
+It also checks rejection when a second consumer would require a different
+split of the same binding. This exercises the implementation on examples.
+
+The signature theorem above compares already closed metadata. For example,
+a variable and an exact singleton may both close to one. Adding a consumer
+requiring two **before** closing can separate them. The variable can
+adapt, while the singleton cannot. Re-solving an extended program and
+reusing a closed environment are different questions.

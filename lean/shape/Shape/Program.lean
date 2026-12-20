@@ -275,7 +275,7 @@ theorem reconstruct (σ : Subst) (pr : Program) (env : List Row)
     subst ts
     simp [ih]
 
-private theorem compile_eq (σ : Subst) (pr : Program) :
+theorem compile_eq (σ : Subst) (pr : Program) :
     compile σ pr = (replay σ pr.definitions).bind
       (fun env => pr.uses.mapM (plan σ env)) := by
   unfold compile
