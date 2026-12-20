@@ -36,10 +36,13 @@ that rounding can eliminate this redundancy completely.
 
 For finite max-plus contractions with independently assignable operands,
 we derive a complete sharing test from the three address maps of a
-contraction. The test applies to comparisons that can isolate one pair of
-addresses as uniquely high and, on another input, uniquely low. Addition rounded to 24
-significant binary digits realizes both tests using small, finite input
-alphabets. The resulting layout uses the fewest Boolean cells among fixed
+contraction. We prove completeness assuming that the arithmetic admits two probes
+for any chosen address pair. One makes that pair score strictly above
+all others. The other makes it score strictly below them.
+All other pairs must tie within each probe, even those sharing
+an address with the chosen pair. Addition rounded to 24 significant
+binary digits realizes both probes with two values per operand per
+probe. The resulting layout uses the fewest Boolean cells among fixed
 layouts that read one cell directly per occurrence. The same lower bound
 holds when only the two accumulated backward results must agree, under exact
 accumulation and a rule crediting every tied occurrence.

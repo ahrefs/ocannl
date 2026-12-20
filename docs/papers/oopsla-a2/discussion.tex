@@ -144,9 +144,10 @@ alone cannot choose among these implementations.
 
 The exact and rounded analyses disagree about whether a fourth
 competitor matters. That disagreement leads to a complete sharing rule.
-Rounding can isolate one high pair and one low pair despite shared
-operands, making both the rivals and the selection observable whenever
-the gate is nonconstant. The same inputs force the gates even through
+Rounding lets us put any chosen pair above a tie among all other
+pairs, or below such a tie on a second input. These probes make both
+the rivals and the selection observable whenever the gate is
+nonconstant. The same inputs force the gates even through
 the two accumulated backward arrays. Consequently a compiler can read
 the minimum direct mask size from the projections alone and use this
 minimum to evaluate simple storage candidates before choosing whether
