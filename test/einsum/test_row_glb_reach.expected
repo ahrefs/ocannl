@@ -74,6 +74,7 @@ Stage6b, round_up=false, reemit=true: u=[,..], v=[,..], pending total
 Stage6b draws defer when a row equality adds a pending total to the cached guard: true
 leaf closing joins held literals at the chosen split in either order: true
 a late concatenation must agree with the opposite literal: true
+same-pass closing discharges both input jobs: true
 closing sees a cap displaced earlier in the same pass: true
 a packed draw sizes its counter from both caps: true
 a rigid symbol and a held literal close to broadcast: true

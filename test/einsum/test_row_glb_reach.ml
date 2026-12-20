@@ -696,12 +696,10 @@ let () =
     let pending, env =
       Row.solve_inequalities ~stage:Stage1 [ ineq (closed [ 2; 9 ]) l ] Row.empty_env
     in
-    let left, env =
-      Row.solve_inequalities ~stage:Stage3
-        (pending @ [ ineq (closed [ 2 ]) l; Row.Terminal_row (false, l, origin) ])
-        env
-    in
-    List.is_empty left && broadcast_axis env l
+    let jobs = pending @ [ ineq (closed [ 2 ]) l; Row.Terminal_row (false, l, origin) ] in
+    let left, env = Row.solve_inequalities ~stage:Stage3 jobs env in
+    p_empty "same-pass closing discharges both input jobs" ~over:jobs left;
+    broadcast_axis env l
   in
   let packed () =
     let l = fresh () in
