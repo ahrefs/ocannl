@@ -96,6 +96,22 @@ fragment omits dimension solving, closing guesses, cache retirement and
 rollback. It cannot settle [#2978](https://github.com/ahrefs/ocannl/issues/2978)
 on rank-inconsistent inputs.
 
+[DeferredControls.lean](Shape/DeferredControls.lean) gives a tight family.
+For n inequalities requiring aᵢ to cover aᵢ₊₁ followed by one axis, the
+least hidden ranks are n, n−1, …, 0. `stairs_bound` and `attainable` prove
+the maximum total exposure is n(n+1)/2. Processing the last job first
+and immediately binding each template exposes 1, 2, …, n axes in just n
+requests. Exposure and the number of cache entries differ.
+
+A second, executable schedule appends requests after older jobs. Every
+prefix comes with a proof that it follows the queue rules. For n = 5
+it exposes all 15 axes through 15 distinct cache keys. Six unit deficits
+at one parent occupy four keys. Equating two parents before their unit
+deficits instead of after reduces their keys from two to one. These
+examples correspond to the Stage1 measurements in
+[test_row_crossed_templates.ml](../../test/einsum/test_row_crossed_templates.ml).
+The Lean scheduler and Stage1 need not choose the same interleavings.
+
 ## Computing an operation on closed shapes
 
 [Projection.lean](Shape/Projection.lean) starts with **operation-local** class
