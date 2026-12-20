@@ -8,6 +8,12 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+Rounded direct cells 4 (product)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
 32 binary inputs
 every symbolic implication agrees with exhaustive binary inputs: true
 Packed gate cells 4, logical bytes 16, recomputed gate cells 0
@@ -28,6 +34,12 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+Rounded direct cells 4 (product)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
 32 binary inputs
 every symbolic implication agrees with exhaustive binary inputs: true
 Packed gate cells 4, logical bytes 16, recomputed gate cells 0
@@ -48,6 +60,12 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+Rounded direct cells 4 (left)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
 64 binary inputs
 every symbolic implication agrees with exhaustive binary inputs: true
 Packed gate cells 4, logical bytes 16, recomputed gate cells 0
@@ -68,6 +86,12 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+Rounded direct cells 12 (product)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
 128 binary inputs
 every symbolic implication agrees with exhaustive binary inputs: true
 Packed gate cells 4, logical bytes 16, recomputed gate cells 0
@@ -89,6 +113,12 @@ executed right gradient: true
 every product gate matches recomputation: true
 recomputing preserves the left gradient: true
 recomputing preserves the right gradient: true
+Rounded direct cells 12 (product)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
 1024 binary inputs
 every symbolic implication agrees with exhaustive binary inputs: true
 Packed gate cells 12, logical bytes 48, recomputed gate cells 0
@@ -99,3 +129,88 @@ sharing preserves the right gradient: true
 left address fails for some input: true
 left address fails on this input: true
 the left-address experiment distinguishes wrong pullbacks: true
+gl_diagonals
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 18, logical bytes 72
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+Rounded direct cells 10 (left)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
+gl_transpose
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 18, logical bytes 72
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+Rounded direct cells 10 (right)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
+gl_repeated
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 16, logical bytes 64
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+Rounded direct cells 12 (packed)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
+gl_trivial
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 4, logical bytes 16
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+Rounded direct cells 1 (constant)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
+gl_rivals
+the two scatters load the same gate: true
+every gate cell has exactly one reader per scatter: true
+the gate joins recover the forward event multiset: true
+Product gate cells 8, logical bytes 32
+executed left gradient: true
+executed right gradient: true
+every product gate matches recomputation: true
+recomputing preserves the left gradient: true
+recomputing preserves the right gradient: true
+Rounded direct cells 8 (product)
+inferred rounded capacity: true
+rounded probes distinguish exactly the inferred classes: true
+representative writes preserve all product gates: true
+inferred layout preserves the left gradient: true
+inferred layout preserves the right gradient: true
+same selected pair with different rivals has conflicting gates: true
+six distinct pairs give twelve probes over eight events: true
+each probe mask is uniquely determined by both one-hot gradients: true
+the right one-hot gradients alone can miss a wrong mask: true
+even both gradients with all ones can miss a one-hot mismatch: true
