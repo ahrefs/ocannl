@@ -132,3 +132,24 @@ erasing cuts always yields a legal run for the checker. This proves soundness
 relative to the shuffle semantics. The caller must still establish that the
 roster is complete, unrolling is faithful, each site identifies the intended
 barrier and the backend really supplies these visibility guarantees.
+
+## Certifying all shuffles and multiple groups
+
+[Certificate.lean](Observations/Certificate.lean) combines these checks with
+`validate` and `dataflow`. Supply one concrete visibility shuffle to demonstrate
+that the program has a run. `observations` proves all reads and reported final
+sources agree with the sequential reference for **every** shuffle. `values`
+transfers this to event values for any two evaluations using the same initial
+values and deterministic store computations.
+
+`conflictLocal` proves that in a successful certificate every conflicting
+pair comes from lanes of one workgroup. The proof recovers a unique issuing
+lane for each access, then checks that every edge used to order a conflict
+stays within a group. A device fence changes the space it covers but does
+not enlarge the participating group.
+
+[Grid.lean](Observations/Grid.lean) checks two groups with matching barriers
+at the same site. The sample shuffle puts the write first. A different valid
+shuffle lets a reader in the other group observe the initial contents, and
+the checker rejects that program. Giving the reader its own initialized
+cell passes, as does having both groups read a shared initial cell.
