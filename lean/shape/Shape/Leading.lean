@@ -157,25 +157,38 @@ theorem scalar_iff {cs : Store A D R} (frag : Fragment cs) :
 
 variable [DecidableEq A] [DecidableEq D]
 
-/-- The bound zero applies only to the empty set of remaining holes. -/
+/-- Reject infeasible ranks before allocating any scalar slots. The bound
+zero applies only to the empty set of remaining holes. -/
 def solve (cs : Store A D R) : Option (Val A D R) :=
-  (Decision.solve 0 (scalar cs)).map (slots (minimum cs)).pull
+  if check cs then
+    (Decision.solve 0 (scalar cs)).map (slots (minimum cs)).pull
+  else none
 
 theorem solve_iff {cs : Store A D R} (frag : Fragment cs) :
     (solve cs).isSome = true ↔ ∃ g, Leads g ∧ Models g cs := by
-  rw [← scalar_iff frag, solve, Option.isSome_map, Decision.solve_iff]
-  constructor
-  · rintro ⟨g,h,_⟩
-    exact ⟨g,h⟩
-  · rintro ⟨g,h⟩
-    exact ⟨g,h,fun x => x.elim⟩
+  by_cases yes : check cs = true
+  · rw [← scalar_iff frag, solve, ite_eq_left yes, Option.isSome_map, Decision.solve_iff]
+    constructor
+    · rintro ⟨g,h,_⟩
+      exact ⟨g,h⟩
+    · rintro ⟨g,h⟩
+      exact ⟨g,h,fun x => x.elim⟩
+  · rw [solve, ite_eq_right yes]
+    constructor
+    · intro impossible
+      contradiction
+    · rintro ⟨g,_,ok⟩
+      exact (yes ((check_iff cs).mpr ⟨_, necessary ok⟩)).elim
 
 theorem sound {cs : Store A D R} {v : Val A D R} (h : solve cs = some v) :
     Leads v ∧ Models v cs ∧ lengths v = minimum cs := by
-  obtain ⟨u, ok, rfl⟩ := Option.map_eq_some_iff.mp h
-  refine ⟨fun _ => rfl, (models_sub _ _ _).mp (Decision.sound ok).1, ?_⟩
-  funext x
-  simp [lengths, slots, Sub.pull, Term.eval, Row.flat]
+  unfold solve at h
+  split at h
+  · obtain ⟨u, ok, rfl⟩ := Option.map_eq_some_iff.mp h
+    refine ⟨fun _ => rfl, (models_sub _ _ _).mp (Decision.sound ok).1, ?_⟩
+    funext x
+    simp [lengths, slots, Sub.pull, Term.eval, Row.flat]
+  · contradiction
 
 #print axioms sound
 #print axioms restrict
@@ -287,6 +300,14 @@ theorem need_marker :
     decide
   · rw [← solve_iff (fragment _)]
     decide
+
+/-- The impossible cycle requires |x| ≥ |x| + 40. Its preflight
+candidate alone would send 40 binary choices to exhaustive search. -/
+private def growing : Store Nat Empty Unit :=
+  [.fits (.var ()) ⟨[], some (), List.replicate 40 (.inr (some 2))⟩]
+
+#guard !check growing
+#guard (solve growing).isNone
 
 private def prefixStore : Store Nat Empty Bool :=
   [.fits ⟨[.inr (some 2)], some true, []⟩ (lit [3])]
