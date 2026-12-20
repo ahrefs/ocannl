@@ -8899,14 +8899,16 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                     && Option.exists (block_demand closings v counter) ~f:(Int.equal blocks)))
         | _ -> false
       in
+      (* Stored GLBs already have a reverse index. Extend it locally with the draws reading a tail
+         indirectly through a result, once for all passes of [keep_agreeing]. *)
+      let users_by_tail =
+        Map.fold candidate_draws ~init:env.rows_mentioning_row
+          ~f:(fun ~key:draw ~data:(tail, _, _) users ->
+            Map.update users tail ~f:(fun old ->
+                Set.add (Option.value old ~default:row_var_set_empty) draw))
+      in
       let counters_can_close closings tail =
-        (* The mention index only tracks stored GLBs. Include the candidates reading this tail
-           indirectly through a result. *)
-        let users = mentioning env.rows_mentioning_row tail ~empty:row_var_set_empty in
-        let users =
-          Map.fold candidate_draws ~init:users ~f:(fun ~key ~data:(t, _, _) users ->
-              if equal_row_var t tail then Set.add users key else users)
-        in
+        let users = mentioning users_by_tail tail ~empty:row_var_set_empty in
         Set.for_all users ~f:(fun draw ->
             match sizing_entry env draw with
             | Some (Bounds_row { glb = Some glb; constr; _ })
