@@ -1,0 +1,4 @@
+the generated cases include successful and failed solves: true
+all returned bindings satisfy the flat pin and both original results: true
+every supplied placement satisfying both comparisons survives: true
+ground pins leave no pending comparisons: true

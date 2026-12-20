@@ -210,11 +210,8 @@ let () =
     (List.concat_map runs ~f:(fun r -> r.solved))
     ~f:Fn.id
 
-(* A boundary for transporting rank witnesses through the full solver. Both closed results are [2].
-   With v=[2] the comparison is exact, with v=[] it broadcasts. Taking separate minimum flank
-   lengths in the stored GLB gives (0,0), and Stage1 currently emits v=[] before checking a later
-   v=[2]. This is a known loss of a solution. A repair that accepts the late witness is welcome. *)
-(* gh-ocannl-2981 *)
+(* gh-ocannl-2981. Opposite splits of the same rigid result must admit both the rank-one witness and
+   the scalar. Taking separate flank minima lost the former. *)
 let caps ~leading_first order =
   let v = Row.get_row_var () in
   let cap l r = job { (flank v l r) with bcast = Broadcastable } (bare v) in
@@ -224,33 +221,15 @@ let caps ~leading_first order =
     let pending, env = stage jobs env in
     (pending, closed env (v, rank))
   in
-  let late jobs env =
-    match check 1 jobs env with
-    | pending, solved -> (pending, `Witness solved)
-    | exception Row.Shape_error ("Mismatching number of axes", trace) ->
-        let scalar_conflict =
-          List.exists trace ~f:(function
-            | Row.Row_mismatch [ x; y ] ->
-                (is_twos x 0 && is_twos y 1) || (is_twos x 1 && is_twos y 0)
-            | _ -> false)
-        in
-        ([], `Lost scalar_conflict)
-  in
   match order with
-  | `Last -> late [ a; b; one ] Row.empty_env
+  | `Last -> check 1 [ a; b; one ] Row.empty_env
   | `Incremental ->
       let pending, env = stage [ a; b ] Row.empty_env in
-      late (one :: pending) env
-  | (`First | `Middle | `Repeated | `Scalar) as when_ ->
-      let rank, jobs =
-        match when_ with
-        | `First -> (1, [ one; a; b ])
-        | `Middle -> (1, [ a; one; b ])
-        | `Repeated -> (1, [ a; a; one ])
-        | `Scalar -> (0, [ a; b; pin v 0 ])
-      in
-      let pending, solved = check rank jobs Row.empty_env in
-      (pending, `Witness solved)
+      check 1 (one :: pending) env
+  | `First -> check 1 [ one; a; b ] Row.empty_env
+  | `Middle -> check 1 [ a; one; b ] Row.empty_env
+  | `Repeated -> check 1 [ a; a; one ] Row.empty_env
+  | `Scalar -> check 0 [ a; b; pin v 0 ] Row.empty_env
 
 let () =
   let both orders =
@@ -259,17 +238,66 @@ let () =
   in
   let controls = both [ `First; `Middle; `Repeated; `Scalar ] in
   p_all ~min:8 "both flank orders admit early rank-one witnesses, repeated bounds and scalar pins"
-    controls ~f:(function
-    | _, `Witness solved -> solved
-    | _ -> false);
+    controls ~f:snd;
   let late = both [ `Last; `Incremental ] in
-  let lost = List.count late ~f:(function _, `Lost _ -> true | _ -> false) in
-  Stdlib.Printf.eprintf
-    "(not part of the golden) opposite closed flanks lost %d of %d late [2] witnesses\n%!" lost
-    (List.length late);
-  p_all ~min:4 "a late rank-one pin either holds or meets the specific scalar conflict" late
-    ~f:(function
-    | _, `Witness solved -> solved
-    | _, `Lost scalar_conflict -> scalar_conflict);
+  p_all ~min:4 "both flank orders admit late rank-one pins across calls too" late ~f:snd;
   let runs = controls @ late in
-  p_empty "successful cap checks have no pending work" ~over:controls (List.concat_map runs ~f:fst)
+  p_empty "successful cap checks have no pending work" ~over:runs (List.concat_map runs ~f:fst)
+
+(* gh-ocannl-2984. [2,3,9] and [2,3] agree on their prefix, but only the latter can supply a
+   trailing 3. A shorter result alone cannot validate a late pin. *)
+let two_caps ~reverse ~tip ~left schedule =
+  let v = bare (Row.get_row_var ()) in
+  let dims = List.map ~f:(fun d -> Row.get_default_dim ~d ()) in
+  let rigid l r = { v with bcast = Broadcastable; beg_dims = dims l; dims = dims r } in
+  let wide = rigid [ 2; 3; tip ] [] and short = rigid [ 2; 3 ] [] in
+  let a, b = if reverse then (short, wide) else (wide, short) in
+  let target = if left then rigid [ 2 ] [] else rigid [] [ 3 ] in
+  let bind = Row.Row_eq { r1 = v; r2 = target; origin = [] } in
+  let x = job a v and y = job b v in
+  let steps =
+    match schedule with
+    | `First -> [ [ bind; x; y ] ]
+    | `Last -> [ [ x; y; bind ] ]
+    | `Incremental -> [ [ x; y ]; []; []; [ bind ] ]
+  in
+  let run (pending, env) jobs =
+    let pending, env = stage (pending @ jobs) env in
+    if List.length pending > 1 then failwith "cap retry grew the queue";
+    (pending, env)
+  in
+  match List.fold steps ~init:([], Row.empty_env) ~f:run with
+  | exception (Row.Shape_error (_, trace) as exn) ->
+      if
+        List.exists trace ~f:(function
+          | Row.Dim_mismatch [ Row.Dim { d = 9; _ }; Row.Dim { d = 3; _ } ] -> true
+          | _ -> false)
+      then `Mismatch
+      else raise exn
+  | [], env -> (
+      let actual = Row.subst_row env v in
+      (* Replay both original comparisons on the returned solution in a fresh store. *)
+      let pending, _ = stage [ job wide actual; job short actual ] Row.empty_env in
+      let same = List.equal Int.equal in
+      let axes = List.map ~f:Row.dim_to_int_exn in
+      match actual.bcast with
+      | Broadcastable
+        when List.is_empty pending
+             && same (axes actual.beg_dims) (axes target.beg_dims)
+             && same (axes actual.dims) (axes target.dims) ->
+          `Verified
+      | _ -> failwith "pin missing or replay incomplete")
+  | _ -> failwith "residual work despite concrete pins"
+
+let () =
+  let runs ~tip ~left =
+    List.concat_map [ true; false ] ~f:(fun reverse ->
+        List.map [ `First; `Last; `Incremental ] ~f:(two_caps ~tip ~left ~reverse))
+  in
+  p_all ~min:6 "both cap orders reject the trailing 3 against 9, even after retries"
+    (runs ~tip:9 ~left:false) ~f:(function
+    | `Mismatch -> true
+    | _ -> false);
+  p_all ~min:12 "a leading 2 or a matching trailing 3 survives independent replay"
+    (runs ~tip:9 ~left:true @ runs ~tip:3 ~left:false)
+    ~f:(function `Verified -> true | _ -> false)

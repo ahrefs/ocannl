@@ -642,3 +642,164 @@ let () =
     (check Stage6b ~round_up:true ~reemit:false);
   pf "Stage6b draws defer when a row equality adds a pending total to the cached guard"
     (check Stage6b ~round_up:false ~reemit:true)
+
+(* gh-ocannl-2984. Closing retains the common outer flanks. Opposite flanks leave the scalar. Two
+   trailing flanks must join the conflicting literals. *)
+let () =
+  let check (reverse, leading) =
+    let l = fresh () in
+    let short = if leading then { (closed []) with beg_dims = [ dim 2 ] } else closed [ 2 ] in
+    let long = closed [ 2; 9 ] in
+    let first, second = if reverse then (long, short) else (short, long) in
+    let env = solve ~leaves:[ l ] ~rows:[ l ] [ [ ineq first l ]; [ ineq second l ] ] in
+    let actual = Row.subst_row env l in
+    let want =
+      if leading then closed [] else { (closed []) with dims = [ Row.get_bcast_dim ~d:1 () ] }
+    in
+    Row.equal_modulo_proj actual { want with prov = actual.prov }
+  in
+  p_all "leaf closing joins held literals at the chosen split in either order"
+    [ (true, true); (false, true); (true, false); (false, false) ]
+    ~f:check
+
+(* Flat joins of opposite result splits must retain an unresolved composite comparison even when the
+   other cap supplies a literal. *)
+let () =
+  let check (reverse, x_value) =
+    let u = fresh () and x = Row.Var (Row.get_var ()) in
+    let literal = { (closed []) with beg_dims = [ dim 5 ] } in
+    let sum = { (closed []) with dims = [ Row.Concat [ x; dim 2 ] ] } in
+    let first, second = if reverse then (sum, literal) else (literal, sum) in
+    let pin = Row.Dim_eq { d1 = x; d2 = dim x_value; origin } in
+    match
+      Row.solve_inequalities ~stage:Stage1
+        [ ineq first u; ineq second u; pin; eq u (closed [ 5 ]) ]
+        Row.empty_env
+    with
+    | [], env -> x_value = 3 && String.equal (axes env u) "[5]"
+    | _ -> false
+    | exception Row.Shape_error _ -> x_value = 4
+  in
+  p_all "a late concatenation must agree with the opposite literal"
+    [ (true, 3); (false, 3); (true, 4); (false, 4) ]
+    ~f:check
+
+let broadcast_axis env leaf =
+  let actual = Row.subst_row env leaf in
+  let expected = { (closed []) with dims = [ Row.get_bcast_dim ~d:1 () ]; prov = actual.prov } in
+  Row.equal_modulo_proj actual expected
+
+let () =
+  let check f = try f () with Row.Shape_error _ -> false in
+  let same_pass () =
+    let l = fresh () in
+    let pending, env =
+      Row.solve_inequalities ~stage:Stage1 [ ineq (closed [ 2; 9 ]) l ] Row.empty_env
+    in
+    let jobs = pending @ [ ineq (closed [ 2 ]) l; Row.Terminal_row (false, l, origin) ] in
+    let left, env = Row.solve_inequalities ~stage:Stage3 jobs env in
+    p_empty "same-pass closing discharges both input jobs" ~over:jobs left;
+    broadcast_axis env l
+  in
+  let packed () =
+    let l = fresh () in
+    Row.add_resolve_at_use (var_of l);
+    let counter, total = draw (One_row l) in
+    let env =
+      solve ~leaves:[] ~rows:[ l ]
+        [ [ ineq (closed [ 6; 9 ]) l ]; [ ineq (closed [ 6 ]) l ]; [ total ] ]
+    in
+    broadcast_axis env l && Option.equal Int.equal (Row.get_dim_val env counter) (Some 1)
+  in
+  let symbolic () =
+    let l = fresh () in
+    let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+    let short = { (closed []) with dims = [ Row.get_sym_dim sym ] } in
+    let env = solve ~leaves:[ l ] ~rows:[ l ] [ [ ineq short l; ineq (closed [ 2; 3 ]) l ] ] in
+    broadcast_axis env l
+  in
+  p "closing sees a cap displaced earlier in the same pass" (check same_pass);
+  p "a packed draw sizes its counter from both caps" (check packed);
+  p "a rigid symbol and a held literal close to broadcast" (check symbolic)
+
+(* Forcing a packed coefficient may close through the store phase. *)
+let () =
+  let v = fresh () in
+  let flank = Row.get_var () and counter = Row.get_var () in
+  let coeff = Utils.safe_lazy "packed coefficient" (fun () -> 4) in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1
+      [
+        ineq (closed [ 2 ]) v;
+        ineq (closed [ 2; 9 ]) v;
+        Row.Rows_constr
+          {
+            r = One_row v;
+            constr =
+              Total_elems
+                { numerator = Range_elems { lo = 1; hi = 8 }; divided_by = []; keep_axis = false };
+            origin;
+          };
+      ]
+      Row.empty_env
+  in
+  let r = { v with dims = [ Var flank ] } in
+  let total =
+    Row.Rows_constr
+      {
+        r = One_row r;
+        constr =
+          Total_elems
+            {
+              numerator = Strided_var { coeff; var = counter; denom = 1; round_up = true };
+              divided_by = [];
+              keep_axis = false;
+            };
+        origin;
+      }
+  in
+  let _, env = Row.solve_inequalities ~stage:Stage5 (total :: pending) env in
+  p "a forced packed coefficient uses both bounds" (broadcast_axis env v)
+
+(* An equality moves the caps to the surviving representative. Its unpinned choice must not depend
+   on whether the equality ran before or after the merge. *)
+let () =
+  let check (early, reverse) =
+    let v = fresh () and u = fresh () in
+    let right = closed [ 2; 3 ] in
+    let left = { right with beg_dims = right.dims; dims = [] } in
+    let alias = if reverse then eq u v else eq v u in
+    let caps = [ ineq left v; ineq right v ] in
+    let steps = if early then [ [ alias ]; caps ] else [ caps; [ alias ] ] in
+    let env = solve ~leaves:[ u ] ~rows:[ u ] steps in
+    String.equal (axes env u) "[]"
+  in
+  p_all "a bare alias carries the common closing flanks in either order"
+    [ (false, false); (false, true); (true, false); (true, true) ]
+    ~f:check
+
+let () =
+  let check reverse =
+    let v = fresh () in
+    let short = closed [ 1 ] and long = closed [ 2; 9 ] in
+    let first, second = if reverse then (long, short) else (short, long) in
+    let one =
+      Row.Rows_constr
+        {
+          r = One_row v;
+          constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
+          origin;
+        }
+    in
+    try
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage1 [ ineq first v; ineq second v; one ] Row.empty_env
+      in
+      let _, env =
+        Row.solve_inequalities ~stage:Stage4 (Row.Shape_row (v, origin) :: pending) env
+      in
+      broadcast_axis env v
+    with Row.Shape_error _ -> false
+  in
+  p_all "singleton shape closing respects the longer comparison in either order" [ false; true ]
+    ~f:check

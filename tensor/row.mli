@@ -272,6 +272,8 @@ type row_entry = private
       res : row_var list;
       opnd : row_var list;
       glb : t option;
+      closing_flanks : (int * int) option; [@sexp.option]
+          (** Common outer lengths for a closing choice only. The full bound checks pins. *)
       constr : row_constraint;
       origin : constraint_origin list;
     }

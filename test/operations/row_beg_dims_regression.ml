@@ -86,9 +86,9 @@ let test_3_closing_preserves_beg_dims () =
 
 (* Test 4: GLB merge symmetric across both flanks. First inequality: res1 = { beg_dims=[Dim 3; Dim
    5]; dims=[Dim 7]; Broadcastable } opnd = rho_row (open) Second inequality: res2 = { beg_dims=[Dim
-   3]; dims=[Dim 8; Dim 7]; Broadcastable } opnd = rho_row (same rho) Merged GLB should keep the
-   shorter leading flank length (1) and shorter trailing flank length (1). Outer-left Dim 3 matches
-   outer-left Dim 3 → Dim 3; outer-right Dim 7 matches outer-right Dim 7 → Dim 7. *)
+   3]; dims=[Dim 8; Dim 7]; Broadcastable } opnd = rho_row (same rho) Unpinned closing should keep
+   the shorter leading flank length (1) and shorter trailing flank length (1). Outer-left Dim 3
+   matches outer-left Dim 3 → Dim 3; outer-right Dim 7 matches outer-right Dim 7 → Dim 7. *)
 let test_4_glb_merge_symmetric () =
   Stdio.printf "Test 4: GLB merge symmetric on both flanks (matching outer axes)\n";
   let rho = Row.get_row_var () in
@@ -104,10 +104,17 @@ let test_4_glb_merge_symmetric () =
   in
   let ineq1 = Row.Row_ineq { res = res1; opnd = rho_row; origin = dummy_origin } in
   let ineq2 = Row.Row_ineq { res = res2; opnd = rho_row; origin = dummy_origin } in
-  let _remaining, env = Row.solve_inequalities ~stage:Stage1 [ ineq1; ineq2 ] Row.empty_env in
-  let _remaining, env =
-    Row.solve_inequalities ~stage:Stage6b [ Row.Shape_row (rho_row, dummy_origin) ] env
+  let pending, env = Row.solve_inequalities ~stage:Stage1 [ ineq1; ineq2 ] Row.empty_env in
+  (* The closing choice must leave the rank-three witness available for a late pin. *)
+  let full = { res1 with beg_dims = [ dim 3; Row.get_bcast_dim ~d:1 () ] } in
+  let pin = Row.Row_eq { r1 = rho_row; r2 = full; origin = dummy_origin } in
+  let rest, pinned = Row.solve_inequalities ~stage:Stage1 (pin :: pending) env in
+  if not (List.is_empty rest && Row.equal_modulo_proj (Row.subst_row pinned rho_row) full) then
+    fail "the full rank-three pin should satisfy both caps";
+  let remaining, env =
+    Row.solve_inequalities ~stage:Stage6b (pending @ [ Row.Shape_row (rho_row, dummy_origin) ]) env
   in
+  if not (List.is_empty remaining) then fail "unsettled closing comparisons";
   let result = Row.subst_row env rho_row in
   match result with
   | { beg_dims = [ Dim { d = 3; _ } ]; dims = [ Dim { d = 7; _ } ]; bcast = Broadcastable; _ } ->
