@@ -4,12 +4,20 @@ all four heads occur in the unsolved store: true
 the stored heads meet in a deferred crossing: true
 the witness discharges the crossing: true
 the witness closes both heads to the empty row: true
+cache hits still spend one axis per unit deficit: true
 six unit deficits occupy four signed cache entries: true
 a shifted comparison waits for a binding: true
 retry alone leaves a shifted comparison: true
-retry adds no templates: true
+retry adds no fresh variables: true
 the common witness discharges all shifted residuals: true
 the solved rows agree with the common witness: true
 early aliasing needs one cache entry and late aliasing needs two: true
 both schedules recover one common residual head: true
+both alias schedules discharge their residuals: true
 pinning one result closes its alias in both schedules: true
+both orders exhaust the staircase budget in exposed axes: true
+doubling the step width still needs one cache entry per step: true
+every row exposes its least possible rank: true
+the staircase witnesses discharge all residuals: true
+the staircase witnesses settle without further fresh variables: true
+the closed rows recover all staircase witnesses: true
