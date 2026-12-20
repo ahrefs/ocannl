@@ -19,3 +19,4 @@ import Shape.Sharing
 import Shape.Data
 import Shape.Stripe
 import Shape.Caps
+import Shape.Principal
