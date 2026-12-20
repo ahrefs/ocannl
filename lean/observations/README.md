@@ -101,3 +101,34 @@ sound summaries of the actual emitted accesses, scopes and synchronization.
 This model accepts such facts as input. Extending it to multiple workgroups
 requires a separate account of cross-group conflicts. Checking cost on real
 schedules, conservative refusals and avoiding full enumeration remain open.
+
+## Inferring edges from lane programs
+
+[Program.lean](Observations/Program.lean) starts a step earlier. Supply the
+physical roster of (workgroup, lane) pairs and one finite list of accesses
+and barriers per lane. Include even lanes with no accesses. For this model
+all accesses target **one** memory space, either device or threadgroup.
+Physical cell numbers must already distinguish separate workgroups' local
+allocations. Device cells can alias across groups.
+
+`uniform` requires exactly the roster, without duplicates. Within a group
+it compares the complete ordered list of barrier sites and fence masks,
+including barriers whose fences miss the selected space. `sharedCuts`
+proves that all participants then have the same visibility points. These are
+named by group and dynamic barrier ordinal. Executing one site twice
+therefore produces two distinct points when its fence covers the space.
+
+A visibility run is a shuffle of the lane words. Each lane occurs as a
+subsequence. A shared cut occurs once in the entire shuffle and each
+access is private to its issuing lane. `executes` checks this directly.
+A barrier missing the selected space contributes no cut, so an accepted
+shuffle models an order of memory observations, not necessarily an order
+in which hardware issues instructions.
+
+`order` consults only the lane programs. It orders accesses in one lane
+and accesses on opposite sides of a shared cut. `order_sound` proves every
+inferred edge points forward in every such shuffle. `legal` shows that
+erasing cuts always yields a legal run for the checker. This proves soundness
+relative to the shuffle semantics. The caller must still establish that the
+roster is complete, unrolling is faithful, each site identifies the intended
+barrier and the backend really supplies these visibility guarantees.
