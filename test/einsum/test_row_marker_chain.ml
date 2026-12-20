@@ -159,3 +159,34 @@ let () =
       ('w', 'e', 'v');
     ]
     ~f:surface
+
+(* gh-ocannl-2984. The public mirror of the raw two-cap store pins W at the leading edge. Projection
+   checking used to catch the mismatch only after global inference had reached the pre-commit
+   publication hook. *)
+let shared_operand n =
+  Tensor.unsafe_reinitialize ();
+  let w = NTDSL.term ~label:[ "w" ] ~batch_dims:[] ~input_dims:[] ~fetch_op:Range_over_offsets () in
+  let vector = NTDSL.range_of_shape ~output_dims:[ 3 ] () in
+  let leading = NTDSL.einsum1 "i,..r.. => i,..r.." vector () in
+  Shape.infer_equal w.Tensor.shape leading.Tensor.shape;
+  let wide = NTDSL.relu w ~output_dims:[ n; 3; 2 ] () in
+  let _short = NTDSL.relu w ~output_dims:[ 3; 2 ] () in
+  let published = ref false in
+  let hook () = published := true in
+  match
+    Shape.For_testing.with_closure_publication_hook hook (fun () -> Shape.to_dims wide.Tensor.shape)
+  with
+  | exception (Row.Shape_error (_, trace) as exn) ->
+      if
+        List.exists trace ~f:(function
+          | Row.Dim_mismatch [ Row.Dim { d = 9; _ }; Row.Dim { d = 3; _ } ] -> true
+          | _ -> false)
+      then `Mismatch !published
+      else raise exn
+  | dims -> `Accepted (!published, Array.to_list dims, List.length w.Tensor.shape.output.beg_dims)
+
+let () =
+  p "incompatible consumers reject before global shape publication"
+    (match shared_operand 9 with `Mismatch false -> true | _ -> false);
+  p "compatible consumers reach publication with a leading pin"
+    (match shared_operand 3 with `Accepted (true, [ 3; 3; 2 ], 1) -> true | _ -> false)

@@ -6140,32 +6140,56 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
             | _, Dim _ -> d2
             | _ -> d1
           in
-          (* Symmetric merge across both flanks: shorter on each side ("prefer generality"). *)
-          let len1 = List.length r_res.dims and len2 = List.length glb2.dims in
-          let glb_len = min len1 len2 in
-          let beg_len1 = List.length r_res.beg_dims and beg_len2 = List.length glb2.beg_dims in
-          let glb_beg_len = min beg_len1 beg_len2 in
-          let glb_is_res =
-            len1 + beg_len1 < len2 + beg_len2
-            || (len1 + beg_len1 = len2 + beg_len2 && is_broadcastable res.bcast)
-          in
-          let glb_prov = if glb_is_res then r_res.prov else glb2.prov in
-          (* Note: row-variable provenance is still kept on the shorter side; both flanks now merge
-             correctly so the "we lose connection" caveat for the leading flank is gone. *)
-          let glb_bcast = if glb_is_res then r_res.bcast else glb2.bcast in
-          let glb_beg_dims =
-            List.map2_exn
-              (List.take r_res.beg_dims glb_beg_len)
-              (List.take glb2.beg_dims glb_beg_len)
-              ~f:join_dim
-          in
-          let glb_dims =
-            List.map2_exn
-              (take_from_end r_res.dims glb_len)
-              (take_from_end glb2.dims glb_len) ~f:join_dim
-          in
+          let both_closed = is_broadcastable r_res.bcast && is_broadcastable glb2.bcast in
           let glb =
-            { beg_dims = glb_beg_dims; dims = glb_dims; bcast = glb_bcast; prov = glb_prov }
+            if both_closed then (
+              (* A closed result is rigid. Equal ranks join flat, independent of either result
+                 marker (gh-ocannl-2981). Keep the existing split for closing. At unequal ranks the
+                 prefix and suffix obligations can disagree. Keep the shorter bound and hold the
+                 longer one until we know the operand's split (gh-ocannl-2984). Retrying that
+                 comparison just holds it again. *)
+              let rank r = List.length r.beg_dims + List.length r.dims in
+              match Int.compare (rank r_res) (rank glb2) with
+              | 0 ->
+                  let beg_dims, dims =
+                    if List.length r_res.beg_dims = List.length glb2.beg_dims then
+                      (r_res.beg_dims, r_res.dims)
+                    else List.split_n (r_res.beg_dims @ r_res.dims) (List.length glb2.beg_dims)
+                  in
+                  {
+                    glb2 with
+                    beg_dims = List.map2_exn beg_dims glb2.beg_dims ~f:join_dim;
+                    dims = List.map2_exn dims glb2.dims ~f:join_dim;
+                  }
+              | x when x < 0 ->
+                  hold_old_glb := true;
+                  r_res
+              | _ ->
+                  hold_incoming := true;
+                  glb2)
+            else
+              let len1 = List.length r_res.dims and len2 = List.length glb2.dims in
+              let glb_len = min len1 len2 in
+              let beg_len1 = List.length r_res.beg_dims and beg_len2 = List.length glb2.beg_dims in
+              let glb_beg_len = min beg_len1 beg_len2 in
+              let glb_is_res =
+                len1 + beg_len1 < len2 + beg_len2
+                || (len1 + beg_len1 = len2 + beg_len2 && is_broadcastable res.bcast)
+              in
+              let glb_prov = if glb_is_res then r_res.prov else glb2.prov in
+              let glb_bcast = if glb_is_res then r_res.bcast else glb2.bcast in
+              let glb_beg_dims =
+                List.map2_exn
+                  (List.take r_res.beg_dims glb_beg_len)
+                  (List.take glb2.beg_dims glb_beg_len)
+                  ~f:join_dim
+              in
+              let glb_dims =
+                List.map2_exn
+                  (take_from_end r_res.dims glb_len)
+                  (take_from_end glb2.dims glb_len) ~f:join_dim
+              in
+              { beg_dims = glb_beg_dims; dims = glb_dims; bcast = glb_bcast; prov = glb_prov }
           in
           let env = update_row_bounds env ~key:opnd_v ~glb:(Some glb) ~origin () in
           let ineqs =
@@ -6182,7 +6206,9 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
             else ineqs
           in
           match glb with
-          | { beg_dims = []; dims = [] | [ Dim { d = 1; _ } ]; bcast = Broadcastable; prov = _ } ->
+          | { beg_dims = []; dims = []; bcast = Broadcastable; _ }
+          | { beg_dims = []; dims = [ Dim { d = 1; _ } ]; bcast = Broadcastable; _ }
+            when (not both_closed) || List.is_empty glb.dims ->
               (Row_eq { r1 = row_of_var opnd_v opnd.prov; r2 = glb; origin } :: ineqs, env)
           | _ -> (ineqs, env))
       | Some (Solved_row _) -> assert false)

@@ -9,3 +9,5 @@ marker_chain_evw computes the requested broadcast or reports the known late-pin 
 marker_chain_wve computes the requested broadcast or reports the known late-pin mismatch: true
 marker_chain_ewv computes the requested broadcast or reports the known late-pin mismatch: true
 marker_chain_wev computes the requested broadcast or reports the known late-pin mismatch: true
+incompatible consumers reject before global shape publication: true
+compatible consumers reach publication with a leading pin: true
