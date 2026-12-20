@@ -1,0 +1,8 @@
+the second zero replaces the first producer before the reference tail: true
+whole clear changes the interpreted tail from [10,12] to [11,12] after motion: true
+clearing only the current cell permits the same relocation: true
+both current-cell tails interpret to [11,12]: true
+a read that avoids the hole needs no initial coverage: true
+a read of the hole needs that exact initial cell: true
+initial coverage at the hole supplies the observed value: true
+unsupported guards and out-of-range reads cannot certify a trace: true

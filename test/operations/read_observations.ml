@@ -1,0 +1,226 @@
+(* gh-ocannl-2980. Finite experiment corresponding to lean/observations. The fixtures supply stable
+   site names in Set.debug, distinct unaliased buffers, unchanged arithmetic and the same iteration
+   order within a site. The test checks read sources under these assumptions. No backend code
+   runs. *)
+
+open Base
+open Ocannl.Operation.DSL_modules
+open Ll_test
+open Verdict.Claims
+module F = Ir.Low_level.Access_fold
+
+type cell = (string * int) * int
+type site = Zero | Assign of string | Output
+type access = Write | Read of int
+type event = { cell : cell; site : site; occurrence : int; access : access }
+
+exception Unsupported
+
+let require condition = if not condition then raise Unsupported
+
+let cell (tn : Tn.t) i =
+  require (Option.is_none (Tn.alias_of tn) && Option.is_none (Tn.slice_of tn));
+  match Lazy.force tn.dims with
+  | [| n |] when 0 <= i && i < n -> ((tn.namespace, tn.id), i)
+  | _ -> raise Unsupported
+
+let index env = function
+  | Idx.Iterator s -> ( match Map.find env s with Some i -> i | None -> raise Unsupported)
+  | Idx.Fixed_idx i -> i
+  | _ -> raise Unsupported
+
+let address env tn = function [| idx |] -> cell tn (index env idx) | _ -> raise Unsupported
+
+(* Repeat the body, rather than repeating each access separately. Re-enter Access_fold at each trip
+   with a fresh iterator binding. Snapshot integer coordinates, never the mutable arrays of a Set or
+   Get. *)
+let extract code =
+  let counts = Hashtbl.Poly.create () in
+  let next site =
+    let n = Option.value (Hashtbl.find counts site) ~default:0 in
+    Hashtbl.set counts ~key:site ~data:(n + 1);
+    n
+  in
+  let rec visit env rev code =
+    let statement _ rev stmt =
+      match LL.classify_statement stmt with
+      | Benign -> F.Prune rev
+      | Structural -> (
+          match stmt with
+          | Seq _ -> Continue rev
+          | For_loop { index; from_; to_; axis = Serial; body } ->
+              let events = ref rev in
+              for i = from_ to to_ do
+                events := visit (Map.set env ~key:index ~data:i) !events body
+              done;
+              Prune !events
+          | _ -> raise Unsupported)
+      | Zero_write tn ->
+          let occurrence = next Zero in
+          let events =
+            List.init (Tn.num_elems tn) ~f:(fun i ->
+                { cell = cell tn i; site = Zero; occurrence; access = Write })
+          in
+          Prune (List.rev_append events rev)
+      | Indexed_write (tn, idcs) -> (
+          match stmt with
+          | Set { llsc; debug; _ } ->
+              require (not (String.is_empty debug));
+              let site = Assign debug in
+              let occurrence = next site in
+              let scalar _ (n, events) = function
+                | LL.Get (source, at) ->
+                    let e = { cell = address env source at; site; occurrence; access = Read n } in
+                    F.Prune (n + 1, e :: events)
+                | Binop (Ops.Add, _, _) | Constant _ -> Continue (n, events)
+                | Embed_index idx ->
+                    ignore (index env idx : int);
+                    Continue (n, events)
+                | _ -> raise Unsupported
+              in
+              let _, events =
+                F.fold_scalar ~policy:F.structural
+                  ~hooks:{ (F.hooks ()) with scalar }
+                  ~init:(0, rev) llsc
+              in
+              Prune ({ cell = address env tn idcs; site; occurrence; access = Write } :: events)
+          | _ -> raise Unsupported)
+      | Dynamic_write _ | Cooperative_write _ | Local_write | Local_decl | Guard | Scan
+      | Sync_effect | Opaque_effect ->
+          raise Unsupported
+    in
+    F.fold ~policy:F.structural ~hooks:{ (F.hooks ()) with statement } ~init:rev code
+  in
+  try Some (List.rev (visit (Map.empty (module Idx.Symbol)) [] code)) with Unsupported -> None
+
+let writes e = match e.access with Write -> true | Read _ -> false
+let same a b = Poly.equal a.cell b.cell
+
+let source trace read =
+  List.take_while trace ~f:(fun e -> not (Poly.equal e read))
+  |> List.rev
+  |> List.find ~f:(fun e -> writes e && same e read)
+
+type result = Changed_events | Unordered | Wrong_source of event | Accept
+
+(* Reference.sourceAt and Checker.checkRead. Include final readback as an extra read. Requiring
+   equal per-cell writer identities is stronger than checking whether a single interpretation
+   happens to give equal numbers. *)
+let check ~reference ~initial ~before events =
+  let all = List.for_all events in
+  let rec forward = function
+    | [] -> true
+    | e :: rest ->
+        (not (before e e))
+        && List.for_all rest ~f:(fun x -> not (Poly.equal e x || before x e))
+        && forward rest
+  in
+  let valid_read r =
+    match source reference r with
+    | None ->
+        List.mem initial r.cell ~equal:Poly.equal
+        && all ~f:(fun w -> (not (writes w && same w r)) || before r w)
+    | Some s ->
+        before s r
+        && all ~f:(fun w ->
+            (not (writes w && same w r)) || Poly.equal w s || before w s || before r w)
+  in
+  if
+    List.length reference <> List.length events
+    || (not (List.for_all reference ~f:(List.mem events ~equal:Poly.equal)))
+    || List.contains_dup reference ~compare:Poly.compare
+  then Changed_events
+  else if
+    not
+      (forward events
+      && all ~f:(fun a ->
+          all ~f:(fun b ->
+              Poly.equal a b
+              || (not (same a b && (writes a || writes b)))
+              || before a b || before b a)))
+  then Unordered
+  else
+    match List.find events ~f:(fun r -> not (writes r || valid_read r)) with
+    | Some r -> Wrong_source r
+    | None -> Accept
+
+let serial ?(initial = []) ~reference events =
+  let pos e = fst (Option.value_exn (List.findi events ~f:(fun _ x -> Poly.equal x e))) in
+  check ~reference ~initial ~before:(fun a b -> pos a < pos b) events
+
+let trace code = Option.value_exn (extract code)
+
+let readback tn =
+  List.init (Tn.num_elems tn) ~f:(fun i ->
+      { cell = cell tn i; site = Output; occurrence = i; access = Read 0 })
+
+let run ?(seed = []) out code =
+  let memory = interp_memory seed in
+  interpret memory code;
+  Hashtbl.find_exn memory out
+
+let node = node_factory ~first_id:298000 ~dims:[| 2 |] ()
+let at site tn i = set ~debug:site tn [| i |]
+let equal = Array.equal Float.equal
+
+let relocation ~whole =
+  let d = node "d" and out = node "out" in
+  let x = sym () and t = sym () in
+  let tail i = at "tail" out (iter i) (add (get d [| iter i |]) (c 10.)) in
+  let clear = if whole then zero d else at "clear" d (iter x) (c 0.) in
+  let body = seq clear (at "produce" d (iter x) (tick x)) in
+  let original = seq (loop_n x 2 body) (loop_n t 2 (tail t)) in
+  let moved = loop_n x 2 (seq body (tail x)) in
+  let reference = trace original @ readback out and events = trace moved @ readback out in
+  let result = serial ~reference events in
+  if whole then (
+    p "the second zero replaces the first producer before the reference tail"
+      (match result with
+      | Wrong_source ({ site = Assign "tail"; occurrence = 0; access = Read 0; _ } as r) -> (
+          Poly.equal r.cell (cell d 0)
+          &&
+          match (source reference r, source events r) with
+          | ( Some { site = Zero; occurrence = 1; _ },
+              Some { site = Assign "produce"; occurrence = 0; _ } ) ->
+              true
+          | _ -> false)
+      | _ -> false);
+    p "whole clear changes the interpreted tail from [10,12] to [11,12] after motion"
+      (equal (run out original) [| 10.; 12. |] && equal (run out moved) [| 11.; 12. |]))
+  else (
+    p "clearing only the current cell permits the same relocation"
+      (Poly.equal result Accept && List.length events = 10);
+    p "both current-cell tails interpret to [11,12]"
+      (equal (run out original) [| 11.; 12. |] && equal (run out moved) [| 11.; 12. |]))
+
+let holes () =
+  let d = node "partial" and out = node ~dims:[| 1 |] "sample" in
+  let sample i =
+    seq (at "fill" d (fixed 0) (c 7.)) (at "sample" out (fixed 0) (get d [| fixed i |]))
+  in
+  let covered = sample 0 and hole = sample 1 in
+  let judge ~initial code =
+    let events = trace code in
+    serial ~initial ~reference:events events
+  in
+  p "a read that avoids the hole needs no initial coverage"
+    (Poly.equal (judge ~initial:[] covered) Accept && equal (run out covered) [| 7. |]);
+  p "a read of the hole needs that exact initial cell"
+    ((match judge ~initial:[ cell d 0 ] hole with
+       | Wrong_source r -> Poly.equal r.cell (cell d 1)
+       | _ -> false)
+    &&
+      try
+        ignore (run out hole : float array);
+        false
+      with Interp_fault _ -> true);
+  p "initial coverage at the hole supplies the observed value"
+    (Poly.equal (judge ~initial:[ cell d 1 ] hole) Accept
+    && equal (run ~seed:[ (d, [| 2.; 9. |]) ] out hole) [| 9. |]);
+  p "unsupported guards and out-of-range reads cannot certify a trace"
+    (Option.is_none (extract (if_ (c 1.) covered)) && Option.is_none (extract (sample 2)))
+
+let () =
+  relocation ~whole:true;
+  relocation ~whole:false;
+  holes ()
