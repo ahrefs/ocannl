@@ -229,6 +229,48 @@ def suffix_conflict(store, lo, hi):
     return greatest(edges) is None
 
 
+def visible_names(store):
+    return {x for x in holes(store) if x.rsplit(".", 1)[-1] in ("b", "i", "o")}
+
+
+def recover(store, visible):
+    """Complete the labels of an attention graph at a fixed tensor assignment.
+
+    Require one ground Row for each visible_names(store) entry. An
+    occurrence-local ellipsis is only used in flat equations against
+    visible slots, so its marker is unobservable and its rank determined.
+    """
+    if visible.keys() != visible_names(store):
+        raise ValueError("supply exactly the visible tensor ports")
+    for r in visible.values():
+        if r.hole is not None or any(a is not TOP and not isinstance(a, Atom) for a in r.flat):
+            raise ValueError("expected ground marked tensor rows")
+    missing = holes(store) - visible.keys()
+    rows = dict(visible)
+    for c in store:
+        x, y = c.result, c.operand
+        if y.hole in missing:
+            x, y = y, x
+        if x.hole not in missing:
+            continue
+        if not c.equal or y.hole in missing:
+            raise ValueError("each local row occurrence must match a visible slot exactly")
+        slot = y.splice(visible).flat
+        if len(slot) < width(x):
+            return None
+        middle = word(*slot[len(x.left):len(slot)-len(x.right)])
+        if rows.setdefault(x.hole, middle) != middle:
+            return None
+    edges = lower(store, rows)
+    if edges is None:
+        return None
+    dims = greatest(edges)
+    if dims is None:
+        return None
+    assert replay(store, rows, dims)
+    return rows, dims
+
+
 def certificate(batch, layers, full, insert=None):
     """Extend the expected tensor shapes with operation-local labels.
 
@@ -286,6 +328,9 @@ def check():
                 rows, dims = certificate(batch, layers, full)
                 assert rows.keys() == holes(store)
                 assert replay(store, rows, dims)
+                visible = {x: rows[x] for x in visible_names(store)}
+                assert recover(store, visible) == (rows, dims)
+                assert recover(store, {**visible, "0.q.o": vector(2, 5)}) is None
                 assert not replay(store, rows, {**dims, "0.scores.h": Atom(1)})
                 bad = attention(batch, layers, full, batch[:-1] + (4,))
                 assert bounds(bad) == (lo, hi)
@@ -305,10 +350,13 @@ def check():
             if full:
                 rows, dims = certificate((2, 3), 1, True, insert=source[-2])
                 assert replay(store, rows, dims)
+                visible = {x: rows[x] for x in visible_names(store)}
+                assert recover(store, visible) == (rows, dims)
                 for name in ("exp_vals", "sum", "projected"):
                     key = f"0.{name}.b"
                     reset = {**rows, key: word(*rows[key].flat)}
                     assert not replay(store, reset, dims)
+                    assert recover(store, {**visible, key: reset[key]}) is None
     print("two raw batch conflicts, two expanded full witnesses with marker controls")
 
 

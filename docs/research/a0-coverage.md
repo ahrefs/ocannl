@@ -123,3 +123,23 @@ or when rank bounds force zero padding. Inconsistent scalar consequences
 refute the store. Absence of a conflict proves nothing. The script checks
 the wrong sequence length at every depth and batch shape too, always
 obtaining the same rank bounds as the corresponding positive graph.
+
+## Recovering a witness from a closing
+
+For a generated store and a table of concrete tensor rows, `recover`
+reconstructs the operation-local variables. It takes exactly the ports in
+`visible_names(store)`, such as `0.scores.i` for the first score tensor's
+input. Each supplied value is a pair of ground flanks in an
+`a0_bounded.Row`. Literals, including the empty batch of each weight, are
+already in the store. In the raw graph the normalization step is absent and
+the context reads the scores directly.
+
+Every local row variable occurs only in flat equations against visible
+ports. Slice off the pattern's leading and trailing axes to recover the
+middle word. Reject if a slot is too short or two uses demand different
+words. Any marker realizes that word here, so choose a leading one.
+With every row fixed, scalar saturation determines whether any label
+assignment works. Finally replay against the original comparisons. The
+script checks that this procedure recovers the concrete slot witnesses of
+both the conventional and expanded solutions. It rejects a changed query
+width and each independently reset marker in the expanded graphs.
