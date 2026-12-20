@@ -1106,8 +1106,9 @@ an inequality transfers its occurrence. No rule duplicates it.
 A deficit can create two row jobs, but only the retry is an inequality.
 The other job is a template equality. Thus there are finitely many
 deficits, and only finitely many new template equalities and variables.
-Each variable binds at most once, so binding events are finite. Between
-binding events, processing pending constraints strictly decreases the
+Each variable binds at most once, so binding events are finite.
+Between consecutive events of either kind (a deficit or a binding),
+processing pending constraints strictly decreases the
 lexicographic measure consisting of the number of pending row
 constraints and then dimension constraints, because storing a bound
 moves it out of $\Phi$ and non-storing rules consume their
