@@ -196,3 +196,27 @@ Mixed memory spaces, atomics, reduction trees and the internal behavior of
 collectives require separate reasoning. The checks here enumerate accesses
 and search lane words for pairs. Cost and conservative refusals on real
 schedules remain open.
+
+## Replaying the cases on compiler IR
+
+[read_observations.ml](../../test/operations/read_observations.ml) walks
+concrete low-level programs with `Access_fold`. The fixtures identify each
+access by its site and occurrence, with a fixed order within each site,
+distinct buffers and unchanged store computations. The experiment compares
+writer identities with those in the reference prefix. It also runs a
+separate memory interpreter, `Ll_test.interpret`, on the examples.
+
+* Moving a tail past a whole-buffer zero changes one result, while narrowing
+  the zero to the current cell makes the same motion safe. An uncovered
+  cell matters only if read.
+* Changing a read index from 0 to 1 after `Schedule.Validated.check`
+  changes the result from 11 to 22. The reference and changed schedules
+  each satisfy the individual legality checks. Extracting the events
+  again exposes the change in their relationship.
+* In the two-lane case, removing trailing device coverage admits six
+  interleavings. All six give the expected final shared cell and only
+  four give both expected reads.
+
+This test supplies the two expanded lanes and the fence coverage.
+It checks neither hardware visibility nor arbitrary emitted kernels.
+The production schedule checks are unchanged.
