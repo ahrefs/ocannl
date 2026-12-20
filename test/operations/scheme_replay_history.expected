@@ -28,3 +28,54 @@ instance at definition: body runs 1
 only the two matching calls succeed: true
 both results close to the recovered capture: true
 the shared weight retains width five: true
+off shared weight
+local captures vary within and between closures: true
+only a shared weight requires the earlier width: true
+committing the first results prevents rewind: true
+the next inference still refuses a different weight width: true
+the committed weight survives a new application: true
+off separate weights
+local captures vary within and between closures: true
+only a shared weight requires the earlier width: true
+committing the first results prevents rewind: true
+the next inference still refuses a different weight width: true
+the committed weight survives a new application: true
+check shared weight
+local captures vary within and between closures: true
+only a shared weight requires the earlier width: true
+committing the first results prevents rewind: true
+the next inference still refuses a different weight width: true
+the committed weight survives a new application: true
+check separate weights
+local captures vary within and between closures: true
+only a shared weight requires the earlier width: true
+committing the first results prevents rewind: true
+the next inference still refuses a different weight width: true
+the committed weight survives a new application: true
+instance shared weight
+local captures vary within and between closures: true
+only a shared weight requires the earlier width: true
+committing the first results prevents rewind: true
+the next inference still refuses a different weight width: true
+the committed weight survives a new application: true
+instance separate weights
+local captures vary within and between closures: true
+only a shared weight requires the earlier width: true
+committing the first results prevents rewind: true
+the next inference still refuses a different weight width: true
+the committed weight survives a new application: true
+off repeated capture
+rebinding one capture rules out a nonsquare argument: true
+the next square argument fixes both axes anew: true
+check repeated capture
+rebinding one capture rules out a nonsquare argument: true
+the next square argument fixes both axes anew: true
+instance repeated capture
+rebinding one capture rules out a nonsquare argument: true
+the next square argument fixes both axes anew: true
+program | off | check | instance
+incompatible parameters | unused | definition error | definition error
+same closure applied | application error | definition error | definition error
+pre-bound capture | unused | unused | unused
+same capture applied | application error | application error | application error
+undetermined split | closing error | closing error | closing error
