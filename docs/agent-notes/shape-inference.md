@@ -284,9 +284,9 @@ files.
   consumer's axis once made layer_norm's mean over a 1-D input take dim 4.
 - Row closing goes by role (gh-ocannl-2126). Row GLBs propagate as constraints only for closed
   results of rank zero or one, where a change of marker cannot select another axis
-  (gh-ocannl-2982, `test/einsum/test_row_marker_chain.ml`). A use-site row with no direct GLB
-  can still inherit a size at closing. `sizing_entry` follows `res` links to the first real bounds
-  on each branch and combines common flanks. Its `may_inherit` filter is a negative check only.
+  (gh-ocannl-2982, `test/einsum/test_row_marker_chain.ml`). A use-site row can inherit a size
+  at closing. `sizing_entry` follows `res` links even past direct bounds. It combines common
+  flanks after applying each node's own `closing_flanks` and held comparisons. Its `may_inherit` filter is a negative check only.
   A first cap or a new link from a capped or flagged row marks downstream operands. Removing a
   link leaves the bit set, so always check the current graph before using a hint.
   An operation result takes no

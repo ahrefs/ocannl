@@ -6732,12 +6732,43 @@ let pending_one_row_totals ?(init = row_var_set_empty) ineqs =
         Set.add acc v
     | _ -> acc)
 
-(* Inherited result sizes are closing hints only. Follow direct, still-open edges with a visited
-   set: diamonds share their upstream bound, and cycles carry no new evidence. No speculative
-   comparison enters the store. *)
-let sizing_entry env v =
+(* Use the common outer flanks only as a closing choice. The full flat cap and the held comparisons
+   still validate any explicit binding, including a longer one. Computing the candidate from the
+   outside in also handles the different ranks of gh-ocannl-2984 without treating the shorter word
+   as the only constraint. *)
+let closing_target ~held_caps env v (glb : row) =
+  let glb =
+    match find_row env.row_env v with
+    | Some (Bounds_row { closing_flanks = Some (l, r); _ }) when is_broadcastable glb.bcast ->
+        { glb with beg_dims = List.take glb.beg_dims l; dims = take_from_end glb.dims r }
+    | _ -> glb
+  in
+  match Map.find !(Lazy.force held_caps) v with
+  | None -> glb
+  | Some caps ->
+      let glb = subst_row env glb in
+      if not (is_broadcastable glb.bcast) then glb
+      else
+        let join stored extra = join_rigid extra stored in
+        List.fold caps ~init:glb ~f:(fun target cap ->
+            let cap = subst_row env cap in
+            let l = min (List.length target.beg_dims) (List.length cap.beg_dims) in
+            let r = min (List.length target.dims) (List.length cap.dims) in
+            {
+              target with
+              beg_dims =
+                List.map2_exn (List.take target.beg_dims l) (List.take cap.beg_dims l) ~f:join;
+              dims = List.map2_exn (take_from_end target.dims r) (take_from_end cap.dims r) ~f:join;
+            })
+
+(* Inherited result sizes are closing hints only. Each direct bound contributes its own local
+   candidate, including held comparisons and the common flanks of flat joins. A direct bound does
+   not hide a shorter upstream bound. Follow [res] links once per node, also through diamonds and
+   cycles. No speculative comparison enters the store. *)
+let sizing_entry ?(held_caps = lazy (ref (Map.empty (module Row_var)))) env v =
+  let local v glb = closing_target ~held_caps env v (subst_row env glb) in
   match find_row env.row_env v with
-  | Some (Bounds_row { may_inherit = true; res = _ :: _ as res; glb = None; _ } as entry) ->
+  | Some (Bounds_row { may_inherit = true; res = _ :: _ as res; glb; _ } as entry) ->
       let combine a b =
         let l = min (List.length a.beg_dims) (List.length b.beg_dims)
         and r = min (List.length a.dims) (List.length b.dims) in
@@ -6765,13 +6796,15 @@ let sizing_entry env v =
         | u :: us -> (
             let seen = Set.add seen u in
             match find_row env.row_env u with
-            | Some (Bounds_row { glb = Some cap; _ }) ->
-                visit seen (Option.merge hint (Some cap) ~f:combine) us
-            | Some (Bounds_row { may_inherit = true; res; _ }) -> visit seen hint (res @ us)
+            | Some (Bounds_row { glb; may_inherit; res; _ }) ->
+                let hint = Option.merge hint (Option.map glb ~f:(local u)) ~f:combine in
+                visit seen hint (if may_inherit then res @ us else us)
             | _ -> visit seen hint us)
       in
-      let glb = visit (Set.singleton (module Row_var) v) None res in
+      let glb = visit (Set.singleton (module Row_var) v) (Option.map glb ~f:(local v)) res in
       Some (update_row_entry entry ~glb ())
+  | Some (Bounds_row { glb = Some glb; _ } as entry) ->
+      Some (update_row_entry entry ~glb:(Some (local v glb)) ())
   | entry -> entry
 
 (* gh-ocannl-2370: the blocks of [counter] the packed draw [w] needs once its GLB's axes close at
@@ -6880,38 +6913,8 @@ let role_template ?(own = fun _ -> true) env origin (glb : row) : (row * constra
     in
     Some (template, [ Row_ineq { res = glb; opnd = template; origin } ])
 
-(* Use the common outer flanks only as a closing choice. The full flat cap and the held comparisons
-   still validate any explicit binding, including a longer one. Computing the candidate from the
-   outside in also handles the different ranks of gh-ocannl-2984 without treating the shorter word
-   as the only constraint. *)
-let closing_target ~held_caps env v (glb : row) =
-  let glb =
-    match find_row env.row_env v with
-    | Some (Bounds_row { closing_flanks = Some (l, r); _ }) when is_broadcastable glb.bcast ->
-        { glb with beg_dims = List.take glb.beg_dims l; dims = take_from_end glb.dims r }
-    | _ -> glb
-  in
-  match Map.find !(Lazy.force held_caps) v with
-  | None -> glb
-  | Some caps ->
-      let glb = subst_row env glb in
-      if not (is_broadcastable glb.bcast) then glb
-      else
-        let join stored extra = join_rigid extra stored in
-        List.fold caps ~init:glb ~f:(fun target cap ->
-            let cap = subst_row env cap in
-            let l = min (List.length target.beg_dims) (List.length cap.beg_dims) in
-            let r = min (List.length target.dims) (List.length cap.dims) in
-            {
-              target with
-              beg_dims =
-                List.map2_exn (List.take target.beg_dims l) (List.take cap.beg_dims l) ~f:join;
-              dims = List.map2_exn (take_from_end target.dims r) (take_from_end cap.dims r) ~f:join;
-            })
-
 (* The closing equation of row variable [v]'s row [r1] to [glb], by role ([role_template]). *)
-let close_to_glb_by_role ?own ~v ~held_caps env origin ~r1 ~glb =
-  let glb = closing_target ~held_caps env v glb in
+let close_to_glb_by_role ?own env origin ~r1 ~glb =
   match role_template ?own env origin glb with
   | None -> [ Row_eq { r1; r2 = glb; origin } ]
   | Some (template, ineqs) -> Row_eq { r1; r2 = template; origin } :: ineqs
@@ -6958,15 +6961,15 @@ let%track5_sexp elimination_glb ~held_caps env v ~beg_dims ~dims (constr : row_c
       (* gh-ocannl-1868: a GLB handed down by the caller can be as unresolved as one read from the
          environment below. It stays available to the arms that only inspect its shape, but the
          round-up arms must not take it for settled. *)
-      let ctx_glb = closing_target ~held_caps env v (subst_row env ctx_glb) in
+      let ctx_glb = subst_row env ctx_glb in
       ( Some ctx_glb,
         (if flanks_known ctx_glb then unless_tail_open ctx_glb else Some ctx_glb),
         false )
   | None -> (
-      match sizing_entry env v with
+      match sizing_entry ~held_caps env v with
       | Some (Bounds_row { glb = Some env_glb; _ }) ->
           (* We need to substitute environment dimensions into the GLB to see if it's resolved *)
-          let env_glb = closing_target ~held_caps env v (subst_row env env_glb) in
+          let env_glb = subst_row env env_glb in
           if rank_refutes_glb v env_glb then
             match refuted_flank env_glb with
             | Some flank when flanks_known flank -> (Some flank, None, true)
@@ -7376,7 +7379,7 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims stage origin
             List.filteri rev_row_vars ~f:(fun i _ -> i <> idx)
           in
           let closeable (v, _prov) =
-            match sizing_entry env v with
+            match sizing_entry ~held_caps env v with
             | None
             | Some
                 (Bounds_row { glb = Some { beg_dims = []; dims = []; bcast = Broadcastable; _ }; _ })
@@ -7395,11 +7398,11 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims stage origin
             match (constr, other_vars) with
             | Total_elems { numerator = Num_elems n; divided_by = []; _ }, [ _ ]
               when is_resolve_at_use v || row_var_is_in_param v env -> (
-                match (collect_factors all_dims, sizing_entry env v) with
+                match (collect_factors all_dims, sizing_entry ~held_caps env v) with
                 | Some (closed, []), Some (Bounds_row { glb = Some glb; _ })
                   when closed > 0 && n % closed = 0 -> (
                     let rest = n / closed in
-                    match closing_target ~held_caps env v (subst_row env glb) with
+                    match subst_row env glb with
                     | { bcast = Broadcastable; beg_dims; dims; _ } as glb -> (
                         match collect_factors (beg_dims @ dims) with
                         | Some (bound, []) when bound > 0 && bound < rest && rest % bound = 0 ->
@@ -7474,14 +7477,14 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims stage origin
    reach is no target to close it to (gh-ocannl-1955). Its flank still bounds the variable's last
    axes, which [eliminate_row_constraint] reads from the environment where it must give the row axes
    (gh-ocannl-2035). *)
-let entry_for_closing ?(terminal = false) ~stage env v =
+let entry_for_closing ?(terminal = false) ~held_caps ~stage env v =
   let entry =
     match find_row env.row_env v with
     | Some (Bounds_row { is_in_param = false; constr = Unconstrained; _ }) as e
       when not (terminal || is_resolve_at_use v) ->
         e
     | e when not (is_stage3_up stage) -> e
-    | _ -> sizing_entry env v
+    | _ -> sizing_entry ~held_caps env v
   in
   match entry with
   | Some (Bounds_row { glb = Some glb; _ } as entry) when rank_refutes_glb v (subst_row env glb) ->
@@ -7515,7 +7518,7 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
       (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
          preserved through substitution via s_row_one's uniform composition. *)
       let no_further_axes = close_row_var_empty ~origin v prov in
-      match entry_for_closing ~terminal:true ~stage env v with
+      match entry_for_closing ~terminal:true ~held_caps ~stage env v with
       | (Some (Bounds_row { glb = None; constr = Unconstrained; _ }) | None)
         when is_stage4_up stage && has_pending_total_row env v ->
           (* Keep [Terminal_row] while a single-row [Total_elems] on [v] is pending on the worklist
@@ -7582,7 +7585,7 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
           Env_result.make (term_dims ()) env
       | Some (Bounds_row { glb = Some glb; origin = glb_origin; _ }) when is_stage3_up stage ->
           let origin = merge_origins origin glb_origin in
-          let closing = close_to_glb_by_role ~v ~held_caps env origin ~r1 ~glb in
+          let closing = close_to_glb_by_role env origin ~r1 ~glb in
           (* Keep the original terminal until substitution exposes its actual axes. A terminal on
              the equation's remainder can instead mark an initializer's private axes. *)
           if is_param && not (is_stage7 stage) then
@@ -7697,7 +7700,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
          7), re-emit the [Shape_row] so those vars get revisited: consuming the constraint here
          would leave them unresolved forever. *)
       let keep = if final && not pending_window then [] else [ Shape_row (r, origin) ] in
-      match entry_for_closing ~stage env v with
+      match entry_for_closing ~held_caps ~stage env v with
       | (Some (Bounds_row { constr = Unconstrained; _ }) | None) when has_pending_total_row env v ->
           (* Do not close [v] as unconstrained while a single-row [Total_elems] on [v] sits pending
              on the worklist (e.g. after [Evict_to_flank] or [Given_up], gh-ocannl-2930). *)
@@ -7719,8 +7722,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
              their use sites' rows. Operation results close to an empty remainder: a use site must
              broadcast the result in, not silently widen it (the gh-ocannl-540 cast-twin trap). *)
           let closing =
-            if is_in_param || is_resolve_at_use v then
-              close_to_glb_by_role ~v ~held_caps env origin ~r1 ~glb
+            if is_in_param || is_resolve_at_use v then close_to_glb_by_role env origin ~r1 ~glb
             else [ close_row_var_empty ~origin v prov ]
           in
           Env_result.make (keep @ closing @ dim_eqs) env
@@ -7741,8 +7743,6 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
                     } as glb);
                _;
              }) ->
-          (* Even a singleton can carry a held suffix conflict or close to a scalar. *)
-          let glb = closing_target ~held_caps env v glb in
           Env_result.make (keep @ (Row_eq { r1; r2 = glb; origin } :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param = false; _ })
         when equal_stage stage Stage6a && is_packed_draw_constr constr && is_resolve_at_use v
@@ -7790,8 +7790,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
             && packed_counter_minimum_sizes ~deferred_dims ~held_totals env v constr
           in
           let closing =
-            close_to_glb_by_role ~v ~held_caps ~own:(dim_has_use_bound ~minimum env) env origin ~r1
-              ~glb
+            close_to_glb_by_role ~own:(dim_has_use_bound ~minimum env) env origin ~r1 ~glb
           in
           Env_result.make (keep @ closing @ dim_eqs) env
       | Some (Bounds_row { glb; constr; _ }) ->
@@ -8106,22 +8105,23 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
   (* Counts the unit-claim decisions [solve] has started, so a branch can tell a refusal of its own
      consequences from one after a later decision. *)
   let decisions = ref 0 in
+  let index_caps jobs ~init =
+    List.fold jobs ~init ~f:(fun acc -> function
+      | Row_ineq
+          {
+            res = { bcast = Broadcastable; _ } as res;
+            opnd = { bcast = Row_var v; beg_dims = []; dims = []; _ };
+            _;
+          } ->
+          Map.add_multi acc ~key:v ~data:res
+      | _ -> acc)
+  in
+
   let rec solve ?(other_jobs = []) ?(extra_total_vars = lazy dim_var_set_empty)
       ?(extra_total_rows = lazy row_var_set_empty) ?(unblocked_dims = dim_var_set_empty) ineqs
       (env : environment) : constraint_ list * _ =
     (* A draw closes in a separate pass from its pending comparisons. Include those, and displaced
        caps emitted earlier in this pass, even after the first lookup. *)
-    let index_caps jobs ~init =
-      List.fold jobs ~init ~f:(fun acc -> function
-        | Row_ineq
-            {
-              res = { bcast = Broadcastable; _ } as res;
-              opnd = { bcast = Row_var v; beg_dims = []; dims = []; _ };
-              _;
-            } ->
-            Map.add_multi acc ~key:v ~data:res
-        | _ -> acc)
-    in
     let held_caps =
       lazy
         (ref
@@ -8834,6 +8834,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
      when every total using it is ready to take a GLB that needs the same number of blocks and the
      counter's dimension bounds admit that size. *)
   let close_packed_glb_remainders others draws env =
+    let held_caps = lazy (ref (index_caps others ~init:(Map.empty (module Row_var)))) in
     let row_var r =
       match (subst_row env r).bcast with Row_var v -> Some v | Broadcastable -> None
     in
@@ -8842,7 +8843,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
         | Shape_row (r, origin) -> (
             match row_var r with
             | Some v when is_resolve_at_use v -> (
-                match entry_for_closing ~stage env v with
+                match entry_for_closing ~held_caps ~stage env v with
                 | Some (Bounds_row { is_in_param = false; glb = Some glb; constr; _ })
                   when is_packed_draw_constr constr -> (
                     match subst_row env glb with
@@ -8910,7 +8911,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       let counters_can_close closings tail =
         let users = mentioning users_by_tail tail ~empty:row_var_set_empty in
         Set.for_all users ~f:(fun draw ->
-            match sizing_entry env draw with
+            match sizing_entry ~held_caps env draw with
             | Some (Bounds_row { glb = Some glb; constr; _ })
               when Option.exists (row_var glb) ~f:(equal_row_var tail) ->
                 Option.value_map (packed_draw_counter constr) ~default:true

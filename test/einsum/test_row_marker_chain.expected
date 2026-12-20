@@ -4,6 +4,9 @@ the two comparisons survive late pins in both edge orders: true
 aligning the last marker admits all schedules: true
 Stage1 rejects rank three under a two-axis cap before choosing a marker: true
 an unpinned leaf can still take a wide bound through a diamond: true
+a direct bound still respects the inherited rank: true
+an inherited bound accounts for held upstream caps: true
+an inherited bound uses the common flanks upstream: true
 marker_chain_vew computes the requested broadcast: true
 marker_chain_vwe computes the requested broadcast: true
 marker_chain_evw computes the requested broadcast: true

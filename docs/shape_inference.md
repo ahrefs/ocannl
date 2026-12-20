@@ -288,11 +288,15 @@ that can fit the operand. Impossible ranks still fail in Stage1. An
 early growth template could choose the operand's marker before the
 intermediate receives its own pin.
 
-For an unpinned row without a direct bound, closing can still size a draw
-or leaf through an intervening operation. It follows the result links
-back to the nearest stored bounds on each branch and uses their common
-outer flanks as a candidate. A direct bound takes priority. Only the
-actual comparisons in the store check a later pin. This policy preserves
+For an unpinned row, closing can still size a draw or leaf through
+intervening operations. The solver follows the result links back to
+all reachable stored bounds. Each supplies a candidate from its common
+outer flanks, including held comparisons. The leaf uses the common
+flanks of these candidates and its own bound. For example, a direct
+bound `◇[7,2,9]` and an inherited `◇[2,9]` close the leaf to `◇[2,9]`.
+Conversely, if an intermediate row has bounds `◇[5,2,9]` and `◇[2,3]`,
+the leaf inherits `◇[2,⊤]`. Only the actual comparisons check a later pin.
+This policy preserves
 the reach of use-site sizing (gh-ocannl-2126). It does not decide all
 possible marker choices. In particular, aliases and reciprocal bounds
 still use the solver's existing choices of representative.
