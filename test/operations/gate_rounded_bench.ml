@@ -72,7 +72,7 @@ let run arm ~rows ~cols ~repeats ~taps ~warmups ~samples =
           (if recompute then N.Placements.known_virtual plc r.gate
            else N.Placements.is_materialized_peek plc r.gate)
       then failwith "unexpected gate placement";
-      List.iter [ r.dx; r.dz; r.output ] ~f:(fun n ->
+      List.iter [ r.dx; r.dz; r.output; r.gate ] ~f:(fun n ->
           if not (Ir.Ops.equal_prec (Lazy.force n.storage_prec) Ir.Ops.single) then
             failwith "expected single precision");
       let step () =
@@ -80,6 +80,8 @@ let run arm ~rows ~cols ~repeats ~taps ~warmups ~samples =
         Context.sync !ctx
       in
       let validate () =
+        if Bool.equal (Context.mem !ctx r.gate) recompute then
+          failwith "compiled gate buffer disagrees with requested storage";
         if not (Array.equal Float.equal dx (Context.get_values !ctx r.dx)) then
           failwith "left gradient mismatch";
         if not (Array.equal Float.equal dz (Context.get_values !ctx r.dz)) then

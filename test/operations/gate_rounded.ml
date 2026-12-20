@@ -94,7 +94,8 @@ let run arm name =
   (match arm with
   | Recompute ->
       (* Placement only applies to the final comparison. Its input sums may still materialize. *)
-      p "recompute leaves no saved mask" (N.Placements.known_virtual plc r.gate)
+      p "recompute leaves no saved mask"
+        (N.Placements.known_virtual plc r.gate && not (Context.mem ctx r.gate))
   | Stored route -> (
       let cells =
         match route with Product -> Array.length dy * taps | Compact -> Array.length bits
@@ -103,6 +104,7 @@ let run arm name =
       p
         (name ^ " expected binary32 mask allocation")
         (N.Placements.is_materialized_peek plc r.gate
+        && Context.mem ctx r.gate
         && Array.length gate = cells
         && N.size_in_bytes_peek r.gate = 4 * cells);
       match route with
