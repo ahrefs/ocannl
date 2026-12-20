@@ -7,3 +7,4 @@ import Shape.Alignment
 import Shape.Worklist
 import Shape.Deferred
 import Shape.DeferredQueue
+import Shape.Preflight
