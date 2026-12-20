@@ -20,6 +20,8 @@ let driver_log =
   Stdlib.open_out_gen [Stdlib.Open_wronly; Stdlib.Open_append; Stdlib.Open_creat] 0o600 TRACE_FILE
 """
 
+EXPECTED = "let driver_expected_middle : constraint_ option ref = ref None\n"
+
 IDS = r"""
   let pass = ref 0 and seen = ref [] in
   let name c =
@@ -27,7 +29,11 @@ IDS = r"""
     | Some (id, _) -> id
     | None ->
         let kind = match c with
-        | Row_ineq _ -> "R" | Row_eq _ -> "E"
+        | Row_ineq _ ->
+            (match !driver_expected_middle with
+             | Some wanted when equal_constraint_up_to_origin c wanted -> "M"
+             | _ -> "R")
+        | Row_eq _ -> "E"
         | Dim_ineq {from_=Sexp.List []; _} -> "d"
         | Dim_ineq _ -> "i" | Dim_eq _ -> "e"
         | _ -> failwith "unexpected job in Stage1 probe"
@@ -68,7 +74,8 @@ let four = Row.get_default_dim ~d:4 ()
 let le res opnd = Row.Row_ineq {res; opnd; origin=[]}
 let pin d1 = Row.Dim_eq {d1; d2=two; origin=[]}
 
-let run label jobs =
+let run ?middle label jobs =
+  Row.driver_expected_middle := middle;
   Stdlib.Printf.fprintf driver_log "case %s\n%!" label;
   let outcome =
     match Row.solve_inequalities ~stage:Stage1 jobs Row.empty_env with
@@ -83,7 +90,14 @@ let probe label jobs =
   let x = var () and y = var () in
   let r = {v with beg_dims=[two]; dims=[four]} in
   let q = {v with dims=[Row.Concat [x;y]]} in
-  run label (jobs v w x y r q)
+  (* Construct the expected residual directly from the fresh input heads.
+     In shift it is the literal 2 that remains, never the concatenation. *)
+  let middle = match label with
+    | "sum" | "cap" -> Some (le {v with beg_dims=[two]} v)
+    | "shift" -> Some (le {v with beg_dims=[two]} {w with dims=[two]})
+    | _ -> None
+  in
+  run ?middle label (jobs v w x y r q)
 
 let () =
   probe "sum" (fun _ _ _ _ r q -> [le r q]);
@@ -128,7 +142,7 @@ def instrument(tree, output, passes):
     code = path.read_text()
     log = LOG.replace("TRACE_FILE", json.dumps(str(output)))
     changes = [
-        ("let%debug4_sexp rec solve_inequalities", log, ""),
+        ("let%debug4_sexp rec solve_inequalities", log + EXPECTED, ""),
         ("  let env = add_zero_permissions ~discardable_vars ~emptiable_vars ~non_zero_vars env in",
          "", IDS),
         ("        let more_ineqs, env = process_constraint env ineq in", CALL, None),
@@ -139,6 +153,8 @@ def instrument(tree, output, passes):
         require(code.count(old) == 1, "observer site moved: " + old)
         code = code.replace(old, before + ("" if after is None else old + after))
     path.write_text(code)
+    with path.with_suffix(".mli").open("a") as interface:
+        interface.write("\nval driver_expected_middle : constraint_ option ref\n")
     probe = tree / "test/einsum" / TARGET
     probe.with_suffix(".ml").write_text(log + CASES)
     probe.with_suffix(".expected").write_text("")
@@ -232,12 +248,15 @@ def growth(name, history):
 
 
 def factored(name, history):
+    # The observer distinguishes the expected literal middle (M) from
+    # every other row inequality (R), even if its position is unchanged.
+    require(history[0][2] == ["i1", "M2"], f"{name}: wrong unpaired middle")
     if name == "cap":
-        words = [["R0"], ["i1", "R2"], ["R2"], ["R2"]]
+        words = [["R0"], ["i1", "M2"], ["M2"], ["M2"]]
     else:
-        words = [["R0"], ["i1", "R2"], ["e3", "R2"], ["e4", "R2"], ["e4", "R2"]]
+        words = [["R0"], ["i1", "M2"], ["e3", "M2"], ["e4", "M2"], ["e4", "M2"]]
         require(frozen(history) == {
-            "R0": ["i1", "R2"], "i1": ["e3"], "R2": ["R2"], "e3": ["e4"], "e4": ["e4"],
+            "R0": ["i1", "M2"], "i1": ["e3"], "M2": ["M2"], "e3": ["e4"], "e4": ["e4"],
         }, f"{name}: does not instantiate Shape.Epoch.factored")
     require([history[0][0]] + [after for _, _, after in history] == words,
             f"{name}: expected only the unpaired middle to be retried")
