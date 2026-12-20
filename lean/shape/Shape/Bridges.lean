@@ -1,0 +1,204 @@
+import Shape.SmallModel
+
+/-!
+# Asynchronous pumping through a star of row comparisons
+
+Project a cut on the shared result to each operand. It either stays on the
+left, is absorbed by the broadcast gap, or reaches the right at an offset
+depending on the gap. Each leaf keeps one marker for all its local uses.
+-/
+
+namespace Shape.Bridges
+
+open Binding SmallModel
+open Caps (Word)
+
+variable {A D R : Type} {i j F d : Nat}
+
+/-- A leaf can remain unchanged, or undergo a shortening compatible
+with every one-hole source constraint up to width F. -/
+private inductive Local (F : Nat) (r : Row A) : Row A → Prop
+  | same : Local F r r
+  | erase {p q : Nat} (lt : p < q) (long : q+F+F ≤ r.flat.length)
+      (eq : signature F p r = signature F q r) : Local F r (shrink p q r)
+
+private structure Move (i j F d : Nat) (r s : Row A) (e : Nat) : Prop where
+  valid : Local F r s
+  length : s.flat.length + e + (j-i) = r.flat.length + d
+  gap : e ≤ d
+  commute : ∀ a b : Word A, a.length ≤ F →
+    cut (i+F) (j+F) (a ++ expand r d ++ b) = a ++ expand s e ++ b
+
+private inductive Tag (A : Type)
+  | left (xs : Word A)
+  | right (xs : Word A)
+  | gap
+  | nearLeft (distance : Nat)
+  | nearRight (distance : Nat)
+
+private def tag (F d i : Nat) (r : Row A) : Tag A :=
+  let m := r.left.length
+  if i+F+F ≤ m then .left (window F i r.left)
+  else if i < m then .nearLeft (m-i-1)
+  else if i+F ≤ m+d then .gap
+  else if i < m+d then .nearRight (m+d-i-1)
+  else .right (window F (i-(m+d)) r.right)
+
+private theorem left_move (r : Row A) (d : Nat) (lt : i < j)
+    (long : j+F+F ≤ r.left.length) (eq : window F i r.left = window F j r.left) :
+    Move i j F d r (shrink i j r) d := by
+  have keep : cut (i-r.left.length) (j-r.left.length) r.right = r.right := by
+    simp [cut, Nat.sub_eq_zero_of_le (show i ≤ r.left.length by omega),
+      Nat.sub_eq_zero_of_le (show j ≤ r.left.length by omega)]
+  refine ⟨.erase lt (by simp [Row.flat]; omega) ?_, ?_, Nat.le_refl _, ?_⟩
+  · have side (k : Nat) (hk : k ≤ j) : window F k r.flat = window F k r.left := by
+      unfold window Row.flat
+      rw [List.drop_append_of_le_length (by omega), List.take_append_of_le_length (by
+        simp only [List.length_drop]; omega)]
+    rw [signature, signature, side i (by omega), side j (by omega), eq]
+    congr 1
+    omega
+  · simp only [shrink, Row.flat, cut, List.length_append, List.length_take, List.length_drop]
+    omega
+  · intro a b pre
+    have e := cut_ctx a r.left (List.replicate d none ++ r.right ++ b) lt
+      F pre (by omega) (by omega) eq
+    simpa only [expand, shrink, keep, List.append_assoc] using e
+
+private theorem right_move (r : Row A) (lt : i < j)
+    (start : r.left.length+d ≤ i) (long : j+F+F ≤ r.flat.length + d)
+    (eq : window F (i-(r.left.length+d)) r.right = window F (j-(r.left.length+d)) r.right) :
+    Move i j F d r (shrink (i-d) (j-d) r) d := by
+  have keep : cut (i-d) (j-d) r.left = r.left := by
+    simp [cut, List.take_of_length_le (show r.left.length ≤ i-d by omega),
+      List.drop_of_length_le (show r.left.length ≤ j-d by omega)]
+  refine ⟨.erase (by omega) (by omega) ?_, ?_, Nat.le_refl _, ?_⟩
+  · have side (k : Nat) (hk : i ≤ k) :
+        signature F (k-d) r = (0,window F (k-(r.left.length+d)) r.right) := by
+      simp only [signature, window, Row.flat, List.drop_append,
+        List.drop_of_length_le (show r.left.length ≤ k-d by omega), List.nil_append,
+        show k-d-r.left.length = k-(r.left.length+d) by omega,
+        show r.left.length - (k-d) = 0 by omega, Nat.min_zero]
+    rw [side i (by omega), side j (by omega), eq]
+  · simp only [shrink, Row.flat, cut, List.length_append, List.length_take, List.length_drop]
+    simp only [Row.flat, List.length_append] at long
+    omega
+  · intro a b pre
+    simp only [Row.flat, List.length_append] at long
+    let m := r.left.length + d
+    have e := cut_ctx (a ++ r.left ++ List.replicate d none) r.right b
+      (show i-m < j-m by unfold m; omega) (F+m)
+      (by simp [m]; omega) (by simp [m]; omega) (by unfold m; omega) eq
+    rw [show i-m+(F+m) = i+F by unfold m; omega, show j-m+(F+m) = j+F by unfold m; omega] at e
+    simpa only [expand, shrink, keep, List.append_assoc,
+      show i-d-r.left.length = i-m by unfold m; omega,
+      show j-d-r.left.length = j-m by unfold m; omega] using e
+
+private theorem gap_move (r : Row A) (lt : i < j)
+    (start : r.left.length ≤ i) (stop : j+F ≤ r.left.length+d) :
+    Move i j F d r r (d-(j-i)) := by
+  refine ⟨.same, by omega, by omega, ?_⟩
+  intro a b pre
+  have e := cut_gap (a ++ r.left) (r.right ++ b) d
+    (show i+F < j+F by omega) (by simp; omega) (by simp; omega)
+  simpa only [expand, List.append_assoc, show j+F-(i+F)=j-i by omega] using e
+
+private theorem move (r : Row A) (lt : i < j) (long : j+F+F ≤ r.flat.length+d)
+    (eq : tag F d i r = tag F d j r) : ∃ s e, Move i j F d r s e := by
+  simp only [tag] at eq
+  split at eq <;> split at eq <;> repeat' first | contradiction | split at eq
+  · exact ⟨_,_, left_move r d lt (by omega) (Tag.left.inj eq)⟩
+  · have := Tag.nearLeft.inj eq
+    omega
+  · exact ⟨_,_,gap_move r lt (by omega) (by omega)⟩
+  · have := Tag.nearRight.inj eq
+    omega
+  · exact ⟨_,_,right_move r lt (by omega) long (Tag.right.inj eq)⟩
+
+
+private theorem Local.support {r s : Row A} (l : Local F r s) {xs : Word A}
+    (hr : ∀ a ∈ r.flat, a ∈ xs) : ∀ a ∈ s.flat, a ∈ xs := by
+  cases l with
+  | same => exact hr
+  | erase =>
+    intro a ha
+    apply hr
+    simp only [Row.flat, shrink, cut, List.mem_append] at ha ⊢
+    rcases ha with (u|v) | (u|v)
+    · exact .inl (List.mem_of_mem_take u)
+    · exact .inl (List.mem_of_mem_drop v)
+    · exact .inr (List.mem_of_mem_take u)
+    · exact .inr (List.mem_of_mem_drop v)
+
+private theorem Local.locality {g v : Val A D R} (dim : v.dim = g.dim)
+    (x : R) (c : Constraint A D R) (only : ∀ y ∈ Decision.holes c, y = x)
+    (pos : 0 < F) (l : Local F (g.row x) (v.row x)) (ok : Within F c)
+    (hc : c.holds g) : c.holds v := by
+  let u : Val A D R := ⟨g.dim,fun _ => g.row x⟩
+  let z : Val A D R := ⟨g.dim,fun _ => v.row x⟩
+  have start : c.holds u :=
+    (Decision.agree g u c (fun _ _ => rfl)
+      (fun y hy => by rw [only y hy])).mpr hc
+  apply (Decision.agree z v c (fun a _ => congrFun dim a)
+    (fun y hy => by rw [only y hy])).mpr
+  have transfer {s : Row A} (m : Local F (g.row x) s) :
+      c.holds (⟨g.dim,fun _ => s⟩ : Val A D R) := by
+    cases m with
+    | same => exact start
+    | @erase p q lt long eq =>
+      have cutOk : Pump u p q (F+0) := ⟨pos,lt,fun _ => by
+        change q + (F+0) ≤ (g.row x).flat.length; omega, fun _ => eq⟩
+      have sk : Skew 0 u := fun _ _ => Nat.le_refl _
+      cases c with
+      | flat t t' => exact cutOk.flat t t' ok.1 ok.2 start
+      | fits t t' => exact cutOk.fits (fun _ => long) sk t t' ok.1 ok.2 start
+      | marked _ _ => exact False.elim ok
+      | _ => exact start
+  exact transfer l
+
+/-- A local constraint reads at most one row name. Arbitrarily many
+such constraints can mention the same name. -/
+def Own (c : Constraint A D R) := ∀ x ∈ Decision.holes c, ∀ y ∈ Decision.holes c, y = x
+
+private theorem own_move {g v : Val A D R} (dim : v.dim = g.dim)
+    (c : Constraint A D R) (own : Own c) (pos : 0 < F)
+    (all : ∀ x, Local F (g.row x) (v.row x)) (ok : Within F c)
+    (hc : c.holds g) : c.holds v := by
+  by_cases h : ∃ x, x ∈ Decision.holes c
+  · obtain ⟨x,hx⟩ := h
+    exact Local.locality dim x c (own x hx) pos (all x) ok hc
+  · exact (Decision.agree g v c (fun a _ => congrFun dim a)
+      (fun x hx => (h ⟨x,hx⟩).elim)).mpr hc
+
+private theorem Move.term {g v : Val A D R} {e : Nat} {x : R} (dim : v.dim = g.dim)
+    (m : Move i j F d (g.row x) (v.row x) e)
+    (t : Term A D R) (h : t.hole = some x) (ok : width t ≤ F) :
+    cut (i+F) (j+F) (expand (t.eval g) d) = expand (t.eval v) e := by
+  have axis : g.axis = v.axis := by simp [Val.axis,dim]
+  unfold width at ok
+  have k := m.commute (t.left.map g.axis) (t.right.map g.axis) (by simp; omega)
+  simpa [Term.eval,h,expand,List.append_assoc,axis] using k
+
+private theorem bridge_move {g v : Val A D R} {e : Nat} {x y : R} (dim : v.dim = g.dim)
+    (m : Move i j F 0 (g.row x) (v.row x) 0)
+    (n : Move i j F d (g.row y) (v.row y) e)
+    (t u : Term A D R) (ht : t.hole = some x) (hu : u.hole = some y)
+    (wt : width t ≤ F) (wu : width u ≤ F) (lt : i < j)
+    (rank : (t.eval g).flat.length = (u.eval g).flat.length + d)
+    (h : (Constraint.fits t u).holds g) : (Constraint.fits t u).holds v := by
+  simp only [Constraint.holds,fits_gap] at h ⊢
+  have eq : (t.eval v).flat.length = (u.eval v).flat.length + e := by
+    have := m.length
+    have := n.length
+    rw [rank_open g t ht, rank_open g u hu] at rank
+    rw [rank_open v t ht, rank_open v u hu]
+    omega
+  have hc := h.2
+  rw [show (t.eval g).flat.length - (u.eval g).flat.length = d by omega] at hc
+  have cc := checks_cut _ _ (by rw [expand_len, rank]) hc (show i+F < j+F by omega)
+  have left : cut (i+F) (j+F) (t.eval g).flat = (t.eval v).flat := by
+    simpa [expand,Row.flat] using m.term dim t ht wt
+  rw [left,n.term dim u hu wu] at cc
+  exact ⟨by omega, by rw [show (t.eval v).flat.length - (u.eval v).flat.length = e by omega]; exact cc⟩
+
+end Shape.Bridges

@@ -16,14 +16,14 @@ open Caps (Word)
 
 variable {A D R : Type} {i j w : Nat}
 
-private def cut (i j : Nat) (xs : Word A) := xs.take i ++ xs.drop j
+def cut (i j : Nat) (xs : Word A) := xs.take i ++ xs.drop j
 
 private theorem cut_len (xs : Word A) (h : i < j) (e : j ≤ xs.length) :
     (cut i j xs).length + (j-i) = xs.length := by
   simp only [cut, List.length_append, List.length_take, List.length_drop]
   omega
 
-private def window (w i : Nat) (xs : Word A) := (xs.drop i).take w
+def window (w i : Nat) (xs : Word A) := (xs.drop i).take w
 
 /-- A deletion commutes with a short shift when the two windows coincide. -/
 private theorem cut_shift (xs : Word A) (k : Nat) (hk : k ≤ w)
@@ -34,7 +34,7 @@ private theorem cut_shift (xs : Word A) (k : Nat) (hk : k ≤ w)
   unfold cut
   rw [List.take_add, eq, List.append_assoc, ← List.drop_drop, List.take_append_drop]
 
-private theorem cut_ctx (a x b : Word A) (h : i < j) (k : Nat) (pre : a.length ≤ k) (endk : k ≤ a.length + w)
+theorem cut_ctx (a x b : Word A) (h : i < j) (k : Nat) (pre : a.length ≤ k) (endk : k ≤ a.length + w)
     (long : j + w ≤ x.length) (same : window w i x = window w j x) :
     cut (i+k) (j+k) (a ++ x ++ b) = a ++ cut i j x ++ b := by
   have hi : i + k - a.length ≤ x.length := by omega
@@ -52,16 +52,16 @@ private theorem cut_ctx (a x b : Word A) (h : i < j) (k : Nat) (pre : a.length �
   rw [← cut_shift x (k-a.length) (by omega) same]
   simp only [cut, List.append_assoc]
 
-private def shrink (i j : Nat) (r : Row A) : Row A :=
+def shrink (i j : Nat) (r : Row A) : Row A :=
   ⟨cut i j r.left, cut (i-r.left.length) (j-r.left.length) r.right⟩
 
 def signature (w i : Nat) (r : Row A) :=
   (min w (r.left.length - i), window w i r.flat)
 
-private def expand (r : Row A) (gap : Nat) : Word A :=
+def expand (r : Row A) (gap : Nat) : Word A :=
   r.left ++ List.replicate gap none ++ r.right
 
-private theorem expand_len (r : Row A) (gap : Nat) :
+theorem expand_len (r : Row A) (gap : Nat) :
     (expand r gap).length = r.flat.length + gap := by
   simp only [expand, Row.flat, List.length_append, List.length_replicate]
   omega
@@ -106,7 +106,7 @@ private theorem cut_marked (a b : Word A) (gap : Nat) (r : Row A)
     simpa only [expand, shrink, eq, List.append_assoc] using e
 
 
-private theorem checks_cut (u v : Word A) (len : u.length = v.length)
+theorem checks_cut (u v : Word A) (len : u.length = v.length)
     (hc : Caps.checks u v) (h : i < j) : Caps.checks (cut i j u) (cut i j v) := by
   have drop (n : Nat) : Caps.checks (u.drop n) (v.drop n) := by
     induction n generalizing u v with
@@ -122,7 +122,7 @@ private theorem checks_cut (u v : Word A) (len : u.length = v.length)
       cases u <;> cases v <;> simp_all [cut, Caps.checks]
       exact ih _ _ len hc.2 h (fun n => by simpa using drop (n+1))
 
-private theorem cut_gap (a b : Word A) (gap : Nat)
+theorem cut_gap (a b : Word A) (gap : Nat)
     (h : i < j) (l : a.length ≤ i) (u : j ≤ a.length + gap) :
     cut i j (a ++ List.replicate gap none ++ b) =
       a ++ List.replicate (gap - (j-i)) none ++ b := by
@@ -137,12 +137,12 @@ private theorem cut_gap (a b : Word A) (gap : Nat)
   congr 3
   omega
 
-private def small (g : Val A D R) (i j : Nat) : Val A D R :=
+def small (g : Val A D R) (i j : Nat) : Val A D R :=
   ⟨g.dim, fun x => shrink i j (g.row x)⟩
 
 def width (t : Term A D R) := t.left.length + t.right.length
 
-private structure Pump (g : Val A D R) (i j w : Nat) : Prop where
+structure Pump (g : Val A D R) (i j w : Nat) : Prop where
   positive : 0 < w
   lt : i < j
   long : ∀ x, j + w ≤ (g.row x).flat.length
@@ -165,7 +165,7 @@ private theorem Pump.flat_cut (p : Pump g i j w) (t : Term A D R)
   unfold width at h
   simpa [expand, Row.flat] using p.expand_cut t ht 0 (by omega)
 
-private theorem rank_open (g : Val A D R) (t : Term A D R)
+theorem rank_open (g : Val A D R) (t : Term A D R)
     {x : R} (ht : t.hole = some x) :
     (t.eval g).flat.length = width t + (g.row x).flat.length := by
   simp [Term.eval, Row.flat, width, ht]
@@ -197,7 +197,7 @@ def Within (F : Nat) : Constraint A D R → Prop
 def Skew (K : Nat) (g : Val A D R) : Prop :=
   ∀ x y, (g.row x).flat.length ≤ (g.row y).flat.length + K
 
-private theorem Pump.flat (p : Pump g i j (F+K)) (t u : Term A D R)
+theorem Pump.flat (p : Pump g i j (F+K)) (t u : Term A D R)
     (ht : width t ≤ F) (hu : width u ≤ F)
     (h : (t.eval g).flat = (u.eval g).flat) :
     (t.eval (small g i j)).flat = (u.eval (small g i j)).flat := by
@@ -220,12 +220,12 @@ private theorem Pump.flat (p : Pump g i j (F+K)) (t u : Term A D R)
     | some y =>
       rw [← p.flat_cut t (by simp [a]) (by omega), ← p.flat_cut u (by simp [b]) (by omega), h]
 
-private theorem fits_gap (xs : Word A) (r : Row A) :
+theorem fits_gap (xs : Word A) (r : Row A) :
     Caps.fits xs r.left r.right ↔
       r.flat.length ≤ xs.length ∧ Caps.checks xs (expand r (xs.length-r.flat.length)) := by
   simp [Caps.fits, expand, Row.flat]
 
-private theorem Pump.fits (p : Pump g i j (F+K))
+theorem Pump.fits (p : Pump g i j (F+K))
     (far : ∀ x, j+(F+K)+F ≤ (g.row x).flat.length)
     (sk : Skew K g) (t u : Term A D R)
     (ht : width t ≤ F) (hu : width u ≤ F)
@@ -321,18 +321,18 @@ theorem pump {cs : Store A D R} {xs : Word A}
 #print axioms pump
 
 
-private def words {α : Type} (xs : List α) : Nat → List (List α)
+def words {α : Type} (xs : List α) : Nat → List (List α)
   | 0 => [[]]
   | n+1 => xs.flatMap fun a => (words xs n).map (a :: ·)
 
-private theorem flat_const {α β : Type} (xs : List α) (f : α → List β)
+theorem flat_const {α β : Type} (xs : List α) (f : α → List β)
     (n : Nat) (len : ∀ a, (f a).length = n) :
     (xs.flatMap f).length = xs.length * n := by
   induction xs with
   | nil => simp
   | cons a xs ih => simp [len, ih, Nat.succ_mul, Nat.add_comm]
 
-private theorem words_len {α : Type} (xs : List α) (n : Nat) :
+theorem words_len {α : Type} (xs : List α) (n : Nat) :
     (words xs n).length = xs.length ^ n := by
   induction n with
   | zero => simp [words]
@@ -340,7 +340,7 @@ private theorem words_len {α : Type} (xs : List α) (n : Nat) :
     rw [words, Nat.pow_succ, Nat.mul_comm]
     exact flat_const xs _ _ (by simp [ih])
 
-private theorem words_mem {α : Type} {xs ys : List α} {n : Nat}
+theorem words_mem {α : Type} {xs ys : List α} {n : Nat}
     (len : ys.length = n) (sub : ys ⊆ xs) : ys ∈ words xs n := by
   subst n
   induction ys with
@@ -350,7 +350,7 @@ private theorem words_mem {α : Type} {xs ys : List α} {n : Nat}
     exact List.mem_flatMap.mpr ⟨a, sub (by simp), List.mem_map.mpr
       ⟨ys, ih (fun _ h => sub (List.mem_cons_of_mem _ h)), rfl⟩⟩
 
-private theorem repeat_at {α : Type} (f : Nat → α) (ys : List α)
+theorem repeat_at {α : Type} (f : Nat → α) (ys : List α)
     (bounded : ∀ i ≤ ys.length, f i ∈ ys) :
     ∃ i j, i < j ∧ j ≤ ys.length ∧ f i = f j := by
   apply Classical.byContradiction
