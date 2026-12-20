@@ -154,4 +154,189 @@ theorem replay_iff (g : Val A D R) (cs : Store A D R) : replay g cs = true ↔ M
   cases c <;> simp [test, Constraint.holds, Caps.fits_iff, prefix_iff, marked_iff]
 
 #print axioms replay_iff
+section
+omit [DecidableEq A]
+
+/- A store can mention only finitely many names even when fresh names
+come from Nat. Read the syntax rather than requiring a finite name type. -/
+private def dimNames : Dim A D → List D
+  | .inl d => [d]
+  | .inr _ => []
+
+private def axes (t : Term A D R) := (t.left ++ t.right).flatMap dimNames
+
+def dims : Constraint A D R → List D
+  | .same x y | .below x y => dimNames x ++ dimNames y
+  | .flat t u | .fits t u | .marked t u => axes t ++ axes u
+
+def holes : Constraint A D R → List R
+  | .same .. | .below .. => []
+  | .flat t u | .fits t u | .marked t u => t.hole.toList ++ u.hole.toList
+
+private theorem axisAgree (g v : Val A D R) (x : Dim A D)
+    (h : ∀ d ∈ dimNames x, v.dim d = g.dim d) : v.axis x = g.axis x := by
+  cases x with
+  | inl d => exact h d (by simp [dimNames])
+  | inr => rfl
+
+private theorem termAgree (g v : Val A D R) (t : Term A D R)
+    (hd : ∀ d ∈ axes t, v.dim d = g.dim d)
+    (hr : ∀ r ∈ t.hole.toList, v.row r = g.row r) :
+    t.eval v = t.eval g := by
+  have both (ds : List (Dim A D)) (sub : ∀ d ∈ ds, d ∈ t.left ++ t.right) :
+      ds.map v.axis = ds.map g.axis :=
+    List.map_congr_left fun d h => axisAgree g v d fun a ha =>
+      hd a (List.mem_flatMap.mpr ⟨d, sub d h, ha⟩)
+  have hole : t.hole.map v.row = t.hole.map g.row := by
+    cases e : t.hole with
+    | none => rfl
+    | some r => rw [Option.map_some, Option.map_some, hr r (by simp [e])]
+  unfold Term.eval
+  rw [hole, both t.left (fun _ h => List.mem_append_left _ h),
+    both t.right (fun _ h => List.mem_append_right _ h)]
+
+private theorem agree (g v : Val A D R) (c : Constraint A D R)
+    (hd : ∀ d ∈ dims c, v.dim d = g.dim d)
+    (hr : ∀ r ∈ holes c, v.row r = g.row r) :
+    c.holds v ↔ c.holds g := by
+  cases c <;> simp only [Constraint.holds, dims, holes, List.forall_mem_append] at *
+  · rw [axisAgree g v _ hd.1, axisAgree g v _ hd.2]
+  · rw [axisAgree g v _ hd.1, axisAgree g v _ hd.2]
+  all_goals rw [termAgree g v _ hd.1 hr.1, termAgree g v _ hd.2 hr.2]
+
+private def words (xs : List (Option A)) : Nat → List (Caps.Word A)
+  | 0 => [[]]
+  | n + 1 => xs.flatMap fun x => (words xs n).map (x :: ·)
+
+private theorem words_iff (xs : List (Option A)) (n : Nat) (w : Caps.Word A) :
+    w ∈ words xs n ↔ w.length = n ∧ ∀ a ∈ w, a ∈ xs := by
+  induction n generalizing w with
+  | zero => cases w <;> simp [words]
+  | succ n ih =>
+    cases w with
+    | nil => simp [words]
+    | cons x w => simp [words, ih, and_assoc, and_left_comm, and_comm]
+
+private def rows (xs : List (Option A)) (n : Nat) : List (Row A) :=
+  (List.range (n+1)).flatMap fun i =>
+    (List.range (n-i+1)).flatMap fun j =>
+      (words xs i).flatMap fun l => (words xs j).map (fun r => ⟨l,r⟩)
+
+private theorem rows_iff (xs : List (Option A)) (n : Nat) (w : Row A) :
+    w ∈ rows xs n ↔ w.flat.length ≤ n ∧ ∀ a ∈ w.flat, a ∈ xs := by
+  obtain ⟨l,r⟩ := w
+  simp only [rows, List.mem_flatMap, List.mem_range, List.mem_map, Row.mk.injEq,
+    words_iff, Row.flat, List.length_append, List.forall_mem_append]
+  constructor
+  · rintro ⟨i, hi, j, hj, _, ⟨hl, hxs⟩, _, ⟨hr, hys⟩, rfl, rfl⟩
+    exact ⟨by omega, hxs, hys⟩
+  · rintro ⟨h, hl, hr⟩
+    exact ⟨l.length, by omega, r.length, by omega, l, ⟨rfl, hl⟩, r, ⟨rfl, hr⟩, rfl, rfl⟩
+
+private def assign {X Y : Type} [DecidableEq X] (ys : X → List Y) (fallback : Y) :
+    List X → List (X → Y)
+  | [] => [fun _ => fallback]
+  | x :: xs => (ys x).flatMap fun y =>
+    (assign ys fallback xs).map fun f z => if z = x then y else f z
+
+private theorem assign_complete {X Y : Type} [DecidableEq X] (ys : X → List Y) (fallback : Y)
+    (xs : List X) (g : X → Y) (h : ∀ x, g x ∈ ys x) :
+    ∃ f ∈ assign ys fallback xs, ∀ x ∈ xs, f x = g x := by
+  induction xs with
+  | nil => exact ⟨_, List.mem_singleton_self _, by simp⟩
+  | cons x xs ih =>
+    obtain ⟨f, hf, eq⟩ := ih
+    refine ⟨_, List.mem_flatMap.mpr ⟨g x, h x, List.mem_map.mpr ⟨f, hf, rfl⟩⟩, ?_⟩
+    intro z hz
+    by_cases e : z = x
+    · simp [e]
+    · simp [e, eq z (by simpa [e] using hz)]
+
+private theorem assign_sound {X Y : Type} [DecidableEq X] (ys : X → List Y) (fallback : Y)
+    (xs : List X) (h : ∀ x, fallback ∈ ys x) (f : X → Y) (hf : f ∈ assign ys fallback xs) :
+    ∀ x, f x ∈ ys x := by
+  induction xs generalizing f with
+  | nil =>
+    simp only [assign, List.mem_singleton] at hf
+    exact hf.symm ▸ h
+  | cons x xs ih =>
+    obtain ⟨y, hy, g, hg, rfl⟩ := by
+      simpa only [assign, List.mem_flatMap, List.mem_map] using hf
+    intro z
+    change (if z = x then y else g z) ∈ ys z
+    split
+    · subst z; exact hy
+    · exact ih g hg z
+
+
+end
+
+variable [DecidableEq D] [DecidableEq R]
+
+private def candidates (n : R → Nat) (cs : Store A D R) : List (Val A D R) :=
+  let xs := alphabet cs
+  let ds := assign (fun _ => xs) none (cs.flatMap dims).eraseDups
+  let rs := assign (fun r => rows xs (n r)) ⟨[],[]⟩ (cs.flatMap holes).eraseDups
+  ds.flatMap fun d => rs.map (Val.mk d)
+
+/-- Exponential reference for small instances. A successful result is an
+actual marked witness that can be queried at any source name. -/
+def solveWith (n : R → Nat) (cs : Store A D R) : Option (Val A D R) :=
+  (candidates n cs).find? fun v => replay v cs
+
+private theorem bounded (n : R → Nat) (cs : Store A D R) (v : Val A D R)
+    (hv : v ∈ candidates n cs) : ∀ r, (v.row r).flat.length ≤ n r := by
+  obtain ⟨_, _, f, hf, rfl⟩ := by
+    simpa only [candidates, List.mem_flatMap, List.mem_map] using hv
+  intro r
+  have base (x : R) : (⟨[], []⟩ : Row A) ∈ rows (alphabet cs) (n x) := by simp [rows_iff, Row.flat]
+  exact ((rows_iff _ _ _).mp (assign_sound _ _ _ base f hf r)).1
+
+theorem sound {n : R → Nat} {cs : Store A D R} {v : Val A D R} (h : solveWith n cs = some v) :
+    Models v cs ∧ ∀ r, (v.row r).flat.length ≤ n r :=
+  ⟨(replay_iff v cs).mp (List.find?_some (p := fun u => replay u cs) h), bounded n cs v (List.mem_of_find?_eq_some h)⟩
+
+theorem solveWith_iff (n : R → Nat) (cs : Store A D R) :
+    (solveWith n cs).isSome = true ↔ ∃ g, Models g cs ∧ ∀ r, (g.row r).flat.length ≤ n r := by
+  unfold solveWith
+  rw [List.find?_isSome]
+  constructor
+  · rintro ⟨v,hv,h⟩
+    exact ⟨v, (replay_iff v cs).mp h, bounded n cs v hv⟩
+  · rintro ⟨g, hg, hn⟩
+    obtain ⟨v,hv,⟨hd,hr⟩,len⟩ := reduce hg
+    have hw (r) : v.row r ∈ rows (alphabet cs) (n r) :=
+      (rows_iff _ _ _).mpr ⟨by rw [len]; exact hn r, hr r⟩
+    obtain ⟨d,hd',deq⟩ := assign_complete (fun _ => alphabet cs) none (cs.flatMap dims).eraseDups _ hd
+    obtain ⟨r,hr',req⟩ := assign_complete (fun r => rows (alphabet cs) (n r)) ⟨[], []⟩ (cs.flatMap holes).eraseDups _ hw
+    refine ⟨⟨d,r⟩, List.mem_flatMap.mpr ⟨d, hd', List.mem_map.mpr ⟨r, hr', rfl⟩⟩, ?_⟩
+    rw [replay_iff]
+    intro c hc
+    apply (agree v ⟨d,r⟩ c ?_ ?_).mpr (hv c hc)
+    · exact fun x hx => deq x (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨c,hc,hx⟩))
+    · exact fun x hx => req x (List.mem_eraseDups.mpr (List.mem_flatMap.mpr ⟨c,hc,hx⟩))
+
+
+def solve (n : Nat) (cs : Store A D R) := solveWith (fun _ => n) cs
+
+theorem solve_iff (n : Nat) (cs : Store A D R) :
+    (solve n cs).isSome = true ↔ ∃ g, Models g cs ∧ ∀ r, (g.row r).flat.length ≤ n :=
+  solveWith_iff _ cs
+
+#print axioms solveWith_iff
+
+-- One flat pin. Both markers are tried, but only the trailing split
+-- of the shared operand can satisfy the positive control.
+private def late (last : Nat) : Store Nat Empty Nat :=
+  let v := Term.var 37
+  let word := fun xs => (⟨[], none, xs.map fun x => .inr (some x)⟩ : Term Nat Empty Nat)
+  [.fits (word [2,3,last]) v, .fits (word [2,3]) v, .flat v (word [3])]
+
+example : (solve 1 (late 9)).isSome = false := by decide
+example : (solve 1 (late 3)).isSome = true := by decide
+example : (solve 0 (late 3)).isSome = false := by decide
+
+#print axioms sound
+#print axioms solve_iff
+
 end Shape.Decision
