@@ -68,7 +68,7 @@ of any fixed direct layout. Windows [0,1] and [1,2] need four cells. Windows
 [0,1] and [1,0,1] need only two for five events. This counts address sets
 without regard to tap order, but the backward pass keeps every occurrence.
 The reference key enumerates the whole address domain. Inferring windows from
-the compiler, handling padding, NaNs and binary tropical scores, and proving
+the compiler, handling padding and NaNs, and proving
 race-free writes are separate problems.
 
 ## What selection preserves
@@ -85,3 +85,31 @@ the same windows and cotangents, an output-only weight uses two cells and
 gives [14,47,33], while the max gate uses four and gives [7,11,0]. These are
 logical capacities. The reference store models the contents of each cell by a
 list search. It makes no claim about a particular allocation or a speedup.
+
+## Which binary tropical gates agree?
+
+[Tropical.lean](Adjoint/Tropical.lean) uses arbitrary independent integer
+arrays x and y. An occurrence selecting (a,b) wins if every active tap
+(i,j) has x[i] + y[j] ≤ x[a] + y[b]. All ties win. This comparison also
+makes sense for an empty tap list, where the gate is true.
+
+`covers_iff` decides whether winning one gate entails a single comparison.
+Cancel any coordinate common to both sides. Every selected address left
+after cancellation must match that of the gate. A one-sided comparison
+must occur among its taps after cancellation. A mixed comparison follows
+exactly when the gate includes the tap (i,j) or **both** (i,b) and (a,j).
+In the latter case the two one-sided inequalities add up to it.
+
+For necessity, suppose both (i,j) and (i,b) are missing and i ≠ a, j ≠ b.
+Set x[i], y[j] and y[b] to one and all other entries to zero. The selected
+sum is one. Every tap scores at most one, yet the challenger scores two.
+The symmetric construction covers a missing (a,j). In fact, `binary_iff`
+proves that **zero and one suffice for every failure of implication**.
+This gives a small exhaustive oracle independent of the symbolic test.
+
+`same_iff` tests implication in both directions. For a fixed list of gates,
+`key_iff` proves that two members agree on all inputs exactly when their
+rows in the Boolean implication matrix are equal. This key uses addresses
+alone. The proof requires independence between the two input arrays.
+Floating-point rounding can even change whether a common offset preserves
+a tie, so cancellation requires its own justification there.
