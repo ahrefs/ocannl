@@ -452,5 +452,65 @@ theorem small_model [DecidableEq A] (rs : List R) (all : ∀ r, r ∈ rs)
     exact ⟨v,hv⟩
 
 #print axioms small_model
-end Shape.SmallModel
 
+
+/-- Rank paths go from result to operand. On flat equations either orientation
+is available. A closed result gives a bound independent of the source vertex.
+Truncating a negative excess to zero weakens the bound safely. -/
+inductive Path (cs : Store A D R) : R → R → Nat → Prop where
+  | refl (x : R) : Path cs x x 0
+  | step {t u : Term A D R} {x y : R}
+      (mem : .fits t u ∈ cs ∨ .flat t u ∈ cs ∨ .flat u t ∈ cs)
+      (fromResult : t.hole = some x ∨ t.hole = none)
+      (toOperand : u.hole = some y) :
+      Path cs x y (width t - width u)
+  | trans {x y z : R} {m n : Nat} :
+      Path cs x y m → Path cs y z n → Path cs x z (m+n)
+
+theorem Path.sound {cs : Store A D R} {x y : R} {n : Nat}
+    (p : Path cs x y n) (sat : Models g cs) :
+    (g.row y).flat.length ≤ (g.row x).flat.length + n := by
+  induction p with
+  | refl x => omega
+  | trans _ _ ih ih' => omega
+  | @step t u x y mem src tgt =>
+    have order : (u.eval g).flat.length ≤ (t.eval g).flat.length := by
+      rcases mem with h | h | h
+      · exact ((fits_gap _ _).mp (sat _ h)).1
+      · exact Nat.le_of_eq (congrArg List.length
+          (show (t.eval g).flat = (u.eval g).flat from sat _ h).symm)
+      · exact Nat.le_of_eq (congrArg List.length
+          (show (u.eval g).flat = (t.eval g).flat from sat _ h))
+    rw [rank_open g u tgt] at order
+    rcases src with e | e
+    · rw [rank_open g t e] at order
+      omega
+    · rw [rank_closed g t e] at order
+      omega
+
+/-- Syntactic certificate. Positive F bounds the explicit flank counts, K
+bounds the cost of one directed rank path for every ordered pair. -/
+theorem small_model_path [DecidableEq A] (rs : List R) (all : ∀ r, r ∈ rs)
+    {cs : Store A D R} (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c)
+    (paths : ∀ x y, ∃ n ≤ K, Path cs x y n) :
+    (∃ v, Models v cs) ↔ ∃ v, Models v cs ∧
+      ∀ r, (v.row r).flat.length ≤ bound F K rs.length (Decision.alphabet cs).length := by
+  apply small_model rs all pos ok
+  intro v sat y x
+  obtain ⟨n,le,p⟩ := paths x y
+  have := p.sound sat
+  omega
+
+/-- In particular, one repeated hole needs no path hypothesis. -/
+theorem one_hole [DecidableEq A] {cs : Store A D Unit}
+    (pos : 0 < F) (ok : ∀ c ∈ cs, Within F c) :
+    (∃ v, Models v cs) ↔ ∃ v, Models v cs ∧
+      (v.row ()).flat.length ≤ bound F 0 1 (Decision.alphabet cs).length := by
+  have forallUnit (p : Unit → Prop) : (∀ r, p r) ↔ p () := ⟨fun h => h (), fun h _ => h⟩
+  simpa [forallUnit] using small_model_path (K := 0) [()] (by simp) pos ok
+    (fun x y => ⟨0, Nat.le_refl _, Path.refl x⟩)
+
+#print axioms Path.sound
+#print axioms small_model_path
+#print axioms one_hole
+end Shape.SmallModel
