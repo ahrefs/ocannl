@@ -201,4 +201,169 @@ private theorem bridge_move {g v : Val A D R} {e : Nat} {x y : R} (dim : v.dim =
   rw [left,n.term dim u hu wu] at cc
   exact ⟨by omega, by rw [show (t.eval v).flat.length - (u.eval v).flat.length = e by omega]; exact cc⟩
 
+
+private def tags (F : Nat) (xs : Word A) : List (Tag A) :=
+  [.gap] ++ (words xs F).map Tag.left ++ (words xs F).map Tag.right ++
+    (List.range (F+F)).map Tag.nearLeft ++ (List.range F).map Tag.nearRight
+
+private theorem tag_mem {xs : Word A} {r : Row A}
+    (support : ∀ a ∈ r.flat, a ∈ xs) (long : i+F ≤ r.flat.length+d) :
+    tag F d i r ∈ tags F xs := by
+  have l := (List.forall_mem_append.mp support).1
+  have b := (List.forall_mem_append.mp support).2
+  simp only [Row.flat,List.length_append] at long
+  unfold tag
+  dsimp only
+  simp only [tags, List.mem_append, List.mem_singleton]
+  split
+  · refine .inl (.inl (.inl (.inr (List.mem_map.mpr ⟨_,?_,rfl⟩))))
+    exact words_mem (by simp [window]; omega)
+      (fun _ h => l _ (List.mem_of_mem_drop (List.mem_of_mem_take h)))
+  split
+  · exact .inl (.inr (List.mem_map.mpr ⟨_,List.mem_range.mpr (by omega),rfl⟩))
+  split
+  · exact .inl (.inl (.inl (.inl rfl)))
+  split
+  · exact .inr (List.mem_map.mpr ⟨_,List.mem_range.mpr (by omega),rfl⟩)
+  · refine .inl (.inl (.inr (List.mem_map.mpr ⟨_,?_,rfl⟩)))
+    exact words_mem (by simp [window]; omega)
+      (fun _ h => b _ (List.mem_of_mem_drop (List.mem_of_mem_take h)))
+
+/-- Two flank windows, one gap, and the starts near either end of the gap. -/
+def states (F holes atoms : Nat) := (1 + atoms^F + atoms^F + (F+F) + F)^holes
+
+variable {g : Val A D R} {xs : Word A}
+
+private theorem repeat_tags (rs : List R) (all : ∀ x, x ∈ rs)
+    (s : Decision.Supported xs g) (gap : R → Nat)
+    (long : ∀ x, states F rs.length xs.length + F + F ≤ (g.row x).flat.length + gap x) :
+    ∃ i j, i < j ∧ j ≤ states F rs.length xs.length ∧
+      ∀ x, tag F (gap x) i (g.row x) = tag F (gap x) j (g.row x) := by
+  let ys := words (tags F xs) rs.length
+  have len : ys.length = states F rs.length xs.length := by
+    simp [ys, states, tags, words_len]
+    congr 1
+    omega
+  let f (i : Nat) := rs.map fun x => tag F (gap x) i (g.row x)
+  have bounded (i : Nat) (hi : i ≤ ys.length) : f i ∈ ys := by
+    apply words_mem (by simp [f])
+    intro a ha
+    obtain ⟨x, _, rfl⟩ := List.mem_map.mp ha
+    exact tag_mem (s.2 x) (by have := long x; omega)
+  obtain ⟨i,j,h,b,e⟩ := repeat_at f ys bounded
+  exact ⟨i,j,h,by omega,fun x => List.map_eq_map_iff.mp e x (all x)⟩
+
+/-- The shared result x and each operand y can have explicit flanks.
+The bias F + width(t) − width(u) encodes the signed offset as a natural.
+Parallel comparisons with the same signed offset use the same gap. -/
+def Edge (F : Nat) (x : R) (bias : R → Nat) (t u : Term A D R) (y : R) :=
+  t.hole = some x ∧ u.hole = some y ∧ F + width t = bias y + width u
+
+structure Star (F : Nat) (x : R) (bias : R → Nat) (cs : Store A D R) : Prop where
+  positive : 0 < F
+  widths : ∀ c ∈ cs, Within F c
+  center : bias x = F
+  cover : ∀ y, y = x ∨ ∃ t u, .fits t u ∈ cs ∧ Edge F x bias t u y
+  uses : ∀ c ∈ cs, Own c ∨ ∃ t u y, c = .fits t u ∧ Edge F x bias t u y
+
+variable {cs : Store A D R} {x : R} {bias : R → Nat}
+
+private def padding (F : Nat) (x : R) (bias : R → Nat) (g : Val A D R) (y : R) :=
+  (g.row x).flat.length + bias y - ((g.row y).flat.length + F)
+
+private theorem Star.ranks (star : Star F x bias cs) (sat : Models g cs) (y : R) :
+    (g.row y).flat.length + padding F x bias g y + F = (g.row x).flat.length + bias y ∧
+    bias y ≤ F + F := by
+  unfold padding
+  rcases star.cover y with rfl | ⟨t,u,h,ht,hu,off⟩
+  · have := star.center
+    omega
+  · obtain ⟨lt,lu⟩ : width t ≤ F ∧ width u ≤ F := star.widths _ h
+    have size := ((fits_gap _ _).mp (sat _ h)).1
+    rw [rank_open g t ht, rank_open g u hu] at size
+    omega
+
+private theorem Star.pump (star : Star F x bias cs)
+    (rs : List R) (all : ∀ x, x ∈ rs)
+    (s : Decision.Supported xs g) (sat : Models g cs)
+    (long : states F rs.length xs.length + F + F + F ≤ (g.row x).flat.length) :
+    ∃ v, Decision.Supported xs v ∧ Models v cs ∧ (v.row x).flat.length < (g.row x).flat.length := by
+  let gap := padding F x bias g
+  have sizes (y : R) :
+      (g.row y).flat.length + gap y + F = (g.row x).flat.length + bias y :=
+    (star.ranks sat y).1
+  have far (y : R) :
+      states F rs.length xs.length + F + F ≤ (g.row y).flat.length + gap y := by
+    have := sizes y
+    omega
+  obtain ⟨i,j,lt,le,eq⟩ := repeat_tags rs all s gap far
+  have shifts (y : R) := move _ lt (by have := far y; omega) (eq y)
+  let next (y : R) := Classical.choose (shifts y)
+  let v : Val A D R := ⟨g.dim,next⟩
+  let e (y : R) := Classical.choose (Classical.choose_spec (shifts y))
+  have acts (y : R) : Move i j F (gap y) (g.row y) (v.row y) (e y) :=
+    Classical.choose_spec (Classical.choose_spec (shifts y))
+  have root : Move i j F 0 (g.row x) (v.row x) 0 := by
+    have z : gap x = 0 := by have := sizes x; have := star.center; omega
+    have zz : e x = 0 := by have := (acts x).gap; omega
+    simpa only [z,zz] using acts x
+  refine ⟨v, ⟨s.1,fun y => (acts y).valid.support (s.2 y)⟩, ?_, by have := root.length; omega⟩
+  intro c hc
+  rcases star.uses c hc with own | ⟨t,u,y,rfl,ht,hu,off⟩
+  · exact own_move (g := g) (v := v) rfl c own star.positive (fun y => (acts y).valid) (star.widths c hc) (sat c hc)
+  · obtain ⟨wt,wu⟩ : width t ≤ F ∧ width u ≤ F := star.widths _ hc
+    refine bridge_move (g := g) (v := v) rfl root (acts y) t u ht hu wt wu lt ?_ (sat _ hc)
+    rw [rank_open g t ht,rank_open g u hu]
+    have := sizes y
+    omega
+
+
+/-- Absolute rank limit for a star. The common result needs fewer than
+S + 3F axes. An operand can have at most F additional axes. -/
+def bound (F holes atoms : Nat) := states F holes atoms + F + F + F + F
+
+private theorem Star.compress (star : Star F x bias cs)
+    (rs : List R) (all : ∀ y, y ∈ rs)
+    (s : Decision.Supported xs g) (sat : Models g cs) (n : Nat)
+    (le : (g.row x).flat.length ≤ n) :
+    ∃ v, Models v cs ∧ ∀ y, (v.row y).flat.length ≤ bound F rs.length xs.length := by
+  induction n generalizing g with
+  | zero =>
+    refine ⟨g,sat,?_⟩
+    intro y
+    obtain ⟨e,h⟩ := star.ranks sat y
+    unfold bound
+    omega
+  | succ n ih =>
+    by_cases long : states F rs.length xs.length + F + F + F ≤ (g.row x).flat.length
+    · obtain ⟨v,sv,hv,lt⟩ := star.pump rs all s sat long
+      exact ih sv hv (by omega)
+    · refine ⟨g,sat,?_⟩
+      intro y
+      obtain ⟨e,h⟩ := star.ranks sat y
+      unfold bound
+      omega
+
+/-- Every satisfiable star admits a bounded joint witness, even if
+the rank difference across every directed edge is unbounded. -/
+theorem small_model [DecidableEq A] (star : Star F x bias cs)
+    (rs : List R) (all : ∀ y, y ∈ rs) :
+    (∃ v, Models v cs) ↔ ∃ v, Models v cs ∧
+      ∀ y, (v.row y).flat.length ≤ bound F rs.length (Decision.alphabet cs).length := by
+  constructor
+  · rintro ⟨v,hv⟩
+    obtain ⟨u,hu,su,_⟩ := Decision.reduce hv
+    exact star.compress rs all su hu _ (Nat.le_refl _)
+  · rintro ⟨v,hv,_⟩
+    exact ⟨v,hv⟩
+
+theorem solve_iff [DecidableEq A] [DecidableEq D] [DecidableEq R]
+    (star : Star F x bias cs) (rs : List R) (all : ∀ y, y ∈ rs) :
+    (Decision.solve (bound F rs.length (Decision.alphabet cs).length) cs).isSome = true
+      ↔ ∃ v, Models v cs := by
+  rw [Decision.solve_iff]
+  exact (small_model star rs all).symm
+
+#print axioms small_model
+#print axioms solve_iff
 end Shape.Bridges
