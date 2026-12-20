@@ -1,0 +1,8 @@
+name = "OcannlShape"
+defaultTargets = ["Shape"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Shape"
