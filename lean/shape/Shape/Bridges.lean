@@ -1,11 +1,13 @@
 import Shape.SmallModel
 
 /-!
-# Asynchronous pumping through a star of row comparisons
+# Asynchronous pumping through directed trees of row comparisons
 
 Project a cut on the shared result to each operand. It either stays on the
 left, is absorbed by the broadcast gap, or reaches the right at an offset
-depending on the gap. Each leaf keeps one marker for all its local uses.
+depending on the gap. Each hole keeps one marker for all its local uses.
+The first proof handles stars. The second lets the operand become a result
+in turn, passing the cut down to its own children.
 -/
 
 namespace Shape.Bridges
@@ -344,8 +346,8 @@ private theorem Star.compress (star : Star F x bias cs)
       unfold bound
       omega
 
-/-- Every satisfiable star admits a bounded joint witness, even if
-the rank difference across every directed edge is unbounded. -/
+/-- Every satisfiable star admits a bounded joint witness, without
+assuming any bound on skew among all models. -/
 theorem small_model [DecidableEq A] (star : Star F x bias cs)
     (rs : List R) (all : ∀ y, y ∈ rs) :
     (∃ v, Models v cs) ↔ ∃ v, Models v cs ∧
@@ -478,7 +480,7 @@ theorem unbounded (a k : Nat) :
     omega
 
 /-- The complete solver's verdict on the pair, without running exponential
-enumeration. On success the skew across all models is unbounded. -/
+enumeration. On success solutions exhibit arbitrarily large skew. -/
 theorem joint (a b : Nat) :
     (Decision.solve (bound 2 2 (Decision.alphabet (pair a b)).length) (pair a b)).isSome = true
       ↔ a = b := by
@@ -833,3 +835,82 @@ theorem solve_iff [DecidableEq A] [DecidableEq D] [DecidableEq R]
 #print axioms solve_iff
 end Tree
 end Shape.Bridges
+
+namespace Shape.Bridges.Control
+
+open Binding SmallModel
+
+-- Add one incoming edge to X. Both gaps can be made arbitrarily
+-- large in the same model, yet the condition on Y's marker survives.
+private def liftRows : Sub Nat Empty Bool Empty (Option Bool) :=
+  ⟨Sum.inl,fun b => .var (some b)⟩
+
+def chain (a b : Nat) : Store Nat Empty (Option Bool) :=
+  .fits (.var none) (.var (some false)) :: (pair a b).map (Constraint.sub liftRows)
+
+def layout : Tree.Layout (Option Bool) where
+  root := none
+  parent := fun y => if y = some true then some false else none
+  depth := fun | none => 0 | some false => 1 | some true => 2
+  bias := fun y => if y = some true then 3 else 2
+
+theorem chain_certificate (a b : Nat) : Tree.Valid 2 layout (chain a b) := by
+  refine ⟨by decide,?_,⟨rfl,rfl,rfl⟩,?_,?_⟩
+  · simp [chain,pair,outer,pin,lhs,rhs,Within,width,Term.var,Constraint.sub,Term.sub,liftRows]
+  · intro y
+    rcases y with _ | (_ | _)
+    · exact .inl rfl
+    · exact .inr ⟨rfl,_,_,List.mem_cons_self,rfl,rfl,rfl⟩
+    · exact .inr ⟨rfl,_,_,List.mem_cons_of_mem _ (List.mem_cons_of_mem _
+        (List.mem_cons_of_mem _ List.mem_cons_self)),rfl,rfl,rfl⟩
+  · intro c hc
+    simp only [chain,pair,List.map_cons,List.map_nil,List.mem_cons,List.not_mem_nil,or_false] at hc
+    rcases hc with rfl | rfl | rfl | rfl | rfl
+    · right; exact ⟨_,_,some false,by decide,rfl,rfl,rfl,rfl⟩
+    · left; simp [Own,outer,Decision.holes,Term.var,Constraint.sub,Term.sub,liftRows]
+    · left; simp [Own,pin,Decision.holes,Term.var,Constraint.sub,Term.sub,liftRows]
+    · right; exact ⟨_,_,some true,by decide,rfl,rfl,rfl,rfl⟩
+    · right; exact ⟨_,_,some true,by decide,rfl,rfl,rfl,rfl⟩
+
+theorem chain_unbounded (a k l : Nat) :
+    ∃ g, Models g (chain a a) ∧
+      (g.row none).flat.length = (g.row (some false)).flat.length + l ∧
+      (g.row (some false)).flat.length = (g.row (some true)).flat.length + k + 1 := by
+  let g := witness a a k true
+  let v : Val Nat Empty (Option Bool) := ⟨g.dim, fun
+    | none => ⟨[], expand (g.row false) l⟩
+    | some y => g.row y⟩
+  have len : (v.row none).flat.length = (v.row (some false)).flat.length + l := by
+    simpa [v, Row.flat] using expand_len (g.row false) l
+  refine ⟨v, ?_, len, by simp [v,g,witness,Row.flat]; omega⟩
+  rw [chain,models_cons,models_sub]
+  constructor
+  · simp only [Constraint.holds,eval_var,fits_gap,len,Nat.add_sub_cancel_left]
+    refine ⟨by omega,?_⟩
+    have refl (xs : Caps.Word Nat) : Caps.checks xs xs := by
+      induction xs <;> simp_all only [Caps.checks,or_true, and_self]
+    simpa [v, Row.flat] using refl (expand (g.row false) l)
+  · have eq : liftRows.pull v = g := by
+      unfold Sub.pull
+      simp [liftRows,v,Val.axis,Function.comp_def]
+    rw [eq]
+    simp [Models, pair, (common a a k true).1, (common a a k true).2,
+      onLeft, onRight, Caps.fits_iff, g]
+    simp [witness, Row.flat, Caps.checks]
+
+theorem chain_joint (a b : Nat) :
+    (Decision.solveWith (fun y => Tree.bound 2 3 (Decision.alphabet (chain a b)).length
+      (layout.depth y)) (chain a b)).isSome = true ↔ a = b := by
+  have h := Tree.solve_iff (chain_certificate a b) [none,some false,some true]
+    (by intro y; rcases y with _ | (_ | _) <;> simp)
+  refine h.trans ⟨?_,?_⟩
+  · rintro ⟨v,sat⟩
+    rw [chain,models_cons,models_sub] at sat
+    exact necessary sat.2
+  · rintro rfl
+    obtain ⟨v,sat,_⟩ := chain_unbounded a 0 0
+    exact ⟨v,sat⟩
+
+#print axioms chain_unbounded
+#print axioms chain_joint
+end Shape.Bridges.Control
