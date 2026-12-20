@@ -6,7 +6,8 @@ import Shape.EqualityPass
 All flank letters are copies of the same literal. Process equalities in
 order, retaining balanced rotations in that order. This interpreter reads
 the two flank lengths at each occurrence, not a supplied growth trace.
-It uses eager substitution and the mathematical guard on the full log.
+It uses eager substitution and keeps all observed edges. The guard
+checks one copy of each distinct edge.
 -/
 
 namespace Shape.Rank.Production.EqualityPass
@@ -54,7 +55,22 @@ theorem nested {e : Eqn n} (short : e.a.width ≤ e.b.width) (nc : ¬ e.crossed)
   omega
 
 instance (e : Eqn n) : Decidable e.crossed := by unfold Eqn.crossed; infer_instance
-instance (s : State n) : Decidable s.ready := by unfold State.ready; infer_instance
+local instance : DecidableEq Edge := by
+  rintro ⟨a, b, k⟩ ⟨x, y, w⟩
+  simp only [Edge.mk.injEq]
+  infer_instance
+
+/-- Keep duplicate edges for observation, but avoid replaying the same
+potential repairs for every occurrence and every refresh. Only feasibility
+is observed, so the retained copy of a repeated edge is immaterial. -/
+theorem distinct_ready (s : State n) :
+    (replay s.edges.eraseDups).isSome = true ↔ s.ready := by
+  unfold State.ready
+  rw [rank_iff, rank_iff]
+  simp only [List.mem_eraseDups]
+
+instance (s : State n) : Decidable s.ready :=
+  decidable_of_iff _ (distinct_ready s)
 
 def directed (s : State n) (fresh : Nat) (e : Eqn n) (rest : List (Eqn n))
     (pick : s.todo = e :: rest ∨ (s.todo = e.flip :: rest ∧ e.a.width < e.b.width))
@@ -121,6 +137,7 @@ records can acquire combined provenance on their first dispatch. -/
 def solve (xs : List (Eqn n)) : Result n :=
   run ⟨Fin.val, [], [], xs, none, false⟩ (n+1)
 
+#print axioms distinct_ready
 #print axioms nested
 #print axioms run
 
@@ -146,6 +163,13 @@ private def turns : List (Eqn 1) :=
 #guard turns.all (fun e =>
   let r := solve [e]
   r.reason == .fixed && r.fresh == 3 && r.residual == [⟨⟨0,1,0⟩, ⟨1,0,1⟩⟩])
+
+-- Each occurrence contributes two edges on the initial sweep and on
+-- the refresh. All copies remain visible, including duplicate zero edges.
+#guard (let e : Eqn 1 := ⟨⟨0,1,0⟩, ⟨1,0,1⟩⟩
+        let r := solve (List.replicate 128 e)
+        r.reason == .fixed && r.edges.length == 512 &&
+          r.edges.eraseDups.length == 2 && r.residual == List.replicate 128 e)
 
 -- Same-head rotation is a genuine residual. An unequal width fails.
 #guard (solve (n := 0) [⟨⟨0,1,0⟩, ⟨0,0,1⟩⟩]).residual.length == 1
