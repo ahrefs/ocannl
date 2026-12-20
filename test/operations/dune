@@ -9721,6 +9721,17 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name gate_layouts)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules gate_layouts)
+ (libraries base ocannl stdio arrayjit.verdict arrayjit.context arrayjit.ir)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-734: the placement contract for a dynamic-gather table reaching optimize BEFORE cleanup
 ; -- an undecided table is materialized by the gather, a table declared virtual is refused with an
 ; actionable message. Picks its backend from the environment for the two executed legs.

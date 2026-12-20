@@ -68,7 +68,7 @@ of any fixed direct layout. Windows [0,1] and [1,2] need four cells. Windows
 [0,1] and [1,0,1] need only two for five events. This counts address sets
 without regard to tap order, but the backward pass keeps every occurrence.
 The reference key enumerates the whole address domain. Inferring windows from
-the compiler, handling padding, NaNs and binary tropical scores, and proving
+the compiler, handling padding and NaNs, and proving
 race-free writes are separate problems.
 
 ## What selection preserves
@@ -85,3 +85,103 @@ the same windows and cotangents, an output-only weight uses two cells and
 gives [14,47,33], while the max gate uses four and gives [7,11,0]. These are
 logical capacities. The reference store models the contents of each cell by a
 list search. It makes no claim about a particular allocation or a speedup.
+
+## Which binary tropical gates agree?
+
+[Tropical.lean](Adjoint/Tropical.lean) uses arbitrary independent integer
+arrays x and y. An occurrence selecting (a,b) wins if every active tap
+(i,j) has x[i] + y[j] ≤ x[a] + y[b]. All ties win. This comparison also
+makes sense for an empty tap list, where the gate is true.
+
+`covers_iff` decides whether winning one gate entails a single comparison.
+Cancel any coordinate common to both sides. Every selected address left
+after cancellation must match that of the gate. A one-sided comparison
+must occur among its taps after cancellation. A mixed comparison follows
+exactly when the gate includes the tap (i,j) or **both** (i,b) and (a,j).
+In the latter case the two one-sided inequalities add up to it.
+
+For necessity, suppose both (i,j) and (i,b) are missing and i ≠ a, j ≠ b.
+Set x[i], y[j] and y[b] to one and all other entries to zero. The selected
+sum is one. Every tap scores at most one, yet the challenger scores two.
+The symmetric construction covers a missing (a,j). In fact, `binary_iff`
+proves that **zero and one suffice for every failure of implication**.
+This gives a small exhaustive oracle independent of the symbolic test.
+
+`same_iff` tests implication in both directions. For a fixed list of gates,
+`key_iff` proves that two members agree on all inputs exactly when their
+rows in the Boolean implication matrix are equal. This key uses addresses
+alone. The proof requires independence between the two input arrays.
+Floating-point rounding can even change whether a common offset preserves
+a tie, so cancellation requires its own justification there.
+
+## Inferring a direct layout from the assignment
+
+[TropicalLayout.lean](Adjoint/TropicalLayout.lean) starts with active product
+occurrences and their three projections. `gate_iff` derives the max gate by
+collecting operand pairs with the same output. `supports_iff_gate` decides
+whether a candidate direct layout is safe for every pair of integer input
+arrays. `binary_safe` proves that safety on all binary arrays gives exactly
+the same answer. `selection` minimizes over a candidate list and
+`packed_optimal` gives the unrestricted minimum for direct layouts.
+`pullbacks` shows that the two scatters from any safe saved mask agree with
+recomputing each comparison. This includes every contribution in a tie.
+
+| Assignment | Active occurrences | Minimum gate cells | One cell per left address safe? |
+| --- | ---: | ---: | --- |
+| `o<+k; k => o`, two windows, width two | 4 | 4 | No |
+| `2*o<+k; k => o`, same extents | 4 | 4 | Yes |
+| `ik; j => ij`, 2 rows, 3 columns, 2 taps | 12 | 4 | Yes |
+| `ik; jk => ij`, same extents | 12 | 12 | No |
+
+The checked table concerns the **final gate alone**. In the third row a
+column adds a constant to every tap. The intermediate sums can change even
+when the gate is shared. This does not license switching to the existing
+`nonoverlapping` implementation in [Operation.tropical](../../tensor/operation.ml),
+which changes the placement of the sums as well. The model takes valid
+active occurrences as input, excludes sentinel scores and leaves physical
+allocation, parallel writes and scheduling open.
+
+## When can the column axis disappear?
+
+[TropicalAxes.lean](Adjoint/TropicalAxes.lean) takes the matrix examples
+above to arbitrary lists of rows i, columns j and taps k. A product
+occurrence reads (i,k) on the left and (j,label(k)) on the right, and
+writes (i,j). The label function may identify some or all taps.
+
+`symbolic_iff` derives a key without constructing the implication matrix.
+
+* With one distinct tap, every occurrence wins. A single cell suffices
+  when the product is nonempty.
+* With multiple distinct taps, the key always includes (i,k). Lowering
+  that one left score makes it lose to a rival while every other selected
+  left address still wins.
+* Include j exactly when the right label varies across taps. Lowering
+  the selected right score then makes a different label win, leaving all
+  other columns unaffected. A constant label cancels from each comparison.
+
+`safe_iff` certifies any bounded layout by collision agreement on this key.
+For a layout faithfully indexing the left operand, `leftLayout` gives a
+test independent of the product size. Accept if the row list is empty, the
+column list has at most one distinct entry, or all taps have the same right
+label. This requires only linear scans of the columns and taps with
+constant-time labels and equality. No score data or output loop is needed.
+
+## Checking the predictions against OCaml
+
+[gate_layouts.ml](../../test/operations/gate_layouts.ml) joins the two backward
+`Where` scatters by their actual mask addresses and checks that the resulting
+triples recover the forward event multiset. This keeps duplicate occurrences
+and avoids assuming a common traversal order. Five small contractions compare
+the materialized gates and gradients with direct recomputation. For each one,
+the experiment also checks every inferred implication against all binary
+inputs and replays both scatters with the packed mask.
+
+In the constant-offset matrix example the existing mask has 12 cells
+(48 logical bytes). Packing needs 4 (16 bytes at the same precision).
+With tap-dependent offsets both need 12. These sizes exclude the address map
+and all other tensors. Only the original assignment runs in the backend.
+
+The binary32 control gives a reason to keep this optimization experimental.
+Adding 0 to scores 1 and 0 gives a unique winner. Adding 2^24 to both and
+rounding each sum to nearest even gives a tie. Even though the column adds
+one common offset, the gate can depend on the column in floating point.
