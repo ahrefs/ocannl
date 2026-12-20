@@ -33,3 +33,26 @@ The model assumes one workgroup, ordinary sequentially consistent accesses,
 fixed dynamic events, in-bounds addresses with aliases already resolved and
 truthful ordering facts. It does not infer order or coverage from emitted code,
 validate uniform participation, or justify a collective's internal behavior.
+
+## Comparison with the sequential reference
+
+[Reference.lean](Observations/Reference.lean) specializes the certificate to
+reordering the same dynamic events. `validate` checks the permutation and derives
+each intended source from the reference prefix. For each requested output, name
+a readback event (add a synthetic one to both traces if necessary). It must see
+the final reference writer and follow every candidate write to its cell.
+
+`sources` and `finalSources` prove identity of the respective writers, including
+the initial case. `preserves` deduces value equality in any legal interleaving
+when corresponding producers and initial cells have matching values. This
+shared interpretation is a hypothesis. Arithmetic, store elimination, cloned
+accesses, changing layouts and arbitrary reductions need separate reasoning.
+The caller chooses the complete set of outputs.
+
+[Fusion.lean](Observations/Fusion.lean) models [#2951](https://github.com/ahrefs/ocannl/issues/2951)
+with two cells and two iterations. Each iteration zeros both cells and writes
+its own result. A forward memory interpreter computes the tail with bias 10.
+Moving the first tail read beside its store changes [10,12] to [11,12]. The
+sequential candidate passes the conflict test and fails validation even without
+output probes. Zero only the current cell and the same relocation passes. An
+early read is also tested as an invalid report of final memory.
