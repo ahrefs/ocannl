@@ -1,0 +1,187 @@
+\section{Checking the account}\label{sec:evidence}
+
+\subsection{Proofs and executable examples}
+
+The anonymous proof supplement uses Lean 4.36.0 and its standard
+library. It represents a variable reference by its distance from the
+most recent binding and names widths by natural numbers. A width has
+a proof of positivity. The broadcast case carries no width parameter.
+Lists store both patterns and addresses. In particular, the proofs
+must establish that splitting a list of generated coordinates recovers
+addresses of the right lengths. They cannot rely on the result type to
+identify a coordinate's origin.
+
+The proof dependencies follow the two main questions of the paper.
+The proof about future clients builds on equality of patterns and
+preservation of signatures by a single new view. The proof about a
+given use connects scalar spikes to membership of address pairs, then
+uses the two possible source positions to construct the alternating
+bits. Both meet the compiler at ordered enumeration. The development
+uses Lean's standard axioms of propositional extensionality, choice and
+quotient soundness. The supplement prints axiom dependencies for the
+main declarations.
+
+A small test of Theorem~\ref{thm:execution} uses two rank-zero inputs
+of values 2 and 3. Make an identity view of the first, then use that
+view, the second input, and the first input, with weights 1, 2 and 3
+respectively. The expected results are $[2,6,6]$. All three plans
+have the same empty list of descriptors. A compiler that uses the plan
+alone as a key for retrieving an operand cannot pass this test.
+
+\subsection{A shared example across two implementations}
+
+The following example checks that a shared marker can induce different
+local loops at different uses. Start with $x=\lit[\alpha,5]$ and set
+\[
+ y=\view_{0,0}(\view_{1,1}(x)),\qquad z=\view_{0,2}(y).
+\]
+The whole-row view preserves the middle marker. The final view puts
+it back at the left. At $\alpha=3$, initialize every array by its
+zero-based row-major offsets, so $X[u,v]=5u+v$. The result list is
+given by the last column.
+\begin{center}
+\begin{tabular}{@{}lllr@{}}
+\toprule
+Binding & Consumer widths & Operand read & Sum\\
+\midrule
+$y$ & $[3,3,5]$    & $X[i,k]$ & $9270$\\
+$y$ & $[3,2,3,5]$  & $X[i,l]$ & $37215$\\
+$z$ & $[3,3,5]$    & $X[j,k]$ & $7770$\\
+\bottomrule
+\end{tabular}
+\end{center}
+Coordinates in the table run from $i$ to $k$ or $l$ in order. For
+example, the first and last contractions multiply the selected operand
+by $(3i+j)5+k$. The two uses of $y$ skip one and two coordinates,
+respectively. The first and last uses have exactly the same shapes.
+
+The Lean examples check both ordered evaluators on this fold. They
+also check rejection with $\alpha=2$. In the OCaml implementation,
+the test constructs actual permutations and compositions, supplying
+the width 3 directly. It checks the first two uses in both construction
+orders against separately computed linear offsets. Each use has two
+outer output positions. The table gives the first position, and the
+second shifts all weights by the size of the reduction domain. The
+inputs, products and sums in these checks are small enough to be
+represented exactly in binary32.
+
+Three additional controls exercise different failure modes.
+\begin{itemize}
+\item A successful use of $y$ at $[3,9,5]$ is followed by a rejected
+use at $[9,3,5]$. Choosing a new alignment whenever matching would
+otherwise fail would accept both.
+\item Moving the marker across $\topax$ in $[3,\topax,5]$ keeps the
+same answers at $[3,7,9,5]$. For $[3,1,5]$ at $[3,1,9,5]$ only the
+placement after the singleton succeeds. Treating all physical
+singletons alike would miss this rejection.
+\item The $0011$ test of \S\ref{sec:probes} gives the scalars $0,1,0$
+in order of increasing marker position. A shape test alone would pass
+all three placements.
+\end{itemize}
+
+\subsection{Scope}
+
+These controls exercise the link between the model and an implementation.
+The proof ends at a mathematical loop generator. In particular it
+does not cover a parser, an optimizing compiler, memory layout, or
+floating-point arithmetic. The loop theorem does apply to a step
+modeling a specific rounding rule if the implementation follows that
+step in the given order. It gives no license to reassociate sums.
+
+The fragment fixes the number of physical axes at each binding. It
+admits identity views with a single capture, exact widths, shared
+width variables, and explicit broadcast singletons. Multiple captures,
+permuting the captured axes, and constraints on unknown ranks could
+all change the possible source positions. Theorem~\ref{thm:solve}
+concerns equality of widths after a deterministic choice of placement.
+It gives no termination or completeness result for a general solver
+over row variables.
+
+\section{Related work}
+
+\paragraph{The source of alignment.}
+The OCANNL formal core report~\cite[\S\S6.1 and 7]{core} describes
+the phenomenon that motivates this paper. It gives the clamping rule,
+the eight literal tests, the fixed-consumer criterion for crossed
+axes and the example with results 7770 and 9270. We use these results
+as starting points. The questions here concern their extension to
+client programs with sharing, the number of numerical tests needed
+when the candidate alignment is unknown, and the derivation of correct
+numerical execution starting from declarations with shared unknowns.
+
+Remora uses the prefix ordering of frames to lift functions to a
+principal frame~\cite{remora}. AUTOMAP infers applications of
+rank-polymorphic functions by introducing maps and replications,
+using integer linear programming to choose among possibilities. Its
+metatheory treats typing and compatibility with unambiguous
+applications~\cite{automap}. These languages address how to obtain
+a common iteration space for an application. An inherited marker
+adds an earlier source of information. Two operands with the same
+frame can induce different maps into a common space.
+
+The notation of \emph{einx}~\cite{einx} is particularly close at
+the surface. It includes named ellipses, infers their multiplicities
+and expands them in operation descriptions. Our question arises
+even when all multiplicities in a declaration are known to be zero.
+The location of that empty sequence can affect a subsequent
+operation. Named tensor notation~\cite{named} makes correspondence
+explicit by using axis names in shapes. Two axes of width three
+can be distinguished directly in such a representation. Here the
+names in an identity declaration are local. The binding retains only
+a position in an ordered row.
+
+\paragraph{Small families of observations.}
+A single marked pattern has the matching language of a restricted
+SQL \texttt{LIKE} pattern. A wildcard consumes one symbol and the
+marker consumes any number. Normalizing runs of adjacent wildcards
+in \texttt{LIKE}~\cite{like} explains why moving the marker through
+$\topax$ preserves matching. Lemma~\ref{lem:stable} needs the
+additional fact that the same equivalence survives capturing and
+reinstating parts of a row. Theorem~\ref{thm:interface} also observes
+the coordinates used by the contraction.
+
+Staworko and Wieczorek~\cite{twig} use pairs of characteristic trees
+to test containment of anchored path queries. Their anchoring
+condition restricts adjacency of wildcards to descendant edges, just
+where our equivalence can identify different placements. TensorRight
+derives sufficient rank bounds for verifying classes of tensor graph
+rewrites~\cite{right}. Our bound on literal tests concerns two ranks
+relative to each operand. The subsequent numerical question fixes a
+consumer and asks for a complete family of \emph{data} inputs.
+The bound there follows from the restricted graph of possible reads.
+
+\paragraph{Verified tensor semantics and compilation.}
+Wenig et al.~\cite{einsum} define \emph{einsum} using a global
+product of indices and projections into arrays, with results in a
+commutative semiring. Yang and Shan~\cite{yang} formalize named
+\emph{einsum} and expansion in Lean and prove transformation laws.
+Such accounts already give mathematical meaning to label sharing.
+Our elaborator has to recover which labels to share, after solving
+width equations by a specialization of standard unification
+techniques~\cite{mgu}.
+
+Indexed Streams~\cite{streams} verifies a stream representation for
+contractions against functional semantics under stream invariants.
+The verified compiler for ATL~\cite{atl} establishes correctness down
+to target memory under typing and representation hypotheses. Our
+execution result stops earlier and records an ordered dense trace.
+This permits an arbitrary state transition at each visit, while
+retaining the distinction between equal widths and shared coordinates.
+
+\section{Conclusion}
+
+An identity view can disappear from the data path as soon as it is
+formed. Its alignment may have to live much longer. With unknown
+clients, the precise obligation is to preserve a pair of patterns
+for each closed binding. With a known successful consumer, the
+obligation reduces to preserving the read map. One experiment can
+check that map against every placement of the same physical operand.
+The link between these two criteria is the act of elaboration.
+Solving widths globally and reconstructing labels locally keeps
+each use faithful to the declaration that supplied its operand.
+
+\section{AI Use}
+
+OpenAI Codex generated this manuscript draft. AI assistance also
+contributed to developing Lean proofs, writing tests, searching the
+literature and comparing the results to prior work.

@@ -1,0 +1,169 @@
+\section{What can a future client observe?}\label{sec:clients}
+
+A library is free to choose a compact representation of its exported
+rows if that choice is invisible under every future use. A tempting
+representation consists of the physical widths. It has already lost
+the distinction between $1$ and $\topax$. Keeping the entire flat
+pattern repairs that loss but still confuses the two views in
+Figure~\ref{fig:lead}. Keeping the marker verbatim works, yet sometimes
+distinguishes more views than clients can.
+
+\begin{definition}[Signature]
+The signature of a marked row is the pair
+\[
+                      \sig(p)=(\fl(p),\expd_1(p)).
+\]
+The signature of a list of bindings is the list of their signatures
+in order.
+\end{definition}
+
+For example, $[3]\gap[\topax,5]$ and $[3,\topax]\gap[5]$ have the
+same signature. Both expand at excess one to
+$[3,\topax,\topax,5]$. Replacing $\topax$ in the operand with an
+exact singleton changes the two expansions to $[3,\topax,1,5]$
+and $[3,1,\topax,5]$. The consumer $[3,2,1,5]$ separates them.
+
+\subsection{Eight literal tests}
+
+For each of the two patterns in $\sig(p)$, produce two consumer rows,
+one replacing every wildcard with 2 and the other replacing every
+wildcard with 3. Retain exact widths verbatim. Call these four rows
+$T(p)$, allowing duplicates. Every such row fits $p$. To compare
+$p$ and $q$, check
+\begin{equation}\label{eq:tests}
+       (\forall c\in T(p).\ q\sat c)
+       \quad\land\quad
+       (\forall c\in T(q).\ p\sat c).
+\end{equation}
+This requires at most eight literal fits, regardless of the arity
+or widths of any later contraction. The lengths of the rows in the
+test grow with the arity of the two arguments.
+
+\begin{lemma}[Single row]\label{lem:single}
+The following conditions on $p$ and $q$ are equivalent.
+\begin{enumerate}
+\item Every consumer fits both rows or neither.
+\item The mutual tests in Equation~\eqref{eq:tests} pass.
+\item $\sig(p)=\sig(q)$.
+\item The flat patterns agree and every axis strictly traversed in
+moving one marker to the other is $\topax$. More precisely, if the
+two positions are $s\le t$, the block is $[s,t)$.
+\end{enumerate}
+Under these conditions every successful use gives the same ordered
+address pairs.
+\end{lemma}
+
+\begin{proof}
+The first condition implies the second because $p$ accepts $T(p)$
+and $q$ accepts $T(q)$. Suppose the tests pass. Testing each row at
+the other's minimum rank forces these ranks to agree. For equal-length
+patterns $A$ and $B$, suppose both fillings of $A$ fit $B$. Each
+exact position of $B$ must have the same width in $A$. A wildcard in
+that position of $A$ would have to agree with two different constants.
+Applying this argument in both directions gives equality of the
+patterns. Use it at the common minimum rank and again at the next rank
+to obtain equality of signatures.
+
+Once the flat patterns agree, write the rows, up to exchange, as
+$L\gap BR$ and $LB\gap R$. Equality of the second components of
+their signatures reduces by cancellation to
+$\topax B=B\topax$. A nonempty $B$ must start with $\topax$. Cancel
+that symbol and repeat. Hence every position of $B$ is a wildcard.
+Conversely such a block commutes with \emph{any} number of inserted
+wildcards, giving identical expansions and thus identical acceptance.
+On a common consumer, the only coordinates that might change source
+are those of $B$. They all read zero. The physical boxes and the
+filter on address pairs thus agree, including enumeration order.
+\end{proof}
+
+There is a useful corollary for surface syntax. Suppose a view of a
+left-marked input consumes $a$ left names and $b$ right names. Matching
+the capture as a flat sequence would permit every marker in
+$[a,m-b]$. Lemma~\ref{lem:clamp} selects $a$. Every flat choice
+agrees observationally with this policy exactly when the captured
+block consists entirely of broadcast singletons. Checking the two
+extreme choices suffices by Lemma~\ref{lem:single}. In particular a
+single exact singleton can make the policy visible.
+
+\subsection{From direct consumers to all clients}
+
+A client can do more than contract an existing binding. It can first
+force the marker into another interval with a view, take a view of the
+result, and then use any of those bindings several times. For a
+signature to suffice, applying the same declaration to two equivalent
+operands must preserve equality of their signatures. This property
+depends on how views inherit a split.
+
+\begin{lemma}[Stability under views]\label{lem:stable}
+If $\sig(p)=\sig(q)$, applying $\view_{a,b}$ to each fails on both
+or succeeds on both with equal signatures.
+\end{lemma}
+\begin{proof}
+Both input ranks are $m$, so the failure tests agree. Otherwise let
+$I=[a,m-b]$ and write $f$ for clamping to $I$. For $s\le t$,
+$f(s)\le f(t)$. Either the two images coincide or
+$[f(s),f(t))\subseteq [s,t)$. Indeed, if the lower endpoint moved
+to the left, then both positions were above $I$ and went to its upper
+end. The symmetric argument holds for the upper endpoint. Therefore
+the block between the two surviving positions contains only broadcast
+singletons by Lemma~\ref{lem:single}. Both views preserve their flat
+patterns.
+\end{proof}
+
+\begin{definition}[Observation of a closed environment]
+Fix a width substitution $\sigma$. A client extends a list $E$ of
+closed rows with a finite sequence of input and view declarations.
+It then issues a list of uses. References can name any available
+binding by position, counting from the most recent. An invalid
+reference, failed view or failed fit gives $\fail$. Otherwise the
+observation is the list of results obtained by folding over the
+ordered address pairs of each use. Write $E\simeq_\sigma F$ if
+these observations agree for every client, state type, step and
+initial state.
+\end{definition}
+
+\begin{theorem}[Exact closed interface]\label{thm:interface}
+For all finite lists of closed rows and every fixed substitution,
+\[
+                       E\simeq_\sigma F
+                 \quad\Longleftrightarrow\quad
+                       \sig(E)=\sig(F).
+\]
+If the lists have equal length, the mutual tests on corresponding
+rows suffice to decide the left-hand side.
+\end{theorem}
+\begin{proof}
+Suppose the lists of signatures agree. Extending both environments by
+an input adds the same instantiated row. A view finds corresponding
+sources or fails on both sides. Lemma~\ref{lem:stable} preserves the
+invariant in the successful case. By induction, all subsequent uses
+see equal signatures. Lemma~\ref{lem:single} gives equal acceptance
+and traces, so every fold gives equal results.
+
+For necessity consider a client that adds no bindings and performs
+one use at a specified position. Even the step that ignores its
+argument distinguishes failure from success. If only one environment
+has a binding at the position, a filling of its flat pattern with 2
+makes the difference visible. If both have a binding, agreement for
+all literal consumers forces the two signatures to coincide by
+Lemma~\ref{lem:single}. Check every position.
+\end{proof}
+
+The theorem makes the observational content of the signature precise.
+Any sound summary that identifies two environments must identify only
+environments with equal signatures. There is no claim that two copies
+of a pattern are a space-efficient encoding. A compiler could keep the
+flat pattern and slide the marker to the beginning of its contiguous
+run of broadcast singletons. It would choose the same representative
+exactly for equal signatures, by Lemma~\ref{lem:single}.
+
+\paragraph{Boundary of the theorem.}
+The client observes shape metadata through its uses. It cannot
+distinguish two equal-shaped arrays by reading their stored numbers
+independently of those uses, or ask about aliasing between exported
+variables. Replacing their \emph{data} would require a separate
+justification. Furthermore, the theorem freezes the width assignment.
+An input $[\alpha]$ with no uses might close to the same row as $[1]$.
+Adding a use at $[2]$ \emph{before} closing can set $\alpha=2$ but
+cannot change the constant 1. A cache meant for re-solving under new
+constraints would need to preserve more information.

@@ -1,0 +1,184 @@
+\section{One contraction can test every placement}\label{sec:probes}
+
+For an optimizer at the site of a successful use, rejection may already
+be ruled out. Imagine checking a proposed replacement for the read map
+of a contraction. We know the consumer shape and have a reference row
+$p$. The candidate $q$ may be hidden behind a compiler interface.
+We can supply inputs and observe the scalar output. What experiment
+detects every semantically different alignment?
+
+The candidate class matters. Throughout this section $p\sat c$
+and $q\sat c$, and each read map follows Equation~\eqref{eq:read}.
+The test need only distinguish maps in that class. An arbitrary
+incorrect kernel could always pass a particular numerical test.
+
+\subsection{From scalars to addresses}
+
+For an address $a$, write $\delta_a$ for the array that is one at $a$
+and zero elsewhere, restricted to the shape of the argument. With
+$v\in\boxof{c}$ and an arbitrary address list $u$,
+\begin{equation}\label{eq:spike}
+ \val(p,c,\delta_v,\delta_u)=
+ \begin{cases}
+  1 & \rd_{p,c}(v)=u,\\
+  0 & \text{otherwise}.
+ \end{cases}
+\end{equation}
+Indeed the reference list contains exactly one pair with first component
+$v$. It contributes one exactly at the queried second component.
+
+\begin{lemma}[Scalar completeness]\label{lem:values}
+Two rows accepted at $c$ give equal scalar results for every pair
+of integer arrays if and only if they read the same operand address
+at every consumer address.
+\end{lemma}
+\begin{proof}
+A differing read at $v$ yields a separating pair of spikes with
+$u=\rd_{p,c}(v)$. Conversely equality of reads implies equality of
+each summand.
+\end{proof}
+
+For clarity, when the two physical domains differ, we give each
+implementation the restriction of the same total input function. A
+spike outside the domain of one operand becomes all zero on that
+operand. With common shapes, the arrays supplied to the two calls
+are literally identical.
+
+\begin{corollary}[Moving a marker at a known use]\label{cor:cross}
+Let $L\gap BR$ and $LB\gap R$ both fit a consumer strictly longer
+than their common flat pattern. They give identical scalar answers on
+all data exactly when every physical width in $B$ is one.
+\end{corollary}
+\begin{proof}
+Every crossed singleton reads zero at both positions. This holds
+for an exact singleton because the two corresponding consumer axes
+must both have width one. Other coordinates keep their sources.
+A crossed axis $j$ of width greater than one, on the other hand,
+copies coordinate $j+g$ on the first side and $j$ on the second.
+These are distinct because $g>0$. Both admit the index one, so the
+consumer tuple with only coordinate $j$ set to one separates the
+reads. Apply Lemma~\ref{lem:values}.
+\end{proof}
+
+This condition is weaker than the all-client condition. For
+$\gap[1]$ and $[1]\gap$, the common consumer $[1,1]$ always gives
+the same scalar. Yet $[2,1]$ fits only the first. At zero excess rank
+the two candidate sources coincide regardless of width, explaining
+the strict length requirement in Corollary~\ref{cor:cross}.
+
+\subsection{Testing all displacements simultaneously}
+
+A generic method for distinguishing possible sources gives each
+non-singleton consumer axis a unique positive binary code and gives
+singleton axes code zero. In trial $b$, set each consumer coordinate
+to bit $b$ of its code. The operand spike goes at the address read by
+$p$ on that tuple. By Equation~\eqref{eq:spike}, passing every trial
+means that every operand coordinate receives the expected sequence of
+bits. Codes recover the sources, up to coordinates forced to zero.
+This separating-system construction~\cite{bollobas} takes at most
+$\lfloor\log_2 n\rfloor+1$ trials for $n>0$, using position plus one
+as the positive code. The single-gap grammar lets us do better.
+
+For a reference operand of rank $m$ at a consumer of rank $n$, let
+$g=n-m$. Each varying operand coordinate $j$ can only copy $j$ or
+$j+g$. If $g>0$ the graph joining these alternatives consists of paths,
+one for each residue modulo $g$. We color alternating vertices along
+each path. Define two valid consumer addresses $v^0,v^1$ by
+\[
+ v^b_i=
+ \begin{cases}
+  0 & c_i=1,\\
+  (\lfloor i/g\rfloor+b)\bmod 2 & c_i>1,\ g>0,\\
+  b & c_i>1,\ g=0.
+ \end{cases}
+\]
+For test $b$, run the candidate and check the single bit
+\begin{equation}\label{eq:stripe}
+   \val(q,c,\delta_{v^b},\delta_{\rd_{p,c}(v^b)})=1.
+\end{equation}
+The test data depend on $p$ and $c$ alone. Changing the candidate
+does not require a new choice of input.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=0.82cm,y=0.74cm]
+\foreach \x in {0,...,7}{
+  \pgfmathtruncatemacro{\colbit}{mod(floor(\x/2),2)}
+  \node at (\x,0.67) {\small $\x$};
+  \ifnum\colbit=1
+    \node[draw,circle,inner sep=2.2pt,fill=black,text=white] at (\x,0) {$1$};
+  \else
+    \node[draw,circle,inner sep=2.2pt] at (\x,0) {$0$};
+  \fi
+}
+\foreach \x in {0,2,4} {
+  \draw[thick] (\x,-0.30) to[bend right=30] (\x+2,-0.30);
+}
+\foreach \x in {1,3,5} {
+  \draw[thick,dashed] (\x,-0.30) to[bend right=30] (\x+2,-0.30);
+}
+\node[anchor=east] at (-0.55,0.67) {axis};
+\node[anchor=east] at (-0.55,0) {$v^0$};
+\end{tikzpicture}
+\caption{Alternating bits at excess rank two with every consumer width
+at least two. Solid and dashed edges show the two paths of possible
+displacements. Every pair of alternatives has opposite bits.}
+\Description{Positions zero to seven carry zero zero one one zero zero
+one one. Each position up to five is connected to the position two places
+later.}
+\label{fig:stripe}
+\end{figure}
+
+\begin{theorem}[One or two scalar tests]\label{thm:stripe}
+For any two rows accepted at $c$, passing both tests in
+Equation~\eqref{eq:stripe} is equivalent to equality of scalar results
+for all data. When $\phys(p)=\phys(q)$, passing the first test alone
+is equivalent to that equality.
+\end{theorem}
+\begin{proof}
+Equal answers imply success because the reference passes its own tests.
+Conversely, success of the first test already forces the ranks of the
+operands to agree by Equation~\eqref{eq:spike}. Thus both alignments
+have the same $g$. Fix an operand position $j$.
+
+First suppose the physical shapes agree. A singleton is forced to zero
+in both rows. A wider axis must copy a non-singleton source on both
+sides. If $g=0$ it has just one possible source. Otherwise the two
+alternatives differ in $v^0$ by construction. Passing the test
+therefore forces the same source.
+
+Allow the physical widths to differ. Observing both trials, every
+forced zero has code $00$, and every varying coordinate has code
+$01$ or $10$. For $g>0$, two different varying alternatives at $j$
+give opposite codes. For $g=0$ only one alternative can vary. Agreement
+on both tests consequently implies equality of reads at every
+coordinate for all inputs. Apply Lemma~\ref{lem:values}.
+\end{proof}
+
+For instance, let $c=[2,2,2,2]$ and let the operand have two axes
+of width two. The first trial uses $0011$. The three possible marker
+positions select $11$, $01$ and $00$. Placing the operand spike at
+$01$ singles out the middle placement. The same test works for both
+alternatives. The cost measure here counts calls to a contraction.
+Dense representations may make even one call expensive.
+
+\begin{proposition}[Limit of one spike]\label{prop:sharp}
+When the candidate's physical widths are unknown, there is a fixed
+reference and consumer for which every choice of a single consumer
+spike misses an inequivalent candidate of the same rank, even if we
+can query every operand spike with that consumer spike.
+\end{proposition}
+\begin{proof}
+Take $c=[2,2,2]$ and $p=[2,\topax]\gap$, which reads $(i,0)$ at
+$(i,j,k)$. If $i=0$, $[\topax,\topax]\gap$ gives the same read.
+If $j=0$, $[2,2]\gap$ does. Otherwise $i=j=1$, and
+$\gap[2,\topax]$ reads $(j,0)=(i,0)$. Each candidate fits and
+each differs from the reference somewhere else. Equation~\eqref{eq:spike}
+and Lemma~\ref{lem:values} give the result.
+\end{proof}
+
+This quantifier order is important. Given \emph{both} inequivalent
+read maps, one can always choose a witness by inspecting a coordinate
+where they differ. The proposition fixes the reference and makes the
+experimenter choose the consumer spike before learning the candidate.
+It leaves open experiments with arbitrary dense weights.
