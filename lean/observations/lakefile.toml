@@ -1,0 +1,8 @@
+name = "OcannlObservations"
+defaultTargets = ["Observations"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Observations"

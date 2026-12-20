@@ -1,0 +1,103 @@
+# A4 · Which write does a tensor read observe?
+
+Run `lake build` here with Elan. Lean 4.36.0 and Std suffice. The default build
+checks proofs and examples with warnings as errors and prints axiom reports.
+This is a standalone experiment for [#2980](https://github.com/ahrefs/ocannl/issues/2980).
+It changes no compiler or backend.
+
+## A certificate for a finished schedule
+
+[Checker.lean](Observations/Checker.lean) takes the complete finite set of
+dynamic accesses in one possible execution order. Each event names one concrete
+physical cell, a load or store and an occurrence tag. The full triple is its
+identity. The caller supplies a strict ordering relation, initial coverage by
+cell, and the intended source of each read. `none` means the initial state.
+
+* `feasible` guarantees a legal execution. The input listing witnesses acyclicity.
+  Duplicate occurrences and self edges fail the check.
+* `ordered` requires an edge in one direction for each same-cell conflict,
+  including two writes even if nobody reads their result.
+* `sound` quantifies over **every** permutation respecting the edges. For any
+  split at a read, scanning its executed prefix backwards finds the certified
+  writer. A claimed writer must actually write the right cell and precede the
+  read. Each competitor must precede that writer or follow the read. An initial
+  read needs declared coverage and every writer must follow it.
+
+The relation should include implied ordering edges. The checker never assumes
+an absent edge by transitivity, so incomplete relations can cause refusals.
+[Controls.lean](Observations/Controls.lean) tests stale and missing producers,
+cycles, conflicting stores and [#1976](https://github.com/ahrefs/ocannl/issues/1976).
+A hole matters only if accessed without an intervening write.
+
+The model assumes one workgroup, ordinary sequentially consistent accesses,
+fixed dynamic events, in-bounds addresses with aliases already resolved and
+truthful ordering facts. It does not infer order or coverage from emitted code,
+validate uniform participation, or justify a collective's internal behavior.
+
+## Comparison with the sequential reference
+
+[Reference.lean](Observations/Reference.lean) specializes the certificate to
+reordering the same dynamic events. `validate` checks the permutation and derives
+each intended source from the reference prefix. For each requested output, name
+a readback event (add a synthetic one to both traces if necessary). It must see
+the final reference writer and follow every candidate write to its cell.
+
+`sources` and `finalSources` prove identity of the respective writers, including
+the initial case. `preserves` deduces value equality in any legal interleaving
+when corresponding producers and initial cells have matching values. This
+shared interpretation is a hypothesis. Arithmetic, store elimination, cloned
+accesses, changing layouts and arbitrary reductions need separate reasoning.
+The caller chooses the complete set of outputs.
+
+[Dataflow.lean](Observations/Dataflow.lean) allows a store to compute its
+value from previous events, including loads of other cells. Check both
+`validate` and `dataflow`. The latter checks the declared operand lists,
+which preserve order and multiplicity. `available` proves that these operands
+occur before the store in every legal execution. A load of one cell feeding
+a store to another illustrates why same-cell checks alone miss a dependency.
+
+`computedValues` proves that any two evaluations satisfying the same initial
+values, deterministic computations and operand lists agree at every event.
+The proof follows reference order, using the writer theorem for loads and
+the values of earlier operands for stores. It assumes the two evaluations
+exist and keeps the per-event computations fixed. Checking that a backend
+really implements those computations remains open.
+
+[Fusion.lean](Observations/Fusion.lean) models [#2951](https://github.com/ahrefs/ocannl/issues/2951)
+with two cells and two iterations. Each iteration zeros both cells and writes
+its own result. A forward memory interpreter computes the tail with bias 10.
+Moving the first tail read beside its store changes [10,12] to [11,12]. The
+sequential candidate passes the conflict test and fails validation even without
+output probes. Zero only the current cell and the same relocation passes. An
+early read is also tested as an invalid report of final memory.
+
+## Two lanes and scoped barriers
+
+[Barriers.lean](Observations/Barriers.lean) models [#963](https://github.com/ahrefs/ocannl/issues/963).
+When both lanes read the old cell and only lane 0 updates it, one of three
+shuffles gives lane 1 the new value. A single writer is insufficient.
+
+In the two-lane model of the tensorized fallback, lanes zero separate cells,
+lane 0 writes back cell 1 and both lanes read cell 1. A uniform fence creates a
+new epoch only for covered memory. The checker uses lane order and epoch order.
+An independent replay enumerates lane shuffles, keeps nondecreasing epochs and
+runs the forward interpreter, using distinct tags for the stored values.
+
+| Fences covering device memory | Shuffles admitted by epoch order | Both reads agree | Checker |
+| --- | ---: | ---: | --- |
+| Both | 4 | 4 | Accept |
+| Trailing only | 6 | 4 | Refuse |
+| Leading only | 6 | 4 | Refuse |
+| Neither (threadgroup only) | 10 | 4 | Refuse |
+
+The threadgroup-only twin passes for threadgroup cells. The counts are checked
+by reduction on this example. The general proofs do not rely on shuffle
+enumeration. The checker and replay share the assumed epoch assignment.
+These are abstract memory orders, with missing visibility modeled by dropping
+order edges. The counts do not predict hardware behavior in a race.
+
+The [finished-kernel judgment](../../docs/design/gh-ocannl-1463.md) would need
+sound summaries of the actual emitted accesses, scopes and synchronization.
+This model accepts such facts as input. Extending it to multiple workgroups
+requires a separate account of cross-group conflicts. Checking cost on real
+schedules, conservative refusals and avoiding full enumeration remain open.
