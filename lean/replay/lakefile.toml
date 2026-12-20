@@ -1,0 +1,8 @@
+name = "OcannlReplay"
+defaultTargets = ["Replay"]
+
+[leanOptions]
+warningAsError = true
+
+[[lean_lib]]
+name = "Replay"
