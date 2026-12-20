@@ -421,15 +421,21 @@ theorem with_anchor :
 #print axioms accepts_all
 #print axioms with_anchor
 
-/-- Alternative implementation: after each binding, add both
-orientations of zero edge at the balanced crossing. The second
-pair then closes a positive cycle. -/
+/-- Both orientations of the first balanced crossing, with the
+bindings before and after it. Edges are newest first. -/
+def four : List Edge := [⟨1, 3, 2⟩, ⟨1, 2, 0⟩, ⟨2, 1, 0⟩, ⟨0, 2, 1⟩]
+
+theorem balanced_prefix : (replay four).isSome = true := by
+  apply (rank_iff _).mpr
+  let r : Nat → Nat := fun x => if x = 0 then 3 else if x = 3 then 0 else 2
+  exact ⟨r, by simp [four, Holds, r]⟩
+
+/-- The first edge of the second balanced crossing closes the cycle. -/
 theorem balanced_refuses :
-    (replay [⟨2, 3, 0⟩, ⟨3, 2, 0⟩, ⟨1, 3, 2⟩, ⟨1, 2, 0⟩,
-             ⟨2, 1, 0⟩, ⟨0, 2, 1⟩]).isSome ≠ true := by
+    (replay (⟨3, 2, 0⟩ :: four)).isSome ≠ true := by
   intro h
   obtain ⟨r, ok⟩ := (rank_iff _).mp h
-  simp only [List.forall_mem_cons, Holds] at ok
+  simp only [four, List.forall_mem_cons, Holds] at ok
   omega
 
 /-- At s = t the two middle ranks coincide. The check is
@@ -440,6 +446,7 @@ theorem balanced_iff (left right n : Nat) :
       (left ≥ right + 0 ∧ right ≥ left + 0) := by
   omega
 
+#print axioms balanced_prefix
 #print axioms balanced_refuses
 #print axioms balanced_iff
 
