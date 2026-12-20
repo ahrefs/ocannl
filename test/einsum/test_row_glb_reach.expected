@@ -72,3 +72,4 @@ Stage6b, round_up=true, reemit=false: u=[,..], v=[,..], pending total
 Stage6b draws defer while the round-up total is in the other partition: true
 Stage6b, round_up=false, reemit=true: u=[,..], v=[,..], pending total
 Stage6b draws defer when a row equality adds a pending total to the cached guard: true
+leaf closing joins held literals at the chosen split in either order: true

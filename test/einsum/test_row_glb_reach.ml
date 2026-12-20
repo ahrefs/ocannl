@@ -642,3 +642,22 @@ let () =
     (check Stage6b ~round_up:true ~reemit:false);
   pf "Stage6b draws defer when a row equality adds a pending total to the cached guard"
     (check Stage6b ~round_up:false ~reemit:true)
+
+(* gh-ocannl-2984. The shorter row fixes a candidate split only at closing. The longer result also
+   contributes at that split. *)
+let () =
+  let check (reverse, leading) =
+    let l = fresh () in
+    let short = if leading then { (closed []) with beg_dims = [ dim 2 ] } else closed [ 2 ] in
+    let long = closed [ 2; 9 ] in
+    let first, second = if reverse then (long, short) else (short, long) in
+    let env = solve ~leaves:[ l ] ~rows:[ l ] [ [ ineq first l ]; [ ineq second l ] ] in
+    let actual = Row.subst_row env l in
+    let want =
+      if leading then short else { (closed []) with dims = [ Row.get_bcast_dim ~d:1 () ] }
+    in
+    Row.equal_modulo_proj actual { want with prov = actual.prov }
+  in
+  p_all "leaf closing joins held literals at the chosen split in either order"
+    [ (true, true); (false, true); (true, false); (false, false) ]
+    ~f:check
