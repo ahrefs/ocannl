@@ -1139,8 +1139,7 @@ one intervening step, by which time its operand has grown. The
 first anchor $2\to 1$ would already contradict the second deficit
 $1\xrightarrow{2}2$.
 
-The OCaml worklist processes batches. The shifted-flank test
-in \texttt{test\_row\_rank\_cycle.ml} uses
+The OCaml test \texttt{test\_row\_rank\_cycle.ml} uses
 $[2]\langle a\rangle\preceq\langle b\rangle[2,2]$ and
 $[2]\langle b\rangle\preceq\langle a\rangle[2]$. Here a retry may
 see equal total lengths but unequal leading lengths. A structural
@@ -1470,9 +1469,10 @@ concatenation handling; those are staged extensions discussed in Section
 \textbf{Definition 7.1 (Projection language).} Projection atoms are:
 
 \[
-\operatorname{Proj}(p)\quad\text{is an axis projection id},
-\qquad
-\operatorname{Sol}(i)\quad\text{is an externally supplied fixed index or symbol}.
+\begin{aligned}
+\operatorname{Proj}(p)&\quad\text{is an axis projection id},\\
+\operatorname{Sol}(i)&\quad\text{is an externally supplied fixed index or symbol}.
+\end{aligned}
 \]
 
 Core equations are:
@@ -1589,6 +1589,14 @@ iterator, every LHS address is realized by choosing those iterator
 values and arbitrary values for non-LHS factors. The initialization
 statement follows from whether every LHS cell is written exactly once,
 at least once, or potentially multiple times. $\square$
+
+The model in \texttt{lean/shape/Shape/Projection.lean} checks (i) and
+(ii) for positive extents given the local classes and pins. It also
+proves that iterating a class once, at its first occurrence, gives
+the same ordered list of tuples as independently enumerating all axis
+addresses and filtering by the existence of a common valuation. Hence
+any fold over these tuples agrees in that order. The model begins
+after local class selection and does not verify its implementation.
 
 \textbf{Lemma 7.7 (Local re-solve and locality, core statement).} If
 global shape solving and closing succeed, then for each core operation

@@ -29,3 +29,24 @@ rank comparison even if the two marker positions differ.
 The proof counts growth steps, not solver passes. To deduce total termination
 one must still reduce every infinite solver execution to such traces, handling
 aliases, fresh variables, stored bounds, retries and the steps between growths.
+
+## Computing an operation on closed shapes
+
+[Projection.lean](Shape/Projection.lean) starts with **operation-local** class
+names and bounded pins. For example, summing the self outer product of [2,3]
+visits all four pairs and gives 25. Reusing the same label for both occurrences
+keeps only the diagonal and gives 13. A singleton broadcast reads a pin at zero.
+
+The direct semantics enumerates addresses of the individual occurrences
+independently and keeps the tuples a single valuation explains. The generator
+loops on the first occurrence of each label and reuses its index thereafter.
+`generate_correct`, `mem_generate` and `generate_once` identify the ordered
+list and its exact coverage. `run_correct` transfers this result to a streaming
+fold with arbitrary state, without assuming that reordering is harmless.
+
+For positive label sizes, `output_injective_iff` and
+`output_surjective_iff` prove the coverage criteria of Proposition 7.6(i–ii).
+An empty factor can make the output map vacuously injective, so the positivity
+hypothesis matters. How the OCaml solver obtains these classes from open
+shapes, and what happens when a backend changes the order, remain separate
+questions.
