@@ -23,13 +23,44 @@ let leaf dims =
 let dims s = Array.to_list (Shape.to_dims s)
 let%op wrapped body () x = [%oc body x]
 
+(* A wrapper can fall back to its body when tracing is unavailable. Equal shapes alone would not
+   show whether the intended path actually ran. *)
+let traces = ref []
+let checks = ref []
+let refusals = ref []
+let scheme_error msg = String.is_substring msg ~substring:"applying the shape scheme"
+
+let observe event records f =
+  let seen = ref false in
+  let result =
+    Tensor.For_testing.observe_schemes f ~on_event:(fun e -> if event e then seen := true)
+  in
+  records := !seen :: !records;
+  result
+
+let traced = function
+  | Tensor.Scheme.Traced s -> String.equal (Tensor.Scheme.label s) "wrapped"
+  | _ -> false
+
+let checked = function
+  | Tensor.Scheme.Checked s -> String.equal (Tensor.Scheme.label s) "wrapped"
+  | _ -> false
+
 (* Use precisely the same function for all three routes. A shape-only instance needs its own result
    variable, fresh on every application. *)
 let define mode body =
   match mode with
-  | Off | Check ->
+  | Off ->
       let f = wrapped body () in
       fun x -> (f x).Tensor.shape
+  | Check -> (
+      let f = observe traced traces (fun () -> wrapped body ()) in
+      fun x ->
+        match observe checked checks (fun () -> f x) with
+        | y -> y.Tensor.shape
+        | exception (Ocannl.Row.Shape_error (msg, _) as e) ->
+            refusals := scheme_error msg :: !refusals;
+            raise e)
   | Instance ->
       let scheme =
         Tensor.Scheme.trace ~label:"wrapped" 1 (function [ x ] -> [ body x ] | _ -> assert false)
@@ -73,10 +104,7 @@ let history mode =
         Some y
     | exception Ocannl.Row.Shape_error (msg, _) ->
         Stdio.eprintf "(not part of the golden) %s\n%!" msg;
-        let origin =
-          if String.is_substring msg ~substring:"applying the shape scheme" then "scheme"
-          else "body"
-        in
+        let origin = if scheme_error msg then "scheme" else "body" in
         let state =
           match Tensor.checkpoint () with
           | _ -> "open"
@@ -224,4 +252,7 @@ let () =
   row "pre-bound capture" ~use:false prebound;
   row "same capture applied" ~use:true prebound;
   row "undetermined split" ~use:true (fun () x -> NTDSL.einsum1 "a^b => b" x ());
-  Tensor.For_testing.set_op_shape_schemes None
+  Tensor.For_testing.set_op_shape_schemes None;
+  p_all "automatic definitions produce a wrapped scheme" !traces ~f:Fn.id;
+  p_all "automatic successes check the wrapped scheme" !checks ~f:Fn.id;
+  p_all "automatic refusals come from the scheme before running the body" !refusals ~f:Fn.id

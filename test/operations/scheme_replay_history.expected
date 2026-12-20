@@ -79,3 +79,6 @@ same closure applied | application error | definition error | definition error
 pre-bound capture | unused | unused | unused
 same capture applied | application error | application error | application error
 undetermined split | closing error | closing error | closing error
+automatic definitions produce a wrapped scheme: true
+automatic successes check the wrapped scheme: true
+automatic refusals come from the scheme before running the body: true
