@@ -1,0 +1,179 @@
+\documentclass[acmsmall,screen,review,anonymous]{acmart}
+\acmJournal{PACMPL}
+% Draft without bibliographic or rights data for an unpublished manuscript.
+\setkeys{acmart.cls}{nonacm=true}
+\setcopyright{none}
+\acmDOI{}
+\settopmatter{printacmref=false,printfolios=true}
+\citestyle{acmauthoryear}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{positioning,arrows.meta}
+\definecolor{inkblue}{HTML}{164A72}
+\definecolor{rust}{HTML}{A23722}
+\newcommand{\pair}[2]{(#1,#2)}
+\newcommand{\obs}{\mathcal{S}}
+\newcommand{\scores}{\mathcal{N}}
+\newcommand{\key}{\kappa}
+\newcommand{\bits}{\{0,1\}}
+\newcommand{\Z}{\mathbb{Z}}
+\newcommand{\ind}[1]{[\,#1\,]}
+\newcommand{\gate}{G}
+\newcommand{\rn}{\operatorname{rn}}
+\newcommand{\True}{\mathsf{always}}
+\newcommand{\cost}{\operatorname{cells}}
+\newcommand{\given}{\mid}
+\newcommand{\forces}{\mathrel{\Rightarrow_{\!s}}}
+\newcommand{\code}[1]{\texttt{#1}}
+
+\begin{document}
+\title[Which Winners Can Share a Bit?]{Which Winners Can Share a Bit?\\
+Optimal Direct Masks for Rounded Max-Plus Contractions}
+\author{Anonymous Author}
+\begin{abstract}
+A tensor compiler can save a maximum's winning comparisons for the backward
+pass. Two occurrences may read the same operands and still need different
+bits because they face different competitors. Conversely, two different
+competitor sets can give the same predicate under exact addition. We show
+that rounding can eliminate this redundancy completely.
+
+For finite max-plus contractions with independently assignable operands,
+we derive a complete sharing test from the three address maps of a
+contraction. The test applies to comparisons that can isolate one pair of
+addresses as uniquely high or uniquely low. Addition rounded to 24
+significant binary digits realizes both tests using small, finite input
+alphabets. The resulting layout uses the fewest Boolean cells among fixed
+layouts that read one cell directly per occurrence. The same lower bound
+holds when only the two accumulated backward results must agree, under exact
+accumulation and a rule crediting every tied occurrence.
+
+We mechanize the results in Lean, infer layouts from ten compiled
+contractions and check them by replay. In a separate compiled CPU
+experiment, sharing across sixteen replicas eliminates fifteen sixteenths
+of the saved mask. Recomputing the comparison uses still less memory and
+has the lowest median time at every tested replication factor.
+\end{abstract}
+\ccsdesc[500]{Software and its engineering~Compilers}
+\ccsdesc[300]{Theory of computation~Program analysis}
+\ccsdesc[300]{Theory of computation~Program verification}
+\keywords{tensor compilation, automatic differentiation, floating-point rounding, storage reuse, max-plus algebra}
+\maketitle
+
+\section{Introduction}
+\label{sec:intro}
+
+Consider the two width-two windows on $[3,2,1]$. The middle element
+loses the first maximum and wins the second. Suppose a backward pass
+sends each output's incoming weight to every occurrence that attained its
+maximum. For weights 7 and 11, the middle element should receive 11.
+A compiler that records the winning bit at the input address faces two
+writes to the same cell. Saving the second decision makes the middle
+element receive 18. Reversing the writes gives zero. Neither ordering can
+fix this layout.
+
+A safe implementation saves one bit for each pair of output and window
+position. More generally it can index the mask by the whole iteration
+space of the reduction. This can be expensive. In a computation of
+$\max_k (x_{ik}+y_j)$ replicated along an additional output axis $r$,
+each replica repeats all the comparisons. The incoming weights can vary
+along $r$, but the winning bits cannot. The compiler could retain one bit
+per $(i,j,k)$. Can it go further and drop $j$ too? Every term in the
+maximum adds the same $y_j$. Under exact addition the answer is yes.
+In binary32, adding $2^{24}$ to both 0 and 1 and rounding to nearest,
+ties to even, gives a tie. Adding zero gives a strict winner. The
+decision to erase an axis of a Boolean tensor depends on the arithmetic
+of the program that produced it.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+\foreach \x/\lab in {0/Three pairs,5.45/Four pairs}{
+\begin{scope}[xshift=\x cm]
+\node[font=\small\bfseries] at (1.85,1.8) {\lab};
+\node at (1.2,1.2) {$y_b=H$};
+\node at (3.03,1.2) {$y_j=H+1$};
+\node[anchor=east] at (.39,.53) {$x_a=H$};
+\node[anchor=east] at (.39,-.24) {$x_i=H+1$};
+\draw[black!60] (.46,.91) rectangle (3.91,-.61) (.46,.15)--(3.91,.15) (2.18,.91)--(2.18,-.61);
+\filldraw[fill=inkblue!10,draw=inkblue,thick] (.46,.91) rectangle (2.18,.15);
+\node[text=inkblue] at (1.32,.53) {$\boldsymbol{2H}$};
+\node at (3.04,.53) {$2H$};
+\node at (1.32,-.23) {$2H$};
+\end{scope}}
+\node at (3.04,-.23) {absent};
+\node[text=rust] at (8.49,-.23) {$\boldsymbol{2H+2}$};
+\node at (2.1,-1.01) {Selected pair wins};
+\node at (7.56,-1.01) {Selected pair loses};
+\end{tikzpicture}
+\caption{The same selected pair $(a,b)$, outlined at top left, competes
+at two outputs. Every entry shows a rounded sum, with $H=2^{23}$.
+Under exact addition the two winning predicates agree on \emph{all} inputs.
+Rounding makes the fourth pair observable.}
+\Description{Two two-by-two tables differ only in the bottom right entry. Three pairs tie after rounding. The fourth pair, present only on the right, strictly beats them.}
+\label{fig:corner}
+\end{figure}
+
+Figure~\ref{fig:corner} shows a harder case. Each output selects the
+same pair of addresses $(a,b)$. At the first output it competes against
+$(i,b)$ and $(a,j)$. A fourth pair $(i,j)$ participates at the second
+output. For exact addition, winning at the first output entails
+$x_a\ge x_i$ and $y_b\ge y_j$. Their sum implies a win at the second
+output. The converse follows by removing a comparison. This establishes
+equality of predicates even though the two \emph{maximum values} may
+differ. Now set both selected inputs to $H=2^{23}$ and the two other
+inputs to $H+1$. Rounding each sum to 24 significant binary digits
+collapses both adjacent comparisons into ties. The first predicate is
+true and the second false.
+
+The example suggests a surprising converse to a familiar optimization.
+Compilers can coalesce identical sets of contributing array references
+\citep{liu1997}, and can represent redundancy by mapping repeated
+elements to representatives \citep{structtensor,dastac}. For a winning
+predicate, retaining the selected pair and its set of distinct competitors
+is plainly sufficient. Under the rounded arithmetic of the example,
+\emph{every difference} between rival sets can be exposed. This remains
+true when many pairs share one input address and their scores therefore
+cannot vary independently. Rounding itself provides the separating inputs.
+
+We study one interface to a saved intermediate. A compiler fixes a
+Boolean array and a slot per occurrence before seeing the inputs. A
+backward step uses the Boolean it reads there to gate contributions to
+both operands. The writer may use all forward data. We count logical
+cells. Other interfaces can save an index and decode it, encode a set of
+winners jointly, or repeat part of the forward computation. The direct
+interface is useful precisely because it has a simple consumer, including
+when multiple occurrences tie. Its lower bound provides a reason to
+consider another interface when direct storage is too costly.
+
+Our contributions are as follows.
+\begin{itemize}
+\item We characterize implication and equality of winning predicates
+from address maps for arbitrary finite neighborhoods. We isolate the
+two small comparison tables responsible for completeness and contrast
+the result with the exact-integer rule
+(\S\S\ref{sec:model}--\ref{sec:contrast}).
+\item We use the criterion to infer a minimum direct layout. We prove
+the same minimum even if a different set of saved bits may stand in for
+the true bits whenever the two accumulated backward arrays agree
+(\S\S\ref{sec:layout}--\ref{sec:margins}).
+\item We give complete finite tests. Two values per operand suffice for
+equality. For implication a fixed two-by-three alphabet suffices and no
+fixed monotone two-by-two table works in general. The worst-case number
+of simultaneous test inputs is linear in the number of distinct pairs
+(\S\ref{sec:probes}).
+\item We mechanize the results in Lean and evaluate their use at two
+levels. An analyzer operates on projections extracted from ten compiled
+contractions. A separate CPU experiment compares materializing, sharing
+and recomputing comparisons on a family with replicated outputs
+(\S\S\ref{sec:lean}--\ref{sec:eval}).
+\end{itemize}
+
+\input{semantics}
+\input{storage}
+\input{tests}
+\input{evidence}
+\input{discussion}
+
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+\end{document}

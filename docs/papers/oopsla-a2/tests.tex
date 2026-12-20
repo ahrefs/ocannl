@@ -1,0 +1,145 @@
+\section{How many probes suffice?}
+\label{sec:probes}
+
+The layout algorithm can work entirely from addresses. A second use
+of the characterization is to check an implementation against an
+independent execution of the gates. We distinguish two resources. A
+\emph{suite} is a list of input assignments shared by all the gates of
+one program. An \emph{alphabet} restricts the values those assignments
+can use at any address of an operand. A small alphabet can still give
+exponentially many possible assignments.
+
+For a suite $T$, let the signature of $e$ be the bit vector
+$(\gate_e(x,y))_{(x,y)\in T}$. We ask for equality of signatures to
+coincide with universal equality of gates. A stronger requirement is
+that pointwise implication of signatures coincide with universal
+implication. This concerns completeness for gates of the specified
+form~\eqref{eq:gate}. A faulty implementation behaving arbitrarily
+away from the probes can pass these tests.
+
+\subsection{The number of simultaneous observations}
+
+\begin{theorem}[Suite size]
+\label{thm:length}
+Let $m=|\bigcup_c\scores_c|$ be the number of distinct active pairs.
+Under contrast there is a suite of $2m$ inputs deciding all implications
+simultaneously. For every $m\ge 1$, there is a contraction requiring at
+least $m-1$ inputs even to decide equality by signatures.
+\end{theorem}
+\begin{proof}
+Use both tests of Lemma~\ref{lem:peak} at each active pair. A failed
+implication must fail on one of them by the proof of
+Theorem~\ref{thm:imp}.
+
+For the lower bound let one output contain a distinguished pair $p$ and
+$m-1$ rivals $q_1,\ldots,q_{m-1}$, all sharing a single right address.
+For each $i$ include another output with just $q_i$ removed from the
+full set. Compare the gates selecting $p$ in the full output and in
+the $i$th smaller output. The peak at $q_i$ shows them to be unequal.
+Removing a rival can only enable a win, so any distinguishing input must
+make $p$ lose to $q_i$ and pass against every other rival. One input
+can have this property for at most one $i$.
+\end{proof}
+
+Thus the worst-case number of observations is linear even with
+unrestricted test values. The example has many occurrences per distinct
+pair. The bound counts neither their evaluation cost nor the cost of a
+symbolic decision procedure. In particular the inferences from addresses
+in Figure~\ref{fig:algo} require no probes.
+
+\subsection{Two levels suffice for equality}
+
+At levels $H,H+1$ on each operand a rounded sum is high exactly when
+both inputs are high. This implements conjunction. All peak tests remain
+available, but the pit tests do not. A different kind of test recovers
+the missing information for equality.
+
+\begin{proposition}[Binary equality test]
+\label{prop:binary}
+For rounded integer sums, there is a suite deciding all gate equalities
+with the two levels $H,H+1$ per operand and at most $3m$ inputs.
+\end{proposition}
+\begin{proof}
+Use the $m$ peaks. Equal signatures imply identical rival sets $R$.
+If $R$ is empty, both gates always win. Otherwise add, for each active
+address on either side, one test lowering that address to $H$ against
+a background of $H+1$. There are at most $m$ active addresses per side.
+
+Suppose two selections have different left addresses. Choose a common
+rival. Its left address differs from at least one of the selected left
+addresses. Lower that selection's left address. This selection now loses
+to the chosen rival, while the other selection still scores high. This
+contradicts signature equality. Applying the same argument on the right
+forces the selections to coincide. Equation~\eqref{eq:key} completes
+the proof.
+\end{proof}
+
+These tests can also be used with just the two margins at each output.
+Encode each operand level by a bit. Conjunction is the threshold
+$u+v\ge 2$ on those bits, and the monotone-transform argument in
+\S\ref{sec:margins} applies. Thus the two-level suite forces the same
+minimum even if the candidate bits are observed only through the two
+exact backward sums for each unit cotangent.
+
+\subsection{A sharp distinction for implication}
+
+A fixed binary alphabet on each side cannot decide implication by
+pointwise comparison of signatures in general. This holds even if the
+alphabets are chosen after inspecting the projections, and even if one
+tries \emph{every} input over those alphabets.
+
+\begin{theorem}[Alphabet size]
+\label{thm:alphabet}
+For rounded integer addition a fixed alphabet of two values on one side
+and three on the other suffices for all implications. On a single
+four-output contraction, no monotone two-by-two score table reproduces
+the implication relation of unrestricted rounded addition. A singleton
+alphabet on either side also fails.
+\end{theorem}
+\begin{proof}
+For sufficiency the following table shows the rounded sums minus
+$2^{25}$. The headers are the actual input values.
+\[
+ \begin{array}{r|rrr}
+      & 8 & 10 & 11\\ \hline
+ 33554424 & 0 & 0 & 4\\
+ 33554426 & 0 & 4 & 4
+ \end{array}
+\]
+The exact sums lie between $2^{25}$ and $2^{25}+5$, where the spacing
+is four. The first two columns isolate the high pair, the last two
+isolate the low pair. Mark the larger values in the first test and the
+smaller values in the second. This gives contrast.
+
+For necessity abbreviate address pair $(i,j)$ by $ij$. The following
+outputs specify a single program, with the gate of interest in each
+row underlined.
+\[
+\begin{array}{c|l@{\qquad}c|l}
+  c_1 & \{\underline{00},10,01\} &
+  c_3 & \{\underline{01},10\}\\
+  c_2 & \{\underline{00},10,01,11\} &
+  c_4 & \{\underline{00},10\}
+\end{array}
+\]
+The first gate does not imply the second, by Figure~\ref{fig:corner}.
+Thus the proposed table must realize
+$S_{10},S_{01}\le S_{00}<S_{11}$. Monotonicity requires
+$x_1>x_0$, since otherwise $S_{11}\le S_{01}$. Similarly $y_1>y_0$.
+This already rules out a singleton on either side. In the binary case
+both alphabets are exhausted, and monotonicity in the other direction
+forces $S_{10}=S_{01}=S_{00}$. The entire table must implement conjunction
+up to the names of the scores.
+
+Under conjunction the third gate implies the fourth. If $10$ scores
+low, $00$ wins at $c_4$. If $10$ scores high, a win for $01$ at $c_3$
+requires $01$ high too. Then both operands at $00$ are high. Yet the pit
+at $00$ in the unrestricted comparison makes $01$ win at $c_3$ and
+$00$ lose at $c_4$. Thus no such table can preserve both failures of
+implication.
+\end{proof}
+
+The lower bound exploits the requirement that \emph{one} pair of
+alphabets serve the whole program. Each individual peak or pit uses
+only two levels per side. What cannot be done is to keep the same two
+levels throughout and infer every implication by testing.

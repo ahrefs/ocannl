@@ -1,0 +1,274 @@
+\section{Inferring a layout}
+\label{sec:layout}
+
+\subsection{The direct-cell minimum}
+
+A placement is safe for a fixed vector of bits if and only if all
+occurrences sharing a slot have equal bits. Indeed, any slot containing
+two different bits is impossible to fill. Otherwise the writer can pick
+any representative at each occupied slot. Applying the criterion
+uniformly to all inputs leads to a test that uses only addresses.
+
+\begin{theorem}[Optimal direct layout]
+\label{thm:min}
+Assume contrast. A layout satisfies~\eqref{eq:strict} exactly when
+\begin{equation}
+ \forall e,f\in E,\qquad
+ \lambda(e)=\lambda(f) \Longrightarrow \key(e)=\key(f).
+ \label{eq:collision}
+\end{equation}
+Let $\mathcal{D}=\{\scores_c\mid E_c\ne\varnothing\}$ be the
+\emph{set} of nonempty neighborhoods, with equal neighborhoods
+included once. The minimum capacity is
+\begin{equation}
+ K^*=\ind{\exists N\in\mathcal{D},\ |N|=1}
+       + \sum_{\substack{N\in\mathcal D\\ |N|\ge 2}} |N|.
+ \label{eq:min}
+\end{equation}
+\end{theorem}
+\begin{proof}
+Universal collision agreement follows from the preceding criterion
+and Theorem~\ref{thm:imp}. Thus every occupied slot has one key. Every
+active key needs at least one occupied slot. Numbering the distinct
+keys densely realizes the bound.
+
+It remains to count keys. A singleton contributes the same $\True$ as
+every other singleton. For any larger $N$, each $p\in N$ occurs as a
+selection and contributes one distinct key $(p,N\setminus\{p\})$.
+Each such key recovers $N$ by adjoining its selected pair to its rivals,
+so no other neighborhood contributes that key. If $E$ is empty the
+formula gives zero and the empty layout attains it.
+\end{proof}
+
+A compiler restricted to particular storage maps can test each
+candidate by~\eqref{eq:collision} and select a passing map with the
+smallest allocated capacity. Capacity includes unused cells in a
+candidate's address space. In particular, a projection that is injective
+on occurrences can waste space even though it cannot lose a gate. A
+product layout assigning one slot to each occurrence always succeeds.
+
+\subsection{From three projection maps to an executable test}
+
+Direct construction of \eqref{eq:key} would copy a set of rivals per
+occurrence, potentially quadratic in one neighborhood. We can instead
+intern the entire neighborhood once per output. The identifier of a
+nonsingleton neighborhood together with the selected pair is a complete
+name for its key. Algorithm~\ref{fig:algo} uses that representation.
+The two calls to \code{intern} maintain independent dictionaries. Each
+returns a dense index for an equal key, allocating the next unused index
+only on first encounter. Equality of lists is structural, including when
+hashes collide.
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.96\linewidth}
+\begin{verbatim}
+for e in occurrences:
+    taps[output(e)].append((left(e), right(e)))
+for c in taps:
+    N = sort_unique(taps[c])
+    group[c] = ALWAYS if length(N) == 1 else intern(groups, N)
+for e in occurrences:
+    h = group[output(e)]
+    k = ALWAYS if h == ALWAYS else (h, left(e), right(e))
+    class[e] = intern(classes, k)
+return size(classes), class
+\end{verbatim}
+\end{minipage}
+\caption{Algorithm for constructing the minimum direct layout. The
+sentinel \code{ALWAYS} lies outside the domain of allocated identifiers.
+The last pass visits the original occurrences, including duplicates.}
+\Description{Three passes build lists by output, intern distinct neighborhoods and number equivalent gates.}
+\label{fig:algo}
+\end{figure}
+
+The first loop groups occurrences using $o$, without evaluating a
+score. The second loop removes repeated pairs and any dependence on
+tap order for the purpose of classifying predicates. The third loop
+uses the original sequence, so a downstream computation still sees
+every occurrence. If \code{class} assigns the same number to two
+events, either both have empty rival sets, or the interned neighborhood
+and selected pair agree. Conversely, equal keys force equality of the
+group and pair in the nonconstant case. These observations establish
+the refinement of \eqref{eq:key} used by the algorithm.
+
+For $n=|E|$, the output lists together have length $n$. Sorting costs
+$O(\sum_c |E_c|\log(1+|E_c|))$ pair comparisons. With constant-time
+address operations and hash dictionaries supporting expected linear
+work in the total length of submitted keys, the remaining work is
+expected $O(n)$. This estimate assumes output grouping by hashing or
+dense indexing. The OCaml experiment uses an ordered map for that step,
+which can add $O(n\log(1+n))$ work. The analysis stores $O(n)$ addresses
+and identifiers. These estimates concern explicit occurrences. They can
+be prohibitive for a large iteration space described by a short affine
+program.
+
+A compiler can avoid the class table at run time if a simpler expression
+computes a suitable address. For example, a left-address layout
+$\lambda(e)=\ell(e)$ works when the key is constant at each left
+address. A single pass storing the first key seen at each candidate
+address suffices to check the condition. If the address domain also has
+size $K^*$, that candidate is optimal. If no cheap expression works,
+keeping the packed class map may cost more bytes than the mask saved.
+A decision procedure for \eqref{eq:collision} can justify refusing a
+rewrite as well as admitting one.
+
+\subsection{An example with no removable output axis}
+\label{sec:diags}
+
+Consider the affine contraction
+\[
+   F_{ij}=\max_{k=0,1} s(x_{i+j,k},y_k),
+   \qquad 0\le i,j<3 .
+\]
+Every output depends on both $i$ and $j$, but only through $i+j$.
+For $d=i+j$ the neighborhood is
+$\{((d,0),0),((d,1),1)\}$. The nine neighborhoods have five distinct
+values. The minimum is ten slots. The left input address $(d,k)$
+achieves it directly. By comparison, dropping $i$ alone, or $j$ alone,
+would merge selections from different neighborhoods.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1cm,y=1cm,font=\small]
+\node[font=\small\bfseries] at (0,1.55) {Output addresses};
+\foreach \i in {0,1,2}{
+  \foreach \j in {0,1,2}{
+    \pgfmathtruncatemacro{\d}{\i+\j}
+    \ifnum\d=2
+      \node[draw=inkblue,thick,fill=inkblue!10,minimum width=.93cm,minimum height=.63cm] at (\j-1,.74-.74*\i) {$(\i,\j)$};
+    \else
+      \node[draw=black!40,minimum width=.93cm,minimum height=.63cm] at (\j-1,.74-.74*\i) {$(\i,\j)$};
+    \fi
+  }
+}
+\node[align=center] (key) at (3.35,0) {$d=2$\\same pair set};
+\node[font=\small\bfseries] at (6.5,1.55) {Slots $(d,k)$};
+\foreach \d in {0,...,4}{
+  \foreach \k in {0,1}{
+    \ifnum\d=2
+      \node[draw=inkblue,thick,fill=inkblue!10,minimum width=1.13cm,minimum height=.43cm] at (5.9+1.2*\k,.96-.48*\d) {$(\d,\k)$};
+    \else
+      \node[draw=black!40,minimum width=1.13cm,minimum height=.43cm] at (5.9+1.2*\k,.96-.48*\d) {$(\d,\k)$};
+    \fi
+  }
+}
+\draw[inkblue,thick,-{Stealth}] (1.52,0) -- (key.west);
+\draw[inkblue,thick,-{Stealth}] (key.east) -- (5.21,0);
+\end{tikzpicture}
+\caption{The shaded anti-diagonal has six occurrences and needs two
+saved bits. All three output weights still contribute at a winning tap.}
+\Description{Three outputs with coordinate sum two share the two slots in row two of a five by two layout.}
+\label{fig:diag}
+\end{figure}
+
+Figure~\ref{fig:diag} illustrates the difference between sharing and
+elimination. When $k=1$ wins at $d=2$, the backward pass adds $z_{02}$,
+$z_{11}$ and $z_{20}$ to the same left entry. Removing two of the three
+occurrences would discard two weights. We may instead compute one bit
+and load it three times. A sequential implementation can designate
+one writer per key, complete the writes and then replay the original
+backward stream. Loading identical Boolean values in that stream
+preserves any fold, by induction on its length. No commutativity of
+the updates is required. Concurrent writes and changes of order require
+a separate justification.
+
+\section{Can two correct backward sums conceal a wrong bit?}
+\label{sec:margins}
+
+The gate bits are internal. A compiler writer might object that
+\eqref{eq:strict} specifies too much. It is perfectly possible for
+two different binary matrices to have the same row and column sums.
+The two $2\times 2$ permutation matrices provide an example. If
+the four address pairs all occur once at a single output, those
+matrices would be indistinguishable by~\eqref{eq:scatter} on \emph{every}
+incoming weight. What prevents such ambiguity from reducing capacity?
+
+\subsection{A criterion for reconstructing the bits}
+
+For a single output $c$, represent its occurrences by a bipartite
+multigraph. Each left and right address is a vertex, and each event is
+an edge. At the unit input $z=\delta_c$, the two arrays in
+\eqref{eq:scatter} give the degrees of the subgraph of winning edges.
+We will call these two vectors its \emph{margins}. Say the true bits
+$g_e$ at this output are \emph{separated} if integer potentials
+$\alpha:A\to\Z$ and $\beta:B\to\Z$ exist such that
+\[
+   w_e=\alpha_{\ell(e)}+\beta_{r(e)}
+   \quad\text{satisfies}\quad
+   w_e>0\ \text{if }g_e=1,\qquad w_e<0\ \text{if }g_e=0 .
+\]
+These potentials are proof witnesses. The compiler need never compute
+them. The following argument adapts an additivity criterion from
+discrete tomography \citep[Theorem~1.6]{tomography}.
+
+\begin{lemma}[Forcing a mask by its margins]
+\label{lem:force}
+If the true bits are separated at $c$, any Boolean assignment $b$
+with the same two margins agrees with $g$ on every occurrence at $c$.
+\end{lemma}
+\begin{proof}
+Equality of the left and right margins gives
+\begin{align*}
+ \sum_{e\in E_c} b_e w_e
+   &=\sum_a \alpha_a\sum_{\substack{e\in E_c\\\ell(e)=a}} b_e
+     +\sum_d \beta_d\sum_{\substack{e\in E_c\\r(e)=d}} b_e\\
+   &=\sum_{e\in E_c} g_e w_e .
+\end{align*}
+But each summand $(g_e-b_e)w_e$ is nonnegative and is strictly positive
+at a disagreement. No disagreement is possible. This argument counts
+repeated edges individually and needs no completion of absent edges.
+\end{proof}
+
+For scores $s(u,v)=f(u+v)$ with $f$ nondecreasing on integers,
+separation holds on \emph{every} input. Take a nonempty output and let
+$t$ be the smallest untransformed sum among its winners. Every occurrence
+whose untransformed sum is at least $t$ must win, by monotonicity, and
+every smaller one loses by definition. Choose
+$\alpha_a=2x_a-2t+1$ and $\beta_d=2y_d$. The combined potential is at
+least one on the winners and at most minus one elsewhere. This proof
+allows rounding plateaus. It also gives a useful result for exact
+addition, even though exact addition lacks contrast.
+
+\subsection{The minimum for observers of the backward pass}
+
+For general comparisons admitting contrast, we can dispense with any
+monotonicity requirement outside the two tables. It suffices to force
+the bits on the probes.
+
+\begin{theorem}[Scatter-only optimality]
+\label{thm:scatter}
+Under contrast, a fixed direct layout satisfies scatter preservation
+\eqref{eq:weak} if and only if it satisfies gate preservation
+\eqref{eq:strict}. Thus~\eqref{eq:min} is also the sharp minimum for
+the two accumulated results.
+\end{theorem}
+\begin{proof}
+Suppose the writer achieves~\eqref{eq:weak}. Choose a peak or pit at
+any active pair, and fix the bits returned by the writer for this input.
+For each output, apply \eqref{eq:weak} to its unit cotangent. We exhibit
+potentials at that output.
+
+If everyone wins, use $\alpha=1$ and $\beta=0$ everywhere.
+Otherwise, in a peak test the winning occurrences are precisely the
+copies of the marked pair. Give each marked endpoint potential 1
+and each unmarked endpoint potential $-3$. Their sums are 2 at the
+marked pair and negative elsewhere. At a pit with a loser, exactly the
+marked pair loses. Negate the same potentials.
+
+Lemma~\ref{lem:force} now forces every true bit on every probe. Hence
+any two occurrences assigned to one slot must agree on all these probes.
+The proof of Theorem~\ref{thm:imp} used only those probes, so the two
+gates imply each other on all inputs. By Theorem~\ref{thm:min} the
+layout meets~\eqref{eq:strict}. The reverse direction is immediate by
+using the true bits.
+\end{proof}
+
+The conclusion concerns the \emph{layout}. In this proof the particular
+writer is forced to store the correct bits on the probes. We do not
+need to characterize its behavior on any other input. This distinction
+allows a theorem about every comparison admitting contrast, even a
+comparison with a very different behavior off the probes. The proof
+uses both arrays and exact margin observations. A single cotangent can
+merge information about different outputs, as the experiment in
+\S\ref{sec:eval} demonstrates.
