@@ -185,3 +185,39 @@ The binary32 control gives a reason to keep this optimization experimental.
 Adding 0 to scores 1 and 0 gives a unique winner. Adding 2^24 to both and
 rounding each sum to nearest even gives a tie. Even though the column adds
 one common offset, the gate can depend on the column in floating point.
+
+## Which winner bits still agree after rounding?
+
+[Rounded.lean](Adjoint/Rounded.lean) allows an arbitrary right address
+`addr(j,k)`. The tap list is common to every output `(i,j)`. Each tap k
+reads `x(i,k)` and `y(addr(j,k))`. Columns can share some or all addresses.
+The two arrays are independently assignable. A tap wins if it passes every
+pairwise comparison at that output, including ties.
+
+With multiple distinct taps the exact key is **(i, k, right profile)**.
+The profile lists `addr(j,l)` for every tap l in order. With one distinct
+tap the key is constant, even when that tap occurs many times.
+`key_sound` needs only deterministic pairwise comparisons that pass on
+identical input pairs. `key_iff` proves necessity when the comparison admits
+the following six scores, up to order and ties.
+
+| Left value | Zero offset | Unit offset | High offset |
+| --- | ---: | ---: | ---: |
+| 0 | 0 | 1 | 3 |
+| 1 | 1 | 2 | 3 |
+
+The table shows ranks. The high offset collapses a strict difference.
+The proof gives three small witnesses.
+
+* Lowering one left entry separates distinct selected left addresses.
+* If selected right addresses differ, give just one the high offset.
+  Its depressed selection now ties or beats each rival. The other loses.
+* If the selected addresses agree but a rival's addresses differ, boost
+  one of its offsets by one, choosing an address different from the
+  selection. Give only this rival and the selection a left one. No other
+  rival can reach two, even if it aliases the boosted address.
+
+Thus even a constant offset across taps can require different cells for
+different columns, unlike the integer rule above. An axis that merely
+repeats the entire profile can still be discarded. The assumptions exclude
+unordered comparisons such as NaN against itself.
