@@ -8,6 +8,7 @@ words. A solver binding determines both flanks, because a subsequent use
 can insert axes at the marker. We model simultaneous substitution, a
 bare row binding, matching against a closed term and fresh template growth.
 The store includes every remaining constraint, including dormant work.
+A finite trace projects once after all its choices share the same witnesses.
 No assumptions about a scheduler enter here.
 -/
 
@@ -217,7 +218,8 @@ theorem inherit_iff (g : Val A D R) (x : R) (l r c d : List (Dim A D)) (cs : Sto
     (g.row x).left.length = min (c.length - l.length)
       ((c ++ d).length - (l.length + r.length)) := by
   have eq := match_flat (l.map g.axis) (g.row x).flat (r.map g.axis) ((c ++ d).map g.axis)
-  simp only [List.length_map, List.length_append, List.map_append, Row.flat, List.append_assoc] at eq
+  simp only [List.length_map, List.length_append, List.map_append, Row.flat,
+    List.append_assoc] at eq
   unfold matchClosed
   dsimp only
   split
@@ -373,5 +375,102 @@ theorem fixed_split_loses :
 #print axioms splits
 #print axioms deficit
 #print axioms fixed_split_loses
+
+/-! ## From chosen steps to a projected trace
+
+The stores index each step. A permutation can select a constraint from
+any position. The rules describe successful transitions, without a
+selection strategy or a requirement to keep taking steps. -/
+
+inductive Step (A : Type) : {D R E S : Type} → Store A D R → Store A E S → Type 1 where
+  | reorder {D R : Type} {cs ds : Store A D R} (perm : cs.Perm ds) : Step A cs ds
+  | pin {D R : Type} [DecidableEq R] (x : R) (t : Term A D R) (cs : Store A D R) :
+      Step A (.flat (.var x) t :: cs)
+        (.marked (.var x) t :: cs.map (Constraint.sub (bind x t)))
+  | capture {D R : Type} [DecidableEq R] (x : R) (l r c d : List (Dim A D))
+      (cs ds : Store A D R) (ok : matchClosed x l r c d cs = some ds) :
+      Step A (.flat ⟨l, some x, r⟩ ⟨c, none, d⟩ :: cs) ds
+  | expose {D R : Type} [DecidableEq R] (x : R) (l r : List (Dim A D))
+      (u : Term A D R) (cs : Store A D R) (p q : Nat)
+      (short : 0 < p + q)
+      (split : p + q = u.left.length + u.right.length - (l.length + r.length)) :
+      Step A (.fits ⟨l, some x, r⟩ u :: cs)
+        (grow x p q (.fits ⟨l, some x, r⟩ u :: cs))
+
+variable {cs : Store A D R} {ds : Store A E S}
+
+def Step.project (s : Step A cs ds) : Val A E S → Val A D R := by
+  cases s with
+  | reorder => exact id
+  | pin => exact id
+  | capture => exact id
+  | expose _ _ _ _ _ p q => exact (weaken p q).pull
+
+/-- The event tests the particular fresh values, before hiding them.
+No clause refers to satisfaction of the source or target store. -/
+def Step.event (s : Step A cs ds) : Val A E S → Prop := by
+  cases s with
+  | reorder => exact fun _ => True
+  | pin x t => exact fun g => (g.row x).left.length = (t.eval g).left.length
+  | capture x l r c d =>
+    exact fun g =>
+      (g.row x).left.length = min (c.length - l.length)
+        ((c ++ d).length - (l.length + r.length))
+  | expose x _ _ _ _ p q => exact fun h => h.row (some x) = (template p q).eval h
+
+theorem Step.transfer (s : Step A cs ds) (h : Val A E S) :
+    Models h ds ↔ Models (s.project h) cs ∧ s.event h := by
+  cases s with
+  | reorder perm => simp [Step.event, Step.project, Models, perm.mem_iff]
+  | pin x t cs => exact bind_iff h x t cs
+  | capture x l r c d cs ds ok =>
+    simpa [Step.project, Step.event, ok, -models_cons] using inherit_iff h x l r c d cs
+  | expose x l r u cs p q short split =>
+    unfold grow
+    rw [normalize, models_cons, models_sub, and_comm]
+    simp only [Constraint.holds, eval_var, Step.project, Step.event]
+
+inductive Trace (A : Type) : {D R E S : Type} → Store A D R → Store A E S → Type 1 where
+  | done {D R : Type} (cs : Store A D R) : Trace A cs cs
+  | next {D R E S F T : Type} {cs : Store A D R} {ds : Store A E S} {es : Store A F T}
+      (s : Step A cs ds) (rest : Trace A ds es) : Trace A cs es
+
+def Trace.project {D R E S : Type} {cs : Store A D R} {ds : Store A E S}
+    (t : Trace A cs ds) : Val A E S → Val A D R :=
+  match t with
+  | .done _ => id
+  | .next s rest => s.project ∘ rest.project
+
+def Trace.events {D R E S : Type} {cs : Store A D R} {ds : Store A E S}
+    (t : Trace A cs ds) : Val A E S → Prop :=
+  match t with
+  | .done _ => fun _ => True
+  | .next s rest => fun h => s.event (rest.project h) ∧ rest.events h
+
+theorem Trace.transfer (t : Trace A cs ds) (h : Val A E S) :
+    Models h ds ↔ Models (t.project h) cs ∧ t.events h := by
+  induction t with
+  | done => simp [Trace.project, Trace.events]
+  | next s rest ih =>
+    rw [ih, s.transfer, and_assoc]
+    rfl
+
+/-- An initial valuation survives exactly when it satisfies the input and
+there is one joint extension witnessing every recorded event. Projecting
+each event independently could let two later steps disagree about the
+same fresh name. -/
+theorem Trace.project_iff (t : Trace A cs ds) (g : Val A D R) :
+    (∃ h, t.project h = g ∧ Models h ds) ↔
+    Models g cs ∧ ∃ h, t.project h = g ∧ t.events h := by
+  simp only [t.transfer]
+  constructor
+  · rintro ⟨h, rfl, ok, events⟩
+    exact ⟨ok, h, rfl, events⟩
+  · rintro ⟨ok, h, rfl, events⟩
+    exact ⟨h, rfl, ok, events⟩
+
+#print axioms Step.transfer
+#print axioms Trace.transfer
+#print axioms Trace.project_iff
 
 end Shape.Binding
