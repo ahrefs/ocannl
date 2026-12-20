@@ -282,9 +282,14 @@ files.
   `test_default_init_std.ml`). Fixed-index output axes (`=> ...|0`, recognized via their
   `At_least_dim`) close minimal at stage 7 and broadcast into their consumers; equating one with a
   consumer's axis once made layer_norm's mean over a 1-D input take dim 4.
-- Row closing goes by role, not by distance (gh-ocannl-2126). A row's GLB is forwarded along every
-  variable-to-variable bound (`solve_row_ineq`'s `glb_forward` and `forward_glb_to_operands`), as a
-  dimension's is. A row that resolves at its use sites closes to it. An operation result takes no
+- Row closing goes by role (gh-ocannl-2126). Row GLBs propagate as constraints only for closed
+  results of rank zero or one, where a change of marker cannot select another axis
+  (gh-ocannl-2982, `test/einsum/test_row_marker_chain.ml`). A use-site row can inherit a size
+  at closing. `sizing_entry` follows `res` links even past direct bounds. It combines common
+  flanks after applying each node's own `closing_flanks` and held comparisons. Its `may_inherit` filter is a negative check only.
+  A first cap or a new link from a capped or flagged row marks downstream operands. Removing a
+  link leaves the bit set, so always check the current graph before using a hint.
+  An operation result takes no
   use-site bound and closes after its arguments: stage 6 is two stages, `Stage6a` with results held
   open while use-site rows take their bounds and the constraints settle, and `Stage6b` closing the
   results. A caller of `Row.solve_inequalities` that closes runs both (`Shape.finish_inference`,
@@ -351,8 +356,9 @@ files.
   of the same bits indexed at 8 and 11 (9 and 12 cells, three blocks each) both fill. Indexed at
   7 and 11 they need 2 and 3 blocks, and taking both was refused. No counter holds both at their
   minima (`k` round-up blocks of 4 hold `4k-3` to `4k` cells), and serving 8 from three blocks
-  would grow the result past the minimum its fixed index sets, so that pair keeps the ordinary
-  order and broadcasts one block, printed in `row_glb_reach_executed`, not claimed. A minimum
+  would grow the result past the minimum its fixed index sets, so `packed_minimum_policy` selects one broadcast
+  block at stage 6a when all demands are known, none pending and the counter admits one block
+  (printed in `row_glb_reach_executed`). A minimum
   counts only where stage 7 closes the axis at it first (not one a held window or concat equation
   defers, nor one in a parameter's bound component), and on a shared counter a total still pending
   in the pass blocks the rule, as it blocks gh-ocannl-2319's (an own counter keeps gh-ocannl-2318's
@@ -1351,18 +1357,14 @@ files.
   cross-check off (gh-ocannl-1968; its header): cap 0 drops the origin lists, a term linear in the
   merges, and the decoder trace's deepest doubling reads 2.88 against its 2.9 ceiling; under the
   cross-check they are a skipped leg.
-- Row-solution visit emissions (gh-ocannl-1977, gh-ocannl-2182): GLB forwarding makes
-  `s_row_one_in_entry`'s `glb ⊑ value` and other-results `⊑ value` unnecessary. Dropping each,
-  then both, changes no ground-store outcome or shape golden in the cross-checked shape set and
-  draw-variation pins. Resnet row-visit emissions at depths 4/8/16 fall from 60/124/252 to
-  12/24/48. Keep `value ⊑ opnd` for a value with axes: removing it too preserves those tested
-  outcomes, but loses eager propagation of the solved value and raises depth-2 decoder build
-  allocation from about 12.87M to 14.46M words; `scheme_payoff`'s existing trace/build allocation
-  band fails (0.371 below 0.4). This is a cost pin, not evidence that forwarding loses a solution.
-  A bare variable still stops at the entry. `Row.with_transitive_row_emissions` retains ALL the
-  original emissions: both the random-store sweep's unchanged reference and `scheme_payoff`'s
-  transitive-cost control need it. Do not remove an emission from the reference while testing
-  its default deletion: the comparator would then miss a shared change.
+- Row-solution visit emissions (gh-ocannl-1977, gh-ocannl-2182, gh-ocannl-2982). The solved
+  row's own links are re-emitted. A visited entry passes `value ⊑ opnd` on only if `value` is
+  closed with at most one axis. The ResNet depth 4/8/16 pins now count 0/0/0 such shortcuts
+  (formerly 12/24/48). Repeated walks for indirect sizes can dominate allocation on the decoder
+  case. Keep the negative reachability check above and run `scheme_payoff` when changing it.
+  `Row.with_transitive_row_emissions` retains the original emissions as a test control only.
+  They need not be valid through a marker change. Keep the control intact for the random-store
+  sweep and the cost comparison in `scheme_payoff` so neither can miss a shared change.
 - Substitution is indexed (gh-ocannl-1904): a solution visits the entries mentioning its variable
   and, for a dimension solution, the pending ones (`environment`'s doc comment), not the whole
   environment. Every write goes through `set_dim`/`set_row`, which index it: a `Tree_map.add` on

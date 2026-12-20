@@ -78,6 +78,9 @@ same-pass closing discharges both input jobs: true
 closing sees a cap displaced earlier in the same pass: true
 a packed draw sizes its counter from both caps: true
 a rigid symbol and a held literal close to broadcast: true
-a forced packed coefficient uses both bounds: true
+a forced packed coefficient uses both direct and inherited bounds: true
 a bare alias carries the common closing flanks in either order: true
 singleton shape closing respects the longer comparison in either order: true
+both packed draws fill the common flanks with three shared blocks: true
+both inherited remainders close with a free shared counter: true
+both inherited remainders wait with a one-block bound: true

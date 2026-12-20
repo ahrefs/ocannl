@@ -29,6 +29,6 @@ at every depth, a trace allocates 0.35x-0.95x of one build: true
 over its depths, a stack's trace-to-build ratio moves at most 1.5x: true
 one more layer: walking every path, the trace outgrows the build at least 3x: true
 a build closes the shapes the transitive emission closes: true
-per depth doubling, a build's row visits emit 1.8x-2.4x: true
+a resnet build emits no transitive row visits at any depth: true
 per depth doubling, the transitive emission grows at least 4x: true
 per depth doubling, a resnet build allocates 1.8x-2.6x: true
