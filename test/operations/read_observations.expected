@@ -1,0 +1,18 @@
+the second zero replaces the first producer before the reference tail: true
+whole clear changes the interpreted tail from [10,12] to [11,12] after motion: true
+clearing only the current cell permits the same relocation: true
+both current-cell tails interpret to [11,12]: true
+a read that avoids the hole needs no initial coverage: true
+a read of the hole needs that exact initial cell: true
+initial coverage at the hole supplies the observed value: true
+unsupported guards and out-of-range reads cannot certify a trace: true
+the original legal candidate reads the first cell: true
+a legal change to the Get array leaves the old snapshot stale: true
+two serial stores agree on all internal reads vacuously: true
+the final readback exposes the changed last writer: true
+a missing or duplicated access fails the permutation check: true
+two device fences order all four shuffles: true
+without publication after writeback two of six shuffles read the wrong value: true
+without publication before writeback two of six shuffles overwrite the result: true
+threadgroup-only fences leave six of ten device shuffles wrong: true
+missing participation cannot supply a barrier edge: true

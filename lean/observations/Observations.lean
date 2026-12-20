@@ -4,3 +4,8 @@ import Observations.Reference
 import Observations.Fusion
 import Observations.Barriers
 import Observations.Dataflow
+import Observations.Program
+import Observations.Certificate
+import Observations.Grid
+import Observations.Interpreter
+import Observations.Scoped

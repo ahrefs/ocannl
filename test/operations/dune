@@ -15156,6 +15156,14 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ ; ocannl-backend: none -- compares concrete IR accesses with Ll_test.interpret.
+ (name read_observations)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules read_observations)
+ (libraries base ocannl arrayjit.verdict ll_test))
+
 ; The shell driver compares reader outputs. Dune checks one golden for each result (gh-ocannl-2511).
 
 (rule
