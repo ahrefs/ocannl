@@ -87,17 +87,20 @@ theorem groups_iff (s : Layout A D R) (ops : List Op) {F K : Nat}
     obtain ⟨h,_,sat⟩ := (generate_iff s 0 g ops).mpr hg
     exact ⟨h,sat⟩
 
--- x[5,3] ≈ x[5,3] supplies three alphabet entries and a cutoff of 31.
--- The empty row is first among 29,185,067,974,416,496 candidates. Execute
+-- x[5,3] ≈ x[5,3] supplies three alphabet entries and a cutoff of 23.
+-- The empty row is first among 3,318,547,053,652 candidates. Execute
 -- the compiled traversal here, since proof reduction alone can hide eagerness.
 private def immediate : Store Nat Empty Nat :=
   let t : Term Nat Empty Nat := ⟨[], some 0, [.inr (some 5), .inr (some 3)]⟩
   [.flat t t]
 
-#guard bound 2 0 (support immediate).length (Decision.alphabet (restrict immediate)).length == 31
+#guard bound 2 0 (support immediate).length (Decision.alphabet (restrict immediate)).length == 23
 #guard match search 2 0 immediate with
   | some v => (v.row 0).flat.isEmpty && Decision.replay v immediate
   | none => false
+
+-- Keep the larger explicit stress case independent of the cutoff formula.
+#guard (Decision.solve 31 immediate).isSome
 
 #print axioms groups_iff
 #print axioms restrict_iff

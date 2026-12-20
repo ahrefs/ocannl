@@ -58,8 +58,14 @@ def rank_bound(store):
     flank = max(1, max(map(width, terms)))
     skew = max(dist[x, y] for x in holes for y in groups[x])
     w = flank + skew
-    windows = (w + 1) * len(atoms)**w
-    return {x: skew + windows**len(groups[x]) + w + flank for x in holes}
+
+    def bound(h):
+        # At most h(w-1) starts straddle markers. At all others the
+        # marker sides decrease coordinatewise as the start advances.
+        states = (h + 1) * len(atoms)**(w*h) + h * (w - 1)
+        return skew + states + w + flank
+
+    return {x: bound(len(groups[x])) for x in holes}
 
 
 def check():
@@ -71,25 +77,27 @@ def check():
     before = Constraint(Row((b,), "x"), x)
     base = [rotation, ends]
     bounds = rank_bound(base + [after])
-    assert bounds == {"x": 31} and rank_bound(base + [before]) == bounds
+    assert bounds == {"x": 23} and rank_bound(base + [before]) == bounds
     for use, leading in [(after, True), (before, False)]:
         store = base + [use]
         assert not list(branches(store, {"x": 2}))
         live = list(branches(store, bounds))
         assert [(len(h["x"].flat), len(h["x"].left)) for h, _, _ in live] == [
-            (n, n if leading else 0) for n in range(3, 32, 2)]
+            (n, n if leading else 0) for n in range(3, bounds["x"] + 1, 2)]
         for h, _, v in live:
             n = len(h["x"].flat)
             assert tuple(v[Slot("x", i)] for i in range(n)) == (a, b) * (n // 2) + (a,)
     conflict = base + [after, before]
     assert rank_bound(conflict) == bounds
     assert not list(branches(conflict, bounds))
-    print("rank 3 needed, both marker extremes forced separately, joint store refuted through 31")
+    assert sum(n + 1 for n in range(bounds["x"] + 1)) == 300
+    assert sum((n + 1) * 3**n for n in range(bounds["x"] + 1)) == 3_318_547_053_652
+    print("rank 3 needed, both marker extremes forced separately, joint store refuted through 23")
 
     # A crossed equation [3]x = y[5] permits a sporadic empty word only
     # when the two atoms coincide. The least feasible rank here is one.
     cross = [Constraint(Row((a,), "x"), Row((), "y", (b,)), equal=True)]
-    assert rank_bound(cross) == {"x": 38, "y": 38}
+    assert rank_bound(cross) == {"x": 29, "y": 29}
     h, _, v = next(branches(cross, {"x": 1, "y": 1}))
     assert v[h["x"].flat[0]] == b and v[h["y"].flat[0]] == a
 
@@ -97,7 +105,7 @@ def check():
     one_way = [Constraint(Row((a,), "x"), y)]
     assert rank_bound(one_way) is None
     linked = one_way + [Constraint(y, x)]
-    assert rank_bound(linked) == {"x": 148, "y": 148}
+    assert rank_bound(linked) == {"x": 54, "y": 54}
     assert rank_bound([Constraint(Row((a,)), x), Constraint(x, y)]) == rank_bound(linked)
     assert rank_bound([Constraint(Row(("d",)), Row((a,)))]) == {}
     print("crossed equation, asymmetric costs, absolute anchors and missing reverse path checked")

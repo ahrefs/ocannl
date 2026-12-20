@@ -367,8 +367,56 @@ private theorem repeat_at {α : Type} (f : Nat → α) (ys : List α)
   simp at len
   omega
 
-/-- Number of joint windows of length w with their truncated marker positions. -/
-def states (w variables atoms : Nat) := ((w+1) * atoms^w)^variables
+/-- At ordinary positions the clipped distances are all 0 or w. They
+decrease coordinatewise, so only h+1 vectors occur for h holes. Each
+intermediate distance occurs at most once per hole, regardless of the
+window contents. -/
+def states (w variables atoms : Nat) :=
+  (variables+1) * atoms^(w*variables) + variables * (w-1)
+
+private def ahead (g : Val A D R) (rs : List R) (i : Nat) :=
+  (rs.map fun x => if i < (g.row x).left.length then 1 else 0).sum
+
+private theorem ahead_le (rs : List R) : ahead g rs i ≤ rs.length := by
+  induction rs with
+  | nil => simp [ahead]
+  | cons x rs ih =>
+    simp only [ahead, List.map_cons, List.sum_cons, List.length_cons] at *
+    split <;> omega
+
+private theorem ahead_mono (rs : List R) (h : i < j) :
+    ahead g rs j ≤ ahead g rs i ∧
+    (ahead g rs i = ahead g rs j →
+     ∀ x ∈ rs, (i < (g.row x).left.length ↔ j < (g.row x).left.length)) := by
+  induction rs with
+  | nil => simp [ahead]
+  | cons x rs ih =>
+    have monotone := ih.1
+    have eq : ahead g (x::rs) i =
+        (if i < (g.row x).left.length then 1 else 0) + ahead g rs i := by simp [ahead]
+    have eq' : ahead g (x::rs) j =
+        (if j < (g.row x).left.length then 1 else 0) + ahead g rs j := by simp [ahead]
+    rw [eq,eq']
+    constructor
+    · split <;> split <;> omega
+    intro same y hy
+    rcases List.mem_cons.mp hy with rfl | m
+    · split at same <;> split at same <;> omega
+    · exact ih.2 (by split at same <;> split at same <;> omega) y m
+
+-- Saturating subtraction can conservatively mark position zero as
+-- exceptional too. Counting the list with duplicates still bounds its size.
+private def exceptional (g : Val A D R) (rs : List R) (w : Nat) :=
+  rs.flatMap fun x => (List.range (w-1)).map fun d => (g.row x).left.length - (d+1)
+
+private theorem clear_marker {rs : List R} {x : R} (hx : x ∈ rs)
+    (clear : i ∉ exceptional g rs w) :
+    (g.row x).left.length ≤ i ∨ i+w ≤ (g.row x).left.length := by
+  apply Classical.byContradiction
+  intro bad
+  apply clear
+  exact List.mem_flatMap.mpr ⟨x, hx, List.mem_map.mpr
+    ⟨(g.row x).left.length - i - 1, List.mem_range.mpr (by omega), by omega⟩⟩
 
 private theorem repeat_windows (rs : List R)
     (all : ∀ x, ∃ y ∈ rs, g.row x = g.row y)
@@ -376,22 +424,36 @@ private theorem repeat_windows (rs : List R)
     (long : ∀ x, states w rs.length xs.length + w ≤ (g.row x).flat.length) :
     ∃ i j, i < j ∧ j ≤ states w rs.length xs.length ∧
       ∀ x, signature w i (g.row x) = signature w j (g.row x) := by
-  let sigs := (List.range (w+1)).flatMap fun d => (words xs w).map (d, ·)
-  let ys := words sigs rs.length
+  let bad := exceptional g rs w
+  let plain := (List.range (rs.length+1)).flatMap fun k =>
+    (words (words xs w) rs.length).map (k, ·)
+  let ys : List (Nat ⊕ (Nat × List (Word A))) := plain.map Sum.inr ++ bad.map Sum.inl
   have len : ys.length = states w rs.length xs.length := by
-    have eq : sigs.length = (w+1) * xs.length^w := by
-      unfold sigs
-      rw [flat_const _ _ (xs.length^w) (by simp [words_len]), List.length_range]
-    simp [ys, words_len, eq, states]
-  let f (i : Nat) := rs.map fun x => signature w i (g.row x)
+    have size : plain.length = (rs.length+1) * xs.length^(w*rs.length) := by
+      unfold plain
+      rw [flat_const _ _ (xs.length^(w*rs.length)) (by simp [words_len, Nat.pow_mul]),
+        List.length_range]
+    have count : bad.length = rs.length * (w-1) := by
+      unfold bad exceptional
+      exact flat_const _ _ _ (by simp)
+    simp only [ys, List.length_append, List.length_map, size, count, states]
+  let f (i : Nat) : Nat ⊕ (Nat × List (Word A)) :=
+    if i ∈ bad then .inl i
+    else .inr (ahead g rs i, rs.map fun x => window w i (g.row x).flat)
   have bounded (i : Nat) (hi : i ≤ ys.length) : f i ∈ ys := by
-    apply words_mem (by simp [f])
+    unfold f
+    split
+    · exact List.mem_append_right _ (List.mem_map.mpr ⟨i,by assumption,rfl⟩)
+    apply List.mem_append_left
+    apply List.mem_map.mpr
+    refine ⟨_,?_,rfl⟩
+    apply List.mem_flatMap.mpr
+    refine ⟨ahead g rs i, List.mem_range.mpr (Nat.lt_succ_of_le (ahead_le rs)), ?_⟩
+    apply List.mem_map.mpr
+    refine ⟨_,?_,rfl⟩
+    apply words_mem (by simp)
     intro a ha
     obtain ⟨x, _, rfl⟩ := List.mem_map.mp ha
-    apply List.mem_flatMap.mpr
-    refine ⟨min w ((g.row x).left.length - i), List.mem_range.mpr (by omega), ?_⟩
-    apply List.mem_map.mpr
-    refine ⟨window w i (g.row x).flat, ?_, rfl⟩
     apply words_mem
     · have := long x
       simp only [window, List.length_take, List.length_drop]
@@ -399,10 +461,23 @@ private theorem repeat_windows (rs : List R)
     · exact fun _ h => support.2 x _ (List.mem_of_mem_drop (List.mem_of_mem_take h))
   obtain ⟨i,j,h,b,e⟩ := repeat_at f ys bounded
   refine ⟨i,j,h,by omega,?_⟩
+  unfold f at e
+  split at e <;> split at e
+  · exact (Nat.ne_of_lt h (Sum.inl.inj e)).elim
+  · contradiction
+  · contradiction
+  rename_i ci cj
+  obtain ⟨n,win⟩ := Prod.mk.inj (Sum.inr.inj e)
   intro x
   obtain ⟨y,hy,hxy⟩ := all x
   rw [hxy]
-  exact List.map_eq_map_iff.mp e y hy
+  apply Prod.ext
+  · have side := (ahead_mono rs h).2 n y hy
+    have := clear_marker hy ci
+    have := clear_marker hy cj
+    change min w ((g.row y).left.length-i) = min w ((g.row y).left.length-j)
+    omega
+  · exact List.map_eq_map_iff.mp win y hy
 
 /-- Maximal rank needed for satisfiability with constants from an alphabet
 of the given size. A deliberately generous margin protects closed operands. -/

@@ -130,9 +130,10 @@ returned witness as well as the bounds.
 
 For alphabet size a and rank limit n, a single row has ∑ᵢ₌₀ⁿ (i+1)aⁱ
 candidates. In [Compact](../../lean/shape/Shape/Compact.lean), the
-executable check for `x[5,3] ≈ x[5,3]` gets cutoff 31 and returns the
-empty row immediately. Materializing the list would require over 29
-quadrillion marked rows. Negative searches can still visit the entire
+executable check for `x[5,3] ≈ x[5,3]` gets cutoff 23 and returns the
+empty row immediately. Materializing the list would require over three
+trillion marked rows. A second check uses an explicit limit of 31.
+Negative searches can still visit the entire
 space. The verified negative result at the
 [fork](../../lean/shape/Shape/Fork.lean) uses a rank limit of two
 entailed by the input.

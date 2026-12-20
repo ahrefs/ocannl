@@ -61,7 +61,7 @@ the maximum of 1 and all explicit widths, and a the number of different
 exact atoms plus one for broadcast top. Define
 
     W = F + K
-    S = ((W + 1) · a^W)^h
+    S = (h + 1) · a^(W·h) + h · (W − 1)
     N = K + S + W + F
 
 **The store has a model iff it has one with every hole of rank at most N.**
@@ -76,8 +76,14 @@ all unbounded solutions nor establishes a principal substitution.
    flank lengths and leaves the input literals untouched.
 2. Suppose a hole is longer than N. Then every hole is longer than
    S + W + F. At each position p from 0 to S, record in every hole
-   the next W axes and `min(W, max(0, marker − p))`. The joint record
-   has at most S values. Two positions i < j give identical records.
+   the next W axes and the clipped distance
+   `min(W, max(0, marker − p))`. Each distance strictly between 0 and W
+   occurs at most once for its hole, giving at most h(W − 1) exceptional
+   positions in all. Elsewhere, each distance is 0 or W. These vectors
+   decrease coordinatewise as p advances. If two vectors have equally
+   many W entries, they coincide. Thus there are at most h + 1 ordinary
+   vectors and at most a^(W·h) axis windows for each. Among the S + 1
+   positions, two ordinary positions i < j have identical records.
 3. Delete the interval [i,j) in every hole. Equality of the recorded
    distances implies that each marker lies at or before i, or at or
    beyond j + W. Thus the whole interval and both windows lie on one
@@ -110,8 +116,8 @@ python3 -B docs/research/a0_small_model.py
 
 [The Python check](a0_small_model.py) computes the path costs and feeds
 the derived bound into [the bounded reference](a0_bounded.py). For the
-rotation example F = 2, K = 0, a = 3, h = 1. The bound is 31, so the
-joint negative control examines 528 rank and marker choices. The Lean
+rotation example F = 2, K = 0, a = 3, h = 1. The bound is 23, so the
+joint negative control examines 300 rank and marker choices. The Lean
 theorem supplies the cutoff. These runs independently exercise the
 Python implementation. They do not verify its translation to Lean.
 
