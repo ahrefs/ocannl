@@ -14,3 +14,4 @@ import Shape.Forward
 import Shape.Contraction
 import Shape.Program
 import Shape.Solve
+import Shape.Values
