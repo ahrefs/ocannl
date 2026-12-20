@@ -24,3 +24,25 @@ weight and accumulates at `r i`. Repeated events contribute repeatedly.
 The model uses formal polynomial coefficients over integers. A mask is fixed for
 the pullback. The theorems make no choice of derivative at a tie and give no
 floating-point, parallel scheduling or compiler refinement guarantee.
+
+## Which cells can be shared?
+
+[Storage.lean](Adjoint/Storage.lean) checks direct reads on a finite event list.
+A layout declares a capacity and a slot per event. For fixed data, `store_iff`
+requires in-bounds slots and equal values whenever two events share a slot.
+For an unknown function of a supplied dependency key, `supports_iff` instead
+requires equal keys at each collision. A key that omits a dependency invalidates
+the application of the result. An overly detailed key can waste space.
+
+`choose_spec` minimizes allocated cells among supplied layouts. With arbitrary
+address arithmetic, `packed_safe` and `packed_minimal` show that exactly one cell
+per distinct active key suffices and is necessary for the universal guarantee.
+The reference decision procedure checks pairs of events. It does not infer keys
+from OCaml code or price the cost of computing addresses.
+
+For two overlapping width-two windows the example selector chooses 2 cells for
+an output-only key, 3 for input-only and 4 for the pair. Even restricted to
+actual max gates, `Windows.max_gate_lower_bound` proves the 4-cell lower bound
+for one fixed layout over all inputs. Two inputs suffice to distinguish every
+pair of events. A winner index decoded on read, a packed bit encoding or
+recomputation uses a different model.
