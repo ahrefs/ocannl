@@ -29,10 +29,10 @@ an absent edge by transitivity, so incomplete relations can cause refusals.
 cycles, conflicting stores and [#1976](https://github.com/ahrefs/ocannl/issues/1976).
 A hole matters only if accessed without an intervening write.
 
-The model assumes one workgroup, ordinary sequentially consistent accesses,
+The initial examples assume one workgroup, ordinary sequentially consistent accesses,
 fixed dynamic events, in-bounds addresses with aliases already resolved and
-truthful ordering facts. It does not infer order or coverage from emitted code,
-validate uniform participation, or justify a collective's internal behavior.
+truthful ordering facts. The base checker takes these facts as inputs. The
+lane programs below derive order and check participation for a finite grid.
 
 ## Comparison with the sequential reference
 
@@ -96,12 +96,6 @@ enumeration. The checker and replay share the assumed epoch assignment.
 These are abstract memory orders, with missing visibility modeled by dropping
 order edges. The counts do not predict hardware behavior in a race.
 
-The [finished-kernel judgment](../../docs/design/gh-ocannl-1463.md) would need
-sound summaries of the actual emitted accesses, scopes and synchronization.
-This model accepts such facts as input. Extending it to multiple workgroups
-requires a separate account of cross-group conflicts. Checking cost on real
-schedules, conservative refusals and avoiding full enumeration remain open.
-
 ## Inferring edges from lane programs
 
 [Program.lean](Observations/Program.lean) starts a step earlier. Supply the
@@ -122,8 +116,8 @@ A visibility run is a shuffle of the lane words. Each lane occurs as a
 subsequence. A shared cut occurs once in the entire shuffle and each
 access is private to its issuing lane. `executes` checks this directly.
 A barrier missing the selected space contributes no cut, so an accepted
-shuffle models an order of memory observations, not necessarily an order
-in which hardware issues instructions.
+shuffle models an order of memory observations. Hardware may issue the
+instructions in a different order.
 
 `order` consults only the lane programs. It orders accesses in one lane
 and accesses on opposite sides of a shared cut. `order_sound` proves every
@@ -131,7 +125,10 @@ inferred edge points forward in every such shuffle. `legal` shows that
 erasing cuts always yields a legal run for the checker. This proves soundness
 relative to the shuffle semantics. The caller must still establish that the
 roster is complete, unrolling is faithful, each site identifies the intended
-barrier and the backend really supplies these visibility guarantees.
+barrier and the backend really supplies these visibility guarantees. When
+different loop iterations must rendezvous separately, include their identity
+in the site label. Equal counts of visits to a static site alone can hide
+different iterations skipped by different lanes.
 
 ## Certifying all shuffles and multiple groups
 
@@ -171,3 +168,31 @@ uses `dataflow` to put every operand before its consumer. In the two-lane
 copy example the first lane adds one load to itself and the second reads
 the result after a fence. Reordering an unrelated load still gives `x + x`
 for every natural input `x`.
+
+## Rechecking the two-lane example
+
+[Scoped.lean](Observations/Scoped.lean) starts with the two lane programs
+from #963. `epochAgreement` checks the inferred edges against the earlier
+manual epoch assignment for all 25 ordered pairs, both spaces and all four
+device fence combinations. `accepted` proves that the device example needs
+both fences to publish device memory. The threadgroup variant passes in
+all four cases. Changing one lane's site or mask alone can leave the
+threadgroup observations unchanged. The participation check still refuses
+both mismatches.
+
+For every fence combination the supplied shuffle gives the reference
+answer. The interpreter also checks two alternative device shuffles
+where the result should be 37.
+
+| Missing coverage | What changes | Lane 1 reads | Final cell |
+| --- | --- | ---: | ---: |
+| Trailing | Lane 1 reads before writeback | 0 | 37 |
+| Leading | Lane 1 zeroes after writeback | 0 | 0 |
+
+Comparing only final memory would miss the first failure. These are concrete
+counterexamples within the abstract model. The [finished-kernel judgment](../../docs/design/gh-ocannl-1463.md)
+still needs a faithful extraction of the emitted accesses and synchronization.
+Mixed memory spaces, atomics, reduction trees and the internal behavior of
+collectives require separate reasoning. The checks here enumerate accesses
+and search lane words for pairs. Cost and conservative refusals on real
+schedules remain open.

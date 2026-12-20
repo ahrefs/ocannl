@@ -8,3 +8,4 @@ import Observations.Program
 import Observations.Certificate
 import Observations.Grid
 import Observations.Interpreter
+import Observations.Scoped
