@@ -5,6 +5,8 @@ only Std, treats warnings as errors and prints the axioms of the main results.
 The [research umbrella](https://github.com/ahrefs/ocannl/issues/2976) tracks
 the correspondence to the compiler. The models build separately from OCaml.
 
+See the [related work and novelty assessment](../../docs/research/a1-related-work.md) for the closest prior results and remaining uncertainties.
+
 ## A decision before the first template request
 
 [RankCheck.lean](Shape/RankCheck.lean) keeps both signed offsets and a

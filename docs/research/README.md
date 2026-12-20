@@ -16,6 +16,7 @@ Two kinds of entries:
 | `tinygrad-deep-dive.md` | (regular file) | tinygrad architecture comparison; article at `docs/blog/a-range-is-not-its-shape.md` |
 | `distro-feasibility-study.md` | (regular file) | DisTrO/DeMo distributed training feasibility (#278) |
 | `lean-attention-feasibility.md` | (regular file) | Lean Attention / Flash Attention as softmax-reduce (#263) |
+| [a1-related-work.md](a1-related-work.md) | (regular file) | Alignment, marker observability and local reconstruction |
 | `dumpy-torchdim-deep-dive.md` | (regular file) | DumPy & torchdim dimension-naming comparison (#316; findings comment in `gh-ocannl-316-comment.md`) |
 | `imbue-infrastructure-lessons.md` | `../imbue-infrastructure-lessons.md` | Imbue 70B infrastructure lessons (#270) |
 | `megakernel-deep-dive.md` | `../megakernel-deep-dive.md` | Megakernel patterns (Hazy Research, Mirage MPK) (#318) |
