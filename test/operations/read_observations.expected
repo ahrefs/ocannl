@@ -6,3 +6,8 @@ a read that avoids the hole needs no initial coverage: true
 a read of the hole needs that exact initial cell: true
 initial coverage at the hole supplies the observed value: true
 unsupported guards and out-of-range reads cannot certify a trace: true
+the original legal candidate reads the first cell: true
+a legal change to the Get array leaves the old snapshot stale: true
+two serial stores agree on all internal reads vacuously: true
+the final readback exposes the changed last writer: true
+a missing or duplicated access fails the permutation check: true

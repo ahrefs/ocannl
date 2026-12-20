@@ -220,7 +220,56 @@ let holes () =
   p "unsupported guards and out-of-range reads cannot certify a trace"
     (Option.is_none (extract (if_ (c 1.) covered)) && Option.is_none (extract (sample 2)))
 
+(* Two programs can be legal individually while their correspondence goes stale. Deliberately keep
+   the mutable Get array reachable from the caller of Schedule.Validated.check, as in
+   gh-ocannl-2923. *)
+let mutation () =
+  let d = node "source" and out = node ~dims:[| 1 |] "result" in
+  List.iter [ d; out ] ~f:materialize;
+  let sample idx =
+    seq
+      (at "first" d (fixed 0) (c 11.))
+      (seq (at "second" d (fixed 1) (c 22.)) (at "sample" out (fixed 0) (get d idx)))
+  in
+  let raw = sample [| fixed 0 |] and idx = [| fixed 0 |] in
+  let candidate = optimize_scoped ~name:"obs_mutation" ~raw (sample idx) in
+  let legal () =
+    Result.is_ok (Ir.Schedule.Validated.check ~facts:(cc_legality_facts ()) candidate)
+  in
+  let reference = trace raw in
+  let snapshot = trace candidate.llc in
+  p "the original legal candidate reads the first cell"
+    (legal ()
+    && Poly.equal (serial ~reference snapshot) Accept
+    && equal (run out candidate.llc) [| 11. |]);
+  idx.(0) <- fixed 1;
+  p "a legal change to the Get array leaves the old snapshot stale"
+    (legal ()
+    && Poly.equal (serial ~reference snapshot) Accept
+    && Poly.equal (serial ~reference (trace candidate.llc)) Changed_events
+    && equal (run out candidate.llc) [| 22. |])
+
+let final_read () =
+  let d = node ~dims:[| 1 |] "last" in
+  let first = at "first" d (fixed 0) (c 2.) and last = at "last" d (fixed 0) (c 5.) in
+  let original = seq first last and moved = seq last first in
+  let reference = trace original and events = trace moved in
+  p "two serial stores agree on all internal reads vacuously"
+    (Poly.equal (serial ~reference events) Accept);
+  let observe = readback d in
+  p "the final readback exposes the changed last writer"
+    ((match serial ~reference:(reference @ observe) (events @ observe) with
+       | Wrong_source { site = Output; _ } -> true
+       | _ -> false)
+    && equal (run d original) [| 5. |]
+    && equal (run d moved) [| 2. |]);
+  p "a missing or duplicated access fails the permutation check"
+    (Poly.equal (serial ~reference (trace first)) Changed_events
+    && Poly.equal (serial ~reference (trace (seq first first))) Changed_events)
+
 let () =
   relocation ~whole:true;
   relocation ~whole:false;
-  holes ()
+  holes ();
+  mutation ();
+  final_read ()
