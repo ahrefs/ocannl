@@ -124,7 +124,6 @@ let exempt_zero_reference_exports =
     "Nn_blocks.normal1";
     "Nn_blocks.normal_at";
     "Nn_blocks.normal_at1";
-    "Nn_blocks.reduce_specified_axes";
     "Nn_blocks.set_uint32_id";
     "Nn_blocks.xavier";
     "Nn_blocks.xavier_at";

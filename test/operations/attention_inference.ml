@@ -1,0 +1,175 @@
+(* gh-ocannl-2983. Shape inference only. Unroll the workshop's attention example with one globally
+   shared input at all three projections and the residual. *)
+open Base
+open Ocannl.Nn_blocks.DSL_modules
+open Verdict.Claims
+module Row = Ocannl.Row
+
+(* Keep the intermediates of Nn_blocks.softmax for inspection. *)
+let normalize scores d =
+  let%op width = dim d in
+  let%op scale = sqrt width in
+  let%op scaled = scores /. scale in
+  let spec = Ocannl.Nn_blocks.reduce_specified_axes " ... | t -> ..." in
+  let max_vals = NTDSL.einmax1 spec scaled () in
+  let%op centered = scaled - max_vals in
+  let%op exp_vals = exp centered in
+  let%op sum = exp_vals ++ spec in
+  let%op weights = exp_vals /. sum in
+  ( weights,
+    [
+      ("width", width);
+      ("scale", scale);
+      ("scaled", scaled);
+      ("max_vals", max_vals);
+      ("centered", centered);
+      ("exp_vals", exp_vals);
+      ("sum", sum);
+    ] )
+
+let block ~full x source =
+  let w_q = TDSL.param "w_q" () in
+  let w_k = TDSL.param "w_k" () in
+  let w_v = TDSL.param "w_v" () in
+  let w_o = TDSL.param "w_o" () in
+  let%op q = w_q * x in
+  let%op k = w_k * x in
+  let%op v = w_v * source in
+  let%op scores = q +* k " ... s | h d; ... t | h d => ... s | t -> h" [ "h"; "d" ] in
+  Shape.set_dim h 2;
+  Shape.set_dim d 4;
+  let attn, extra = if full then normalize scores d else (scores, []) in
+  let%op context = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+  Shape.set_dim e 3;
+  let%op projected = w_o * context in
+  let%op residual = x + projected in
+  ( residual,
+    [
+      ("x", x);
+      ("w_q", w_q);
+      ("w_k", w_k);
+      ("w_v", w_v);
+      ("w_o", w_o);
+      ("q", q);
+      ("k", k);
+      ("v", v);
+      ("scores", scores);
+      ("attn", attn);
+      ("context", context);
+      ("projected", projected);
+      ("residual", residual);
+    ]
+    @ extra )
+
+let input batch =
+  Tensor.term ~grad_spec:Prohibit_grad ~label:[ "x" ] ~batch_dims:batch ~input_dims:[]
+    ~output_dims:[ 8 ] ()
+
+(* Every declared width in this experiment exceeds one. The four singleton occurrences below must be
+   broadcast tops, including both reduction results. *)
+let matches row dims =
+  let size = function
+    | Row.Dim { d; basis; _ }
+      when String.equal basis (if d = 1 then Row.bcast_if_1 else Row.default_basis) ->
+        Some d
+    | _ -> None
+  in
+  Row.equal_bcast row.Row.bcast Row.Broadcastable
+  && List.is_empty row.beg_dims
+  && List.equal (Option.equal Int.equal) (List.map row.dims ~f:size) (List.map dims ~f:Option.some)
+
+let shape_ok batch (name, tensor) =
+  let b, i, o =
+    match name with
+    | "x" | "residual" | "projected" -> (batch, [], [ 8 ])
+    | "w_q" | "w_k" -> ([], [ 8 ], [ 2; 4 ])
+    | "w_v" -> ([], [ 8 ], [ 2; 3 ])
+    | "w_o" -> ([], [ 2; 3 ], [ 8 ])
+    | "q" | "k" -> (batch, [], [ 2; 4 ])
+    | "v" | "context" -> (batch, [], [ 2; 3 ])
+    | "scores" | "scaled" | "attn" | "centered" | "exp_vals" -> (batch, [ 3 ], [ 2 ])
+    | "width" | "scale" -> ([], [], [ 1 ])
+    | "max_vals" | "sum" -> (batch, [ 1 ], [ 2 ])
+    | _ -> failwith name
+  in
+  let s = tensor.Tensor.shape in
+  let ok = s.closed && matches s.batch b && matches s.input i && matches s.output o in
+  if not ok then Stdio.eprintf "Unexpected shape at %s: %s\n" name (Shape.to_string_hum s);
+  ok
+
+let variant full = if full then "softmax" else "raw"
+
+(* Let an independent reconstruction read actual closed shapes, including the gap position and basis
+   of each axis. The reference table above does not feed this export. *)
+let export full rank (name, tensor) =
+  let row (r : Row.t) =
+    let axis = function
+      | Row.Dim { d; basis; _ } -> Printf.sprintf "%d@%s" d basis
+      | _ -> failwith "expected a concrete attention axis"
+    in
+    Printf.sprintf "%d:%s" (List.length r.beg_dims)
+      (String.concat ~sep:"," (List.map (r.beg_dims @ r.dims) ~f:axis))
+  in
+  let s = tensor.Tensor.shape in
+  Stdio.eprintf "A0_PORT\t%s\t%d\t%s\t%s\t%s\t%s\n" (variant full) rank name (row s.batch)
+    (row s.input) (row s.output)
+
+let model ~full ~depth batch =
+  Tensor.unsafe_reinitialize ();
+  Shape.reset_registration_counts ();
+  let layers = ref [] in
+  let y =
+    Fn.apply_n_times ~n:depth
+      (fun x ->
+        let y, trace = block ~full x x in
+        layers := trace :: !layers;
+        y)
+      (input batch)
+  in
+  ignore (Shape.to_dims y.Tensor.shape : int array);
+  let c = Shape.registration_counts () in
+  let label = Printf.sprintf "%s batch rank %d depth %d" (variant full) (List.length batch) depth in
+  p
+    (label ^ " one closure, four fresh weights per block")
+    (c.closures = 1 && Set.length y.params = 4 * depth);
+  let ports = List.concat !layers in
+  p_all (label ^ " closed shapes and markers") ports ~f:(shape_ok batch);
+  if depth = 1 then List.iter ports ~f:(export full (List.length batch))
+
+(* Use a separate source for V. Pair each change with an independent source of the original shape.
+   The rejection claims describe the implementation's commitments. Some wider choices in the
+   declarative fragment have a different verdict. *)
+let control ~full batch mismatch =
+  Tensor.unsafe_reinitialize ();
+  let x = input [ 2; 3 ] in
+  let source = input batch in
+  let label =
+    Printf.sprintf "%s V batch [%s]" (variant full)
+      (String.concat ~sep:"," (List.map batch ~f:Int.to_string))
+  in
+  let close () =
+    let y, _ = block ~full x source in
+    Shape.to_dims y.Tensor.shape
+  in
+  match mismatch with
+  | None -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
+  | Some (a, b) ->
+      let trace =
+        match close () with
+        | exception Row.Shape_error (_, trace) -> trace
+        | _ -> failwith (label ^ " unexpectedly accepted")
+      in
+      p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
+        | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] -> (x.d = a && y.d = b) || (x.d = b && y.d = a)
+        | _ -> false)
+
+let () =
+  Tensor.For_testing.set_op_shape_schemes (Some `Off);
+  List.iter [ false; true ] ~f:(fun full ->
+      List.iter
+        [ [ 3 ]; [ 2; 3 ]; [ 2; 5; 3 ] ]
+        ~f:(fun b -> List.iter [ 1; 2; 4; 8 ] ~f:(fun depth -> model ~full ~depth b));
+      control ~full [ 2; 3 ] None;
+      control ~full [ 2; 4 ] (Some (3, 4));
+      control ~full [ 7; 3 ] (Some (2, 7));
+      control ~full [ 2; 5; 3 ] (Some (2, 5)))
