@@ -132,10 +132,10 @@ indexing, convolution padding, concatenation, and total-element
 constraints are discussed only to delimit what is already part of the
 core proof and what is outside that core.
 
-The main result is deliberately not overstated. The core semantic rules
-are proved sound; finite solving terminates with the persistent
-rank-cycle guard; successful closing produces a real solution; and
-projection inference over closed core shapes is canonical and
+The core semantic rules are sound. Solving terminates on finite
+rank-satisfiable inputs. We give a conditional growth bound for the
+rank-unsatisfiable case. Successful closing produces a real solution,
+and projection inference over closed core shapes is canonical and
 address-safe.
 
 What is proved here:
@@ -145,8 +145,9 @@ What is proved here:
 \item
   The rank-cycle guard is sound and exact for the facts it records.
 \item
-  The Detection Lemma is proved: every divergent rank-unsatisfiable run
-  eventually records a positive cycle.
+  The anchored rank model bounds growth for a fixed family of chains
+  with bounded original offsets. Extending the bound to arbitrary
+  solver runs remains open.
 \item
   Projection inference is fully proved for the core projection language.
 \end{itemize}
@@ -172,7 +173,8 @@ this report, especially \texttt{tensor/row.ml} and
 corrections discovered by the formalization: flat closed-row equality,
 deferred shifted self equations/row-subtyping constraints, explicit
 closed-closed row-subtyping checks across structural flanks, and the
-persistent rank graph. No code change was required for this report.
+persistent rank graph. The additional rank edge in Definition 4.6 addresses a shifted-flank
+case identified while mechanizing the growth argument.
 
 \subsection{1. Dimensions}\label{1-dimensions}
 
@@ -901,7 +903,7 @@ with $k\ge0$ records the entailed fact
 \rank(\gamma\rho)\ge \rank(\gamma\rho')+k.
 \]
 
-Edges are recorded at three points:
+Edges are recorded at four points:
 
 \begin{enumerate}
 \def\labelenumi{\arabic{enumi}.}
@@ -914,13 +916,21 @@ Edges are recorded at three points:
 \item
   \textbf{RG-equal-flanks:} processing
   $R_{\mathrm{res}}\preceq R_{\mathrm{op}}$ with both sides open and equal
-  known flank lengths records
+  leading lengths and equal trailing lengths records
   $\rho_{\mathrm{res}}\xrightarrow{0}\rho_{\mathrm{op}}$;
 \item
   \textbf{RG-deficit:} RI-deficit with deficit
   $k>0$ and open operand records
   $\rho_{\mathrm{res}}\xrightarrow{k}\rho_{\mathrm{op}}$ before growing the
-  result.
+  result;
+\item
+  \textbf{RG-anchor:} in the same open-operand deficit step, record
+  $\rho_{\mathrm{fresh}}\xrightarrow{0}\rho_{\mathrm{op}}$
+  immediately. The residual has equal \emph{total} exposed lengths,
+  even if the leading lengths differ. Indeed, substituting
+  $\rank(\rho_{\mathrm{res}})=k+\rank(\rho_{\mathrm{fresh}})$
+  into the deficit inequality gives this comparison. It does not
+  identify axes across a shifted split.
 \end{enumerate}
 
 Every insertion is guarded. If the new edge closes a directed cycle of
@@ -1084,119 +1094,64 @@ Every rank-graph edge is an entailed rank fact. The fixed rank model
 satisfies all entailed facts, so by Proposition 4.7 no positive cycle
 can be recorded. $\square$
 
-\textbf{Lemma 5.5 (Detection Lemma).} Every infinite run inserts, at
-some finite stage, an edge that closes a positive cycle in the
-persistent rank graph.
+\textbf{Lemma 5.5 (Conditional detection bound).}
+Consider a trace of strict growths on $m$ fixed chains, each with
+initial exposed height at most $H$. A step replaces the head of
+chain $i$, increasing its height to $h'_i\le h_j+B$ for the operand
+chain $j$, and leaves the others unchanged. Here $B\ge 0$ bounds
+the original signed offsets, not the size of a growth. If the
+persistent graph admits a rank potential for all bindings, deficits
+and immediate anchors in the trace, the number of growths is at most
+$m(H+Bm)$.
 
-\textbf{Proof.} We use the rank abstraction of Definition 5.2 and the
-operational facts already used in Theorem 5.4: row-sort lineages are
-finite in number and do not fork; every variable binds at most once; and
-a fair run eventually processes every re-emitted row-subtyping constraint.
+\textbf{Proof.} Fix a potential on a finite prefix. Order current
+heads lexicographically by potential and then birth time. A growth
+strictly decreases the potential on its chain by RG-bind. By RG-anchor
+the new head has potential at least that of the operand at this step.
+The operand cannot be the old head of the growing chain, since that
+would contradict the strict decrease. Thus the operand is earlier
+in the order, breaking a tie by its older birth time.
 
-First, an infinite run must perform infinitely many RI-deficit steps
-with open operands. If only finitely many binding events occurred, then
-after the last one the pending-constraint measure would strictly
-decrease to solved form or failure. Infinitely many bindings require
-infinitely many RI-deficit steps, because the equality rules mint only
-along existing finite lineages and do not fork them. Deficits against
-closed operands are bounded: a closed operand has fixed rank, so after
-finitely many result-side growth steps the result is large enough or the
-constraint fails. Therefore infinitely many deficits have open operands,
-and each records an RG-deficit edge.
+Each raised head still has such a supporting chain at the end of the
+prefix. Choose the operand of its last growth. If that operand has
+since grown, its potential has strictly decreased, and its height
+has only increased. The supporting chain therefore remains earlier,
+and the height gap is still at most $B$ in the required direction.
+Following supports visits at most $m$ distinct chains before reaching
+an unchanged head. Each final height is at most $H+Bm$. Each growth
+increases the sum of heights by at least one, proving the bound.
+The potential may differ from prefix to prefix. $\square$
 
-Now consider the signed rank abstraction restricted to the finite set of
-row-inequality lineages that participate in infinitely many such
-deficits. If this restricted abstraction had a rank model, the potential
-proof of Theorem 5.4 would bound all deficits on those lineages,
-contradiction. Hence it has no rank model. Difference-constraint duality
-gives a directed cycle of lineages
+The Lean model in \texttt{lean/shape/Shape/Rank.lean} proves the bound
+and checks that subtracting exposed heights from a rank solution
+satisfies the recorded edges.
 
-\[
-L_1,\ldots,L_n.
-\]
+\textbf{Why the anchor matters.}
+Fair retry alone need not observe a transient equality of exposed
+lengths. In the rank model, alternate $a\ge b+1$ and $b\ge a+1$,
+starting at heights zero and always growing the source to the
+operand's current height plus one. Label the successive heads
+$a_0,b_0,a_1,b_1,\ldots$ by $0,1,2,3,\ldots$. At step $t$ the two
+weighted edges go from $t$ to $t+1$ and $t+2$ with weight at most
+two. Without anchors, every prefix of $n$ steps admits the potential
+$2\max(0,n+1-v)$ at vertex $v$. Each constraint is retried after
+one intervening step, by which time its operand has grown. The
+first anchor $2\to 1$ would already contradict the second deficit
+$1\xrightarrow{2}2$.
 
-whose signed weights have positive total $W>0$.
-Write the current live variable for the vertex of $L_i$ as
-$x_i$, and write $h_i\ge0$ for the
-amount of explicit rank already peeled off by substitutions from the
-cycle\textquotesingle s original variable to $x_i$. The
-persistent rank graph contains a binding path from the original variable
-to $x_i$ of weight $h_i$.
+The OCaml worklist processes batches. The shifted-flank test
+in \texttt{test\_row\_rank\_cycle.ml} uses
+$[2]\langle a\rangle\preceq\langle b\rangle[2,2]$ and
+$[2]\langle b\rangle\preceq\langle a\rangle[2]$. Here a retry may
+see equal total lengths but unequal leading lengths. A structural
+comparison can defer even though the rank comparison is available.
 
-If the original signed weight on edge
-$L_i:i\to i+1$ is $c_i$, then after
-the current substitutions the live weight is
-
-\[
-c_i'=c_i+h_{i+1}-h_i.
-\]
-
-This is just substitution algebra: replacing the source by a template
-with $h_i$ explicit axes subtracts $h_i$ from the edge
-weight, while replacing the target by a template with
-$h_{i+1}$ explicit axes adds $h_{i+1}$. The cycle
-sum is invariant:
-
-\[
-\sum_i c_i'=\sum_i c_i=W>0.
-\]
-
-Consequently at least one live edge on the cycle is non-negative at
-every time. If a live edge has weight zero, fair processing records the
-RG-equal-flanks edge. If it has weight $k>0$,
-fair processing records the RG-deficit edge and then binds the source
-variable to a template with $k$ explicit axes. In terms of the
-live weights, this sets that edge\textquotesingle s weight to zero and
-adds the same $k$ to the preceding edge\textquotesingle s weight.
-Thus positive surplus is never destroyed; it is transported backwards
-around the finite cycle. Negative slack on an RI-cap edge is finite, so
-repeated transport into that edge eventually exhausts the slack and
-turns the edge into a zero or positive live edge, which is then
-recorded. This is the negative-edge discharge case: a hidden fact
-$\rank(x)\ge\rank(y)-s$ becomes recorded once
-operand-side substitution has inserted at least $s$ axes.
-
-Because the cycle is finite and the run is fair, some full circulation
-occurs: for each lineage edge on the positive signed cycle, choose a
-time after the previous chosen edge\textquotesingle s target variable
-has advanced to the source variable used by the next chosen edge, and at
-which the edge is processed with non-negative live weight. Such times
-exist by the surplus-transport argument above. At the chosen processing
-of edge $i$, the graph records an edge
-
-\[
-x_i^t \xrightarrow{\,c_i+h_{i+1}^t-h_i^t\,} x_{i+1}^t.
-\]
-
-Between this target $x_{i+1}^t$ and the source chosen for
-the next edge, the persistent binding graph contains a path of weight
-$h_{i+1}^{\mathrm{next}}-h_{i+1}^t$, since bindings only
-move from older variables to descendants and offsets only increase.
-Composing the recorded lineage edges with these binding paths gives a
-directed closed walk in $G$. Its total weight telescopes:
-
-\[
-\begin{aligned}
-&\sum_i \bigl(c_i+h_{i+1}^{\mathrm{edge}\ i}-h_i^{\mathrm{edge}\ i}\bigr)
-  +\sum_i \bigl(h_i^{\mathrm{edge}\ i}-h_i^{\mathrm{edge}\ (i-1)}\bigr)\\
-&\qquad =\sum_i c_i
- = W>0.
-\end{aligned}
-\]
-
-Thus the closed walk contains a positive cycle. The edge that completes
-this walk is guarded by Definition 4.6, so the solver fails at that
-finite stage. This contradicts the assumption that the run was infinite
-without recording a positive cycle. $\square$
-
-Combining Theorem 5.4 with Lemma 5.5 gives total termination of the core
-solving phase on finite inputs: rank-satisfiable inputs terminate by the
-potential argument, and rank-unsatisfiable divergence is converted into
-finite rank-cycle failure by the persistent graph guard. This is a
-termination result for solving, not a completeness result for the later
-policy choices: placement commitments, deferred word-equation closure,
-and leaf closing can still reject satisfiable $\approx$-systems as
-described below.
+\textbf{Remaining obligation.} By Proposition 4.7 the bound excludes
+arbitrarily long guarded growth traces satisfying these hypotheses.
+To conclude termination for all finite inputs one still needs to
+extract such traces from arbitrary divergent runs, accounting for
+equality bindings, changes of representative, stored bounds and
+re-emission. Theorem 5.4 does not depend on this reduction.
 
 \textbf{Definition 5.6 (Solved form).} A final configuration
 \(\langle\varnothing;\sigma_*;B_*\rangle\)
@@ -1251,8 +1206,8 @@ $\Sol(\Phi_0)$ is non-empty. Semantic failure implies
 $\Sol(\Phi_0)$ is empty. Policy failure implies only that the
 policy-strengthened problem is empty. On satisfiable,
 placement-undiscriminated inputs, every fair run terminates and
-succeeds. On rank-unsatisfiable inputs, the Detection Lemma converts the
-only possible divergence mode into finite rank-cycle failure.
+succeeds. For rank-unsatisfiable inputs the growth bound in
+Lemma 5.5 is conditional on the trace hypotheses stated there.
 
 \textbf{Theorem 5.9 (Representation and most generality,
 policy-qualified).} Let a fair run on finite $\Phi_0$ terminate in
@@ -1860,7 +1815,7 @@ following places:
   upward closing supplies the empty middle.
 \item
   \texttt{solve\_row\_ineq} records a persistent rank graph with
-  non-negative edges for RG-bind, RG-equal-flanks, and RG-deficit. It
+  non-negative edges for RG-bind, RG-equal-flanks, RG-deficit and RG-anchor. It
   deliberately records no edge for the RI-cap surplus case.
 \item
   Closed-closed row-subtyping compares the
@@ -1907,9 +1862,9 @@ Proved in this report:
 \item
   soundness and exactness of the rank graph for recorded facts;
 \item
-  termination for finite inputs under the persistent rank-cycle guard;
+  termination for finite rank-satisfiable inputs;
 \item
-  the Detection Lemma for rank-unsatisfiable divergent runs;
+  the growth bound for anchored traces of Lemma 5.5;
 \item
   satisfiability and greatestness of the residual solved store;
 \item
@@ -1925,6 +1880,8 @@ Open or deliberately incomplete:
 
 \begin{itemize}
 \tightlist
+\item
+  reduction of arbitrary divergent runs to the anchored traces of Lemma 5.5;
 \item
   the syntactic marker-provenance invariant is plausible and
   implementation checkable, but the broader surface-discharge claim is
