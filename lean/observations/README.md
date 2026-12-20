@@ -153,3 +153,21 @@ at the same site. The sample shuffle puts the write first. A different valid
 shuffle lets a reader in the other group observe the initial contents, and
 the checker rejects that program. Giving the reader its own initialized
 cell passes, as does having both groups read a shared initial cell.
+
+## Executing the checked program
+
+[Interpreter.lean](Observations/Interpreter.lean) discharges the existence
+assumption of `values`. The interpreter folds over accesses, updating memory,
+loading the current contents and recording one value per occurrence for
+later operand lookup. It has no access to the reference's intended writers,
+fence scopes or the inferred order.
+
+`execute_correct` proves that for every certified program, every visibility
+shuffle, every initial memory and every fixed family of deterministic store
+computations, the interpreter agrees with the reference on **every event
+value** and the **final memory** of each reported cell. In particular, the
+arbitrary default used for unexecuted operands is never needed. The proof
+uses `dataflow` to put every operand before its consumer. In the two-lane
+copy example the first lane adds one load to itself and the second reads
+the result after a fence. Reordering an unrelated load still gives `x + x`
+for every natural input `x`.
