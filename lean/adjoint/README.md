@@ -46,3 +46,14 @@ actual max gates, `Windows.max_gate_lower_bound` proves the 4-cell lower bound
 for one fixed layout over all inputs. Two inputs suffice to distinguish every
 pair of events. A winner index decoded on read, a packed bit encoding or
 recomputation uses a different model.
+
+## What selection preserves
+
+[Backward.lean](Adjoint/Backward.lean) connects these results.
+`selected_pullbacks` proves that materializing a function of the supplied key
+and reading it at the chosen addresses leaves both pullbacks unchanged.
+The executable examples run selection through the backward assignment. With
+the same windows and cotangents, an output-only weight uses two cells and
+gives [14,47,33], while the max gate uses four and gives [7,11,0]. These are
+logical capacities. The reference store models the contents of each cell by a
+list search. It makes no claim about a particular allocation or a speedup.
