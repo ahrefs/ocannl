@@ -119,6 +119,54 @@ let () =
     | Error msg -> String.equal msg "Infinite number of axes by rank cycle among row variables"
     | Ok () -> false)
 
+(* gh-ocannl-2985: [2].a = b.[2;2] and [2].b = a.[2;2] need both a and b to be longer than the
+   other. The shifted equality left after each binding still equates the ranks of the two open
+   tails. Exercise both orientations of the surplus and both an immediate and an incremental second
+   equality. *)
+let () =
+  let open Verdict.Claims in
+  let schedules = [ (false, false); (true, false); (false, true); (true, true) ] in
+  let probe ~slack (mirror, split) =
+    Bounded_run.run "shifted equalities" (fun () ->
+        let fresh () = Row.get_row_for_var Row.empty_provenance (Row.get_row_var ()) in
+        let a = fresh () and b = fresh () in
+        let x = [ dim 2 ] and xx = [ dim 2; dim 2 ] in
+        let eq r1 r2 = Row.Row_eq { r1; r2; origin } in
+        let lead (r : Row.t) axes =
+          if mirror then { r with dims = axes } else { r with beg_dims = axes }
+        in
+        let trail (r : Row.t) axes =
+          if mirror then { r with beg_dims = axes } else { r with dims = axes }
+        in
+        let first = eq (lead a x) (trail b xx) in
+        let second = if slack then eq (lead b xx) (trail a x) else eq (lead b x) (trail a xx) in
+        let step = Row.solve_inequalities ~stage:Stage1 in
+        let run () =
+          let pending, env =
+            if split then
+              let pending, env = step [ first ] Row.empty_env in
+              step (second :: pending) env
+            else step [ first; second ] Row.empty_env
+          in
+          if not slack then pending
+          else
+            let pin (r : Row.t) dims = eq r { r with bcast = Broadcastable; dims } in
+            fst (step (pin a x :: pin b [] :: pending) env)
+        in
+        match Row.with_unbounded_rank_search run with
+        | left -> Ok left
+        | exception Row.Shape_error (msg, _) -> Error msg)
+  in
+  let witnesses = List.map schedules ~f:(probe ~slack:true) in
+  p_all "shifted equalities accept the explicit a=[2], b=[] witness" witnesses ~f:Result.is_ok;
+  p_empty "the witness discharges the shifted equations" ~over:schedules
+    (List.concat_map witnesses ~f:(function Ok pending -> pending | Error _ -> []));
+  p_all "opposite strict rank demands in shifted equalities are rejected" schedules
+    ~f:(fun schedule ->
+      match probe ~slack:false schedule with
+      | Error msg -> String.equal msg "Infinite number of axes by rank cycle among row variables"
+      | Ok _ -> false)
+
 (* gh-ocannl-1891: a rank potential answers the rank-cycle check, without a search unless the edge
    breaks it. On random constraint sets it must reach the verdicts of the walk it replaced, which
    [with_unbounded_rank_search] also compares edge by edge. Each solve mints its own row variables:

@@ -203,6 +203,9 @@ let () =
    tail's axes are the statistic's; the flanks are the rest of the spatial row. *)
 let () =
   Verdict.case "refuted GLB" @@ fun () ->
+  (* Check both graph queries against the walk. The pending crossing equates ranks but cannot
+     justify copying the spatial axes into the statistic (gh-ocannl-2985). *)
+  Row.with_unbounded_rank_search @@ fun () ->
   let d, _ =
     draw_of (fun () ->
         let st = TDSL.uniform () () in

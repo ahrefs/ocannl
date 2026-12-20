@@ -4,6 +4,9 @@ two-variable rank cycle via leading flank: Shape_error: Infinite number of axes 
 mixed-sign rank cycle via cap discharge: Shape_error: Infinite number of axes by rank cycle among row variables
 one spare leading axis admits the shifted pair: true
 a shifted rank cycle is detected: true
+shifted equalities accept the explicit a=[2], b=[] witness: true
+the witness discharges the shifted equations: true
+opposite strict rank demands in shifted equalities are rejected: true
 on random constraint sets, the rank potentials reach the walk's verdicts: true
 some random set closes a rank cycle: true
 some random set solves: true
