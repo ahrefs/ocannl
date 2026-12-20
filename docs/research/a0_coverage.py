@@ -4,11 +4,12 @@ python3 -B docs/research/a0_coverage.py
 See a0-coverage.md for the translation boundary and certificate meanings.
 """
 
+from argparse import ArgumentParser
 from dataclasses import dataclass
 from math import inf
 
 from a0_bounded import Atom, Constraint, Row, Slot, TOP, greatest, lower
-from a0_small_model import width
+from a0_small_model import rank_bound, width
 
 
 @dataclass(frozen=True)
@@ -174,16 +175,11 @@ def replay(store, rows, dims):
     return True
 
 
-def attempt(store, ranks, changes=None):
-    """Test one joint rank/split choice. Failure only rejects this choice."""
-    changes = changes or {}
-    assert changes.keys() <= holes(store)
+def attempt(store, ranks):
+    """Test the supplied ranks with leading markers. Failure only rejects this choice."""
     rows = {}
     for x in holes(store):
-        n, split = changes.get(x, (ranks[x], 0))
-        axes = tuple(Slot(x, j) for j in range(n))
-        assert 0 <= split <= n
-        rows[x] = Row(axes[:split], None, axes[split:])
+        rows[x] = word(*(Slot(x, j) for j in range(ranks[x])))
     edges = lower(store, rows)
     if edges is None:
         return False
@@ -194,8 +190,8 @@ def attempt(store, ranks, changes=None):
     return True
 
 
-def suffix_conflict(store, lo, hi):
-    """A sufficient rejection test independent of marker choices.
+def suffix_conflict(store, lo, hi, *, leading_only=False):
+    """A sufficient rejection test for all markers or just leading ones.
 
     k counts backwards. If both terms necessarily have a k-th axis
     from the end, it aligns under equality, zero gap, or an operand
@@ -217,7 +213,7 @@ def suffix_conflict(store, lo, hi):
     for c in store:
         x, y = c.result, c.operand
         n = width(y) + lo[y.hole]
-        if not c.equal and n != width(x) + hi[x.hole]:
+        if not c.equal and n != width(x) + hi[x.hole] and not (leading_only and not y.left):
             n = len(y.right)
         for k in range(1, n + 1):
             a, b = axis(x, k), axis(y, k)
@@ -317,6 +313,75 @@ def certificate(batch, layers, full, insert=None):
     return rows, dims
 
 
+def rank_parts(store):
+    """Weak components of the open-hole graph. Scalar names can cross parts."""
+    adjacency = {x: set() for x in holes(store)}
+    for x, y, _ in arcs(store):
+        if x is not None and y is not None:
+            adjacency[x].add(y)
+            adjacency[y].add(x)
+    parts, owner = [], {}
+    for x in sorted(adjacency):
+        if x in owner:
+            continue
+        part, todo = [], [x]
+        parts.append(part)
+        while todo:
+            v = todo.pop()
+            if v not in owner:
+                owner[v] = part
+                todo.extend(adjacency[v])
+    for c in store:
+        k = c.result.hole if c.result.hole is not None else c.operand.hole
+        if k is not None:
+            owner[k].append(c)
+    return parts
+
+
+def star(part):
+    """Check Bridges.Star on the occurring names of one part."""
+    center, offsets = None, {}
+    for c in part:
+        x, y = c.result.hole, c.operand.hole
+        if x is None or y is None or x == y:
+            continue
+        if c.equal or (center is not None and center != x):
+            return False
+        center = x
+        offset = width(c.result) - width(c.operand)
+        if offsets.setdefault(y, offset) != offset:
+            return False
+    return center is None or set(offsets) | {center} == holes(part)
+
+
+def forest(part):
+    from a0_forest import OutsideForest, classify
+    try:
+        classify(part)
+        return True
+    except OutsideForest:
+        return False
+
+
+def coverage(include_forest):
+    print("mode depth constraints holes finite exact parts sync star" +
+          (" forest" if include_forest else ""))
+    for full in (False, True):
+        for layers in (1, 2, 4, 8):
+            store = attention((2, 3), layers, full)
+            lo, hi = bounds(store)
+            names = holes(store)
+            parts = rank_parts(store)
+            assert set().union(*(holes(p) for p in parts)) == names
+            counts = [sum(hi[x] < inf for x in names), sum(lo[x] == hi[x] for x in names)]
+            covered = [sum(rank_bound(p) is not None for p in parts), sum(map(star, parts))]
+            if include_forest:
+                covered.append(sum(map(forest, parts)))
+                assert forest(store) == (covered[-1] == len(parts))
+            print("full" if full else "raw", layers, len(store), len(names),
+                  *counts, len(parts), *covered)
+
+
 def check():
     for full in (False, True):
         for batch in ((3,), (2, 3), (2, 5, 3)):
@@ -324,6 +389,7 @@ def check():
                 store = attention(batch, layers, full)
                 lo, hi = bounds(store)
                 assert not suffix_conflict(store, lo, hi)
+                assert not suffix_conflict(store, lo, hi, leading_only=True)
                 assert attempt(store, lo)
                 rows, dims = certificate(batch, layers, full)
                 assert rows.keys() == holes(store)
@@ -336,9 +402,6 @@ def check():
                 assert bounds(bad) == (lo, hi)
                 assert suffix_conflict(bad, lo, hi)
                 assert not attempt(bad, lo)
-                if layers == 1 and batch == (2, 3):
-                    finite = sum(hi[x] < inf for x in holes(store))
-                    print("full" if full else "raw", len(store), len(holes(store)), finite)
     print("24 successful least-rank and reference replays, 24 incompatible value sequences")
 
     for source in ((7, 3), (2, 5, 3)):
@@ -347,6 +410,7 @@ def check():
             lo, hi = bounds(store)
             assert not attempt(store, lo)
             assert suffix_conflict(store, lo, hi) == (not full)
+            assert suffix_conflict(store, lo, hi, leading_only=True)
             if full:
                 rows, dims = certificate((2, 3), 1, True, insert=source[-2])
                 assert replay(store, rows, dims)
@@ -363,4 +427,8 @@ def check():
 if __name__ == "__main__":
     if not __debug__:
         raise SystemExit("the coverage controls need Python assertions enabled")
+    cli = ArgumentParser(description=__doc__)
+    cli.add_argument("--forest", action="store_true", help="also run a0_forest.classify")
+    args = cli.parse_args()
     check()
+    coverage(args.forest)

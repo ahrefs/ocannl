@@ -124,6 +124,12 @@ refute the store. Absence of a conflict proves nothing. The script checks
 the wrong sequence length at every depth and batch shape too, always
 obtaining the same rank bounds as the corresponding positive graph.
 
+If all markers are leading, every operand with empty leading flank aligns
+along its whole suffix. Running the stronger check rejects both expanded
+examples at **all ranks** under that restriction. In the normalized graph
+at least one nonleading marker is therefore necessary. An increase in the
+available rank alone cannot explain the change.
+
 ## Recovering a witness from a closing
 
 For a generated store and a table of concrete tensor rows, `recover`
@@ -143,3 +149,58 @@ assignment works. Finally replay against the original comparisons. The
 script checks that this procedure recovers the concrete slot witnesses of
 both the conventional and expanded solutions. It rejects a changed query
 width and each independently reset marker in the expanded graphs.
+
+## How far rank certificates reach
+
+For a comparison of a result x with an operand y, let w count explicit
+axes. Draw an arc from the result hole to the operand hole of cost
+w(x) − w(y). An equation adds the reverse arc with opposite cost. Use
+vertex 0 for absent holes and add a zero-cost arc from each hole to 0.
+Each arc bounds the destination rank by the source rank plus cost. Hence
+distances from 0 give upper bounds where finite. Negated distances to 0
+give simultaneous least ranks by the triangle inequality. A negative
+cycle refutes rank feasibility.
+
+The table uses x with batch [2,3]. The finite and exact columns count
+holes with a finite upper bound and with coincident bounds respectively.
+The last four columns count **parts**, the weak components of comparisons
+between open holes. A part includes every comparison touching those holes.
+Purely closed comparisons have no part. Scalar names can link multiple
+parts, so successful per-part solutions would still need to agree on those
+names.
+
+| Variant | Depth | Comparisons | Holes | Finite | Exact | Parts | Sync | Star | Forest |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Raw | 1 | 47 | 33 | 9 | 6 | 13 | 9 | 9 | 13 |
+| Raw | 2 | 94 | 66 | 18 | 12 | 19 | 14 | 15 | 17 |
+| Raw | 4 | 188 | 132 | 36 | 24 | 31 | 24 | 27 | 29 |
+| Raw | 8 | 376 | 264 | 72 | 48 | 55 | 44 | 51 | 53 |
+| Full | 1 | 83 | 58 | 25 | 21 | 13 | 9 | 7 | 12 |
+| Full | 2 | 166 | 116 | 50 | 42 | 19 | 14 | 11 | 17 |
+| Full | 4 | 332 | 232 | 100 | 84 | 31 | 24 | 19 | 29 |
+| Full | 8 | 664 | 464 | 200 | 168 | 55 | 44 | 35 | 53 |
+
+* **Sync** uses [the synchronized path criterion](a0_small_model.py).
+  For example, the output projection must cover the context batch.
+  In a single block no path bounds the projection batch in terms of the
+  context batch. The pair falls outside this test.
+* **Star** counts parts where every comparison of distinct holes has
+  the same result hole, is directional and uses a consistent width
+  difference per operand hole. This is the star criterion on the
+  occurring names. Choose F at least one and at least every explicit
+  width, center bias F and leaf bias F + w(x) − w(y). Singleton parts
+  qualify vacuously.
+* **Forest** uses the optional companion module `a0_forest`. Put it on
+  the Python path and add `--forest` to reproduce this column. It tests
+  the structure with `classify`, including a separate whole-store check.
+  One raw block qualifies. In a full block, subtraction consumes both
+  the scaled scores and their maximum. Their batch words coincide via
+  reduction, but two different operand holes connect the same groups.
+  Stacking raw blocks also leaves the fragment. The next residual uses
+  the preceding residual both directly and through the attention branch.
+
+These are overlapping sufficient criteria. They measure applicability,
+without enumerating the resulting bounds or timing a solver. Even though
+the forest test covers 53 of 55 parts at depth eight, it misses the
+components containing the shared batch and input rows. A complete
+decision for those graphs with unrestricted markers needs more work.
