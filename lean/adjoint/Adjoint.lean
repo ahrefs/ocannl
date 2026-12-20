@@ -4,3 +4,4 @@ import Adjoint.MaxGate
 import Adjoint.Backward
 import Adjoint.Tropical
 import Adjoint.TropicalLayout
+import Adjoint.TropicalAxes

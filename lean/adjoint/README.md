@@ -140,3 +140,28 @@ when the gate is shared. This does not license switching to the existing
 which changes the placement of the sums as well. The model takes valid
 active occurrences as input, excludes sentinel scores and leaves physical
 allocation, parallel writes and scheduling open.
+
+## When can the column axis disappear?
+
+[TropicalAxes.lean](Adjoint/TropicalAxes.lean) takes the matrix examples
+above to arbitrary lists of rows i, columns j and taps k. A product
+occurrence reads (i,k) on the left and (j,label(k)) on the right, and
+writes (i,j). The label function may identify some or all taps.
+
+`symbolic_iff` derives a key without constructing the implication matrix.
+
+* With one distinct tap, every occurrence wins. A single cell suffices
+  when the product is nonempty.
+* With multiple distinct taps, the key always includes (i,k). Lowering
+  that one left score makes it lose to a rival while every other selected
+  left address still wins.
+* Include j exactly when the right label varies across taps. Lowering
+  the selected right score then makes a different label win, leaving all
+  other columns unaffected. A constant label cancels from each comparison.
+
+`safe_iff` certifies any bounded layout by collision agreement on this key.
+For a layout faithfully indexing the left operand, `leftLayout` gives a
+test independent of the product size. Accept if the row list is empty, the
+column list has at most one distinct entry, or all taps have the same right
+label. This requires only linear scans of the columns and taps with
+constant-time labels and equality. No score data or output loop is needed.
