@@ -98,6 +98,11 @@ def instrument(file, directory, steps):
     marker = "let rank_edge_refuted v w k ="
     require(text.count(marker) == 1, "rank guard moved")
     hook = WATCH.replace("PROBE_NAME", PROBE).replace("PROBE_LENGTH", str(steps))
+    # Newer builds distinguish a pending crossing from an aligned edge
+    # when guessing a closing. Preserve that argument in the wrapper.
+    if "let add_rank_edge ?(source = Aligned)" in text:
+        hook = hook.replace('fun ?(kind = "other")', 'fun ?(kind = "other") ?source')
+        hook = hook.replace('match add_rank_edge ~rows', 'match add_rank_edge ?source ~rows')
     hook = hook.replace("TRACE_DIR", json.dumps(str(directory)))
     file.write_text(text.replace(marker, hook + marker))
 

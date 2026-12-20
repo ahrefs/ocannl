@@ -90,7 +90,8 @@ run the following commands.
 ```sh
 (cd lean/shape && lake build Shape.Production)
 python3 docs/research/a0_trace.py --rev 066d80828 --steps 20
-python3 docs/research/a0_trace.py --rev bb14b2599 --steps 20
+python3 docs/research/a0_trace.py --rev bb14b2599 --steps 3
+python3 docs/research/a0_trace.py --rev 797b04abb --steps 20
 ```
 
 Use a trusted Git revision available locally. [The observer](a0_trace.py) builds a temporary
@@ -134,6 +135,17 @@ crossed-template fixture attempted 590 edges. All 150 request pairs
 now had binding paths. The cycle fixture attempted 9,460 edges with
 131 refusals and 604 decreases. Of its 2,275 request pairs, 494 still
 lacked a path. The revised cycle fixture includes new regression cases.
+
+At `797b04abb` the same checks again matched all 10,050 attempts, the
+same counts of decreases, refusals and missing paths, and the fifth-edge
+refusal. This revision separates a rank fact for cycle checking from
+permission to guess a closing. Pending shifted equalities constrain
+committed bindings. A speculative query for choosing a closing follows
+only aligned edges. Including both in that query at `bb14b2599` made
+[a statistic](../../test/operations/self_contraction_occurs.ml) take
+the entire spatial shape [3,4,5] instead of [5]. The insertion observer
+passes the edge source through to production. The speculative query
+is compared separately against a reference walk in the OCaml tests.
 
 ## Remaining work
 
