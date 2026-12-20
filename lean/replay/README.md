@@ -168,3 +168,27 @@ rewind. The theorem compares application verdicts and recovered observations
 only. The Lean control with no shared capture accepts the third call too.
 The proofs assume exact equality solving at each step, so they do not predict
 the phase of failures deferred by the staged OCaml solver.
+
+## How many concrete pins reveal a missing equality?
+
+[Distinguish.lean](Replay/Distinguish.lean) compares **arbitrary** finite
+equality summaries. For each residual equation in one summary, try fixing
+its two sides at unequal sizes in the other. Repeat in the reverse direction.
+The sizes to test are finite. Include the literals of the equation and the
+system under test, zero, and two fresh sizes larger than all these. To shrink
+a countermodel, keep the constants, send one unmentioned size to the first
+fresh size and send the other unmentioned sizes to the second. This preserves
+every satisfied equality and can keep the selected pair distinct.
+
+`same_iff` proves that this executable test decides equality of visible
+solution sets. `contexts` equates passing it with agreement under **every**
+additional system of caller equalities. On failure, `distinguish` proves
+there is a separating pair of pins from those finite samples using only
+visible ports or constants. A single pin on a variable is insufficient in
+general. If the original ties an open parameter to an open result and the
+replacement forgets that tie, every individual size still works on either
+port. Pinning the parameter at 2 and the result at 3 exposes the loss.
+
+This is a bound on the size of a diagnostic in the equality model. Which
+boundary ports can be pinned by a particular OCaml program is a separate
+question.
