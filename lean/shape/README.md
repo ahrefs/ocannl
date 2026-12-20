@@ -68,6 +68,30 @@ content. To distinguish splits, insert either 2 or 3 at the earlier marker.
 A longer prefix would have to prescribe both values at the same position.
 This works even when the row contains repeated dimensions.
 
-Which of these probes a surface program can declare or observe remains open.
-Singleton broadcasting on explicit axes and basis variables are outside this
-model.
+## Which placements can composition distinguish?
+
+[Surface.lean](Shape/Surface.lean) gives the left tensor of a composition
+a literal input row of positive default-basis dimensions. The right tensor
+supplies the operand output row. Its explicit axes may be ordinary dimensions
+or the broadcast top `1_(bcast_if_1)`. This models the inner inequality of
+`Compose` in [shape.ml](../../tensor/shape.ml) and the closed-row and
+ground-dimension cases of `solve_row_ineq` and `solve_dim_ineq` in
+[row.ml](../../tensor/row.ml). Assume all unrelated constraints have been
+discharged. The observation is the shape verdict before projection inference.
+`accepts_exact` relates this to `Placement.accepts` for exact axes.
+
+* `observable_iff` identifies the entire observation with two rows, the flat
+  pattern and its expansion by one inserted top. `shift_iff` shows that moving
+  the marker across a block is invisible exactly when **every** axis in that
+  block is a broadcast top. In particular, a singleton of basis `default`
+  distinguishes the two placements.
+* `eight_probes` decides agreement at *all* ranks with at most eight literal
+  consumers. For each operand, take the two patterns above. Replace all tops
+  by 2 in one copy and 3 in another. Both copies pass for the original operand.
+  If the second operand requires an exact dimension at a wildcard, at least
+  one copy fails. Mutual acceptance recovers both patterns. These consumers
+  require no special basis annotations or choice of a result marker.
+
+The statements concern mathematical widths, independent of allocation and
+machine limits. Other bases, symbolic dimensions and open consumers remain
+outside this model.
