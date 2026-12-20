@@ -12,7 +12,10 @@ together. This gives a finite-state decision procedure and a rank bound
 even when the original rank differences are unbounded. The argument
 below is on paper. The Python program is independently executable.
 Neither the automaton construction nor its implementation is verified
-in Lean.
+in Lean. A pumping proof for a directed tree with a common length
+offset on each parent-child pair has different hypotheses. The program
+below also handles mixed edge orientations, groups of synchronized
+holes and parallel comparisons with unequal offsets.
 
 ## A decision beyond the rank-path test
 
@@ -35,7 +38,7 @@ Each use alone admits unlimited skew, taking k = 1 and increasing n.
 Together they have no solution at **any** ranks because k is positive.
 Both rank arcs go from x to y. The [earlier path test](a0_small_model.py)
 returns `None` for all three problems. The new check returns concrete
-witnesses for the two positive cases and exhausts 306 states in the
+witnesses for the two positive cases and exhausts 172 states in the
 joint case. Even the two gap lengths differ. The common clock schedule
 below handles both comparisons.
 
@@ -200,6 +203,66 @@ No prior edge sees the inserted ticks. Repeat for each tree. This
 is where acyclicity matters. The argument is related to [acyclic
 intersection of rational relations](a0-related-work.md), specialized
 here to a concrete queue bound and a shared schedule for parallel uses.
+
+## Reducing the search
+
+The implementation makes several existence-preserving choices. They
+affect state counts and which solution is returned.
+
+1. Check closed terms with `lower`. For a comparison whose result is a
+   bare hole, record the necessary upper requirements from both explicit
+   operand flanks. Use offsets from the left for the prefix and negative
+   offsets from the right for the suffix. Equality gives both directions
+   and also works when the operand is the bare hole. Every real solution
+   supplies these positions. Treating offsets that might later coincide
+   as separate variables only weakens this test. Propagate constraints
+   with `greatest`. A conflict rules out the store. An exact scalar
+   propagated backwards from an exact requirement is forced. A remaining
+   top in this relaxation leaves the scalar free during enumeration.
+2. Reverse every term, swapping flanks, if this puts more explicit axes
+   first. Reversal commutes with splicing and turns an inserted interval
+   into its reflection. Reverse the returned rows again. A row that
+   never occurs as a directional operand can emit its delimiter first
+   since only its flat word is inspected.
+3. Once scalar values are fixed, solve disconnected row components
+   separately. Cache each verdict or witness by the component's scalar
+   values. Reapply alphabet reduction locally, fixing the assigned
+   scalars that occur there. A scalar appearing in multiple pieces still
+   gets **one** value. Within a tick, enumerate adjacent tracks first
+   and check a comparison as soon as both events are known. Failure at
+   this point excludes every completion of that partial tick.
+
+### Generated attention example
+
+With the [attention generator](a0-coverage.md) available, run the
+following optional check from the repository root.
+
+```sh
+cd docs/research
+python3 -B - <<'PY'
+from a0_coverage import attention, replay
+from a0_forest import solve
+
+for source in (None, (2, 4), (7, 3)):
+    store = attention((2, 3), 1, False, source)
+    stats = {}
+    answer = solve(store, stats=stats)
+    assert (answer is not None) == (source is None)
+    if answer is not None:
+        assert replay(store, *answer)
+    print(source, stats)
+PY
+```
+
+The raw one-block store has 47 constraints and 33 holes. The forest
+test finds 23 groups, the largest with seven holes, and ten bridges.
+At the expected input the solver visits 48,541 states across the
+independent pieces and one scalar assignment. The changed last axis
+(2, 4) fails the scalar precheck. The changed first axis (7, 3) needs
+111,577 states for the refutation. These are counts for this traversal,
+including cached reuse. The full one-block graph and a stack of eight
+raw blocks fail the structural test. These results concern the generated
+store and say nothing about which assignment the OCaml compiler picks.
 
 ## Cost and limits
 

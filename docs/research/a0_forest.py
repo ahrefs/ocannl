@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 from itertools import product
 
-from a0_bounded import Atom, Constraint, Row, TOP, lower
+from a0_bounded import Atom, Constraint, Row, Slot, TOP, greatest, lower
 from a0_small_model import rank_bound, width
 
 
@@ -131,7 +131,7 @@ def classify(store):
 
 
 # Only ground dimensions occur in the queues. TOP is a real letter.
-MARK, END = object(), object()
+MARK, END, IDLE = object(), object(), object()
 BEFORE, AFTER, DONE = range(3)
 
 
@@ -210,10 +210,73 @@ def _witness(names, state, parent):
     return holes
 
 
-def _search(plan, store, alphabet, stats):
-    """Breadth-first exploration of the product, with a predecessor tree."""
+def _stages(names, comparisons, store):
+    """Sample adjacent tracks first, checking an edge as soon as possible."""
+    adjacent = {x: set() for x in names}
+    for j in comparisons:
+        x, y = store[j].result.hole, store[j].operand.hole
+        if x in adjacent and y in adjacent:
+            adjacent[x].add(y)
+            adjacent[y].add(x)
+    todo = deque(names[:1])
+    stages = {}
+    while todo:
+        x = todo.popleft()
+        if x not in stages:
+            stages[x] = []
+            todo.extend(sorted(adjacent[x] - stages.keys()))
+    index = {x: k for k, x in enumerate(stages)}
+    for j in comparisons:
+        c = store[j]
+        last = max((c.result.hole, c.operand.hole), key=lambda x: index.get(x, -1))
+        stages[last].append(j)
+    return tuple(stages.items())
+
+
+def _ticks(stages, phase, queues, store, limits, alphabet, marked):
+    """Generate one clock tick, pruning impossible partial tuples early."""
+    stack = [(0, {}, phase, queues)]
+    while stack:
+        i, tick, after, residuals = stack.pop()
+        if i == len(stages):
+            yield tick, (tuple(after.values()), residuals)
+            continue
+        x, checks = stages[i]
+        special = MARK if phase[x] == BEFORE else END
+        if phase[x] == DONE:
+            events = (IDLE,)
+        elif phase[x] == BEFORE and x not in marked:
+            events = (MARK,)
+        else:
+            events = alphabet + (special,)
+        for event in events:
+            current, updated = tick, after
+            if event is not IDLE:
+                current = {**tick, x: event}
+                if event is special:
+                    updated = {**after, x: phase[x] + 1}
+            finished = {None} | {n for n in updated if updated[n] == DONE}
+            options = []
+            for j in checks:
+                steps = tuple(_advance(store[j], limits[j], residuals[j], current, finished))
+                if not steps:
+                    break
+                options.append(steps)
+            else:
+                for changes in product(*options):
+                    pending = list(residuals)
+                    for j, pair in zip(checks, changes):
+                        pending[j] = pair
+                    stack.append((i + 1, current, updated, tuple(pending)))
+
+
+def _search(plan, store, stats):
+    """Breadth-first exploration of one connected piece, with a predecessor tree."""
     names = tuple(x for g in plan.groups for x in g)
     group = {x: i for i, g in enumerate(plan.groups) for x in g}
+    marked = {c.operand.hole for c in store if not c.equal}
+    alphabet = tuple(dict.fromkeys([TOP] + [d for c in store for t in (c.result, c.operand)
+                                           for d in t.left + t.right]))
     affected = [[] for _ in plan.groups]
     limits = []
     for j, c in enumerate(store):
@@ -223,6 +286,7 @@ def _search(plan, store, alphabet, stats):
             affected[i].append(j)
         skew = plan.skew[group[x]] if None not in (x, y) and x != y and len(clocks) == 1 else 0
         limits.append(max(width(c.result), width(c.operand)) + skew + 2)
+    stages = [_stages(g, affected[i], store) for i, g in enumerate(plan.groups)]
 
     queue = deque()
     parent = {}
@@ -238,51 +302,105 @@ def _search(plan, store, alphabet, stats):
         if all(p == DONE for p in phases):
             return _witness(names, state, parent)
         for i, g in enumerate(plan.groups):
-            live = [x for x in g if phase[x] != DONE]
-            if not live:
+            if all(phase[x] == DONE for x in g):
                 continue
-            choices = [((MARK if phase[x] == BEFORE else END),) + alphabet for x in live]
-            for events in product(*choices):
-                tick = dict(zip(live, events))
-                after = phase.copy()
-                for x, event in tick.items():
-                    if event is MARK or event is END:
-                        after[x] += 1
-                finished = {None} | {x for x in names if after[x] == DONE}
-                options = []
-                for j in affected[i]:
-                    steps = tuple(_advance(store[j], limits[j], residuals[j], tick, finished))
-                    if not steps:
-                        break
-                    options.append(steps)
-                else:
-                    for updates in product(*options):
-                        pending = list(residuals)
-                        for j, pair in zip(affected[i], updates):
-                            pending[j] = pair
-                        nxt = tuple(after.values()), tuple(pending)
-                        if nxt not in parent:
-                            parent[nxt] = state, tick
-                            queue.append(nxt)
+            for tick, nxt in _ticks(stages[i], phase, residuals, store, limits, alphabet, marked):
+                if nxt not in parent:
+                    parent[nxt] = state, tick
+                    queue.append(nxt)
     return None
+
+
+def _pieces(store):
+    """Connected row components become independent once scalars are fixed."""
+    graph = {}
+    closed = []
+    for c in store:
+        names = {c.result.hole, c.operand.hole} - {None}
+        if not names:
+            closed.append(c)
+        for x in names:
+            graph.setdefault(x, set()).update(names - {x})
+    groups = _components(graph)
+    owner = {x: i for i, g in enumerate(groups) for x in g}
+    pieces = [[] for _ in groups]
+    for c in store:
+        x = c.result.hole if c.result.hole is not None else c.operand.hole
+        if x is not None:
+            pieces[owner[x]].append(c)
+    parts = []
+    for piece in sorted(pieces, key=len):
+        scalars = sorted({d for c in piece for t in (c.result, c.operand)
+                          for d in t.left + t.right if isinstance(d, str)})
+        parts.append((classify(piece), piece, scalars, {}))
+    return closed, parts
+
+
+def _reverse(t):
+    return Row(t.right[::-1], t.hole, t.left[::-1])
+
+
+def _requirements(closed_edges, store):
+    """Necessary scalar constraints from fixed ranks and exposed flanks."""
+    edges = list(closed_edges)
+
+    def observe(t, u, equal):
+        # A bare result supplies each explicit flank of the operand.
+        # Keep the two offsets distinct even if a later rank aliases them.
+        if t.hole is None or width(t):
+            return
+        for flank, offset in ((u.left, 0), (u.right, -len(u.right))):
+            for i, d in enumerate(flank, offset):
+                slot = Slot(t.hole, i)
+                edges.append((slot, d))
+                if equal:
+                    edges.append((d, slot))
+
+    for c in store:
+        observe(c.result, c.operand, c.equal)
+        if c.equal:
+            observe(c.operand, c.result, True)
+    return greatest(edges)
 
 
 def solve(store, *, stats=None):
     """Return (closed hole rows, scalar assignment), None, or raise OutsideForest."""
     store = tuple(dict.fromkeys(store))
-    plan = classify(store)
+    classify(store)
     if stats is None:
         stats = {}
     stats.update(visited=0, assignments=0)
-    axes = [d for c in store for t in (c.result, c.operand) for d in t.left + t.right]
-    scalars = sorted({d for d in axes if isinstance(d, str)})
+    terms = [t for c in store for t in (c.result, c.operand)]
+    reverse = sum(len(t.right) - len(t.left) for t in terms) > 0
+    search = [Constraint(_reverse(c.result), _reverse(c.operand), c.equal)
+              for c in store] if reverse else store
+    closed, pieces = _pieces(search)
+    edges = lower(closed, {})
+    requirements = None if edges is None else _requirements(edges, search)
+    if requirements is None:
+        return None
+    fixed = {x: d for x, d in requirements.items() if isinstance(x, str) and d is not TOP}
+    axes = [d for t in terms for d in t.left + t.right]
+    scalars = sorted({d for d in axes if isinstance(d, str)} - fixed.keys())
     alphabet = tuple(dict.fromkeys([TOP] + [d for d in axes if isinstance(d, Atom)]))
     for assignment in product(alphabet, repeat=len(scalars)):
         stats["assignments"] += 1
-        values = dict(zip(scalars, assignment))
-        ground = _ground(store, values)
-        holes = _search(plan, ground, alphabet, stats)
-        if holes is not None:
+        values = {**fixed, **dict(zip(scalars, assignment))}
+        if any(values.get(y, y) is not TOP and values.get(x, x) != values.get(y, y)
+               for x, y in edges):
+            continue
+        holes = {}
+        for plan, piece, visible, cache in pieces:
+            key = tuple(values[x] for x in visible)
+            if key not in cache:
+                cache[key] = _search(plan, _ground(piece, values), stats)
+            answer = cache[key]
+            if answer is None:
+                break
+            holes.update(answer)
+        else:
+            if reverse:
+                holes = {x: _reverse(t) for x, t in holes.items()}
             # Replay the original spelling without the queue semantics.
             edges = lower(store, holes)
             if edges is None or any(values.get(y, y) is not TOP and
@@ -336,6 +454,21 @@ def check():
     assert holes["x"].flat == (b,) * 4 + (a,) * 4
     print("one-way bridge waits across four unmatched axes")
 
+    # Separate pieces agree on one scalar. The flat suffix equations
+    # force d even though its value is free in the initial relaxation.
+    def fix(hole, atom):
+        return Constraint(Row((), hole, ("d",)), Row((), hole, (atom,)), True)
+
+    assert solve([fix("x", a), fix("y", b)]) is None
+    assert solve([fix("x", a), fix("y", a)])[1] == {"d": a}
+    # Prefix and suffix requirements are necessary independently, but
+    # cannot be identified without knowing the rank.
+    separate = [Constraint(x, Row((a,))), Constraint(x, Row(right=(b,)))]
+    assert solve(separate)[0]["x"].flat == (a, b)
+    stats = {}
+    assert solve(separate + [Constraint(x, Row((b,)))], stats=stats) is None
+    assert stats["visited"] == 0
+
     # A genuine component cycle falls outside. Anchoring a result bounds
     # its entire downstream cone and permits a synchronized fallback.
     cycle = [Constraint(x, y), Constraint(x, z), Constraint(y, z)]
@@ -351,4 +484,6 @@ def check():
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("the forest controls need Python assertions enabled")
     check()
