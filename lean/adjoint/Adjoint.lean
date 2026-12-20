@@ -11,3 +11,4 @@ import Adjoint.RoundedReplica
 import Adjoint.IncidenceLayout
 import Adjoint.IncidenceCapacity
 import Adjoint.Margins
+import Adjoint.IncidenceBinary
