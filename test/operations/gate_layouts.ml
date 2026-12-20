@@ -1,6 +1,7 @@
 (* gh-ocannl-2977. Observe the two backward scatters made by [Operation.tropical]. Study direct
-   Boolean layouts for static, unpadded, small integer fixtures. The compiled examples use only
-   sums, maxima and gradients representable exactly in f32. A host control breaks this condition. *)
+   Boolean layouts for finite, static, unpadded fixtures. The integer implication study requires
+   exact sums. The incidence study also exercises rounded sums. All gradient contributions and
+   accumulations are exactly representable in binary32. *)
 
 open Base
 open Ocannl
@@ -132,14 +133,100 @@ let route es x k dy read =
         gb.(e.b) <- gb.(e.b) +. dy.(e.out)));
   (ga, gb)
 
-let check es bits x k dy (ga, gb) =
-  let recompute = wins es x k in
+(* Adjoint.Tropical.Rounded.Incidence. Infer a dense class number from the three projections alone.
+   Intern a whole neighborhood once per output. Together with the selected pair, the neighborhood
+   identifies exactly the same information as the set of rivals. Singleton neighborhoods all yield
+   the same constant gate. *)
+let pair e = (e.a, e.b)
+
+let infer es =
+  let intern table key = Hashtbl.find_or_add table key ~default:(fun () -> Hashtbl.length table) in
+  let groups = Hashtbl.Poly.create () and keys = Hashtbl.Poly.create () in
+  let neighborhood =
+    Map.of_alist_multi (module Int) (List.map es ~f:(fun e -> (e.out, pair e)))
+    |> Map.map ~f:(fun taps ->
+        match List.dedup_and_sort taps ~compare:Poly.compare with
+        | [ _ ] -> None
+        | ps -> Some (intern groups ps))
+  in
+  let slots = Array.create ~len:(List.length es) (-1) in
+  List.iter es ~f:(fun e ->
+      let key = Option.map (Map.find_exn neighborhood e.out) ~f:(fun id -> (id, pair e)) in
+      slots.(e.slot) <- intern keys key);
+  (Hashtbl.length keys, fun e -> slots.(e.slot))
+
+(* Prefer a dense direct address that needs no class lookup when it reaches the inferred lower
+   bound. The checked addresses already lie in the corresponding tensor domains. If no candidate
+   attains the bound, keep the event-to-class map. Its cost is outside the gate cell count. *)
+let choose es cells class_of ~left ~right =
+  let safe address =
+    let assigned = Hashtbl.Poly.create () in
+    List.for_all es ~f:(fun e ->
+        Hashtbl.find_or_add assigned (address e) ~default:(fun () -> class_of e) = class_of e)
+  in
+  let candidates =
+    [
+      ("constant", 1, Fn.const 0);
+      ("left", left, fun e -> e.a);
+      ("right", right, fun e -> e.b);
+      ("product", List.length es, fun e -> e.slot);
+    ]
+  in
+  List.find_map candidates ~f:(fun (name, capacity, address) ->
+      Option.some_if (capacity = cells && safe address) (name, address))
+  |> Option.value ~default:("packed", class_of)
+
+let round a = Int32.float_of_bits (Int32.bits_of_float a)
+
+(* A separate numerical oracle. Mark a single pair by setting its two summands to H+1 with H=2^23. A
+   background of H makes it the sole high pair, while H+2 makes it the sole low pair. The half-way
+   sums 2H+1 and 2H+3 round in opposite directions. Compare every gate signature with the inferred
+   partition, including pairs which never occur at a common output. *)
+let probe_masks es outputs =
+  let probes =
+    List.cartesian_product
+      (List.dedup_and_sort ~compare:Poly.compare (List.map es ~f:pair))
+      [ 8388608.; 8388610. ]
+  in
+  List.map probes ~f:(fun ((a, b), bg) ->
+      let value addr target = if addr = target then 8388609. else bg in
+      let score e = round (value e.a a +. value e.b b) in
+      let maxima = Array.create ~len:outputs Float.neg_infinity in
+      List.iter es ~f:(fun e -> maxima.(e.out) <- Float.max maxima.(e.out) (score e));
+      let mask = Array.create ~len:(List.length es) false in
+      List.iter es ~f:(fun e -> mask.(e.slot) <- Float.equal (score e) maxima.(e.out));
+      mask)
+
+let rounded_probes es outputs slot =
+  let masks = probe_masks es outputs in
+  let signature e = List.map masks ~f:(fun mask -> mask.(e.slot)) in
+  p_all "rounded probes distinguish exactly the inferred classes" (List.cartesian_product es es)
+    ~f:(fun (e, f) ->
+      Bool.equal (slot e = slot f) (List.equal Bool.equal (signature e) (signature f)))
+
+let check ~cells es bits x k dy (ga, gb) =
+  let recompute = wins ~round es x k in
   let expected = Array.create ~len:(List.length es) (-1.) in
   List.iter es ~f:(fun e -> expected.(e.slot) <- (if recompute e then 1. else 0.));
   exact "every product gate matches recomputation" bits expected;
   let da, db = route es x k dy recompute in
   exact "recomputing preserves the left gradient" da ga;
-  exact "recomputing preserves the right gradient" db gb
+  exact "recomputing preserves the right gradient" db gb;
+  let count, class_of = infer es in
+  let name, slot = choose es count class_of ~left:(Array.length x) ~right:(Array.length k) in
+  Stdio.printf "Rounded direct cells %d (%s)\n" count name;
+  p "inferred rounded capacity" (count = cells);
+  rounded_probes es (Array.length dy) slot;
+  (* Host replay of the inferred layout. Write once per class, scatter every occurrence. *)
+  let saved = Array.create ~len:count None in
+  List.iter es ~f:(fun e ->
+      if Option.is_none saved.(slot e) then saved.(slot e) <- Some (recompute e));
+  let read e = Option.value_exn ~here:[%here] saved.(slot e) in
+  p_all "representative writes preserve all product gates" es ~f:(fun e ->
+      Float.equal bits.(e.slot) (if read e then 1. else 0.));
+  let da, db = route es x k dy read in
+  exact "inferred layout preserves the left gradient" da ga;
+  exact "inferred layout preserves the right gradient" db gb
 
 (* Adjoint.Tropical.covers and implies. Compare f's selected pair against every rival. A shared
    coordinate cancels. Two separate one-coordinate comparisons also entail their sum. *)
@@ -231,7 +318,7 @@ let window name ~disjoint ~left_observed x_values want_a want_b =
   let es, bits, ga, gb, bytes_per_cell = run name x k y loss in
   exact "executed left gradient" ga want_a;
   exact "executed right gradient" gb want_b;
-  check es bits x_values k_values weights (ga, gb);
+  check ~cells:4 es bits x_values k_values weights (ga, gb);
   study es x_values k_values weights (ga, gb) ~cells:4 ~left_safe:disjoint ~left_observed
     ~bytes_per_cell
 
@@ -239,7 +326,6 @@ let window name ~disjoint ~left_observed x_values want_a want_b =
    writes. Even final bits can differ after rounding. On the same extracted matrix events, adding
    2^24 rounds 1 and 0 to a tie. *)
 let rounding_control es =
-  let round a = Int32.float_of_bits (Int32.bits_of_float a) in
   let x = [| 1.; 0.; 0.; 0. |] and k = [| 0.; 16777216.; 0. |] in
   let pick b = List.find_exn es ~f:(fun e -> e.a = 1 && e.b = b) in
   let e = pick 0 and f = pick 1 in
@@ -274,11 +360,94 @@ let matrix name ~shared want_a want_b =
   let es, bits, ga, gb, bytes_per_cell = run name x k y loss in
   exact "executed left gradient" ga want_a;
   exact "executed right gradient" gb want_b;
-  check es bits xv kv weights (ga, gb);
+  check ~cells:12 es bits xv kv weights (ga, gb);
   study es xv kv weights (ga, gb)
     ~cells:(if shared then 4 else 12)
     ~left_safe:shared ~left_observed:shared ~bytes_per_cell;
   if shared then rounding_control es
+
+(* These fixtures use powers of two for the output cotangents. Pin both gradients from the
+   specifications independently of the extracted projections and inferred layout. *)
+let fixture ?(control = fun _ _ _ _ _ -> ()) name (xdims, xv) (kdims, kv) n build cells want_a
+    want_b =
+  Verdict.case name @@ fun () ->
+  Stdio.printf "%s\n" name;
+  Tensor.unsafe_reinitialize ();
+  let weights = Array.init (n * n) ~f:(fun i -> Float.of_int (1 lsl i)) in
+  let x = input (name ^ "_x") xdims xv and k = input (name ^ "_k") kdims kv in
+  let y = build x k in
+  let dy = NTDSL.ndarray weights ~label:[ name ^ "_dy" ] ~output_dims:[ n; n ] () in
+  let%op loss = y +* "ij; ij => 0" dy in
+  let es, bits, ga, gb, _ = run name x k y loss in
+  exact "executed left gradient" ga want_a;
+  exact "executed right gradient" gb want_b;
+  check ~cells es bits xv kv weights (ga, gb);
+  control es bits xv kv (Array.length weights)
+
+(* Neither i nor j can be dropped. Each anti-diagonal of i+j sees the same two pairs. *)
+let diagonals x k =
+  let%op y = x @^+ "i<+j,k; k => i,j" [ "i"; "j" ] k in
+  Shape.set_dim i 3;
+  Shape.set_dim j 3;
+  y
+
+let transpose x k =
+  let%op y = x @^+ "k; i<+j,k => i,j" [ "i"; "j" ] k in
+  Shape.set_dim i 3;
+  Shape.set_dim j 3;
+  y
+
+(* (u,v)=(0,1) and (1,0) reach the same pair within a window. Both win at (0,0). Their shared bit
+   must still contribute twice. *)
+let repeated x k =
+  let%op y = x @^+ "i,u<+v; j,u<+v => i,j" [ "u"; "v" ] k in
+  Shape.set_dim u 2;
+  Shape.set_dim v 2;
+  y
+
+let rivals x k =
+  let%op y = x @^+ "o<+w; j => o,j" [ "w" ] k in
+  Shape.set_dim w 2;
+  y
+
+let trivial x k =
+  let%op y = x @^+ "i; j => ij" k in
+  y
+
+(* Adjoint.Tropical.Rounded.Incidence.forced. Treat an arbitrary assignment of bits as hidden,
+   retaining only the integer-valued gradients it gives for each one-hot cotangent. *)
+let rival_control es bits x k outputs =
+  (* x[1]+k[0] loses to x[0]+k[0] and beats x[2]+k[0]. Neither input address distinguishes the two
+     gates, even together. *)
+  p_exists "same selected pair with different rivals has conflicting gates"
+    (List.cartesian_product es es) ~f:(fun (e, f) ->
+      Poly.equal (pair e) (pair f) && not (Float.equal bits.(e.slot) bits.(f.slot)));
+  let probes = probe_masks es outputs in
+  p "six distinct pairs give twelve probes over eight events"
+    (List.length probes = 12 && List.length es = 8 && outputs = 4);
+  let masks = List.init 256 ~f:(fun m -> Array.init 8 ~f:(fun i -> (m lsr i) land 1 <> 0)) in
+  let scatter mask dy = route es x k dy (fun e -> mask.(e.slot)) in
+  let one_hot =
+    List.init outputs ~f:(fun i -> Array.init outputs ~f:(fun j -> if i = j then 1. else 0.))
+  in
+  let margins mask = List.unzip (List.map one_hot ~f:(scatter mask)) in
+  let observations ms = List.map ms ~f:(fun m -> (m, margins m)) in
+  let candidates = observations masks in
+  let comparisons = List.cartesian_product (observations probes) candidates in
+  let same = List.equal (Array.equal Float.equal) in
+  p_all "each probe mask is uniquely determined by both one-hot gradients" comparisons
+    ~f:(fun ((m, (a, b)), (other, (c, d))) ->
+      Bool.equal (same a c && same b d) (Array.equal Bool.equal m other));
+  p_exists "the right one-hot gradients alone can miss a wrong mask" comparisons
+    ~f:(fun ((_, (a, b)), (_, (c, d))) -> same b d && not (same a c));
+  let actual = Array.map bits ~f:(Float.equal 1.) in
+  let all = Array.create ~len:outputs 1. in
+  let left, right = scatter actual all in
+  let a, b = margins actual in
+  p_exists "even both gradients with all ones can miss a one-hot mismatch" candidates
+    ~f:(fun (other, (c, d)) ->
+      let l, r = scatter other all in
+      Array.equal Float.equal left l && Array.equal Float.equal right r && not (same a c && same b d))
 
 let () =
   (* Independent closed forms with different cotangents, 7 and 11. The middle input first loses,
@@ -290,4 +459,21 @@ let () =
   window "gl_disjoint" ~disjoint:true ~left_observed:true [| 3.; 2.; 1.; 1. |]
     [| 7.; 0.; 11.; 11. |] [| 18.; 11. |];
   matrix "gl_constant" ~shared:true [| 7.; 0.; 56.; 56. |] [| 17.; 34.; 68. |];
-  matrix "gl_mixed" ~shared:false [| 5.; 6.; 8.; 48. |] [| 9.; 0.; 0.; 18.; 4.; 36. |]
+  matrix "gl_mixed" ~shared:false [| 5.; 6.; 8.; 48. |] [| 9.; 0.; 0.; 18.; 4.; 36. |];
+  let first = ([ 5; 2 ], [| 2.; 1.; 0.; 1.; 2.; 2.; 0.; 1.; 3.; 2. |])
+  and second = ([ 2 ], [| 0.; 0. |]) in
+  let df = [| 1.; 0.; 0.; 10.; 84.; 84.; 0.; 160.; 256.; 0. |] and ds = [| 341.; 254. |] in
+  fixture "gl_diagonals" first second 3 diagonals 10 df ds;
+  fixture "gl_transpose" second first 3 transpose 10 ds df;
+  fixture "gl_repeated"
+    ([ 2; 3 ], [| 2.; 3.; 1.; 0.; 0.; 1. |])
+    ([ 2; 3 ], [| 1.; 1.; 1.; 1.; 0.; 2. |])
+    2 repeated 12 [| 2.; 6.; 2.; 0.; 0.; 12. |] [| 0.; 2.; 4.; 2.; 4.; 10. |];
+  fixture "gl_trivial"
+    ([ 2 ], [| 2.; 1. |])
+    ([ 2 ], [| 0.; 1. |])
+    2 trivial 1 [| 3.; 12. |] [| 5.; 10. |];
+  fixture ~control:rival_control "gl_rivals"
+    ([ 3 ], [| 2.; 1.; 0. |])
+    ([ 2 ], [| 0.; 16777216. |])
+    2 rivals 8 [| 3.; 12.; 8. |] [| 5.; 18. |]
