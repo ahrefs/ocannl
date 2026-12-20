@@ -1,0 +1,56 @@
+raw batch rank 1 depth 1 one closure, four fresh weights per block: true
+raw batch rank 1 depth 1 closed shapes and markers: true
+raw batch rank 1 depth 2 one closure, four fresh weights per block: true
+raw batch rank 1 depth 2 closed shapes and markers: true
+raw batch rank 1 depth 4 one closure, four fresh weights per block: true
+raw batch rank 1 depth 4 closed shapes and markers: true
+raw batch rank 1 depth 8 one closure, four fresh weights per block: true
+raw batch rank 1 depth 8 closed shapes and markers: true
+raw batch rank 2 depth 1 one closure, four fresh weights per block: true
+raw batch rank 2 depth 1 closed shapes and markers: true
+raw batch rank 2 depth 2 one closure, four fresh weights per block: true
+raw batch rank 2 depth 2 closed shapes and markers: true
+raw batch rank 2 depth 4 one closure, four fresh weights per block: true
+raw batch rank 2 depth 4 closed shapes and markers: true
+raw batch rank 2 depth 8 one closure, four fresh weights per block: true
+raw batch rank 2 depth 8 closed shapes and markers: true
+raw batch rank 3 depth 1 one closure, four fresh weights per block: true
+raw batch rank 3 depth 1 closed shapes and markers: true
+raw batch rank 3 depth 2 one closure, four fresh weights per block: true
+raw batch rank 3 depth 2 closed shapes and markers: true
+raw batch rank 3 depth 4 one closure, four fresh weights per block: true
+raw batch rank 3 depth 4 closed shapes and markers: true
+raw batch rank 3 depth 8 one closure, four fresh weights per block: true
+raw batch rank 3 depth 8 closed shapes and markers: true
+raw V batch [2,3] still closes: true
+raw V batch [2,4] conflict between 3 and 4: true
+raw V batch [7,3] conflict between 2 and 7: true
+raw V batch [2,5,3] conflict between 2 and 5: true
+softmax batch rank 1 depth 1 one closure, four fresh weights per block: true
+softmax batch rank 1 depth 1 closed shapes and markers: true
+softmax batch rank 1 depth 2 one closure, four fresh weights per block: true
+softmax batch rank 1 depth 2 closed shapes and markers: true
+softmax batch rank 1 depth 4 one closure, four fresh weights per block: true
+softmax batch rank 1 depth 4 closed shapes and markers: true
+softmax batch rank 1 depth 8 one closure, four fresh weights per block: true
+softmax batch rank 1 depth 8 closed shapes and markers: true
+softmax batch rank 2 depth 1 one closure, four fresh weights per block: true
+softmax batch rank 2 depth 1 closed shapes and markers: true
+softmax batch rank 2 depth 2 one closure, four fresh weights per block: true
+softmax batch rank 2 depth 2 closed shapes and markers: true
+softmax batch rank 2 depth 4 one closure, four fresh weights per block: true
+softmax batch rank 2 depth 4 closed shapes and markers: true
+softmax batch rank 2 depth 8 one closure, four fresh weights per block: true
+softmax batch rank 2 depth 8 closed shapes and markers: true
+softmax batch rank 3 depth 1 one closure, four fresh weights per block: true
+softmax batch rank 3 depth 1 closed shapes and markers: true
+softmax batch rank 3 depth 2 one closure, four fresh weights per block: true
+softmax batch rank 3 depth 2 closed shapes and markers: true
+softmax batch rank 3 depth 4 one closure, four fresh weights per block: true
+softmax batch rank 3 depth 4 closed shapes and markers: true
+softmax batch rank 3 depth 8 one closure, four fresh weights per block: true
+softmax batch rank 3 depth 8 closed shapes and markers: true
+softmax V batch [2,3] still closes: true
+softmax V batch [2,4] conflict between 3 and 4: true
+softmax V batch [7,3] conflict between 2 and 7: true
+softmax V batch [2,5,3] conflict between 2 and 5: true

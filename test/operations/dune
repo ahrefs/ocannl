@@ -1112,6 +1112,16 @@
    atomic_file_rename_scan_control.actual)))
 
 (test
+ ; ocannl-backend: none -- builds the attention graph through shape closure without compilation.
+ (name attention_inference)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules attention_inference)
+ (libraries base ocannl stdio mtime mtime.clock.os arrayjit.verdict)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  (name attention_test)
  (package neural_nets_lib)
  (deps
