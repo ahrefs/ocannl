@@ -17,40 +17,27 @@ open SmallModel (Within Skew Path bound)
 
 variable {A D R : Type} {F K : Nat}
 
-def names : Constraint A D R → List R
-  | .same _ _ | .below _ _ => []
-  | .flat t u | .fits t u | .marked t u => t.hole.toList ++ u.hole.toList
+open Decision (holes)
 
 /-- Every pair of holes in one constraint has the same group.
 Dimension names play no role in the partition. -/
 def Linked (group : R → List R) (c : Constraint A D R) : Prop :=
-  ∀ x ∈ names c, ∀ y ∈ names c, group x = group y
+  ∀ x ∈ holes c, ∀ y ∈ holes c, group x = group y
 
 private theorem frame {g u : Val A D R}
     (c : Constraint A D R) (hd : g.dim = u.dim)
-    (hr : ∀ x ∈ names c, g.row x = u.row x)
+    (hr : ∀ x ∈ holes c, g.row x = u.row x)
     (hc : c.holds g) : c.holds u := by
-  have ax : g.axis = u.axis := by simp [Val.axis, hd]
-  have ev (t : Term A D R) (h : ∀ x ∈ t.hole.toList, g.row x = u.row x) :
-      t.eval g = t.eval u := by
-    cases e : t.hole with
-    | none => simp [Term.eval, e, ax]
-    | some y => simp [Term.eval, ax, e, h y (by simp [e])]
-  cases c <;> simp only [names, List.forall_mem_append] at hr <;>
-    simp only [Constraint.holds] at hc ⊢
-  · rwa [← ax]
-  · rwa [← ax]
-  · rwa [← ev _ hr.1, ← ev _ hr.2]
-  · rwa [← ev _ hr.1, ← ev _ hr.2]
-  · rwa [← ev _ hr.1, ← ev _ hr.2]
+  exact (Decision.agree g u c (fun x _ => congrFun hd.symm x)
+    (fun x hx => (hr x hx).symm)).mpr hc
 
 variable [DecidableEq R] {cs : Store A D R} {group : R → List R}
 
 private def localStore (cs : Store A D R) (s : List R) : Store A D R :=
-  cs.filter fun c => (names c).all (· ∈ s)
+  cs.filter fun c => (holes c).all (· ∈ s)
 
 private theorem mem_local {s : List R} {c : Constraint A D R} :
-    c ∈ localStore cs s ↔ c ∈ cs ∧ ∀ x ∈ names c, x ∈ s := by
+    c ∈ localStore cs s ↔ c ∈ cs ∧ ∀ x ∈ holes c, x ∈ s := by
   simp [localStore]
 
 private theorem compress_group {g : Val A D R} {xs : Caps.Word A}
@@ -109,9 +96,9 @@ theorem small_model_path (group : R → List R) (cover : ∀ x, x ∈ group x)
     let u : Val A D R := ⟨g.dim, fun x => (localVal x).row x⟩
     refine ⟨u,?_,fun x => (Classical.choose_spec (existsLocal (key x))).2.2 x⟩
     intro c hc
-    by_cases present : ∃ x, x ∈ names c
+    by_cases present : ∃ x, x ∈ holes c
     · obtain ⟨x,hx⟩ := present
-      have link (y : R) (hy : y ∈ names c) := locality c hc x hx y hy
+      have link (y : R) (hy : y ∈ holes c) := locality c hc x hx y hy
       have lives : c ∈ localStore cs (group x) := mem_local.mpr
         ⟨hc, fun y hy => by rw [link y hy]; exact cover y⟩
       have spec := Classical.choose_spec (existsLocal (key x))
@@ -158,7 +145,7 @@ theorem pair_iff (a b : A) :
       (pair a b)).isSome = true ↔ a = b := by
   let group (x : Bool) := [x]
   have linked (x : Bool) (t : A) : Linked group (pin x t) := by
-    simp [Linked, names, pin]
+    simp [Linked, holes, pin]
   have localities : ∀ c ∈ pair a b, Linked group c := by simp [pair, linked]
   have widths : ∀ c ∈ pair a b, Within 1 c := by simp [pair, Within, pin, SmallModel.width]
   have paths (x y z : Bool) (hy : y ∈ group x) (hz : z ∈ group x) :

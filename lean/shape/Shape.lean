@@ -22,3 +22,7 @@ import Shape.Caps
 import Shape.Principal
 import Shape.Binding
 import Shape.Scheduler
+import Shape.GenerationRank
+import Shape.Compact
+import Shape.Fork
+import Shape.Production

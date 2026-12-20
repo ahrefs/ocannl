@@ -1,3 +1,4 @@
+import Shape.Components
 import Shape.GraphDecision
 
 /-!
@@ -68,6 +69,25 @@ theorem graph_iff (s : Layout A D R) (ops : List Op) {F K : Nat}
     obtain ⟨h,_,ok⟩ := (generate_iff s 0 g ops).mpr hg
     exact ⟨h,ok⟩
 
+/-- Independent groups can share scalar names. Only row comparisons
+or equations force the two holes into the same group. -/
+theorem groups_iff (s : Layout A D R) (ops : List Op) {F K : Nat}
+    (group : Names R → List (Names R)) (cover : ∀ x, x ∈ group x)
+    (linked : ∀ c ∈ generate s 0 ops, Components.Linked group c)
+    (pos : 0 < F) (ok : ∀ c ∈ generate s 0 ops, Within F c)
+    (paths : ∀ x y z, y ∈ group x → z ∈ group x → ∃ n ≤ K, Path (generate s 0 ops) y z n) :
+    (Decision.solveWith (fun x => bound F K (group x).length
+        (Decision.alphabet (generate s 0 ops)).length) (generate s 0 ops)).isSome = true ↔
+      ∃ g, acceptsGraph (read s g) ops := by
+  rw [Components.solve_iff group cover linked pos ok paths]
+  constructor
+  · rintro ⟨h, sat⟩
+    exact ⟨_, Generation.sound s 0 h ops sat⟩
+  · rintro ⟨g,hg⟩
+    obtain ⟨h,_,sat⟩ := (generate_iff s 0 g ops).mpr hg
+    exact ⟨h,sat⟩
+
+#print axioms groups_iff
 #print axioms restrict_iff
 #print axioms sound
 #print axioms search_iff
