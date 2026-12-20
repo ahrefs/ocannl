@@ -5,6 +5,8 @@ only Std, treats warnings as errors and prints the axioms of the main results.
 The [research umbrella](https://github.com/ahrefs/ocannl/issues/2976) tracks
 the correspondence to the compiler. The models build separately from OCaml.
 
+See the [related work and novelty assessment](../../docs/research/a1-related-work.md) for the closest prior results and remaining uncertainties.
+
 ## A decision before the first template request
 
 [RankCheck.lean](Shape/RankCheck.lean) keeps both signed offsets and a
@@ -292,3 +294,139 @@ reads zero on a common consumer, yet can rule out other consumers.
 `event_iff` connects these address calculations to the generated tuples.
 The proof of necessity sets one of the displaced loop coordinates to 1
 and all others to 0, isolating the changed read even at repeated widths.
+
+## Reconstructing local iteration after global closing
+
+[Program.lean](Shape/Program.lean) studies a finite program of row bindings
+followed by contraction uses. A literal row can contain named positive
+widths and broadcast tops. An identity declaration refers to a previous
+binding and puts a fixed number of fresh names on each side of one named
+ellipsis. A use names one operand and supplies a consumer row of positive
+constants or named widths. Names for widths are global. A binding can have
+arbitrarily many users. Each contraction computes one reduction at a fixed
+outer position.
+
+The two evaluations meet at `execution` for **every** proposed width
+substitution, including those that fail.
+
+1. Infer symbolic rows by clamping the marker in each identity. Collect
+   equations from every use before looking up any named width. Closing
+   checks the shared equations and keeps the closed marked rows.
+2. With those rows, re-read each use independently. Label its consumer
+   axes by position, derive the operand labels and pins and check their
+   extents. Run the resulting loop nest with a fresh index environment.
+3. For comparison, substitute into the original declarations first and
+   remove and splice the captured flanks. Check fit by expanding the
+   resulting operand. [Contraction.lean](Shape/Contraction.lean) independently
+   enumerates **all** pairs of physical addresses in lexicographic order,
+   keeping only pairs that agree at the required flanks with zeroes at
+   broadcast tops. This reference has no input of projection classes.
+
+`close_iff` connects symbolic inference with direct declaration replay and
+acceptance of every use. `reconstruct` guarantees a local plan per use on
+successful closing. `bounded` proves a physical bound for every coordinate
+in each generated pair. `ordered` proves equality of the ordered address
+lists. Thus `execution` includes rejection and arbitrary stateful folds,
+even when changing the order would change the answer.
+
+## What must a shared binding retain?
+
+[Sharing.lean](Shape/Sharing.lean) proves `clients`. Fix the width
+substitution and export all the bindings of two successfully checked
+programs in order. Every possible new client has the same outcome on
+either list of bindings **if and only if** their lists of signatures
+agree. A signature consists of the flat pattern and its expansion by one
+wildcard. The client may introduce further identities and literals, use
+any available binding repeatedly and observe each contraction by a fold.
+It sees the new results or rejection. It cannot inspect the old results,
+raw marker positions or tensor contents outside the supplied fold.
+
+For sufficiency, clamping two marker positions to the same interval
+either coincides or crosses a subblock of the original difference. A
+difference consisting only of broadcast tops therefore remains invisible.
+For necessity, a single literal consumer distinguishes unequal signatures
+even if its accumulator ignores every address. A missing binding fails on
+every probe, while a present one always admits a literal consumer. The
+eight-probe test per corresponding pair of rows consequently suffices for
+all these clients.
+
+The shared example in
+[test_marker_composition.ml](../../test/einsum/test_marker_composition.ml)
+uses a middle-marked [3,5] twice, then its left-marked view. The first
+output elements are 9270, 37215 and 7770 in both Lean evaluators.
+The [3,9,5] and [9,3,5] consumers cannot use the same split. An explicit
+view for the latter makes the pair valid. The fragment fixes the ranks of
+literals and consumers and uses the inherited marker policy. It excludes
+general einsum equations, open input ranks, feeding contraction results
+into further contractions, the OCaml solver implementation and backend
+reordering.
+
+## Running a program without supplying a width assignment
+
+[Solve.lean](Shape/Solve.lean) supplies a small equation solver for this
+grammar. Bind a variable to a variable or a constant, and reject two
+different constants. The returned symbolic substitution fixes every
+solution, and instantiating it at arbitrary positive widths always gives a
+solution. Instantiating the remaining representatives at one gives the
+pointwise least solution. It is independent of the order of the uses,
+even when the chosen representatives differ. This is ordinary unification
+on flat width equations after the declared marker policy has fixed the
+alignment. It does not search for other marker placements.
+
+[Data.lean](Shape/Data.lean) adds a source reference to each loop plan.
+Two different literals can have identical plans and different data.
+The reference evaluator carries array values through the bindings.
+Compiled kernels instead resolve identity chains to the original input
+positions. Each use has its own weight array. The theorem `end_to_end`
+starts from the program and these arrays alone.
+
+* On failure, no positive width assignment makes the reference evaluator
+  succeed under the declared policy.
+* On success, there is exactly one kernel per use. Executing them gives
+  the same list of exact integer scalars as the reference evaluator at
+  the least closing. The theorem `numerical` also compares both paths at
+  any supplied assignment, including failure.
+
+The executable [OCaml example](../../test/einsum/test_marker_composition.ml)
+uses one operand twice with different numbers of extra axes and takes an
+explicitly re-marked view for a third contraction. Reversing the order of
+construction leaves the three independently calculated results unchanged.
+It also checks rejection when a second consumer would require a different
+split of the same binding. This exercises the implementation on examples.
+
+The signature theorem above compares already closed metadata. For example,
+a variable and an exact singleton may both close to one. Adding a consumer
+requiring two **before** closing can separate them. The variable can
+adapt, while the singleton cannot. Re-solving an extended program and
+reusing a closed environment are different questions.
+
+## Can scalar answers alone distinguish placements?
+
+[Values.lean](Shape/Values.lean) answers this for exact integer contractions.
+For a given consumer accepted by both operands, the scalar answers agree for
+all weight and operand arrays exactly when every read agrees. A weight of
+one at a single coordinate and zero elsewhere queries that coordinate. An
+operand with a single one then tests the predicted read. Across all literal
+consumers, observing rejection as well as the scalar recovers the eight
+shape probes above. At one fixed consumer the shape verdict alone is too
+weak. Binary labels for the nontrivial consumer axes give a baseline of
+one test per bit of the rank, with one test at rank zero.
+
+[Stripe.lean](Shape/Stripe.lean) uses the single gap to do better.
+**One scalar test suffices for equal physical operand shapes**, given a
+reference placement and any candidate already accepted at the same
+consumer. Let g be the excess consumer rank. Each non-unit operand axis
+at position i reads either i or i+g. For positive g, put the weight spike
+at the consumer coordinate whose bits alternate in blocks of g, forcing
+singleton coordinates to zero. Put the operand spike at the reference
+read. Every displaced non-unit axis now reads the opposite bit. At zero
+gap there is no displacement. For instance, at coordinate 0011 the three
+placements of a 2×2 operand read 11, 01 and 00. Only the middle placement
+returns one for an operand spike at 01. The OCaml test runs all three.
+
+Without the equal-shape assumption, a second test complementing the bits
+on non-singletons suffices. The data are functions restricted to each
+operand's own domain. For a known reference and unknown candidate of equal
+rank but possibly different widths, `one_can_miss` shows why one consumer
+spike can fail, even allowing arbitrary operand spikes. This lower bound
+concerns that particular observation model.

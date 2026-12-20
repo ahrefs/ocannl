@@ -11,3 +11,10 @@ import Shape.Preflight
 import Shape.DeferredControls
 import Shape.Closing
 import Shape.Forward
+import Shape.Contraction
+import Shape.Program
+import Shape.Solve
+import Shape.Values
+import Shape.Sharing
+import Shape.Data
+import Shape.Stripe

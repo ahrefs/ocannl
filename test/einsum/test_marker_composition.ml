@@ -123,3 +123,74 @@ let () =
   probe ~axes:exact "before default 1 on 3x1x9x5" before [ 3; 1; 9; 5 ] None;
   probe ~axes:exact "after default 1 on 3x1x9x5" after [ 3; 1; 9; 5 ]
     (Some (2, fun k -> (k / 45 * 5) + (k mod 5)))
+
+(* A closed operand is shared between two reductions. It keeps its marker, but the loops inserted at
+   that marker belong to the consumer. A third use changes the marker explicitly. Concatenation only
+   collects the three results for one readback. *)
+let shared ~reverse =
+  Tensor.unsafe_reinitialize ();
+  let x = TDSL.range_of_shape ~output_dims:[ 3; 5 ] () in
+  let y = whole (middle x) in
+  let contract input_dims operand =
+    let w = TDSL.range_of_shape ~input_dims ~output_dims:[ 2 ] () in
+    let%op z = w * operand in
+    z
+  in
+  let one () = contract [ 3; 3; 5 ] y and two () = contract [ 3; 2; 3; 5 ] y in
+  let a, b =
+    if reverse then
+      let b = two () in
+      (one (), b)
+    else
+      let a = one () in
+      (a, two ())
+  in
+  let c = contract [ 3; 3; 5 ] (left y) in
+  let%op result = concat "a; b; c => a^b^c" [| a; b; c |] in
+  let expected =
+    Array.concat
+      [
+        reference [ 3; 3; 5 ] (fun k -> (k / 15 * 5) + (k mod 5));
+        reference [ 3; 2; 3; 5 ] (fun k -> (k / 30 * 5) + (k mod 5));
+        reference [ 3; 3; 5 ] (fun k -> k mod 15);
+      ]
+  in
+  let label = if reverse then "shared_reverse" else "shared_forward" in
+  p_all2
+    (label ^ " reconstructs each reduction independently")
+    (read label result) expected ~f:Float.equal
+
+let () =
+  shared ~reverse:false;
+  shared ~reverse:true;
+  Tensor.unsafe_reinitialize ();
+  let x = TDSL.range_of_shape ~output_dims:[ 3; 5 ] () in
+  let y = whole (middle x) in
+  let w = TDSL.range_of_shape ~input_dims:[ 3; 9; 5 ] ~output_dims:[ 2 ] () in
+  let%op first = w * y in
+  ignore (Shape.to_dims first.Tensor.shape);
+  let v = TDSL.range_of_shape ~input_dims:[ 9; 3; 5 ] ~output_dims:[ 2 ] () in
+  let second () =
+    let%op other = v * y in
+    Shape.to_dims other.Tensor.shape
+  in
+  p "a second consumer cannot choose another split of the shared binding"
+    (match second () with
+    | exception Row.Shape_error ("dimension comparison for axis: mismatch", _) -> true
+    | _ -> false)
+
+(* Shape.Stripe.one_probe. At consumer coordinate 0011 the three possible reads are 11, 01 and 00.
+   Put the only nonzero operand value at the middle split's predicted read. *)
+let () =
+  let spike n k = Array.init n (fun i -> if i = k then 1. else 0.) in
+  let run label permute expected =
+    Tensor.unsafe_reinitialize ();
+    let x = NTDSL.ndarray (spike 4 1) ~output_dims:[ 2; 2 ] () in
+    let w = NTDSL.ndarray (spike 16 3) ~input_dims:[ 2; 2; 2; 2 ] ~output_dims:[] () in
+    let y = permute x in
+    let%op z = w * y in
+    p_all2 (label ^ " gives the predicted scalar") (read label z) [| expected |] ~f:Float.equal
+  in
+  run "stripe_left" left 0.;
+  run "stripe_middle" middle 1.;
+  run "stripe_right" right 0.
