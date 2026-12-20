@@ -54,7 +54,7 @@ let () =
       (assign a [ two () ] :: assign b [] :: assign c [] :: pending)
       env
   in
-  p "the witness discharges the crossing" (List.is_empty left);
+  p_empty "the witness discharges the crossing" ~over:pending left;
   p_all "the witness closes both heads to the empty row" [ t1; t2 ] ~f:(fun v ->
       match Row.subst_row env (bare v) with
       | { beg_dims = []; bcast = Broadcastable; dims = []; _ } -> true
