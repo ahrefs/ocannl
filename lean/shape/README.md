@@ -141,3 +141,12 @@ size-three coordinate and split 1 reads the first. The streaming fold
 on row-major range data gives 7770 and 9270 for the respective first
 output elements. The model uses exact arithmetic and one fixed order.
 It does not verify the OCaml projection solver or backend scheduling.
+
+For one fixed wider literal accepted under both placements,
+`fixed_consumer` gives a different criterion. The operand addresses agree
+at every consumer coordinate exactly when **all crossed axes have width
+one**, whatever their basis in this fragment. An exact singleton always
+reads zero on a common consumer, yet can rule out other consumers.
+`event_iff` connects these address calculations to the generated tuples.
+The proof of necessity sets one of the displaced loop coordinates to 1
+and all others to 0, isolating the changed read even at repeated widths.

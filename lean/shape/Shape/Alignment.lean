@@ -133,6 +133,135 @@ theorem events_iff (p q : Row) :
     have flat : p.flat = q.flat := congrArg Prod.fst ((observable_iff _ _).mp h)
     simp only [events, slots, h c, flat, aligned_eq h]
 
+/-- Assign coordinates only within the consumer's literal domain. -/
+def InBounds (c : Literal) (v : Nat → Nat) : Prop :=
+  ∀ i, i < c.length → v i < sizes c i
+
+theorem sizes_pos (c : Literal) (i : Nat) : 0 < sizes c i ↔ i < c.length := by
+  induction c generalizing i with
+  | nil => simp [sizes]
+  | cons d c ih =>
+    cases i with
+    | zero => simp [sizes, d.property]
+    | succ i => simp [sizes, ih]
+
+def read (p : Row) (c : Literal) (v : Nat → Nat) : List Nat :=
+  (aligned p (c.length - p.flat.length)).map (eval v)
+
+private theorem axes_bound (x : Pattern) (i j : Nat) (h : label j ∈ axes x i) :
+    j < i + x.length := by
+  induction x generalizing i with
+  | nil => contradiction
+  | cons d x ih =>
+    cases d <;> simp [axes] at h
+    · have := ih (i+1) h
+      simp; omega
+    · rcases h with h | h
+      · simp; omega
+      · have := ih (i+1) h
+        simp; omega
+
+/-- Every such address pair actually occurs in the generated loop nest. -/
+theorem read_generated (p : Row) (c : Literal) (ok : accepts p c)
+    (v : Nat → Nat) (hv : InBounds c v) :
+    (List.range c.length).map v ++ read p c v ∈ generate (sizes c) empty (slots p c) := by
+  apply (mem_generate ..).mpr
+  refine ⟨v, ?_, by simp [slots, read, Function.comp_def, eval]⟩
+  rintro (⟨k⟩ | ⟨n, i⟩) ha
+  · apply hv
+    have len := ((accepts_iff_aligned p c).mp ok).1
+    simp [slots, aligned, Row.flat] at ha len
+    rcases ha with h | h | h
+    · exact h
+    · have := axes_bound _ _ _ h
+      omega
+    · have := axes_bound _ _ _ h
+      omega
+  · exact i.isLt
+
+theorem event_iff (p : Row) (c : Literal) (ok : accepts p c) (e : List Nat) :
+    e ∈ generate (sizes c) empty (slots p c) ↔
+      ∃ v, InBounds c v ∧ e = (List.range c.length).map v ++ read p c v := by
+  constructor
+  · intro h
+    obtain ⟨v, hv, rfl⟩ := (mem_generate ..).mp h
+    refine ⟨v, ?_, by simp [slots, read, Function.comp_def, eval]⟩
+    intro i hi
+    exact hv (label i) (by simp [slots, hi])
+  · rintro ⟨v, hv, rfl⟩
+    exact read_generated p c ok v hv
+
+private theorem cross (x : Pattern) (c : Literal) (i j : Nat) (ne : i ≠ j)
+    (hi : (axes x i).map (extent (sizes c)) = x.map width)
+    (hj : (axes x j).map (extent (sizes c)) = x.map width) :
+    (∀ v, InBounds c v → (axes x i).map (eval v) = (axes x j).map (eval v)) ↔
+      ∀ d ∈ x, width d = 1 := by
+  induction x generalizing i j with
+  | nil => simp [axes]
+  | cons d x ih =>
+    have next : i + 1 ≠ j + 1 := by omega
+    cases d with
+    | none =>
+      simp only [axes, List.map_cons, List.cons.injEq, true_and, extent, width] at hi hj ⊢
+      simpa [width] using ih _ _ next hi hj
+    | some d =>
+      simp only [axes, List.map_cons, List.cons.injEq, extent, width, eval] at hi hj ⊢
+      have tail := ih _ _ next hi.2 hj.2
+      constructor
+      · intro h
+        have hd : d.val = 1 := by
+          apply Classical.byContradiction
+          intro hn
+          let w : Nat → Nat := fun k => if k = i then 1 else 0
+          have hw : InBounds c w := by
+            intro k hk
+            unfold w
+            split
+            · subst k
+              rw [hi.1]
+              have := d.property
+              omega
+            · exact (sizes_pos c k).mpr hk
+          have impossible := (h w hw).1
+          simp [w, Ne.symm ne] at impossible
+        rintro a (ha : a ∈ some d :: x)
+        rcases List.mem_cons.mp ha with rfl | ha
+        · exact hd
+        · exact (tail.mp fun v hv => (h v hv).2) a ha
+      · intro h v hv
+        refine ⟨?_, tail.mpr (fun a ha => h a (by simp [ha])) v hv⟩
+        have one : d.val = 1 := h _ List.mem_cons_self
+        have zero (k : Nat) (hk : sizes c k = d.val) : v k = 0 := by
+          have bound := hv k ((sizes_pos c k).mp (by rw [hk]; exact d.property))
+          omega
+        rw [zero _ hi.1, zero _ hj.1]
+
+/-- Once a *particular* wider literal is known to fit both placements,
+the two reads agree at every coordinate exactly when all crossed axes
+have width one, including exact singletons of the default basis. -/
+theorem fixed_consumer (l x r : Pattern) (c : Literal)
+    (wider : (l ++ x ++ r).length < c.length)
+    (hp : accepts ⟨l, x ++ r⟩ c) (hq : accepts ⟨l ++ x, r⟩ c) :
+    (∀ v, InBounds c v → read ⟨l, x ++ r⟩ c v = read ⟨l ++ x, r⟩ c v) ↔
+      ∀ d ∈ x, width d = 1 := by
+  let k := c.length - (l ++ (x ++ r)).length
+  have ne : l.length + k ≠ l.length := by
+    unfold k
+    rw [List.append_assoc] at wider
+    omega
+  have mp := ((accepts_iff_aligned _ _).mp hp).2
+  have mq := ((accepts_iff_aligned _ _).mp hq).2
+  have mid : l.length + k + x.length = l.length + x.length + k := by omega
+  simp only [read, aligned, Row.flat, axes_append, Nat.zero_add, List.append_assoc, List.map_append,
+    List.length_append (as := l) (bs := x)] at mp mq ⊢
+  have ml := (append_iff (by simp)).mp mp
+  have mr := (append_iff (by simp)).mp mq
+  have left := ((append_iff (by simp)).mp ml.2).1
+  have right := ((append_iff (by simp)).mp mr.2).1
+  unfold k at mid
+  simp only [List.append_cancel_left_eq, mid, List.append_cancel_right_eq]
+  exact cross x c _ _ ne left right
+
 /-- Contract against the first output row of a row-major range matrix,
 with the row-major operand [3,5], on consumer input [3,3,5]. -/
 private def dot (total : Nat) : List Nat → Nat
@@ -149,7 +278,19 @@ private def middle : Row := ⟨[some three], [some ⟨5, by decide⟩]⟩
 #guard run (sizes repeated) empty dot 0 (slots start repeated) == 7770
 #guard run (sizes repeated) empty dot 0 (slots middle repeated) == 9270
 
+-- Crossing a default singleton cannot change its coordinate for a fixed
+-- consumer admitting both placements, but can change acceptance.
+private def one : Width := ⟨1, by decide⟩
+private def before : Row := ⟨[], [some one]⟩
+private def after : Row := ⟨[some one], []⟩
+#guard events before [one, one] == some [[0,0,0]]
+#guard events after [one, one] == events before [one, one]
+#guard events before [one, two] == none
+#guard events after [one, two] == some [[0,0,0], [0,1,0]]
+
 #print axioms accepts_iff_aligned
 #print axioms events_iff
+#print axioms event_iff
+#print axioms fixed_consumer
 
 end Shape.Surface
