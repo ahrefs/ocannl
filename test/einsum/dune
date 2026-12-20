@@ -427,6 +427,14 @@
   (pps ppx_sexp_conv)))
 
 (test
+ (name test_row_cap_replay)
+ (package neural_nets_lib)
+ ; ocannl-backend: none -- Stage1 and independent ground expansion
+ (deps ocannl_config)
+ (modules test_row_cap_replay)
+ (libraries base ocannl arrayjit.verdict))
+
+(test
  (name test_row_crossed_templates)
  (package neural_nets_lib)
  ; ocannl-backend: none -- only the rank solver and its residual constraints
