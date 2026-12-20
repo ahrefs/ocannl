@@ -236,3 +236,28 @@ bounds. `packed_optimal` and `capacity_eq` give the minimum cell count.
 events. `replay` also preserves any stateful fold that consumes this same
 sequence of events and winner bits. The step function can round its updates.
 The proof requires the same order and leaves concurrent writes open.
+
+## Computing one mask per group of replicas
+
+[RoundedReplica.lean](Adjoint/RoundedReplica.lean) turns the criterion
+into a writer for the replicated output in
+[gate_rounded.ml](../../test/operations/gate_rounded.ml). At each
+`(i,j,k)` it compares the score to the maximum at `(i,j,0)`. The
+`compact_eq` theorem requires that the representative exists and all
+replicas read identical right addresses at every active tap. It works
+with any linearly ordered score type, provided forward and backward use
+the same scoring function. `compact_pullbacks` retains each replica's
+own incoming cotangent.
+
+The checked example has two rows, two columns, three replicas and three
+taps. `Integral.minimum` proves 12 direct cells necessary and sufficient
+for its 36 product events. The offset 2^24 makes 1 and 0 tie in the second
+column. The computed gradients are `[[63,56,0],[0,4032,4032]]` and
+`[903,7280]`.
+
+`Integral.witness` checks all 36 comparisons of the six probe scores by
+rounding signed integer sums to 24 significant bits, nearest with ties
+to even. This model uses unbounded exponents. The probes and fixture stay
+in binary32 range and have exactly representable inputs. This leaves
+IEEE formats in general, compiler lowering and backend arithmetic outside
+the theorem.

@@ -7,3 +7,4 @@ import Adjoint.TropicalLayout
 import Adjoint.TropicalAxes
 import Adjoint.Rounded
 import Adjoint.RoundedLayout
+import Adjoint.RoundedReplica
