@@ -139,4 +139,106 @@ theorem replay (σ : Sub A D R E S) (g : Val A E S) (t w : Term A D R) (cs : Sto
 #print axioms factor
 #print axioms peel_iff
 #print axioms replay
+
+/-! ## Counting emitted scalar checks -/
+
+/-- Number of paired explicit axes currently visible from the two ends. -/
+def overlap (t w : Term A D R) := width t w + depth t w
+
+def residual (t w : Term A D R) : Term A D R := trim (width t w) (depth t w) t
+
+def emitted (t w : Term A D R) : Store A D R := outer (width t w) (depth t w) t w
+
+theorem peel_eq (t w : Term A D R) :
+    peel t w = .fits (residual t w) (residual w t) :: emitted t w := by
+  simp only [peel, residual, emitted, width, depth, Nat.min_comm]
+
+theorem count (t w : Term A D R) : (emitted t w).length = overlap t w := by
+  simp [emitted, outer, pairs, overlap, width, depth]
+
+private theorem exhausted (t w : Term A D R) :
+    width (residual t w) (residual w t) = 0 ∧ depth (residual t w) (residual w t) = 0 := by
+  simp only [width, depth, residual, trim, List.length_drop, List.length_reverse]
+  omega
+
+/-- A retry without new outer material emits nothing and cannot
+replace the deferred comparison with a distinct one. -/
+theorem stable (t w : Term A D R) :
+    peel (residual t w) (residual w t) = [.fits (residual t w) (residual w t)] := by
+  obtain ⟨l, r⟩ := exhausted t w
+  simp [peel, l, r, trim, outer, pairs]
+
+/-- Number of new explicit dimensions exposed at a hole by substitution.
+A closed row and a simple variable alias expose none. -/
+def added (σ : Sub A D R E S) : Option R → Nat
+  | none => 0
+  | some x => (σ.row x).left.length + (σ.row x).right.length
+
+theorem overlap_sub (σ : Sub A D R E S) (t w : Term A D R) (same : t.hole = w.hole) :
+    overlap (t.sub σ) (w.sub σ) = overlap t w + added σ t.hole := by
+  rw [same]
+  cases hole : w.hole <;>
+    simp [overlap, width, depth, Term.sub, same, hole, added] <;> omega
+
+/-- Follow a single comparison through arbitrary retries and simultaneous
+substitutions. Counts are the number of scalar checks emitted and the
+total length of new material exposed through the shared hole. -/
+inductive History (A : Type) :
+    {D R E S : Type} → Term A D R → Term A D R → Term A E S → Term A E S →
+      Nat → Nat → Prop where
+  | start {D R : Type} (t w : Term A D R) (same : t.hole = w.hole) :
+      History A t w t w 0 0
+  | retry {D R E S : Type} {t w : Term A D R} {u v : Term A E S} {n k : Nat}
+      (h : History A t w u v n k) :
+      History A t w (residual u v) (residual v u) (n + (emitted u v).length) k
+  | subst {D R E S F T : Type} {t w : Term A D R} {u v : Term A E S} {n k : Nat}
+      (h : History A t w u v n k) (σ : Sub A E S F T) :
+      History A t w (u.sub σ) (v.sub σ) n (k + added σ u.hole)
+
+/-- A persistent check is charged once. Exposing a shared row adds only
+its own explicit axes to the budget, even though the term occurs twice. -/
+theorem budget {t w : Term A D R} {u v : Term A E S} {n k : Nat}
+    (h : History A t w u v n k) :
+    u.hole = v.hole ∧ n + overlap u v = overlap t w + k := by
+  induction h with
+  | start t w same => simp [same]
+  | @retry _ _ _ _ u v n k h ih =>
+    refine ⟨ih.1, ?_⟩
+    obtain ⟨l, r⟩ := exhausted u v
+    rw [count, ← ih.2]
+    simp [overlap, l, r]
+  | subst h σ ih =>
+    refine ⟨by simp [Term.sub, ih.1], ?_⟩
+    rw [overlap_sub σ _ _ ih.1, ← Nat.add_assoc, ih.2, Nat.add_assoc]
+
+#print axioms peel_eq
+#print axioms count
+#print axioms stable
+#print axioms overlap_sub
+#print axioms budget
+
+/-! In the example of issue 2986 a scalar variable stands for the
+eventual value of the composite axis. No arithmetic reduction is modeled. -/
+
+private def result : Term Nat Unit Unit :=
+  ⟨[.inr (some 2)], some (), [.inr (some 4)]⟩
+
+private def operand : Term Nat Unit Unit := ⟨[], some (), [.inl ()]⟩
+
+private def assign (n : Nat) (l : Word Nat) : Val Nat Unit Unit :=
+  ⟨fun _ => some n, fun _ => ⟨l, []⟩⟩
+
+/-- Good assignment, wrong scalar, wrong row. Each part of the peeled
+store can be satisfied while the other fails. -/
+theorem controls :
+    let scalar := emitted result operand
+    let row := Constraint.fits (residual result operand) (residual operand result)
+    Models (assign 4 []) (peel result operand) ∧
+    (row.holds (assign 5 []) ∧ ¬ Models (assign 5 []) scalar) ∧
+    (Models (assign 4 [some 3]) scalar ∧ ¬ row.holds (assign 4 [some 3])) := by
+  simp [peel_eq, Models, Constraint.holds, residual, trim, emitted, outer, pairs, width, depth,
+    result, operand, assign, Term.eval, Row.flat, Val.axis, Sum.elim, fits, checks]
+
+#print axioms controls
+
 end Shape.Peeling

@@ -39,3 +39,32 @@ The dimension language has variables, exact atoms and broadcast top.
 One can give a dimension variable the value of a composite axis in a
 ground assignment. These theorems do not interpret `Concat`, decide
 when it can reduce, or verify the OCaml scalar solver.
+
+## How many scalar checks a row can emit
+
+The theorem `controls` checks all three assignments above with a single
+variable for the eventual scalar value. The first peel emits one check.
+An immediate retry emits none and leaves the row unchanged (`stable`).
+
+For a comparison with the same row hole on both sides, the stronger
+invariant in `budget` is
+
+```text
+checks emitted so far + remaining overlap
+    = initial overlap + axes exposed by row substitutions.
+```
+
+Overlap is `p + q`. A retry emits exactly this many checks and leaves
+zero overlap. A substitution that inserts a row with `a` leading axes and
+`b` trailing axes at the common hole adds `a + b` to the overlap. Each
+minimum increases by the corresponding flank length because both sides
+gain the same amount. This counts the inserted axes once even though
+the variable occurs twice. Scalar substitutions and bare row aliases
+add nothing.
+
+Consequently a single comparison can emit only finitely many checks
+while the total exposed material is bounded. This rules out repeated
+emission from the same unchanged overlap in the model. It places no
+limit on empty retries, on independently generated rows, or on the
+work produced by a scalar solver. Those still matter for
+[termination of the whole driver](a0-termination.md).
