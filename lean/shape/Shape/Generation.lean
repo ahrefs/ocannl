@@ -1,4 +1,4 @@
-import Shape.Binding
+import Shape.Decision
 
 /-!
 # From shared tensor graphs to core constraints
@@ -210,4 +210,63 @@ theorem generate_iff (s : Layout A D R) (i : Nat) (g : Val A D R) (ops : List Op
     exact ⟨pack g f, pull_pack g f, hf⟩
 
 #print axioms generate_iff
+
+/-! ## Re-elaboration against one closed graph -/
+
+/-- Grounding preserves both flanks of a shared tensor, even when
+the next checker only asks for their concatenation. -/
+def freeze (t : Ground A) : Layout A Empty Empty :=
+  fun x k => ⟨(t x k).left.map Sum.inr, none, (t x k).right.map Sum.inr⟩
+
+@[simp] theorem read_freeze (t : Ground A) (g : Val A Empty Empty) :
+    read (freeze t) g = t := by
+  funext x k
+  simp [read, freeze, Term.eval, Val.axis, List.map_map, Function.comp_def, Sum.elim]
+
+/-- Regenerating independent shape checks for each operation against
+one closed graph permits exactly the jointly accepted shapes. No
+agreement between different operations' freshly minted labels is needed. -/
+theorem regenerate_iff (t : Ground A) (ops : List Op) (j : Nat) :
+    (∀ op ∈ ops, ∃ h, Models h (emit (freeze t) j op)) ↔ acceptsGraph t ops := by
+  simp only [emit_iff, read_freeze]
+  constructor
+  · intro ok op mem
+    obtain ⟨h, ho⟩ := ok op mem
+    exact ⟨labels h j, ho⟩
+  · intro ok op mem
+    obtain ⟨ℓ, ho⟩ := ok op mem
+    exact ⟨pack ⟨Empty.elim, Empty.elim⟩ (fun _ => ℓ), ho⟩
+
+/-- The fresh local checks reconstruct *one* model of the global
+store, provided all use the very same visible valuation. -/
+theorem local_iff_global (s : Layout A D R) (i j : Nat) (g : Val A D R) (ops : List Op) :
+    (∀ op ∈ ops, ∃ h, Models h (emit (freeze (read s g)) j op)) ↔
+    ∃ h, external.pull h = g ∧ Models h (generate s i ops) :=
+  (regenerate_iff _ _ j).trans (generate_iff ..).symm
+
+/-- Given a satisfying closing of a final store in the modeled trace,
+its projection justifies every individual compiler re-read. -/
+theorem trace_regenerate {E S : Type} (s : Layout A D R) (i j : Nat) (ops : List Op)
+    {residual : Store A E S} (t : Trace A (generate s i ops) residual)
+    (g : Val A E S) (ok : Models g residual) :
+    ∀ op ∈ ops, ∃ h, Models h (emit (freeze (read s (external.pull (t.project g)))) j op) :=
+  (local_iff_global s i j _ ops).mpr ⟨t.project g, rfl, ((t.transfer g).mp ok).1⟩
+
+#print axioms local_iff_global
+#print axioms trace_regenerate
+
+
+/-- A checker for untrusted closing certificates. Supplying actual closed
+tensor shapes is sufficient provided the per-occurrence labels are
+recoverable. Replay tests the entire original store. -/
+theorem replay_iff [DecidableEq A] (s : Layout A D R) (i : Nat) (g : Val A D R) (ops : List Op) :
+    (∃ f, Decision.replay (pack g f) (generate s i ops) = true) ↔ acceptsGraph (read s g) ops := by
+  simp only [Decision.replay_iff]
+  constructor
+  · rintro ⟨f, ok⟩
+    exact (generate_iff ..).mp ⟨pack g f, pull_pack g f, ok⟩
+  · exact complete s i g ops
+
+#print axioms replay_iff
+
 end Shape.Generation
