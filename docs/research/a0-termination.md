@@ -147,6 +147,21 @@ the entire spatial shape [3,4,5] instead of [5]. The insertion observer
 passes the edge source through to production. The speculative query
 is compared separately against a reference walk in the OCaml tests.
 
+## What forces progress
+
+For [open row equations](a0-progress.md), the rank projection now
+accounts for a whole pass, including substitutions made by siblings.
+The proof tracks the surviving head. Two weighted paths to one fresh
+head do not give the original rank inequality by subtraction. Each
+path supplies only a lower bound.
+
+For [fixed emissions](a0-driver.md), even a pass that allocates
+nothing can keep adding copies of an unresolved scalar job.
+A trace from [issue 2986](https://github.com/ahrefs/ocannl/issues/2986)
+distinguishes growth in multiplicity from growth in rank. The finite
+trace checks the recurrence on the observed prefix. Extending it
+indefinitely requires the emission hypotheses in the Lean result.
+
 ## Remaining work
 
 The equality example rules out deriving whole-solver termination from
