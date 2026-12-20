@@ -56,3 +56,31 @@ closed rows, longer operand, stage 7, splits 0/2: refused by rank: true
 closed rows, longer operand, stage 7, splits 1/0: refused by rank: true
 closed rows, longer operand, stage 7, splits 1/1: refused by rank: true
 closed rows, longer operand, stage 7, splits 1/2: refused by rank: true
+concat bound on self-surplus: one scalar and one row survive a retry: true
+concat bound on self-surplus: late witness discharges both: true
+concat bound on self-surplus: late scalar mismatch refused: true
+concat bound on self-surplus: late middle mismatch refused: true
+concat suffix on self-surplus: one scalar and one row survive a retry: true
+concat suffix on self-surplus: late witness discharges both: true
+concat suffix on self-surplus: late scalar mismatch refused: true
+concat suffix on self-surplus: late middle mismatch refused: true
+concat prefix on self-surplus: one scalar and one row survive a retry: true
+concat prefix on self-surplus: late witness discharges both: true
+concat prefix on self-surplus: late scalar mismatch refused: true
+concat prefix on self-surplus: late middle mismatch refused: true
+concat on shifted rows: one scalar and one row survive a retry: true
+concat on shifted rows: late witness discharges both: true
+concat on shifted rows: late scalar mismatch refused: true
+concat on shifted rows: late middle mismatch refused: true
+concat on shifted equality: one scalar and one row survive a retry: true
+concat on shifted equality: late witness discharges both: true
+concat on shifted equality: late scalar mismatch refused: true
+concat on shifted equality: late middle mismatch refused: true
+a minimum reaches a previously paired axis after peeling: true
+the same minima settle in reverse pair order: true
+minima arriving after peeling reach both prior edges: true
+a second operand can still broadcast after the result minimum rises: true
+a late unit minimum preserves the default basis on both axes: true
+open cap retains paired variables: true
+same-pass zero exposes a replayable pair: true
+late zero after stationary sum exposes a replayable pair: true

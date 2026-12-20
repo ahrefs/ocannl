@@ -5889,6 +5889,16 @@ let join_rigid d1 d2 =
   | Sym _, Sym _ | Sym _, Dim _ | Dim _, Sym _ -> get_bcast_dim ~d:1 ~site:64 ()
   | _ -> d2
 
+(* Zero erasure can turn [Concat [a; z]] into [a] after an outer check was emitted but before it
+   runs. A positive literal component prevents this. *)
+let replayable_sum = function
+  | Concat dims -> not (List.exists dims ~f:(function Dim { d; _ } -> d > 0 | _ -> false))
+  | _ -> false
+
+let may_become_pair a b =
+  let flexible = function Var _ | Affine _ -> true | d -> replayable_sum d in
+  match (a, b) with Concat _, _ | _, Concat _ -> flexible a && flexible b | _ -> false
+
 let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) env :
     constraint_ list * _ =
   let l = List.length in
@@ -5910,10 +5920,49 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
         ~f:(fun res opnd -> Dim_ineq { res; opnd; from_; origin })
         (take_from_end res.dims dims_l) (take_from_end opnd.dims dims_l)
   in
+  let middle (r : row) =
+    if beg_dims_l = 0 && dims_l = 0 then r
+    else
+      {
+        r with
+        beg_dims = List.drop r.beg_dims beg_dims_l;
+        dims = (if dims_l = 0 then r.dims else drop_from_end r.dims dims_l);
+      }
+  in
+  (* gh-ocannl-2986: both sides grow at the marker. Each outer pair therefore stays paired, and
+     removing it preserves the rank gap and padding. A Concat comparison can itself defer, so let
+     its emitted scalar job own it. Reissuing it on every row retry can grow the worklist
+     indefinitely. Keep the other pairs in order: their later stages can still transfer fixed-index
+     minima and sites through stored bounds. [from_] above retains the original rows for scalar
+     diagnostics. *)
+  let concat_pair = function
+    | Dim_ineq { res; opnd; _ } -> (
+        match (res, opnd) with
+        | Concat _, _ | _, Concat _ -> not (may_become_pair res opnd)
+        | _ -> false)
+    | _ -> false
+  in
+  let retry ?(origin = origin) () =
+    if not (List.exists ineqs ~f:concat_pair) then Row_ineq { res; opnd; origin }
+    else
+      let keep pairs =
+        List.filter_map pairs ~f:(function
+          | Dim_ineq { res; opnd; _ } as pair when not (concat_pair pair) -> Some (res, opnd)
+          | _ -> None)
+        |> List.unzip
+      in
+      let prefix, suffix = List.split_n ineqs beg_dims_l in
+      let rp, op = keep prefix and rs, os = keep suffix in
+      let restore r left right =
+        let r = middle r in
+        { r with beg_dims = left @ r.beg_dims; dims = r.dims @ right }
+      in
+      Row_ineq { res = restore res rp rs; opnd = restore opnd op os; origin }
+  in
   match (res, opnd) with
   | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ }) when is_stage6b_up stage
     ->
-      (Row_ineq { res; opnd; origin } :: close_row_var_empty ~origin v prov :: ineqs, env)
+      (retry () :: close_row_var_empty ~origin v prov :: ineqs, env)
   | res, opnd when equal_row res opnd -> ([], env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ } when equal_row_var res_v opnd_v ->
       let res_l = res_dims_l + res_beg_dims_l and opnd_l = opnd_dims_l + opnd_beg_dims_l in
@@ -5928,7 +5977,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
            satisfiable, e.g. [<v>.[2] >= <v>] at [v = []], where the operand broadcasts into the
            result's surplus. As in the shifted case below, the residue is a pointwise chain through
            the variable's value: defer, keeping the outer-anchored overlaps. *)
-        (Row_ineq { res; opnd; origin } :: ineqs, env)
+        (retry () :: ineqs, env)
       else if res_dims_l <> opnd_dims_l then
         (* Equal totals but shifted splits around the shared variable: the residue is a pointwise
            chain through the variable's value, so it cannot be finalized here. Defer: if the
@@ -5936,7 +5985,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
            stage-6 branch above closes it upward (the least-material disjunct) and the constraint
            reduces to the closed-closed check below. (This case was once silently dropped, accepting
            the unsatisfiable [3].<v> <= <v>.[5].) *)
-        (Row_ineq { res; opnd; origin } :: ineqs, env)
+        (retry () :: ineqs, env)
       else (ineqs, env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ }
     when res_dims_l = opnd_dims_l && res_beg_dims_l = opnd_beg_dims_l -> (
@@ -6076,20 +6125,13 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       @@ Shape_error
            ( "Too many axes in an operand; maybe using * instead of *.?",
              [ Row_mismatch [ res; opnd ] ] )
-  | { bcast; dims; prov = _; _ }, { bcast = Row_var opnd_v; _ }
+  | _, { bcast = Row_var opnd_v; _ }
     when opnd_dims_l <= res_dims_l && opnd_beg_dims_l <= res_beg_dims_l -> (
       (* GLB residue: drop the OUTER matched prefix from beg_dims and the OUTER matched suffix from
          dims — symmetric with the per-axis match. Note: no rank edge is recorded here — the
          entailed fact [rank res_v >= rank opnd_v - surplus] has a nonpositive weight, which the
          rank graph (nonnegative weights only) cannot represent. *)
-      let r_res =
-        {
-          beg_dims = List.drop res.beg_dims beg_dims_l;
-          dims = drop_from_end dims dims_l;
-          bcast;
-          prov = res.prov;
-        }
-      in
+      let r_res = middle res in
       (* The same guard applies when the edge predates the cap. *)
       let forward_glb_to_operands glb ws =
         if not (forwardable glb) then []
@@ -6312,11 +6354,8 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           in
           let ineqs =
             if not !hold_incoming then ineqs
-            else if both_closed then
-              (* The fixed outer pairs are already in [ineqs]. Retain just the residue against the
-                 bare variable, the same form as a displaced stored cap. *)
-              Row_ineq { res = r_res; opnd = row_of_var opnd_v opnd.prov; origin } :: ineqs
-            else Row_ineq { res; opnd; origin } :: ineqs
+            else if not both_closed then retry ~origin () :: ineqs
+            else Row_ineq { res = r_res; opnd = row_of_var opnd_v opnd.prov; origin } :: ineqs
           in
           let ineqs =
             if !hold_old_glb then
@@ -6338,7 +6377,7 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       (* A leading result surplus over an open row aligns only once the row is known. Two closed
          rows are aligned already, by the flat pairing below: holding them to stage 7 let the final
          closing guess a result axis before the operand's axis bounded it (gh-ocannl-2154). *)
-      (Row_ineq { res; opnd; origin } :: ineqs, env)
+      (retry () :: ineqs, env)
   | { bcast = Broadcastable; _ }, { bcast = Broadcastable; _ }
     when opnd_dims_l + opnd_beg_dims_l <= res_dims_l + res_beg_dims_l ->
       (* Both closed: the operand broadcasts only by inserting claim-free padding at its marker, so
@@ -6364,12 +6403,12 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       (* Open result, closed operand with explicit material outside the structural-flank overlap:
          the residual pairings depend on the variable's value. Defer -- at stage 6 the result row is
          closed upward and the constraint reduces to the closed-closed check above. *)
-      (Row_ineq { res; opnd; origin } :: ineqs, env)
+      (retry () :: ineqs, env)
   | _, { bcast = Broadcastable; _ }
     when opnd_dims_l + opnd_beg_dims_l <= res_dims_l + res_beg_dims_l ->
       (ineqs, env)
   | { bcast = Row_var _ | Broadcastable; _ }, { bcast = Row_var _ | Broadcastable; _ } ->
-      (Row_ineq { res; opnd; origin } :: ineqs, env)
+      (retry () :: ineqs, env)
 
 (** Check if a dimension variable can be guessed to 1. A variable with has_uniq_constr_unless can
     only be guessed if at least one of the "unless" variables is also prevented from guessing (to
@@ -8402,6 +8441,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                       Option.iter (exact d2) ~f:(learn d1))))
       done
     in
+    let replayed_sum = ref false in
     (* Process a single constraint and return new constraints + updated env *)
     let process_constraint env ineq =
       match ineq with
@@ -8450,7 +8490,15 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Row_ineq { res; opnd; origin } ->
           let _ineq : constraint_ = ineq in
           let res = subst_row env res and opnd = subst_row env opnd in
-          solve_row_ineq ~stage origin ~res ~opnd env
+          let more, env = solve_row_ineq ~stage origin ~res ~opnd env in
+          (match more with
+          | Row_ineq _ :: _
+            when List.exists more ~f:(function
+                   | Dim_ineq { res; opnd; _ } -> may_become_pair res opnd
+                   | _ -> false) ->
+              replayed_sum := true
+          | _ -> ());
+          (more, env)
       | Dim_constr { d; constr = orig_constr; origin } ->
           let d = subst_dim env d in
           let extras, constr = apply_dim_constraint ~source:Direct ~stage d orig_constr env in
@@ -8583,6 +8631,22 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
     let pass_env = env in
     let ineqs', env = List.fold ineqs ~init:([], env) ~f in
     let ineqs' = List.rev ineqs' in
+    (* These pairs stay in the row for later variable-to-variable propagation. While a sum is still
+       open, keep just the first identical pending scalar job per pass. Distinct origins and
+       diagnostic payloads stay distinct. *)
+    let ineqs' =
+      if not !replayed_sum then ineqs'
+      else
+        let seen = ref [] in
+        List.filter ineqs' ~f:(function
+          | (Dim_ineq { res = a; opnd = b; _ } | Dim_eq { d1 = a; d2 = b; _ }) as job
+            when may_become_pair a b ->
+              if List.mem !seen job ~equal:equal_constraint_ then false
+              else (
+                seen := job :: !seen;
+                true)
+          | _ -> true)
+    in
     let settle () =
       match settle_window ~merge_pairs:false [] ineqs' with
       | Some _ as settled -> settled

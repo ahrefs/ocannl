@@ -593,3 +593,180 @@ let () =
                 (Printf.sprintf "closed rows, longer operand, %s, splits %d/%d: refused by rank"
                    stage_name res_split opnd_split)
                 refused)))
+
+(* gh-ocannl-2986: the fixed outer pair can itself defer. Keep one copy of its obligation, whether
+   as a stored cap or a held equation, alongside the unpaired middle. *)
+let () =
+  let probe name kind =
+    let stable, accepts, refuses_pair, refuses_middle =
+      Bounded_run.run name (fun () ->
+          let v = fresh_rows () in
+          let x = Row.Var (Row.get_var ()) and dv = Row.get_var () in
+          let d = Row.Var dv and two = dim 2 in
+          let cap = Row.Concat [ x; two ] and sum = Row.Concat [ x; d ] in
+          let pin d1 n = Row.Dim_eq { d1; d2 = dim n; origin } in
+          (* A leading 3 collides with the leading surplus 2. Reflect both the flanks and this
+             witness for the prefix case. *)
+          let middle valid =
+            if valid then closed [] else closed_row ~sh_id:62 ~beg_dims:[ dim 3 ] ~dims:[]
+          in
+          let self valid = [ eq v (middle valid) ] in
+          let problem, exact, rows =
+            match kind with
+            | `Cap | `Sum ->
+                let a, b, exact = match kind with `Cap -> (cap, d, 4) | _ -> (dim 4, sum, 2) in
+                ( ineq (flanked v ~beg:[ two ] ~dims:[ a ]) (flanked v ~beg:[] ~dims:[ b ]),
+                  exact,
+                  self )
+            | `Prefix ->
+                ( ineq (flanked v ~beg:[ dim 4 ] ~dims:[ two ]) (flanked v ~beg:[ sum ] ~dims:[]),
+                  2,
+                  fun valid -> [ eq v (closed (if valid then [] else [ 3 ])) ] )
+            | `Shift | `Equal ->
+                let w = fresh_rows () in
+                let res = flanked v ~beg:[ two ] ~dims:[ dim 4 ] in
+                let opnd = flanked w ~beg:[] ~dims:[ two; sum ] in
+                let compare = if Poly.equal kind `Shift then ineq else eq in
+                (compare res opnd, 2, fun valid -> [ eq v (closed []); eq w (middle valid) ])
+          in
+          let solve = Row.solve_inequalities ~stage:Stage1 in
+          let pending, env = solve [ problem ] Row.empty_env in
+          let again, env = solve pending env in
+          let stable =
+            List.equal Row.equal_constraint_ pending again
+            &&
+            match (kind, again) with
+            | `Cap, [ Row_ineq _ ] -> (
+                match Row.find_dim_entry env dv with
+                | Some (Bounds_dim { glb = Some bound; _ }) -> Row.equal_dim bound cap
+                | _ -> false)
+            | (`Sum | `Prefix | `Shift), [ Dim_eq _; Row_ineq _ ] | `Equal, [ Row_eq _; Dim_eq _ ]
+              ->
+                true
+            | _ -> false
+          in
+          let finish pair_ok middle_ok =
+            let pins = [ pin x 2; pin d (if pair_ok then exact else exact + 1) ] in
+            match solve (pins @ rows middle_ok @ again) env with
+            | [], _ -> `Solved
+            | _ -> `Pending
+            | exception Row.Shape_error _ -> `Refused
+          in
+          ( stable,
+            Poly.equal (finish true true) `Solved,
+            Poly.equal (finish false true) `Refused,
+            Poly.equal (finish true false) `Refused ))
+    in
+    Verdict.p (name ^ ": one scalar and one row survive a retry") stable;
+    Verdict.p (name ^ ": late witness discharges both") accepts;
+    Verdict.p (name ^ ": late scalar mismatch refused") refuses_pair;
+    Verdict.p (name ^ ": late middle mismatch refused") refuses_middle
+  in
+  probe "concat bound on self-surplus" `Cap;
+  probe "concat suffix on self-surplus" `Sum;
+  probe "concat prefix on self-surplus" `Prefix;
+  probe "concat on shifted rows" `Shift;
+  probe "concat on shifted equality" `Equal
+
+(* gh-ocannl-2986: a paired axis can acquire a stronger fixed-index minimum through another paired
+   axis after a Concat comparison has been peeled. In the first order [a ⊑ b] runs before [b ⊑
+   c]. *)
+let () =
+  let var () = Row.Var (Row.get_var ()) in
+  let minimum d d_min = Row.Dim_constr { d; constr = At_least_dim { d_min; sites = [] }; origin } in
+  let probe ~reverse ~late =
+    let v = fresh_rows () in
+    let a = var () and b = var () and c = var () in
+    let x = var () and y = var () in
+    let axes u m w = if reverse then [ w; m; u ] else [ u; m; w ] in
+    let res = flanked v ~beg:[ dim 2 ] ~dims:(axes b (dim 4) a) in
+    let opnd = flanked v ~beg:[] ~dims:(axes c (Row.Concat [ x; y ]) b) in
+    let minima = [ minimum a 2; minimum c 3 ] in
+    let pending, env =
+      if late then Row.solve_inequalities ~stage:Stage1 [ ineq res opnd ] Row.empty_env
+      else ([ ineq res opnd ], Row.empty_env)
+    in
+    let pin d1 = Row.Dim_eq { d1; d2 = dim 2; origin } in
+    match through_stages (minima @ pending @ [ pin x; pin y ]) env with
+    | [], env ->
+        String.equal (show_axes env res) "2,3,4,3" && String.equal (show_axes env opnd) "3,4,3"
+    | _ | (exception Row.Shape_error _) -> false
+  in
+  Verdict.p "a minimum reaches a previously paired axis after peeling"
+    (probe ~reverse:false ~late:false);
+  Verdict.p "the same minima settle in reverse pair order" (probe ~reverse:true ~late:false);
+  Verdict.p "minima arriving after peeling reach both prior edges" (probe ~reverse:false ~late:true);
+  (* A minimum of 1 still permits broadcast top. With a ⊑ b and a ⊑ c, a larger minimum on c reaches
+     a but cannot force b. *)
+  let v = fresh_rows () in
+  let a = var () and b = var () and c = var () in
+  let res = flanked v ~beg:[ dim 2 ] ~dims:[ a; a ] in
+  let opnd = flanked v ~beg:[] ~dims:[ b; c ] in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1 [ ineq res opnd; minimum b 1 ] Row.empty_env
+  in
+  let pending, env = Row.solve_inequalities ~stage:Stage1 (minimum c 3 :: pending) env in
+  let broadcast = Row.Dim_eq { d1 = b; d2 = Row.get_bcast_dim ~d:1 (); origin } in
+  Verdict.p "a second operand can still broadcast after the result minimum rises"
+    (match through_stages (broadcast :: pending) env with
+    | [], env -> String.equal (show_axes env res) "2,3,3" && String.equal (show_axes env opnd) "1,3"
+    | _ | (exception Row.Shape_error _) -> false);
+  let v = fresh_rows () in
+  let a = var () and b = var () in
+  let res = flanked v ~beg:[ dim 2 ] ~dims:[ a ] in
+  let opnd = flanked v ~beg:[] ~dims:[ b ] in
+  let pending, env = Row.solve_inequalities ~stage:Stage1 [ ineq res opnd ] Row.empty_env in
+  let close d = Row.Shape_row (closed_row ~sh_id:63 ~beg_dims:[] ~dims:[ d ], origin) in
+  Verdict.p "a late unit minimum preserves the default basis on both axes"
+    (match through_stages ((minimum b 1 :: pending) @ [ close a; close b ]) env with
+    | [], env -> (
+        match ((Row.subst_row env res).dims, (Row.subst_row env opnd).dims) with
+        | [ Dim a ], [ Dim b ] ->
+            a.d = 1 && b.d = 1
+            && String.equal a.basis Row.default_basis
+            && String.equal b.basis Row.default_basis
+        | _ -> false)
+    | _ | (exception Row.Shape_error _) -> false)
+
+(* An open held cap can still have an aligned variable pair. A pair that becomes aligned only after
+   erasing a zero summand needs the same replay. *)
+let () =
+  let probe ~zero ~late =
+    Bounded_run.run "held pair replay" (fun () ->
+        let var () = Row.Var (Row.get_var ()) in
+        let v = fresh_rows () and w = fresh_rows () in
+        let a = var () and b = var () and z = var () in
+        let minimum d d_min =
+          Row.Dim_constr { d; constr = At_least_dim { d_min; sites = [] }; origin }
+        in
+        let env = Row.add_zero_permissions ~emptiable_vars:(Row.vars_of_dim z) Row.empty_env in
+        let erase = Row.Dim_eq { d1 = z; d2 = dim 0; origin } in
+        let first =
+          if zero then
+            [
+              ineq
+                (flanked v ~beg:[ dim 2 ] ~dims:[ Row.Concat [ a; z ] ])
+                (flanked v ~beg:[] ~dims:[ b ]);
+            ]
+            @ if late then [] else [ erase ]
+          else
+            [
+              ineq (closed [ 4 ]) w;
+              ineq (flanked v ~beg:[] ~dims:[ var (); a ]) (flanked w ~beg:[] ~dims:[ b ]);
+            ]
+        in
+        let solve = Row.solve_inequalities ~stage:Stage1 in
+        let pending, env = solve first env in
+        let pending, env = if late then solve (erase :: pending) env else (pending, env) in
+        let both = closed_row ~sh_id:68 ~beg_dims:[] ~dims:[ a; b ] in
+        match
+          through_stages
+            ((minimum a 2 :: minimum b 3 :: pending) @ [ Row.Shape_row (both, origin) ])
+            env
+        with
+        | [], env -> String.equal (show_axes env both) "3,3"
+        | _ | (exception Row.Shape_error _) -> false)
+  in
+  Verdict.p "open cap retains paired variables" (probe ~zero:false ~late:false);
+  Verdict.p "same-pass zero exposes a replayable pair" (probe ~zero:true ~late:false);
+  Verdict.p "late zero after stationary sum exposes a replayable pair" (probe ~zero:true ~late:true)

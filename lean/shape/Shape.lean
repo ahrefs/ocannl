@@ -24,6 +24,7 @@ import Shape.Stripe
 import Shape.Caps
 import Shape.Principal
 import Shape.Binding
+import Shape.Peeling
 import Shape.Scheduler
 import Shape.GenerationRank
 import Shape.Compact
