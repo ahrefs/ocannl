@@ -195,7 +195,7 @@ private theorem termAgree (g v : Val A D R) (t : Term A D R)
   rw [hole, both t.left (fun _ h => List.mem_append_left _ h),
     both t.right (fun _ h => List.mem_append_right _ h)]
 
-private theorem agree (g v : Val A D R) (c : Constraint A D R)
+theorem agree (g v : Val A D R) (c : Constraint A D R)
     (hd : ∀ d ∈ dims c, v.dim d = g.dim d)
     (hr : ∀ r ∈ holes c, v.row r = g.row r) :
     c.holds v ↔ c.holds g := by
