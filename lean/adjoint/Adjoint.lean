@@ -9,3 +9,4 @@ import Adjoint.Rounded
 import Adjoint.RoundedLayout
 import Adjoint.RoundedReplica
 import Adjoint.IncidenceLayout
+import Adjoint.IncidenceCapacity
