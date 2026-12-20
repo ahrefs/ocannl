@@ -1,0 +1,213 @@
+import Shape.Binding
+
+/-!
+# From shared tensor graphs to core constraints
+
+A vertex names three symbolic rows. The direct semantics checks a *single*
+ground assignment for the graph, with separate existential label dictionaries
+for each operation. Compilation produces one flat list of constraints in the
+language of `Shape.Binding`. Operation occurrences, not textual names or
+vertex identifiers, determine the scope of labels. The fragment begins
+after parsing and before solving. It excludes capture and arithmetic.
+-/
+
+namespace Shape.Generation
+
+open Binding
+
+/- Use exact positive (width, basis) atoms for A. Only none broadcasts. -/
+variable {A D R : Type}
+
+inductive Port | batch | input | output
+  deriving DecidableEq
+
+open Port
+
+abbrev Vertex := Nat
+abbrev Layout (A D R : Type) := Vertex → Port → Term A D R
+abbrev Ground (A : Type) := Vertex → Port → Row A
+
+def read (s : Layout A D R) (g : Val A D R) : Ground A :=
+  fun x k => (s x k).eval g
+
+/-- One parsed spec row. A repeated number in the same sort denotes
+the same label throughout this operation, even across different ports. -/
+structure Pattern where
+  before : List Nat
+  gap : Option Nat
+  after : List Nat
+
+abbrev Slot := Port → Pattern
+
+inductive Op
+  | point (c : Vertex) (args : List Vertex)
+  | transpose (c a : Vertex)
+  | compose (c a b : Vertex)
+  | spec (c : Vertex) (lhs : Slot) (args : List (Vertex × Slot))
+
+/-! ## Direct semantics -/
+
+/-- Exact lengths and one-way agreement, as opposed to prefix checking. -/
+def pair : Caps.Word A → Caps.Word A → Prop
+  | [], [] => True
+  | x :: xs, y :: ys => (y = none ∨ x = y) ∧ pair xs ys
+  | _, _ => False
+
+/-- The operand may insert an arbitrary block at its own gap. -/
+def accepts (result operand : Row A) : Prop :=
+  ∃ n, pair result.flat (operand.left ++ List.replicate n none ++ operand.right)
+
+abbrev Labels (A : Type) := Val A Nat Nat
+
+/-- Exact matching uses only the *word* of a row label. -/
+def word (ℓ : Labels A) (p : Pattern) : Caps.Word A :=
+  p.before.map ℓ.dim ++ ((p.gap.map (fun x => (ℓ.row x).flat)).getD []) ++
+    p.after.map ℓ.dim
+
+def valid (t : Ground A) (ℓ : Labels A) : Op → Prop
+  | .point c args => ∀ x ∈ args, ∀ k, accepts (t c k) (t x k)
+  | .transpose c a => accepts (t c batch) (t a batch) ∧ accepts (t c input) (t a output) ∧
+      accepts (t c output) (t a input)
+  | .compose c a b =>
+      accepts (t a input) (t b output) ∧ accepts (t c batch) (t a batch) ∧
+      accepts (t c batch) (t b batch) ∧ accepts (t c input) (t b input) ∧
+      accepts (t c output) (t a output)
+  | .spec c lhs args =>
+      (∀ k, (t c k).flat = word ℓ (lhs k)) ∧
+      ∀ x ∈ args, ∀ k, word ℓ (x.2 k) = (t x.1 k).flat
+
+def acceptsGraph (t : Ground A) (ops : List Op) : Prop :=
+  ∀ op ∈ ops, ∃ ℓ, valid t ℓ op
+
+private theorem pair_iff (xs ys : Caps.Word A) :
+    pair xs ys ↔ xs.length = ys.length ∧ Caps.checks xs ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [pair, Caps.checks]
+  | cons x xs ih =>
+    cases ys <;> simp [pair, Caps.checks, ih, and_left_comm]
+
+theorem accepts_iff (c a : Row A) :
+    accepts c a ↔ Caps.fits c.flat a.left a.right := by
+  simp only [accepts, pair_iff, List.length_append, List.length_replicate, Caps.fits]
+  constructor
+  · rintro ⟨n, len, ok⟩
+    refine ⟨by omega, ?_⟩
+    rwa [show c.flat.length - (a.left.length + a.right.length) = n by omega]
+  · rintro ⟨len, ok⟩
+    exact ⟨c.flat.length - (a.left.length + a.right.length), by omega, ok⟩
+
+/-! ## Compilation into the same store used by the solver trace theorem -/
+
+abbrev Names (X : Type) := X ⊕ (Nat × Nat)
+abbrev Code (A D R : Type) := Store A (Names D) (Names R)
+abbrev Answer (A D R : Type) := Val A (Names D) (Names R)
+
+def external : Sub A D R (Names D) (Names R) :=
+  ⟨fun d => .inl (.inl d), fun r => .var (.inl r)⟩
+
+def template (i : Nat) (p : Pattern) : Term A (Names D) (Names R) :=
+  let label := fun x => Sum.inl (Sum.inr (i, x))
+  ⟨p.before.map label, p.gap.map (fun x => .inr (i, x)), p.after.map label⟩
+
+def ports := [batch, input, output]
+
+def emit (s : Layout A D R) (i : Nat) (op : Op) : Code A D R :=
+  let t := fun x k => (s x k).sub external
+  match op with
+  | .point c args =>
+      args.flatMap fun x => ports.map fun k => .fits (t c k) (t x k)
+  | .transpose c a =>
+      [.fits (t c batch) (t a batch), .fits (t c input) (t a output), .fits (t c output) (t a input)]
+  | .compose c a b =>
+      [.fits (t a input) (t b output), .fits (t c batch) (t a batch), .fits (t c batch) (t b batch),
+       .fits (t c input) (t b input), .fits (t c output) (t a output)]
+  | .spec c lhs args =>
+      (ports.map fun k => .flat (t c k) (template i (lhs k))) ++
+      args.flatMap fun x => ports.map fun k => .flat (template i (x.2 k)) (t x.1 k)
+
+def generate (s : Layout A D R) : Nat → List Op → Code A D R
+  | _, [] => []
+  | i, op :: ops => emit s i op ++ generate s (i+1) ops
+
+def labels (g : Answer A D R) (i : Nat) : Labels A :=
+  ⟨fun x => g.dim (.inr (i,x)), fun x => g.row (.inr (i,x))⟩
+
+def pack (g : Val A D R) (f : Nat → Labels A) : Answer A D R :=
+  ⟨Sum.elim g.dim fun p => (f p.1).dim p.2, Sum.elim g.row fun p => (f p.1).row p.2⟩
+
+@[simp] theorem pull_pack (g : Val A D R) (f : Nat → Labels A) :
+    external.pull (pack g f) = g := by
+  simp [Sub.pull, external, pack, Val.axis, Sum.elim, Function.comp_def]
+
+@[simp] theorem labels_pack (g : Val A D R) (f : Nat → Labels A) (i : Nat) :
+    labels (pack g f) i = f i := rfl
+
+theorem eval_template (g : Answer A D R) (i : Nat) (p : Pattern) :
+    ((template i p).eval g).flat = word (labels g i) p := by
+  obtain ⟨l, _ | x, r⟩ := p <;>
+    simp [template, Term.eval, word, labels, Val.axis, Sum.elim, Row.flat, List.map_map,
+      Function.comp_def, List.append_assoc]
+
+private theorem each (P : Port → Prop) : (∀ k ∈ ports, P k) ↔ ∀ k, P k := by
+  exact ⟨fun h k => h k (by cases k <;> simp [ports]), fun h k _ => h k⟩
+
+theorem emit_iff (s : Layout A D R) (i : Nat) (g : Answer A D R) (op : Op) :
+    Models g (emit s i op) ↔ valid (read s (external.pull g)) (labels g i) op := by
+  cases op <;>
+    simp only [emit, Models, List.forall_mem_map, List.forall_mem_flatMap, List.forall_mem_append,
+      each, Constraint.holds, eval_sub, eval_template, valid, read, accepts_iff] <;> simp [eval_sub]
+
+/-- A single substitution for every visible name, and independent
+local dictionaries at consecutive occurrences. -/
+theorem generated_cons (s : Layout A D R) (i : Nat) (g : Answer A D R)
+    (op : Op) (ops : List Op) :
+    Models g (generate s i (op :: ops)) ↔
+    valid (read s (external.pull g)) (labels g i) op ∧ Models g (generate s (i+1) ops) := by
+  rw [generate, ← emit_iff]
+  exact List.forall_mem_append
+
+theorem sound (s : Layout A D R) (i : Nat) (g : Answer A D R) (ops : List Op)
+    (ok : Models g (generate s i ops)) : acceptsGraph (read s (external.pull g)) ops := by
+  induction ops generalizing i with
+  | nil => simp [acceptsGraph]
+  | cons op ops ih =>
+    obtain ⟨h, tail⟩ := (generated_cons ..).mp ok
+    exact List.forall_mem_cons.mpr ⟨⟨labels g i, h⟩, ih (i+1) tail⟩
+
+private theorem fresh (s : Layout A D R) (i : Nat) (g : Val A D R) (ops : List Op)
+    {f f' : Nat → Labels A} (agree : ∀ j, i ≤ j → f j = f' j)
+    (ok : Models (pack g f) (generate s i ops)) : Models (pack g f') (generate s i ops) := by
+  induction ops generalizing i with
+  | nil => simp [generate, Models]
+  | cons op ops ih =>
+    simp only [generated_cons, labels_pack, pull_pack, agree i (Nat.le_refl i)] at ok ⊢
+    exact ⟨ok.1, ih (i+1) (fun j h => agree j (by omega)) ok.2⟩
+
+/-- Construct an extension by assigning the head's labels after solving
+the tail. Freshness makes that update invisible to the tail. -/
+theorem complete (s : Layout A D R) (i : Nat) (g : Val A D R) (ops : List Op)
+    (ok : acceptsGraph (read s g) ops) :
+    ∃ f, Models (pack g f) (generate s i ops) := by
+  induction ops generalizing i with
+  | nil =>
+    exact ⟨fun _ => ⟨fun _ => none, fun _ => ⟨[], []⟩⟩, by simp [generate, Models]⟩
+  | cons op ops ih =>
+    obtain ⟨⟨ℓ, here⟩, tail⟩ := List.forall_mem_cons.mp ok
+    obtain ⟨f, rest⟩ := ih (i+1) tail
+    refine ⟨fun j => if j = i then ℓ else f j, (generated_cons ..).mpr ⟨?_, ?_⟩⟩
+    · simpa only [pull_pack, labels_pack, ↓reduceIte] using here
+    · exact fresh s (i+1) g ops (fun j h => by simp [show j ≠ i by omega]) rest
+
+/-- Exact solution projection for every visible valuation, including
+the marked shapes of intermediate tensors shared by several clients. -/
+theorem generate_iff (s : Layout A D R) (i : Nat) (g : Val A D R) (ops : List Op) :
+    (∃ h, external.pull h = g ∧ Models h (generate s i ops)) ↔ acceptsGraph (read s g) ops := by
+  constructor
+  · rintro ⟨h, rfl, ok⟩
+    exact sound s i h ops ok
+  · intro ok
+    obtain ⟨f, hf⟩ := complete s i g ops ok
+    exact ⟨pack g f, pull_pack g f, hf⟩
+
+#print axioms generate_iff
+end Shape.Generation
