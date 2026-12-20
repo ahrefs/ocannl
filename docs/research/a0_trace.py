@@ -28,7 +28,7 @@ let add_rank_edge =
   let potential = ref (Session.get global_rank_potentials) in
   let count = ref 0 in
   fun ?(kind = "other") ~rows v w k ->
-    if String.is_suffix path ~suffix:"PROBE_NAME.exe" && !count = PROBE_LENGTH then (
+    if String.is_suffix path ~suffix:"PROBE_NAME.exe" && (CUT_CONDITION) then (
       Stdlib.Printf.fprintf (Lazy.force log) "cut\n%!";
       raise Stdlib.Exit);
     Int.incr count;
@@ -83,6 +83,28 @@ let () =
 """
 
 
+BRIDGE_SOURCE = r"""
+open Ocannl
+
+let () =
+  let ids = Stdlib.open_out ID_FILE in
+  let fresh () =
+    let v = Row.get_row_var () in
+    Stdlib.Printf.fprintf ids "%d\n" (Row.row_var_id v);
+    Row.get_row_for_var Row.empty_provenance v
+  in
+  let x = fresh () in
+  let a = fresh () in
+  let g = fresh () in
+  Stdlib.close_out ids;
+  let two = Row.get_default_dim ~d:2 () in
+  let equation r2 = Row.Row_eq {r1=x; r2; origin=[]} in
+  let jobs = [equation {a with beg_dims=[two;two]}; equation {g with dims=[two]}] in
+  let residual, _ = Row.solve_inequalities ~stage:Stage1 jobs Row.empty_env in
+  Stdlib.Printf.printf "%d\n" (Stdlib.List.length residual)
+"""
+
+
 def instrument(file, directory, steps):
     text = file.read_text()
     sites = {
@@ -97,7 +119,8 @@ def instrument(file, directory, steps):
         text = text.replace(site, f'add_rank_edge ~kind:"{kind}" ~rows:' + tail)
     marker = "let rank_edge_refuted v w k ="
     require(text.count(marker) == 1, "rank guard moved")
-    hook = WATCH.replace("PROBE_NAME", PROBE).replace("PROBE_LENGTH", str(steps))
+    condition = "false" if steps is None else f"!count = {steps}"
+    hook = WATCH.replace("PROBE_NAME", PROBE).replace("CUT_CONDITION", condition)
     # Newer builds distinguish a pending crossing from an aligned edge
     # when guessing a closing. Preserve that argument in the wrapper.
     if "let add_rank_edge ?(source = Aligned)" in text:
@@ -107,7 +130,7 @@ def instrument(file, directory, steps):
     file.write_text(text.replace(marker, hook + marker))
 
 
-def capture(temp, rev, steps):
+def capture(temp, rev, steps, bridge=False):
     tree = temp / "repo"
     rev = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", rev + "^{commit}"],
@@ -116,15 +139,20 @@ def capture(temp, rev, steps):
     print("source", rev, flush=True)
     subprocess.run(["git", "clone", "-q", "--local", "--no-checkout", ROOT, tree], check=True)
     subprocess.run(["git", "checkout", "-q", "--detach", rev], cwd=tree, check=True)
-    instrument(tree / "tensor/row.ml", temp, steps)
+    instrument(tree / "tensor/row.ml", temp, None if bridge else steps)
     probe = tree / "test/einsum" / PROBE
-    probe.with_suffix(".ml").write_text(PROBE_SOURCE)
-    probe.with_suffix(".expected").write_text("")
-    targets = (*TESTS, PROBE)
+    ids = temp / "input_ids"
+    source = BRIDGE_SOURCE.replace("ID_FILE", json.dumps(str(ids))) if bridge else PROBE_SOURCE
+    probe.with_suffix(".ml").write_text(source)
+    probe.with_suffix(".expected").write_text("1\n" if bridge else "")
+    targets = (PROBE,) if bridge else (*TESTS, PROBE)
     subprocess.run(["tools/test-run.sh", "run", "--expect-backend", "cc", "build",
-                    *(f"@test/einsum/runtest-{name}" for name in targets)],
+                    *(f"@test/einsum/runtest-{name}" for name in targets), "-j", "3"],
                    cwd=tree, env={**os.environ, "OCANNL_BACKEND": "cc"}, check=True)
-    return rev, {name: (temp / (name + ".exe")).read_text().splitlines() for name in targets}
+    traces = {name: (temp / (name + ".exe")).read_text().splitlines() for name in targets}
+    if bridge:
+        check_bridge(traces[PROBE], map(int, ids.read_text().splitlines()))
+    return rev, traces
 
 
 def reaches(graph, start, end, need):
@@ -246,16 +274,39 @@ def check_probe(lines, historical, steps):
         print("shifted equalities: rank guard refused edge", len(rows))
 
 
+def check_bridge(lines, inputs):
+    """The two named heads share a reachable sink but no x-to-g edge path."""
+    require(len(lines) >= 4 and "cut" not in lines, "incomplete sink trace")
+    stats = compare(lines)
+    require(stats["refused"] == 0, "refused a feasible equality")
+    edges = [(kind, int(u), int(v), int(k)) for line in lines
+             for kind, u, v, k in [line.split()[:4]]]
+    x, a, g = inputs
+    h = edges[1][2]
+    require(len({x, a, g, h}) == 4, "expected four distinct heads")
+    require(edges[:2] == [("bind", x, a, 2), ("bind", g, h, 1)], "wrong bindings")
+    require(set(edges[2:]) == {("other", a, h, 0), ("other", h, a, 0)}, "wrong crossings")
+    graph = defaultdict(set)
+    for _, u, v, k in edges:
+        graph[u].add((v, k))
+    require(reaches(graph, x, h, 2) and not reaches(graph, x, g, 0), "unexpected path")
+    print("bridge:", len(edges), "accepted attempts, 1 residual, path x to h (2), none x to g")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rev", default="HEAD", help="trusted local commit to build")
     parser.add_argument("--steps", default=20, type=int, help="length of the observed prefix")
     parser.add_argument("--expect", choices=("growing", "balanced"),
                         help="default: growing at the archived revision, balanced elsewhere")
+    parser.add_argument("--bridge", action="store_true",
+                        help="check the projected sink path through x=[2,2]a, x=g[2]")
     args = parser.parse_args()
     require(args.steps > 0, "a nonempty prefix is required")
     with tempfile.TemporaryDirectory(prefix="rank-") as directory:
-        rev, traces = capture(Path(directory), args.rev, args.steps)
+        rev, traces = capture(Path(directory), args.rev, args.steps, args.bridge)
+    if args.bridge:
+        return
     historical = rev == BASE if args.expect is None else args.expect == "growing"
     check_probe(traces.pop(PROBE), historical, args.steps)
     for name, lines in traces.items():
