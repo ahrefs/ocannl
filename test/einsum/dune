@@ -749,3 +749,11 @@
  (libraries ocannl arrayjit.context arrayjit.verdict)
  (preprocess
   (pps ppx_ocannl ppx_here)))
+
+(test
+ (name test_row_marker_chain)
+ (package neural_nets_lib)
+ ; ocannl-backend: cc -- surface chains execute on Context.cpu ()
+ (deps ocannl_config)
+ (modules test_row_marker_chain)
+ (libraries base ocannl arrayjit.context arrayjit.verdict))

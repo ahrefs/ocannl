@@ -5,6 +5,33 @@ only Std, treats warnings as errors and prints the axioms of the main results.
 The [research umbrella](https://github.com/ahrefs/ocannl/issues/2976) tracks
 the correspondence to the compiler. The models build separately from OCaml.
 
+## A decision before the first template request
+
+[RankCheck.lean](Shape/RankCheck.lean) keeps both signed offsets and a
+pinned zero for closed rows. Start all ranks at zero. In each round
+each target takes its largest incoming requirement or zero if larger.
+If N distinct vertices occur as targets, N rounds suffice. A strict
+increase in the next round would require N+1 distinct targets, by
+following edges with nonincreasing slack against any satisfying assignment.
+The resulting ranks are pointwise least. They are at most N times
+the maximum positive offset (or zero if there is none).
+
+[Preflight.lean](Shape/Preflight.lean) translates both sides of each
+initial comparison, including both orientations of an equality.
+`dichotomy` either excludes every rank model or gives a witness, an
+exposure bound and a step bound for the deferred queue below. The
+separate OCaml rank graph records only certain nonnegative edges.
+Rejecting inconsistent ranks is sound, but accepting ranks says
+nothing about dimension compatibility or placement.
+
+[Closing.lean](Shape/Closing.lean) asks whether exact ground ranks can be
+chosen together. For an initially feasible problem, `pairs` proves that
+every conflict has a witness of one or two choices. For example, a ≥ b
+allows a = 0 alone and b = 1 alone. Their combination fails. The proof
+takes the least extension of each lower bound in turn and combines
+these by pointwise maximum. This also explains why the old least ranks
+cannot simply be reused after pinning b.
+
 ## A growth bound for the rank graph
 
 [Rank.lean](Shape/Rank.lean) models a fixed family of chains of row variables.
@@ -54,6 +81,97 @@ The OCaml solver queues a template equality before it commits the binding.
 Several such requests may overlap. The Lean worklist commits growth atomically
 and does not model dimension processing, newly generated comparisons, search
 or rollback.
+
+## Overlapping template requests
+
+[Deferred.lean](Shape/Deferred.lean) models the deficit arm of
+`solve_row_ineq` in [row.ml](../../tensor/row.ml). It names each cached
+head by the parent and the signed trailing and leading differences,
+within one uninterrupted cache lifetime. A signed key `(k+1, -k)`
+exposes just one trailing position for every natural k. The exposure
+alone cannot identify the key.
+
+A rank model of the input variables extends recursively to those names.
+`split` proves the deficit and anchor edges, the equality queued for
+later and the replacement inequality. It also charges the deficit to
+the inequality immediately, even on a cache hit. `replace_job` shows
+that substituting a rank-correct binding preserves full ranks and can
+only decrease the outstanding charge. This includes substitution into
+an earlier, still pending request.
+
+[DeferredQueue.lean](Shape/DeferredQueue.lean) proves termination of this
+fragment on rank-satisfiable input. In the vocabulary of §5.4 of the
+technical report, only the **inequality** lineage continues uniquely.
+The extra row equality is a genuine second row job. A scheduling step can
+act on any comparison, even a stored one, and leave earlier requests
+pending. A binding consumes one equality and substitutes through every
+other job. An inert step must either shorten the pending queue or use one
+of finitely many passes.
+
+* Let C be the sum of hidden result ranks of the inequality occurrences
+  under any one input rank model. `bounds` limits total inequality-deficit
+  exposure to C, hence bounds the number of requests and cache insertions
+  too. This needs no bound on the signed cache keys.
+* An asymmetric equality can allocate a fresh head even when C is zero.
+  For instance, `[2].<a> = <b>.[2,2,2]` binds a to `<fresh>.[2,2]` and
+  leaves a balanced crossing. `Action.cross` rewrites all jobs, keeping
+  any common outer flanks on both sides of the residual equality. Either
+  leading or trailing exposure is allowed in this rank abstraction.
+* Charge an equality the sum of its two hidden ranks. Charge an inequality
+  of full result rank r and hidden result rank h the amount (2r + 2)h.
+  A crossing decreases the equality charge. A deficit leaves r unchanged
+  and decreases h by at least one, covering the emitted equality's charge
+  of at most 2r and one extra job. Substitution cannot raise other charges.
+* Let B sum these charges, the job count and passes left. An active step
+  strictly decreases B. It may wake all stored jobs. `accounting` proves
+  that B² plus the pending length decreases at **every** step.
+  `terminates` excludes infinite schedules without a fairness premise.
+
+This proof uses no rank-cycle check. It does require that other rules
+do not duplicate inequalities or generate additional comparisons. The
+fragment omits dimension solving, closing guesses, cache retirement and
+rollback. It cannot settle [#2978](https://github.com/ahrefs/ocannl/issues/2978)
+on rank-inconsistent inputs.
+
+[DeferredControls.lean](Shape/DeferredControls.lean) gives a tight family.
+For n inequalities requiring aᵢ to cover aᵢ₊₁ followed by one axis, the
+least hidden ranks are n, n−1, …, 0. `stairs_bound` and `attainable` prove
+the maximum total exposure is n(n+1)/2. Processing the last job first
+and immediately binding each template exposes 1, 2, …, n axes in just n
+requests. Exposure and the number of cache entries differ.
+
+A second, executable schedule appends requests after older jobs. Every
+prefix comes with a proof that it follows the queue rules. For n = 5
+it exposes all 15 axes through 15 distinct cache keys. Six unit deficits
+at one parent occupy four keys. Equating two parents before their unit
+deficits instead of after reduces their keys from two to one. These
+examples correspond to the Stage1 measurements in
+[test_row_crossed_templates.ml](../../test/einsum/test_row_crossed_templates.ml).
+The Lean scheduler and Stage1 need not choose the same interleavings.
+
+## Why forwarding needs a marker check
+
+[Forward.lean](Shape/Forward.lean) characterizes forwarding for exact
+axes. In a chain V ≼ E ≼ W, every consumer of E accepts W exactly when
+W requires a prefix of E’s left flank and a suffix of its right flank.
+Just insert 2 and 3 separately at E’s marker. Both must work. E ≼ W
+alone checks the flat E and misses this distinction.
+
+* [Issue #2982](https://github.com/ahrefs/ocannl/issues/2982) has
+  V = [2,9], E = [2]· and W = ·[2]. The forwarded constraint would
+  compare 9 with 2. The [chain test](../../test/einsum/test_row_marker_chain.ml)
+  also reaches this case with two ReLUs. Of six orders of calling
+  Shape.set_equal, the four that register V before the final call
+  read nine zeros then nine ones. The other two raise the mismatch.
+* [Issue #2981](https://github.com/ahrefs/ocannl/issues/2981) gives a
+  variable two closed result caps [2]· and ·[2]. They agree on the
+  flat result. Intersecting their flanks independently loses the full
+  axis and blocks a late rank-one witness. For equal total lengths the
+  number of lost axes equals the distance between the two markers.
+
+The OCaml controls accept a future successful repair on the failing
+schedules. While the failure remains, they check its particular mismatch
+and report the affected cases on stderr. Neither case proves divergence.
 
 ## Computing an operation on closed shapes
 

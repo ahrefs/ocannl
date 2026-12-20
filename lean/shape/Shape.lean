@@ -5,3 +5,9 @@ import Shape.Surface
 import Shape.Identity
 import Shape.Alignment
 import Shape.Worklist
+import Shape.Deferred
+import Shape.DeferredQueue
+import Shape.Preflight
+import Shape.DeferredControls
+import Shape.Closing
+import Shape.Forward

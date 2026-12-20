@@ -20,6 +20,9 @@ let parent env v =
 
 let live env v = match Row.find_row_entry env v with Some (Row.Bounds_row _) -> true | _ -> false
 
+let assign v dims =
+  Row.Row_eq { r1 = bare v; r2 = { (bare v) with bcast = Broadcastable; dims }; origin = [] }
+
 let solve ~crossed =
   let a = Row.get_row_var () and b = Row.get_row_var () and c = Row.get_row_var () in
   let le opnd = Row.Row_ineq { res = bare a; opnd; origin = [] } in
@@ -46,9 +49,6 @@ let () =
     | Row.Row_eq { r1; r2; _ } -> crossed r1 r2 || crossed r2 r1
     | _ -> false);
   (* The input admits a = [2] and b = c = []. Supply that witness to the residual. *)
-  let assign v dims =
-    Row.Row_eq { r1 = bare v; r2 = { (bare v) with bcast = Broadcastable; dims }; origin = [] }
-  in
   let left, env =
     Row.solve_inequalities ~stage:Stage1
       (assign a [ two () ] :: assign b [] :: assign c [] :: pending)
@@ -59,3 +59,217 @@ let () =
       match Row.subst_row env (bare v) with
       | { beg_dims = []; bcast = Broadcastable; dims = []; _ } -> true
       | _ -> false)
+
+(* Compare the cache itself before and after a call. An equality can identify two residuals later,
+   so counting the remaining variables would miss cache insertions. *)
+let templates () =
+  List.Assoc.find_exn (Row.solver_census ()) ~equal:String.equal "global_template_cache"
+
+let axes n = List.init n ~f:(fun _ -> two ())
+let flank v l r = { (bare v) with beg_dims = axes l; dims = axes r }
+let pin v n = assign v (axes n)
+let job res opnd = Row.Row_ineq { res; opnd; origin = [] }
+let stage = Row.solve_inequalities ~stage:Stage1
+
+(* These fixtures use only row comparisons over literal dimensions. Here every equality is aligned
+   or has equal total flank lengths, so no asymmetric equality mints an intermediate row. Each cache
+   miss mints one row. Every deficit mints one dimension per exposed axis, even on a cache hit.
+   Row.var_mark counts both kinds together. Subtracting the cache growth isolates these axes. *)
+let observe jobs =
+  let before = templates () and start = Row.var_mark () in
+  let pending, env = stage jobs Row.empty_env in
+  let misses = templates () - before in
+  (pending, env, misses, Row.var_mark () - start - misses)
+
+let is_twos (r : Row.t) n =
+  match r.bcast with
+  | Row_var _ -> false
+  | Broadcastable ->
+      List.equal Int.equal
+        (List.map (r.beg_dims @ r.dims) ~f:Row.dim_to_int_exn)
+        (List.init n ~f:(fun _ -> 2))
+
+let closed env (v, n) = is_twos (Row.subst_row env (bare v)) n
+
+(* The six jobs all spend one hidden axis. Their signed (trailing, leading) differences are (2,-1)
+   twice, (-1,2) twice, (1,0) and (0,1). In the first pair the second request adds one leading axis
+   to both sides, and in the second pair it adds a trailing axis. Every negative difference is
+   clamped away when building the actual template. Keying by those exposed axes alone would leave
+   just two entries. All the jobs have a common witness a=[2], operands=[]. *)
+let () =
+  let a = Row.get_row_var () in
+  let requests =
+    [ (1, 0, 0, 2); (2, 0, 1, 2); (0, 1, 2, 0); (0, 2, 2, 1); (0, 0, 0, 1); (0, 0, 1, 0) ]
+  in
+  let operands = List.map requests ~f:(fun _ -> Row.get_row_var ()) in
+  let jobs =
+    List.map2_exn requests operands ~f:(fun (l, r, u, v) b -> job (flank a l r) (flank b u v))
+  in
+  let pending, env, misses, spent = observe jobs in
+  p "cache hits still spend one axis per unit deficit" (spent = List.length jobs);
+  p "six unit deficits occupy four signed cache entries" (misses = 4);
+  let shifted = function
+    | Row.Row_ineq { res; opnd; _ } -> List.length res.dims <> List.length opnd.dims
+    | _ -> false
+  in
+  p_exists "a shifted comparison waits for a binding" pending ~f:shifted;
+  let before = Row.var_mark () in
+  let pending, env = stage pending env in
+  p_exists "retry alone leaves a shifted comparison" pending ~f:shifted;
+  p "retry adds no fresh variables" (Row.var_mark () = before);
+  let witness = (a, 1) :: List.map operands ~f:(fun v -> (v, 0)) in
+  let left, env = stage (List.map witness ~f:(fun (v, n) -> pin v n) @ pending) env in
+  p_empty "the common witness discharges all shifted residuals" ~over:pending left;
+  p_all "the solved rows agree with the common witness" witness ~f:(closed env)
+
+(* Both schedules equate a and d before either template is committed. An equality dispatched first
+   makes the second request see the same parent immediately. Dispatched last, it leaves two keys
+   whose residual heads are unified later. *)
+let alias_schedule ~first =
+  let a = Row.get_row_var ()
+  and d = Row.get_row_var ()
+  and b = Row.get_row_var ()
+  and c = Row.get_row_var () in
+  let alias = Row.Row_eq { r1 = bare a; r2 = bare d; origin = [] } in
+  let jobs = [ job (bare a) (trailing b); job (bare d) (trailing c) ] in
+  let jobs = if first then alias :: jobs else jobs @ [ alias ] in
+  let pending, env, misses, _ = observe jobs in
+  let same = Row.equal_row_var (parent env b) (parent env c) in
+  let left, env = stage (pin a 1 :: pin b 0 :: pin c 0 :: pending) env in
+  (misses, same, left, closed env (d, 1))
+
+let () =
+  let early = alias_schedule ~first:true and late = alias_schedule ~first:false in
+  let count_early, _, _, _ = early and count_late, _, _, _ = late in
+  p "early aliasing needs one cache entry and late aliasing needs two"
+    (count_early = 1 && count_late = 2);
+  p_all "both schedules recover one common residual head" [ early; late ] ~f:(fun (_, same, _, _) ->
+      same);
+  p_empty "both alias schedules discharge their residuals" ~over:[ early; late ]
+    (List.concat_map [ early; late ] ~f:(fun (_, _, left, _) -> left));
+  p_all "pinning one result closes its alias in both schedules" [ early; late ]
+    ~f:(fun (_, _, _, settled) -> settled)
+
+(* a_i >= a_(i+1) . [2]^width. Each row must have at least [width] more axes than its successor. The
+   least witness has ranks width*n, ..., width, 0. The hidden result ranks sum to width*n*(n+1)/2. A
+   chain of unit steps can exhaust this budget, even without any deferred equality siblings.
+   Doubling the width separates the charge in axes from the cache size. *)
+type run = {
+  misses : int;
+  width : int;
+  spent : int;
+  budget : int;
+  visible : (int * int) list;
+  left : Row.constraint_ list;
+  stable : bool;
+  solved : bool list;
+}
+
+let staircase ~n ~width ~reverse =
+  let vars = Array.init (n + 1) ~f:(fun _ -> Row.get_row_var ()) in
+  let jobs = List.init n ~f:(fun i -> job (bare vars.(i)) (flank vars.(i + 1) 0 width)) in
+  let jobs = if reverse then List.rev jobs else jobs in
+  let pending, env, misses, spent = observe jobs in
+  let witness = List.init (n + 1) ~f:(fun i -> (vars.(i), width * (n - i))) in
+  let budget = List.sum (module Int) witness ~f:snd in
+  let visible =
+    List.map witness ~f:(fun (v, rank) ->
+        let t = Row.subst_row env (bare v) in
+        (List.length t.beg_dims + List.length t.dims, rank))
+  in
+  let mark = Row.var_mark () in
+  let left, env = stage (List.map witness ~f:(fun (v, k) -> pin v k) @ pending) env in
+  {
+    misses;
+    width;
+    spent;
+    budget;
+    visible;
+    left;
+    stable = Row.var_mark () = mark;
+    solved = List.map witness ~f:(closed env);
+  }
+
+let () =
+  let runs =
+    List.concat_map [ 2; 3; 4; 5 ] ~f:(fun n ->
+        List.concat_map [ 1; 2 ] ~f:(fun width ->
+            List.map [ false; true ] ~f:(fun reverse -> staircase ~n ~width ~reverse)))
+  in
+  p_all ~min:16 "both orders exhaust the staircase budget in exposed axes" runs ~f:(fun r ->
+      r.spent = r.budget);
+  p_all "doubling the step width still needs one cache entry per step" runs ~f:(fun r ->
+      r.misses * r.width = r.spent);
+  p_all "every row exposes its least possible rank"
+    (List.concat_map runs ~f:(fun r -> r.visible))
+    ~f:(fun (actual, expected) -> actual = expected);
+  p_empty "the staircase witnesses discharge all residuals" ~over:runs
+    (List.concat_map runs ~f:(fun r -> r.left));
+  p_all "the staircase witnesses settle without further fresh variables" runs ~f:(fun r -> r.stable);
+  p_all "the closed rows recover all staircase witnesses"
+    (List.concat_map runs ~f:(fun r -> r.solved))
+    ~f:Fn.id
+
+(* A boundary for transporting rank witnesses through the full solver. Both closed results are [2].
+   With v=[2] the comparison is exact, with v=[] it broadcasts. Taking separate minimum flank
+   lengths in the stored GLB gives (0,0), and Stage1 currently emits v=[] before checking a later
+   v=[2]. This is a known loss of a solution. A repair that accepts the late witness is welcome. *)
+(* gh-ocannl-2981 *)
+let caps ~leading_first order =
+  let v = Row.get_row_var () in
+  let cap l r = job { (flank v l r) with bcast = Broadcastable } (bare v) in
+  let a, b = if leading_first then (cap 1 0, cap 0 1) else (cap 0 1, cap 1 0) in
+  let one = pin v 1 in
+  let check rank jobs env =
+    let pending, env = stage jobs env in
+    (pending, closed env (v, rank))
+  in
+  let late jobs env =
+    match check 1 jobs env with
+    | pending, solved -> (pending, `Witness solved)
+    | exception Row.Shape_error ("Mismatching number of axes", trace) ->
+        let scalar_conflict =
+          List.exists trace ~f:(function
+            | Row.Row_mismatch [ x; y ] ->
+                (is_twos x 0 && is_twos y 1) || (is_twos x 1 && is_twos y 0)
+            | _ -> false)
+        in
+        ([], `Lost scalar_conflict)
+  in
+  match order with
+  | `Last -> late [ a; b; one ] Row.empty_env
+  | `Incremental ->
+      let pending, env = stage [ a; b ] Row.empty_env in
+      late (one :: pending) env
+  | (`First | `Middle | `Repeated | `Scalar) as when_ ->
+      let rank, jobs =
+        match when_ with
+        | `First -> (1, [ one; a; b ])
+        | `Middle -> (1, [ a; one; b ])
+        | `Repeated -> (1, [ a; a; one ])
+        | `Scalar -> (0, [ a; b; pin v 0 ])
+      in
+      let pending, solved = check rank jobs Row.empty_env in
+      (pending, `Witness solved)
+
+let () =
+  let both orders =
+    List.concat_map [ false; true ] ~f:(fun leading_first ->
+        List.map orders ~f:(caps ~leading_first))
+  in
+  let controls = both [ `First; `Middle; `Repeated; `Scalar ] in
+  p_all ~min:8 "both flank orders admit early rank-one witnesses, repeated bounds and scalar pins"
+    controls ~f:(function
+    | _, `Witness solved -> solved
+    | _ -> false);
+  let late = both [ `Last; `Incremental ] in
+  let lost = List.count late ~f:(function _, `Lost _ -> true | _ -> false) in
+  Stdlib.Printf.eprintf
+    "(not part of the golden) opposite closed flanks lost %d of %d late [2] witnesses\n%!" lost
+    (List.length late);
+  p_all ~min:4 "a late rank-one pin either holds or meets the specific scalar conflict" late
+    ~f:(function
+    | _, `Witness solved -> solved
+    | _, `Lost scalar_conflict -> scalar_conflict);
+  let runs = controls @ late in
+  p_empty "successful cap checks have no pending work" ~over:controls (List.concat_map runs ~f:fst)
