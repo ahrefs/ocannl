@@ -85,12 +85,15 @@ In **cap** the overlap installs its bound once and leaves the queue.
 ## Replay
 
 From a checkout with the project's OCaml dependencies and Lean toolchain,
-run the following on trusted local commits.
+run the following on trusted local commits. The second probe targets
+the separate retry repair for issue 2986. Fetch its branch first or
+supply any local commit containing that repair. On the unmodified
+base `acd672c03`, use `--expect growth`.
 
 ```sh
 (cd lean/shape && lake build Shape.Epoch)
 python3 docs/research/a0_driver.py --rev 066d80828
-python3 docs/research/a0_driver.py --rev HEAD --expect factored
+python3 docs/research/a0_driver.py --rev 2d123a292 --expect factored
 ```
 
 [The probe](a0_driver.py) clones the selected revision locally, replaces
