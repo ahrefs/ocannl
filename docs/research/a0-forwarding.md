@@ -102,3 +102,19 @@ It gives a sufficient test for the isolated existential path with enough
 free middles. Replacing a fixed short path by its arbitrary-distance
 relation, or choosing a different hidden witness for every path through
 a shared variable, can invent solutions.
+
+### The saturation threshold is sharp
+
+Take the source `(⊤ a)ⁿ` and the endpoint `aⁿ◇` for an exact atom
+`a`. The rank deficit is `n`. A path with `m` free intermediate rows
+exists **iff** `n ≤ m` (`distance_sharp`). Each original `a` must
+survive because there are just enough for the endpoint. Consequently
+each arbitrary cut removes at most one of the separated tops. The
+endpoint allows only a trailing gap, which cannot remove a top while
+preserving every `a`. Deleting one top per hidden row attains the bound.
+
+For example, `[⊤,2,⊤,2]` to `[2,2]◇` needs two free middle rows.
+One choice is `◇[2,⊤,2]` followed by `[2]◇[2]`. The last comparison
+changes the marker at equal rank. This is a worst-case bound on the
+number of comparisons for given endpoints. It does not bound the
+number of worklist steps of a solver.

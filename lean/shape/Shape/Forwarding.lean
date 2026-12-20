@@ -6,6 +6,10 @@ import Shape.Binding
 An edge reads the result flat and the operand at its marker. Dropping a
 middle node can therefore change which positions meet. We characterize
 the direct shortcut for *all* incoming words, including broadcast tops.
+We then eliminate a hidden row with multiple incident comparisons and
+characterize exact path lengths by deletion of contiguous blocks. With
+one hidden row per axis of rank deficit the relation stabilizes to
+subsequence followed by weakening. This threshold is sharp.
 -/
 
 namespace Shape.Forwarding
@@ -49,7 +53,6 @@ private theorem extend (xs ys zs : Word A) (h : checks xs ys) :
     cases xs with
     | nil => simp [checks] at h
     | cons x xs => exact ⟨h.1, ih xs h.2⟩
-
 
 private theorem gap (w : Row A) (g : Word A) : accepts (w.left ++ g ++ w.right) w := by
   rw [both]
@@ -269,9 +272,7 @@ private theorem principal (s : Summary A) (e : Row A) (h : s.admits e.left e.rig
   obtain ⟨len, l, r⟩ := h
   simp only [candidate, Binding.Row.flat, split]
   refine ⟨extend _ _ _ ((restrict _ _ _ (Nat.le_refl _)).mpr l), ?_⟩
-  have cut {p q : Word A} {n : Nat} (hp : p.length = n) : (p ++ q).drop n = q := by
-    rw [← hp, List.drop_left]
-  rw [cut (by simp; omega)]
+  rw [List.drop_left' (by simp; omega)]
   have hrev := check_reverse (x := s.back.take e.right.length) (y := e.right.reverse)
     (by simp [← s.balanced]; omega)
     ((restrict _ _ _ (by simp)).mpr r)
@@ -474,4 +475,119 @@ theorem saturated (n : Nat) (c : Word A) (w : Row A) (lo : c.length - w.flat.len
 #print axioms closure
 #print axioms saturated
 end Paths
+section Tightness
+
+/-- n separated tops, each followed by the same exact atom. -/
+def separated (a : A) : Nat → Word A
+  | 0 => []
+  | n+1 => none :: some a :: separated a n
+
+private def exacts (c : Word A) := (c.filter Option.isSome).length
+
+private theorem exacts_add (x y : Word A) : exacts (x ++ y) = exacts x + exacts y := by
+  simp [exacts]
+
+/-- Count runs of tops immediately before an exact atom. A trailing
+run does not count. The flag says that the preceding position was top. -/
+private def runs : Bool → Word A → Nat
+  | _, [] => 0
+  | _, none :: xs => runs true xs
+  | prev, some _ :: xs => prev.toNat + runs false xs
+
+private theorem empty_runs (c : Word A) (h : exacts c = 0) (b : Bool) : runs b c = 0 := by
+  induction c generalizing b with
+  | nil => rfl
+  | cons x xs ih =>
+    cases x with
+    | none => exact ih (by simpa [exacts] using h) true
+    | some a => simp [exacts] at h
+
+private theorem erase (p g s : Word A) (h : exacts g = 0) (b : Bool) :
+    runs b (p ++ g ++ s) ≤ runs b (p ++ s) + 1 := by
+  induction p generalizing b with
+  | nil =>
+    simp only [List.nil_append]
+    suffices ∃ t, runs b (g ++ s) = runs t s by
+      obtain ⟨t, eq⟩ := this
+      rw [eq]
+      cases s with
+      | nil => simp [runs]
+      | cons x xs =>
+        cases x <;> cases b <;> cases t <;> simp [runs] <;> omega
+    induction g generalizing b with
+    | nil => exact ⟨b, rfl⟩
+    | cons x xs ih =>
+      cases x with
+      | none => exact ih (by simpa [exacts] using h) true
+      | some a => simp [exacts] at h
+  | cons x xs ih =>
+    cases x with
+    | none => exact ih true
+    | some a =>
+      simp only [List.cons_append, runs]
+      have := ih false
+      omega
+
+private theorem count_cuts {n} {c d : Word A} (h : Cuts n c d) :
+    exacts d ≤ exacts c ∧ (exacts d = exacts c → runs false c ≤ runs false d + n) := by
+  induction h with
+  | done => simp
+  | @cut n p g s d rest ih =>
+    simp only [exacts_add] at ih ⊢
+    refine ⟨by omega, fun he => ?_⟩
+    have h1 := erase p g s (by omega) false
+    have h2 := ih.2 (by omega)
+    omega
+
+private theorem last_runs {a : A} {n} {d : Word A}
+    (h : checks d (List.replicate n (some a))) :
+    n ≤ exacts d ∧ (n = exacts d → runs false d = 0) := by
+  induction n generalizing d with
+  | zero => exact ⟨Nat.zero_le _, fun h => empty_runs _ h.symm _⟩
+  | succ n ih =>
+    rw [List.replicate_succ] at h
+    cases d with
+    | nil => simp [checks] at h
+    | cons x xs =>
+      have hx : x = some a := h.1.resolve_left (by simp)
+      have l := ih h.2
+      subst x
+      simp [exacts, runs] at l ⊢
+      exact l
+
+/-- Saturation cannot happen earlier uniformly. Every exact atom is needed
+by the endpoint. Thus no cut may delete one, so a cut removes at most
+one run of tops. The final comparison only permits a trailing gap. -/
+theorem distance_sharp (a : A) (n m : Nat) :
+    Path m (separated a n) ⟨List.replicate n (some a), []⟩ ↔ n ≤ m := by
+  have ha : exacts (separated a n) = n := by
+    induction n <;> simp_all [separated, exacts]
+  have hr : runs false (separated a n) = n := by
+    clear ha; induction n <;> simp_all [separated, runs, Nat.add_comm]
+  constructor
+  · intro h
+    obtain ⟨d, cuts, ok⟩ := (normal _ _ _).mp h
+    have h1 := count_cuts cuts
+    have h2 := last_runs ((both _ _).mp ok).2.1
+    have := h1.2 (by omega)
+    have := h2.2 (by omega)
+    omega
+  · intro h
+    have hl : (separated a n).length = n + n := by
+      clear ha hr h
+      induction n with
+      | zero => rfl
+      | succ n ih => simp [separated, ih]; omega
+    apply (saturated _ _ _ (by simp [Binding.Row.flat, hl]; omega)).mpr
+    rw [Binding.Row.flat, List.append_nil]
+    refine ⟨_, ?_, rfl, self _⟩
+    clear h ha hr hl
+    induction n with
+    | zero => exact List.Sublist.refl []
+    | succ n ih =>
+      rw [List.replicate_succ, separated]
+      exact .cons _ (.cons_cons _ ih)
+#print axioms distance_sharp
+
+end Tightness
 end Shape.Forwarding
