@@ -132,53 +132,32 @@ indexing, convolution padding, concatenation, and total-element
 constraints are discussed only to delimit what is already part of the
 core proof and what is outside that core.
 
-The core semantic rules are sound. Solving terminates on finite
-rank-satisfiable inputs. We give a conditional growth bound for the
-rank-unsatisfiable case. Successful closing produces a real solution,
-and projection inference over closed core shapes is canonical and
-address-safe.
+How much information must be retained about one row used as an
+operand in several places? A flat equality fixes a word. A later
+broadcast can distinguish two placements of its marker. In the
+abstract solver we therefore bind a variable by marked identity and
+track the choices that selected its placement. Section 6.1 shows
+how an identity permutation exposes a placement choice to a surface
+program.
 
-What is proved here:
+For several ground results constraining one operand, a minimum rank
+and two tables of dimensions characterize the common operands exactly.
+One result can represent them precisely when the tables agree on
+reversal. Two results always suffice, and in the worst case one must
+have twice the minimum rank (Proposition 4.5a and Corollary 4.5b).
 
-\begin{itemize}
-\tightlist
-\item
-  The rank-cycle guard is sound and exact for the facts it records.
-\item
-  The anchored rank model bounds growth for a fixed family of chains
-  with bounded original offsets. A rank worklist with atomic growth
-  terminates across representative changes and finite passes.
-  For a separate worklist with deferred bindings, a signed rank
-  precheck gives a terminating procedure and bounds the number
-  of exposed axes. Extending either result to arbitrary solver
-  runs remains open.
-\item
-  Projection inference is fully proved for the core projection language.
-\end{itemize}
+The reference solver represents ground solutions on the selected
+branch. Its atomic scheduling discipline terminates on finite inputs
+with a rank model, possibly with constraints still parked.
+A separate procedure decides the fragment with finite upper bounds
+on row ranks. Checked closing validates each proposed ground answer.
+For closed core shapes we prove canonicity of the projection solve
+given the local equations, and address safety on success.
 
-The remaining caveats are separate from those proved core results:
-
-\begin{itemize}
-\tightlist
-\item
-  The deterministic solver commits policy choices for marker placement
-  and for deferred word equations. These choices are sound but
-  incomplete for the abstract $\approx$ semantics. The conjecture
-  that surface OCANNL programs do not observe the placement
-  incompleteness remains open.
-\item
-  The affine, convolution, and concatenation strata used by the
-  implementation need a separate staged soundness proof.
-\end{itemize}
-
-The implementation was checked against the formal rules while preparing
-this report, especially \texttt{tensor/row.ml} and
-\texttt{tensor/shape.ml}. The current code already implements the key
-corrections discovered by the formalization: flat closed-row equality,
-deferred shifted self equations/row-subtyping constraints, explicit
-closed-closed row-subtyping checks across structural flanks, and the
-persistent rank graph. The additional rank edge in Definition 4.6 addresses a shifted-flank
-case identified while mechanizing the growth argument.
+Implementation observations refer to revision \texttt{8c45729dc}
+(reviewed 20 December 2026). Section 10 records an intermediate
+answer violating an input constraint. The production scheduler
+and the staged extensions of Section 8 need additional proofs.
 
 \subsection{1. Dimensions}\label{1-dimensions}
 
@@ -984,8 +963,8 @@ comparison.
 \textbf{Corollary 4.5b (Two caps suffice, with sharp rank bound).}
 Keep any shortest original result and add the synthetic word
 $P\cdot\operatorname{rev}(S)$ of rank $2m$. These two caps are
-equivalent to the family. The worst-case maximum rank $2m$ is
-necessary even if arbitrarily many finite caps are allowed.
+equivalent to the family. Some families require a
+cap of rank at least $2m$ in every equivalent finite family.
 
 \textbf{Proof.} The shortest cap enforces the rank limit. Within
 that limit the synthetic word tests exactly the two tables, so
@@ -1980,29 +1959,30 @@ addresses and filtering by the existence of a common valuation. Hence
 any fold over these tuples agrees in that order. The model begins
 after local class selection and does not verify its implementation.
 
-\textbf{Lemma 7.7 (Local re-solve and locality, core statement).} If
-global shape solving and closing succeed, then for each core operation
-the per-operation re-derivation against the closed participating shapes
-has a solution, and all spec variables are eliminated. The resulting
-projection equivalence depends only on that operation\textquotesingle s
-re-derived constraints.
+\textbf{Lemma 7.7 (Local re-solve and locality, core statement).}
+Suppose a global ground answer satisfies the generated constraints.
+For each core operation, re-derive the same schema on its closed
+participating shapes, freshening the local names. Its shape constraints
+have a ground solution. With those shapes and a fixed local
+elaboration, the projection equivalence depends only on that
+operation's re-derived constraints.
 
-\textbf{Proof.} The operation\textquotesingle s local constraints are
-the same schema that contributed to the global constraints, but with
-closed shapes and fresh projection identifiers. Restrict the successful
-global ground substitution to the participating shapes and rename the
-local spec variables accordingly; this is a solution of the local shape
-constraints. At closed shapes, flat row equalities have fixed rank and
-row variables in specs are pinned by their surrounding concrete rows.
-Dimension label variables are then unified with closed operand axes.
+\textbf{Proof.} Restrict the global valuation to the operation and
+rename the local spec variables accordingly. This gives a witness
+for every copied constraint, including repeated spec names. Each
+spec row matched against a closed participant has a fixed flat
+middle once its explicit flanks have been removed. The corresponding
+axis labels match concrete axes. Thus the witness can be instantiated
+locally. Flat matching by itself need not determine a unique marker.
 Locality follows because projection identifiers are freshened per
 operation, and no constraint from another operation mentions them.
 $\square$
 
-The proof above is complete for the mathematical core. The
-implementation bookkeeping in \texttt{tensor/shape.ml} should still be
-audited line-by-line for the full staged language; this is one of the
-remaining engineering proof obligations, not a known bug.
+This lemma assumes the closed shapes satisfy all original constraints,
+as in Proposition 6.2. A provisional publication event does not
+establish this premise (Section 10). The implementation bookkeeping
+in \texttt{tensor/shape.ml} remains to be audited for the staged
+language.
 
 \textbf{Theorem 7.8 (Projection soundness).} For a closed core operation
 whose local projection solve succeeds:
@@ -2078,11 +2058,9 @@ just outside it.
 \subsection{9. Counterexamples to Broad
 Completeness}\label{9-counterexamples-to-broad-completeness}
 
-Rather than trying to prove a broad relative-completeness theorem, the
-current evidence points to a boundary: OCANNL\textquotesingle s
-deterministic policies are useful, but there are small programs or
-solver inputs where the intended solution is clear and the solver either
-rejects it or requires an additional user constraint.
+The following probes distinguish satisfiability, a particular
+closing choice and the behavior of the implementation at the
+reviewed revision.
 
 \subsubsection{9.1 Periodic Row-Permutation
 Shape}\label{91-periodic-row-permutation-shape}
@@ -2110,23 +2088,18 @@ and
 
 The concrete program succeeds: the input has shape \texttt{{[}3,5,3{]}},
 so the row variable can be \texttt{..r..\ =\ {[}3{]}} and the
-permutation is shape-preserving. The abstract-parameter version
-currently fails with
-\texttt{Shape\_error:\ solved\ dimensions\ for\ axis:\ mismatch}, even
-though the same solution is evident: infer the parameter shape as
-\texttt{{[}3,5,3{]}}.
+permutation is shape-preserving. The test expects a
+\texttt{Shape\_error} for the abstract parameter although the same
+concrete shape witnesses a solution.
 
-This is not a marker-provenance failure. It is the RE-same-rot policy
-showing through a surface program. The equation induced by adding the
-tensor to its cyclic permutation has a non-empty periodic solution for
-\texttt{..r..}; the deterministic solver\textquotesingle s
-least-material closure does not search that periodic family.
-
-A user can make the program inferable by providing more shape
-information, for example by using a concrete input shape or otherwise
-pinning the row. That is exactly the intended relative-completeness
-boundary: the code conveys a natural intent, but the current inference
-policy does not solve the associated word equation.
+The relevant flat words are $[3,5]w$ and $w[5,3]$, where $w$
+is the content of \texttt{..r..}. Taking $w=[3]$ makes them
+equal. However, pointwise addition generates two refinements
+from a common result (Section 3.1). Inferring a word equality
+from these would require further hypotheses about rank and
+broadcasting. The probe establishes the behavioral difference.
+Corollary 5.8 gives the isolated RE-same-rot example directly
+as a word equation.
 
 \subsubsection{9.2 Leaf Downward
 Closing}\label{92-leaf-downward-closing}
@@ -2160,34 +2133,25 @@ instead.
 \subsubsection{9.3 Cross-Surplus and Placement
 Policy}\label{93-cross-surplus-and-placement-policy}
 
-\texttt{test/einsum/test\_row\_self\_reference.ml} records a row-level
-mirror cross-surplus case that is flat-satisfiable but rejected by the
-implementation because the inherited split and the conservative trailing
-guard select the wrong representative. This remains a row-constraint
-counterexample rather than a confirmed ordinary \texttt{\%op}
-counterexample. To lift it to the surface, one would need a spec or
-slice program that both:
-
-\begin{enumerate}
-\def\labelenumi{\arabic{enumi}.}
-\tightlist
-\item
-  pins a row variable\textquotesingle s flat content through a
-  split-surplus equality; and
-\item
-  later compares the same flat content under a different declared marker
-  split.
-\end{enumerate}
-
-Section 6.1 observes inherited placement already with an ordinary
-identity permutation. The particular crossed-surplus equality above
-is a separate reachability question.
+\texttt{test/einsum/test\_row\_self\_reference.ml} records the
+mirror crossing
+\[
+  \langle\rho_1\rangle[5]\approx[3,5]\langle\rho_2\rangle,
+  \qquad \langle\rho_2\rangle\approx\diamond .
+\]
+An earlier guard compared the open trailing length with the closed
+trailing length alone. It would have rejected this store after
+pinning $\rho_2$. The test and its golden record acceptance.
+The closed side has two axes in total and a final 5, so the flat
+middle for $\rho_1$ is $[3]$. This is a regression control.
+The surface example in Section 6.1 concerns a different question,
+namely whether the placement of a matched word is observable.
 
 \subsection{10. Implementation
 Correspondence}\label{10-implementation-correspondence}
 
-The current implementation aligns with the core formalism in the
-following places:
+At revision \texttt{8c45729dc} the following features correspond
+to parts of the abstract calculus.
 
 \begin{itemize}
 \tightlist
@@ -2202,9 +2166,8 @@ following places:
   closed flat list and then commits an inherited split for the bound row
   variable.
 \item
-  Shifted same-variable equality and row-subtyping constraints are
-  deferred until another constraint solves the variable or stage-6
-  upward closing supplies the empty middle.
+  Shifted same-variable comparisons can be deferred until another
+  constraint or a closing choice supplies the middle.
 \item
   \texttt{solve\_row\_ineq} records a persistent rank graph with
   non-negative edges for RG-bind, RG-equal-flanks, RG-deficit and RG-anchor. It
@@ -2227,12 +2190,38 @@ following places:
   core.
 \end{itemize}
 
-The code also implements constructs outside this
-report\textquotesingle s core: affine dimensions, convolution padding,
-concatenation, total element constraints, discardable zero dimensions,
-and staged closing heuristics. These are not known to contradict the
-core formalism, but the full soundness theorem for them remains future
-work as described in Section 8.
+\textbf{Where the correspondence breaks.}
+Issues \#2981 and \#2982 record the opposite-flank and forwarding
+examples in Section 5. Issue \#2984 records a false acceptance.
+In Stage~1, submit
+\[
+ [2,3,9]\diamond\preceq\langle v\rangle,\qquad
+ [2,3]\diamond\preceq\langle v\rangle,\qquad
+ \langle v\rangle\approx\diamond[3].
+\]
+No solution exists. The long word neither begins nor ends in 3,
+excluding both marker placements. Yet both bound orders followed
+by the pin yielded $v=\diamond[3]$ with no pending jobs, including
+a separate call for the late pin. The merged cap kept the prefix
+$[2,3]$ and lost its incompatible suffix obligation. Replaying the
+original bounds rejected the answer. Pinning first also rejected.
+Changing 9 to 3 gave a solution that passed replay. Both result
+markers are on the same side and the minimum rank was preserved,
+precisely the obstruction in Proposition 4.5a.
+
+The mirrored surface probe constrained a shared leaf through an
+identity permutation and two rectifiers with outputs $[9,3,2]$
+and $[3,2]$. It reached the provisional closure publication hook.
+The public \texttt{Shape.to\_dims} call then rejected during local
+projection derivation, before commit. This demonstrates an invalid
+intermediate solution. The probe did not execute a kernel on it.
+The archived A0 review of 20 December 2026 gives both reproducers.
+
+Thus an implementation correspondence theorem must account for
+cap storage, forwarding, and discharge of every original constraint.
+The implementation also includes affine dimensions, convolution
+padding, concatenation, total element constraints, discardable
+zero dimensions and staged closing heuristics (Section 8).
 
 \subsection{11. Summary of Proved and Open
 Results}\label{11-summary-of-proved-and-open-results}
@@ -2250,21 +2239,27 @@ Proved in this report:
 \item
   two-sorted rigid-row order and row subtype/refinement relation;
 \item
-  solution preservation for all semantic dimension and row rules;
+  ground preservation on the chosen branch, including marked
+  bindings and witnesses for deficit exposure (Lemma 5.1),
+  and exact compression of ground caps (Proposition 4.5a and
+  Corollary 4.5b);
 \item
   soundness and exactness of the rank graph for recorded facts;
 \item
-  termination for finite rank-satisfiable inputs;
+  termination of the atomic solving phase of Theorem 5.4 on
+  finite rank-satisfiable inputs, with possible parked obligations;
 \item
   the growth bound for anchored traces of Lemma 5.5 and termination of
   the atomic rank worklist of Corollary 5.5a;
 \item
-  satisfiability and greatestness of the residual solved store;
+  satisfiability and greatestness of the solved residual store,
+  and ground representation with joint witnesses (Theorem 5.9);
 \item
-  representation and most-generality for semantic runs, policy-qualified
-  for deterministic runs;
+  a principality criterion for normalized dimensions (Proposition
+  5.10) and a bounded decision procedure (Corollary 5.11);
 \item
-  termination and soundness of rank-checked closing (Proposition 6.2);
+  termination and soundness of the rank-checked closing policy
+  with full input validation (Proposition 6.2);
 \item
   core projection canonicity, coverage, and address safety.
 \end{itemize}
@@ -2279,9 +2274,10 @@ Open or deliberately incomplete:
   the extension of the observation criterion in Section 6.1 to open
   consumer rows, other bases and general surface programs;
 \item
-  unconditional completeness for RE-cross and RE-same-rot, unless the
-  solver is extended with finite branching over the relevant
-  word-equation choices;
+  completeness for unbounded RE-cross and RE-same-rot obligations;
+\item
+  soundness of production cap merging and forwarding and coverage
+  of the original constraints by implementation checks;
 \item
   full implementation-level audit of per-operation re-derivation for the
   staged language;
@@ -2290,7 +2286,7 @@ Open or deliberately incomplete:
   concatenation, total-element, and zero-discard extensions;
 \item
   broad relative completeness of the staged closing heuristics; Section
-  9 records current counterexamples instead.
+  9 distinguishes counterexamples from regression controls.
 \end{itemize}
 
 \end{document}
