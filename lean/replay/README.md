@@ -27,3 +27,24 @@ equations and anchors real traces carry. There is no model of row variables,
 mixed row and dimension captures, basis tags, broadcasting, bounds, affine
 constraints, staged closing or projection failures. This is a separate Lake
 project with no compiler or timing claim.
+
+## Wiring a call
+
+[Instantiate.lean](Replay/Instantiate.lean) compares two operations. Fresh
+inference connects every formal port in the original system to its actual
+argument or result and then eliminates private variables. Replay connects
+the same ports in the summary computed once at definition. `replay_correct`
+proves that both have the same solutions under every environment. In
+particular, conjoining any caller constraints preserves that equivalence.
+`trace_consistent` gives the corresponding definition-time verdict.
+
+A call may identify two ports, including with a shared parameter or capture,
+or supply a literal. The two private name supplies may differ. Each has a left
+inverse, so different temporaries cannot collide. No port may refer to a
+private name. Parameters and captures keep their identity across calls.
+A dimension equality can therefore describe sharing visible through later
+constraints. There is no assertion about tensor identity or storage aliasing.
+
+The example `disjoint` admits shapes 2 and 3 on distinct argument ports.
+Wiring both to the same actual axis fails. The certificate for a fresh
+renaming would be the wrong restriction to put on this boundary wiring.
