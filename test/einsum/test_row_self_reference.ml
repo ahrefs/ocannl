@@ -667,3 +667,63 @@ let () =
   probe "concat prefix on self-surplus" `Prefix;
   probe "concat on shifted rows" `Shift;
   probe "concat on shifted equality" `Equal
+
+(* gh-ocannl-2986: a paired axis can acquire a stronger fixed-index minimum through another paired
+   axis after a Concat comparison has been peeled. In the first order [a ⊑ b] runs before [b ⊑
+   c]. *)
+let () =
+  let var () = Row.Var (Row.get_var ()) in
+  let minimum d d_min = Row.Dim_constr { d; constr = At_least_dim { d_min; sites = [] }; origin } in
+  let probe ~reverse ~late =
+    let v = fresh_rows () in
+    let a = var () and b = var () and c = var () in
+    let x = var () and y = var () in
+    let axes u m w = if reverse then [ w; m; u ] else [ u; m; w ] in
+    let res = flanked v ~beg:[ dim 2 ] ~dims:(axes b (dim 4) a) in
+    let opnd = flanked v ~beg:[] ~dims:(axes c (Row.Concat [ x; y ]) b) in
+    let minima = [ minimum a 2; minimum c 3 ] in
+    let pending, env =
+      if late then Row.solve_inequalities ~stage:Stage1 [ ineq res opnd ] Row.empty_env
+      else ([ ineq res opnd ], Row.empty_env)
+    in
+    let pin d1 = Row.Dim_eq { d1; d2 = dim 2; origin } in
+    match through_stages (minima @ pending @ [ pin x; pin y ]) env with
+    | [], env ->
+        String.equal (show_axes env res) "2,3,4,3" && String.equal (show_axes env opnd) "3,4,3"
+    | _ | (exception Row.Shape_error _) -> false
+  in
+  Verdict.p "a minimum reaches a previously paired axis after peeling"
+    (probe ~reverse:false ~late:false);
+  Verdict.p "the same minima settle in reverse pair order" (probe ~reverse:true ~late:false);
+  Verdict.p "minima arriving after peeling reach both prior edges" (probe ~reverse:false ~late:true);
+  (* A minimum of 1 still permits broadcast top. With a ⊑ b and a ⊑ c, a larger minimum on c reaches
+     a but cannot force b. *)
+  let v = fresh_rows () in
+  let a = var () and b = var () and c = var () in
+  let res = flanked v ~beg:[ dim 2 ] ~dims:[ a; a ] in
+  let opnd = flanked v ~beg:[] ~dims:[ b; c ] in
+  let pending, env =
+    Row.solve_inequalities ~stage:Stage1 [ ineq res opnd; minimum b 1 ] Row.empty_env
+  in
+  let pending, env = Row.solve_inequalities ~stage:Stage1 (minimum c 3 :: pending) env in
+  let broadcast = Row.Dim_eq { d1 = b; d2 = Row.get_bcast_dim ~d:1 (); origin } in
+  Verdict.p "a second operand can still broadcast after the result minimum rises"
+    (match through_stages (broadcast :: pending) env with
+    | [], env -> String.equal (show_axes env res) "2,3,3" && String.equal (show_axes env opnd) "1,3"
+    | _ | (exception Row.Shape_error _) -> false);
+  let v = fresh_rows () in
+  let a = var () and b = var () in
+  let res = flanked v ~beg:[ dim 2 ] ~dims:[ a ] in
+  let opnd = flanked v ~beg:[] ~dims:[ b ] in
+  let pending, env = Row.solve_inequalities ~stage:Stage1 [ ineq res opnd ] Row.empty_env in
+  let close d = Row.Shape_row (closed_row ~sh_id:63 ~beg_dims:[] ~dims:[ d ], origin) in
+  Verdict.p "a late unit minimum preserves the default basis on both axes"
+    (match through_stages ((minimum b 1 :: pending) @ [ close a; close b ]) env with
+    | [], env -> (
+        match ((Row.subst_row env res).dims, (Row.subst_row env opnd).dims) with
+        | [ Dim a ], [ Dim b ] ->
+            a.d = 1 && b.d = 1
+            && String.equal a.basis Row.default_basis
+            && String.equal b.basis Row.default_basis
+        | _ -> false)
+    | _ | (exception Row.Shape_error _) -> false)

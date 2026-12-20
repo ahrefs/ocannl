@@ -5910,11 +5910,6 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
         ~f:(fun res opnd -> Dim_ineq { res; opnd; from_; origin })
         (take_from_end res.dims dims_l) (take_from_end opnd.dims dims_l)
   in
-  (* gh-ocannl-2986: substitution extends each flank at the marker. It cannot change these outer
-     pairs, and removing the same number of axes from both sides preserves the rank gap and the
-     operand's padding. Retry just the unpaired middle. Otherwise a deferred scalar check (e.g. [4]
-     against [Concat [x; y]]) is copied on every pass and the worklist grows even with a fixed
-     environment. Keep the full [from_] above for the scalar diagnostics. *)
   let middle (r : row) =
     if beg_dims_l = 0 && dims_l = 0 then r
     else
@@ -5924,7 +5919,33 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
         dims = (if dims_l = 0 then r.dims else drop_from_end r.dims dims_l);
       }
   in
-  let retry () = Row_ineq { res = middle res; opnd = middle opnd; origin } in
+  (* gh-ocannl-2986: both sides grow at the marker. Each outer pair therefore stays paired, and
+     removing it preserves the rank gap and padding. A Concat comparison can itself defer, so let
+     its emitted scalar job own it. Reissuing it on every row retry can grow the worklist
+     indefinitely. Keep the other pairs in order: their later stages can still transfer fixed-index
+     minima and sites through stored bounds. [from_] above retains the original rows for scalar
+     diagnostics. *)
+  let concat_pair = function
+    | Dim_ineq { res = Concat _; _ } | Dim_ineq { opnd = Concat _; _ } -> true
+    | _ -> false
+  in
+  let retry () =
+    if not (List.exists ineqs ~f:concat_pair) then Row_ineq { res; opnd; origin }
+    else
+      let keep pairs =
+        List.filter_map pairs ~f:(function
+          | Dim_ineq { res; opnd; _ } as pair when not (concat_pair pair) -> Some (res, opnd)
+          | _ -> None)
+        |> List.unzip
+      in
+      let prefix, suffix = List.split_n ineqs beg_dims_l in
+      let rp, op = keep prefix and rs, os = keep suffix in
+      let restore r left right =
+        let r = middle r in
+        { r with beg_dims = left @ r.beg_dims; dims = r.dims @ right }
+      in
+      Row_ineq { res = restore res rp rs; opnd = restore opnd op os; origin }
+  in
   match (res, opnd) with
   | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ }) when is_stage6b_up stage
     ->

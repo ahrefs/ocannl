@@ -76,3 +76,8 @@ concat on shifted equality: one scalar and one row survive a retry: true
 concat on shifted equality: late witness discharges both: true
 concat on shifted equality: late scalar mismatch refused: true
 concat on shifted equality: late middle mismatch refused: true
+a minimum reaches a previously paired axis after peeling: true
+the same minima settle in reverse pair order: true
+minima arriving after peeling reach both prior edges: true
+a second operand can still broadcast after the result minimum rises: true
+a late unit minimum preserves the default basis on both axes: true
