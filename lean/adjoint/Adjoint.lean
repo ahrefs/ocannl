@@ -12,3 +12,4 @@ import Adjoint.IncidenceLayout
 import Adjoint.IncidenceCapacity
 import Adjoint.Margins
 import Adjoint.IncidenceBinary
+import Adjoint.IncidenceSharp
