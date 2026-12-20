@@ -760,3 +760,46 @@ let () =
   in
   let _, env = Row.solve_inequalities ~stage:Stage5 (total :: pending) env in
   p "a forced packed coefficient uses both bounds" (broadcast_axis env v)
+
+(* An equality moves the caps to the surviving representative. Its unpinned choice must not depend
+   on whether the equality ran before or after the merge. *)
+let () =
+  let check (early, reverse) =
+    let v = fresh () and u = fresh () in
+    let right = closed [ 2; 3 ] in
+    let left = { right with beg_dims = right.dims; dims = [] } in
+    let alias = if reverse then eq u v else eq v u in
+    let caps = [ ineq left v; ineq right v ] in
+    let steps = if early then [ [ alias ]; caps ] else [ caps; [ alias ] ] in
+    let env = solve ~leaves:[ u ] ~rows:[ u ] steps in
+    String.equal (axes env u) "[]"
+  in
+  p_all "a bare alias carries the common closing flanks in either order"
+    [ (false, false); (false, true); (true, false); (true, true) ]
+    ~f:check
+
+let () =
+  let check reverse =
+    let v = fresh () in
+    let short = closed [ 1 ] and long = closed [ 2; 9 ] in
+    let first, second = if reverse then (long, short) else (short, long) in
+    let one =
+      Row.Rows_constr
+        {
+          r = One_row v;
+          constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = false };
+          origin;
+        }
+    in
+    try
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage1 [ ineq first v; ineq second v; one ] Row.empty_env
+      in
+      let _, env =
+        Row.solve_inequalities ~stage:Stage4 (Row.Shape_row (v, origin) :: pending) env
+      in
+      broadcast_axis env v
+    with Row.Shape_error _ -> false
+  in
+  p_all "singleton shape closing respects the longer comparison in either order" [ false; true ]
+    ~f:check

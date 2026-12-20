@@ -5133,7 +5133,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
             match find_row env.row_env v with
             | None -> ([], env)
             | Some (Solved_row _) -> assert false
-            | Some (Bounds_row { is_in_param = _; res; opnd; glb; constr; origin = origin1; _ }) ->
+            | Some (Bounds_row { res; opnd; glb; closing_flanks; constr; origin = origin1; _ }) ->
                 let origin = merge_origins origin origin1 in
                 List.iter res ~f:(fun res ->
                     ineqs :=
@@ -5142,7 +5142,21 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
                     ineqs :=
                       Row_ineq { opnd = row_of_var opnd value.prov; res = r2; origin } :: !ineqs);
                 Option.iter glb ~f:(fun glb ->
-                    ineqs := Row_ineq { res = glb; opnd = r2; origin } :: !ineqs);
+                    let emit res = ineqs := Row_ineq { res; opnd = r2; origin } :: !ineqs in
+                    match (closing_flanks, value) with
+                    | Some (l, r), { bcast = Row_var _; beg_dims = []; dims = []; _ } ->
+                        (* A bare alias transfers the closing choice as well as the flat bound.
+                           Replay the same word with its two extreme marker positions. Either checks
+                           exactly the original word, and the usual merge takes the minima (l,r)
+                           together with any bounds already on the survivor. *)
+                        let flat = glb.beg_dims @ glb.dims in
+                        let split i =
+                          let beg_dims, dims = List.split_n flat i in
+                          emit { glb with beg_dims; dims }
+                        in
+                        split l;
+                        split (List.length flat - r)
+                    | _ -> emit glb);
                 let extras, env =
                   Env_result.to_pair (apply_row_constraint stage origin value_subst constr env)
                 in
@@ -7636,7 +7650,8 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
                     } as glb);
                _;
              }) ->
-          (* That's a greatest-lower-bound (most specific) value for a row. *)
+          (* Even a singleton can carry a held suffix conflict or close to a scalar. *)
+          let glb = closing_target ~held_caps env v glb in
           Env_result.make (keep @ (Row_eq { r1; r2 = glb; origin } :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param; _ })
         when is_packed_draw_constr constr && is_stage6_up stage

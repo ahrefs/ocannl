@@ -291,7 +291,11 @@ For example, `[3,5]◇[7]` and `[3]◇[8,7]` close an unpinned leaf to
 `[3]◇[7]`, while an explicit `[3,⊤]◇[7]` remains legal. Held results
 contribute literal and symbolic axes from both outer edges, including
 bounds displaced earlier in the same pass. A conflict gives the broadcast
-top. Packed totals size the draw counter using this same candidate. An unresolved
+top. Packed totals size the draw counter using this same candidate, and
+singleton closing also consults it. When two bare variables become aliases,
+the solver transfers the full flat bound at both extreme marker positions.
+Their common flanks recover the choice even if the surviving variable has
+bounds of its own. An unresolved
 composite comparison survives an equal-rank join until substitution can settle it.
 The candidate is local to closing. The held comparisons still
 check the actual binding. Open results and forwarding through intermediate variables
