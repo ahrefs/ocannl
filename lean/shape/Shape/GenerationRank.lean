@@ -100,11 +100,15 @@ private theorem encode_valid {cs : Store A D R} {r : R → Nat} (ok : ranks cs r
   cases c <;> simp only [requiresRank, Decision.holes, List.forall_mem_append] at sub p ⊢
   all_goals rw [encode_size r _ sub.1, encode_size r _ sub.2]; exact p
 
+theorem witness_ranks {cs : Store A D R} (yes : check cs = true) :
+    ranks cs (witness (inputs cs) ∘ index cs) :=
+  (valid_iff cs (index cs) _).mp (checked yes 0)
+
 theorem check_iff (cs : Store A D R) :
     check cs = true ↔ ∃ r, ranks cs r := by
   constructor
   · intro yes
-    exact ⟨_, (valid_iff cs (index cs) _).mp (checked yes 0)⟩
+    exact ⟨_, witness_ranks yes⟩
   · rintro ⟨r, ok⟩
     exact (least_witness (encode_valid ok)).1
 
