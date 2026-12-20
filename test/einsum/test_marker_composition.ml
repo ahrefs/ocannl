@@ -1,5 +1,5 @@
 (* gh-ocannl-2976. Identity permutations agree on every element, but can disagree on where a later
-   composition inserts its extra axes. Both probes use real %op syntax. *)
+   composition inserts its extra axes. The probes use real %op syntax. *)
 open Ocannl.Nn_blocks.DSL_modules
 open Verdict.Claims
 module Row = Ocannl.Row
@@ -24,9 +24,15 @@ let plain x =
   let%op y = x ++ "ij => ij" in
   y
 
-let read z =
-  let ctx = Ocannl.Train.forward_once (Context.auto ()) z in
-  Context.get_values ctx z.Tensor.value
+let read label z =
+  let forward t =
+    let comp = Ocannl.Train.forward t in
+    { comp with asgns = Ir.Assignments.Block_comment ("marker_" ^ label, comp.asgns) }
+  in
+  let ctx = Ocannl.Train.run_once ~f:forward (Context.auto ()) z in
+  Fun.protect
+    ~finally:(fun () -> Context.release ctx)
+    (fun () -> Context.get_values ctx z.Tensor.value)
 
 (* For row-major ranges W, X the answer at output o is the dot product of the o-th block of W
    offsets with the X offsets selected by the surface expression. All products and sums here are
@@ -64,7 +70,7 @@ let probe ?(axes = [ (Row.default_basis, 3); (Row.default_basis, 5) ]) label per
         (List.length y.Tensor.shape.output.beg_dims = split);
       p_all2
         (label ^ " reads the intended coordinates")
-        (read z) (reference input_dims index) ~f:Float.equal
+        (read label z) (reference input_dims index) ~f:Float.equal
 
 let () =
   let same = [ 3; 5 ] and before = [ 9; 3; 5 ] and between = [ 3; 9; 5 ] and after = [ 3; 5; 9 ] in
@@ -96,7 +102,7 @@ let () =
   let y = middle x in
   let w = TDSL.range_of_shape ~output_dims:[ 3; 9; 5 ] () in
   let%op z = w + y in
-  p_all2 "pointwise output keeps the free middle iterator" (read z)
+  p_all2 "pointwise output keeps the free middle iterator" (read "pointwise" z)
     (Array.init 135 (fun k -> float_of_int (k + (k / 45 * 5) + (k mod 5))))
     ~f:Float.equal
 
