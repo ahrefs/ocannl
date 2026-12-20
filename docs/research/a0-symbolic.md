@@ -111,3 +111,24 @@ A lookup can traverse a chain of prior updates. The Lean proofs establish
 correctness and the repair bound. They give no machine-time bound for
 the indexed Python implementation in [a0_bounded.py](a0_bounded.py)
 or for the OCaml solver.
+
+## Passing from a tree certificate to graph acceptance
+
+[SymbolicTree](../../lean/shape/Shape/SymbolicTree.lean) combines this
+search with the [directed tree bound](a0-bridges.md). A dictionary
+can allocate fresh names from an infinite type. Restrict the generated
+store to the names that occur, ask for a tree layout there, and give each
+hole the cutoff at its own depth. Pull the answer back to all names.
+
+* `tree_sound` validates every successful answer, even without a proof
+  that the proposed layout is valid.
+* `tree_iff` uses the certificate for completeness. A rejected search
+  with arbitrary depth estimates has no such interpretation.
+* `tree_graph_iff` relates success on the restricted generated store to
+  acceptance of the original operations under one shared assignment.
+  The user supplies the certificate. There is no assumption that all
+  operation graphs have one.
+
+Run `(cd lean/shape && lake --wfail build Shape.SymbolicTree)` to check
+all three results. The [forest procedure](a0-forest.md) has wider coverage
+and a separate argument outside Lean.

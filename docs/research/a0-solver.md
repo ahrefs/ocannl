@@ -105,9 +105,11 @@ maxima and shared holes. For example, x[5,3] ≈ [3,5]x fails at rank zero
 and succeeds at rank one with x = [3]. A least feasible rank from
 preflight cannot serve as an upper bound. A negative answer excludes
 only the specified box unless its bounds are independently justified.
-The symbolic Python saturation algorithm has no end-to-end Lean proof
-here. A second algorithm decides the same bounded question by direct
-ground search and has a checked proof.
+Two checked algorithms decide the same bounded question. Ground search
+enumerates words. [Symbolic search](a0-symbolic.md) enumerates placements
+and computes a greatest scalar witness for each feasible placement.
+The proof covers the Lean implementation. The [Python comparison](a0-cost.md)
+measures separate implementations.
 
 ## Certified search
 
