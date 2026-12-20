@@ -13,6 +13,7 @@ Two kinds of entries:
 
 | Entry | Points to | Topic |
 |---|---|---|
+| [a2-related-work.md](a2-related-work.md) | (regular file) | Rounded tropical predicates and direct backward storage |
 | `tinygrad-deep-dive.md` | (regular file) | tinygrad architecture comparison; article at `docs/blog/a-range-is-not-its-shape.md` |
 | `distro-feasibility-study.md` | (regular file) | DisTrO/DeMo distributed training feasibility (#278) |
 | `lean-attention-feasibility.md` | (regular file) | Lean Attention / Flash Attention as softmax-reduce (#263) |

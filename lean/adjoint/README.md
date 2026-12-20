@@ -6,6 +6,8 @@ as errors and prints the axioms of the main theorems. This is a mathematical
 model for [#2977](https://github.com/ahrefs/ocannl/issues/2977), separate from
 the OCaml build.
 
+See the [related work and novelty assessment](../../docs/research/a2-related-work.md) for the closest prior results and remaining uncertainties.
+
 ## What reverses
 
 [Routing.lean](Adjoint/Routing.lean) starts with a finite list of events. Each
