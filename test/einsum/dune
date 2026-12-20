@@ -433,7 +433,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_row_rank_cycle)
- (libraries base ocannl stdio arrayjit.verdict))
+ (libraries base ocannl stdio bounded_run arrayjit.verdict))
 
 (test
  (name test_row_self_reference)

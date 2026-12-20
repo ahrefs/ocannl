@@ -5964,6 +5964,13 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           prov = res.prov;
         }
       in
+      (* The emitted inequality has equal TOTAL flank lengths, so the fresh middle has at least the
+         operand middle's rank. Record that fact now. Retrying may see an already grown operand, and
+         shifted flanks can defer forever without meeting the aligned zero-edge arm. This rank fact
+         alone does not align any dimensions. *)
+      (match opnd.bcast with
+      | Broadcastable -> ()
+      | Row_var opnd_v -> add_rank_edge ~rows:[ template; opnd ] templ_v opnd_v 0);
       (* We don't need to add any dimension inequalities, because they'll be captured by the extra
          row inequalities. *)
       ( [ Row_eq { r1 = res; r2 = template; origin }; Row_ineq { res = template; opnd; origin } ],

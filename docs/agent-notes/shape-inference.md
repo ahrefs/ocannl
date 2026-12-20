@@ -1326,6 +1326,11 @@ files.
   A fresh evaluation never meets that GLB: its bound stays between variables, and stage 2 discharges
   `Total_elems` with no GLB. A compile before training hides both, as the rows arrive solved.
   `batch_norm_closure` pins it; a leaf closes rows at once, a result only bounds them, so test both.
+- On an open-operand deficit, record the zero rank edge from the template variable to the
+  operand immediately (gh-ocannl-2976). Equal total lengths justify that edge even when
+  the two splits differ. Waiting for a retry can lose the fact when the operand grows, and
+  a shifted pair can defer without reaching the aligned arm. Keep the dimension comparison
+  separate. The cycle and its satisfiable neighbour are in `test/einsum/test_row_rank_cycle.ml`.
 - Where inference time goes: profile before blaming a term, per trace kind. `scheme_payoff`'s
   `tracing` column is per-block traces; a trace of a whole body is `--stacks`, a window of its own
   (gh-ocannl-1891). The rank-cycle check is `Row.add_rank_edge` over `global_rank_potentials`,

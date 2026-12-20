@@ -88,6 +88,37 @@ let () =
       Row.Row_ineq { res = { r2 with dims = [ dim 4 ] }; opnd = r1; origin };
     ]
 
+(* [2].<a> <= <b>.[2;2] requires rank a >= rank b + 1. The other direction [2].<b> <= <a>.[2]
+   requires rank b >= rank a. At each growth the residual has equal total lengths but its flanks
+   disagree, so structural alignment alone never records the zero-weight edge. *)
+let () =
+  let open Verdict.Claims in
+  let solve ~extra =
+    let label = if extra then "shifted with slack" else "shifted rank cycle" in
+    Bounded_run.run label (fun () ->
+        let fresh () = Row.get_row_for_var Row.empty_provenance (Row.get_row_var ()) in
+        let a = fresh () and b = fresh () in
+        let two = dim 2 in
+        let left = if extra then [ two; two ] else [ two ] in
+        let constraints =
+          [
+            Row.Row_ineq
+              { res = { a with beg_dims = [ two ] }; opnd = { b with dims = [ two; two ] }; origin };
+            Row.Row_ineq
+              { res = { b with beg_dims = left }; opnd = { a with dims = [ two ] }; origin };
+          ]
+        in
+        match Row.solve_inequalities ~stage:Stage1 constraints Row.empty_env with
+        | _ -> Ok ()
+        | exception Row.Shape_error (msg, _) -> Error msg)
+  in
+  (* a = [2], b = [] witnesses the slack case. *)
+  p "one spare leading axis admits the shifted pair" (Result.is_ok (solve ~extra:true));
+  p "a shifted rank cycle is detected"
+    (match solve ~extra:false with
+    | Error msg -> String.equal msg "Infinite number of axes by rank cycle among row variables"
+    | Ok () -> false)
+
 (* gh-ocannl-1891: a rank potential answers the rank-cycle check, without a search unless the edge
    breaks it. On random constraint sets it must reach the verdicts of the walk it replaced, which
    [with_unbounded_rank_search] also compares edge by edge. Each solve mints its own row variables:
