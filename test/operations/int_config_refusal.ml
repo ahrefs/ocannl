@@ -154,8 +154,11 @@ let run_child mode extra =
       run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.hip ()))
   | "cuda-host-register" ->
       run_probe_action (fun () ->
-          let a = TDSL.ndarray [| 1.; 2.; 3.; 4. |] ~label:[ "icr_hr_a" ] ~output_dims:[ 4 ] () in
-          Train.set_materialized a.Tensor.value;
+          let a =
+            Operation.init ~mutable_:true ~l:"icr_hr_a" ~prec:Ir.Ops.single ~o:[ 4 ]
+              ~f:(fun _ -> 0.)
+              ~grad_spec:Tensor.Prohibit_grad ()
+          in
           let%op b = a + a in
           let comp = Train.forward b in
           Context_test.with_root
