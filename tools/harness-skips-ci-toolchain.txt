@@ -17,3 +17,8 @@ tools/test-typecheck-scan-cases.sh	the repository tables, checked through a symb
 # (derived from `dune describe external-lib-deps` and `dune describe package-entries`); ci.yml's
 # "Run the comment-only check's harness" step runs it strict where they are.
 tools/test-comment-only-check.sh	every leg: the engine needs ppxlib and the repository's test_scan library built
+
+# The real-odoc legs build a minimal arrayjit fixture with real `odoc` (gh-ocannl-2703); this job's
+# switch installs only dune, ocamlformat and ppxlib (fake-odoc and missing-odoc refusal legs still
+# run strict).
+tools/test-fmt-check.sh	the real-odoc legs
