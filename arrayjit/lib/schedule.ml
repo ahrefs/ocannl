@@ -11748,14 +11748,30 @@ let mma_emission_scopes (opt : Low_level.optimized) : (Tn.t * Tn.t * Tn.t) list 
   in
   List.rev (go [] opt.llc)
 
+(* Smallest multiple of [align] at least [bytes] in [[0, Int.max_value]], or [None] if [bytes < 0]
+   or rounding up would overflow [int]. Computed via remainder rather than [(bytes + align - 1)] so
+   an already-aligned value near [Int.max_value] never overflows spuriously. *)
+let checked_align_up ~align bytes =
+  Option.bind (Indexing.Checked.Int.in_range ~lo:0 bytes) ~f:(fun bytes ->
+      if align <= 1 then Some bytes
+      else
+        let rem = bytes % align in
+        if rem = 0 then Some bytes else Indexing.Checked.Int.add ~lo:0 bytes (align - rem))
+
+(* Byte size of a staged tile multiplied by its software-pipeline depth (1 when unpipelined),
+   leaving overflow handling to the caller. Per-node byte overflow still refuses through
+   {!Tnode.size_in_bytes_peek}. *)
+let checked_pipelined_tile_bytes ~pipelined (tn : Tn.t) : (int, int * int) Result.t =
+  let single_bytes = Tn.size_in_bytes_peek tn in
+  let copies =
+    match Map.find pipelined tn with Some { Low_level.pt_depth; _ } -> pt_depth | None -> 1
+  in
+  match Indexing.Checked.Int.mul ~lo:0 copies single_bytes with
+  | Some bytes -> Ok bytes
+  | None -> Error (copies, single_bytes)
+
 let checked_align_up_bytes ~what ~align bytes =
-  match
-    Option.bind (Indexing.Checked.Int.in_range ~lo:0 bytes) ~f:(fun bytes ->
-        if align <= 1 then Some bytes
-        else
-          let rem = bytes % align in
-          if rem = 0 then Some bytes else Indexing.Checked.Int.add ~lo:0 bytes (align - rem))
-  with
+  match checked_align_up ~align bytes with
   | Some aligned -> aligned
   | None ->
       raise
@@ -11774,78 +11790,80 @@ let checked_add_bytes ~what a b =
 (* gh-ocannl-1330: one workgroup-shared array's charge, its declared bytes rounded up to the
    backend's allocation granule — Metal allocates each [threadgroup] array in 4-byte units, so exact
    sizes summed under-count odd-length [half] tiles. An empty allocation declares nothing. *)
-let workgroup_allocation_bytes ~(capabilities : Backend_intf.codegen_capabilities) bytes =
+let workgroup_allocation_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~what bytes =
   let align = max 1 capabilities.Backend_intf.workgroup_allocation_alignment in
-  checked_align_up_bytes ~what:"Schedule.workgroup_allocation_bytes" ~align bytes
+  checked_align_up_bytes ~what ~align bytes
 
 (* The gate and the seeding predictions lay out the same allocations, including the backend's
-   tile-MMA scratch once per kernel (gh-ocannl-1255, gh-ocannl-2372). *)
-let kernel_workgroup_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~workgroup_threads
-    ~arrays ~mma_triples =
-  let what = "Schedule.kernel_workgroup_bytes" in
-  let alloc = workgroup_allocation_bytes ~capabilities in
+   tile-MMA scratch once per kernel (gh-ocannl-1255, gh-ocannl-2372). Each array may carry a node
+   label so refusals inside {!workgroup_memory_bytes} name the offending node even when overflow
+   happens during allocation rounding or start-alignment padding. *)
+let kernel_workgroup_bytes_labeled ~(capabilities : Backend_intf.codegen_capabilities)
+    ~workgroup_threads ~arrays ~mma_triples =
+  let alloc_what = function
+    | None -> "Schedule.workgroup_allocation_bytes"
+    | Some node_name -> Printf.sprintf "Schedule.workgroup_memory_bytes: tensor node %s" node_name
+  in
+  let sum_what = function
+    | None -> "Schedule.kernel_workgroup_bytes"
+    | Some node_name -> Printf.sprintf "Schedule.workgroup_memory_bytes: tensor node %s" node_name
+  in
+  let alloc ~label bytes =
+    workgroup_allocation_bytes ~capabilities ~what:(alloc_what label) bytes
+  in
   let scratch =
     capabilities.Backend_intf.mma_kernel_workgroup_bytes ~workgroup_threads ~triples:mma_triples
   in
   let align = capabilities.Backend_intf.workgroup_start_alignment in
   if align <= 1 then
-    List.fold arrays ~init:(alloc scratch) ~f:(fun acc bytes ->
-        checked_add_bytes ~what acc (alloc bytes))
+    List.fold arrays ~init:(alloc ~label:None scratch) ~f:(fun acc (label, bytes) ->
+        checked_add_bytes ~what:(sum_what label) acc (alloc ~label bytes))
   else
     (* The compiler chooses the order of the arrays. Charging each array through the aligned start
        of its successor and removing the least possible final padding gives the largest footprint
        over those orders (gh-ocannl-2465). Zero bytes contribute no array. *)
     let padded, trailing =
-      List.fold (scratch :: arrays)
+      List.fold ((None, scratch) :: arrays)
         ~init:(0, align - 1)
-        ~f:(fun (total, trailing) bytes ->
-          let bytes = alloc bytes in
+        ~f:(fun (total, trailing) (label, bytes) ->
+          let bytes = alloc ~label bytes in
           if bytes = 0 then (total, trailing)
           else
+            let what = sum_what label in
             let padded = checked_align_up_bytes ~what ~align bytes in
             let total = checked_add_bytes ~what total padded in
             (total, Int.min trailing (padded - bytes)))
     in
     Int.max 0 (padded - trailing)
 
+let kernel_workgroup_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~workgroup_threads
+    ~arrays ~mma_triples =
+  kernel_workgroup_bytes_labeled ~capabilities ~workgroup_threads
+    ~arrays:(List.map arrays ~f:(fun bytes -> (None, bytes)))
+    ~mma_triples
+
 let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
     (opt : Low_level.optimized) : int =
-  let _, staged =
-    Set.fold opt.workgroup_shared ~init:(0, []) ~f:(fun (staged_sum, acc) tn ->
+  let node_name tn = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+  let staged =
+    Set.fold opt.workgroup_shared ~init:[] ~f:(fun acc tn ->
         (* A pipelined tile is allocated as [pt_depth] rotating copies (gh-ocannl-487): the IR-level
            dims stay single-copy, so the accounting multiplies here, matching the codegen
            declaration — one array of [pt_depth] copies. *)
-        let copies =
-          match Map.find opt.Low_level.pipelined tn with
-          | Some { Low_level.pt_depth; _ } -> pt_depth
-          | None -> 1
-        in
-        (* The peek, as in [thread_private_bytes]: estimating forces no node's size. *)
-        let single_bytes = Tn.size_in_bytes_peek tn in
-        let node_name () = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+        let name = node_name tn in
         let tile_bytes =
-          match Indexing.Checked.Int.mul ~lo:0 copies single_bytes with
-          | Some bytes -> bytes
-          | None ->
+          match checked_pipelined_tile_bytes ~pipelined:opt.Low_level.pipelined tn with
+          | Ok bytes -> bytes
+          | Error (copies, single_bytes) ->
               raise
               @@ Utils.User_error
                    [%string
-                     "Schedule.workgroup_memory_bytes: tensor node %{node_name ()}: pipelined \
+                     "Schedule.workgroup_memory_bytes: tensor node %{name}: pipelined \
                       workgroup-shared byte size (%{copies#Int} copies * %{single_bytes#Int} \
                       bytes) overflows int"]
         in
-        let next_sum =
-          match Indexing.Checked.Int.add ~lo:0 staged_sum tile_bytes with
-          | Some s -> s
-          | None ->
-              raise
-              @@ Utils.User_error
-                   [%string
-                     "Schedule.workgroup_memory_bytes: total workgroup-shared byte size overflows \
-                      int when adding tensor node %{node_name ()} (%{staged_sum#Int} + \
-                      %{tile_bytes#Int})"]
-        in
-        (next_sum, tile_bytes :: acc))
+        (Some name, tile_bytes) :: acc)
+    |> List.rev
   in
   let prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
   (* gh-ocannl-1168: the per-simdgroup partials of each lane all-reduce site that may stage them,
@@ -11862,8 +11880,11 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
             capabilities.Backend_intf.lane_all_reduce_workgroup_bytes ~extent:site.lar_extent
               ~prec:p
           in
-          let p = prec site.lar_local.Low_level.tn in
-          Some (max (bytes (capabilities.compute_prec p)) (bytes (capabilities.accum_prec p))))
+          let tn = site.lar_local.Low_level.tn in
+          let p = prec tn in
+          Some
+            ( Some (node_name tn),
+              max (bytes (capabilities.compute_prec p)) (bytes (capabilities.accum_prec p)) ))
   in
   (* gh-ocannl-1452: the per-warp partials of each warp-shuffle reduction into a cell, one
      declaration per site, at the accumulator residency of the cell's storage precision — the
@@ -11872,11 +11893,13 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
     List.map
       (Low_level.warp_reduce_cell_sites ~reassociable:Online_softmax.reassociable_local opt.llc)
       ~f:(fun site ->
-        capabilities.Backend_intf.warp_reduce_workgroup_bytes ~extent:site.Low_level.wrc_extent
-          ~prec:(capabilities.accum_prec (prec site.wrc_cell)))
+        let tn = site.Low_level.wrc_cell in
+        ( Some (node_name tn),
+          capabilities.Backend_intf.warp_reduce_workgroup_bytes ~extent:site.Low_level.wrc_extent
+            ~prec:(capabilities.accum_prec (prec tn)) ))
   in
   let workgroup_threads = Low_level.launch_block_threads (Low_level.launch_dims opt.llc) in
-  kernel_workgroup_bytes ~capabilities ~workgroup_threads
+  kernel_workgroup_bytes_labeled ~capabilities ~workgroup_threads
     ~arrays:(staged @ partials @ warp_partials)
     ~mma_triples:(List.map (mma_emission_scopes opt) ~f:(fun (d, a, b) -> (prec d, prec a, prec b)))
 

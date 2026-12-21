@@ -310,9 +310,46 @@ let () =
       in
       let small_req = List.Assoc.find_exn r_serial.ru_requested small_reread ~equal:Tn.equal in
       p "Cost_model.reuse_traffic: overflowing one-block nest saturates working set and spills"
-        (r_serial.ru_working_set_bytes = m && CM.spills ~cache_capacity_bytes:1024 r_serial);
+        (r_serial.ru_working_set_bytes = m && r_serial.ru_working_set_overflow
+        && CM.spills ~cache_capacity_bytes:1024 r_serial);
       p "Cost_model.serial_reread_factors: overflowing loop footprint still triggers re-read factor"
         (small_req = 4 * 2048);
+
+      (* At capacity = Int.max_value (reachable via public ranking presets), overflow still spills
+         and triggers serial re-reads, while an exact Int.max_value working set fits without
+         spilling. *)
+      let r_serial_max =
+        CM.reuse_traffic ~cache_capacity_bytes:m ~is_global:(fun _ -> true) llc_serial
+      in
+      let small_req_max =
+        List.Assoc.find_exn r_serial_max.ru_requested small_reread ~equal:Tn.equal
+      in
+      p "Cost_model.reuse_traffic: overflowing one-block nest still spills at capacity=max_int"
+        (r_serial_max.ru_working_set_overflow && CM.spills ~cache_capacity_bytes:m r_serial_max);
+      p "Cost_model.serial_reread_factors: overflowing footprint still rereads at capacity=max_int"
+        (small_req_max = 4 * 2048);
+
+      let exact_tail = 2047 in
+      let exact_double_elems = (m - exact_tail) / 8 in
+      let d_exact = make_node ~prec:Ops.double ~name:"cm_d_exact" [| exact_double_elems |] in
+      let b_exact = make_node ~prec:Ops.byte ~name:"cm_b_exact" [| exact_tail |] in
+      let s_ex = sym () and j_ex_d = sym () and j_ex_b = sym () in
+      let llc_exact_max =
+        loop_n s_ex 4
+          (seq
+             (loop_n j_ex_b exact_tail (set out_b [| fixed 0 |] (get b_exact [| iter j_ex_b |])))
+             (loop_n j_ex_d exact_double_elems
+                (set out_d [| fixed 0 |] (get d_exact [| iter j_ex_d |]))))
+      in
+      let r_exact_max =
+        CM.reuse_traffic ~cache_capacity_bytes:m ~is_global:(fun _ -> true) llc_exact_max
+      in
+      let exact_tail_req = List.Assoc.find_exn r_exact_max.ru_requested b_exact ~equal:Tn.equal in
+      p "Cost_model.reuse_traffic: exact max_int working set fits at capacity=max_int"
+        (r_exact_max.ru_working_set_bytes = m
+        && (not r_exact_max.ru_working_set_overflow)
+        && (not (CM.spills ~cache_capacity_bytes:m r_exact_max))
+        && exact_tail_req = exact_tail);
 
       (* Per-node multi-read wrap inside serial_reread_factors: two reads of valid single
          [quarter_m] inside s_outer sum to 2 * quarter_m * 4 (wraps negative in plain int), while
@@ -346,7 +383,41 @@ let () =
       let r_grid = CM.reuse_traffic ~is_global:(fun _ -> true) llc_grid in
       let d1_req = List.Assoc.find_exn r_grid.ru_requested d1 ~equal:Tn.equal in
       p "Cost_model.reuse_traffic: cross-block traffic overflow saturates to max_int"
-        (d1_req = m && r_grid.ru_working_set_bytes = m);
+        (d1_req = m && r_grid.ru_working_set_bytes = m && r_grid.ru_working_set_overflow
+        && CM.spills ~cache_capacity_bytes:m r_grid);
+
+      (* ranking_legs_of: global DRAM bytes accumulate directly from non-scratch nodes, never by
+         subtracting scratch from a saturated all-node total. *)
+      let q = 1 lsl 60 in
+      let three_q = 3 * q in
+      let gl_big = make_node ~prec:Ops.byte ~name:"cm_gl_big" [| three_q |] in
+      let sc_big1 = make_node ~prec:Ops.byte ~name:"cm_sc_big1" [| three_q |] in
+      let sc_big2 = make_node ~prec:Ops.byte ~name:"cm_sc_big2" [| three_q |] in
+      let rates_dram1 =
+        { CM.no_rates with preset = { CM.no_rates.preset with dram_rate = Some 1. } }
+      in
+      let llc_gl_sc = seq (zero gl_big) (zero sc_big1) in
+      let s_gl_sc = CM.analyze llc_gl_sc in
+      let r_gl_sc = CM.reuse_traffic ~is_global:(fun tn -> Tn.equal tn gl_big) llc_gl_sc in
+      let legs_gl_sc =
+        CM.ranking_legs_of ~peak_memory_bandwidth:4. rates_dram1
+          { (CM.counts_of s_gl_sc) with reuse = Some r_gl_sc }
+      in
+      p
+        "Cost_model.ranking_legs_of: saturated total does not under-charge global bytes beside \
+         scratch"
+        (CM.total_bytes s_gl_sc = m
+        && Option.equal Float.equal legs_gl_sc.memory (Some (Float.of_int three_q)));
+      let llc_sc_sc = seq (zero sc_big1) (zero sc_big2) in
+      let s_sc_sc = CM.analyze llc_sc_sc in
+      let r_sc_sc = CM.reuse_traffic ~is_global:(fun _ -> false) llc_sc_sc in
+      let legs_sc_sc =
+        CM.ranking_legs_of ~peak_memory_bandwidth:4. rates_dram1
+          { (CM.counts_of s_sc_sc) with reuse = Some r_sc_sc }
+      in
+      p "Cost_model.ranking_legs_of: overflowing scratch does not invent global DRAM traffic"
+        (CM.total_bytes s_sc_sc = m
+        && Option.equal Float.equal legs_sc_sc.memory (Some (Float.of_int m /. 4.)));
 
       (* Zero-extent control. *)
       let cm_zero = make_node ~prec:Ops.double ~name:"cm_zero_peer" [| m; 0 |] in
@@ -418,6 +489,40 @@ let () =
         ~substrings:[ "Schedule.workgroup_memory_bytes"; "sched_wg2"; "overflows int" ] (fun () ->
           Sched.check_hardware_limits ~name:"wg_gate" ~limits:wg_limits ~capabilities:caps_plain
             opt_wg_sum);
+
+      (* Aligned workgroup refusals through workgroup_memory_bytes still name the offending node. *)
+      let wg_m1 = make_node ~prec:Ops.byte ~name:"sched_wg_m1" [| m - 3 |] in
+      let wg_m2 = make_node ~prec:Ops.byte ~name:"sched_wg_m2" [| 1 |] in
+      let opt_wg_alloc4_sum =
+        { base_opt with LL.workgroup_shared = Set.of_list (module Tn) [ wg_m1; wg_m2 ] }
+      in
+      expect_user_error ~what:"workgroup_memory_bytes names node on alloc-aligned sum overflow"
+        ~substrings:[ "Schedule.workgroup_memory_bytes"; "sched_wg_m2"; "overflows int" ] (fun () ->
+          Sched.workgroup_memory_bytes ~capabilities:caps_alloc4 opt_wg_alloc4_sum);
+      let wg_m_single = make_node ~prec:Ops.byte ~name:"sched_wg_m_single" [| m - 1 |] in
+      let opt_wg_alloc4_single =
+        { base_opt with LL.workgroup_shared = Set.singleton (module Tn) wg_m_single }
+      in
+      expect_user_error
+        ~what:"workgroup_memory_bytes names node on alloc-alignment rounding overflow"
+        ~substrings:[ "Schedule.workgroup_memory_bytes"; "sched_wg_m_single"; "overflows int" ]
+        (fun () -> Sched.workgroup_memory_bytes ~capabilities:caps_alloc4 opt_wg_alloc4_single);
+      let wg_h1 = make_node ~prec:Ops.byte ~name:"sched_wg_h1" [| m - 15 |] in
+      let wg_h2 = make_node ~prec:Ops.byte ~name:"sched_wg_h2" [| 1 |] in
+      let opt_wg_start16_sum =
+        { base_opt with LL.workgroup_shared = Set.of_list (module Tn) [ wg_h1; wg_h2 ] }
+      in
+      expect_user_error ~what:"workgroup_memory_bytes names node on start-aligned sum overflow"
+        ~substrings:[ "Schedule.workgroup_memory_bytes"; "sched_wg_h2"; "overflows int" ] (fun () ->
+          Sched.workgroup_memory_bytes ~capabilities:caps_start16 opt_wg_start16_sum);
+      let wg_h_single = make_node ~prec:Ops.byte ~name:"sched_wg_h_single" [| m - 4 |] in
+      let opt_wg_start16_single =
+        { base_opt with LL.workgroup_shared = Set.singleton (module Tn) wg_h_single }
+      in
+      expect_user_error
+        ~what:"workgroup_memory_bytes names node on start-alignment rounding overflow"
+        ~substrings:[ "Schedule.workgroup_memory_bytes"; "sched_wg_h_single"; "overflows int" ]
+        (fun () -> Sched.workgroup_memory_bytes ~capabilities:caps_start16 opt_wg_start16_single);
 
       (* Zero-extent workgroup_shared control. *)
       let wg_zero = make_node ~prec:Ops.double ~name:"sched_wg_zero" [| m; 0 |] in

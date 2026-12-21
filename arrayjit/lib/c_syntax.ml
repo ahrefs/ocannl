@@ -6197,29 +6197,25 @@ module C_syntax (Raw : C_syntax_config) = struct
           Option.iter site_by_occ.(id) ~f:(record ~repeated index));
       (!syms, !privs, !aliases))
 
+  let local_decl_bytes ~workgroup_shared ~pipelined (tn : Tn.t) : int =
+    if not (Set.mem workgroup_shared tn) then Tn.size_in_bytes_peek tn
+    else
+      match Schedule.checked_pipelined_tile_bytes ~pipelined tn with
+      | Ok total -> total
+      | Error (pt_depth, single_bytes) ->
+          let node_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+          raise
+          @@ Utils.User_error
+               [%string
+                 "Tensor node %{node_name}: pipelined workgroup-shared byte size (%{pt_depth#Int} \
+                  copies * %{single_bytes#Int} bytes) overflows int"]
+
   (* gh-ocannl-1669: which of the [Local] arrays one scope declares go on the heap, given the bytes
      of stack [budget] the scope may use ([routine_stack_locals_bytes] for the function scope,
      [chunk_stack_locals_bytes] for a pool chunk). The smallest take the stack -- they are the ones
      an allocation per call would cost the most against -- in order of size, then of [tns], until
      the next would overflow the budget; that one and every larger array take the heap. Empty on a
      backend without [heap_local_arrays]. *)
-  let local_decl_bytes ~workgroup_shared ~pipelined (tn : Tn.t) : int =
-    let single_bytes = Tn.size_in_bytes_peek tn in
-    if not (Set.mem workgroup_shared tn) then single_bytes
-    else
-      match Map.find pipelined tn with
-      | None -> single_bytes
-      | Some { Low_level.pt_depth; _ } -> (
-          match Indexing.Checked.Int.mul ~lo:0 pt_depth single_bytes with
-          | Some total -> total
-          | None ->
-              let node_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
-              raise
-              @@ Utils.User_error
-                   [%string
-                     "Tensor node %{node_name}: pipelined workgroup-shared byte size \
-                      (%{pt_depth#Int} copies * %{single_bytes#Int} bytes) overflows int"])
-
   let heap_locals ?(bytes = Tn.size_in_bytes_peek) ~budget (tns : Tn.t list) : Set.M(Tn).t =
     if not B.heap_local_arrays then Set.empty (module Tn)
     else

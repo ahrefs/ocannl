@@ -34,8 +34,13 @@ Cost_model.completion_floor: overflowing fr_bytes saturates to max_int and clear
 Cost_model: dead loop (from_=2, to_=0) reports 0 bytes and does not spill: true
 Cost_model.reuse_traffic: overflowing one-block nest saturates working set and spills: true
 Cost_model.serial_reread_factors: overflowing loop footprint still triggers re-read factor: true
+Cost_model.reuse_traffic: overflowing one-block nest still spills at capacity=max_int: true
+Cost_model.serial_reread_factors: overflowing footprint still rereads at capacity=max_int: true
+Cost_model.reuse_traffic: exact max_int working set fits at capacity=max_int: true
 Cost_model.serial_reread_factors: per-node multi-read sum overflow caps at node_bytes: true
 Cost_model.reuse_traffic: cross-block traffic overflow saturates to max_int: true
+Cost_model.ranking_legs_of: saturated total does not under-charge global bytes beside scratch: true
+Cost_model.ranking_legs_of: overflowing scratch does not invent global DRAM traffic: true
 Cost_model.analyze: zero-extent with max_int peer has 0 bytes: true
 
 === Schedule: workgroup_memory_bytes, kernel_workgroup_bytes, thread_private_bytes ===
@@ -48,6 +53,10 @@ precondition: 2 * (half_m + 1) wraps to min_int: true
 workgroup_memory_bytes refuses pipelined copies * bytes overflow: refused with User_error: true
 workgroup_memory_bytes refuses running sum overflow: refused with User_error: true
 check_hardware_limits refuses workgroup sum overflow (never fits): refused with User_error: true
+workgroup_memory_bytes names node on alloc-aligned sum overflow: refused with User_error: true
+workgroup_memory_bytes names node on alloc-alignment rounding overflow: refused with User_error: true
+workgroup_memory_bytes names node on start-aligned sum overflow: refused with User_error: true
+workgroup_memory_bytes names node on start-alignment rounding overflow: refused with User_error: true
 workgroup_memory_bytes: zero-extent with max_int peer returns 0: true
 thread_private_bytes refuses running sum overflow: refused with User_error naming node: true
 check_hardware_limits refuses thread_private sum overflow: refused with User_error naming node: true

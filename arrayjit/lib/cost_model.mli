@@ -276,7 +276,10 @@ type reuse = {
           one-block nest's serial re-reads (gh-ocannl-1633). *)
   ru_working_set_bytes : int;
       (** The largest over the kernel's launch nests of per-block global read bytes times resident
-          blocks. *)
+          blocks (saturating at [Int.max_value] when the product or nest sum overflows [int]). *)
+  ru_working_set_overflow : bool;
+      (** [true] when the working set exceeded [Int.max_value] so {!spills} reports a spill even at
+          [cache_capacity_bytes = Some Int.max_value]. *)
   ru_scratch : Tnode.t list;
       (** The nodes the kernel reads or writes that are not global ([is_global] false: workgroup
           tiles, thread-private scratch), in first-access order — the bytes the score keeps off the

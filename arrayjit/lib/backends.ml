@@ -12,16 +12,6 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 (* export OCANNL_LOG_LEVEL_BACKENDS=9 to enable debugging into the log_files/ directory. *)
 [%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_BACKENDS"]
 
-(* Smallest multiple of [align] at least [off] in [[0, Int.max_value]], or [None] if [off < 0] or
-   rounding up would overflow [int]. Computed via remainder rather than [(off + align - 1)] so an
-   already-aligned [off] near [Int.max_value] never overflows spuriously. *)
-let checked_align_up ~align off =
-  Option.bind (Indexing.Checked.Int.in_range ~lo:0 off) ~f:(fun off ->
-      if align <= 1 then Some off
-      else
-        let rem = off % align in
-        if rem = 0 then Some off else Indexing.Checked.Int.add ~lo:0 off (align - rem))
-
 (* gh-ocannl-344: pure planner for the pool allocator. Lays out a sequence of [(size, alignment)]
    allocations (in order) into one or more pools so that no pool's bumped extent exceeds [cap] bytes
    -- the per-pool 4 GB ceiling for uint32 offsets when [large_models = false]. Returns, per input
@@ -51,7 +41,7 @@ let plan_pool_segments ~(cap : int) ~(what : string) ~(debug_name : int -> strin
                    large_models=true for uint64 offsets"
                   what (debug_name i) size cap);
         let fits_in_current =
-          Option.bind (checked_align_up ~align !bump) ~f:(fun offset ->
+          Option.bind (Schedule.checked_align_up ~align !bump) ~f:(fun offset ->
               Option.map (Indexing.Checked.Int.add ~lo:0 ~hi:cap offset size) ~f:(fun end_off ->
                   (offset, end_off)))
         in
@@ -117,12 +107,13 @@ let plan_arena_offsets ~(cap : int) (items : (int * int * string * (int * int) o
               |> List.sort ~compare:(fun (a, _) (b, _) -> compare_int a b)
             in
             let off_opt =
-              List.fold ranges ~init:(checked_align_up ~align 0) ~f:(fun off_opt (lo, hi) ->
+              List.fold ranges ~init:(Schedule.checked_align_up ~align 0)
+                ~f:(fun off_opt (lo, hi) ->
                   Option.bind off_opt ~f:(fun off ->
                       Option.bind (Indexing.Checked.Int.add ~lo:0 ~hi:cap off size)
                         ~f:(fun end_off ->
                           if end_off <= lo then Some off
-                          else Option.map (checked_align_up ~align hi) ~f:(max off))))
+                          else Option.map (Schedule.checked_align_up ~align hi) ~f:(max off))))
             in
             match
               Option.bind off_opt ~f:(fun off ->

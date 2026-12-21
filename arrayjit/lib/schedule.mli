@@ -1611,6 +1611,18 @@ val launch_geometry_excess :
     on Metal) exempts its dimensions. The workgroup thread PRODUCT is deliberately not a row: it is
     not a per-dimension geometry question, and only the gate checks it. *)
 
+val checked_align_up : align:int -> int -> int option
+(** Smallest multiple of [align] at least [bytes] in [[0, Int.max_value]], or [None] if [bytes < 0]
+    or rounding up would overflow [int]. Shared by {!kernel_workgroup_bytes} and the pool/arena
+    planners in [Backends], leaving fallback versus refusal to each caller. *)
+
+val checked_pipelined_tile_bytes :
+  pipelined:Low_level.pipelined_tile Map.M(Tnode).t -> Tnode.t -> (int, int * int) Result.t
+(** Byte size of a staged tile multiplied by its software-pipeline depth ([1] when unpipelined):
+    [Ok bytes] when the product fits in non-negative [int], or [Error (copies, single_bytes)] on
+    overflow. Per-node byte overflow refuses via {!Tnode.size_in_bytes_peek}. Shared by
+    {!workgroup_memory_bytes} and {!C_syntax.C_syntax.local_decl_bytes}. *)
+
 val kernel_workgroup_bytes :
   capabilities:Backend_intf.codegen_capabilities ->
   workgroup_threads:int ->
