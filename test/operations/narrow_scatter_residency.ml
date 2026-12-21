@@ -1119,13 +1119,13 @@ let () =
             let refused =
               match
                 Sched.fission_replay ~scatter_packets:true ~plan:[]
-                  ~schedule:(fun _ _ -> None)
-                  ~preset:(fun _ -> [])
+                  ~schedule:(fun _ _ -> Ok None)
+                  ~preset:(fun _ -> Ok [])
                   ~zero_sched:(fun _ -> [])
                   ~static_indices:[] opt
               with
-              | _ -> false
-              | exception Ir.Schedule_outcome.Cause_at (_, Illegal_schedule _) -> true
+              | Error (Ir.Schedule_outcome.Illegal_schedule _) -> true
+              | Ok _ | Error _ -> false
             in
             p "a refused packetized replay leaves the placement table unchanged"
               (refused && Hashtbl.equal Poly.equal before placements.table);

@@ -358,11 +358,12 @@ let () =
     (fun () ->
       let opt = scatter_lowering () in
       let seg_of ~scatter_packets =
-        Ir.Schedule.fission_segmented ~scatter_packets ~promote_locals:true
-          ?keep_mapping:(Ir.Schedule.fission_keep_mapping ~is_gpu:true ~limits)
-          ~preset:(Ir.Schedule.default_gpu ~limits)
-          ~zero_sched:(Ir.Schedule.zero_expansion ~limits)
-          ~static_indices (scratch opt)
+        Ir.Schedule.or_raise_transform
+          (Ir.Schedule.fission_segmented ~scatter_packets ~promote_locals:true
+             ?keep_mapping:(Ir.Schedule.fission_keep_mapping ~is_gpu:true ~limits)
+             ~preset:(fun o -> Ok (Ir.Schedule.default_gpu ~limits o))
+             ~zero_sched:(Ir.Schedule.zero_expansion ~limits)
+             ~static_indices (scratch opt))
       in
       let packed_seg, packed_tuples = seg_of ~scatter_packets:true in
       let unpacked_seg, unpacked_tuples = seg_of ~scatter_packets:false in

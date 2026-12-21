@@ -148,12 +148,13 @@ let serial_frame_program ?index ~first_id ~name ~graph n =
 let two_segments ~static_indices (o : Ir.Low_level.optimized) =
   let frame_statements = List.length (Ir.Low_level.flat_lines [ o.llc ]) - 1 in
   let _, tuples =
-    Ir.Schedule.fission_replay
-      ~plan:[ (`Solo, frame_statements); (`Solo, 1) ]
-      ~schedule:(fun _ _ -> None)
-      ~preset:(fun _ -> [])
-      ~zero_sched:(fun _ -> [])
-      ~static_indices o
+    Ir.Schedule.or_raise_transform
+      (Ir.Schedule.fission_replay
+         ~plan:[ (`Solo, frame_statements); (`Solo, 1) ]
+         ~schedule:(fun _ _ -> Ok None)
+         ~preset:(fun _ -> Ok [])
+         ~zero_sched:(fun _ -> [])
+         ~static_indices o)
   in
   List.map tuples ~f:(fun (_, _, _, post) -> post)
 

@@ -776,20 +776,21 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
       segs := [];
       let plan, schedule =
         Autotune.sketch_replay ~static_indices
-          ~sketch:(fun p seg ->
-            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p seg))
+          ~sketch:(fun p seg -> Autotune.sketch_schedule ~accum_prec ~p seg)
           plan
           [ (key, p) ]
       in
       let schedule i seg =
         let s = schedule i seg in
-        if Option.is_some s then seeded := i :: !seeded;
+        (match s with Ok (Some _) -> seeded := i :: !seeded | Ok None | Error _ -> ());
         s
       in
       let _, tuples =
-        Autotune.tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
-          ~preset:(Autotune.segment_preset ~presets:`Search ~is_gpu ~is_cpu ~limits)
-          ~static_indices fresh
+        Ir.Schedule.or_raise_transform
+          (Autotune.tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+             ~preset:(fun seg ->
+               Ok (Autotune.segment_preset ~presets:`Search ~is_gpu ~is_cpu ~limits seg))
+             ~static_indices fresh)
       in
       List.mapi tuples ~f:(fun i (_, (pre : LL.optimized), _, (post : LL.optimized)) ->
           if List.mem !seeded i ~equal:Int.equal then (

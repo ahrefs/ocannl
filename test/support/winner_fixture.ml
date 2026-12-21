@@ -428,20 +428,16 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
                 validate_and_resolve_ops ~location:(Segment i) ~static_indices seg_pre seg.ops
               in
               List.iteri seg.ops ~f:(fun idx op -> Queue.enqueue queue (Segment i, idx, op));
-              Some resolved
+              Ok (Some resolved)
             in
-            try
-              let _, tuples =
-                apply_tracked ~queue ~last_exec (fun () ->
-                    Autotune.tuner_fission_replay ~is_gpu ~limits ~plan ~schedule
-                      ~preset:(fun _ -> [])
-                      ~static_indices opt)
-              in
-              Ok (List.map tuples ~f:(fun (_, _, _, post) -> post))
+            match
+              apply_tracked ~queue ~last_exec (fun () ->
+                  Autotune.tuner_fission_replay ~is_gpu ~limits ~plan ~schedule
+                    ~preset:(fun _ -> Ok [])
+                    ~static_indices opt)
             with
-            | Anchor_refusal _ as exn -> raise exn
-            | SO.Cause_at (_, SO.Illegal_schedule { check = "Schedule.fission_segmented"; detail })
-              ->
+            | Ok (_, tuples) -> Ok (List.map tuples ~f:(fun (_, _, _, post) -> post))
+            | Error (SO.Illegal_schedule { check = "Schedule.fission_segmented"; detail }) ->
                 refuse_anchor
                   {
                     location = Prelude;
@@ -450,7 +446,7 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
                     anchor = segmentation_anchor plan;
                     detail;
                   }
-            | SO.Cause_at (_, cause) ->
+            | Error cause ->
                 refuse_anchor
                   (error_of_cause ~last_exec ~default_anchor:(segmentation_anchor plan) cause))
       with Anchor_refusal err -> Error err)

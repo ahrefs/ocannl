@@ -285,11 +285,13 @@ let () =
         opt
         ~probes:(fun opt ->
           let _, tuples =
-            Sched.fission_segmented ~scatter_packets:true ~promote_locals:true
-              ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits)
-              ~preset:(Sched.default_gpu ~limits) ~zero_sched:(Sched.zero_expansion ~limits)
-              ~static_indices:(Ir.Indexing.bound_symbols Ir.Indexing.Empty)
-              (LL.hermetic_copy opt)
+            Sched.or_raise_transform
+              (Sched.fission_segmented ~scatter_packets:true ~promote_locals:true
+                 ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits)
+                 ~preset:(fun o -> Ok (Sched.default_gpu ~limits o))
+                 ~zero_sched:(Sched.zero_expansion ~limits)
+                 ~static_indices:(Ir.Indexing.bound_symbols Ir.Indexing.Empty)
+                 (LL.hermetic_copy opt))
           in
           List.concat_map tuples ~f:(fun (_, pre, _, post) -> [ pre; post ])))
 

@@ -124,7 +124,10 @@ let zero_sched _tns = []
    [F_split] candidates compile it. *)
 let split_segments ?(preset = preset) opt site =
   let opt = Sched.apply (Autotune.split_reduce_prelude [ (site, 32) ]) opt in
-  let _, tuples = Sched.fission_segmented ~preset ~zero_sched ~static_indices:[] opt in
+  let _, tuples =
+    Sched.or_raise_transform
+      (Sched.fission_segmented ~preset:(fun o -> Ok (preset o)) ~zero_sched ~static_indices:[] opt)
+  in
   List.map tuples ~f:(fun (_, _, _, post) -> post)
 
 let run_split site =

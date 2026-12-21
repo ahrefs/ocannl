@@ -121,8 +121,9 @@ let build_graph () =
       let limits = Context.hardware_limits ctx in
       let lowered_transform code =
         let _, segments =
-          Autotune.sketch_segmentation ~presets:`Search ~is_gpu:true ~is_cpu:false ~limits
-            ~static_indices:[ batch_n ] code
+          Ir.Schedule.or_raise_transform
+            (Autotune.sketch_segmentation ~presets:`Search ~is_gpu:true ~is_cpu:false ~limits
+               ~static_indices:[ batch_n ] code)
         in
         List.map segments ~f:(fun (_, _, _, scheduled) -> scheduled)
       in

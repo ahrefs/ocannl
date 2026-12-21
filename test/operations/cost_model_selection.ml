@@ -469,9 +469,10 @@ let () =
     let target = Ll_test.host_target () in
     List.length
       (fst
-         (Autotune.sketch_segmentation ~presets ~is_gpu:target.Ll_test.is_gpu
-            ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits ~static_indices:[]
-            (Context.lowered_for_decisions below_ctx below_comp Ir.Indexing.Empty)))
+         (Ir.Schedule.or_raise_transform
+            (Autotune.sketch_segmentation ~presets ~is_gpu:target.Ll_test.is_gpu
+               ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits ~static_indices:[]
+               (Context.lowered_for_decisions below_ctx below_comp Ir.Indexing.Empty))))
   in
   let config_segments = premise_segments `Config and search_segments = premise_segments `Search in
   Stdio.eprintf
@@ -538,9 +539,10 @@ let () =
   let independent_configured =
     let target = Ll_test.host_target () in
     let _, tuples =
-      Autotune.sketch_segmentation ~presets:`Search ~is_gpu:target.Ll_test.is_gpu
-        ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits ~static_indices:[]
-        (Context.lowered_for_decisions below_ctx below_comp Ir.Indexing.Empty)
+      Ir.Schedule.or_raise_transform
+        (Autotune.sketch_segmentation ~presets:`Search ~is_gpu:target.Ll_test.is_gpu
+           ~is_cpu:target.Ll_test.is_cpu ~limits:target.Ll_test.limits ~static_indices:[]
+           (Context.lowered_for_decisions below_ctx below_comp Ir.Indexing.Empty))
     in
     List.filter_map tuples ~f:(fun (kind, pre, _, _) ->
         match kind with
