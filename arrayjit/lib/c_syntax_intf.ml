@@ -72,7 +72,7 @@ type mma_summary = {
           [Tile_mma] statements that actually emitted during this compile, in emission order. *)
 }
 [@@deriving sexp_of]
-(** What a compile's {!C_syntax.mma_census} says about the routine it produced (gh-ocannl-626).
+(** What a compile's {!Ir.C_syntax.mma_census} says about the routine it produced (gh-ocannl-626).
     Derived once, where the routine is compiled, so that "did this tensorize" is a property of the
     compiled routine rather than of whichever call site remembered to bracket the global. *)
 
@@ -122,7 +122,8 @@ type peel_summary = {
   declined : int;  (** Sites that did not localize or cede, refused and not-attempted together. *)
 }
 [@@deriving sexp_of]
-(** What a compile's {!C_syntax.peel_census} says about the routine it produced (gh-ocannl-733). *)
+(** What a compile's {!Ir.C_syntax.peel_census} says about the routine it produced (gh-ocannl-733).
+*)
 
 (** Which codegen arm rendered one [For_loop] level (gh-ocannl-724). *)
 type loop_rendering =
@@ -201,8 +202,8 @@ type store_render_entry = {
   rendering : store_rendering;
   reads : (int * int) list;
       (** Per-UID read counts (sorted by UID) of tensor nodes evaluated by this store (respecting
-          {!Ops.binop_conditionality} and {!Ops.ternop_conditionality}; includes the dynamic index
-          expression for [Set_dynamic]). *)
+          {!Ops.val-binop_conditionality} and {!Ops.val-ternop_conditionality}; includes the dynamic
+          index expression for [Set_dynamic]). *)
 }
 [@@deriving sexp_of, equal]
 (** One emitted memory store in the per-level rendering census, keyed by the node's {!Tnode.t.uid}.
@@ -266,9 +267,9 @@ type grid_serial_reason =
   | Grid_private_over_cap of { private_bytes : int; cap : int }
       (** Every local the loop needs privatized could be, but their combined per-chunk footprint
           [private_bytes] exceeds [cap], the resolved [cc_grid_private_bytes_cap]
-          ({!C_syntax.per_chunk_private_bytes_cap}). *)
+          ({!Ir.C_syntax.per_chunk_private_bytes_cap}). *)
   | Grid_below_min_updates of { updates : int; floor : int }
-      (** The launch's estimated scalar updates ({!C_syntax.grid_update_count}, saturating at
+      (** The launch's estimated scalar updates ({!Ir.C_syntax.grid_update_count}, saturating at
           [floor]) fall below [floor], the resolved [cc_grid_min_updates] (for a multi-occurrence
           symbol group, every multi-trip occurrence in the group fell below [floor]). *)
   | Grid_offset_range of { from_ : int; to_ : int }
@@ -308,8 +309,8 @@ type compile_census = {
   grid : grid_summary;
 }
 [@@deriving sexp_of]
-(** All five codegen censuses of one compile, collected together by {!C_syntax.with_compile_census}.
-*)
+(** All five codegen censuses of one compile, collected together by
+    {!Ir.C_syntax.with_compile_census}. *)
 
 (** {1 Dialect vocabulary}
 
@@ -388,13 +389,13 @@ type select_blend =
   | Blend_truth of (PPrint.document -> PPrint.document -> PPrint.document -> PPrint.document)
   | Blend_over_locals of { decl : string; wrap : blend_wrapper }
 
-(** How a dialect spells a builtin's parameter guard ({!C_syntax.Param_guards}): [C_guards] a
+(** How a dialect spells a builtin's parameter guard ({!Ir.C_syntax.Param_guards}): [C_guards] a
     compile-time assertion over the operand's [__typeof__] (GNU C), [Cxx_guards] a braced
     initialization, which C++ (and so MSL) rejects when it narrows, with an additional refusal of
     class operands converting by value into integer parameters. *)
 type param_guard_dialect = C_guards | Cxx_guards
 
-(** How a dialect spells a result-type probe ({!C_syntax.Result_type_probes}): [C_probes] a
+(** How a dialect spells a result-type probe ({!Ir.C_syntax.Result_type_probes}): [C_probes] a
     statement expression asserting over its local's [__typeof__] (GNU C), [Cxx_probes qualifier] a
     function template whose parameter type is deduced from its argument, declared with [qualifier]
     ([inline] on Metal, [__device__ __forceinline__] on CUDA and HIP). *)
@@ -429,7 +430,7 @@ module type C_syntax_config = sig
   (** The low-level procedures this functor application will render: one per kernel of the
       compilation unit (a singleton for a plain compile, one entry per routine for a batch). The
       functor reads them for whole-unit analyses -- the identifier census, the scope-local verdicts
-      -- while each kernel's own rendering goes through {!C_syntax.C_syntax.compile_proc}, which
+      -- while each kernel's own rendering goes through {!Ir.C_syntax.C_syntax.compile_proc}, which
       takes the full {!Low_level.optimized} record. *)
 
   (** How the dialect spells a kernel's declarations: names, parameter lists, element types and
@@ -460,10 +461,10 @@ module type C_syntax_config = sig
     (** File-scope names the backend's own vendor headers declare (or its compiler predefines) that
         a kernel DEFINITION cannot take, beyond the C floor [c_stdlib_idents] already covers: global
         type names, macros, dialect keywords, and C-linkage functions (gh-ocannl-707). Constrains
-        routine names only ({!C_syntax.C_syntax.kernel_ident}), for the reason [c_stdlib_idents]
+        routine names only ({!Ir.C_syntax.C_syntax.kernel_ident}), for the reason [c_stdlib_idents]
         does: a parameter or a local may shadow these, a file-scope definition may not. Names in the
         implementation's reserved namespace ([__x], [_X]) need no entry:
-        {!C_syntax.implementation_reserved} closes that class by rule. [[]] for a dialect whose
+        {!Ir.C_syntax.implementation_reserved} closes that class by rule. [[]] for a dialect whose
         headers stop at the C floor. *)
 
     val node_ident_prefix : string
@@ -481,7 +482,7 @@ module type C_syntax_config = sig
         header the toolchain's runtime compiler pulls in, including built-in ones no file holds.
         [""] for cc, whose only headers are the C library's: their macros and the types the renderer
         spells are already in [ident_blacklist], and the compiler's predefined macros are closed by
-        rule ({!C_syntax.implementation_reserved}, {!C_syntax.system_macro_idents}). *)
+        rule ({!Ir.C_syntax.implementation_reserved}, {!Ir.C_syntax.system_macro_idents}). *)
 
     val ptr_param_style : [ `Per_param | `Pooled of int ]
     (** How materialized in-context tensor nodes are passed to the kernel. [`Per_param] (the
@@ -517,40 +518,42 @@ module type C_syntax_config = sig
     val binop_syntax :
       Ops.prec -> Ops.binop -> PPrint.document -> PPrint.document -> PPrint.document
     (** The dialect's underlying binary operator spelling. For truth operators ({!Ops.Truth} under
-        {!Ops.binop_integer_valuation}: comparisons and logical connectives), {!C_syntax.C_syntax}
-        wraps the result with {!truth_conversion} before any consumer sees it. *)
+        {!Ops.binop_integer_valuation}: comparisons and logical connectives),
+        {!Ir.C_syntax.C_syntax} wraps the result with {!truth_conversion} before any consumer sees
+        it. *)
 
     val truth_conversion : Ops.prec -> string * string
     (** [(prefix, suffix)] converting a dialect's C/C++ truth result ({!Ops.Truth} binary operators:
         [Cmplt], [Cmple], [Cmpeq], [Cmpne], [And], [Or]) at this compute precision to a value of
         [prec] wherever overloaded consumers would otherwise reject or mis-resolve the raw [bool]
-        expression; [("", "")] (the {!C_syntax.Pure_C_config} default) leaves [binop_syntax]'s
+        expression; [("", "")] (the {!Ir.C_syntax.Pure_C_config} default) leaves [binop_syntax]'s
         result unchanged (gh-ocannl-2891).
 
-        Applied centrally by {!C_syntax.C_syntax} around [binop_syntax]'s output via
-        {!C_syntax.wrap_conversion}, so the wrapper must not introduce short-circuiting constructs
+        Applied centrally by {!Ir.C_syntax.C_syntax} around [binop_syntax]'s output via
+        [C_syntax.wrap_conversion], so the wrapper must not introduce short-circuiting constructs
         ([?], [&&], [||]) and must return [("", "")] rather than raising on precisions where
         [binop_syntax] succeeds (e.g., Metal's unsupported [Double_prec]). *)
 
     val builtin_param_guards : param_guard_dialect option
     (** The dialect of the builtin parameter guards a kernel's prelude carries under the test seam
-        {!C_syntax.Param_guards.with_guards} (gh-ocannl-1768); [None] (the {!C_syntax.Pure_C_config}
-        default) guards nothing. *)
+        {!Ir.C_syntax.Param_guards.with_guards} (gh-ocannl-1768); [None] (the
+        {!Ir.C_syntax.Pure_C_config} default) guards nothing. *)
 
     val result_type_probes : result_probe_dialect
     (** The dialect of the result-type probes a kernel carries under the test seam
-        {!C_syntax.Result_type_probes.with_probes} (gh-ocannl-2117); {!C_syntax.Pure_C_config}'s
-        default is [C_probes], so a C++ dialect must say so. *)
+        {!Ir.C_syntax.Result_type_probes.with_probes} (gh-ocannl-2117);
+        {!Ir.C_syntax.Pure_C_config}'s default is [C_probes], so a C++ dialect must say so. *)
 
     val select_blend_policy : unit -> Backend_intf.select_blend_policy
     (** The effective backend policy for speculating value select arms. *)
 
     val select_blend_syntax : Ops.prec -> select_blend option
     (** A branchless rendering of a value select at this compute precision (gh-ocannl-1622), in one
-        of the {!select_blend} forms: it must evaluate both arms unconditionally — each rendered
-        before any [?:], [&&] or [||] ({!C_syntax.operand_conditionality_violations} checks it) —
-        and have exactly the C type and value of the short-circuiting spelling it replaces, bit for
-        bit. [pp_scalar_op] uses it for a [Where], [Relu_gate] or [Satur01_gate] that the policy and
+        of the {!Ir.C_syntax_intf.select_blend} forms: it must evaluate both arms unconditionally —
+        each rendered before any [?:], [&&] or [||]
+        ({!Ir.C_syntax.operand_conditionality_violations} checks it) — and have exactly the C type
+        and value of the short-circuiting spelling it replaces, bit for bit. [pp_scalar_op] uses it
+        for a [Where], [Relu_gate] or [Satur01_gate] that the policy and
         {!Low_level.speculable_select} admit, keeping the condition exactly as the short-circuiting
         spelling tests it.
 
@@ -559,10 +562,10 @@ module type C_syntax_config = sig
         follows the data (cifar_resnet's inlined ReLU and max-pool backward selects on cc,
         gh-ocannl-1557). With both arms already values, the compiler if-converts. HIP blends
         load-free arms over [auto] locals and leaves selected loads behind their condition
-        (gh-ocannl-2427). [None] (the {!C_syntax.Pure_C_config} default) keeps the short-circuiting
-        [ternop_syntax] / [binop_syntax] spelling: CUDA's, which ptxas if-converts itself. Metal
-        blends speculable selects inside single-threaded serial-loop kernels via a GNU statement
-        expression and keeps parallel GPU kernels short-circuiting (gh-ocannl-2400). *)
+        (gh-ocannl-2427). [None] (the {!Ir.C_syntax.Pure_C_config} default) keeps the
+        short-circuiting [ternop_syntax] / [binop_syntax] spelling: CUDA's, which ptxas if-converts
+        itself. Metal blends speculable selects inside single-threaded serial-loop kernels via a GNU
+        statement expression and keeps parallel GPU kernels short-circuiting (gh-ocannl-2400). *)
 
     val unop_syntax : Ops.prec -> Ops.unop -> PPrint.document -> PPrint.document
     val vec_unop_syntax : Ops.prec -> Ops.vec_unop -> PPrint.document -> PPrint.document
@@ -573,7 +576,7 @@ module type C_syntax_config = sig
         dialect's truth contexts ([?:], [if], [!]) and must first be decoded to {!Ops.single} via
         {!convert_precision}: e.g., cc's software-encoded narrow floats (where [-0.0] is a non-zero
         bit pattern) and CUDA/HIP's fp8 struct (ambiguous implicit conversions to [bool]).
-        {!C_syntax.Pure_C_config} defaults to [false] (gh-ocannl-2868). *)
+        {!Ir.C_syntax.Pure_C_config} defaults to [false] (gh-ocannl-2868). *)
   end
 
   include Operators
@@ -652,7 +655,7 @@ module type C_syntax_config = sig
         ([cuda_fast_math=false]), HIP's [-ffp-contract=off] ([hip_fast_math=false]), and Metal's
         [#pragma STDC FP_CONTRACT OFF] kernel-header pragma ([metal_fp_contract=off],
         gh-ocannl-2406). Only an explicit pin counts, never a toolchain default;
-        {!C_syntax.Pure_C_config} defaults to [false]. Read per call: the settings behind it are
+        {!Ir.C_syntax.Pure_C_config} defaults to [false]. Read per call: the settings behind it are
         mutable within a process.
 
         When [true], a [Tile_mma] fallback renders in the form the contraction licence left it, and
@@ -690,7 +693,7 @@ module type C_syntax_config = sig
         exists only while rendering those expressions: accumulator declarations, opening reads,
         vectorized/packed paths and MMA reads stay plain. Pointwise updates and non-accumulator
         locals stay untouched. Both decisions are reported per routine by the volatility census
-        ({!volatility_summary}).
+        ({!Ir.C_syntax_intf.volatility_summary}).
 
         The form matters: the confined volatile-read form costs far less than qualifying the
         accumulator itself, while keeping the standalone reproducer matrix correct row-for-row
@@ -719,8 +722,8 @@ module type C_syntax_config = sig
         {!Low_level.t.Scan_loop}) whose body contains both a barrier ({!Low_level.contains_barrier})
         and a conditional branch ({!Low_level.contains_if}), e.g. [Some "#pragma nounroll"] on HIP
         (gh-ocannl-2535). Branchless barrier loops stay unannotated so hiprtc can still fold their
-        offsets without raising VGPR count. [None] (the {!C_syntax.Pure_C_config} default) emits no
-        pragma. *)
+        offsets without raising VGPR count. [None] (the {!Ir.C_syntax.Pure_C_config} default) emits
+        no pragma. *)
 
     val async_copy : async_copy_syntax option
     (** gh-ocannl-487 phase 2: asynchronous global→workgroup-shared copies (CUDA [cp.async]) for the
@@ -730,8 +733,8 @@ module type C_syntax_config = sig
         registers, so the prefetch issued for iteration [k+1] genuinely overlaps the compute of [k].
         Completion is uniform, not per-group: the rotor loop's body is prefixed with [ac_wait_all]
         followed by a workgroup barrier (re-inserting, for the async arm, exactly the phase opener
-        that {!Schedule.elide_staged_barriers} elides for synchronous stores — those are published
-        by the previous iteration's trailing bracket, an async copy needs its wait BEFORE the
+        that [Schedule.elide_staged_barriers] elides for synchronous stores — those are published by
+        the previous iteration's trailing bracket, an async copy needs its wait BEFORE the
         publishing barrier). Per-statement eligibility is opportunistic: an ineligible staging
         statement (precision conversion, a surviving fringe ternary, a non-global source) keeps the
         plain store, which the same barrier publishes — correctness never depends on which
@@ -864,7 +867,7 @@ module type C_syntax_config = sig
         first on the stack. A heap array is [malloc]ed ([calloc]ed where its declaration
         zero-initializes) [Ops.buffer_alignment]-aligned where the stack array would be declared,
         and freed at the end of the same scope. GPU backends use [false], the
-        {!C_syntax.Pure_C_config} default. *)
+        {!Ir.C_syntax.Pure_C_config} default. *)
 
     val serial_device_scratch_budget : unit -> int option
     (** Maximum combined aligned private array bytes to leave in a one-thread kernel's local memory.
@@ -898,20 +901,20 @@ module type C_syntax_config = sig
         transposed-storage flags [ta]/[tb] (the operand's stored layout is the transpose of its role
         — load tiles with the hardware transpose flag and swapped offset arithmetic), the covered
         block extents [m]/[n]/[k], and per operand its leading-dimension stride in elements, its
-        address space and its physical layout ({!type-mma_layout}) — plus, for [d], a pointer
-        expression to the tile base (already offset) — emit the intrinsic sequence (fragment
-        declarations / loads / mma steps / stores) executed by every lane of the enclosing lane
-        loop. Return [None] to decline a particular call (unsupported precision combination, extents
-        not multiples of the intrinsic tile, thread-space operand, a swizzled layout the arm has no
-        load form for) — the caller then renders the scalar [fallback] under an [if (lane == 0)]
-        guard, which is also the path when the whole hook is [None] (cc, and any backend until
-        wired).
+        address space and its physical layout ({!Ir.C_syntax_intf.type-mma_layout}) — plus, for [d],
+        a pointer expression to the tile base (already offset) — emit the intrinsic sequence
+        (fragment declarations / loads / mma steps / stores) executed by every lane of the enclosing
+        lane loop. Return [None] to decline a particular call (unsupported precision combination,
+        extents not multiples of the intrinsic tile, thread-space operand, a swizzled layout the arm
+        has no load form for) — the caller then renders the scalar [fallback] under an
+        [if (lane == 0)] guard, which is also the path when the whole hook is [None] (cc, and any
+        backend until wired).
 
         Acceptance is thus decided without the a/b tile addresses: an accepting arm returns an
-        {!type-mma_emission} that the caller applies to them once it stands where they are
-        renderable. Callers that only need to know whether a call is supported — the fragment scope
-        deciding whether to alias its accumulator back to the backing target — test the outer option
-        and never apply the emission.
+        {!Ir.C_syntax_intf.type-mma_emission} that the caller applies to them once it stands where
+        they are renderable. Callers that only need to know whether a call is supported — the
+        fragment scope deciding whether to alias its accumulator back to the backing target — test
+        the outer option and never apply the emission.
 
         Accepting a [`Swizzled_b128] operand is a promise that it was consumed through a
         swizzle-aware load. {!mma_operand_loads} distinguishes that instruction from swizzle-aware
@@ -984,9 +987,10 @@ module type C_syntax_config = sig
         fragment load and store.
 
         Only [target] carries a pointer: it is the one operand this emission addresses (the fragment
-        load and store bracketing the reduction). [a] and [b] arrive as {!type-mma_source} —
-        extents, space and layout to decide acceptance by, no address — because they are addressed
-        by the nested [Tile_mma]s, each at its own position inside the reduction loop. *)
+        load and store bracketing the reduction). [a] and [b] arrive as
+        {!Ir.C_syntax_intf.type-mma_source} — extents, space and layout to decide acceptance by, no
+        address — because they are addressed by the nested [Tile_mma]s, each at its own position
+        inside the reduction loop. *)
 
     val mma_kernel_prologue :
       workgroup_threads:int -> triples:(Ops.prec * Ops.prec * Ops.prec) list -> string list
@@ -1014,9 +1018,9 @@ module type C_syntax_config = sig
     val full_printf_support : bool
     (** Whether the dialect's [printf] prints a float with [%g]. Without it a routine log prints a
         float as an integer, scaled by 1000 ([%de-3]). [log_value_args] widens narrow-float values
-        ([Half_prec], [Bfloat16_prec], [Fp8_prec]) to [Ops.single] through
-        {!C_syntax_config.convert_precision} before guarding and formatting them, so only wide
-        floating-point or integer expressions are formatted. *)
+        ([Half_prec], [Bfloat16_prec], [Fp8_prec]) to [Ops.single] through {!convert_precision}
+        before guarding and formatting them, so only wide floating-point or integer expressions are
+        formatted. *)
 
     val uint4x32_log_lane : PPrint.document -> int -> PPrint.document
     (** Lane [i] (0 to 3) of a [uint4x32] value, as a [%u] routine-log argument. A [uint4x32] value
@@ -1026,9 +1030,9 @@ module type C_syntax_config = sig
         [Uint4x32_prec]. *)
 
     val log_index_arg : PPrint.document -> string * PPrint.document
-    (** How a value of {!C_syntax_config.loop_index_type} is passed to a log statement: the printf
-        conversion specification to splice into the format string, and the argument document, cast
-        where the backend's variadic logging call needs a different type than the loop index's own.
+    (** How a value of {!loop_index_type} is passed to a log statement: the printf conversion
+        specification to splice into the format string, and the argument document, cast where the
+        backend's variadic logging call needs a different type than the loop index's own.
 
         A loop index is [int32_t]/[int] normally but 64-bit under [large_models], and the conversion
         has to track that width: passing a 64-bit argument to [%d] is a variadic type mismatch --

@@ -16,6 +16,10 @@ harness_args "$@"
 harness_require perl
 harness_scratch fmt-check
 fixture_dir=$TMP
+# Isolate from inherited OCANNL_* gate settings (e.g. OCANNL_TOOL_FMT_CHECK_ODOC=0,
+# OCANNL_TOOL_FMT_CHECK_SCANS=0) and alternate Dune build directories.
+harness_scrub_ocannl_env
+unset DUNE_BUILD_DIR
 # No leg reaches this host's fleet: the default command's slot (gh-ocannl-1519) is driven by
 # the fake fleet-worker.sh below, and every other leg runs with the fleet turned off.
 export OCANNL_TOOL_FLEET_WORKER=none
@@ -122,14 +126,78 @@ shift 2
 export GH_TOKEN=fixture-switch-token FOO_API_KEY=fixture-switch-key
 exec "$@"
 EOF
-# The default command's two dune builds, the formatter and the repository scans (gh-ocannl-1321),
-# each recorded in FAKE_DUNE_LOG (with `@slot` when it ran inside the fake fleet slot below);
-# FAKE_FMT_EXIT and FAKE_SCANS_EXIT make either one fail, and FAKE_DUNE_KILL_CHECK kills the
-# fmt-check that started it, which is dune's parent.
+# The default command's three dune builds -- formatter, arrayjit odoc (gh-ocannl-2703),
+# and repository scans (gh-ocannl-1321) -- each recorded in FAKE_DUNE_LOG (with `@slot`
+# when it ran inside the fake fleet slot below); FAKE_FMT_EXIT, FAKE_ODOC_BUILD_EXIT and
+# FAKE_SCANS_EXIT make any one fail, and FAKE_DUNE_KILL_CHECK kills the fmt-check that
+# started it, which is dune's parent.
+fake_repo="$fixture_dir/fake-repo"
+mkdir -p "$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte" \
+  "$fake_repo/_build/default/_doc/_odocls/arrayjit" \
+  "$fake_switch/lib/ocaml" "$fake_switch/lib/base"
+: >"$fake_repo/_build/default/arrayjit/lib/.demo.objs/byte/demo.odoc"
+: >"$fake_repo/_build/default/_doc/_odocls/arrayjit/demo.odocl"
+: >"$fake_switch/lib/ocaml/stdlib.cmi"
+: >"$fake_switch/lib/ocaml/stdlib__Bigarray.cmi"
+: >"$fake_switch/lib/base/base.cmi"
+cat >"$fake_switch/ocamlc" <<EOF
+#!/usr/bin/env bash
+[ "\${1:-}" = -where ] || exit 9
+echo "$fake_switch/lib/ocaml"
+EOF
+cat >"$fake_switch/odoc" <<'EOF'
+#!/usr/bin/env bash
+case "${1:-}" in
+  --version) echo "3.2.1-fake" ;;
+  errors)
+    case "${FAKE_ODOC_ERRORS_MODE:-clean}" in
+      clean) ;;
+      stdlib)
+        case "$2" in
+          *.odocl)
+            echo 'File "arrayjit/lib/demo.mli", line 1, characters 4-28:'
+            echo 'Failed to resolve reference unresolvedroot(Stdlib).Gc.full_major Couldn'\''t find "Stdlib"'
+            echo 'File "arrayjit/lib/demo.mli", line 2, characters 4-20:'
+            echo 'Failed to resolve reference unresolvedroot(Base).List.map Couldn'\''t find "Base"'
+            ;;
+        esac
+        ;;
+      unresolved)
+        case "$2" in
+          *.odocl)
+            echo 'File "arrayjit/lib/demo.mli", line 1, characters 4-11:'
+            echo 'Failed to resolve reference unresolvedroot(X).y Couldn'\''t find "X"'
+            ;;
+        esac
+        ;;
+      fail)
+        echo "odoc: internal fixture error" >&2
+        exit 123
+        ;;
+    esac
+    ;;
+  *) exit 9 ;;
+esac
+EOF
 cat >"$fake_switch/dune" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
   "build @fmt --force") step=fmt status=${FAKE_FMT_EXIT:-0} ;;
+  "build -p arrayjit @doc") step=odoc status=${FAKE_ODOC_BUILD_EXIT:-0} ;;
+  "describe external-lib-deps -p arrayjit")
+    [ -z "${GH_TOKEN+x}${FOO_API_KEY+x}" ] || { echo "credentials reached dune" >&2; exit 3; }
+    cat <<'SEXP'
+(default
+ ((library
+   ((names (arrayjit.demo))
+    (extensions ())
+    (package (arrayjit))
+    (source_dir arrayjit/lib)
+    (external_deps ((base required)))
+    (internal_deps ())))))
+SEXP
+    exit 0
+    ;;
   "build @test/operations/scans") step=scans status=${FAKE_SCANS_EXIT:-0} ;;
   *) echo "unexpected dune argv: $*" >&2; exit 5 ;;
 esac
@@ -143,12 +211,16 @@ case ${FAKE_DUNE_KILL_CHECK:-} in
 esac
 exit "$status"
 EOF
-chmod +x "$fake_switch/opam" "$fake_switch/dune"
+chmod +x "$fake_switch/opam" "$fake_switch/dune" "$fake_switch/odoc" "$fake_switch/ocamlc"
+# A second fake switch without odoc, to test the named refusal when odoc is absent.
+fake_switch_no_odoc="$fixture_dir/fake-switch-no-odoc"
+mkdir -p "$fake_switch_no_odoc"
+cp "$fake_switch/opam" "$fake_switch/dune" "$fake_switch/ocamlc" "$fake_switch_no_odoc/"
 awk '/^  scrubbed_command=\(opam exec -- sh -c / { print "  scrubbed_command=(opam exec -- \"$@\")"; getline; next } { print }' \
   "$subject" >"$fixture_dir/fmt-check-bare.sh"
 chmod +x "$fixture_dir/fmt-check-bare.sh"
 got=0
-OCANNL_TOOL_FMT_CHECK_SCANS=1 FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" "$subject" \
+(cd "$fake_repo" && OCANNL_TOOL_FMT_CHECK_SCANS=1 FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" "$subject") \
   >"$fixture_dir/switch.log" 2>&1 || got=$?
 if [ "$got" -eq 0 ]; then
   report 0 "the default command's dune runs without credentials the opam switch sets"
@@ -161,8 +233,8 @@ if cmp -s "$subject" "$fixture_dir/fmt-check-bare.sh"; then
   report 1 "negative control: a bare opam exec hands dune the switch's credentials" \
     "the default command could not be replaced in $subject"
 else
-  OCANNL_TOOL_FMT_CHECK_SCANS=1 FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
-    "$fixture_dir/fmt-check-bare.sh" >"$fixture_dir/switch-bare.log" 2>&1 || got=$?
+  (cd "$fake_repo" && OCANNL_TOOL_FMT_CHECK_SCANS=1 FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
+    "$fixture_dir/fmt-check-bare.sh") >"$fixture_dir/switch-bare.log" 2>&1 || got=$?
   if [ "$got" -eq 3 ]; then
     report 0 "negative control: a bare opam exec hands dune the switch's credentials"
   else
@@ -171,17 +243,19 @@ else
   fi
 fi
 
-# The repository scans are the default command's second step (gh-ocannl-1321): built after a clean
-# formatter run, their failure is the verdict, OCANNL_TOOL_FMT_CHECK_SCANS=0 skips them and says
-# so, any other value is refused, a formatter failure stops before them, and a command given as
-# arguments runs alone. FAKE_DUNE_LOG records which builds ran, in order.
+# The arrayjit odoc gate (gh-ocannl-2703) and repository scans (gh-ocannl-1321) are the default
+# command's second and third steps: built after a clean formatter run, either failure is the
+# verdict, OCANNL_TOOL_FMT_CHECK_ODOC=0 / OCANNL_TOOL_FMT_CHECK_SCANS=0 skip their step and say
+# so, any other value is refused, missing odoc refuses loudly (never silently skips), a formatter
+# failure stops before both, and a command given as arguments runs alone. FAKE_DUNE_LOG records
+# which builds ran, in order.
 scans_leg() { # LABEL WANT_RC WANT_STEPS VERDICT_PREFIX [env ARG...] -- runs the default command
   local label=$1 want=$2 steps=$3 prefix=$4 got=0 ran last
   shift 4
   : >"$fixture_dir/dune-steps.log"
   # The caller's words first: `env` reads its `-u` options only before the first assignment.
-  env "$@" FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
-    FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "$subject" >"$fixture_dir/scans-leg.log" 2>&1 \
+  (cd "$fake_repo" && env "$@" FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
+    FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "$subject") >"$fixture_dir/scans-leg.log" 2>&1 \
     || got=$?
   ran=$(tr '\n' ' ' <"$fixture_dir/dune-steps.log")
   last=$(sed -n '$p' "$fixture_dir/scans-leg.log")
@@ -195,35 +269,81 @@ scans_leg() { # LABEL WANT_RC WANT_STEPS VERDICT_PREFIX [env ARG...] -- runs the
       "exited $got (want $want), dune ran [$ran] (want [$steps]); see $fixture_dir/scans-leg.log"
   fi
 }
-scans_leg "the default command builds the scans after the formatter, and passes" \
-  0 "fmt scans " "fmt-check: PASSED" OCANNL_TOOL_FMT_CHECK_SCANS=1
+scans_leg "the default command builds odoc and the scans after the formatter, and passes" \
+  0 "fmt odoc scans " "fmt-check: PASSED" OCANNL_TOOL_FMT_CHECK_SCANS=1
 if grep -Eq '^fmt-check: the repository scans took [0-9]+ s$' "$fixture_dir/scans-leg.log"; then
   report 0 "the scans step reports its cost"
 else
   report 1 "the scans step reports its cost" "see $fixture_dir/scans-leg.log"
 fi
-scans_leg "unset, the scans setting defaults to building them" \
-  0 "fmt scans " "fmt-check: PASSED" -u OCANNL_TOOL_FMT_CHECK_SCANS
+if grep -Eq '^fmt-check: the arrayjit odoc check took [0-9]+ s$' "$fixture_dir/scans-leg.log"; then
+  report 0 "the odoc step reports its cost"
+else
+  report 1 "the odoc step reports its cost" "see $fixture_dir/scans-leg.log"
+fi
+scans_leg "unset, the odoc and scans settings default to running both" \
+  0 "fmt odoc scans " "fmt-check: PASSED" -u OCANNL_TOOL_FMT_CHECK_SCANS -u OCANNL_TOOL_FMT_CHECK_ODOC
 scans_leg "a scan failure is the verdict" \
-  1 "fmt scans " "fmt-check: FAILED (exit 1): the repository scans failed" \
+  1 "fmt odoc scans " "fmt-check: FAILED (exit 1): the repository scans failed" \
   OCANNL_TOOL_FMT_CHECK_SCANS=1 FAKE_SCANS_EXIT=1
-scans_leg "OCANNL_TOOL_FMT_CHECK_SCANS=0 skips the scans, and says so" \
-  0 "fmt " "fmt-check: PASSED (repository scans skipped" \
+scans_leg "OCANNL_TOOL_FMT_CHECK_SCANS=0 skips the scans while still running odoc" \
+  0 "fmt odoc " "fmt-check: PASSED (repository scans skipped" \
   OCANNL_TOOL_FMT_CHECK_SCANS=0 FAKE_SCANS_EXIT=1
+scans_leg "OCANNL_TOOL_FMT_CHECK_ODOC=0 skips odoc and says so" \
+  0 "fmt scans " "fmt-check: PASSED (arrayjit odoc check skipped: OCANNL_TOOL_FMT_CHECK_ODOC=0)" \
+  OCANNL_TOOL_FMT_CHECK_ODOC=0 FAKE_ODOC_BUILD_EXIT=1
+scans_leg "both OCANNL_TOOL_FMT_CHECK_ODOC=0 and OCANNL_TOOL_FMT_CHECK_SCANS=0 skip both and say so" \
+  0 "fmt " "fmt-check: PASSED (arrayjit odoc check skipped: OCANNL_TOOL_FMT_CHECK_ODOC=0; repository scans skipped: OCANNL_TOOL_FMT_CHECK_SCANS=0)" \
+  OCANNL_TOOL_FMT_CHECK_ODOC=0 OCANNL_TOOL_FMT_CHECK_SCANS=0
 scans_leg "any other scans setting is refused before dune runs" \
   2 "" "fmt-check: FAILED (exit 2): OCANNL_TOOL_FMT_CHECK_SCANS is 0" OCANNL_TOOL_FMT_CHECK_SCANS=yes
-scans_leg "a formatter failure stops before the scans" \
+scans_leg "any other odoc setting is refused before dune runs" \
+  2 "" "fmt-check: FAILED (exit 2): OCANNL_TOOL_FMT_CHECK_ODOC is 0" OCANNL_TOOL_FMT_CHECK_ODOC=yes
+scans_leg "a formatter failure stops before odoc and the scans" \
   7 "fmt " "fmt-check: FAILED (exit 7): the formatter command failed" \
   OCANNL_TOOL_FMT_CHECK_SCANS=1 FAKE_FMT_EXIT=7
+scans_leg "fake odoc: stdlib and external targets pass" \
+  0 "fmt odoc " "fmt-check: PASSED (repository scans skipped" \
+  OCANNL_TOOL_FMT_CHECK_SCANS=0 FAKE_ODOC_ERRORS_MODE=stdlib
+scans_leg "fake odoc: an unresolved intra-package target fails before scans" \
+  1 "fmt odoc " "fmt-check: FAILED (exit 1): unresolved or ambiguous odoc references in arrayjit/lib" \
+  OCANNL_TOOL_FMT_CHECK_SCANS=1 FAKE_ODOC_ERRORS_MODE=unresolved
+scans_leg "fake odoc: odoc errors non-zero exit fails with its status" \
+  123 "fmt odoc " "fmt-check: FAILED (exit 123): odoc errors failed" \
+  OCANNL_TOOL_FMT_CHECK_SCANS=0 FAKE_ODOC_ERRORS_MODE=fail
+
+# Missing odoc in the switch must refuse with a named message, never silently pass.
+# Build a minimal utility bin dir excluding any system-installed `odoc` (e.g. /usr/bin/odoc).
+no_odoc_bin="$fixture_dir/no-odoc-bin"
+mkdir -p "$no_odoc_bin"
+for util in sh bash awk grep cat sed tr mktemp rm dirname basename find env; do
+  util_path=$(command -v "$util" 2>/dev/null || true)
+  [ -n "$util_path" ] && ln -s "$util_path" "$no_odoc_bin/$util"
+done
+got=0
+: >"$fixture_dir/dune-steps.log"
+(cd "$fake_repo" && env OCANNL_TOOL_FMT_CHECK_SCANS=0 FMT_CHECK_PLAIN=kept \
+  PATH="$fake_switch_no_odoc:$no_odoc_bin" \
+  FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "$subject") >"$fixture_dir/no-odoc.log" 2>&1 || got=$?
+last=$(sed -n '$p' "$fixture_dir/no-odoc.log")
+if [ "$got" -eq 2 ] \
+   && [ "$(tr '\n' ' ' <"$fixture_dir/dune-steps.log")" = "fmt " ] \
+   && case $last in "fmt-check: FAILED (exit 2): odoc is not installed in the opam switch"*) true ;; *) false ;; esac; then
+  report 0 "missing odoc refuses with a named message instead of silently passing"
+else
+  report 1 "missing odoc refuses with a named message instead of silently passing" \
+    "exited $got, last line: $last; see $fixture_dir/no-odoc.log"
+fi
+
 got=0
 : >"$fixture_dir/dune-steps.log"
 env OCANNL_TOOL_FMT_CHECK_SCANS=1 FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
   FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "$subject" dune build @fmt --force \
   >"$fixture_dir/explicit.log" 2>&1 || got=$?
 if [ "$got" -eq 0 ] && [ "$(tr '\n' ' ' <"$fixture_dir/dune-steps.log")" = "fmt " ]; then
-  report 0 "a command given as arguments runs alone, without the scans"
+  report 0 "a command given as arguments runs alone, without odoc or the scans"
 else
-  report 1 "a command given as arguments runs alone, without the scans" \
+  report 1 "a command given as arguments runs alone, without odoc or the scans" \
     "exited $got; see $fixture_dir/explicit.log"
 fi
 
@@ -277,9 +397,9 @@ slot_leg() { # LABEL WANT_RC WANT_STEPS WANT_SLOT VERDICT_PREFIX [env ARG...] [-
   [ "$#" -eq 0 ] || shift
   : >"$fixture_dir/dune-steps.log"
   : >"$fixture_dir/fw-calls.log"
-  env OCANNL_TOOL_FMT_CHECK_SCANS=1 ${env_args[@]+"${env_args[@]}"} FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
+  (cd "$fake_repo" && env OCANNL_TOOL_FMT_CHECK_SCANS=1 ${env_args[@]+"${env_args[@]}"} FMT_CHECK_PLAIN=kept PATH="$fake_switch:$PATH" \
     OCANNL_TOOL_FLEET_WORKER="$fake_fw" FAKE_FW_CALLS="$fixture_dir/fw-calls.log" \
-    FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "$subject" "$@" >"$fixture_dir/slot-leg.log" 2>&1 \
+    FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "$subject" "$@") >"$fixture_dir/slot-leg.log" 2>&1 \
     || got=$?
   ran=$(tr '\n' ' ' <"$fixture_dir/dune-steps.log")
   last=$(sed -n '$p' "$fixture_dir/slot-leg.log")
@@ -302,20 +422,20 @@ slot_leg() { # LABEL WANT_RC WANT_STEPS WANT_SLOT VERDICT_PREFIX [env ARG...] [-
       "exited $got (want $want), dune ran [$ran] (want [$steps]); see $fixture_dir/slot-leg.log"
   fi
 }
-slot_leg "on a fleet box the default command runs both builds in one --cpu slot, and passes" \
-  0 "fmt@slot scans@slot " "execution slot --wait 600 --cpu" "fmt-check: PASSED"
+slot_leg "on a fleet box the default command runs all three builds in one --cpu slot, and passes" \
+  0 "fmt@slot odoc@slot scans@slot " "execution slot --wait 600 --cpu" "fmt-check: PASSED"
 if grep -Fq "fmt-check: taking one of fakebox's 4 fleet correctness slots" "$fixture_dir/slot-leg.log"; then
   report 0 "the slot is announced before it is waited for"
 else
   report 1 "the slot is announced before it is waited for" "see $fixture_dir/slot-leg.log"
 fi
 slot_leg "OCANNL_TOOL_SLOT_WAIT bounds the slot's wait" \
-  0 "fmt@slot scans@slot " "execution slot --wait 7 --cpu" "fmt-check: PASSED" OCANNL_TOOL_SLOT_WAIT=7
-slot_leg "with the scans skipped, the formatter build still runs in the slot" \
-  0 "fmt@slot " "execution slot --wait 600 --cpu" "fmt-check: PASSED (repository scans skipped" \
+  0 "fmt@slot odoc@slot scans@slot " "execution slot --wait 7 --cpu" "fmt-check: PASSED" OCANNL_TOOL_SLOT_WAIT=7
+slot_leg "with the scans skipped, the formatter and odoc builds still run in the slot" \
+  0 "fmt@slot odoc@slot " "execution slot --wait 600 --cpu" "fmt-check: PASSED (repository scans skipped" \
   OCANNL_TOOL_FMT_CHECK_SCANS=0
 slot_leg "a scan failure in the slot keeps its own verdict and status" \
-  1 "fmt@slot scans@slot " "execution slot --wait 600 --cpu" \
+  1 "fmt@slot odoc@slot scans@slot " "execution slot --wait 600 --cpu" \
   "fmt-check: FAILED (exit 1): the repository scans failed" FAKE_SCANS_EXIT=1
 slot_leg "a refused slot is SLOT REFUSED (exit 75), and nothing ran" \
   75 "" "execution slot --wait 600 --cpu" "fmt-check: FAILED (exit 75): SLOT REFUSED" FAKE_FW_MODE=refuse
@@ -343,9 +463,9 @@ slot_leg "an inner EXIT trap writing 0 on untrapped HUP does not produce a false
   "fmt-check: FAILED (exit 129): the check under the fleet slot died on signal 1 (recorded 0 ignored)" \
   FAKE_FW_MODE=exit-trap-HUP
 slot_leg "the check's recorded status wins over the wrapper's own failure after it" \
-  0 "fmt@slot scans@slot " "execution slot --wait 600 --cpu" "fmt-check: PASSED" FAKE_FW_MODE=wrapfail
+  0 "fmt@slot odoc@slot scans@slot " "execution slot --wait 600 --cpu" "fmt-check: PASSED" FAKE_FW_MODE=wrapfail
 slot_leg "a fleet-worker.sh that does not answer the probe runs the builds directly" \
-  0 "fmt scans " - "fmt-check: PASSED" FAKE_FW_MODE=noprobe
+  0 "fmt odoc scans " - "fmt-check: PASSED" FAKE_FW_MODE=noprobe
 slot_leg "a command given as arguments takes no slot" \
   0 "fmt " none "fmt-check: PASSED" -- dune build @fmt --force
 
@@ -354,7 +474,7 @@ slot_leg "a command given as arguments takes no slot" \
 got=0
 : >"$fixture_dir/dune-steps.log"
 : >"$fixture_dir/fw-calls.log"
-(cd "$script_dir/.." && env OCANNL_TOOL_FMT_CHECK_SCANS=1 CDPATH="$script_dir/.." FMT_CHECK_PLAIN=kept \
+(cd "$script_dir/.." && env OCANNL_TOOL_FMT_CHECK_SCANS=1 OCANNL_TOOL_FMT_CHECK_ODOC=0 CDPATH="$script_dir/.." FMT_CHECK_PLAIN=kept \
   PATH="$fake_switch:$PATH" OCANNL_TOOL_FLEET_WORKER="$fake_fw" FAKE_FW_CALLS="$fixture_dir/fw-calls.log" \
   FAKE_DUNE_LOG="$fixture_dir/dune-steps.log" "${BASH:-bash}" "tools/$(basename "$subject")") \
   >"$fixture_dir/cdpath.log" 2>&1 || got=$?
@@ -420,6 +540,179 @@ if [ "$got" -eq 1 ] && harness_plain "$fixture_dir/default.log" | grep -Fq "Warn
   report 0 "default command after dune fmt rejects the invalid doc comment"
 else
   report 1 "default command after dune fmt rejects the invalid doc comment" "exited $got; see $fixture_dir/default.log"
+fi
+
+# Real-odoc legs (gh-ocannl-2703): a minimal arrayjit package checked end to end with real
+# dune + odoc. Skipped only when the active switch has no odoc (CI's `fmt` job expects this
+# skip in tools/harness-skips-ci-toolchain.txt).
+if ! OPAMSWITCH=$switch opam exec -- odoc --version >/dev/null 2>&1; then
+  skip "the real-odoc legs" "no odoc in switch"
+  finish
+fi
+
+odoc_project="$fixture_dir/odoc-project"
+mkdir -p "$odoc_project/arrayjit/lib"
+printf '(lang dune 3.20)\n(package (name arrayjit))\n' >"$odoc_project/dune-project"
+grep -v '^version' "$script_dir/../.ocamlformat" >"$odoc_project/.ocamlformat"
+
+# Include `base` when installed so the real fixture exercises both stdlib and external targets.
+has_base=0
+if [ -d "$(dirname "$(OPAMSWITCH=$switch opam exec -- ocamlc -where)")/base" ]; then
+  has_base=1
+  printf '(library\n (name demo)\n (public_name arrayjit.demo)\n (libraries base))\n' >"$odoc_project/arrayjit/lib/dune"
+  cat >"$odoc_project/arrayjit/lib/demo.mli" <<'EOF'
+(** Stdlib {!Stdlib.Gc.full_major}, {!Bigarray.reshape}, and external {!Base.List.map} targets. *)
+type rec_t = { bar : int }
+val foo : rec_t -> int
+EOF
+else
+  printf '(library\n (name demo)\n (public_name arrayjit.demo))\n' >"$odoc_project/arrayjit/lib/dune"
+  cat >"$odoc_project/arrayjit/lib/demo.mli" <<'EOF'
+(** Stdlib {!Stdlib.Gc.full_major} and {!Bigarray.reshape} targets. *)
+type rec_t = { bar : int }
+val foo : rec_t -> int
+EOF
+fi
+cat >"$odoc_project/arrayjit/lib/demo.ml" <<'EOF'
+type rec_t = { bar : int }
+let foo r = r.bar
+EOF
+(cd "$odoc_project" && OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+
+got=0
+(cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-stdlib.log" 2>&1 || got=$?
+if [ "$got" -eq 0 ]; then
+  if [ "$has_base" -eq 1 ]; then
+    report 0 "real odoc: stdlib ({!Stdlib.Gc.full_major}) and external ({!Base.List.map}) targets pass"
+  else
+    report 0 "real odoc: stdlib ({!Stdlib.Gc.full_major}) targets pass"
+  fi
+else
+  report 1 "real odoc: stdlib and external targets pass" "exited $got; see $fixture_dir/odoc-stdlib.log"
+fi
+
+# Plant an unresolved intra-package reference {!X.y}.
+cat >"$odoc_project/arrayjit/lib/demo.mli" <<'EOF'
+(** Broken intra-package ref {!X.y} beside stdlib {!Stdlib.Gc.full_major}. *)
+type rec_t = { bar : int }
+val foo : rec_t -> int
+EOF
+(cd "$odoc_project" && OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+
+# Alternate DUNE_BUILD_DIR with stale clean _build/ beside it: must read the alternate build
+# directory rather than passing against the stale clean _build/ artifacts.
+got=0
+(cd "$odoc_project" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-build" OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") \
+  >"$fixture_dir/odoc-alt-broken.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq 'unresolvedroot(X).y' "$fixture_dir/odoc-alt-broken.log"; then
+  report 0 "real odoc: DUNE_BUILD_DIR with stale clean _build rejects planted {!X.y}"
+else
+  report 1 "real odoc: DUNE_BUILD_DIR with stale clean _build rejects planted {!X.y}" \
+    "exited $got; see $fixture_dir/odoc-alt-broken.log"
+fi
+
+# Alternate DUNE_BUILD_DIR with no default _build/ present at all must succeed on a clean tree.
+odoc_alt_only="$fixture_dir/odoc-alt-only"
+mkdir -p "$odoc_alt_only/arrayjit/lib"
+printf '(lang dune 3.20)\n(package (name arrayjit))\n' >"$odoc_alt_only/dune-project"
+grep -v '^version' "$script_dir/../.ocamlformat" >"$odoc_alt_only/.ocamlformat"
+printf '(library\n (name demo)\n (public_name arrayjit.demo))\n' >"$odoc_alt_only/arrayjit/lib/dune"
+cat >"$odoc_alt_only/arrayjit/lib/demo.mli" <<'EOF'
+(** Stdlib {!Stdlib.Gc.full_major} target under alternate DUNE_BUILD_DIR. *)
+val foo : int
+EOF
+cat >"$odoc_alt_only/arrayjit/lib/demo.ml" <<'EOF'
+let foo = 1
+EOF
+(cd "$odoc_alt_only" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-only-build" OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+got=0
+(cd "$odoc_alt_only" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-only-build" OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") \
+  >"$fixture_dir/odoc-alt-clean.log" 2>&1 || got=$?
+if [ "$got" -eq 0 ] && [ ! -e "$odoc_alt_only/_build" ]; then
+  report 0 "real odoc: DUNE_BUILD_DIR without default _build passes on clean tree"
+else
+  report 1 "real odoc: DUNE_BUILD_DIR without default _build passes on clean tree" \
+    "exited $got; see $fixture_dir/odoc-alt-clean.log"
+fi
+
+got=0
+(cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-broken.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq 'unresolvedroot(X).y' "$fixture_dir/odoc-broken.log"; then
+  report 0 "real odoc: planted unresolved intra-package {!X.y} fails"
+else
+  report 1 "real odoc: planted unresolved intra-package {!X.y} fails" \
+    "exited $got; see $fixture_dir/odoc-broken.log"
+fi
+
+# Warm-cache persistence: a second run on the already-built tree must still reject {!X.y}.
+got=0
+(cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-broken-warm.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq 'unresolvedroot(X).y' "$fixture_dir/odoc-broken-warm.log"; then
+  report 0 "real odoc: warm cached tree still rejects planted {!X.y}"
+else
+  report 1 "real odoc: warm cached tree still rejects planted {!X.y}" \
+    "exited $got; see $fixture_dir/odoc-broken-warm.log"
+fi
+
+# Negative control: with the odoc gate cut out of fmt-check.sh, the planted {!X.y} passes.
+awk '/^if \[ "\$odoc_check" = yes \]; then$/ { skip = 1 } skip { if ($0 == "fi") skip = 0; next } { print }' \
+  "$subject" >"$fixture_dir/fmt-check-no-odoc-gate.sh"
+chmod +x "$fixture_dir/fmt-check-no-odoc-gate.sh"
+got=0
+if cmp -s "$subject" "$fixture_dir/fmt-check-no-odoc-gate.sh"; then
+  report 1 "negative control: fmt-check without the odoc gate passes planted {!X.y}" \
+    "the odoc gate could not be cut out of $subject"
+else
+  (cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$fixture_dir/fmt-check-no-odoc-gate.sh") \
+    >"$fixture_dir/odoc-neg-control.log" 2>&1 || got=$?
+  if [ "$got" -eq 0 ]; then
+    report 0 "negative control: fmt-check without the odoc gate passes planted {!X.y}"
+  else
+    report 1 "negative control: fmt-check without the odoc gate passes planted {!X.y}" \
+      "exited $got; see $fixture_dir/odoc-neg-control.log"
+  fi
+fi
+
+# Plant an ambiguous reference (type foo and val foo).
+cat >"$odoc_project/arrayjit/lib/demo.mli" <<'EOF'
+(** Ambiguous ref {!foo}. *)
+type foo = int
+val foo : foo -> foo
+EOF
+cat >"$odoc_project/arrayjit/lib/demo.ml" <<'EOF'
+type foo = int
+let foo x = x
+EOF
+(cd "$odoc_project" && OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+
+got=0
+(cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-ambig.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq "Reference to 'foo' is ambiguous" "$fixture_dir/odoc-ambig.log"; then
+  report 0 "real odoc: planted ambiguous {!foo} fails"
+else
+  report 1 "real odoc: planted ambiguous {!foo} fails" \
+    "exited $got; see $fixture_dir/odoc-ambig.log"
+fi
+
+# Plant a malformed field qualifier {!field-rec_t.bar} (caught in compile-time .odoc errors).
+cat >"$odoc_project/arrayjit/lib/demo.mli" <<'EOF'
+(** Malformed ref {!field-rec_t.bar}. *)
+type rec_t = { bar : int }
+val foo : rec_t -> int
+EOF
+cat >"$odoc_project/arrayjit/lib/demo.ml" <<'EOF'
+type rec_t = { bar : int }
+let foo r = r.bar
+EOF
+(cd "$odoc_project" && OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+
+got=0
+(cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-malformed.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq "Expected 'module-'" "$fixture_dir/odoc-malformed.log"; then
+  report 0 "real odoc: planted malformed qualifier {!field-rec_t.bar} fails"
+else
+  report 1 "real odoc: planted malformed qualifier {!field-rec_t.bar} fails" \
+    "exited $got; see $fixture_dir/odoc-malformed.log"
 fi
 
 finish

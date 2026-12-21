@@ -341,12 +341,12 @@ and carried = { prev : scope_id; next : scope_id; init : scalar_t }
     including hoisted definitions: it is NOT an execution floor. The arms of a
     {!Ops.Cond_and_one_arm} ternary -- exactly one of which evaluates per visit -- reach the
     [branches] hook as one continuation each (in source order, under [gated]), with the ternary
-    itself as [select]; the default ({!hooks}'s) folds them in sequence, and a consumer with a
-    branch algebra (a per-arm maximum, gh-ocannl-1451; the union of a select the backend blends,
-    gh-ocannl-1775) supplies its own reduction there. Scope bodies reset [gated] because definitions
-    hoist, while preserving statement guards. Dead-loop bodies visited structurally carry
-    [live=false]; this does not evaluate constant guards or perform cleanup's placement-dependent
-    setter elimination.
+    itself as [select]; the default ({!Access_fold.val-hooks}'s) folds them in sequence, and a
+    consumer with a branch algebra (a per-arm maximum, gh-ocannl-1451; the union of a select the
+    backend blends, gh-ocannl-1775) supplies its own reduction there. Scope bodies reset [gated]
+    because definitions hoist, while preserving statement guards. Dead-loop bodies visited
+    structurally carry [live=false]; this does not evaluate constant guards or perform cleanup's
+    placement-dependent setter elimination.
 
     Scan init assignments precede the body; rotation assignments follow it. With
     [scan_implicit = Skip], init expressions are still visited but synthetic Set_local events are
@@ -360,17 +360,17 @@ and carried = { prev : scope_id; next : scope_id; init : scalar_t }
     [local_scopes = Emitted e] (gh-ocannl-2213) visits scope bodies in the order the renderer emits
     them instead of operand order. [C_syntax.pp_local_defs] emits a statement's top-level scope
     definitions ahead of the statement -- the unconditional ones, then the conditional ones under
-    their [if]s -- in an order decided by {!Scope_order.plan}, and that order depends on the backend
-    (which selects blend) and on the precision each scalar renders at, so it is [e]'s to give:
-    {!Scope_order.emission} over the backend's {!Scope_order.oracle}. At each rendering unit -- a
-    [Set], [Set_local] (a scan's init included), [Set_from_vec], an [If]'s condition, and a
+    their [if]s -- in an order decided by {!Scope_order.val-plan}, and that order depends on the
+    backend (which selects blend) and on the precision each scalar renders at, so it is [e]'s to
+    give: {!Scope_order.emission} over the backend's {!Scope_order.oracle}. At each rendering unit
+    -- a [Set], [Set_local] (a scan's init included), [Set_from_vec], an [If]'s condition, and a
     [Set_dynamic]'s index and value together -- the fold visits each top-level scope ONCE at its
     definition position, in [e]'s order: [scalar] and [after_scalar] see the [Local_scope] node
     there, with [placement] set, around its body. Then it walks the unit's operands in operand
     order, where a top-level [Local_scope] is a leaf no hook is shown again (its value is a read of
     the local). A definition under a condition is [gated]. [Emitted] refuses
     [discarded_operands = Visit] (an operand the renderer never renders has no emission position)
-    and {!fold_scalar} (a bare expression is no rendering unit). *)
+    and {!Access_fold.fold_scalar} (a bare expression is no rendering unit). *)
 module Access_fold : sig
   type visit = Visit | Skip
   type guards = Track | Ignore
@@ -635,7 +635,7 @@ end
 val direct_read : scalar_t -> (Tnode.t * Indexing.axis_index array * Read_site.direct) option
 (** The tensor node a scalar expression reads itself (not through a sub-expression), with its static
     indices and {!Read_site.direct}, or [None] (gh-ocannl-1628). Exhaustive on {!scalar_t}, the
-    scalar twin of {!direct_write}, and shared by the read collector ({!read_charge}) and the
+    scalar twin of {!direct_write}, and shared by the read collector ({!val-read_charge}) and the
     buffer-access walk, so buffer-read classification (such as a gather counting its table) cannot
     drift between them. [Get_merge_buffer] reads the merge buffer rather than the node's context
     buffer and returns [None]. *)
@@ -678,7 +678,7 @@ val read_charge : ?iterated:Set.M(Indexing.Symbol).t -> self:Tnode.t -> scalar_t
     in. Dead loops replay nothing; a [Tile_mma] is opaque. *)
 
 val read_charge_of_proc : self:Tnode.t -> t -> read_charge
-(** {!read_charge} of a statement: one replay of a stored computation of [self]. *)
+(** {!val-read_charge} of a statement: one replay of a stored computation of [self]. *)
 
 val resolve_charge :
   blends:bool ->
@@ -927,13 +927,14 @@ val speculable_select : cond:scalar_t -> arms:scalar_arg list -> bool
 
     [Local_scope] bodies are hoisted ahead of the statement and run unconditionally already, so a
     scope reference is a plain local read. Admitting an instance evaluates an arm the classifiers
-    ({!Ops.ternop_conditionality}, {!Ops.binop_conditionality}) call conditional: their floors stay
-    floors, [Affine]'s [a_gated] stays a conservative over-approximation, and [Cost_model]'s upper
-    walk, which charges both arms, stays an upper bound (flagged approximate: it reads no backend,
-    and CUDA and Metal still short-circuit). The inline fan-in guard ({!resolve_charge}) charges a
-    single arm, chosen after transitive expansion (gh-ocannl-1874), only where the backend can skip
-    loaded arms. A backend that eagerly blends loaded arms charges an admitted select's arms by
-    their union (gh-ocannl-1775). A load-free blend adds no loads to that charge. *)
+    ({!Ops.val-ternop_conditionality}, {!Ops.val-binop_conditionality}) call conditional: their
+    floors stay floors, [Affine]'s [a_gated] stays a conservative over-approximation, and
+    [Cost_model]'s upper walk, which charges both arms, stays an upper bound (flagged approximate:
+    it reads no backend, and CUDA and Metal still short-circuit). The inline fan-in guard
+    ({!resolve_charge}) charges a single arm, chosen after transitive expansion (gh-ocannl-1874),
+    only where the backend can skip loaded arms. A backend that eagerly blends loaded arms charges
+    an admitted select's arms by their union (gh-ocannl-1775). A load-free blend adds no loads to
+    that charge. *)
 
 val float_valued : scalar_t -> bool
 (** gh-ocannl-1785: whether the expression, evaluated at an INTEGER compute precision, is
@@ -1336,12 +1337,12 @@ val elide_covered_zeros : t list -> t option list
     [Grid] slots beyond the three hardware dimensions are legal (gh-ocannl-643: a rank-4 batched
     matmul's chain is two batch loops + row + column, four grid-annotated loops): slots [>= 2] all
     share the hardware [.z] dimension by folding. The launch's [.z] extent is their per-slot maxima
-    multiplied out ({!launch_dims}), and each such loop binds [(z / stride) % cap] ({!grid_fold};
-    rendered by [C_syntax.hardware_binding]). The decode is a bijection between [.z] values and slot
-    coordinate tuples, so thread identity and the coverage rule are unchanged; a nest whose extent
-    at a slot is below the slot maximum keeps the ordinary [If] guard ({!guard_annotated_extents}).
-    [Workgroup] slots stay capped at 3: threadgroup shape interacts with barriers and thread-id
-    semantics, and no annotator emits deeper workgroup nests. *)
+    multiplied out ({!val-launch_dims}), and each such loop binds [(z / stride) % cap]
+    ({!grid_fold}; rendered by [C_syntax.hardware_binding]). The decode is a bijection between [.z]
+    values and slot coordinate tuples, so thread identity and the coverage rule are unchanged; a
+    nest whose extent at a slot is below the slot maximum keeps the ordinary [If] guard
+    ({!guard_annotated_extents}). [Workgroup] slots stay capped at 3: threadgroup shape interacts
+    with barriers and thread-id semantics, and no annotator emits deeper workgroup nests. *)
 
 type launch_dims = { grid : int array; block : int array } [@@deriving sexp_of, equal]
 (** Arrays of length 3 ([.x], [.y], [.z]); all-1s for all-[Serial] code. *)
@@ -1509,10 +1510,11 @@ val unbound_local_violation : ?emission:Access_fold.emission -> t -> string opti
 
 val validate_local_binders : ?site:string -> ?emission:Access_fold.emission -> t -> unit
 (** gh-ocannl-1973: every [Get_local] and [Set_local] the code renders names a local the routine
-    binds SOMEWHERE — by a [Local_scope] of that {!scope_id} (the whole id, as codegen spells it), a
-    [Declare_local], or a [Scan_loop]'s carried pair. Raises [Invalid_argument], prefixed with
-    [site], on the first access that names none: the local a pass stranded by removing or renaming
-    its binder, which would otherwise surface as the backend compiler's undeclared identifier.
+    binds SOMEWHERE — by a [Local_scope] of that {!type-scope_id} (the whole id, as codegen spells
+    it), a [Declare_local], or a [Scan_loop]'s carried pair. Raises [Invalid_argument], prefixed
+    with [site], on the first access that names none: the local a pass stranded by removing or
+    renaming its binder, which would otherwise surface as the backend compiler's undeclared
+    identifier.
 
     Under [emission] (the tree that renders), a [Local_scope] binder serves only the accesses that
     its statement and every scope body enclosing it enclose too (gh-ocannl-2258, gh-ocannl-2743: the
@@ -1639,8 +1641,8 @@ val validate_lane_bounds : ?site:string -> ?comp_prec:(Ops.prec -> Ops.prec) -> 
     the node, the modulus, the rendered precision and its lane count. Applied at the shared
     [Raise_backend.compile] site before rendering, on every backend and with no config key. *)
 
-(** Structured violation returned by {!parallel_violation}, one constructor per hardware-annotation
-    rule (gh-ocannl-1463, row Y3 of gh-ocannl-2666). *)
+(** Structured violation returned by {!val-parallel_violation}, one constructor per
+    hardware-annotation rule (gh-ocannl-1463, row Y3 of gh-ocannl-2666). *)
 type parallel_violation =
   | Nonzero_start of { index : Indexing.symbol; from_ : int }
   | Too_many_workgroup_slots of { index : Indexing.symbol; slot : int }
@@ -1693,8 +1695,8 @@ val validate_parallel :
   unit
 (** Backend-independent well-formedness of hardware annotations (axis-types proposal §2); a no-op
     for all-[Serial] code. Raises [Invalid_argument], prefixed [Low_level.validate_parallel: ], on
-    the first violation {!parallel_violation} finds: nonzero [from_], more than 3 [Workgroup] slots
-    (any number of [Grid] slots is legal: slots [>= 2] fold onto [.z], see the hardware-axis
+    the first violation {!val-parallel_violation} finds: nonzero [from_], more than 3 [Workgroup]
+    slots (any number of [Grid] slots is legal: slots [>= 2] fold onto [.z], see the hardware-axis
     section), annotated loops inside [Local_scope] bodies, a kernel containing a barrier anywhere (a
     [Workgroup_barrier], or a [Tile_mma], which is barrier-strength) whose [Workgroup] loops sharing
     a slot differ in extent (wherever the barrier sits relative to them: a barrier under divergent
@@ -1731,7 +1733,7 @@ val validate_parallel_classified :
   t ->
   unit
 (** Internal backend-facing variant of {!validate_parallel}: raises the violation
-    {!parallel_violation} finds as a typed {!Schedule_outcome.Illegal_schedule} under
+    {!val-parallel_violation} finds as a typed {!Schedule_outcome.Illegal_schedule} under
     [Backend_codegen]. Any other exception from beneath the check, an [Invalid_argument] included,
     propagates unclassified: it is a bug, not a schedule to decline. [warp_size] and [reassociable]
     are required here: the callers are the ones about to render, or to rank candidates for a
@@ -1858,10 +1860,10 @@ type traced_array = {
           cost, so it must stay eligible for virtual dead-code elimination. *)
   mutable setter_groups : read_charge list list;
       (** The node's setter statements ([Set]/[Set_from_vec]) as their right-hand sides' fan-in
-          contributors ({!read_charge}) — including reads inside [Local_scope] bodies, excluding the
-          node's own read-modify-write self-reads — grouped by write overlap (gh-ocannl-2228): two
-          setters whose writes {!Affine.may_touch_same_cell} cannot prove disjoint share a group,
-          transitively, each group in program order; a setter loading nothing joins no other.
+          contributors ({!val-read_charge}) — including reads inside [Local_scope] bodies, excluding
+          the node's own read-modify-write self-reads — grouped by write overlap (gh-ocannl-2228):
+          two setters whose writes {!Affine.may_touch_same_cell} cannot prove disjoint share a
+          group, transitively, each group in program order; a setter loading nothing joins no other.
           Analysis fact behind the transitive inline-fanin guard (gh-573): a read of one cell
           replays every setter of one group (an init and its updates), so a group is charged its
           setters in sequence and the guard takes the maximum across groups, which write disjoint
@@ -2385,11 +2387,12 @@ val local_reads : t -> int list
     operand, so a dependency it does not have could reverse a valid emission order. *)
 
 (** gh-ocannl-2213: the order a statement's scope definitions are emitted in, in one place for the
-    renderer and the analyses. [C_syntax.pp_local_defs] renders {!plan} of the entries its
-    [pp_scalar] collects; [Access_fold]'s [Emitted] mode walks the order of {!plan} of the entries
-    {!entries} derives from the IR. The two derivations meet the same backend facts through an
-    {!oracle}, and the renderer asserts on every statement it renders that they agree
-    ([C_syntax.pp_local_defs]' consistency check), so they cannot drift silently.
+    renderer and the analyses. [C_syntax.pp_local_defs] renders {!Scope_order.val-plan} of the
+    entries its [pp_scalar] collects; [Access_fold]'s [Emitted] mode walks the order of
+    {!Scope_order.val-plan} of the entries {!Scope_order.entries} derives from the IR. The two
+    derivations meet the same backend facts through an {!Scope_order.oracle}, and the renderer
+    asserts on every statement it renders that they agree ([C_syntax.pp_local_defs]' consistency
+    check), so they cannot drift silently.
 
     The emission order (gh-ocannl-2145, gh-ocannl-1895): the unconditional definitions, ascending by
     scope id except that a definition follows the sibling definitions its body reads; then the
@@ -2398,15 +2401,16 @@ val local_reads : t -> int list
     runs under the disjunction of the conditions of its occurrences, of the reads of its local at
     operand position and, to a fixpoint, of the definitions reading it.
 
-    The renderer partitions its conditions by their rendered tests ({!plan}'s [same]); the
-    derivation keys them by IR, and the renderer's check holds the two to one partition
-    ({!same_plan}). The IR key: the condition and the precision it renders at for a short-circuiting
-    [Where] ({!Select}); the operator, its first operand, the precision that operand renders at and
-    the operator's evaluation precision for a short-circuiting gate ({!Gate}, whose test is that the
-    second operand matters: at an integer compute precision the operand renders at the integer
-    precision and the test at a float one). Float constants compare by their bits. Two conditions
-    keyed alike are one value: a condition reads no scope local (the [cond_defs] rule of {!arms}),
-    and the bodies run before it write only their own locals. *)
+    The renderer partitions its conditions by their rendered tests ({!Scope_order.val-plan}'s
+    [same]); the derivation keys them by IR, and the renderer's check holds the two to one partition
+    ({!Scope_order.same_plan}). The IR key: the condition and the precision it renders at for a
+    short-circuiting [Where] ({!Scope_order.key.Select}); the operator, its first operand, the
+    precision that operand renders at and the operator's evaluation precision for a short-circuiting
+    gate ({!Scope_order.key.Gate}, whose test is that the second operand matters: at an integer
+    compute precision the operand renders at the integer precision and the test at a float one).
+    Float constants compare by their bits. Two conditions keyed alike are one value: a condition
+    reads no scope local (the [cond_defs] rule of {!arms}), and the bodies run before it write only
+    their own locals. *)
 module Scope_order : sig
   type key =
     | Select of { cond : scalar_t; prec : Ops.prec; unconverted : bool }
@@ -2466,9 +2470,9 @@ module Scope_order : sig
     reads:('d -> int list) ->
     ('p, 'd) entry list ->
     ('p, 'd) plan
-  (** [same] (default: equal {!key}s, polarity aside) tells which literals test one condition. The
-      renderer passes equality of their rendered tests: what it emits is then partitioned by what it
-      spells, and {!same_plan} checks the IR-keyed derivation against it. *)
+  (** [same] (default: equal {!type-key}s, polarity aside) tells which literals test one condition.
+      The renderer passes equality of their rendered tests: what it emits is then partitioned by
+      what it spells, and {!same_plan} checks the IR-keyed derivation against it. *)
 
   val same_plan :
     ?same_a:('p lit -> 'p lit -> bool) ->
@@ -2556,7 +2560,7 @@ val fp_algebra_step :
     with its operands already simplified. [eval] is the precision the slot evaluates the expression
     at, by default its annotation: at an integer one, a rewrite that would mint a constant no leaf
     can hold does not match. When [preserve_c_type] is true, rewrites that would alter C arithmetic
-    promotion width ({!c_int_typed} or narrower rendering at [eval]) are declined; RNG conversions
+    promotion width ([c_int_typed] or narrower rendering at [eval]) are declined; RNG conversions
     and integer-slot [float_valued] promotion are always preserved. *)
 
 val simplify_llc : Indexing.static_symbol list -> t -> t
@@ -2781,8 +2785,8 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
     gatedness ([a_gated] on tensor reads, [e_gated] on [Local_read] — including a [Scan_loop]'s
     synthetic rotation read — and [Merge_read] effects) is a conservative, backend-independent
     syntactic flag following the {!Access_fold} convention (not actual emission placement: a backend
-    may blend a select, and {!Scope_order.plan} may emit a select-arm scope unconditionally when its
-    local is also read outside the arm). Condition operands inherit enclosing gatedness without
+    may blend a select, and {!Scope_order.val-plan} may emit a select-arm scope unconditionally when
+    its local is also read outside the arm). Condition operands inherit enclosing gatedness without
     introducing it; the second operand of a binary gate ({!Ops.Gated_second}) and the arms of a
     select ({!Ops.Cond_and_one_arm}) mark their reads gated. Entering a [Local_scope] body resets
     gatedness to whether an enclosing select arm is active: a body under a binary gate alone clears
@@ -2798,7 +2802,7 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
 
 type local_binders
 (** Per-local enclosing binder sets extracted from {!Affine.Local_declare} rows of
-    {!affine_relations}, shared by {!parallel_violation} and [Schedule.loop_verdict]
+    {!affine_relations}, shared by {!val-parallel_violation} and [Schedule.loop_verdict]
     (gh-ocannl-1463, gh-ocannl-2872). *)
 
 val local_binders_of_effects : Tnode.t Affine.statement_effect list -> local_binders
@@ -2819,20 +2823,20 @@ val outer_local_write_in_hardware_loop :
     [Some effective_axis]) contains a live [Set_local] to a scope local [id] not bound inside that
     loop ({!local_bound_in_loop}), exempting only [Workgroup_reduce] loops recognized by
     {!lane_all_reduce_local} for [id]. Extracts {!affine_relations} at most once, and only when
-    [has_set_local] finds a candidate. Shared by {!parallel_violation} (which passes kernel-wide
+    [has_set_local] finds a candidate. Shared by {!val-parallel_violation} (which passes kernel-wide
     slot-maximum activity) and [Schedule.op_legality ?facts] (which gates strictly on the moved
     loop's own live extent [> 1]). *)
 
 val has_set_local : t -> bool
 (** Fast check whether [t] contains any [Set_local] statement (including inside [Local_scope]
-    bodies), used to gate {!affine_relations} extraction in {!parallel_violation} and
+    bodies), used to gate {!affine_relations} extraction in {!val-parallel_violation} and
     [Schedule.nest_hazards]. *)
 
 val lane_all_reduce_local :
   reassociable:(Tnode.t -> bool) -> index:Indexing.symbol -> extent:int -> t -> scope_id option
 (** Recognizes a [Workgroup_reduce] body whose single statement (after stripping any synthetic
-    launch guard) accumulates into a reassociable scope local. Shared by {!parallel_violation} and
-    [Schedule.decide_warp_reduce]. *)
+    launch guard) accumulates into a reassociable scope local. Shared by {!val-parallel_violation}
+    and [Schedule.decide_warp_reduce]. *)
 
 val affine_accesses : t -> Tnode.t Affine.access list
 (** The access half of {!affine_relations}. *)

@@ -1349,6 +1349,7 @@ jobs:
     - name: Check formatting and documentation comments
       env:
         OCANNL_TOOL_FMT_CHECK_SCANS: 0
+        OCANNL_TOOL_FMT_CHECK_ODOC: 0
       run: tools/fmt-check.sh
 
   # The promotion fixtures again, at the declared Dune floor (gh-ocannl-1215).

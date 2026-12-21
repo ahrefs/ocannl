@@ -11,9 +11,9 @@
     {b One resolution} (gh-ocannl-1232). Every CUDA mma cutoff is written once, in {!arm_floor}.
     {!resolve_arm} is the single table from a storage triple, the policy and the emission scope to
     an arm; the hooks match on its result (so they have no dispatch order to restate), {!mma_arm}
-    projects it into {!Backend_intf.codegen_capabilities}, {!capability} names each descriptor entry
-    by the arm it seeds, and {!gpu_arch_options} maps each arm's rendering marker to that arm's
-    floor. Compute capabilities are [major * 10 + minor] throughout. *)
+    projects it into {!Backend_intf.codegen_capabilities}, {!val-capability} names each descriptor
+    entry by the arm it seeds, and {!gpu_arch_options} maps each arm's rendering marker to that
+    arm's floor. Compute capabilities are [major * 10 + minor] throughout. *)
 
 (** {1 The arm variant} *)
 
@@ -97,7 +97,7 @@ val with_resolution_ceiling : cc:int -> (unit -> 'a) -> 'a
     the previous resolution afterwards. A test seam (gh-ocannl-2284): it renders the arm an older
     device gets on the attached newer one -- [test/operations/cuda_mma_k8_parity] runs the m16n8k8
     arm on sm_120 against m16n8k16 and the scalar fallback. It moves only the resolution: the hooks'
-    acceptance floors, the descriptor ({!capability}) and the nvrtc target keep the attached
+    acceptance floors, the descriptor ({!val-capability}) and the nvrtc target keep the attached
     device's capability, so whatever arm it selects is still declined on a device below that arm's
     own floor. It cannot reach production dispatch: no configuration key enters an extent and no
     library module calls it, and outside every extent the resolution is the device's own.
@@ -193,8 +193,8 @@ val wmma_accepts :
   b:int * Backend_intf.mma_operand_place ->
   bool
 (** Whether a wmma arm renders a statement on a device of compute capability [cc]: every layout
-    plain, {!arm_tile} dividing the extents, the leading dimensions meeting {!wmma_info}'s stride
-    multiples, every addressed operand in device or shared memory, and [cc] at the arm's
+    plain, {!arm_tile} dividing the extents, the leading dimensions meeting {!type-wmma_info}'s
+    stride multiples, every addressed operand in device or shared memory, and [cc] at the arm's
     {!arm_floor}. [d] is [`Resident] for an update-only statement against the fragment array a scope
     declared (its accumulator is not addressed), and [`Addressed (ldd, place)] for a self-contained
     statement's destination or a fragment scope's backing target. The one predicate both of
@@ -290,7 +290,7 @@ val mma_arm :
 
 val async_copy_floor : int
 (** The [cp.async] staging arm's arch floor (gh-ocannl-487 phase 2): the backend renders it, and
-    {!capability} proposes software-pipelined depths, exactly at and above it. *)
+    {!val-capability} proposes software-pipelined depths, exactly at and above it. *)
 
 val capability : cc:int -> Backend_intf.mma_capability option
 (** The tile-MMA descriptor of a device of compute capability [cc]; [None] below every arm's floor.

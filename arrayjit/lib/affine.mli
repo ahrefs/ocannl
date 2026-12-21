@@ -448,7 +448,7 @@ type 'tn access = {
   a_guarded : bool;  (** Under an [If] guard: executes conditionally, never a definite write. *)
   a_gated : bool;
       (** Under a SCALAR gate (gh-ocannl-1016): a read inside a [Where] arm or a gated operand
-          ({!Ops.binop_conditionality} [Gated_second], {!Ops.ternop_conditionality}
+          ({!Ops.val-binop_conditionality} [Gated_second], {!Ops.val-ternop_conditionality}
           [Cond_and_one_arm]) — evaluated only when the gate selects it, a conditionality inside one
           statement that [a_guarded] (the [If] statement) does not carry. A [Local_scope] body under
           a gate clears it: its definition is hoisted out of the expression and executes

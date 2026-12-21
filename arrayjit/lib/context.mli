@@ -55,7 +55,7 @@ type task_handle
 type routine = private {
   context : t;
       (** The context the routine was compiled from, carrying the compilation frontier advanced past
-          this routine (see {!section:execution_deps}). *)
+          this routine (see {!routine.execution_deps}). *)
   task : task_handle;
   bindings : Ir.Indexing.lowered_bindings;
       (** The routine's launch parameters — one cell per bound symbol of the [unit_bindings] it was
@@ -105,15 +105,15 @@ type routine = private {
           merge-buffer read. An empty set means the routine is independent of all previously
           compiled or transferred routines in its lineage. *)
   requires : Set.M(Ir.Assignments.Fragment).t;
-      (** The computation's {!Ir.Assignments.field-requires}: the backprop fragments its gradient
+      (** The computation's {!Ir.Assignments.comp.requires}: the backprop fragments its gradient
           writes flow into without carrying them. {!run} refuses the routine unless a routine of its
           lineage owns each one (gh-ocannl-1724). *)
   mma : Ir.C_syntax.mma_summary;
       (** How this routine's [Tile_mma] statements actually rendered (gh-ocannl-626): the
           {!Ir.C_syntax.mma_census} of this compile, collected by {!compile} itself and summarized
-          into {!Ir.C_syntax.tensorization} — [Not_requested] when codegen emitted no [Tile_mma],
-          [Scalar_fallback] when every one of them declined to the lane-0 scalar path, [Tensorized]
-          when at least one rendered to a tensor-core / SIMD-register-tile emission.
+          into {!Ir.C_syntax.type-tensorization} — [Not_requested] when codegen emitted no
+          [Tile_mma], [Scalar_fallback] when every one of them declined to the lane-0 scalar path,
+          [Tensorized] when at least one rendered to a tensor-core / SIMD-register-tile emission.
 
           It is a field of the routine, and not something a caller collects around the compile,
           because a timing labeled "tensorized" that measured the scalar fallback is a false perf
@@ -221,7 +221,7 @@ val compile :
     {!compile_lowered} and {!link} (see {!section:stages}), admitting the program once. Returns
     updated context and the compiled routine. The returned context carries the updated compilation
     frontier for dependency tracking; the input context is unchanged (see
-    {!section:execution_deps}). [name] names the routine and its compilation artifacts (generated
+    {!routine.execution_deps}). [name] names the routine and its compilation artifacts (generated
     source files, kernel functions); if omitted, the name is derived from the comp's
     {!Ir.Assignments.Block_comment} labels via {!Ir.Assignments.get_name_exn}, which raises if the
     comp contains no block comment. [lowered_transform] rewrites the optimized lowered code before
@@ -236,9 +236,9 @@ val compile :
     accumulation next covers is dropped, and the accumulation opens from zero itself, with values
     unchanged.
 
-    Refuses a {!release}d context with {!Ir.Utils.User_error}, raised rather than returned as an
+    Refuses a {!release}d context with {!Utils.User_error}, raised rather than returned as an
     outcome by {!compile_outcome} as well. Likewise refuses, before lowering anything, a [comp]
-    owning a tensor fragment ({!Ir.Assignments.field-owned}) that a routine of this context's
+    owning a tensor fragment ({!Ir.Assignments.comp.owned}) that a routine of this context's
     compilation lineage already owns (gh-ocannl-1724), naming each fragment and that routine: a
     fragment is compiled into one routine of a lineage -- a second copy of a backprop fragment would
     double-count a gradient. Re-running the earlier routine is {!run}'s job; an alternative compile
@@ -249,12 +249,12 @@ val compile :
     rebuild with [Train.forward] compiled before constructing the reader.
 
     Also refuses, the same way, a [comp] whose tensor-generated backprop accumulates into a gradient
-    ({!Ir.Assignments.field-accumulates}) that the lineage cannot keep correct (gh-ocannl-1744),
+    ({!Ir.Assignments.comp.accumulates}) that the lineage cannot keep correct (gh-ocannl-1744),
     naming the gradient and both routines: [Tensor] gives a shared operand's gradient zeroing (and
     its backprop) to the operand's first-constructed consumer only, while every consumer accumulates
     into it -- so two [Train.grad_update]s over one [Require_grad] input, parameter or trunk give
     neither loss's gradient. Refused when another routine of the lineage accumulates into the
-    gradient, unless neither of the two zeroes it ({!Ir.Assignments.field-zeroes}) and every zeroing
+    gradient, unless neither of the two zeroes it ({!Ir.Assignments.comp.zeroes}) and every zeroing
     of it in the lineage -- at least one, accumulating nothing into it -- was compiled before the
     first accumulation; and when an earlier routine of the lineage already carries the backprop
     propagating FROM the gradient (its contribution would never propagate: compile contributors
@@ -273,7 +273,7 @@ val compile :
     another one of the lineage, compiled before or after it; [Train.sgd_one] and hand-written [%cd]
     steps are what this catches. The remedy the refusal names: build the node data-backed, with
     [Operation.init ~mutable_:true], or make it a parameter. A forward fetch is a
-    {!Ir.Assignments.Fetch} into a node whose forward fragment ({!Ir.Assignments.field-owned}) the
+    {!Ir.Assignments.Fetch} into a node whose forward fragment ({!Ir.Assignments.comp.owned}) the
     comp carries, so a parameter's initializer (which owns no fragment) and a gradient's zeroing do
     not count. A slice takes after its parent: a write through a view of data reaches the parent and
     stays, while over a fetch-defined parent it is undone like any other. Siblings never collide. A
@@ -469,27 +469,27 @@ val decision_surface :
   Ir.Indexing.unit_bindings ->
   Ir.Low_level.flip_candidate list
 (** gh-560: the analyze-only entry point — the routine's searchable inlining decision dimensions
-    ({!Ir.Low_level.field-flip_candidates}, one per node, most expensive first) as {!compile} would
-    report them from this context, computed by lowering and optimization alone: no backend codegen,
-    no linking, and no effect on the context (the lineage state is forked like a compile's, and the
-    compilation frontier and ledger are untouched). Sibling compiles of the same routine share the
-    underlying analysis via the analysis cache, so after a compile this costs only the
+    ({!Ir.Low_level.optimized.flip_candidates}, one per node, most expensive first) as {!compile}
+    would report them from this context, computed by lowering and optimization alone: no backend
+    codegen, no linking, and no effect on the context (the lineage state is forked like a compile's,
+    and the compilation frontier and ledger are untouched). Sibling compiles of the same routine
+    share the underlying analysis via the analysis cache, so after a compile this costs only the
     specialization replay. Used by [Train.tune_placements]' flip refinement to read the decision
     surface. *)
 
 val run : t -> routine -> t
 (** Execute a compiled routine. Mutates buffers in-place. Returns updated context with newly
     initialized nodes tracked. Raises [Failure] if execution dependencies are not satisfied, and
-    {!Ir.Utils.User_error} if [t] was {!release}d (or a lifecycle ancestor of it was), or the
-    routine's compile context was and [t] is not a live upload fork of it (a fork reference-counts
-    the routine's buffers), or if a required input was never initialized. A {e read-before-write}
-    input — one the routine reads and then writes, such as a counter or a running statistic — must
-    have been written by something in this lineage (a run, an upload, a device copy): its
-    allocation-time zeros do not count (gh-ocannl-1339). State meant to start from zero declares
-    that in its own computation (a node embedded in the routine, declared zero-valid) or is seeded
-    with {!set_values}. A read-only input must have been written the same way -- the buffer the
-    routine binds, not merely the node in some context -- unless allocation-time zero is declared
-    its correct value ({!Ir.Tnode.mark_zero_valid}; every gradient is marked at creation, being an
+    {!Utils.User_error} if [t] was {!release}d (or a lifecycle ancestor of it was), or the routine's
+    compile context was and [t] is not a live upload fork of it (a fork reference-counts the
+    routine's buffers), or if a required input was never initialized. A {e read-before-write} input
+    — one the routine reads and then writes, such as a counter or a running statistic — must have
+    been written by something in this lineage (a run, an upload, a device copy): its allocation-time
+    zeros do not count (gh-ocannl-1339). State meant to start from zero declares that in its own
+    computation (a node embedded in the routine, declared zero-valid) or is seeded with
+    {!set_values}. A read-only input must have been written the same way -- the buffer the routine
+    binds, not merely the node in some context -- unless allocation-time zero is declared its
+    correct value ({!Ir.Tnode.mark_zero_valid}; every gradient is marked at creation, being an
     accumulator), so a forgotten data input is refused rather than read as zeros (gh-ocannl-1462).
 
     With the [debug_fill_fresh_outputs] configuration key (gh-ocannl-1873, on in the test suite's
@@ -506,8 +506,8 @@ val run : t -> routine -> t
     compile ancestry), so an owner compiled after the routine counts; otherwise the routine's own
     compile context's -- the routine and its ancestors. A routine compiled in a sibling never
     counts, even one that ran: a sibling is an alternative, not a part of this computation. The
-    refusal ({!Ir.Utils.User_error}) names the fragment and any owner compiled outside the lineage;
-    the fix is to compile one routine from the context the other's compile returned.
+    refusal ({!Utils.User_error}) names the fragment and any owner compiled outside the lineage; the
+    fix is to compile one routine from the context the other's compile returned.
 
     A node every routine of a compile only reads (and that is not made context-owned by
     [Ir.Tnode.set_context_owned]) lives in its device's constant pool, which every independently
@@ -520,25 +520,25 @@ val run : t -> routine -> t
     The routine's static-index bindings are read HERE, not when the device gets to the work: the
     dispatch carries the values they hold at this call, so a caller may rebind them for the next run
     the moment this returns, without syncing, on every backend. That is what makes the bind/run/
-    rebind loop — {!Train.sequential_loop}, and every training loop — mean the same thing under an
+    rebind loop — [Train.sequential_loop], and every training loop — mean the same thing under an
     asynchronous scheduler as under a synchronous one. Execution itself may still be asynchronous;
     {!sync}, or a host read, is what waits for it.
 
     Last, a gradient that accumulates across runs with no reset (gh-ocannl-1781). A routine whose
     computation accumulates into a gradient's context buffer without zeroing it
-    ({!Ir.Assignments.field-accumulates} but not {!Ir.Assignments.field-zeroes}) is refused, with
-    {!Ir.Utils.User_error} naming the gradient and any routine of the lineage that zeroes it, once
-    it has run as many times as the computation's {!Ir.Assignments.field-accumulation_runs} allows
-    (one by default) since the buffer's last reset: a run of a routine zeroing it, or a write from
+    ({!Ir.Assignments.comp.accumulates} but not {!Ir.Assignments.comp.zeroes}) is refused, with
+    {!Utils.User_error} naming the gradient and any routine of the lineage that zeroes it, once it
+    has run as many times as the computation's {!Ir.Assignments.comp.accumulation_runs} allows (one
+    by default) since the buffer's last reset: a run of a routine zeroing it, or a write from
     outside a run ({!from_host}, {!set_values}, {!copy}) -- zero or not, a deliberate value. Each
     further run would add another step's gradient to the sum of the previous ones. Counted per
     routine and per concrete buffer, so routines contributing once each per reset stay legal; the
     opt-in for deliberate accumulation over [k] micro-steps is [Train.grad_update ~accum_steps:k].
 
-    And a write meant to last (gh-ocannl-2027, {!Ir.Assignments.field-persists}: an optimizer step).
+    And a write meant to last (gh-ocannl-2027, {!Ir.Assignments.comp.persists}: an optimizer step).
     A routine whose forward code re-establishes a node's buffer without reading it
     ({!Ir.Assignments.forward_recomputed}, over a node whose forward fragment it carries) is
-    refused, with {!Ir.Utils.User_error} naming the node and the stepping routine, while that buffer
+    refused, with {!Utils.User_error} naming the node and the stepping routine, while that buffer
     still holds the value a run wrote meaning it to last: the run would silently undo the step. A
     forward run before the steps is legal, so this is decided by the runs; {!compile} refuses the
     one case the runs need not decide, a routine re-establishing a node it itself persists. A host
@@ -599,7 +599,7 @@ val check_launch_bindings : routine -> unit
 val sync : t -> unit
 (** Blocks until the context's device is idle. Host reads ({!to_host}, {!get_values}) synchronize on
     their own; explicit [sync] is for timing runs (e.g. the autotuner) and for fencing against
-    out-of-band observation. Refuses a {!release}d context with {!Ir.Utils.User_error}. *)
+    out-of-band observation. Refuses a {!release}d context with {!Utils.User_error}. *)
 
 val await_within : t -> seconds:float -> bool
 (** {!sync} bounded by [seconds] of host wall time (gh-ocannl-2134): [true] once the device is idle,
@@ -794,7 +794,7 @@ val lifecycle_depth : t -> int
     is {b expensive on non-unified-memory backends} — prefer batching over polling.
 
     Which nodes are observable is determined by the compilation lineage's placement resolution
-    ({!placements}; the tnode's {!Ir.Tnode.field-memory_mode_intent} only records declared intent):
+    ({!placements}; the tnode's {!Ir.Tnode.t.memory_mode_intent} only records declared intent):
     - [On_device] (materialized) nodes have a context buffer; {!to_host}/{!get_values} read it
       directly.
     - [Virtual] nodes have no buffer anywhere, but they remain observable: their defining
@@ -802,18 +802,18 @@ val lifecycle_depth : t -> int
       a throwaway routine behind the read (gh-ocannl-777). Observability is inductive: it holds only
       when every node the tracked computation reads is itself observable — a [Virtual] node
       depending (even transitively through other [Virtual] nodes) on a [Local] node inherits its
-      unobservability, unless a materialized node between them shields it. {!observability} answers
-      the question up front, without compiling.
+      unobservability, unless a materialized node between them shields it. {!val-observability}
+      answers the question up front, without compiling.
     - [Local] nodes are routine-scoped scratch and {b unobservable}: their computation is not
       tracked, and they are stored (to whatever degree the optimizer decides on) only within a
       single routine invocation. This is a deliberate opt-out from the observability guarantee that
       licenses backend optimizations (e.g. stack allocation). The mode is only ever assigned by the
       compiler, to nodes never read outside their defining routine; to prevent it, request
       materialization (e.g. [Train.set_materialized]) before the first routine using the node is
-      compiled. Host access to a node this lineage placed [Local] {b raises}
-      ({!Ir.Utils.User_error}) in both directions (gh-ocannl-599): the routines never read the
-      buffer a host write would allocate, and never write one for a host read, so a permitted
-      transfer would report the uploaded copy back as if it were a computed value. *)
+      compiled. Host access to a node this lineage placed [Local] {b raises} ({!Utils.User_error})
+      in both directions (gh-ocannl-599): the routines never read the buffer a host write would
+      allocate, and never write one for a host read, so a permitted transfer would report the
+      uploaded copy back as if it were a computed value. *)
 
 val mem : t -> Ir.Tnode.t -> bool
 (** Whether the node has a device buffer allocated in this context. *)
@@ -883,7 +883,7 @@ val explain_observability : t -> Ir.Tnode.t -> observability -> string option
     [Local] node's placement provenance, and the remedy; [None] for the readable answers. *)
 
 val to_host : t -> Ir.Tnode.t -> Ir.Ndarray.t
-(** Returns the node's value in a fresh host [Ndarray], classified first by {!observability}:
+(** Returns the node's value in a fresh host [Ndarray], classified first by {!val-observability}:
     - [Stored]: its device buffer is transferred;
     - [Host_init]: a private copy of its host initialization data;
     - [Recomputable]: it is recomputed (gh-ocannl-777). A throwaway routine copying the node into a
@@ -898,12 +898,12 @@ val to_host : t -> Ir.Tnode.t -> Ir.Ndarray.t
       recompute's compile and run keep their own checks: a leaf no routine of the lineage wrote is
       refused by {!run}, and such a failure propagates, as does any failure after a [Recomputable]
       answer.
-    - any other answer: {!Ir.Utils.User_error} with {!explain_observability}'s reason (a node whose
+    - any other answer: {!Utils.User_error} with {!explain_observability}'s reason (a node whose
       buffer the liveness planner aliased; a [Local] node, including its placement provenance and
       whether raising a heuristic cap could keep it virtual instead; a node not present in the
       context; an [\@|] slice view, whose parent is read instead).
 
-    Refuses a {!release}d context with {!Ir.Utils.User_error}, as do {!from_host}, {!copy} (either
+    Refuses a {!release}d context with {!Utils.User_error}, as do {!from_host}, {!copy} (either
     side) and the accessors built on them; and, before forcing anything of the node, a node the
     frontend discarded (a [Tensor.rewind_to_last_closure] stale handle; gh-ocannl-1301,
     gh-ocannl-1505), as do the same entry points. *)
@@ -924,20 +924,20 @@ val from_host : t -> Ir.Tnode.t -> Ir.Ndarray.t -> t
     reader/writer frontier entry for the node. Raises if this lineage placed the node [Local]: no
     routine reads the uploaded buffer.
 
-    Also raises {!Ir.Utils.User_error}, naming the node and the routine, if a routine of this
-    lineage carries the node's forward code as a fetch (gh-ocannl-1959): a run of that routine
-    fetches the node again, silently undoing the write, as in {!compile}'s refusal. That covers a
-    literal at most [limit_constant_fill_size] values long even where lowering moved its fetch to
-    link time: its values are declared constant, so an inlined or hoisted read never sees a write.
-    Marked ndarray literals and default [Operation.init] tensors are also refused before compilation
-    and above that limit (gh-ocannl-2021): hoisted packing reads their registered values,
-    independent of a fetch. The remedy is the same: a node the host writes is built data-backed,
-    with [Operation.init ~mutable_:true] or [Train.host_scalar], with [TDSL.wrap] or [TDSL.rebatch]
-    for ndarray data, or is a parameter. For other fetch-defined nodes, only a write after the
-    forward is compiled is refused: one from a context that does not descend from the forward's
-    routine is a sibling's, or a seed, which a routine reading the node runs on until the forward
-    first runs. This host-write rule does not govern {!copy}, which moves a node's value between
-    contexts rather than a value of the host's, and has its own rule for fetch-defined nodes. *)
+    Also raises {!Utils.User_error}, naming the node and the routine, if a routine of this lineage
+    carries the node's forward code as a fetch (gh-ocannl-1959): a run of that routine fetches the
+    node again, silently undoing the write, as in {!compile}'s refusal. That covers a literal at
+    most [limit_constant_fill_size] values long even where lowering moved its fetch to link time:
+    its values are declared constant, so an inlined or hoisted read never sees a write. Marked
+    ndarray literals and default [Operation.init] tensors are also refused before compilation and
+    above that limit (gh-ocannl-2021): hoisted packing reads their registered values, independent of
+    a fetch. The remedy is the same: a node the host writes is built data-backed, with
+    [Operation.init ~mutable_:true] or [Train.host_scalar], with [TDSL.wrap] or [TDSL.rebatch] for
+    ndarray data, or is a parameter. For other fetch-defined nodes, only a write after the forward
+    is compiled is refused: one from a context that does not descend from the forward's routine is a
+    sibling's, or a seed, which a routine reading the node runs on until the forward first runs.
+    This host-write rule does not govern {!copy}, which moves a node's value between contexts rather
+    than a value of the host's, and has its own rule for fetch-defined nodes. *)
 
 val get_values : t -> Ir.Tnode.t -> float array
 (** Retrieves all (unpadded) values of the node via an on-demand device-to-host transfer. The host
@@ -1058,8 +1058,8 @@ val probe_link_delta :
   Ir.Low_level.optimized ->
   Ir.Low_level.optimized list ->
   link_delta
-(** gh-ocannl-1493: {!link_delta}, then a trial allocation of exactly the pools it planned, in the
-    order and through the seam the link allocates them (the {!Ir.Alloc_census} records them and
+(** gh-ocannl-1493: {!val-link_delta}, then a trial allocation of exactly the pools it planned, in
+    the order and through the seam the link allocates them (the {!Ir.Alloc_census} records them and
     [Resource_fault_injection.Delta_pool_allocated] fires per pool), all freed again before
     returning, on every path. No memset, upload, constant-cache insert, codegen or link. A device
     that would refuse the link's allocation refuses this one alike, raising
@@ -1084,19 +1084,19 @@ val link_floor :
   t ->
   Ir.Low_level.optimized ->
   link_floor
-(** gh-ocannl-1554: a floor under {!link_delta} for EVERY schedule of [lowered] (the lowering as a
-    [lowered_transform] receives it) compiled from [ctx]: the bytes any candidate, cache replay or
-    untuned compile of it must allocate on the device, where {!link_delta} of the unscheduled form
-    bounds none of them from below under [buffer_aliasing] (one kernel overlaps nothing a fissioned
-    schedule can) or on-chip fusion (a shared epilogue placement keeps its target off the device).
-    Raw node bytes over the nodes of the delta the lowering's code touches, leaving out what some
-    schedule can keep off the device ({!field-lf_off_device_bytes}) or replace by a packed tile
-    ({!field-lf_replaceable_bytes}), and under the liveness planner counting the nodes no kernel
-    sequence can overlap plus a certified clique of overlap-eligible nodes of each precision class
-    ({!field-lf_overlap_bytes} is what that leaves out). The default [Every_schedule] includes
+(** gh-ocannl-1554: a floor under {!val-link_delta} for EVERY schedule of [lowered] (the lowering as
+    a [lowered_transform] receives it) compiled from [ctx]: the bytes any candidate, cache replay or
+    untuned compile of it must allocate on the device, where {!val-link_delta} of the unscheduled
+    form bounds none of them from below under [buffer_aliasing] (one kernel overlaps nothing a
+    fissioned schedule can) or on-chip fusion (a shared epilogue placement keeps its target off the
+    device). Raw node bytes over the nodes of the delta the lowering's code touches, leaving out
+    what some schedule can keep off the device ({!field-lf_off_device_bytes}) or replace by a packed
+    tile ({!field-lf_replaceable_bytes}), and under the liveness planner counting the nodes no
+    kernel sequence can overlap plus a certified clique of overlap-eligible nodes of each precision
+    class ({!field-lf_overlap_bytes} is what that leaves out). The default [Every_schedule] includes
     explicit shared placements. [Seeded_search] additionally charges targets for which no GPU tile
     can be seeded at the routine’s operand precisions. Use this only for generated schedules.
-    Link-free and hermetic, like {!link_delta}. *)
+    Link-free and hermetic, like {!val-link_delta}. *)
 
 val lowered_transform_input : Ir.Low_level.optimized -> Ir.Low_level.optimized
 (** The form of a {!lowered_for_decisions} lowering that a compile hands its [lowered_transform]:
@@ -1112,14 +1112,14 @@ val probe_link_floor :
   t ->
   Ir.Low_level.optimized ->
   link_floor
-(** gh-ocannl-1554: {!link_floor}, then a trial allocation of its pools -- each group's bytes in one
-    request, cut only at the per-pool cap -- through the seam the link allocates through (census,
-    [Resource_fault_injection.Delta_pool_allocated] per pool), all freed again before returning, on
-    every path. Its refusal, {!Ir.Schedule_outcome.Device_memory_exhausted}, answers for every
-    schedule under a page-granular allocator that admits by the total of page-rounded requests --
-    the floor's requests round to no more than any candidate's pools -- and not against a
-    contiguous-block or fragmentation limit. Raises [Invalid_argument] on a backend that cannot free
-    a pool. *)
+(** gh-ocannl-1554: {!val-link_floor}, then a trial allocation of its pools -- each group's bytes in
+    one request, cut only at the per-pool cap -- through the seam the link allocates through
+    (census, [Resource_fault_injection.Delta_pool_allocated] per pool), all freed again before
+    returning, on every path. Its refusal, {!Ir.Schedule_outcome.Device_memory_exhausted}, answers
+    for every schedule under a page-granular allocator that admits by the total of page-rounded
+    requests -- the floor's requests round to no more than any candidate's pools -- and not against
+    a contiguous-block or fragmentation limit. Raises [Invalid_argument] on a backend that cannot
+    free a pool. *)
 
 val global_debug_info : t -> Sexp.t
 (** The context's backend's process-wide debug information ([Sexp.message]-shaped, backend-specific:
@@ -1156,7 +1156,7 @@ val release : t -> unit
     of one search context.
 
     A context whose buffers were released is a dead handle: {!compile}, {!run}, {!sync}, the
-    transfers and the [decide_*] recorders refuse it with {!Ir.Utils.User_error} naming the context
+    transfers and the [decide_*] recorders refuse it with {!Utils.User_error} naming the context
     (gh-ocannl-1329), by the release flag it shares with exactly the values that share its pools (a
     linear upload chain). A compile sibling or an upload fork has its own flag and keeps working.
     The same entry points refuse a context one of whose lifecycle ancestors was released
@@ -1170,8 +1170,8 @@ val release : t -> unit
     queries), only for touching buffers. The check walks the lifecycle chain, one atomic read per
     ancestor.
 
-    Constants ({!Ir.Backend_intf.field-device.constant_buffer_cache} entries) outlive the context
-    that allocated them and are shared: a root's own with its compile siblings and descendants
+    Constants ({!Ir.Backend_intf.device.constant_buffer_cache} entries) outlive the context that
+    allocated them and are shared: a root's own with its compile siblings and descendants
     (gh-ocannl-1654), a host literal with every root on the device. Each constant pool is freed, and
     its cache entries dropped, by the release of the last release unit binding it, whatever its root
     (gh-ocannl-1762) -- so a loop that builds a fresh graph per step and releases what it ran holds
@@ -1181,7 +1181,7 @@ val release : t -> unit
 
     It frees no ancestor of its own accord, with one exception: the ancestors a wrapper minted on
     the caller's behalf and handed to the release unit of the context it returns
-    ({!adopt_ancestor}), such as the initialization context of {!Train.forward_once}, are released
+    ({!adopt_ancestor}), such as the initialization context of [Train.forward_once], are released
     after the unit's own buffers, by the release of the last release unit holding them (the unit, or
     the last of its upload forks). A [release] that fails releasing one of them is resumed by the
     next [release] of a value of the unit.
@@ -1210,11 +1210,10 @@ val adopt_ancestor : t -> ancestor:t -> unit
     release unit holds it: an upload fork of the unit binds [ancestor]'s buffers too and holds it as
     well, while a context compiled from the unit does not (release leaves first). Several ancestors
     are released deepest first. Use it only for a context nobody else holds or derives from:
-    releasing it frees the pools every descendant of it binds. {!Train.run_once},
-    {!Train.to_routine}, {!Train.tune_placements} and {!Autotune.model_default} adopt the contexts
-    they mint on the path to what they return, and release the others. Raises [Invalid_argument] if
-    [ancestor] is not on [ctx]'s lifecycle chain, and refuses a {!release}d [ctx] like {!compile}.
-*)
+    releasing it frees the pools every descendant of it binds. [Train.run_once], [Train.to_routine],
+    [Train.tune_placements] and {!Autotune.model_default} adopt the contexts they mint on the path
+    to what they return, and release the others. Raises [Invalid_argument] if [ancestor] is not on
+    [ctx]'s lifecycle chain, and refuses a {!release}d [ctx] like {!compile}. *)
 
 val add_release_hook : t -> (unit -> unit) -> unit
 (** [add_release_hook ctx hook] registers [hook] on [ctx]'s release unit (gh-ocannl-2807): it runs
@@ -1224,10 +1223,10 @@ val add_release_hook : t -> (unit -> unit) -> unit
     registration: a fork starts with none. A [hook] that raises stays with its unit, and only a
     later {!release} of a value of that unit retries it; so [hook] must be idempotent, since one
     that acts and then raises acts again. Hooks run serialized by
-    {!Ir.Backend_intf.field-release_hooks.hooks_mutex}, which the whole upload lineage (a linear
-    upload chain and its upload forks, gh-ocannl-2547) shares, so [hook] must not re-enter
-    {!release} or {!add_release_hook} on any context of that lineage (including a surviving upload
-    fork). Refuses a {!release}d or finalizing [ctx] like {!adopt_ancestor}. *)
+    {!Ir.Backend_intf.release_hooks.hooks_mutex}, which the whole upload lineage (a linear upload
+    chain and its upload forks, gh-ocannl-2547) shares, so [hook] must not re-enter {!release} or
+    {!add_release_hook} on any context of that lineage (including a surviving upload fork). Refuses
+    a {!release}d or finalizing [ctx] like {!adopt_ancestor}. *)
 
 val placements : t -> Ir.Tnode.Placements.t
 (** The context's compilation lineage's memory-mode resolution

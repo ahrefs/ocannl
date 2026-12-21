@@ -39,7 +39,7 @@ type upload_arena = {
 (** A working pool that host uploads and device copies of not-yet-allocated nodes are bump-packed
     into (gh-ocannl-1125), so that loading many parameters with [Context.set_values] before any
     routine links them costs a few pools rather than one each -- Metal publishes the per-routine
-    limit as {!field-hardware_limits.max_bound_pools}. *)
+    limit as {!hardware_limits.max_bound_pools}. *)
 
 (** Whether the buffer map places the tenant's node at the tenant's own location. Holding the node
     elsewhere -- a sibling leaf's upload of the same node -- is not holding the tenant: that value
@@ -336,13 +336,13 @@ type mp_residency_limits = {
     multiprocessor count, resident thread slots per multiprocessor, optional hardware
     blocks-per-multiprocessor cap, optional physical warp/wavefront width for rounding resident
     workgroups (falling back to [simdgroup_width] when omitted; transaction pricing reads
-    {!field-hardware_limits.device_wavefronts} independently of residency classification,
-    gh-ocannl-2864), shared-memory capacity per multiprocessor in bytes, and per-block
-    driver/hardware shared-memory reservation in bytes (CUDA [reserved_shared_memory_per_block], 0
-    on HIP), all in the same hardware unit (SM on CUDA, WGP on RDNA3/4 wave32 HIP, CU on CDNA wave64
-    HIP). Distinct from the [Untimed] cost-model advisories ([multiprocessors],
-    [max_resident_threads], [workgroup_bytes_per_multiprocessor]), which may be unset or overridden
-    for ranking calibration without altering the seed space. *)
+    {!hardware_limits.device_wavefronts} independently of residency classification, gh-ocannl-2864),
+    shared-memory capacity per multiprocessor in bytes, and per-block driver/hardware shared-memory
+    reservation in bytes (CUDA [reserved_shared_memory_per_block], 0 on HIP), all in the same
+    hardware unit (SM on CUDA, WGP on RDNA3/4 wave32 HIP, CU on CDNA wave64 HIP). Distinct from the
+    [Untimed] cost-model advisories ([multiprocessors], [max_resident_threads],
+    [workgroup_bytes_per_multiprocessor]), which may be unset or overridden for ranking calibration
+    without altering the seed space. *)
 
 type hip_device_residency_query = {
   hip_gcn_arch_name : string;
@@ -400,8 +400,8 @@ let hip_workgroup_residency_of_devices (devices : hip_device_residency_query lis
   |> List.dedup_and_sort ~compare:compare_mp_residency_limits
 
 (** Normalize raw per-device warp/wavefront widths into the deduplicated list stored in
-    {!field-hardware_limits.device_wavefronts} (gh-ocannl-2864). Non-positive values are preserved
-    as [None] rather than dropped so a device missing its width beside a known device still prevents
+    {!hardware_limits.device_wavefronts} (gh-ocannl-2864). Non-positive values are preserved as
+    [None] rather than dropped so a device missing its width beside a known device still prevents
     assuming a single common wavefront. *)
 let device_wavefronts_of_warp_sizes (warp_sizes : int list) : int option list =
   List.map warp_sizes ~f:(fun w -> if w > 0 then Some w else None)
@@ -475,7 +475,7 @@ type hardware_limits = {
           record's sexp when [None], so adding it moved no other backend's schedule-cache key. *)
   max_workgroup_dims : (int * int * int) option;
       (** Per-dimension upper bounds on the launch's workgroup shape — the caps on [.x], [.y] and
-          [.z] of {!Low_level.launch_dims}' [block], in that order. Beside, not instead of,
+          [.z] of {!Low_level.type-launch_dims}' [block], in that order. Beside, not instead of,
           {!field-max_threads_per_workgroup}: that one caps the {e product}, and the two are not the
           same fact. CUDA's [maxThreadsDim] is [(1024, 1024, 64)] — the [.z] component is 16x
           smaller than the product cap — so a workgroup of [2 x 2 x 128] has a perfectly legal
@@ -670,17 +670,17 @@ type hardware_limits = {
           queried device ([Some w] when positive, [None] when a queried device reports no positive
           width), carried independently of whether {!field-workgroup_residency} classifies the
           device's LDS residency unit (gh-ocannl-2864). Read only by [Autotune.pricing_wavefront]
-          (through {!untimed_limits}) for the ranking score's memory-transaction count and
+          (through {!val-untimed_limits}) for the ranking score's memory-transaction count and
           [Autotune.model_explain]'s transaction columns: one common positive width across all
           queried devices is used, falling back to {!field-simdgroup_width} when devices disagree,
           any width is missing, or no device width was queried (Metal, CPU, synthetic limits).
           Residency rounding in {!resident_blocks_per_mp} keeps reading
-          {!field-mp_residency_limits.mp_warp_size}. Omitted from the sexp when [[]], so
-          schedule-cache keys are unchanged. *)
+          {!mp_residency_limits.mp_warp_size}. Omitted from the sexp when [[]], so schedule-cache
+          keys are unchanged. *)
   workgroup_bytes_per_multiprocessor : int option; [@sexp.option]
       (** [Untimed]: the workgroup-shared memory one multiprocessor (SM / WGP) holds for all its
           resident blocks -- the capacity of the ranking score's occupancy factor (gh-ocannl-1600,
-          {!Ir.Cost_model.occupancy}): a kernel declaring [W] workgroup bytes in blocks of [T]
+          {!Ir.Cost_model.val-occupancy}): a kernel declaring [W] workgroup bytes in blocks of [T]
           threads keeps [min (capacity / W) (threads per multiprocessor / T)] blocks resident, and
           its compute leg is divided by the fraction of the multiprocessor's thread slots they fill
           (the threads per multiprocessor are {!field-max_resident_threads} over
@@ -694,7 +694,7 @@ type hardware_limits = {
   staged_copy_rate : float option; [@sexp.option]
       (** [Untimed]: how many bytes per second a launch's operand staging copies move into workgroup
           memory -- the rate of the ranking score's staged-copy term (gh-ocannl-1821,
-          {!Ir.Cost_model.operand_census}'s [oc_staged]): the bytes a scalar blocktile's copies
+          {!Ir.Cost_model.type-operand_census}'s [oc_staged]): the bytes a scalar blocktile's copies
           write into its staged tiles over every block and k-step
           ([M * N * K * (BM + BN) / (BM * BN)] cells), each context's over its fill, added to the
           compute leg. What orders a site's staged block tiles (64-, 32- and 16-wide) against each
@@ -715,22 +715,22 @@ type hardware_limits = {
   staged_idle_rate : float option; [@sexp.option]
       (** [Untimed]: how many refused bytes per second a launch's partition-guarded operand staging
           copies pay for workgroup lanes left idle across the phase barrier (gh-ocannl-2280,
-          {!Ir.Cost_model.operand_census}'s [oc_idle]): when a [Workgroup] [i < c] guard encloses a
-          staged copy (e.g. a 64x64x8/4x4 blocktile whose 16-thread workgroup axis copies an 8-deep
-          k-tile), the refused lanes' bytes over their fill are added to the compute leg over this
-          rate. A FITTED constant ([benchmarks/gh1600_txn_fit.py --idle-rate]), per device class.
-          Overridable by config [model_staged_idle_rate]; [None] where unmeasured, which adds no
-          term. Read by the leaf ranking ([model_default], [model_explain]); the [auto] seeding gate
-          prices no idle bytes. Same cache identity as {!field-cache_capacity_bytes}. *)
+          {!Ir.Cost_model.type-operand_census}'s [oc_idle]): when a [Workgroup] [i < c] guard
+          encloses a staged copy (e.g. a 64x64x8/4x4 blocktile whose 16-thread workgroup axis copies
+          an 8-deep k-tile), the refused lanes' bytes over their fill are added to the compute leg
+          over this rate. A FITTED constant ([benchmarks/gh1600_txn_fit.py --idle-rate]), per device
+          class. Overridable by config [model_staged_idle_rate]; [None] where unmeasured, which adds
+          no term. Read by the leaf ranking ([model_default], [model_explain]); the [auto] seeding
+          gate prices no idle bytes. Same cache identity as {!field-cache_capacity_bytes}. *)
   shared_load_rate : float option; [@sexp.option]
       (** [Untimed]: how many workgroup-memory cells per second a launch's threads load beyond the
           calibration register tile's reuse -- the rate of the ranking score's register-reuse term
-          (gh-ocannl-2262, {!Ir.Cost_model.operand_census}'s [oc_shared]): per k-step a thread of an
-          [rm x rn] register tile reads [rm + rn] staged cells for [rm * rn] multiply-adds, and the
-          loads beyond {!Ir.Cost_model.reference_loads_per_op} per scalar operation (the 4x4 tile
-          {!field-issue_rate} was fitted on, whose loads that rate already carries), each context's
-          over its fill, are added to the compute leg. What orders a 2x2 register tile against a 4x4
-          one at one block tile, which every other term ties. A FITTED constant
+          (gh-ocannl-2262, {!Ir.Cost_model.type-operand_census}'s [oc_shared]): per k-step a thread
+          of an [rm x rn] register tile reads [rm + rn] staged cells for [rm * rn] multiply-adds,
+          and the loads beyond {!Ir.Cost_model.reference_loads_per_op} per scalar operation (the 4x4
+          tile {!field-issue_rate} was fitted on, whose loads that rate already carries), each
+          context's over its fill, are added to the compute leg. What orders a 2x2 register tile
+          against a 4x4 one at one block tile, which every other term ties. A FITTED constant
           ([benchmarks/gh1600_txn_fit.py --shared-rate]), per device class. Overridable by config
           [model_shared_load_rate]; [None] where unmeasured, which adds no term. Read by the leaf
           ranking ([model_default], [model_explain]); the [auto] seeding gate prices no shared
@@ -749,7 +749,7 @@ type hardware_limits = {
   barrier_rate : float option; [@sexp.option]
       (** [Untimed]: how many explicit workgroup thread-barriers per second the device retires --
           the rate of the ranking score's workgroup-barrier term (gh-ocannl-2516,
-          {!Ir.Cost_model.operand_census}'s [oc_barriers]): explicit
+          {!Ir.Cost_model.type-operand_census}'s [oc_barriers]): explicit
           {!Low_level.t.Workgroup_barrier} arrivals scaled by launch [block_threads] over their
           launch fill, added to the compute leg before occupancy. Separates deeper K-tiles (fewer
           barriers per output tile) from guard-free shallow K-tiles without confounding block-tile
@@ -863,9 +863,9 @@ type hardware_limits = {
 [@@deriving sexp_of]
 
 (** Equality of the [(a-operand, b-operand, accumulator)] format triple that keys
-    {!field-mma_capability.mma_format_tiles} and {!field-mma_capability.mma_staged_layouts}. All
-    three components are part of the key, for the reason those fields document (gh-ocannl-545):
-    which operand pair a backend supports is a function of the accumulator it is paired against. *)
+    {!mma_capability.mma_format_tiles} and {!mma_capability.mma_staged_layouts}. All three
+    components are part of the key, for the reason those fields document (gh-ocannl-545): which
+    operand pair a backend supports is a function of the accumulator it is paired against. *)
 let equal_mma_format_triple (a1, b1, d1) (a2, b2, d2) =
   equal_mma_input_format a1 a2 && equal_mma_input_format b1 b2 && equal_mma_input_format d1 d2
 
@@ -912,11 +912,11 @@ let mma_tile_for_precisions (mma : mma_capability) ~a_prec ~b_prec ~d_prec =
     triple -- [false] when it advertises the triple's operands only against another accumulator, and
     [false] when the backend has no such unit at all ([mma = None]).
 
-    The typed way to interrogate the MMA seam ({!field-hardware_limits.mma}, gh-ocannl-822): callers
-    ask the descriptor rather than re-deriving the [mma_format_tiles] lookup, which is easy to
-    open-code with the accumulator dropped from the key. Whether a given call ultimately emits is
-    still decided per call by the backend's [mma_syntax] hook plus the {!Ir.Numerics} policy; this
-    answers what schedule construction and its tests can know statically. *)
+    The typed way to interrogate the MMA seam ({!hardware_limits.mma}, gh-ocannl-822): callers ask
+    the descriptor rather than re-deriving the [mma_format_tiles] lookup, which is easy to open-code
+    with the accumulator dropped from the key. Whether a given call ultimately emits is still
+    decided per call by the backend's [mma_syntax] hook plus the {!Ir.Numerics} policy; this answers
+    what schedule construction and its tests can know statically. *)
 let advertises_mma_format (limits : hardware_limits) ~a ~b ~d =
   match limits.mma with
   | None -> false
@@ -927,7 +927,7 @@ let advertises_mma_format (limits : hardware_limits) ~a ~b ~d =
     geometry, strides, address spaces and logging can still make the backend decline it. [Mma_tf32]
     describes f32 operand storage; it requires [tf32_matmuls]. Uniform narrow triples additionally
     require the matching wide-accumulator scope when that policy is selected — for f16 also when
-    {!Numerics.Fp16_auto} resolves wide on the backend ({!field-mma_capability.mma_f16_auto_wide},
+    {!Numerics.Fp16_auto} resolves wide on the backend ({!mma_capability.mma_f16_auto_wide},
     gh-ocannl-2195). *)
 let advertises_mma_format_in_scope (limits : hardware_limits) ~(policy : Numerics.t) ~scope ~a ~b ~d
     =
@@ -969,7 +969,7 @@ type mma_operand_place = [ `Device | `Shared | `Thread ] * [ `Plain | `Swizzled_
 (** Where a tile-MMA input operand lives and how it is laid out, as the emission hooks see it: the
     address space the renderer classifies the node into (workgroup-shared, device-resident, or a
     per-thread array) and its physical layout ([`Swizzled_b128] for a [Low_level.Swizzle_b128]
-    staged tile). What {!field-codegen_capabilities.mma_operand_loads} decides the load path by. *)
+    staged tile). What {!codegen_capabilities.mma_operand_loads} decides the load path by. *)
 
 type mma_fragments = {
   mf_tile : int * int * int;
@@ -1723,22 +1723,21 @@ type untimed_limits = {
   cache_capacity : int option;
   resident_threads : int option;
   cache_rate : float option;
-  scalar_rate : float option;  (** {!field-hardware_limits.issue_rate}. *)
-  dram_rate : float option;  (** {!field-hardware_limits.dram_bandwidth}. *)
-  matrix_rate : float option;  (** {!field-hardware_limits.mma_rate}. *)
-  gather_rate : float option;  (** {!field-hardware_limits.device_gather_rate}. *)
-  core_count : int option;  (** {!field-hardware_limits.multiprocessors}. *)
-  saturation_threads : int option;  (** {!field-hardware_limits.fill_threads}. *)
-  chain_cap : int option;  (** {!field-hardware_limits.fill_chains}. *)
-  sector_rate : float option;  (** {!field-hardware_limits.transaction_rate}. *)
-  wavefronts : int option list;  (** {!field-hardware_limits.device_wavefronts}. *)
-  workgroup_capacity : int option;
-      (** {!field-hardware_limits.workgroup_bytes_per_multiprocessor}. *)
-  copy_rate : float option;  (** {!field-hardware_limits.staged_copy_rate}. *)
-  idle_rate : float option;  (** {!field-hardware_limits.staged_idle_rate}. *)
-  shared_rate : float option;  (** {!field-hardware_limits.shared_load_rate}. *)
-  lane_width : int option;  (** {!field-hardware_limits.fill_lane_width}. *)
-  sync_rate : float option;  (** {!field-hardware_limits.barrier_rate}. *)
+  scalar_rate : float option;  (** {!hardware_limits.issue_rate}. *)
+  dram_rate : float option;  (** {!hardware_limits.dram_bandwidth}. *)
+  matrix_rate : float option;  (** {!hardware_limits.mma_rate}. *)
+  gather_rate : float option;  (** {!hardware_limits.device_gather_rate}. *)
+  core_count : int option;  (** {!hardware_limits.multiprocessors}. *)
+  saturation_threads : int option;  (** {!hardware_limits.fill_threads}. *)
+  chain_cap : int option;  (** {!hardware_limits.fill_chains}. *)
+  sector_rate : float option;  (** {!hardware_limits.transaction_rate}. *)
+  wavefronts : int option list;  (** {!hardware_limits.device_wavefronts}. *)
+  workgroup_capacity : int option;  (** {!hardware_limits.workgroup_bytes_per_multiprocessor}. *)
+  copy_rate : float option;  (** {!hardware_limits.staged_copy_rate}. *)
+  idle_rate : float option;  (** {!hardware_limits.staged_idle_rate}. *)
+  shared_rate : float option;  (** {!hardware_limits.shared_load_rate}. *)
+  lane_width : int option;  (** {!hardware_limits.fill_lane_width}. *)
+  sync_rate : float option;  (** {!hardware_limits.barrier_rate}. *)
 }
 (** The [Untimed] fields' readings, the one accessor their readers go through
     ([test/operations/limits_field_classes] refuses a direct read elsewhere). *)
@@ -1766,11 +1765,11 @@ let untimed_limits (l : hardware_limits) : untimed_limits =
   }
 
 type reporting_limits = {
-  rep_mma_peak_f16 : mma_peak option;  (** {!field-hardware_limits.mma_peak_f16}. *)
-  rep_mma_peak_bf16 : mma_peak option;  (** {!field-hardware_limits.mma_peak_bf16}. *)
-  rep_mma_peak_tf32 : mma_peak option;  (** {!field-hardware_limits.mma_peak_tf32}. *)
-  rep_mma_peak_fp8 : mma_peak option;  (** {!field-hardware_limits.mma_peak_fp8}. *)
-  rep_mma_uses_scalar_peak : bool;  (** {!field-hardware_limits.mma_uses_scalar_peak}. *)
+  rep_mma_peak_f16 : mma_peak option;  (** {!hardware_limits.mma_peak_f16}. *)
+  rep_mma_peak_bf16 : mma_peak option;  (** {!hardware_limits.mma_peak_bf16}. *)
+  rep_mma_peak_tf32 : mma_peak option;  (** {!hardware_limits.mma_peak_tf32}. *)
+  rep_mma_peak_fp8 : mma_peak option;  (** {!hardware_limits.mma_peak_fp8}. *)
+  rep_mma_uses_scalar_peak : bool;  (** {!hardware_limits.mma_uses_scalar_peak}. *)
 }
 (** The [Reporting] fields' readings, the one accessor their readers go through
     ([test/operations/limits_field_classes] refuses a direct read elsewhere and proves neither
@@ -1870,7 +1869,7 @@ let simd_lane_ladder = Register_tile.simd_lane_ladder
     vector accumulation reassociates, so that is a numerics change rather than a scheduling one and
     does not belong in a width default.
 
-    Shared by the renderer ({!C_syntax}) and autotune's seeding pre-filter ({!Sketch_families}) so
+    Shared by the renderer ({!C_syntax}) and autotune's seeding pre-filter ([Sketch_families]) so
     the two agree on which extents are vectorizable: a stricter seeding rule would withhold
     candidates the renderer would in fact tile. *)
 let simd_lanes_for ~vector_bytes ~elt_bytes ~extent =
@@ -1916,8 +1915,8 @@ let simd_reduce_lanes_for ~vector_bytes ~elt_bytes ~extent =
       | c -> c)
 
 (** The backend slab allocator, replacing the per-tnode [Alloc_buffer] interface. The shared
-    allocator seam (see {!Backends}) mints deterministic per-device [pool_id]s and calls these
-    int-in / int-out primitives; the backend keeps the [pool_id -> 'base] table private. The
+    allocator seam (see {!Context.Backends}) mints deterministic per-device [pool_id]s and calls
+    these int-in / int-out primitives; the backend keeps the [pool_id -> 'base] table private. The
     [pool_id -> 'base] resolution (then [base + offset]) stays inside the backend. *)
 module type Slab_alloc = sig
   type device
@@ -1970,8 +1969,9 @@ type kparam_source =
 [@@deriving sexp_of]
 
 (** The link-time impossibility every [`Per_param] backend shares: pooled kparams are emitted only
-    by pooled codegen, so a backend whose {!C_syntax_config.ptr_param_style} is [`Per_param] can
-    never be handed one. Named here, once, next to the constructors whose invariant it states. *)
+    by pooled codegen, so a backend whose {!Ir.C_syntax_intf.C_syntax_config.ptr_param_style} is
+    [`Per_param] can never be handed one. Named here, once, next to the constructors whose invariant
+    it states. *)
 let unexpected_pooled_kparam ~backend =
   invalid_arg (backend ^ ".link: unexpected pooled kparam (" ^ backend ^ " uses per-tnode pointers)")
 
@@ -2008,13 +2008,13 @@ end
 
 (** The key of a device's constant cache (gh-ocannl-1654). A node every routine of a compile only
     reads, and that is not [context_owned], lives in a constant pool that outlives the context that
-    allocated it, until the last release unit binding it is released
-    ({!field-device.constant_owners}). A host-initialized literal ({!Host_inits}) is [Shared]: one
-    buffer per device, uploaded once, which every root on the device binds while any of them holds
-    it. Any other such node -- a data input, a zero-valid accumulator -- is [Rooted] under the
-    {!field-context.constant_root} of the independently created context that allocated it, so
-    compile siblings and descendants of one root share it while another root gets a buffer of its
-    own: a write in one root can never change what another root reads. *)
+    allocated it, until the last release unit binding it is released ({!device.constant_owners}). A
+    host-initialized literal ({!Host_inits}) is [Shared]: one buffer per device, uploaded once,
+    which every root on the device binds while any of them holds it. Any other such node -- a data
+    input, a zero-valid accumulator -- is [Rooted] under the {!context.constant_root} of the
+    independently created context that allocated it, so compile siblings and descendants of one root
+    share it while another root gets a buffer of its own: a write in one root can never change what
+    another root reads. *)
 module Constant_key = struct
   module T = struct
     type t = Shared of Tnode.t | Rooted of int * Tnode.t [@@deriving compare, sexp_of, hash]
@@ -2024,7 +2024,7 @@ module Constant_key = struct
   include Comparator.Make (T)
 end
 
-(** The source of {!field-context.constant_root}: one per {!Device.make_context}. *)
+(** The source of {!context.constant_root}: one per {!Device.make_context}. *)
 let next_constant_root = Atomic.make 0
 
 type ('dev, 'runner, 'event) device = {
@@ -2056,8 +2056,8 @@ type ('dev, 'runner, 'event) device = {
   constant_owners : int Hashtbl.M(Int).t;
       (** For each constant pool (one holds either [Rooted] entries of one root or [Shared] ones,
           never both, and nothing else), how many live release units bind it
-          ({!field-context.held_constant_pools}), across roots for a [Shared] pool; the release
-          taking it to 0 frees the pool and drops its cache entries (gh-ocannl-1654 for [Rooted],
+          ({!context.held_constant_pools}), across roots for a [Shared] pool; the release taking it
+          to 0 frees the pool and drops its cache entries (gh-ocannl-1654 for [Rooted],
           gh-ocannl-1762 for [Shared]: dropping a literal's strong [Tnode.t] key is what lets its
           node, and through {!Host_inits} its host array, be collected). Guarded by
           [constant_mutex]. *)
@@ -2133,7 +2133,7 @@ type ('dev, 'runner, 'event) context = {
       (** What a release does besides freeing pools: drop device resources a routine linked into
           this context retains across runs (the CUDA/HIP graph execs of a graph-captured segment
           batch, gh-ocannl-1445, moved in from each unit's {!field-routine_releases}). Shared by a
-          linear upload chain and its upload forks; serialized by {!field-release_hooks.hooks_mutex}
+          linear upload chain and its upload forks; serialized by {!release_hooks.hooks_mutex}
           across concurrent releases and retries (gh-ocannl-2547). Each hook must be idempotent,
           must leave its routine runnable (rebuilding what it dropped) since a fork can outlive the
           value it came from, and must not re-enter [Backends.finalize] or [add_release_hook] on any
@@ -2153,18 +2153,18 @@ type ('dev, 'runner, 'event) context = {
           {!Device.make_context} and {!Device.make_child}. *)
   optimize_ctx : Low_level.optimize_ctx;
       (** The optimization context threaded through compilation: all OCANNL backends compile through
-          the {!Low_level} IR, so this is concretely {!Low_level.optimize_ctx} (the abstraction for
-          hypothetical assignments-level backends was retired; the [Assignments.comp -> code] seam
-          can be reintroduced if such a backend ever materializes). *)
+          the {!Low_level} IR, so this is concretely {!Low_level.type-optimize_ctx} (the abstraction
+          for hypothetical assignments-level backends was retired; the [Assignments.comp -> code]
+          seam can be reintroduced if such a backend ever materializes). *)
   held_constant_pools : Set.M(Int).t;
       (** The constant pools this release unit binds -- its root's [Rooted] ones and the [Shared]
-          host literals it resolved -- each counted once in {!field-device.constant_owners} when the
-          unit was created and released when it is finalized. Shared by every value of the unit
-          (record copies keep it). *)
+          host literals it resolved -- each counted once in {!device.constant_owners} when the unit
+          was created and released when it is finalized. Shared by every value of the unit (record
+          copies keep it). *)
   constant_root : int;
       (** The independently created context this one derives from, as far as constants go: minted by
           {!Device.make_context}, inherited by every derived context. Keys the non-literal entries
-          of {!field-device.constant_buffer_cache} ({!Constant_key}). *)
+          of {!device.constant_buffer_cache} ({!Constant_key}). *)
   merge_buffer_node : Tnode.t option;
       (** The tensor node that a {!Backend.device_to_device} transfer with [into_merge_buffer:Copy]
           placed (or will place) into this context's device's merge buffer. It is a static,
@@ -2324,10 +2324,10 @@ module type Device = sig
     ?merge_buffer_node:Tnode.t option ->
     context ->
     context
-  (** Returns a context with the same {!field:Backend_intf.context.device},
-      {!field:Backend_intf.context.ctx_buffers}, {!field:Backend_intf.context.optimize_ctx},
-      {!field:Backend_intf.context.merge_buffer_node} if omitted, as the given context's, which is
-      also the {!field:Backend_intf.context.parent}. *)
+  (** Returns a context with the same {!Ir.Backend_intf.context.device},
+      {!Ir.Backend_intf.context.ctx_buffers}, {!Ir.Backend_intf.context.optimize_ctx},
+      {!Ir.Backend_intf.context.merge_buffer_node} if omitted, as the given context's, which is also
+      the {!Ir.Backend_intf.context.parent}. *)
 
   val get_name : device -> string
 end
@@ -2361,11 +2361,11 @@ module type Backend_device_common = sig
       be called internally when necessary. *)
 
   val static_properties : unit -> Sexp.t
-  (** Returns a sexp description of the properties of all devices, in the shape {!device_dump}
-      documents and {!parse_static_properties} reads:
+  (** Returns a sexp description of the properties of all devices, in the shape
+      {!Ir.Backend_intf.device_dump} documents and {!Ir.Backend_intf.parse_static_properties} reads:
       [(<backend>_devices (device (key value) ...) (device (key value) ...) ...)] -- a group atom
       naming the dump, then exactly one [Sexp.message]-shaped entry per device, in ordinal order.
-      See {!parse_static_properties} for the full contract (gh-ocannl-710).
+      See {!Ir.Backend_intf.parse_static_properties} for the full contract (gh-ocannl-710).
 
       A function so that computing it (device enumeration) does not run at backend-module
       initialization: singleton backends instantiate eagerly at program startup, where touching a
@@ -2392,17 +2392,18 @@ module type Backend_device_common = sig
   (** Per-work-item private (scratch) memory budget enforced at link time on this [device], in
       bytes, or [None] when no post-link per-device scratch limit is enforced (non-HIP backends, HIP
       with [ocannl_hip_scratch_validation=false], or a device reporting no usable occupancy
-      figures). Unlike {!hardware_limits}, which is conservative across all devices of a backend,
-      this queries [device] itself and returns the exact limit the backend's post-link validator
-      enforces (gh-ocannl-2404). *)
+      figures). Unlike {!val-hardware_limits}, which is conservative across all devices of a
+      backend, this queries [device] itself and returns the exact limit the backend's post-link
+      validator enforces (gh-ocannl-2404). *)
 
   val codegen_capabilities : unit -> codegen_capabilities
-  (** Facts from the backend's C-syntax configuration. A function, like {!hardware_limits}, so
+  (** Facts from the backend's C-syntax configuration. A function, like {!val-hardware_limits}, so
       policy-dependent fields reflect the current process configuration. *)
 
   val backend_facts : backend_facts
-  (** The backend's capability facts (gh-ocannl-1723): one of {!cc_facts}, {!cuda_facts},
-      {!hip_facts}, {!metal_facts}. A value, not a function: static, it touches no driver. *)
+  (** The backend's capability facts (gh-ocannl-1723): one of {!Ir.Backend_intf.cc_facts},
+      {!Ir.Backend_intf.cuda_facts}, {!Ir.Backend_intf.hip_facts}, {!Ir.Backend_intf.metal_facts}. A
+      value, not a function: static, it touches no driver. *)
 
   val classify_failure : Schedule_outcome.phase -> exn -> Schedule_outcome.classified_cause option
   (** Recognizes backend-owned failures at a tagged boundary. Returning [None] leaves the common
@@ -2476,7 +2477,7 @@ module type With_buffer_retrieval_and_syncing = sig
       - [Some r] otherwise. Running [r.schedule] waits for writing into the tensor node on [src] to
         finish, then performs the copy and updates the writer event.
       - For [into_merge_buffer=No], the copy goes from [src] to [dst]; [r.context] is a child of
-        [dst] inheriting its {!field:Backend_intf.context.merge_buffer_node}.
+        [dst] inheriting its {!Ir.Backend_intf.context.merge_buffer_node}.
       - For [into_merge_buffer=Copy], the copy goes from [src] to the merge buffer of [dst]'s
         stream; [r.context] is a child of [dst] with [merge_buffer_node = Some tn], so that linking
         a consumer of the merge buffer against [r.context] statically verifies the node. *)
@@ -2582,17 +2583,19 @@ module type Backend = sig
       types, barriers and shared placements (docs/design/axis-types-for-loops.md). It returns the
       routine's KERNEL SEGMENTS: a whole-routine transform returns a singleton ([fun o -> [ f o ]]),
       while a transform that splits the routine into several kernels (fission,
-      {!Schedule.fission_scheduled}) returns one element per segment. The segments compile as one
+      {!Ir.Schedule.fission_scheduled}) returns one element per segment. The segments compile as one
       fissioned routine and run back-to-back on the routine's stream with a device-side event
-      chained at each boundary, exactly as {!Schedule.maybe_default_schedules}' segments do. It must
-      return a non-empty list. Without one the default schedule annotator runs — also on hand-built
-      code, which passes [~lowered_transform:(fun o -> [ o ])] to stay exactly as written.
+      chained at each boundary, exactly as {!Ir.Schedule.maybe_default_schedules}' segments do. It
+      must return a non-empty list. Without one the default schedule annotator runs — also on
+      hand-built code, which passes [~lowered_transform:(fun o -> [ o ])] to stay exactly as
+      written.
 
       The lowering's code drives codegen, I/O classification, liveness planning and context-node
-      settlement alike, so a hand-built {!Low_level.optimized} is executable rather than only
-      analyzable (gh-ocannl-562). A lowering marked {!field-lw_as_written} keeps its zeros: it is
-      exempt from the GPU backends' post-transform zero elision ([gpu_elide_covered_zeros],
-      {!Low_level.elide_covered_zeros}), which every other compile's kernel list goes through. *)
+      settlement alike, so a hand-built {!Ir.Low_level.optimized} is executable rather than only
+      analyzable (gh-ocannl-562). A lowering marked {!Ir.Backend_intf.lowering.lw_as_written} keeps
+      its zeros: it is exempt from the GPU backends' post-transform zero elision
+      ([gpu_elide_covered_zeros], {!Ir.Low_level.elide_covered_zeros}), which every other compile's
+      kernel list goes through. *)
 
   include Backend_device_common
 
@@ -2602,8 +2605,9 @@ module type Backend = sig
       raises), [false] when the bound passes first. Completion and a reported failure are checked
       before expiry at every poll. A [false] leaves the device's work outstanding, possibly still
       writing its buffers, and marks the device: from then on {!await} and [await_within] raise
-      {!Device_wedged} at once, so a release or cleanup refuses rather than blocking behind the
-      abandoned work, and frees nothing. Ordinary {!await} is unchanged on an unmarked device.
+      {!Ir.Backend_intf.Device_wedged} at once, so a release or cleanup refuses rather than blocking
+      behind the abandoned work, and frees nothing. Ordinary {!await} is unchanged on an unmarked
+      device.
 
       Boundary: the CPU backend [cc] runs a routine on the calling thread inside the launch, so its
       device is always idle here, and nothing bounds the launch itself; event-level [sync] and
@@ -2627,9 +2631,10 @@ module type Backend = sig
       or link and without effect on [lowered], [segments] or [context]. With [~probe:true] those
       pools are also allocated, in the order the link would allocate them and through the same seam,
       and freed before returning on every path; a device that would refuse the link refuses the
-      probe with {!Schedule_outcome.Device_memory_exhausted}. Raises [Invalid_argument] for a probe
-      on a backend that cannot free a pool. [~as_written:true] stands for a lowering marked
-      {!field-lw_as_written}, whose zeros are compiled as written (no covering-zero elision). *)
+      probe with {!Ir.Schedule_outcome.Device_memory_exhausted}. Raises [Invalid_argument] for a
+      probe on a backend that cannot free a pool. [~as_written:true] stands for a lowering marked
+      {!Ir.Backend_intf.lowering.lw_as_written}, whose zeros are compiled as written (no
+      covering-zero elision). *)
 
   val link_floor :
     context ->
@@ -2643,8 +2648,8 @@ module type Backend = sig
       [lowered_transform] receives, planned without codegen or link and without effect on [lowered]
       or [context]. With [~probe:true] the floor's pools — each group's bytes in one request, cut
       only at the pool cap — are also allocated through {!link}'s seam and freed before returning on
-      every path; a refusal is {!Schedule_outcome.Device_memory_exhausted}. That refusal answers for
-      every schedule under a page-granular allocator that admits by the total of page-rounded
+      every path; a refusal is {!Ir.Schedule_outcome.Device_memory_exhausted}. That refusal answers
+      for every schedule under a page-granular allocator that admits by the total of page-rounded
       requests (the floor's rounded total is never above a candidate's); a contiguous- block or
       fragmentation limit is outside it. Raises [Invalid_argument] for a probe on a backend that
       cannot free a pool. *)

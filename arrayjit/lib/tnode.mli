@@ -191,10 +191,10 @@ val get_current_namespace : unit -> string
     exports no equality, ordering, hashing, or [string]/[string list] projection, so code cannot
     branch on a node's label.
 
-    Residuals that OCaml's abstract type cannot prevent: polymorphic [Stdlib.(=)], capturing {!pp}
-    output through [Stdlib.Format.asprintf], inspecting {!sexp_of_t} (needed by {!Tnode.sexp_of_t}
-    and checkpoint persistence), and the codegen renderer boundary ({!module-Ident_minter},
-    [Low_level.get_ident_within_code]). *)
+    Residuals that OCaml's abstract type cannot prevent: polymorphic [Stdlib.(=)], capturing
+    {!Label.pp} output through [Stdlib.Format.asprintf], inspecting {!Label.sexp_of_t} (needed by
+    {!Tnode.sexp_of_t} and checkpoint persistence), and the codegen renderer boundary
+    ({!module-Ident_minter}, [Low_level.get_ident_within_code]). *)
 module Label : sig
   type t [@@deriving sexp_of]
 
@@ -213,9 +213,10 @@ end
     ordering, hashing, [string] projection, or conversion to {!Label.t}, so code cannot branch on a
     node's debug name or minted code name.
 
-    Residuals that OCaml's abstract type cannot prevent: polymorphic [Stdlib.(=)], capturing {!pp}
-    output through [Stdlib.Format.asprintf], inspecting {!sexp_of_t}, and the codegen renderer
-    boundary ({!module-Ident_minter}, [Low_level.get_ident_within_code]). *)
+    Residuals that OCaml's abstract type cannot prevent: polymorphic [Stdlib.(=)], capturing
+    {!Debug_name.pp} output through [Stdlib.Format.asprintf], inspecting {!Debug_name.sexp_of_t},
+    and the codegen renderer boundary ({!module-Ident_minter}, [Low_level.get_ident_within_code]).
+*)
 module Debug_name : sig
   type t [@@deriving sexp_of]
 

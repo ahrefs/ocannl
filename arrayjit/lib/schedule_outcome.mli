@@ -10,7 +10,7 @@ type phase =
   | Backend_link
   | Preflight
       (** {!Context.check_launch_bindings}: the per-candidate part of a launch's pre-dispatch
-          validation — out-of-range static bindings. It precedes [Ir.Task.run], so {!classify_raw}
+          validation — out-of-range static bindings. It precedes [Ir.Task.run], so [classify_raw]
           never makes one fatal (gh-ocannl-564): nothing was dispatched, the failure is the caller's
           to fix and retry, and the lineage stays usable. Inside a [Launch]-tagged boundary it was
           instead unattributable, hence fatal, hence a condemned lineage for a one-line user

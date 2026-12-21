@@ -1,10 +1,10 @@
 (** {1 Process-independent schedule identities and the schedule disk cache}
 
     Support for persisting and replaying {!Schedule.schedule} values (the autotune companion of
-    docs/design/schedule-ir-optops.md). Schedules embed {!Indexing.symbol}s and {!Tnode.t}s whose
-    identities are process-local (global counters), so a schedule value is only meaningful against
-    the one lowering it was built for — and every backend [compile] lowers afresh. This module gives
-    both a {e canonical}, structural identity:
+    docs/design/schedule-ir-optops.md). Schedules embed {!Indexing.type-symbol}s and {!Tnode.t}s
+    whose identities are process-local (global counters), so a schedule value is only meaningful
+    against the one lowering it was built for — and every backend [compile] lowers afresh. This
+    module gives both a {e canonical}, structural identity:
 
     - loop symbols are numbered by the preorder position of their binding [For_loop] in the
       optimized code ([Base]),
@@ -117,7 +117,7 @@ val canonicalize :
 (** Walks the optimized code once in preorder, numbering [For_loop] binders, first-occurrence tensor
     nodes (their dims, precision, hoisted-packing eligibility [Schedule.hoistable_constant] —
     schedule validity depends on operand constancy, gh-ocannl-470 — and effective placement class
-    from the compile's {!Ir.Low_level.optimize_ctx} — identical code over [Local] scratch vs an
+    from the compile's {!Ir.Low_level.type-optimize_ctx} — identical code over [Local] scratch vs an
     [On_device] buffer generates different kernels, so same-code different-placement programs must
     not share cache keys — all enter the digest), and rendering the canonical form.
     [with_placements = false] omits the placement classes, giving the {e structural} identity:
@@ -257,19 +257,19 @@ val codegen_tag :
     routine-logging predicate ([debug_log_from_routines] with [log_level > 1], not the raw flag nor
     [log_level] itself: with routine logging on, a verbosity change moves keys exactly when it
     crosses that threshold; on CUDA and HIP the backend's own tag below hashes
-    {!Ir.Utils.with_runtime_debug}, the same threshold under
-    [output_debug_files_in_build_directory]) — together with the settings that only matter once
-    logging reaches the kernel ([prefer_backend_uniformity]'s logging spelling, the stream-log
-    routing); the [limits] record's key projection ({!Ir.Backend_intf.limits_key}, gh-ocannl-1253),
-    which describes the device candidates are generated, rendered and timed against, leaving out the
-    fields only the untimed choosers read; and, inside it, the backend's own
-    {!Ir.Backend_intf.hardware_limits.codegen_tag}; and the [capabilities] record, whose
-    precision-resolution functions are tabulated over every precision and whose mma arm table over
-    every storage triple and emission scope ({!Ir.Backend_intf.codegen_capabilities_fingerprint}),
-    so what a numerics mode RESOLVES to on this backend — including which tensor-unit arm it selects
-    — is identity by derivation rather than by a hand-named component (gh-ocannl-1117,
-    gh-ocannl-1153). Pass the compiling context's [Context.codegen_capabilities]: a required
-    argument, so no key-minting site can default to a resolution codegen does not use.
+    {!Utils.with_runtime_debug}, the same threshold under [output_debug_files_in_build_directory]) —
+    together with the settings that only matter once logging reaches the kernel
+    ([prefer_backend_uniformity]'s logging spelling, the stream-log routing); the [limits] record's
+    key projection ({!Ir.Backend_intf.limits_key}, gh-ocannl-1253), which describes the device
+    candidates are generated, rendered and timed against, leaving out the fields only the untimed
+    choosers read; and, inside it, the backend's own {!Ir.Backend_intf.hardware_limits.codegen_tag};
+    and the [capabilities] record, whose precision-resolution functions are tabulated over every
+    precision and whose mma arm table over every storage triple and emission scope
+    ({!Ir.Backend_intf.codegen_capabilities_fingerprint}), so what a numerics mode RESOLVES to on
+    this backend — including which tensor-unit arm it selects — is identity by derivation rather
+    than by a hand-named component (gh-ocannl-1117, gh-ocannl-1153). Pass the compiling context's
+    [Context.codegen_capabilities]: a required argument, so no key-minting site can default to a
+    resolution codegen does not use.
 
     Beyond the four layers, four regime markers enter the tag only away from the regime the keys
     predating them were minted under, so those keys are unchanged:
@@ -283,7 +283,7 @@ val codegen_tag :
     - [no-model-default-tensorize], on such a backend with [model_default_tensorize] off
       (gh-ocannl-1663).
     - [forced-tile-mma-decline], on any backend while the test-only forced decline
-      ({!Ir.Utils.tile_mma_decline_forced}) holds: every tensorized candidate then renders as its
+      ({!Utils.tile_mma_decline_forced}) holds: every tensorized candidate then renders as its
       scalar fallback (gh-ocannl-1308).
 
     Whether an entry stored before a marker existed still replays is {!entry_version}'s question,
@@ -491,7 +491,7 @@ type regime
     operation to refuse with {!Utils.Settings_changed} before publishing, replaying, or shipping.
 
     Untracked (outside {!settings_guard}'s contract): direct assignments to mutable fields of
-    {!Utils.settings} (including the keyed fields [large_models], [debug_log_from_routines],
+    {!Utils.val-settings} (including the keyed fields [large_models], [debug_log_from_routines],
     [output_debug_files_in_build_directory], [log_level], and [default_prng_variant]),
     {!Utils.set_log_level}, {!Utils.restore_settings}, {!Utils.force_tile_mma_decline},
     [Unix.putenv], mutations to [Search_shaping] / [Execution_neutral] / [Placement_shaping] /
@@ -736,7 +736,7 @@ val lookup_abandonment : dir:string -> key:string option -> abandonment_entry op
 
 (** {2 The placement-decision store}
 
-    The durable record of what {!Train.tune_placements} decided (gh-ocannl-786), beside the schedule
+    The durable record of what [Train.tune_placements] decided (gh-ocannl-786), beside the schedule
     entries in the same directory: same lock, same regime stamp, same atomic commit, and the same
     key components — the decision was made by timing kernels under the numerics, codegen, pool and
     objective regime the schedule entries key on. The key's digest is {!canonicalize_source}'s: the

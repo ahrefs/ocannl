@@ -317,8 +317,8 @@ val variable_ref : string -> variable_ref
 
 type shape_writer
 (** The capability to write shape-inference state held by this module's records: solve a
-    {!variable_ref}, commit a static symbol's role (gh-ocannl-1624). A process has at most one: the
-    first {!claim_shape_writer} returns it and every later one raises. In a program linking the
+    {!type-variable_ref}, commit a static symbol's role (gh-ocannl-1624). A process has at most one:
+    the first {!claim_shape_writer} returns it and every later one raises. In a program linking the
     tensor frontend, [Shape] claims it as it initializes, so the setters taking it are [Shape]'s
     alone -- a write through them could not skip the session's accounting (liveness of a rewound
     reference, the open set, the mutation serial). *)

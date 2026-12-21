@@ -76,12 +76,12 @@
     computes its scores into the tile from [q] and [k] and can remove the score definitions with no
     remaining reader, subject to the observation guard.)
 
-    The pass runs at lowering, ahead of the analyses ({!Rewrites.apply}, from [Assignments.lower],
-    over the raw lowered code), so the traced store and the placements see the rewritten routine and
-    no analysis digest needs the knob: the code itself carries the decision ([Code_borne]). It is
-    idempotent, as the tier's fixpoint requires: its output has no max-reduction nest left to match
-    -- so no normalizer to anchor a backward or a fold on either -- and a hoisted reduction is no
-    longer a single nest. *)
+    The pass runs at lowering, ahead of the analyses ({!Rewrites.val-apply}, from
+    [Assignments.lower], over the raw lowered code), so the traced store and the placements see the
+    rewritten routine and no analysis digest needs the knob: the code itself carries the decision
+    ([Code_borne]). It is idempotent, as the tier's fixpoint requires: its output has no
+    max-reduction nest left to match -- so no normalizer to anchor a backward or a fold on either --
+    and a hoisted reduction is no longer a single nest. *)
 
 val enabled : unit -> bool
 (** Whether the rewrite applies: the programmatic override if one is set, else the config key
@@ -118,8 +118,8 @@ val reassociable_local : Tnode.t -> bool
     reassociate: the license is [online_softmax_backward]'s, an approximate-tier gate and the only
     thing minting it. The test is membership among the nodes the rewrite (or {!dprob_local}) minted,
     not the node's namespace or label, which any client could reproduce. The schedule admits a
-    preamble reduction only into such a local ({!Schedule.preamble_reduction}), and the renderer's
-    lane all-reduce ([C_syntax.try_lane_all_reduce]) renders only such a local. *)
+    preamble reduction only into such a local ({!Schedule.lane_preamble_reduction}), and the
+    renderer's lane all-reduce ([C_syntax.try_lane_all_reduce]) renders only such a local. *)
 
 val dprob_local : like:Tnode.t -> Ops.prec -> Tnode.t
 (** The [dp] scope local the fused backward mints for the pair nests over [like] (virtual; memoized

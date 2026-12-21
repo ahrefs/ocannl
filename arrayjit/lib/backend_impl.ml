@@ -27,18 +27,19 @@ module type No_device_buffer_and_copying = sig
   val get_used_memory : unit -> int
   (** Returns (an upper bound of) the memory used for arrays, in bytes. *)
 
-  (** Raw slab primitives used by {!Make_slab} to back the device-level {!Backend_intf.Slab_alloc}.
-      They allocate / free / zero contiguous backend buffers by byte size; pool-id bookkeeping lives
-      in the shared slab wrapper. *)
+  (** Raw slab primitives used by {!Ir.Backend_impl.Make_slab} to back the device-level
+      {!Ir.Backend_intf.Slab_alloc}. They allocate / free / zero contiguous backend buffers by byte
+      size; pool-id bookkeeping lives in the shared slab wrapper. *)
 
   val alloc_pool_raw : size_in_bytes:int -> buffer_ptr
   val free_pool_raw : (buffer_ptr -> unit) option
   val memset_zero_raw : buffer_ptr -> offset:int -> size_in_bytes:int -> unit
 
   val offset_buffer : buffer_ptr -> bytes:int -> buffer_ptr
-  (** Returns a handle for the slab pointer advanced by [bytes]. Used by {!Make_slab.resolve_pool}
-      to turn a [{ pool_id; offset }] into the concrete pointer for a sub-region of a multi-tenant
-      pool. For [bytes = 0] this must return the base unchanged. *)
+  (** Returns a handle for the slab pointer advanced by [bytes]. Used by
+      {!Ir.Backend_impl.Make_slab.resolve_pool} to turn a [{ pool_id; offset }] into the concrete
+      pointer for a sub-region of a multi-tenant pool. For [bytes = 0] this must return the base
+      unchanged. *)
 
   val buffer_to_buffer : dst:buffer_ptr -> src:buffer_ptr -> size_in_bytes:int -> unit
   val host_to_buffer : Ndarray.t -> dst:buffer_ptr -> unit
@@ -372,7 +373,7 @@ module type Lowered_no_device_backend = sig
   include No_device_buffer_and_copying with type buffer_ptr := buffer_ptr
 end
 
-(** The transfer/sync seam the shared {!Backends} layer consumes. It speaks
+(** The transfer/sync seam the shared {!Context.Backends} layer consumes. It speaks
     {!Backend_intf.buffer_loc} only -- the concrete backend pointer never crosses this boundary;
     each backend resolves [buffer_loc -> base] internally. *)
 module type No_buffer_retrieval_or_syncing = sig
@@ -380,15 +381,15 @@ module type No_buffer_retrieval_or_syncing = sig
   include Backend_device_common
 
   val from_host : dst:context -> dst_loc:Backend_intf.buffer_loc -> Ndarray.t -> unit
-  (** Like {!Backend_intf.Backend.from_host}, but without synchronization and buffer retrieval; the
-      backend resolves [dst_loc] against [dst.device]'s private pool table. Completion contract:
+  (** Like {!Ir.Backend_intf.Backend.from_host}, but without synchronization and buffer retrieval;
+      the backend resolves [dst_loc] against [dst.device]'s private pool table. Completion contract:
       when it returns, [hosted] has been read (copied, or staged by the driver), so the caller may
       overwrite or drop it at once — [Backends.allocate_delta] uploads [Host_inits] without
       awaiting. The device-side write itself may still be pending. *)
 
   val to_host : src:context -> src_loc:Backend_intf.buffer_loc -> Ndarray.t -> unit
-  (** Like {!Backend_intf.Backend.to_host}, but without synchronization events and buffer retrieval;
-      the backend resolves [src_loc] against [src.device]'s private pool table. *)
+  (** Like {!Ir.Backend_intf.Backend.to_host}, but without synchronization events and buffer
+      retrieval; the backend resolves [src_loc] against [src.device]'s private pool table. *)
 
   val device_to_device :
     Tnode.t ->
@@ -398,8 +399,8 @@ module type No_buffer_retrieval_or_syncing = sig
     src_loc:Backend_intf.buffer_loc ->
     src:context ->
     unit
-  (** Like {!Backend_intf.Backend.device_to_device}, but without synchronization events and buffer
-      retrieval; the backend resolves the locations internally. Raises [Invalid_argument] if
+  (** Like {!Ir.Backend_intf.Backend.device_to_device}, but without synchronization events and
+      buffer retrieval; the backend resolves the locations internally. Raises [Invalid_argument] if
       [into_merge_buffer = No] and [dst_loc = None]. *)
 end
 
@@ -412,16 +413,17 @@ module type With_scheduler = sig
 
   val resolve_pool : device -> Backend_intf.buffer_loc -> buffer_ptr
   (** Backend-private [buffer_loc -> base] resolution, used by the backend's own transfer/link
-      implementations. Not part of {!Backend_intf}. *)
+      implementations. Not part of {!Ir.Backend_intf}. *)
 
   val schedule_task : device -> Task.t -> unit
 
   val bounded_await : (device -> seconds:float -> bool) option
-  (** gh-ocannl-2134: the backend's own body for {!Backend_intf.Backend.await_within}, without the
-      device mark the shared layer adds. [None] (the {!Device} default) takes the shared body: poll
-      [is_idle], then [await]. A backend whose [is_idle] cannot see a reported failure (Metal: a
-      failed buffer never signals) or a dead runner supplies its own, which answers [true] only
-      having done everything its [await] does (raising a failure, draining routine logs). *)
+  (** gh-ocannl-2134: the backend's own body for {!Ir.Backend_intf.Backend.await_within}, without
+      the device mark the shared layer adds. [None] (the {!Ir.Backend_impl.Device} default) takes
+      the shared body: poll [is_idle], then [await]. A backend whose [is_idle] cannot see a reported
+      failure (Metal: a failed buffer never signals) or a dead runner supplies its own, which
+      answers [true] only having done everything its [await] does (raising a failure, draining
+      routine logs). *)
 end
 
 (** Lowered-level backend interface: implementation-facing API for device-based (GPU, or CPU after
@@ -432,16 +434,17 @@ module type Lowered_backend = sig
   val complete_timing_identity :
     device -> Backend_intf.timing_identity -> Backend_intf.timing_identity
   (** gh-ocannl-1026: adds the toolchain observations that need no driver query -- a compiler probe,
-      file contents -- to what {!Backend_device_common.timing_identity} answered for [device]. The
-      device-init deadline bounds driver queries, so [Backends] calls this outside it, right after
-      the guarded [timing_identity]. Identity by default. *)
+      file contents -- to what {!Ir.Backend_intf.Backend_device_common.timing_identity} answered for
+      [device]. The device-init deadline bounds driver queries, so [Backends] calls this outside it,
+      right after the guarded [timing_identity]. Identity by default. *)
 
   val bounded_await : (device -> seconds:float -> bool) option
-  (** gh-ocannl-2134: the backend's own body for {!Backend_intf.Backend.await_within}, without the
-      device mark the shared layer adds. [None] (the {!Device} default) takes the shared body: poll
-      [is_idle], then [await]. A backend whose [is_idle] cannot see a reported failure (Metal: a
-      failed buffer never signals) or a dead runner supplies its own, which answers [true] only
-      having done everything its [await] does (raising a failure, draining routine logs). *)
+  (** gh-ocannl-2134: the backend's own body for {!Ir.Backend_intf.Backend.await_within}, without
+      the device mark the shared layer adds. [None] (the {!Ir.Backend_impl.Device} default) takes
+      the shared body: poll [is_idle], then [await]. A backend whose [is_idle] cannot see a reported
+      failure (Metal: a failed buffer never signals) or a dead runner supplies its own, which
+      answers [true] only having done everything its [await] does (raising a failure, draining
+      routine logs). *)
 
   include
     No_buffer_retrieval_or_syncing
@@ -463,8 +466,8 @@ module type Lowered_backend = sig
 
   val link : context -> code -> ctx_buffers -> Indexing.lowered_bindings * Task.t
   (** [context] is the prior context, while [ctx_buffers] are the locations of the resulting
-      context. The results correspond to the fields {!field:Backend_intf.bindings} and
-      {!field:Backend_intf.schedule} of {!Backend_intf.routine}. *)
+      context. The results correspond to the fields {!Ir.Backend_intf.routine.bindings} and
+      {!Ir.Backend_intf.routine.schedule} of {!Ir.Backend_intf.routine}. *)
 
   val link_batch : context -> code_batch -> ctx_buffers -> Indexing.lowered_bindings * Task.t array
   (** [context] is the prior context, while [ctx_buffers] are the locations of the resulting context

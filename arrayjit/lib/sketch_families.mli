@@ -8,7 +8,7 @@
 (** {2 Recognizing sites and describing candidates} *)
 
 (** Which pair of a matmul site the coalesced tuner branch ({!coalesced_seed_params}) merges into
-    one loop with {!Ir.Schedule.constructor-Coalesce}. One pair per site and layout. *)
+    one loop with {!Ir.Schedule.optop.Coalesce}. One pair per site and layout. *)
 type coalesce_layout =
   | Coalesce_columns
       (** gh-ocannl-1165: the innermost interior batch loop into the column role —
@@ -363,7 +363,7 @@ val matmul_launch_geometry : matmul_site -> sketch_params -> Ir.Schedule.launch_
     device would refuse. {!Ir.Schedule.unknown_launch_geometry} for parameters that name no block
     geometry (every CPU pipeline: the C backends render annotated loops serially). Exposed for
     tests, which cross-check the prediction against an applied schedule's
-    {!Ir.Low_level.launch_dims} — a prediction that drifted from what the builders emit would
+    {!Ir.Low_level.val-launch_dims} — a prediction that drifted from what the builders emit would
     withhold legal candidates. *)
 
 val conv_launch_geometry : conv_site -> sketch_params -> Ir.Schedule.launch_geometry
@@ -373,7 +373,7 @@ val conv_launch_geometry : conv_site -> sketch_params -> Ir.Schedule.launch_geom
     {!Ir.Schedule.launch_geometry_excess} before compiling a candidate. The prediction is a lower
     bound on the applied schedule's geometry; tests derive a real conv site through
     {!Ir.Schedule.fission_scheduled} and cross-check every GPU seed against
-    {!Ir.Low_level.launch_dims}. {!Ir.Schedule.unknown_launch_geometry} for CPU parameters. *)
+    {!Ir.Low_level.val-launch_dims}. {!Ir.Schedule.unknown_launch_geometry} for CPU parameters. *)
 
 val mma_format_triples :
   a_prec:Ir.Ops.prec ->
@@ -734,7 +734,7 @@ val seeding_census_lines : where:string -> seeding_census -> string list
     count and the leaves' distinct geometries, gh-ocannl-1459), and the lowering's conv nests.
     Before the coalesced lines, one line per distinct pad reason among the seeds, with its seed
     count: the roles {!seeding_seed_pads} names (gh-ocannl-1736). On the same prefix,
-    [autotune_log_seeding] also reports [gate] and [plan] when {!Autotune.seeded_plan} derives a
+    [autotune_log_seeding] also reports [gate] and [plan] when {!Autotune.val-seeded_plan} derives a
     plan or retains the configured preset, and [preset-digest] when {!Autotune.tune} resolves the
     configured preset's timing identity (gh-ocannl-2335). *)
 
@@ -794,8 +794,8 @@ val coalesced_seed_params :
     every pipeline it seeds stages first, so it admits the scalar and the STAGED tensorized leaves
     and both their [Fuse_epilogue] twins (gh-ocannl-1459; its mma menu has no unstaged geometry,
     whose in-place flattened reads [Tensorize] declines). Empty off GPU and where no prefix applies.
-    Its winners persist as ordinary saved schedules whose leading
-    {!Ir.Schedule.constructor-Coalesce} ops name their loops structurally. *)
+    Its winners persist as ordinary saved schedules whose leading {!Ir.Schedule.optop.Coalesce} ops
+    name their loops structurally. *)
 
 val geometry_lattice_witness : string
 (** The exclusion witness marking the tile-size lattice branches beyond the curated geometry menus
@@ -996,10 +996,10 @@ val coalesce_reduction_pair :
   outer:Ir.Indexing.symbol ->
   inner:Ir.Indexing.symbol ->
   (Ir.Indexing.symbol * Ir.Low_level.optimized) option
-(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.constructor-Coalesce},
-    as the merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None]
-    where the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does
-    not read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
+(** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.optop.Coalesce}, as the
+    merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None] where
+    the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does not
+    read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
     records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
     same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
     sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout

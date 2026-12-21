@@ -242,21 +242,22 @@ val parse_config_lines : source:String.t -> String.t List.t -> (String.t * Strin
 
 val eager_config_keys : (String.t, String.comparator_witness) Set.t
 (** Startup configuration keys resolved during [Utils] initialization (bootstrap keys, [profile],
-    {!settings} inputs and other eager reads), which {!state_config} refuses to state in process. *)
+    {!val-settings} inputs and other eager reads), which {!state_config} refuses to state in
+    process. *)
 
 val state_config : key:String.t -> data:String.t -> unit
 (** [state_config ~key ~data] states [key] for this process above every source a run is given -- the
     commandline, the environment, the config file and any profile -- so a test that states the
     configuration it tests is not outranked by an ambient [OCANNL_<KEY>] (gh-ocannl-2354). Raises
     [Invalid_argument] naming the key when a commandline argument sets [key] to a different value,
-    for the bootstrap keys, [profile], the keys initializing {!settings}, and keys read only during
-    [Utils] initialization, including stderr detachment, debug-runtime settings, startup cleanup
-    flags and the device-init deadline. It also refuses unregistered keys and spellings other than
-    lowercase letters, digits and underscores without the [ocannl_] prefix. Supply initialization
-    keys on the command line, in the environment, or in the config file where supported. To change a
-    field of {!settings} in process, assign it directly. Since gh-ocannl-2395, a statement of a
-    snapshot input is refused before {!restore_settings} can read it. State a key read by a lazy
-    before its first force. *)
+    for the bootstrap keys, [profile], the keys initializing {!val-settings}, and keys read only
+    during [Utils] initialization, including stderr detachment, debug-runtime settings, startup
+    cleanup flags and the device-init deadline. It also refuses unregistered keys and spellings
+    other than lowercase letters, digits and underscores without the [ocannl_] prefix. Supply
+    initialization keys on the command line, in the environment, or in the config file where
+    supported. To change a field of {!val-settings} in process, assign it directly. Since
+    gh-ocannl-2395, a statement of a snapshot input is refused before {!restore_settings} can read
+    it. State a key read by a lazy before its first force. *)
 
 val unstate_config : String.t -> unit
 (** Withdraws [key]'s in-process statement, if any; the other sources answer for it again. *)
@@ -273,7 +274,7 @@ val with_stated_config : (String.t * String.t) List.t -> (unit -> 'a) -> 'a
 
 val key_affects_regime : String.t -> bool
 (** Whether a configuration key's {!config_key_classification} class reaches the compilation/cache
-    identity ({!Code_borne} or {!Keyed _}). Exhaustive over {!config_key_class}: [Aggregate],
+    identity ({!Code_borne} or {!Keyed}). Exhaustive over {!config_key_class}: [Aggregate],
     [Search_shaping], [Placement_shaping], [Untimed_model], [Execution_neutral], and unregistered
     keys return [false]. *)
 
@@ -283,8 +284,8 @@ val settings_generation : unit -> Int.t
     {!with_stated_config} restoration whenever the stored binding of a {!key_affects_regime} key
     changes, plus {!Ir.Numerics.set_policy} via {!with_settings_mutation} (gh-ocannl-2919).
 
-    Untracked (outside this counter's contract): direct assignments to mutable fields of {!settings}
-    — including the keyed fields [large_models], [debug_log_from_routines],
+    Untracked (outside this counter's contract): direct assignments to mutable fields of
+    {!val-settings} — including the keyed fields [large_models], [debug_log_from_routines],
     [output_debug_files_in_build_directory], [log_level], and [default_prng_variant] — as well as
     {!set_log_level}, {!restore_settings}, {!force_tile_mma_decline}, and [Unix.putenv]. *)
 
@@ -526,9 +527,9 @@ val routine_log_level_notice : string
     too low to enable it. *)
 
 val restore_settings : unit -> unit
-(** Reapplies the startup log level and rereads the other {!settings} inputs from the command line,
-    environment, config file and profiles. These keys cannot carry in-process statements because
-    {!state_config} refuses them. *)
+(** Reapplies the startup log level and rereads the other {!val-settings} inputs from the command
+    line, environment, config file and profiles. These keys cannot carry in-process statements
+    because {!state_config} refuses them. *)
 
 val with_runtime_debug : unit -> bool
 (** Whether compilation keeps debug information: debug files on and [log_level > 1]. *)

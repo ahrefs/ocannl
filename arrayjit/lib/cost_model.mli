@@ -195,8 +195,8 @@ val roofline_seconds :
     - Two tiers (the wave decision of 2026-10-18 on the measured HIP boxes, where cache-served
       re-reads ran at 1.5–2.8 TB/s against 235–261 GB/s from DRAM). Past capacity — the working set,
       per-block bytes times the blocks resident at once ([max_resident_threads] over the kernel's
-      launch block, {!Low_level.launch_dims}, at most the blocks; all blocks when no residency is
-      given), the largest over the kernel's launch nests, exceeding [cache_capacity_bytes] — the
+      launch block, {!Low_level.val-launch_dims}, at most the blocks; all blocks when no residency
+      is given), the largest over the kernel's launch nests, exceeding [cache_capacity_bytes] — the
       requested bytes are charged at the DRAM rate (below). Within it (or with no capacity), they
       are charged at [cache_bandwidth] beside the distinct bytes at the DRAM rate, whichever leg is
       longer; with no cache bandwidth either, the memory leg is the distinct bytes at the DRAM rate
@@ -253,7 +253,7 @@ val roofline_seconds :
       above ties (same work, launch and footprints). A fitted relative term: alignment is assumed,
       L1 serves a sector across the block's lane groups and a lane's innermost run; other L1/L2
       reuse of an over-fetched sector is in the fitted rate; bank conflicts are not modeled. No
-      rate, or no excess: the leg is exactly as before. And the kernel's {!occupancy}, given a
+      rate, or no excess: the leg is exactly as before. And the kernel's {!val-occupancy}, given a
       workgroup capacity per multiprocessor: the compute leg over the fraction of a multiprocessor's
       thread slots its resident blocks fill -- what orders a deep-K staged tile (16-64 KiB of
       workgroup memory per block) against its shallow twin on HIP's RDNA parts, measured. Registers
@@ -359,8 +359,8 @@ type fill_model = { fm_multiprocessors : int; fm_fill_threads : int; fm_chains :
     the accumulation chains a thread needs to carry to count as a whole thread: the cap [L] of the
     per-thread ILP credit, 1 for the thread-only fill. The launch tail and the lane group are not
     part of it (gh-ocannl-2796): {!context_fill} takes them as arguments, and the ranking score
-    derives the tail from {!field-preset_rates.copy_rate} and reads the lane group from
-    {!field-rates.lane_width}. *)
+    derives the tail from {!preset_rates.copy_rate} and reads the lane group from
+    {!rates.lane_width}. *)
 
 val context_fill :
   ?chains:int -> ?tail:bool -> ?lane_width:int -> fill_model -> blocks:int -> threads:int -> float
@@ -396,7 +396,7 @@ val launch_fill : ?tail:bool -> ?lane_width:int -> fill_model -> launch_context 
 type context_count = { cx_blocks : int; cx_threads : int; cx_count : float } [@@deriving sexp_of]
 (** A count in one parallel context of a kernel: the enclosing [Grid] extents multiply to
     [cx_blocks] and [Workgroup] extents to [cx_threads], and [cx_count] counts over all executions
-    in that context. Each {!operand_census} field says what it counts. *)
+    in that context. Each {!type-operand_census} field says what it counts. *)
 
 val filled : ?fill_model:fill_model -> ?tail:bool -> ?lane_width:int -> context_count list -> float
 (** The counts as the compute leg divides them by their rate: each context's over its
@@ -477,10 +477,10 @@ type operand_census = {
       (** With [barriers:true] (default false), explicit {!Low_level.t.Workgroup_barrier} arrivals
           per parallel context in first-barrier order (gh-ocannl-2516). Skips dead loops
           ([to_ < from_]). Compiler-inserted collective barriers are outside this census. Here
-          [cx_threads] is the launch block's thread count ({!Low_level.launch_dims}) and [cx_count]
-          is [cx_blocks * serial_trips * cx_threads]: thread-barrier arrivals across the kernel,
-          invariant to 2D/3D workgroup decomposition and to whether a barrier sits inside or beside
-          [Workgroup] loops. *)
+          [cx_threads] is the launch block's thread count ({!Low_level.val-launch_dims}) and
+          [cx_count] is [cx_blocks * serial_trips * cx_threads]: thread-barrier arrivals across the
+          kernel, invariant to 2D/3D workgroup decomposition and to whether a barrier sits inside or
+          beside [Workgroup] loops. *)
 }
 
 val operand_census :
@@ -490,8 +490,8 @@ val operand_census :
   is_staged:(Tnode.t -> bool) ->
   Low_level.t ->
   operand_census
-(** One traversal collecting all five operand/barrier census lists (see {!operand_census}'s fields
-    for each list's contract). All five lists are empty in a kernel containing a [Tile_mma]
+(** One traversal collecting all five operand/barrier census lists (see {!type-operand_census}'s
+    fields for each list's contract). All five lists are empty in a kernel containing a [Tile_mma]
     statement ([mma_rate] already prices tensorized staging and barriers). *)
 
 val calibration_register_tile : int * int
@@ -508,17 +508,17 @@ val excess_shared_loads : launch_context list -> context_count list -> context_c
     operations of the {!launch_contexts} of its launch shape; a context at or below it is dropped.
 *)
 
-(** The workgroup-capacity reading {!field-preset_rates.wg_capacity} states, already resolved
-    (gh-ocannl-2724): what occupancy the score gathers ({!field-counts.occupancy}), read by the
-    caller that gathers it, not by {!ranking_legs_of}. *)
+(** The workgroup-capacity reading {!preset_rates.wg_capacity} states, already resolved
+    (gh-ocannl-2724): what occupancy the score gathers ({!counts.occupancy}), read by the caller
+    that gathers it, not by {!ranking_legs_of}. *)
 type occupancy_policy =
   | Auto
       (** No capacity table (CUDA publishes none): where the limits publish a workgroup residency
           and the rates a fill model, the occupancy falls back to the residency saturation the
           kernel's shared memory and grid allow (gh-ocannl-2516). *)
   | Capacity of int
-      (** Workgroup-shared bytes per multiprocessor: table {!occupancy} where the device's resident
-          threads resolve, and as [Auto] where they do not. *)
+      (** Workgroup-shared bytes per multiprocessor: table {!val-occupancy} where the device's
+          resident threads resolve, and as [Auto] where they do not. *)
   | Disabled
       (** No occupancy factor, the residency fallback included
           ([model_workgroup_bytes_per_multiprocessor=none]). *)
@@ -547,8 +547,8 @@ type preset_rates = {
       *)
   wg_capacity : occupancy_policy;  (** The occupancy the score gathers. *)
   copy_rate : float option;
-      (** Operand delivery rate in bytes/s pricing {!field-counts.staged_copies} and
-          {!field-counts.direct_loads} ([None]: no delivery term, gh-ocannl-1821/2279). *)
+      (** Operand delivery rate in bytes/s pricing {!counts.staged_copies} and
+          {!counts.direct_loads} ([None]: no delivery term, gh-ocannl-1821/2279). *)
 }
 [@@deriving sexp_of]
 (** The readings the [auto] seeding gate prices a sketch against its preset with
@@ -557,22 +557,22 @@ type preset_rates = {
 type rates = {
   preset : preset_rates;
   idle_rate : float option;
-      (** Partition-guarded workgroup idle rate in bytes/s pricing {!field-counts.idle_copies}
-          ([None]: no idle term, gh-ocannl-2280). *)
+      (** Partition-guarded workgroup idle rate in bytes/s pricing {!counts.idle_copies} ([None]: no
+          idle term, gh-ocannl-2280). *)
   shared_rate : float option;
-      (** Excess shared-load rate in loads/s pricing {!field-counts.shared_loads} ([None]: no
-          shared-load term, gh-ocannl-2262). *)
+      (** Excess shared-load rate in loads/s pricing {!counts.shared_loads} ([None]: no shared-load
+          term, gh-ocannl-2262). *)
   sync_rate : float option;
-      (** Explicit workgroup-barrier rate in thread-barriers/s pricing {!field-counts.barriers}
-          ([None]: no barrier term, gh-ocannl-2516). *)
+      (** Explicit workgroup-barrier rate in thread-barriers/s pricing {!counts.barriers} ([None]:
+          no barrier term, gh-ocannl-2516). *)
   lane_width : int;
-      (** The lane group a block's threads issue in under {!field-preset_rates.fill}
-          ({!context_fill}'s [lane_width]; 1: the thread-only fill, gh-ocannl-2262). Not a preset
-          reading (gh-ocannl-2796): the [auto] seeding gate compares against its preset at 1. *)
+      (** The lane group a block's threads issue in under {!preset_rates.fill} ({!context_fill}'s
+          [lane_width]; 1: the thread-only fill, gh-ocannl-2262). Not a preset reading
+          (gh-ocannl-2796): the [auto] seeding gate compares against its preset at 1. *)
 }
 [@@deriving sexp_of]
 (** The device's untimed ranking readings (section contract): the {!preset_rates} and the four that
-    only order candidates. Field names match {!Backend_intf.untimed_limits} except [capacity]
+    only order candidates. Field names match {!Backend_intf.type-untimed_limits} except [capacity]
     ([cache_capacity]) and [wg_capacity] ([workgroup_capacity]), which keep the [Autotune.seed_gate]
     tag spelling, so none collide with {!Backend_intf.hardware_limits}'s [Untimed] labels. Envelope
     ceilings ([peak_flops], [peak_memory_bandwidth]) travel separately as optional arguments to
@@ -584,11 +584,11 @@ val no_rates : rates
     (no fill model, so no occupancy either). *)
 
 val ranking_filled : rates -> context_count list -> float
-(** {!filled} as {!ranking_legs_of} divides the counts by their rates: under
-    {!field-preset_rates.fill}, in the lane group {!field-rates.lane_width}, and quantized by the
-    launch tail ({!context_fill}'s [tail]) exactly where {!field-preset_rates.copy_rate} prices
-    delivery (is positive) -- the two are one calibration (gh-ocannl-1821), so the tail is derived
-    from the rate, never set beside it (gh-ocannl-2796). *)
+(** {!filled} as {!ranking_legs_of} divides the counts by their rates: under {!preset_rates.fill},
+    in the lane group {!rates.lane_width}, and quantized by the launch tail ({!context_fill}'s
+    [tail]) exactly where {!preset_rates.copy_rate} prices delivery (is positive) -- the two are one
+    calibration (gh-ocannl-1821), so the tail is derived from the rate, never set beside it
+    (gh-ocannl-2796). *)
 
 val ranking_launch_fill : rates -> launch_context list -> float
 (** {!launch_fill} under [rates] as {!ranking_filled} reads them; 1 without a fill model. *)
@@ -604,24 +604,24 @@ type counts = {
       (** Per-block read charge and working set ({!priced_reuse}; [None]: distinct-cell roofline).
       *)
   contexts : launch_context list;
-      (** Op-carrying parallel contexts ({!launch_contexts}); read only when
-          {!field-preset_rates.fill} is [Some _]. *)
+      (** Op-carrying parallel contexts ({!launch_contexts}); read only when {!preset_rates.fill} is
+          [Some _]. *)
   mma_flops : int;
       (** Accepted [Tile_mma] operations ({!accepted_tile_mma_flops}), capped at [summary.flops]. *)
   device_gathers : int;
       (** Accepted [Tile_mma] per-lane device gathers ({!device_operand_gathers}). *)
   transactions : transactions;  (** Excess memory transactions ({!memory_transactions}). *)
   staged_copies : context_count list;
-      (** Operand staging copies ({!operand_census}'s [oc_staged]). *)
+      (** Operand staging copies ({!type-operand_census}'s [oc_staged]). *)
   idle_copies : context_count list;
-      (** Partition-guarded workgroup idle bytes ({!operand_census}'s [oc_idle]). *)
+      (** Partition-guarded workgroup idle bytes ({!type-operand_census}'s [oc_idle]). *)
   direct_loads : context_count list;
-      (** Direct global operand reads ({!operand_census}'s [oc_direct]). *)
+      (** Direct global operand reads ({!type-operand_census}'s [oc_direct]). *)
   shared_loads : context_count list;  (** Excess shared loads ({!excess_shared_loads}). *)
   barriers : context_count list;
-      (** Explicit workgroup barriers ({!operand_census}'s [oc_barriers]). *)
+      (** Explicit workgroup barriers ({!type-operand_census}'s [oc_barriers]). *)
   occupancy : float option;
-      (** Kernel {!occupancy}: below 1, the compute leg is divided by it; [None] or [>= 1],
+      (** Kernel {!val-occupancy}: below 1, the compute leg is divided by it; [None] or [>= 1],
           unchanged. *)
 }
 [@@deriving sexp_of]
@@ -640,13 +640,13 @@ val ranking_legs_of : ?peak_flops:float -> ?peak_memory_bandwidth:float -> rates
     unchanged. *)
 
 val ranking_seconds_of : legs -> float option
-(** The ranking score of one kernel: the larger of {!field-legs.compute} and {!field-legs.memory} in
-    seconds, or [None] when neither ceiling was given (section contract). *)
+(** The ranking score of one kernel: the larger of {!legs.compute} and {!legs.memory} in seconds, or
+    [None] when neither ceiling was given (section contract). *)
 
 val ranking_mma_terms : rates -> counts -> float * float
 (** The accepted tile-MMA work and the device gathers as {!ranking_legs_of} divides them by their
-    rates (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under
-    {!field-preset_rates.fill}, as counted without one. For reports and for fitting the two rates
+    rates (gh-ocannl-1495): each over its [Tile_mma] contexts' fill under {!preset_rates.fill}, as
+    counted without one. For reports and for fitting the two rates
     ([benchmarks/gh1442_agreement.py --fit-mma]). *)
 
 (** {2 Tile-MMA operand loads (gh-ocannl-1254)}
@@ -784,7 +784,7 @@ type recompute = {
   rc_bytes_approx : bool;
       (** The byte count is an upper bound ({!analyze}'s per-node footprint flags): notably a read
           under a guard's arm, of which one executes per read. Exactness is per leg, as in
-          {!summary}. *)
+          {!type-summary}. *)
   rc_opaque : bool;  (** Opaque code: the counts may under-estimate. *)
 }
 [@@deriving sexp_of]
@@ -902,7 +902,7 @@ module Calibration : sig
 
   val is_admitted : row -> bool
   (** [true] iff [r.admission] is [Admitted] and [r.measured_ms] is [Some _]. Refused rows carry
-      per-candidate refusal attribution in the TSV and are excluded from {!fit}. *)
+      per-candidate refusal attribution in the TSV and are excluded from {!val-fit}. *)
 
   val to_line : row -> string
   (** Tab-separated (14 columns), no trailing newline. [of_line (to_line r)] recovers [r] up to
@@ -929,7 +929,7 @@ module Calibration : sig
       unknown (a legacy row). *)
 
   val row_name : row -> string
-  (** {!qualified} of the row's own fields — the naming used by the {!fit} witnesses. *)
+  (** {!qualified} of the row's own fields — the naming used by the {!val-fit} witnesses. *)
 
   type fit = {
     fit_backend : string;
@@ -942,7 +942,7 @@ module Calibration : sig
             Exactness is per leg, so a row with an exact op count but a multi-read (approximate)
             footprint still feeds the compute leg. *)
     fit_bytes_approx : int;
-    fit_multi_kernel : int;  (** Among [fit_rows]; see {!fit} for the aggregate caveat. *)
+    fit_multi_kernel : int;  (** Among [fit_rows]; see {!val-fit} for the aggregate caveat. *)
     fit_violations : int;
         (** Fully-exact rows whose recorded [model_ms] exceeds [measured_ms]: the envelope in force
             when they were recorded understated this machine's peaks. Rows with an approximate leg
@@ -950,8 +950,8 @@ module Calibration : sig
             runtime warning's gating. *)
     fit_fission_slack : (float * string) option;
         (** The uniform factor (> 1) applied to both legs so the aggregate sufficient condition
-            holds on every multi-kernel row (see {!fit}), and the row forcing it; [None] when the
-            per-leg maxima already suffice (or a leg is absent). *)
+            holds on every multi-kernel row (see {!val-fit}), and the row forcing it; [None] when
+            the per-leg maxima already suffice (or a leg is absent). *)
     fit_peak_flops : (float * string) option;
         (** The fitted constant (fission slack included) and the binding row's
             [routine/label (digest)] ({!row_name}); [None] when no scoreable row has a positive

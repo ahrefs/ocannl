@@ -25,8 +25,8 @@ type ranking_rates = {
   sync_rate : float option;
 }
 [@@deriving sexp_of, equal]
-(** The device-class and RDNA-wave32 ranking-rate fields {!Hip_backend} populates on
-    {!Backend_intf.hardware_limits}, named after {!Backend_intf.untimed_limits}. *)
+(** The device-class and RDNA-wave32 ranking-rate fields [Hip_backend] populates on
+    {!Backend_intf.hardware_limits}, named after {!Backend_intf.type-untimed_limits}. *)
 
 val ranking_rates : wave:int -> device_summary array -> ranking_rates
 (** Advisory cost-model ranking rates for a HIP host's device set at wavefront width [wave]. Pure

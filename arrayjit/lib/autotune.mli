@@ -2,8 +2,8 @@ open Base
 (** {1 Empirical schedule search (autotuning)}
 
     tinygrad-style beam search over {!Ir.Schedule} transforms, timed on the real device
-    (docs/design/schedule-ir-optops.md; the search-harness half of the OptOps port). {!tune} is a
-    drop-in replacement for {!Context.compile}: it compiles candidate schedules through the
+    (docs/design/schedule-ir-optops.md; the search-harness half of the OptOps port). {!Make.tune} is
+    a drop-in replacement for {!Context.compile}: it compiles candidate schedules through the
     [?lowered_transform] seam, times each on the context's device, and returns the routine of the
     fastest one. Every candidate (and the winner replay) derives from a hermetic copy of the {e one}
     base lowering captured at the start — each candidate compile's own fresh lowering is ignored,
@@ -51,19 +51,20 @@ open Base
       untuned default pipeline exactly — so the winner is never worse than not tuning, even on
       launch-overhead-bound workloads where every aggressive preset loses to it; its measured time
       is surfaced as the report's [default_ms] reference (gh-ocannl-552). On CUDA and HIP, where the
-      recipes' untuned compile ships the seeded plan ({!seeded_default}) rather than that pipeline,
-      the plan is seeded too, as the very FIRST candidate ({!seeded_plan}, gh-ocannl-1388; its time
-      is [seeded_ms]): a search that stops after its first timing, or whose every later window is
-      refused, crowns the step that ships untuned; a refused window of the plan's own is retried
-      once after the seed pass. Under config [model_default_schedule=true] (the [performance] and
-      [approximate] profiles) the recipes' untuned compile is {!model_default}'s pick instead, which
-      no candidate reproduces (its placement pre-search changes the program), so there the floor is
-      the seeded plan, not the step that ships untuned, until gh-ocannl-1253 starts the model's pick
-      from this plan. Each preset is additionally seeded in a {e privatized} variant
-      ({!privatize_extension}): per segment, every materialized read-modify-write accumulator is
-      contracted into a per-thread register tile ({!Ir.Schedule.optop.Privatize}) over its serial
-      reduction loop where the op's preconditions permit — a routine-local accumulator beats a
-      device-memory RMW, and on Metal it sidesteps the volatile scalar-RMW workaround.
+      recipes' untuned compile ships the seeded plan ({!Make.seeded_default}) rather than that
+      pipeline, the plan is seeded too, as the very FIRST candidate ({!val-seeded_plan},
+      gh-ocannl-1388; its time is [seeded_ms]): a search that stops after its first timing, or whose
+      every later window is refused, crowns the step that ships untuned; a refused window of the
+      plan's own is retried once after the seed pass. Under config [model_default_schedule=true]
+      (the [performance] and [approximate] profiles) the recipes' untuned compile is
+      {!Make.model_default}'s pick instead, which no candidate reproduces (its placement pre-search
+      changes the program), so there the floor is the seeded plan, not the step that ships untuned,
+      until gh-ocannl-1253 starts the model's pick from this plan. Each preset is additionally
+      seeded in a {e privatized} variant ({!privatize_extension}): per segment, every materialized
+      read-modify-write accumulator is contracted into a per-thread register tile
+      ({!Ir.Schedule.optop.Privatize}) over its serial reduction loop where the op's preconditions
+      permit — a routine-local accumulator beats a device-memory RMW, and on Metal it sidesteps the
+      volatile scalar-RMW workaround.
     - {b Matmul sketches}: when a matmul micro-kernel is detected, parameterized instantiations of
       the composed pipelines pinned by the schedule tests — register blocktiling (Split + Swap +
       shared Stage + Privatize + materializing Unroll) on GPU backends, operand packing (non-shared
@@ -107,7 +108,7 @@ open Base
       ({!split_reduce_sites} — an rmw accumulation, or the gh-466 [Set_dynamic] scatter, whose
       target has little output parallelism while a long serial reduction loop feeds it: bias and
       weight gradients of convolutions, softmax denominators, skinny split-K GEMMs), the
-      deterministic two-pass split reduction ({!Ir.Schedule.constructor-Split_reduce}) with a few
+      deterministic two-pass split reduction ({!Ir.Schedule.optop.Split_reduce}) with a few
       [num_blocks] values as the tunable. The prelude applies {e whole-routine before fission}: the
       per-block partials edge it mints is exactly the materialized cross-nest edge kernel fission
       cuts at, so the two passes compile as separate kernels with the event chain supplying the
@@ -143,7 +144,7 @@ open Base
     - Timing uses wall clock around a device sync, so it includes queue overhead; times are
       min-of-N, where fast routines get extra runs beyond [repeats] until ~25 ms of accumulated
       per-launch samples — not queued-batch wall. Queued timing can consequently spend hundreds of
-      milliseconds on its timed batches and calibration; {!time_routine} documents the exact
+      milliseconds on its timed batches and calibration; {!Make.time_routine} documents the exact
       dispatch bounds. On sub-millisecond kernels a min-of-3 is launch-jitter roulette and can crown
       the wrong candidate. Static indices are bound to the midpoint of their declared ranges during
       timing and restored afterwards.
@@ -151,7 +152,7 @@ open Base
     Implementation note: the {e structured} half of the candidate space — matmul/conv site
     detection, the composed schedule pipelines those sites parameterize, and the refinement trees
     whose leaves are the seed lists — lives in [sketch_families.ml] and its interface
-    ({!Sketch_families}) is included directly below (gh-ocannl-580): {!sketch_params},
+    ([Sketch_families]) is included directly below (gh-ocannl-580): {!sketch_params},
     {!detect_conv}, {!matmul_sketch_tree}, {!sketch_schedule}, {!sketch_path_traffic_floor}, and
     {!sketch_seed_params} all originate there. *)
 
@@ -201,11 +202,11 @@ val segment_preset :
   Ir.Schedule.schedule
 (** The default preset a segment gets in the tuner's fission pipelines (gh-ocannl-1483):
     {!Ir.Schedule.default_gpu} on a GPU backend, {!Ir.Schedule.default_cpu} on a CPU one, nothing
-    otherwise. [`Search] is the search's aggressive [min_parallel:1] thresholds — what {!tune}'s
-    candidates, their per-segment seeding, and the threshold of {!model_default}'s per-segment
-    substitution use (gh-ocannl-1512); [`Config] the configured ones — with no [block_size] the
-    untuned default pipeline's own presets, and what that substitution ships on the segments it
-    leaves unsketched. *)
+    otherwise. [`Search] is the search's aggressive [min_parallel:1] thresholds — what
+    {!Make.tune}'s candidates, their per-segment seeding, and the threshold of
+    {!Make.model_default}'s per-segment substitution use (gh-ocannl-1512); [`Config] the configured
+    ones — with no [block_size] the untuned default pipeline's own presets, and what that
+    substitution ships on the segments it leaves unsketched. *)
 
 val tuner_fission :
   ?arity_cuts:bool ->
@@ -248,16 +249,16 @@ val sketch_segmentation :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
-(** The segmentation the per-segment sketch candidates are enumerated ({!tune}, [arity_cuts] for its
-    finer pass), modeled ({!model_default}) and explained ({!model_explain}) under, all at [`Search]
-    presets (gh-ocannl-1483, gh-ocannl-1512): the configured thresholds leave a below-threshold nest
-    unannotated, and fission coalesces adjacent unannotated segments back into one kernel, so at
-    [`Config] a small routine's sites are never cut apart. {!tuner_fission} with the zero fold
-    ([fold_zeros], gh-ocannl-1175) and {!segment_preset}'s presets, derived on a hermetic copy of
-    the argument, so its placements are left as they were. The tuples' segments carry the copy's
-    placements, promotions included. A test that needs the tuner's per-segment view derives it here
-    rather than restating these settings. Returns [Error refusal] as
-    {!Ir.Schedule.fission_segmented} does. *)
+(** The segmentation the per-segment sketch candidates are enumerated ({!Make.tune}, [arity_cuts]
+    for its finer pass), modeled ({!Make.model_default}) and explained ({!Make.model_explain})
+    under, all at [`Search] presets (gh-ocannl-1483, gh-ocannl-1512): the configured thresholds
+    leave a below-threshold nest unannotated, and fission coalesces adjacent unannotated segments
+    back into one kernel, so at [`Config] a small routine's sites are never cut apart.
+    {!tuner_fission} with the zero fold ([fold_zeros], gh-ocannl-1175) and {!segment_preset}'s
+    presets, derived on a hermetic copy of the argument, so its placements are left as they were.
+    The tuples' segments carry the copy's placements, promotions included. A test that needs the
+    tuner's per-segment view derives it here rather than restating these settings. Returns
+    [Error refusal] as {!Ir.Schedule.fission_segmented} does. *)
 
 val search_seeding :
   ?census:(where:string -> Ir.Low_level.optimized -> unit) ->
@@ -269,12 +270,13 @@ val search_seeding :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   search_seeding
-(** The seeds {!tune} proposes for a base lowering before its model pre-filter (gh-ocannl-1490):
-    {!sketch_seed_params} then {!coalesced_seed_params}, on the whole routine and on each keyed
-    segment of {!sketch_segmentation} at [`Search] presets. {!tune} enumerates through this, so a
-    driver taking the seeding census, or executing the seeds one by one, sees what a search seeds
-    without running one. [census] is called on every lowering seeded, tagged as the
-    [autotune_log_seeding] stream tags it (default: that stream, a no-op unless the key is on). *)
+(** The seeds {!Make.tune} proposes for a base lowering before its model pre-filter
+    (gh-ocannl-1490): {!sketch_seed_params} then {!coalesced_seed_params}, on the whole routine and
+    on each keyed segment of {!sketch_segmentation} at [`Search] presets. {!Make.tune} enumerates
+    through this, so a driver taking the seeding census, or executing the seeds one by one, sees
+    what a search seeds without running one. [census] is called on every lowering seeded, tagged as
+    the [autotune_log_seeding] stream tags it (default: that stream, a no-op unless the key is on).
+*)
 
 val sketch_replay :
   static_indices:Ir.Indexing.static_symbol list ->
@@ -348,7 +350,7 @@ val split_reduce_sites :
     accumulation's trip count) — gh-ocannl-541: the earlier [sr_red / sr_out] integer-division ratio
     zeroed every large-output site, and the in-detection cap then silently excluded (and, once
     gh-537 made more sites reachable, evicted) exactly the sites carrying the most serial work. The
-    candidate-volume cap now lives in {!tune} ([max_split_reduce_sites] / config
+    candidate-volume cap now lives in {!Make.tune} ([max_split_reduce_sites] / config
     [autotune_split_reduce_max_sites]), which records evicted sites in the decline census.
 
     A candidate rejected {e only} because the accumulation cell's loops sit inside the reduction
@@ -373,10 +375,10 @@ val same_split_site : sr_site -> sr_site -> bool
 val split_reduce_prelude : (sr_site * int) list -> Ir.Schedule.schedule
 (** The whole-routine prelude splitting each [(site, num_blocks)]: per site its interchange
     ([sr_swaps]), its coalescing ([sr_coalesce], minting the merged loop under the symbol [sr_axis]
-    names, as detection probed it), the {!Ir.Schedule.constructor-Split_reduce}, then the [Swap]s
-    hoisting the split's block loop above the cell loops [sr_block_hoist] names (gh-ocannl-1412).
-    The schedule the search's [F_split] candidates and the untuned split ({!seeded_split_sites})
-    both apply. Exposed for tests. *)
+    names, as detection probed it), the {!Ir.Schedule.optop.Split_reduce}, then the [Swap]s hoisting
+    the split's block loop above the cell loops [sr_block_hoist] names (gh-ocannl-1412). The
+    schedule the search's [F_split] candidates and the untuned split ({!seeded_split_sites}) both
+    apply. Exposed for tests. *)
 
 val share_cap : cap:int -> (string * 'a list) list -> 'a list * (string * int) list
 (** gh-ocannl-685: spend a cap round-robin across named categories instead of as a prefix over their
@@ -457,15 +459,16 @@ val finals_contenders : margin:float -> width:int -> ('a * float) list -> ('a * 
     [margin <= 0]. Every candidate of a search is timed in a window of its own, and a window's
     reading carries the window's offset (drift, or contention that only slows it), so ranking by
     those readings crowns the luckiest window as often as the fastest schedule -- the winner's curse
-    [Bench_select] fixed for [projection_shape_bench] (gh-ocannl-1531). {!tune} passes as [pool]
-    every entry it ranked as an incumbent -- the final beam, then the beams accepted rounds replaced
-    and the round a rejected round discarded -- with [margin] config [autotune_finals_margin]
-    (default [0.1]) and [width] its [beam_width]; it re-times the contenders in {!finals_order} and
-    crowns by {!finals_crown}. The composite playoff decides its near ties the same way
-    (gh-ocannl-1665): its pool is the incumbent composite and one alternate, in that order, at width
-    2, so an alternate replaces the incumbent by winning a finals of the two when both qualify, and
-    by reading faster otherwise ([fiss_sketch_playoff_finals]). So do the staffed sweeps' joins
-    (gh-ocannl-1698): the pool is the incumbent and the key's fastest single ([staffed_finals]).
+    [Bench_select] fixed for [projection_shape_bench] (gh-ocannl-1531). {!Make.tune} passes as
+    [pool] every entry it ranked as an incumbent -- the final beam, then the beams accepted rounds
+    replaced and the round a rejected round discarded -- with [margin] config
+    [autotune_finals_margin] (default [0.1]) and [width] its [beam_width]; it re-times the
+    contenders in {!finals_order} and crowns by {!finals_crown}. The composite playoff decides its
+    near ties the same way (gh-ocannl-1665): its pool is the incumbent composite and one alternate,
+    in that order, at width 2, so an alternate replaces the incumbent by winning a finals of the two
+    when both qualify, and by reading faster otherwise ([fiss_sketch_playoff_finals]). So do the
+    staffed sweeps' joins (gh-ocannl-1698): the pool is the incumbent and the key's fastest single
+    ([staffed_finals]).
 
     The width is the beam's so that every entry outside the finals that the beam ranked read no
     faster than every contender: each such entry was evicted from a beam (or a round's accumulator)
@@ -529,11 +532,11 @@ val finals_outranked : report -> search_ms:float -> bool
     the round band reads [|| finals_outranked r ~search_ms] (gh-ocannl-1716). Exposed for tests. *)
 
 val no_search_report : timing:timing_mode -> report
-(** The report of a {!tune} call that never searched (config [autotune_search=false], gh-ocannl-559,
-    and no cache entry to replay): [outcome = Search_disabled], every counter zero, every time
-    [infinity], [best_label] empty, [best_tensorization = None] and [source_digest = ""]. The caller
-    gets the untuned default compile. Also the base the pre-search failure reports are built on,
-    with [outcome] replaced and whatever census the call had reached filled in.
+(** The report of a {!Make.tune} call that never searched (config [autotune_search=false],
+    gh-ocannl-559, and no cache entry to replay): [outcome = Search_disabled], every counter zero,
+    every time [infinity], [best_label] empty, [best_tensorization = None] and [source_digest = ""].
+    The caller gets the untuned default compile. Also the base the pre-search failure reports are
+    built on, with [outcome] replaced and whatever census the call had reached filled in.
 
     [timing] is the objective the call resolved, which is all that distinguishes one of these from
     another: it names what the (absent) times {e would} have been measured under, and keeps
@@ -545,8 +548,8 @@ val no_search_report : timing:timing_mode -> report
 (** {2 Progress lines (gh-ocannl-1061)}
 
     A search's cost record, for a search that may be killed before it reports: with config
-    [autotune_progress=true] (default [false]), or for one call its [~progress:true], {!tune} and
-    {!Train.tune_placements} write single lines to stderr, each flushed as it is written, of the
+    [autotune_progress=true] (default [false]), or for one call its [~progress:true], {!Make.tune}
+    and [Train.tune_placements] write single lines to stderr, each flushed as it is written, of the
     form
 
     {v autotune-progress: wall_s=<s> event=<event> <key>=<value> ... v}
@@ -555,13 +558,13 @@ val no_search_report : timing:timing_mode -> report
     OCaml-quoted ([%S]), so a line splits on spaces outside quotes, and a time that was never
     measured prints as [none]. The events, with the keys each carries beyond [wall_s] and [event]:
 
-    - [search_start] ({!tune}): [routine], [elapsed_s], [backend], [device], [search], [beam],
+    - [search_start] ({!Make.tune}): [routine], [elapsed_s], [backend], [device], [search], [beam],
       [rounds], [budget_s], and [call_budget_s] and [call_share_s] (gh-ocannl-1440; [none] outside a
       budgeted [Train.tune_placements] call).
-    - [phase] ({!tune}, one per phase with a known size): [routine], [elapsed_s], [phase] ([seeds]
-      or [round<k>]), [candidates] (the phase's total), [timed], [attempts], [compile_s],
+    - [phase] ({!Make.tune}, one per phase with a known size): [routine], [elapsed_s], [phase]
+      ([seeds] or [round<k>]), [candidates] (the phase's total), [timed], [attempts], [compile_s],
       [timing_s], [best_ms], [best].
-    - [candidate] ({!tune}, as EVERY candidate attempt starts): [routine], [elapsed_s], [phase]
+    - [candidate] ({!Make.tune}, as EVERY candidate attempt starts): [routine], [elapsed_s], [phase]
       ([seeds], [staffed] (gh-ocannl-1138's staffed sweep, config [autotune_staffed_singles]),
       [recombine], [playoff] or [round<k>]), [tried=<k>/<total>] (the ordinal of the attempt
       starting within its phase; [?] when the phase's total is not known up front), [timed],
@@ -570,34 +573,34 @@ val no_search_report : timing:timing_mode -> report
       candidate is therefore inside the one its last [candidate] line names. The rate is bounded by
       the attempts themselves, not by a clock: a time bound would leave a window in which the
       candidate being worked on is unnamed.
-    - [compiled] ({!tune}, as every compile it makes RETURNS, gh-ocannl-1314; see
+    - [compiled] ({!Make.tune}, as every compile it makes RETURNS, gh-ocannl-1314; see
       {!compile_record}): [routine], [stage], [attempt], [verdict], [took_s] (this compile's wall),
       [lower_s], [transform_s], [codegen_s], [device_s] ([none] where the backend compiles at link),
       [link_s], [kernels], [kernels_compiled] and [kernels_reused] (gh-ocannl-1667). A candidate's
       [compiled] line follows its [candidate] line; a compile killed before returning writes none,
       so the stream's last [candidate] or [stage] line still names it.
-    - [stage] ({!tune}): [routine], [elapsed_s], [stage], [attempts], [compile_s], [timing_s],
+    - [stage] ({!Make.tune}): [routine], [elapsed_s], [stage], [attempts], [compile_s], [timing_s],
       written BEFORE each step outside the candidates that can block for long: [base_compile],
       [cache_replay], [baseline_timing], [seed_enumeration] (the lowerings the seeds are derived
       from), [winner_compile], [untuned_default_compile], [untuned_control] (under [autotune_log] or
-      a [?log] only), and from {!compile_deferred} of a cache hit [cache_replay_relink]
-      (gh-ocannl-1440). From {!Train.tune_placements}, [stage] alone: [placement_store] (the
-      decision problem's lowering and replay check) and [flip_surface]. Together with [candidate]
-      and [arm_start] this is the rule the stream keeps: every step that can block is named by a
-      line written before it, so a killed search is inside the step its last line names.
-    - [search_done] ({!tune}, exactly once per call, with its report): [routine], [elapsed_s],
+      a [?log] only), and from {!Make.compile_deferred} of a cache hit [cache_replay_relink]
+      (gh-ocannl-1440). From [Train.tune_placements], [stage] alone: [placement_store] (the decision
+      problem's lowering and replay check) and [flip_surface]. Together with [candidate] and
+      [arm_start] this is the rule the stream keeps: every step that can block is named by a line
+      written before it, so a killed search is inside the step its last line names.
+    - [search_done] ({!Make.tune}, exactly once per call, with its report): [routine], [elapsed_s],
       [outcome] ({!outcome_name}), [timed], [contended], [timings_retried], [unbatched],
       [unreadable] ([timings_unreadable]), [dispersed] ([timings_dispersed]), [hopeless]
       ([timings_hopeless]), [retimed] ([timings_retimed]), [failed], [rounds], [budget_cut],
       [baseline_refused] (whether [baseline_refusal] is [Some _]) and [privatize_dropped] (the
       report's [privatize_drops] counts summed; gh-ocannl-1438), [attempts], [compile_s],
       [timing_s], [best_ms], [best].
-    - [placements_start] ({!Train.tune_placements}, once, before anything is searched or replayed):
+    - [placements_start] ([Train.tune_placements], once, before anything is searched or replayed):
       [working_bytes], [device_free] and [device_total] (gh-ocannl-1424). The first is the
       {!Ir.Alloc_census} live working-pool bytes (process-wide, counted at the shared allocator
       seam, so deterministic on every backend), the other two the driver's reading of the device
       ({!Context.get_free_and_total_memory}; [none] where the backend has none).
-    - [arm_start] / [arm_done] ({!Train.tune_placements}, around each arm's, flip's or replayed
+    - [arm_start] / [arm_done] ([Train.tune_placements], around each arm's, flip's or replayed
       placement's search): [arm]; a flip's carry [flip=<k>/<budget>]; [arm_done] adds [result]
       ([ok], [failed] or [abandoned]), [best_ms] and [elapsed_s]. An abandoned flip's [best_ms] is
       its best at the verdict's depth, followed by that depth as [after] and the incumbent's best
@@ -607,17 +610,17 @@ val no_search_report : timing:timing_mode -> report
       than the call's at equal working bytes is device memory no pool table accounts for. As for
       every arm and flip, a replayed placement's frame covers its search and not its deferred
       compile (gh-ocannl-2697).
-    - [replay_compile_failed] ({!Train.tune_placements}, gh-ocannl-2697): the replayed placement's
+    - [replay_compile_failed] ([Train.tune_placements], gh-ocannl-2697): the replayed placement's
       deferred compile failed with a contained exception and the call falls back to searching the
       arms: [arm] and [elapsed_s].
-    - [flip_twin] ({!Train.tune_placements}, gh-ocannl-1274): a flip skipped without a budget slot
-      as a structural twin of one that lost: [arm], and that flip's arm label as [twin_of]. No
+    - [flip_twin] ([Train.tune_placements], gh-ocannl-1274): a flip skipped without a budget slot as
+      a structural twin of one that lost: [arm], and that flip's arm label as [twin_of]. No
       [arm_start] / [arm_done] frames it, since nothing is searched.
-    - [flips_start] / [flips_done] ({!Train.tune_placements}): [candidates] and [budget];
+    - [flips_start] / [flips_done] ([Train.tune_placements]): [candidates] and [budget];
       [flips_done] adds [measured], [pruned], [abandoned] (of the [measured]), [twinned] (skipped as
       twins, not among the [measured]), [improved] (whether the chain beat the A/B winner) and
       [best_ms].
-    - [call_budget_spent] ({!Train.tune_placements}, gh-ocannl-1440): the flip refinement stopped
+    - [call_budget_spent] ([Train.tune_placements], gh-ocannl-1440): the flip refinement stopped
       because the call's budget ([tune_call_budget_seconds]) is spent: [budget_s], [elapsed_s]
       (since the call started) and [measured] (the flips searched before the stop).
 
@@ -628,11 +631,12 @@ val no_search_report : timing:timing_mode -> report
 
 val progress_enabled : unit -> bool
 (** Whether the progress lines are on in this domain: the [?progress] of the innermost enclosing
-    {!tune} or {!Train.tune_placements} call that passed one, else config [autotune_progress]. *)
+    {!Make.tune} or [Train.tune_placements] call that passed one, else config [autotune_progress].
+*)
 
 val log_enabled : unit -> bool
 (** Whether the [autotune:] diagnostics (and the untuned-default control they gate) are on in this
-    domain: the [?log] of the innermost enclosing {!tune} or {!Train.tune_placements} call that
+    domain: the [?log] of the innermost enclosing {!Make.tune} or [Train.tune_placements] call that
     passed one, else config [autotune_log] at [true]. Its [crown] level leaves this off: that level
     prints only each call's [autotune-crown:] line ({!crown_fields}), which a [?log] override turns
     on ([true]) or off ([false]) together with the rest. *)
@@ -640,8 +644,8 @@ val log_enabled : unit -> bool
 val with_streams : ?log:bool -> ?progress:bool -> (unit -> 'a) -> 'a
 (** [with_streams ?log ?progress f] runs [f] with {!log_enabled} and {!progress_enabled} overridden
     by whichever of the two is given, in the calling domain only, restoring the enclosing settings
-    on return or exception. It is how {!tune} and {!Train.tune_placements} scope their arguments; an
-    omitted argument leaves the enclosing setting in place. *)
+    on return or exception. It is how {!Make.tune} and [Train.tune_placements] scope their
+    arguments; an omitted argument leaves the enclosing setting in place. *)
 
 val progressf : ('a, unit, string, unit) format4 -> 'a
 (** Writes one progress line (prefix and [wall_s] added) when {!progress_enabled}; the format
@@ -663,23 +667,23 @@ val outcome_name : outcome -> string
 
 val terminal_failure : report -> terminal_failure option
 (** The fatal failure that ended the call, from whichever of the two failing states carried it;
-    [None] otherwise. A projection over {!outcome}, not a re-derivation of it: "did this call fail"
-    spans two states, and every caller that ranks or attributes arms asks exactly that — an arm
-    carrying one is {e never} the shipped arm, whatever its pre-failure [best_ms] says
+    [None] otherwise. A projection over {!type-outcome}, not a re-derivation of it: "did this call
+    fail" spans two states, and every caller that ranks or attributes arms asks exactly that — an
+    arm carrying one is {e never} the shipped arm, whatever its pre-failure [best_ms] says
     (gh-ocannl-550). The failure's [phase] is the one it carries — where the call actually died (at
     link, at launch, at sync), not where the report was assembled.
 
-    {!tune} reports exactly once per call, on every path that does any work. Argument validation is
-    the exception, and deliberately so: an incompatible [timing_ctx] is a precondition violation
-    detected before anything happens, not an outcome of a search, and reporting it would attribute a
-    phase to a call that never reached one. *)
+    {!Make.tune} reports exactly once per call, on every path that does any work. Argument
+    validation is the exception, and deliberately so: an incompatible [timing_ctx] is a precondition
+    violation detected before anything happens, not an outcome of a search, and reporting it would
+    attribute a phase to a call that never reached one. *)
 
 val crown_fields : report -> string
 (** What the call crowned and how the beam finals decided it, as one line of fields
     (gh-ocannl-1718):
     [outcome=<{!outcome_name}> crowned=<{!report.best_label}, quoted> best_ms=<%.4f>] then
     {!finals_fields}. The label is [""] exactly when nothing was timed, which [outcome] then
-    explains. The line config [autotune_log=crown] prints once per {!tune} call,
+    explains. The line config [autotune_log=crown] prints once per {!Make.tune} call,
     [autotune-crown: routine=<name, quoted> <fields>] on stderr, carries exactly these fields, so a
     caller rendering a {!report} itself (a test's stderr, a bench's trace) spells it the same way.
 *)
@@ -725,8 +729,9 @@ val mma_peak_leg :
     [model_peak_mma_<fmt>] config override, then [limits]' per-format advisory constant (checked
     against [accum_prec] when the constant is [F32_accum_only]), then — when
     {!Ir.Backend_intf.hardware_limits.mma_uses_scalar_peak} is [true] — the scalar {!envelope_legs}
-    compute leg. Reporting-only: never consulted by {!model_score}, {!model_default},
-    {!seeded_default}, or {!tune} ([test/operations/limits_field_classes] enforces this). *)
+    compute leg. Reporting-only: never consulted by {!model_score}, {!Make.model_default},
+    {!Make.seeded_default}, or {!Make.tune} ([test/operations/limits_field_classes] enforces this).
+*)
 
 val ranking_config_refusal : unit -> string option
 (** Why a ranking-score setting is malformed -- the first of the [model_*] overrides registered at
@@ -757,7 +762,7 @@ val ranking_capacity : limits:Ir.Backend_intf.hardware_limits -> int option * in
     ({!Ir.Cost_model.ranking_seconds_of}, gh-ocannl-1253) uses: config [model_cache_capacity]
     ([none] turns the capacity off) over the backend's advisory [cache_capacity_bytes], and its
     [max_resident_threads]. Both are [Untimed] readings of the device description: only the untimed
-    choosers and the calibration tools call this, never anything {!tune} reaches. *)
+    choosers and the calibration tools call this, never anything {!Make.tune} reaches. *)
 
 val ranking_cache_bandwidth : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's within-capacity tier, in bytes/s: config [model_cache_bandwidth] ([none]
@@ -771,7 +776,7 @@ val ranking_issue_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 
 val ranking_staged_idle_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's staged-idle rate, in refused bytes/s (gh-ocannl-2280,
-    {!Ir.Cost_model.operand_census}'s [oc_idle]): config [model_staged_idle_rate] ([none]: no
+    {!Ir.Cost_model.type-operand_census}'s [oc_idle]): config [model_staged_idle_rate] ([none]: no
     staged-idle term) over the backend's advisory [staged_idle_rate]. Read by the leaf ranking, not
     the [auto] seeding gate. An [Untimed] reading, like {!ranking_capacity}. Exposed for tests. *)
 
@@ -791,7 +796,7 @@ val ranking_fill_lane_width : limits:Ir.Backend_intf.hardware_limits -> int
 
 val ranking_barrier_rate : limits:Ir.Backend_intf.hardware_limits -> float option
 (** The ranking score's workgroup-barrier rate, in explicit thread-barriers/s (gh-ocannl-2516,
-    {!Ir.Cost_model.operand_census}'s [oc_barriers]): config [model_barrier_rate] ([none]: no
+    {!Ir.Cost_model.type-operand_census}'s [oc_barriers]): config [model_barrier_rate] ([none]: no
     barrier term) over the backend's advisory [barrier_rate]. Read by the leaf ranking and
     model-ordered seeding, not the [auto] seeding gate's preset comparison. An [Untimed] reading,
     like {!ranking_capacity}. Exposed for tests. *)
@@ -826,11 +831,11 @@ val ranking_ms :
   Ir.Low_level.optimized list ->
   (float * float) option
 (** [(rank, bound)] in milliseconds for scheduled kernels run in sequence: the ranking score
-    {!model_default} minimizes and {!model_score}'s roofline lower bound, under {!envelope_legs}'
-    constants and {!ranking_capacity}, pricing at the matrix units' rate only the tile-MMA work
-    [capabilities]' hook accepts (none without them, gh-ocannl-1442). [None] without model coverage.
-    For reports ([benchmarks/runners/ocannl/bench_wgrad.ml], [tools/calibrate_cache_capacity.exe]):
-    a ranking score, not a runtime prediction. *)
+    {!Make.model_default} minimizes and {!model_score}'s roofline lower bound, under
+    {!envelope_legs}' constants and {!ranking_capacity}, pricing at the matrix units' rate only the
+    tile-MMA work [capabilities]' hook accepts (none without them, gh-ocannl-1442). [None] without
+    model coverage. For reports ([benchmarks/runners/ocannl/bench_wgrad.ml],
+    [tools/calibrate_cache_capacity.exe]): a ranking score, not a runtime prediction. *)
 
 val ranking_legs_ms :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
@@ -888,7 +893,7 @@ val flip_profit_margin_of_string : string -> float
 
 (** {2 Abandoning a hopeless flip (gh-ocannl-1110)}
 
-    [Train.tune_placements]' flip chain runs a full {!tune} per tried flip, and on gh-719's
+    [Train.tune_placements]' flip chain runs a full {!Make.tune} per tried flip, and on gh-719's
     approximate CUDA gpt2_mini cell two flips that ended 9-15x behind the arm they refined took 4747
     s of a 9145 s search. The rule that cuts them is a comparison at EQUAL DEPTH: a flip is
     abandoned once its best after its first [k] admitted timings trails the incumbent's best after
@@ -900,9 +905,9 @@ val flip_profit_margin_of_string : string -> float
     take) by 1.07x. *)
 
 exception Search_abandoned of abandonment
-(** Raised by {!tune} when its [?abandon] rule decides, including from cached evidence. Its report
-    ({!Abandoned} or {!Abandonment_replay}) has already been delivered, and every candidate this
-    call compiled released. *)
+(** Raised by {!Make.tune} when its [?abandon] rule decides, including from cached evidence. Its
+    report ({!Abandoned} or {!Abandonment_replay}) has already been delivered, and every candidate
+    this call compiled released. *)
 
 val best_after : (int * float) list -> int -> float
 (** [best_after steps k]: the best after the first [k] admitted timings of the search whose
@@ -912,7 +917,7 @@ val best_after : (int * float) list -> int -> float
 val abandon_verdict : abandon_rule -> k:int -> steps:(int * float) list -> abandonment option
 (** [Some] exactly when [best_after steps k] exceeds [trailing_ratio] times the incumbent's
     [best_after] at the same [k] — strictly, so a flip trailing by exactly the ratio keeps searching
-    — and the incumbent timed something by then. {!tune} decides once, as soon as it has
+    — and the incumbent timed something by then. {!Make.tune} decides once, as soon as it has
     [k = beam_width] admitted timings (the depth at which its first beam is full), before its next
     attempt. Exposed for tests. *)
 
@@ -952,8 +957,8 @@ val rank_flip_candidates :
   Ir.Low_level.flip_candidate list ->
   Ir.Low_level.flip_candidate list
 (** Deduplicate (by [Tn.uid], keep-first), drop refused alternatives
-    ({!Ir.Low_level.field-fa_refused}, gh-ocannl-1093: each replays to the materialized placement)
-    and the nodes left with none, and rank the decision surface. [`Cost] is the legacy
+    ({!Ir.Low_level.flip_alternative.fa_refused}, gh-ocannl-1093: each replays to the materialized
+    placement) and the nodes left with none, and rank the decision surface. [`Cost] is the legacy
     recompute-cost-descending order (the gh-555 chain's, kept as the evaluation baseline);
     [`Enablement] sorts family-unlocking [`Materialize] flips ([enablement] members) first and
     family-breaking [`Inline] flips (members of either set) last, cost-descending within each class.
@@ -964,17 +969,17 @@ val rank_flip_candidates :
     {!effective_flip_ordering} — the prior models expressibility, and on a device where the family
     it unlocks is measured hopeless, promotion is pure opportunity cost that displaces the winning
     flip out of a small budget. [profit] defaults to [Unmeasured] (so a caller with no measurements,
-    such as {!model_default}, gets the prior). Config [tune_flip_ordering] selects the default
+    such as {!Make.model_default}, gets the prior). Config [tune_flip_ordering] selects the default
     ordering. Exposed for tests. *)
 
 val placement_floor_withheld : Ir.Low_level.flip_candidate list -> bool
-(** Whether {!placement_surface} withholds [ps_floor_ms] over these candidates: when one of them is
-    not materialized by default ([fc_default]) and offers no [`Materialize] alternative — a node an
-    earlier routine of the lineage left virtual and this routine footprint-scoped, which nothing
-    here writes (gh-ocannl-616). The all-materialized specialization the floor is read from keeps
-    that node's scratch, so the floor would not lower-bound its inline completion. Decided by the
-    default reading (gh-ocannl-1017), not by which alternatives exist: a cap-materialized node with
-    no smaller footprint offers the same lone [`Inline] and leaves the floor sound. Exposed for
+(** Whether {!Make.placement_surface} withholds [ps_floor_ms] over these candidates: when one of
+    them is not materialized by default ([fc_default]) and offers no [`Materialize] alternative — a
+    node an earlier routine of the lineage left virtual and this routine footprint-scoped, which
+    nothing here writes (gh-ocannl-616). The all-materialized specialization the floor is read from
+    keeps that node's scratch, so the floor would not lower-bound its inline completion. Decided by
+    the default reading (gh-ocannl-1017), not by which alternatives exist: a cap-materialized node
+    with no smaller footprint offers the same lone [`Inline] and leaves the floor sound. Exposed for
     tests. *)
 
 val flip_twin_identity :
@@ -989,7 +994,7 @@ val flip_twin_identity :
   Ir.Low_level.flip_candidate ->
   Ir.Low_level.flip_alternative ->
   string option
-(** The rule behind {!placement_surface}'s [ps_twin_identity], over an already-lowered routine:
+(** The rule behind {!type-placement_surface}'s [ps_twin_identity], over an already-lowered routine:
     [placement_surface] applies it to its decision lowering with the context's placements as
     [lineage], {!Context.inherits_computation} as [inherited] and the surface's enablement classes.
     Exposed so a test can reach the two refusals no [Assignments] lowering can isolate
@@ -1001,8 +1006,8 @@ val flip_twin_identity :
 (** {2 The untuned default: the model's choice and the seeded plan} *)
 
 val model_default_enabled : bool Lazy.t
-(** Config [model_default_schedule]: recipe-level untuned compiles ({!Train.to_routine},
-    {!Train.run_once}, the benchmark runners) route through {!model_default} instead of
+(** Config [model_default_schedule]: recipe-level untuned compiles ([Train.to_routine],
+    [Train.run_once], the benchmark runners) route through {!Make.model_default} instead of
     {!Context.compile}. *)
 
 val model_operand_loads :
@@ -1011,13 +1016,13 @@ val model_operand_loads :
   Ir.Cost_model.load_count
 (** {!Ir.Cost_model.operand_load_count} under [capabilities]' [mma_operand_loads] rule and
     [mma_operand_fragments] structure, for the statements its [mma_accepts] hook probe accepts: the
-    count {!model_family_search} breaks exact ties with and {!model_explain} reports
+    count {!model_family_search} breaks exact ties with and {!Make.model_explain} reports
     (gh-ocannl-1254): [Undescribed] where the backend describes no arm for some statement (every
     backend but CUDA). The walk keys only [Loads]. Exposed for tests. *)
 
 val scalar_blocktile : sketch_params -> bool
 (** The unfused GPU scalar blocktile with no twin flavor. The seeded untuned default draws from this
-    set (gh-ocannl-1324), and {!model_default} admits it under the seeded ranking policy
+    set (gh-ocannl-1324), and {!Make.model_default} admits it under the seeded ranking policy
     (gh-ocannl-1253). Exposed for tests. *)
 
 val model_family_search :
@@ -1036,27 +1041,27 @@ val model_family_search :
   incumbent:float ->
   Ir.Low_level.optimized ->
   ((sketch_params * float) option * Ir.Schedule_space.search_stats * float option) option
-(** {!model_default}'s branch-and-bound walk over the factored family of one lowering
+(** {!Make.model_default}'s branch-and-bound walk over the factored family of one lowering
     ({!sketch_family_tree}: the matmul family, or since gh-ocannl-697 the conv family):
     [(best, stats, bound)], where [best] is the first leaf whose [score] (of its scheduled form) is
     strictly below [incumbent], the threshold tightening as leaves improve on it, and [bound] the
     family's schedule-invariant roofline floor under the envelope. Exact ties between leaves go to
     fewer tile-MMA operand load instructions ({!model_operand_loads} under [capabilities] —
-    {!model_default} passes the backend's; gh-ocannl-1254) between leaves that both have tile-MMA
-    sites, then to the first; a tie never displaces [incumbent]. Sketches are scheduled at
+    {!Make.model_default} passes the backend's; gh-ocannl-1254) between leaves that both have
+    tile-MMA sites, then to the first; a tie never displaces [incumbent]. Sketches are scheduled at
     [capabilities]' [accum_prec]. [on_rejected] is called for each leaf whose schedule fails to
     apply; a leaf [admit] refuses is left unscored, [on_excluded] called, before it is scheduled
-    ({!model_default}'s seeded admission policy). [None] for a lowering neither family claims. A
-    conv path carries no certain-traffic increment, so its bound is the schedule-invariant floor,
-    sound for every completion. With [coalesced] (default [false]; {!model_default} passes
+    ({!Make.model_default}'s seeded admission policy). [None] for a lowering neither family claims.
+    A conv path carries no certain-traffic increment, so its bound is the schedule-invariant floor,
+    sound for every completion. With [coalesced] (default [false]; {!Make.model_default} passes
     {!model_ranks_coalesced}), the coalesced layouts' leaves ({!coalesced_seed_params}) are scored
     after the walk, leaf by leaf under the same [admit] and accounting and with no bound, and one
     displaces the walk's pick (or [incumbent]) only by strict improvement (gh-ocannl-1600). Exposed
     so a test can drive the walk with stand-in limits and load rules on any backend. *)
 
 val model_ranks_coalesced : limits:Ir.Backend_intf.hardware_limits -> bool
-(** gh-ocannl-1600: whether {!model_default} ranks the coalesced layouts -- where the terms that
-    tell them from their uncoalesced twins are priced: [ranking_transaction_rate] resolves, the
+(** gh-ocannl-1600: whether {!Make.model_default} ranks the coalesced layouts -- where the terms
+    that tell them from their uncoalesced twins are priced: [ranking_transaction_rate] resolves, the
     backend states its [simdgroup_width], and a geometry term is priced: the occupancy factor
     ([ranking_workgroup_capacity], the device residency and {!ranking_fill_model} all resolve) or,
     since gh-ocannl-1821, the staged-copy term ([ranking_staged_copy_rate] and {!ranking_fill_model}
@@ -1069,16 +1074,16 @@ val seeded_params :
   min_reduction:int ->
   Ir.Low_level.optimized ->
   sketch_params option
-(** The parameters {!seeded_default} seeds into one fission segment (gh-ocannl-1324): [None] unless
-    the segment is a matmul site ({!detect_matmul_canonical}, so backprop's contractions count) with
-    a reduction extent (its innermost contraction loop's extent times every enclosing contraction
-    loop's — for a backprop weight gradient, the batch-and-sequence product) of at least
+(** The parameters {!Make.seeded_default} seeds into one fission segment (gh-ocannl-1324): [None]
+    unless the segment is a matmul site ({!detect_matmul_canonical}, so backprop's contractions
+    count) with a reduction extent (its innermost contraction loop's extent times every enclosing
+    contraction loop's — for a backprop weight gradient, the batch-and-sequence product) of at least
     [min_reduction]. The output's storage precision does not enter (gh-ocannl-2195): a site whose
     accumulator precision widens its storage is seeded too, since [Privatize] mints its tile wide
     only where the default's serial rendering widens (gh-ocannl-1151), so the seeded sketch keeps
-    the default's narrowing points; see {!seeded_default}. Otherwise one leaf of the segment's own
-    GPU {!matmul_sketch_tree} — so every refutation the search applies applies here — restricted to
-    the unfused scalar blocktile pipeline without twin flavors: batch loops as grid blocks on a
+    the default's narrowing points; see {!Make.seeded_default}. Otherwise one leaf of the segment's
+    own GPU {!matmul_sketch_tree} — so every refutation the search applies applies here — restricted
+    to the unfused scalar blocktile pipeline without twin flavors: batch loops as grid blocks on a
     batched site where the device admits them, and the first geometry of a fixed preference list
     (64x64x8/4x4, 32x32x8/4x4, 32x32x16/2x2, 16x16x8/2x2, 16x16x8/4x4) whose launch has 128 blocks,
     else the one putting the most threads on the output — among the geometries padding the output by
@@ -1088,11 +1093,11 @@ val seeded_params :
     holding a context passes them, the seeded plan's decision rule included. Exposed for tests. *)
 
 val seeded_default_backend : Ir.Backend_intf.backend_facts -> bool
-(** Whether {!seeded_default} seeds on a backend with these facts: its [seeds_untuned_default] (CUDA
-    and HIP). Exposed for tests. *)
+(** Whether {!Make.seeded_default} seeds on a backend with these facts: its [seeds_untuned_default]
+    (CUDA and HIP). Exposed for tests. *)
 
 val seeded_split_backend : Ir.Backend_intf.backend_facts -> bool
-(** Whether {!seeded_default} splits long reductions on this backend: its
+(** Whether {!Make.seeded_default} splits long reductions on this backend: its
     [splits_untuned_reductions] (CUDA, HIP and Metal; see {!seeded_split_sites}). A test states what
     each backend promises through these, never a restated list. Exposed for tests. *)
 
@@ -1108,8 +1113,8 @@ val search_shaping_key_read : facts:Ir.Backend_intf.backend_facts -> string -> b
 
 val search_shaping_identity :
   facts:Ir.Backend_intf.backend_facts -> limits:Ir.Backend_intf.hardware_limits -> string
-(** The [Search_shaping] part of {!tune}'s search-trajectory identity on a backend with [facts] at
-    [limits]: [Utils.config_class_fingerprint] of the class, over the keys
+(** The [Search_shaping] part of {!Make.tune}'s search-trajectory identity on a backend with [facts]
+    at [limits]: [Utils.config_class_fingerprint] of the class, over the keys
     {!search_shaping_key_read} says the backend reads, with defaults resolved per device
     ({!Ir.Schedule.resolve_search_shaping_value}). Exposed for tests. *)
 
@@ -1119,7 +1124,7 @@ val seeded_split_sites :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   (sr_site * int) list
-(** The reductions {!seeded_default} splits (gh-ocannl-1325), each with its block count: the
+(** The reductions {!Make.seeded_default} splits (gh-ocannl-1325), each with its block count: the
     {!split_reduce_sites} (the split's own legality and enabling interchange, as the search proposes
     them) whose serial chain per output cell -- [sr_cost / sr_out] -- is at least [min_serial] ([0]:
     none), scatter sites excepted; each at the block count of the search's menu ([32; 128; 512], at
@@ -1151,12 +1156,12 @@ val model_seeding :
   facts:Ir.Backend_intf.backend_facts ->
   limits:Ir.Backend_intf.hardware_limits ->
   (seed_gate * int * bool * bool) option
-(** Whether {!model_default} uses the seeded plan's sketch admission policy, and the settings it
-    uses there. A backend with only reduction sinking can use the sunk incumbent while ranking the
-    ordinary sketch menu. Exposed for tests. *)
+(** Whether {!Make.model_default} uses the seeded plan's sketch admission policy, and the settings
+    it uses there. A backend with only reduction sinking can use the sunk incumbent while ranking
+    the ordinary sketch menu. Exposed for tests. *)
 
 val seeded_memo : unit -> seeded_memo
-(** An empty {!seeded_memo}. Exposed for tests. *)
+(** An empty {!type-seeded_memo}. Exposed for tests. *)
 
 val seeded_plan :
   ?min_reduction:int ->
@@ -1172,16 +1177,16 @@ val seeded_plan :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   seeded_plan option
-(** The plan {!seeded_default} would compile [opt] under, derived on a hermetic copy; [None] where
-    that is the plain default pipeline (another backend, scheduling or fission off, the thresholds
-    at 0, or nothing to split, seed or sink). The optional arguments are {!seeded_default}'s, the
-    [auto] gate included: {!tune} seeds this plan first, and the plan's {!seeded_plan_digest} joins
-    the search trajectory's identity, so a gate steered by the device description's [Untimed]
-    capacity reaches the search only as the plan it resolved to (gh-ocannl-1253). [capabilities] are
-    the compiling context's, which {!seeded_params} prices workgroup memory by — in the plan's
-    segments and in its decision rule; {!tune} passes its context's, as the untuned compile does.
-    [memo] (default: a fresh one) takes and records the derivation's per-segment decisions; {!tune}
-    shares one with its {!seeded_resplit}s. *)
+(** The plan {!Make.seeded_default} would compile [opt] under, derived on a hermetic copy; [None]
+    where that is the plain default pipeline (another backend, scheduling or fission off, the
+    thresholds at 0, or nothing to split, seed or sink). The optional arguments are
+    {!Make.seeded_default}'s, the [auto] gate included: {!Make.tune} seeds this plan first, and the
+    plan's {!seeded_plan_digest} joins the search trajectory's identity, so a gate steered by the
+    device description's [Untimed] capacity reaches the search only as the plan it resolved to
+    (gh-ocannl-1253). [capabilities] are the compiling context's, which {!seeded_params} prices
+    workgroup memory by — in the plan's segments and in its decision rule; {!Make.tune} passes its
+    context's, as the untuned compile does. [memo] (default: a fresh one) takes and records the
+    derivation's per-segment decisions; {!Make.tune} shares one with its {!seeded_resplit}s. *)
 
 val seeded_resplit :
   ?memo:seeded_memo ->
@@ -1191,13 +1196,13 @@ val seeded_resplit :
   seeded_plan option
 (** [seeded_resplit plan split opt] (gh-ocannl-1697): [plan] re-derived with [split] for its split
     prelude -- the prelude applied to a hermetic copy of [opt], the lowering [plan] was derived on,
-    then the plan's decision rule over the split routine, exactly as {!seeded_plan} derived [plan]
-    (the rule is [plan]'s [sp_start], so the gate's device readings reach {!tune} only through the
-    plan). A seeded split single is this with one site's choice changed: every segment the change
-    leaves alone is decided as [plan] decided it, by the same rule on the same code, which [memo]
-    (default: a fresh one) shares instead of probing again; it prints no seeding census. [None] for
-    a plan without a rule (one the untuned compile builds for itself) or where the prelude does not
-    apply. With [plan]'s own split it is [plan] again. Exposed for tests. *)
+    then the plan's decision rule over the split routine, exactly as {!val-seeded_plan} derived
+    [plan] (the rule is [plan]'s [sp_start], so the gate's device readings reach {!Make.tune} only
+    through the plan). A seeded split single is this with one site's choice changed: every segment
+    the change leaves alone is decided as [plan] decided it, by the same rule on the same code,
+    which [memo] (default: a fresh one) shares instead of probing again; it prints no seeding
+    census. [None] for a plan without a rule (one the untuned compile builds for itself) or where
+    the prelude does not apply. With [plan]'s own split it is [plan] again. Exposed for tests. *)
 
 val seeded_resplit_label : from:string -> sr_site -> int option -> string
 (** A seeded split single's label: [F_resplit[<site at its block count>; plan <prefix of from>]],
@@ -1239,26 +1244,26 @@ val seeded_single_seeds :
   seeded_plan ->
   Ir.Low_level.optimized ->
   segment_seeds list
-(** The seeded singles' menu before {!tune}'s model pre-filter (gh-ocannl-1664): the keyed segments
-    of the plan's own segmentation, cut on a hermetic copy of the base lowering as an [F_seeded]
-    candidate cuts it -- the plan's split prelude applied whole-routine, then its recorded
-    segmentation replayed -- each with the seeds {!search_seeding} proposes for a segment
-    ({!sketch_seed_params} then {!coalesced_seed_params}); a segment with none is left out. Keys are
-    {!seg_key}s of that segmentation, so {!seeded_swap} finds their segments. Empty where the plan
-    has no segmentation of its own or it no longer applies. [census] as {!search_seeding}'s, tagged
-    [tune seeded segment <key tag>]. Exposed for tests. *)
+(** The seeded singles' menu before {!Make.tune}'s model pre-filter (gh-ocannl-1664): the keyed
+    segments of the plan's own segmentation, cut on a hermetic copy of the base lowering as an
+    [F_seeded] candidate cuts it -- the plan's split prelude applied whole-routine, then its
+    recorded segmentation replayed -- each with the seeds {!val-search_seeding} proposes for a
+    segment ({!sketch_seed_params} then {!coalesced_seed_params}); a segment with none is left out.
+    Keys are {!seg_key}s of that segmentation, so {!seeded_swap} finds their segments. Empty where
+    the plan has no segmentation of its own or it no longer applies. [census] as
+    {!val-search_seeding}'s, tagged [tune seeded segment <key tag>]. Exposed for tests. *)
 
 val refine_segments :
   coarse:(int * 'k * int * 'p) list ->
   fine:(int * 'k * int * 'p) list option Lazy.t ->
   seed:('k -> 'p -> 's option) ->
   (int * 'k * int * 's option * 'p) list * int
-(** The site refinement of {!seeded_default} (gh-ocannl-1413): two segmentations of one routine,
-    given as [(first unit, kind, units, pre-schedule slice)] per segment, are compared block by
-    block, a block being a maximal run of units whose ends are segment boundaries in both. A block
-    takes its [fine] segments when more of them [seed] than of its [coarse] ones, and keeps its
-    coarse segments otherwise. Returns the result with each segment's seed, and the number of coarse
-    segments replaced. Exposed for tests. *)
+(** The site refinement of {!Make.seeded_default} (gh-ocannl-1413): two segmentations of one
+    routine, given as [(first unit, kind, units, pre-schedule slice)] per segment, are compared
+    block by block, a block being a maximal run of units whose ends are segment boundaries in both.
+    A block takes its [fine] segments when more of them [seed] than of its [coarse] ones, and keeps
+    its coarse segments otherwise. Returns the result with each segment's seed, and the number of
+    coarse segments replaced. Exposed for tests. *)
 
 (** {2 The timing instrument: calibration, windows and their observers} *)
 
@@ -1288,7 +1293,7 @@ val queue_calibration_max_probes : int
 (** The most batch probes one CUDA/HIP queued calibration dispatches (9): the provisional probe,
     four validations, a confirmation, its stall retry, a sampled shallower crossing, and the rescue.
     Enforced alongside {!queue_calibration_wall_ms}: once all but the last have started, only the
-    rescue may follow. Exposed so {!time_routine}'s dispatch maximum is stated against it. *)
+    rescue may follow. Exposed so {!Make.time_routine}'s dispatch maximum is stated against it. *)
 
 val slow_singles_ratio : float
 (** How many times the batch target ({!queued_batch_ms}) a CUDA/HIP queued calibration's
@@ -1346,7 +1351,7 @@ val rescue_depth : observed:(int * float) list -> int option
     before it. *)
 
 exception Timing_hopeless of hopeless
-(** Raised by {!sample_window} when its [hopeless] answers, and so by {!time_routine} and the
+(** Raised by {!sample_window} when its [hopeless] answers, and so by {!Make.time_routine} and the
     calibration helpers given a [hopeless_against] reference. *)
 
 val sample_window :
@@ -1386,7 +1391,7 @@ val hopeless_min_samples : int
 (** 3: the fewest samples {!hopeless_window} cuts on. Exposed for tests. *)
 
 val seeded_hopeless_ratio : float
-(** 1.05: the ratio {!tune} cuts a seeded single's window at (gh-ocannl-1697), where
+(** 1.05: the ratio {!Make.tune} cuts a seeded single's window at (gh-ocannl-1697), where
     {!seeded_hopeless_cut} is on (it is off by default), against what that reading must undercut to
     matter -- the running seeded composite, or the beam's bar where that is higher. A seeded single
     is the seeded plan with one choice changed, so it reads within a few percent of its reference
@@ -1425,7 +1430,7 @@ val window_bounded : ?at_least_ms:float -> bound_ms:float -> timing_sample list 
     and still be ranked (gh-ocannl-1666): at least {!hopeless_min_samples} samples, which
     {!window_result} does not find dispersed, whose minimum [per_launch_ms] is finite, positive and
     at least [at_least_ms] (default 0), and whose [per_launch_ms] sum to at least [bound_ms].
-    {!tune} bounds the serial baseline's window alone, at {!baseline_window_ms}: on cc a
+    {!Make.tune} bounds the serial baseline's window alone, at {!baseline_window_ms}: on cc a
     seconds-long serial step paid the sixteen-sample floor in full (56-80 s per [gpt2_mini_train]
     placement arm). The floor is there for sub-millisecond kernels, whose min-of-3 is launch jitter;
     a window under the bound keeps it. Noise only adds time, so a bounded reading is at least the
@@ -1440,8 +1445,8 @@ val hopeless_window :
     (gh-ocannl-1527): at least {!hopeless_min_samples} samples, whose minimum [per_launch_ms] is
     finite, over [ratio] (default {!hopeless_ratio}) times the reference and at least [at_least_ms]
     (default 0), and which {!window_result} does not find dispersed. [None] for a reference that is
-    not finite and positive. {!tune} passes {!seeded_hopeless_ratio} for a seeded single's window,
-    whose argument is that constant's.
+    not finite and positive. {!Make.tune} passes {!seeded_hopeless_ratio} for a seeded single's
+    window, whose argument is that constant's.
 
     Why it cannot flip a ranking within the noise the timing rules bound: noise only adds time, so a
     window's minimum only falls; the full window could read under the reference only if every sample
@@ -1451,7 +1456,7 @@ val hopeless_window :
     uniformly by more than the ratio and then leaves is not detected -- the uniform delay the
     admission rule already accepts as a valid reading of a whole window.
 
-    [at_least_ms] is how {!time_routine} gates a queued calibration's synchronized singles: it
+    [at_least_ms] is how {!Make.time_routine} gates a queued calibration's synchronized singles: it
     passes {!queued_batch_ms}, the minimum at which cc and Metal settle at depth 1, where the
     singles are the reading. On CUDA/HIP a depth-2 probe follows and could settle deeper; a single
     of at least the target over the ratio stays out of the running at any depth unless the fixed
@@ -1529,17 +1534,17 @@ val fit_queued_batch_depth_between_with_cap :
     policy seam for tests. *)
 
 val install_timing_call_observer : (timing_call -> unit) -> unit
-(** Adds an observer of every {!time_routine} / {!calibrate_and_time_with_retry_observer} call that
-    returns IN THE CALLING DOMAIN, for the rest of the domain's life, after the observers already
-    installed there. Trace-only (gh-ocannl-1263): observing changes nothing measured or ranked -- an
-    observer that raises is reported on stderr and dropped (a process-fatal exception excepted), so
-    the call still returns its reading (gh-ocannl-2246) -- and a search running in another domain
-    neither reaches nor disturbs it — the treatment [autotune_log] got for searches in different
-    domains (see {!with_streams}). A newly spawned domain starts with none. How the benchmarks'
-    [BENCH_TIMING_TRACE] is installed. No configuration selects it. *)
+(** Adds an observer of every {!Make.time_routine} / {!calibrate_and_time_with_retry_observer} call
+    that returns IN THE CALLING DOMAIN, for the rest of the domain's life, after the observers
+    already installed there. Trace-only (gh-ocannl-1263): observing changes nothing measured or
+    ranked -- an observer that raises is reported on stderr and dropped (a process-fatal exception
+    excepted), so the call still returns its reading (gh-ocannl-2246) -- and a search running in
+    another domain neither reaches nor disturbs it — the treatment [autotune_log] got for searches
+    in different domains (see {!with_streams}). A newly spawned domain starts with none. How the
+    benchmarks' [BENCH_TIMING_TRACE] is installed. No configuration selects it. *)
 
 val install_compile_observer : (compile_record -> unit) -> unit
-(** Adds an observer of every compile a {!tune} call IN THE CALLING DOMAIN makes, as
+(** Adds an observer of every compile a {!Make.tune} call IN THE CALLING DOMAIN makes, as
     {!install_timing_call_observer} does for timing calls: trace-only, per domain, observers called
     in installation order. How the benchmarks' [BENCH_TIMING_TRACE] prints compiles. *)
 
@@ -1549,8 +1554,8 @@ val with_timing_call_observer : (timing_call -> unit) -> (unit -> 'a) -> 'a
     scopes nest. *)
 
 val install_timing_call_raised_observer : (timing_call_raised -> unit) -> unit
-(** Adds an observer of every tagged {!time_routine} call that raises IN THE CALLING DOMAIN after
-    its pre-dispatch validation began, for the rest of the domain's life, after the observers
+(** Adds an observer of every tagged {!Make.time_routine} call that raises IN THE CALLING DOMAIN
+    after its pre-dispatch validation began, for the rest of the domain's life, after the observers
     already installed there -- {!install_timing_call_observer}'s sibling for the calls that return
     no record (gh-ocannl-2246). Called where the exception leaves the call, before the search's
     failure boundary classifies it; trace-only: the observer cannot catch the failure, and an
@@ -1565,7 +1570,7 @@ val with_timing_call_raised_observer : (timing_call_raised -> unit) -> (unit -> 
     so scopes nest. *)
 
 exception Timing_stopped
-(** Raised by {!time_routine} when its [stop] answers [true] (gh-ocannl-1556). *)
+(** Raised by {!Make.time_routine} when its [stop] answers [true] (gh-ocannl-1556). *)
 
 val calibrate_and_time_with_retry_observer :
   hopeless_against:float option ->
@@ -1580,7 +1585,7 @@ val calibrate_and_time_with_retry_observer :
   queue_depth_cap:int ->
   batch:(int -> float) ->
   timing_result
-(** {!time_routine} after its warmup — the calibration and the timed loop, the domain's
+(** {!Make.time_routine} after its warmup — the calibration and the timed loop, the domain's
     {!with_timing_call_observer} observers included — with the device reduced to [batch depth],
     which must dispatch [depth] launches back to back, synchronize once and return the wall in
     milliseconds. [queue_depth_cap] is {!queue_depth_cap_for_backend}'s value for the backend being
@@ -1588,12 +1593,12 @@ val calibrate_and_time_with_retry_observer :
     single estimate. Exposed so a test can drive the whole timing policy on an injected clock and
     count its launches exactly (gh-ocannl-1074). [retry_contended] is
     {!retry_contended_window_for_backend}'s value for the backend being modelled; it enables one
-    retry only under [Queued], never [Isolated]. [dispersion] is the policy {!time_routine} picks
-    with {!dispersion_policy_for_backend}. [on_retry] runs once when a fresh contention retry
+    retry only under [Queued], never [Isolated]. [dispersion] is the policy {!Make.time_routine}
+    picks with {!dispersion_policy_for_backend}. [on_retry] runs once when a fresh contention retry
     starts, before any retry dispatch; [on_call] receives the call's {!timing_call} record as
-    {!time_routine}'s does, its [setup_ms] timed from this call's own start and its [tagged] false.
-    [phase] is reported as {!batch_decision}'s, and [hopeless_against] ([None]: never) cuts as
-    {!time_routine}'s does, and [prior_depth] ([None]: none) settles as its does. *)
+    {!Make.time_routine}'s does, its [setup_ms] timed from this call's own start and its [tagged]
+    false. [phase] is reported as {!batch_decision}'s, and [hopeless_against] ([None]: never) cuts
+    as {!Make.time_routine}'s does, and [prior_depth] ([None]: none) settles as its does. *)
 
 val retry_contended_window_for_backend : Ir.Backend_intf.backend_facts -> bool
 (** Whether a backend's contended queued windows get one immediate retry: its
@@ -1630,9 +1635,10 @@ val on_candidate_attempt : (string -> unit) Seam.t
     like any other and surfaces as the pre-search failure of a search that never started. The
     default is a no-op and no configuration selects it; raising from it terminates the search the
     way an uncontainable failure does — the [Search_died] report (carrying its failure) is emitted
-    to [?report] and the exception propagates out of {!tune}, which is what [Train.tune_placements]
-    must survive without losing the other arm's winner. Not a production seam: candidate failures
-    that a backend {e can} attribute are contained without it (see [declines]). *)
+    to [?report] and the exception propagates out of {!Make.tune}, which is what
+    [Train.tune_placements] must survive without losing the other arm's winner. Not a production
+    seam: candidate failures that a backend {e can} attribute are contained without it (see
+    [declines]). *)
 
 val on_staffed_start :
   (menu:(seg_key * sketch_params list) list ->
@@ -1647,24 +1653,24 @@ val on_staffed_start :
     plan does in production. The default is the identity and no configuration selects it. *)
 
 val on_seeded_plan : (seeded_plan option -> seeded_plan option) Seam.t
-(** Test seam for the search's seed (gh-ocannl-1441): called with the seeded untuned plan {!tune}
-    derived on its base lowering ({!seeded_plan}; [None] off CUDA/HIP or where it is the default
-    pipeline), at most once per call; the search seeds, falls back to and names in its trajectory
-    identity what it returns. It is how a test runs two seeds against one trajectory, which no
-    setting does alone: the keys that steer the plan render in the trajectory's settings themselves.
-    The default is the identity and no configuration selects it. *)
+(** Test seam for the search's seed (gh-ocannl-1441): called with the seeded untuned plan
+    {!Make.tune} derived on its base lowering ({!val-seeded_plan}; [None] off CUDA/HIP or where it
+    is the default pipeline), at most once per call; the search seeds, falls back to and names in
+    its trajectory identity what it returns. It is how a test runs two seeds against one trajectory,
+    which no setting does alone: the keys that steer the plan render in the trajectory's settings
+    themselves. The default is the identity and no configuration selects it. *)
 
 val on_timing_identity :
   (Ir.Backend_intf.timing_identity option -> Ir.Backend_intf.timing_identity option) Seam.t
 (** Test seam for the backend timing-identity read (gh-ocannl-2953): called once per
     {!Make.read_timing_identity} invocation with the value {!Driver.timing_identity} returned; the
     caller keys its cache (or disables caching on [None]) under what it returns. It is how a test
-    injects a transient OS error between reads to verify that {!Train.tune_placements} reads once
-    and threads the result across its placement store and every arm, flip and replay search. The
-    default is the identity and no configuration selects it. *)
+    injects a transient OS error between reads to verify that [Train.tune_placements] reads once and
+    threads the result across its placement store and every arm, flip and replay search. The default
+    is the identity and no configuration selects it. *)
 
 val seeded_hopeless_cut : bool Seam.t
-(** Whether {!tune} cuts a seeded single's window as hopeless, at {!seeded_hopeless_ratio}
+(** Whether {!Make.tune} cuts a seeded single's window as hopeless, at {!seeded_hopeless_ratio}
     (gh-ocannl-1697). Default [false], and no configuration selects it: on [gpt2_mini_train]/HIP
     (unified memory, minix) the cut bought 7-12% more seeded singles per 600 s budget, but its arm's
     tuned step p50 lost to the base in 5 of 6 pairs (median ratio 1.009 over 4 pairs) where the
@@ -1709,14 +1715,14 @@ val on_candidate_timed : (string -> timed_so_far:int -> unit) Seam.t
     timed nothing. Default a no-op; no configuration selects it. *)
 
 val search_setting : unit -> bool
-(** Config [autotune_search] (default [true]): what {!tune} searches under when its caller passes no
-    [?search]. *)
+(** Config [autotune_search] (default [true]): what {!Make.tune} searches under when its caller
+    passes no [?search]. *)
 
 val resolve_cache_dir : ?cache_dir:string -> search:bool -> unit -> string
 (** The schedule cache directory a tuning call uses, or [""] for none: [cache_dir] when given, else
     config [autotune_cache_dir] — except that with the search off only a CHOSEN directory (passed,
     or set at some config source) counts, the built-in default being treated as no cache
-    (gh-ocannl-559). {!tune} resolves its directory through this, and so does
+    (gh-ocannl-559). {!Make.tune} resolves its directory through this, and so does
     [Train.tune_placements] for the placement-decision store it keeps in the same directory
     (gh-ocannl-786), so the two open the same directory under the same rule. A pin directory
     ({!pin_dir_setting}) takes precedence over [cache_dir] and the configured directory alike, with
@@ -1724,14 +1730,15 @@ val resolve_cache_dir : ?cache_dir:string -> search:bool -> unit -> string
 
 val pin_dir_setting : unit -> string
 (** Config [autotune_pin_dir] (default unset, [""]): the pinned-crown store (gh-ocannl-2797,
-    gh-ocannl-2874). When set, it is the directory {!resolve_cache_dir} returns, so every {!tune}
-    call and the placement-decision store read and write it; a search there stores its crown even
-    when some of its timing windows were refused, a process losing a concurrent pin publication
-    replays the kept pin strictly as a [Cache_replay], and a stored crown replays strictly: one that
-    no longer replays ends the call as a [Pre_search_failure] rather than searching again. *)
+    gh-ocannl-2874). When set, it is the directory {!resolve_cache_dir} returns, so every
+    {!Make.tune} call and the placement-decision store read and write it; a search there stores its
+    crown even when some of its timing windows were refused, a process losing a concurrent pin
+    publication replays the kept pin strictly as a [Cache_replay], and a stored crown replays
+    strictly: one that no longer replays ends the call as a [Pre_search_failure] rather than
+    searching again. *)
 
 exception Concurrent_search of { holder : int; caller : int }
-(** Raised by {!tune} and [Train.tune_placements] when another domain's search is running
+(** Raised by {!Make.tune} and [Train.tune_placements] when another domain's search is running
     (gh-ocannl-1352): searches run one at a time per process. [holder] and [caller] are the two
     domains' ids ([Domain.self ()]). The compile path a search drives keeps process-wide state that
     was never made safe for two domains at once (tensor-node registries and uid counters, the
@@ -1746,9 +1753,9 @@ val exclusive_search : (unit -> 'a) -> 'a
     another domain is inside [exclusive_search], and otherwise holds the search for [f]'s duration,
     releasing it on return or exception. Nested calls in the holding domain proceed, so a search
     started inside a search of the same domain (the arms of [Train.tune_placements], a [?report]
-    callback that tunes) is not refused. {!tune} runs inside it; a caller wrapping several searches
-    that must not interleave with another domain's (as [Train.tune_placements] does) takes it for
-    the whole span. *)
+    callback that tunes) is not refused. {!Make.tune} runs inside it; a caller wrapping several
+    searches that must not interleave with another domain's (as [Train.tune_placements] does) takes
+    it for the whole span. *)
 
 val lineage_accesses : Ir.Low_level.optimized -> Ir.Tnode.t -> string
 (** How the lowering's code accesses the node: ["r"], ["w"], ["rw"], or ["-"] for not at all. Stable
@@ -1756,9 +1763,10 @@ val lineage_accesses : Ir.Low_level.optimized -> Ir.Tnode.t -> string
     its canonically numbered (process-independent) key. *)
 
 val budget_setting : unit -> float option
-(** Config [autotune_budget_seconds] as {!tune} resolves it (gh-ocannl-1409): [Some] seconds when
-    the setting is a positive number, [None] (no budget) when it is empty, zero or negative; text
-    that is no number raises [Utils.Invalid_config_value] (gh-ocannl-1332). Exposed for tests. *)
+(** Config [autotune_budget_seconds] as {!Make.tune} resolves it (gh-ocannl-1409): [Some] seconds
+    when the setting is a positive number, [None] (no budget) when it is empty, zero or negative;
+    text that is no number raises [Utils.Invalid_config_value] (gh-ocannl-1332). Exposed for tests.
+*)
 
 val budget_floor_unmeasured :
   budget_cut:bool -> auto_sched:bool -> baseline_dispatched:bool -> floor_measured:bool -> bool
@@ -1835,11 +1843,11 @@ val with_contended_test_windows : (unit -> 'a) -> 'a
     as a cleared one reads as contended), while the report's refusal counts and [baseline_refusal]
     follow the scoped verdict. A test reading the two side by side relies on that split, as
     [autotune_measured_refusal] does to tell the host's refusals from the seam's. Both scopes also
-    set the flags of the {!timing_result} that {!time_routine} itself RETURNS, exactly as admission
-    does (the two applications agree): a test timing a routine directly, as [autotune_timing_modes]
-    does, reads the scoped verdict there, so a hatched claim over that reading is driven through its
-    bypass on a host that never contends (gh-ocannl-996's bypass path, on cc). No configuration
-    selects either scope, and no library or [bin/] caller enters one. *)
+    set the flags of the {!timing_result} that {!Make.time_routine} itself RETURNS, exactly as
+    admission does (the two applications agree): a test timing a routine directly, as
+    [autotune_timing_modes] does, reads the scoped verdict there, so a hatched claim over that
+    reading is driven through its bypass on a host that never contends (gh-ocannl-996's bypass path,
+    on cc). No configuration selects either scope, and no library or [bin/] caller enters one. *)
 
 val host_load_reading : (unit -> Utils.Host_load.reading option) Seam.t
 (** The host-load signal an {!Attribute_dispersion} timing call reads around its window
@@ -1860,10 +1868,11 @@ val host_load_reading : (unit -> Utils.Host_load.reading option) Seam.t
     calls read no host-load counter and emit no lines. *)
 
 val on_batch_wall : (depth:int -> ordinal:int -> float -> float) Seam.t
-(** The scripted clock for an executed search (gh-ocannl-1558): {!time_routine} passes every batch
-    wall it measures through it -- the warmup's excluded -- with the batch's depth and the call's
-    0-based batch ordinal, so a test can make a real routine's windows dispersed and drive the
-    ordinary admission path end to end. Default the identity; no configuration selects another. *)
+(** The scripted clock for an executed search (gh-ocannl-1558): {!Make.time_routine} passes every
+    batch wall it measures through it -- the warmup's excluded -- with the batch's depth and the
+    call's 0-based batch ordinal, so a test can make a real routine's windows dispersed and drive
+    the ordinary admission path end to end. Default the identity; no configuration selects another.
+*)
 
 val apply_measurement_seam : label:string -> digest:string -> timing_result -> timing_result
 (** Candidate-window admission and scripted measurement, shared by real searches and deterministic
@@ -1873,7 +1882,7 @@ val apply_measurement_seam : label:string -> digest:string -> timing_result -> t
     Exposed for tests. *)
 
 val staffed_singles_setting : unit -> bool
-(** Config [autotune_staffed_singles] as {!tune} resolves it (gh-ocannl-1138, default [false]):
+(** Config [autotune_staffed_singles] as {!Make.tune} resolves it (gh-ocannl-1138, default [false]):
     whether its per-segment singles are swept against a running composite. A staffed search times
     its recombination composites inside the sweep, so a test counting the bare search's extra
     composite window reads this rather than restating the default. Exposed for tests. *)
@@ -1885,9 +1894,9 @@ val default_seed_label : facts:Ir.Backend_intf.backend_facts -> string option
     where the default is the serial form — [None] there on a GPU backend, which never dispatches it
     (gh-ocannl-532); the default-reproducing [config_thresholds] seed's label with it active and
     fissioning; [None] when it is active without fission, where no candidate reproduces the default.
-    {!tune}'s own attribution reads this, so the two cannot disagree. One case it cannot foresee: a
-    default seed whose code equals the serial baseline's dedups against it, and is timed only under
-    the label ["baseline"]. Exposed for tests. *)
+    {!Make.tune}'s own attribution reads this, so the two cannot disagree. One case it cannot
+    foresee: a default seed whose code equals the serial baseline's dedups against it, and is timed
+    only under the label ["baseline"]. Exposed for tests. *)
 
 (** {2 The context driver (gh-ocannl-1754)}
 
@@ -1970,16 +1979,16 @@ module Make (D : Driver) : sig
       classified scoring, application, backend validation, or compilation failure fall back to the
       ordinary default pipeline — the reported {!model_choice} then says ["default"]. On CUDA and
       HIP with the seeding on (as for {!seeded_default}), the model starts from the seeded untuned
-      plan instead (gh-ocannl-1253, {!seeded_plan} under the configured gate, [auto] included): it
-      is the incumbent and the pick when no candidate strictly beats it ([mc_label] ["seeded"], even
-      where no segment seeds and the plan is the default pipeline -- a plan the compile then does
-      not retry on a backend failure, as for the default). Each family walk -- the whole routine's,
-      and each keyed segment's of the per-segment substitution -- is anchored at the seeded plan's
-      own sketch on that program (the parameters its record says it applied there, never its gate
-      re-run on that program), scored as the walk's leaves are (gh-ocannl-1477): the plan runs its
-      zero-fill as a kernel of its own, which the per-kernel score charges separately while a leaf
-      hides it under its compute leg, so without the anchor a leaf that only ties the seeded
-      geometry beat the plan. A leaf the score separates from it still can; a per-segment
+      plan instead (gh-ocannl-1253, {!val-seeded_plan} under the configured gate, [auto] included):
+      it is the incumbent and the pick when no candidate strictly beats it ([mc_label] ["seeded"],
+      even where no segment seeds and the plan is the default pipeline -- a plan the compile then
+      does not retry on a backend failure, as for the default). Each family walk -- the whole
+      routine's, and each keyed segment's of the per-segment substitution -- is anchored at the
+      seeded plan's own sketch on that program (the parameters its record says it applied there,
+      never its gate re-run on that program), scored as the walk's leaves are (gh-ocannl-1477): the
+      plan runs its zero-fill as a kernel of its own, which the per-kernel score charges separately
+      while a leaf hides it under its compute leg, so without the anchor a leaf that only ties the
+      seeded geometry beat the plan. A leaf the score separates from it still can; a per-segment
       substitution keeps the seeded sketch on every segment no leaf strictly improves. The
       candidates compete on the program after the plan's split prelude. The seeded ranking admits
       scalar blocktiles and tensorized matmuls allowed by the backend and the numerics policy.
@@ -2139,9 +2148,9 @@ module Make (D : Driver) : sig
 
   val untuned_compile :
     ?name:string -> D.ctx -> D.program -> Ir.Indexing.unit_bindings -> D.ctx * D.routine
-  (** The recipes' untuned compile ({!Train.to_routine}, {!Train.run_once} and the benchmark
-      runners' untuned arms): {!model_default} under config [model_default_schedule=true],
-      {!seeded_default} otherwise. *)
+  (** The recipes' untuned compile ([Train.to_routine], [Train.run_once] and the benchmark runners'
+      untuned arms): {!model_default} under config [model_default_schedule=true], {!seeded_default}
+      otherwise. *)
 
   val set_test_bindings : D.routine -> unit
   (** Binds representative values for timing runs: ranged static indices at [range / 2], and gh-490

@@ -96,7 +96,7 @@ type comp = {
   asgns : t;
   embedded_nodes : Set.M(Tnode).t;
       (** The nodes in {!field-asgns} that are not in [embedded_nodes] need to already be in
-          contexts linked with the {!comp} -- an initialization claim, not ownership. *)
+          contexts linked with the {!type-comp} -- an initialization claim, not ownership. *)
   owned : Set.M(Fragment).t;
       (** The tensor-generated code fragments this computation carries. [Context.compile] refuses a
           computation owning a fragment some routine of its compilation lineage already owns. *)
@@ -235,7 +235,7 @@ val forward_recomputed : comp -> Set.M(Tnode).t
     from a read-modify-write, a running statistic, which builds on whatever it found. Order counts:
     a read after a reset uses the new value, and a read of the old value that the node's own result
     does not reach (a delay line, [y =: s; s =: x]) does not save it. Takes the operators at their
-    word: an operand {!Ops.binop_conditionality} leaves unevaluated is no use of a value, and
+    word: an operand {!Ops.val-binop_conditionality} leaves unevaluated is no use of a value, and
     assignments are not simplified, so [s =: s *. 0] does use [s]. Every write counts as covering
     its node, as whether a projection does cannot be asked before shapes settle.
 
