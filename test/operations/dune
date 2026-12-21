@@ -18715,7 +18715,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules slice_virtual_parent)
- (libraries base ocannl arrayjit.verdict arrayjit.context)
+ (libraries base ocannl arrayjit.verdict arrayjit.context arrayjit.utils)
  (preprocess
   (pps ppx_ocannl)))
 

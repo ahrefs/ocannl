@@ -1,8 +1,8 @@
-(* gh-ocannl-2921: [Train.set_virtual] on a tensor followed by [Train.to_routine] (or
-   [Train.init_params]) on a [@|] slice of it compiles and produces the same values as a
-   materialized parent. [Assignments.guess_materialized] treats a slice parent already declared
-   virtual as a read rather than a materialized output, so lowering falls back to the copy loop
-   instead of failing with an inconsistent memory-mode update. *)
+(* gh-ocannl-2921, gh-ocannl-2955: [Train.set_virtual] on a tensor followed by [Train.to_routine]
+   (or [Train.init_params]) on a [@|] slice of it compiles, lowers the slice to its own buffer, and
+   reads back directly as [Stored] (without a workaround copy routine) with the same values as a
+   materialized parent; a copying slice under a different-precision parent reads back as [Stored]
+   too, while an aliased slice view still refuses with [Slice_view] and host writes stay refused. *)
 
 open Base
 open Ocannl
@@ -107,9 +107,19 @@ let () =
   p "guess_materialized retains a non-virtual parent written earlier in a Seq"
     (Set.equal (Asgns.guess_materialized mseq) (set [ mparent; mview ]))
 
+let is_slice_view_of ~parent = function Context.Slice_view p -> Tn.equal p parent | _ -> false
+let is_stored = function Context.Stored -> true | _ -> false
+
+let refuses_as_slice_view f =
+  match f () with
+  | _ -> false
+  | exception Utils.User_error msg -> String.is_substring msg ~substring:"slice view"
+
 (* 2. Direct [Train.to_routine] on [Train.forward] of a [@|] slice whose parent was set virtual:
-   compiles, keeps the parent virtual, lowers the slice by copying, and matches the materialized arm
-   cell for cell across every batch index. *)
+   compiles, keeps the parent virtual, lowers the slice by copying, and reads back directly via
+   [Context.get_values] as [Stored] matching the materialized reference cell for cell across every
+   batch index. Negative control: the materialized reference aliases its parent and refuses direct
+   readback with [Slice_view]. *)
 let run_direct_slice ~tag ~virtual_parent =
   Tensor.unsafe_reinitialize ();
   let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
@@ -127,35 +137,74 @@ let run_direct_slice ~tag ~virtual_parent =
   let slice_is_alias = Tn.is_alias sliced.Tensor.value in
   let slice_in_ctx = Context.mem ctx1 sliced.Tensor.value in
   let parent_in_ctx = Context.mem ctx1 parent.Tensor.value in
-  let%op observed = sliced + 0 in
-  let ctx2, obs_routine =
-    Train.to_routine ctx1 bindings (named_forward ("svp_dir_obs_" ^ tag) observed)
+  let slice_obs = Context.observability ctx1 sliced.Tensor.value in
+  let slice_get_refused =
+    if virtual_parent then false
+    else refuses_as_slice_view (fun () -> Context.get_values ctx1 sliced.Tensor.value)
+  in
+  let slice_set_refused =
+    refuses_as_slice_view (fun () ->
+        Context.set_values ctx1 sliced.Tensor.value (Array.create ~len:(out_dim * in_dim) 0.))
   in
   let rows =
-    List.init batches ~f:(fun b ->
-        set_binding_if_present slice_routine batch_n b;
-        set_binding_if_present obs_routine batch_n b;
-        Train.run ctx2 slice_routine;
-        Train.run ctx2 obs_routine;
-        Context.get_values ctx2 observed.Tensor.value)
+    if virtual_parent then
+      List.init batches ~f:(fun b ->
+          set_binding_if_present slice_routine batch_n b;
+          Train.run ctx1 slice_routine;
+          Context.get_values ctx1 sliced.Tensor.value)
+    else (
+      set_binding_if_present slice_routine batch_n 0;
+      Train.run ctx1 slice_routine;
+      let parent_vals = Context.get_values ctx1 parent.Tensor.value in
+      let row_len = out_dim * in_dim in
+      List.init batches ~f:(fun b -> Array.sub parent_vals ~pos:(b * row_len) ~len:row_len))
   in
-  Context.release ctx2;
+  let slice_obs_ok =
+    if virtual_parent then is_stored slice_obs
+    else is_slice_view_of ~parent:parent.Tensor.value slice_obs
+  in
   Context.release ctx1;
   Context.release base;
-  (rows, parent_virtual_in_ctx, slice_is_alias, slice_in_ctx, parent_in_ctx)
+  ( rows,
+    parent_virtual_in_ctx,
+    slice_is_alias,
+    slice_in_ctx,
+    parent_in_ctx,
+    slice_obs_ok,
+    slice_get_refused,
+    slice_set_refused )
 
 let () =
-  let virt_rows, virt_in_ctx, virt_alias, virt_slice_mem, virt_parent_mem =
+  let ( virt_rows,
+        virt_in_ctx,
+        virt_alias,
+        virt_slice_mem,
+        virt_parent_mem,
+        virt_obs_stored,
+        _virt_get_refused,
+        virt_set_refused ) =
     run_direct_slice ~tag:"virt" ~virtual_parent:true
   in
-  let mat_rows, _mat_in_ctx, mat_alias, _mat_slice_mem, mat_parent_mem =
+  let ( mat_rows,
+        _mat_in_ctx,
+        mat_alias,
+        _mat_slice_mem,
+        mat_parent_mem,
+        mat_obs_slice_view,
+        mat_get_refused,
+        mat_set_refused ) =
     run_direct_slice ~tag:"mat" ~virtual_parent:false
   in
   p "direct slice: virtual parent stays virtual in compiled context" virt_in_ctx;
   p "direct slice: virtual parent owns no context buffer" (not virt_parent_mem);
   p "direct slice: slice of virtual parent lowers via copy (not alias)" (not virt_alias);
   p "direct slice: copying slice owns a context buffer" virt_slice_mem;
+  p "direct slice: copying slice observability is Stored" virt_obs_stored;
+  p "direct slice: copying slice host write stays refused as slice view" virt_set_refused;
   p "direct slice: materialized reference aliases its parent" (mat_alias && mat_parent_mem);
+  p "direct slice: aliased slice observability is Slice_view of parent" mat_obs_slice_view;
+  p "direct slice: aliased slice get_values refused as slice view" mat_get_refused;
+  p "direct slice: aliased slice host write stays refused as slice view" mat_set_refused;
   check_batch_rows ~label:"direct slice" ~offset:0. ~virt_rows ~mat_rows
 
 (* 3. Single-routine consumer: [out = (parent @| batch_n) + 5] compiled in one [Train.to_routine]
@@ -188,7 +237,9 @@ let () =
   p "fused consumer: virtual parent stays virtual in compiled context" virt_in_ctx;
   check_batch_rows ~label:"fused consumer" ~offset:5. ~virt_rows ~mat_rows
 
-(* 4. [Train.init_params] on a parameter initialized from a [@|] slice of a virtual parent. *)
+(* 4. [Train.init_params] on a parameter initialized from a [@|] slice of a virtual parent: reads
+   the initialized parameter directly via [Context.get_values] as [Stored] (no workaround routine);
+   the materialized-parent reference aliases its parent and still refuses direct readback. *)
 let run_param_init ~tag ~virtual_parent =
   Tensor.unsafe_reinitialize ();
   let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
@@ -196,24 +247,41 @@ let run_param_init ~tag ~virtual_parent =
   let%op parent = (data *. 2) + 3 in
   if virtual_parent then Train.set_virtual parent.Tensor.value;
   let param = TDSL.param ("svp_pinit_p_" ^ tag) ~param_init:(NTDSL.slice batch_n parent) () in
-  let obs = NTDSL.O.( + ) ~label:[ "svp_pinit_obs_" ^ tag ] param (NTDSL.number 0.) in
   let base = Context.auto () in
-  let ctx1 = Train.init_params base bindings obs in
-  let ctx2, obs_routine =
-    Train.to_routine ctx1 bindings (named_forward ("svp_pinit_obs_" ^ tag) obs)
+  let ctx1 = Train.init_params base bindings param in
+  let param_is_alias = Tn.is_alias param.Tensor.value in
+  let param_in_ctx = Context.mem ctx1 param.Tensor.value in
+  let param_obs = Context.observability ctx1 param.Tensor.value in
+  let param_obs_ok =
+    if virtual_parent then is_stored param_obs
+    else is_slice_view_of ~parent:parent.Tensor.value param_obs
   in
-  set_binding_if_present obs_routine batch_n 0;
-  Train.run ctx2 obs_routine;
-  let vals = Context.get_values ctx2 obs.Tensor.value in
-  Context.release ctx2;
+  let param_get_refused =
+    if virtual_parent then false
+    else refuses_as_slice_view (fun () -> Context.get_values ctx1 param.Tensor.value)
+  in
+  let vals =
+    if virtual_parent then Context.get_values ctx1 param.Tensor.value
+    else Array.sub (Context.get_values ctx1 parent.Tensor.value) ~pos:0 ~len:(out_dim * in_dim)
+  in
   Context.release ctx1;
   Context.release base;
-  vals
+  (vals, param_is_alias, param_in_ctx, param_obs_ok, param_get_refused)
 
 let () =
-  let virt_vals = run_param_init ~tag:"virt" ~virtual_parent:true in
-  let mat_vals = run_param_init ~tag:"mat" ~virtual_parent:false in
+  let virt_vals, virt_alias, virt_mem, virt_obs_stored, _ =
+    run_param_init ~tag:"virt" ~virtual_parent:true
+  in
+  let mat_vals, mat_alias, _mat_mem, mat_obs_slice_view, mat_get_refused =
+    run_param_init ~tag:"mat" ~virtual_parent:false
+  in
   let min = out_dim * in_dim in
+  p "init_params: virtual-parent slice lowers via copy and owns a buffer"
+    ((not virt_alias) && virt_mem);
+  p "init_params: virtual-parent slice observability is Stored" virt_obs_stored;
+  p "init_params: materialized-parent slice aliases its parent" mat_alias;
+  p "init_params: aliased param slice observability is Slice_view of parent" mat_obs_slice_view;
+  p "init_params: aliased param slice get_values refused as slice view" mat_get_refused;
   p_all2 ~min "init_params: virtual-parent slice matches materialized reference" virt_vals mat_vals
     ~f:Float.equal;
   p_all2 ~min "init_params: virtual-parent slice matches row-0 formula" virt_vals
@@ -252,4 +320,43 @@ let () =
     ~f:Float.equal;
   Context.release ctx2;
   Context.release ctx1;
+  Context.release base
+
+(* 6. gh-ocannl-2955: Materialized copying slice under a parent of another precision ([single]
+   parent, [half] slice -- all values are integers <= 649, exact in IEEE-754 half). Precision
+   mismatch forces copy-lowering even with a materialized parent; direct readback succeeds as
+   [Stored] across every batch index while host writes and absent-context reads stay refused. *)
+let () =
+  Tensor.unsafe_reinitialize ();
+  let batch_n, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
+  let data = make_data "svp_prec_data" in
+  let%op parent = (data *. 2) + 3 in
+  let sliced = NTDSL.slice batch_n ~label:[ "svp_prec_slice" ] parent () in
+  Tn.update_prec sliced.Tensor.value Ir.Ops.half;
+  let base = Context.auto () in
+  let ctx, routine = Train.to_routine base bindings (named_forward "svp_prec_slice" sliced) in
+  p "precision-converting slice: is_slice holds while is_alias stays false"
+    (Tn.is_slice sliced.Tensor.value && not (Tn.is_alias sliced.Tensor.value));
+  p "precision-converting slice: owns a context buffer" (Context.mem ctx sliced.Tensor.value);
+  p "precision-converting slice: observability is Stored"
+    (is_stored (Context.observability ctx sliced.Tensor.value));
+  p "precision-converting slice: absent from base context still reports Slice_view"
+    (is_slice_view_of ~parent:parent.Tensor.value (Context.observability base sliced.Tensor.value));
+  p "precision-converting slice: host write stays refused as slice view"
+    (refuses_as_slice_view (fun () ->
+         Context.set_values ctx sliced.Tensor.value (Array.create ~len:(out_dim * in_dim) 0.)));
+  let row_len = out_dim * in_dim in
+  let rows =
+    List.init batches ~f:(fun b ->
+        set_binding_if_present routine batch_n b;
+        Train.run ctx routine;
+        Context.get_values ctx sliced.Tensor.value)
+  in
+  p_all ~min:batches "precision-converting slice: all batch rows have expected length" rows
+    ~f:(fun r -> Array.length r = row_len);
+  p_all2 ~min:(batches * row_len) "precision-converting slice: values match exact formula"
+    (Array.concat rows)
+    (Array.concat (List.init batches ~f:(expected_row ~offset:0.)))
+    ~f:Float.equal;
+  Context.release ctx;
   Context.release base
