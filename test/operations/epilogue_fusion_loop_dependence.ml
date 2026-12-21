@@ -1,31 +1,36 @@
-(* gh-ocannl-1844: [Fuse_epilogue]'s dependence check over the store-back site's enclosing loops.
+(* gh-ocannl-1844, gh-ocannl-2951: [Fuse_epilogue]'s dependence check over the site's enclosing
+   loops, covering fragment store-backs, whole-K [Tile_mma] blocks, and plain placement sites
+   ([Leaf] and [After]).
 
-   The relocated tail reads the accumulator right after the site's store-back. A write of the
-   accumulator that runs after that read leaves the tail holding a value the final accumulator no
-   longer has. Textually later writes are refused by the written-again check. This test is about the
-   other kind: a write textually BEFORE the site, inside an enclosing loop of more than one trip,
-   which runs again in the next iteration -- after the previous iteration's store-back. Before
-   gh-ocannl-1844 nothing checked it when descending loops that start at zero.
+   The relocated tail reads the accumulator right after the site. A write of the accumulator that
+   runs after that read leaves the tail holding a value the final accumulator no longer has.
+   Textually later writes are refused by the written-again check. This test is about the other kind:
+   a write textually BEFORE the site (or inside a duplicated reduction binder), inside an enclosing
+   loop of more than one trip, which runs again in the next iteration -- after the previous
+   iteration's tail read. Before gh-ocannl-1844 nothing checked it on fragment/whole-K sites, and
+   before gh-ocannl-2951 plain sites skipped it.
 
    The programs are hand-built (no lowering emits an accumulator rewritten across iterations) in the
-   two shapes [fuse_at_fragment] recognizes: the fragment store-back [Tensorize]'s contraction
-   leaves on the CPU pipelines (a width-1 [Workgroup] lane loop over a tile nest storing a
-   registered fragment into the accumulator) and the whole-K [Tile_mma] block. An elementwise tail
-   [out = acc + bias] follows. Values are small dyadics, so every comparison is exact, and they run
-   through [Ll_test.interpret], the IR's reference semantics ([Tile_mma] through its scalar
-   fallback, which is its footprint):
+   shapes [fuse_at_fragment] and [fuse_at_plain_write] recognize: the fragment store-back
+   [Tensorize]'s contraction leaves on the CPU pipelines (a width-1 [Workgroup] lane loop over a
+   tile nest storing a registered fragment into the accumulator), the whole-K [Tile_mma] block, and
+   plain [Leaf]/[After] sites. An elementwise tail follows. Values are small dyadics/integers, so
+   every comparison is exact, and they run through [Ll_test.interpret], the IR's reference semantics
+   ([Tile_mma] through its scalar fallback, which is its footprint):
 
    - item 1, refused: an earlier write lands on cells another iteration's tail has read. The base's
    relocation of it, built by hand and interpreted, computes different values from the unfused
    program, so the refusal guards a real miscompile, not a hypothetical one; - a separated earlier
    write (indexed by the loop as the store-back is) fuses, values equal; - equal coefficients are
    not enough: an offset carrying the write into the previous iteration's cells is refused, and its
-   relocation miscomputes; - nested loops: a write separated by the outer loop but not the inner one
-   is refused naming the inner loop; a transposed write (iterations (0,1) and (1,0) meet) is refused
-   naming the outer loop; a write separated by both fuses, values equal; - a launch symbol can
-   connect the write and site iterations, but an offset breaks that equality; - the whole-K site,
-   the check's second entry point: the overlap refused, a separated write fused with values equal; -
-   a whole-node [Zero_out] inside the loop is refused. *)
+   relocation miscomputes; - nested loops: a write separated by the outer loop only is refused
+   naming the inner loop; a transposed write (iterations (0,1) and (1,0) meet) is refused naming the
+   outer loop; a write separated by both fuses, values equal; - a launch symbol can connect the
+   write and site iterations, but an offset breaks that equality; - the whole-K site, the check's
+   second entry point: the overlap refused, a separated write fused with values equal; - a
+   whole-node [Zero_out] inside the loop is refused; - plain placement sites ([After] with a rebuilt
+   inner output loop [site_loops], [Leaf] separated-scan control, [Leaf] opaque
+   [Staged_compilation], and nested [Leaf] loops). *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -317,104 +322,177 @@ let () =
          Array.equal Float.equal
            (interpreted ~launch case relocated)
            (interpreted ~launch case case.llc)));
-  (* Duplicated reduction-loop binders (e.g. a materialized [Unroll] over complementary guards):
-     [after_loop] must place the epilogue after the LAST sibling loop writing [target], in both
-     sibling orders. *)
-  let duplicated_binder_zero ~zero_first tag =
-    let n_i = if zero_first then 1 else 2 in
-    let acc = node ~dims:[| n_i |] ("dup_acc" ^ tag) in
-    let out = node ~dims:[| n_i |] ("dup_out" ^ tag) in
-    let frag = node ~dims:[| 1 |] ("dup_frag" ^ tag) in
-    let i = sym () and p = sym () and k = sym () and t = sym () in
-    let set_acc = set acc [| iter i |] (add (c 10.) (add (embed i) (embed k))) in
-    let zero_acc = zero acc in
-    let body =
-      if zero_first then
-        seq (if_ (eq (embed p) (c 0.)) zero_acc) (if_ (eq (embed p) (c 1.)) set_acc)
-      else seq (if_ (eq (embed p) (c 0.)) set_acc) (if_ (eq (embed p) (c 1.)) zero_acc)
+  (* gh-ocannl-2951: plain placement sites ([Leaf] and [After]) enforce [check_enclosing_dependence]
+     with [encl] collected along the descended placement spine and [site_loops] supplying any
+     rebuilt inner output loops. *)
+  let interp_plain ~out ~seed llc =
+    let memory = interp_memory seed in
+    interpret memory llc;
+    Array.copy (Hashtbl.find_exn memory out)
+  in
+  (* Plain [After] with a rebuilt inner output loop ([site_loops = [(j, 0, 1)]]): 4-cell target
+     indexed by [2*x + j] across [x in 0..1], serial [k in 0..1], [j in 0..1]. An earlier scan
+     writing [2*x + s] is separated by [x] and fuses with equal values; writing [s] crosses
+     iterations of [x] and is refused naming [x]. *)
+  let plain_after_rebuilt ?(relocated = false) ~separated tag =
+    let d = node ~dims:[| 4 |] ("pa_d_" ^ tag) and out = node ~dims:[| 4 |] ("pa_out_" ^ tag) in
+    List.iter [ d; out ] ~f:materialize;
+    let x = sym () and k = sym () and j = sym () and s = sym () and t = sym () in
+    let scan_idx = if separated then aff [ (2, x); (1, s) ] 0 else iter s in
+    let cell = aff [ (2, x); (1, j) ] 0 in
+    let scan_stmt =
+      scan ~upto:1 s ~carried:[]
+        (set d [| scan_idx |] (add (c 50.) (add (mul (c 10.) (embed x)) (embed s))))
+    in
+    let accum =
+      loop_n k 2
+        (loop_n j 2
+           (set d [| cell |]
+              (add (get d [| cell |])
+                 (add (c 1.) (add (mul (c 2.) (embed x)) (add (embed j) (embed k)))))))
+    in
+    let tail_at idx = set out [| idx |] (add (get d [| idx |]) (c 10.)) in
+    let llc =
+      if relocated then loop_n x 2 (seq_all [ scan_stmt; accum; loop_n j 2 (tail_at cell) ])
+      else seq (loop_n x 2 (seq scan_stmt accum)) (loop_n t 4 (tail_at (iter t)))
+    in
+    let seed = [ (d, Array.create ~len:4 0.); (out, Array.create ~len:4 (-500.)) ] in
+    (d, out, x, t, llc, seed)
+  in
+  let d_sep, out_sep, _, t_sep, llc_sep, seed_sep = plain_after_rebuilt ~separated:true "sep" in
+  let opt_sep =
+    optimize_scoped ~materialized:[ d_sep; out_sep ] ~name:"ep2951_pa_sep" ~raw:llc_sep llc_sep
+  in
+  let want_sep = interp_plain ~out:out_sep ~seed:seed_sep llc_sep in
+  p_all2 "plain After rebuilt-inner separated scan: unfused computes [63, 66, 77, 80]" want_sep
+    [| 63.; 66.; 77.; 80. |] ~f:Float.equal;
+  (match Sched.fuse_epilogue_result ~target:d_sep opt_sep with
+  | Error msg ->
+      Stdio.eprintf "plain After separated unexpected refusal: %s (not part of the golden)\n%!" msg;
+      p "plain After rebuilt-inner separated scan: Fuse_epilogue admits" false
+  | Ok fused_sep ->
+      p "plain After rebuilt-inner separated scan: Fuse_epilogue admits" true;
+      p "plain After rebuilt-inner separated scan: removes original tail loop"
+        (not (binds_loop t_sep fused_sep.LL.llc));
+      p_all2 "plain After rebuilt-inner separated scan: fused matches unfused"
+        (interp_plain ~out:out_sep ~seed:seed_sep fused_sep.LL.llc)
+        want_sep ~f:Float.equal);
+  let d_cf, out_cf, x_cf, _, llc_cf, seed_cf = plain_after_rebuilt ~separated:false "cf" in
+  let _, out_cfr, _, _, reloc_cf, seed_cfr =
+    plain_after_rebuilt ~relocated:true ~separated:false "cfr"
+  in
+  let want_cf = interp_plain ~out:out_cf ~seed:seed_cf llc_cf in
+  let reloc_cf_vals = interp_plain ~out:out_cfr ~seed:seed_cfr reloc_cf in
+  p_all2 "plain After rebuilt-inner conflicting scan: unfused computes [70, 71, 17, 19]" want_cf
+    [| 70.; 71.; 17.; 19. |] ~f:Float.equal;
+  p_all2
+    "plain After rebuilt-inner conflicting scan: hand-relocated miscomputes [63, 66, 17, 19] \
+     (premise)"
+    reloc_cf_vals [| 63.; 66.; 17.; 19. |] ~f:Float.equal;
+  let opt_cf =
+    optimize_scoped ~materialized:[ d_cf; out_cf ] ~name:"ep2951_pa_cf" ~raw:llc_cf llc_cf
+  in
+  let res_cf = Sched.fuse_epilogue_witness ~target:d_cf opt_cf in
+  p "plain After rebuilt-inner conflicting scan: refused naming outer enclosing loop"
+    (refused_naming ~what:"plain After conflicting scan" ~loop:x_cf res_cf);
+  (* Plain [Leaf] positive control: earlier separated [Scan_loop] writing [d[x]] fuses with equal
+     values. *)
+  let d_ls = node ~dims:[| 2 |] "pl_sep_d" and out_ls = node ~dims:[| 2 |] "pl_sep_out" in
+  List.iter [ d_ls; out_ls ] ~f:materialize;
+  let x_ls = sym () and s_ls = sym () and t_ls = sym () in
+  let llc_ls =
+    seq
+      (loop_n x_ls 2
+         (seq
+            (scan ~upto:0 s_ls ~carried:[] (set d_ls [| iter x_ls |] (add (c 7.) (embed x_ls))))
+            (set d_ls [| iter x_ls |] (add (get d_ls [| iter x_ls |]) (tick x_ls)))))
+      (loop_n t_ls 2 (set out_ls [| iter t_ls |] (add (get d_ls [| iter t_ls |]) (c 10.))))
+  in
+  let seed_ls = [ (d_ls, [| -99.; -98. |]); (out_ls, [| -500.; -499. |]) ] in
+  let want_ls = interp_plain ~out:out_ls ~seed:seed_ls llc_ls in
+  p_all2 "plain Leaf separated earlier Scan_loop: unfused computes [18, 20]" want_ls [| 18.; 20. |]
+    ~f:Float.equal;
+  let opt_ls =
+    optimize_scoped ~materialized:[ d_ls; out_ls ] ~name:"ep2951_pl_sep" ~raw:llc_ls llc_ls
+  in
+  (match Sched.fuse_epilogue_result ~target:d_ls opt_ls with
+  | Error msg ->
+      Stdio.eprintf "plain Leaf separated unexpected refusal: %s (not part of the golden)\n%!" msg;
+      p "plain Leaf separated earlier Scan_loop: Fuse_epilogue admits" false
+  | Ok fused_ls ->
+      p "plain Leaf separated earlier Scan_loop: Fuse_epilogue admits" true;
+      p "plain Leaf separated earlier Scan_loop: removes original tail loop"
+        (not (binds_loop t_ls fused_ls.LL.llc));
+      p_all2 "plain Leaf separated earlier Scan_loop: fused matches unfused"
+        (interp_plain ~out:out_ls ~seed:seed_ls fused_ls.LL.llc)
+        want_ls ~f:Float.equal);
+  (* Plain [Leaf] opaque [Staged_compilation] before plain [Set] under a 2-trip enclosing loop:
+     refused naming the enclosing loop and opaque staged code. *)
+  let d_st = node ~dims:[| 2 |] "pl_st_d" and out_st = node ~dims:[| 2 |] "pl_st_out" in
+  List.iter [ d_st; out_st ] ~f:materialize;
+  let x_st = sym () and t_st = sym () in
+  let tail_st =
+    loop_n t_st 2 (set out_st [| iter t_st |] (add (get d_st [| iter t_st |]) (c 10.)))
+  in
+  let raw_st = seq (loop_n x_st 2 (set d_st [| iter x_st |] (tick x_st))) tail_st in
+  let llc_st =
+    seq
+      (loop_n x_st 2
+         (seq
+            (LL.Staged_compilation (fun () -> assert false))
+            (set d_st [| iter x_st |] (tick x_st))))
+      tail_st
+  in
+  let opt_st =
+    optimize_scoped ~materialized:[ d_st; out_st ] ~name:"ep2951_pl_staged" ~raw:raw_st llc_st
+  in
+  let res_st = Sched.fuse_epilogue_witness ~target:d_st opt_st in
+  p "plain Leaf earlier opaque Staged_compilation: refused naming enclosing loop"
+    (refused_naming ~what:"plain Leaf staged" ~loop:x_st res_st
+    && Option.exists res_st ~f:(fun msg -> String.is_substring msg ~substring:"opaque staged code")
+    );
+  (* Plain [Leaf] nested enclosing loops: earlier sibling [y] loop writes [d[0, y]] via [Scan_loop];
+     inner loop [y] sees only the second sibling, so outer loop [x] catches the cross-iteration
+     conflict and is named in the refusal. *)
+  let plain_leaf_nested ?(relocated = false) tag =
+    let d = node ~dims:[| 2; 2 |] ("pln_d_" ^ tag)
+    and out = node ~dims:[| 2; 2 |] ("pln_out_" ^ tag) in
+    List.iter [ d; out ] ~f:materialize;
+    let x = sym () and y1 = sym () and y2 = sym () and s = sym () and tx = sym () and ty = sym () in
+    let scan_y =
+      loop_n y1 2
+        (scan ~upto:0 s ~carried:[]
+           (set d [| fixed 0; iter y1 |] (add (c 7.) (add (mul (c 10.) (embed x)) (embed y1)))))
+    in
+    let set_xy = set d [| iter x; iter y2 |] (add (c 1.) (add (mul (c 2.) (embed x)) (embed y2))) in
+    let tail_cell a b = set out [| a; b |] (add (get d [| a; b |]) (c 100.)) in
+    let second_y =
+      loop_n y2 2 (if relocated then seq set_xy (tail_cell (iter x) (iter y2)) else set_xy)
     in
     let llc =
-      seq
-        (loop_n i n_i (loop_n p 2 (loop_n k 2 body)))
-        (loop_n t n_i (set out [| iter t |] (add (get acc [| iter t |]) (c 1.))))
+      if relocated then loop_n x 2 (seq scan_y second_y)
+      else
+        seq
+          (loop_n x 2 (seq scan_y second_y))
+          (loop_n tx 2 (loop_n ty 2 (tail_cell (iter tx) (iter ty))))
     in
-    let inputs = [ (acc, Array.create ~len:n_i (-99.)); (out, Array.create ~len:n_i (-99.)) ] in
-    ({ llc; acc; out; frag; inputs }, p)
+    let seed = [ (d, Array.create ~len:4 (-99.)); (out, Array.create ~len:4 (-500.)) ] in
+    (d, out, x, llc, seed)
   in
-  let unroll_and_fuse ~name p c =
-    (Sched.apply
-       [
-         Sched.Unroll { axis = p; materialize = true };
-         Sched.Fuse_epilogue { target = c.acc; shared = false };
-       ]
-       (optimized ~name c))
-      .LL.llc
+  let d_nl, out_nl, x_nl, llc_nl, seed_nl = plain_leaf_nested "nl" in
+  let _, out_nlr, _, reloc_nl, seed_nlr = plain_leaf_nested ~relocated:true "nlr" in
+  let want_nl = interp_plain ~out:out_nl ~seed:seed_nl llc_nl in
+  let reloc_nl_vals = interp_plain ~out:out_nlr ~seed:seed_nlr reloc_nl in
+  p_all2 "plain Leaf nested loops earlier Scan_loop: unfused computes [117, 118, 103, 104]" want_nl
+    [| 117.; 118.; 103.; 104. |] ~f:Float.equal;
+  p_all2
+    "plain Leaf nested loops earlier Scan_loop: hand-relocated miscomputes [101, 102, 103, 104] \
+     (premise)"
+    reloc_nl_vals [| 101.; 102.; 103.; 104. |] ~f:Float.equal;
+  let opt_nl =
+    optimize_scoped ~materialized:[ d_nl; out_nl ] ~name:"ep2951_pl_nested" ~raw:llc_nl llc_nl
   in
-  let case_zs, p_zs = duplicated_binder_zero ~zero_first:true "zs" in
-  let want_zs = interpreted case_zs case_zs.llc in
-  let got_zs = interpreted case_zs (unroll_and_fuse ~name:"ep_dup_zs" p_zs case_zs) in
-  p_all2 "duplicated binder (Zero_out then Set): unfused reference computes [12]" want_zs [| 12. |]
-    ~f:Float.equal;
-  p_all2 "duplicated binder (Zero_out then Set): fused values equal the unfused program" got_zs
-    want_zs ~f:Float.equal;
-  let case_sz, p_sz = duplicated_binder_zero ~zero_first:false "sz" in
-  let want_sz = interpreted case_sz case_sz.llc in
-  let got_sz = interpreted case_sz (unroll_and_fuse ~name:"ep_dup_sz" p_sz case_sz) in
-  p_all2 "duplicated binder (Set then Zero_out): unfused reference computes [1, 1]" want_sz
-    [| 1.; 1. |] ~f:Float.equal;
-  p_all2 "duplicated binder (Set then Zero_out): fused values equal the unfused program" got_sz
-    want_sz ~f:Float.equal;
-  (* Scan-body write in the second copy of a duplicated reduction binder: [writes_tn] descends into
-     [Scan_loop], so the epilogue must land after the second copy rather than the earlier [Set]. *)
-  let acc_ss = node ~dims:[| 2 |] "dup_acc_ss" and out_ss = node ~dims:[| 2 |] "dup_out_ss" in
-  List.iter [ acc_ss; out_ss ] ~f:materialize;
-  let i = sym () and p_sym = sym () and k = sym () and s = sym () and t = sym () in
-  let scan_write =
-    scan ~upto:0 s ~carried:[] (set acc_ss [| iter i |] (add (c 20.) (add (embed i) (embed k))))
-  in
-  let body_ss =
-    seq
-      (if_
-         (eq (embed p_sym) (c 0.))
-         (set acc_ss [| iter i |] (add (c 10.) (add (embed i) (embed k)))))
-      (if_ (eq (embed p_sym) (c 1.)) scan_write)
-  in
-  let llc_ss =
-    seq
-      (loop_n i 2 (loop_n p_sym 2 (loop_n k 2 body_ss)))
-      (loop_n t 2 (set out_ss [| iter t |] (add (get acc_ss [| iter t |]) (c 1.))))
-  in
-  let opt_ss = optimize ~name:"ep_dup_ss" llc_ss in
-  let fused_ss =
-    (Sched.apply
-       [
-         Sched.Unroll { axis = p_sym; materialize = true };
-         Sched.Fuse_epilogue { target = acc_ss; shared = false };
-       ]
-       opt_ss)
-      .LL.llc
-  in
-  let events = ref [] in
-  walk
-    ~on_stmt:(function
-      | LL.Scan_loop _ -> events := `Scan :: !events
-      | LL.Set { tn; _ } when Tn.equal tn acc_ss -> events := `Set_acc :: !events
-      | LL.Set { tn; _ } when Tn.equal tn out_ss -> events := `Set_out :: !events
-      | _ -> ())
-    fused_ss;
-  p "duplicated binder (Set then Scan_loop): epilogue lands after the Scan_loop sibling"
-    (List.equal Poly.equal (List.rev !events) [ `Set_acc; `Scan; `Set_acc; `Set_out ]);
-  let interp_ss llc =
-    let memory =
-      interp_memory [ (acc_ss, Array.create ~len:2 (-99.)); (out_ss, Array.create ~len:2 (-99.)) ]
-    in
-    interpret memory llc;
-    Array.copy (Hashtbl.find_exn memory out_ss)
-  in
-  let want_ss = interp_ss llc_ss in
-  let got_ss = interp_ss fused_ss in
-  p_all2 "duplicated binder (Set then Scan_loop): unfused reference computes [22, 23]" want_ss
-    [| 22.; 23. |] ~f:Float.equal;
-  p_all2 "duplicated binder (Set then Scan_loop): fused values equal the unfused program" got_ss
-    want_ss ~f:Float.equal;
+  p "plain Leaf nested loops earlier Scan_loop: refused naming outer enclosing loop"
+    (refused_naming ~what:"plain Leaf nested" ~loop:x_nl
+       (Sched.fuse_epilogue_witness ~target:d_nl opt_nl));
   Stdio.printf "epilogue_fusion_loop_dependence: done\n"

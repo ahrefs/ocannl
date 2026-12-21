@@ -31,5 +31,17 @@ shared=true: negative control: swapping merge values for acc's own changes every
 shared=true: a later merge-buffer read of another node allows the requested placement: true
 shared=true: fused merge-read control matches the materialized run: true
 shared=true: fused merge-read control interpreter matches the materialized run: true
-duplicated binder (Set then Scan_loop): unfused run computes [21, 22]: true
-duplicated binder (Set then Scan_loop): fused run matches the unfused run: true
+plain Leaf earlier Zero_out: unfused run matches closed form: true
+plain Leaf earlier Zero_out: Fuse_epilogue refuses classified naming enclosing loop: true
+plain Leaf earlier Zero_out: witness and can_fuse_epilogue agree: true
+plain Leaf earlier Zero_out: attempted fusion preserves unfused values: true
+plain Leaf earlier Scan_loop: unfused run matches closed form: true
+plain Leaf earlier Scan_loop: Fuse_epilogue refuses classified naming enclosing loop: true
+plain Leaf earlier Scan_loop: witness and can_fuse_epilogue agree: true
+plain Leaf earlier Scan_loop: attempted fusion preserves unfused values: true
+plain After duplicated reduction binder Scan_loop: unfused run matches closed form: true
+plain After duplicated reduction binder Scan_loop: pre-schedule succeeds: true
+plain After duplicated reduction binder Scan_loop: pre-schedule preserves unfused values: true
+plain After duplicated reduction binder Scan_loop: Fuse_epilogue refuses classified naming enclosing loop: true
+plain After duplicated reduction binder Scan_loop: witness and can_fuse_epilogue agree: true
+plain After duplicated reduction binder Scan_loop: attempted fusion preserves unfused values: true

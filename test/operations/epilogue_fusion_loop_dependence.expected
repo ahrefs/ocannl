@@ -16,11 +16,19 @@ launch chain: an offset between iterations is refused: true
 launch chain: relocating the offset case changes the output (premise): true
 launch chain: the shared symbol proves the write stays in its iteration: true
 launch chain: fused values equal the unfused program at each launch index: true
-duplicated binder (Zero_out then Set): unfused reference computes [12]: true
-duplicated binder (Zero_out then Set): fused values equal the unfused program: true
-duplicated binder (Set then Zero_out): unfused reference computes [1, 1]: true
-duplicated binder (Set then Zero_out): fused values equal the unfused program: true
-duplicated binder (Set then Scan_loop): epilogue lands after the Scan_loop sibling: true
-duplicated binder (Set then Scan_loop): unfused reference computes [22, 23]: true
-duplicated binder (Set then Scan_loop): fused values equal the unfused program: true
+plain After rebuilt-inner separated scan: unfused computes [63, 66, 77, 80]: true
+plain After rebuilt-inner separated scan: Fuse_epilogue admits: true
+plain After rebuilt-inner separated scan: removes original tail loop: true
+plain After rebuilt-inner separated scan: fused matches unfused: true
+plain After rebuilt-inner conflicting scan: unfused computes [70, 71, 17, 19]: true
+plain After rebuilt-inner conflicting scan: hand-relocated miscomputes [63, 66, 17, 19] (premise): true
+plain After rebuilt-inner conflicting scan: refused naming outer enclosing loop: true
+plain Leaf separated earlier Scan_loop: unfused computes [18, 20]: true
+plain Leaf separated earlier Scan_loop: Fuse_epilogue admits: true
+plain Leaf separated earlier Scan_loop: removes original tail loop: true
+plain Leaf separated earlier Scan_loop: fused matches unfused: true
+plain Leaf earlier opaque Staged_compilation: refused naming enclosing loop: true
+plain Leaf nested loops earlier Scan_loop: unfused computes [117, 118, 103, 104]: true
+plain Leaf nested loops earlier Scan_loop: hand-relocated miscomputes [101, 102, 103, 104] (premise): true
+plain Leaf nested loops earlier Scan_loop: refused naming outer enclosing loop: true
 epilogue_fusion_loop_dependence: done
