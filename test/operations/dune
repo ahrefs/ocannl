@@ -9318,7 +9318,8 @@
   arrayjit.verdict
   ll_test
   arrayjit.autotune
-  arrayjit.ll_builders)
+  arrayjit.ll_builders
+  arrayjit.utils)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 

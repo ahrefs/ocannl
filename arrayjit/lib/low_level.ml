@@ -2621,6 +2621,68 @@ let get_node store tn =
    insert absent nodes via [get_node] and never mutate [traced_array] fields. Absent nodes default
    to [false] for [is_scalar_constexpr], [is_accessing], and [is_complex], matching a fresh
    record. *)
+let traced_array_fields_equal (a : traced_array) (b : traced_array) =
+  let {
+    tn = tn_a;
+    has_assignment;
+    zero_initialized_by_code;
+    zeroed_out;
+    read_before_write;
+    read_only;
+    is_scalar_constexpr;
+    is_accessing;
+    is_complex;
+    prefers_virtual_one_hot;
+    has_non_one_hot_setter;
+    is_range_producer;
+    inline_reduction_extent;
+    read_by_other;
+    setter_groups;
+    inline_fanin;
+  } =
+    a
+  in
+  Tn.equal tn_a b.tn
+  && Bool.equal has_assignment b.has_assignment
+  && Bool.equal zero_initialized_by_code b.zero_initialized_by_code
+  && Bool.equal zeroed_out b.zeroed_out
+  && Bool.equal read_before_write b.read_before_write
+  && Bool.equal read_only b.read_only
+  && Bool.equal is_scalar_constexpr b.is_scalar_constexpr
+  && Bool.equal is_accessing b.is_accessing
+  && Bool.equal is_complex b.is_complex
+  && Bool.equal prefers_virtual_one_hot b.prefers_virtual_one_hot
+  && Bool.equal has_non_one_hot_setter b.has_non_one_hot_setter
+  && Bool.equal is_range_producer b.is_range_producer
+  && Int.equal inline_reduction_extent b.inline_reduction_extent
+  && Bool.equal read_by_other b.read_by_other
+  && Sexp.equal
+       ([%sexp_of: read_charge list list] setter_groups)
+       ([%sexp_of: read_charge list list] b.setter_groups)
+  && Int.equal inline_fanin b.inline_fanin
+
+let snapshot_traced_store (store : traced_store) =
+  Hashtbl.to_alist store
+  |> List.map ~f:(fun (tn, r) -> (tn.Tn.uid, { r with tn = r.tn }))
+  |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+
+(* Private diagnostic invariant (zero allocation at default [log_level <= 1]): at [log_level > 1],
+   verify that a read-only query leaves [store]'s keys and every field of every existing
+   [traced_array] record unchanged. *)
+let assert_traced_store_unchanged ~where (store : traced_store) f =
+  if Utils.settings.log_level <= 1 then f ()
+  else
+    let before = snapshot_traced_store store in
+    let res = f () in
+    let after = snapshot_traced_store store in
+    let unchanged =
+      List.equal
+        (fun (k1, r1) (k2, r2) -> Int.equal k1 k2 && traced_array_fields_equal r1 r2)
+        before after
+    in
+    if not unchanged then failwith ("Low_level: " ^ where ^ " mutated traced_store");
+    res
+
 let is_constexpr_comp traced_store llsc =
   let rec loop llsc =
     match llsc with
@@ -3301,10 +3363,18 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
           (* An assignment re-executed by an enclosing loop is not a single constant assignment (the
              retired tracer cleared the flag on the statement's second enumerated visit). *)
           traced.is_scalar_constexpr <-
-            Map.for_all loop_ranges ~f:(fun w -> w <= 1) && is_constexpr_comp traced_store llsc
+            Map.for_all loop_ranges ~f:(fun w -> w <= 1)
+            && assert_traced_store_unchanged ~where:"is_constexpr_comp" traced_store (fun () ->
+                is_constexpr_comp traced_store llsc)
         else if traced.has_assignment then traced.is_scalar_constexpr <- false;
-        traced.is_accessing <- traced.is_accessing || is_accessing_comp traced_store llsc;
-        traced.is_complex <- traced.is_complex || is_complex_comp traced_store llsc;
+        traced.is_accessing <-
+          traced.is_accessing
+          || assert_traced_store_unchanged ~where:"is_accessing_comp" traced_store (fun () ->
+              is_accessing_comp traced_store llsc);
+        traced.is_complex <-
+          traced.is_complex
+          || assert_traced_store_unchanged ~where:"is_complex_comp" traced_store (fun () ->
+              is_complex_comp traced_store llsc);
         traced.has_assignment <- true;
         (* task-73617488: track range producers (assigned purely from Embed_index) so the indirect
            arm of is_one_hot_selector_assignment can identify them precisely. *)
@@ -3313,8 +3383,10 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
         | _ -> ());
         (* task-73617488: track whether all setters are one-hot selector assignments so the
            virtualizer can exempt this tensor from the visit-count Never_virtual rule. *)
-        if is_one_hot_selector_assignment traced_store ~idcs llsc then
-          traced.prefers_virtual_one_hot <- true
+        if
+          assert_traced_store_unchanged ~where:"is_one_hot_selector_assignment" traced_store
+            (fun () -> is_one_hot_selector_assignment traced_store ~idcs llsc)
+        then traced.prefers_virtual_one_hot <- true
         else traced.has_non_one_hot_setter <- true;
         (* Track which tensors use which loop symbol. Multiple tensors may legitimately share a
            symbol (e.g. Block/concat lowering); all of them are recorded as candidate owners in
@@ -3326,8 +3398,15 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
         (* Vector operations cannot be scalar constexpr or one-hot selectors. *)
         traced.is_scalar_constexpr <- false;
         traced.has_non_one_hot_setter <- true;
-        traced.is_accessing <- traced.is_accessing || is_accessing_comp traced_store arg;
-        traced.is_complex <- traced.is_complex || not (is_constexpr_comp traced_store arg);
+        traced.is_accessing <-
+          traced.is_accessing
+          || assert_traced_store_unchanged ~where:"is_accessing_comp" traced_store (fun () ->
+              is_accessing_comp traced_store arg);
+        traced.is_complex <-
+          traced.is_complex
+          || not
+               (assert_traced_store_unchanged ~where:"is_constexpr_comp" traced_store (fun () ->
+                    is_constexpr_comp traced_store arg));
         traced.has_assignment <- true;
         track_symbol reverse_node_map tn idcs ~enclosing:ctx.loops
     | _ -> ()
@@ -13984,9 +14063,10 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
           | None -> ()
           | Some comps ->
               let extent, complex =
-                List.fold comps ~init:(1, false) ~f:(fun (extent, complex) (at, body) ->
-                    let e, c = template_facts env.traced_store ~self:tn at body in
-                    (max extent e, complex || c))
+                assert_traced_store_unchanged ~where:"template_facts" env.traced_store (fun () ->
+                    List.fold comps ~init:(1, false) ~f:(fun (extent, complex) (at, body) ->
+                        let e, c = template_facts env.traced_store ~self:tn at body in
+                        (max extent e, complex || c)))
               in
               let refused =
                 exceeds_reduction_cap env extent

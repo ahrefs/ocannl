@@ -986,12 +986,21 @@ let case_inherited_reader_writes_local () =
   p "inherited-local: executed values see the local as the reader updated it"
     (same got [ expected ])
 
+(* Enables [Low_level]'s private before/after [traced_store] snapshot invariant around
+   [template_facts] and the scalar classifiers (active at [log_level > 1]) for the duration of
+   [f]. *)
+let with_purity_invariant f =
+  let saved = Utils.settings.log_level in
+  Utils.settings.log_level <- Int.max 2 saved;
+  Exn.protect ~f ~finally:(fun () -> Utils.settings.log_level <- saved)
+
 (* === ahrefs/ocannl#1000 Slice 1 (§8.1 control): an inherited template whose unmentioned operand
    sits FIRST in the expression (so [is_accessing_comp] visits it without short-circuiting on a
-   self-read of [a]). Stage 2 ([template_facts]) must not insert [x] into [traced_store]; on the
-   base, [get_node] inserted a flagless [x] before [reconcile_traced_store], leaving [x.read_only =
-   false] and omitting [x] from [input_and_output_nodes] while [y] (skipped by short-circuit) was
-   classified [read_only = true]. Also pins Stage-3 [inline_fanin = 2] and executed parity. === *)
+   self-read of [a]). Stage 2 ([template_facts]) must not insert [x] into [traced_store] or mutate
+   any existing record (enforced directly via [with_purity_invariant]); on the base, [get_node]
+   inserted a flagless [x] before [reconcile_traced_store], leaving [x.read_only = false] and
+   omitting [x] from [input_and_output_nodes] while [y] (skipped by short-circuit) was classified
+   [read_only = true]. Also pins Stage-3 [inline_fanin = 2] and executed parity. === *)
 let case_inherited_template_read_only () =
   let a = mk "airo" and x = mk ~dims:[| n |] "xiro" and y = mk ~dims:[| n |] "yiro" in
   let o = mk "oiro" in
@@ -1005,14 +1014,18 @@ let case_inherited_template_read_only () =
             (add (get x [| iter i |]) (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_iro_producer" producer_llc in
+  let producer =
+    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_iro_producer" producer_llc)
+  in
   p "inherited-ro: the producer routine commits the node virtual with an empty schedule"
     (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer = optimize_in ctx ~name:"fp_iro_consumer" consumer_llc in
+  let consumer =
+    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_iro_consumer" consumer_llc)
+  in
   p "inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer)"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
@@ -1062,13 +1075,17 @@ let case_inherited_virtual_operand () =
     loop i (loop j (set a [| iter i; iter j |] (add v_scope (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_ivo_producer" producer_llc in
+  let producer =
+    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_ivo_producer" producer_llc)
+  in
   p "inherited-virt-op: the producer leaves the node virtual" (known_virtual producer a);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer = optimize_in ctx ~name:"fp_ivo_consumer" consumer_llc in
+  let consumer =
+    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_ivo_consumer" consumer_llc)
+  in
   p "inherited-virt-op: the consumer footprints the inherited node"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
@@ -1102,7 +1119,7 @@ let case_merge_buffer_read_only () =
   materialize out;
   let i = sym () in
   let llc = loop i (set out [| iter i |] (add (LL.Get_merge_buffer (src, [| iter i |])) (c 1.))) in
-  let opt = optimize ~name:"fp_mb_ro" llc in
+  let opt = with_purity_invariant (fun () -> optimize ~name:"fp_mb_ro" llc) in
   p "merge-ro: the routine records src as its merge node"
     (Option.exists opt.LL.merge_node ~f:(Tn.equal src));
   p "merge-ro: the written target is classified accessing and complex"
@@ -1114,7 +1131,8 @@ let case_merge_buffer_read_only () =
     (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src));
   (* Existing-record control: when [src2] is already traced by an index-only setter ([is_accessing =
      false]), a distinct setter reading [Get_merge_buffer (src2, _)] must not flip [src2]'s existing
-     record to [is_accessing = true]. *)
+     record to [is_accessing = true], verified both directly during the query via
+     [with_purity_invariant] and in the final traced store. *)
   let src2 = mk ~dims:[| n |] "mb_src_existing" and out2 = mk ~dims:[| n |] "mb_out_existing" in
   materialize src2;
   materialize out2;
@@ -1124,91 +1142,13 @@ let case_merge_buffer_read_only () =
       (loop i1 (set src2 [| iter i1 |] (embed i1)))
       (loop i2 (set out2 [| iter i2 |] (add (LL.Get_merge_buffer (src2, [| iter i2 |])) (c 1.))))
   in
-  let opt2 = optimize ~name:"fp_mb_ro_existing" llc2 in
+  let opt2 = with_purity_invariant (fun () -> optimize ~name:"fp_mb_ro_existing" llc2) in
   p "merge-ro-existing: the already-traced non-accessing source retains is_accessing = false"
     (let t = Hashtbl.find_exn opt2.LL.traced_store src2 in
      (not t.LL.is_accessing) && not t.LL.is_complex);
   p "merge-ro-existing: the consumer reading its merge buffer is accessing and complex"
     (let t = Hashtbl.find_exn opt2.LL.traced_store out2 in
      t.LL.is_accessing && t.LL.is_complex)
-
-(* === ahrefs/ocannl#1000 Slice 1 (§8.1 direct before/after store snapshot): calling
-   [LL.template_facts] over templates referencing unmentioned materialized/virtual operands and
-   [Get_merge_buffer] sources (both absent and already traced) leaves every key and every field of
-   every existing [traced_array] record unchanged. === *)
-let case_template_facts_store_snapshot () =
-  let placeholder = mk ~dims:[| 1 |] "tf_snap_placeholder" in
-  let snapshot (store : LL.traced_store) =
-    Hashtbl.to_alist store
-    |> List.map ~f:(fun (tn, r) ->
-        (tn.Tn.uid, Sexp.to_string (LL.sexp_of_traced_array { r with LL.tn = placeholder })))
-    |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
-  in
-  let a = mk "tfs_a" and src_existing = mk ~dims:[| n |] "tfs_src_ex" in
-  let x_unmentioned = mk ~dims:[| n |] "tfs_x_unm" in
-  let v_unmentioned = mk ~dims:[| n |] "tfs_v_unm" in
-  let src_unmentioned = mk ~dims:[| n |] "tfs_src_unm" in
-  let o = mk ~dims:[| n |] "tfs_o" in
-  materialize src_existing;
-  materialize o;
-  let i0 = sym () and i0b = sym () in
-  let seed_opt =
-    optimize ~name:"fp_tfs_seed"
-      (seq
-         (loop i0 (set src_existing [| iter i0 |] (embed i0)))
-         (loop i0b (set o [| iter i0b |] (c 0.))))
-  in
-  let store = LL.copy_traced_store seed_opt.LL.traced_store in
-  let before = snapshot store in
-  let lv = LL.get_scope v_unmentioned in
-  let i = sym () and j = sym () in
-  let tmpl_operands =
-    loop i
-      (loop j
-         (set a
-            [| iter i; iter j |]
-            (add
-               (scope_of
-                  ~orig_indices:[| iter i |]
-                  lv
-                  (seq
-                     (LL.Set_local (lv, get x_unmentioned [| iter i |]))
-                     (LL.Set_local (lv, add (LL.Get_local lv) (c 1.)))))
-               (add (get x_unmentioned [| iter i |]) (tag i j)))))
-  in
-  let ext1, cplx1 = LL.template_facts store ~self:a None tmpl_operands in
-  let after1 = snapshot store in
-  p "template-facts-snap: operand query reports extent 1 and complex = true" (ext1 = 1 && cplx1);
-  p "template-facts-snap: operand query leaves store keys and records identical"
-    (List.equal (fun (k1, v1) (k2, v2) -> k1 = k2 && String.equal v1 v2) before after1);
-  let i2 = sym () and j2 = sym () in
-  let tmpl_merge_existing =
-    loop i2
-      (loop j2
-         (set a
-            [| iter i2; iter j2 |]
-            (add (LL.Get_merge_buffer (src_existing, [| iter i2 |])) (c 1.))))
-  in
-  let ext2, cplx2 = LL.template_facts store ~self:a None tmpl_merge_existing in
-  let after2 = snapshot store in
-  p "template-facts-snap: existing-merge query reports extent 1 and complex = true"
-    (ext2 = 1 && cplx2);
-  p "template-facts-snap: existing-merge query leaves store keys and existing records identical"
-    (List.equal (fun (k1, v1) (k2, v2) -> k1 = k2 && String.equal v1 v2) before after2);
-  let i3 = sym () and j3 = sym () in
-  let tmpl_merge_unmentioned =
-    loop i3
-      (loop j3
-         (set a
-            [| iter i3; iter j3 |]
-            (add (LL.Get_merge_buffer (src_unmentioned, [| iter i3 |])) (c 1.))))
-  in
-  let ext3, cplx3 = LL.template_facts store ~self:a None tmpl_merge_unmentioned in
-  let after3 = snapshot store in
-  p "template-facts-snap: unmentioned-merge query reports extent 1 and complex = true"
-    (ext3 = 1 && cplx3);
-  p "template-facts-snap: unmentioned-merge query leaves store keys and records identical"
-    (List.equal (fun (k1, v1) (k2, v2) -> k1 = k2 && String.equal v1 v2) before after3)
 
 (* === Positive lexical-temporary control (review checkpoint Blocking 1): a standalone
    [Declare_local] / [Set_local] / [Get_local] temporary over a fresh undeclared node must NOT be
@@ -1293,7 +1233,6 @@ let () =
   case "inherited-ro" case_inherited_template_read_only;
   case "inherited-virt-op" case_inherited_virtual_operand;
   case "merge-ro" case_merge_buffer_read_only;
-  case "template-facts-snap" case_template_facts_store_snapshot;
   case "lexical-tmp" case_lexical_local_temporary;
   case "undeclared-scope" case_undeclared_scope_target_rejected;
   Stdio.printf "%!"

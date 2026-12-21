@@ -137,12 +137,6 @@ merge-ro: the merge source is absent from traced_store: true
 merge-ro: the merge source receives no incidental placement from stage 1: true
 merge-ro-existing: the already-traced non-accessing source retains is_accessing = false: true
 merge-ro-existing: the consumer reading its merge buffer is accessing and complex: true
-template-facts-snap: operand query reports extent 1 and complex = true: true
-template-facts-snap: operand query leaves store keys and records identical: true
-template-facts-snap: existing-merge query reports extent 1 and complex = true: true
-template-facts-snap: existing-merge query leaves store keys and existing records identical: true
-template-facts-snap: unmentioned-merge query reports extent 1 and complex = true: true
-template-facts-snap: unmentioned-merge query leaves store keys and records identical: true
 lexical-tmp: the lexical temporary commits virtual (not materialized): true
 lexical-tmp: executed values add the lexical temporary to x: true
 undeclared-scope: a raw Local_scope over a fresh undeclared node is rejected: true

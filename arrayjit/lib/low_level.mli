@@ -2666,12 +2666,6 @@ val eval_index_condition :
     [Int32]/[Int64], or the expression has another form; an [And] with a false conjunct, or an [Or]
     with a true disjunct, is decided regardless of the other. *)
 
-val template_facts :
-  traced_store -> self:Tnode.t -> Indexing.axis_index array option -> t -> int * bool
-(** gh-ocannl-616 / ahrefs/ocannl#1000 Slice 1: read-only reduction-extent and complexity query over
-    a stored template body (called by stage 2 of [decide_placements]; exposed for direct purity
-    testing). Never inserts keys into [traced_store] or mutates existing [traced_array] records. *)
-
 val canonicalize_sub_accumulations : t -> t
 (** gh-ocannl-2542: rewrites a float subtractive self-accumulation [tn[idcs] := tn[idcs] - b] inside
     a reduction loop to [tn[idcs] := tn[idcs] + (-b)], so reduction analysis, localization, zero

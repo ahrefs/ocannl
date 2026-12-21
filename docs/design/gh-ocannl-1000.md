@@ -589,37 +589,29 @@ representation:**
   overhead exceeds 5%, switch the internal backing map to `Int.Map.t` keyed by `tn.uid` (avoiding
   comparator indirection) or use a walk-local transient `Hashtbl` inside `virtual_llc` while keeping
   the module boundary persistent.
-- **Measured result and Slice 2 decision (2026-12-21, `mac-studio` Apple M4 Max, `OCANNL_BACKEND=cc`):**
-  Measured on `d5bfe1beb52c4656b9f5a61873e023ba9430907f` in a single-owner CPU measurement window
-  (`wave-20261221-ocannl-t1000s1-mac-studio-1`, fixture `gpt2_mini_train` `content-v1` sha256
-  `2c2458fd4f8fcb8073929bf8b6bedf74c7e5d1dbb77839b632ea216207ade50d`, `benchmarks/check-box.sh`
-  READY), comparing three compile-time-specialized implementations sharing `trace_node_facts`'
-  mutable `Hashtbl` builder — baseline `Hashtbl` (with deep `copy_traced_store` and `Hashtbl.copy`
-  in `hermetic_copy`), persistent `Map.M(Tnode).t`, and persistent `Map.M(Int).t` keyed by `tn.uid`
+- **Slice 2 representation decision (2026-12-21, `mac-studio` Apple M4 Max, `OCANNL_BACKEND=cc`):**
+  **Use `Map.M(Tnode).t`.** Measured in a dedicated single-owner CPU window on `mac-studio` (Apple
+  M4 Max, `OCANNL_BACKEND=cc`, `benchmarks/check-box.sh` READY, fixture `gpt2_mini_train`
+  `content-v1` sha256 `2c2458fd4f8fcb8073929bf8b6bedf74c7e5d1dbb77839b632ea216207ade50d`) comparing
+  three compile-time-specialized implementations sharing `trace_node_facts`' mutable `Hashtbl`
+  builder — baseline `Hashtbl` (with deep `copy_traced_store` and `Hashtbl.copy` in
+  `hermetic_copy`), persistent `Map.M(Tnode).t`, and persistent `Map.M(Int).t` keyed by `tn.uid`
   (both with copy-on-write functional record updates and $O(1)$ specialize/hermetic copies modeling
-  Slice 2) — across balanced Latin-square interleaved replicates (3 per arm + final `Hashtbl` drift
-  control, plus a separate lookup-census build so inner-loop counters add zero timing overhead; word
-  deltas via `Gc.allocated_bytes () /. 8.`, `Compile_cost.with_census` reported in ms as
-  `1000 * (lower_s + transform_s)`). All deterministic workloads matched parity signatures
-  identically across arms; `gpt2_mini_train` warm drift was `-0.82%` and `search_gpt2_seeds` warm
-  drift was `+0.46%`.
-
-  | Workload (mode, reps) | Nodes | Lookups / writes / iters | Cache hits/miss | `Hashtbl` `l+t` ms (spread) | `Map.M(Tnode).t` `l+t` ms (delta) | `Map.M(Int).t` `l+t` ms (delta) | `sp_ms` (`H` / `T` / `I`) | `sp` words kW (`H` / `T` / `I`) |
-  | --- | ---: | --- | :---: | ---: | ---: | ---: | --- | --- |
-  | `gpt2_mini_train` (cold, 1) | 873 | 17,104 / 931 / 1,113 | 0/1 | 1052.13 (1033–1106) | **1002.07 (-4.76%)** | 996.35 (-5.30%) | 995.3 / 950.9 / 943.7 | 1,191,176 / 1,185,523 / 1,185,526 |
-  | `gpt2_mini_train` (warm, 6) | 873 | 102,612 / 5,586 / 6,678 | 6/0 | 6216.53 (6022–6247) | **6018.69 (-3.18%)** | 5844.50 (-5.98%) | 5908.7 / 5731.5 / 5561.2 | 7,135,622 / 7,101,704 / 7,101,722 |
-  | `search_gpt2_seeds` (cold, 1; 340 seeds, 45,220 segs) | 873 | 752 / 752 / 90,733 | 0/0 | 8853.47 (8834–9135) | **8215.29 (-7.21%)** | 8224.76 (-7.10%) | — (transform only) | — (`hc_copy`: 6.21 / 0.03 / 0.03 ms) |
-  | `search_gpt2_seeds` (warm, 2) | 873 | 1,504 / 1,504 / 181,466 | 0/0 | 17915.79 (17596–17991) | **16368.42 (-8.64%)** | 16564.07 (-7.54%) | — (transform only) | — (`hc_copy`: 12.77 / 0.05 / 0.05 ms) |
-  | `search_cfb_tail_tune` (cold, 1; `Autotune.tune ~rounds:0`) | 6 | 1,614 / 223 / 809 | 0/1 | 11.80 (11.66–11.87) | **11.47 (-2.74%)** | 11.30 (-4.16%) | 0.07 / 0.06 / 0.07 | 43.7 / 43.6 / 43.6 |
-  | `search_cfb_tail_seeds` (warm, 10; 32 seeds) | 6 | 620 / 620 / 0 | 0/0 | 12.85 (12.48–13.57) | **12.35 (-3.89%)** | 12.51 (-2.64%) | — (transform only) | — (`hc_copy`: 0.04 / 0.00 / 0.00 ms) |
-  | `footprint_materialization` (cold, 50; no transform) | 4 | 4,150 / 1,100 / 750 | 0/100 | 8.14 (7.86–8.57) | 8.36 (+2.67%) | 8.21 (+0.79%) | 6.40 / 6.45 / 6.39 | 4,568 / 4,568 / 4,570 |
-  | `footprint_materialization` (warm, 50; no transform) | 4 | 2,400 / 600 / 400 | 50/0 | 2.97 (2.93–3.40) | 3.16 (+6.45%) | 3.07 (+3.30%) | 2.62 / 2.82 / 2.72 | 2,518 / 2,519 / 2,520 |
-  | `compilation_speed` (cold, 30) | 2 | 570 / 60 / 420 | 0/30 | 42.26 (26.4–55.2) | 56.29 (+33.2%, noise) | 31.21 (-26.1%, noise) | 3.43 / 4.35 / 2.74 | 795.2 / 793.1 / 793.7 |
-  | `compilation_speed` (warm, 30) | 2 | 570 / 60 / 420 | 30/0 | 15.47 (12.5–20.3) | 18.83 (+21.7%, noise) | 19.36 (+25.1%, noise) | 1.41 / 1.52 / 1.31 | 771.2 / 769.1 / 769.7 |
-
-  *Per-phase breakdown on `gpt2_mini_train` (cold, 873 nodes):* `decide_placements` `10.40 -> 11.05 ms` (`+0.65 ms`, `6,756 -> 6,833 kW`), top-level `virtual_llc` `9.96 -> 9.97 ms` (`10,242 -> 10,205 kW`), nested `walked_computations` `virtual_llc` `268.28 -> 224.85 ms` (`286,501 -> 280,836 kW`), `copy_traced_store` (272 calls) `10.69 -> 0.00 ms`, `analyze_proc` freeze `0.00 -> 0.11 ms`.
-  *Attribution of savings:* On `gpt2_mini_train`, the `-3.2%` to `-4.8%` win comes primarily from eliminating Slice 2's 272× `copy_traced_store` record copies (`-5.65M` allocated words/compile and `-43 ms` fewer GC pauses in `walked_computations`), while `Map.M(Tnode).t` lookup overhead itself is negligible (`+0.65 ms` in `decide_placements`, flat in top-level `virtual_llc`). On `search_gpt2_seeds` (zero `copy_traced_store` calls), the `-7.2%` to `-8.6%` win comes strictly from persistent table structure (eliminating `Hashtbl.copy` across 700 `hermetic_copy` calls and hash-table rebuilding across 45,220 `filteri` segment slices). On tiny 2-node `compilation_speed` routines (`sp_ms` 1.4–4.3 ms total over 30 compiles), `Hashtbl`'s own drift control spanned `+25%/+63%` while allocated words matched (`793–795 kW`).
-  *Choice for Slice 2:* **Use `Map.M(Tnode).t`.** It clears §5.2's 5% gate on both criteria — improving `gpt2_mini_train` `lower_ms + transform_ms` by `-4.76%` cold / `-3.18%` warm and improving `gpt2_mini_train` search candidate generation by `-7.21%` cold / `-8.64%` warm — while keeping direct `Tnode.t` keys consistent with `computations : Map.M(Tnode).t` and avoiding a `uid` projection layer. Neither `Int.Map.t` nor a walk-local `Hashtbl` inside `virtual_llc` is needed.
+  Slice 2) — in Latin-square interleaved replicates with a drift control and a separate lookup-census
+  build. `Map.M(Tnode).t` clears §5.2's 5% gate on both criteria, improving `gpt2_mini_train`
+  `lower_ms + transform_ms` (~3–5% faster cold and warm) and `gpt2_mini_train` candidate search
+  (`search_gpt2_seeds`, ~7–9% faster cold and warm), while keeping direct `Tnode.t` keys consistent
+  with `computations : Map.M(Tnode).t` and avoiding a `uid` projection layer. Neither `Int.Map.t`
+  nor a walk-local `Hashtbl` inside `virtual_llc` is needed. Inner-loop lookup overhead in
+  `decide_placements` and top-level `virtual_llc` is negligible compared to the ~5.65M allocated
+  words/compile saved by eliminating 272× `copy_traced_store` copies on `gpt2_mini_train` and the
+  `Hashtbl.copy` / `filteri` table copies eliminated during search (the accompanying wall-time drop
+  in nested `walked_computations` is consistent with reduced allocation and GC pressure, though GC
+  pause time was not separately instrumented). Complete cold and warm per-phase tables
+  (`decide_placements`, top-level and nested `virtual_llc`, `specialize_proc`, and
+  `Compile_cost.with_census` `lower+transform` wall time and allocated words, plus node, lookup, and
+  `analysis_cache_stats ()` counts) for all three arms across all four workloads are recorded in
+  `lukstafi/ocannl-staging#2927` and `ahrefs/ocannl#1000`.
 
 ## 6. Disposition of all 10 mutable `Tnode.t` fields (Open point 3)
 
@@ -685,7 +677,7 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      `Hashtbl.data` snapshot and keeping stage-3 fan-in and `reconcile_traced_store` as the sole
      owners of inherited reads and fresh-input registration); run the Open point 4 lookup-cost
      measurement (§5.2), which selected **`Map.M(Tnode).t`** for Slice 2.
-   - *Files:* `arrayjit/lib/low_level.{ml,mli}`, `test/operations/footprint_materialization.ml`
+   - *Files:* `arrayjit/lib/low_level.ml`, `test/operations/footprint_materialization.ml`
      (+ `.expected`), `test/operations/analysis_cache.ml` (+ `.expected`).
    - *Pinned by:* extended `footprint_materialization` (inherited template with unmentioned operand:
      store unchanged, stage-3 fan-in and executed output preserved), `analysis_cache`,
