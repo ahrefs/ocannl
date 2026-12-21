@@ -7833,13 +7833,13 @@ let fp_algebra_step ?eval ?(preserve_c_type = false) (licence : Fp_licence.t)
   let contract = float_only licence.contract in
   let candidate =
     match llsc with
-    | Binop (Add, (v, _), (Constant 0., _))
-    | Binop (Sub, (v, _), (Constant 0., _))
-    | Binop (Add, (Constant 0., _), (v, _))
+    | Binop (Add, (v, prec1), (Constant 0., _))
+    | Binop (Sub, (v, prec1), (Constant 0., _))
+    | Binop (Add, (Constant 0., _), (v, prec1))
       when identities ->
-        Some (v, prec)
+        Some (v, prec1)
     | Binop (Sub, (Constant 0., _), (llsc, prec1)) when identities && mintable (-1.) ->
-        Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec)
+        Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec1)
     | Binop (Mul, (_, _), (Constant 0., _))
     | Binop (Div, (Constant 0., _), (_, _))
     | Binop (Mul, (Constant 0., _), (_, _))
@@ -7907,10 +7907,17 @@ let fp_algebra_step ?eval ?(preserve_c_type = false) (licence : Fp_licence.t)
     | Binop (Mul, llv1, (Binop (Div, llv2, llv3), prec23))
     | Binop (Mul, (Binop (Div, llv2, llv3), prec23), llv1)
       when mul_div ->
-        Some (Binop (Div, (Binop (Mul, llv1, llv2), prec), llv3), prec23)
-    | Binop (Div, llv1, (Binop (Div, llv2, llv3), prec23)) when mul_div ->
+        (* Decline moving operands across an inner [Div] that renders as C [int] or narrower than
+           [eval] (gh-ocannl-2946): turning an integer division into a floating division changes
+           truncation, not floating-point rounding. *)
+        if typed_at_slot ~prec:eval (Binop (Div, llv2, llv3)) then
+          Some (Binop (Div, (Binop (Mul, llv1, llv2), prec), llv3), prec23)
+        else None
+    | Binop (Div, llv1, (Binop (Div, llv2, llv3), prec23))
+      when mul_div && typed_at_slot ~prec:eval (Binop (Div, llv2, llv3)) ->
         Some (Binop (Div, (Binop (Mul, llv1, llv3), prec), llv2), prec23)
-    | Binop (Div, (Binop (Div, llv1, llv2), prec12), llv3) when mul_div ->
+    | Binop (Div, (Binop (Div, llv1, llv2), prec12), llv3)
+      when mul_div && typed_at_slot ~prec:eval (Binop (Div, llv1, llv2)) ->
         (* (a / b) / c = a / (b * c). *)
         Some (Binop (Div, llv1, (Binop (Mul, llv2, llv3), prec)), prec12)
     | Binop (ToPowOf, (v1, _), (Constant c, _))

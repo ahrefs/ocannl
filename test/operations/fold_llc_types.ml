@@ -116,12 +116,14 @@ let raw_carrier ~out ins =
   let sum = List.fold ins ~init:(c 0.) ~f:(fun acc tn -> add_own acc (get tn at)) in
   loop_n s dim (set out at sum)
 
-let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(transform_opt = Fn.id)
-    ?(check_opt = fun ~target:_ _ -> ()) ?(c_int_worked = false) ?(cc_only_worked = false)
-    ?(signed_zero_worked = false) ?expected_gpu_f64 () =
-  let x = fresh_node ~prec (name ^ "_x")
-  and y = fresh_node ~prec (name ^ "_y")
-  and z = fresh_node ~prec (name ^ "_z")
+let check_differential ~label ~name ~prec ?in_precs ~make_rhs ~seed_vals ~expected
+    ?(check_worked = true) ?(transform_opt = Fn.id) ?(check_opt = fun ~target:_ _ -> ())
+    ?(c_int_worked = false) ?(cc_only_worked = false) ?(signed_zero_worked = false)
+    ?expected_gpu_f64 () =
+  let px, py, pz = Option.value in_precs ~default:(prec, prec, prec) in
+  let x = fresh_node ~prec:px (name ^ "_x")
+  and y = fresh_node ~prec:py (name ^ "_y")
+  and z = fresh_node ~prec:pz (name ^ "_z")
   and out_opt = fresh_node ~prec (name ^ "_out_opt")
   and out_raw = fresh_node ~prec (name ^ "_out_raw") in
   List.iter [ x; y; z; out_opt; out_raw ] ~f:materialize;
@@ -182,16 +184,17 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(trans
       |> List.hd_exn
     in
     p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
-    if c_int_worked then
-      in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
-          p_all2 claim got_opt expected ~f:Float.equal)
-    else if signed_zero_worked then
-      in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
-          p_all2 claim got_opt expected ~f:Float.equal)
-    else if cc_only_worked then
-      in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
-          p_all2 claim got_opt expected ~f:Float.equal)
-    else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
+    if check_worked then
+      if c_int_worked then
+        in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
+            p_all2 claim got_opt expected ~f:Float.equal)
+      else if signed_zero_worked then
+        in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
+            p_all2 claim got_opt expected ~f:Float.equal)
+      else if cc_only_worked then
+        in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
+            p_all2 claim got_opt expected ~f:Float.equal)
+      else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
 
 let case_fp_algebra_int32_float_valued () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 3)) in
@@ -589,6 +592,93 @@ let case_binop_const_and_interval_c_type () =
       let t = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| neg |] in
       add_own (mul_own (embed s) (c 10.)) (add_own (c 2.) t))
     ();
+  (* Confirm round 2 Blocking 1: [fp_algebra_step]'s [mul_div] interchange arms must not move a
+     floating operand across a C-[int] inner division, under both [single] and [int32] input
+     annotations. For [x < y < z], [p = (x < y) = 1], [d = (x < z) + (y < z) = 2], [t = d + p = 3]:
+     [p / d = 0] and [t / d = 1] in integer division. *)
+  let reassociate_only = { LL.Fp_licence.exact with reassociate = true } in
+  let contract_only = { LL.Fp_licence.exact with contract = true } in
+  let sx_md = Array.init dim ~f:(fun i -> Float.of_int (i + 3)) in
+  let sy_md = Array.init dim ~f:(fun i -> Float.of_int (i + 4)) in
+  let sz_md = Array.init dim ~f:(fun i -> Float.of_int (i + 5)) in
+  let exp_2x = Array.map sx_md ~f:(fun v -> 2. *. v) in
+  let mul_div_shapes =
+    [
+      ( "x * (p / d)",
+        "mul_div1",
+        sx_md,
+        fun _ x y z ->
+          let p = binop_own Ops.Cmplt x y in
+          let d = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+          add_own x (mul_own x (binop_own Ops.Div p d)) );
+      ( "d * (p / d)",
+        "mul_div2",
+        sx_md,
+        fun _ x y z ->
+          let p = binop_own Ops.Cmplt x y in
+          let d = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+          add_own x (mul_own d (binop_own Ops.Div p d)) );
+      ( "x / (t / d)",
+        "mul_div3",
+        exp_2x,
+        fun _ x y z ->
+          let p = binop_own Ops.Cmplt x y in
+          let d = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+          let t = add_own d p in
+          add_own x (binop_own Ops.Div x (binop_own Ops.Div t d)) );
+      ( "(p / d) / x",
+        "mul_div4",
+        sx_md,
+        fun _ x y z ->
+          let p = binop_own Ops.Cmplt x y in
+          let d = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+          add_own x (binop_own Ops.Div (binop_own Ops.Div p d) x) );
+    ]
+  in
+  List.iter mul_div_shapes ~f:(fun (desc, tag, expected, make_rhs) ->
+      check_differential
+        ~label:("single Fp_algebra reassociate " ^ desc ^ " keeps int division")
+        ~name:("flt_fpa_f32_" ^ tag) ~prec:Ops.single ~seed_vals:(sx_md, sy_md, sz_md) ~expected
+        ~transform_opt:(Ir.Fp_algebra.rewrite reassociate_only)
+        ~c_int_worked:true ~make_rhs ();
+      check_differential
+        ~label:("int32->single Fp_algebra reassociate " ^ desc ^ " keeps int division")
+        ~name:("flt_fpa_i32f32_" ^ tag) ~prec:Ops.single ~in_precs:(Ops.int32, Ops.int32, Ops.int32)
+        ~seed_vals:(sx_md, sy_md, sz_md) ~expected
+        ~transform_opt:(Ir.Fp_algebra.rewrite reassociate_only)
+        ~c_int_worked:true ~make_rhs ());
+  (* Confirm round 2 Blocking 2: [Fp_algebra.rewrite] skips subexpressions whose annotation differs
+     from [eval] ([Ops.equal_prec prec eval]), so mixed-precision operands ([int32] [x] with
+     [single] [y, z] in a [single] store) never leave stale annotations that fail
+     [validate_operand_precisions] on entry to [optimize]. *)
+  let mixed_sin_cases =
+    [
+      ( "finite_math Sin (x * 0.)",
+        "sin_mul0",
+        finite_math_only,
+        fun _ x _ _ -> LL.apply_op (Ops.Unop Ops.Sin) [| mul_own x (c 0.) |] );
+      ( "reassociate Sin ((x + 1.) + 2.)",
+        "sin_add_reassoc",
+        reassociate_only,
+        fun _ x _ _ -> LL.apply_op (Ops.Unop Ops.Sin) [| add_own (add_own x (c 1.)) (c 2.) |] );
+      ( "contract Sin (x + y * z)",
+        "sin_fma",
+        contract_only,
+        fun _ x y z -> LL.apply_op (Ops.Unop Ops.Sin) [| add_own x (mul_own y z) |] );
+      ( "reassociate Sin ((x / y) / z)",
+        "sin_div_div",
+        reassociate_only,
+        fun _ x y z ->
+          LL.apply_op (Ops.Unop Ops.Sin) [| binop_own Ops.Div (binop_own Ops.Div x y) z |] );
+    ]
+  in
+  List.iter mixed_sin_cases ~f:(fun (desc, tag, licence, make_rhs) ->
+      check_differential
+        ~label:("mixed int32/single Fp_algebra " ^ desc ^ " passes optimize")
+        ~name:("flt_fpa_mix_" ^ tag) ~prec:Ops.single
+        ~in_precs:(Ops.int32, Ops.single, Ops.single)
+        ~seed_vals:(sx_md, sy_md, sz_md) ~expected:[||] ~check_worked:false
+        ~transform_opt:(Ir.Fp_algebra.rewrite licence) ~make_rhs ());
   (* Positive controls: truth-only contexts and typed-operand identities still fold. *)
   let s = sym () in
   let at = [| iter s |] in
@@ -627,8 +717,13 @@ let case_binop_const_and_interval_c_type () =
       (loop_n s dim
          (set f_out at (where_ (binop_own Ops.Cmplt (embed s) (ic dim)) (get f_x at) (c 0.))))
   in
-  p "positive control: Where (i < dim, x, 0) folds to x"
-    (count_scalar ~f:is_cmplt where_ival = 0 && where_ival_ok);
+  let where_ival_is_x =
+    match find_set_rhs ~target:f_out where_ival with
+    | Some (LL.Get (tn, idcs)) ->
+        Tn.equal tn f_x && Array.equal Ir.Indexing.equal_axis_index idcs at
+    | _ -> false
+  in
+  p "positive control: Where (i < dim, x, 0) folds to x" (where_ival_is_x && where_ival_ok);
   let typed_ident, typed_ident_ok =
     simp_idemp (loop_n s dim (set f_out at (add_own (mul_own (get f_x at) (c 1.)) (get f_x at))))
   in

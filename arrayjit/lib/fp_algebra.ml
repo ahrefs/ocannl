@@ -49,8 +49,10 @@ let rewrite (licence : LL.Fp_licence.t) (llc : LL.t) : LL.t =
           in
           Unop (op, (scalar ~eval:ps.(0) ~preserve_c_type:child_preserve (a, pa), pa))
     in
-    (* Floating slots only: the exact canonicalizer owns the integer arms ([simplify_llc]). *)
-    if not (Ops.is_float eval) then llsc
+    (* Floating slots whose annotation already matches [eval] only: integer slots belong to the
+       exact canonicalizer ([simplify_llc]), and mixed-annotation operands keep their original
+       annotations valid for {!Low_level.validate_operand_precisions} (gh-ocannl-2946). *)
+    if not (Ops.is_float eval && Ops.equal_prec prec eval) then llsc
     else
       match LL.fp_algebra_step ~eval ~preserve_c_type licence (llsc, prec) with
       | Some rewritten -> scalar ~eval ~preserve_c_type rewritten

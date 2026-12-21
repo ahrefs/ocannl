@@ -80,6 +80,26 @@ single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float: optimized matc
 single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float: optimized matches worked values: true
 uint32 Fp_algebra finite_math 10*i + 2 + Tanh_approx (Neg (Trunc (1. < x) + 0.)): optimized matches unelided: true
 uint32 Fp_algebra finite_math 10*i + 2 + Tanh_approx (Neg (Trunc (1. < x) + 0.)): optimized matches worked values: true
+single Fp_algebra reassociate x * (p / d) keeps int division: optimized matches unelided: true
+single Fp_algebra reassociate x * (p / d) keeps int division: optimized matches worked values: true
+int32->single Fp_algebra reassociate x * (p / d) keeps int division: optimized matches unelided: true
+int32->single Fp_algebra reassociate x * (p / d) keeps int division: optimized matches worked values: true
+single Fp_algebra reassociate d * (p / d) keeps int division: optimized matches unelided: true
+single Fp_algebra reassociate d * (p / d) keeps int division: optimized matches worked values: true
+int32->single Fp_algebra reassociate d * (p / d) keeps int division: optimized matches unelided: true
+int32->single Fp_algebra reassociate d * (p / d) keeps int division: optimized matches worked values: true
+single Fp_algebra reassociate x / (t / d) keeps int division: optimized matches unelided: true
+single Fp_algebra reassociate x / (t / d) keeps int division: optimized matches worked values: true
+int32->single Fp_algebra reassociate x / (t / d) keeps int division: optimized matches unelided: true
+int32->single Fp_algebra reassociate x / (t / d) keeps int division: optimized matches worked values: true
+single Fp_algebra reassociate (p / d) / x keeps int division: optimized matches unelided: true
+single Fp_algebra reassociate (p / d) / x keeps int division: optimized matches worked values: true
+int32->single Fp_algebra reassociate (p / d) / x keeps int division: optimized matches unelided: true
+int32->single Fp_algebra reassociate (p / d) / x keeps int division: optimized matches worked values: true
+mixed int32/single Fp_algebra finite_math Sin (x * 0.) passes optimize: optimized matches unelided: true
+mixed int32/single Fp_algebra reassociate Sin ((x + 1.) + 2.) passes optimize: optimized matches unelided: true
+mixed int32/single Fp_algebra contract Sin (x + y * z) passes optimize: optimized matches unelided: true
+mixed int32/single Fp_algebra reassociate Sin ((x / y) / z) passes optimize: optimized matches unelided: true
 positive control: If (1 < 2) erases guard: true
 positive control: If (i < dim) erases guard: true
 positive control: direct single store (1 < 2) folds to Constant: true
