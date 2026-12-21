@@ -12,5 +12,8 @@ malformed spec with source quotes source and evaluated exec: true
 unregistered wrong-arity step is still refused with exact arity diagnostic: true
 product_space_shape refuses wrong-arity binary spec with exact diagnostic: true
 product_space_shape refuses Block before forcing malformed spec parse: true
+six einsum steps (including einmax1 and tropical pspace) parse exactly six times: true
 reusing a binary-cached einsum_spec in Permute still refuses with exact arity diagnostic: true
 reused-spec arity mismatch leaves session untainted: true
+interleaved refused Permute + binary product_space_shape + closure parses once: true
+interleaved Block + binary product_space_shape + closure parses once: true

@@ -121,31 +121,95 @@ let () =
       p "product_space_shape refuses Block before forcing malformed spec parse"
         (Option.exists block_msg ~f:(fun msg ->
              String.is_substring msg ~substring:"require an einsum-family operation")));
-  Verdict.case "shared einsum_spec across arities" (fun () ->
+  Verdict.case "per-step parse count across all einsum forms and product-space proxies" (fun () ->
       Tensor.unsafe_reinitialize ();
-      let s1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s1" ~id:40 () in
-      let s2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s2" ~id:41 () in
-      let res1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"res1" ~id:42 () in
-      let res2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"res2" ~id:43 () in
-      let shared = Shape.einsum_spec "a; a => a" in
-      let bin_step =
-        Shape.make_update_step ~shape:res1
-          ~logic:(Broadcast (Einsum (shared, []), s1, s2))
-          ~neutral_elem:None ~result_prec:None
+      let (), parses =
+        Shape.For_testing.with_einsum_parse_counter (fun () ->
+            let vec n =
+              Tensor.term_init
+                (Array.init n ~f:(fun i -> Float.of_int (i + 1)))
+                ~grad_spec:Require_grad ~output_dims:[ n ] ()
+            in
+            let mat rows cols =
+              Tensor.term_init
+                (Array.init (rows * cols) ~f:(fun i -> Float.of_int (i + 1)))
+                ~grad_spec:Require_grad ~output_dims:[ rows; cols ] ()
+            in
+            let a = mat 2 2 and b = mat 2 2 and c = mat 2 2 in
+            ignore (NTDSL.einsum1 "ij => ji" a () : Tensor.t);
+            ignore (NTDSL.einsum "ij; jk => ik" a b () : Tensor.t);
+            ignore (NTDSL.einsum3 "ij; jk; km => im" a b c () : Tensor.t);
+            ignore (NTDSL.concat_sum "a; b => a^b" [| vec 2; vec 3 |] () : Tensor.t);
+            (* Differentiable [einmax1] and [tropical] force [product_space_shape] after
+               registration; both must reuse the spec's single parse and arity classification. *)
+            ignore (TDSL.einmax1 "ij => i" a () : Tensor.t);
+            ignore (TDSL.tropical "ij; jk => ik" a b () : Tensor.t);
+            Shape.finish_inference ())
       in
-      Shape.propagate_shapes bin_step;
-      let unary_step =
-        Shape.make_update_step ~shape:res2
-          ~logic:(Transpose (Permute (shared, []), s1))
-          ~neutral_elem:None ~result_prec:None
-      in
-      let mismatch_msg =
-        match Shape.propagate_shapes unary_step with
-        | () -> None
-        | exception Row.Shape_error (msg, _) -> Some msg
+      p "six einsum steps (including einmax1 and tropical pspace) parse exactly six times"
+        (parses = 6));
+  Verdict.case "shared einsum_spec across interleaved arities" (fun () ->
+      (* Refused reuse: an intervening Permute arity mismatch must not evict or re-parse before
+         product_space_shape and closure. *)
+      Tensor.unsafe_reinitialize ();
+      let (mismatch_msg, untainted), refused_reuse_parses =
+        Shape.For_testing.with_einsum_parse_counter (fun () ->
+            let s1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s1" ~id:40 () in
+            let s2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s2" ~id:41 () in
+            let res1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"res1" ~id:42 () in
+            let res2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"res2" ~id:43 () in
+            let shared = Shape.einsum_spec "a; a => a" in
+            let bin_step =
+              Shape.make_update_step ~shape:res1
+                ~logic:(Broadcast (Einsum (shared, []), s1, s2))
+                ~neutral_elem:None ~result_prec:None
+            in
+            Shape.propagate_shapes bin_step;
+            let unary_step =
+              Shape.make_update_step ~shape:res2
+                ~logic:(Transpose (Permute (shared, []), s1))
+                ~neutral_elem:None ~result_prec:None
+            in
+            let mismatch_msg =
+              match Shape.propagate_shapes unary_step with
+              | () -> None
+              | exception Row.Shape_error (msg, _) -> Some msg
+            in
+            let untainted = Option.is_none (Shape.taint_provenance ()) in
+            ignore (Shape.product_space_shape ~shape:res1 ~logic:bin_step.logic : Shape.t);
+            Shape.finish_inference ();
+            (mismatch_msg, untainted))
       in
       p "reusing a binary-cached einsum_spec in Permute still refuses with exact arity diagnostic"
         (Option.equal String.equal mismatch_msg
            (Some "Invalid permutation spec (expected one argument): a; a => a"));
-      p "reused-spec arity mismatch leaves session untainted"
-        (Option.is_none (Shape.taint_provenance ())))
+      p "reused-spec arity mismatch leaves session untainted" untainted;
+      p "interleaved refused Permute + binary product_space_shape + closure parses once"
+        (refused_reuse_parses = 1);
+      (* Successful reuse: an intervening 2-operand Block sharing the same einsum_spec must not
+         evict or re-parse before binary product_space_shape and closure. *)
+      Tensor.unsafe_reinitialize ();
+      let (), block_reuse_parses =
+        Shape.For_testing.with_einsum_parse_counter (fun () ->
+            let s1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"b_s1" ~id:50 () in
+            let s2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"b_s2" ~id:51 () in
+            let res1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"b_res1" ~id:52 () in
+            let res2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"b_res2" ~id:53 () in
+            let shared = Shape.einsum_spec "a; a => a" in
+            let bin_step =
+              Shape.make_update_step ~shape:res1
+                ~logic:(Broadcast (Einsum (shared, []), s1, s2))
+                ~neutral_elem:None ~result_prec:None
+            in
+            Shape.propagate_shapes bin_step;
+            let block_step =
+              Shape.make_update_step ~shape:res2
+                ~logic:(Block { spec = shared; delayed_vars = []; rhses = [ s1; s2 ] })
+                ~neutral_elem:None ~result_prec:None
+            in
+            Shape.propagate_shapes block_step;
+            ignore (Shape.product_space_shape ~shape:res1 ~logic:bin_step.logic : Shape.t);
+            Shape.finish_inference ())
+      in
+      p "interleaved Block + binary product_space_shape + closure parses once"
+        (block_reuse_parses = 1))
