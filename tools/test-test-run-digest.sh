@@ -1644,6 +1644,7 @@ PY
     # quiet `build`/`exec` invocations (before caller options and `--`).
     for probe in "build --trace-file $TMP/t.csexp @cheap|3 before --trace-file" \
                  "build --trace-file=$TMP/t.csexp @cheap|3 before $TMP/t.csexp" \
+                 "build --trace-file=$TMP/t.csexp --display=short @cheap|2 before $TMP/t.csexp" \
                  "describe @cheap|" "-- --display=short build @cheap|" \
                  "exec ./prog.exe -- --trace-file=$TMP/p.csexp|OWN
 6 after $TMP/p.csexp"; do

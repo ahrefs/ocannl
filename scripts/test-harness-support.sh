@@ -5,7 +5,8 @@
 # themselves or are abandoned at a failed errexit check, legs that declare
 # themselves not applicable (and the shapes of that declaration it refuses),
 # a scratch directory removed inside a leg, the default TERM its subshells
-# take, top-level clearing of enclosing FLEET_LEG_* receipt variables, and
+# take, top-level clearing of enclosing FLEET_LEG_* receipt variables, the
+# shared fake-dune argv prelude, harness_has/harness_lacks word assertions, and
 # reason-specific rejection.
 # Also audits standalone Bash scripts under `tools/*.sh` for the unset-locale
 # startup guard (gh-ocannl-2484). Closed boundary: scans non-comment lines of
@@ -922,6 +923,239 @@ printf '\033[1mFile "dune"\033[0m\n\033[31mError\033[0m: missing\n' >"$TMP/ansi"
 [ "$(harness_plain "$TMP/ansi")" = 'File "dune"
 Error: missing' ]
 report $? 'plain matching removes dune ANSI while retaining diagnostic text'
+
+# Shared fake-dune argv prelude (TL-7): harness_fake_dune_prelude writes the
+# prelude into a scratch file, exports HARNESS_FAKE_DUNE_PRELUDE, refuses
+# non-regular destinations, and strips only the runner's own trace and boundary
+# words at their exact positions.
+prelude_dir=$TMP/fake-dune-prelude
+mkdir -p "$prelude_dir/run" "$prelude_dir/partial" "$prelude_dir/other" "$prelude_dir/dest-dir"
+: >"$prelude_dir/run/wt"
+: >"$prelude_dir/run/cap"
+: >"$prelude_dir/run/log"
+: >"$prelude_dir/partial/wt"
+: >"$prelude_dir/partial/cap"
+own_trace_file=$prelude_dir/run/trace.csexp
+partial_trace_file=$prelude_dir/partial/trace.csexp
+other_trace_file=$prelude_dir/other/trace.csexp
+wrong_name_file=$prelude_dir/run/other.csexp
+
+# Destination boundary: absent path and regular non-symlink file succeed;
+# symlink, directory, FIFO and descriptor path are refused without writing.
+printf 'keep-target\n' >"$prelude_dir/sym-target"
+ln -s "$prelude_dir/sym-target" "$prelude_dir/dest-sym"
+mkfifo "$prelude_dir/dest-fifo"
+dest_detail=
+if ! (harness_fake_dune_prelude "$prelude_dir/fresh.sh" && [ -f "$prelude_dir/fresh.sh" ]); then
+  dest_detail='refused absent path'
+elif ! (harness_fake_dune_prelude "$prelude_dir/fresh.sh" && [ -f "$prelude_dir/fresh.sh" ]); then
+  dest_detail='refused existing regular file'
+elif (harness_fake_dune_prelude "$prelude_dir/dest-sym" 2>/dev/null); then
+  dest_detail='accepted symlink destination'
+elif [ "$(cat "$prelude_dir/sym-target")" != 'keep-target' ]; then
+  dest_detail='overwrote symlink target'
+elif (harness_fake_dune_prelude "$prelude_dir/dest-dir" 2>/dev/null); then
+  dest_detail='accepted directory destination'
+elif (exec 3<>"$prelude_dir/dest-fifo"; harness_fake_dune_prelude "$prelude_dir/dest-fifo" 2>/dev/null); then
+  dest_detail='accepted FIFO destination'
+elif (harness_fake_dune_prelude /dev/fd/1 2>/dev/null); then
+  dest_detail='accepted descriptor destination'
+elif ! (cd "$prelude_dir" && harness_fake_dune_prelude rel-prelude.sh &&
+        case $HARNESS_FAKE_DUNE_PRELUDE in /*) ;; *) exit 1 ;; esac &&
+        cd / && [ -f "$HARNESS_FAKE_DUNE_PRELUDE" ]); then
+  dest_detail='did not export absolute path for relative destination'
+fi
+report "$([ -z "$dest_detail" ]; echo $?)" \
+  'harness_fake_dune_prelude writes absent/regular paths and refuses symlink, dir, FIFO and descriptor paths' \
+  "$dest_detail"
+
+# Fake dune and wrapper scripts sourcing the prelude in separate processes.
+cat >"$prelude_dir/fake-dune.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+. "$HARNESS_FAKE_DUNE_PRELUDE"
+if [ -n "${KEEP_BOUNDARY:-}" ]; then
+  harness_fake_dune_strip --keep-boundary -- "$@"
+else
+  harness_fake_dune_strip -- "$@"
+fi
+set -- ${harness_fake_dune_argv[@]+"${harness_fake_dune_argv[@]}"}
+printf 'trace=%s|argv=%s\n' "$harness_fake_dune_trace" "$*"
+EOF
+cat >"$prelude_dir/fake-wrapper.sh" <<'EOF'
+#!/usr/bin/env bash
+set -eu
+. "$HARNESS_FAKE_DUNE_PRELUDE"
+harness_fake_dune_strip_wrapped -- "$@"
+printf 'trace=%s|argv=%s\n' "$harness_fake_dune_trace" "${harness_fake_dune_argv[*]-}"
+EOF
+chmod +x "$prelude_dir/fake-dune.sh" "$prelude_dir/fake-wrapper.sh"
+
+prelude_detail=
+(
+  harness_fake_dune_prelude "$prelude_dir/prelude.sh"
+  check_fake() { # prog expected [args...]
+    local prog=$1 want=$2 got
+    shift 2
+    got=$("$BASH" "$prog" "$@") || { printf 'exit nonzero for %s' "$*"; return 1; }
+    [ "$got" = "$want" ] || { printf 'got [%s] want [%s] for (%s)' "$got" "$want" "$*"; return 1; }
+  }
+  # Recognises own_trace at $2 and optional --always-show-command-line at the next $2.
+  check_fake "$prelude_dir/fake-dune.sh" "trace=$own_trace_file|argv=build @cheap" \
+    build "--trace-file=$own_trace_file" --always-show-command-line @cheap &&
+  check_fake "$prelude_dir/fake-dune.sh" "trace=$own_trace_file|argv=runtest" \
+    runtest "--trace-file=$own_trace_file" --always-show-command-line &&
+  KEEP_BOUNDARY=1 check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=$own_trace_file|argv=build --always-show-command-line @cheap" \
+    build "--trace-file=$own_trace_file" --always-show-command-line @cheap &&
+  # Rejects a second copy of own_trace (only the first is stripped).
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=$own_trace_file|argv=build --trace-file=$own_trace_file @cheap" \
+    build "--trace-file=$own_trace_file" "--trace-file=$own_trace_file" @cheap &&
+  # Rejects own_trace placed elsewhere: at $3, after boundary flag, past --, or after describe.
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=build --display=short --trace-file=$own_trace_file @cheap" \
+    build --display=short "--trace-file=$own_trace_file" @cheap &&
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=build --trace-file=$own_trace_file @cheap" \
+    build --always-show-command-line "--trace-file=$own_trace_file" @cheap &&
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=exec ./prog.exe -- --trace-file=$own_trace_file" \
+    exec ./prog.exe -- "--trace-file=$own_trace_file" &&
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=describe --trace-file=$own_trace_file @cheap" \
+    describe "--trace-file=$own_trace_file" @cheap &&
+  # Rejects non-runner --trace-file= at $2 (incomplete run dir, arbitrary dir, wrong filename).
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=build --trace-file=$partial_trace_file @cheap" \
+    build "--trace-file=$partial_trace_file" @cheap &&
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=build --trace-file=$other_trace_file @cheap" \
+    build "--trace-file=$other_trace_file" @cheap &&
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=build --trace-file=$wrong_name_file @cheap" \
+    build "--trace-file=$wrong_name_file" @cheap &&
+  # Rejects doubled or misplaced --always-show-command-line.
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=build --always-show-command-line @cheap" \
+    build --always-show-command-line --always-show-command-line @cheap &&
+  check_fake "$prelude_dir/fake-dune.sh" \
+    "trace=|argv=exec ./prog.exe -- --always-show-command-line" \
+    exec --always-show-command-line ./prog.exe -- --always-show-command-line &&
+  # Handles empty argv and leading -- safely under set -eu.
+  check_fake "$prelude_dir/fake-dune.sh" "trace=|argv=" &&
+  check_fake "$prelude_dir/fake-dune.sh" "trace=|argv=-- --display=short build @cheap" \
+    -- --display=short build @cheap &&
+  # Wrapper form strips after */dune <subcommand> and leaves non-dune calls intact.
+  (cd "$prelude_dir" && harness_fake_dune_prelude rel-from-other-dir.sh &&
+   cd / && check_fake "$prelude_dir/fake-dune.sh" "trace=$own_trace_file|argv=build @cheap" \
+     build "--trace-file=$own_trace_file" @cheap) &&
+  check_fake "$prelude_dir/fake-wrapper.sh" \
+    "trace=$own_trace_file|argv=execution slot --wait 600 --cpu -- /tmp/fake-bin/dune build @cheap" \
+    execution slot --wait 600 --cpu -- /tmp/fake-bin/dune build "--trace-file=$own_trace_file" --always-show-command-line @cheap &&
+  check_fake "$prelude_dir/fake-wrapper.sh" \
+    "trace=$own_trace_file|argv=execution slot -- /tmp/fake-bin/dune build --trace-file=$own_trace_file @cheap" \
+    execution slot -- /tmp/fake-bin/dune build "--trace-file=$own_trace_file" "--trace-file=$own_trace_file" @cheap &&
+  check_fake "$prelude_dir/fake-wrapper.sh" \
+    "trace=|argv=execution slot -- /tmp/fake-bin/dune build --trace-file=$other_trace_file @cheap" \
+    execution slot -- /tmp/fake-bin/dune build "--trace-file=$other_trace_file" @cheap &&
+  check_fake "$prelude_dir/fake-wrapper.sh" \
+    "trace=|argv=execution slot --probe" \
+    execution slot --probe
+) >"$prelude_dir/check.err" 2>&1 || prelude_detail=$(cat "$prelude_dir/check.err")
+report "$([ -z "$prelude_detail" ]; echo $?)" \
+  'fake-dune prelude recognises runner own_trace/boundary words and rejects copies or non-runner traces' \
+  "$prelude_detail"
+
+# Negative control: mutating own_trace in harness-support.sh to accept any
+# --trace-file= causes the fake to falsely strip a non-runner trace at $2.
+loose_support=$(mutant loose-own-trace '
+  /^own_trace\(\) \{/ { in_fn = 1; print "own_trace() { case ${1:-} in --trace-file=*) return 0 ;; *) return 1 ;; esac; }"; next }
+  in_fn && /^\}$/ { in_fn = 0; next }
+  !in_fn { print }') || loose_support=
+if [ -z "$loose_support" ] || cmp -s "$loose_support" "$SRC"; then
+  report 1 'control: loose own_trace mutant builds' 'mutant did not rewrite own_trace'
+else
+  loose_got=$( (
+    . "$loose_support"
+    harness_fake_dune_prelude "$prelude_dir/loose-prelude.sh"
+    "$BASH" "$prelude_dir/fake-dune.sh" build "--trace-file=$other_trace_file" @cheap
+  ) 2>&1 )
+  if [ "$loose_got" = "trace=$other_trace_file|argv=build @cheap" ]; then
+    report 0 'control: accepting any --trace-file= in own_trace falsely strips a non-runner trace'
+  else
+    report 1 'control: accepting any --trace-file= in own_trace falsely strips a non-runner trace' "got: $loose_got"
+  fi
+fi
+
+# harness_has / harness_lacks: exact literal word assertions on recorded argvs,
+# reporting the failing argv in the message, and failing closed on invalid words.
+cat >"$TMP/argv-assert.sh" <<'EOF'
+#!/usr/bin/env bash
+set -u
+. "$SUPPORT"
+harness_args "$@"
+harness_scratch argv-assert
+sample=$'build -j 2 --trace-file=/a/b * [x] @cheap\nruntest --only=foo\r\nexec\v--vt\f--ff'
+# Passing cases
+harness_has 'has first word' "$sample" 'build'
+harness_has 'has middle flag' "$sample" '-j'
+harness_has 'has glob literal' "$sample" '*'
+harness_has 'has bracket literal' "$sample" '[x]'
+harness_has 'has second-line word (CRLF)' "$sample" '--only=foo'
+harness_has 'has word after VT/FF' "$sample" '--ff'
+harness_lacks 'lacks absent word' "$sample" '--release'
+harness_lacks 'lacks substring only (-j2 vs -j 2)' "$sample" '-j2'
+harness_lacks 'lacks flag prefix only (--trace-file)' "$sample" '--trace-file'
+harness_lacks 'lacks glob match (a*)' "$sample" 'a*'
+harness_lacks 'lacks word in empty argv' '' 'build'
+# Failing cases (must include the failing argv in detail)
+harness_has 'fail has missing' 'build -j4 @cheap' '-j'
+harness_has 'fail has empty argv' '' 'build'
+harness_lacks 'fail lacks present' 'build -j 2 @cheap' '-j'
+harness_lacks 'fail lacks present on CRLF line' $'build --release\r\n' '--release'
+# Fail-closed on empty or whitespace-containing WORD in both directions
+harness_has 'fail has empty word' 'build @cheap' ''
+harness_has 'fail has multi-word' 'build -j 2 @cheap' '-j 2'
+harness_has 'fail has vertical-tab word' 'build @cheap' $'a\vb'
+harness_lacks 'fail lacks empty word' 'build @cheap' ''
+harness_lacks 'fail lacks multi-word' 'build -j 2 @cheap' '-j 2'
+harness_lacks 'fail lacks form-feed word' 'build @cheap' $'a\fb'
+# Works inside harness_leg_run_errexit: passing stays green, mismatch abandons with argv
+errexit_pass() { harness_has 'errexit has ok' 'build @cheap' '@cheap'; }
+errexit_fail() { harness_lacks 'errexit lacks bad' 'build --oops @cheap' '--oops'; }
+harness_leg_run_errexit 'errexit pass leg' errexit_pass
+harness_leg_run_errexit 'errexit fail leg' errexit_fail
+finish
+EOF
+argv_rc=0
+SUPPORT=$SRC "$BASH" "$TMP/argv-assert.sh" >"$TMP/argv-assert.out" 2>&1 || argv_rc=$?
+argv_detail=
+if [ "$argv_rc" != 1 ]; then
+  argv_detail="expected exit 1, got $argv_rc"
+elif [ "$(grep -c '^PASS  ' "$TMP/argv-assert.out")" != 12 ]; then
+  argv_detail="expected 12 PASS lines, got $(grep -c '^PASS  ' "$TMP/argv-assert.out")"
+elif [ "$(grep -c '^FAIL  ' "$TMP/argv-assert.out")" != 11 ]; then
+  argv_detail="expected 11 FAIL lines, got $(grep -c '^FAIL  ' "$TMP/argv-assert.out")"
+elif ! grep -qxF "      expected word '-j' in argv: build -j4 @cheap" "$TMP/argv-assert.out"; then
+  argv_detail='missing failing argv in harness_has detail'
+elif ! grep -qxF "      expected word 'build' in argv: <empty>" "$TMP/argv-assert.out"; then
+  argv_detail='missing <empty> in empty-argv harness_has detail'
+elif ! grep -qxF "      unexpected word '-j' in argv: build -j 2 @cheap" "$TMP/argv-assert.out"; then
+  argv_detail='missing failing argv in harness_lacks detail'
+elif ! grep -qxF "FAIL  fail lacks present on CRLF line" "$TMP/argv-assert.out"; then
+  argv_detail='harness_lacks missed word before CR in CRLF recording'
+elif ! grep -qxF "      harness_lacks requires one non-empty word without whitespace, got '-j 2'" "$TMP/argv-assert.out"; then
+  argv_detail='multi-word harness_lacks did not fail closed with diagnostic'
+elif ! grep -qxF "FAIL  fail has vertical-tab word" "$TMP/argv-assert.out" ||
+     ! grep -qxF "FAIL  fail lacks form-feed word" "$TMP/argv-assert.out"; then
+  argv_detail='VT/FF whitespace words did not fail closed'
+elif ! grep -qF "report 1 inside the body: errexit lacks bad -- unexpected word '--oops' in argv: build --oops @cheap" "$TMP/argv-assert.out"; then
+  argv_detail='harness_leg_run_errexit abandonment missed failing argv'
+fi
+report "$([ -z "$argv_detail" ]; echo $?)" \
+  'harness_has and harness_lacks match exact literal words, report failing argvs and fail closed on invalid words' \
+  "$argv_detail${argv_detail:+; $(cat "$TMP/argv-assert.out")}"
 
 # Audit standalone Bash scripts under tools/*.sh for the unset-locale startup
 # guard (gh-ocannl-2484). Prints one line per offending file and returns the
