@@ -334,9 +334,10 @@
 #     executable of another name a run-and-diff rule runs); a probe dune does
 #     not load falls back the same way, and says so.
 #   - For a changed `dune` file, the old probe: the probe with that file at
-#     the old revision (or at `HEAD^1` on a verified two-parent merge of the
-#     requested range's right-hand side into `HEAD^1`, where `HEAD` carries a
-#     merged tree distinct from `HEAD^1` and the worktree matches `HEAD:f`).
+#     the old revision (or at `HEAD^1` on a verified conflict-free two-parent
+#     merge of the requested range's right-hand side into `HEAD^1`, where `HEAD`
+#     equals `git merge-tree --write-tree HEAD^1 HEAD^2`, differs from `HEAD^1`,
+#     and the worktree matches `HEAD:f`).
 #     Both answer `dune show aliases`/`targets` and `dune rules` for every
 #     target of its directory, and their forms (dune's canonical text) are
 #     compared too.
@@ -441,8 +442,9 @@
 #     shared install area's link it stages, followed the same way.
 #   - A changed `dune` file compared across revisions (git forms only; both
 #     sides have it; the worktree's copy is the right-hand side's -- or `HEAD`'s
-#     when `HEAD` is a two-parent merge whose `HEAD^2` is the range's right-hand
-#     side, whose unique merge base is the left-hand side, whose tree differs
+#     when `HEAD` is a conflict-free two-parent merge whose `HEAD^2` is the
+#     range's right-hand side, whose unique merge base is the left-hand side,
+#     whose tree equals `git merge-tree --write-tree HEAD^1 HEAD^2` and differs
 #     from `HEAD^1`'s, and whose `HEAD^1` holds the file, in which case the old
 #     probe reads `HEAD^1:f` (gh-ocannl-2564); both probes load) reaches what
 #     dune says changed: a rule of its directory that differs
@@ -4044,14 +4046,16 @@ finish_probe() { # PROBE SUFFIX: its tests' goldens, and its listings
 }
 # A changed dune file is compared across revisions (the old probe below) when
 # both sides have it and the worktree's copy is the right-hand side's -- or,
-# on a verified two-parent merge of `$new_rev` (`HEAD^2`) into `HEAD^1` whose
-# unique merge base is `$old_rev` and whose tree differs from `HEAD^1`'s
-# (excluding ship-pr's synthetic base-alone shared-red commit), when the
-# worktree's copy matches `HEAD:f` and `HEAD^1` holds `f`, in which case the
-# old probe reads `HEAD^1:f` (gh-ocannl-2564). Out of scope (fail closed to
-# today's guard and whole-directory reach): base-alone commits, dirty worktree
-# copies, deleted/added/renamed dune files, octopus or criss-cross merges,
-# non-merge-base ranges, and merges with conflict resolutions.
+# on a verified conflict-free two-parent merge of `$new_rev` (`HEAD^2`) into
+# `HEAD^1` whose unique merge base is `$old_rev`, whose tree equals
+# `git merge-tree --write-tree HEAD^1 HEAD^2` and differs from `HEAD^1`'s
+# (excluding ship-pr's synthetic base-alone shared-red commit as well as
+# conflict-resolved or hand-edited merges), when the worktree's copy matches
+# `HEAD:f` and `HEAD^1` holds `f`, in which case the old probe reads `HEAD^1:f`
+# (gh-ocannl-2564). Out of scope (fail closed to today's guard and
+# whole-directory reach): base-alone commits, dirty worktree copies,
+# deleted/added/renamed dune files, octopus or criss-cross merges,
+# non-merge-base ranges, and conflict-resolved or hand-edited merges.
 merge_p1=
 if [ "$mode" != files ] && [ "$in_git" = 1 ] && [ -n "$new_rev" ] && [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" != 0 ]; then
   p1=$(git rev-parse --verify -q 'HEAD^1^{commit}' 2>/dev/null || true)
@@ -4064,7 +4068,10 @@ if [ "$mode" != files ] && [ "$in_git" = 1 ] && [ -n "$new_rev" ] && [ "${OCANNL
     p1_tree=$(git rev-parse --verify -q 'HEAD^1^{tree}' 2>/dev/null || true)
     if [ -n "$old_oid" ] && [ -n "$new_oid" ] && [ -n "$head_tree" ] && [ -n "$p1_tree" ] &&
        [ "$new_oid" = "$p2" ] && [ "$mb_all" = "$old_oid" ] && [ "$head_tree" != "$p1_tree" ]; then
-      merge_p1=$p1
+      clean_tree=$(git merge-tree --write-tree "$p1" "$p2" 2>/dev/null) || clean_tree=
+      if [ "$head_tree" = "$clean_tree" ]; then
+        merge_p1=$p1
+      fi
     fi
   fi
 fi

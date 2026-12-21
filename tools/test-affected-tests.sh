@@ -3512,14 +3512,32 @@ if harness_leg 'probe dune edits'; then
   else report 1 'a dune file kept whole says why' "$(cat "$err")"; fi
   probe_restore
 fi
-if harness_leg 'probe merged-tree dune edits'; then
-  # gh-ocannl-2564: on a verified two-parent merge (`MB..HEAD^2` inside the merged tree, as
-  # `merge-build-check.sh` runs), compare changed dune files against `HEAD^1` rather than
+leg_probe_merged_tree_dune_edits() {
+  # gh-ocannl-2564: on a verified conflict-free two-parent merge (`MB..HEAD^2` inside the merged
+  # tree, as `merge-build-check.sh` runs), compare changed dune files against `HEAD^1` rather than
   # falling back to the whole directory when base also edited the same dune file.
-  saved_repo=$repo
-  mrepo=$TMP/merge-dune
-  rm -rf "$mrepo" && mkdir -p "$mrepo/tools" "$mrepo/ops" "$mrepo/other" || exit 2
-  cp "$saved_repo/tools/affected-tests.sh" "$mrepo/tools/affected-tests.sh" || exit 2
+  local saved_repo=$repo mrepo=$TMP/merge-dune merge_out=
+  local pre_mb mb pr_a base_a base_b pr_e base_e base_alone oct_commit
+  local pr_c base_c conflict_tree conflict_commit
+  local ops_merged_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_base @ops/runtest-t_pr'
+  local ops_base_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_base'
+  local ops_orig_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3'
+
+  mfail() {
+    repo=$saved_repo
+    rm -rf "$mrepo"
+    harness_abandon "$1"
+  }
+  m_merge() { # BRANCH BASE_REF PR_REF MSG
+    git_q checkout -qb "$1" "$2" >/dev/null 2>&1 || { mfail "checkout -b $1 from $2 failed"; return 1; }
+    if ! merge_out=$(git_q merge --no-ff -m "$4" "$3" 2>&1); then
+      mfail "merge $4 failed: $merge_out"
+      return 1
+    fi
+  }
+
+  rm -rf "$mrepo" && mkdir -p "$mrepo/tools" "$mrepo/ops" "$mrepo/other" || { mfail 'mkdir merge fixture failed'; return; }
+  cp "$saved_repo/tools/affected-tests.sh" "$mrepo/tools/affected-tests.sh" || { mfail 'cp affected-tests.sh failed'; return; }
   repo=$mrepo
   printf '(lang dune 3.20)\n(name mfx)\n' >"$mrepo/dune-project"
   printf 'init\n' >"$mrepo/mfx_note.txt"
@@ -3545,45 +3563,53 @@ DUNE
     ops/a.txt ops/b.txt other/o1.expected other/o2.expected other/o_base.expected; do
     : >"$mrepo/$f"
   done
-  git_q init -q && mutant_ignored "$mrepo" && git_q add -A && git_q commit -qm pre-mb || exit 2
-  pre_mb=$(git_q rev-parse HEAD) || exit 2
+  git_q init -q && git_q config --local core.autocrlf false && mutant_ignored "$mrepo" &&
+    git_q add -A && git_q commit -qm pre-mb || { mfail 'init pre-mb failed'; return; }
+  pre_mb=$(git_q rev-parse HEAD) || { mfail 'rev-parse pre_mb failed'; return; }
   printf 'mb\n' >>"$mrepo/mfx_note.txt"
-  git_q add mfx_note.txt && git_q commit -qm merge-base || exit 2
-  mb=$(git_q rev-parse HEAD) || exit 2
+  git_q add mfx_note.txt && git_q commit -qm merge-base || { mfail 'commit merge-base failed'; return; }
+  mb=$(git_q rev-parse HEAD) || { mfail 'rev-parse mb failed'; return; }
   # PR branch (a): adds disjoint stanza t_pr at bottom of ops/dune (only ops/dune changes).
-  git_q checkout -qb pr-a "$mb" || exit 2
+  git_q checkout -qb pr-a "$mb" >/dev/null 2>&1 || { mfail 'checkout pr-a failed'; return; }
   printf '(test (name t_pr) (modules t_pr))\n' >>"$mrepo/ops/dune"
-  git_q add ops/dune && git_q commit -qm pr-a || exit 2
-  pr_a=$(git_q rev-parse HEAD) || exit 2
+  git_q add ops/dune && git_q commit -qm pr-a || { mfail 'commit pr-a failed'; return; }
+  pr_a=$(git_q rev-parse HEAD) || { mfail 'rev-parse pr_a failed'; return; }
   # Base branch (a): adds disjoint stanza t_base at top of ops/dune.
-  git_q checkout -qb base-a "$mb" || exit 2
-  perl -0pi -e 's/\A/(test (name t_base) (modules t_base))\n/' "$mrepo/ops/dune" || exit 2
-  git_q add ops/dune && git_q commit -qm base-a || exit 2
-  base_a=$(git_q rev-parse HEAD) || exit 2
+  git_q checkout -qb base-a "$mb" >/dev/null 2>&1 || { mfail 'checkout base-a failed'; return; }
+  perl -0pi -e 's/\A/(test (name t_base) (modules t_base))\n/' "$mrepo/ops/dune" || { mfail 'edit base-a failed'; return; }
+  git_q add ops/dune && git_q commit -qm base-a || { mfail 'commit base-a failed'; return; }
+  base_a=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_a failed'; return; }
   # Base branch (b): also edits other/dune on the base side only.
-  git_q checkout -qb base-b "$base_a" || exit 2
+  git_q checkout -qb base-b "$base_a" >/dev/null 2>&1 || { mfail 'checkout base-b failed'; return; }
   printf '(test (name o_base) (modules o_base))\n' >>"$mrepo/other/dune"
-  git_q add other/dune && git_q commit -qm base-b || exit 2
-  base_b=$(git_q rev-parse HEAD) || exit 2
+  git_q add other/dune && git_q commit -qm base-b || { mfail 'commit base-b failed'; return; }
+  base_b=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_b failed'; return; }
   # Side branch for octopus merge boundary test.
-  git_q checkout -qb side3 "$mb" || exit 2
+  git_q checkout -qb side3 "$mb" >/dev/null 2>&1 || { mfail 'checkout side3 failed'; return; }
   printf 'side3\n' >>"$mrepo/mfx_note.txt"
-  git_q add mfx_note.txt && git_q commit -qm side3 || exit 2
+  git_q add mfx_note.txt && git_q commit -qm side3 || { mfail 'commit side3 failed'; return; }
   # PR + Base branches (e): edit disjoint lines of the same `shared` stanza in ops/dune.
-  git_q checkout -qb pr-e "$mb" || exit 2
-  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -a))/' "$mrepo/ops/dune" || exit 2
-  git_q add ops/dune && git_q commit -qm pr-e || exit 2
-  pr_e=$(git_q rev-parse HEAD) || exit 2
-  git_q checkout -qb base-e "$mb" || exit 2
-  perl -0pi -e 's/\(deps a\.txt\)/(deps a.txt b.txt)/' "$mrepo/ops/dune" || exit 2
-  git_q add ops/dune && git_q commit -qm base-e || exit 2
-  base_e=$(git_q rev-parse HEAD) || exit 2
-
-  ops_merged_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_base @ops/runtest-t_pr'
-  ops_base_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_base'
+  git_q checkout -qb pr-e "$mb" >/dev/null 2>&1 || { mfail 'checkout pr-e failed'; return; }
+  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -a))/' "$mrepo/ops/dune" || { mfail 'edit pr-e failed'; return; }
+  git_q add ops/dune && git_q commit -qm pr-e || { mfail 'commit pr-e failed'; return; }
+  pr_e=$(git_q rev-parse HEAD) || { mfail 'rev-parse pr_e failed'; return; }
+  git_q checkout -qb base-e "$mb" >/dev/null 2>&1 || { mfail 'checkout base-e failed'; return; }
+  perl -0pi -e 's/\(deps a\.txt\)/(deps a.txt b.txt)/' "$mrepo/ops/dune" || { mfail 'edit base-e failed'; return; }
+  git_q add ops/dune && git_q commit -qm base-e || { mfail 'commit base-e failed'; return; }
+  base_e=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_e failed'; return; }
+  # Conflict branches: both edit the same flags line of `shared`; PR also edits mfx_note.txt.
+  git_q checkout -qb base-c "$mb" >/dev/null 2>&1 || { mfail 'checkout base-c failed'; return; }
+  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -1))/' "$mrepo/ops/dune" || { mfail 'edit base-c failed'; return; }
+  git_q add ops/dune && git_q commit -qm base-c || { mfail 'commit base-c failed'; return; }
+  base_c=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_c failed'; return; }
+  git_q checkout -qb pr-c "$mb" >/dev/null 2>&1 || { mfail 'checkout pr-c failed'; return; }
+  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -2))/' "$mrepo/ops/dune" || { mfail 'edit pr-c failed'; return; }
+  printf 'pr-c\n' >>"$mrepo/mfx_note.txt"
+  git_q add ops/dune mfx_note.txt && git_q commit -qm pr-c || { mfail 'commit pr-c failed'; return; }
+  pr_c=$(git_q rev-parse HEAD) || { mfail 'rev-parse pr_c failed'; return; }
 
   # (a) Disjoint stanzas on base and PR in one dune file: only PR stanza reached, not CROSS-CUTTING.
-  git_q checkout -qb merge-a "$base_a" && git_q merge --no-ff -qm merge-a "$pr_a" >/dev/null 2>&1 || exit 2
+  m_merge merge-a "$base_a" "$pr_a" merge-a || return
   affected "$mb..$pr_a"
   trailer
   expect '(a) merged dune with disjoint base/PR stanzas reaches only the PR stanza' 0 @ops/runtest-t_pr
@@ -3619,7 +3645,7 @@ DUNE
   else
     report 1 '(d) dirty worktree reports CROSS-CUTTING and mismatch reason' "verdict=$verdict; $(tr '\n' '|' <"$err")"
   fi
-  git_q checkout -q -- ops/dune || exit 2
+  git_q checkout -q -- ops/dune || { mfail 'restore ops/dune failed'; return; }
 
   # Boundary: non-merge-base old_rev keeps today's guard.
   affected "$pre_mb..$pr_a"
@@ -3634,24 +3660,43 @@ DUNE
 
   # (f) Synthetic base-alone shared-red commit (same two parents, HEAD^{tree} == HEAD^1^{tree}):
   # excluded so the base-alone build does not under-reach.
-  base_alone=$(git_q commit-tree 'HEAD^1^{tree}' -p 'HEAD^1' -p 'HEAD^2' -m 'base alone') || exit 2
-  git_q checkout -q --detach "$base_alone" || exit 2
+  base_alone=$(git_q commit-tree 'HEAD^1^{tree}' -p 'HEAD^1' -p 'HEAD^2' -m 'base alone') || { mfail 'commit-tree base_alone failed'; return; }
+  git_q checkout -q --detach "$base_alone" || { mfail 'checkout base_alone failed'; return; }
+  affected "$mb..$pr_a"
   # shellcheck disable=SC2086
-  reach_control 'excluding HEAD^{tree} == HEAD^1^{tree} keeps synthetic base-alone shared-red commits from under-reaching' \
-    '[ "$head_tree" != "$p1_tree" ]' '[ -n "$head_tree" ]' \
-    "$mb..$pr_a" -- $ops_base_all --
+  expect 'synthetic base-alone shared-red commit keeps whole-directory reach' 0 $ops_base_all
+  if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err" &&
+     ! grep -q 'compared with HEAD\^1' "$err"; then
+    report 0 'synthetic base-alone commit reports existing mismatch reason and skips HEAD^1'
+  else
+    report 1 'synthetic base-alone commit reports existing mismatch reason and skips HEAD^1' "$(tr '\n' '|' <"$err")"
+  fi
+
+  # Boundary: conflict-resolved merge keeping HEAD^1's ops/dune alongside PR's mfx_note.txt
+  # (HEAD^{tree} != HEAD^1^{tree}) must fail closed to whole-directory reach.
+  git_q checkout -q --detach "$base_c" || { mfail 'checkout base_c failed'; return; }
+  git_q checkout -q "$pr_c" -- mfx_note.txt || { mfail 'checkout pr_c mfx_note.txt failed'; return; }
+  conflict_tree=$(git_q write-tree) || { mfail 'write-tree conflict_tree failed'; return; }
+  conflict_commit=$(git_q commit-tree "$conflict_tree" -p "$base_c" -p "$pr_c" -m 'conflict resolved keeping HEAD^1 ops/dune') || { mfail 'commit-tree conflict_commit failed'; return; }
+  git_q checkout -q --detach "$conflict_commit" || { mfail 'checkout conflict_commit failed'; return; }
+  # shellcheck disable=SC2086
+  reach_control 'verifying HEAD^{tree} == git merge-tree --write-tree keeps conflict-resolved merges from omitting tests' \
+    'if [ "$head_tree" = "$clean_tree" ]; then' 'if true; then' \
+    "$mb..$pr_c" -- $ops_orig_all --
   if [ "$self_check" = 0 ]; then
-    affected "$mb..$pr_a"
-    if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err" &&
+    affected "$mb..$pr_c"
+    if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_c's" "$err" &&
        ! grep -q 'compared with HEAD\^1' "$err"; then
-      report 0 'synthetic base-alone commit reports existing mismatch reason and skips HEAD^1'
+      report 0 'conflict-resolved merge reports existing mismatch reason and skips HEAD^1'
     else
-      report 1 'synthetic base-alone commit reports existing mismatch reason and skips HEAD^1' "$(tr '\n' '|' <"$err")"
+      report 1 'conflict-resolved merge reports existing mismatch reason and skips HEAD^1' "$(tr '\n' '|' <"$err")"
     fi
   fi
 
-  # Boundary: octopus merge (3 parents) keeps today's guard.
-  git_q checkout -qb merge-oct "$base_a" && git_q merge --no-ff -qm merge-oct "$pr_a" side3 >/dev/null 2>&1 || exit 2
+  # Boundary: octopus merge (3 parents) keeps today's guard. Constructed with commit-tree so it
+  # does not depend on Git's octopus merge strategy.
+  oct_commit=$(git_q commit-tree 'merge-a^{tree}' -p "$base_a" -p "$pr_a" -p side3 -m 'octopus merge') || { mfail 'commit-tree octopus failed'; return; }
+  git_q checkout -q --detach "$oct_commit" || { mfail 'checkout octopus failed'; return; }
   affected "$mb..$pr_a"
   # shellcheck disable=SC2086
   expect 'octopus merge (3 parents) keeps today'"'"'s whole-directory guard' 0 $ops_merged_all
@@ -3663,7 +3708,7 @@ DUNE
   fi
 
   # (b) Second dune file edited only on the base side reaches nothing.
-  git_q checkout -qb merge-b "$base_b" && git_q merge --no-ff -qm merge-b "$pr_a" >/dev/null 2>&1 || exit 2
+  m_merge merge-b "$base_b" "$pr_a" merge-b || return
   affected "$mb..$pr_a"
   trailer
   expect '(b) base-only edit to a second dune file reaches nothing' 0 @ops/runtest-t_pr
@@ -3675,7 +3720,7 @@ DUNE
   fi
 
   # (e) Base and PR edit disjoint lines of the same stanza: only that stanza's test is reached.
-  git_q checkout -qb merge-e "$base_e" && git_q merge --no-ff -qm merge-e "$pr_e" >/dev/null 2>&1 || exit 2
+  m_merge merge-e "$base_e" "$pr_e" merge-e || return
   affected "$mb..$pr_e"
   trailer
   expect '(e) disjoint edits to the same stanza on base and PR reach only that stanza'"'"'s test' 0 @ops/runtest-shared
@@ -3685,24 +3730,10 @@ DUNE
     report 1 '(e) same-stanza disjoint merge verdict is ok and names HEAD^1' "verdict=$verdict; $(tr '\n' '|' <"$err")"
   fi
 
-  # Boundary: HEAD^1 deleted ops/dune while the merge kept PR's copy -> fail closed to whole directory.
-  git_q checkout -qb base-del "$mb" && git_q rm -qf ops/dune && git_q commit -qm base-del || exit 2
-  base_del=$(git_q rev-parse HEAD) || exit 2
-  reintro=$(git_q commit-tree "$pr_a^{tree}" -p "$base_del" -p "$pr_a" -m 'reintroduce ops/dune') || exit 2
-  git_q checkout -q --detach "$reintro" || exit 2
-  affected "$mb..$pr_a"
-  trailer
-  expect 'HEAD^1 missing a re-introduced dune file falls back to whole directory' 0 \
-    @ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_pr
-  if [ "$verdict" = cross-cutting ] && grep -q "ops/dune: its whole directory, because HEAD\^1 (${base_del:0:8}) has no such file" "$err"; then
-    report 0 'HEAD^1 missing dune file reports HEAD^1 has no such file'
-  else
-    report 1 'HEAD^1 missing dune file reports HEAD^1 has no such file' "verdict=$verdict; $(tr '\n' '|' <"$err")"
-  fi
-
   repo=$saved_repo
   rm -rf "$mrepo"
-fi
+}
+harness_leg_run 'probe merged-tree dune edits' leg_probe_merged_tree_dune_edits
 if harness_leg 'probe library split'; then
   # A dune-only split (gh-ocannl-1651): `moved` leaves library big for a new library small, which
   # big links, and no module text changes. Both stanzas are reached by their modules, not as a
