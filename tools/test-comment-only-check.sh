@@ -26,8 +26,8 @@
 # row and counts as nothing else. Every leg checks the planted repository is left as it was and
 # the subject's scratch directory removed.
 #
-# It needs git and dune, and the engine (ppxlib and the repository's test_scan library) built in
-# this checkout; without them every leg is a counted skip.
+# It needs git, dune and perl, and the engine (ppxlib and the repository's test_scan library) built
+# in this checkout; without them every leg is a counted skip.
 # affected-reads: tools/comment_only_check.ml tools/usage_refusal.ml test/support/scan_attempt.ml
 
 set -u
@@ -40,7 +40,7 @@ harness_scratch test-comment-only-check
 # A CI step does not carry setup-ocaml's switch on its PATH: load it as the other toolchain
 # harnesses do, leaving a host with no opam to the counted skips below.
 command -v dune >/dev/null 2>&1 || . "$script_dir/opam-env.sh" 2>/dev/null
-harness_require git dune
+harness_require git dune perl
 # Credentials never reach dune, which records every spawned process's environment in
 # `_build/trace.csexp` (gh-ocannl-1280): the build below scrubs them as the subject does.
 # shellcheck source=credential-env.sh
@@ -48,11 +48,21 @@ harness_require git dune
 eval "$(credential_env_scrub_text)" ||
   harness_abandon_run "cannot remove credential variables:$credential_env_left"
 # The engine the subject builds, built here first. Whether the host has the project's dependencies
-# is asked apart from any build: `dune installed-libraries` must list the libraries outside this
-# repository that the engine's stanza and its test_scan library name (base, stdio, ppxlib). One
-# of them missing is a host without the project's dependencies (CI's toolchain job), and skips
-# every leg; with all of them installed, any failure of the build -- a type error, a misspelt or
-# undeclared library of this repository's own -- is a FAIL. A dune holding the lock is no verdict.
+# is asked apart from any build: the required external closure of `tools/comment_only_check` (its
+# own `external_deps` plus those of every in-repository library reachable through `required`
+# `internal_deps`) is derived from `dune describe external-lib-deps --context=default`, with
+# `dune describe package-entries --context=default` mapping public libraries' local names to their
+# public names (a workspace library with no dependencies of its own, such as `usage_refusal`, is
+# omitted from `external-lib-deps` and contributes no externals). Every library in that closure
+# must appear as installed in `dune installed-libraries`; any missing one is a host without the
+# project's dependencies (CI's toolchain job), and skips every leg. With all of them installed,
+# any failure of the build -- a type error, missing module, or undeclared dependency -- is a FAIL.
+# Boundary: this gate reads only required library/ppx dependencies in `external-lib-deps` (not
+# optional dependencies, rule-action executables or external CLI tools), and `external-lib-deps`
+# classifies any library name absent from the workspace as external (so a misspelt library name is
+# treated as missing here and fails under OCANNL_TOOL_HARNESS_STRICT=1 rather than reaching `dune
+# build`; disabled `(optional)` public libraries are absent from `package-entries` and, if ever
+# named locally, reach `dune build`). A dune holding the lock is no verdict.
 # The builds go to a directory of this run's own, which the subject inherits through
 # DUNE_BUILD_DIR: a dune busy in the checkout's _build (another harness, the caller's build) holds
 # that directory's lock, and the libraries are then restored from the dune cache rather than shared.
@@ -64,16 +74,191 @@ lock_held() { # LOG
   grep -qE 'Another Dune instance is currently running|instance has locked the (_build|build) directory|Build requests require a watch-mode server' "$1"
 }
 if ! dune installed-libraries --root "$root" >"$TMP/installed" 2>"$TMP/installed.err"; then
+  lock_held "$TMP/installed.err" &&
+    harness_abandon_run "another dune holds the build directory's lock, so installed libraries could not be listed: run this again when that dune is done"
   report 1 "dune lists the installed libraries" "$(tr '\n' '|' <"$TMP/installed.err")"
   finish
 fi
-for lib in base stdio ppxlib; do
-  if ! grep -q "^$lib " "$TMP/installed"; then
-    skip "every leg: the engine needs ppxlib and the repository's test_scan library built" \
-      "dune lists no installed $lib, a library the engine's build needs from outside this repository"
-    finish
-  fi
-done
+if ! dune describe external-lib-deps --context=default --display=quiet --root "$root" \
+  >"$TMP/ext-deps" 2>"$TMP/ext-deps.err"; then
+  lock_held "$TMP/ext-deps.err" &&
+    harness_abandon_run "another dune holds the build directory's lock, so external library dependencies could not be described: run this again when that dune is done"
+  report 1 "dune describes external library dependencies" "$(tr '\n' '|' <"$TMP/ext-deps.err")"
+  finish
+fi
+if ! dune describe package-entries --context=default --display=quiet --root "$root" \
+  >"$TMP/pkg-entries" 2>"$TMP/pkg-entries.err"; then
+  lock_held "$TMP/pkg-entries.err" &&
+    harness_abandon_run "another dune holds the build directory's lock, so package library names could not be described: run this again when that dune is done"
+  report 1 "dune describes package entries" "$(tr '\n' '|' <"$TMP/pkg-entries.err")"
+  finish
+fi
+if ! perl -e '
+  use strict;
+  use warnings;
+
+  sub fail { die "engine external closure: $_[0]\n" }
+
+  sub slurp {
+    open my $fh, "<", $_[0] or fail("cannot read $_[0]: $!");
+    local $/;
+    my $s = <$fh>;
+    defined $s ? $s : "";
+  }
+
+  sub parse_sexp {
+    my ($s, $what) = @_;
+    my @stack = ([]);
+    pos($s) = 0;
+    while (pos($s) < length $s) {
+      next if $s =~ /\G\s+/gc;
+      if ($s =~ /\G\(/gc) { push @stack, []; next }
+      if ($s =~ /\G\)/gc) {
+        @stack > 1 or fail("unbalanced output from $what at byte " . (pos($s) - 1));
+        my $l = pop @stack;
+        push @{$stack[-1]}, $l;
+        next;
+      }
+      if ($s =~ /\G"((?:[^"\\]++|\\.)*+)"/gcs) {
+        my $a = $1;
+        $a =~ s/\\(?:([\\"nrt])|([0-9]{3})|x([0-9a-fA-F]{2}))/
+          defined $1 ? ($1 eq "n" ? "\n" : $1 eq "r" ? "\r" : $1 eq "t" ? "\t" : $1)
+          : defined $2 ? chr($2)
+          : chr(hex($3))
+        /ge;
+        push @{$stack[-1]}, $a;
+        next;
+      }
+      if ($s =~ /\G([^\s()"]+)/gc) { push @{$stack[-1]}, $1; next }
+      fail("unreadable output from $what at byte " . pos($s));
+    }
+    @stack == 1 or fail("unbalanced output from $what (" . (@stack - 1) . " list(s) left open)");
+    return $stack[0];
+  }
+
+  sub pair {
+    my ($e, $what) = @_;
+    ref $e && @$e == 2 && !ref $e->[0] or fail("unexpected entry in $what");
+    return @$e;
+  }
+
+  sub atom {
+    my ($v, $what) = @_;
+    defined $v && !ref $v or fail("expected an atom in $what");
+    return $v;
+  }
+
+  sub list_val {
+    my ($v, $what) = @_;
+    defined $v && ref $v or fail("expected a list in $what");
+    return @$v;
+  }
+
+  sub fields_of {
+    my ($v, $what) = @_;
+    my %f;
+    for my $e (list_val($v, $what)) {
+      my ($k, $val) = pair($e, $what);
+      $f{$k} = $val;
+    }
+    return \%f;
+  }
+
+  my ($ext_path, $pkg_path, $installed_path) = @ARGV;
+
+  my $ext_top = parse_sexp(slurp($ext_path), "dune describe external-lib-deps");
+  @$ext_top == 1 or fail("dune describe external-lib-deps printed " . scalar(@$ext_top) . " contexts, expected 1");
+  my ($ctx, $entries) = pair($ext_top->[0], "dune describe external-lib-deps");
+  $ctx eq "default" or fail("dune describe external-lib-deps reported context '\''$ctx'\'', expected '\''default'\''");
+
+  my %lib;
+  my @starts;
+  for my $e (list_val($entries, "dune describe external-lib-deps")) {
+    my ($kind, $raw_fields) = pair($e, "dune describe external-lib-deps");
+    my $f = fields_of($raw_fields, "dune describe external-lib-deps ($kind)");
+    if ($kind eq "library") {
+      my @names = map { atom($_, "library names") } list_val($f->{names}, "library names");
+      @names == 1 or fail("expected 1 library name in external-lib-deps, got " . scalar(@names));
+      !exists $lib{$names[0]} or fail("duplicate library '\''$names[0]'\'' in external-lib-deps");
+      $lib{$names[0]} = $f;
+    } elsif ($kind eq "executables") {
+      my $dir = atom($f->{source_dir}, "executables source_dir");
+      my @names = map { atom($_, "executables names") } list_val($f->{names}, "executables names");
+      if ($dir eq "tools" && grep { $_ eq "comment_only_check" } @names) {
+        push @starts, $f;
+      }
+    }
+  }
+  @starts == 1 or fail("expected 1 tools/comment_only_check stanza in external-lib-deps, got " . scalar(@starts));
+
+  my $pkg_top = parse_sexp(slurp($pkg_path), "dune describe package-entries");
+  @$pkg_top == 1 or fail("dune describe package-entries printed " . scalar(@$pkg_top) . " top-level forms, expected 1");
+  my %local_to_pub;
+  for my $pkg_entry (list_val($pkg_top->[0], "dune describe package-entries")) {
+    my ($pkg, $items) = pair($pkg_entry, "dune describe package-entries");
+    for my $it (list_val($items, "package '\''$pkg'\'' entries")) {
+      my $top = fields_of($it, "package '\''$pkg'\'' item");
+      my $ent = fields_of($top->{entry}, "package '\''$pkg'\'' entry");
+      next unless defined $ent->{section} && !ref $ent->{section} && $ent->{section} eq "LIB";
+      my $src = $ent->{src};
+      next unless defined $src && ref $src && @$src == 2 && !ref $src->[0] && $src->[0] eq "In_build_dir" && !ref $src->[1];
+      my $dst = atom($ent->{dst}, "package '\''$pkg'\'' entry dst");
+      next if $dst =~ m{^__private__/} || $dst =~ m{(?:^|/)\.};
+      if ($src->[1] =~ m{^\Q$ctx\E/(?:.+/)?\.([^/]+)\.objs/}) {
+        my $local = $1;
+        my $pub = $dst =~ m{^(.+)/[^/]+$} ? do { (my $sub = $1) =~ s{/}{.}g; "$pkg.$sub" } : $pkg;
+        $local_to_pub{$local}{$pub} = 1;
+      }
+    }
+  }
+
+  my @queue = ($starts[0]);
+  my %seen_lib;
+  my %ext_req;
+  while (@queue) {
+    my $node = shift @queue;
+    for my $d (list_val($node->{external_deps}, "external_deps")) {
+      my ($name, $kind) = pair($d, "external_deps");
+      $kind = atom($kind, "external_deps kind");
+      if ($kind eq "required") { $ext_req{$name} = 1 }
+      elsif ($kind ne "optional") { fail("unexpected external_deps kind '\''$kind'\'' for '\''$name'\''") }
+    }
+    for my $d (list_val($node->{internal_deps}, "internal_deps")) {
+      my ($name, $kind) = pair($d, "internal_deps");
+      $kind = atom($kind, "internal_deps kind");
+      next if $kind eq "optional";
+      $kind eq "required" or fail("unexpected internal_deps kind '\''$kind'\'' for '\''$name'\''");
+      my $canon = $name;
+      if (!exists $lib{$canon} && exists $local_to_pub{$canon}) {
+        my @pubs = sort keys %{$local_to_pub{$canon}};
+        @pubs == 1 or fail("local library name '\''$canon'\'' maps to multiple public names: " . join(", ", @pubs));
+        $canon = $pubs[0];
+      }
+      next if $seen_lib{$canon}++;
+      push @queue, $lib{$canon} if exists $lib{$canon};
+    }
+  }
+  keys %ext_req or fail("tools/comment_only_check resolved to an empty required external closure");
+
+  open my $ifh, "<", $installed_path or fail("cannot read $installed_path: $!");
+  my %installed;
+  while (my $line = <$ifh>) {
+    next if $line =~ /\(unavailable\b/;
+    $installed{$1} = 1 if $line =~ /^([^\s(]+)(?:\s|$)/;
+  }
+  for my $lib (sort keys %ext_req) {
+    print "$lib\n" unless $installed{$lib};
+  }
+' "$TMP/ext-deps" "$TMP/pkg-entries" "$TMP/installed" >"$TMP/missing-libs" 2>"$TMP/closure.err"; then
+  report 1 "the engine's external library closure is computed" "$(tr '\n' '|' <"$TMP/closure.err")"
+  finish
+fi
+if [ -s "$TMP/missing-libs" ]; then
+  missing_libs=$(tr '\n' ' ' <"$TMP/missing-libs" | sed 's/ $//')
+  skip "every leg: the engine needs ppxlib and the repository's test_scan library built" \
+    "dune lists no installed external library required by the engine's closure: $missing_libs"
+  finish
+fi
 if ! dune build --root "$root" tools/comment_only_check.exe >"$TMP/engine-build" 2>&1; then
   lock_held "$TMP/engine-build" &&
     harness_abandon_run "another dune holds the build directory's lock, so the engine could not be built: run this again when that dune is done"
