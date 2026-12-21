@@ -55,6 +55,23 @@ let prelude =
 let private_write field = [ "Cannot"; "assign"; "field"; field; "of"; "the"; "private"; "type" ]
 let private_construction = [ "Cannot"; "create"; "values"; "of"; "the"; "private"; "type" ]
 
+let constructor_error kind =
+  [
+    "This";
+    kind;
+    "should";
+    "not";
+    "be";
+    "a";
+    "constructor";
+    "the";
+    "expected";
+    "type";
+    "is";
+    "Base";
+    "float";
+  ]
+
 let () =
   let compiler = Stdlib.Sys.argv.(1) in
   (* The frontend library's own alert flags, from the file tensor/dune includes: the words of its
@@ -337,38 +354,10 @@ let () =
          let match_pad (sh : shape) = match sh.padding_elem with None -> 0. | Some v -> v\n"));
   rejected "matching padding_elem against Some None is rejected as a type error"
     "let bad (sh : shape) = match sh.padding_elem with Some None -> true | _ -> false\n"
-    [
-      "This";
-      "pattern";
-      "should";
-      "not";
-      "be";
-      "a";
-      "constructor";
-      "the";
-      "expected";
-      "type";
-      "is";
-      "Base";
-      "float";
-    ];
+    (constructor_error "pattern");
   in_file_rejected "an in-file set_padding_elem with Some None is rejected as a type error"
     shape_target "let _bad (sh : t) = set_padding_elem sh (Some None)\n"
-    [
-      "This";
-      "expression";
-      "should";
-      "not";
-      "be";
-      "a";
-      "constructor";
-      "the";
-      "expected";
-      "type";
-      "is";
-      "Base";
-      "float";
-    ];
+    (constructor_error "expression");
   let tensor_target = load_in_file_target ~include_dirs ~pp_file:tensor_pp ~cmt_file:tensor_cmt in
   in_file_ok "in-file waived references to Tensor's internal boundaries compile" tensor_target
     "let _w1 = (Boundary.record_checkpoint [@alert \"-session_boundary\"])\n\
