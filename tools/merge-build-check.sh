@@ -102,19 +102,23 @@
 #            `REV`) AND `SHIP_PR_MERGE_REFRESH` MUST be set to `0` (first build) or `1` (moved-base
 #            refresh), per the `ship-pr` contract (lukstafi/ludics#1854). Both
 #            `SHIP_PR_MERGE_BASE_REF` and `--plan --base REV` resolve through the shared helper
-#            `resolve_base_to_loop_branch`: a name resolving under `refs/heads/<branch>` (including
-#            a local branch literally named `origin/master`, even alongside
-#            `refs/remotes/origin/master`, matching git's `refs/tags/` > `refs/heads/` >
-#            `refs/remotes/` commit-lookup order) stays `<branch>`; a name resolving under
-#            `refs/remotes/<remote>/<branch>` (longest matching configured remote) strips
-#            `<remote>/` only when `<remote>`'s GitHub URL (`github_repo_of_url` allowlist:
+#            `resolve_base_to_loop_branch`: for `SHIP_PR_MERGE_BASE_REF`, only an exact concrete
+#            remote-tracking spelling `<remote>/<branch>` (`refs/remotes/<remote>/<branch>`,
+#            non-symref, with no local `refs/heads/<remote>/<branch>`) strips `<remote>/`, and
+#            only when `<remote>`'s GitHub URL (`github_repo_of_url` allowlist:
 #            `https://github.com/`, `git@github.com:`, `ssh://git@github.com/`) matches the loop
-#            repository (case-insensitive), and otherwise fails closed with `loop_why` naming the
-#            remote. When `$root` itself has no configured remotes and does not resolve the name
+#            repository (case-insensitive); git revision shorthands (`origin`, `origin/HEAD`,
+#            `heads/master`, `remotes/origin/master`) and local branches (including a local branch
+#            literally named `origin/master`, even alongside `refs/remotes/origin/master`) stay
+#            literal, while foreign/unconfigured/non-GitHub remotes fail closed with `loop_why`
+#            naming the remote. For `--plan --base REV`, revision shorthand stays available via
+#            `rev-parse --symbolic-full-name` with an ambiguity fallback matching git's
+#            `$GIT_DIR/<rev>` > `refs/<rev>` > `refs/tags/<rev>` > `refs/heads/<rev>` commit-lookup
+#            order. When `$root` itself has no configured remotes and does not resolve the name
 #            as a ref (as in `ship-pr`'s `git init --template=` scratch checkout), it reads at
 #            most 16 plain unquoted `<gdir>/objects` lines of an immediate regular non-symlink
-#            `objects/info/alternates` file (no recursive alternates, no pseudo-refs `HEAD`/`@`/
-#            `*_HEAD` in alternates). Boundary (deliberately not handled): raw text prefix
+#            `objects/info/alternates` file (no recursive alternates). Boundary (deliberately not
+#            handled): raw text prefix
 #            stripping without a matching `refs/remotes/<remote>/` ref and configured remote,
 #            symlinked/quoted/chained `alternates`, SSH host-alias URLs, a GitHub branch literally
 #            named `<remote>/<branch>` with a colliding `refs/remotes/<remote>/<branch>` ref and
@@ -1260,16 +1264,32 @@ is_graph_word() {
   [ -n "$1" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$1"
 }
 
+resolve_exact_authoritative_ref() {
+  local gdir=$1 raw=$2
+  case $raw in
+    '' | -* | *$'\n'* | refs/*) return 1 ;;
+  esac
+  # Local branch wins over any remote-tracking ref of the same name (e.g. local `origin/master`).
+  if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/heads/$raw" 2>/dev/null; then
+    printf 'refs/heads/%s\n' "$raw"
+    return 0
+  fi
+  # Exact concrete remote-tracking branch `<remote>/<branch>` only (reject symbolic refs such as
+  # `refs/remotes/origin/HEAD` and never expand git shorthands like `origin`, `heads/master`, or
+  # `remotes/origin/master`).
+  if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/remotes/$raw" 2>/dev/null &&
+     ! git --git-dir="$gdir" symbolic-ref --quiet "refs/remotes/$raw" >/dev/null 2>&1; then
+    printf 'refs/remotes/%s\n' "$raw"
+    return 0
+  fi
+  return 1
+}
+
 resolve_symbolic_ref() {
-  local gdir=$1 raw=$2 allow_pseudo=$3 sym=
+  local gdir=$1 raw=$2 sym=
   case $raw in
     '' | -* | *$'\n'*) return 1 ;;
   esac
-  if [ "$allow_pseudo" = 0 ]; then
-    case $raw in
-      @ | HEAD | FETCH_HEAD | ORIG_HEAD | MERGE_HEAD | CHERRY_PICK_HEAD) return 1 ;;
-    esac
-  fi
   case $raw in
     refs/heads/* | refs/remotes/*)
       sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
@@ -1282,10 +1302,20 @@ resolve_symbolic_ref() {
     printf '%s\n' "$sym"
     return 0
   fi
-  # When both refs/heads/<raw> and refs/remotes/<raw> exist, `rev-parse --symbolic-full-name`
-  # reports ambiguity and prints nothing, whereas git's commit lookup prefers refs/tags/<raw>,
-  # then refs/heads/<raw>, then refs/remotes/<raw>. Match that precedence so a local branch
-  # named e.g. `origin/master` is never stripped even when `refs/remotes/origin/master` exists.
+  # When a short name is ambiguous (e.g. both `refs/remotes/upstream/master` and
+  # `refs/heads/remotes/upstream/master`, or both `refs/heads/origin/master` and
+  # `refs/remotes/origin/master`), `rev-parse --symbolic-full-name` prints nothing while git's
+  # commit lookup prefers `$GIT_DIR/<raw>` > `refs/<raw>` > `refs/tags/<raw>` > `refs/heads/<raw>`
+  # > `refs/remotes/<raw>`. Follow that exact order so the branch checked matches the commit.
+  case $raw in
+    refs/*) return 1 ;;
+  esac
+  [ ! -e "$gdir/$raw" ] || return 1
+  sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "refs/$raw" 2>/dev/null || true)
+  if [ -n "$sym" ]; then
+    printf '%s\n' "$sym"
+    return 0
+  fi
   if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/tags/$raw" 2>/dev/null; then
     printf 'refs/tags/%s\n' "$raw"
     return 0
@@ -1297,10 +1327,18 @@ resolve_symbolic_ref() {
   return 1
 }
 
+resolve_ref_in_gdir() {
+  local gdir=$1 raw=$2 require_symbolic=$3
+  if [ "$require_symbolic" = 1 ]; then
+    resolve_symbolic_ref "$gdir" "$raw"
+  else
+    resolve_exact_authoritative_ref "$gdir" "$raw"
+  fi
+}
+
 find_ref_git_dir() {
-  local raw=$1 own_gdir own_common alt_file alt alt_abs cand_gdir count=0
+  local raw=$1 require_symbolic=$2 own_gdir own_common alt_file alt alt_abs cand_gdir count=0
   ref_git_dir=
-  ref_git_used_alt=0
   own_gdir=$(git -C "$root" rev-parse --git-dir 2>/dev/null || true)
   case $own_gdir in
     '') return 1 ;;
@@ -1309,7 +1347,7 @@ find_ref_git_dir() {
     *) own_gdir=$(CDPATH= cd -- "$root/$own_gdir" 2>/dev/null && pwd -P) || return 1 ;;
   esac
   if [ -n "$(git --git-dir="$own_gdir" remote 2>/dev/null)" ] ||
-     resolve_symbolic_ref "$own_gdir" "$raw" 1 >/dev/null 2>&1; then
+     resolve_ref_in_gdir "$own_gdir" "$raw" "$require_symbolic" >/dev/null 2>&1; then
     ref_git_dir=$own_gdir
     return 0
   fi
@@ -1344,9 +1382,8 @@ find_ref_git_dir() {
       [ -n "$cand_gdir" ] && [ -d "$cand_gdir" ] || continue
       [ "$(git -C "$cand_gdir" rev-parse --is-inside-git-dir 2>/dev/null || true)" = true ] || continue
       if [ -n "$(git --git-dir="$cand_gdir" remote 2>/dev/null)" ] ||
-         resolve_symbolic_ref "$cand_gdir" "$raw" 0 >/dev/null 2>&1; then
+         resolve_ref_in_gdir "$cand_gdir" "$raw" "$require_symbolic" >/dev/null 2>&1; then
         ref_git_dir=$cand_gdir
-        ref_git_used_alt=1
         return 0
       fi
     done <"$alt_file"
@@ -1359,7 +1396,7 @@ find_ref_git_dir() {
 # `--plan --base REV` (require_symbolic=1).
 resolve_base_to_loop_branch() {
   local raw=$1 require_symbolic=$2 sym= best_remote= r cand rurl rrepo
-  local ref_git_dir= ref_git_used_alt=0 allow_pseudo=1
+  local ref_git_dir=
   loop_branch=
   if [ "$require_symbolic" = 0 ]; then
     if ! valid_branch_name "$raw"; then
@@ -1367,9 +1404,8 @@ resolve_base_to_loop_branch() {
       return 1
     fi
   fi
-  if find_ref_git_dir "$raw"; then
-    [ "$ref_git_used_alt" = 0 ] || allow_pseudo=0
-    sym=$(resolve_symbolic_ref "$ref_git_dir" "$raw" "$allow_pseudo" || true)
+  if find_ref_git_dir "$raw" "$require_symbolic"; then
+    sym=$(resolve_ref_in_gdir "$ref_git_dir" "$raw" "$require_symbolic" || true)
   fi
   case $sym in
     refs/heads/*)
