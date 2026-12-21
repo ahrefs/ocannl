@@ -45,7 +45,7 @@
 # and costs those two legs); legs 10 and 11, the #project ones, expand their `let%op` arms through
 # the built ppx; every leg runs the engine.
 # affected-reads: test/operations/scan_case_stubs/* --only '^(1|10):'
-# affected-reads: test/operations/*_scan_cases.ml test/operations/config_scan_lexing.ml --only '^(1|10):'
+# affected-reads: test/operations/*_scan_cases.ml test/operations/config_scan_lexing.ml test/operations/tuner_silenced_stream_scan.ml --only '^(1|10):'
 # affected-reads: tensor/ppx_*.ml --only '^(10|11|16):'
 # affected-reads: tools/scan_case_snippets.ml tools/usage_refusal.ml
 
