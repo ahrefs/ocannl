@@ -235,6 +235,7 @@
   (alias runtest-test_config_consistency)
   (alias runtest-test_config_consistency_drifted)
   (alias runtest-tools_scripts_compile)
+  (alias runtest-tuner_silenced_stream_scan)
   (alias runtest-unused_compiler_deps)
   (alias runtest-vendor_stub_arms_scan)
   (alias runtest-vendor_stub_arms_scan_control)
@@ -606,6 +607,7 @@
   (alias runtest-top_down_prec-unoptimized)
   (alias runtest-transformer_test-origins_cap_0)
   (alias runtest-tune_ship_substituted)
+  (alias runtest-tuner_silenced_stream_scan)
   (alias runtest-unary_math_special_values-reproducible)
   (alias runtest-unused_compiler_deps)
   (alias runtest-vendor_stub_arms_scan)
@@ -15596,6 +15598,8 @@
   ll_test_scan_cases.expected
   measured_callback_scope_scan.ml
   measured_callback_scope_scan.expected
+  tuner_silenced_stream_scan.ml
+  tuner_silenced_stream_scan.expected
   exact_partials_ratchet.ml
   exact_partials_ratchet.expected
   exact_partials_scan_cases.expected
@@ -15703,6 +15707,8 @@
    ll_test_ratchet.expected,ll_test_scan_cases.expected
    measured_callback_scope_scan.ml
    measured_callback_scope_scan.expected
+   tuner_silenced_stream_scan.ml
+   tuner_silenced_stream_scan.expected
    exact_partials_ratchet.ml
    exact_partials_ratchet.expected,exact_partials_scan_cases.expected
    premise_ratchet.ml
@@ -21338,6 +21344,38 @@
   arrayjit.autotune)
  (preprocess
   (pps ppx_ocannl)))
+
+(executable
+ (name tuner_silenced_stream_scan)
+ (modules tuner_silenced_stream_scan)
+ (libraries base stdio ppxlib test_scan arrayjit.verdict))
+
+(rule
+ ; ocannl-backend: none -- parses test sources and tools/tuner-trace-parity.sh without running a backend.
+ (target tuner_silenced_stream_scan.actual)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  ocannl_config
+  (sandbox always)
+  (source_tree ../..))
+ (action
+  (with-stdout-to
+   %{target}
+   (run
+    %{dep:tuner_silenced_stream_scan.exe}
+    %{workspace_root}
+    %{dep:tuner_silenced_stream_scan.exe}
+    %{target}
+    %{dep:ocannl_config}))))
+
+(rule
+ (alias runtest-tuner_silenced_stream_scan)
+ (package neural_nets_lib)
+ (action
+  (diff
+   tuner_silenced_stream_scan.expected
+   tuner_silenced_stream_scan.actual)))
 
 ; gh-ocannl-1704 (from gh-ocannl-1673): a tensor of every source precision converted to a uint4x32
 ; counter on the device matches the host's Ops.<prec>_to_uint4x32, over every bit pattern of the 8-

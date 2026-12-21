@@ -34,7 +34,10 @@
 # comment in a `scripted_search`-linked test source), `quoted_ext_code` (`helper_only` carrying
 # `{%example|...|}` / `{%%example.item tag|...|tag}` quoted extensions in code), `clock_driver`
 # (adds `tuner_clock` linking `scripted_search` for `with_observed_identity` and installing a
-# scripted clock via `Autotune.Seam.with_value Autotune.on_batch_wall`).
+# scripted clock via `Autotune.Seam.with_value Autotune.on_batch_wall`), `unlinked_clock` (adds
+# `tuner_unlinked_clock` installing `Autotune.on_batch_wall` without linking `scripted_search`),
+# `dune_gen_ml` (adds `copy_files` and `(select ...)` test stanzas), and `missing_unlinked_ml`
+# (unlinked stanza with missing `.ml`).
 #
 # Cancellation boundary: cancelling a parity run is tested for the fork window, a stopped leader,
 # and several leaders polled in one pass. How a process reaper other than init treats an already
@@ -420,6 +423,54 @@ let () =
 EOF
   commit clock_driver 'add scripted-clock test installing Autotune.on_batch_wall'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name tuner_unlinked_clock)
+ (modules tuner_unlinked_clock)
+ (libraries autotune))
+EOF
+  cat >"$ops/tuner_unlinked_clock".ml <<'EOF'
+let () =
+  Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> ()) (fun () ->
+    print_endline "unlinked clock ok";
+    prerr_endline "autotune-crown: routine=\"r_uc\" outcome=searched crowned=\"baseline\" best_ms=9.0000")
+EOF
+  commit unlinked_clock 'add on_batch_wall test without linking scripted_search'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$cfg/copied_plain".ml <<'EOF'
+let () = print_endline "copied plain ok"
+EOF
+  cat >"$ops/selected_clock.real".ml <<'EOF'
+let () =
+  Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> ()) (fun () ->
+    print_endline "selected clock ok";
+    prerr_endline "autotune-crown: routine=\"r_sc\" outcome=searched crowned=\"baseline\" best_ms=8.0000")
+EOF
+  cat >"$ops/selected_clock.missing".ml <<'EOF'
+let () = print_endline "missing arm"
+EOF
+  cat >>"$ops/dune" <<'EOF'
+(copy_files (files ../config/copied_plain.ml))
+(test
+ (name copied_plain)
+ (modules copied_plain))
+(test
+ (name selected_clock)
+ (modules selected_clock)
+ (libraries
+  (select selected_clock.ml from
+   (autotune -> selected_clock.real.ml)
+   (-> selected_clock.missing.ml))))
+EOF
+  commit dune_gen_ml 'add copy_files and select-backed test stanzas'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name phantom_unlinked)
+ (modules phantom_unlinked))
+EOF
+  commit missing_unlinked_ml 'unlinked stanza with missing ml source'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
   git -C "$R" checkout -q --orphan orphan_branch &&
   printf 'orphan history\n' >"$R/README" &&
   commit orphan 'orphan history with identical tests' &&
@@ -427,7 +478,7 @@ EOF
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock dune_gen_ml missing_unlinked_ml orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -1183,8 +1234,8 @@ leg9() {
   # scripted_search) includes helper_only, runs it, and refuses base vs base on its empty trace.
   local m_linkonly m_nostrip m_nodot m_noqext m_noclock
   m_linkonly=$(mutated linkonly \
-    '  if ($matched) {' \
-    '  if (1) {') ||
+    '    if ($matched) {' \
+    '    if ($matched || $is_linked{$name}) {') ||
     { harness_abandon "cannot write linkonly mutant"; return; }
   run_with "$m_linkonly" --list base base
   expect_rc "link-only mutant --list exits 0" 0
@@ -1205,8 +1256,8 @@ leg9() {
   # Negative control 2: skipping OCaml comment/string stripping causes comments and strings in
   # helper_only.ml to falsely match Scripted_search.scripted/search.
   m_nostrip=$(mutated nostrip \
-    '  my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");' \
-    '  my $code = $src;') ||
+    '    my $code = strip_ocaml($src, "$path at $short_sha");' \
+    '    my $code = $src;') ||
     { harness_abandon "cannot write nostrip mutant"; return; }
   run_with "$m_nostrip" --list base base
   expect_rc "no-strip mutant --list exits 0" 0
@@ -1217,8 +1268,8 @@ leg9() {
   # Negative control 3: dropping the across-whitespace leading-dot guard lets
   # `Other. Scripted_search.search` / `Other.(* comment *)Scripted_search.scripted` match.
   m_nodot=$(mutated nodot \
-    '    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {' \
-    '    if (1) {') ||
+    '      if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {' \
+    '      if (1) {') ||
     { harness_abandon "cannot write nodot mutant"; return; }
   run_with "$m_nodot" --list base base
   expect_rc "no-leading-dot mutant --list exits 0" 0
@@ -1246,8 +1297,8 @@ leg9() {
   # Negative control 5: dropping the Autotune.on_batch_wall clock-installation arm drops
   # tuner_clock into HELPER_ONLY instead of comparing it.
   m_noclock=$(mutated noclock \
-    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'\''])/;' \
-    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'\''])/;') ||
+    'my $scripted_re = qr/(?<![A-Za-z0-9_'\''])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'\''])/;' \
+    'my $scripted_re = qr/(?<![A-Za-z0-9_'\''])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'\''])/;') ||
     { harness_abandon "cannot write noclock mutant"; return; }
   run_with "$m_noclock" --list clock_driver clock_driver
   expect_rc "no-clock-arm mutant --list on clock_driver" 0
@@ -1257,5 +1308,54 @@ leg9() {
   untouched
 }
 harness_leg_run '9: source-based Scripted_search derivation, helper-only skipping, fail-closed errors, and negative controls' leg9
+
+leg10() {
+  fixture || return
+  # 1. Unlinked Autotune.on_batch_wall test (does not link scripted_search) is compared.
+  run --list unlinked_clock unlinked_clock
+  expect_rc "--list unlinked_clock includes tuner_unlinked_clock" 0
+  has "--list prints tuner_unlinked_clock" "$out" 'tuner_unlinked_clock'
+  run unlinked_clock unlinked_clock
+  expect_rc "unlinked on_batch_wall test compares SAME against itself" 0
+  has_sub "tuner_unlinked_clock is SAME" "$err" 'tuner-trace-parity: SAME     tuner_unlinked_clock (exit 0,'
+  has "verdict reports 3 tests (including unlinked on_batch_wall test)" "$err" \
+    "tuner-trace-parity: no difference between $(short unlinked_clock) and $(short unlinked_clock) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  run base unlinked_clock
+  expect_rc "adding unlinked on_batch_wall test on head" 1
+  has "reports tuner_unlinked_clock as ADDED" "$err" 'tuner-trace-parity: ADDED    tuner_unlinked_clock (exit 0 at head only)'
+  untouched
+
+  # Negative control: restricting the candidate pool back to scripted_search linkers drops
+  # tuner_unlinked_clock.
+  local m_linkgate
+  m_linkgate=$(mutated linkgate \
+    '  filter_expected_noise "$tmp/base.all" "$tmp/base.candidates"' \
+    '  filter_expected_noise "$tmp/base.linked" "$tmp/base.candidates"') ||
+    { harness_abandon "cannot write linkgate mutant"; return; }
+  harness_line_mutant "$m_linkgate" "$m_linkgate.2" \
+    '  filter_expected_noise "$tmp/head.all" "$tmp/head.candidates"' \
+    '  filter_expected_noise "$tmp/head.linked" "$tmp/head.candidates"' &&
+    mv "$m_linkgate.2" "$m_linkgate" && chmod +x "$m_linkgate" ||
+    { harness_abandon "cannot finish linkgate mutant"; return; }
+  run_with "$m_linkgate" --list unlinked_clock unlinked_clock
+  expect_rc "link-gated mutant --list exits 0" 0
+  lacks "link-gated mutant drops tuner_unlinked_clock (proves unlinked pool is load-bearing)" \
+    "$out" 'tuner_unlinked_clock'
+  untouched
+
+  # 2. Dune-generated sources (`copy_files` and `(select ...)`) resolve cleanly, and an unlinked
+  # stanza with a missing `.ml` still fails closed.
+  run dune_gen_ml dune_gen_ml
+  expect_rc "copy_files and (select ...) stanzas resolve cleanly" 0
+  has_sub "select-backed on_batch_wall test selected_clock is compared" "$err" 'tuner-trace-parity: SAME     selected_clock (exit 0,'
+  untouched
+
+  run base missing_unlinked_ml
+  expect_rc "unlinked stanza with missing .ml file refuses" 2 'no test/operations/phantom_unlinked.ml'
+  untouched
+}
+harness_leg_run '10: unlinked on_batch_wall pool, link-gate negative control, and Dune-generated sources' leg10
 
 finish

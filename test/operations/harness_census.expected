@@ -672,6 +672,7 @@ tools/test-typecheck-scan-cases.sh	tensor/ppx_*.ml	declares	--only '^(10|11|16):
 tools/test-typecheck-scan-cases.sh	test/operations/*_scan_cases.ml	declares	--only '^(1|10):'
 tools/test-typecheck-scan-cases.sh	test/operations/config_scan_lexing.ml	declares	--only '^(1|10):'
 tools/test-typecheck-scan-cases.sh	test/operations/scan_case_stubs/*	declares	--only '^(1|10):'
+tools/test-typecheck-scan-cases.sh	test/operations/tuner_silenced_stream_scan.ml	declares	--only '^(1|10):'
 tools/test-typecheck-scan-cases.sh	tools/credential-env.sh
 tools/test-typecheck-scan-cases.sh	tools/opam-env.sh
 tools/test-typecheck-scan-cases.sh	tools/scan_case_snippets.ml

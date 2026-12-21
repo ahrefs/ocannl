@@ -141,6 +141,31 @@ let raw_entries =
         "[scanner-refusal:9433917d9e4a1b340740735628bafd4a] does not require";
         "[scanner-refusal:d6ce703a4a0fe1b7ee8319a6066ca344] installing the measurement";
       ] );
+    ( "tuner_silenced_stream_scan.ml",
+      [
+        "[scanner-refusal:6c45c207ad37c9ec30d45fa88f6cb92c] fun silenced test";
+        "[scanner-refusal:238551d9eb4d4475f4b89e38fbe05890] expected_noise_reason";
+        "[scanner-refusal:44617a18e178f135241f5f0b93a9242d] Scripted_search.search";
+        "[scanner-refusal:2c25ccd95ca24e18054dde455a01197f] Scripted_search.search";
+        "[scanner-refusal:f83c7ca0f52eb8a4fe974ffb5ecd7c34] Autotune.on_batch_wall";
+        "[scanner-refusal:5589b8593701e4e5ca03766d28fdbcb4] Autotune.on_batch_wall";
+        "[scanner-refusal:663e5e075aef4c68913ef3cc7f879c4f] with_value";
+        "[scanner-refusal:8949e4165fd406f4247833defb07add7] with_value";
+        "[scanner-refusal:477be2ac82e93191bde18db3dc473722] unlisted select silenced";
+        "[scanner-refusal:f7dbdb0a380a4cff43d9f50db671bc99] listed select silenced";
+        "[scanner-refusal:61012c97ffdc6fc0e774ddce37df2dfe] unlisted copy# silenced";
+        "[scanner-refusal:d928fc20efa0907d5dc1f872bcdc9c68] listed copy# silenced";
+        "[scanner-refusal:513bff7f2822b74608ede0ae8ccfc7e4] copy_files";
+        "[scanner-refusal:f2e3a0ec147c8442b353fb8ee56c125e] copy_files";
+        "[scanner-refusal:d7f50fe05fb8081bb6cefba5a7354810] missing backing source";
+        "[scanner-refusal:fa8100195a9cf5ecac5431bdc4c16e2b] unsilenced and boundary-adjacent";
+        "[scanner-refusal:b0efd839fabab4b6c2c5b1ccadbb9d85] unparsable scripted test";
+        "[scanner-refusal:f8c251a822dda6e546d4d50a3adc92c3] expected_noise_reason";
+        "[scanner-refusal:9f2fe2a597e974b93967b4edbb9c9f53] tools/tuner-trace-parity.sh";
+        "[scanner-refusal:67ee0f6d10d471ee8437bc254b7793ee] test/operations/dune read from";
+        "[scanner-refusal:50266cc73d1f01da1de8737d48f18f89] test/operations are detected";
+        "[scanner-refusal:a052e8f34bad762ce71386cc6eca31c4] expected_noise_reason";
+      ] );
     ( "premise_ratchet.ml",
       [
         "[scanner-refusal:b58a95cec37dfce6d01a2e4de53038d6] test source parses";
