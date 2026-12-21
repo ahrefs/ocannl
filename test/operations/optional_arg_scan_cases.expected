@@ -174,3 +174,5 @@ a nested as alias shadows the outer option: implementation classified: true
 a nested as alias shadows the outer option: honesty classified: true
 a match as alias shadows a preceding optional function alias: implementation classified: true
 a match as alias shadows a preceding optional function alias: honesty classified: true
+a standard ignore alias with an extra as-binding remains a discard: implementation classified: true
+a standard ignore alias with an extra as-binding remains a discard: honesty classified: true

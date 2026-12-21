@@ -147,10 +147,16 @@ let is_ignore ~unqualified_visible ~qualified_standard_visible expression =
       qualified_standard_visible qualifier expression.pexp_loc.loc_start.pos_cnum
   | _ -> false
 
+let rec pattern_binds_whole pattern name =
+  match pattern.ppat_desc with
+  | Ppat_var { txt; _ } -> String.equal txt name
+  | Ppat_constraint (inner, _) -> pattern_binds_whole inner name
+  | Ppat_alias (inner, { txt; _ }) -> String.equal txt name || pattern_binds_whole inner name
+  | _ -> false
+
 let binding_defines_standard_ignore ?(qualified_standard_visible = fun _qualifier _position -> true)
     binding =
-  pattern_binds binding.pvb_pat "ignore"
-  && List.equal String.equal (pattern_names binding.pvb_pat) [ "ignore" ]
+  pattern_binds_whole binding.pvb_pat "ignore"
   && is_ignore ~unqualified_visible:false ~qualified_standard_visible binding.pvb_expr
 
 let ignore_binding_state ?qualified_standard_visible bindings =

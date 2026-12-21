@@ -334,4 +334,7 @@ end|ocaml}
     {ocaml|let g ?(feature = true) () = ignore feature
 let make ?(marker = true) x = if marker then (match x with _ as g -> g) else (match x with _ as g -> g)
 let g = ()|ocaml}
-    ~implemented:true ~honest:true
+    ~implemented:true ~honest:true;
+  case "a standard ignore alias with an extra as-binding remains a discard"
+    {ocaml|let f ?(feature = true) () = let (ignore as _discard) = Stdlib.ignore in ignore feature|ocaml}
+    ~implemented:false ~honest:false
