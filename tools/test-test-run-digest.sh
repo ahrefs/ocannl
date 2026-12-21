@@ -188,10 +188,15 @@ shared_through fixture_dune
 # `last`, an external stop may arrive on the next instruction. Pin all three
 # prerequisites above that line so a future refactor cannot reopen the gap.
 leg_9_25() {
-completed_line=$(grep -n '^    completed=0$' "$SRC" | cut -d: -f1)
-signal_trap_line=$(grep -n "^    trap 'repeat_signal TERM' TERM$" "$SRC" | cut -d: -f1)
-exit_trap_line=$(grep -n '^    trap repeat_exit EXIT$' "$SRC" | cut -d: -f1)
-publish_line=$(grep -n '^    publish_run || die "cannot publish repeat run ' "$SRC" | cut -d: -f1)
+repeat_src=${SRC%/*}/repeat-steps.sh
+[ -r "$repeat_src" ] || {
+  harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot inspect leg 9-25 repeat structure"
+  return
+}
+completed_line=$(grep -n '^  completed=0$' "$repeat_src" | cut -d: -f1)
+signal_trap_line=$(grep -n "^  trap 'repeat_signal TERM' TERM$" "$repeat_src" | cut -d: -f1)
+exit_trap_line=$(grep -n '^  trap repeat_exit EXIT$' "$repeat_src" | cut -d: -f1)
+publish_line=$(grep -n '^  publish_run || die "cannot publish repeat run ' "$repeat_src" | cut -d: -f1)
 if [ -n "$completed_line" ] && [ -n "$signal_trap_line" ] \
    && [ -n "$exit_trap_line" ] && [ -n "$publish_line" ] \
    && [ "$completed_line" -lt "$publish_line" ] \
@@ -347,13 +352,13 @@ escape_release=
 
 # Every step is one launch (repeat_launch), so the bracket is: the loop refuses a cancelled
 # launch right before calling it, and the launch rechecks right after starting the supervisor.
-sed -n '/^    repeat_launch() {/,/^    }/p' "$SRC" >"$TMP/repeat-launch.sh"
-call_line=$(grep -n '^      repeat_launch "$iter" "iteration $i"$' "$SRC" | head -1 | cut -d: -f1)
-pre_launch_line=$(grep -n '^      \[ -z "$repeat_cancelled" \] || break$' "$SRC" | cut -d: -f1 |
+sed -n '/^  repeat_launch() {/,/^  }/p' "$repeat_src" >"$TMP/repeat-launch.sh"
+call_line=$(grep -n '^    repeat_launch "$iter" "iteration $i"$' "$repeat_src" | head -1 | cut -d: -f1)
+pre_launch_line=$(grep -n '^    \[ -z "$repeat_cancelled" \] || break$' "$repeat_src" | cut -d: -f1 |
   awk -v call="${call_line:-0}" '$1 < call { last = $1 } END { if (last) print last }')
-launch_line=$(grep -n '^        perl -e "$supervisor_perl" -- "$cap" "${step_cmd\[@\]}" \\$' "$TMP/repeat-launch.sh" | head -1 | cut -d: -f1)
-supervisor_line=$(grep -n '^      repeat_sup=\$!$' "$TMP/repeat-launch.sh" | cut -d: -f1)
-post_launch_line=$(grep -n '^      \[ -z "$repeat_cancelled" \] || kill "-\$repeat_cancelled" "\$repeat_sup" 2>/dev/null$' "$TMP/repeat-launch.sh" | cut -d: -f1)
+launch_line=$(grep -n '^      perl -e "$supervisor_perl" -- "$cap" "${step_cmd\[@\]}" \\$' "$TMP/repeat-launch.sh" | head -1 | cut -d: -f1)
+supervisor_line=$(grep -n '^    repeat_sup=\$!$' "$TMP/repeat-launch.sh" | cut -d: -f1)
+post_launch_line=$(grep -n '^    \[ -z "$repeat_cancelled" \] || kill "-\$repeat_cancelled" "\$repeat_sup" 2>/dev/null$' "$TMP/repeat-launch.sh" | cut -d: -f1)
 if [ -n "$pre_launch_line" ] && [ -n "$call_line" ] && [ -n "$launch_line" ] \
    && [ -n "$supervisor_line" ] && [ -n "$post_launch_line" ] \
    && [ "$pre_launch_line" -lt "$call_line" ] \
@@ -365,8 +370,8 @@ else
     "pre=${pre_launch_line:-missing} call=${call_line:-missing} launch=${launch_line:-missing} supervisor=${supervisor_line:-missing} post=${post_launch_line:-missing}"
 fi
 
-clear_supervisor_line=$(grep -n '^      repeat_sup=$' "$TMP/repeat-launch.sh" | tail -1 | cut -d: -f1)
-reap_group_line=$(grep -n '^      reap_repeat_group "$sdir"$' "$TMP/repeat-launch.sh" | cut -d: -f1)
+clear_supervisor_line=$(grep -n '^    repeat_sup=$' "$TMP/repeat-launch.sh" | tail -1 | cut -d: -f1)
+reap_group_line=$(grep -n '^    reap_repeat_group "$sdir"$' "$TMP/repeat-launch.sh" | cut -d: -f1)
 if [ -n "$clear_supervisor_line" ] && [ -n "$reap_group_line" ] \
    && [ "$clear_supervisor_line" -lt "$reap_group_line" ]; then
   report 0 "repeat: dead supervisor pid is cleared before group reap"
@@ -375,8 +380,8 @@ else
     "clear=${clear_supervisor_line:-missing} reap=${reap_group_line:-missing}"
 fi
 
-sed -n '/^    reap_repeat_group() {/,/^    }/p' "$SRC" >"$TMP/reap-repeat-group.sh"
-sed -n '/^      if ! group_identity_matches "$iter_dir"; then$/,/^      kill -KILL/p' \
+sed -n '/^  reap_repeat_group() {/,/^  }/p' "$repeat_src" >"$TMP/reap-repeat-group.sh"
+sed -n '/^    if ! group_identity_matches "$iter_dir"; then$/,/^    kill -KILL/p' \
   "$TMP/reap-repeat-group.sh" >"$TMP/reap-before-kill.sh"
 if grep -q 'kill -0 -- "-\$pg"' "$TMP/reap-repeat-group.sh" \
    && grep -q 'group_alive "$pg" || return 0' "$TMP/reap-repeat-group.sh" \
@@ -2571,9 +2576,9 @@ reap_replace_line() { # INPUT OUTPUT FROM TO
     print; END { exit($n == 1 ? 0 : 1) }' "$1" >"$2" || return 1
   ! cmp -s "$1" "$2"
 }
-reap_swap() { # FROM TO: repeat_root's script is the shipping one with its one line holding FROM made TO
-  reap_replace_line "$SRC" "$repeat_root/tools/test-run.sh" "$1" "$2" || return 1
-  bash -n "$repeat_root/tools/test-run.sh"
+reap_swap() { # FROM TO: repeat_root's repeat sibling is the shipping one with its one line holding FROM made TO
+  reap_replace_line "${SRC%/*}/repeat-steps.sh" "$repeat_root/tools/repeat-steps.sh" "$1" "$2" || return 1
+  bash -n "$repeat_root/tools/repeat-steps.sh"
 }
 reap_refused() { # label: the last case was refused, exit 2, as reap_repeat_group refuses
   if [ "$argv_rc" = 2 ] && grep -q 'refusing to reuse' <<<"$argv_out$argv_err"; then
@@ -2599,6 +2604,10 @@ if [ -n "$why" ]; then
   skip "$reap_nc_resolve_label" "$why"
   return
 fi
+[ -r "${SRC%/*}/repeat-steps.sh" ] || {
+  harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot cut leg 85 mutants"
+  return
+}
 reap_held=
 export REPEAT_TEST_ACTION_PID=$TMP/reap-action.pid
 argv_mode=action reap_case reap-repeat-hung 142 -- argv_probe reap-repeat-hung repeat --test-cap 2 2 build @cheap ||
@@ -2626,20 +2635,20 @@ if [ -z "$detail" ] && ! grep -q ' Z ' <<<"$reap_held"; then
 fi
 if [ -z "$detail" ]; then report 0 "$reap_label"; else report 1 "$reap_label" "$detail"; fi
 # The controls: the shipping script with one fix taken out, put back after.
-if reap_swap '{ kill "$watcher"; wait "$watcher"; } 2>/dev/null; exit 143' '        :'; then
+if reap_swap '{ kill "$watcher"; wait "$watcher"; } 2>/dev/null; exit 143' '      :'; then
   argv_mode=action reap_case reap-nc-trap 2 -- argv_probe reap-nc-trap repeat --test-cap 2 2 build @cheap
   reap_refused "$reap_nc_trap_label"
 else
-  report 1 "$reap_nc_trap_label" "the iteration shell's trap could not be taken out of $SRC"
+  report 1 "$reap_nc_trap_label" "the iteration shell's trap could not be taken out of ${SRC%/*}/repeat-steps.sh"
 fi
-if reap_swap '! group_identity_matches "$resolve_dir" && ! group_alive "$resolve_pg"; then' '       false; then'; then
+if reap_swap '! group_identity_matches "$resolve_dir" && ! group_alive "$resolve_pg"; then' '     false; then'; then
   argv_mode=action REPEAT_TEST_ACTION_SECS=1 reap_case reap-nc-resolve 2 -- \
     slot_probe reap-nc-resolve hold hip cc repeat 2 build @cheap
   reap_refused "$reap_nc_resolve_label"
 else
-  report 1 "$reap_nc_resolve_label" "the resolution's inert-zombie branch could not be taken out of $SRC"
+  report 1 "$reap_nc_resolve_label" "the resolution's inert-zombie branch could not be taken out of ${SRC%/*}/repeat-steps.sh"
 fi
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "${SRC%/*}/repeat-steps.sh" "$repeat_root/tools/repeat-steps.sh"
 unset REPEAT_TEST_ACTION_PID
 }
 harness_leg_run '85: zombie-only groups under a parent that reaps no orphans #repeat' leg_85
@@ -3031,14 +3040,19 @@ ML
   # The counts are what an iteration re-executing the test means: with the replay cut out of the
   # step, the iterations' dune --force re-runs the alias action alone, and the test stanza's run
   # and the target rule stay at their build-phase run.
-  direct_mutant=$(mutant no-direct-replay '
-    /^        if \[ "\$pre" = replay \]; then$/ && !done { sub(/"\$pre" = replay/, "\"$pre\" = none"); done = 1 }
+  [ -r "${SRC%/*}/repeat-steps.sh" ] || {
+    harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot cut leg 84 mutant"
+    return
+  }
+  direct_mutant=$(SRC=${SRC%/*}/repeat-steps.sh mutant no-direct-replay '
+    /^      if \[ "\$pre" = replay \]; then$/ && !done { sub(/"\$pre" = replay/, "\"$pre\" = none"); done = 1 }
     { print }')
   if [ -z "$direct_mutant" ] || ! grep -q '"$pre" = none' "$direct_mutant"; then
     report 1 "$direct_nc_label" "the mutant was not made"
   else
-    cp "$direct_mutant" "$direct_root/tools/test-run-mutant.sh"
-    direct_probe mutant "$direct_root/tools/test-run-mutant.sh" --direct 2 @t/runtest-det @t/runtest-envp @t/runtest-inalias
+    cp "$direct_mutant" "$direct_root/tools/repeat-steps.sh"
+    direct_probe mutant "$direct_root/tools/test-run.sh" --direct 2 @t/runtest-det @t/runtest-envp @t/runtest-inalias
+    cp "${SRC%/*}/repeat-steps.sh" "$direct_root/tools/repeat-steps.sh"
     if [ "$(direct_count mutant det)" = 1 ] && [ "$(direct_count mutant env)" = 1 ] &&
        [ "$(direct_count mutant inalias)" = 3 ]; then
       report 0 "$direct_nc_label"
@@ -3051,7 +3065,6 @@ ML
   rm -rf "$direct_fd_root"
   mkdir -p "$direct_fd_root"
   cp -R "$direct_root/tools" "$direct_root/scripts" "$direct_root/t" "$direct_root/dune-project" "$direct_fd_root/"
-  rm -f "$direct_fd_root/tools/test-run-mutant.sh"
   perl -0pe 's/stderr=err,\s*pass_fds=INHERITED\)/stderr=err)/' "$HERE/replay-rules.py" \
     >"$direct_fd_root/tools/replay-rules.py"
   if grep -q 'pass_fds=INHERITED' "$direct_fd_root/tools/replay-rules.py" ||
