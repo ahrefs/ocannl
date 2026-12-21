@@ -519,71 +519,80 @@ module Shell_vocab = struct
     in
     loop 0 []
 
-  let parse_case_block ~where ~allow_empty_quotes case_line rest =
-    let tail = String.strip (Option.value_exn (after_case_in (String.lstrip case_line))) in
-    let pat_result =
-      if (not (String.is_empty tail)) && not (String.is_prefix tail ~prefix:"#") then
-        match String.substr_index tail ~pattern:"esac" with
-        | None -> Error (where ^ ": single-line case missing esac")
-        | Some esac_idx -> (
-            let after_esac =
-              String.sub tail ~pos:(esac_idx + 4) ~len:(String.length tail - esac_idx - 4)
-            in
-            if not (trailing_comment_or_empty after_esac) then
-              Error (where ^ ": unexpected trailing tokens after esac")
-            else
-              let body = String.sub tail ~pos:0 ~len:esac_idx in
-              let rec collect_inline acc = function
-                | [] -> Ok (List.rev acc)
-                | seg :: tl -> (
-                    let trimmed = String.strip seg in
-                    if String.is_empty trimmed then collect_inline acc tl
-                    else
-                      match String.index trimmed ')' with
-                      | None -> Error (Printf.sprintf "%s: malformed case arm %S" where trimmed)
-                      | Some idx ->
-                          let pat = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
-                          let acc = if String.equal pat "*" then acc else pat :: acc in
-                          collect_inline acc tl)
-              in
-              match collect_inline [] (split_double_semi body) with
-              | Error _ as err -> err
-              | Ok arms -> extract_single ~what:(where ^ " non-wildcard arm") arms)
-      else
-        let rec collect_arms acc = function
-          | [] -> Error (where ^ ": unterminated case block")
-          | (_, line) :: _ when String.equal (String.strip line) "esac" -> Ok (List.rev acc)
-          | (_, line) :: tl -> (
-              if is_comment_line line || String.is_empty (String.strip line) then
-                collect_arms acc tl
+  let find_esac_pos line =
+    let len = String.length line in
+    let rec loop from =
+      match String.substr_index ~pos:from line ~pattern:"esac" with
+      | None -> None
+      | Some idx ->
+          let ok_before =
+            idx = 0 || match line.[idx - 1] with ' ' | '\t' | ';' -> true | _ -> false
+          in
+          let after_idx = idx + 4 in
+          let after = String.sub line ~pos:after_idx ~len:(len - after_idx) in
+          let ok_after =
+            after_idx = len
+            ||
+            match line.[after_idx] with
+            | ' ' | '\t' | '#' -> trailing_comment_or_empty after
+            | _ -> false
+          in
+          if ok_before && ok_after then Some idx else loop (idx + 1)
+    in
+    loop 0
+
+  (* Extracts every [;;]-separated [(pattern, body)] arm from a shell [case ... in ... esac] block,
+     covering both single-line and multiline layouts, including arms on the [case ... in] header
+     line, multiple arms on one line, and arms before [esac] on the closing line. Fails closed on
+     unterminated blocks, trailing tokens after [esac], fallthrough ([;&]), or segments lacking
+     [')']. *)
+  let extract_case_entries ~where case_line rest =
+    let header_tail =
+      let raw = String.strip (Option.value_exn (after_case_in (String.lstrip case_line))) in
+      if String.is_prefix raw ~prefix:"#" then "" else raw
+    in
+    let body_result =
+      match find_esac_pos header_tail with
+      | Some idx -> Ok (String.sub header_tail ~pos:0 ~len:idx)
+      | None ->
+          let rec collect acc = function
+            | [] -> Error (where ^ ": unterminated case block")
+            | (_, line) :: tl -> (
+                if is_comment_line line then collect acc tl
+                else
+                  match find_esac_pos line with
+                  | Some idx ->
+                      let before = String.sub line ~pos:0 ~len:idx in
+                      Ok (String.concat ~sep:"\n" (List.rev (before :: acc)))
+                  | None -> collect (line :: acc) tl)
+          in
+          collect (if String.is_empty header_tail then [] else [ header_tail ]) rest
+    in
+    match body_result with
+    | Error _ as err -> err
+    | Ok body ->
+        let rec parse_segments acc = function
+          | [] -> Ok (List.rev acc)
+          | seg :: tl -> (
+              let trimmed = String.strip seg in
+              if String.is_empty trimmed then parse_segments acc tl
               else
-                let trimmed = String.strip line in
                 match String.index trimmed ')' with
                 | None -> Error (Printf.sprintf "%s: malformed case arm %S" where trimmed)
                 | Some idx ->
-                    let pat = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
-                    let acc = if String.equal pat "*" then acc else pat :: acc in
-                    collect_arms acc tl)
+                    let lhs = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
+                    let rhs =
+                      String.strip
+                        (String.sub trimmed ~pos:(idx + 1) ~len:(String.length trimmed - idx - 1))
+                    in
+                    if String.is_substring rhs ~substring:";&" then
+                      Error
+                        (Printf.sprintf "%s: unsupported fallthrough in case arm %S" where trimmed)
+                    else parse_segments ((lhs, rhs) :: acc) tl)
         in
-        match collect_arms [] rest with
-        | Error _ as err -> err
-        | Ok arms -> extract_single ~what:(where ^ " non-wildcard arm") arms
-    in
-    match pat_result with
-    | Error _ as err -> err
-    | Ok pat ->
-        let raw = split_pipe pat in
-        if List.is_empty raw then Error (where ^ ": empty case arm")
-        else
-          let parsed =
-            List.map raw ~f:(fun tok ->
-                if allow_empty_quotes && String.equal tok "''" then Ok ""
-                else if is_ident tok then Ok tok
-                else Error (Printf.sprintf "%s: invalid case token %S" where tok))
-          in
-          Result.all parsed
+        parse_segments [] (split_double_semi body)
 
-  let parse_case_arms ~where ~allow_empty_quotes lines =
+  let find_unique_case ~where lines =
     let rec find_cases acc = function
       | [] -> List.rev acc
       | ((_, line) as cur) :: rest ->
@@ -598,7 +607,32 @@ module Shell_vocab = struct
           in
           find_cases acc rest
     in
-    match extract_single ~what:(where ^ " case") (find_cases [] lines) with
+    extract_single ~what:(where ^ " case") (find_cases [] lines)
+
+  let parse_case_block ~where ~allow_empty_quotes case_line rest =
+    match extract_case_entries ~where case_line rest with
+    | Error _ as err -> err
+    | Ok entries -> (
+        let non_wildcard =
+          List.filter_map entries ~f:(fun (lhs, _) ->
+              if String.equal lhs "*" then None else Some lhs)
+        in
+        match extract_single ~what:(where ^ " non-wildcard arm") non_wildcard with
+        | Error _ as err -> err
+        | Ok pat ->
+            let raw = split_pipe pat in
+            if List.is_empty raw then Error (where ^ ": empty case arm")
+            else
+              let parsed =
+                List.map raw ~f:(fun tok ->
+                    if allow_empty_quotes && String.equal tok "''" then Ok ""
+                    else if is_ident tok then Ok tok
+                    else Error (Printf.sprintf "%s: invalid case token %S" where tok))
+              in
+              Result.all parsed)
+
+  let parse_case_arms ~where ~allow_empty_quotes lines =
+    match find_unique_case ~where lines with
     | Error _ as err -> err
     | Ok ((_, case_line), rest) -> parse_case_block ~where ~allow_empty_quotes case_line rest
 
@@ -613,54 +647,32 @@ module Shell_vocab = struct
     match block_body ~where ~header:"batch_canonical() {" content with
     | Error _ as err -> err
     | Ok body -> (
-        let rec find_cases acc = function
-          | [] -> List.rev acc
-          | ((_, line) as cur) :: rest ->
-              let l = String.lstrip line in
-              let acc =
-                if String.is_prefix l ~prefix:"case " && Option.is_some (after_case_in l) then
-                  (cur, rest) :: acc
-                else acc
-              in
-              find_cases acc rest
-        in
-        match extract_single ~what:(where ^ " case") (find_cases [] body) with
+        match find_unique_case ~where body with
         | Error _ as err -> err
-        | Ok (_, rest) ->
-            let rec collect acc = function
-              | [] -> Error (where ^ ": unterminated case block")
-              | (_, line) :: _ when String.equal (String.strip line) "esac" -> Ok (List.rev acc)
-              | (_, line) :: tl -> (
-                  let trimmed = String.strip line in
-                  if String.is_empty trimmed then collect acc tl
-                  else
-                    match String.index trimmed ')' with
-                    | None -> Error (Printf.sprintf "%s: malformed arm %S" where trimmed)
-                    | Some idx -> (
-                        let lhs = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
-                        let rhs =
-                          String.strip
-                            (String.sub trimmed ~pos:(idx + 1)
-                               ~len:(String.length trimmed - idx - 1))
-                        in
-                        if String.equal lhs "*" then collect acc tl
-                        else if not (is_ident lhs) then
-                          Error (Printf.sprintf "%s: invalid alias %S" where lhs)
-                        else
-                          match extract_between ~from:0 ~prefix:"printf '" ~suffix:"'" rhs with
-                          | Some (canon, after)
-                            when String.is_prefix rhs ~prefix:"printf '"
-                                 && String.equal
-                                      (String.strip
-                                         (String.sub rhs ~pos:after
-                                            ~len:(String.length rhs - after)))
-                                      ";;"
-                                 && is_ident canon ->
-                              collect ((lhs, canon) :: acc) tl
-                          | _ -> Error (Printf.sprintf "%s: unparseable alias arm %S" where trimmed)
-                        ))
-            in
-            collect [] rest)
+        | Ok ((_, case_line), rest) -> (
+            match extract_case_entries ~where case_line rest with
+            | Error _ as err -> err
+            | Ok entries ->
+                let non_wildcard =
+                  List.filter entries ~f:(fun (lhs, _) -> not (String.equal lhs "*"))
+                in
+                Result.all
+                  (List.map non_wildcard ~f:(fun (lhs, rhs) ->
+                       if not (is_ident lhs) then
+                         Error (Printf.sprintf "%s: invalid alias %S" where lhs)
+                       else
+                         match extract_between ~from:0 ~prefix:"printf '" ~suffix:"'" rhs with
+                         | Some (canon, after)
+                           when String.is_prefix rhs ~prefix:"printf '"
+                                && String.is_empty
+                                     (String.strip
+                                        (String.sub rhs ~pos:after ~len:(String.length rhs - after)))
+                                && is_ident canon ->
+                             Ok (lhs, canon)
+                         | _ ->
+                             Error
+                               (Printf.sprintf "%s: unparseable alias arm %S -> %S" where lhs rhs)))
+            ))
 
   let parse_batch_auto_gpus content =
     let where = "batch_resolve Context.auto GPU loop" in
@@ -892,8 +904,15 @@ let () =
     (check_shell_words ~site:"tools/batch-backends.sh (batch_resolve Context.auto)"
        ~expected:vocab.gpu batch_auto_gpu);
   let excluded_gpu_names = List.map box_jobs_gpu_exclusions ~f:fst in
-  Verdict.p_all "every named box_jobs_gpu_backend exclusion is an OCANNL GPU backend"
-    excluded_gpu_names ~f:(fun name -> List.mem vocab.gpu name ~equal:String.equal);
+  let stale_gpu_exclusions ~gpu_backends exclusions =
+    List.filter exclusions ~f:(fun name -> not (List.mem gpu_backends name ~equal:String.equal))
+  in
+  let stale_exclusions = stale_gpu_exclusions ~gpu_backends:vocab.gpu excluded_gpu_names in
+  List.iter stale_exclusions ~f:(fun name ->
+      Stdio.eprintf "box_jobs_gpu_exclusions: %S is not an OCANNL GPU backend ([%s])\n" name
+        (String.concat ~sep:"; " vocab.gpu));
+  Verdict.p_empty "every named box_jobs_gpu_backend exclusion is an OCANNL GPU backend"
+    ~over:excluded_gpu_names stale_exclusions;
   let expected_box_jobs_gpu =
     List.filter vocab.gpu ~f:(fun b -> not (List.mem excluded_gpu_names b ~equal:String.equal))
   in
@@ -1006,8 +1025,27 @@ let () =
           (Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS"
              (Printf.sprintf "BATCH_ALL_BACKENDS=\"%s\"" duplicate_words))));
   Verdict.p "control: a stale named exclusion on box_jobs_gpu_backend is refused"
-    (not (List.mem vocab.gpu "__stale_backend__" ~equal:String.equal));
+    (not
+       (List.is_empty
+          (stale_gpu_exclusions ~gpu_backends:vocab.gpu ("__stale_backend__" :: excluded_gpu_names))));
   let gpu_alts = String.concat ~sep:"|" vocab.gpu in
+  let box_gpu_pipe = String.concat ~sep:" | " expected_box_jobs_gpu in
+  let canonical_pipe = String.concat ~sep:" | " vocab.canonical in
+  let alias_arm_lines =
+    List.map vocab.aliases ~f:(fun (alias, canon) ->
+        Printf.sprintf "    %s) printf '%s' ;;" alias canon)
+    |> String.concat ~sep:"\n"
+  in
+  let header_arm_batch_canonical =
+    Printf.sprintf
+      "batch_canonical() {\n\
+      \  case $1 in cc) printf 'hip' ;;\n\
+       %s\n\
+      \    *) printf '%%s' \"$1\" ;;\n\
+      \  esac\n\
+       }\n"
+      alias_arm_lines
+  in
   Verdict.p "control: a missing or unparseable shell site fails closed"
     (Result.is_error (Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS" "")
     && Result.is_error
@@ -1016,10 +1054,20 @@ let () =
     && Result.is_error (Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_gpu_backend" "")
     && Result.is_error
          (Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_gpu_backend"
-            "box_jobs_gpu_backend() {\n\
-            \  case ${1:-} in cuda | hip) return 0 ;; vulkan) return 0 ;; *) return 1 ;; esac\n\
-             }\n")
+            (Printf.sprintf
+               "box_jobs_gpu_backend() {\n\
+               \  case ${1:-} in %s) return 0 ;; vulkan) return 0 ;; *) return 1 ;; esac\n\
+                }\n"
+               box_gpu_pipe))
     && Result.is_error (Shell_vocab.parse_machine_verify_backend_case "")
+    && Result.is_error
+         (Shell_vocab.parse_machine_verify_backend_case
+            (Printf.sprintf
+               "case $backend in\n  '' | %s) ;; vulkan) ;;\n  *) die \"unknown\" ;;\nesac\n"
+               canonical_pipe))
+    && (not
+          (check_shell_aliases ~quiet:true ~site:"ctl" ~expected:vocab.aliases
+             (Shell_vocab.parse_batch_canonical header_arm_batch_canonical)))
     && Result.is_error (Shell_vocab.parse_affected_gpu_grep_sites "")
     && Result.is_error
          (Shell_vocab.parse_affected_gpu_grep_sites
