@@ -31,12 +31,13 @@
 # executes the extracted script against hermetic opam/dune/test stubs in scratch
 # (no real OCaml build or test binary is executed).
 # The windows-helper leg reads the `run` job's `Check mingw64 curl DLL
-# compatibility (Windows)` step (its single-line `if:`, Git Bash `shell:`,
-# and literal `run:` block; other step keys or unexpected `/usr/bin` /
-# `/mingw64` paths fail closed), rewrites its `/usr/bin` and `/mingw64/bin`
-# references to a scratch stub directory, and executes the extracted body
-# against scratch git repos and hermetic opam/cygpath stubs (no Windows host,
-# real opam/Cygwin root, or other Windows steps are executed).
+# compatibility (Windows)` step (its literal `if: runner.os == 'Windows'`,
+# Git Bash `shell:`, and literal `run:` block; other step keys, alternate
+# guard expressions, or unexpected `/usr/bin` / `/mingw64` paths fail closed),
+# rewrites its `/usr/bin` and `/mingw64/bin` references to a scratch stub
+# directory, and executes the extracted body against scratch git repos and
+# hermetic opam/cygpath stubs (no Windows host, real opam/Cygwin root, or
+# other Windows steps are executed).
 # Named legs are independent; shared readers/setup run before each selected leg.
 # The renamed-gate fixture reads only top-level literal `harness_leg_run 'name'
 # run_contract` lines with lowercase, digit and hyphen names, and replaces one
@@ -1459,30 +1460,8 @@ elif leg == 'windows-helper':
         assert step_keys == {'if', 'shell', 'run'}, \
             'Windows curl DLL step has unexpected keys: %s' % sorted(step_keys)
         cond = step_single_line(step, 'if', 'Windows curl DLL step')
-        _, ordinary = compiler_input(text)
-        win_suites = sorted({job[2] for job in windows})
-        head, ancestor, master = 'a' * 40, 'b' * 40, 'refs/heads/master'
-        win_contexts = (
-            ('schedule', False, ''),
-            ('workflow_dispatch', False, ''),
-            ('workflow_dispatch', False, head),
-            ('workflow_dispatch', False, ancestor),
-            ('workflow_dispatch', True, head),
-            ('workflow_dispatch', True, ancestor),
-        )
-        for event, win_opt, expected in win_contexts:
-            for suite in win_suites:
-                ctx = dict(windows=win_opt, compiler=ordinary, expected_sha=expected,
-                           sha=head, ref=master, suite=suite)
-                assert expression(cond, event, runner_os='Windows', **ctx), \
-                    'Windows curl DLL step must run on Windows (%s, windows_only=%s, expected_sha=%s, suite=%s)' % (
-                        event, win_opt, expected, suite)
-                for other_os in ('Linux', 'macOS'):
-                    assert not expression(cond, event, runner_os=other_os, **ctx), \
-                        'Windows curl DLL step must stay scoped to Windows (ran on %s)' % other_os
-                for status in ('failure', 'cancelled'):
-                    assert not expression(cond, event, job_status=status, runner_os='Windows', **ctx), \
-                        'Windows curl DLL step must skip on %s' % status
+        assert cond == "runner.os == 'Windows'", \
+            'Windows curl DLL step guard drifted: ' + cond
         shell = step_single_line(step, 'shell', 'Windows curl DLL step')
         assert shell == win_shell, 'Windows curl DLL step shell drifted: ' + shell
         script = workflow_script(step)
@@ -1505,19 +1484,31 @@ elif leg == 'windows-helper':
              'step missing or repeated'),
             ('runs on Linux', source.replace(
                 win_step, win_step.replace("runner.os == 'Windows'", "runner.os != 'macOS'", 1), 1),
-             'must stay scoped to Windows'),
+             'guard drifted'),
             ('skips windows_only dispatch', source.replace(
                 win_step, win_step.replace("runner.os == 'Windows'",
                                            "runner.os == 'Windows' && !inputs.windows_only", 1), 1),
-             'windows_only=True'),
+             'guard drifted'),
             ('skips historical expected_sha dispatch', source.replace(
                 win_step, win_step.replace("runner.os == 'Windows'",
                                            "runner.os == 'Windows' && (!inputs.expected_sha || inputs.expected_sha == github.sha)", 1), 1),
-             'expected_sha=' + 'b' * 40),
+             'guard drifted'),
             ('skips Windows train suite', source.replace(
                 win_step, win_step.replace("runner.os == 'Windows'",
                                            "runner.os == 'Windows' && matrix.suite != 'train'", 1), 1),
-             'suite=train'),
+             'guard drifted'),
+            ('skips scheduled jobs via compiler input', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && inputs.ocaml_compiler == '5.5.x'", 1), 1),
+             'guard drifted'),
+            ('skips branch-head dispatch via master ref', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && github.ref == 'refs/heads/master'", 1), 1),
+             'guard drifted'),
+            ('runs on Linux compiler-floor dispatch', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' || (github.event_name == 'workflow_dispatch' && inputs.ocaml_compiler != '5.5.x')", 1), 1),
+             'guard drifted'),
             ('wrong shell without pipefail', source.replace(
                 win_step, win_step.replace('-eo pipefail', '-e', 1), 1),
              'shell drifted'),
