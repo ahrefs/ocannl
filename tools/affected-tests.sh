@@ -70,19 +70,27 @@
 #     never guesses from the alias name.
 #
 # `--gpu-gated` filters the ranked reach to aliases whose owner sources name
-# binds_hardware_grid or on_gpu, or name leg/in_leg/skipped alongside
-# on_cuda/on_hip/on_metal
-# or a literal GPU backend, or whose owner/rule has a valid stanza-local GPU
-# ocannl-backend marker (using the same strict rule as slow- backend reporting:
-# malformed, duplicate, or contradictory markers are ignored), or whose owner
-# reads a declared `; ocannl-backend-default:`
-# naming a GPU backend (cuda, hip, metal) whose listed `Module.def` targets match
-# the current diff (gh-ocannl-2382).
+# binds_hardware_grid or on_gpu, or name a Verdict gating combinator
+# (`in_leg`, `in_legf`, `skipped`, `announce_skip`, or `leg`/`sub_leg`/
+# `gated`/`gated_all`/`gated_alli`/`gated_exists` alongside `~when_`)
+# alongside `on_cuda`/`on_hip`/`on_metal`, a literal GPU backend
+# (`"cuda"`, `"hip"`, `"metal"`), or a GPU-only `Backend_intf.backend_facts` /
+# `Autotune` capability predicate (`seeded_default_backend`,
+# `seeded_split_backend`, `seeds_untuned_default`, `sinks_untuned_reductions`,
+# `splits_untuned_reductions`, `workgroup_shared_placement`,
+# `retries_contended_window`, `disables_barrier_loop_unroll`, `Queued_deep`,
+# every one enforced GPU-only by `Backend_intf.facts_inconsistencies`), or
+# whose owner/rule has a valid stanza-local GPU ocannl-backend marker (using
+# the same strict rule as slow- backend reporting: malformed, duplicate, or
+# contradictory markers are ignored), or whose owner reads a declared
+# `; ocannl-backend-default:` naming a GPU backend (cuda, hip, metal) whose
+# listed `Module.def` targets match the current diff (gh-ocannl-2382).
 # Comments are ignored for source tokens; this reads whole files, not scopes or
 # gate expressions.
 # It may overselect (an unused name, a CPU leg beside a GPU literal) and miss
-# computed gates, generated sources or gates hidden in helpers. It does not
-# prove backend coverage, and keeps the unfiltered verdict and diagnostics.
+# computed gates, CPU-negated gates without a GPU literal/predicate, generated
+# sources or gates hidden in helpers. It does not prove backend coverage, and
+# keeps the unfiltered verdict and diagnostics.
 # Combine with --referenced-only for the first tier; omit it to retain indirect
 # library consumers. This is the GPU-specific minimum: ungated every-backend
 # tests in the unfiltered list also exercise GPUs and are excluded here.
@@ -237,9 +245,17 @@
 #         stanza, or any compiler flag outside the closed allowlist
 #         (`:standard`, `-w <spec>`, `-warn-error <spec>`, `-alert <spec>`) in
 #         its own `flags`/`ocamlc_flags`/`ocamlopt_flags` or an enclosing
-#         `(env ...)` stanza (expanding checked-in `(:include ...)` flag files
-#         via `parse_dune`), or an unreadable/uncertain file marks all of that
+#         `(env ...)` stanza (expanding plain source-only `(:include ...)`
+#         flag files via `parse_dune`, verified by `dune rules` to be a
+#         source-tree copy rather than a generated or promoted target), or an
+#         unreadable/uncertain file marks all of that
 #         module's `For_testing` as library-referenced, keeping ordinary reach.
+#         Test, executable, and private-helper owners (`own_tokens`) share this
+#         same `stanza_open_flags` fail-closed compiler-flag audit (failing
+#         closed when the static dune stanza is unread, an enclosing
+#         `(include ...)`/`(dynamic_include ...)` sits above it, a `(:include ...)`
+#         flag file is generated/promoted rather than source-only, or any stanza
+#         or enclosing `(env ...)` flag falls outside the closed allowlist).
 # Deliberately NOT covered (fail-closed to ordinary or whole-module reach, or
 # outside the claim where noted): nested modules other than top-level
 # `For_testing` (including `For_testing` inside another submodule such as
@@ -267,9 +283,14 @@
 #     public names only, and such a stanza may use a local one); from any other
 #     stanza it stops the run.
 #   - `dune show aliases DIR...` and `dune show targets DIR...`: the aliases
-#     and the targets of every directory holding a `dune` file. A `NAME.exe`
-#     target no stanza there names is a `tests` stanza naming no library,
-#     which neither describe answer lists.
+#     and the targets of every directory holding a `dune` file plus every
+#     literal relative `(subdir <dir> ...)` target directory (nested
+#     `(subdir ...)` included) parsed from those `dune` files via `parse_dune`
+#     (rejecting block strings, `%{...}` variables, `..`, absolute paths,
+#     whitespace/control characters, and `-`-prefixed paths; `(include ...)`
+#     of whole `dune` fragments is deliberately not followed here). A
+#     `NAME.exe` target no stanza there names is a `tests` stanza naming no
+#     library, which neither describe answer lists.
 #   - `dune exec --root . --no-build -- printf '%s\n' 'system=%{system}'`
 #     supplies the current context's system for an otherwise ownerless
 #     module in a directory with literal OS guards. A failed query or an
@@ -1175,6 +1196,38 @@ sub parse_dune {
   return $stack[0];
 }
 
+sub rpath {   # BASE/P normalized, repository-relative; undef when it leaves the repository
+  my ($base, $p) = @_;
+  return undef if $p =~ m{^/};
+  my @parts = $base eq "." ? () : split m{/}, $base;
+  for my $c (split m{/}, $p) {
+    next if $c eq "" || $c eq ".";
+    if ($c eq "..") { @parts or return undef; pop @parts } else { push @parts, $c }
+  }
+  return @parts ? join("/", @parts) : ".";
+}
+# Stanzas of DIR, `(subdir ...)` flattened into the directory it names.
+# Optional $opt hash: `resolve => sub($dir, $arg)` (defaults to `rpath`) and
+# `on_subdir => sub($sub)` called for each resolved `(subdir ...)` target.
+sub dune_stanzas {
+  my ($dir, $items, $opt) = @_;
+  my $resolve = ($opt && $opt->{resolve}) // \&rpath;
+  my $on_subdir = $opt && $opt->{on_subdir};
+  my @out;
+  for my $x (@$items) {
+    next unless ref $x && @$x && !ref $x->[0];
+    if ($x->[0] eq "subdir" && @$x >= 2 && !ref $x->[1]) {
+      my $sub = $resolve->($dir, $x->[1]);
+      if (defined $sub) {
+        $on_subdir->($sub) if $on_subdir;
+        push @out, dune_stanzas($sub, [@$x[2 .. $#$x]], $opt);
+        next;
+      }
+    }
+    push @out, { dir => $dir, kind => $x->[0], x => $x };
+  }
+  return @out;
+}
 sub dump_dune_markers {
   my ($items, $ordinal) = @_;
   for my $item (@$items) {
@@ -3662,14 +3715,43 @@ $(cat "$tmp/err")"
 dune describe external-lib-deps --root . >"$tmp/lib-deps" 2>"$tmp/err" ||
   die "dune describe external-lib-deps failed:
 $(cat "$tmp/err")"
-# Every directory holding a dune file may define per-test aliases.
+# Every directory holding a dune file, plus literal relative `(subdir ...)`
+# target directories declared inside those dune files, may define per-test aliases.
 if [ "$in_git" = 1 ]; then
   git ls-files --cached --others --exclude-standard -- dune '*/dune' >"$tmp/dune-files" ||
     die "git ls-files failed"
 else
   find . -name _build -prune -o -name dune -type f -print | sed 's|^\./||' >"$tmp/dune-files"
 fi
-while IFS= read -r f; do dirname -- "$f"; done <"$tmp/dune-files" | sort -u >"$tmp/dirs"
+perl -e '
+  use strict; use warnings;
+  my ($ds_pl, $df_list) = @ARGV;
+  require $ds_pl;
+  my %seen;
+  my $subdir_path = sub {
+    my ($base, $p) = @_;
+    return undef if !defined $p || ref $p || $p eq "" || $p =~ /^\x01/ || $p =~ /%\{/ || $p =~ /[\x00-\x20\x7f]/ || $p =~ m{^/};
+    return undef if grep { $_ eq ".." } split m{/}, $p;
+    my $out = rpath($base, $p);
+    return undef if !defined $out || $out =~ /^-/;
+    return $out;
+  };
+  open my $fh, "<", $df_list or die "cannot read $df_list: $!\n";
+  while (my $f = <$fh>) {
+    $f =~ s/\r?\n\z//;
+    next if $f eq "";
+    my $dir = $f =~ m{/} ? ($f =~ s{/[^/]+$}{}r) : ".";
+    $seen{$dir} = 1;
+    next unless -f $f;
+    open my $dfh, "<", $f or next;
+    local $/; my $raw = <$dfh>;
+    close $dfh;
+    next unless defined $raw && index($raw, "subdir") >= 0;
+    my $items = eval { parse_dune($raw, $f) } or next;
+    dune_stanzas($dir, $items, { resolve => $subdir_path, on_subdir => sub { $seen{$_[0]} = 1 } });
+  }
+  print "$_\n" for sort keys %seen;
+' "$tmp/dune-source.pl" "$tmp/dune-files" >"$tmp/dirs" || die "failed to list dune directories"
 [ -s "$tmp/dirs" ] || die "no dune files found"
 dirs=()
 while IFS= read -r d; do dirs+=("$d"); done <"$tmp/dirs"
@@ -4463,30 +4545,6 @@ sub dfield {   # the arguments of a stanza's first (NAME ...) field
 sub dfields {   # all (NAME ...) fields of a stanza -> ([args], ...)
   my ($x, $name) = @_;
   return map { [@$_[1 .. $#$_]] } grep { ref $_ && @$_ && !ref $_->[0] && $_->[0] eq $name } @$x[1 .. $#$x];
-}
-# Stanzas of DIR, `(subdir ...)` flattened into the directory it names.
-sub dune_stanzas {
-  my ($dir, $items) = @_;
-  my @out;
-  for my $x (@$items) {
-    next unless ref $x && @$x && !ref $x->[0];
-    if ($x->[0] eq "subdir" && @$x >= 2 && !ref $x->[1]) {
-      my $sub = rpath($dir, $x->[1]);
-      if (defined $sub) { push @out, dune_stanzas($sub, [@$x[2 .. $#$x]]); next }
-    }
-    push @out, { dir => $dir, kind => $x->[0], x => $x };
-  }
-  return @out;
-}
-sub rpath {   # BASE/P normalized, repository-relative; undef when it leaves the repository
-  my ($base, $p) = @_;
-  return undef if $p =~ m{^/};
-  my @parts = $base eq "." ? () : split m{/}, $base;
-  for my $c (split m{/}, $p) {
-    next if $c eq "" || $c eq ".";
-    if ($c eq "..") { @parts or return undef; pop @parts } else { push @parts, $c }
-  }
-  return @parts ? join("/", @parts) : ".";
 }
 # Backend declaration resolution shared by `--gpu-gated` and `slow-` backend
 # reporting: reuses `parse_dune`'s `; ocannl-backend:` tags and reads
@@ -5860,9 +5918,6 @@ sub is_ppx_driver {
   my $h = ref $k->[0] ? $k->[0][0] : $k->[0];
   return defined $h && !ref $h && ($h eq "ppx_rewriter" || $h eq "ppx_deriver");
 }
-sub flag_atoms {   # every atom of some flags fields, undef for a part not read as atoms
-  map { !defined $_ ? () : ref $_ ? (@$_ && !ref $_->[0] && $_->[0] =~ /^:include$/ ? (undef) : flag_atoms(@$_)) : $_ } @_;
-}
 sub own_tokens {   # the names an owner's own code mentions, or undef when its code is not known
   my ($i) = @_;
   return $st[$i]{own_tokens} if exists $st[$i]{own_tokens};
@@ -5897,14 +5952,12 @@ sub own_tokens {   # the names an owner's own code mentions, or undef when its c
           $why_not->("its (preprocess) is not a plain (pps ...)");
         }
       }
-      # `-open M` in its flags, or in an `env` stanza above it, lets its code use M's
-      # names bare: unknown.
-      # Flags with an `(:include ...)` or any other non-literal element are not
-      # known either.
-      $why_not->("its flags hold -open or a part not read as literal atoms")
-        if grep { !defined || $_ eq "-open" || /^:(?!standard$)/ || /%\{/ } flag_atoms(map { dfield($ds->{x}, $_) } qw(flags ocamlc_flags ocamlopt_flags));
-      $why_not->("an env stanza above it passes -open")
-        if grep { $_->{kind} eq "env" && under($ds->{dir}, $_->{dir}) && canon($_->{x}) =~ /"-open"/ } @dstanzas;
+    }
+    # Share the fail-closed compiler-flag audit (stanza flags, enclosing env
+    # stanzas, checked-in (:include ...) flag files, and enclosing dune
+    # includes) with library auditing; unread static stanzas fail closed too.
+    if (defined(my $flag_why = stanza_open_flags($i))) {
+      $why_not->($flag_why);
     }
     if ($files) {
       for my $f (@more) {
@@ -6428,6 +6481,33 @@ if ($rank_links) {
 # Library-code reference check for For_testing (gh-ocannl-2752): a For_testing
 # edit drops link-only consumers and train- attribution only when no library
 # code references any of its (forward-closed) changed members.
+my %flag_file_source_only;
+sub is_source_only_flag_file {
+  my ($inc) = @_;
+  return $flag_file_source_only{$inc} if exists $flag_file_source_only{$inc};
+  local $rules_soft = 1;
+  my @got = dune_rules($inc);
+  my $ok = 0;
+  if (@got == 1 && defined $got[0]) {
+    my $r = $got[0];
+    my $deps = field($r, "deps");
+    my $act = field($r, "action");
+    my $tgt = defined($act) && ref($act) && @$act == 3 && !ref($act->[2]) ? strip_ctx($act->[2]) : undef;
+    if (ref($deps) && @$deps == 1
+        && ref($deps->[0]) && @{$deps->[0]} == 2
+        && !ref($deps->[0][0]) && $deps->[0][0] eq "File"
+        && ref($deps->[0][1]) && @{$deps->[0][1]} == 2
+        && !ref($deps->[0][1][0]) && $deps->[0][1][0] eq "In_source_tree"
+        && !ref($deps->[0][1][1]) && $deps->[0][1][1] eq $inc
+        && ref($act) && @$act == 3
+        && !ref($act->[0]) && $act->[0] eq "copy"
+        && !ref($act->[1]) && $act->[1] eq $inc
+        && defined($tgt) && $tgt eq $inc) {
+      $ok = 1;
+    }
+  }
+  return $flag_file_source_only{$inc} = $ok;
+}
 sub expand_flag_atoms {
   my ($dir, $seen_inc, @items) = @_;
   my @out;
@@ -6436,8 +6516,14 @@ sub expand_flag_atoms {
     if (!ref $x) {
       push @out, $x;
     } elsif (@$x == 2 && !ref $x->[0] && $x->[0] eq ":include" && !ref $x->[1]) {
-      my $inc = rpath($dir, $x->[1]);
-      if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc}) { push @out, undef; next }
+      my $raw_inc = $x->[1];
+      if ($raw_inc eq "" || $raw_inc =~ /^\x01/ || $raw_inc =~ /%\{/ || $raw_inc =~ /[\x00-\x1f\x7f]/) {
+        push @out, undef; next;
+      }
+      my $inc = rpath($dir, $raw_inc);
+      if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc} || !is_source_only_flag_file($inc)) {
+        push @out, undef; next;
+      }
       my $raw = slurp($inc);
       if (!defined $raw) { push @out, undef; next }
       my $parsed = eval { parse_dune($raw, $inc) };
@@ -6452,9 +6538,10 @@ sub expand_flag_atoms {
 sub check_flag_atoms {
   my ($dir, $where, @field_lists) = @_;
   my @atoms = expand_flag_atoms($dir, {}, @field_lists);
-  # Fail-closed allowlist of compiler flags OCANNL emits in library/env stanzas;
+  # Fail-closed allowlist of compiler flags OCANNL emits in library/test/env stanzas;
   # anything else (-open, -open=..., -args, -args=..., -pp/-ppx, OSL operators,
-  # variable expansions, opaque block strings) refuses For_testing narrowing.
+  # variable expansions, opaque block strings) fails closed (refuses For_testing
+  # narrowing and marks own_tokens unknown).
   for (my $k = 0; $k <= $#atoms; $k++) {
     my $a = $atoms[$k];
     if (!defined $a || $a =~ /^\x01/) {
@@ -7095,6 +7182,17 @@ my @why_lines;
 # GPU selection is independent of reach/ranking: inspect only the alias's
 # owners, never every library they link (Verdict itself declares GPU names).
 # This is a file-level declaration heuristic, not OCaml scope/dataflow analysis.
+# GPU-only capability predicates and backend_facts fields (every one enforced
+# to imply binds_hardware_grid by Backend_intf.facts_inconsistencies) plus
+# their Autotune wrappers.
+my $gpu_capability_pred_re = qr/\b(?:
+  seeded_default_backend | seeded_split_backend
+  | seeds_untuned_default | sinks_untuned_reductions | splits_untuned_reductions
+  | workgroup_shared_placement | retries_contended_window
+  | disables_barrier_loop_unroll | Queued_deep
+)\b/x;
+my $gpu_gate_combinator_re = qr/\b(?:in_leg|in_legf|skipped|announce_skip)\b/;
+my $gpu_when_combinator_re = qr/\b(?:leg|sub_leg|gated|gated_all|gated_alli|gated_exists)\b/;
 my (%gpu_reason, %gpu_source_cache);
 sub gpu_source {
   my ($f) = @_;
@@ -7105,8 +7203,9 @@ sub gpu_source {
   return $gpu_source_cache{$f} =
     $ids =~ /\bbinds_hardware_grid\b/ ? "$f names binds_hardware_grid"
     : $ids =~ /\bon_gpu\b/ ? "$f names on_gpu"
-    : $ids =~ /\b(?:leg|in_leg|skipped)\b/ && ($ids =~ /\bon_(?:cuda|hip|metal)\b/ || $s =~ /"(?:cuda|hip|metal)"/)
-      ? "$f declares a gated claim beside a GPU backend" : "";
+    : ($ids =~ $gpu_gate_combinator_re || ($ids =~ $gpu_when_combinator_re && $ids =~ /~when_\b/))
+      && ($ids =~ /\bon_(?:cuda|hip|metal)\b/ || $s =~ /"(?:cuda|hip|metal)"/ || $ids =~ $gpu_capability_pred_re)
+      ? "$f declares a gated claim beside a GPU backend or capability predicate" : "";
 }
 if ($gpu_gated) {
   for my $a (grep { !$hidden{$_->{name}} && $tier{$_->{name}} } @al) {
