@@ -2922,11 +2922,12 @@ val to_doc_cstyle :
     {!Ops.binop_c_syntax}, {!Ops.ternop_c_syntax}, {!Ops.vec_unop_c_syntax}) dispatched on each
     statement's settled destination precision (and on condition / dynamic-index precisions in [If],
     [Set_dynamic], and [Get_dynamic]), before scheduling and backend rendering. Emits no implicit
-    type casts (those belong to backend rendering in [C_syntax] via {!Ops.c_convert_precision}).
-    Pure, like {!to_doc} (writes no [debug] field, registers no code name, calls no
-    [Staged_compilation] callback, and settles no precision): a statement whose node's precision is
-    unsettled is shown at [single] precision and marked [/* precision unsettled */]. Operator
-    spellings and precision threading are pinned by [test/operations/ll_printer_styles.ml]. *)
+    type casts (those belong to backend rendering in [C_syntax] through each backend's
+    [convert_precision] hook, defaulting to {!Ops.c_convert_precision}). Pure, like {!to_doc}
+    (writes no [debug] field, registers no code name, calls no [Staged_compilation] callback, and
+    settles no precision): a statement whose node's precision is unsettled is shown at [single]
+    precision and marked [/* precision unsettled */]. Operator spellings and precision threading are
+    pinned by [test/operations/ll_printer_styles.ml]. *)
 
 val to_doc :
   ?name:string -> ?static_indices:Indexing.static_symbol list -> unit -> t -> PPrint.document
