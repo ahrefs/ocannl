@@ -294,7 +294,13 @@ files.
   sets (including string-literal tokens inside unexpanded nested quotations), so neither user
   bindings nor einsum coefficients are captured. Pinned by
   `test/ppx/test_cd_wrapped_operand.ml` (expansion and cc execution) and
-  `test/ppx/test_cd_wrapped_operand_err.ml` (refusal expansions).
+  `test/ppx/test_cd_wrapped_operand_err.ml` (refusal expansions). Non-identifier explicit
+  `~projections` expressions in `process_assign` bind once to a fresh `__cd_projections` temporary
+  inside the assignment callback (identifiers stay unwrapped), and the remaining capturing fixed
+  binders across `%cd` and `%op` — `make_vb`'s `__cd_declared` (over `zero_valid` flags),
+  `~~(e1 e2; block)`'s `__comment_block`, `%op` `|>`'s `__x`, and `wrap_schemed`'s
+  `__ocannl_body`/`__ocannl_scheme` — share `Ppx_shared.make_fresh_ident` and `fresh_in_set`
+  (gh-ocannl-2956; pinned by `test/ppx/test_ppx_hygiene.ml`).
 
 - Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op` marks the function a
   `()` stage returns (or a unit body's tail `fun`) with an internal `ocannl.scheme` attribute

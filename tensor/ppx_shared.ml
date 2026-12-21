@@ -476,6 +476,54 @@ let collect_idents_visitor used =
       super#module_binding mb
   end
 
+let fresh_in_set used base =
+  let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
+  find base
+
+let collect_ident_tokens used s =
+  let is_start c = Char.is_alpha c || Char.equal c '_' in
+  let is_cont c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
+  let len = String.length s in
+  let rec scan i =
+    if i >= len then ()
+    else if is_start s.[i] then (
+      let j = ref (i + 1) in
+      while !j < len && is_cont s.[!j] do
+        Int.incr j
+      done;
+      let tok = String.sub s ~pos:i ~len:(!j - i) in
+      if (Char.is_lowercase tok.[0] || Char.equal tok.[0] '_') && not (String.equal tok "_") then
+        Hash_set.add used tok;
+      scan !j)
+    else scan (i + 1)
+  in
+  scan 0
+
+let string_tokens_visitor used =
+  object
+    inherit Ast_traverse.iter as super
+
+    method! expression e =
+      (match e.pexp_desc with
+      | Pexp_constant (Pconst_string (s, _, _)) -> collect_ident_tokens used s
+      | _ -> ());
+      super#expression e
+  end
+
+(* Builds a binder name guaranteed absent from the enclosing quotation expression (including
+   identifier-shaped tokens inside string literals, which [rebuild_einsum_spec] can turn into
+   coefficient references), so generated bindings never capture a user's variable (gh-ocannl-2918,
+   gh-ocannl-2956). *)
+let make_fresh_ident expr =
+  let used =
+    lazy
+      (let used = Hash_set.create (module String) in
+       (collect_idents_visitor used)#expression expr;
+       (string_tokens_visitor used)#expression expr;
+       used)
+  in
+  fun base -> fresh_in_set (Lazy.force used) base
+
 let expr2string_or_empty expr =
   let rec lident = function
     | Lident s -> s

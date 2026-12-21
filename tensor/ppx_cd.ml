@@ -185,7 +185,7 @@ type array_setup = {
           preferred (high quality) guess. *)
 }
 
-let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
+let make_vb ~fresh_ident ~loc ~name ~name_expr ~hint_label ~extra_args =
   let pat = A.Pat.var ~loc { loc = name_expr.pexp_loc; txt = name } in
   let label_arg =
     match hint_label with
@@ -209,10 +209,13 @@ let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
     match zero_valid with
     | [] -> v
     | (_, flag) :: _ ->
+        let decl_var = fresh_ident "__cd_declared" in
+        let decl_pat = Ast_builder.Default.pvar ~loc decl_var in
+        let decl_expr = Ast_builder.Default.evar ~loc decl_var in
         [%expr
-          let __cd_declared = [%e v] in
-          if [%e flag] then Ir.Tnode.mark_zero_valid __cd_declared.Tensor.value;
-          __cd_declared]
+          let [%p decl_pat] = [%e v] in
+          if [%e flag] then Ir.Tnode.mark_zero_valid [%e decl_expr].Tensor.value;
+          [%e decl_expr]]
   in
   let vb = A.Vb.mk ~loc pat v in
   vb
@@ -247,7 +250,7 @@ let mentions_ident name expr =
   !found
 
 (** The expression argument is of type: [Assignments.t]. *)
-let assignment ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body () =
+let assignment ~fresh_ident ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body () =
   let setups = lhs :: rhses in
   let body, is_for_lhs =
     match (body_for_lhs, raw_body) with
@@ -276,7 +279,7 @@ let assignment ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body ()
         in
         let hint_data = Option.first_some (List.hd good_hints) (List.hd bad_hints) in
         let hint_label = Option.map ~f:fst hint_data in
-        let vbs = [ make_vb ~loc ~name ~name_expr ~hint_label ~extra_args ] in
+        let vbs = [ make_vb ~fresh_ident ~loc ~name ~name_expr ~hint_label ~extra_args ] in
         match hint_data with
         | None -> (vbs, body)
         | Some data -> (
@@ -438,40 +441,6 @@ let guess_pun_hint ~no_filler_label ~punned ~bad_pun_hints filler_typ filler =
 
 let empty_comp ~loc = [%expr Ir.Assignments.empty_comp]
 
-let fresh_in_set used base =
-  let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
-  find base
-
-let collect_ident_tokens used s =
-  let is_start c = Char.is_alpha c || Char.equal c '_' in
-  let is_cont c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
-  let len = String.length s in
-  let rec scan i =
-    if i >= len then ()
-    else if is_start s.[i] then (
-      let j = ref (i + 1) in
-      while !j < len && is_cont s.[!j] do
-        Int.incr j
-      done;
-      let tok = String.sub s ~pos:i ~len:(!j - i) in
-      if (Char.is_lowercase tok.[0] || Char.equal tok.[0] '_') && not (String.equal tok "_") then
-        Hash_set.add used tok;
-      scan !j)
-    else scan (i + 1)
-  in
-  scan 0
-
-let string_tokens_visitor used =
-  object
-    inherit Ast_traverse.iter as super
-
-    method! expression e =
-      (match e.pexp_desc with
-      | Pexp_constant (Pconst_string (s, _, _)) -> collect_ident_tokens used s
-      | _ -> ());
-      super#expression e
-  end
-
 (* Collect identifier-shaped string tokens inside unexpanded nested quotations (e.g. nested [%cd] or
    [%op] einsum specs that ppxlib expands after the enclosing [%cd]), skipping [%ocaml.error]
    diagnostic payloads and plain non-extension strings such as [slot_permutation_suffix]. *)
@@ -484,20 +453,6 @@ let nested_extension_string_tokens_visitor used =
       if not (String.equal name.txt "ocaml.error") then tok_visitor#payload payload;
       super#extension ext
   end
-
-(* Builds a binder name guaranteed absent from the enclosing [%cd] expression (including
-   identifier-shaped tokens inside string literals, which [Ppx_shared.rebuild_einsum_spec] can turn
-   into coefficient references), so generated bindings never capture a user's variable
-   (gh-ocannl-2918). *)
-let make_fresh_ident expr =
-  let used =
-    lazy
-      (let used = Hash_set.create (module String) in
-       (collect_idents_visitor used)#expression expr;
-       (string_tokens_visitor used)#expression expr;
-       used)
-  in
-  fun base -> fresh_in_set (Lazy.force used) base
 
 let setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot
     { typ = filler_typ; slot; expr = filler; vbs } =
@@ -899,9 +854,19 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
     List.map rhses ~f:(fun ((slot, _), rhs) ->
         setup_array ~fresh_ident ~punned ~bad_pun_hints ~for_slot:slot @@ loop ~proj_in_scope rhs)
   in
-  let projections_lazy, projections_debug =
+  let prjs_binding, projections_lazy, projections_debug =
     match projections with
-    | Some prjs -> ([%expr [%e prjs].Tensor.projections], [%expr [%e prjs].Tensor.projections_debug])
+    | Some ({ pexp_desc = Pexp_ident _; _ } as prjs) ->
+        (None, [%expr [%e prjs].Tensor.projections], [%expr [%e prjs].Tensor.projections_debug])
+    | Some prjs ->
+        (* Bind non-identifier [~projections] expressions once so side effects and tensor
+           construction are not duplicated across [.projections] and [.projections_debug]
+           (gh-ocannl-2956). *)
+        let prjs_var = fresh_ident "__cd_projections" in
+        let prjs_expr = Ast_builder.Default.evar ~loc:prjs.pexp_loc prjs_var in
+        ( Some (prjs_var, prjs),
+          [%expr [%e prjs_expr].Tensor.projections],
+          [%expr [%e prjs_expr].Tensor.projections_debug] )
     | None ->
         let lhs_dims = project_p_dims "LHS" lhs.pexp_loc setup_l in
         let rhs_dims =
@@ -946,7 +911,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
                 let suffix_expr = Ast_builder.Default.estring ~loc slot_suffix in
                 [%expr projections.Tensor.projections_debug ^ [%e suffix_expr]]
         in
-        (proj_lazy, proj_debug)
+        (None, proj_lazy, proj_debug)
   in
   let shape_infer_expr = shape_infer loc lhs_result in
   (* Freshen callback binders ([lhs], [rhs]/[rhs1..3]) directly against the translated scope sets,
@@ -982,6 +947,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
     List.iter (setup_l :: setup_rs) ~f:(fun s -> Option.iter s.fwd_code_or_noop ~f:visit);
     visit shape_infer_expr;
     visit_kind visit;
+    Option.iter prjs_binding ~f:(fun (_, prjs) -> visit prjs);
     visit projections_lazy;
     visit projections_debug;
     used
@@ -991,6 +957,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
     let used = Hash_set.create (module String) in
     let visit, _ = collect_scope used in
     visit_kind visit;
+    Option.iter prjs_binding ~f:(fun (_, prjs) -> visit prjs);
     visit projections_lazy;
     visit projections_debug;
     Hash_set.add used lhs_var;
@@ -1078,6 +1045,15 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
               }]
     | Set_vec_unop _, _ -> assert false
   in
+  let write =
+    match prjs_binding with
+    | None -> write
+    | Some (prjs_var, prjs) ->
+        let loc = prjs.pexp_loc in
+        [%expr
+          let [%p Ast_builder.Default.pvar ~loc prjs_var] = [%e prjs] in
+          [%e write]]
+  in
   (* FIXME: might be better to treat missing operands as zeros or errors rather than eliding the
      code, only lhs should decide whether to elide the code. *)
   let write_if_present =
@@ -1105,7 +1081,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
       [%e shape_infer_expr];
       [%e write_if_present]]
   in
-  assignment ~punned ~lhs:setup_l ~rhses:setup_rs ~lhs_var ~body_for_lhs ()
+  assignment ~fresh_ident ~punned ~lhs:setup_l ~rhses:setup_rs ~lhs_var ~body_for_lhs ()
 
 (* [accu_op] accumulating [operation] with explicit projections (see [process_assign]). The
    projections' trace names a unary operation's operators as written, the others' as translated. *)
@@ -1209,7 +1185,7 @@ let process_raw_accum ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_sc
         ~t:[%e t_expr] ~lhs_is_grad:[%e lhs_is_grad] ~shape_logic:[%e logic rhs_tensors]
         ~rhs:[%e rhs_of_buffers rhs_buffers]]
   in
-  assignment ~punned ~lhs:setup_l ~rhses:setup_rs ~raw_body ()
+  assignment ~fresh_ident ~punned ~lhs:setup_l ~rhses:setup_rs ~raw_body ()
 
 (* [accu_op] accumulating [operation] through [Tensor.raw_accum], with the shape logic of
    [logic_annot] (a [~logic] annotation read by [logic_spec]) or else of the operator. *)
@@ -1554,7 +1530,7 @@ let translate ?ident_label (expr : expression) : result =
                But it's needed for code expressions or standalone non-diff tensor expressions. *)
             let vbs =
               [
-                make_vb ~loc ~name:tensor_name ~name_expr
+                make_vb ~fresh_ident ~loc ~name:tensor_name ~name_expr
                   ~hint_label:
                     (Option.map ~f:(fun s -> [%expr Ir.Tnode.Label.of_string [%e s]]) ident_label)
                   ~extra_args;
@@ -1895,18 +1871,21 @@ let translate ?ident_label (expr : expression) : result =
                      "ppx_ocannl %%cd: only code can be commented, e.g. assignments or t.forward, \
                       t.backprop, t.zero_grads" )
         in
+        let comment_var = fresh_ident "__comment_block" in
+        let comment_pat = Ast_builder.Default.pvar ~loc comment_var in
+        let comment_expr = Ast_builder.Default.evar ~loc comment_var in
         {
           res2 with
           typ;
           expr =
             [%expr
-              let __comment_block = [%e block] in
+              let [%p comment_pat] = [%e block] in
               {
-                __comment_block with
+                ([%e comment_expr]) with
                 Ir.Assignments.asgns =
                   Ir.Assignments.Block_comment
                     ( String.concat_array ~sep:" " [%e Ast_helper.Exp.array ~loc:pexp_loc elements],
-                      __comment_block.Ir.Assignments.asgns );
+                      [%e comment_expr].Ir.Assignments.asgns );
               }];
         }
     | _ when Option.is_some (recognize_assignment ~proj_in_scope expr) ->

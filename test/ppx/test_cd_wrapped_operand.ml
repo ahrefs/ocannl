@@ -310,19 +310,21 @@ let run_proj_callback_nested_lhs lhs =
 
 let run_proj_callback_nested_rhs rhs =
   Tensor.unsafe_reinitialize ();
-  let mk_x () = NTDSL.ndarray [| 10.0; 20.0; 30.0; 40.0 |] ~output_dims:[ 4 ] () in
+  let x = NTDSL.ndarray [| 10.0; 20.0; 30.0; 40.0 |] ~output_dims:[ 4 ] () in
   let a = NTDSL.ndarray [| 5.0; 6.0 |] ~output_dims:[ 2 ] () in
   let b = NTDSL.ndarray [| 7.0; 9.0 |] ~output_dims:[ 2 ] () in
   let rhs_ = 2 in
+  let calls = ref 0 in
   let captured = ref None in
   let choose flag (extra : Tensor.t) p =
-    if flag && Option.is_none !captured then captured := Some extra;
+    Int.incr calls;
+    if flag then captured := Some extra;
     p
   in
   let%cd op_asn ~t ~t1:_ ~projections =
     t
     =: (if Int.equal rhs_ 2 then a.value else b.value)
-         ~projections:(choose rhs [%cd mk_x () ++ "rhs_*o => o"] projections)
+         ~projections:(choose rhs [%cd x ++ "rhs_*o => o"] projections)
   in
   let%cd grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Ir.Assignments.empty_comp in
   let res =
@@ -333,7 +335,7 @@ let run_proj_callback_nested_rhs rhs =
   let main_val = Context.get_value ctx res.Tensor.value [| 1 |] in
   let extra = Option.value_exn !captured in
   let ctx_extra = Train.forward_once (Context.cpu ()) extra in
-  (main_val, Context.get_value ctx_extra extra.Tensor.value [| 1 |])
+  (main_val, Context.get_value ctx_extra extra.Tensor.value [| 1 |], !calls)
 
 let () =
   let v_false, a_root_after_false, b_root_after_false = run_if_value_raw false in
@@ -400,8 +402,9 @@ let () =
     (Float.equal (run_proj_callback_nested_lhs true) 30.0);
   p "projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0)"
     (Float.equal (run_proj_callback_nested_lhs false) 9.0);
-  let nr_main, nr_extra = run_proj_callback_nested_rhs true in
+  let nr_main, nr_extra, nr_calls = run_proj_callback_nested_rhs true in
   p "projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0)"
     (Float.equal nr_main 6.0);
   p "projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0)"
-    (Float.equal nr_extra 30.0)
+    (Float.equal nr_extra 30.0);
+  p "projection callback evaluates non-ident ~projections once (1)" (Int.equal nr_calls 1)
