@@ -1,0 +1,23 @@
+unlisted @@ fun silenced test is refused with test name and remedy: true
+same @@ fun silenced test listed in expected_noise_reason is accepted: true
+unlisted direct Scripted_search.search silenced test is refused: true
+listed direct Scripted_search.search silenced test is accepted: true
+unsilenced and boundary-adjacent cases are not flagged as silenced: true
+unparsable scripted test source triggers a parse refusal: true
+expected_noise_reason parser extracts case arms and refuses missing function: true
+expected_noise_reason parsed from tools/tuner-trace-parity.sh: true
+canary: known silenced scripted tests in test/operations are detected: true
+every scripted test silencing both tuner streams is listed in expected_noise_reason: true
+
+Synthetic controls: scanner refusal diagnostics exercised by this control golden:
+  [scanner-refusal:6c45c207ad37c9ec30d45fa88f6cb92c] fun silenced test
+  [scanner-refusal:238551d9eb4d4475f4b89e38fbe05890] expected_noise_reason
+  [scanner-refusal:44617a18e178f135241f5f0b93a9242d] Scripted_search.search
+  [scanner-refusal:2c25ccd95ca24e18054dde455a01197f] Scripted_search.search
+  [scanner-refusal:fa8100195a9cf5ecac5431bdc4c16e2b] unsilenced and boundary-adjacent
+  [scanner-refusal:b0efd839fabab4b6c2c5b1ccadbb9d85] unparsable scripted test
+  [scanner-refusal:f8c251a822dda6e546d4d50a3adc92c3] expected_noise_reason
+  [scanner-refusal:9f2fe2a597e974b93967b4edbb9c9f53] tools/tuner-trace-parity.sh
+  [scanner-refusal:50266cc73d1f01da1de8737d48f18f89] test/operations are detected
+  [scanner-refusal:c4c849fd960924291fd429cc03cb6649] expected_noise_reason
+End of synthetic controls.

@@ -141,6 +141,19 @@ let raw_entries =
         "[scanner-refusal:9433917d9e4a1b340740735628bafd4a] does not require";
         "[scanner-refusal:d6ce703a4a0fe1b7ee8319a6066ca344] installing the measurement";
       ] );
+    ( "tuner_silenced_stream_scan.ml",
+      [
+        "[scanner-refusal:6c45c207ad37c9ec30d45fa88f6cb92c] fun silenced test";
+        "[scanner-refusal:238551d9eb4d4475f4b89e38fbe05890] expected_noise_reason";
+        "[scanner-refusal:44617a18e178f135241f5f0b93a9242d] Scripted_search.search";
+        "[scanner-refusal:2c25ccd95ca24e18054dde455a01197f] Scripted_search.search";
+        "[scanner-refusal:fa8100195a9cf5ecac5431bdc4c16e2b] unsilenced and boundary-adjacent";
+        "[scanner-refusal:b0efd839fabab4b6c2c5b1ccadbb9d85] unparsable scripted test";
+        "[scanner-refusal:f8c251a822dda6e546d4d50a3adc92c3] expected_noise_reason";
+        "[scanner-refusal:9f2fe2a597e974b93967b4edbb9c9f53] tools/tuner-trace-parity.sh";
+        "[scanner-refusal:50266cc73d1f01da1de8737d48f18f89] test/operations are detected";
+        "[scanner-refusal:c4c849fd960924291fd429cc03cb6649] expected_noise_reason";
+      ] );
     ( "premise_ratchet.ml",
       [
         "[scanner-refusal:b58a95cec37dfce6d01a2e4de53038d6] test source parses";

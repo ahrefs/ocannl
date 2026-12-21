@@ -725,6 +725,17 @@ measured_callback_scope_scan.ml: [scanner-refusal:6430ff79146d5e4bf05bdceb2021f4
 measured_callback_scope_scan.ml: [scanner-refusal:70f74c802c263837cb8b3e9a45a00f38] measured callback may (claim) is catalogued beside measured_callback_scope_scan.expected: true
 measured_callback_scope_scan.ml: [scanner-refusal:9433917d9e4a1b340740735628bafd4a] does not require (claim) is catalogued beside measured_callback_scope_scan.expected: true
 measured_callback_scope_scan.ml: [scanner-refusal:d6ce703a4a0fe1b7ee8319a6066ca344] installing the measurement (claim) is catalogued beside measured_callback_scope_scan.expected: true
+tuner_silenced_stream_scan.ml has exactly the explicitly assigned refusal controls: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:6c45c207ad37c9ec30d45fa88f6cb92c] fun silenced test (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:238551d9eb4d4475f4b89e38fbe05890] expected_noise_reason (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:44617a18e178f135241f5f0b93a9242d] Scripted_search.search (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:2c25ccd95ca24e18054dde455a01197f] Scripted_search.search (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:fa8100195a9cf5ecac5431bdc4c16e2b] unsilenced and boundary-adjacent (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:b0efd839fabab4b6c2c5b1ccadbb9d85] unparsable scripted test (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:f8c251a822dda6e546d4d50a3adc92c3] expected_noise_reason (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:9f2fe2a597e974b93967b4edbb9c9f53] tools/tuner-trace-parity.sh (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:50266cc73d1f01da1de8737d48f18f89] test/operations are detected (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
+tuner_silenced_stream_scan.ml: [scanner-refusal:c4c849fd960924291fd429cc03cb6649] expected_noise_reason (claim) is catalogued beside tuner_silenced_stream_scan.expected: true
 exact_partials_ratchet.ml has exactly the explicitly assigned refusal controls: true
 exact_partials_ratchet.ml: [scanner-refusal:ba759c72b65ab51d06be7e24325abbb2] every test source (claim) is catalogued beside exact_partials_ratchet.expected, exact_partials_scan_cases.expected: true
 exact_partials_ratchet.ml: [scanner-refusal:958e88eddd55da1a156f3795cd586c78] beside a derivation (claim) is catalogued beside exact_partials_ratchet.expected, exact_partials_scan_cases.expected: true

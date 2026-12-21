@@ -40,31 +40,16 @@
 #       `Autotune.Seam.set Autotune.on_batch_wall`
 #   (allowing whitespace/comments around `.` and between tokens, bounded against adjacent
 #   identifier characters and a preceding `.` across whitespace or comments).
-#   Derived silenced-stream expected noise (closed, fail-closed toward comparing): among matched
-#   stanzas not in the named expected-noise table below, a stanza is automatically derived as
-#   expected noise when EVERY matching backing source file satisfies all of:
-#     - contains at least one direct search/tune call (`Scripted_search.search` or a qualified
-#       `<ModulePath>.tune`, `<ModulePath>.tune_deferred`, or `<ModulePath>.tune_placements`, in
-#       callee position — preceded by start-of-file or an expression-starting delimiter/operator/
-#       keyword, never `.`, a label `:`, or a preceding caller expression such as `run
-#       Scripted_search.search ~log:false ~progress:false`);
-#     - every such call passes both literal `~log:false` and literal `~progress:false` at delimiter
-#       depth 0 of its own application arguments (tracking `()`, `[]`, `{}`, `begin ... end`);
-#     - contains no `Autotune.Seam.set Autotune.on_batch_wall` (imperative mutation has no lexical
-#       body boundary);
-#     - every `Scripted_search.scripted` and `Autotune.Seam.with_value Autotune.on_batch_wall` call
-#       has an explicit inline body (its final unlabelled `(...)` argument or `@@ fun ... -> ...`)
-#       that directly encloses at least one of those silenced search/tune calls.
 #   Deliberately NOT covered: `open Scripted_search`, `open Autotune`, local opens, module aliases
-#   (`module S = Scripted_search`), secondary modules in multi-module stanzas, bare
-#   `Autotune.Seam.get Autotune.on_batch_wall`; and for silenced-stream derivation, boolean
-#   variables/puns (`~log ~progress`), optional forwarding (`?log ?progress`), computed booleans
-#   (`~log:(not true)`), indirect wrapper helpers called inside `Scripted_search.scripted`, and
-#   `~tune:Mod.tune` indirection (all fail closed into the compared set, where the empty-trace
-#   exit-2 guard catches genuinely silent runs). Stanzas linking `scripted_search` whose backing
-#   source(s) do not match the scripted allowlist (e.g. linked only for `with_observed_identity`,
-#   `Driver`, or `with_settings`) are excluded from that revision's compared set; any stem excluded
-#   on both sides (not compared on either side) is named in one `HELPER_ONLY` line on stderr.
+#   (`module S = Scripted_search`), secondary modules in multi-module stanzas, or bare
+#   `Autotune.Seam.get Autotune.on_batch_wall`. Scripted tests whose every search silences both
+#   tuner streams (`~log:false ~progress:false`) must be listed in `expected_noise_reason` below
+#   (enforced at PR time by `test/operations/tuner_silenced_stream_scan.ml` under
+#   `@test/operations/scans`, using ppxlib's OCaml AST). Stanzas linking `scripted_search` whose
+#   backing source(s) do not match the scripted allowlist (e.g. linked only for
+#   `with_observed_identity`, `Driver`, or `with_settings`) are excluded from that revision's
+#   compared set; any stem excluded on both sides (not compared on either side) is named in one
+#   `HELPER_ONLY` line on stderr.
 #   An empty union across BASE and HEAD refuses the run; when only one revision has tests, the
 #   comparison reports them as ADDED or REMOVED (exit 1).
 #   `--tests FILE` replaces derivation with the test stems in FILE (blank and `#` lines skipped;
@@ -73,21 +58,29 @@
 #   `--list` prints the derived tests on stdout and expected-noise/helper-only entries on stderr,
 #   and builds nothing.
 #
-# Expected noise (named table in `expected_noise_reason`, plus derived silenced-stream tests;
-# reported on stderr whenever the stanza exists at BASE or HEAD and is not compared on either side):
+# Expected noise (closed, single-owner in `expected_noise_reason`; read by both this script and
+# `test/operations/tuner_silenced_stream_scan.ml`; reported on stderr whenever the stanza exists
+# at BASE or HEAD):
 #   autotune_dispersion_attribution -- uses Autotune.on_batch_wall for scripted legs, but also runs
 #                                      a real Host_load.read counter leg with non-deterministic stderr
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
 #                                 (covered by its fast scripted cc twin autotune_fission_sketch_scripted)
+#   autotune_replay_fallback   -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
+#   autotune_round_expansion   -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
 #   autotune_seeded_seed       -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
 #                                 only structural checks run, no search
 #   autotune_seeded_singles    -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
 #                                 only structural checks run, no search
+#   autotune_sketch_placements -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
 #   autotune_timing_modes      -- uses Autotune.on_batch_wall only to test Autotune.time_routine
 #                                 (no Autotune.tune search) and also runs real wall-clock timing legs
 #   bench_line_samples         -- multi-mode CLI helper for bench_line_readers (requires a
 #                                 subcommand; trace modes run unscripted searches)
-#   (plus any scripted test derived as passing ~log:false ~progress:false to every search call)
+#   helper_context_census      -- passes ~log:false ~progress:false to every search, silencing both
+#                                 tuner streams
 #
 # Comparison and narrow normalization boundary:
 #   - `stdout` and exit status are compared raw, byte for byte, with no normalization. (A test's
@@ -307,26 +300,33 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 trap cleanup EXIT
 
-# Sole owner of the named expected-noise set (silenced-stream tests are derived from sources).
+# Sole owner of the expected-noise set: both filtering/reporting here and
+# `test/operations/tuner_silenced_stream_scan.ml` read this function.
 expected_noise_reason() {
   case $1 in
     autotune_dispersion_attribution)
       echo "uses Autotune.on_batch_wall for scripted legs, but also runs a real Host_load.read counter leg with non-deterministic stderr" ;;
     autotune_fission_sketch)
       echo "unscripted @slow test; times searches for real across backends" ;;
+    autotune_replay_fallback)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
+    autotune_round_expansion)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     autotune_seeded_seed)
       echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
     autotune_seeded_singles)
       echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
+    autotune_sketch_placements)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     autotune_timing_modes)
       echo "uses Autotune.on_batch_wall only to test Autotune.time_routine (no Autotune.tune search) and also runs real wall-clock timing legs" ;;
     bench_line_samples)
       echo "multi-mode CLI helper for bench_line_readers (requires a subcommand; trace modes run unscripted searches)" ;;
+    helper_context_census)
+      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     *) return 1 ;;
   esac
 }
-
-derived_silenced_reason="derived: every search call passes ~log:false ~progress:false, silencing both tuner streams"
 
 # parse_dune SHA OUT_LINKED OUT_ALL OUT_META OUT_SOURCES: parse test/operations/dune at SHA as
 # balanced s-expressions, writing every test/executable stem linking `scripted_search` to
@@ -643,21 +643,17 @@ filter_expected_noise() {
   done <"$in_f"
 }
 
-# classify_scripted_sources SHA IN_CANDIDATES IN_LINKED IN_SOURCES OUT_COMPARED OUT_SILENCED OUT_HELPER_ONLY:
+# classify_scripted_sources SHA IN_CANDIDATES IN_LINKED IN_SOURCES OUT_COMPARED OUT_HELPER_ONLY:
 # Read the backing `.ml` source(s) at SHA for each candidate stem in IN_CANDIDATES via one
 # `git cat-file --batch` pass, strip OCaml nested comments, regular strings, quoted strings/
 # extensions, and char literals, and split stems into:
 #   - OUT_COMPARED: matches `Scripted_search.scripted`, `Scripted_search.search`, or
-#     `Autotune.Seam.{with_value,set} Autotune.on_batch_wall`, and is not derived-silenced;
-#   - OUT_SILENCED: matches the scripted allowlist and every search/tune call explicitly passes
-#     `~log:false` and `~progress:false` at delimiter depth 0 (with every wrapper body directly
-#     enclosing at least one such call and no imperative `Autotune.Seam.set`);
+#     `Autotune.Seam.{with_value,set} Autotune.on_batch_wall`;
 #   - OUT_HELPER_ONLY: links `scripted_search` (in IN_LINKED) and does not match the allowlist.
 # Fail-closed on missing files, non-blobs, or unterminated OCaml lexical constructs.
 classify_scripted_sources() {
-  local sha=$1 in_f=$2 linked_f=$3 sources_f=$4 out_cmp=$5 out_sil=$6 out_helper=$7
+  local sha=$1 in_f=$2 linked_f=$3 sources_f=$4 out_cmp=$5 out_helper=$6
   : >"$out_cmp"
-  : >"$out_sil"
   : >"$out_helper"
   [ -s "$in_f" ] || return 0
   perl - "$sha" "$in_f" "$sources_f" "$tmp/batch.in" "$tmp/batch.plan" <<'PERL' || die "cannot prepare source batch list at ${sha:0:12}"
@@ -694,11 +690,11 @@ close $bp;
 PERL
   git -C "$repo" cat-file --batch <"$tmp/batch.in" >"$tmp/batch.out" 2>"$tmp/batch.err" || {
     cat "$tmp/batch.err" >&2; die "cannot read test sources at ${sha:0:12}"; }
-  perl - "${sha:0:12}" "$tmp/batch.plan" "$linked_f" "$tmp/batch.out" "$out_cmp" "$out_sil" "$out_helper" <<'PERL' || die "cannot inspect scripted test sources at ${sha:0:12}"
+  perl - "${sha:0:12}" "$tmp/batch.plan" "$linked_f" "$tmp/batch.out" "$out_cmp" "$out_helper" <<'PERL' || die "cannot inspect scripted test sources at ${sha:0:12}"
 use strict;
 use warnings;
 
-my ($short_sha, $plan_f, $linked_f, $batch_f, $out_cmp, $out_sil, $out_helper) = @ARGV;
+my ($short_sha, $plan_f, $linked_f, $batch_f, $out_cmp, $out_helper) = @ARGV;
 
 sub match_quoted_opener {
   my ($s_ref, $i) = @_;
@@ -795,9 +791,7 @@ sub strip_ocaml {
     }
     my $next_i = skip_ocaml_literal(\$s, $i, $label, $comment_depth > 0);
     if (defined $next_i) {
-      # Preserve an atomic expression placeholder for literals (not comments) so `~tag:"foo" (fun ...)`
-      # does not lose the argument between `~tag:` and `(fun ...)`.
-      $out .= " 0 " if $comment_depth == 0;
+      $out .= " " if $comment_depth == 0;
       $i = $next_i;
       next;
     }
@@ -808,427 +802,7 @@ sub strip_ocaml {
   return $out;
 }
 
-my %stop_kw = map { $_ => 1 } qw(
-  and as assert asr class constraint do done downto else end exception external
-  for fun function functor if in include inherit initializer land lazy let lor
-  lsl lsr lxor match method mod module mutable new nonrec object of open or
-  private rec sig struct then to try type val virtual when while with
-);
-my %decl_kw = map { $_ => 1 } qw(
-  let type module open exception val external include class
-);
-my %expect_expr_kw = map { $_ => 1 } qw(
-  in then else do with of when try match if fun function let and rec assert raise
-);
-my %end_block_kw = map { $_ => 1 } qw(begin struct sig object);
-
-# Scan the depth-0 arguments of an OCaml application starting at $pos in $code.
-# Uses a strict allowlist of OCaml simple-expression argument tokens (labelled args, numeric/
-# stripped literals, polymorphic variant tags, dereference `!`, non-keyword identifiers/paths,
-# dot-projections/indexing, and balanced `()`, `[]`, `{}`, `begin|struct|sig|object ... end`).
-# Any other token at depth 0 (including every custom symbolic or word infix operator such as
-# `$`, `|>`, `@@`, `mod`, `land`, etc.) ends the application immediately.
-# Returns ($log_false, $prog_false, $end_pos, $body_paren_s, $body_paren_e), where
-# ($body_paren_s, $body_paren_e) is the span of the final positional `(...)` argument iff the
-# final positional argument is a parenthesized expression.
-sub scan_app_args {
-  my ($code, $pos) = @_;
-  my $len = length($code);
-  my $i = $pos;
-  my $depth = 0;
-  my ($log_false, $prog_false) = (0, 0);
-  my ($body_ps, $body_pe);
-  my $after_label_colon = 0;
-  my $cur_pos_paren_s;
-  while ($i < $len) {
-    my $c = substr($code, $i, 1);
-    if ($c =~ /\s/) { $i++; next; }
-    if ($depth == 0) {
-      # Labelled argument: ~name[:val] or ?name[:val] (never custom operators like `~+` / `?+`).
-      if ($c eq '~' || $c eq '?') {
-        pos($code) = $i;
-        if ($code =~ /\G([~?])([a-z_][A-Za-z0-9_']*)/g) {
-          my ($sigil, $lbl) = ($1, $2);
-          $i = pos($code);
-          pos($code) = $i;
-          if ($code =~ /\G\s*:/g) {
-            $i = pos($code);
-            pos($code) = $i;
-            if ($sigil eq '~' && ($lbl eq 'log' || $lbl eq 'progress') &&
-                $code =~ /\G\s*false(?![A-Za-z0-9_'.])/g) {
-              $log_false = 1 if $lbl eq 'log';
-              $prog_false = 1 if $lbl eq 'progress';
-              $i = pos($code);
-              $after_label_colon = 0;
-              next;
-            }
-            $after_label_colon = 1;
-            next;
-          }
-          $after_label_colon = 0;
-          next;
-        }
-        last;
-      }
-      # OCaml numeric literals (hex/octal/binary/decimal ints and floats with signed exponents,
-      # plus the `0` placeholder emitted by `strip_ocaml` for strings/quoted strings/chars).
-      pos($code) = $i;
-      if ($code =~ /\G(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*(?:\.[0-9a-fA-F_]*)?(?:[pP][+-]?[0-9][0-9_]*)?[lLn]?|0[oO][0-7][0-7_]*[lLn]?|0[bB][01][01_]*[lLn]?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?[lLn]?)/g) {
-        if (!$after_label_colon) {
-          $body_ps = undef;
-          $body_pe = undef;
-        }
-        $after_label_colon = 0;
-        $i = pos($code);
-        next;
-      }
-      # Non-keyword identifier or dot-chained path, or `begin ... end` block.
-      pos($code) = $i;
-      if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
-        my $w = $1;
-        if ($w eq 'begin') {
-          if (!$after_label_colon) {
-            $body_ps = undef;
-            $body_pe = undef;
-          }
-          $after_label_colon = 0;
-          $depth++;
-          $i = pos($code);
-          next;
-        }
-        if ($stop_kw{$w}) {
-          last;
-        }
-        $i = pos($code);
-        pos($code) = $i;
-        if ($code =~ /\G(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_']*)+/g) {
-          $i = pos($code);
-        }
-        if (!$after_label_colon) {
-          $body_ps = undef;
-          $body_pe = undef;
-        }
-        $after_label_colon = 0;
-        next;
-      }
-      # Polymorphic variant tag `` `Tag ``.
-      pos($code) = $i;
-      if ($code =~ /\G`[A-Za-z_][A-Za-z0-9_']*/g) {
-        if (!$after_label_colon) {
-          $body_ps = undef;
-          $body_pe = undef;
-        }
-        $after_label_colon = 0;
-        $i = pos($code);
-        next;
-      }
-      # Prefix dereference `!` (only when not followed by an operator character such as `!=` / `!+`).
-      if ($c eq '!' && ($i + 1 >= $len || substr($code, $i + 1, 1) !~ /[!$%&*+\-.\/:<=>?@^|~]/)) {
-        if (!$after_label_colon) {
-          $body_ps = undef;
-          $body_pe = undef;
-        }
-        $after_label_colon = 0;
-        $i++;
-        next;
-      }
-      # Field projection `.ident` or local-open / indexing `.(`, `.[`, `.{` on preceding atom.
-      if ($c eq '.') {
-        pos($code) = $i;
-        if ($code =~ /\G\.\s*[A-Za-z_][A-Za-z0-9_']*/g) {
-          $body_ps = undef;
-          $body_pe = undef;
-          $after_label_colon = 0;
-          $i = pos($code);
-          next;
-        }
-        if ($code =~ /\G\.\s*([(\[{])/g) {
-          $cur_pos_paren_s = undef;
-          $body_ps = undef;
-          $body_pe = undef;
-          $after_label_colon = 0;
-          $depth++;
-          $i = pos($code);
-          next;
-        }
-        last;
-      }
-      # Balanced delimited sub-expression.
-      if ($c eq '(' || $c eq '[' || $c eq '{') {
-        if (!$after_label_colon) {
-          if ($c eq '(') {
-            $cur_pos_paren_s = $i;
-          } else {
-            $cur_pos_paren_s = undef;
-            $body_ps = undef;
-            $body_pe = undef;
-          }
-        } else {
-          $cur_pos_paren_s = undef;
-        }
-        $after_label_colon = 0;
-        $depth++;
-        $i++;
-        next;
-      }
-      # Anything else at depth 0 (infix operators `$`, `|>`, `@@`, `+`, `-`, `;`, `,`, etc.) ends
-      # the application immediately.
-      last;
-    } else {
-      if ($c eq '(' || $c eq '[' || $c eq '{') {
-        $depth++; $i++; next;
-      }
-      if ($c eq ')' || $c eq ']' || $c eq '}') {
-        $depth--;
-        if ($depth == 0 && $c eq ')' && defined $cur_pos_paren_s) {
-          $body_ps = $cur_pos_paren_s;
-          $body_pe = $i + 1;
-          $cur_pos_paren_s = undef;
-        }
-        $i++;
-        next;
-      }
-      pos($code) = $i;
-      if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
-        my $w = $1;
-        if ($end_block_kw{$w}) { $depth++; }
-        elsif ($w eq 'end') { $depth--; }
-        $i = pos($code);
-        next;
-      }
-      $i++;
-    }
-  }
-  return ($log_false, $prog_false, $i, $body_ps, $body_pe);
-}
-
-# Pop open inner control frames back to a target frame kind (returning 1 if found, 0 otherwise).
-sub pop_to_frame {
-  my ($frames_ref, $target, $pop_target) = @_;
-  my $idx = $#$frames_ref;
-  while ($idx >= 0) {
-    if ($frames_ref->[$idx] eq $target) {
-      splice(@$frames_ref, $pop_target ? $idx : $idx + 1);
-      return 1;
-    }
-    # Only unclosed inner match/try/function/if-without-else arms can be implicitly terminated
-    # by an enclosing `in`, `and`, `else`, or `done`.
-    last unless $frames_ref->[$idx] eq 'cases' || $frames_ref->[$idx] eq 'then';
-    $idx--;
-  }
-  return 0;
-}
-
-# Resolve the explicit inline body of a `Scripted_search.scripted` or
-# `Autotune.Seam.with_value Autotune.on_batch_wall` call: either its final positional `(...)`
-# argument, or `@@ fun ... -> ...` up to the enclosing delimiter, `;;`, enclosing binding/branch/
-# loop boundary (`in`, `and`, `|`, `then`, `else`, `with`, `to`, `downto`, `do`, `done`), or next
-# top-level structure item. Returns (undef, undef) when no inline body is found (fail-closed).
-sub find_wrapper_body {
-  my ($code, $end_pos, $body_ps, $body_pe) = @_;
-  my $len = length($code);
-  pos($code) = $end_pos;
-  if ($code =~ /\G\s*\@\@\s*fun(?![A-Za-z0-9_'])/g) {
-    my $i = pos($code);
-    my $d = 0;
-    my $body_start;
-    # Advance past `fun` parameters to `->` at depth 0.
-    while ($i < $len) {
-      my $c = substr($code, $i, 1);
-      if ($c =~ /\s/) { $i++; next; }
-      if ($c eq '(' || $c eq '[' || $c eq '{') { $d++; $i++; next; }
-      if ($c eq ')' || $c eq ']' || $c eq '}') {
-        return (undef, undef) if $d == 0;
-        $d--; $i++; next;
-      }
-      if ($d == 0 && $i + 1 < $len && substr($code, $i, 2) eq '->') {
-        $body_start = $i + 2;
-        $i += 2;
-        last;
-      }
-      $i++;
-    }
-    return (undef, undef) unless defined $body_start;
-    $d = 0;
-    my @frames;
-    my $expect_expr = 1;
-    while ($i < $len) {
-      my $c = substr($code, $i, 1);
-      if ($c =~ /\s/) { $i++; next; }
-      if ($c eq '(' || $c eq '[' || $c eq '{') {
-        $d++; $i++; next;
-      }
-      if ($c eq ')' || $c eq ']' || $c eq '}') {
-        last if $d == 0;
-        $d--;
-        $expect_expr = 0 if $d == 0;
-        $i++;
-        next;
-      }
-      if ($d == 0) {
-        my $two = ($i + 1 < $len) ? substr($code, $i, 2) : "";
-        if ($two eq ';;') { last; }
-        # Bare `|` (not `||`, `|>`, or a multi-char operator starting with `|`) is a case arm
-        # separator and only stays inside an open inner `match`/`try`/`function` frame.
-        if ($c eq '|' && ($i + 1 >= $len || substr($code, $i + 1, 1) !~ /[!$%&*+\-.\/:<=>?@^|~]/)) {
-          last unless @frames && $frames[-1] eq 'cases';
-          $expect_expr = 1;
-          $i++;
-          next;
-        }
-        # `->` stays inside an inner `fun` parameter list or an open `match`/`try`/`function` arm;
-        # an unmatched `->` terminates an enclosing `when` guard.
-        if ($two eq '->' && ($i + 2 >= $len || substr($code, $i + 2, 1) !~ /[!$%&*+\-.\/:<=>?@^|~]/)) {
-          if (@frames && $frames[-1] eq 'fun_head') {
-            pop @frames;
-          } elsif (!(@frames && $frames[-1] eq 'cases')) {
-            last;
-          }
-          $expect_expr = 1;
-          $i += 2;
-          next;
-        }
-        # Multi-character symbolic operators (including `@@`, `|>`, `||`, `&&`, custom ops).
-        pos($code) = $i;
-        if ($code =~ /\G[!$%&*+\-.\/:<=>?@^|~]+/g) {
-          my $op = $&;
-          # Prefix `!` does not affect enclosing frame state; binary/separator operators expect expr.
-          $expect_expr = 1 unless $op eq '.';
-          $i = pos($code);
-          next;
-        }
-        if ($c eq ';' || $c eq ',') {
-          $expect_expr = 1;
-          $i++;
-          next;
-        }
-      }
-      pos($code) = $i;
-      if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
-        my $w = $1;
-        $i = pos($code);
-        # Binding operators (`let*`, `and+`, ...) share the `let`/`and` frame grammar.
-        my $is_bind_op = 0;
-        if (($w eq 'let' || $w eq 'and') && $i < $len && substr($code, $i, 1) =~ /[!$%&*+\-.\/:<=>?@^|~]/) {
-          pos($code) = $i;
-          $code =~ /\G[!$%&*+\-.\/:<=>?@^|~]+/g;
-          $i = pos($code);
-          $is_bind_op = 1;
-        }
-        if ($end_block_kw{$w}) {
-          $d++;
-        } elsif ($w eq 'end') {
-          last if $d == 0;
-          $d--;
-          $expect_expr = 0 if $d == 0;
-        } elsif ($d == 0) {
-          if ($w eq 'let') {
-            last unless $expect_expr || $is_bind_op;
-            push @frames, 'let';
-            $expect_expr = 1;
-          } elsif ($w eq 'and') {
-            last unless pop_to_frame(\@frames, 'let', 0);
-            $expect_expr = 1;
-          } elsif ($w eq 'in') {
-            last unless pop_to_frame(\@frames, 'let', 1);
-            $expect_expr = 1;
-          } elsif ($w eq 'if') {
-            push @frames, 'if';
-            $expect_expr = 1;
-          } elsif ($w eq 'then') {
-            last unless @frames && $frames[-1] eq 'if';
-            $frames[-1] = 'then';
-            $expect_expr = 1;
-          } elsif ($w eq 'else') {
-            last unless pop_to_frame(\@frames, 'then', 1);
-            $expect_expr = 1;
-          } elsif ($w eq 'match' || $w eq 'try') {
-            push @frames, 'match_head';
-            $expect_expr = 1;
-          } elsif ($w eq 'with') {
-            last unless @frames && $frames[-1] eq 'match_head';
-            $frames[-1] = 'cases';
-            $expect_expr = 1;
-          } elsif ($w eq 'fun') {
-            push @frames, 'fun_head';
-            $expect_expr = 1;
-          } elsif ($w eq 'function') {
-            push @frames, 'cases';
-            $expect_expr = 1;
-          } elsif ($w eq 'for' || $w eq 'while') {
-            push @frames, 'loop_head';
-            $expect_expr = 1;
-          } elsif ($w eq 'to' || $w eq 'downto') {
-            last unless @frames && $frames[-1] eq 'loop_head';
-            $expect_expr = 1;
-          } elsif ($w eq 'do') {
-            last unless @frames && $frames[-1] eq 'loop_head';
-            $frames[-1] = 'loop_body';
-            $expect_expr = 1;
-          } elsif ($w eq 'done') {
-            last unless pop_to_frame(\@frames, 'loop_body', 1);
-            $expect_expr = 0;
-          } else {
-            if ($decl_kw{$w} && !$expect_expr && !@frames) {
-              last;
-            }
-            $expect_expr = $expect_expr_kw{$w} ? 1 : 0;
-          }
-        }
-        next;
-      }
-      $expect_expr = 0 if $d == 0;
-      $i++;
-    }
-    return ($body_start, $i);
-  }
-  if (defined $body_ps && defined $body_pe) {
-    return ($body_ps, $body_pe);
-  }
-  return (undef, undef);
-}
-
 my $scripted_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'])/;
-my $tune_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*search|(?:[A-Z][A-Za-z0-9_']*\s*\.\s*)+(?:tune|tune_deferred|tune_placements))(?![A-Za-z0-9_'])/;
-my $callee_pre_re = qr/(?:\A|[(\[{;,|=<>+\-*\/^@&]|->|\@\@|\|>|:=|::|(?<![A-Za-z0-9_'.])(?:in|then|else|do|begin|with|when|of|try|match|if|assert|raise))\s*\z/;
-
-sub is_silenced_code {
-  my ($code) = @_;
-  my @tune_sites;
-  while ($code =~ /$tune_re/g) {
-    my ($s, $e) = ($-[0], $+[0]);
-    my $pre = substr($code, 0, $s);
-    next if $pre =~ /\.\s*\z/;
-    # A tune reference not in callee position (e.g. `~tune:Mod.tune` or positional
-    # `run Scripted_search.search ~log:false ~progress:false`) may belong to an enclosing call;
-    # fail closed rather than attributing the outer call's labels to it.
-    if ($pre !~ /$callee_pre_re/) {
-      return 0;
-    }
-    my ($lf, $pf) = scan_app_args($code, $e);
-    push @tune_sites, { start => $s, end => $e, silenced => ($lf && $pf) ? 1 : 0 };
-  }
-  return 0 unless @tune_sites;
-  for my $t (@tune_sites) {
-    return 0 unless $t->{silenced};
-  }
-  while ($code =~ /$scripted_re/g) {
-    my ($s, $e, $m) = ($-[0], $+[0], $&);
-    next if substr($code, 0, $s) =~ /\.\s*\z/;
-    next if $m =~ /Scripted_search\s*\.\s*search\z/;
-    # Imperative `Autotune.Seam.set Autotune.on_batch_wall` has no lexical body boundary.
-    return 0 if $m =~ /\bset\b/;
-    my (undef, undef, $end_p, $bps, $bpe) = scan_app_args($code, $e);
-    my ($bs, $be) = find_wrapper_body($code, $end_p, $bps, $bpe);
-    return 0 unless defined $bs && defined $be;
-    my $has_inner = 0;
-    for my $t (@tune_sites) {
-      if ($t->{start} >= $bs && $t->{end} <= $be) { $has_inner = 1; last; }
-    }
-    return 0 unless $has_inner;
-  }
-  return 1;
-}
 
 my %is_linked;
 open my $lfh, "<", $linked_f or die "open $linked_f: $!\n";
@@ -1248,11 +822,10 @@ while (my $line = <$pfh>) {
 close $pfh;
 
 open my $bfh, "<:raw", $batch_f or die "open $batch_f: $!\n";
-my (@cmp, @sil, @helper);
+my (@cmp, @helper);
 for my $entry (@plan) {
   my ($name, $paths) = @$entry;
   my $any_matched = 0;
-  my $all_matched_silenced = 1;
   for my $path (@$paths) {
     my $hdr = <$bfh>;
     die "truncated git cat-file output for $path at $short_sha\n" unless defined $hdr;
@@ -1286,15 +859,10 @@ for my $entry (@plan) {
     }
     if ($matched) {
       $any_matched = 1;
-      $all_matched_silenced = 0 unless is_silenced_code($code);
     }
   }
   if ($any_matched) {
-    if ($all_matched_silenced) {
-      push @sil, $name;
-    } else {
-      push @cmp, $name;
-    }
+    push @cmp, $name;
   } elsif ($is_linked{$name}) {
     push @helper, $name;
   }
@@ -1307,9 +875,6 @@ close $bfh;
 open my $oc, ">", $out_cmp or die "open $out_cmp: $!\n";
 for my $n (@cmp) { print $oc "$n\n"; }
 close $oc;
-open my $os, ">", $out_sil or die "open $out_sil: $!\n";
-for my $n (@sil) { print $os "$n\n"; }
-close $os;
 open my $oh, ">", $out_helper or die "open $out_helper: $!\n";
 for my $n (@helper) { print $oh "$n\n"; }
 close $oh;
@@ -1317,7 +882,6 @@ PERL
 }
 
 noise_present=()
-noise_reasons=()
 helper_only_present=()
 parse_dune "$base" "$tmp/base.linked" "$tmp/base.all" "$tmp/base.meta" "$tmp/base.sources"
 parse_dune "$head" "$tmp/head.linked" "$tmp/head.all" "$tmp/head.meta" "$tmp/head.sources"
@@ -1334,33 +898,27 @@ if [ -n "$tests_file" ]; then
 else
   filter_expected_noise "$tmp/base.all" "$tmp/base.candidates"
   filter_expected_noise "$tmp/head.all" "$tmp/head.candidates"
-  classify_scripted_sources "$base" "$tmp/base.candidates" "$tmp/base.linked" "$tmp/base.sources" "$tmp/base.tests" "$tmp/base.silenced" "$tmp/base.helper_only"
-  classify_scripted_sources "$head" "$tmp/head.candidates" "$tmp/head.linked" "$tmp/head.sources" "$tmp/head.tests" "$tmp/head.silenced" "$tmp/head.helper_only"
+  classify_scripted_sources "$base" "$tmp/base.candidates" "$tmp/base.linked" "$tmp/base.sources" "$tmp/base.tests" "$tmp/base.helper_only"
+  classify_scripted_sources "$head" "$tmp/head.candidates" "$tmp/head.linked" "$tmp/head.sources" "$tmp/head.tests" "$tmp/head.helper_only"
+  env LC_ALL=C sort -u "$tmp/base.all" "$tmp/head.all" >"$tmp/all.stanzas" ||
+    die "cannot unite stanza lists"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if expected_noise_reason "$name" >/dev/null 2>&1; then
+      noise_present+=("$name")
+    fi
+  done <"$tmp/all.stanzas"
 fi
 
 env LC_ALL=C sort -u "$tmp/base.tests" "$tmp/head.tests" >"$tmp/all.tests" || die "cannot unite test lists"
 if [ -z "$tests_file" ]; then
-  env LC_ALL=C sort -u "$tmp/base.all" "$tmp/head.all" >"$tmp/all.stanzas" ||
-    die "cannot unite stanza lists"
-  env LC_ALL=C sort -u "$tmp/base.silenced" "$tmp/head.silenced" >"$tmp/all.silenced" ||
-    die "cannot unite silenced lists"
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    if reason=$(expected_noise_reason "$name" 2>/dev/null); then
-      noise_present+=("$name")
-      noise_reasons+=("$reason")
-    elif grep -qxF -- "$name" "$tmp/all.silenced" && ! grep -qxF -- "$name" "$tmp/all.tests"; then
-      noise_present+=("$name")
-      noise_reasons+=("$derived_silenced_reason")
-    fi
-  done <"$tmp/all.stanzas"
   # Only report stems not compared on either side (a stem that transitions between helper-only and
   # scripted across BASE..HEAD is compared as ADDED or REMOVED instead).
   env LC_ALL=C sort -u "$tmp/base.helper_only" "$tmp/head.helper_only" >"$tmp/all.helper_only" ||
     die "cannot unite helper-only lists"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if ! grep -qxF -- "$name" "$tmp/all.tests" && ! grep -qxF -- "$name" "$tmp/all.silenced"; then
+    if ! grep -qxF -- "$name" "$tmp/all.tests"; then
       helper_only_present+=("$name")
     fi
   done <"$tmp/all.helper_only"
@@ -1369,10 +927,9 @@ fi
   die "no scripted tuner test found in test/operations/dune at ${base:0:12} or ${head:0:12}: nothing to compare"
 
 report_skipped() {
-  local i=0
-  while [ "$i" -lt "${#noise_present[@]}" ]; do
-    echo "$me: EXPECTED_NOISE  ${noise_present[$i]} -- ${noise_reasons[$i]}" >&2
-    i=$((i + 1))
+  local name
+  for name in ${noise_present[@]+"${noise_present[@]}"}; do
+    echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
   done
   if [ "${#helper_only_present[@]}" -gt 0 ]; then
     echo "$me: HELPER_ONLY (${#helper_only_present[@]} skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): ${helper_only_present[*]}" >&2
