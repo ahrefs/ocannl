@@ -30,6 +30,7 @@ pl_src=$(dirname -- "$src")/mutation-run.pl
 [ -f "$pl_src" ] || pl_src=$root/tools/mutation-run.pl
 [ -f "$pl_src" ] && [ -r "$pl_src" ] || { echo "no $pl_src" >&2; exit 2; }
 harness_scratch mutation-tests
+harness_fake_dune_prelude
 fixture=$TMP
 mkdir -p "$fixture/subject"
 mutation_subject=$fixture/subject/mutation-run.sh
@@ -72,31 +73,10 @@ stage_heads "$fixture/repo"
 cat > "$fixture/stubs/dune" <<'DUNE'
 #!/usr/bin/env bash
 set -eu
-# test-run.sh hands the batch a trace file of the run's own, as the second
-# word -- a directory holding the run's `wt`, `cap` and `log` -- and that one
-# word, and only it, is not part of the command this fixture recognises (a
-# second copy, or one anywhere else, still fails the match).
-own_trace() { # <word>; 0 iff it is --trace-file=<a run directory>/trace.csexp
-  local d
-  case $1 in --trace-file=*/trace.csexp) ;; *) return 1 ;; esac
-  d=${1#--trace-file=}
-  d=${d%/trace.csexp}
-  [ -f "$d/wt" ] && [ -f "$d/cap" ] && [ -f "$d/log" ]
-}
-trace_to=
-if [ $# -ge 2 ] && own_trace "$2"; then
-  sub=$1 trace_to=${2#--trace-file=}
-  shift 2
-  set -- "$sub" "$@"
-fi
-if [ $# -ge 2 ] && [ "$2" = --always-show-command-line ]; then
-  case $1 in
-    build | runtest | test | exec)
-      sub=$1
-      shift 2
-      set -- "$sub" "$@" ;;
-  esac
-fi
+. "$HARNESS_FAKE_DUNE_PRELUDE"
+harness_fake_dune_strip -- "$@"
+set -- ${harness_fake_dune_argv[@]+"${harness_fake_dune_argv[@]}"}
+trace_to=$harness_fake_dune_trace
 case "$*" in
   'build -j 4 @runtest-probe') name=probe ;;
   'build -j 4 @runtest-manifest') name=manifest ;;

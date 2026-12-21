@@ -502,17 +502,18 @@ type optop =
           the last writing copy of the outermost one, the serial reduction loop, provided any
           replacement enclosing output loops match the proved bounds and axis types and the
           replacement reduction loop is [Serial] — a later write outside that site (under another
-          binder, mismatched loop bounds or axis types, a guard, or no loop) refuses fusion. Writes
-          textually before a plain site are not analyzed for cross-iteration dependence at plain
-          sites (the fragment and whole-K sites below carry that check). At the fragment and whole-K
-          sites the store-back must complete [target]: one under an enclosing loop of extent > 1
-          that does not index it, or followed by another write of [target] (a later segment of a
-          [Partition]ed block loop, gh-ocannl-1670), is refused, and the site is the last one: a
-          site a later sibling writes [target] after is passed over. A later segment that is itself
-          the last writer — the edge segment of a k-split, batched or not — is judged: its
-          store-back completes [target] and takes the tail (gh-ocannl-1733), unless it runs more
-          than once or its own index covers only part of the output. Every enclosing loop of extent
-          > 1 must separate the site from [target]'s other writes inside it (gh-ocannl-1844):
+          binder, mismatched loop bounds or axis types, a guard, or no loop) refuses fusion. Plain
+          sites enforce the same cross-iteration enclosing-loop dependence check as the fragment and
+          whole-K sites below (gh-ocannl-2951), inspecting the descended enclosing statements at
+          placement time. At the fragment and whole-K sites the store-back must complete [target]:
+          one under an enclosing loop of extent > 1 that does not index it, or followed by another
+          write of [target] (a later segment of a [Partition]ed block loop, gh-ocannl-1670), is
+          refused, and the site is the last one: a site a later sibling writes [target] after is
+          passed over. A later segment that is itself the last writer — the edge segment of a
+          k-split, batched or not — is judged: its store-back completes [target] and takes the tail
+          (gh-ocannl-1733), unless it runs more than once or its own index covers only part of the
+          output. At every site, every enclosing loop of extent > 1 must separate the site from
+          [target]'s other writes inside it (gh-ocannl-1844, gh-ocannl-2951):
           {!Affine.pair_conflict} proves that no such write, in another iteration of the loop,
           touches a cell the relocated tail read — a write textually before the site runs again
           after it in the next iteration. An undecided write (whole-node, opaque staged code, an
