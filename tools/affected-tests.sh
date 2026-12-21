@@ -5493,9 +5493,10 @@ for my $p (@changed) {
   print STDERR "affected: $p: " . join("; ", @parts) . "\n" if @parts;
   # A changed script an alias's rule names by its path (gh-ocannl-2304): the header's "Literal
   # dependencies". When that alias also runs sweep_harness_driver.exe, emit the sweep-driver reach
-  # line for the scoped Linux shell leg (gh-ocannl-2414). When the Dune probe did not run, targetless
-  # alias rules are opaque, so report sweep-driver reach unavailable rather than empty.
-  if ($b =~ /\.sh\z/) {
+  # line for the scoped Linux shell leg (gh-ocannl-2414, gh-ocannl-2971). When the Dune probe did
+  # not run, targetless alias rules are opaque, so report sweep-driver reach unavailable rather than
+  # empty. Matches merge-build-check.sh's SHELL_GLOBS (*.sh, tools/*.pl, tools/*.py).
+  if ($b =~ /\.sh\z/ || $p =~ m{\Atools/.*\.(?:pl|py)\z}) {
     if (!$probe_ok) {
       print STDERR "affected: $p: sweep-driver reach unavailable (dune probe did not run)\n";
     }

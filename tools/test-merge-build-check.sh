@@ -354,7 +354,7 @@ git -C "$R" checkout -q side && last x.ml && last m.txt && commit_on side && mer
 APART=$R
 if harness_leg 'a script the base side alone changed is not the change of the head side #select'; then
   plan
-  if [ "$rc" = 0 ] && has 'harness tier: no script changed on the head side -- none of the 2 path(s) it changed matches *.sh' &&
+  if [ "$rc" = 0 ] && has 'harness tier: no script changed on the head side -- none of the 2 path(s) it changed matches *.sh tools/*.pl tools/*.py' &&
      has 'harness tier: skipped -- the 2 path(s) the head side changed reach no harness'; then
     report 0 'the head side changed no script and reaches no harness: the tier is skipped'
   else report 1 'the head side changed no script and reaches no harness: the tier is skipped' "exit $rc; $(cat "$TMP/out")"; fi
@@ -368,7 +368,7 @@ if harness_leg 'a rename counts by its other name, and only a script name select
     plan
     case $target in
       r.sh) want='harness tier: a script changed on the head side -- r.txt was renamed from or to r.sh, which matches *.sh' ;;
-      r.md) want='harness tier: no script changed on the head side -- none of the 1 path(s) it changed matches *.sh' ;;
+      r.md) want='harness tier: no script changed on the head side -- none of the 1 path(s) it changed matches *.sh tools/*.pl tools/*.py' ;;
     esac
     if [ "$rc" = 0 ] && has "$want"; then
       report 0 "a rename to $target on the base, an edit of its old name on the head"
@@ -2188,7 +2188,7 @@ shell --jobs 4 --affected --files tools/sub/a.sh" ] && has 'merge-build-check: p
   reach_of x.ml
   run "$scope_bin"
   if [ "$rc" = 0 ] && [ "$(sed -n 2p "$TMP/record")" = 'shell --jobs 4 --affected --files x.ml' ] &&
-     has 'harness tier: no script changed on the head side -- none of the 1 path(s) it changed matches *.sh' &&
+     has 'harness tier: no script changed on the head side -- none of the 1 path(s) it changed matches *.sh tools/*.pl tools/*.py' &&
      has 'harness tier: SELECTED -- scoped to what the 1 path(s) the head side changed reach:'; then
     report 0 'a non-script the head side changed runs the member it reaches, no script changed'
   else report 1 'a non-script the head side changed runs the member it reaches, no script changed' "exit $rc; $(cat "$TMP/record"); $(cat "$TMP/out")"; fi
@@ -2816,6 +2816,136 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
   if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: admitted linux:harnesses' "$TMP/out"; then
     report 0 'a Linux --all-harnesses record admits a head-side quoted *.sh path on Darwin'
   else report 1 'a Linux --all-harnesses record admits a head-side quoted *.sh path on Darwin' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 14. Widened SHELL_GLOBS (gh-ocannl-2971): tools/*.pl and tools/*.py reached by the harness
+  #     census or a sweep-driver rule owe the Linux shell leg on Darwin, including base-side
+  #     renames and quoted-path fallbacks; unreached tools/*.pl|*.py and outside-tools .pl/.py
+  #     owe nothing new. Mutating SHELL_GLOBS back to ('*.sh') drops the Linux need.
+  local ext ext_path ext_named ext_list ext_ren_named mut_bak
+  for ext in pl py; do
+    ext_path="tools/sub/helper.$ext"
+    fixture "linux-shell-tools-$ext"
+    mkdir -p "$R/tools/sub"
+    printf '1\n2\n3\n4\n5\n6\n' >"$R/$ext_path"
+    commit_on base && git -C "$R" branch -f side HEAD
+    first x.ml && commit_on base
+    git -C "$R" checkout -q side && last "$ext_path" && commit_on side && merge_side
+    printf '%s\ttools/test-one.sh\n' "$ext_path" >"$TMP/reach"
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+    if [ "$rc" = 0 ] &&
+       has "harness tier: a script changed on the head side -- $ext_path matches tools/*.$ext" &&
+       has '-- tools/linux-shell-leg.sh --harness tools/test-one.sh' &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh' "$TMP/out"; then
+      report 0 "Darwin --plan-merge owes linux:member:tools/test-one.sh for a census-reached tools/*.$ext edit"
+    else report 1 "Darwin --plan-merge owes linux:member:tools/test-one.sh for a census-reached tools/*.$ext edit" "exit $rc; $(cat "$TMP/out")"; fi
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$linux_bin" --plan-merge
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out"; then
+      report 0 "Linux --plan-merge owes nothing new for a census-reached tools/*.$ext edit"
+    else report 1 "Linux --plan-merge owes nothing new for a census-reached tools/*.$ext edit" "exit $rc; $(cat "$TMP/out")"; fi
+    # Negative control: narrowing SHELL_GLOBS back to ('*.sh') drops the Linux need.
+    mut_bak="$TMP/mbc-before-$ext.sh"
+    cp "$R/tools/merge-build-check.sh" "$mut_bak"
+    sed "s/^SHELL_GLOBS=.*/SHELL_GLOBS=('*.sh')/" "$mut_bak" >"$R/tools/merge-build-check.sh"
+    if cmp -s "$mut_bak" "$R/tools/merge-build-check.sh"; then
+      report 1 "negative control: mutating SHELL_GLOBS back to *.sh for tools/*.$ext" 'mutation matched nothing'
+    else
+      OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+      if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+        report 0 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for census-reached tools/*.$ext"
+      else report 1 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for census-reached tools/*.$ext" "exit $rc; $(cat "$TMP/out")"; fi
+    fi
+    cp "$mut_bak" "$R/tools/merge-build-check.sh"
+
+    # Unreached non-sweep tools/*.pl / tools/*.py owes nothing new on Darwin.
+    : >"$TMP/reach"
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+      report 0 "an unreached non-sweep tools/*.$ext owes no Linux leg on Darwin"
+    else report 1 "an unreached non-sweep tools/*.$ext owes no Linux leg on Darwin" "exit $rc; $(cat "$TMP/out")"; fi
+
+    # Sweep-driver-reached tools/*.pl / tools/*.py owes linux:@ALIAS on Darwin, satisfied on Linux.
+    ext_named="$TMP/ls-sweep-$ext-named"
+    ext_list="$TMP/ls-sweep-$ext-list"
+    printf '%s\n%s\n' \
+      "affected: $ext_path: named as a dependency by the rule of @test/operations/runtest-sweep_harness" \
+      "affected: $ext_path: reached by sweep driver alias @test/operations/runtest-sweep_harness" >"$ext_named"
+    printf '%s\n' '@test/operations/runtest-sweep_harness' >"$ext_list"
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_LIST=$ext_list FAKE_NAMED=$ext_named run "$darwin_bin" --plan-merge
+    if [ "$rc" = 0 ] &&
+       has '-- tools/linux-shell-leg.sh --dune @test/operations/runtest-sweep_harness' &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted linux:@test/operations/runtest-sweep_harness' "$TMP/out"; then
+      report 0 "Darwin --plan-merge owes linux:@test/operations/runtest-sweep_harness for a sweep-driver-reached tools/*.$ext"
+    else report 1 "Darwin --plan-merge owes linux:@test/operations/runtest-sweep_harness for a sweep-driver-reached tools/*.$ext" "exit $rc; $(cat "$TMP/out")"; fi
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_LIST=$ext_list FAKE_NAMED=$ext_named run "$linux_bin" --plan-merge
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+       has "harness tier: $ext_path is named as a dependency by @test/operations/runtest-sweep_harness, which the tests tier runs"; then
+      report 0 "Linux --plan-merge satisfies sweep-driver-reached tools/*.$ext locally and covers harnesses"
+    else report 1 "Linux --plan-merge satisfies sweep-driver-reached tools/*.$ext locally and covers harnesses" "exit $rc; $(cat "$TMP/out")"; fi
+    sed "s/^SHELL_GLOBS=.*/SHELL_GLOBS=('*.sh')/" "$mut_bak" >"$R/tools/merge-build-check.sh"
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_LIST=$ext_list FAKE_NAMED=$ext_named run "$darwin_bin" --plan-merge
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+      report 0 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for sweep-driver-reached tools/*.$ext"
+    else report 1 "negative control: mutating SHELL_GLOBS back to *.sh owes nothing for sweep-driver-reached tools/*.$ext" "exit $rc; $(cat "$TMP/out")"; fi
+    cp "$mut_bak" "$R/tools/merge-build-check.sh"
+
+    # Base-side rename to tools/*.pl / tools/*.py queries both census and sweep-driver reach.
+    fixture "linux-shell-rename-$ext"
+    git -C "$R" checkout -q base && git -C "$R" mv r.txt "tools/sub/renamed.$ext" && commit_on base
+    git -C "$R" checkout -q side && last r.txt && commit_on side && merge_side
+    printf '%s\ttools/test-one.sh\n' "tools/sub/renamed.$ext" >"$TMP/reach"
+    ext_ren_named="$TMP/ls-ren-$ext-named"
+    printf '%s\n%s\n' \
+      "affected: tools/sub/renamed.$ext: named as a dependency by the rule of @test/operations/runtest-sweep_harness" \
+      "affected: tools/sub/renamed.$ext: reached by sweep driver alias @test/operations/runtest-sweep_harness" >"$ext_ren_named"
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest FAKE_RENAME_NAMED=$ext_ren_named run "$darwin_bin" --plan-merge
+    if [ "$rc" = 0 ] &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh linux:@test/operations/runtest-sweep_harness' "$TMP/out"; then
+      report 0 "a base-side rename to tools/*.$ext owes both census and sweep-driver Linux targets on Darwin"
+    else report 1 "a base-side rename to tools/*.$ext owes both census and sweep-driver Linux targets on Darwin" "exit $rc; $(cat "$TMP/out")"; fi
+
+    # .pl / .py outside tools/ is deliberately out of scope and owes no Linux leg even if a harness reads it.
+    fixture "linux-shell-outside-$ext"
+    mkdir -p "$R/other"
+    printf '1\n2\n3\n4\n5\n6\n' >"$R/other/outside.$ext"
+    commit_on base && git -C "$R" branch -f side HEAD
+    first x.ml && commit_on base
+    git -C "$R" checkout -q side && last "other/outside.$ext" && commit_on side && merge_side
+    printf '%s\ttools/test-one.sh\n' "other/outside.$ext" >"$TMP/reach"
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+    if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" && ! has 'linux-shell leg:'; then
+      report 0 "an outside-tools *.$ext reaching a harness owes no Linux leg on Darwin"
+    else report 1 "an outside-tools *.$ext reaching a harness owes no Linux leg on Darwin" "exit $rc; $(cat "$TMP/out")"; fi
+  done
+
+  # Quoted-path NUL fallback (merge-build-check-linux-scripts.pl) honors widened SHELL_GLOBS.
+  fixture linux-shell-quoted-clean-pl
+  mkdir -p "$R/tools/sub"
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/sub/helper.pl"
+  commit_on base && git -C "$R" branch -f side HEAD
+  git -C "$R" checkout -q base && printf 'q\n' >"$R/\"quoted\".txt" && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/helper.pl && commit_on side && merge_side
+  printf '%s\ttools/test-one.sh\n' tools/sub/helper.pl >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted linux:member:tools/test-one.sh' "$TMP/out"; then
+    report 0 'a base-side quoted path beside a clean tools/*.pl edit keeps scoped Linux reach on Darwin'
+  else report 1 'a base-side quoted path beside a clean tools/*.pl edit keeps scoped Linux reach on Darwin' "exit $rc; $(cat "$TMP/out")"; fi
+  mut_bak=$TMP/mbc-before-qpl.sh
+  cp "$R/tools/merge-build-check.sh" "$mut_bak"
+  sed "s/^SHELL_GLOBS=.*/SHELL_GLOBS=('*.sh')/" "$mut_bak" >"$R/tools/merge-build-check.sh"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out"; then
+    report 0 'negative control: mutating SHELL_GLOBS back to *.sh drops quoted-fallback reach for tools/*.pl'
+  else report 1 'negative control: mutating SHELL_GLOBS back to *.sh drops quoted-fallback reach for tools/*.pl' "exit $rc; $(cat "$TMP/out")"; fi
+  cp "$mut_bak" "$R/tools/merge-build-check.sh"
+
+  fixture linux-shell-quoted-pl
+  git -C "$R" checkout -q side && mkdir -p "$R/tools/sub" && printf '1;\n' >"$R/tools/sub/\"quoted\".pl" && commit_on side && merge_side
+  : >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$TMP/ls-manifest run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out" &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses'; then
+    report 0 'a head-side quoted tools/*.pl path owes linux:harnesses on Darwin (fail-closed and satisfiable)'
+  else report 1 'a head-side quoted tools/*.pl path owes linux:harnesses on Darwin (fail-closed and satisfiable)' "exit $rc; $(cat "$TMP/out")"; fi
   : >"$TMP/reach"
 }
 harness_leg_run 'scoped owed Linux shell leg on non-Linux hosts, Linux self-satisfaction and leg publication #linux-shell' linux_shell_leg
