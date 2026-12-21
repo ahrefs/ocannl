@@ -22,6 +22,10 @@
 # single-line if conditions with explicit job status and baseline outcome.
 # The census check excludes workflow scheduling and cache actions.
 # The shard-balance job's closed guard is the first uncancelled scheduled attempt.
+# The dispatch-schema and per_pr_only checks read only `on.workflow_dispatch.inputs`
+# (6-space input keys with 8-space `type:`/`default:`/`options:` fields), single-line
+# job `if:` guards, and `notify-triage-routine`'s folded `if: >-` guard; other YAML
+# shapes fail closed.
 # The shape-cross-check leg reads the shape-cross-check job's guard, its named
 # test step's shell and OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK env binding, and
 # executes the extracted script against hermetic opam/dune/test stubs in scratch
@@ -75,19 +79,21 @@ def gh_format(template, *args):
 
 
 def expression(value, event, windows=False, compiler='', *, expected_sha='', sha='',
-               job_status='success', runner_os='', suite='', census_baseline='',
-               run_legs_outcome='', upload_artifact_url=''):
+               per_pr_only=False, ref='', job_status='success', runner_os='', suite='',
+               census_baseline='', run_legs_outcome='', upload_artifact_url=''):
     # This is the workflow's small expression vocabulary, not a second matrix.
     # Parse and whitelist the translated AST so a new operator fails loudly.
     value = value.removeprefix('${{').removesuffix('}}').strip()
     tokens = re.findall(
-        r"'(?:[^']*)'|github\.(?:event_name|sha)|inputs\.[a-z_]+"
+        r"'(?:[^']*)'|github\.(?:event_name|sha|ref)|inputs\.[a-z_]+"
         r"|runner\.os|matrix\.suite|steps\.census-baseline\.outcome"
         r"|steps\.run-legs\.outcome|steps\.upload-logs\.outputs\.artifact-url"
         r"|cancelled\(\)|failure\(\)|fromJSON|format|&&|\|\||!=|==|!|[(),]|\s+", value)
     assert ''.join(tokens) == value, value
     mapping = {'github.event_name': 'event', 'inputs.windows_only': 'windows',
-               'inputs.ocaml_compiler': 'compiler', 'inputs.expected_sha': 'expected_sha', 'github.sha': 'sha',
+               'inputs.per_pr_only': 'per_pr_only',
+               'inputs.ocaml_compiler': 'compiler', 'inputs.expected_sha': 'expected_sha',
+               'github.sha': 'sha', 'github.ref': 'ref',
                'runner.os': 'runner_os', 'matrix.suite': 'suite',
                'steps.census-baseline.outcome': 'census_baseline',
                'steps.run-legs.outcome': 'run_legs_outcome',
@@ -106,7 +112,8 @@ def expression(value, event, windows=False, compiler='', *, expected_sha='', sha
     if job_status != 'success' and not any(fn in tokens for fn in ('cancelled()', 'failure()')):
         return False
     return eval(compile(tree, '<workflow expression>', 'eval'), {'__builtins__': {}},
-                dict(event=event, windows=windows, compiler=compiler, expected_sha=expected_sha, sha=sha,
+                dict(event=event, windows=windows, per_pr_only=per_pr_only, compiler=compiler,
+                     expected_sha=expected_sha, sha=sha, ref=ref,
                      runner_os=runner_os, suite=suite, census_baseline=census_baseline,
                      run_legs_outcome=run_legs_outcome, upload_artifact_url=upload_artifact_url,
                      cancelled=job_status == 'cancelled', failure=job_status == 'failure',
@@ -181,14 +188,15 @@ def shard_balance_guard(guard):
     assert guard == expected, 'shard balance needs both jobs of the first scheduled attempt'
 
 
-def matrix(text, event, windows=False, compiler=''):
+def matrix(text, event, windows=False, compiler='', per_pr_only=False):
     jobs = raw_jobs(text, event, windows, compiler)
     # The build matrix carries a guard of its own: off the per-PR path, where
-    # ship-pr's local merge build is the gate. Where the guard does not select
-    # it, no job of the matrix runs, whatever its expressions name.
+    # ship-pr's local merge build is the gate, and off a plain per_pr_only
+    # dispatch. Where the guard does not select it, no job of the matrix runs,
+    # whatever its expressions name.
     build = re.search(r'^  run:\n    if: (.*)$', text, re.M)
     assert build, 'the build matrix has no guard, so it runs per PR'
-    if not expression(build[1], event, windows, compiler):
+    if not expression(build[1], event, windows, compiler, per_pr_only=per_pr_only):
         jobs = []
     # Every job but the matrix itself and the triage notifier (which runs
     # after all of them) is a side job the Windows fallback must skip: read
@@ -204,15 +212,17 @@ def matrix(text, event, windows=False, compiler=''):
             continue
         # A guard opening with the schedule names a SCHEDULED side job, too
         # costly per PR (gh-ocannl-1367): it must select exactly where the
-        # ordinary side jobs do AND the event is the schedule or a dispatch.
+        # ordinary side jobs do AND the event is the schedule or a non-per-PR
+        # dispatch.
         if guard[1].startswith(SCHEDULED_GUARD):
-            scheduled[job] = bool(expression(guard[1], event, windows, compiler))
+            scheduled[job] = bool(expression(guard[1], event, windows, compiler, per_pr_only=per_pr_only))
         else:
-            selected[job] = bool(expression(guard[1], event, windows, compiler))
+            selected[job] = bool(expression(guard[1], event, windows, compiler, per_pr_only=per_pr_only))
     assert selected, 'no ordinary side jobs found'
     assert len(set(selected.values())) == 1, 'side jobs select differently: %s' % selected
     ordinary = next(iter(selected.values()))
-    want = ordinary and event in ('schedule', 'workflow_dispatch')
+    want = ordinary and event in ('schedule', 'workflow_dispatch') and not (
+        event == 'workflow_dispatch' and per_pr_only)
     assert all(value == want for value in scheduled.values()), \
         'scheduled side jobs select differently from the ordinary ones on %s: %s, ordinary %s' % (
             event, scheduled, ordinary)
@@ -302,10 +312,31 @@ def suite_step(text):
                      shard, re.M), 'sharded step does not pass its suite to ci-shard.sh'
 
 
+def dispatch_inputs_section(text):
+    trigger = text.split('\non:\n', 1)[1].split('\nconcurrency:', 1)[0]
+    match = re.search(r'^  workflow_dispatch:\n    inputs:\n((?:      .*\n| *\n)*)', trigger, re.M)
+    assert match, 'workflow_dispatch.inputs missing'
+    return match[1]
+
+
+def boolean_input(text, name):
+    # A boolean dispatch input block in ci.yml: only the written shape is accepted.
+    block = re.search(r'^      ' + re.escape(name) + r':\n((?:        .*\n)+)',
+                      dispatch_inputs_section(text), re.M)
+    assert block, name + ' dispatch input missing'
+    body = block[1]
+    assert re.search(r'^        type: boolean$', body, re.M), name + ' must be a boolean'
+    defaults = re.findall(r'^        default: (.+)$', body, re.M)
+    assert len(defaults) == 1, name + ' default unreadable'
+    assert defaults[0] == 'false', name + ' must be opt-in'
+    return block[0]
+
+
 def compiler_input(text):
     # The dispatch schema's `ocaml_compiler` choice, read from ci.yml: its
     # options and its default. Only the shape written there is accepted.
-    block = re.search(r'^      ocaml_compiler:\n((?:        .*\n)+)', text, re.M)
+    block = re.search(r'^      ocaml_compiler:\n((?:        .*\n)+)',
+                      dispatch_inputs_section(text), re.M)
     assert block, 'ocaml_compiler dispatch input missing'
     body = block[1]
     assert re.search(r'^        type: choice$', body, re.M), 'ocaml_compiler must be a choice'
@@ -317,22 +348,37 @@ def compiler_input(text):
     return options, default[0]
 
 
-# Which jobs a pull request runs is a decision, so it is a list: the Dune
-# floor and a torch install are what a developer box does not have. Every
-# other job reads on the schedule what ship-pr's merge build read at the merge.
-def per_pr_jobs(text):
+def notify_guard(text):
+    return field(job_block(text, 'notify-triage-routine'), 'if')
+
+
+def selected_job_ids(text, event, windows=False, compiler='', *, per_pr_only=False,
+                     expected_sha='', sha='', ref='refs/heads/master', job_status='success'):
     selected = []
     for job in job_keys(text):
         if job == 'notify-triage-routine':
+            if expression(notify_guard(text), event, windows, compiler, per_pr_only=per_pr_only,
+                          expected_sha=expected_sha, sha=sha, ref=ref, job_status=job_status):
+                selected.append(job)
             continue
         guard = re.search(r'^  ' + re.escape(job) + r':\n    if: (.*)$', text, re.M)
         assert guard, job + ' selection missing'
         if job == 'shard-balance':
             shard_balance_guard(guard[1])
+            if event == 'schedule' and job_status != 'cancelled':
+                selected.append(job)
             continue
-        if expression(guard[1], 'pull_request'):
+        if expression(guard[1], event, windows, compiler, per_pr_only=per_pr_only,
+                      expected_sha=expected_sha, sha=sha, ref=ref, job_status=job_status):
             selected.append(job)
     return sorted(selected)
+
+
+# Which jobs a pull request runs is a decision, so it is a list: the Dune
+# floor and a torch install are what a developer box does not have. Every
+# other job reads on the schedule what ship-pr's merge build read at the merge.
+def per_pr_jobs(text):
+    return selected_job_ids(text, 'pull_request')
 
 
 PER_PR = ['promotion-floor', 'torch-runner']
@@ -341,26 +387,61 @@ PER_PR = ['promotion-floor', 'torch-runner']
 def controls(text, extra=()):
     documentation_triggers(text)
     # EXTRA: a job a control adds on purpose, carrying the per-PR guard.
-    assert per_pr_jobs(text) == sorted(PER_PR + list(extra)), 'a pull request runs %s' % per_pr_jobs(text)
+    pr_jobs = per_pr_jobs(text)
+    assert pr_jobs == sorted(PER_PR + list(extra)), 'a pull request runs %s' % pr_jobs
     # Opt-in stays false in the actual dispatch schema, not just this evaluator.
-    option = text.split('      windows_only:\n', 1)[1].split('      expected_sha:', 1)[0]
-    assert 'default: false' in option, 'fallback must be opt-in'
+    boolean_input(text, 'windows_only')
+    boolean_input(text, 'per_pr_only')
     compilers, ordinary = compiler_input(text)
-    # Inputs are empty on every other event; no value of either may narrow them.
-    for option in (False, True):
-        for compiler in [''] + compilers:
-            assert matrix(text, 'pull_request', option, compiler) == ([], True), \
-                'pull_request: no build matrix, and the ordinary side jobs'
-            assert matrix(text, 'schedule', option, compiler) == (full, True), 'scheduled full coverage'
-    assert matrix(text, 'workflow_dispatch', False, ordinary) == (normal, True), 'ordinary manual run'
+    # Inputs are empty on every other event; no value of any input may narrow them.
+    for windows_opt in (False, True):
+        for per_pr_opt in (False, True):
+            for compiler in [''] + compilers:
+                assert matrix(text, 'pull_request', windows_opt, compiler, per_pr_opt) == ([], True), \
+                    'pull_request: no build matrix, and the ordinary side jobs'
+                assert matrix(text, 'schedule', windows_opt, compiler, per_pr_opt) == (full, True), \
+                    'scheduled full coverage'
+    assert matrix(text, 'workflow_dispatch', False, ordinary, False) == (normal, True), 'ordinary manual run'
+    assert matrix(text, 'workflow_dispatch', False, ordinary, True) == ([], True), 'per_pr_only dispatch'
+    # Derive the expected per_pr_only job set from the pull_request guards above.
+    for expected_sha in ('', 'a' * 40, 'b' * 40):
+        assert selected_job_ids(text, 'workflow_dispatch', False, ordinary,
+                                per_pr_only=True, expected_sha=expected_sha, sha='a' * 40) == pr_jobs, \
+            'per_pr_only dispatch must run the same job set as pull_request'
+        assert selected_job_ids(text, 'workflow_dispatch', False, ordinary,
+                                per_pr_only=True, expected_sha=expected_sha, sha='a' * 40,
+                                ref='refs/heads/master', job_status='failure') == [], \
+            'per_pr_only dispatch must keep triage notification off on failure'
+    triage = notify_guard(text)
+    assert expression(triage, 'schedule', ref='refs/heads/master', job_status='failure'), \
+        'triage must fire on scheduled master failure'
+    assert expression(triage, 'workflow_dispatch', compiler=ordinary,
+                      ref='refs/heads/master', job_status='failure'), \
+        'triage must fire on unpinned ordinary master dispatch failure'
+    assert not expression(triage, 'pull_request', ref='refs/heads/master', job_status='failure'), \
+        'triage must not fire on pull_request'
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary, expected_sha='a' * 40,
+                          ref='refs/heads/master', job_status='failure'), \
+        'triage must not fire on pinned expected_sha dispatch'
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary, per_pr_only=True,
+                          ref='refs/heads/master', job_status='failure'), \
+        'triage must not fire on per_pr_only dispatch'
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary,
+                          ref='refs/heads/topic', job_status='failure'), \
+        'triage must not fire off master'
+    assert not expression(triage, 'schedule', ref='refs/heads/master', job_status='success'), \
+        'triage must not fire on success'
+    assert not expression(triage, 'schedule', ref='refs/heads/master', job_status='cancelled'), \
+        'triage must not fire on cancellation'
     # The input's default IS the compiler of the ordinary matrix, read from it.
     assert {job[1] for job in normal} == {ordinary}, 'default compiler is not the ordinary matrix'
-    for compiler in compilers:
-        assert matrix(text, 'workflow_dispatch', True, compiler) == (windows, False), \
-            'explicit Windows fallback'
-        if compiler != ordinary:
-            assert matrix(text, 'workflow_dispatch', False, compiler) == \
-                ([('ubuntu-latest', compiler, 'main')], False), 'compiler dispatch ' + compiler
+    for per_pr_opt in (False, True):
+        for compiler in compilers:
+            assert matrix(text, 'workflow_dispatch', True, compiler, per_pr_opt) == (windows, False), \
+                'explicit Windows fallback'
+            if compiler != ordinary:
+                assert matrix(text, 'workflow_dispatch', False, compiler, per_pr_opt) == \
+                    ([('ubuntu-latest', compiler, 'main')], False), 'compiler dispatch ' + compiler
     # Every compiler the schedule alone builds can be dispatched, and its
     # dispatch runs exactly the scheduled job (gh-ocannl-1267).
     floors = sorted({job[1] for job in full} - {ordinary})
@@ -592,6 +673,9 @@ if leg == 'matrix':
         'an ordinary dispatch pinned to its own revision skips the affected reader audit'
     assert not expression(audit_guard, 'workflow_dispatch', compiler=ordinary, expected_sha=ancestor, sha=head), \
         'a dispatch of an older checkout runs the affected reader audit'
+    assert not expression(audit_guard, 'workflow_dispatch', compiler=ordinary, per_pr_only=True,
+                          expected_sha=head, sha=head), \
+        'a per_pr_only dispatch runs the affected reader audit'
     axis, shards = harness_shards(source)
     rejects_order(harness_shards, source.replace('shard: ' + axis, 'shard: ' + json.dumps(shards[:-1]), 1),
                   'a missing harness shard', 'harness shards must cover')
@@ -604,13 +688,14 @@ if leg == 'matrix':
                   'a checker step with continue-on-error', 'must not set continue-on-error')
 
     print('PASS per PR ci.yml runs the Dune-floor promotion harnesses and the CPU-torch tests, and nothing else')
+    print('PASS per_pr_only dispatch runs the same job set as pull_request, turning off run, scheduled jobs, shard-balance and triage')
     print('PASS ci.yml runs per PR, unfiltered, and has no push trigger')
     print('PASS normal, scheduled and explicit Windows fallback matrix selections')
     print('PASS every ocaml_compiler option: the default is the ordinary matrix, another is one ubuntu job')
     print('PASS every scheduled-only compiler dispatches as exactly its scheduled job')
     print('PASS side jobs are read from ci.yml: a new guarded job joins the selection')
-    print('PASS a scheduled side job runs on the schedule and an ordinary dispatch, never per PR or in the fallback')
-    print('PASS the affected reader audit runs when dispatch pins its own head and skips an ancestor checkout')
+    print('PASS a scheduled side job runs on the schedule and an ordinary dispatch, never per PR, in per_pr_only, or in the fallback')
+    print('PASS the affected reader audit runs when dispatch pins its own head and skips an ancestor checkout or per_pr_only')
     print('PASS ubuntu main and train shards are exactly 1/N..N/N, over the aliases ci-shard.sh shards')
     print('PASS an ordinary dispatch runs one macOS job, main; the schedule adds its train job')
     print('PASS every build step piping into tee has pipefail; the PowerShell one exits with dune\'s status')
@@ -624,12 +709,40 @@ if leg == 'matrix':
     # Other scheduled jobs may share this guard. Each named replacement below
     # must change the source before it can count as a rejected mutant.
     scheduled_text = scheduled_guard.strip().removeprefix('if: ')
-    build_guard = "  run:\n    if: github.event_name != 'pull_request'\n"
+    build_guard = ("  run:\n    if: github.event_name != 'pull_request'"
+                   " && !(github.event_name == 'workflow_dispatch' && inputs.per_pr_only"
+                   " && !inputs.windows_only && inputs.ocaml_compiler == '5.5.x')\n")
     assert source.count(build_guard) == 1, 'build matrix guard moved; update the mutants below'
+    windows_block = boolean_input(source, 'windows_only')
+    per_pr_block = boolean_input(source, 'per_pr_only')
     compiler_axis = "&& format('[\"{0}\"]', inputs.ocaml_compiler)"
     assert compiler_axis in source, 'compiler axis text moved; update the mutants below'
+    scheduled_mutants = []
+    for job in job_keys(source):
+        if job in ('run', 'shard-balance', 'notify-triage-routine'):
+            continue
+        guard_match = re.search(r'^  ' + re.escape(job) + r':\n    if: (.*)$', source, re.M)
+        assert guard_match, job
+        if guard_match[1].startswith(SCHEDULED_GUARD):
+            old_line = guard_match[0]
+            new_line = old_line.replace(' && !inputs.per_pr_only', '', 1)
+            assert new_line != old_line, job + ' lacks !inputs.per_pr_only'
+            scheduled_mutants.append((job + ' left on in per_pr_only dispatch', source.replace(old_line, new_line, 1)))
+    assert scheduled_mutants, 'no scheduled side jobs found for per_pr_only mutants'
+    per_pr_drop_mutants = []
+    for job in per_pr_jobs(source):
+        guard_match = re.search(r'^  ' + re.escape(job) + r':\n    if: (.*)$', source, re.M)
+        assert guard_match, job
+        old_line = guard_match[0]
+        new_line = old_line + ' && !inputs.per_pr_only'
+        per_pr_drop_mutants.append((job + ' skipped in per_pr_only dispatch', source.replace(old_line, new_line, 1)))
     for label, mutant in (
-        ('fallback enabled by default', source.replace('default: false', 'default: true')),
+        ('fallback enabled by default',
+         source.replace(windows_block, windows_block.replace('default: false', 'default: true', 1), 1)),
+        ('per_pr_only enabled by default',
+         source.replace(per_pr_block, per_pr_block.replace('default: false', 'default: true', 1), 1)),
+        ('per_pr_only input as free text',
+         source.replace(per_pr_block, per_pr_block.replace('type: boolean', 'type: string', 1), 1)),
         ('full matrix back on master push', source.replace('\non:\n', '\non:\n  push:\n    branches:\n      - master\n', 1)),
         ('PR skips documentation inputs', source.replace('  pull_request:\n', '  pull_request:\n    paths-ignore:\n      - "docs/**"\n', 1)),
         ('quoted PR documentation filter', source.replace('  pull_request:\n', '  pull_request:\n    "paths-ignore": ["docs/**"]\n', 1)),
@@ -637,12 +750,23 @@ if leg == 'matrix':
         ('automatic Windows jobs', source.replace("github.event_name == 'schedule'", "github.event_name != 'workflow_dispatch'")),
         ('schedule loses coverage', source.replace("github.event_name == 'schedule'", "github.event_name == 'never'")),
         ('schedule narrowed by dispatch input', source.replace("github.event_name == 'workflow_dispatch' && inputs.windows_only", 'inputs.windows_only')),
+        ('schedule narrowed by per_pr_only input', source.replace("github.event_name == 'workflow_dispatch' && inputs.per_pr_only", 'inputs.per_pr_only')),
         ('schedule narrowed by compiler input', source.replace("github.event_name == 'workflow_dispatch' && inputs.ocaml_compiler", 'inputs.ocaml_compiler')),
         ('the build matrix back on pull requests', source.replace(build_guard, '  run:\n', 1)),
         ('the build matrix on pull requests through a guard that selects them',
          source.replace(build_guard, "  run:\n    if: github.event_name != 'never'\n", 1)),
         ('the build matrix off the schedule',
          source.replace(build_guard, "  run:\n    if: github.event_name == 'workflow_dispatch'\n", 1)),
+        ('the build matrix left on in per_pr_only dispatch',
+         source.replace(build_guard, "  run:\n    if: github.event_name != 'pull_request'\n", 1)),
+        ('per_pr_only combined with windows_only skips the refusing build matrix',
+         source.replace(build_guard, build_guard.replace(' && !inputs.windows_only', '', 1), 1)),
+        ('per_pr_only combined with compiler dispatch skips the refusing build matrix',
+         source.replace(build_guard, build_guard.replace(" && inputs.ocaml_compiler == '5.5.x'", '', 1), 1)),
+        ('triage notification left on in per_pr_only dispatch',
+         source.replace('(inputs.expected_sha || inputs.per_pr_only)', 'inputs.expected_sha', 1)),
+        ('triage notification left on in pinned expected_sha dispatch',
+         source.replace('(inputs.expected_sha || inputs.per_pr_only)', 'inputs.per_pr_only', 1)),
         ('formatting in the Windows fallback', source.replace("  fmt:\n    if: " + scheduled_text, "  fmt:\n    if: github.event_name != 'never'")),
         ('harnesses in the Windows fallback', source.replace("  harnesses:\n    if: " + scheduled_text, "  harnesses:\n    if: github.event_name != 'never'")),
         ('real-dune shell harnesses in the Windows fallback', source.replace("  harness-real-dune:\n    if: " + scheduled_text, "  harness-real-dune:\n    if: github.event_name != 'never'")),
@@ -659,10 +783,14 @@ if leg == 'matrix':
         ('a new side job without the Windows-fallback guard', extra_job('new-side-job')),
         ('a scheduled side job in the Windows fallback',
          extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'\n")),
+        ('a scheduled side job in per_pr_only dispatch',
+         extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && inputs.ocaml_compiler == '5.5.x'\n")),
         ('a scheduled side job per PR',
          extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name != 'never'\n")),
         ('a scheduled side job off the schedule',
          extra_job('new-scheduled-job', "    if: github.event_name == 'schedule' || github.event_name == 'never'\n")),
+        *scheduled_mutants,
+        *per_pr_drop_mutants,
         ('ordinary-dispatch shard dropped', source[:source.rindex(second)] + source[source.rindex(second) + len(second):]),
         ('scheduled shard dropped', source.replace(second, '', 1)),
         ('shard renumbered', source.replace('"shard": "2/2"', '"shard": "2/3"', 1)),
@@ -1393,6 +1521,13 @@ elif leg == 'dispatch-guard':
     # is the intended commit behind the dispatched head?
     step = workflow_step(source, 'Verify dispatch commit')
     assert "if: github.event_name == 'workflow_dispatch'" in step
+    for binding in (
+        '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n',
+        '        WINDOWS_ONLY: ${{ inputs.windows_only }}\n',
+        '        PER_PR_ONLY: ${{ inputs.per_pr_only }}\n',
+        '        OCAML_COMPILER: ${{ inputs.ocaml_compiler }}\n',
+    ):
+        assert binding in step, 'Verify dispatch commit missing env binding: ' + binding.strip()
     script = workflow_script(step)
     sha, other = 'a' * 40, 'b' * 40
     master, branch = 'refs/heads/master', 'refs/heads/topic'
@@ -1435,11 +1570,12 @@ elif leg == 'dispatch-guard':
     # The guard's literal for the ordinary compiler is the schema's default.
     assert '[ "$OCAML_COMPILER" != %s ]' % ordinary in script, 'guard names another ordinary compiler'
 
-    def guard(code, expected, run, checkout, only=True, ref=master, relation='ahead', compiler=ordinary, output=False):
+    def guard(code, expected, run, checkout, only=True, ref=master, relation='ahead',
+              compiler=ordinary, per_pr_only=False, output=False):
         env = dict(os.environ, PATH=scratch + os.pathsep + os.environ['PATH'],
                    EXPECTED_SHA=expected, GITHUB_SHA=run, CHECKOUT_SHA=checkout,
-                   WINDOWS_ONLY=str(only).lower(), GITHUB_REF=ref,
-                   GITHUB_WORKFLOW_SHA=other, WORKFLOW_FIXTURE=str(workflow_fixture),
+                   WINDOWS_ONLY=str(only).lower(), PER_PR_ONLY=str(per_pr_only).lower(),
+                   GITHUB_REF=ref, GITHUB_WORKFLOW_SHA=other, WORKFLOW_FIXTURE=str(workflow_fixture),
                    GITHUB_REPOSITORY='owner/repo', RELATION=relation, OCAML_COMPILER=compiler)
         result = subprocess.run(['bash', '-eo', 'pipefail', '-c', code], env=env,
                                 capture_output=True, text=True, cwd=checkout_root)
@@ -1462,6 +1598,20 @@ elif leg == 'dispatch-guard':
     assert guard(script.replace(check, 'false'), '', sha, sha, False, ref=branch, compiler=floor) == 0
     assert guard(script.replace(check, 'false'), sha, sha, sha, True, ref=branch, compiler=floor) == 0
     print('PASS negative control exposes removed floor-dispatch refusals')
+    for label, only, comp in (
+        ('per_pr_only combined with the Windows fallback', True, ordinary),
+        ('per_pr_only combined with a non-default compiler', False, floor),
+        ('per_pr_only combined with both windows_only and a non-default compiler', True, floor),
+        ('per_pr_only reaching the build matrix directly', False, ordinary),
+    ):
+        result = guard(script, sha, sha, sha, only, ref=branch, compiler=comp, per_pr_only=True, output=True)
+        assert result.returncode == 1 and '::error::per_pr_only' in result.stdout, (label, result.returncode, result.stdout)
+        print('PASS rejects', label)
+    per_pr_check = '[ "$PER_PR_ONLY" = true ]'
+    assert per_pr_check in script, 'per_pr_only guard missing'
+    assert guard(script.replace(per_pr_check, 'false'), sha, sha, sha, True, ref=branch, compiler=ordinary, per_pr_only=True) == 0
+    assert guard(script.replace(per_pr_check, 'false'), sha, sha, sha, False, ref=branch, compiler=floor, per_pr_only=True) == 0
+    print('PASS negative control exposes removed per_pr_only combination refusals')
     for label, expected, run, checkout, ref, relation in (
         ('missing intended SHA', '', sha, sha, master, 'ahead'),
         ('malformed SHA', 'abc', sha, sha, master, 'ahead'),
@@ -1551,10 +1701,14 @@ elif leg == 'dispatch-guard':
     checkouts = re.findall(r'^    - uses: actions/checkout@v7\n(      with:\n        ref: \$\{\{ inputs\.expected_sha \}\}\n)?',
                            source, re.M)
     assert len(checkouts) >= 3 and all(checkouts), 'a job checks out the event commit, not the dispatched one'
-    notify = re.search(r'^  notify-triage-routine:\n(?:    .*\n)*?    if: >-\n((?:      .*\n)+)', source, re.M)
-    assert notify and "!(github.event_name == 'workflow_dispatch' && inputs.expected_sha)" in notify[1], \
+    triage = notify_guard(source)
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary, expected_sha=sha,
+                          ref=master, job_status='failure'), \
         'a pinned dispatch fires the triage routine'
-    print('PASS every job builds the dispatched commit, and a pinned dispatch fires no triage')
+    assert not expression(triage, 'workflow_dispatch', compiler=ordinary, per_pr_only=True,
+                          ref=master, job_status='failure'), \
+        'a per_pr_only dispatch fires the triage routine'
+    print('PASS every job builds the dispatched commit, and a pinned or per_pr_only dispatch fires no triage')
     # A job missing from the triage job's `needs` can go red on master without
     # firing it: `failure()` there reads only the jobs it waits for. Derive the
     # job list from the workflow rather than keep a second copy of it here.
@@ -1912,6 +2066,8 @@ elif leg == 'shape-cross-check':
             'shape-cross-check must not run on pull_request'
         assert not expression(guard, 'workflow_dispatch', windows=True, compiler=ordinary), \
             'shape-cross-check must not run in windows_only fallback'
+        assert not expression(guard, 'workflow_dispatch', per_pr_only=True, compiler=ordinary), \
+            'shape-cross-check must not run in per_pr_only dispatch'
         step = workflow_step(job, 'Run shape-touching tests under shape_substitution_cross_check')
         assert '      shell: bash\n' in step, \
             'shape-cross-check step needs shell: bash for pipefail'
@@ -1930,9 +2086,14 @@ elif leg == 'shape-cross-check':
              ' && (!inputs.expected_sha || inputs.expected_sha == github.sha)',
              '',
              'skip an ancestor expected_sha dispatch'),
+            ('runs on per_pr_only dispatch',
+             ' && !inputs.per_pr_only',
+             '',
+             'must not run in per_pr_only dispatch'),
     ):
-        assert old in (step_text if 'expected_sha' not in label else job_text), label
-        if 'expected_sha' not in label:
+        on_job = label.startswith('runs on ')
+        assert old in (job_text if on_job else step_text), label
+        if not on_job:
             mutant_step = step_text.replace(old, new, 1)
             mutant = source.replace(step_text, mutant_step, 1)
         else:
