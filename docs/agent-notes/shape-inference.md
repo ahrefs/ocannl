@@ -938,6 +938,21 @@ files.
   and inference of the remaining factor; `test/einsum/test_unify_row_stored_constraint` pins the
   late-divisor handoff too. A total still undecidable at closure is refused by
   `Shape.refuse_unsolved` with the axis and a sizing remedy.
+- `eliminate_row_constraint`'s Stage 3 singleton defaults (`site:55` for `glb = None`, `site:56`
+  for a matching `Some glb`, gh-ocannl-2949) preserve a matching trailing GLB dimension's basis
+  uniformly (`get_dim ~d ~basis ~site ()`) through a pass-level fixpoint-release tier in
+  `solve_inequalities`'s `finish_pass`. While the gate is closed (`Defer_no_glb_default`),
+  `site:55` sets the pass-local deferral flag and returns `Waiting_for_glb v` so each caller keeps
+  its own single worklist constraint (`Rows_constr` re-emitted before `other_eqs` on `flatten_now`,
+  `Terminal_row` kept, `Shape_row` kept even at Stage 7) rather than falling through to
+  `keep_constr ()` (which drops an unchanged `On_var` retry). Once ordinary worklist passes, top
+  claims, and held default sizes settle — and before `settle_window` — `finish_pass` re-runs one
+  pass with `~allow_no_glb_default:true` only when a default actually deferred, resetting back to
+  the closed gate on any resulting progress. On release, `site:55` joins rigid trailing evidence
+  from `pending_glb` and settled `held_caps` (`join_rigid` over `Dim`/`Sym` trailing dims of
+  `trailing_glb_dims`, handling gh-ocannl-2984's unequal-rank held caps while demoting conflicting
+  caps to top so ordinary comparison still refuses) and falls back to `default_basis` when none
+  matches `d`. Pinned under both `unify_row` retry orders in `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes

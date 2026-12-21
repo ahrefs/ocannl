@@ -1,0 +1,34 @@
+direct Stage3 closed beg_dims=[6_rgb] closes v2 to [6(rgb)]: true
+direct Stage3 closed dims=[6_rgb] closes v2 to [6(rgb)]: true
+direct Stage3 closed dims=[6_(bcast_if_1)] preserves inert bcast_if_1 basis: true
+Case 9d with beg_dims=[6_rgb] preserves [6(rgb)] (retry-first): true
+Case 9d with beg_dims=[6_rgb] preserves [6(rgb)] (retry-last): true
+Case 9d with beg_dims=[6_rgb] preserves [6(rgb)] (end-to-end Row_eq): true
+unequal-rank closed bounds ([x], [x; 6_rgb]) keep stored [x] and hold [x; 6_rgb]: true
+Counterexample (a) (long [x; 6_rgb] on v, short [x] on v2) -> [6(rgb)], x=6(rgb) (retry-first): true
+Counterexample (a) (long [x; 6_rgb] on v, short [x] on v2) -> [6(rgb)], x=6(rgb) (retry-last): true
+Counterexample (a) (long [x; 6_rgb] on v, short [x] on v2) -> [6(rgb)], x=6(rgb) (end-to-end Row_eq): true
+Counterexample (a) (short [x] on v, long [x; 6_rgb] on v2) -> [6(rgb)], x=6(rgb) (retry-first): true
+Counterexample (a) (short [x] on v, long [x; 6_rgb] on v2) -> [6(rgb)], x=6(rgb) (retry-last): true
+Counterexample (a) (short [x] on v, long [x; 6_rgb] on v2) -> [6(rgb)], x=6(rgb) (end-to-end Row_eq): true
+direct site:55 unresolved-leading GLB [x; 6_rgb] preserves [6(rgb)]: true
+equal-rank mixed bound ([x; 6_rgb] vs [x; y]) -> [6(rgb)], y=6(rgb) (retry-first): true
+equal-rank mixed bound ([x; 6_rgb] vs [x; y]) -> [6(rgb)], y=6(rgb) (retry-last): true
+Counterexample (b) same-pass x=6_rgb -> [6(rgb)] (retry-first): true
+Counterexample (b) same-pass x=6_rgb -> [6(rgb)] (retry-last): true
+Counterexample (b) end-to-end (Dim_ineq before Row_eq) -> [6(rgb)], x=6(rgb): true
+Counterexample (b) end-to-end (Row_eq before Dim_ineq) -> [6(rgb)], x=6(rgb): true
+Counterexample (c) factorable Affine + 6_rgb in closed beg_dims -> [6(rgb)] (retry-first): true
+Counterexample (c) factorable Affine + 6_rgb in closed beg_dims -> [6(rgb)] (retry-last): true
+Counterexample (c) factorable Affine + 6_rgb in closed beg_dims -> [6(rgb)] (end-to-end): true
+gh-ocannl-2180 two-consumer transfer ([x]>=v, [y]>=v2) terminates -> [6(default)] (retry-first): true
+gh-ocannl-2180 two-consumer transfer ([x]>=v, [y]>=v2) terminates -> [6(default)] (retry-last): true
+held Dim_size (Fallback_default) solves [x] to 6_rgb before site:55 releases: true
+bare standalone Rows_constr Total_elems 6 closes at Stage3 to [6(default)]: true
+bare stored Terminal_row Total_elems 6 closes at Stage3 to [6(default)]: true
+Stage3 Terminal_row with Total_elems 6 + queued [2; 3] GLB closes to [2; 3]: true
+Stage6a Shape_row with Total_elems 6 + queued [6_rgb] GLB closes to [6(rgb)]: true
+Stage7 bare Shape_row with Total_elems 6 closes to [6(default)]: true
+open beg_dims=[6_rgb] GLB leaves v open at Stage3: true
+open beg_dims=[x; 6_rgb] GLB does not copy leading rgb across open middle: true
+conflicting held named caps ([x; 6_rgb] and [y; 6_xyz]) still refuse: true
