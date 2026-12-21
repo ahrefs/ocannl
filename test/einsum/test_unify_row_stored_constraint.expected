@@ -83,3 +83,137 @@ Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv closes v2 to [6]: 
 Stage3 direct closed beg_dims-only GLB with Total_elems 12/dv solves dv = 2: true
 Stage3 open beg_dims-only GLB leaves v2 open: true
 Stage3 open beg_dims-only GLB still admits later u=[3], v2=[6; 1_bcast]: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: Stage2 conjunction leaves no pending: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: x solves y in the right direction: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: y solves x in the right direction: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: refuses inverted-ratio pair: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: refuses indivisible scaled counter: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: Stage3 free-counter wakeup leaves no pending: true
+gh2947_lhs_div_rhs 2x/1 vs 1y/1: Stage3 free-counter wakeup closes row: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: Stage2 conjunction leaves no pending: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: x solves y in the right direction: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: y solves x in the right direction: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: refuses inverted-ratio pair: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: refuses indivisible scaled counter: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: Stage3 free-counter wakeup leaves no pending: true
+gh2947_rhs_div_lhs 1y/1 vs 2x/1: Stage3 free-counter wakeup closes row: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: Stage2 conjunction leaves no pending: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: x solves y in the right direction: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: y solves x in the right direction: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: refuses inverted-ratio pair: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: refuses indivisible scaled counter: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: Stage3 free-counter wakeup leaves no pending: true
+gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4: Stage3 free-counter wakeup closes row: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: Stage2 conjunction leaves no pending: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: x solves y in the right direction: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: y solves x in the right direction: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: refuses inverted-ratio pair: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: refuses indivisible scaled counter: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: Stage3 free-counter wakeup leaves no pending: true
+gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2: Stage3 free-counter wakeup closes row: true
+gh2947_unify_row_ratio (v, v2): x=4 solves y=8 before retry: true
+gh2947_unify_row_ratio (v, v2): refuses x=4, y=2 before retry: true
+gh2947_unify_row_ratio (v2, v): x=4 solves y=8 before retry: true
+gh2947_unify_row_ratio (v2, v): refuses x=4, y=2 before retry: true
+gh2947_num_strided_ka num_first (false,true): solves w=1: true
+gh2947_num_strided_ka num_first (false,true): no pending at Stage2: true
+gh2947_num_strided_ka num_first (false,true): stores Num_elems 1 with expected keep_axis: true
+gh2947_num_strided_ka num_first (false,true): Stage7 Shape_row leaves no pending: true
+gh2947_num_strided_ka num_first (false,true): Stage7 Shape_row closes as expected: true
+gh2947_num_strided_ka sv_first (true,false): solves w=1: true
+gh2947_num_strided_ka sv_first (true,false): no pending at Stage2: true
+gh2947_num_strided_ka sv_first (true,false): stores Num_elems 1 with expected keep_axis: true
+gh2947_num_strided_ka sv_first (true,false): Stage7 Shape_row leaves no pending: true
+gh2947_num_strided_ka sv_first (true,false): Stage7 Shape_row closes as expected: true
+gh2947_num_strided_ka num_first (true,false): solves w=1: true
+gh2947_num_strided_ka num_first (true,false): no pending at Stage2: true
+gh2947_num_strided_ka num_first (true,false): stores Num_elems 1 with expected keep_axis: true
+gh2947_num_strided_ka num_first (true,false): Stage7 Shape_row leaves no pending: true
+gh2947_num_strided_ka num_first (true,false): Stage7 Shape_row closes as expected: true
+gh2947_num_strided_ka sv_first (false,true): solves w=1: true
+gh2947_num_strided_ka sv_first (false,true): no pending at Stage2: true
+gh2947_num_strided_ka sv_first (false,true): stores Num_elems 1 with expected keep_axis: true
+gh2947_num_strided_ka sv_first (false,true): Stage7 Shape_row leaves no pending: true
+gh2947_num_strided_ka sv_first (false,true): Stage7 Shape_row closes as expected: true
+gh2947_num_strided_ka_control num_first (true,true): solves w=1: true
+gh2947_num_strided_ka_control num_first (true,true): no pending at Stage2: true
+gh2947_num_strided_ka_control num_first (true,true): stores Num_elems 1 with expected keep_axis: true
+gh2947_num_strided_ka_control num_first (true,true): Stage7 Shape_row leaves no pending: true
+gh2947_num_strided_ka_control num_first (true,true): Stage7 Shape_row closes as expected: true
+gh2947_num_strided_ka_control sv_first (true,true): solves w=1: true
+gh2947_num_strided_ka_control sv_first (true,true): no pending at Stage2: true
+gh2947_num_strided_ka_control sv_first (true,true): stores Num_elems 1 with expected keep_axis: true
+gh2947_num_strided_ka_control sv_first (true,true): Stage7 Shape_row leaves no pending: true
+gh2947_num_strided_ka_control sv_first (true,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_same_var_ka (true,false): no pending at Stage2: true
+gh2947_sv_same_var_ka (true,false): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_same_var_ka (true,false): Stage7 Shape_row leaves no pending: true
+gh2947_sv_same_var_ka (true,false): Stage7 Shape_row closes as expected: true
+gh2947_sv_same_var_ka (false,true): no pending at Stage2: true
+gh2947_sv_same_var_ka (false,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_same_var_ka (false,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_same_var_ka (false,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_same_var_ka (true,true): no pending at Stage2: true
+gh2947_sv_same_var_ka (true,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_same_var_ka (true,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_same_var_ka (true,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_eq_ratio_ka (true,false): no pending at Stage2: true
+gh2947_sv_eq_ratio_ka (true,false): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_eq_ratio_ka (true,false): Stage7 Shape_row leaves no pending: true
+gh2947_sv_eq_ratio_ka (true,false): Stage7 Shape_row closes as expected: true
+gh2947_sv_eq_ratio_ka (false,true): no pending at Stage2: true
+gh2947_sv_eq_ratio_ka (false,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_eq_ratio_ka (false,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_eq_ratio_ka (false,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_eq_ratio_ka (true,true): no pending at Stage2: true
+gh2947_sv_eq_ratio_ka (true,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_eq_ratio_ka (true,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_eq_ratio_ka (true,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_lhs_div_rhs_ka (true,false): no pending at Stage2: true
+gh2947_sv_lhs_div_rhs_ka (true,false): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_lhs_div_rhs_ka (true,false): Stage7 Shape_row leaves no pending: true
+gh2947_sv_lhs_div_rhs_ka (true,false): Stage7 Shape_row closes as expected: true
+gh2947_sv_lhs_div_rhs_ka (false,true): no pending at Stage2: true
+gh2947_sv_lhs_div_rhs_ka (false,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_lhs_div_rhs_ka (false,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_lhs_div_rhs_ka (false,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_lhs_div_rhs_ka (true,true): no pending at Stage2: true
+gh2947_sv_lhs_div_rhs_ka (true,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_lhs_div_rhs_ka (true,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_lhs_div_rhs_ka (true,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_rhs_div_lhs_ka (true,false): no pending at Stage2: true
+gh2947_sv_rhs_div_lhs_ka (true,false): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_rhs_div_lhs_ka (true,false): Stage7 Shape_row leaves no pending: true
+gh2947_sv_rhs_div_lhs_ka (true,false): Stage7 Shape_row closes as expected: true
+gh2947_sv_rhs_div_lhs_ka (false,true): no pending at Stage2: true
+gh2947_sv_rhs_div_lhs_ka (false,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_rhs_div_lhs_ka (false,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_rhs_div_lhs_ka (false,true): Stage7 Shape_row closes as expected: true
+gh2947_sv_rhs_div_lhs_ka (true,true): no pending at Stage2: true
+gh2947_sv_rhs_div_lhs_ka (true,true): stored keep_axis matches ka1 && ka2: true
+gh2947_sv_rhs_div_lhs_ka (true,true): Stage7 Shape_row leaves no pending: true
+gh2947_sv_rhs_div_lhs_ka (true,true): Stage7 Shape_row closes as expected: true
+gh2947_keep_axis_only_glb (true,false): no pending at Stage2: true
+gh2947_keep_axis_only_glb (true,false): stores keep_axis=false: true
+gh2947_keep_axis_only_glb (true,false): keeps v open at Stage2: true
+gh2947_keep_axis_only_glb (true,false): later v=[4] leaves no pending: true
+gh2947_keep_axis_only_glb (true,false): later v=[4] solves w=2: true
+gh2947_keep_axis_only_glb (false,true): no pending at Stage2: true
+gh2947_keep_axis_only_glb (false,true): stores keep_axis=false: true
+gh2947_keep_axis_only_glb (false,true): keeps v open at Stage2: true
+gh2947_keep_axis_only_glb (false,true): later v=[4] leaves no pending: true
+gh2947_keep_axis_only_glb (false,true): later v=[4] solves w=2: true
+gh2947_glb_beg_dims_mixed: leaves v open at Stage2: true
+gh2947_glb_beg_dims_mixed: keeps whole-row constraint pending: true
+gh2947_glb_beg_dims_mixed: replay v=[4] leaves no pending: true
+gh2947_glb_beg_dims_mixed: replay v=[4] solves w=2: true
+gh2947_glb_beg_dims_only: leaves v open at Stage2: true
+gh2947_glb_beg_dims_only: keeps whole-row constraint pending: true
+gh2947_glb_beg_dims_var: leaves v open at Stage2: true
+gh2947_glb_beg_dims_var: keeps whole-row constraint pending: true
+gh2947_glb_beg_dims_pos_mixed: closes v to [1; 4] at Stage2: true
+gh2947_glb_beg_dims_pos_mixed: solves w=2: true
+gh2947_glb_beg_dims_pos_mixed: leaves no pending: true
+gh2947_glb_beg_dims_pos_only: closes v to [4] at Stage2: true
+gh2947_glb_beg_dims_pos_only: solves w=2: true
+gh2947_glb_beg_dims_pos_only: leaves no pending: true

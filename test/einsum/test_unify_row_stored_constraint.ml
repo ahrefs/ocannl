@@ -31,7 +31,12 @@ open Verdict.Claims
    conjunction (unit, non-unit, named-basis, single-call [unify_row] before retry), incremental
    composite divisor flank handoff ([Concat], unpadded [Affine], repeated divisor, closing-stage
    survival and [Shape.refuse_unsolved]), and [eliminate_row_constraint] against closed vs. open
-   [beg_dims]-only GLBs (both zero-divisor and one-divisor arms). *)
+   [beg_dims]-only GLBs (both zero-divisor and one-divisor arms). 11. [Strided_var] conjunction and
+   shortcut regressions (gh-ocannl-2947): non-unit multiplier direction in both divisibility arms
+   (single-call [unify_row], direct [Stage2] conjunction, denominator-bearing cross-products, and
+   incremental free-counter wakeup), [keep_axis] order-independence across exact
+   [Num_elems]/[Strided_var] and all [Strided_var]/[Strided_var] arms, and [apply_row_constraint]'s
+   [Broadcastable] GLB shortcut accounting for [glb.beg_dims]. *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -511,7 +516,7 @@ let () =
 
   (* 10. Retry-independent direct/incremental regressions (gh-ocannl-2930). *)
   (* 10a. Equal-ratio Strided_var conjunction emits Dim_eq (Var v1, Var v2) directly. *)
-  let strided_tie ~coeff ~denom var : Row.row_constraint =
+  let strided_tie ?(keep_axis = false) ~coeff ~denom var : Row.row_constraint =
     Total_elems
       {
         numerator =
@@ -524,7 +529,7 @@ let () =
               round_up = false;
             };
         divided_by = [];
-        keep_axis = false;
+        keep_axis;
       }
   in
   (let v = Row.get_row_var ()
@@ -1131,4 +1136,370 @@ let () =
     | _ -> false
     | exception Row.Shape_error _ -> false
   in
-  p "Stage3 open beg_dims-only GLB still admits later u=[3], v2=[6; 1_bcast]" solved_after_u
+  p "Stage3 open beg_dims-only GLB still admits later u=[3], v2=[6; 1_bcast]" solved_after_u;
+
+  (* 11. Strided_var conjunction & Broadcastable GLB beg_dims regressions (gh-ocannl-2947). *)
+  (* 11a. Non-unit ratio Strided_var/Strided_var multiplier direction and free-counter retention. *)
+  let check_ratio_direct label ~stored_first_is_x ~cx ~dx ~cy ~dy ~x_val ~expect_y ~bad_y ~indiv_y
+      ~expect_row =
+    let rv = Row.get_row_var () and x = Row.get_var () and y = Row.get_var () in
+    let c_x = strided_tie ~coeff:cx ~denom:dx x and c_y = strided_tie ~coeff:cy ~denom:dy y in
+    let c_stored, c_incoming = if stored_first_is_x then (c_x, c_y) else (c_y, c_x) in
+    let _, env1 =
+      Row.solve_inequalities ~stage:Stage1
+        [ Row.Rows_constr { r = One_row (open_row rv); constr = c_stored; origin } ]
+        Row.empty_env
+    in
+    let cs2 = [ Row.Rows_constr { r = One_row (open_row rv); constr = c_incoming; origin } ] in
+    let pending, env2 = Row.solve_inequalities ~stage:Stage2 cs2 env1 in
+    p_empty (label ^ ": Stage2 conjunction leaves no pending") ~over:cs2 pending;
+    let fwd_ok =
+      match
+        Row.solve_inequalities ~stage:Stage2
+          [ Row.Dim_eq { d1 = Row.Var x; d2 = dim_default x_val; origin } ]
+          env2
+      with
+      | _, env_fwd -> Option.equal Int.equal (Row.get_dim_val env_fwd y) (Some expect_y)
+      | exception Row.Shape_error _ -> false
+    in
+    p (label ^ ": x solves y in the right direction") fwd_ok;
+    let rev_ok =
+      match
+        Row.solve_inequalities ~stage:Stage2
+          [ Row.Dim_eq { d1 = Row.Var y; d2 = dim_default expect_y; origin } ]
+          env2
+      with
+      | _, env_rev -> Option.equal Int.equal (Row.get_dim_val env_rev x) (Some x_val)
+      | exception Row.Shape_error _ -> false
+    in
+    p (label ^ ": y solves x in the right direction") rev_ok;
+    let bad_refused =
+      match
+        Row.solve_inequalities ~stage:Stage2
+          [
+            Row.Dim_eq { d1 = Row.Var x; d2 = dim_default x_val; origin };
+            Row.Dim_eq { d1 = Row.Var y; d2 = dim_default bad_y; origin };
+          ]
+          env2
+      with
+      | exception Row.Shape_error _ -> true
+      | _ -> false
+    in
+    p (label ^ ": refuses inverted-ratio pair") bad_refused;
+    let indiv_refused =
+      match
+        Row.solve_inequalities ~stage:Stage2
+          [ Row.Dim_eq { d1 = Row.Var y; d2 = dim_default indiv_y; origin } ]
+          env2
+      with
+      | exception Row.Shape_error _ -> true
+      | _ -> false
+    in
+    p (label ^ ": refuses indivisible scaled counter") indiv_refused;
+    (* Sizing the free counter [x] alone at Stage3 must wake up [rv] via
+       [s_dim_one_in_bounds_constr] and close [rv] without a separate [Shape_row]: retaining the
+       [Affine]-bound [y] misses the revisit. *)
+    let cs3 = [ Row.Dim_eq { d1 = Row.Var x; d2 = dim_default x_val; origin } ] in
+    let leftover3, row3_ok =
+      match Row.solve_inequalities ~stage:Stage3 cs3 env2 with
+      | leftover3, env3 -> (leftover3, String.equal (row_dims_str env3 rv) expect_row)
+      | exception Row.Shape_error _ -> (cs3, false)
+    in
+    p_empty (label ^ ": Stage3 free-counter wakeup leaves no pending") ~over:cs3 leftover3;
+    p (label ^ ": Stage3 free-counter wakeup closes row") row3_ok
+  in
+  (* Incoming 2*x/1 vs stored 1*y/1: lhs = 2, rhs = 1 -> lhs % rhs = 0 (y = 2*x). *)
+  check_ratio_direct "gh2947_lhs_div_rhs 2x/1 vs 1y/1" ~stored_first_is_x:false ~cx:2 ~dx:1 ~cy:1
+    ~dy:1 ~x_val:4 ~expect_y:8 ~bad_y:2 ~indiv_y:5 ~expect_row:"[8(default)]";
+  (* Incoming 1*y/1 vs stored 2*x/1: lhs = 1, rhs = 2 -> rhs % lhs = 0 (y = 2*x). *)
+  check_ratio_direct "gh2947_rhs_div_lhs 1y/1 vs 2x/1" ~stored_first_is_x:true ~cx:2 ~dx:1 ~cy:1
+    ~dy:1 ~x_val:4 ~expect_y:8 ~bad_y:2 ~indiv_y:5 ~expect_row:"[8(default)]";
+  (* Denominator-bearing cross-products: 3*x/2 = 3*y/4 -> lhs=12, rhs=6 (y = 2*x) in both orders. *)
+  check_ratio_direct "gh2947_lhs_div_rhs_denom 3x/2 vs 3y/4" ~stored_first_is_x:false ~cx:3 ~dx:2
+    ~cy:3 ~dy:4 ~x_val:4 ~expect_y:8 ~bad_y:2 ~indiv_y:5 ~expect_row:"[6(default)]";
+  check_ratio_direct "gh2947_rhs_div_lhs_denom 3y/4 vs 3x/2" ~stored_first_is_x:true ~cx:3 ~dx:2
+    ~cy:3 ~dy:4 ~x_val:4 ~expect_y:8 ~bad_y:2 ~indiv_y:5 ~expect_row:"[6(default)]";
+
+  (* Single-call Row.unify_row ~stage:Stage2 before retry in both orientations (matching 10a). *)
+  List.iter
+    [ ("(v, v2)", false); ("(v2, v)", true) ]
+    ~f:(fun (orient, swap) ->
+      let v = Row.get_row_var ()
+      and v2 = Row.get_row_var ()
+      and x = Row.get_var ()
+      and y = Row.get_var () in
+      let _, env =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            Row.Rows_constr
+              { r = One_row (open_row v); constr = strided_tie ~coeff:2 ~denom:1 x; origin };
+            Row.Rows_constr
+              { r = One_row (open_row v2); constr = strided_tie ~coeff:1 ~denom:1 y; origin };
+          ]
+          Row.empty_env
+      in
+      let pair = if swap then (open_row v2, open_row v) else (open_row v, open_row v2) in
+      let _, env_after = Row.unify_row ~stage:Stage2 origin pair env in
+      let fwd_ok =
+        match
+          Row.solve_inequalities ~stage:Stage2
+            [ Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 4; origin } ]
+            env_after
+        with
+        | _, env_eq -> Option.equal Int.equal (Row.get_dim_val env_eq y) (Some 8)
+        | exception Row.Shape_error _ -> false
+      in
+      p ("gh2947_unify_row_ratio " ^ orient ^ ": x=4 solves y=8 before retry") fwd_ok;
+      let refused_inverted =
+        match
+          Row.solve_inequalities ~stage:Stage2
+            [
+              Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 4; origin };
+              Row.Dim_eq { d1 = Row.Var y; d2 = dim_default 2; origin };
+            ]
+            env_after
+        with
+        | exception Row.Shape_error _ -> true
+        | _ -> false
+      in
+      p ("gh2947_unify_row_ratio " ^ orient ^ ": refuses x=4, y=2 before retry") refused_inverted);
+
+  (* 11b. keep_axis order-independence across exact Num_elems/Strided_var and all
+     Strided_var/Strided_var arms of conjoin_same_divisor. *)
+  let total_1 ~keep_axis : Row.row_constraint =
+    Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis }
+  in
+  let stored_keep_axis env rv =
+    match Row.find_row_entry env rv with
+    | Some (Bounds_row { constr = Total_elems { keep_axis; _ }; _ }) -> Some keep_axis
+    | _ -> None
+  in
+  (* Exact Num_elems 1 with Strided_var 1*w/1 in both arrival orders. *)
+  let check_num_strided_keep_axis label ~num_first ~ka_num ~ka_sv ~expect_keep ~expect_row =
+    let rv = Row.get_row_var () and w = Row.get_var () in
+    let c_num = total_1 ~keep_axis:ka_num
+    and c_sv = strided_tie ~keep_axis:ka_sv ~coeff:1 ~denom:1 w in
+    let c1, c2 = if num_first then (c_num, c_sv) else (c_sv, c_num) in
+    let _, env1 =
+      Row.solve_inequalities ~stage:Stage1
+        [ Row.Rows_constr { r = One_row (open_row rv); constr = c1; origin } ]
+        Row.empty_env
+    in
+    let cs2 = [ Row.Rows_constr { r = One_row (open_row rv); constr = c2; origin } ] in
+    let pending2, env2 = Row.solve_inequalities ~stage:Stage2 cs2 env1 in
+    p (label ^ ": solves w=1") (Option.equal Int.equal (Row.get_dim_val env2 w) (Some 1));
+    p_empty (label ^ ": no pending at Stage2") ~over:cs2 pending2;
+    let stored_ok =
+      match Row.find_row_entry env2 rv with
+      | Some
+          (Bounds_row
+             { constr = Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis }; _ }) ->
+          Bool.equal keep_axis expect_keep
+      | _ -> false
+    in
+    p (label ^ ": stores Num_elems 1 with expected keep_axis") stored_ok;
+    let cs7 = [ Row.Shape_row (open_row rv, origin) ] in
+    let pending7, env7 = Row.solve_inequalities ~stage:Stage7 cs7 env2 in
+    p_empty (label ^ ": Stage7 Shape_row leaves no pending") ~over:cs7 pending7;
+    p
+      (label ^ ": Stage7 Shape_row closes as expected")
+      (String.equal (row_dims_str env7 rv) expect_row)
+  in
+  check_num_strided_keep_axis "gh2947_num_strided_ka num_first (false,true)" ~num_first:true
+    ~ka_num:false ~ka_sv:true ~expect_keep:false ~expect_row:"[]";
+  check_num_strided_keep_axis "gh2947_num_strided_ka sv_first (true,false)" ~num_first:false
+    ~ka_num:false ~ka_sv:true ~expect_keep:false ~expect_row:"[]";
+  check_num_strided_keep_axis "gh2947_num_strided_ka num_first (true,false)" ~num_first:true
+    ~ka_num:true ~ka_sv:false ~expect_keep:false ~expect_row:"[]";
+  check_num_strided_keep_axis "gh2947_num_strided_ka sv_first (false,true)" ~num_first:false
+    ~ka_num:true ~ka_sv:false ~expect_keep:false ~expect_row:"[]";
+  check_num_strided_keep_axis "gh2947_num_strided_ka_control num_first (true,true)" ~num_first:true
+    ~ka_num:true ~ka_sv:true ~expect_keep:true ~expect_row:"[1(default)]";
+  check_num_strided_keep_axis "gh2947_num_strided_ka_control sv_first (true,true)" ~num_first:false
+    ~ka_num:true ~ka_sv:true ~expect_keep:true ~expect_row:"[1(default)]";
+
+  (* Strided_var/Strided_var keep_axis across same-var, equal-ratio, lhs%rhs=0, rhs%lhs=0. *)
+  let check_sv_pair_keep_axis label ~make_pair ~ka1 ~ka2 ~expect_keep ~expect_row =
+    let rv = Row.get_row_var () in
+    let c1, c2, unit_dim = make_pair ~ka1 ~ka2 in
+    let _, env1 =
+      Row.solve_inequalities ~stage:Stage1
+        [ Row.Rows_constr { r = One_row (open_row rv); constr = c1; origin } ]
+        Row.empty_env
+    in
+    let cs2 = [ Row.Rows_constr { r = One_row (open_row rv); constr = c2; origin } ] in
+    let pending2, env2 = Row.solve_inequalities ~stage:Stage2 cs2 env1 in
+    p_empty (label ^ ": no pending at Stage2") ~over:cs2 pending2;
+    p
+      (label ^ ": stored keep_axis matches ka1 && ka2")
+      (Option.equal Bool.equal (stored_keep_axis env2 rv) (Some expect_keep));
+    let cs_s2 = [ Row.Dim_eq { d1 = Row.Var unit_dim; d2 = dim_default 1; origin } ] in
+    let pending7, row7_ok =
+      match Row.solve_inequalities ~stage:Stage2 cs_s2 env2 with
+      | pending_s2, env_s2 -> (
+          let cs7 = pending_s2 @ [ Row.Shape_row (open_row rv, origin) ] in
+          match Row.solve_inequalities ~stage:Stage7 cs7 env_s2 with
+          | pending7, env7 -> (pending7, String.equal (row_dims_str env7 rv) expect_row)
+          | exception Row.Shape_error _ -> (cs7, false))
+      | exception Row.Shape_error _ -> (cs_s2, false)
+    in
+    p_empty (label ^ ": Stage7 Shape_row leaves no pending") ~over:cs_s2 pending7;
+    p (label ^ ": Stage7 Shape_row closes as expected") row7_ok
+  in
+  let check_sv_pair_all_ka prefix ~make_pair =
+    check_sv_pair_keep_axis (prefix ^ " (true,false)") ~make_pair ~ka1:true ~ka2:false
+      ~expect_keep:false ~expect_row:"[]";
+    check_sv_pair_keep_axis (prefix ^ " (false,true)") ~make_pair ~ka1:false ~ka2:true
+      ~expect_keep:false ~expect_row:"[]";
+    check_sv_pair_keep_axis (prefix ^ " (true,true)") ~make_pair ~ka1:true ~ka2:true
+      ~expect_keep:true ~expect_row:"[1(default)]"
+  in
+  (* Same variable, equivalent ratio: 2*w/2 vs 1*w/1. *)
+  check_sv_pair_all_ka "gh2947_sv_same_var_ka" ~make_pair:(fun ~ka1 ~ka2 ->
+      let w = Row.get_var () in
+      ( strided_tie ~keep_axis:ka1 ~coeff:2 ~denom:2 w,
+        strided_tie ~keep_axis:ka2 ~coeff:1 ~denom:1 w,
+        w ));
+  (* Distinct variables, equal ratio: 1*w1/1 vs 1*w2/1. *)
+  check_sv_pair_all_ka "gh2947_sv_eq_ratio_ka" ~make_pair:(fun ~ka1 ~ka2 ->
+      let w1 = Row.get_var () and w2 = Row.get_var () in
+      ( strided_tie ~keep_axis:ka1 ~coeff:1 ~denom:1 w1,
+        strided_tie ~keep_axis:ka2 ~coeff:1 ~denom:1 w2,
+        w1 ));
+  (* Distinct variables, lhs % rhs = 0: stored 1*w2/2 (c2) then incoming 1*w1/1 (c1), w1=1 ->
+     total=1. *)
+  check_sv_pair_all_ka "gh2947_sv_lhs_div_rhs_ka" ~make_pair:(fun ~ka1 ~ka2 ->
+      let w1 = Row.get_var () and w2 = Row.get_var () in
+      ( strided_tie ~keep_axis:ka1 ~coeff:1 ~denom:2 w2,
+        strided_tie ~keep_axis:ka2 ~coeff:1 ~denom:1 w1,
+        w1 ));
+  (* Distinct variables, rhs % lhs = 0: stored 1*w1/1 (c2) then incoming 1*w2/2 (c1), w1=1 ->
+     total=1. *)
+  check_sv_pair_all_ka "gh2947_sv_rhs_div_lhs_ka" ~make_pair:(fun ~ka1 ~ka2 ->
+      let w1 = Row.get_var () and w2 = Row.get_var () in
+      ( strided_tie ~keep_axis:ka1 ~coeff:1 ~denom:1 w1,
+        strided_tie ~keep_axis:ka2 ~coeff:1 ~denom:2 w2,
+        w1 ));
+
+  (* Local Codex review P2: a preference-only update (2*w/1 ka=true then 4*w/2 ka=false with
+     Broadcastable GLB [1; 4]) must store keep_axis=false without firing the eager GLB shortcut,
+     matching the reverse order and admitting a later v=[4] -> w=2. *)
+  List.iter
+    [ ("(true,false)", true); ("(false,true)", false) ]
+    ~f:(fun (order, true_first) ->
+      let v = Row.get_row_var () and w = Row.get_var () in
+      let c_true = strided_tie ~keep_axis:true ~coeff:2 ~denom:1 w
+      and c_false = strided_tie ~keep_axis:false ~coeff:4 ~denom:2 w in
+      let c1, c2 = if true_first then (c_true, c_false) else (c_false, c_true) in
+      let _, env1 =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            Row.Row_ineq
+              {
+                res = closed_row ~beg_dims:[ dim_default 1 ] ~dims:[ dim_default 4 ] ();
+                opnd = open_row v;
+                origin;
+              };
+            Row.Rows_constr { r = One_row (open_row v); constr = c1; origin };
+          ]
+          Row.empty_env
+      in
+      let cs2 = [ Row.Rows_constr { r = One_row (open_row v); constr = c2; origin } ] in
+      let pending2, env2 = Row.solve_inequalities ~stage:Stage2 cs2 env1 in
+      let label = "gh2947_keep_axis_only_glb " ^ order in
+      p_empty (label ^ ": no pending at Stage2") ~over:cs2 pending2;
+      p
+        (label ^ ": stores keep_axis=false")
+        (Option.equal Bool.equal (stored_keep_axis env2 v) (Some false));
+      p (label ^ ": keeps v open at Stage2") (String.equal (row_dims_str env2 v) "unsolved");
+      let cs_close =
+        [ Row.Row_eq { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 4 ] (); origin } ]
+      in
+      let leftover_close, close_w_ok =
+        match Row.solve_inequalities ~stage:Stage2 cs_close env2 with
+        | leftover, env_c -> (leftover, Option.equal Int.equal (Row.get_dim_val env_c w) (Some 2))
+        | exception Row.Shape_error _ -> (cs_close, false)
+      in
+      p_empty (label ^ ": later v=[4] leaves no pending") ~over:cs_close leftover_close;
+      p (label ^ ": later v=[4] solves w=2") close_w_ok);
+
+  (* 11c. apply_row_constraint Open_row/Strided_var Broadcastable GLB shortcut reads
+     glb.beg_dims. *)
+  let setup_glb_shortcut glb =
+    let v = Row.get_row_var () and w = Row.get_var () in
+    let range_1_8 : Row.row_constraint =
+      Total_elems { numerator = Range_elems { lo = 1; hi = 8 }; divided_by = []; keep_axis = false }
+    in
+    let _, env1 =
+      Row.solve_inequalities ~stage:Stage1
+        [
+          Row.Row_ineq { res = glb; opnd = open_row v; origin };
+          Row.Rows_constr { r = One_row (open_row v); constr = range_1_8; origin };
+        ]
+        Row.empty_env
+    in
+    let pending2, env2 =
+      Row.solve_inequalities ~stage:Stage2
+        [
+          Row.Rows_constr
+            { r = One_row (open_row v); constr = strided_tie ~coeff:2 ~denom:1 w; origin };
+        ]
+        env1
+    in
+    (v, w, pending2, env2)
+  in
+  (* Mixed flanks beg_dims=[2], dims=[4]: two axes > 1 must stay open, then admit v=[4] -> w=2. *)
+  (let v, w, pending2, env2 =
+     setup_glb_shortcut (closed_row ~beg_dims:[ dim_default 2 ] ~dims:[ dim_default 4 ] ())
+   in
+   p "gh2947_glb_beg_dims_mixed: leaves v open at Stage2"
+     (String.equal (row_dims_str env2 v) "unsolved");
+   p "gh2947_glb_beg_dims_mixed: keeps whole-row constraint pending"
+     (count_rows_constrs pending2 = 1);
+   let cs_replay =
+     pending2
+     @ [ Row.Row_eq { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 4 ] (); origin } ]
+   in
+   let leftover_replay, replay_w_ok =
+     match Row.solve_inequalities ~stage:Stage2 cs_replay env2 with
+     | leftover_replay, env_replay ->
+         (leftover_replay, Option.equal Int.equal (Row.get_dim_val env_replay w) (Some 2))
+     | exception Row.Shape_error _ -> (cs_replay, false)
+   in
+   p_empty "gh2947_glb_beg_dims_mixed: replay v=[4] leaves no pending" ~over:cs_replay
+     leftover_replay;
+   p "gh2947_glb_beg_dims_mixed: replay v=[4] solves w=2" replay_w_ok);
+
+  (* Leading-only beg_dims=[2; 3], dims=[]: two axes > 1 must stay open at Stage2. *)
+  (let v, _w, pending2, env2 =
+     setup_glb_shortcut (closed_row ~beg_dims:[ dim_default 2; dim_default 3 ] ())
+   in
+   p "gh2947_glb_beg_dims_only: leaves v open at Stage2"
+     (String.equal (row_dims_str env2 v) "unsolved");
+   p "gh2947_glb_beg_dims_only: keeps whole-row constraint pending" (count_rows_constrs pending2 = 1));
+
+  (* Unresolved leading Var in beg_dims=[Var x], dims=[4]: must defer (collect_factors). *)
+  (let x = Row.get_var () in
+   let v, _w, pending2, env2 =
+     setup_glb_shortcut (closed_row ~beg_dims:[ Row.Var x ] ~dims:[ dim_default 4 ] ())
+   in
+   p "gh2947_glb_beg_dims_var: leaves v open at Stage2"
+     (String.equal (row_dims_str env2 v) "unsolved");
+   p "gh2947_glb_beg_dims_var: keeps whole-row constraint pending" (count_rows_constrs pending2 = 1));
+
+  (* Positive controls: single axis > 1 across beg_dims @ dims still closes through the shortcut. *)
+  (let v, w, pending2, env2 =
+     setup_glb_shortcut (closed_row ~beg_dims:[ dim_default 1 ] ~dims:[ dim_default 4 ] ())
+   in
+   p "gh2947_glb_beg_dims_pos_mixed: closes v to [1; 4] at Stage2"
+     (String.equal (row_dims_str env2 v) "[1(default); 4(default)]");
+   p "gh2947_glb_beg_dims_pos_mixed: solves w=2"
+     (Option.equal Int.equal (Row.get_dim_val env2 w) (Some 2));
+   p_empty "gh2947_glb_beg_dims_pos_mixed: leaves no pending" ~over:[ v ] pending2);
+
+  let v, w, pending2, env2 = setup_glb_shortcut (closed_row ~beg_dims:[ dim_default 4 ] ()) in
+  p "gh2947_glb_beg_dims_pos_only: closes v to [4] at Stage2"
+    (String.equal (row_dims_str env2 v) "[4(default)]");
+  p "gh2947_glb_beg_dims_pos_only: solves w=2"
+    (Option.equal Int.equal (Row.get_dim_val env2 w) (Some 2));
+  p_empty "gh2947_glb_beg_dims_pos_only: leaves no pending" ~over:[ v ] pending2
