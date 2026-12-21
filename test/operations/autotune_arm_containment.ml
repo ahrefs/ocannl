@@ -227,15 +227,18 @@ let () =
       (Context.auto ()) t2 comp Ir.Indexing.Empty
   in
   let arm_a2 = List.nth_exn (List.rev !reports) 0 in
-  let cache_available = Option.is_some (Context.timing_identity ctx_t) in
-  let arm_a1_cacheable = cache_available && arm_a.Autotune.timings_contended = 0 in
+  let arm_a1_stored =
+    Option.is_some arm_a.Autotune.timing_identity && arm_a.Autotune.timings_contended = 0
+  in
+  let arm_a2_replays = arm_a1_stored && Option.is_some arm_a2.Autotune.timing_identity in
   p "arm A replays exactly when its first search had no contention refusals"
-    (Bool.equal (replayed arm_a2) arm_a1_cacheable);
+    (Bool.equal (replayed arm_a2) arm_a2_replays);
   p "a replay is the very schedule run 1 crowned"
     ((not (replayed arm_a2))
     || SC.equal_saved_schedule arm_a.Autotune.best_schedule arm_a2.Autotune.best_schedule);
   let arm_a_cached =
-    cache_available && (arm_a1_cacheable || arm_a2.Autotune.timings_contended = 0)
+    arm_a1_stored
+    || (Option.is_some arm_a2.Autotune.timing_identity && arm_a2.Autotune.timings_contended = 0)
   in
   let ctx_2 = Context.run ctx_2 routine_2 in
   let got_2 = Context.get_values ctx_2 t2.Tensor.value in
@@ -263,8 +266,9 @@ let () =
   let reports3 = List.rev !reports in
   p "an arm failing before its search starts still occupies its slot" (List.length reports3 = 2);
   let arm_a3 = List.nth_exn reports3 0 and arm_b3 = List.nth_exn reports3 1 in
+  let arm_a3_replays = arm_a_cached && Option.is_some arm_a3.Autotune.timing_identity in
   p "the slot report is arm B's, not arm A's misattributed one"
-    (Bool.equal (replayed arm_a3) arm_a_cached && died_before_search arm_b3);
+    (Bool.equal (replayed arm_a3) arm_a3_replays && died_before_search arm_b3);
   p "the pre-search report names the injected failure at a structured phase"
     (Option.value_map (Autotune.terminal_failure arm_b3) ~default:false ~f:(fun tf ->
          String.is_substring tf.Autotune.detail ~substring:message

@@ -1,0 +1,22 @@
+precondition: arm A and arm B have distinct schedule-cache keys: true
+cold (Some -> None): timing_identity read exactly once across placement and both arms: true
+cold (Some -> None): both arms report the first read's concrete identity: true
+cold (Some -> None): arm A won un-replayed: true
+cold (Some -> None): placement store and both arms committed under the first read's key: true
+warm replay (Some -> None): timing_identity read exactly once across store and replay: true
+warm replay (Some -> None): placement and schedule both replayed under the single read: true
+cold (None -> Some): timing_identity read exactly once across placement and both arms: true
+cold (None -> Some): both arms report None from the first read: true
+cold (None -> Some): neither placement nor arms attempt cache I/O: true
+cold (None -> Some): no placement or arm schedule entry was stored: true
+bypass (Some -> None): timing_identity read exactly once across both arms: true
+bypass (Some -> None): both arms report the first read's concrete identity: true
+bypass (Some -> None): placement store performed no I/O: true
+bypass (Some -> None): both arms stored under the single read's key: true
+flips (Some -> None): timing_identity read once across placement, arms and flips: true
+flips (Some -> None): arms and flip all report the single concrete identity: true
+direct Autotune.tune: first search reads once and surfaces the concrete identity: true
+direct Autotune.tune: first search stored under its concrete identity: true
+direct Autotune.tune: second search reads its own identity once and sees None: true
+direct Autotune.tune: unkeyed second search attempts no cache I/O: true
+tune_placements_single_read: not every keyed store was refused: true

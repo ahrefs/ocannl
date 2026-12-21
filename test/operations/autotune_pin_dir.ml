@@ -206,10 +206,9 @@ let placement_chain =
 let run_placements ~ranking ~cache_dir =
   let pe, comp = placement_chain in
   let shipped = ref None and contended = ref 0 and contention = ref 0 and reports = ref 0 in
-  let producer, record =
+  let (s, sr, producer), record =
     Scripted_search.scripted ~measure:(measure ranking) (fun () ->
         let root = Context.cpu () in
-        let keyed = Option.is_some (Context.timing_identity root) in
         let (), ios =
           SC.recording_cache_io (fun () ->
               let ctx, _routine =
@@ -224,10 +223,10 @@ let run_placements ~ranking ~cache_dir =
               Context.release ctx;
               Context.release root)
         in
-        { Cache_plant.keyed; ios })
+        let s = Option.value_exn ~here:[%here] !shipped in
+        let sr = Option.value_exn ~here:[%here] s.Train.ship_report in
+        (s, sr, { Cache_plant.keyed = Option.is_some sr.Autotune.timing_identity; ios }))
   in
-  let s = Option.value_exn ~here:[%here] !shipped in
-  let sr = Option.value_exn ~here:[%here] s.Train.ship_report in
   emit "arm" s.Train.ship_arm;
   emit "replayed" (Bool.to_string s.Train.ship_replayed);
   emit "reports" (Int.to_string !reports);
@@ -288,7 +287,6 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
     Autotune.Seam.with_value Autotune.budget_elapsed (fun _real -> 0.) @@ fun () ->
     Scripted_search.scripted ~measure:script (fun () ->
         let root = Context.cpu () in
-        let keyed = Option.is_some (Context.timing_identity root) in
         let values, ios =
           SC.recording_cache_io (fun () ->
               let ctx, routine =
@@ -304,6 +302,10 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
               Context.release ctx;
               Context.release root;
               values)
+        in
+        let s = Option.value_exn ~here:[%here] !shipped in
+        let keyed =
+          Option.exists s.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
         in
         (values, { Cache_plant.keyed; ios }))
   in
@@ -1071,7 +1073,7 @@ let () =
           SC.canonicalize (Option.value_exn ~here:[%here] !captured)
         in
         let arm_a_key = Cache_plant_ctx.key base_snap arm_a_canon in
-        let n_arm = ref 0 in
+        let n_arm = ref 0 and rec_reports = ref [] in
         let rec_ios =
           snd
             (fst
@@ -1084,13 +1086,20 @@ let () =
                       SC.recording_cache_io (fun () ->
                           let ctx, _ =
                             Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
-                              ~report:(fun _ -> Int.incr n_arm)
+                              ~report:(fun r ->
+                                Int.incr n_arm;
+                                rec_reports := r :: !rec_reports)
                               root loss comp Ir.Indexing.Empty
                           in
                           Context.release ctx;
                           Context.release root)
                     in
                     ((), ios))))
+        in
+        let rec_keyed =
+          match !rec_reports with
+          | r :: _ -> Option.is_some r.Autotune.timing_identity
+          | [] -> failwith "strict pinned placement replay: recording delivered no report"
         in
         let planted =
           plant
@@ -1130,6 +1139,9 @@ let () =
                   Context.release root;
                   res))
         in
+        let replay_keyed =
+          match !reports with r :: _ -> Option.is_some r.Autotune.timing_identity | [] -> false
+        in
         let (pl_after, sched_after), verify_after =
           SC.recording_cache_io (fun () ->
               let pl =
@@ -1155,11 +1167,11 @@ let () =
               sched_kept ),
             balanced ),
           [
-            key_producer rec_ios;
+            { Cache_plant.keyed = rec_keyed; ios = rec_ios };
             planted;
-            key_producer verify_before;
-            key_producer ios;
-            key_producer verify_after;
+            { Cache_plant.keyed = rec_keyed; ios = verify_before };
+            { Cache_plant.keyed = replay_keyed; ios };
+            { Cache_plant.keyed = rec_keyed && keyed; ios = verify_after };
           ] ))
   in
   leg_claim strict_producers
@@ -1207,7 +1219,11 @@ let () =
                  ((), ios)))
         in
         let s = Option.value_exn ~here:[%here] !shipped in
-        ((s.Train.ship_arm, committed `Placement legs_dir ios), [ key_producer ios ]))
+        let unm_keyed =
+          Option.exists s.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+        in
+        ( (s.Train.ship_arm, committed `Placement legs_dir ios),
+          [ { Cache_plant.keyed = unm_keyed; ios } ] ))
   in
   leg_claim unm_producers
     "placements (unmeasured arm): a cut chain over an unmeasured arm records no placement decision"
@@ -1226,9 +1242,6 @@ let () =
           SC.resolve_regime ~facts ~limits:(Context.hardware_limits pl_ctx)
             ~capabilities:(Context.codegen_capabilities pl_ctx)
             ~backend:backend_name ()
-        in
-        let pl_key =
-          SC.placement_key ~timing_identity:(Context.timing_identity pl_ctx) ~regime problem
         in
         let competing : SC.placement_entry =
           {
@@ -1249,7 +1262,7 @@ let () =
         in
         Context.release pl_ctx;
         let root = Context.cpu () in
-        let planted_ios = ref [] and n_arm = ref 0 and shipped = ref None in
+        let planted_ios = ref [] and n_arm = ref 0 and shipped = ref None and pl_key = ref None in
         let (), ios =
           fst
             (Scripted_search.scripted
@@ -1262,9 +1275,15 @@ let () =
                          ~report:(fun _ -> Int.incr n_arm)
                          ~on_ship:(fun s ->
                            shipped := Some s;
+                           let tid =
+                             Option.bind s.Train.ship_report ~f:(fun r ->
+                                 r.Autotune.timing_identity)
+                           in
+                           let k = SC.placement_key ~timing_identity:tid ~regime problem in
+                           pl_key := k;
                            let (), pio =
                              SC.recording_cache_io (fun () ->
-                                 SC.store_placements ~dir:legs_dir ~key:pl_key competing)
+                                 SC.store_placements ~dir:legs_dir ~key:k competing)
                            in
                            planted_ios := pio)
                          root loss comp Ir.Indexing.Empty
@@ -1273,7 +1292,7 @@ let () =
         in
         Context.release root;
         let stored, verify =
-          SC.recording_cache_io (fun () -> SC.lookup_placements ~dir:legs_dir ~key:pl_key)
+          SC.recording_cache_io (fun () -> SC.lookup_placements ~dir:legs_dir ~key:!pl_key)
         in
         (* Subtract the competing store we injected inside [on_ship]: the loser itself must have
            committed zero placement stores. *)
@@ -1281,8 +1300,11 @@ let () =
           committed `Placement legs_dir ios - committed `Placement legs_dir !planted_ios
         in
         let s = Option.value_exn ~here:[%here] !shipped in
+        let kf_keyed =
+          Option.exists s.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+        in
         ( (s.Train.ship_arm, loser_stores, Option.map stored ~f:(fun e -> e.SC.decision)),
-          [ key_producer (ios @ verify) ] ))
+          [ { Cache_plant.keyed = kf_keyed; ios = ios @ verify } ] ))
   in
   leg_claim kf_producers
     "placements (keep-first race): a competing valid decision committed before persist stays"

@@ -887,6 +887,11 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
         if must_propagate exn then Stdlib.Printexc.raise_with_backtrace exn backtrace
         else Error (exn, backtrace)
   in
+  (* One timing-identity read per call (gh-ocannl-2953), shared across the placement store and every
+     arm, flip and replay search so a transient OS error in [Cc_backend.timing_identity] cannot make
+     placement and arm searches disagree on whether the call is keyed. Lazy so a search-less call
+     with no cache directory, or one failing before cache identity resolution, performs no read. *)
+  let timing_identity = lazy (Autotune.read_timing_identity ctx) in
   let tune ?to_report ?(progress_note = "") ?abandon ~left arm ctx timing_ctx =
     let to_report = Option.value to_report ~default:report in
     let capture r =
@@ -921,7 +926,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
       match
         contain (fun () ->
             Autotune.tune_deferred ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx
-              ?abandon ?call_budget ~report:capture ctx comp bindings)
+              ~timing_identity ?abandon ?call_budget ~report:capture ctx comp bindings)
       with
       (* Unwrapped, so the caller sees its own exception with its own backtrace: the wrapper is an
          internal marker, not part of this function's contract. *)
@@ -1099,7 +1104,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
           let facts = Context.backend_facts ctx in
           let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
           Option.map
-            (SC.placement_key ~timing_identity:(Context.timing_identity ctx) ~regime problem)
+            (SC.placement_key ~timing_identity:(Lazy.force timing_identity) ~regime problem)
             ~f:(fun key -> (problem, key, regime))
         else None
       with

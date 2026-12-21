@@ -991,6 +991,14 @@ type report = {
           search-less call with no cache directory (which skips the base compile), and a failure
           before the base compile's transform ran (a failure after it, at codegen or link, carries
           the digest of the lowering it had captured). *)
+  timing_identity : Ir.Backend_intf.timing_identity option;
+      (** The concrete timing identity this call keyed its schedule cache under (gh-ocannl-2953):
+          either read once from the backend in this search ({!Driver.timing_identity}), or threaded
+          in by a caller such as [Train.tune_placements] that shares one read across its placement
+          store and every arm, flip and replay search. [None] when the backend returned no concrete
+          identity (e.g. a transient OS error in [Cc_backend.timing_identity]) or the call never
+          reached cache identity resolution (a search-less call with no cache directory, or a
+          pre-search failure before the base lowering completed). *)
   best_steps : (int * float) list;
       (** The best-so-far as a step function of the admitted timings (gh-ocannl-1110): [(n, ms)]
           says the search's best became [ms] at its [n]-th admitted timing (the dispatched baseline

@@ -229,7 +229,6 @@ let arm s = s.s.Train.ship_arm
 let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = false) ?ctx
     ?on_arm_report ~cache_dir (mc, t2, comp) =
   let ctx = match ctx with Some ctx -> ctx | None -> Context.auto () in
-  let identity = Option.is_some (Context.timing_identity ctx) in
   let arms = ref [] and flips = ref [] and shipped = ref None in
   let tune () =
     Train.tune_placements ~beam_width:2 ~rounds:0 ~repeats:1 ~cache_dir ~inline_flips:2
@@ -252,6 +251,14 @@ let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = fals
     Tn.Placements.is_materialized_peek (Context.placements ctx_t) mc.Tensor.value
   in
   let shipped = Option.value_exn !shipped in
+  let identity =
+    match shipped.Train.ship_report with
+    | Some r -> Option.is_some r.Autotune.timing_identity
+    | None -> (
+        match !arms with
+        | r :: _ -> Option.is_some r.Autotune.timing_identity
+        | [] -> failwith "placement_store: tune_placements delivered no report")
+  in
   let ship =
     {
       s = shipped;
