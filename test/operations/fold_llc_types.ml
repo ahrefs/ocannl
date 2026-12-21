@@ -52,9 +52,12 @@ let c_int_truth_leg =
 
 let signed_zero_leg =
   Verdict.leg
-    ~when_:(not (String.equal backend_name "hip" && Ir.Cuda_like_config.hip_fast_math ()))
+    ~when_:
+      ((not (String.equal backend_name "metal"))
+      && not (String.equal backend_name "hip" && Ir.Cuda_like_config.hip_fast_math ()))
     ~on:backend_name ()
 
+let metal_leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name ()
 let cc_leg = Verdict.leg ~when_:(String.equal backend_name "cc") ~on:backend_name ()
 
 let gpu_f64_leg =
@@ -118,7 +121,7 @@ let raw_carrier ~out ins =
 
 let check_differential ~label ~name ~prec ?in_precs ~make_rhs ~seed_vals ~expected
     ?(check_worked = true) ?(transform_opt = Fn.id) ?(check_opt = fun ~target:_ _ -> ())
-    ?(c_int_worked = false) ?(cc_only_worked = false) ?(signed_zero_worked = false)
+    ?(c_int_worked = false) ?(cc_only_worked = false) ?(signed_zero_worked = false) ?expected_metal
     ?expected_gpu_f64 () =
   let px, py, pz = Option.value in_precs ~default:(prec, prec, prec) in
   let x = fresh_node ~prec:px (name ^ "_x")
@@ -188,9 +191,12 @@ let check_differential ~label ~name ~prec ?in_precs ~make_rhs ~seed_vals ~expect
       if c_int_worked then
         in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
             p_all2 claim got_opt expected ~f:Float.equal)
-      else if signed_zero_worked then
+      else if signed_zero_worked then (
         in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
-            p_all2 claim got_opt expected ~f:Float.equal)
+            p_all2 claim got_opt expected ~f:Float.equal);
+        Option.iter expected_metal ~f:(fun exp_m ->
+            in_leg ~leg:metal_leg (label ^ ": metal matches worked values") (fun claim ->
+                p_all2 claim got_opt exp_m ~f:Float.equal)))
       else if cc_only_worked then
         in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
             p_all2 claim got_opt expected ~f:Float.equal)
@@ -475,11 +481,12 @@ let case_binop_const_and_interval_c_type () =
       add_own x (binop_own Ops.Div num denom))
     ();
   (* Review checkpoint Blocking 1b: [Mul3 (2 < 1, Neg (x < y), z)] renders left-associated as [((2 <
-     1) * (-(x < y))) * z], yielding [+0.0f] ([Recip = +inf]); folding [2 < 1] to [0.0f] would yield
-     [-0.0f] ([Recip = -inf]), selecting [-x] instead of [x]. *)
+     1) * (-(x < y))) * z], yielding [+0.0f] ([Recip = +inf]) on C-[int]-truth backends; folding [2
+     < 1] to [0.0f] would yield [-0.0f] ([Recip = -inf]), selecting [-x] instead of [x]. On Metal,
+     comparisons cast to [float], so [+0.0f * -1.0f = -0.0f] legitimately selects [-x]. *)
   check_differential ~label:"single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f"
     ~name:"flt_f32_mul3_signed_zero" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx
-    ~signed_zero_worked:true
+    ~signed_zero_worked:true ~expected_metal:(Array.map sx ~f:Float.neg)
     ~make_rhs:(fun _ x y z ->
       let prod =
         LL.apply_op (Ops.Ternop Ops.Mul3)
@@ -679,6 +686,59 @@ let case_binop_const_and_interval_c_type () =
         ~in_precs:(Ops.int32, Ops.single, Ops.single)
         ~seed_vals:(sx_md, sy_md, sz_md) ~expected:[||] ~check_worked:false
         ~transform_opt:(Ir.Fp_algebra.rewrite licence) ~make_rhs ());
+  (* Confirm round 3 Blocking 1 & 2: [fp_algebra_step] annotates every newly constructed homogeneous
+     child with [eval] and [Fp_algebra.rewrite] re-enters recursive normalization at the enclosing
+     [prec], so mixed [half]/[single] expressions neither manufacture invalid [half] annotations
+     ([0. - (x * 0.)], [(x - 0.) - z]) nor break 1-application fixpoint / [Rewrites.apply]'s round
+     limit ([a - q2], [a - q8]). *)
+  let finite_and_reassoc = { LL.Fp_licence.exact with finite_math = true; reassociate = true } in
+  let sx_half = [| 10.; 20.; 30.; 40. |] in
+  let sy_half = [| 1.; 2.; 3.; 4. |] in
+  let sz_a = [| 100.; 200.; 300.; 400. |] in
+  check_differential ~label:"half/single Fp_algebra finite_math 0. - (x * 0.) passes optimize"
+    ~name:"flt_fpa_f16f32_sub0_mul0" ~prec:Ops.single
+    ~in_precs:(Ops.half, Ops.single, Ops.single)
+    ~seed_vals:(sx_half, sy_md, sz_md) ~expected:[| 0.; 0.; 0.; 0. |]
+    ~transform_opt:(Ir.Fp_algebra.rewrite finite_math_only)
+    ~make_rhs:(fun _ x _ _ -> binop_own Ops.Sub (c 0.) (mul_own x (c 0.)))
+    ();
+  let exp_half_sub_z = Array.init dim ~f:(fun i -> sx_half.(i) -. sz_md.(i)) in
+  check_differential
+    ~label:"half/single Fp_algebra finite_math+reassociate (x - 0.) - z passes optimize"
+    ~name:"flt_fpa_f16f32_sub0_sub_z" ~prec:Ops.single
+    ~in_precs:(Ops.half, Ops.single, Ops.single)
+    ~seed_vals:(sx_half, sy_md, sz_md) ~expected:exp_half_sub_z
+    ~transform_opt:(Ir.Fp_algebra.rewrite finite_and_reassoc)
+    ~make_rhs:(fun _ x _ z -> binop_own Ops.Sub (binop_own Ops.Sub x (c 0.)) z)
+    ();
+  let build_sub_chain ~n a x b =
+    let q = Fn.apply_n_times ~n (fun acc -> binop_own Ops.Sub acc b) x in
+    binop_own Ops.Sub a q
+  in
+  let s_q2 = sym () in
+  let at_q2 = [| iter s_q2 |] in
+  let q2_a = fresh_node ~prec:Ops.single "flt_q2_a"
+  and q2_x = fresh_node ~prec:Ops.half "flt_q2_x"
+  and q2_b = fresh_node ~prec:Ops.half "flt_q2_b"
+  and q2_out = fresh_node ~prec:Ops.single "flt_q2_out" in
+  let raw_q2 =
+    loop_n s_q2 dim
+      (set q2_out at_q2 (build_sub_chain ~n:2 (get q2_a at_q2) (get q2_x at_q2) (get q2_b at_q2)))
+  in
+  let q2_once = Ir.Fp_algebra.rewrite reassociate_only raw_q2 in
+  let q2_twice = Ir.Fp_algebra.rewrite reassociate_only q2_once in
+  p "half/single Fp_algebra reassociate a - q2 reaches fixpoint in one application"
+    (LL.equal q2_once q2_twice && not (LL.equal raw_q2 q2_once));
+  let exp_q8 = Array.init dim ~f:(fun i -> sz_a.(i) -. sx_half.(i) +. (8. *. sy_half.(i))) in
+  check_differential ~label:"half/single Rewrites.apply fp_reassociate a - q8 completes"
+    ~name:"flt_fpa_f16f32_sub_q8" ~prec:Ops.single ~in_precs:(Ops.half, Ops.half, Ops.single)
+    ~seed_vals:(sx_half, sy_half, sz_a) ~expected:exp_q8
+    ~transform_opt:(fun llc ->
+      Utils.with_stated_config
+        [ ("fp_reassociate", "true"); ("fp_finite_math", "false"); ("fp_contract", "false") ]
+        (fun () -> Ir.Rewrites.apply llc))
+    ~make_rhs:(fun _ x y a -> build_sub_chain ~n:8 a x y)
+    ();
   (* Positive controls: truth-only contexts and typed-operand identities still fold. *)
   let s = sym () in
   let at = [| iter s |] in

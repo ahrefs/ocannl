@@ -55,7 +55,7 @@ let rewrite (licence : LL.Fp_licence.t) (llc : LL.t) : LL.t =
     if not (Ops.is_float eval && Ops.equal_prec prec eval) then llsc
     else
       match LL.fp_algebra_step ~eval ~preserve_c_type licence (llsc, prec) with
-      | Some rewritten -> scalar ~eval ~preserve_c_type rewritten
+      | Some rewritten -> scalar ~eval ~preserve_c_type (fst rewritten, prec)
       | None -> llsc
   and read (r : LL.read) : LL.read =
     match r with

@@ -7839,7 +7839,7 @@ let fp_algebra_step ?eval ?(preserve_c_type = false) (licence : Fp_licence.t)
       when identities ->
         Some (v, prec1)
     | Binop (Sub, (Constant 0., _), (llsc, prec1)) when identities && mintable (-1.) ->
-        Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec1)
+        Some (Binop (Mul, (Constant (-1.), eval), (llsc, prec1)), prec)
     | Binop (Mul, (_, _), (Constant 0., _))
     | Binop (Div, (Constant 0., _), (_, _))
     | Binop (Mul, (Constant 0., _), (_, _))
@@ -7847,79 +7847,72 @@ let fp_algebra_step ?eval ?(preserve_c_type = false) (licence : Fp_licence.t)
         Some (Constant 0., prec)
     | Binop
         ( Add,
-          ( Binop (Add, (Constant c2, prec2), llsc), prec3
-          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ),
-          (Constant c1, prec1) )
+          (Binop (Add, (Constant c2, _), llsc), _ | Binop (Add, llsc, (Constant c2, _)), _),
+          (Constant c1, _) )
     | Binop
         ( Add,
-          (Constant c1, prec1),
-          ( Binop (Add, (Constant c2, prec2), llsc), prec3
-          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ) )
+          (Constant c1, _),
+          (Binop (Add, (Constant c2, _), llsc), _ | Binop (Add, llsc, (Constant c2, _)), _) )
       when reassociate ->
-        minted (c1 +. c2) (fun c -> (Binop (Add, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
+        minted (c1 +. c2) (fun c -> (Binop (Add, (c, eval), llsc), prec))
     | Binop
         ( Sub,
-          ( Binop (Add, (Constant c2, prec2), llsc), prec3
-          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ),
-          (Constant c1, prec1) )
+          (Binop (Add, (Constant c2, _), llsc), _ | Binop (Add, llsc, (Constant c2, _)), _),
+          (Constant c1, _) )
       when reassociate ->
-        minted (c2 -. c1) (fun c -> (Binop (Add, (c, Ops.promote_prec prec2 prec1), llsc), prec3))
+        minted (c2 -. c1) (fun c -> (Binop (Add, (c, eval), llsc), prec))
     | Binop
         ( Sub,
-          (Constant c1, prec1),
-          ( Binop (Add, (Constant c2, prec2), llsc), prec3
-          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ) )
+          (Constant c1, _),
+          (Binop (Add, (Constant c2, _), llsc), _ | Binop (Add, llsc, (Constant c2, _)), _) )
       when reassociate ->
         (* c1 - (c2 + x) = (c1 - c2) - x: the summand keeps its negation. *)
-        minted (c1 -. c2) (fun c -> (Binop (Sub, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
-    | Binop (Add, llv1, (Binop (Sub, llv2, llv3), prec3))
-    | Binop (Add, (Binop (Sub, llv2, llv3), prec3), llv1)
+        minted (c1 -. c2) (fun c -> (Binop (Sub, (c, eval), llsc), prec))
+    | Binop (Add, llv1, (Binop (Sub, llv2, llv3), _))
+    | Binop (Add, (Binop (Sub, llv2, llv3), _), llv1)
       when reassociate ->
-        Some (Binop (Sub, (Binop (Add, llv1, llv2), prec), llv3), prec3)
-    | Binop (Sub, llv1, (Binop (Sub, llv2, llv3), prec3)) when reassociate ->
-        Some (Binop (Sub, (Binop (Add, llv1, llv3), prec), llv2), prec3)
-    | Binop (Sub, (Binop (Sub, llv1, llv2), prec1), llv3) when reassociate ->
-        Some (Binop (Sub, llv1, (Binop (Add, llv2, llv3), prec1)), prec1)
+        Some (Binop (Sub, (Binop (Add, llv1, llv2), eval), llv3), prec)
+    | Binop (Sub, llv1, (Binop (Sub, llv2, llv3), _)) when reassociate ->
+        Some (Binop (Sub, (Binop (Add, llv1, llv3), eval), llv2), prec)
+    | Binop (Sub, (Binop (Sub, llv1, llv2), _), llv3) when reassociate ->
+        Some (Binop (Sub, llv1, (Binop (Add, llv2, llv3), eval)), prec)
     | Binop
         ( Mul,
-          ( Binop (Mul, (Constant c2, prec2), llsc), prec3
-          | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ),
-          (Constant c1, prec1) )
+          (Binop (Mul, (Constant c2, _), llsc), _ | Binop (Mul, llsc, (Constant c2, _)), _),
+          (Constant c1, _) )
     | Binop
         ( Mul,
-          (Constant c1, prec1),
-          ( Binop (Mul, (Constant c2, prec2), llsc), prec3
-          | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ) )
+          (Constant c1, _),
+          (Binop (Mul, (Constant c2, _), llsc), _ | Binop (Mul, llsc, (Constant c2, _)), _) )
       when reassociate ->
-        minted (c1 *. c2) (fun c -> (Binop (Mul, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
+        minted (c1 *. c2) (fun c -> (Binop (Mul, (c, eval), llsc), prec))
     | Binop
         ( Div,
-          ( Binop (Mul, (Constant c2, prec2), llsc), prec3
-          | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ),
-          (Constant c1, prec1) )
+          (Binop (Mul, (Constant c2, _), llsc), _ | Binop (Mul, llsc, (Constant c2, _)), _),
+          (Constant c1, _) )
       when mul_div ->
-        Some (Binop (Mul, (Constant (c2 /. c1), Ops.promote_prec prec2 prec1), llsc), prec3)
-    | Binop (Div, (Constant c1, prec1), (Binop (Mul, (Constant c2, prec2), llsc), prec3))
-    | Binop (Div, (Constant c1, prec1), (Binop (Mul, llsc, (Constant c2, prec2)), prec3))
+        Some (Binop (Mul, (Constant (c2 /. c1), eval), llsc), prec)
+    | Binop (Div, (Constant c1, _), (Binop (Mul, (Constant c2, _), llsc), _))
+    | Binop (Div, (Constant c1, _), (Binop (Mul, llsc, (Constant c2, _)), _))
       when mul_div ->
         (* TODO: this might worsen the conditioning in hand-designed formula cases. *)
-        Some (Binop (Div, (Constant (c1 /. c2), Ops.promote_prec prec1 prec2), llsc), prec3)
-    | Binop (Mul, llv1, (Binop (Div, llv2, llv3), prec23))
-    | Binop (Mul, (Binop (Div, llv2, llv3), prec23), llv1)
+        Some (Binop (Div, (Constant (c1 /. c2), eval), llsc), prec)
+    | Binop (Mul, llv1, (Binop (Div, llv2, llv3), _))
+    | Binop (Mul, (Binop (Div, llv2, llv3), _), llv1)
       when mul_div ->
         (* Decline moving operands across an inner [Div] that renders as C [int] or narrower than
            [eval] (gh-ocannl-2946): turning an integer division into a floating division changes
            truncation, not floating-point rounding. *)
         if typed_at_slot ~prec:eval (Binop (Div, llv2, llv3)) then
-          Some (Binop (Div, (Binop (Mul, llv1, llv2), prec), llv3), prec23)
+          Some (Binop (Div, (Binop (Mul, llv1, llv2), eval), llv3), prec)
         else None
-    | Binop (Div, llv1, (Binop (Div, llv2, llv3), prec23))
+    | Binop (Div, llv1, (Binop (Div, llv2, llv3), _))
       when mul_div && typed_at_slot ~prec:eval (Binop (Div, llv2, llv3)) ->
-        Some (Binop (Div, (Binop (Mul, llv1, llv3), prec), llv2), prec23)
-    | Binop (Div, (Binop (Div, llv1, llv2), prec12), llv3)
+        Some (Binop (Div, (Binop (Mul, llv1, llv3), eval), llv2), prec)
+    | Binop (Div, (Binop (Div, llv1, llv2), _), llv3)
       when mul_div && typed_at_slot ~prec:eval (Binop (Div, llv1, llv2)) ->
         (* (a / b) / c = a / (b * c). *)
-        Some (Binop (Div, llv1, (Binop (Mul, llv2, llv3), prec)), prec12)
+        Some (Binop (Div, llv1, (Binop (Mul, llv2, llv3), eval)), prec)
     | Binop (ToPowOf, (v1, _), (Constant c, _))
       when !optimize_integer_pow && reassociate
            (* A base that exact simplification folds to a constant stays a power: the folded product
@@ -7952,10 +7945,10 @@ let fp_algebra_step ?eval ?(preserve_c_type = false) (licence : Fp_licence.t)
            in
            effect_free v1 ->
         Some (unroll_pow ~base:v1 ~exp:(Float.to_int c), prec)
-    | Binop (Add, (Binop (Mul, llv1, llv2), prec12), llv3)
-    | Binop (Add, llv3, (Binop (Mul, llv1, llv2), prec12))
+    | Binop (Add, (Binop (Mul, llv1, llv2), _), llv3)
+    | Binop (Add, llv3, (Binop (Mul, llv1, llv2), _))
       when contract ->
-        Some (Ternop (FMA, llv1, llv2, llv3), Ops.promote_prec prec12 prec)
+        Some (Ternop (FMA, llv1, llv2, llv3), prec)
     | _ -> None
   in
   Option.filter candidate ~f:(fun (replacement, _) ->

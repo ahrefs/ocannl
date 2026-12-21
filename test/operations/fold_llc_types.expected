@@ -64,6 +64,7 @@ single ((x < y) * 1.) / (((x < z) + (y < z)) * 1.): optimized matches unelided: 
 single ((x < y) * 1.) / (((x < z) + (y < z)) * 1.): optimized matches worked values: true
 single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f: optimized matches unelided: true
 single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f: optimized matches worked values: true
+single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f: metal matches worked values: true
 uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y)): optimized matches unelided: true
 uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y)): optimized matches worked values: true
 uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))) / 2: optimized matches unelided: true
@@ -100,6 +101,13 @@ mixed int32/single Fp_algebra finite_math Sin (x * 0.) passes optimize: optimize
 mixed int32/single Fp_algebra reassociate Sin ((x + 1.) + 2.) passes optimize: optimized matches unelided: true
 mixed int32/single Fp_algebra contract Sin (x + y * z) passes optimize: optimized matches unelided: true
 mixed int32/single Fp_algebra reassociate Sin ((x / y) / z) passes optimize: optimized matches unelided: true
+half/single Fp_algebra finite_math 0. - (x * 0.) passes optimize: optimized matches unelided: true
+half/single Fp_algebra finite_math 0. - (x * 0.) passes optimize: optimized matches worked values: true
+half/single Fp_algebra finite_math+reassociate (x - 0.) - z passes optimize: optimized matches unelided: true
+half/single Fp_algebra finite_math+reassociate (x - 0.) - z passes optimize: optimized matches worked values: true
+half/single Fp_algebra reassociate a - q2 reaches fixpoint in one application: true
+half/single Rewrites.apply fp_reassociate a - q8 completes: optimized matches unelided: true
+half/single Rewrites.apply fp_reassociate a - q8 completes: optimized matches worked values: true
 positive control: If (1 < 2) erases guard: true
 positive control: If (i < dim) erases guard: true
 positive control: direct single store (1 < 2) folds to Constant: true
