@@ -56,16 +56,23 @@
 #            both base versions. An older base alone does not create a mixed-version case.
 #   OWED RECORD  what is OWED must be recorded for the PR's head, or the tier FAILS before it
 #            builds anything: `tools/owed-run.sh check HEAD_SIDE NEED...`, NEED `runtest` for
-#            an OWED list, `train` for an INCOMPLETE one, each `train-` alias reached, and on
-#            non-Linux hosts (`uname -s` != Linux) the scoped Linux shell leg (gh-ocannl-2414):
-#            when the head side changed any path matching SHELL_GLOBS (`*.sh`, `tools/*.pl`,
-#            `tools/*.py`, including base-side renames) reached by the harness census or a
-#            sweep-driver Dune rule (`affected: PATH: reached by sweep driver alias @ALIAS`),
-#            each reached harness member (`linux:member:<MEMBER>`, or `linux:harnesses` when
-#            the whole manifest is reached or the census ask failed on a matched script) and each
-#            reached sweep-driver alias (`linux:@DIR/runtest-NAME`). A merge build running on
-#            Linux satisfies the Linux shell leg by itself; changes touching no census- or
-#            sweep-reached matched script owe nothing new. The record is the ref
+#            an OWED list, `train` for an INCOMPLETE one, each `train-` alias reached,
+#            `linux:harnesses` on EVERY host OS when the change reaches every member of the
+#            harness manifest (`tools/test-harnesses.sh --list`, gh-ocannl-2587: the full
+#            harness tier does not fit inside the 1800 s merge-build bound, so it moves out
+#            to a recorded `tools/linux-shell-leg.sh --all-harnesses` fleet leg rather than
+#            running in-build, unless `--all` is passed; non-Linux host runs are never recorded
+#            as `linux:harnesses`), and on non-Linux hosts (`uname -s` != Linux) the scoped
+#            Linux shell leg (gh-ocannl-2414): when the head side changed any path matching
+#            SHELL_GLOBS (`*.sh`, `tools/*.pl`, `tools/*.py`, including base-side renames)
+#            reached by the harness census or a sweep-driver Dune rule (`affected: PATH:
+#            reached by sweep driver alias @ALIAS`), each reached harness member
+#            (`linux:member:<MEMBER>`, or `linux:harnesses` when the whole manifest is reached
+#            or the census ask failed on a matched script) and each reached sweep-driver alias
+#            (`linux:@DIR/runtest-NAME`). A merge build running on Linux satisfies a scoped
+#            harness tier and scheduled sweep-driver aliases by itself; changes touching no
+#            census- or sweep-reached matched script and not reaching the whole manifest owe
+#            nothing new. The record is the ref
 #            refs/owed-runs/<head sha> on the PR repository, fetched with a
 #            bound and failing closed; tools/owed-run.sh's header is its boundary (what it
 #            admits: a finished, clean, exit-0 `--expect-backend cc` run of the full suite or
@@ -152,7 +159,19 @@
 #            base side renamed counting by its other name too, scripts or not. What runs is
 #            `tools/test-harnesses.sh --affected --files PATH...`, the mapping `tools/test-run.sh
 #            affected --harnesses` owns, read from the merged tree. A change reaching no member runs
-#            none. An exact `affected: SCRIPT: verified hand-run harness marker` line from the
+#            none. A change reaching EVERY member of `tools/test-harnesses.sh --list` (such as
+#            `scripts/harness-support.sh` or `tools/opam-env.sh`, or a multi-file change whose
+#            union covers the manifest) does not run in-build unless `--all` is passed: it owes
+#            `linux:harnesses` on every host OS (gh-ocannl-2587, checked through `tools/owed-run.sh
+#            check` and never admitted by the live `cc` integration loop; satisfied by
+#            `tools/linux-shell-leg.sh --all-harnesses`, or a waiver). Boundary of the whole-
+#            manifest outlet (closed): applies only on a two-parent merge without `--all` when
+#            `ask_reach` succeeds and its distinct member set equals the non-empty manifest from
+#            `tools/test-harnesses.sh --list`; deliberately NOT moved out of the build: scoped
+#            (`--affected`) subsets (which keep running in-build), explicit `--all`, and fail-closed
+#            fallbacks (one-parent HEAD, failed git read, quoted path, failed `ask_reach`, unreadable
+#            or empty `--list`, unmarked unreached script with no covering alias, or scoped exit 2).
+#            An exact `affected: SCRIPT: verified hand-run harness marker` line from the
 #            successful single-path ask covers a script with empty harness reach. The checker in
 #            affected-tests.sh owns the marker grammar and conflicts. Any other changed script no
 #            member reaches leaves the tier PENDING until the tests tier's
@@ -400,10 +419,24 @@ ask_reach() {
     2>"$tests_dir/harness-ask" </dev/null)
 }
 
+# reaches_whole_manifest REACH_TEXT: true when REACH_TEXT's distinct member paths (the first
+# whitespace-delimited token of each non-empty line) exactly equal the non-empty sorted manifest
+# from `tools/test-harnesses.sh --list`. Fails closed (returns 1) if `--list` fails or is empty.
+reaches_whole_manifest() {
+  local reach_text=$1 manifest_all sorted_m sorted_r
+  [ -n "$reach_text" ] || return 1
+  manifest_all=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --list 2>/dev/null </dev/null) || return 1
+  [ -n "$manifest_all" ] || return 1
+  sorted_m=$(printf '%s\n' "$manifest_all" | awk 'NF { print $0 }' | env LC_ALL=C sort -u) || return 1
+  sorted_r=$(printf '%s\n' "$reach_text" | awk 'NF { print $1 }' | env LC_ALL=C sort -u) || return 1
+  [ -n "$sorted_m" ] && [ "$sorted_r" = "$sorted_m" ]
+}
+
 # scope_tier narrows the tier to what `asked` reaches (`scoped` 1, `reach` its commands, empty
-# when they reach no member), or says in `scope_why` why the whole tier runs. `scripts` is every
-# asked path matching SHELL_GLOBS: a reach the others make up for would hide one nothing maps, so
-# each is asked alone.
+# when they reach no member), marks `whole_manifest_reached` 1 when `reach` covers every member
+# of `tools/test-harnesses.sh --list`, or says in `scope_why` why the whole tier runs. `scripts`
+# is every asked path matching SHELL_GLOBS: a reach the others make up for would hide one nothing
+# maps, so each is asked alone.
 # A script no member reaches leaves the tier PENDING (`pending` 1, the scripts in `unreached`)
 # unless the ask verifies a hand-run marker. cover_tier settles PENDING once the tests tier is read.
 scope_tier() {
@@ -432,7 +465,13 @@ EOF
     scope_why="what the paths the head side changed reach could not be asked (test-harnesses.sh exit $rc)"
     return
   }
-  if [ ${#unreached[@]} -gt 0 ]; then pending=1; else scoped=1; fi
+  if reaches_whole_manifest "$reach"; then
+    whole_manifest_reached=1
+  elif [ ${#unreached[@]} -gt 0 ]; then
+    pending=1
+  else
+    scoped=1
+  fi
 }
 
 # narrowed [SUFFIX] sets `harness` and `why` for a tier narrowed to `reach`.
@@ -477,11 +516,12 @@ cover_tier() {
   narrowed ' beyond the aliases the tests tier runs'
 }
 
-# select_tiers sets `harness` (1 = run the harness tier), `why`, `script_line` (whether the head
-# side changed a script, which tools/merge-build-replay.py's shell-tier set replays) and, for a
-# tier it could narrow, `scoped`, `reach` and `asked` (or `scope_why`).
+# select_tiers sets `harness` (1 = run the harness tier), `harness_owed` (1 = whole manifest
+# reached and owed as `linux:harnesses` instead of running in-build), `why`, `script_line`
+# (whether the head side changed a script, which tools/merge-build-replay.py's shell-tier set
+# replays) and, for a tier it could narrow, `scoped`, `reach` and `asked` (or `scope_why`).
 select_tiers() {
-  harness=1 scoped=0 pending=0 scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
+  harness=1 scoped=0 pending=0 whole_manifest_reached=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   linux_harness_members=() linux_harness_all=0 linux_scope_err=
   local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob=
   if [ -z "$base" ]; then
@@ -552,10 +592,14 @@ EOF
   n_paths=$n
   scope_tier
   if [ "$all" = 1 ]; then
-    harness=1 scoped=0 pending=0 why='--all'
+    harness=1 scoped=0 pending=0 harness_owed=0 harness_owed_why= why='--all'
     return
   fi
-  if [ "$scoped" = 1 ]; then
+  if [ "$whole_manifest_reached" = 1 ]; then
+    harness=0 scoped=0 pending=0 harness_owed=1
+    why="the $n_paths path(s) the head side changed reach every member of the harness manifest, so it does not run here"
+    harness_owed_why="the change reaches every member of the harness manifest, so the full harness tier does not run in this build"
+  elif [ "$scoped" = 1 ]; then
     narrowed
   elif [ "$pending" = 1 ]; then
     why="no harness reaches ${unreached[*]}: whole unless an alias the tests tier runs names each as a dependency, read with that tier's list (--plan --base REV asks it)"
@@ -880,12 +924,13 @@ record_sweep_deps() {
 # linux_shell_needs appends scoped Linux shell-leg NEEDs (gh-ocannl-2414, gh-ocannl-2971) to
 # `needs` on non-Linux hosts when the head side changed any path matching SHELL_GLOBS reached by
 # the harness census or a sweep-driver Dune rule, and on Linux when a reached sweep-driver alias is
-# absent from this merge build's effective `$tests_dir/list`. A Linux merge build always runs the harness tier locally and
-# satisfies scheduled sweep-driver aliases by itself. Sets `linux_why` and `linux_leg_args` when
+# absent from this merge build's effective `$tests_dir/list`. A Linux merge build satisfies a
+# scoped harness tier and scheduled sweep-driver aliases by itself (whole-manifest harness reach
+# is added separately by `apply_harness_owed_need`). Sets `linux_why` and `linux_leg_args` when
 # any Linux need is added; fails closed (`tests=unread`) when non-Linux shell scope could not be
 # read.
 linux_shell_needs() {
-  local a m sorted_h manifest_all
+  local a m sorted_h
   local uniq_h=() local_missing_d=()
   linux_why= linux_leg_args=
   if [ "$host_os" != Linux ] && [ -n "${linux_scope_err:-}" ]; then
@@ -937,9 +982,7 @@ EOF
       done
     fi
     if [ "$linux_harness_all" = 0 ] && [ ${#uniq_h[@]} -gt 0 ]; then
-      if manifest_all=$("${BASH:-bash}" "$root/tools/test-harnesses.sh" --list 2>/dev/null </dev/null) &&
-         [ -n "$manifest_all" ] &&
-         [ "$(printf '%s\n' "$manifest_all" | env LC_ALL=C sort -u)" = "$sorted_h" ]; then
+      if reaches_whole_manifest "$sorted_h"; then
         linux_harness_all=1
         uniq_h=()
       fi
@@ -983,7 +1026,9 @@ show_tiers() {
 }
 
 show_harness() {
-  if [ "$pending" = 1 ]; then
+  if [ "$harness_owed" = 1 ]; then
+    echo "$me: harness tier: OWED (linux:harnesses) -- $why"
+  elif [ "$pending" = 1 ]; then
     echo "$me: harness tier: PENDING -- $why"
   elif [ "$harness" = 1 ]; then
     echo "$me: harness tier: SELECTED -- $why"
@@ -1152,6 +1197,56 @@ reach_cache_store() {
     "$train_why" "$linux_why" "$linux_leg_args" ${needs[@]+"${needs[@]}"} || true
 }
 
+# apply_harness_owed_need adds `linux:harnesses` (and `--all-harnesses` in `linux_leg_args`)
+# when `harness_owed=1` (whole harness manifest reached, gh-ocannl-2587). Kept outside the
+# reach cache so `--all` (which sets `harness_owed=0`) and non-`--all` runs share cached Dune
+# reach safely. Upgrades any partial `linux:member:*` / `--harness MEMBER` entries from
+# `linux_shell_needs` into the single `linux:harnesses` / `--all-harnesses` target while
+# preserving `runtest`, `train`, `@test/training/train-*`, and `--dune` sweep-driver targets.
+apply_harness_owed_need() {
+  local n has_lh=0 skip_next=0 tok
+  local filtered=() kept_args=()
+  [ "$harness_owed" = 1 ] || return 0
+  for n in ${needs[@]+"${needs[@]}"}; do
+    case $n in
+      linux:harnesses)
+        has_lh=1
+        filtered+=("$n") ;;
+      linux:member:*)
+        if [ "$has_lh" = 0 ]; then
+          has_lh=1
+          filtered+=(linux:harnesses)
+        fi ;;
+      *) filtered+=("$n") ;;
+    esac
+  done
+  if [ "$has_lh" = 0 ]; then
+    filtered+=(linux:harnesses)
+  fi
+  needs=("${filtered[@]}")
+  if [ -n "${linux_leg_args:-}" ]; then
+    set -f
+    # shellcheck disable=SC2086 # linux_leg_args holds validated flag/target words
+    for tok in $linux_leg_args; do
+      if [ "$skip_next" = 1 ]; then
+        skip_next=0
+        continue
+      fi
+      case $tok in
+        --all-harnesses) ;;
+        --harness) skip_next=1 ;;
+        *) kept_args+=("$tok") ;;
+      esac
+    done
+    set +f
+  fi
+  if [ ${#kept_args[@]} -gt 0 ]; then
+    linux_leg_args="--all-harnesses $(IFS=' '; printf '%s' "${kept_args[*]}")"
+  else
+    linux_leg_args=--all-harnesses
+  fi
+}
+
 read_tests() {
   local cache_key= post_key=
   reach_reused=0
@@ -1159,6 +1254,7 @@ read_tests() {
   if cache_key=$(reach_cache_key); then
     if reach_cache_load "$cache_key"; then
       reach_reused=1
+      apply_harness_owed_need
       return 0
     fi
   fi
@@ -1191,6 +1287,7 @@ read_tests() {
   if [ -n "$cache_key" ] && post_key=$(reach_cache_key) && [ "$post_key" = "$cache_key" ]; then
     reach_cache_store "$cache_key"
   fi
+  apply_harness_owed_need
 }
 
 show_affected_reason() {
@@ -1954,7 +2051,13 @@ tests_dir=$(mktemp -d "${TMPDIR:-/tmp}/merge-build-check.XXXXXX") ||
 read_parents
 select_tiers
 show_tiers
-[ "$plan" = 0 ] || exit 0
+if [ "$plan" = 1 ]; then
+  if [ "$harness_owed" = 1 ] && [ -n "$head" ]; then
+    linux_leg_args=--all-harnesses
+    show_linux_leg
+  fi
+  exit 0
+fi
 
 find_dune
 cd "$root" || exit 1
@@ -1971,6 +2074,7 @@ if [ ${#needs[@]} -gt 0 ]; then
   [ -z "$tests_owed" ] || echo "$me: tests tier: OWED -- $tests_owed did not run here"
   [ "$train_why" = '' ] || echo "$me: tests tier: OWED -- $train_why"
   [ "$linux_why" = '' ] || echo "$me: tests tier: OWED -- $linux_why"
+  [ -z "$harness_owed_why" ] || echo "$me: harness tier: OWED -- $harness_owed_why"
   admit_owed_needs || finish_tier tests "$started" 'cannot open record-check output file'
   if [ "$loop_admitted" = 1 ]; then
     loop_needs_text=$(IFS=' '; printf '%s' "${loop_needs[*]}")

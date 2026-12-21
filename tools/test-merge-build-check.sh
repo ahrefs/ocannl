@@ -2950,6 +2950,254 @@ owed-run: v2 linux-shell head=$qs_head writer=record exit=0 clean=yes os=Linux s
 }
 harness_leg_run 'scoped owed Linux shell leg on non-Linux hosts, Linux self-satisfaction and leg publication #linux-shell' linux_shell_leg
 
+# Whole-manifest harness outlet (gh-ocannl-2587): when a change reaches every member of
+# tools/test-harnesses.sh --list, the merge build owes `linux:harnesses` on BOTH Linux and
+# non-Linux hosts and skips running the full harness tier in-build once admitted, while scoped
+# subsets and `--all` keep running in-build.
+full_harness_owed_leg() {
+  local linux_bin=$TMP/linuxbin:$TMP/dunebin darwin_bin=$TMP/darwinbin:$TMP/dunebin
+  local fh_manifest fh_head fh_tree fh_repo fh_ns_head fh_ns_repo fh_mix_head fh_mix_repo
+  local fh_cache fh_fw fh_stmt fh_tier fh_list fh_named fh_mut_bak
+  fh_manifest=$TMP/fh-manifest
+  printf '%s\n' tools/test-one.sh tools/test-two.sh >"$fh_manifest"
+  fh_list=$TMP/fh-list
+  printf '%s\n' '@test/operations/runtest-x' >"$fh_list"
+
+  # 1. Script edit reaching every manifest member (e.g. scripts/harness-support.sh shape).
+  fixture full-harness-owed
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
+  fh_head=$(git -C "$R" rev-parse 'HEAD^2')
+  fh_tree=$(merged_tree)
+  fh_repo=$TMP/owed-full-harness.git
+  git init -q --bare "$fh_repo"
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+
+  # 1a. Bare --plan prints the OWED status and the satisfying linux-shell-leg command.
+  FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan
+  if [ "$rc" = 0 ] &&
+     has 'harness tier: OWED (linux:harnesses) -- the 1 path(s) the head side changed reach every member of the harness manifest, so it does not run here' &&
+     has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses"; then
+    report 0 'bare --plan on a whole-manifest change names linux:harnesses and its --all-harnesses command'
+  else report 1 'bare --plan on a whole-manifest change names linux:harnesses and its --all-harnesses command' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 1b. Linux --plan-merge and merge build refuse without a linux:harnesses record.
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     has 'owed-run needs: linux:harnesses (record does not admit; owed-run.sh exit 1)' &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out"; then
+    report 0 'Linux --plan-merge owes linux:harnesses when every manifest member is reached'
+  else report 1 'Linux --plan-merge owes linux:harnesses when every manifest member is reached' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin"
+  if [ "$rc" = 1 ] && [ "$(cat "$TMP/record")" = "$COMPILE" ] &&
+     has 'harness tier: OWED -- the change reaches every member of the harness manifest, so the full harness tier does not run in this build' &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses' &&
+     has "no owed-run record for ${fh_head:0:8} admits the merged tree $fh_tree"; then
+    report 0 'Linux merge build refuses a whole-manifest change without a linux:harnesses record'
+  else report 1 'Linux merge build refuses a whole-manifest change without a linux:harnesses record' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 1c. A cc runtest record does NOT admit linux:harnesses on Linux.
+  plant "$fh_repo" "$fh_head" "$fh_head^{tree}" "$fh_head" "owed-run record
+
+$(run_line "$fh_head" 'build @runtest @train -j 4')"
+  OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && has 'covers no run of: linux:harnesses' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out"; then
+    report 0 'a cc runtest record never admits an owed whole-manifest linux:harnesses need'
+  else report 1 'a cc runtest record never admits an owed whole-manifest linux:harnesses need' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 1d. With a valid linux-shell targets=harnesses record, Linux and Darwin both admit and skip
+  #     running test-harnesses.sh in-build (while still running the tests tier).
+  plant "$fh_repo" "$fh_head" "$fh_head^{tree}" "$fh_head" "owed-run record
+
+owed-run: v2 linux-shell head=$fh_head writer=leg:tuf-amd-linux exit=0 clean=yes os=Linux source=tuf-amd-linux:/r/fh1 targets=harnesses"
+  OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: admitted linux:harnesses' "$TMP/out"; then
+    report 0 'Linux --plan-merge admits a whole-manifest change with a linux-shell harnesses record'
+  else report 1 'Linux --plan-merge admits a whole-manifest change with a linux-shell harnesses record' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-x" ] &&
+     ! grep -q '^shell ' "$TMP/record"; then
+    report 0 'Linux merge build admits linux:harnesses and skips running the full harness tier in-build'
+  else report 1 'Linux merge build admits linux:harnesses and skips running the full harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 1e. Darwin deduplicates linux:harnesses / --all-harnesses and also skips the in-build full harness run.
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out" &&
+     [ "$(grep -cF -- '--all-harnesses' "$TMP/out")" = 1 ] &&
+     ! grep -qF -- '--all-harnesses --all-harnesses' "$TMP/out"; then
+    report 0 'Darwin --plan-merge emits a single linux:harnesses need and single --all-harnesses flag'
+  else report 1 'Darwin --plan-merge emits a single linux:harnesses need and single --all-harnesses flag' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$darwin_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+build --root . -j 4 @test/operations/runtest-x" ] &&
+     ! grep -q '^shell ' "$TMP/record"; then
+    report 0 'Darwin merge build admits linux:harnesses and skips running the full harness tier in-build'
+  else report 1 'Darwin merge build admits linux:harnesses and skips running the full harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 2. Scoped (--affected) change (1 of 2 manifest members) keeps running in-build as today on both OSes.
+  printf '%s\ttools/test-one.sh\n' tools/sub/a.sh >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' "$TMP/out" &&
+     has 'harness tier: SELECTED -- scoped to what the 1 path(s) the head side changed reach:'; then
+    report 0 'Linux --plan-merge owes nothing for a scoped harness subset (1 of 2 members)'
+  else report 1 'Linux --plan-merge owes nothing for a scoped harness subset (1 of 2 members)' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
+    report 0 'Linux merge build runs a scoped harness subset in-build as today'
+  else report 1 'Linux merge build runs a scoped harness subset in-build as today' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest run "$darwin_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
+    report 0 'Darwin merge build runs an admitted scoped harness subset in-build as today'
+  else report 1 'Darwin merge build runs an admitted scoped harness subset in-build as today' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 3. Non-script whole-manifest change owes linux:harnesses on both Linux and Darwin.
+  fixture full-harness-nonscript
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last x.ml && commit_on side && merge_side
+  fh_ns_head=$(git -C "$R" rev-parse 'HEAD^2')
+  fh_ns_repo=$TMP/owed-full-harness-ns.git
+  git init -q --bare "$fh_ns_repo"
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' x.ml x.ml >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out" &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses'; then
+    report 0 'a non-script whole-manifest change owes linux:harnesses on Darwin'
+  else report 1 'a non-script whole-manifest change owes linux:harnesses on Darwin' "exit $rc; $(cat "$TMP/out")"; fi
+  plant "$fh_ns_repo" "$fh_ns_head" "$fh_ns_head^{tree}" "$fh_ns_head" "owed-run record
+
+owed-run: v2 linux-shell head=$fh_ns_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/ns1 targets=harnesses"
+  OCANNL_TOOL_OWED_RUN_URL=$fh_ns_repo FAKE_MANIFEST=$fh_manifest run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' && ! grep -q '^shell ' "$TMP/record"; then
+    report 0 'a non-script whole-manifest change is admitted by linux:harnesses and skips in-build harnesses'
+  else report 1 'a non-script whole-manifest change is admitted by linux:harnesses and skips in-build harnesses' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 4. Mixed Darwin union: script reaches 1 member + sweep-driver alias, non-script reaches the
+  #    other member -> upgrades linux:member:* / --harness to single linux:harnesses / --all-harnesses
+  #    while preserving --dune without combining --all-harnesses and --harness.
+  fixture full-harness-mixed-union
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && last x.ml && commit_on side && merge_side
+  fh_mix_head=$(git -C "$R" rev-parse 'HEAD^2')
+  fh_mix_repo=$TMP/owed-full-harness-mix.git
+  git init -q --bare "$fh_mix_repo"
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh x.ml >"$TMP/reach"
+  fh_named=$TMP/fh-mix-named
+  printf '%s\n%s\n' \
+    'affected: tools/sub/a.sh: named as a dependency by the rule of @test/operations/runtest-sweep_harness' \
+    'affected: tools/sub/a.sh: reached by sweep driver alias @test/operations/runtest-sweep_harness' >"$fh_named"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_NAMED=$fh_named run "$darwin_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses linux:@test/operations/runtest-sweep_harness' "$TMP/out" &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses --dune @test/operations/runtest-sweep_harness' &&
+     ! has '--harness'; then
+    report 0 'Darwin mixed union upgrades linux:member:* to linux:harnesses and preserves --dune without --harness'
+  else report 1 'Darwin mixed union upgrades linux:member:* to linux:harnesses and preserves --dune without --harness' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 5. Live cc integration loop on a CROSS-CUTTING whole-manifest merge admits runtest while still
+  #    requiring linux:harnesses through tools/owed-run.sh check.
+  R=$TMP/full-harness-owed
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  fh_tier=$TMP/fh-tier
+  printf '%s\n' '@test/operations/runtest-first' >"$fh_tier"
+  fh_fw=$TMP/fh-loop-fw
+  fh_stmt=$TMP/fh-loop-stmt
+  cat >"$fh_stmt" <<'STMT'
+commit=1111111111111111111111111111111111111111
+repository=lukstafi/ocannl-staging
+branch=master
+backend=cc
+wave=wave-20261221-ocannl
+loop=cc
+cmd=env OCANNL_BACKEND=cc tools/test-run.sh run --test-cap 0 build @runtest @train
+written=2026-12-21T20:00:00Z
+valid-until=2026-12-22T00:00:00Z
+judged-sha=2222222222222222222222222222222222222222
+judged-verdict=pass
+judged-at=2026-12-21T19:50:00Z
+judged-record=/runs/j1
+judged-box=macbook-pro
+STMT
+  cat >"$fh_fw" <<FAKEFW
+#!/bin/sh
+cat "$fh_stmt"
+FAKEFW
+  chmod +x "$fh_fw"
+  OCANNL_TOOL_FLEET_WORKER=$fh_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 \
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$fh_tier \
+    run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     has 'integration loop: live statement admits runtest' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out"; then
+    report 0 'live cc loop admits runtest on a CROSS-CUTTING whole-manifest merge but still requires linux:harnesses'
+  else report 1 'live cc loop admits runtest on a CROSS-CUTTING whole-manifest merge but still requires linux:harnesses' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_FLEET_WORKER=$fh_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    SHIP_PR_MERGE_BASE_REF=master SHIP_PR_MERGE_REFRESH=0 \
+    OCANNL_TOOL_OWED_RUN_URL=$fh_repo FAKE_MANIFEST=$fh_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$fh_tier \
+    run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     grep -qE '^ship-pr-merge-plan: admitted runtest linux:harnesses \(loop=cc ' "$TMP/out"; then
+    report 0 'live cc loop plus linux:harnesses record admits a CROSS-CUTTING whole-manifest merge'
+  else report 1 'live cc loop plus linux:harnesses record admits a CROSS-CUTTING whole-manifest merge' "exit $rc; $(cat "$TMP/out")"; fi
+
+  # 6. Reach cache parity and --all isolation: caching a non-`--all` whole-manifest plan preserves
+  #    linux:harnesses on cache hit while `--all` on Linux still runs the local full harness tier
+  #    without owing linux:harnesses.
+  fh_cache=$TMP/fh-reach-cache
+  rm -rf "$fh_cache"
+  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$fh_cache OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan-merge
+  fh_c1_rc=$rc
+  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$fh_cache OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan-merge
+  if [ "$fh_c1_rc" = 0 ] && [ "$rc" = 0 ] && has 'tests plan: reused cached reach' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out" &&
+     has '-- tools/linux-shell-leg.sh --all-harnesses'; then
+    report 0 'reach-cache hit preserves owed linux:harnesses and --all-harnesses command on Linux'
+  else report 1 'reach-cache hit preserves owed linux:harnesses and --all-harnesses command on Linux' "c1=$fh_c1_rc rc=$rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_MERGE_BUILD_REACH_CACHE=$fh_cache OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_MANIFEST=$fh_manifest run "$linux_bin" --all
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' &&
+     [ "$(cat "$TMP/record")" = "$COMPILE
+shell --jobs 4" ]; then
+    report 0 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally'
+  else report 1 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 7. Negative control: removing the whole-manifest outlet causes Linux to owe nothing and run
+  #    every manifest member in-build.
+  fh_mut_bak=$TMP/mbc-before-fh-mut.sh
+  cp "$R/tools/merge-build-check.sh" "$fh_mut_bak"
+  sed 's/^reaches_whole_manifest() {/reaches_whole_manifest() { return 1;/' "$fh_mut_bak" >"$R/tools/merge-build-check.sh"
+  if cmp -s "$fh_mut_bak" "$R/tools/merge-build-check.sh"; then
+    report 1 'negative control: removing reaches_whole_manifest' 'mutation matched nothing'
+  else
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan-merge
+    fh_nc_plan_rc=$rc fh_nc_plan_out=$(cat "$TMP/out")
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
+    if [ "$fh_nc_plan_rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: nothing-owed' <<<"$fh_nc_plan_out" &&
+       [ "$rc" = 0 ] && [ "$(cat "$TMP/record")" = "$COMPILE
+shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
+      report 0 'negative control: removing the whole-manifest outlet runs every member in-build on Linux'
+    else report 1 'negative control: removing the whole-manifest outlet runs every member in-build on Linux' \
+      "plan=$fh_nc_plan_rc($fh_nc_plan_out) run=$rc record=$(cat "$TMP/record") out=$(cat "$TMP/out")"; fi
+  fi
+  cp "$fh_mut_bak" "$R/tools/merge-build-check.sh"
+  : >"$TMP/reach"
+}
+harness_leg_run 'whole-manifest harness tier owes linux:harnesses instead of running in-build #full-harness-owed' full_harness_owed_leg
+
 # Cross-cutting / owed sweep-driver scoping (gh-ocannl-2541): reproduces PR #2438's shape
 # (cross-cutting candidate with wide first tier touching a sweep-driver-only script and a
 # directly-reached census script), plus sweep-only, first-tier deduplication, TESTS_MAX priority
