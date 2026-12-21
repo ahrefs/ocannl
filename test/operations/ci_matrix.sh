@@ -1707,14 +1707,16 @@ elif leg == 'dispatch-guard':
         assert steps[1].startswith('    - name: Verify dispatch expected_sha\n'), \
             job + ' must verify expected_sha immediately after checkout'
         cond = step_single_line(verify, 'if', job + ' expected_sha guard')
-        assert not expression(cond, 'pull_request', expected_sha=sha), job + ' runs expected_sha guard on PR'
-        assert not expression(cond, 'schedule', expected_sha=sha), job + ' runs expected_sha guard on schedule'
+        assert not expression(cond, 'pull_request', per_pr_only=True, expected_sha=sha), \
+            job + ' runs expected_sha guard on PR'
+        assert not expression(cond, 'schedule', per_pr_only=True, expected_sha=sha), \
+            job + ' runs expected_sha guard on schedule'
         assert not expression(cond, 'workflow_dispatch', per_pr_only=True, expected_sha=''), \
             job + ' requires expected_sha on per_pr_only dispatch'
         assert expression(cond, 'workflow_dispatch', per_pr_only=True, expected_sha=sha), \
             job + ' skips expected_sha guard on pinned per_pr_only dispatch'
-        assert expression(cond, 'workflow_dispatch', per_pr_only=False, expected_sha=sha), \
-            job + ' skips expected_sha guard on pinned ordinary dispatch'
+        assert not expression(cond, 'workflow_dispatch', per_pr_only=False, expected_sha=sha), \
+            job + ' runs expected_sha guard on ordinary pinned dispatch (run already validates it)'
         assert '      shell: bash\n' in verify, job + ' expected_sha guard needs shell: bash'
         assert '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n' in verify, \
             job + ' expected_sha guard missing EXPECTED_SHA binding'

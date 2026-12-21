@@ -1376,7 +1376,7 @@ jobs:
     # Validate expected_sha here too so a per_pr_only dispatch (which skips
     # `run`) cannot certify a moved branch head or unrelated commit as green.
     - name: Verify dispatch expected_sha
-      if: github.event_name == 'workflow_dispatch' && inputs.expected_sha
+      if: github.event_name == 'workflow_dispatch' && inputs.per_pr_only && inputs.expected_sha
       shell: bash
       env:
         EXPECTED_SHA: ${{ inputs.expected_sha }}
@@ -2004,7 +2004,7 @@ jobs:
     # Validate expected_sha here too so a per_pr_only dispatch (which skips
     # `run`) cannot certify a moved branch head or unrelated commit as green.
     - name: Verify dispatch expected_sha
-      if: github.event_name == 'workflow_dispatch' && inputs.expected_sha
+      if: github.event_name == 'workflow_dispatch' && inputs.per_pr_only && inputs.expected_sha
       shell: bash
       env:
         EXPECTED_SHA: ${{ inputs.expected_sha }}
