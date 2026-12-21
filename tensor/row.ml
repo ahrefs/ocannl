@@ -2077,17 +2077,18 @@ let conjoin_same_divisor ~origin ~late ~n1 ~ka1 ~n2 ~divided_by ~ka2 =
   (* Only keep the identity-reshape preference if both sources agree on it, and preserve the stored
      side's divisor-list ordering. *)
   let kept numerator = Total_elems { numerator; divided_by; keep_axis = ka1 && ka2 } in
+  let result ?(revisit = `No_revisit) extras constr = Some (extras, constr, revisit) in
   match (n1, n2) with
-  | n1, n2 when [%equal: total_elems] n1 n2 -> Some ([], kept n2)
+  | n1, n2 when [%equal: total_elems] n1 n2 -> result [] (kept n2)
   | Num_elems _, Num_elems _ ->
       (* Both are solved and different - this is a mismatch *)
       elems_mismatch n1 n2
   | Num_elems n, Range_elems { lo; hi } | Range_elems { lo; hi }, Num_elems n ->
       (* The exact total must fall within the slack window; keep the exact side. *)
-      if lo <= n && n <= hi then Some ([], kept (Num_elems n)) else elems_mismatch n1 n2
+      if lo <= n && n <= hi then result [] (kept (Num_elems n)) else elems_mismatch n1 n2
   | Range_elems { lo = lo1; hi = hi1 }, Range_elems { lo = lo2; hi = hi2 } ->
       let lo = Int.max lo1 lo2 and hi = Int.min hi1 hi2 in
-      if lo <= hi then Some ([], kept (Range_elems { lo; hi })) else elems_mismatch n1 n2
+      if lo <= hi then result [] (kept (Range_elems { lo; hi })) else elems_mismatch n1 n2
   | Range_elems _, Strided_var _ | Strided_var _, Range_elems _ ->
       (* Cannot arise from user specs; wait for one side to close. *)
       None
@@ -2101,8 +2102,17 @@ let conjoin_same_divisor ~origin ~late ~n1 ~ka1 ~n2 ~divided_by ~ka2 =
       match solve_strided_var ~coeff_val ~denom ~round_up n with
       | Some d ->
           (* Keep the concrete [Num_elems] side in both exact and round-up cases so the retained
-             numerator and [keep_axis] do not depend on argument order. *)
-          Some ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], kept (Num_elems n))
+             numerator and [keep_axis] do not depend on argument order. When an incoming exact
+             [Strided_var] meets a stored [Num_elems], flag [`Revisit_numeric] so elimination stages
+             revisit the reduced numeric total once the derived [Dim_eq] runs. *)
+          let revisit =
+            match n1 with
+            | Strided_var { round_up = false; _ } -> `Revisit_numeric
+            | _ -> `No_revisit
+          in
+          result ~revisit
+            [ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ]
+            (kept (Num_elems n))
       | None ->
           (* n * denom is not divisible by coeff - this is a mismatch *)
           elems_mismatch n1 n2)
@@ -2118,7 +2128,7 @@ let conjoin_same_divisor ~origin ~late ~n1 ~ka1 ~n2 ~divided_by ~ka2 =
       if equal_dim_var v1 v2 then
         (* Same variable but different coefficients/denominators - check if they're equal *)
         let val1 = Utils.safe_force c1 * d2 and val2 = Utils.safe_force c2 * d1 in
-        if val1 <> val2 then elems_mismatch n1 n2 else Some ([], kept n2)
+        if val1 <> val2 then elems_mismatch n1 n2 else result [] (kept n2)
       else
         (* Different variables: c1 * v1 / d1 = c2 * v2 / d2, i.e. lhs * v1 = rhs * v2. *)
         let c1_val = Utils.safe_force c1 in
@@ -2133,15 +2143,15 @@ let conjoin_same_divisor ~origin ~late ~n1 ~ka1 ~n2 ~divided_by ~ka2 =
               origin;
             }
         in
-        if lhs = rhs then Some ([ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ], kept n2)
+        if lhs = rhs then result [ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ] (kept n2)
         else if lhs % rhs = 0 then
           (* lhs = k * rhs gives k * v1 = v2; keep [n1] so the stored total tracks the free [v1]
              rather than [v2] once [v2] solves to [Affine]. *)
-          Some ([ scale_eq ~scaled:v2 ~stride:(lhs / rhs) ~base:v1 ], kept n1)
+          result [ scale_eq ~scaled:v2 ~stride:(lhs / rhs) ~base:v1 ] (kept n1)
         else if rhs % lhs = 0 then
           (* rhs = k * lhs gives v1 = k * v2; keep [n2] so the stored total tracks the free [v2]
              rather than [v1] once [v1] solves to [Affine]. *)
-          Some ([ scale_eq ~scaled:v1 ~stride:(rhs / lhs) ~base:v2 ], kept n2)
+          result [ scale_eq ~scaled:v1 ~stride:(rhs / lhs) ~base:v2 ] (kept n2)
         else
           (* Neither divides the other - we can't make progress *)
           (* Keep both constraints - this will be resolved later *)
@@ -2400,6 +2410,7 @@ let conjoin_total_exact ~origin ~late ~numerator ~divided_by dims =
 
 let rec row_conjunction ~prov ~origin stage constr1 constr2 =
   let late = is_stage2_up stage in
+  let plain (extras, constr) = (extras, constr, `No_revisit) in
   let cancel_and_conjoin n1 vars1 other =
     (* Variable appears in both numerator and denominator, they cancel out. *)
     let numerator, divided_by =
@@ -2410,9 +2421,9 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
       other
   in
   match (constr1, constr2) with
-  | _ when [%equal: row_constraint] constr1 constr2 -> Some ([], constr2)
-  | Unconstrained, _ -> Some ([], constr2)
-  | _, Unconstrained -> Some ([], constr1)
+  | _ when [%equal: row_constraint] constr1 constr2 -> Some (plain ([], constr2))
+  | Unconstrained, _ -> Some (plain ([], constr2))
+  | _, Unconstrained -> Some (plain ([], constr1))
   | ( Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 },
       Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } )
     when [%equal: dim_var list]
@@ -2431,7 +2442,8 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
       cancel_and_conjoin n1 vars1 other
   | ( Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 },
       Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } ) ->
-      conjoin_differing_divisor ~prov ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2
+      Option.map ~f:plain
+        (conjoin_differing_divisor ~prov ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2)
   | Exact dims1, Exact dims2 ->
       if List.length dims1 <> List.length dims2 then
         raise
@@ -2446,10 +2458,10 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
                ] )
       else
         let eqs = List.map2_exn dims1 dims2 ~f:(fun d1 d2 -> Dim_eq { d1; d2; origin }) in
-        Some (eqs, constr1)
+        Some (plain (eqs, constr1))
   | Total_elems { numerator; divided_by; _ }, Exact dims
   | Exact dims, Total_elems { numerator; divided_by; _ } ->
-      conjoin_total_exact ~origin ~late ~numerator ~divided_by dims
+      Option.map ~f:plain (conjoin_total_exact ~origin ~late ~numerator ~divided_by dims)
 
 let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
   (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
@@ -3125,10 +3137,10 @@ let normalize_evicted_rows_constraint stage env (rows : Substituted_row.group) c
    [row_conjunction] returns [None]); a waiting arm must requeue the whole constraint.
 
    [On_var { updated }]: reduced by the row's flanks and held on the row variable's [Bounds_row]
-   entry, with flank equations and conjunction residuals in [extras]. [updated = false] means the
-   store was initial or left the stored constraint unchanged (so discharge returns immediately);
-   [updated = true] means a conjunction replaced an existing constraint (so discharge still runs on
-   the combined constraint).
+   entry, with flank equations and conjunction residuals in [extras]. [updated = false] suppresses
+   eager discharge (the store was initial, left the stored constraint unchanged, only updated
+   [keep_axis], or switched between equivalent same-divisor [Strided_var] representatives); [updated
+   = true] lets eager discharge run on the combined constraint.
 
    [In_extras]: [reduce_row_constraint] raised [Given_up], so nothing was stored on the row
    variable; instead, the whole-row [Rows_constr] sits in [extras] ahead of any closing shortcut
@@ -3219,21 +3231,19 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
                   let stored_constr = subst_row_constraint stage env bounds.constr in
                   match row_conjunction ~prov:r.prov ~origin stage reduced stored_constr with
                   | None -> None
-                  | Some (extras, constr) ->
-                      (* Replacing an incoming exact [Strided_var] with the stored [Num_elems] drops
-                         the counter from [v]'s substitution index before the derived [Dim_eq] runs,
-                         so at elimination stages queue one revisit of the reduced numeric total
-                         ahead of [extras] (driver reversal runs [Dim_eq] first, then
-                         elimination). *)
-                      let revisit =
-                        match (reduced, constr) with
-                        | ( Total_elems { numerator = Strided_var { round_up = false; _ }; _ },
-                            Total_elems { numerator = Num_elems _; _ } )
-                          when is_stage3_up stage ->
-                            [ Rows_constr { r = One_row (row_of_var v r.prov); constr; origin } ]
-                        | _ -> []
+                  | Some (extras, constr, revisit) ->
+                      (* Replacing an incoming exact [Strided_var] with a same-divisor stored
+                         [Num_elems] drops the counter from [v]'s substitution index before the
+                         derived [Dim_eq] runs, so at elimination stages queue one revisit of the
+                         reduced numeric total ahead of [extras] (driver reversal runs [Dim_eq]
+                         first, then elimination). *)
+                      let extras =
+                        match revisit with
+                        | `Revisit_numeric when is_stage3_up stage ->
+                            Rows_constr { r = One_row (row_of_var v r.prov); constr; origin }
+                            :: extras
+                        | `Revisit_numeric | `No_revisit -> extras
                       in
-                      let extras = revisit @ extras in
                       if equal_row_constraint constr bounds.constr then
                         Some (extras, constr, env, false)
                       else

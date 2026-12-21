@@ -220,6 +220,15 @@ gh2947_num_strided_revisit_stage7: leaves no pending: true
 gh2947_num_strided_revisit_stage7: solves w=6: true
 gh2947_num_strided_revisit_stage7: closes v to []: true
 gh2947_num_strided_revisit_stage7: solves x=6: true
+gh2947_differing_divisor_no_revisit: keeps v open at Stage3: true
+gh2947_differing_divisor_no_revisit: replay x=2, v=[2; 3] leaves no pending: true
+gh2947_differing_divisor_no_revisit: replay solves w=2: true
+gh2947_differing_divisor_no_revisit: replay keeps v=[2; 3]: true
+gh2947_cancel_conjunction_no_revisit: leaves no pending at Stage3: true
+gh2947_cancel_conjunction_no_revisit: solves x=2 and leaves w free: true
+gh2947_cancel_conjunction_no_revisit: keeps v open at Stage3: true
+gh2947_cancel_conjunction_no_revisit: replay v=[2; 3] leaves no pending: true
+gh2947_cancel_conjunction_no_revisit: replay keeps v=[2; 3]: true
 gh2947_glb_beg_dims_mixed: leaves v open at Stage2: true
 gh2947_glb_beg_dims_mixed: keeps whole-row constraint pending: true
 gh2947_glb_beg_dims_mixed: replay v=[4] leaves no pending: true

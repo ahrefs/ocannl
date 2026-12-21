@@ -1510,6 +1510,88 @@ let () =
    p "gh2947_num_strided_revisit_stage7: solves x=6"
      (Option.equal Int.equal (Row.get_dim_val env7 x) (Some 6)));
 
+  (* Confirm checkpoint #5: differing-divisor and cancellation-before-conjunction deductions must
+     NOT trigger the same-divisor numeric revisit, leaving bare [v] open for a non-flat [2; 3]
+     binding. *)
+  (let v = Row.get_row_var () and x = Row.get_var () and w = Row.get_var () in
+   let _, env1 =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+       Row.empty_env
+   in
+   let pending3, env3 =
+     Row.solve_inequalities ~stage:Stage3
+       [
+         Row.Rows_constr
+           {
+             r = One_row (open_row ~dims:[ Row.Var x ] v);
+             constr = strided_tie ~coeff:6 ~denom:1 w;
+             origin;
+           };
+       ]
+       env1
+   in
+   p "gh2947_differing_divisor_no_revisit: keeps v open at Stage3"
+     (String.equal (row_dims_str env3 v) "unsolved");
+   let cs_replay =
+     pending3
+     @ [
+         Row.Dim_eq { d1 = Row.Var x; d2 = dim_default 2; origin };
+         Row.Row_eq
+           { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 2; dim_default 3 ] (); origin };
+       ]
+   in
+   let leftover_r, w_ok, v_ok =
+     match Row.solve_inequalities ~stage:Stage3 cs_replay env3 with
+     | leftover, env_r ->
+         ( leftover,
+           Option.equal Int.equal (Row.get_dim_val env_r w) (Some 2),
+           String.equal (row_dims_str env_r v) "[2(default); 3(default)]" )
+     | exception Row.Shape_error _ -> (cs_replay, false, false)
+   in
+   p_empty "gh2947_differing_divisor_no_revisit: replay x=2, v=[2; 3] leaves no pending"
+     ~over:cs_replay leftover_r;
+   p "gh2947_differing_divisor_no_revisit: replay solves w=2" w_ok;
+   p "gh2947_differing_divisor_no_revisit: replay keeps v=[2; 3]" v_ok);
+
+  (let v = Row.get_row_var () and x = Row.get_var () and w = Row.get_var () in
+   let _, env1 =
+     Row.solve_inequalities ~stage:Stage1
+       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+       Row.empty_env
+   in
+   let cs3 =
+     [
+       Row.Rows_constr
+         {
+           r = One_row (open_row ~dims:[ Row.Var w; Row.Var x ] v);
+           constr = strided_tie ~coeff:12 ~denom:1 w;
+           origin;
+         };
+     ]
+   in
+   let leftover3, env3 = Row.solve_inequalities ~stage:Stage3 cs3 env1 in
+   p_empty "gh2947_cancel_conjunction_no_revisit: leaves no pending at Stage3" ~over:cs3 leftover3;
+   p "gh2947_cancel_conjunction_no_revisit: solves x=2 and leaves w free"
+     (Option.equal Int.equal (Row.get_dim_val env3 x) (Some 2)
+     && Option.is_none (Row.get_dim_val env3 w));
+   p "gh2947_cancel_conjunction_no_revisit: keeps v open at Stage3"
+     (String.equal (row_dims_str env3 v) "unsolved");
+   let cs_replay =
+     [
+       Row.Row_eq
+         { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 2; dim_default 3 ] (); origin };
+     ]
+   in
+   let leftover_r, v_ok =
+     match Row.solve_inequalities ~stage:Stage3 cs_replay env3 with
+     | leftover, env_r -> (leftover, String.equal (row_dims_str env_r v) "[2(default); 3(default)]")
+     | exception Row.Shape_error _ -> (cs_replay, false)
+   in
+   p_empty "gh2947_cancel_conjunction_no_revisit: replay v=[2; 3] leaves no pending" ~over:cs_replay
+     leftover_r;
+   p "gh2947_cancel_conjunction_no_revisit: replay keeps v=[2; 3]" v_ok);
+
   (* 11c. apply_row_constraint Open_row/Strided_var Broadcastable GLB shortcut reads
      glb.beg_dims. *)
   let setup_glb_shortcut glb =
