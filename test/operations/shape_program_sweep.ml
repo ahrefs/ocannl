@@ -1210,16 +1210,36 @@ let () =
         (c, j, Hashtbl.mem fills c.name || Hashtbl.mem exec_failed c.name))
   in
   let count f = List.count judged ~f in
+  (* Exhaustive over [oracle] with no wildcard, so a new constructor fails the build rather than
+     drifting out of the summary; both the stderr line and the sum claim below read
+     [oracle_counts]. *)
+  let oracle_counts =
+    let solved, ill_typed, underspecified, inconclusive =
+      List.fold judged ~init:(0, 0, 0, 0) ~f:(fun (s, ill, u, inc) (c, _, _) ->
+          match c.oracle with
+          | Solved _ -> (s + 1, ill, u, inc)
+          | Ill_typed _ -> (s, ill + 1, u, inc)
+          | Underspecified _ -> (s, ill, u + 1, inc)
+          | Inconclusive _ -> (s, ill, u, inc + 1))
+    in
+    [
+      ("solved by the oracle", solved);
+      ("ill-typed", ill_typed);
+      ("underspecified", underspecified);
+      ("inconclusive", inconclusive);
+    ]
+  in
+  let oracle_summary =
+    String.concat ~sep:", "
+      (List.map oracle_counts ~f:(fun (label, n) -> Printf.sprintf "%d %s" n label))
+  in
   Stdio.eprintf
-    "(not part of the golden) %d programs (%d branching): %d solved by the oracle, %d ill-typed, \
-     %d inconclusive; the solver accepted %d, refused %d; %d executed; %d agree, %d known, %d \
-     disagree, %d without a claim\n\
+    "(not part of the golden) %d programs (%d branching): %s; the solver accepted %d, refused %d; \
+     %d executed; %d agree, %d known, %d disagree, %d without a claim\n\
      %!"
     (List.length cases)
     (count (fun (c, _, _) -> branches c.prog))
-    (count (fun (c, _, _) -> match c.oracle with Solved _ -> true | _ -> false))
-    (count (fun (c, _, _) -> match c.oracle with Ill_typed _ -> true | _ -> false))
-    (count (fun (c, _, _) -> match c.oracle with Inconclusive _ -> true | _ -> false))
+    oracle_summary
     (count (fun (c, _, _) -> match c.outcome with Accepted _ -> true | _ -> false))
     (count (fun (c, _, _) -> match c.outcome with Refused _ -> true | _ -> false))
     (count (fun (_, _, e) -> e))
@@ -1324,6 +1344,8 @@ let () =
         (List.Assoc.find_exn fixed_index_regressions c.name ~equal:String.equal));
   p_all ~min:13 "the thirteen fixed-index closing regressions stay accepted" fixed_index_cases
     ~f:(fun c -> match c.outcome with Accepted _ -> true | _ -> false);
+  p "the summary's oracle categories sum to the program count"
+    (List.sum (module Int) oracle_counts ~f:snd = List.length cases);
   Verdict.case "the fixed programs" (fun () ->
       List.iter
         (List.take judged (List.length fixed_programs))
