@@ -672,6 +672,7 @@ let floor_claims =
     "gated_all";
     "gated_alli";
     "gated_exists";
+    "gated_all2";
     "pass_fail_all2";
     "pass_fail_close";
   ]
@@ -805,7 +806,7 @@ let floor_census content =
     boundaries, not evidence that the tree contains no such comparisons; the remedy for a tolerance
     claim using one is [p_close] or [within]. *)
 
-let parity_callees = [ "p_all2"; "pf_all2"; "pass_fail_all2" ]
+let parity_callees = List.filter Verdict_callee.members ~f:(String.is_suffix ~suffix:"_all2")
 
 (** The claims whose non-label arguments are read for a helper hand-rolling a tolerance: every
     [Verdict.Claims] member but the parity forms (read through their [~f] above), the [p_close]
@@ -1636,6 +1637,7 @@ let leg_population_slots =
     ("gated_all", Collections_at [ 1 ]);
     ("gated_alli", Collections_at [ 1 ]);
     ("gated_exists", Collections_at [ 1 ]);
+    ("gated_all2", Collections_at [ 1; 2 ]);
     ("p_all2", Collections_at [ 1; 2 ]);
     ("pass_fail_all2", Collections_at [ 1; 2 ]);
     ("p_close", Collections_at [ 1; 2 ]);
@@ -1752,7 +1754,7 @@ type leg_resolution = {
 (** One alternative way a leg's [~leg] reaches its gates: the applications chosen on the way, by
     function, and the gates found under that choice. *)
 
-let gated_forms = [ "gated_all"; "gated_alli"; "gated_exists" ]
+let gated_forms = List.filter Verdict_callee.members ~f:(String.is_prefix ~prefix:"gated_")
 
 (** The collection-module functions that hand the callback they are given each element of ONE
     collection in turn, with the index, among the callback's positional parameters, of the one that
@@ -1887,10 +1889,37 @@ let mutable_modules =
     "Dynarray";
   ]
 
-(* Whether a claim's arguments so far are all it takes: its gate, and its label and population. *)
-let complete arguments =
-  List.exists arguments ~f:(function Ppxlib.Asttypes.Labelled "when_", _, _ -> true | _ -> false)
-  && List.count arguments ~f:(function Ppxlib.Asttypes.Nolabel, _, _ -> true | _ -> false) >= 2
+(* Where a gated claim carries its population, read off {!leg_population_slots} so gated arity has
+   no second table of its own. *)
+let gated_population_slot member = List.Assoc.find leg_population_slots member ~equal:String.equal
+
+(* Whether a claim's arguments so far are all it takes: its gate, and its label and every population
+   argument its {!leg_population_slots} entry names. *)
+let complete ~member arguments =
+  let has_when =
+    List.exists arguments ~f:(function
+      | Ppxlib.Asttypes.Labelled "when_", _, _ -> true
+      | _ -> false)
+  in
+  let positional_count =
+    List.count arguments ~f:(function Ppxlib.Asttypes.Nolabel, _, _ -> true | _ -> false)
+  in
+  match gated_population_slot member with
+  | Some (Boolean_at i) -> has_when && positional_count >= i + 1
+  | Some (Collections_at indices) ->
+      let required = List.fold indices ~init:0 ~f:(fun acc i -> Int.max acc (i + 1)) in
+      has_when && required > 0 && positional_count >= required
+  | Some (Boolean_last | Collections_last _) | None -> false
+
+let gated_populations ~member positional =
+  match gated_population_slot member with
+  | Some (Boolean_at i) -> Option.map (List.nth positional i) ~f:(fun pop -> `Boolean pop)
+  | Some (Collections_at indices) ->
+      let found = List.filter_map indices ~f:(List.nth positional) in
+      Option.some_if
+        (List.length found = List.length indices && not (List.is_empty found))
+        (`Collections found)
+  | Some (Boolean_last | Collections_last _) | None -> None
 
 (** Which arguments of a collection-module function the population is built from, by the role the
     function plays in {!collection_functions}. *)
@@ -5417,8 +5446,9 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                   that name's own uses are. *)
                let marks = Hash_set.create (module Int) in
                match self#gated env expr ~through:(Hash_set.create (module Int)) ~marks with
-               | Some { reached_form; arguments; _ }
-                 when (not (complete arguments)) && not (Hash_set.mem bound (position expr)) ->
+               | Some { reached_form; member; arguments; _ }
+                 when (not (complete ~member arguments)) && not (Hash_set.mem bound (position expr))
+                 ->
                    commit marks;
                    partials := (reached_form, expr.pexp_loc.loc_start.pos_lnum) :: !partials
                | _ -> ())
@@ -5438,9 +5468,8 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                        | _ -> None)
                    in
                    let line = expr.pexp_loc.loc_start.pos_lnum in
-                   match (gate, List.nth positional 1) with
-                   | Some (gate, gate_env), Some (population, population_env)
-                     when complete arguments ->
+                   match (gate, gated_populations ~member positional) with
+                   | Some (gate, gate_env), Some populations when complete ~member arguments ->
                        commit marks;
                        Int.incr gated_sites;
                        let point = self#point_of expr in
@@ -5465,9 +5494,19 @@ let gate_census ?callers ?(definitions = fun _ _ -> []) content =
                                    ~f:(fun () ->
                                      let reads = self#gate_reads gate_env gate in
                                      let built =
-                                       if String.equal member gated_boolean then
-                                         self#quantified population_env population
-                                       else self#population population_env population
+                                       match populations with
+                                       | `Boolean (population, population_env) ->
+                                           self#quantified population_env population
+                                       | `Collections [ (population, population_env) ] ->
+                                           self#population population_env population
+                                       | `Collections collections ->
+                                           let all = Hash_set.Poly.create () in
+                                           List.iter collections
+                                             ~f:(fun (population, population_env) ->
+                                               Hash_set.iter
+                                                 (self#population population_env population)
+                                                 ~f:(Hash_set.add all));
+                                           all
                                      in
                                      ( calls,
                                        Hash_set.filter built ~f:(Hash_set.mem reads)
@@ -6532,6 +6571,7 @@ let folded_slots =
     ("gated_all", Predicate, true);
     ("gated_alli", Predicate, true);
     ("gated_exists", Predicate, true);
+    ("gated_all2", Predicate, true);
     ("p_none", Predicate, false);
   ]
 

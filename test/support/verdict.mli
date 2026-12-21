@@ -74,13 +74,16 @@ module Claims : sig
   (** [claim name b] fails the run when [b] is false, printing nothing on stdout: for a test that
       renders the boolean itself, in a column layout of its own. Prefer {!p}, which does both. *)
 
-  val p : string -> bool -> unit
+  val p : ?detail:(unit -> string) -> string -> bool -> unit
   (** [p name b] prints the named boolean fact [name: b] and fails the run when [b] is false.
       Booleans keep [.expected] files backend-stable, which is why so many tests report this way; a
       fact whose expected value is [false] should be renamed to the claim that holds, so that every
-      line of a golden reads as an assertion that passed. *)
+      line of a golden reads as an assertion that passed.
 
-  val pf : ('a, unit, string, bool -> unit) format4 -> 'a
+      [?detail] is evaluated only on failure and rendered as [<label> (<detail>): false], leaving a
+      passing golden row byte-identical ([<label>: true]). *)
+
+  val pf : ?detail:(unit -> string) -> ('a, unit, string, bool -> unit) format4 -> 'a
   (** [pf fmt … b] is {!p} with a COMPUTED label: the format and its arguments render the label, and
       the boolean follows, so the call reads in the same order as [p name b] —
       [Verdict.pf "%s gradients match the oracle" label ok] prints
@@ -94,7 +97,9 @@ module Claims : sig
       literal one, so it must not have a weaker gate.
 
       The rendered label is what {!p} prints and what a failure names on stderr, so it should read
-      as the fact that holds — the same rule as {!p}: phrase it so [true] is the passing reading. *)
+      as the fact that holds — the same rule as {!p}: phrase it so [true] is the passing reading.
+      [?detail] precedes the format string and is evaluated only on failure, rendering as
+      [<label> (<detail>): false] while keeping passing rows byte-identical. *)
 
   val claimf : ('a, unit, string, bool -> unit) format4 -> 'a
   (** [claimf fmt … b] is {!claim} with a computed label: it fails the run without printing anything
@@ -443,6 +448,22 @@ module Claims : sig
     'a list ->
     f:('a -> bool) ->
     unit
+
+  val gated_all2 :
+    ?aggregation:skip_aggregation ->
+    ?min:int ->
+    ?unless:(string * bool) list ->
+    when_:bool ->
+    on:string ->
+    string ->
+    'a array ->
+    'b array ->
+    f:('a -> 'b -> bool) ->
+    unit
+  (** [gated_all2 ~when_ ~on label got want ~f] is {!gated} for a pairwise array claim: {!p_all2}
+      where the gate is open (preserving length-mismatch reporting, non-emptiness and [?min] floors,
+      and the failing-cell count and first-index stderr diagnostic), {!skipped} [~on] where it is
+      closed. Where the gate is closed, neither array, [f], nor [?min] is evaluated. *)
 
   val pass_fail : ?detail:(unit -> string) -> string -> bool -> unit
   (** [pass_fail label b] prints [label: PASS] or [label: FAIL], and fails the run in the latter

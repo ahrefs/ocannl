@@ -123,6 +123,8 @@ Literal floors below one exempted, with the reason each keeps its floor:
   test/operations/verdict_quantified.ml:gated_alli:every seed exceeds its index -- a control of Verdict.check_floor's runtime refusal, which verdict_quantified runs in a child process and expects to raise
   test/operations/verdict_quantified.ml:gated_exists:some seed is even -- a control of Verdict.check_floor's runtime refusal, which verdict_quantified runs in a child process and expects to raise
   test/operations/verdict_quantified.ml:gated_all:the gated claim -- a control of Verdict.check_floor's runtime refusal, which verdict_quantified runs in a child process and expects to raise
+  test/operations/verdict_quantified.ml:gated_all2:the readback matches -- a control of Verdict.check_floor's runtime refusal, which verdict_quantified runs in a child process and expects to raise
+  test/operations/verdict_quantified.ml:gated_all2:the gated claim -- a control of Verdict.check_floor's runtime refusal, which verdict_quantified runs in a child process and expects to raise
 
 Synthetic helper-rule controls:
 refuses an unguarded for_all2_exn helper behind a local Verdict alias: true

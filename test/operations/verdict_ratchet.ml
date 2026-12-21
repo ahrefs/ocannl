@@ -8525,6 +8525,8 @@ let exempt_floors =
       "gated_alli:every seed exceeds its index";
       "gated_exists:some seed is even";
       "gated_all:the gated claim";
+      "gated_all2:the readback matches";
+      "gated_all2:the gated claim";
     ] ~f:(fun claim -> ("test/operations/verdict_quantified.ml:" ^ claim, runtime_floor_control))
 
 let floor_key ~source (site : Scan.floor_site) =
@@ -9283,24 +9285,33 @@ let () =
   Verdict.p "and it reads the floor of every claim Verdict.Claims exports with one"
     reads_every_floor;
   Verdict.p "no gated claim's gate reads the population it quantifies" (!gate_offenders = 0);
-  (* The forms the gate reader recognizes, held equal to the gated forms [Verdict.Claims] exports --
-     [gated] and the quantified [gated_*]: a new one the reader did not know would be a claim it
-     never compares. *)
+  (* The forms the gate reader recognizes, held equal to the [when_]-taking forms declared in
+     [module Claims] of [test/support/verdict.mli]
+     ({!Test_scan.Verdict_callee.declared_gated_forms}) and to having a positional slot in
+     {!Scan.leg_population_slots}, which [gate_census] reads: a new gated form the reader did not
+     know would be a claim it never compares. *)
   let recognized_gated_forms =
     List.sort (Scan.gated_boolean :: Scan.gated_forms) ~compare:String.compare
   in
   let exported_gated_forms =
-    List.filter claims_members ~f:(fun member ->
-        String.equal member "gated"
-        || String.is_prefix member ~prefix:"gated_"
-        || String.is_prefix member ~prefix:"<")
+    Option.value_map verdict_mli
+      ~default:[ "<missing test/support/verdict.mli>" ]
+      ~f:Test_scan.Verdict_callee.declared_gated_forms
     |> List.sort ~compare:String.compare
   in
+  let gated_slot_supported member =
+    match List.Assoc.find Scan.leg_population_slots member ~equal:String.equal with
+    | Some (Scan.Boolean_at _ | Scan.Collections_at _) -> true
+    | Some (Scan.Boolean_last | Scan.Collections_last _) | None -> false
+  in
   let recognizes_every_gated_form =
-    List.equal String.equal exported_gated_forms recognized_gated_forms
+    (not (List.is_empty recognized_gated_forms))
+    && List.equal String.equal exported_gated_forms recognized_gated_forms
+    && List.for_all recognized_gated_forms ~f:gated_slot_supported
   in
   if not recognizes_every_gated_form then
-    eprintf "Verdict.Claims exports the gated forms [%s]; the gate reader recognizes [%s]\n"
+    eprintf
+      "test/support/verdict.mli declares the gated forms [%s]; the gate reader recognizes [%s]\n"
       (String.concat ~sep:"; " exported_gated_forms)
       (String.concat ~sep:"; " recognized_gated_forms);
   Verdict.p "and it recognizes every gated form Verdict.Claims exports" recognizes_every_gated_form;
