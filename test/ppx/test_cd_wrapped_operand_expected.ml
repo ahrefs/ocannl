@@ -1018,13 +1018,14 @@ let run_proj_callback_nested_lhs lhs =
    Context.get_value ctx res.Tensor.value [|1|])
 let run_proj_callback_nested_rhs rhs =
   Tensor.unsafe_reinitialize ();
-  (let mk_x () = NTDSL.ndarray [|10.0;20.0;30.0;40.0|] ~output_dims:[4] () in
+  (let x = NTDSL.ndarray [|10.0;20.0;30.0;40.0|] ~output_dims:[4] () in
    let a = NTDSL.ndarray [|5.0;6.0|] ~output_dims:[2] () in
    let b = NTDSL.ndarray [|7.0;9.0|] ~output_dims:[2] () in
    let rhs_ = 2 in
+   let calls = ref 0 in
    let captured = ref None in
    let choose flag (extra : Tensor.t) p =
-     if flag && (Option.is_none (!captured)) then captured := (Some extra); p in
+     Int.incr calls; if flag then captured := (Some extra); p in
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1:_ ~projections ->
@@ -1052,6 +1053,17 @@ let run_proj_callback_nested_rhs rhs =
                                   (Ir.Assignments.Node
                                      (__cd_rhs1.Tensor.value)))
                                ~f:(fun rhs__ ->
+                                     let __cd_projections =
+                                       choose rhs
+                                         (let open! NTDSL.O in
+                                            einsum1
+                                              ~spec_source:"rhs_*o => o"
+                                              (String.concat ~sep:""
+                                                 [Int.to_string rhs_;
+                                                 "*";
+                                                 "o";
+                                                 " => ";
+                                                 "o"]) x) projections in
                                      Ir.Assignments.Accum_op
                                        {
                                          initialize_neutral = false;
@@ -1064,29 +1076,9 @@ let run_proj_callback_nested_rhs rhs =
                                                 rhs = rhs__
                                               });
                                          projections =
-                                           ((choose rhs
-                                               (let open! NTDSL.O in
-                                                  einsum1
-                                                    ~spec_source:"rhs_*o => o"
-                                                    (String.concat ~sep:""
-                                                       [Int.to_string rhs_;
-                                                       "*";
-                                                       "o";
-                                                       " => ";
-                                                       "o"]) (mk_x ()))
-                                               projections).Tensor.projections);
+                                           (__cd_projections.Tensor.projections);
                                          projections_debug =
-                                           ((choose rhs
-                                               (let open! NTDSL.O in
-                                                  einsum1
-                                                    ~spec_source:"rhs_*o => o"
-                                                    (String.concat ~sep:""
-                                                       [Int.to_string rhs_;
-                                                       "*";
-                                                       "o";
-                                                       " => ";
-                                                       "o"]) (mk_x ()))
-                                               projections).Tensor.projections_debug)
+                                           (__cd_projections.Tensor.projections_debug)
                                        })))]))) in
    let grad_asn =
      let open! NTDSL.O in
@@ -1099,7 +1091,8 @@ let run_proj_callback_nested_rhs rhs =
    let main_val = Context.get_value ctx res.Tensor.value [|1|] in
    let extra = Option.value_exn (!captured) in
    let ctx_extra = Train.forward_once (Context.cpu ()) extra in
-   (main_val, (Context.get_value ctx_extra extra.Tensor.value [|1|])))
+   (main_val, (Context.get_value ctx_extra extra.Tensor.value [|1|]),
+     (!calls)))
 let () =
   let (v_false, a_root_after_false, b_root_after_false) =
     run_if_value_raw false in
@@ -1196,10 +1189,13 @@ let () =
            p
              "projection callback avoids nested %cd einsum stride lhs_ (false -> 9.0)"
              (Float.equal (run_proj_callback_nested_lhs false) 9.0);
-           (let (nr_main, nr_extra) = run_proj_callback_nested_rhs true in
+           (let (nr_main, nr_extra, nr_calls) =
+              run_proj_callback_nested_rhs true in
             p
               "projection callback avoids nested %cd einsum stride rhs_ (main -> 6.0)"
               (Float.equal nr_main 6.0);
             p
               "projection callback avoids nested %cd einsum stride rhs_ (nested -> 30.0)"
-              (Float.equal nr_extra 30.0)))))))))))
+              (Float.equal nr_extra 30.0);
+            p "projection callback evaluates non-ident ~projections once (1)"
+              (Int.equal nr_calls 1)))))))))))

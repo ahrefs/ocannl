@@ -70,7 +70,8 @@
   (alias runtest-test_extend_dsls_label-ppx)
   (alias runtest-test_cd_code_operand_err-ppx)
   (alias runtest-test_cd_wrapped_operand-ppx)
-  (alias runtest-test_cd_wrapped_operand_err-ppx)))
+  (alias runtest-test_cd_wrapped_operand_err-ppx)
+  (alias runtest-test_ppx_hygiene-ppx)))
 
 (executable
  (name pp)
@@ -583,3 +584,35 @@
   (diff
    test_cd_wrapped_operand_err_expected.ml
    test_cd_wrapped_operand_err_actual.ml)))
+
+; %cd and %op binder hygiene and single evaluation of non-identifier ~projections (gh-ocannl-2956).
+; Both sides of the expansion golden compile and run on cc.
+
+(rule
+ ; ocannl-backend: none -- only prints a ppx AST.
+ (targets test_ppx_hygiene_actual.ml)
+ (package neural_nets_lib)
+ (deps
+  (alias runtest-env_spelling_gate)
+  (:pp pp.exe)
+  (:input test_ppx_hygiene.ml))
+ (action
+  (run ./%{pp} --impl %{input} -o %{targets})))
+
+(rule
+ (alias runtest-test_ppx_hygiene-ppx)
+ (package neural_nets_lib)
+ (action
+  (diff test_ppx_hygiene_expected.ml test_ppx_hygiene_actual.ml)))
+
+(tests
+ ; ocannl-backend: cc -- executes %cd and %op hygiene pins through Context.cpu.
+ (names test_ppx_hygiene test_ppx_hygiene_expected)
+ (package neural_nets_lib)
+ (modules test_ppx_hygiene test_ppx_hygiene_expected)
+ (deps ocannl_config)
+ (libraries base ocannl arrayjit.context arrayjit.verdict)
+ (preprocess
+  (per_module
+   ((pps ppx_ocannl)
+    test_ppx_hygiene))))

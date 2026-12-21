@@ -37,6 +37,16 @@ val collect_idents_visitor : string Hash_set.t -> Ast_traverse.iter
 (** An AST iterator adding every identifier occurring in patterns (including [as] aliases and
     first-class module unpacks), longidents (all components), and module bindings to the set. *)
 
+val fresh_in_set : string Hash_set.t -> string -> string
+(** Appends ["_"] to [base] until the result is absent from [used]. *)
+
+val string_tokens_visitor : string Hash_set.t -> Ast_traverse.iter
+(** An AST iterator adding identifier-shaped tokens from string literals to the set. *)
+
+val make_fresh_ident : expression -> string -> string
+(** Builds a binder name absent from [expr] (both AST identifiers and identifier-shaped tokens in
+    string literals, which {!rebuild_einsum_spec} can turn into coefficient references). *)
+
 val expr2string_or_empty : expression -> expression
 (** A string literal rendering an identifier, constant, constructor, tuple or array; else [""]. *)
 
@@ -172,7 +182,8 @@ val in_source_order :
   expression
 (** [f exprs'] under [let]s that run the effects of [exprs] in source order: every member but a
     variable, a constant or the last is bound to [prefix ^ "<position>"], [prefix] extended with
-    underscores until no identifier in [exprs] starts with it. *)
+    underscores until no identifier or string-literal token in [exprs] or [f exprs] starts with it.
+    [f] must be pure. *)
 
 val expr_expander_with_punning :
   (?ident_label:pattern -> expression -> value_binding list * expression) ->

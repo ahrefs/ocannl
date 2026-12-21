@@ -476,6 +476,54 @@ let collect_idents_visitor used =
       super#module_binding mb
   end
 
+let fresh_in_set used base =
+  let rec find name = if Hash_set.mem used name then find (name ^ "_") else name in
+  find base
+
+let collect_ident_tokens used s =
+  let is_start c = Char.is_alpha c || Char.equal c '_' in
+  let is_cont c = Char.is_alphanum c || Char.equal c '_' || Char.equal c '\'' in
+  let len = String.length s in
+  let rec scan i =
+    if i >= len then ()
+    else if is_start s.[i] then (
+      let j = ref (i + 1) in
+      while !j < len && is_cont s.[!j] do
+        Int.incr j
+      done;
+      let tok = String.sub s ~pos:i ~len:(!j - i) in
+      if (Char.is_lowercase tok.[0] || Char.equal tok.[0] '_') && not (String.equal tok "_") then
+        Hash_set.add used tok;
+      scan !j)
+    else scan (i + 1)
+  in
+  scan 0
+
+let string_tokens_visitor used =
+  object
+    inherit Ast_traverse.iter as super
+
+    method! expression e =
+      (match e.pexp_desc with
+      | Pexp_constant (Pconst_string (s, _, _)) -> collect_ident_tokens used s
+      | _ -> ());
+      super#expression e
+  end
+
+(* Builds a binder name guaranteed absent from the enclosing quotation expression (including
+   identifier-shaped tokens inside string literals, which [rebuild_einsum_spec] can turn into
+   coefficient references), so generated bindings never capture a user's variable (gh-ocannl-2918,
+   gh-ocannl-2956). *)
+let make_fresh_ident expr =
+  let used =
+    lazy
+      (let used = Hash_set.create (module String) in
+       (collect_idents_visitor used)#expression expr;
+       (string_tokens_visitor used)#expression expr;
+       used)
+  in
+  fun base -> fresh_in_set (Lazy.force used) base
+
 let expr2string_or_empty expr =
   let rec lident = function
     | Lident s -> s
@@ -1072,47 +1120,45 @@ let has_no_effect e = match e.pexp_desc with Pexp_ident _ | Pexp_constant _ -> t
     it is evaluated after the bindings anyway. [f] must put every one of [exprs'] in ONE literal or
     argument list, with nothing effectful beside them.
 
-    A binding scopes over the members after it, so its name must be one none of them mentions: a
-    variable of the user's, or the binding of a nested literal, named alike would be captured. So
-    [prefix] is extended with underscores until no identifier in [exprs] starts with it. *)
+    A binding scopes over the members after it and over the surrounding expression [f] constructs
+    (such as a result label reading a function parameter or an einsum spec), so its name must avoid
+    every identifier and string-literal token in [exprs] and [f exprs] (gh-ocannl-2956). [prefix] is
+    extended with underscores until none starts with it. [f] must be pure. *)
 let in_source_order ~loc ~prefix exprs ~f =
-  let prefix =
-    let mentioned = ref [] in
-    let visitor =
-      object
-        inherit Ast_traverse.iter as super
-
-        method! expression e =
-          (match e.pexp_desc with
-          | Pexp_ident { txt = Lident name; _ } -> mentioned := name :: !mentioned
-          | _ -> ());
-          super#expression e
-      end
+  let last = List.length exprs - 1 in
+  let needs_binding = List.existsi exprs ~f:(fun i e -> i <> last && not (has_no_effect e)) in
+  if not needs_binding then f exprs
+  else
+    let used = Hash_set.create (module String) in
+    let idents = collect_idents_visitor used in
+    let tokens = string_tokens_visitor used in
+    let visit e =
+      idents#expression e;
+      tokens#expression e
     in
-    List.iter exprs ~f:visitor#expression;
+    List.iter exprs ~f:visit;
+    visit (f exprs);
     let rec unmentioned prefix =
-      if List.exists !mentioned ~f:(String.is_prefix ~prefix) then unmentioned (prefix ^ "_")
+      if Hash_set.exists used ~f:(String.is_prefix ~prefix) then unmentioned (prefix ^ "_")
       else prefix
     in
-    unmentioned prefix
-  in
-  let last = List.length exprs - 1 in
-  let named =
-    List.mapi exprs ~f:(fun i e ->
-        if i = last || has_no_effect e then (None, e)
-        else
-          let name = prefix ^ Int.to_string (i + 1) in
-          (Some (name, e), Ast_builder.Default.evar ~loc name))
-  in
-  List.fold_right named
-    ~init:(f (List.map named ~f:snd))
-    ~f:(fun (binding, _) body ->
-      match binding with
-      | None -> body
-      | Some (name, e) ->
-          [%expr
-            let [%p Ast_builder.Default.pvar ~loc name] = [%e e] in
-            [%e body]])
+    let prefix = unmentioned prefix in
+    let named =
+      List.mapi exprs ~f:(fun i e ->
+          if i = last || has_no_effect e then (None, e)
+          else
+            let name = prefix ^ Int.to_string (i + 1) in
+            (Some (name, e), Ast_builder.Default.evar ~loc name))
+    in
+    List.fold_right named
+      ~init:(f (List.map named ~f:snd))
+      ~f:(fun (binding, _) body ->
+        match binding with
+        | None -> body
+        | Some (name, e) ->
+            [%expr
+              let [%p Ast_builder.Default.pvar ~loc name] = [%e e] in
+              [%e body]])
 
 let expr_expander_with_punning translate ~loc ~path:_ payload =
   match payload with

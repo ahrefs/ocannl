@@ -640,10 +640,12 @@ let wrap_schemed ~loc ~at_unit ~name ~params (fn : expression) =
   let variants =
     List.exists params ~f:(fun (_, _, kind) -> match kind with Option_valued -> true | _ -> false)
   in
+  let param_names = Hash_set.of_list (module String) (List.map params ~f:(fun (_, v, _) -> v)) in
+  let body_var = fresh_in_set param_names "__ocannl_body" in
+  let scheme_var = fresh_in_set param_names "__ocannl_scheme" in
   let vars = List.map params ~f:(fun (_, v, _) -> evar ~loc v) in
   let call =
-    pexp_apply ~loc (evar ~loc "__ocannl_body")
-      (List.map2_exn params vars ~f:(fun (l, _, _) v -> (l, v)))
+    pexp_apply ~loc (evar ~loc body_var) (List.map2_exn params vars ~f:(fun (l, _, _) v -> (l, v)))
   in
   let arg_exprs, arg_pats =
     if not variants then (vars, List.map params ~f:(fun (_, v, _) -> pvar ~loc v))
@@ -688,11 +690,12 @@ let wrap_schemed ~loc ~at_unit ~name ~params (fn : expression) =
       (List.map params ~f:(fun (l, v, _) ->
            { pparam_desc = Pparam_val (l, None, pvar ~loc v); pparam_loc = loc }))
       None
-      (Pfunction_body [%expr [%e apply] __ocannl_scheme [%e tensors] (fun () -> [%e call])])
+      (Pfunction_body
+         [%expr [%e apply] [%e evar ~loc scheme_var] [%e tensors] (fun () -> [%e call])])
   in
   [%expr
-    let __ocannl_body = [%e fn] in
-    let __ocannl_scheme = [%e make_call] in
+    let [%p pvar ~loc body_var] = [%e fn] in
+    let [%p pvar ~loc scheme_var] = [%e make_call] in
     [%e returned]]
 
 (* The shared primitive tables also serve [%cd]. Restrict their [%op] entries to names [Make_DSL.O]
@@ -1113,10 +1116,11 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       in
       let vbs2, fn = loop fn in
       let vbs = reduce_vbss [ vbs1; vbs2 ] in
-      let app = [%expr [%e fn] __x] in
+      let x_var = make_fresh_ident fn "__x" in
+      let app = [%expr [%e fn] [%e Ast_builder.Default.evar ~loc x_var]] in
       ( vbs,
         [%expr
-          let __x = [%e arg] in
+          let [%p Ast_builder.Default.pvar ~loc x_var] = [%e arg] in
           [%e if operator then app else at_site ~loc app]] )
   | { pexp_desc = Pexp_apply (fn_expr, args); _ } ->
       (* Smart application handling with unit-parameter heuristic: If there's a unit () argument,
@@ -1254,20 +1258,9 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
                    name )
         else None
       in
-      (* A name absent from the source, for a value captured before the body can shadow it. The
-         source is walked only when a capture asks for a name. *)
-      let fresh_name =
-        let used =
-          lazy
-            (let used = Hash_set.create (module String) in
-             (collect_idents_visitor used)#expression expr;
-             used)
-        in
-        let rec fresh name =
-          if Hash_set.mem (Lazy.force used) name then fresh (name ^ "_") else name
-        in
-        fresh
-      in
+      (* A name absent from the source (including string tokens that einsum spec reconstruction can
+         turn into identifiers), for a value captured before the body can shadow it. *)
+      let fresh_name = make_fresh_ident expr in
       let refusal =
         match find_unit [] args with
         | Some (before_unit, _, after_unit) -> (
