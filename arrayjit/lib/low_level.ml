@@ -1744,28 +1744,70 @@ let default_traced_array tn =
     inline_fanin = 1;
   }
 
-let equal_traced_array (a : traced_array) (b : traced_array) =
+let equal_read_site_set ~alpha_sites (a : Set.M(Read_site).t) (b : Set.M(Read_site).t) =
+  if not alpha_sites then Set.equal a b
+  else
+    let is_iterated = function Read_site.Iterated _ -> true | Direct _ -> false in
+    Int.equal (Set.length a) (Set.length b)
+    && Int.equal (Set.count a ~f:is_iterated) (Set.count b ~f:is_iterated)
+
+let rec equal_read_charge ~alpha_sites ({ loads = la; sites = sa; selects = xa } as a : read_charge)
+    ({ loads = lb; sites = sb; selects = xb } as b : read_charge) =
   phys_equal a b
-  || Tnode.equal a.tn b.tn
-     && Bool.equal a.has_assignment b.has_assignment
-     && Bool.equal a.zero_initialized_by_code b.zero_initialized_by_code
-     && Bool.equal a.zeroed_out b.zeroed_out
-     && Bool.equal a.read_before_write b.read_before_write
-     && Bool.equal a.read_only b.read_only
-     && Bool.equal a.is_scalar_constexpr b.is_scalar_constexpr
-     && Bool.equal a.is_accessing b.is_accessing
-     && Bool.equal a.is_complex b.is_complex
-     && Bool.equal a.prefers_virtual_one_hot b.prefers_virtual_one_hot
-     && Bool.equal a.has_non_one_hot_setter b.has_non_one_hot_setter
-     && Bool.equal a.is_range_producer b.is_range_producer
-     && Int.equal a.inline_reduction_extent b.inline_reduction_extent
-     && Bool.equal a.read_by_other b.read_by_other
-     && Int.equal a.inline_fanin b.inline_fanin
-     && (phys_equal a.setter_groups b.setter_groups
-        || List.equal
-             (List.equal (fun (x : read_charge) (y : read_charge) ->
-                  Sexp.equal (sexp_of_read_charge x) (sexp_of_read_charge y)))
-             a.setter_groups b.setter_groups)
+  || Set.equal la lb
+     && Map.equal (equal_read_site_set ~alpha_sites) sa sb
+     && List.equal (equal_select_charge ~alpha_sites) xa xb
+
+and equal_select_charge ~alpha_sites ({ speculable = sa; arms = aa } as a : select_charge)
+    ({ speculable = sb; arms = ab } as b : select_charge) =
+  phys_equal a b || (Bool.equal sa sb && List.equal (equal_read_charge ~alpha_sites) aa ab)
+
+let equal_traced_array ?(alpha_sites = false)
+    ({
+       tn = tn_a;
+       has_assignment = ha_a;
+       zero_initialized_by_code = zic_a;
+       zeroed_out = zo_a;
+       read_before_write = rbw_a;
+       read_only = ro_a;
+       is_scalar_constexpr = sc_a;
+       is_accessing = acc_a;
+       is_complex = cmp_a;
+       prefers_virtual_one_hot = pvoh_a;
+       has_non_one_hot_setter = hnohs_a;
+       is_range_producer = irp_a;
+       inline_reduction_extent = ire_a;
+       read_by_other = rbo_a;
+       setter_groups = sg_a;
+       inline_fanin = ifi_a;
+     } as a :
+      traced_array)
+    ({
+       tn = tn_b;
+       has_assignment = ha_b;
+       zero_initialized_by_code = zic_b;
+       zeroed_out = zo_b;
+       read_before_write = rbw_b;
+       read_only = ro_b;
+       is_scalar_constexpr = sc_b;
+       is_accessing = acc_b;
+       is_complex = cmp_b;
+       prefers_virtual_one_hot = pvoh_b;
+       has_non_one_hot_setter = hnohs_b;
+       is_range_producer = irp_b;
+       inline_reduction_extent = ire_b;
+       read_by_other = rbo_b;
+       setter_groups = sg_b;
+       inline_fanin = ifi_b;
+     } as b :
+      traced_array) =
+  phys_equal a b
+  || Tnode.equal tn_a tn_b && Bool.equal ha_a ha_b && Bool.equal zic_a zic_b && Bool.equal zo_a zo_b
+     && Bool.equal rbw_a rbw_b && Bool.equal ro_a ro_b && Bool.equal sc_a sc_b
+     && Bool.equal acc_a acc_b && Bool.equal cmp_a cmp_b && Bool.equal pvoh_a pvoh_b
+     && Bool.equal hnohs_a hnohs_b && Bool.equal irp_a irp_b && Int.equal ire_a ire_b
+     && Bool.equal rbo_a rbo_b && Int.equal ifi_a ifi_b
+     && (phys_equal sg_a sg_b || List.equal (List.equal (equal_read_charge ~alpha_sites)) sg_a sg_b)
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;

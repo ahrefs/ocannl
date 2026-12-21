@@ -1890,8 +1890,11 @@ val default_traced_array : Tnode.t -> traced_array
 (** Default immutable {!traced_array} record for [tn] (all boolean flags [false],
     [inline_reduction_extent = 1], [inline_fanin = 1], [setter_groups = []]). *)
 
-val equal_traced_array : traced_array -> traced_array -> bool
-(** Structural equality on {!traced_array} records (short-circuiting on physical equality). *)
+val equal_traced_array : ?alpha_sites:bool -> traced_array -> traced_array -> bool
+(** Structural equality on {!traced_array} records (short-circuiting on physical equality), using
+    typed node-identity comparators rather than diagnostic S-expressions. With [~alpha_sites:true],
+    {!read_charge.sites} compares per-node site cardinality and [Iterated] count modulo
+    alpha-varying loop-symbol IDs across independent lowerings of the same routine. *)
 
 val optimize_integer_pow : bool ref
 

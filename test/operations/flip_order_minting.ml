@@ -418,12 +418,13 @@ let () =
     |> List.map ~f:(fun (mint, b_first) -> cycle ~mint ~b_first)
   in
   let _, _, a0, b0, on_cap0, all_inputs = List.hd_exn builds in
-  (* The minting does reorder a table over the two nodes. The lowered store is not the table the
-     pass walks (that is the analysis' own copy), so this shows the shift reaching node-keyed
-     tables, not which node the pass would have entered first. *)
-  p "control: the minting changes which of a and b the lowered store iterates first"
-    (List.exists builds ~f:(fun (a_ahead, _, _, _, _, _) -> a_ahead)
-    && List.exists builds ~f:(fun (a_ahead, _, _, _, _, _) -> not a_ahead));
+  (* The minting does reorder a node-keyed table over the two nodes for a fixed creation order. With
+     persistent [Map.M(Tnode).t], the lowered store itself iterates by UID (which depends only on
+     creation order), so this control isolates the hash-order shift across node-keyed tables. *)
+  let a_first_builds = List.filter builds ~f:(fun (_, a_older, _, _, _, _) -> a_older) in
+  p "control: the minting changes which of a and b a node-keyed table iterates first"
+    (List.exists a_first_builds ~f:(fun (a_ahead, _, _, _, _, _) -> a_ahead)
+    && List.exists a_first_builds ~f:(fun (a_ahead, _, _, _, _, _) -> not a_ahead));
   p "control: both creation orders of a and b are built"
     (List.exists builds ~f:(fun (_, a_older, _, _, _, _) -> a_older)
     && List.exists builds ~f:(fun (_, a_older, _, _, _, _) -> not a_older));

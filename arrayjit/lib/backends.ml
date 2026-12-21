@@ -344,14 +344,16 @@ let with_segments_census f =
    placement lands in the shared lineage fork, but the allocator enumerates the traced store) -- so
    fold segment-added entries back into [into]. Segment transforms may only ADD freshly minted nodes
    (gh-ocannl-2625): pre-existing keys must keep identical records (fast-path [phys_equal] on shared
-   lowerings, falling back to {!Low_level.equal_traced_array} when [Autotune.rebase] folds segments
-   from a cached base lowering back into an independent fresh lowering), and any segment that
-   modifies an existing key's record fails loudly rather than having its update dropped silently. *)
+   lowerings, falling back to {!Low_level.equal_traced_array} with [~alpha_sites:true] when
+   [Autotune.rebase] folds segments from a cached base lowering back into an independent fresh
+   lowering whose [setter_groups] may carry alpha-renamed loop symbols after a cache eviction), and
+   any segment that modifies an existing key's record fails loudly rather than having its update
+   dropped silently. *)
 let fold_segment_stores ~(into : Low_level.traced_store) (segments : Low_level.optimized list) :
     Low_level.traced_store =
   List.fold segments ~init:into ~f:(fun acc seg ->
       Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
-          if phys_equal a b || Low_level.equal_traced_array a b then a
+          if phys_equal a b || Low_level.equal_traced_array ~alpha_sites:true a b then a
           else
             invalid_arg
               (Stdlib.Format.asprintf

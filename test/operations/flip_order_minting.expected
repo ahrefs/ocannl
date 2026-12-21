@@ -14,7 +14,7 @@ control: the creation orders differ: true
 hand-built: both nodes are candidates, at one cost: true
 hand-built: equal-cost candidates come in program order, built a first: true
 hand-built: equal-cost candidates come in program order, built b first: true
-control: the minting changes which of a and b the lowered store iterates first: true
+control: the minting changes which of a and b a node-keyed table iterates first: true
 control: both creation orders of a and b are built: true
 cycle: both nodes' fan-in and placement are the same whatever was minted before and whichever was built first: true
 cycle: each member is charged all the cycle's inputs: true

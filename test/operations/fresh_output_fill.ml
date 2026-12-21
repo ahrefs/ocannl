@@ -451,10 +451,15 @@ let aliased () =
     (Float.equal (Context.get_values (Context.run ctx routine) out.Tensor.value).(0) expected);
   let h1, _, out = chain ~label:"fof_lost_" in
   let found = ref false in
+  let comp = Train.forward out in
+  let ctx0 = Context.auto () in
+  let lowered =
+    drop_zero h1.Tensor.value found (Context.lowered (Context.lower ctx0 comp Ir.Indexing.Empty))
+  in
   let ctx, routine =
-    Context.compile
-      ~lowered_transform:(fun o -> segments (drop_zero h1.Tensor.value found o))
-      (Context.auto ()) (Train.forward out) Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered ~lowered_transform:segments ctx0
+         (Context.lowering_as_written ~name:"fof_lost" ~program:comp lowered))
   in
   p "the transform dropped the first occupant's zero" !found;
   p "that node is aliased" (aliased ctx h1);
