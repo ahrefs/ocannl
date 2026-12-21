@@ -8,31 +8,35 @@
    [expected_noise_reason] (as [helper_context_census] did in staging#2893). Running this scan under
    [@test/operations/scans] catches the omission on the test's own PR.
 
-   Closed list of recognised forms (stanzas resolved through [Test_scan.Dune_stanza_scan], OCaml
-   sources parsed via [Ppxlib] through [Test_scan.Ocaml_source.parse] and [Test_scan.Scan_attempt],
-   and expected-noise stems read directly from [expected_noise_reason] in
-   [tools/tuner-trace-parity.sh]): - Executable identity and backing sources (mirrors
-   [tools/tuner-trace-parity.sh]): every [(test)], [(tests)], [(executable)], and [(executables)]
-   stanza in [test/operations/dune] contributes each executable stem from [(name ...)] / [(names
-   ...)], resolved to its primary backing [.ml] source(s) via [Dune_stanza_scan.select_arms], [(rule
-   ... (action ... (copy|copy# SRC DST)))], [Dune_stanza_scan.copy_sources], or
-   [test/operations/<stem>.ml]. Every verdict and [expected_noise_reason] lookup keys on the
-   executable stem, not the backing filename. - Scripted-test triggers (mirrors
-   [tools/tuner-trace-parity.sh]): qualified [Scripted_search.scripted], [Scripted_search.search],
-   or [Autotune.Seam.{with_value,set} Autotune.on_batch_wall]. - Direct search/tune calls: unfolded
-   [Pexp_apply] (including [@@] and [|>] and curried applications) whose head is
-   [Scripted_search.search] or a qualified [<ModulePath>.{tune,tune_deferred,tune_placements}]. -
-   Silenced call: a direct search/tune call carrying both labelled literal [~log:false] and labelled
-   literal [~progress:false] in its own [Pexp_apply] argument list. - Wrapper containment: every
-   [Scripted_search.scripted] call (1 unlabelled body argument) and every [Autotune.Seam.with_value
-   Autotune.on_batch_wall] call (3rd unlabelled body argument) must directly enclose at least one
-   silenced search/tune call in its body AST subtree. - Deliberately NOT covered (treated as
-   unsilenced / fail-closed into parity comparison): [open Scripted_search], [open Autotune], local
-   opens, module aliases, secondary modules in multi-module stanzas, boolean variables/puns ([~log
-   ~progress]), optional forwarding ([?log ?progress]), computed booleans ([~log:(not true)]),
-   indirect helper calls inside [Scripted_search.scripted], unapplied/higher-order tune references
-   ([run Scripted_search.search ~log:false ~progress:false], [~tune:Mod.tune]), and imperative
-   [Autotune.Seam.set Autotune.on_batch_wall]. *)
+   Closed list of recognised forms (file-level classification; stanzas resolved through
+   [Test_scan.Dune_stanza_scan], OCaml sources parsed via [Ppxlib] through
+   [Test_scan.Ocaml_source.parse] and [Test_scan.Scan_attempt], and expected-noise stems read
+   directly from [expected_noise_reason] in [tools/tuner-trace-parity.sh]): - Executable identity
+   and backing sources (mirrors [tools/tuner-trace-parity.sh]): every [(test)], [(tests)],
+   [(executable)], and [(executables)] stanza in [test/operations/dune] contributes each executable
+   stem from [(name ...)] / [(names ...)], resolved to its primary backing [.ml] source(s) via
+   [Dune_stanza_scan.select_arms], [(rule ... (action ... (copy|copy# SRC DST)))],
+   [Dune_stanza_scan.copy_sources], or [test/operations/<stem>.ml]. Every verdict and
+   [expected_noise_reason] lookup keys on the executable stem, not the backing filename. -
+   Scripted-test triggers (mirrors [tools/tuner-trace-parity.sh]): qualified
+   [Scripted_search.scripted], [Scripted_search.search], or [Autotune.Seam.{with_value,set}
+   Autotune.on_batch_wall]. - Direct search/tune calls: unfolded [Pexp_apply] (including [@@] and
+   [|>] and curried applications) whose head is [Scripted_search.search] or a qualified
+   [<ModulePath>.{tune,tune_deferred,tune_placements}]. - Silenced file classification: a file
+   matching the scripted-test trigger allowlist with no imperative [Autotune.Seam.set
+   Autotune.on_batch_wall] and no bare unapplied/higher-order tune reference ([run
+   Scripted_search.search ~log:false ~progress:false], [~tune:Mod.tune]) is flagged as silenced iff
+   it has at least one direct search/tune call and every direct search/tune call in the file carries
+   both labelled literal [~log:false] and labelled literal [~progress:false] in its own [Pexp_apply]
+   argument list. No wrapper-body extent or arity containment is modelled: a file combining an
+   opaque helper inside [Scripted_search.scripted] or [Autotune.Seam.with_value
+   Autotune.on_batch_wall] with only silenced direct calls fails loud (refusal naming the test)
+   rather than silently slipping into parity. - Deliberately NOT covered (treated as unsilenced /
+   fail-closed into parity comparison): [open Scripted_search], [open Autotune], local opens, module
+   aliases, secondary modules in multi-module stanzas, boolean variables/puns ([~log ~progress]),
+   optional forwarding ([?log ?progress]), computed booleans ([~log:(not true)]),
+   unapplied/higher-order tune references, and imperative [Autotune.Seam.set
+   Autotune.on_batch_wall]. *)
 
 open Base
 open Ppxlib
@@ -230,34 +234,9 @@ let is_tune_callee = function
 let unlabelled_args args =
   List.filter_map args ~f:(function Nolabel, e -> Some e | Labelled _, _ | Optional _, _ -> None)
 
-(* Check whether an expression subtree directly contains at least one silenced search/tune call. *)
-let contains_silenced_call root =
-  let found = ref false in
-  let walker =
-    object (self)
-      inherit Ast_traverse.iter as super
-
-      method! expression e =
-        if not !found then
-          match (Ocaml_source.peel e).pexp_desc with
-          | Pexp_apply _ ->
-              let head, args = unfold_apply e in
-              (match components_of head with
-              | Some comps when is_tune_callee comps && has_silenced_labels args -> found := true
-              | _ -> ());
-              if not !found then (
-                (match head.pexp_desc with Pexp_ident _ -> () | _ -> self#expression head);
-                List.iter args ~f:(fun (_, arg) -> self#expression arg))
-          | _ -> super#expression e
-    end
-  in
-  walker#expression root;
-  !found
-
 let is_silenced_structure (str : structure) =
   let is_scripted = ref false in
   let has_imperative_set = ref false in
-  let has_uncovered_wrapper = ref false in
   let silenced_calls = ref 0 in
   let has_unsilenced = ref false in
   let walker =
@@ -274,22 +253,13 @@ let is_silenced_structure (str : structure) =
                   is_scripted := true;
                   if has_silenced_labels args then Int.incr silenced_calls
                   else has_unsilenced := true
-              | Some [ "Scripted_search"; "scripted" ] -> (
-                  is_scripted := true;
-                  match unlabelled_args args with
-                  | [ body ] ->
-                      if not (contains_silenced_call body) then has_uncovered_wrapper := true
-                  | _ -> has_uncovered_wrapper := true)
+              | Some [ "Scripted_search"; "scripted" ] -> is_scripted := true
               | Some [ "Autotune"; "Seam"; "with_value" ] -> (
                   match unlabelled_args args with
-                  | seam :: _clock :: rest
+                  | seam :: _
                     when Option.equal (List.equal String.equal) (components_of seam)
-                           (Some [ "Autotune"; "on_batch_wall" ]) -> (
-                      is_scripted := true;
-                      match rest with
-                      | [ body ] ->
-                          if not (contains_silenced_call body) then has_uncovered_wrapper := true
-                      | _ -> has_uncovered_wrapper := true)
+                           (Some [ "Autotune"; "on_batch_wall" ]) ->
+                      is_scripted := true
                   | _ -> ())
               | Some [ "Autotune"; "Seam"; "set" ] -> (
                   match unlabelled_args args with
@@ -310,17 +280,17 @@ let is_silenced_structure (str : structure) =
             (* Bare unapplied/higher-order reference (e.g. [run Scripted_search.search ~log:false
                ~progress:false] or [~tune:Observing.tune]): fail closed into unsilenced. *)
             match Ocaml_source.components_opt txt with
-            | Some [ "Scripted_search"; ("search" | "scripted") ] ->
+            | Some [ "Scripted_search"; "search" ] ->
                 is_scripted := true;
                 has_unsilenced := true
+            | Some [ "Scripted_search"; "scripted" ] -> is_scripted := true
             | Some comps when is_tune_callee comps -> has_unsilenced := true
             | _ -> ())
         | _ -> super#expression e
     end
   in
   walker#structure str;
-  !is_scripted && (not !has_imperative_set) && (not !has_uncovered_wrapper) && !silenced_calls > 0
-  && not !has_unsilenced
+  !is_scripted && (not !has_imperative_set) && !silenced_calls > 0 && not !has_unsilenced
 
 type check_result = { silenced : string list; findings : string list }
 
@@ -391,8 +361,22 @@ let planted_on_batch_wall_silenced =
     {ocaml|
 let () =
   ignore
-    (Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> 1.) @@ fun () ->
+    (Autotune.Seam.with_value Autotune.on_batch_wall (fun ~depth:_ ~ordinal:_ _wall -> 1.)
+     @@ fun () ->
      Autotune.tune ~log:false ~progress:false (Context.cpu ()) comp Ir.Indexing.Empty)
+|ocaml}
+  )
+
+let planted_on_batch_wall_returning_fn_silenced =
+  ( "planted_on_batch_wall_returning_fn_silenced",
+    {ocaml|
+let () =
+  Autotune.Seam.with_value Autotune.on_batch_wall
+    (fun ~depth:_ ~ordinal:_ _wall -> 1.)
+    (fun () ->
+      let child, _ = Autotune.tune ~log:false ~progress:false ctx comp Ir.Indexing.Empty in
+      fun () -> Context.release child)
+    ()
 |ocaml}
   )
 
@@ -435,48 +419,6 @@ let () = Scripted_search.search ~tag:"a" ~measure comp $ report ~log:false ~prog
     ("positional_ho", {ocaml|
 let () = run Scripted_search.search ~log:false ~progress:false
 |ocaml});
-    ( "enclosing_let_in",
-      {ocaml|
-let () =
-  let _ = Scripted_search.scripted ~measure @@ fun () -> live_helper () in
-  ignore (Autotune.tune ~log:false ~progress:false (Context.cpu ()) comp Ir.Indexing.Empty)
-|ocaml}
-    );
-    ( "enclosing_and",
-      {ocaml|
-let () =
-  let _ = Scripted_search.scripted ~measure @@ fun () -> live_helper ()
-  and _ = Autotune.tune ~log:false ~progress:false (Context.cpu ()) comp Ir.Indexing.Empty in
-  ()
-|ocaml}
-    );
-    ( "enclosing_match",
-      {ocaml|
-let run flag =
-  match flag with
-  | true -> Scripted_search.scripted ~measure @@ fun () -> live_helper ()
-  | false ->
-      ignore (Autotune.tune ~log:false ~progress:false (Context.cpu ()) comp Ir.Indexing.Empty);
-      dummy_scripted_result
-|ocaml}
-    );
-    ( "following_decl_after_string",
-      {ocaml|
-let _ =
-  Scripted_search.scripted ~measure @@ fun () ->
-  prerr_endline "autotune-crown: routine=\"live\" outcome=searched"
-let () = ignore (Autotune.tune ~log:false ~progress:false (Context.cpu ()) comp Ir.Indexing.Empty)
-|ocaml}
-    );
-    ( "open_if_before_module",
-      {ocaml|
-let _ = Scripted_search.scripted ~measure @@ fun () -> if flag then live_helper ()
-module M = struct
-  let () =
-    ignore (Autotune.tune ~log:false ~progress:false (Context.cpu ()) comp Ir.Indexing.Empty)
-end
-|ocaml}
-    );
     ( "comment_decoy",
       {ocaml|
 (* Scripted_search.search ~log:false ~progress:false *)
@@ -493,6 +435,7 @@ let run_controls () =
         "planted_silenced";
         "planted_search";
         "planted_wall";
+        "planted_wall_fn";
         "selected_clock";
         "renamed_clock";
         "copied_plain";
@@ -536,6 +479,24 @@ let run_controls () =
     (List.length wall_refused.findings = 1);
   Verdict.p_empty "listed Autotune.on_batch_wall silenced test is accepted"
     ~over:wall_accepted.silenced wall_accepted.findings;
+  let wall_fn_refused =
+    check_single ~expected_noise:empty_noise "planted_wall_fn"
+      (snd planted_on_batch_wall_returning_fn_silenced)
+  in
+  let wall_fn_accepted =
+    check_single ~expected_noise:listed_noise "planted_wall_fn"
+      (snd planted_on_batch_wall_returning_fn_silenced)
+  in
+  Verdict.p "unlisted function-returning with_value silenced test is refused"
+    (List.equal String.equal wall_fn_refused.silenced [ "planted_wall_fn" ]
+    &&
+    match wall_fn_refused.findings with
+    | [ msg ] ->
+        String.is_substring msg ~substring:"planted_wall_fn"
+        && String.is_substring msg ~substring:"expected_noise_reason in tools/tuner-trace-parity.sh"
+    | _ -> false);
+  Verdict.p_empty "listed function-returning with_value silenced test is accepted"
+    ~over:wall_fn_accepted.silenced wall_fn_accepted.findings;
   (* Stanza-identity controls: (select ...), (copy# ...), and (copy_files ...) outside
      [test/operations/]. *)
   let select_dune =

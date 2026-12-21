@@ -1,10 +1,8 @@
 (** The stand-in names the [{ocaml|...|ocaml}] snippets of [tuner_silenced_stream_scan.ml] call, for
     [tools/typecheck-scan-cases.sh], which compiles this interface first and opens it at the top of
-    every snippet. Return shapes mirror [Autotune.tune] (returning a [ctx * routine] pair),
-    [Scripted_search.scripted] (returning ['a * record]), [Scripted_search.search] (returning
-    [observed]), and [Autotune.Seam.with_value] (returning the body's result). *)
+    every snippet. Signatures mirror [arrayjit/lib/autotune.mli], [arrayjit/lib/context.mli], and
+    [test/support/scripted_search.ml] verbatim. *)
 
-type ctx
 type comp
 type routine
 
@@ -15,29 +13,37 @@ module Ir : sig
 end
 
 module Context : sig
-  val cpu : unit -> ctx
+  type t
+
+  val cpu : ?threads:int -> unit -> t
+  val release : t -> unit
 end
 
 module Autotune : sig
-  type 'a seam
-
-  val on_batch_wall : (unit -> float) seam
-
   module Seam : sig
-    val with_value : 'a seam -> 'a -> (unit -> 'b) -> 'b
-    val set : 'a seam -> 'a -> unit
+    type 'a t
+
+    val get : 'a t -> 'a
+    val set : 'a t -> 'a -> unit
+    val with_value : 'a t -> 'a -> (unit -> 'b) -> 'b
   end
+
+  val on_batch_wall : (depth:int -> ordinal:int -> float -> float) Seam.t
 
   val tune :
     ?name:string ->
     ?search:bool ->
+    ?beam_width:int ->
+    ?rounds:int ->
+    ?repeats:int ->
+    ?cache_dir:string ->
     ?keep_fraction:float ->
     ?log:bool ->
     ?progress:bool ->
-    ctx ->
+    Context.t ->
     comp ->
     Ir.Indexing.unit_bindings ->
-    ctx * routine
+    Context.t * routine
 end
 
 module Scripted_search : sig
@@ -55,7 +61,8 @@ module Scripted_search : sig
   val search :
     ?settings:(string * string) list ->
     ?attempt_clock:bool ->
-    ?ctx:ctx ->
+    ?ctx:Context.t ->
+    ?cache_dir:string ->
     ?beam_width:int ->
     ?rounds:int ->
     ?log:bool ->
@@ -67,10 +74,8 @@ module Scripted_search : sig
 end
 
 val comp : comp
-val flag : bool
+val ctx : Context.t
 val measure : Scripted_search.window -> float
-val live_helper : unit -> unit
 val helper : log:bool -> progress:bool -> int
 val report : log:bool -> progress:bool -> Scripted_search.observed -> unit
 val run : 'a -> log:bool -> progress:bool -> unit
-val dummy_scripted_result : unit * Scripted_search.record

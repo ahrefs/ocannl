@@ -149,6 +149,8 @@ let raw_entries =
         "[scanner-refusal:2c25ccd95ca24e18054dde455a01197f] Scripted_search.search";
         "[scanner-refusal:f83c7ca0f52eb8a4fe974ffb5ecd7c34] Autotune.on_batch_wall";
         "[scanner-refusal:5589b8593701e4e5ca03766d28fdbcb4] Autotune.on_batch_wall";
+        "[scanner-refusal:663e5e075aef4c68913ef3cc7f879c4f] with_value";
+        "[scanner-refusal:8949e4165fd406f4247833defb07add7] with_value";
         "[scanner-refusal:477be2ac82e93191bde18db3dc473722] unlisted select silenced";
         "[scanner-refusal:f7dbdb0a380a4cff43d9f50db671bc99] listed select silenced";
         "[scanner-refusal:61012c97ffdc6fc0e774ddce37df2dfe] unlisted copy# silenced";
