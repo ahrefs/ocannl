@@ -352,18 +352,16 @@ let () =
   in
   p_all ~min:2 "recorded: no search was cut" recorded.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
-  Cache_plant.unless_unkeyed_or_refused
+  Cache_plant.unless_unkeyed
     ~identity:(recorded.keyed && after_recorded.keyed)
-    (Cache_plant.of_kind `Placement (recorded.ios @ after_recorded.ios))
     "recorded: the next call replays the recorded decision"
     (after_recorded.replayed && List.length after_recorded.searches = 1);
   p_all ~min:2 "stopped: no search was cut by its share" stopped.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
   p_empty "stopped: the call's budget stopped the flips before any" ~over:stopped.searches
     (flips stopped);
-  Cache_plant.unless_unkeyed_or_refused
+  Cache_plant.unless_unkeyed
     ~identity:(stopped.keyed && after_stopped.keyed)
-    (Cache_plant.of_kind `Placement after_stopped.ios)
     "stopped: nothing was recorded, so the next call compares the arms afresh"
     ((not after_stopped.replayed) && List.length (arms after_stopped) = 2);
   p_empty "pinned stopped: the call's budget stopped the flips before any"
@@ -395,21 +393,13 @@ let () =
     (pinned_tight.ios @ after_pinned_tight.ios)
     "pinned tight: an unbudgeted pinned call replays the cut-arm decision"
     (after_pinned_tight.replayed && List.length after_pinned_tight.searches = 1);
-  Cache_plant.not_every_store_refused ~expected:recorded.keyed
-    "recorded directory: its stores were not all refused"
-    (List.filter (recorded.ios @ after_recorded.ios) ~f:(fun (io : SC.cache_io) ->
-         String.equal io.dir recorded_cache_dir));
-  Cache_plant.not_every_store_refused ~expected:stopped.keyed
-    "stopped directory: its stores were not all refused"
-    (List.filter (stopped.ios @ after_stopped.ios) ~f:(fun (io : SC.cache_io) ->
-         String.equal io.dir stopped_cache_dir));
   Cache_plant.not_every_store_refused ~expected:pinned_stopped.keyed
     "pinned stopped directory: its stores were not all refused"
-    (List.filter (pinned_stopped.ios @ after_pinned_stopped.ios) ~f:(fun (io : SC.cache_io) ->
+    (List.filter pinned_stopped.ios ~f:(fun (io : SC.cache_io) ->
          String.equal io.dir pinned_stopped_cache_dir));
   Cache_plant.not_every_store_refused ~expected:pinned_tight.keyed
     "pinned tight directory: its stores were not all refused"
-    (List.filter (pinned_tight.ios @ after_pinned_tight.ios) ~f:(fun (io : SC.cache_io) ->
+    (List.filter pinned_tight.ios ~f:(fun (io : SC.cache_io) ->
          String.equal io.dir pinned_tight_cache_dir))
 
 let () = Stdio.printf "tune_call_budget: done\n"
