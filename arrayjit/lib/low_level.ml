@@ -2586,14 +2586,28 @@ let try_interval_fold ~ienv ~prec ?(preserve_c_type = false) (llsc : scalar_t) :
    index's symbols ([~opaque]) do not extend the interval environment, since the inliner substitutes
    the read site's index for them and it need not lie in the producer's extent (a kept loop keeps
    its extent, freshened); and no bounds candidate is consulted ([node_bounds = false]). *)
-(* Review round 1 of gh-ocannl-625: a test is decided only if it comes out the same at every
-   precision it may be EVALUATED at. That is the precision of its slot as the renderer reads it -- a
-   homogeneous operator's operands at the operator's result precision, a [Where] condition at its
-   own annotation (C_syntax.pp_scalar_op) -- mapped through the backend's [compute_prec], which may
-   widen a float, unknown when the IR is rewritten; so a float slot asks every float precision, an
-   integer slot only itself. A half gate of [1e-8] is shut where a single one is open. *)
+(* A test is decided only if it comes out the same at every precision it may be EVALUATED at. That
+   is the precision of its slot as the renderer reads it -- a homogeneous operator's operands at the
+   operator's result precision, a [Where] condition at its own annotation ([C_syntax.pp_scalar_op])
+   -- mapped through the backend's [compute_prec] / [accum_prec], which is unknown when the IR is
+   rewritten. Backends only widen narrow floats ([half], [bfloat16], [fp8]) to [Ops.single] and
+   never narrow [single] (matching [const_in_open_unit], gh-ocannl-2958); [Metal_backend] also
+   renders [double]-annotated scalar [Where] conditions as [float] ([metal_backend.ml]), so [double]
+   asks [[ prec; Ops.single ]] as well (unlike [const_in_open_unit], which serves only
+   [Satur01_gate], refused at [double] on Metal). Thus narrow floats and [double] ask
+   [[ prec; Ops.single ]] (a half gate of [1e-8] is shut in half where it is open in single,
+   [2048 < 2049] is false in half where it is true in single, and [16777216 < 16777217] is true in
+   double where Metal's float guard sees false), while [single] and integer slots ask only
+   [[ prec ]]. *)
 let decided_at_every_precision ~ienv ~prec (c : scalar_t) : bool option =
-  let candidates = if Ops.is_float prec then Ops.float_precs else [ prec ] in
+  let candidates =
+    match prec with
+    | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
+        [ prec; Ops.single ]
+    | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
+    | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
+        [ prec ]
+  in
   let verdict q =
     let r = interval_of ~ienv ~prec:q c in
     if Interval.definitely_true r.ival then Some true

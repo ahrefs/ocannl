@@ -2494,6 +2494,411 @@ let case_reused_inner_symbol () =
     ~declare_y_virtual:true;
   run_variant ~label:"reused inner symbol j (undecided y)" ~tag:"risu" ~declare_y_virtual:false
 
+(* gh-ocannl-2958: [Low_level.decided_at_every_precision] tests a float slot only at the precisions
+   backends can evaluate it at: [[ prec; Ops.single ]] for narrow floats ([half], [bfloat16], [fp8])
+   and [double] (Metal renders [double]-annotated scalar [Where] conditions as [float]), and [[ prec
+   ]] for [single]. - [single] comparisons outside [half]'s exact-int range ([Relu_gate(65537.,
+   ...)], shut [Relu_gate(-65537., ...)], [Where(65536. < 65537., ...)]) now decide statically,
+   inline the inherited template or elide the dead operand, and match the materialized oracle;
+   [Where(16777216. < 16777217 + i, ...)] stays undecided above [single]'s 2^24 exact-int limit and
+   its materialized twin takes the else arm at [i = 0]. - [double] [Relu_gate(65537., ...)] decides
+   statically above [half]'s 2048 limit (gated by [supports_f64] because Metal has no double
+   storage), while a [double]-annotated scalar [Where] condition [16777216. < 16777217 + i] on a
+   [single] node stays undecided so Metal's float scalar guard cannot silently elide a live else
+   arm. - [half] ([Relu_gate(500., ...)]) and [bfloat16] ([Relu_gate(16., ...)]) decide above
+   narrower formats while remaining undecided where [prec] and widened [single] disagree ([half]
+   [Where(2048. < 2049 + i, ...)] and [half] [Relu_gate(1e-8, ...)] in both open and shut
+   shapes). *)
+let case_float_precision_decisions () =
+  let label = "float slot precision decisions" in
+  let base_ctx = Context.auto () in
+  let backend_name = String.lowercase (Context.backend_name base_ctx) in
+  let supports_f64 = (Context.codegen_capabilities base_ctx).supports_f64 in
+  let f64_leg = Verdict.leg ~when_:supports_f64 ~on:backend_name () in
+  let k_vals = [| 2.; 4.; 6.; 8. |] in
+  let x_vals_p = [| 30.; 32.; 34.; 36. |] in
+  let is_local_refusal tn = function
+    | Ok _ -> false
+    | Error msg ->
+        String.is_substring msg ~substring:"19:declare-local"
+        && String.is_substring msg
+             ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
+  in
+  let try_opt ctx ~name llc =
+    try Ok (optimize_in ctx ~name llc) with Utils.User_error msg -> Error msg
+  in
+  let setup_prec ~prec ~first_id ~prefix =
+    let mk_p = node_factory ~prec ~first_id ~dims:[| dim |] () in
+    let kp = mk_p (prefix ^ "k") and xp = mk_p (prefix ^ "x") and yp = mk_p (prefix ^ "y") in
+    let tmp_tn = mk_p ~dims:[| 1 |] (prefix ^ "tmp") in
+    List.iter [ kp; xp ] ~f:materialize;
+    virtualize tmp_tn;
+    let tmp = LL.get_scope tmp_tn in
+    let i = sym () in
+    let llc_r1 =
+      List.reduce_exn ~f:seq
+        (define_local tmp (c 3.)
+        @ [ loop_n i dim (set yp [| iter i |] (add_own (LL.Get_local tmp) (get kp [| iter i |]))) ]
+        )
+    in
+    let o_r1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ prefix ^ "_r1") llc_r1 in
+    let sib_scope () =
+      scope_of
+        ~orig_indices:[| fixed 0 |]
+        tmp
+        (seq (LL.Set_local (tmp, c 5.)) (LL.Set_local (tmp, add_own (LL.Get_local tmp) (c 1.))))
+    in
+    let mat_open ~tag gate_const =
+      let km = mk_p (tag ^ "mk") and tm = mk_p ~dims:[| 1 |] (tag ^ "mt") in
+      let ym = mk_p (tag ^ "my") and om = mk_p (tag ^ "mo") in
+      List.iter [ km; tm; ym; om ] ~f:materialize;
+      let j1 = sym () and j2 = sym () in
+      let llc_m =
+        List.reduce_exn ~f:seq
+          [
+            set tm [| fixed 0 |] (c 5.);
+            set tm [| fixed 0 |] (add_own (get tm [| fixed 0 |]) (c 1.));
+            loop_n j1 dim
+              (set ym [| iter j1 |] (add_own (get tm [| fixed 0 |]) (get km [| iter j1 |])));
+            loop_n j2 dim
+              (set om
+                 [| iter j2 |]
+                 (add_own
+                    (binop_own Ir.Ops.Relu_gate (c gate_const) (get tm [| fixed 0 |]))
+                    (get ym [| iter j2 |])));
+          ]
+      in
+      List.hd_exn
+        (execute
+           ~name:("cpse_" ^ tag ^ "_mat")
+           (optimize ~name:("cpse_" ^ tag ^ "_mat") llc_m)
+           ~seed:[ (km, k_vals); (om, blank dim) ]
+           ~read:[ om ])
+    in
+    let expected_open = Array.map k_vals ~f:(fun v -> 6. +. (6. +. v)) in
+    (mk_p, kp, xp, yp, o_r1, sib_scope, mat_open, expected_open)
+  in
+  let check_open_relu ~prec ~first_id ~prefix ~desc ~gate_const =
+    let mk_p, kp, _, yp, o_r1, sib_scope, mat_open, expected = setup_prec ~prec ~first_id ~prefix in
+    let out_tn = mk_p (prefix ^ "out") in
+    materialize out_tn;
+    let i = sym () in
+    let llc =
+      loop_n i dim
+        (set out_tn
+           [| iter i |]
+           (add_own
+              (binop_own Ir.Ops.Relu_gate (c gate_const) (sib_scope ()))
+              (get yp [| iter i |])))
+    in
+    let o = optimize_in (LL.copy_optimize_ctx o_r1.LL.optimize_ctx) ~name:("cpse_" ^ prefix) llc in
+    p
+      (label ^ ": " ^ desc ^ " stays virtual and inlines cleanly")
+      (known_virtual o yp && count_get o yp = 0);
+    let got =
+      List.hd_exn
+        (execute ~name:("cpse_" ^ prefix) o
+           ~seed:[ (kp, k_vals); (out_tn, blank dim) ]
+           ~read:[ out_tn ])
+    in
+    let mat = mat_open ~tag:prefix gate_const in
+    p_all2 (label ^ ": " ^ desc ^ " matches materialized oracle") got mat ~f:Float.equal;
+    p_all2 (label ^ ": " ^ desc ^ " executes to 6 + (6 + k)") got expected ~f:Float.equal
+  in
+
+  (* [single]: open [Relu_gate(65537., ...)], shut [Relu_gate(-65537., ...)], decided [Where(65536.
+     < 65537., ...)], and undecided [Where(16777216. < 16777217., ...)]. *)
+  check_open_relu ~prec:Ir.Ops.single ~first_id:16200 ~prefix:"fpds_o"
+    ~desc:"single Relu_gate(65537., ...)" ~gate_const:65537.;
+  let mk_s, ks, xs, ys, os_r1, _, _, _ =
+    setup_prec ~prec:Ir.Ops.single ~first_id:16230 ~prefix:"fpds_e"
+  in
+  let out_shut = mk_s "fpds_shut_out" in
+  materialize out_shut;
+  let i_shut = sym () in
+  let llc_shut =
+    loop_n i_shut dim
+      (set out_shut
+         [| iter i_shut |]
+         (add_own
+            (get xs [| iter i_shut |])
+            (binop_own Ir.Ops.Relu_gate (c (-65537.)) (get ys [| iter i_shut |]))))
+  in
+  let o_shut =
+    optimize_in (LL.copy_optimize_ctx os_r1.LL.optimize_ctx) ~name:"cpse_fpds_shut" llc_shut
+  in
+  p
+    (label ^ ": single shut Relu_gate(-65537., ...) elides dead operand cleanly")
+    (known_virtual o_shut ys && count_get o_shut ys = 0);
+  let got_shut =
+    List.hd_exn
+      (execute ~name:"cpse_fpds_shut" o_shut
+         ~seed:[ (xs, x_vals_p); (out_shut, blank dim) ]
+         ~read:[ out_shut ])
+  in
+  let mat_shut =
+    let xm = mk_s "fpds_shutm_x" and ym = mk_s "fpds_shutm_y" and om = mk_s "fpds_shutm_o" in
+    List.iter [ xm; ym; om ] ~f:materialize;
+    let jm = sym () in
+    let llc_m =
+      loop_n jm dim
+        (set om
+           [| iter jm |]
+           (add_own
+              (get xm [| iter jm |])
+              (binop_own Ir.Ops.Relu_gate (c (-65537.)) (get ym [| iter jm |]))))
+    in
+    List.hd_exn
+      (execute ~name:"cpse_fpds_shutm"
+         (optimize ~name:"cpse_fpds_shutm" llc_m)
+         ~seed:[ (xm, x_vals_p); (ym, k_vals); (om, blank dim) ]
+         ~read:[ om ])
+  in
+  p_all2
+    (label ^ ": single shut Relu_gate(-65537., ...) agrees with materialized oracle")
+    got_shut mat_shut ~f:Float.equal;
+  p_all2
+    (label ^ ": single shut Relu_gate(-65537., ...) executes to x")
+    got_shut x_vals_p ~f:Float.equal;
+
+  let out_wh = mk_s "fpds_wh_out" in
+  materialize out_wh;
+  let i_wh = sym () in
+  let llc_wh =
+    loop_n i_wh dim
+      (set out_wh
+         [| iter i_wh |]
+         (LL.Ternop
+            ( Ir.Ops.Where,
+              ( LL.Binop (Ir.Ops.Cmplt, (c 65536., Ir.Ops.single), (c 65537., Ir.Ops.single)),
+                Ir.Ops.single ),
+              (get xs [| iter i_wh |], Ir.Ops.single),
+              (get ys [| iter i_wh |], Ir.Ops.single) )))
+  in
+  let o_wh = optimize_in (LL.copy_optimize_ctx os_r1.LL.optimize_ctx) ~name:"cpse_fpds_wh" llc_wh in
+  p
+    (label ^ ": single Where(65536. < 65537., ...) elides dead arm cleanly")
+    (known_virtual o_wh ys && count_get o_wh ys = 0);
+  let got_wh =
+    List.hd_exn
+      (execute ~name:"cpse_fpds_wh" o_wh
+         ~seed:[ (xs, x_vals_p); (out_wh, blank dim) ]
+         ~read:[ out_wh ])
+  in
+  let mat_wh =
+    let xm = mk_s "fpds_whm_x" and ym = mk_s "fpds_whm_y" and om = mk_s "fpds_whm_o" in
+    List.iter [ xm; ym; om ] ~f:materialize;
+    let jm = sym () in
+    let llc_m =
+      loop_n jm dim
+        (set om
+           [| iter jm |]
+           (LL.Ternop
+              ( Ir.Ops.Where,
+                ( LL.Binop (Ir.Ops.Cmplt, (c 65536., Ir.Ops.single), (c 65537., Ir.Ops.single)),
+                  Ir.Ops.single ),
+                (get xm [| iter jm |], Ir.Ops.single),
+                (get ym [| iter jm |], Ir.Ops.single) )))
+    in
+    List.hd_exn
+      (execute ~name:"cpse_fpds_whm"
+         (optimize ~name:"cpse_fpds_whm" llc_m)
+         ~seed:[ (xm, x_vals_p); (ym, k_vals); (om, blank dim) ]
+         ~read:[ om ])
+  in
+  p_all2
+    (label ^ ": single Where(65536. < 65537., ...) agrees with materialized oracle")
+    got_wh mat_wh ~f:Float.equal;
+  p_all2
+    (label ^ ": single Where(65536. < 65537., ...) executes to x")
+    got_wh x_vals_p ~f:Float.equal;
+
+  (* Above [single]'s 2^24 exact-int limit, [(float)(16777217 + i)] rounds [16777217] to [16777216.]
+     at [i = 0], so [Where(16777216. < (float)(16777217 + i), x, y)] must stay undecided (refusing
+     unbound [y]) and its materialized twin takes the else arm at [i = 0] and the then arm for [i =
+     1..3]. Using [Embed_index] keeps [simplify_llc] from constant-folding the comparison in
+     double. *)
+  let out_s_ov = mk_s "fpds_ov_out" in
+  materialize out_s_ov;
+  let i_ov = sym () in
+  let ov_cond sym_i =
+    ( LL.Binop
+        ( Ir.Ops.Cmplt,
+          (c 16777216., Ir.Ops.single),
+          (LL.Embed_index (aff [ (1, sym_i) ] 16777217), Ir.Ops.single) ),
+      Ir.Ops.single )
+  in
+  let llc_s_ov =
+    loop_n i_ov dim
+      (set out_s_ov
+         [| iter i_ov |]
+         (LL.Ternop
+            ( Ir.Ops.Where,
+              ov_cond i_ov,
+              (get xs [| iter i_ov |], Ir.Ops.single),
+              (get ys [| iter i_ov |], Ir.Ops.single) )))
+  in
+  p
+    (label ^ ": single Where(16777216. < 16777217 + i, ...) stays undecided and refuses")
+    (is_local_refusal ys
+       (try_opt (LL.copy_optimize_ctx os_r1.LL.optimize_ctx) ~name:"cpse_fpds_ov" llc_s_ov));
+  let mat_s_ov =
+    let xm = mk_s "fpds_ovm_x" and ym = mk_s "fpds_ovm_y" and om = mk_s "fpds_ovm_o" in
+    List.iter [ xm; ym; om ] ~f:materialize;
+    let jm = sym () in
+    let llc_m =
+      loop_n jm dim
+        (set om
+           [| iter jm |]
+           (LL.Ternop
+              ( Ir.Ops.Where,
+                ov_cond jm,
+                (get xm [| iter jm |], Ir.Ops.single),
+                (get ym [| iter jm |], Ir.Ops.single) )))
+    in
+    List.hd_exn
+      (execute ~name:"cpse_fpds_ovm"
+         (optimize ~name:"cpse_fpds_ovm" llc_m)
+         ~seed:[ (xm, x_vals_p); (ym, k_vals); (om, blank dim) ]
+         ~read:[ om ])
+  in
+  let expected_s_ov = [| k_vals.(0); x_vals_p.(1); x_vals_p.(2); x_vals_p.(3) |] in
+  p_all2
+    (label ^ ": single Where(16777216. < 16777217 + i, ...) materialized twin takes else at i=0")
+    mat_s_ov expected_s_ov ~f:Float.equal;
+  ignore ks;
+
+  (* [double]: [Relu_gate(65537., ...)] decides above [half]'s 2048 limit (gated by [supports_f64]
+     because Metal refuses double storage), while a [double]-annotated scalar [Where] condition
+     [16777216. < 16777217 + i] on a [single] node stays undecided because Metal renders double
+     scalar guards as [float] ([metal_backend.ml]). *)
+  let double_run =
+    lazy
+      (let mk_d, kd, _, yd, od_r1, sib_d, mat_d, expected_d =
+         setup_prec ~prec:Ir.Ops.double ~first_id:16280 ~prefix:"fpdd_o"
+       in
+       let out_d = mk_d "fpdd_oout" in
+       materialize out_d;
+       let i = sym () in
+       let llc =
+         loop_n i dim
+           (set out_d
+              [| iter i |]
+              (add_own (binop_own Ir.Ops.Relu_gate (c 65537.) (sib_d ())) (get yd [| iter i |])))
+       in
+       let o = optimize_in (LL.copy_optimize_ctx od_r1.LL.optimize_ctx) ~name:"cpse_fpdd_o" llc in
+       let got =
+         List.hd_exn
+           (execute ~name:"cpse_fpdd_o" o
+              ~seed:[ (kd, k_vals); (out_d, blank dim) ]
+              ~read:[ out_d ])
+       in
+       let mat = mat_d ~tag:"fpdd_o" 65537. in
+       (o, yd, got, mat, expected_d))
+  in
+  Verdict.in_leg ~leg:f64_leg
+    (label ^ ": double Relu_gate(65537., ...) stays virtual and inlines cleanly") (fun claim ->
+      let o, yd, _, _, _ = Lazy.force double_run in
+      p claim (known_virtual o yd && count_get o yd = 0));
+  Verdict.in_leg ~leg:f64_leg
+    (label ^ ": double Relu_gate(65537., ...) matches materialized oracle") (fun claim ->
+      let _, _, got, mat, _ = Lazy.force double_run in
+      p_all2 claim got mat ~f:Float.equal);
+  Verdict.in_leg ~leg:f64_leg (label ^ ": double Relu_gate(65537., ...) executes to 6 + (6 + k)")
+    (fun claim ->
+      let _, _, got, _, expected_d = Lazy.force double_run in
+      p_all2 claim got expected_d ~f:Float.equal);
+
+  let out_d_wh = mk_s "fpdd_wh_out" in
+  materialize out_d_wh;
+  let id_wh = sym () in
+  let llc_d_wh =
+    loop_n id_wh dim
+      (set out_d_wh
+         [| iter id_wh |]
+         (LL.Ternop
+            ( Ir.Ops.Where,
+              ( LL.Binop
+                  ( Ir.Ops.Cmplt,
+                    (c 16777216., Ir.Ops.double),
+                    (LL.Embed_index (aff [ (1, id_wh) ] 16777217), Ir.Ops.double) ),
+                Ir.Ops.double ),
+              (get xs [| iter id_wh |], Ir.Ops.single),
+              (get ys [| iter id_wh |], Ir.Ops.single) )))
+  in
+  p
+    (label
+   ^ ": double Where(16777216. < 16777217 + i, ...) on single node stays undecided and refuses")
+    (is_local_refusal ys
+       (try_opt (LL.copy_optimize_ctx os_r1.LL.optimize_ctx) ~name:"cpse_fpdd_wh" llc_d_wh));
+
+  (* Narrow floats: [half] decides at 500. (above [bfloat16]'s 256. limit) and [bfloat16] decides at
+     16. (above [fp8]'s 8. limit). *)
+  check_open_relu ~prec:Ir.Ops.half ~first_id:16320 ~prefix:"fpdh_o"
+    ~desc:"half Relu_gate(500., ...)" ~gate_const:500.;
+  check_open_relu ~prec:Ir.Ops.bfloat16 ~first_id:16360 ~prefix:"fpdbf_o"
+    ~desc:"bfloat16 Relu_gate(16., ...)" ~gate_const:16.;
+
+  (* Narrow-vs-single disagreement controls on [half]: 1. [Where(2048. < 2049 + i, x, y)] at [half]
+     is false at [i = 0] in native [half] (2049 rounds-to-even to 2048) and true when widened to
+     [single]; it must stay undecided (refusing unbound [y]). 2. [Relu_gate(1e-8, ...)] at [half] is
+     shut in native [half] ((half)1e-8 == 0) and open when widened to [single]; both open-gate and
+     shut-gate shapes must stay undecided. *)
+  let mk_h, _, xh, yh, oh_r1, sib_h, _, _ =
+    setup_prec ~prec:Ir.Ops.half ~first_id:16400 ~prefix:"fpdh_u"
+  in
+  let out_h_cmp = mk_h "fpdh_cmp_out" in
+  materialize out_h_cmp;
+  let ih1 = sym () in
+  let llc_h_cmp =
+    loop_n ih1 dim
+      (set out_h_cmp
+         [| iter ih1 |]
+         (LL.Ternop
+            ( Ir.Ops.Where,
+              ( LL.Binop
+                  ( Ir.Ops.Cmplt,
+                    (c 2048., Ir.Ops.half),
+                    (LL.Embed_index (aff [ (1, ih1) ] 2049), Ir.Ops.half) ),
+                Ir.Ops.half ),
+              (get xh [| iter ih1 |], Ir.Ops.half),
+              (get yh [| iter ih1 |], Ir.Ops.half) )))
+  in
+  p
+    (label ^ ": half Where(2048. < 2049 + i, ...) stays undecided and refuses")
+    (is_local_refusal yh
+       (try_opt (LL.copy_optimize_ctx oh_r1.LL.optimize_ctx) ~name:"cpse_fpdh_cmp" llc_h_cmp));
+
+  let out_h_open = mk_h "fpdh_1e8o_out" in
+  materialize out_h_open;
+  let ih2 = sym () in
+  let llc_h_open =
+    loop_n ih2 dim
+      (set out_h_open
+         [| iter ih2 |]
+         (add_own (binop_own Ir.Ops.Relu_gate (c 1e-8) (sib_h ())) (get yh [| iter ih2 |])))
+  in
+  p
+    (label ^ ": half open Relu_gate(1e-8, ...) stays undecided and refuses")
+    (is_local_refusal yh
+       (try_opt (LL.copy_optimize_ctx oh_r1.LL.optimize_ctx) ~name:"cpse_fpdh_1e8o" llc_h_open));
+
+  let out_h_shut = mk_h "fpdh_1e8s_out" in
+  materialize out_h_shut;
+  let ih3 = sym () in
+  let llc_h_shut =
+    loop_n ih3 dim
+      (set out_h_shut
+         [| iter ih3 |]
+         (add_own
+            (get xh [| iter ih3 |])
+            (binop_own Ir.Ops.Relu_gate (c 1e-8) (get yh [| iter ih3 |]))))
+  in
+  p
+    (label ^ ": half shut Relu_gate(1e-8, ...) stays undecided and refuses")
+    (is_local_refusal yh
+       (try_opt (LL.copy_optimize_ctx oh_r1.LL.optimize_ctx) ~name:"cpse_fpdh_1e8s" llc_h_shut))
+
 let () =
   case_duplicate ~label:"duplicate store, one candidate" ~tag:"d1" ~candidates:1 ~with_reader:false;
   case_duplicate ~label:"duplicate store, three candidates" ~tag:"d3" ~candidates:3
@@ -2510,4 +2915,5 @@ let () =
   case_provisional_before_nested_overwrite ();
   case_nested_transitive_chain ();
   case_top_level_local_two_routines ();
-  case_reused_inner_symbol ()
+  case_reused_inner_symbol ();
+  case_float_precision_decisions ()
