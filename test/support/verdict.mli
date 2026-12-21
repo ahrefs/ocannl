@@ -463,7 +463,10 @@ module Claims : sig
   (** [gated_all2 ~when_ ~on label got want ~f] is {!gated} for a pairwise array claim: {!p_all2}
       where the gate is open (preserving length-mismatch reporting, non-emptiness and [?min] floors,
       and the failing-cell count and first-index stderr diagnostic), {!skipped} [~on] where it is
-      closed. Where the gate is closed, neither array, [f], nor [?min] is evaluated. *)
+      closed. Arguments are evaluated eagerly by OCaml before the call; where the gate is closed,
+      array traversal, length checking, [f] invocation and [?min] validation are skipped. A leg
+      whose arrays cannot be computed off-gate at all (such as a device readback) goes through
+      {!in_leg}, as {!gated_all} says. *)
 
   val pass_fail : ?detail:(unit -> string) -> string -> bool -> unit
   (** [pass_fail label b] prints [label: PASS] or [label: FAIL], and fails the run in the latter

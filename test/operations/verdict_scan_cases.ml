@@ -698,9 +698,9 @@ let () = p_all ~min:0 "every row holds" rows ~f:holds|ocaml},
               | Parameter _ | Steering _ -> false))
     in
     has_quantifier
-      {ocaml|let () = Verdict.p ~detail:(fun () -> "why") "all ok" (List.for_all xs ~f:ok)|ocaml}
+      {ocaml|let () = Verdict.p ~detail:(fun () -> "why") "all ok" (List.for_all xs ~f:holds)|ocaml}
     && has_quantifier
-         {ocaml|let () = Verdict.pf ~detail:(fun () -> "why") "%s ok" tag (List.for_all xs ~f:ok)|ocaml}
+         {ocaml|let () = Verdict.pf ~detail:(fun () -> "why") "%s ok" tag (List.for_all xs ~f:holds)|ocaml}
   in
   Verdict.p "provenance reader follows unguarded quantifiers through `p ~detail` and `pf ~detail`"
     detail_prov_ok;
