@@ -208,6 +208,18 @@ use-site transfer across pair (2*x = 2*(y-1)+6) with 4⊑x, Terminal_dim y: x=4_
 use-site transfer across pair (2*(y-1)+6 = 2*x) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w1 = w2): x=1_bcast_if_1, y=4_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w2 = w1): x=1_bcast_if_1, y=4_default: true
+padded forward with nested 2<+k (x = P_1(4)): x=4_default, k=1_bcast_if_1: true
+padded forward with nested 2<+k (x = P_1(4)) refuses late k=-1: true
+padded forward with nested 2<+k (P_1(4) = x): x=4_default, k=1_bcast_if_1: true
+padded forward with nested 2<+k (P_1(4) = x) refuses late k=-1: true
+padded reverse with nested 2<+k (P_2(x) = 8): x=4_default, k=1_bcast_if_1: true
+padded reverse with nested 2<+k (P_2(x) = 8) refuses late k=-1: true
+padded reverse with nested 2<+k (8 = P_2(x)): x=4_default, k=1_bcast_if_1: true
+padded reverse with nested 2<+k (8 = P_2(x)) refuses late k=-1: true
+padded pair with nested 2<+k (P_4(x) = 2*y): x=1_bcast_if_1, y=2_default, k=1_bcast_if_1: true
+padded pair with nested 2<+k (P_4(x) = 2*y) refuses late k=-1: true
+padded pair with nested 2<+k (2*y = P_4(x)): x=1_bcast_if_1, y=2_default, k=1_bcast_if_1: true
+padded pair with nested 2<+k (2*y = P_4(x)) refuses late k=-1: true
 nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w1 = w2): x=2_default, y=1_bcast_if_1: true
 nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w2 = w1): x=2_default, y=1_bcast_if_1: true
 nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (w1 = w2): x=3_default, y=1_bcast_if_1: true

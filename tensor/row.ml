@@ -3909,9 +3909,7 @@ let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
    affine spans its stride, a valid window its effective kernel span, and a solver-internal
    {!Window_pair_offset} its signed offset span. *)
 let pair_window = function
-  | Affine { stride; over; conv = None; _ } -> Some (stride, stride, over)
-  | Affine { stride; over; conv = Some { use_padding = true; kernel; _ }; _ }
-    when not (has_unresolved_valid_window kernel) ->
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
       Some (stride, stride, over)
   | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
       Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
@@ -4304,7 +4302,10 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
         match settling with
         | _ when not is_open ->
             let constrs, env' = unify_dim ~stage origin eq env in
-            if List.for_all kernels ~f:is_claim_free then (constrs, env')
+            if
+              List.for_all kernels ~f:is_claim_free
+              && not (has_unresolved_valid_window dim1 || has_unresolved_valid_window dim2)
+            then (constrs, env')
             else if phys_equal env' env then ([ held ], env)
             else (held :: constrs, env')
         | None -> ([ held ], env)
@@ -4373,6 +4374,15 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
     let more, env = unify_dim ~stage origin (dim1, dim2) env in
     (constrs @ more, env)
   in
+  (* A padded window's extent is independent of its kernel, so ordinary forward/reverse/identity
+     solving runs immediately; if its kernel subtree carries an unresolved valid window, retain
+     [held] until that nested kernel resolves so a later non-positive kernel cannot bypass
+     validation (gh-ocannl-2950). *)
+  let retain_unresolved_kernel conv (constrs, env') =
+    if not (conv_has_unresolved_valid_window conv) then (constrs, env')
+    else if phys_equal env' env then ([ held ], env)
+    else (held :: constrs, env')
+  in
   match (dim1, dim2) with
   | Dim { d = d1; basis = b1; _ }, Dim { d = d2; basis = b2; _ } when not (String.equal b1 b2) ->
       (* Strict equality checks sizes too, even against the broadcast top. Do not blame its tag when
@@ -4393,40 +4403,35 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       if String.equal b1 b2 then ([], env)
       else raise @@ mismatch "solved dimensions for axis: different bases"
   | Var v1, Var v2 when equal_dim_var v1 v2 -> ([], env)
-  (* A padded window whose kernel subtree still contains an unresolved valid window waits before
-     folding away [conv] so a later kernel solution cannot bypass validation (gh-ocannl-2950). *)
-  | Affine { conv = Some { use_padding = true; _ } as conv; _ }, _
-    when conv_has_unresolved_valid_window conv ->
-      ([ held ], env)
-  | _, Affine { conv = Some { use_padding = true; _ } as conv; _ }
-    when conv_has_unresolved_valid_window conv ->
-      ([ held ], env)
   (* Two arms, not an or-pattern: a guard failing on the first alternative would skip the second. An
      arm that rewrites the equation into an equivalent one passes [settling] on, so a window or a
      window pair inside it settles as this equation would (gh-ocannl-2038). *)
   | Affine { stride; over; conv; stride_offset = _ }, dim when is_identity_window ~stride ~conv ->
-      unify_dim ?settling ~stage origin (over, dim) env
+      retain_unresolved_kernel conv (unify_dim ?settling ~stage origin (over, dim) env)
   | dim, Affine { stride; over; conv; stride_offset = _ } when is_identity_window ~stride ~conv ->
-      unify_dim ?settling ~stage origin (over, dim) env
+      retain_unresolved_kernel conv (unify_dim ?settling ~stage origin (over, dim) env)
   (* Nonidentity strides are not injective in their basis: cancelling common strides while outputs
      are open would equate the top with [default]. The general padded pair arm below holds their
      size equation until closure, as it does for valid windows. *)
-  | Affine { stride; over = Dim s; conv = None | Some { use_padding = true; _ }; _ }, dim
-  | dim, Affine { stride; over = Dim s; conv = None | Some { use_padding = true; _ }; _ } ->
+  | Affine { stride; over = Dim s; conv = (None | Some { use_padding = true; _ }) as conv; _ }, dim
+  | dim, Affine { stride; over = Dim s; conv = (None | Some { use_padding = true; _ }) as conv; _ }
+    ->
       (* stride_offset doesn't contribute to shapes when conv = None or use_padding = true *)
-      unify_dim ?settling ~stage origin
-        (get_dim ~d:(stride * s.d) ~basis:(stride_input_basis ~stride s) (), dim)
-        env
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ }, Dim s
-  | Dim s, Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      retain_unresolved_kernel conv
+        (unify_dim ?settling ~stage origin
+           (get_dim ~d:(stride * s.d) ~basis:(stride_input_basis ~stride s) (), dim)
+           env)
+  | Affine { stride; over; conv = (None | Some { use_padding = true; _ }) as conv; _ }, Dim s
+  | Dim s, Affine { stride; over; conv = (None | Some { use_padding = true; _ }) as conv; _ } ->
       (* stride_offset doesn't contribute to shapes when conv = None or use_padding = true *)
       if s.d >= 0 && s.d % stride = 0 then
         let d = s.d / stride in
         let solve_over basis = unify_dim ?settling ~stage origin (get_dim ~d ~basis (), over) env in
-        solve_by_bases ~conflict:"stride: conflicting dimension bases" ~solve:solve_over
-          ~settle:(then_reunify solve_over)
-          (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
-               String.equal (stride_input_basis ~stride extent) s.basis))
+        retain_unresolved_kernel conv
+          (solve_by_bases ~conflict:"stride: conflicting dimension bases" ~solve:solve_over
+             ~settle:(then_reunify solve_over)
+             (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
+                  String.equal (stride_input_basis ~stride extent) s.basis)))
       else raise @@ mismatch "solved dimensions for axis: incompatible stride"
   | Window_pair_offset { stride; over = Dim s; span }, dim
   | dim, Window_pair_offset { stride; over = Dim s; span } ->
