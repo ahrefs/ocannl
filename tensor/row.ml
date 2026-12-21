@@ -7047,9 +7047,9 @@ let%track5_sexp elimination_glb ~held_caps env v ~beg_dims ~dims (constr : row_c
    [Handed_off]: it is still open, and a [Rows_constr] in the residue carries it. [Deferred v']: it
    is still open, and no constraint in the residue carries it -- an equation closing it waits for
    the next pass, or the constraint is stored on [v']. [Waiting_for_glb v']: the Stage 3 no-GLB
-   default ([site:55]) deferred until [solve_inequalities]'s [finish_pass] releases it, so each
-   caller retains its own single worklist constraint ([Rows_constr], [Terminal_row], or [Shape_row])
-   without dropping or duplicating it. *)
+   default ([site:55]) deferred under [Rows_constr] until [solve_inequalities]'s [finish_pass]
+   releases it; the gate covers [Rows_constr] only ([close_row_terminal] and [process_shape_row]
+   pass [Allow_no_glb_default]). *)
 type elimination_outcome =
   | Closed_in_place
   | Handed_off
@@ -7058,9 +7058,10 @@ type elimination_outcome =
 [@@deriving sexp_of]
 
 (* Pass-local gate for [eliminate_row_constraint]'s Stage 3 no-GLB default ([site:55],
-   gh-ocannl-2949). While [Defer_no_glb_default deferred] is active, [site:55] marks [deferred] and
-   returns [Waiting_for_glb] so queued bounds and held sizes update the real GLB first;
-   [finish_pass] re-runs once with [Allow_no_glb_default] if [deferred] was set. *)
+   gh-ocannl-2949). The gate covers [Rows_constr] only: while [Defer_no_glb_default deferred] is
+   active, [site:55] marks [deferred] and returns [Waiting_for_glb] so queued bounds and held sizes
+   update the real GLB first; [finish_pass] re-runs once with [Allow_no_glb_default] if [deferred]
+   was set. *)
 type no_glb_default_mode = Allow_no_glb_default | Defer_no_glb_default of bool ref
 [@@deriving sexp_of]
 
@@ -7277,14 +7278,6 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
           | Num_elems d, [], Some glb when d <> 1 && last_dim_is (trailing_glb_dims glb) (( = ) d)
             ->
               singleton_row_eq ~d ~site:56 (fold_held_caps (rigid_trailing_dim glb))
-          | Num_elems d, [], Some glb
-            when d <> 1 && is_stage3_up stage && not (known_dims_product (glb.beg_dims @ glb.dims))
-            ->
-              (* [process_shape_row] passes its [entry_for_closing] GLB directly as [Some ctx_glb],
-                 which [elimination_glb] keeps as [Some _] even when it contains unresolved
-                 variables (unlike [~glb:None] from [Rows_constr]). Treat an unresolved GLB whose
-                 trailing dim did not match [site:56] uniformly with [site:55]. *)
-              defer_or_default ~d (fold_held_caps (rigid_trailing_dim glb))
           | Num_elems _, [], Some flank when from_refuted && is_stage3_up stage ->
               (* gh-ocannl-2035: the flank of a refuted GLB holding the total (exact or within the
                  round-up slack range). *)
@@ -7661,8 +7654,8 @@ let update_dim_is_param ~origin d is_p env =
         add_param_dim_sites env ~direct:true (param_sites_of_origin origin) [ v ]
     | _ -> env
 
-let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~no_glb_default
-    ~(stage : stage) ~is_param origin env (r_subst : Substituted_row.t) : Env_result.t =
+let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~(stage : stage)
+    ~is_param origin env (r_subst : Substituted_row.t) : Env_result.t =
   let ({ beg_dims; dims; bcast; prov } as _r : row) = (r_subst :> row) in
   let suffix () = List.map dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) in
   match bcast with
@@ -7679,39 +7672,6 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
       (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
          preserved through substitution via s_row_one's uniform composition. *)
       let no_further_axes = close_row_var_empty ~origin v prov in
-      let finish_elimination res outcome =
-        Env_result.bind res ~f:(fun ineqs env ->
-            (* Keep [Terminal_row] until elimination closes [v] in place or hands [v] off to a
-               [Rows_constr] on the worklist (gh-ocannl-2690, gh-ocannl-2858). Dropping it at
-               Stage6a lost the revisit for any total still open there (a [Concat] counter, a
-               deferred or [At_least_dim]/param [Affine] part, a pending refuted-GLB flank, or an
-               underdetermined divisor list) and dropped [is_param] propagation onto dims exposed by
-               a closing [Row_eq]. Ordering [keep_terminal] before [ineqs] (reversed by
-               [solve_inequalities]) lets a closing [Row_eq] run first on the next pass so
-               [Terminal_row] then hits the [Broadcastable] arm and drops cleanly; dropping when [v]
-               already solved in place avoids a false fixpoint leaving a solved [Terminal_row]
-               pending; dropping unconditionally on [Handed_off] avoids duplicating [Rows_constr]
-               every pass (from [close_row_terminal]'s empty-flank call, only Stage 7 arms hand off,
-               and keeping [Terminal_row] on a handoff at any stage would livelock;
-               [update_row_is_param] already marked [v] on entry). *)
-            let solved_r1 = subst_row env r1 in
-            let newly_exposed = solved_r1.beg_dims @ solved_r1.dims in
-            let env =
-              List.fold newly_exposed ~init:env ~f:(fun env d ->
-                  update_dim_is_param ~origin d is_param env)
-            in
-            let solved_term_dims =
-              if is_stage6_up stage then []
-              else List.map newly_exposed ~f:(fun d -> Terminal_dim (is_param, d, origin))
-            in
-            let keep_terminal =
-              match outcome with
-              | Closed_in_place | Handed_off -> []
-              | Deferred v' | Waiting_for_glb v' ->
-                  [ Terminal_row (is_param, row_of_var v' prov, origin) ]
-            in
-            Env_result.make (keep_terminal @ solved_term_dims @ term_dims () @ ineqs) env)
-      in
       match entry_for_closing ~terminal:true ~held_caps ~stage env v with
       | (Some (Bounds_row { glb = None; constr = Unconstrained; _ }) | None)
         when is_stage4_up stage && has_pending_total_row env v ->
@@ -7739,48 +7699,53 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
           let r1_subst = Substituted_row.with_flanks r_subst ~beg_dims:[] ~dims:[] ~prov in
           let res, outcome =
             try
-              eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin
-                r1_subst ~glb:None constr env
+              eliminate_row_constraint ~held_caps ~deferred_dims
+                ~no_glb_default:Allow_no_glb_default stage origin r1_subst ~glb:None constr env
             with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r1 ] :: trace)
           in
-          finish_elimination res outcome
+          Env_result.bind res ~f:(fun ineqs env ->
+              (* Keep [Terminal_row] until elimination closes [v] in place or hands [v] off to a
+                 [Rows_constr] on the worklist (gh-ocannl-2690, gh-ocannl-2858). Dropping it at
+                 Stage6a lost the revisit for any total still open there (a [Concat] counter, a
+                 deferred or [At_least_dim]/param [Affine] part, a pending refuted-GLB flank, or an
+                 underdetermined divisor list) and dropped [is_param] propagation onto dims exposed
+                 by a closing [Row_eq]. Ordering [keep_terminal] before [ineqs] (reversed by
+                 [solve_inequalities]) lets a closing [Row_eq] run first on the next pass so
+                 [Terminal_row] then hits the [Broadcastable] arm and drops cleanly; dropping when
+                 [v] already solved in place avoids a false fixpoint leaving a solved [Terminal_row]
+                 pending; dropping unconditionally on [Handed_off] avoids duplicating [Rows_constr]
+                 every pass (from [close_row_terminal]'s empty-flank call, only Stage 7 arms hand
+                 off, and keeping [Terminal_row] on a handoff at any stage would livelock;
+                 [update_row_is_param] already marked [v] on entry). *)
+              let solved_r1 = subst_row env r1 in
+              let newly_exposed = solved_r1.beg_dims @ solved_r1.dims in
+              let env =
+                List.fold newly_exposed ~init:env ~f:(fun env d ->
+                    update_dim_is_param ~origin d is_param env)
+              in
+              let solved_term_dims =
+                if is_stage6_up stage then []
+                else List.map newly_exposed ~f:(fun d -> Terminal_dim (is_param, d, origin))
+              in
+              let keep_terminal =
+                match outcome with
+                | Closed_in_place | Handed_off -> []
+                | Deferred v' -> [ Terminal_row (is_param, row_of_var v' prov, origin) ]
+                | Waiting_for_glb _ -> assert false
+              in
+              Env_result.make (keep_terminal @ solved_term_dims @ term_dims () @ ineqs) env)
       | Some (Solved_row _) -> assert false
       | Some (Bounds_row { glb = Some _; constr = Total_elems { numerator = Num_elems 1; _ }; _ })
         when is_stage3_up stage ->
           Env_result.make (term_dims ()) env
-      | Some (Bounds_row { glb = Some glb; constr; origin = glb_origin; _ }) when is_stage3_up stage
-        -> (
-          (* gh-ocannl-2949: when a fixed singleton total deferred for a GLB and a wider bound such
-             as [[2; 6]] arrived, let [eliminate_row_constraint]'s matching trailing singleton
-             ([site:56] / truncated-suffix recovery) run before closing to the full GLB (which would
-             contradict the total's product), while still falling through to [close_to_glb_by_role]
-             for non-matching multi-axis bounds like [[2; 3]] or unresolved bounds. *)
-          let singleton_result =
-            match constr with
-            | Total_elems { numerator = Num_elems d; divided_by = []; _ } when d <> 1 ->
-                let r1_subst = Substituted_row.with_flanks r_subst ~beg_dims:[] ~dims:[] ~prov in
-                let res, outcome =
-                  try
-                    eliminate_row_constraint ~held_caps ~deferred_dims
-                      ~no_glb_default:(Defer_no_glb_default (ref false))
-                      stage origin r1_subst ~glb:(Some glb) constr env
-                  with Shape_error (s, trace) ->
-                    raise @@ Shape_error (s, Row_mismatch [ r1 ] :: trace)
-                in
-                let ineqs, _ = Env_result.to_pair res in
-                Option.some_if (not (List.is_empty ineqs)) (res, outcome)
-            | _ -> None
-          in
-          match singleton_result with
-          | Some (res, outcome) -> finish_elimination res outcome
-          | None ->
-              let origin = merge_origins origin glb_origin in
-              let closing = close_to_glb_by_role env origin ~r1 ~glb in
-              (* Keep the original terminal until substitution exposes its actual axes. A terminal
-                 on the equation's remainder can instead mark an initializer's private axes. *)
-              if is_param && not (is_stage7 stage) then
-                Env_result.make (closing @ [ Terminal_row (true, _r, origin) ]) env
-              else Env_result.make (closing @ term_dims ()) env)
+      | Some (Bounds_row { glb = Some glb; origin = glb_origin; _ }) when is_stage3_up stage ->
+          let origin = merge_origins origin glb_origin in
+          let closing = close_to_glb_by_role env origin ~r1 ~glb in
+          (* Keep the original terminal until substitution exposes its actual axes. A terminal on
+             the equation's remainder can instead mark an initializer's private axes. *)
+          if is_param && not (is_stage7 stage) then
+            Env_result.make (closing @ [ Terminal_row (true, _r, origin) ]) env
+          else Env_result.make (closing @ term_dims ()) env
       | _ when is_stage6_up stage -> Env_result.make [] env
       | _ ->
           [%log6 "terminal row: keeping", (_r : row), "as", (r1 : row)];
@@ -7826,7 +7791,7 @@ let%debug5_sexp eliminate_dim_entry stage origin env v ~defer_guess ~glb constr 
   | _ -> None
 
 let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row
-    ~no_glb_default ~(stage : stage) origin env (r_subst : Substituted_row.t) : Env_result.t =
+    ~(stage : stage) origin env (r_subst : Substituted_row.t) : Env_result.t =
   let ({ beg_dims; dims; bcast; prov } as r : row) = (r_subst :> row) in
   let final = is_stage7 stage in
   let rec finalize_dim_bounds = function
@@ -7931,20 +7896,8 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
                       bcast = Broadcastable;
                       prov = _;
                     } as glb);
-               constr;
                _;
-             })
-        when not
-               (List.is_empty glb.dims
-               && (not (is_unconstrained constr))
-               &&
-               match find_row env.row_env v with
-               | Some (Bounds_row { glb = Some raw_glb; _ }) -> (
-                   match subst_row env raw_glb with
-                   | { bcast = Broadcastable; beg_dims; dims; _ } ->
-                       not (List.is_empty beg_dims && List.is_empty dims)
-                   | { bcast = Row_var _; _ } -> false)
-               | _ -> false) ->
+             }) ->
           Env_result.make (keep @ (Row_eq { r1; r2 = glb; origin } :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param = false; _ })
         when equal_stage stage Stage6a && is_packed_draw_constr constr && is_resolve_at_use v
@@ -7998,16 +7951,11 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
           Env_result.make (keep @ closing @ dim_eqs) env
       | Some (Bounds_row { glb; constr; _ }) ->
           let r1_subst = Substituted_row.with_flanks r_subst ~beg_dims:[] ~dims:[] ~prov in
-          let res, outcome =
+          let res, (_ : elimination_outcome) =
             try
-              eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin
-                r1_subst ~glb constr env
+              eliminate_row_constraint ~held_caps ~deferred_dims
+                ~no_glb_default:Allow_no_glb_default stage origin r1_subst ~glb constr env
             with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r1 ] :: trace)
-          in
-          let keep =
-            match outcome with
-            | Waiting_for_glb _ -> [ Shape_row (r, origin) ]
-            | Closed_in_place | Handed_off | Deferred _ -> keep
           in
           Env_result.prepend keep (Env_result.append res dim_eqs)
       | Some (Solved_row _) -> assert false
@@ -8716,12 +8664,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
              close-down default of [process_shape_row] (gh-ocannl-544). *)
           (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
           Env_result.to_pair
-            (close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~no_glb_default
-               ~stage ~is_param origin env r_subst)
+            (close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~stage ~is_param
+               origin env r_subst)
       | Shape_row (r, origin) ->
           Env_result.to_pair
-            (process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row
-               ~no_glb_default ~stage origin env
+            (process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row ~stage
+               origin env
             @@ Substituted_row.subst env r)
     in
 

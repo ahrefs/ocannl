@@ -941,27 +941,26 @@ files.
 - `eliminate_row_constraint`'s Stage 3 singleton defaults (`site:55` for `glb = None`, `site:56`
   for a matching `Some glb`, gh-ocannl-2949) preserve a matching trailing GLB dimension's basis
   uniformly (`get_dim ~d ~basis ~site ()`) through a pass-level fixpoint-release tier in
-  `solve_inequalities`'s `finish_pass`. While the gate is closed (`Defer_no_glb_default`),
-  `site:55` sets the pass-local deferral flag and returns `Waiting_for_glb v` so each caller keeps
-  its own single worklist constraint (`Rows_constr` re-emitted before `other_eqs` on `flatten_now`,
-  `Terminal_row` kept, `Shape_row` kept even at Stage 7) rather than falling through to
-  `keep_constr ()` (which drops an unchanged `On_var` retry). Once ordinary worklist passes, top
-  claims, and held default sizes settle — and before `settle_window` — `finish_pass` re-runs one
-  pass with `~allow_no_glb_default:true` only when a default actually deferred, resetting back to
-  the closed gate on any resulting progress. On release, `site:55` joins rigid trailing evidence
-  from `pending_glb` and settled `held_caps` (`join_rigid` over `Dim`/`Sym` trailing dims of
-  `trailing_glb_dims`, handling gh-ocannl-2984's unequal-rank held caps while demoting conflicting
-  caps to top so ordinary comparison still refuses) and falls back to `default_basis` when none
-  matches `d`. Whenever `closing_target` drops the flat suffix of a non-empty closed stored GLB
-  (empty `closing_flanks = (0, 0)` or a nonempty retained prefix `closing_flanks = (l, 0)`),
-  `eliminate_row_constraint` recovers the untruncated flat trailing evidence joined with settled
-  `held_caps` before inspecting the truncated candidate (leaving a genuine rank-0 cap `[]`
-  untouched). Retried owners preserve this precedence too: `close_row_terminal` lets a matching
-  singleton close before `close_to_glb_by_role` (keeping non-matching multi-axis bounds like
-  `[2; 3]` on `close_to_glb_by_role`), `process_shape_row`'s empty-GLB shortcut skips a truncated
-  non-empty closed GLB under a constrained row, and `eliminate_row_constraint` handles an
-  unresolved `Some ctx_glb` from `process_shape_row` uniformly with `site:55`. Pinned under both
-  `unify_row` retry orders in `test/einsum/test_row_stage3_basis`.
+  `solve_inequalities`'s `finish_pass`. **Boundary: the gate covers `Rows_constr` only** —
+  `close_row_terminal` and `process_shape_row` pass `Allow_no_glb_default`, leaving their
+  pre-existing `glb = Some _` vs `Total_elems` dispatch and same-pass owner-before-`Row_ineq`
+  ordering unchanged (deferred to a follow-up). While the gate is closed (`Defer_no_glb_default`),
+  `site:55` sets the pass-local deferral flag and returns `Waiting_for_glb v` so
+  `eliminate_rows_constraint` re-emits a single `Rows_constr` (ordered before `other_eqs` on
+  `flatten_now`) rather than falling through to `keep_constr ()` (which drops an unchanged
+  `On_var` retry). Once ordinary worklist passes, top claims, and held default sizes settle — and
+  before `settle_window` — `finish_pass` re-runs one pass with `~allow_no_glb_default:true` only
+  when a default actually deferred, resetting back to the closed gate on any resulting progress.
+  On release, `site:55` joins rigid trailing evidence from `pending_glb` and settled `held_caps`
+  (`join_rigid` over `Dim`/`Sym` trailing dims of `trailing_glb_dims`, handling gh-ocannl-2984's
+  unequal-rank held caps while demoting conflicting caps to top so ordinary comparison still
+  refuses) and falls back to `default_basis` when none matches `d`. Whenever `closing_target`
+  drops the flat suffix of a non-empty closed stored GLB (empty `closing_flanks = (0, 0)` or a
+  nonempty retained prefix `closing_flanks = (l, 0)`), `eliminate_row_constraint` recovers the
+  untruncated flat trailing evidence joined with settled `held_caps` before inspecting the
+  truncated candidate (leaving a genuine rank-0 cap `[]` untouched). Pinned under both `unify_row`
+  retry orders (alongside all six `Terminal_row`/`Shape_row` owner-parity controls) in
+  `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes
