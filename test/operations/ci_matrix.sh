@@ -30,6 +30,14 @@
 # test step's shell and OCANNL_SHAPE_SUBSTITUTION_CROSS_CHECK env binding, and
 # executes the extracted script against hermetic opam/dune/test stubs in scratch
 # (no real OCaml build or test binary is executed).
+# The windows-helper leg reads the `run` job's `Check mingw64 curl DLL
+# compatibility (Windows)` step (its literal `if: runner.os == 'Windows'`,
+# Git Bash `shell:`, and literal `run:` block; other step keys, alternate
+# guard expressions, or unexpected `/usr/bin` / `/mingw64` paths fail closed),
+# rewrites its `/usr/bin` and `/mingw64/bin` references to a scratch stub
+# directory, and executes the extracted body against scratch git repos and
+# hermetic opam/cygpath stubs (no Windows host, real opam/Cygwin root, or
+# other Windows steps are executed).
 # Named legs are independent; shared readers/setup run before each selected leg.
 # The renamed-gate fixture reads only top-level literal `harness_leg_run 'name'
 # run_contract` lines with lowercase, digit and hyphen names, and replaces one
@@ -1433,6 +1441,339 @@ sys.exit(int(os.environ['OPAM_RC' if name == 'opam' else 'DPKG_RC']))
     print('PASS the three depext scripts are identical apart from their resolver flags')
 
 
+elif leg == 'windows-helper':
+    # Historical Windows dispatches (gh-ocannl-2613, gh-ocannl-2616): extract the
+    # Windows curl DLL step from ci.yml and run it in a shallow old checkout lacking
+    # scripts/windows-curl-dlls.sh while GITHUB_WORKFLOW_SHA carries the helper.
+    win_shell = "'C:\\Progra~1\\Git\\bin\\bash.exe --noprofile --norc -eo pipefail {0}'"
+
+    def check_windows_helper_step(text):
+        job = job_block(text, 'run')
+        step = workflow_step(job, 'Check mingw64 curl DLL compatibility (Windows)')
+        step_keys = set()
+        for line in step.splitlines():
+            if not line.strip() or line.lstrip().startswith('#') or line.startswith('       '):
+                continue
+            key = re.match(r'^      ([A-Za-z_][A-Za-z0-9_-]*):', line)
+            assert key, 'Windows curl DLL step has unsupported key syntax: ' + line
+            step_keys.add(key[1])
+        assert step_keys == {'if', 'shell', 'run'}, \
+            'Windows curl DLL step has unexpected keys: %s' % sorted(step_keys)
+        cond = step_single_line(step, 'if', 'Windows curl DLL step')
+        assert cond == "runner.os == 'Windows'", \
+            'Windows curl DLL step guard drifted: ' + cond
+        shell = step_single_line(step, 'shell', 'Windows curl DLL step')
+        assert shell == win_shell, 'Windows curl DLL step shell drifted: ' + shell
+        script = workflow_script(step)
+        path_line = 'export PATH="/usr/bin:/mingw64/bin:$PATH"\n'
+        assert script.count(path_line) == 1, 'Windows curl DLL step PATH export moved or changed'
+        rewritten = script.replace(path_line, 'export PATH="$STUB_USR_BIN:$PATH"\n', 1)
+        rewritten, n_cygpath = re.subn(r'(?<![\w./-])/usr/bin/cygpath(?=\s)', '"$STUB_USR_BIN/cygpath"', rewritten)
+        assert n_cygpath == 2, 'Windows curl DLL step cygpath count changed: %d' % n_cygpath
+        rewritten, n_bash = re.subn(r'^/usr/bin/bash(?=\s)', '"$STUB_USR_BIN/bash"', rewritten, flags=re.M)
+        assert n_bash == 1, 'Windows curl DLL step bash invocation changed: %d' % n_bash
+        assert '/usr/bin' not in rewritten and '/mingw64' not in rewritten, \
+            'Windows curl DLL step contains an unrewritten Windows/MSYS path'
+        return step, script, rewritten
+
+    win_step, win_script, rewritten_script = check_windows_helper_step(source)
+    for label, mutant, reason in (
+            ('renamed step', source.replace(
+                '    - name: Check mingw64 curl DLL compatibility (Windows)\n',
+                '    - name: Check mingw64 curl DLL compatibility (Renamed)\n', 1),
+             'step missing or repeated'),
+            ('runs on Linux', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'", "runner.os != 'macOS'", 1), 1),
+             'guard drifted'),
+            ('skips windows_only dispatch', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && !inputs.windows_only", 1), 1),
+             'guard drifted'),
+            ('skips historical expected_sha dispatch', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && (!inputs.expected_sha || inputs.expected_sha == github.sha)", 1), 1),
+             'guard drifted'),
+            ('skips Windows train suite', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && matrix.suite != 'train'", 1), 1),
+             'guard drifted'),
+            ('skips scheduled jobs via compiler input', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && inputs.ocaml_compiler == '5.5.x'", 1), 1),
+             'guard drifted'),
+            ('skips branch-head dispatch via master ref', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && github.ref == 'refs/heads/master'", 1), 1),
+             'guard drifted'),
+            ('runs on Linux compiler-floor dispatch', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' || (github.event_name == 'workflow_dispatch' && inputs.ocaml_compiler != '5.5.x')", 1), 1),
+             'guard drifted'),
+            ('wrong shell without pipefail', source.replace(
+                win_step, win_step.replace('-eo pipefail', '-e', 1), 1),
+             'shell drifted'),
+            ('unexpected step key', source.replace(
+                win_step, '      continue-on-error: true\n' + win_step, 1),
+             'unexpected keys'),
+            ('quoted YAML step key', source.replace(
+                win_step, "      'continue-on-error': true\n" + win_step, 1),
+             'unsupported key syntax'),
+            ('unrecognized /usr/bin path', source.replace(
+                win_step, win_step + '        /usr/bin/extra\n', 1),
+             'unrewritten Windows/MSYS path'),
+    ):
+        assert mutant != source, label
+        rejects_order(check_windows_helper_step, mutant, label, reason)
+
+    work = Path(sys.argv[2]) / 'windows-helper'
+    stub_bin = work / 'usr-bin'
+    stub_bin.mkdir(parents=True)
+    real_git = shutil.which('git')
+    assert real_git, 'git missing'
+    real_bash = shutil.which(sys.argv[5]) or sys.argv[5]
+    assert Path(real_bash).exists(), 'bash missing: ' + real_bash
+    (stub_bin / 'bash').symlink_to(real_bash)
+
+    # Hermetic stubs for opam, /usr/bin/cygpath, and a logging wrapper around real git.
+    stub_opam = stub_bin / 'opam'
+    stub_opam.write_text(
+        '#!/usr/bin/env bash\n'
+        'set -eu\n'
+        'printf "%s\\n" "$*" >> "$STUB_OPAM_LOG"\n'
+        'if [ "$#" -ne 2 ] || [ "$1" != "var" ] || [ "$2" != "root" ]; then\n'
+        '  printf "unexpected opam args: %s\\n" "$*" >&2\n'
+        '  exit 2\n'
+        'fi\n'
+        'printf "%s\\n" "$STUB_OPAM_ROOT_WIN"\n'
+    )
+    stub_opam.chmod(0o755)
+
+    stub_cygpath = stub_bin / 'cygpath'
+    stub_cygpath.write_text(
+        '#!/usr/bin/env bash\n'
+        'set -eu\n'
+        'printf "%s\\n" "$*" >> "$STUB_CYGPATH_LOG"\n'
+        'if [ "$#" -ne 2 ] || [ "$1" != "-u" ]; then\n'
+        '  printf "unexpected cygpath args: %s\\n" "$*" >&2\n'
+        '  exit 2\n'
+        'fi\n'
+        'if [ "$2" = "$STUB_OPAM_ROOT_WIN" ]; then\n'
+        '  printf "%s\\n" "$STUB_OPAM_ROOT_POSIX"\n'
+        'elif [ "$2" = "$STUB_RUNNER_TEMP_WIN" ]; then\n'
+        '  printf "%s\\n" "$STUB_RUNNER_TEMP_POSIX"\n'
+        'else\n'
+        '  printf "unexpected cygpath input: %s\\n" "$2" >&2\n'
+        '  exit 2\n'
+        'fi\n'
+    )
+    stub_cygpath.chmod(0o755)
+
+    stub_git = stub_bin / 'git'
+    stub_git.write_text(
+        '#!/usr/bin/env bash\n'
+        'printf "%s\\n" "$*" >> "$STUB_GIT_LOG"\n'
+        'exec ' + shlex.quote(real_git) + ' "$@"\n'
+    )
+    stub_git.chmod(0o755)
+
+    base_git_env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    base_git_env.update(
+        HOME=str(work),
+        XDG_CONFIG_HOME=str(work / 'xdg'),
+        LC_ALL='C',
+        GIT_CONFIG_NOSYSTEM='1',
+        GIT_CONFIG_GLOBAL='/dev/null',
+    )
+
+    def git_run(repo, *args, check=True):
+        return subprocess.run([real_git, *args], cwd=repo, env=base_git_env,
+                              capture_output=True, text=True, check=check, timeout=15)
+
+    # Origin has an old commit lacking scripts/windows-curl-dlls.sh and a newer
+    # workflow commit carrying a stub helper that records $0 and its arguments.
+    origin = work / 'origin'
+    origin.mkdir()
+    git_run(origin, '-c', 'init.defaultBranch=master', 'init')
+    git_run(origin, 'config', 'user.email', 'ci-matrix@example.invalid')
+    git_run(origin, 'config', 'user.name', 'ci-matrix')
+    git_run(origin, 'config', 'uploadpack.allowReachableSHA1InWant', 'true')
+    (origin / 'README.md').write_text('old-tree\n')
+    git_run(origin, 'add', 'README.md')
+    git_run(origin, 'commit', '-m', 'historical checkout without helper')
+    old_sha = git_run(origin, 'rev-parse', 'HEAD').stdout.strip()
+
+    (origin / 'scripts').mkdir()
+    stub_helper_body = (
+        '#!/usr/bin/env bash\n'
+        'set -eu\n'
+        '{\n'
+        '  printf "marker=workflow-helper\\n"\n'
+        '  printf "argv0=%s\\n" "$0"\n'
+        '  for arg in "$@"; do\n'
+        '    printf "arg=%s\\n" "$arg"\n'
+        '  done\n'
+        '} > "$STUB_HELPER_RECORD"\n'
+    )
+    (origin / 'scripts/windows-curl-dlls.sh').write_text(stub_helper_body)
+    git_run(origin, 'add', 'scripts/windows-curl-dlls.sh')
+    git_run(origin, 'commit', '-m', 'add windows curl DLL helper')
+    workflow_sha = git_run(origin, 'rev-parse', 'HEAD').stdout.strip()
+    git_run(origin, 'tag', 'workflow-tag')
+    assert old_sha != workflow_sha
+
+    def make_shallow_checkout(name, target_sha, prefetch_sha=None):
+        checkout = work / name
+        checkout.mkdir()
+        git_run(checkout, '-c', 'init.defaultBranch=master', 'init')
+        git_run(checkout, 'remote', 'add', 'origin', origin.resolve().as_uri())
+        if prefetch_sha is not None:
+            git_run(checkout, 'fetch', '--no-tags', '--depth=1', 'origin', prefetch_sha)
+        git_run(checkout, 'fetch', '--no-tags', '--depth=1', 'origin', target_sha)
+        git_run(checkout, 'checkout', '--detach', 'FETCH_HEAD')
+        assert git_run(checkout, 'rev-parse', 'HEAD').stdout.strip() == target_sha
+        assert git_run(checkout, 'rev-parse', '--is-shallow-repository').stdout.strip() == 'true'
+        return checkout
+
+    opam_root_win = r'C:\fixture\opam-root'
+    runner_temp_win = r'C:\fixture\runner-temp'
+
+    def run_windows_step(checkout, case_name, step_script=rewritten_script):
+        case_dir = work / ('case-' + case_name)
+        opam_root_posix = case_dir / 'opam-root'
+        runner_temp_posix = case_dir / 'runner-temp'
+        opam_root_posix.mkdir(parents=True)
+        runner_temp_posix.mkdir(parents=True)
+        helper_record = case_dir / 'helper-record.txt'
+        git_log = case_dir / 'git.log'
+        opam_log = case_dir / 'opam.log'
+        cygpath_log = case_dir / 'cygpath.log'
+        env = dict(
+            base_git_env,
+            PATH=str(stub_bin) + os.pathsep + base_git_env.get('PATH', ''),
+            STUB_USR_BIN=str(stub_bin),
+            STUB_OPAM_ROOT_WIN=opam_root_win,
+            STUB_OPAM_ROOT_POSIX=str(opam_root_posix),
+            STUB_RUNNER_TEMP_WIN=runner_temp_win,
+            STUB_RUNNER_TEMP_POSIX=str(runner_temp_posix),
+            RUNNER_TEMP=runner_temp_win,
+            GITHUB_WORKFLOW_SHA=workflow_sha,
+            STUB_HELPER_RECORD=str(helper_record),
+            STUB_GIT_LOG=str(git_log),
+            STUB_OPAM_LOG=str(opam_log),
+            STUB_CYGPATH_LOG=str(cygpath_log),
+        )
+        res = subprocess.run([real_bash, '--noprofile', '--norc', '-eo', 'pipefail', '-c', step_script],
+                             cwd=checkout, env=env, capture_output=True, text=True, timeout=15)
+        record = helper_record.read_text().splitlines() if helper_record.exists() else None
+        git_calls = git_log.read_text().splitlines() if git_log.exists() else []
+        opam_calls = opam_log.read_text().splitlines() if opam_log.exists() else []
+        cygpath_calls = cygpath_log.read_text().splitlines() if cygpath_log.exists() else []
+        return res, record, git_calls, opam_calls, cygpath_calls, opam_root_posix, runner_temp_posix
+
+    # Historical dispatch with workflow revision absent locally: fetch it without moving HEAD.
+    old_checkout = make_shallow_checkout('checkout-old', old_sha)
+    assert not (old_checkout / 'scripts/windows-curl-dlls.sh').exists()
+    assert git_run(old_checkout, 'cat-file', '-e', workflow_sha + ':scripts/windows-curl-dlls.sh',
+                   check=False).returncode != 0, 'workflow_sha unexpectedly present before fetch'
+    res, record, git_calls, opam_calls, cygpath_calls, opam_posix, temp_posix = run_windows_step(
+        old_checkout, 'historical-fetch')
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    expected_temp_helper = str(temp_posix / 'windows-curl-dlls.sh')
+    assert record == [
+        'marker=workflow-helper',
+        'argv0=' + expected_temp_helper,
+        'arg=' + str(opam_posix / '.cygwin'),
+        'arg=--repair',
+    ], record
+    assert (temp_posix / 'windows-curl-dlls.sh').read_text() == stub_helper_body
+    assert opam_calls == ['var root'], opam_calls
+    assert cygpath_calls == ['-u ' + opam_root_win, '-u ' + runner_temp_win], cygpath_calls
+    assert ('fetch --no-tags --depth=1 origin ' + workflow_sha) in git_calls, git_calls
+    assert git_run(old_checkout, 'cat-file', '-e', workflow_sha + ':scripts/windows-curl-dlls.sh',
+                   check=False).returncode == 0, 'workflow_sha was not fetched'
+    assert git_run(old_checkout, 'rev-parse', 'HEAD').stdout.strip() == old_sha
+    assert git_run(old_checkout, 'symbolic-ref', '-q', 'HEAD', check=False).returncode != 0
+    assert git_run(old_checkout, 'status', '--porcelain').stdout == ''
+    assert git_run(old_checkout, 'diff', '--cached').stdout == ''
+    assert git_run(old_checkout, 'tag').stdout == ''
+    assert (old_checkout / 'README.md').read_text() == 'old-tree\n'
+    assert not (old_checkout / 'scripts/windows-curl-dlls.sh').exists()
+    print('PASS historical Windows dispatch fetches absent workflow helper, runs <cygwin> --repair, keeps HEAD and worktree unchanged')
+
+    # Once the workflow revision is present locally, the step reuses it without fetching,
+    # even when FETCH_HEAD points at the old checkout rather than workflow_sha.
+    local_checkout = make_shallow_checkout('checkout-old-local', old_sha, prefetch_sha=workflow_sha)
+    assert git_run(local_checkout, 'rev-parse', 'FETCH_HEAD').stdout.strip() == old_sha
+    assert git_run(local_checkout, 'cat-file', '-e', workflow_sha + ':scripts/windows-curl-dlls.sh',
+                   check=False).returncode == 0
+    git_run(local_checkout, 'remote', 'set-url', 'origin', (work / 'absent-origin').resolve().as_uri())
+    res, record, git_calls, _, _, opam_posix, temp_posix = run_windows_step(
+        local_checkout, 'historical-local')
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert record == [
+        'marker=workflow-helper',
+        'argv0=' + str(temp_posix / 'windows-curl-dlls.sh'),
+        'arg=' + str(opam_posix / '.cygwin'),
+        'arg=--repair',
+    ], record
+    assert not any(call.startswith('fetch ') for call in git_calls), git_calls
+    assert git_run(local_checkout, 'rev-parse', 'HEAD').stdout.strip() == old_sha
+    assert git_run(local_checkout, 'status', '--porcelain').stdout == ''
+    assert not (local_checkout / 'scripts/windows-curl-dlls.sh').exists()
+    print('PASS historical Windows dispatch skips git fetch and reads workflow_sha (not FETCH_HEAD) when already local')
+
+    # Current-head checkout runs scripts/windows-curl-dlls.sh directly from the worktree.
+    current_checkout = make_shallow_checkout('checkout-current', workflow_sha)
+    git_run(current_checkout, 'remote', 'set-url', 'origin', (work / 'absent-origin').resolve().as_uri())
+    res, record, git_calls, _, cygpath_calls, opam_posix, temp_posix = run_windows_step(
+        current_checkout, 'current-head')
+    assert res.returncode == 0, (res.returncode, res.stdout, res.stderr)
+    assert record == [
+        'marker=workflow-helper',
+        'argv0=scripts/windows-curl-dlls.sh',
+        'arg=' + str(opam_posix / '.cygwin'),
+        'arg=--repair',
+    ], record
+    assert cygpath_calls == ['-u ' + opam_root_win], cygpath_calls
+    assert not (temp_posix / 'windows-curl-dlls.sh').exists()
+    assert not any(call.startswith(('cat-file ', 'fetch ', 'show ')) for call in git_calls), git_calls
+    assert git_run(current_checkout, 'rev-parse', 'HEAD').stdout.strip() == workflow_sha
+    assert git_run(current_checkout, 'status', '--porcelain').stdout == ''
+    print('PASS current-head Windows dispatch runs checkout helper directly without fetching')
+
+    # Negative control: removing the workflow-revision branch reproduces exit 127.
+    branch_re = re.compile(
+        r'^if \[ "\$\(git rev-parse HEAD\)" != "\$GITHUB_WORKFLOW_SHA" \]; then\n'
+        r'(?:  .*\n)+'
+        r'fi\n',
+        re.M,
+    )
+    without_branch, removed = branch_re.subn('', rewritten_script, count=1)
+    assert removed == 1, 'workflow-revision branch missing or reshaped'
+    ctrl_checkout = make_shallow_checkout('checkout-control-direct', old_sha)
+    res, record, _, _, _, _, _ = run_windows_step(ctrl_checkout, 'control-direct', step_script=without_branch)
+    assert res.returncode == 127, (res.returncode, res.stdout, res.stderr)
+    assert 'scripts/windows-curl-dlls.sh' in res.stderr, res.stderr
+    assert record is None, record
+    assert git_run(ctrl_checkout, 'rev-parse', 'HEAD').stdout.strip() == old_sha
+    assert git_run(ctrl_checkout, 'status', '--porcelain').stdout == ''
+    print('PASS negative control: removing workflow-revision branch fails with exit 127 on direct lookup')
+
+    # Negative control: removing the fetch fallback fails when workflow_sha is absent locally.
+    fetch_re = re.compile(
+        r'^  git cat-file -e "\$GITHUB_WORKFLOW_SHA:\$helper" 2>/dev/null \|\|\n'
+        r'    git fetch --no-tags --depth=1 origin "\$GITHUB_WORKFLOW_SHA"\n',
+        re.M,
+    )
+    without_fetch, removed_fetch = fetch_re.subn('', rewritten_script, count=1)
+    assert removed_fetch == 1, 'workflow-revision fetch fallback missing or reshaped'
+    ctrl_nofetch = make_shallow_checkout('checkout-control-nofetch', old_sha)
+    res, record, _, _, _, _, _ = run_windows_step(ctrl_nofetch, 'control-nofetch', step_script=without_fetch)
+    assert res.returncode != 0, (res.returncode, res.stdout, res.stderr)
+    assert record is None, record
+    print('PASS negative control: removing git fetch fallback fails when workflow revision is absent locally')
+
+
 elif leg == 'census-save':
     job = job_block(source, 'run')
     decision = workflow_step(job, 'Decide whether to save the cc census listings')
@@ -2334,6 +2675,7 @@ harness_leg_run 'workflow-readers' run_contract
 harness_leg_run 'step-order' run_contract
 harness_leg_run 'host-evidence' run_contract
 harness_leg_run 'depexts' run_contract
+harness_leg_run 'windows-helper' run_contract
 harness_leg_run 'census-save' run_contract
 harness_leg_run 'weigh' run_contract
 harness_leg_run 'dispatch-guard' run_contract
