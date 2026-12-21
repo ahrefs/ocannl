@@ -21,3 +21,21 @@ control: a decision on a name in a pattern is refused: true
 control: a deprecated alias is a name too: true
 control: a constant beyond an exemption's count makes it stale: true
 control: past the boundary, a name held in a variable is not seen: true
+tools/batch-backends.sh BATCH_ALL_BACKENDS is exactly OCANNL's canonical backends: true
+tools/batch-backends.sh batch_known_backend is exactly OCANNL's accepted backend names: true
+tools/batch-backends.sh batch_canonical maps exactly OCANNL's deprecated aliases: true
+tools/batch-backends.sh batch_resolve Context.auto fallback is exactly OCANNL's GPU backends: true
+every named box_jobs_gpu_backend exclusion is an OCANNL GPU backend: true
+tools/box-jobs.sh box_jobs_gpu_backend is OCANNL's GPU backends minus its named Metal exclusion: true
+tools/box-jobs.sh box_jobs_cpu_backend is exactly OCANNL's accepted CPU backend names: true
+tools/machine-verify.sh --backend case is exactly empty plus OCANNL's canonical backends: true
+tools/affected-tests.sh valid_marker_backend is exactly OCANNL's canonical backends plus none: true
+tools/affected-tests.sh ocannl-backend-default validation is OCANNL's canonical backends: true
+tools/affected-tests.sh GPU stanza/default regexes are each OCANNL's GPU backends: true
+tools/affected-tests.sh gpu_source regexes are each OCANNL's GPU backends: true
+control: adding a hypothetical GPU backend fails every canonical, accepted and GPU shell site: true
+control: adding a hypothetical CPU backend fails box_jobs_cpu_backend and batch_canonical: true
+control: a duplicate name in a shell vocabulary list is refused: true
+control: a stale named exclusion on box_jobs_gpu_backend is refused: true
+control: a missing or unparseable shell site fails closed: true
+control: past the boundary, a comment line restating a list is ignored: true
