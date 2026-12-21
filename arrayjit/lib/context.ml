@@ -2371,9 +2371,15 @@ let walk_virtual ctx (root : Tn.t) : walk_verdict =
 let observability ctx (tn : Tn.t) : observability =
   check_live ~fn:"observability" ctx;
   check_node_valid tn;
+  (* gh-ocannl-2955: an [@|] slice that lowered to its own buffer (a copying slice under e.g. a
+     virtual or different-precision parent, so [not (Tn.is_alias tn)] and [mem ctx tn]) falls
+     through to the usual placement, aliasing, and buffer checks and reads back as [Stored]; an
+     aliased view or an unmaterialized/pre-lowering slice still refuses with [Slice_view parent].
+     Keyed on [Tn.is_alias] so moving [alias_of] into [Placements] (gh-ocannl-1000 Slice 8) keeps
+     the alias-vs-copy distinction per lineage. *)
   match Tn.slice_of tn with
-  | Some (parent, _) -> Slice_view parent
-  | None -> (
+  | Some (parent, _) when Tn.is_alias tn || not (mem ctx tn) -> Slice_view parent
+  | Some _ | None -> (
       let replay () =
         match walk_virtual ctx tn with
         | W_ok -> Recomputable
