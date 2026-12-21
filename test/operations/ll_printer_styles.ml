@@ -1,6 +1,7 @@
-(** Parity and distinction checks for [Low_level.to_doc] ([%cd] syntax) and
-    [Low_level.to_doc_cstyle] (C-style syntax) across every operator family and precision-threading
-    position (ahrefs/ocannl#2936, row G6 / LL-25). *)
+(** Parity and distinction checks for [Low_level.to_doc] ([%cd] syntax) and the documented
+    [Low_level.to_doc_cstyle] debugging surface (C-style operator spellings) across every operator
+    family and precision-threading position (ahrefs/ocannl#2936, row G6 / LL-25;
+    ahrefs/ocannl#2974). *)
 
 open Base
 module Idx = Ir.Indexing
