@@ -782,7 +782,6 @@ tools/per-test-cap.sh parses: true
 tools/ppx-output-diff.sh parses: true
 tools/promote.sh parses: true
 tools/refusal-manifest-sync.sh parses: true
-tools/remote-verify.sh parses: true
 tools/replay-rules.sh parses: true
 tools/sweep-fingerprint.sh parses: true
 tools/sweep-streaks.sh parses: true
