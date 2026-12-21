@@ -133,7 +133,12 @@ let run ?placement_store tag =
               (Autotune.outcome_name r.Autotune.outcome)
               r.Autotune.compiles r.Autotune.replay_compiles)));
   let identity =
-    Option.exists shipped.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+    match shipped.Train.ship_report with
+    | Some r -> Option.is_some r.Autotune.timing_identity
+    | None -> (
+        match reports with
+        | r :: _ -> Option.is_some r.Autotune.timing_identity
+        | [] -> failwith (tag ^ ": tune_placements delivered no report"))
   in
   { reports; shipped; compiled; output; ios; identity; baseline_records }
 
@@ -309,11 +314,13 @@ let run_routine (ctx, routine) =
   Context.release ctx;
   values
 
+let report_keyed tag = function
+  | Some r -> Option.is_some r.Autotune.timing_identity
+  | None -> failwith (tag ^ ": tune_deferred delivered no report")
+
 let () =
   let d, report, call_compiles, compile, shipping, _, ios = deferred () in
-  let def_id =
-    cold.identity && Option.exists report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
-  in
+  let def_id = cold.identity && report_keyed "deferred" report in
   hit_claim ~identity:def_id ios "deferred: the warm search is a cache hit"
     (Option.exists report ~f:replay);
   (* The call compiled only what its report counts, and on a hit that is the replay alone: a ship
@@ -331,10 +338,7 @@ let () =
   p_all2 "deferred: it computes the cold output bit for bit" (run_routine first) cold.output
     ~f:Float.equal;
   let d, report_refused, _, compile, shipping, refused, ios = deferred ~refuse:() () in
-  let refused_id =
-    cold.identity
-    && Option.exists report_refused ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
-  in
+  let refused_id = cold.identity && report_keyed "refused relink" report_refused in
   let shipped = compile () in
   hit_claim ~identity:refused_id ios
     "refused relink: the device refused the relink's allocation once" (!refused = 1);

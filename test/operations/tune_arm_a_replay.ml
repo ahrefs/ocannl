@@ -101,7 +101,12 @@ let run ?placement_store ?ship_arm ?(a_wins = true) ~timing ~cache_dir tag =
        (List.map reports ~f:(fun r ->
             Printf.sprintf "%s %s" (Autotune.outcome_name r.Autotune.outcome) r.Autotune.best_label)));
   let identity =
-    Option.exists shipped.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+    match shipped.Train.ship_report with
+    | Some r -> Option.is_some r.Autotune.timing_identity
+    | None -> (
+        match reports with
+        | r :: _ -> Option.is_some r.Autotune.timing_identity
+        | [] -> failwith (tag ^ ": tune_placements delivered no report"))
   in
   { reports; shipped; output; ios; identity }
 

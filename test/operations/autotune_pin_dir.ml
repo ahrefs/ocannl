@@ -270,6 +270,7 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
     ~cache_dir () =
   let loss, comp = budget_chain in
   let shipped = ref None and n_arm = ref 0 and n_flips = ref 0 and attempts = ref 0 in
+  let arm_reports = ref [] in
   let arm_a_windows = ref 0 in
   let script _ =
     match !n_arm with
@@ -292,7 +293,9 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
               let ctx, routine =
                 Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~inline_flips:2
                   ?call_budget
-                  ~report:(fun _ -> Int.incr n_arm)
+                  ~report:(fun r ->
+                    Int.incr n_arm;
+                    arm_reports := r :: !arm_reports)
                   ~flip_report:(fun _ -> Int.incr n_flips)
                   ~on_ship:(fun s -> shipped := Some s)
                   root loss comp Ir.Indexing.Empty
@@ -305,7 +308,12 @@ let run_budget_placements ?call_budget ?(jump = 0.) ?(contend_arm_a = false) ~pi
         in
         let s = Option.value_exn ~here:[%here] !shipped in
         let keyed =
-          Option.exists s.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+          match s.Train.ship_report with
+          | Some r -> Option.is_some r.Autotune.timing_identity
+          | None -> (
+              match !arm_reports with
+              | r :: _ -> Option.is_some r.Autotune.timing_identity
+              | [] -> failwith "run_budget_placements: tune_placements delivered no report")
         in
         (values, { Cache_plant.keyed; ios }))
   in
@@ -1140,7 +1148,12 @@ let () =
                   res))
         in
         let replay_keyed =
-          match !reports with r :: _ -> Option.is_some r.Autotune.timing_identity | [] -> false
+          match !reports with
+          | r :: _ -> Option.is_some r.Autotune.timing_identity
+          (* Keep the strict-replay claim active when no report was delivered so a missing
+             [deliver_pinned_replay_report] fails the [List.length strict_reports = 1] check rather
+             than skipping as unkeyed. *)
+          | [] -> true
         in
         let (pl_after, sched_after), verify_after =
           SC.recording_cache_io (fun () ->
@@ -1190,7 +1203,7 @@ let () =
     in_process
       ~reset:(fun () -> Scripted_search.clear_cache_dir legs_dir)
       (fun () ->
-        let n_arm = ref 0 and shipped = ref None and attempts = ref 0 in
+        let n_arm = ref 0 and unm_reports = ref [] and shipped = ref None and attempts = ref 0 in
         let (), ios =
           Autotune.Seam.with_value Autotune.on_candidate_attempt (fun _ -> Int.incr attempts)
           @@ fun () ->
@@ -1209,7 +1222,9 @@ let () =
                        let ctx, _ =
                          Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:2
                            ~call_budget:1000.
-                           ~report:(fun _ -> Int.incr n_arm)
+                           ~report:(fun r ->
+                             Int.incr n_arm;
+                             unm_reports := r :: !unm_reports)
                            ~on_ship:(fun s -> shipped := Some s)
                            root loss comp Ir.Indexing.Empty
                        in
@@ -1220,7 +1235,12 @@ let () =
         in
         let s = Option.value_exn ~here:[%here] !shipped in
         let unm_keyed =
-          Option.exists s.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+          match s.Train.ship_report with
+          | Some r -> Option.is_some r.Autotune.timing_identity
+          | None -> (
+              match !unm_reports with
+              | r :: _ -> Option.is_some r.Autotune.timing_identity
+              | [] -> failwith "placements (unmeasured arm): tune_placements delivered no report")
         in
         ( (s.Train.ship_arm, committed `Placement legs_dir ios),
           [ { Cache_plant.keyed = unm_keyed; ios } ] ))
@@ -1262,7 +1282,11 @@ let () =
         in
         Context.release pl_ctx;
         let root = Context.cpu () in
-        let planted_ios = ref [] and n_arm = ref 0 and shipped = ref None and pl_key = ref None in
+        let planted_ios = ref []
+        and n_arm = ref 0
+        and kf_reports = ref []
+        and shipped = ref None
+        and pl_key = ref None in
         let (), ios =
           fst
             (Scripted_search.scripted
@@ -1272,12 +1296,18 @@ let () =
                  SC.recording_cache_io (fun () ->
                      let ctx, _ =
                        Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
-                         ~report:(fun _ -> Int.incr n_arm)
+                         ~report:(fun r ->
+                           Int.incr n_arm;
+                           kf_reports := r :: !kf_reports)
                          ~on_ship:(fun s ->
                            shipped := Some s;
                            let tid =
-                             Option.bind s.Train.ship_report ~f:(fun r ->
-                                 r.Autotune.timing_identity)
+                             match s.Train.ship_report with
+                             | Some r -> r.Autotune.timing_identity
+                             | None -> (
+                                 match !kf_reports with
+                                 | r :: _ -> r.Autotune.timing_identity
+                                 | [] -> None)
                            in
                            let k = SC.placement_key ~timing_identity:tid ~regime problem in
                            pl_key := k;
@@ -1301,7 +1331,12 @@ let () =
         in
         let s = Option.value_exn ~here:[%here] !shipped in
         let kf_keyed =
-          Option.exists s.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+          match s.Train.ship_report with
+          | Some r -> Option.is_some r.Autotune.timing_identity
+          | None -> (
+              match !kf_reports with
+              | r :: _ -> Option.is_some r.Autotune.timing_identity
+              | [] -> failwith "placements (keep-first race): tune_placements delivered no report")
         in
         ( (s.Train.ship_arm, loser_stores, Option.map stored ~f:(fun e -> e.SC.decision)),
           [ { Cache_plant.keyed = kf_keyed; ios = ios @ verify } ] ))

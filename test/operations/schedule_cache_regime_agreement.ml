@@ -130,12 +130,13 @@ type placement_run = {
 let run_placements ?on_ship ~policy ~measure loss comp =
   Test_utils.with_policy (fun _ -> policy) @@ fun () ->
   with_auto_ctx @@ fun ctx ->
-  let shipped = ref None in
+  let shipped = ref None and reports = ref [] in
   let ios, record =
     Scripted_search.scripted ~settings:initial_settings ~measure (fun () ->
         let (child, _routine), ios =
           SC.recording_cache_io (fun () ->
               Train.tune_placements ~beam_width:1 ~rounds:1 ~repeats:1 ~inline_flips:0 ~cache_dir
+                ~report:(fun r -> reports := r :: !reports)
                 ~on_ship:(fun s ->
                   shipped := Some s;
                   Option.iter on_ship ~f:(fun f -> f s))
@@ -146,7 +147,12 @@ let run_placements ?on_ship ~policy ~measure loss comp =
   in
   let shipped = Option.value_exn ~here:[%here] !shipped in
   let identity =
-    Option.exists shipped.Train.ship_report ~f:(fun r -> Option.is_some r.Autotune.timing_identity)
+    match shipped.Train.ship_report with
+    | Some r -> Option.is_some r.Autotune.timing_identity
+    | None -> (
+        match !reports with
+        | r :: _ -> Option.is_some r.Autotune.timing_identity
+        | [] -> failwith "schedule_cache_regime_agreement: tune_placements delivered no report")
   in
   { shipped; windows = record.windows; ios; identity }
 
