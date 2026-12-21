@@ -498,6 +498,27 @@ let rec read_nodes (s : LL.scalar_t) =
   | LL.Ternop (_, (a, _), (b, _), (c, _)) -> read_nodes a @ read_nodes b @ read_nodes c
   | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> []
 
+(* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
+   indices a read of its node uses (iterators, fixed indices, or affine expressions; [Sub_axis] and
+   [Concat] decline). *)
+let unify (target : Idx.axis_index array) (read : Idx.axis_index array) =
+  if Array.length target <> Array.length read then None
+  else
+    let* pairs =
+      Array.to_list (Array.zip_exn target read)
+      |> List.map ~f:(function
+        | Idx.Iterator s, ((Idx.Iterator _ | Idx.Fixed_idx _ | Idx.Affine _) as i) ->
+            Some (Some (s, i))
+        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some None
+        | _ -> None)
+      |> Option.all
+    in
+    let pairs = List.filter_opt pairs in
+    Some (fun s -> List.Assoc.find pairs ~equal:Idx.equal_symbol s)
+
+let instantiate (n : nest) read =
+  Option.bind (unify n.idcs read) ~f:(fun sub -> subst_scalar sub n.llsc)
+
 (* The reduction's operand, with a read of a materialized node replaced by the node's definition
    while the operand is one read: the masked operand of a max ([where tri a (-inf)] stored, then
    reduced) is only visible through its definition. Only through nodes at the target's precision --
@@ -505,47 +526,29 @@ let rec read_nodes (s : LL.scalar_t) =
    rounds to that precision, which [restore_store_rounding] puts back -- each definition ahead of
    the read it stands for ([dpos < first], so [go] terminates without a depth cap), and only while
    the nodes the last one reads have no writer between it and the reduction. Accepts [Idx.Affine]
-   subscripts in both the read and the definition body through {!subst_scalar} / {!Idx.subst_affine}
-   (matching the direct path), and returns every [(tn, dpos)] unfolded so {!rewrite} can drop
-   provably dead, unobserved intermediates ahead of visit counting (gh-ocannl-2959). *)
+   subscripts in both the read and the definition body through {!instantiate} / {!Idx.subst_affine},
+   matching the direct path (gh-ocannl-2959). *)
 let operand rt ~(y : Tn.t) ~pos rhs =
   let prec = Lazy.force y.Tn.storage_prec in
-  let rec go first unfolded s =
+  let rec go first s =
     match s with
     | LL.Get (tn, idcs) when Ops.equal_prec (Lazy.force tn.Tn.storage_prec) prec -> (
         match definition rt tn with
         | Some (dpos, n)
           when dpos < first (* ahead of the read it replaces, not only of the reduction *)
                && covers_whole n
-               && Option.is_none (Lazy.force tn.Tn.padding)
-               && Array.length n.idcs = Array.length idcs -> (
-            let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
-            let affine_ok =
-              List.for_all pairs ~f:(function
-                | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _ | Idx.Affine _) -> true
-                | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
-                | _ -> false)
-            in
-            if not affine_ok then (s, first, unfolded)
-            else
-              let sub s =
-                List.find_map pairs ~f:(function
-                  | Idx.Iterator s', i when Idx.equal_symbol s' s -> Some i
-                  | _ -> None)
-              in
-              match subst_scalar sub n.llsc with
-              | Some body -> go dpos ((tn, dpos) :: unfolded) body
-              | None -> (s, first, unfolded))
-        | _ -> (s, first, unfolded))
-    | _ -> (s, first, unfolded)
+               && Option.is_none (Lazy.force tn.Tn.padding) -> (
+            match instantiate n idcs with Some body -> go dpos body | None -> (s, first))
+        | _ -> (s, first))
+    | _ -> (s, first)
   in
-  let s, first, unfolded = go pos [] rhs in
+  let s, first = go pos rhs in
   let moved_ok =
     first = pos
     || List.for_all (read_nodes s) ~f:(fun tn ->
         (not (Tn.equal tn y)) && List.for_all (writers rt tn) ~f:(fun w -> w < first || w >= pos))
   in
-  Option.some_if moved_ok (s, first, List.rev unfolded)
+  Option.some_if moved_ok (s, first)
 
 type site = {
   rows : loop list;
@@ -558,7 +561,6 @@ type site = {
   payload_scope_prec : Ops.prec option;
       (** When [Some prec], [emit] wraps [payload] in a narrow [Read_local_scope] under
           [Round_read (_, prec)]. *)
-  unfolded : (Tn.t * int) list;  (** Stored intermediates [(tn, dpos)] unfolded by {!operand}. *)
 }
 
 (* Split the operand into a payload, a triangle, and whether the payload expression stayed intact
@@ -716,7 +718,7 @@ let find_site rt pos (n : nest) : site option =
     | [ r ] when r.from_ <= r.to_ -> Some r
     | _ -> None
   in
-  let* s, first, unfolded = operand rt ~y ~pos rhs in
+  let* s, first = operand rt ~y ~pos rhs in
   let* () = Option.some_if (not (LL.scalar_mentions_tn ~merge_buffer:true y s)) () in
   List.find_map n.loops ~f:(fun q ->
       if (not (is_output q.index)) || q.from_ <> r.from_ || q.to_ <> r.to_ then None
@@ -748,8 +750,7 @@ let find_site rt pos (n : nest) : site option =
           List.filter n.loops ~f:(fun lp ->
               not (Idx.equal_symbol lp.index r.index || Idx.equal_symbol lp.index q.index))
         in
-        Some
-          { rows; y; y_idcs = n.idcs; op; scan = q; shape; payload; payload_scope_prec; unfolded })
+        Some { rows; y; y_idcs = n.idcs; op; scan = q; shape; payload; payload_scope_prec })
 
 (* {1 The extremum's gradient gate (gh-ocannl-1858)}
 
@@ -785,30 +786,9 @@ type gate = {
       (** [v == y] with [C]'s own operand order and precisions. *)
   g_u : LL.scalar_t;  (** The upstream gradient at the forward output [p]. *)
   g_u_prec : Ops.prec;
-  g_intermediates : (Tn.t * int list) list;
-      (** Bypassed gate intermediates ([A], [C]) with all their writer positions. *)
 }
 
 let flip = function LL.Forward -> LL.Backward | LL.Backward -> LL.Forward
-
-(* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
-   indices a read of its node uses. *)
-let unify (target : Idx.axis_index array) (read : Idx.axis_index array) =
-  if Array.length target <> Array.length read then None
-  else
-    let* pairs =
-      Array.to_list (Array.zip_exn target read)
-      |> List.map ~f:(function
-        | Idx.Iterator s, i -> Some (Some (s, i))
-        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some None
-        | _ -> None)
-      |> Option.all
-    in
-    let pairs = List.filter_opt pairs in
-    Some (fun s -> List.Assoc.find pairs ~equal:Idx.equal_symbol s)
-
-let instantiate (n : nest) read =
-  Option.bind (unify n.idcs read) ~f:(fun sub -> subst_scalar sub n.llsc)
 
 let fill_of rt pos ~(tn : Tn.t) =
   match rt.stmts.(pos) with
@@ -1053,7 +1033,6 @@ let find_gate rt pos (n : nest) : gate option =
                 g_eq = (fun v y -> eq ~v ~y);
                 g_u = u_at;
                 g_u_prec = u_prec;
-                g_intermediates = [ (a_tn, [ z_pos; g_pos ]); (c_tn, [ c_pos ]) ];
               }))
 
 (* {1 Emission} *)
@@ -1207,22 +1186,6 @@ let existing_scans (stmts : LL.t array) =
   Array.iter stmts ~f:go;
   counts
 
-(* Matches the rewrite-tier observation boundary (docs/design/gh-ocannl-483.md#observed-nodes): a
-   node is protected from dead-intermediate pruning by declared non-virtual memory-mode intent or
-   host observation intent. *)
-let is_unobserved (tn : Tn.t) = (not (Tn.known_non_virtual tn)) && not (Tn.is_observable tn)
-
-let reads_of_stmt (stmt : LL.t) =
-  let accs, effs = LL.affine_relations stmt in
-  let reads =
-    List.filter_map accs ~f:(fun (a : Tn.t Affine.access) -> Option.some_if (not a.a_write) a.a_tn)
-  in
-  let merge_reads =
-    List.filter_map effs ~f:(fun (e : Tn.t Affine.statement_effect) ->
-        match e.e_kind with Affine.Merge_read tn -> Some tn | _ -> None)
-  in
-  Set.of_list (module Tn) (merge_reads @ reads)
-
 let rewrite (llc : LL.t) : LL.t =
   let rt = routine_of llc in
   let sites =
@@ -1238,70 +1201,11 @@ let rewrite (llc : LL.t) : LL.t =
   if List.is_empty sites then llc
   else
     let stmts = Array.copy rt.stmts in
-    let reads = Array.copy rt.reads in
     let ordinals = existing_scans rt.stmts in
-    let site_positions = Set.of_list (module Int) (List.map sites ~f:fst) in
-    let candidates = Hashtbl.create (module Tn) in
-    let add_candidate tn ws =
-      let ws = List.sort ~compare:Int.compare ws in
-      ignore (Hashtbl.add candidates ~key:tn ~data:ws : [ `Ok | `Duplicate ])
-    in
     List.iter sites ~f:(fun (pos, site) ->
         let target = match site with `Prefix s -> s.y | `Gate g -> g.g_t in
         let ordinal = Option.value (Hashtbl.find ordinals target.Tn.uid) ~default:0 in
         Hashtbl.set ordinals ~key:target.Tn.uid ~data:(ordinal + 1);
-        let replacement =
-          match site with
-          | `Prefix s ->
-              List.iter s.unfolded ~f:(fun (tn, dpos) -> add_candidate tn [ dpos ]);
-              emit ~ordinal s
-          | `Gate g ->
-              List.iter g.g_intermediates ~f:(fun (tn, ws) -> add_candidate tn ws);
-              emit_gate ~ordinal g
-        in
-        stmts.(pos) <- replacement;
-        reads.(pos) <- reads_of_stmt replacement);
-    (* Drop provably dead, unobserved intermediates unfolded or bypassed by the rewritten sites so
-       their unread nests do not inflate [Low_level.analyze_proc] visit counts (gh-ocannl-2959).
-       Opaque statements (e.g. [Staged_compilation]) may read any node unseen by [reads], so keep
-       all intermediates whenever any opaque statement exists in the routine. Count live external
-       readers once and propagate removals via a worklist so long copy chains prune in linear
-       time. *)
-    if not (Array.exists rt.opaque ~f:Fn.id) then (
-      let eligible = Hashtbl.create (module Tn) in
-      Hashtbl.iteri candidates ~f:(fun ~key:tn ~data:ws ->
-          if
-            (not (List.exists ws ~f:(Set.mem site_positions)))
-            && is_unobserved tn
-            && List.equal Int.equal (writers rt tn) ws
-          then Hashtbl.set eligible ~key:tn ~data:ws);
-      let ext_readers = Hashtbl.create (module Tn) in
-      Array.iteri reads ~f:(fun p rset ->
-          Set.iter rset ~f:(fun tn ->
-              match Hashtbl.find eligible tn with
-              | Some ws when not (List.mem ws p ~equal:Int.equal) -> Hashtbl.incr ext_readers tn
-              | _ -> ()));
-      let worklist = Queue.create () in
-      Hashtbl.iteri eligible ~f:(fun ~key:tn ~data:ws ->
-          if Option.value (Hashtbl.find ext_readers tn) ~default:0 = 0 then
-            Queue.enqueue worklist (tn, ws));
-      let removed = ref (Set.empty (module Int)) in
-      let rec drain () =
-        match Queue.dequeue worklist with
-        | None -> ()
-        | Some (_, ws) ->
-            if not (List.exists ws ~f:(Set.mem !removed)) then
-              List.iter ws ~f:(fun w ->
-                  removed := Set.add !removed w;
-                  stmts.(w) <- LL.Noop;
-                  Set.iter reads.(w) ~f:(fun dep ->
-                      match Hashtbl.find eligible dep with
-                      | Some dep_ws when not (List.mem dep_ws w ~equal:Int.equal) ->
-                          let count = Hashtbl.find_exn ext_readers dep - 1 in
-                          Hashtbl.set ext_readers ~key:dep ~data:count;
-                          if count = 0 then Queue.enqueue worklist (dep, dep_ws)
-                      | _ -> ()));
-            drain ()
-      in
-      drain ());
+        stmts.(pos) <-
+          (match site with `Prefix s -> emit ~ordinal s | `Gate g -> emit_gate ~ordinal g));
     LL.unflat_lines (Array.to_list stmts)

@@ -917,10 +917,10 @@ files.
   (`runtest-prefix_scan_fp_licences`); (e) over one cell the triangle is a constant, which the
   member reads as a payload factor, so a singleton extent is left alone. The mask's definitions
   are not removed: the virtualizer drops the unread chain, and `test/operations/prefix_scan` pins
-  that no `[n, n]` node is written after the rewrite; provably dead, unobserved unfolded operand
-  (`P`) and bypassed gate (`A`, `C`) definitions are dropped by `Prefix_scan.rewrite` itself (when
-  the routine holds no opaque statements) so they do not inflate `analyze_proc` visit counts on
-  undecided sources or multi-row masks (gh-ocannl-2959). (f) The cummax backward (gh-ocannl-1858) is a
+  that no `[n, n]` node is written after the rewrite. Do not delete unfolded `P` definitions inside
+  `Prefix_scan.rewrite` itself: it has no `optimize_ctx`, so local deletion breaks split
+  forward/backward deferral (`Train.forward_once` + `Train.update_once`) and inherited computations
+  reading `P` (gh-ocannl-2959). (f) The cummax backward (gh-ocannl-1858) is a
   multi-nest pattern -- `einmax1`'s gate `C = (Y = P)`, its product `A = 0 + where(C, g, 0)`, the
   `where`'s reduction into the target -- recognized at the target's nest by node identity and an
   index substitution into the forward's coordinates, never by labels; it is O(n) because the

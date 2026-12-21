@@ -120,14 +120,6 @@ ps_narrow_f16_copy (through a same-precision copy): rewritten equals the compose
 ps_narrow_f16_copy (through a same-precision copy): rewritten equals the host oracle: true
 ps_narrow_f16_copy (through a same-precision copy): the unrounded payloads' sum is more than half an ulp off somewhere: true
 ps_narrow_f16_copy (through a same-precision copy): the rewrite is idempotent: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): the rewrite emits one scan: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): the scan reads the payload rounded to half, once: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): the scan survives optimization: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): the rewritten routine writes no n x n node: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): rewritten equals the composed execution bitwise: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): rewritten equals the host oracle: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): the unrounded payloads' sum is more than half an ulp off somewhere: true
-ps_narrow_f16_copy_unforced (unobserved copy chain drops at rws=2): the rewrite is idempotent: true
 ps_narrow_f16_exclusive_shifted (stored narrow where(r < q, v[r + 1], 0)): the rewrite emits one scan: true
 ps_narrow_f16_exclusive_shifted (stored narrow where(r < q, v[r + 1], 0)): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_exclusive_shifted (stored narrow where(r < q, v[r + 1], 0)): the exclusive step is guarded at the scan's end: true
@@ -140,7 +132,6 @@ ps_narrow_f16_exclusive_shifted (stored narrow where(r < q, v[r + 1], 0)): the r
 ps_narrow_f16_computed (a computed, materialized f32 source): the rewrite emits one scan: true
 ps_narrow_f16_computed (a computed, materialized f32 source): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_computed (a computed, materialized f32 source): the scan survives optimization: true
-ps_narrow_f16_computed (a computed, materialized f32 source): the rewritten routine writes no n x n node: true
 ps_narrow_f16_computed (a computed, materialized f32 source): rewritten equals the composed execution bitwise: true
 ps_narrow_f16_computed (a computed, materialized f32 source): rewritten equals the host oracle: true
 ps_narrow_f16_computed (a computed, materialized f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -148,7 +139,6 @@ ps_narrow_f16_computed (a computed, materialized f32 source): the rewrite is ide
 ps_narrow_f16_virtual (a computed, virtual f32 source): the rewrite emits one scan: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): the scan survives optimization: true
-ps_narrow_f16_virtual (a computed, virtual f32 source): the rewritten routine writes no n x n node: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): rewritten equals the composed execution bitwise: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): rewritten equals the host oracle: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -156,7 +146,6 @@ ps_narrow_f16_virtual (a computed, virtual f32 source): the rewrite is idempoten
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the rewrite emits one scan: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the scan survives optimization: true
-ps_narrow_f16_undecided (a computed f32 source nobody placed): the rewritten routine writes no n x n node: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): rewritten equals the composed execution bitwise: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): rewritten equals the host oracle: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -174,7 +163,6 @@ ps_narrow_f16_computed_expr: the rewrite is idempotent: true
 ps_narrow_f16_computed_rows: the rewrite emits one scan: true
 ps_narrow_f16_computed_rows: the scan wraps its computed payload in a narrow half scope: true
 ps_narrow_f16_computed_rows: the scan survives optimization: true
-ps_narrow_f16_computed_rows: the rewritten routine writes no n x n node: true
 ps_narrow_f16_computed_rows: rewritten equals the composed execution bitwise: true
 ps_narrow_f16_computed_rows: rewritten equals the host oracle: true
 ps_narrow_f16_computed_rows: the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -223,17 +211,10 @@ ps_narrow_f16_computed_exclusive_shifted (stored narrow where(r < q, v[r + 1] * 
 ps_narrow_f16_computed_exclusive_shifted (stored narrow where(r < q, v[r + 1] * 3, 0)): rewritten equals the host oracle: true
 ps_narrow_f16_computed_exclusive_shifted (stored narrow where(r < q, v[r + 1] * 3, 0)): the unrounded payloads' sum is more than half an ulp off somewhere: true
 ps_narrow_f16_computed_exclusive_shifted (stored narrow where(r < q, v[r + 1] * 3, 0)): the rewrite is idempotent: true
-ps_affine_read_p: the rewrite emits one scan and drops dead P before optimize: true
-ps_affine_read_p: the rewritten routine writes no n x n node: true
+ps_affine_read_p: the rewrite emits one scan: true
+ps_affine_read_p: the scan survives optimization: true
 ps_affine_read_p: rewritten equals composed bitwise: true
 ps_affine_read_p: rewritten equals host oracle: true
-ps_dead_prune_unobserved: scan emitted and dead P dropped before optimize: true
-ps_dead_prune_observable: scan emitted and observable P is kept: true
-ps_dead_prune_materialized: scan emitted and materialized P is kept: true
-ps_dead_prune_second_reader: scan emitted and live-read P is kept: true
-ps_dead_prune_second_reader: rewritten y equals composed bitwise: true
-ps_dead_prune_second_reader: second reader z equals composed bitwise: true
-ps_dead_prune_post_opaque: scan emitted and P is kept before post-reduction staged code: true
 ps_f16_native_vs_f32_first: rewritten emits one narrow-scoped scan: true
 ps_f16_native_vs_f32_first: rewritten equals composed bitwise: true
 ps_f16_native_vs_f32_first: rewritten equals the native-f16 oracle bitwise: true
@@ -383,8 +364,7 @@ gg_computed_payload (computed f16 payload in forward and gate): the gate scan su
 gg_computed_payload (computed f16 payload in forward and gate): rewritten equals the composed execution bitwise: true
 gg_computed_payload (computed f16 payload in forward and gate): rewritten equals the tie-rule oracle: true
 gg_computed_payload (computed f16 payload in forward and gate): the rewrite is idempotent: true
-gg_computed_payload (unforced P, rws=2): rewritten writes no n x n node: true
-gg_computed_payload (unforced P, rws=2): rewritten equals composed bitwise: true
+gg_computed_payload (unforced P): rewritten writes no n x n node: true
 gg_wide_payload_overwritten (intervening write to v between forward and gate): the gate is left composed: true
 gg_wide_payload_overwritten (intervening write to v between forward and gate): rewritten equals the composed execution bitwise: true
 gg_row_from_i (the gate reads the forward's row at the input position): the gate is left composed: true
@@ -425,3 +405,21 @@ the near-triangle literal: rewritten equals the host product: true
 an NTDSL.init triangle (mutable host data) is left alone: true
 the init triangle: the routine computes the prefix sums: true
 the init triangle, rewritten by the host: the same routine computes the suffix sums: true
+--- leg 9: split-routine replay and inherited computations ---
+split_cummax_fwd_bwd: forward emits one scan and writes no n x n node: true
+split_cummax_fwd_bwd: rewritten y and x.grad equal composed split run bitwise: true
+split_cummax_fwd_bwd: rewritten x.grad equals tie-rule oracle: true
+split_inherited_on_device_p: routine A defers v_def and places undeclared P On_device: true
+split_inherited_on_device_p: rewrite emits one scan and scan survives optimization: true
+split_inherited_on_device_p: rewritten y equals composed bitwise: true
+split_inherited_on_device_p: rewritten out equals composed bitwise: true
+split_inherited_on_device_p: rewritten y equals host cumsum: true
+split_inherited_on_device_p: rewritten out observes B's new P: true
+split_inherited_on_device_p: out differs from stale pre-write P: true
+split_inherited_local_p: routine A finalizes undeclared P as Local: true
+split_inherited_local_p: routine B stores v_def template reading Local P: true
+split_inherited_local_p: rewrite emits one scan and C compiles with P Local: true
+split_inherited_local_p: rewritten y equals composed bitwise: true
+split_inherited_local_p: rewritten out equals composed bitwise: true
+split_inherited_local_p: rewritten y equals host cumsum: true
+split_inherited_local_p: rewritten out observes C's covered Local P: true

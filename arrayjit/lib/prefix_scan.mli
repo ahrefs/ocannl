@@ -62,12 +62,10 @@
 
     Everything else -- a band, a shifted or anti-diagonal triangle, a mask varying with a row, two
     reduced loops, ranges that differ, a guard or clamp, a mask in mutable host data or computed by
-    an earlier routine -- is left alone. The mask's definitions are not removed: they stay as their
-    nodes' definitions, and the optimizer drops them when nothing else reads them. Unfolded stored
-    operand definitions (and bypassed gradient-gate intermediates) that are unobserved (neither
-    {!Tnode.known_non_virtual} nor {!Tnode.is_observable}) and have no remaining live reader in a
-    routine without opaque statements are dropped by the pass before {!Low_level.optimize} counts
-    visits (gh-ocannl-2959).
+    an earlier routine -- is left alone. The mask's and the masked operand's definitions are not
+    removed: they stay as their nodes' definitions so split routines (e.g. a later backward routine)
+    and inherited computations can still observe or replay them, and the optimizer drops them from
+    the emitted kernel when nothing in the lineage needs them.
 
     {b Numerics.} The carried state is at the target's precision widened to f32 (f64 stays f64). A
     forward cumsum adds in the composed form's order, so it agrees bitwise on finite inputs; cummax
@@ -99,12 +97,10 @@
     [P]'s precision over an f32-widening read, or an f16/bf16 computed payload wrapped in its narrow
     scope (gh-ocannl-2810), and the gradient a plain read at [A]'s precision (the composed form
     compares and sums their stored, rounded values; a backend may compute an expression wider),
-    nothing writing what the scan reads between its readers and [T]. [T]'s nest is replaced, and
-    now-dead, unobserved [A], [C] and [P] definitions are dropped when the routine holds no opaque
-    statements; observed or otherwise-read definitions stay in place, and unread masks go with the
-    optimizer. The tropical [@^+] backward gates differently -- with no [where] filter, an output
-    whose extremum is [-inf] gates its rejected positions too -- and the [nonoverlapping] gate is
-    another shape: both stay composed.
+    nothing writing what the scan reads between its readers and [T]. Only [T]'s nest is replaced;
+    the unread [C], [A] and [P] go with the optimizer. The tropical [@^+] backward gates differently
+    -- with no [where] filter, an output whose extremum is [-inf] gates its rejected positions too
+    -- and the [nonoverlapping] gate is another shape: both stay composed.
 
     The gate's comparisons are the composed form's own, at its precisions; its sum is regrouped
     (from a run's end, as the suffix scan's), so it agrees bitwise on exact data and within rounding
