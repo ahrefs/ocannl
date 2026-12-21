@@ -668,6 +668,68 @@ trap-order execution control in a later iteration, after an EXIT trap later in t
 trap-order execution control in every iteration, before the body's EXIT trap: a subshell dies on delivery, and flagged nowhere: true
 trap-order execution control in a comment: a subshell dies on delivery, and flagged nowhere: true
 trap-order execution control in a heredoc body: a subshell dies on delivery, and flagged nowhere: true
+locale-guard positive control (guarded standalone script) is accepted: true
+locale-guard positive control (top-level export after helper definition) is accepted: true
+locale-guard positive control (harness initialized via harness_args) is accepted: true
+locale-guard positive control (harness initialized via test-test-run-common.sh) is accepted: true
+locale-guard positive control (locale-free bash script) is accepted: true
+locale-guard positive control (POSIX sh script is out of scope) is accepted: true
+locale-guard positive control (script outside tools/ is out of scope) is accepted: true
+locale-guard positive control (quoted heredoc body is data) is accepted: true
+locale-guard positive control (unquoted heredoc literal line is data) is accepted: true
+locale-guard positive control (quoted string argument is not a locale assignment) is accepted: true
+locale-guard positive control (array literal and arithmetic before guard are not subshells) is accepted: true
+locale-guard positive control (env stops scanning assignments at the command word) is accepted: true
+locale-guard negative control (unguarded local assignment in function) reaches its refusal: true
+locale-guard negative control (unguarded command-prefix assignment) reaches its refusal: true
+locale-guard negative control (commented-out guard) reaches its refusal: true
+locale-guard negative control (subshell before guard) reaches its refusal: true
+locale-guard negative control (pipeline before guard) reaches its refusal: true
+locale-guard negative control (guard inside function body) reaches its refusal: true
+locale-guard negative control (guard inside subshell) reaches its refusal: true
+locale-guard negative control (locale assignment before guard) reaches its refusal: true
+locale-guard negative control (guard inside conditional) reaches its refusal: true
+locale-guard negative control (conditional before top-level guard) reaches its refusal: true
+locale-guard negative control (unguarded env locale assignment) reaches its refusal: true
+locale-guard negative control (unguarded env with long --unset option) reaches its refusal: true
+locale-guard negative control (locale assignment after compound array prefix assignment) reaches its refusal: true
+locale-guard negative control (locale assignment inside arithmetic expansion) reaches its refusal: true
+locale-guard negative control (locale assignment inside for-loop header process substitution) reaches its refusal: true
+locale-guard negative control (unreadable nested command substitution fails closed) reaches its refusal: true
+locale-guard negative control (locale assignment inside array process substitution) reaches its refusal: true
+locale-guard negative control (locale assignment inside concatenated array process substitution) reaches its refusal: true
+locale-guard negative control (concatenated array process substitution before guard) reaches its refusal: true
+locale-guard negative control (locale assignment in single-quoted default inside double-quoted parameter expansion) reaches its refusal: true
+locale-guard negative control (substitution in single-quoted default inside double-quoted parameter expansion before guard) reaches its refusal: true
+locale-guard negative control (locale assignment in process substitution inside unquoted parameter default) reaches its refusal: true
+locale-guard negative control (process substitution inside unquoted parameter default before guard) reaches its refusal: true
+locale-guard negative control (locale assignment inside case pattern process substitution) reaches its refusal: true
+locale-guard negative control (locale assignment in escaped substitution inside backticks) reaches its refusal: true
+locale-guard negative control (locale assignment after spaced array subscript prefix assignment) reaches its refusal: true
+locale-guard negative control (locale assignment inside double-bracket process substitution) reaches its refusal: true
+locale-guard negative control (locale assignment inside unquoted heredoc arithmetic expansion) reaches its refusal: true
+locale-guard negative control (array process substitution before guard) reaches its refusal: true
+locale-guard negative control (double-bracket process substitution before guard) reaches its refusal: true
+locale-guard negative control (unquoted heredoc arithmetic substitution before guard) reaches its refusal: true
+locale-guard negative control (absolute /usr/bin/env locale assignment) reaches its refusal: true
+locale-guard negative control (bundled env -iu option before locale assignment) reaches its refusal: true
+locale-guard negative control (bundled exec -cl wrapper before env locale assignment) reaches its refusal: true
+locale-guard negative control (indented top-level guard is refused) reaches its refusal: true
+locale-guard negative control (compound-line guard is refused) reaches its refusal: true
+locale-guard negative control (continued guard statement across newline is refused) reaches its refusal: true
+locale-guard negative control (guard sharing a line with an earlier multi-line statement is refused) reaches its refusal: true
+locale-guard negative control (here-string operand with open bracket does not swallow locale assignment) reaches its refusal: true
+locale-guard negative control (array subscript containing equality operator precedes locale assignment) reaches its refusal: true
+locale-guard negative control (process substitution as append redirection target) reaches its refusal: true
+locale-guard negative control (process substitution after escaped redirect character) reaches its refusal: true
+locale-guard negative control (conditional inside function body before guard) reaches its refusal: true
+locale-guard negative control (harness_args after conditional) reaches its refusal: true
+locale-guard negative control (harness without harness_args) reaches its refusal: true
+locale-guard negative control (harness_args after locale assignment) reaches its refusal: true
+locale-guard negative control (guard inside heredoc does not count) reaches its refusal: true
+locale-guard negative control (live locale assignment inside unquoted heredoc expansion) reaches its refusal: true
+locale-guard negative control (quoted assignment argument to export) reaches its refusal: true
+locale-guard negative control (unreadable script structure fails closed) reaches its refusal: true
 .github/actions/pin-revisions/resolve.sh parses: true
 benchmarks/box-gate.sh parses: true
 benchmarks/check-box.sh parses: true
@@ -881,7 +943,9 @@ tools/typecheck-scan-cases.sh parses: true
 tools/vendor-idents-check.sh parses: true
 tools/windows-leg.sh parses: true
 tools/windows-opam-cache.sh parses: true
+locale-guard live negative control on tools/ci-durations.sh refuses when its guard is deleted: true
 the trap-order check read no fewer trap commands than its floor, well below the repository's count: true
+the locale-guard check audited no fewer standalone tools/*.sh scripts than its floor, well below the repository's count: true
 the scan reached at least the 12 shell scripts this repository is known to have: true
 the scan reached the session hook and the suite runner: true
 
@@ -929,11 +993,22 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:8571c9a75c93d8eb2ac6cfad83067cc8] unread harness manifest
   [scanner-refusal:866e42eecb81b99a6c1bcf55a84b4020] real-Dune manifest reads
   [scanner-refusal:b83b170fbabf212570a39f460686a130] real-Dune manifest refuses
+  [scanner-refusal:df8fbec84a5bc93665c6aeef649ee1f1] locale guard gh-ocannl-2484
+  [scanner-refusal:0618e4a35d59dbbd9252f3993d9c9ca5] open block gh-ocannl-2484
+  [scanner-refusal:c1c13fd3a96921c884a61fe572c0a7ed] a subshell gh-ocannl-2484
+  [scanner-refusal:ac03a932a3d94b2eb9f2e7fef58f63ae] locale guard gh-ocannl-2484
+  [scanner-refusal:4586b9cc57ffefa11fdd5c9db5763158] locale guard gh-ocannl-2484
+  [scanner-refusal:427439e121ab7f1b7e712f7010f079d4] assignment precedes startup
+  [scanner-refusal:0b4a56dcf44b27e56299fb10c510cbca] locale-guard check cannot
+  [scanner-refusal:af46781264a3d68a5e941a62573ac727] locale-guard positive control
+  [scanner-refusal:adb7ae9bfd854e7b3b23c1a8087ecde4] locale-guard negative control
+  [scanner-refusal:867689fd61f87847c2ff0522e5f916d2] locale-guard live negative
   [scanner-refusal:ac074b168e19f7f99423326fcdea5669] shebang
   [scanner-refusal:8743bc48ff2a3da0c15e40f654ad6ff7] shebang
   [scanner-refusal:5939f55575c43fadef8c835ea339a4b3] shared harness contract
   [scanner-refusal:15ee2c44c18fee32abb92315075e99ab] parses
   [scanner-refusal:f574a9b9751d21a02afcc893a83b2dbe] below the repository's
+  [scanner-refusal:df499c21fa547ff9ae85177d1c2eafd8] tools/*.sh
   [scanner-refusal:8d61869dcd0de680f0aead692a642ebe] the scan reached
   [scanner-refusal:8fe3f688c6c4ef4b004016098ba03f34] reached the session
 End of synthetic controls.
