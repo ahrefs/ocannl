@@ -4786,7 +4786,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `runtest-kernel_attribution` (a run-and-diff rule, gh-ocannl-1431) and every `(test)` without a
   golden were blind, and every golden pair needing the blind `runtest-env_spelling_gate` came with
   them: 184 aliases for a docs edit. A `dune` file edit is compared across revisions in an OLD
-  probe (that file at the old revision): the rules of its directory's targets that differ, twins
+  probe (that file at the old revision — or at `HEAD^1` on a verified conflict-free two-parent
+  merge of `OLD..NEW` where `NEW` is `HEAD^2`, `OLD` is the unique merge base, `HEAD^{tree}`
+  equals `git merge-tree --write-tree HEAD^1 HEAD^2` and differs from `HEAD^1^{tree}` to exclude
+  both ship-pr's synthetic base-alone shared-red commit and conflict-resolved/hand-edited merges,
+  and the worktree copy matches `HEAD:f`, keeping per-stanza reach on merged candidate trees;
+  gh-ocannl-2564): the rules of its directory's targets that differ, twins
   included, plus the library/executables/tests stanzas whose canonical form changed (flags live in
   object rules not asked), by literal names dune lists. For compared files, literal test
   module lists (or default test names) on either side supply the module ownership missing
