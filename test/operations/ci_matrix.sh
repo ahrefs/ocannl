@@ -1695,6 +1695,61 @@ elif leg == 'dispatch-guard':
     print('PASS dispatch refuses empty and non-raw local-action derivations')
     workflow_fixture.write_text(source)
 
+    # Every per-PR job must validate expected_sha right after checkout so a
+    # per_pr_only dispatch (which skips `run`) cannot certify a moved branch
+    # head or unrelated commit as green. Derive the jobs from per_pr_jobs.
+    per_pr_scripts = {}
+    for job in per_pr_jobs(source):
+        steps = workflow_steps(source, job)
+        assert len(steps) >= 2 and '- uses: actions/checkout@v7\n' in steps[0], \
+            job + ' must check out first'
+        verify = workflow_step(job_block(source, job), 'Verify dispatch expected_sha')
+        assert steps[1].startswith('    - name: Verify dispatch expected_sha\n'), \
+            job + ' must verify expected_sha immediately after checkout'
+        cond = step_single_line(verify, 'if', job + ' expected_sha guard')
+        assert not expression(cond, 'pull_request', expected_sha=sha), job + ' runs expected_sha guard on PR'
+        assert not expression(cond, 'schedule', expected_sha=sha), job + ' runs expected_sha guard on schedule'
+        assert not expression(cond, 'workflow_dispatch', per_pr_only=True, expected_sha=''), \
+            job + ' requires expected_sha on per_pr_only dispatch'
+        assert expression(cond, 'workflow_dispatch', per_pr_only=True, expected_sha=sha), \
+            job + ' skips expected_sha guard on pinned per_pr_only dispatch'
+        assert expression(cond, 'workflow_dispatch', per_pr_only=False, expected_sha=sha), \
+            job + ' skips expected_sha guard on pinned ordinary dispatch'
+        assert '      shell: bash\n' in verify, job + ' expected_sha guard needs shell: bash'
+        assert '        EXPECTED_SHA: ${{ inputs.expected_sha }}\n' in verify, \
+            job + ' expected_sha guard missing EXPECTED_SHA binding'
+        assert '        GH_TOKEN: ${{ github.token }}\n' in verify, \
+            job + ' expected_sha guard missing GH_TOKEN binding'
+        per_pr_scripts[job] = workflow_script(verify)
+    assert len(set(per_pr_scripts.values())) == 1, 'per-PR expected_sha guards drifted apart'
+    per_pr_script = next(iter(per_pr_scripts.values()))
+    assert guard(per_pr_script, sha, sha, sha, False) == 0
+    assert guard(per_pr_script, sha, sha, sha, False, ref=branch) == 0
+    assert guard(per_pr_script, sha, other, sha, False) == 0
+    for label, expected, run, checkout, ref, relation in (
+        ('per-PR malformed SHA', 'abc', sha, sha, master, 'ahead'),
+        ('per-PR wrong checkout', sha, sha, other, master, 'ahead'),
+        ('per-PR obsolete branch head', sha, other, sha, branch, 'ahead'),
+        ('per-PR commit not behind master', sha, other, sha, master, 'diverged'),
+        ('per-PR commit ahead of master', sha, other, sha, master, 'behind'),
+        ('per-PR unread ancestry', sha, other, sha, master, ''),
+    ):
+        assert guard(per_pr_script, expected, run, checkout, False, ref=ref, relation=relation) == 1, label
+        print('PASS rejects', label)
+    for label, check, args in (
+        ('per-PR master-only ancestry', '[ "$GITHUB_REF" = refs/heads/master ] &&', dict(ref=branch)),
+        ('per-PR ancestry', '[ "$relation" = ahead ]', dict(relation='diverged')),
+    ):
+        assert check in per_pr_script, label
+        mutant = per_pr_script.replace(check, 'true &&' if check.endswith('&&') else 'true')
+        assert guard(mutant, sha, other, sha, False, **args) == 0, label
+        print('PASS negative control exposes removed', label)
+    check = '[ "$(git rev-parse HEAD)" = "$EXPECTED_SHA" ]'
+    assert check in per_pr_script
+    assert guard(per_pr_script.replace(check, 'true'), sha, sha, other, False) == 0, 'per-PR checkout identity'
+    print('PASS negative control exposes removed per-PR checkout identity')
+    print('PASS every per-PR job validates expected_sha immediately after checkout')
+
     # A bisection probe judges the commit it names only if EVERY job builds that
     # commit: a job checking out the event's commit would test master's head and
     # report it under the probe's name. And a probe's red must not fire triage.

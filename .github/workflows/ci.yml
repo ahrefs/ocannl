@@ -46,10 +46,9 @@ on:
       # `shape-cross-check`, `shard-balance` and `notify-triage-routine`.
       # Combining it with `windows_only` or a non-default `ocaml_compiler`
       # leaves `run` enabled so `Verify dispatch commit` refuses the
-      # combination before dependency setup. Because `run` is skipped on a
-      # valid `per_pr_only` dispatch, `expected_sha` is optional here and its
-      # commit/ancestry guard in `run` does not execute; the per-PR jobs still
-      # check out `inputs.expected_sha`.
+      # combination before dependency setup. `expected_sha` stays optional on a
+      # `per_pr_only` dispatch; when supplied, each per-PR job validates it
+      # before setup with the same head/master-ancestor rules as `run`.
       per_pr_only:
         description: "Per-PR jobs only (promotion-floor and torch-runner), without the build matrix, formatting, harnesses or triage"
         type: boolean
@@ -1374,6 +1373,30 @@ jobs:
     - uses: actions/checkout@v7
       with:
         ref: ${{ inputs.expected_sha }}
+    # Validate expected_sha here too so a per_pr_only dispatch (which skips
+    # `run`) cannot certify a moved branch head or unrelated commit as green.
+    - name: Verify dispatch expected_sha
+      if: github.event_name == 'workflow_dispatch' && inputs.expected_sha
+      shell: bash
+      env:
+        EXPECTED_SHA: ${{ inputs.expected_sha }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+          [ "$(git rev-parse HEAD)" = "$EXPECTED_SHA" ] || {
+          echo "::error::checkout must match expected_sha=$EXPECTED_SHA (checkout=$(git rev-parse HEAD))"
+          exit 1
+        }
+        if [ "$GITHUB_SHA" != "$EXPECTED_SHA" ]; then
+          relation=""
+          [ "$GITHUB_REF" = refs/heads/master ] &&
+            relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$EXPECTED_SHA...$GITHUB_SHA" --jq .status) &&
+            [ "$relation" = ahead ] || {
+            echo "::error::expected_sha=$EXPECTED_SHA must be the dispatched head $GITHUB_SHA, or on master an ancestor of it (ref=$GITHUB_REF, compare=${relation:-unread})"
+            exit 1
+          }
+        fi
+        echo "Dispatch checkout: $(git rev-parse HEAD) (dispatched at $GITHUB_SHA)"
     - name: Pre-install setup-ocaml's apt packages
       uses: ./.github/actions/setup-ocaml-debs
     - uses: ocaml/setup-ocaml@v3
@@ -1978,6 +2001,30 @@ jobs:
     - uses: actions/checkout@v7
       with:
         ref: ${{ inputs.expected_sha }}
+    # Validate expected_sha here too so a per_pr_only dispatch (which skips
+    # `run`) cannot certify a moved branch head or unrelated commit as green.
+    - name: Verify dispatch expected_sha
+      if: github.event_name == 'workflow_dispatch' && inputs.expected_sha
+      shell: bash
+      env:
+        EXPECTED_SHA: ${{ inputs.expected_sha }}
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        [[ "$EXPECTED_SHA" =~ ^[0-9a-f]{40}$ ]] &&
+          [ "$(git rev-parse HEAD)" = "$EXPECTED_SHA" ] || {
+          echo "::error::checkout must match expected_sha=$EXPECTED_SHA (checkout=$(git rev-parse HEAD))"
+          exit 1
+        }
+        if [ "$GITHUB_SHA" != "$EXPECTED_SHA" ]; then
+          relation=""
+          [ "$GITHUB_REF" = refs/heads/master ] &&
+            relation=$(gh api "repos/$GITHUB_REPOSITORY/compare/$EXPECTED_SHA...$GITHUB_SHA" --jq .status) &&
+            [ "$relation" = ahead ] || {
+            echo "::error::expected_sha=$EXPECTED_SHA must be the dispatched head $GITHUB_SHA, or on master an ancestor of it (ref=$GITHUB_REF, compare=${relation:-unread})"
+            exit 1
+          }
+        fi
+        echo "Dispatch checkout: $(git rev-parse HEAD) (dispatched at $GITHUB_SHA)"
     - uses: actions/setup-python@v7
       id: python
       with:
