@@ -689,14 +689,20 @@ sub tokenize_cmd {
             if ($rest =~ /^\$\(/) { $unknown = 1; $out .= "\$"; $j++; next; }
             if ($rest =~ /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/) {
               my $vn = $1;
-              if (exists $vars->{$vn}) { $out .= $vars->{$vn}{val}; $used_vars{$vn} = 1; }
-              else { $unknown = 1; $out .= "\${$vn}"; }
+              if (exists $vars->{$vn}) {
+                $used_vars{$vn} = 1;
+                if ($vars->{$vn}{known}) { $out .= $vars->{$vn}{val}; }
+                else { $unknown = 1; $out .= "\${$vn}"; }
+              } else { $unknown = 1; $out .= "\${$vn}"; }
               $j += length($vn) + 3; next;
             }
             if ($rest =~ /^\$([A-Za-z_][A-Za-z0-9_]*)/) {
               my $vn = $1;
-              if (exists $vars->{$vn}) { $out .= $vars->{$vn}{val}; $used_vars{$vn} = 1; }
-              else { $unknown = 1; $out .= "\$$vn"; }
+              if (exists $vars->{$vn}) {
+                $used_vars{$vn} = 1;
+                if ($vars->{$vn}{known}) { $out .= $vars->{$vn}{val}; }
+                else { $unknown = 1; $out .= "\$$vn"; }
+              } else { $unknown = 1; $out .= "\$$vn"; }
               $j += length($vn) + 1; next;
             }
             $unknown = 1 if $rest =~ /^\$[\{\@\*\#\?\-\$\!0-9]/;
@@ -715,8 +721,10 @@ sub tokenize_cmd {
         $unknown = 1 if $tok =~ /`|\$\(/;
         $tok =~ s/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/
           my $vn = defined $1 ? $1 : $2;
-          if (exists $vars->{$vn}) { $used_vars{$vn} = 1; $vars->{$vn}{val} }
-          else { $unknown = 1; "\$$vn" }
+          if (exists $vars->{$vn}) {
+            $used_vars{$vn} = 1;
+            $vars->{$vn}{known} ? $vars->{$vn}{val} : do { $unknown = 1; "\$$vn" };
+          } else { $unknown = 1; "\$$vn" }
         /ge;
         $unknown = 1 if $tok =~ /\$[\{\@\*\#\?\-\$\!0-9]/;
         $w .= $tok;
@@ -728,6 +736,67 @@ sub tokenize_cmd {
     push @words, [$w, $unknown, [keys %used_vars]];
   }
   return @words;
+}
+
+sub strip_quoted {
+  my ($s) = @_;
+  my ($out, $st, $i, $len) = ("", 0, 0, length($s));
+  while ($i < $len) {
+    my $c = substr($s, $i, 1);
+    if ($st == 0) {
+      if ($c eq "\x27") { $st = 1; $out .= "Q"; }
+      elsif ($c eq "\"") { $st = 2; $out .= "Q"; }
+      elsif ($c eq "\\") { $i++; $out .= "Q"; }
+      elsif ($c eq "#" && ($i == 0 || substr($s, $i - 1, 1) =~ /[ \t\n;]/)) {
+        my $nl = index($s, "\n", $i);
+        last if $nl < 0;
+        $out .= "\n";
+        $i = $nl;
+      } else { $out .= $c; }
+    } elsif ($st == 1) {
+      $st = 0 if $c eq "\x27";
+    } elsif ($st == 2) {
+      if ($c eq "\"") { $st = 0; }
+      elsif ($c eq "\\") { $i++; }
+    }
+    $i++;
+  }
+  return $out;
+}
+
+sub if_fi_delta {
+  my ($s) = @_;
+  my $u = strip_quoted($s);
+  my $d = 0;
+  while ($u =~ /(?:^|[;\n|&\{\(]|(?:\b(?:then|else|elif|do)\b))[ \t]*(if|fi)(?=$|[ \t;\n|&\}\)])/gm) {
+    $d += ($1 eq "if") ? 1 : -1;
+  }
+  return $d;
+}
+
+sub split_raw_words {
+  my ($s) = @_;
+  my @raw;
+  my ($pos, $len) = (0, length($s));
+  while ($pos < $len) {
+    pos($s) = $pos;
+    if ($s =~ /\G(?:[ \t]+|\\\n)+/gc) { $pos = pos($s); next; }
+    last if $s =~ /\G(?:;|&&|\|\||\||\n|#)/gc;
+    my $start = $pos;
+    my $had = 0;
+    while ($pos < $len) {
+      pos($s) = $pos;
+      if ($s =~ /\G\x27[^\x27]*\x27/gcs) { $had = 1; $pos = pos($s); }
+      elsif ($s =~ /\G"(?:\\.|[^"\\])*"/gcs) { $had = 1; $pos = pos($s); }
+      elsif ($s =~ /\G\\\n/gc) { $pos = pos($s); last if $had; }
+      elsif ($s =~ /\G\\./gcs) { $had = 1; $pos = pos($s); }
+      elsif ($s =~ /\G[^\s\x27"\\;|&<>#\n]+/gc) { $had = 1; $pos = pos($s); }
+      else { last; }
+    }
+    last unless $had;
+    push @raw, substr($s, $start, $pos - $start);
+  }
+  return @raw;
 }
 
 sub parse_controls {
@@ -754,7 +823,7 @@ sub parse_controls {
     }
   }
 
-  my $leg = "";
+  my ($leg, $leg_depth) = ("", 0);
   my (@func_stack, @controls, @hd);
   my (%top_vars, %vars, %wrapper_spans);
   my $i = 0;
@@ -780,36 +849,14 @@ sub parse_controls {
 
     if ($l !~ /^\s*#/ && $l =~ /^\s*if harness_leg\s+\x27([^\x27]+)\x27;\s*then/) {
       $leg = $1;
+      $leg_depth = 1;
       %vars = %top_vars;
-    }
-
-    if ($l !~ /^\s*#/ && $l =~ /^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/) {
-      my ($vn, $rhs) = ($1, $2);
-      my ($s_line, $j) = ($i + 1, $i);
-      while (quote_state_and_cont($rhs) && $j + 1 < @lines) {
-        $j++;
-        $rhs .= "\n" . $lines[$j];
-      }
-      my @tw = tokenize_cmd($rhs, \%vars);
-      if (@tw == 1 && !$tw[0][1]) {
-        my @deps = ([$s_line, $j + 1]);
-        for my $dv (@{$tw[0][2]}) {
-          push @deps, @{$vars{$dv}{deps}} if exists $vars{$dv};
-        }
-        my $rec = { val => $tw[0][0], deps => \@deps };
-        $vars{$vn} = $rec;
-        $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
-      } elsif ($rhs eq "") {
-        my $rec = { val => "", deps => [[$s_line, $j + 1]] };
-        $vars{$vn} = $rec;
-        $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
-      } else {
-        delete $vars{$vn};
-      }
+      push @hd, find_heredocs($l);
+      $i++;
+      next;
     }
 
     if ($l !~ /^\s*#/ && $l =~ /^(\s*)(?:if\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\x27[^\x27]*\x27|"[^"]*"|\S+)\s+)*(run_affected_mutant|control|reach_control|hcontrol|hctl|quote_uncertainty)\s/) {
-      my $indent = $1;
       my $is_if = ($l =~ /^\s*if\s+/);
       my $cmd = $l;
       my $start_line = $i + 1;
@@ -821,7 +868,14 @@ sub parse_controls {
       push @hd, find_heredocs($cmd);
 
       my $in_wrapper = grep { $_->[0] =~ /^(?:control|reach_control|hcontrol|hctl|quote_uncertainty)$/ } @func_stack;
-      if ($in_wrapper) { $i++; next; }
+      if ($in_wrapper) {
+        if ($leg ne "") {
+          $leg_depth += if_fi_delta($cmd);
+          if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
+        }
+        $i++;
+        next;
+      }
 
       my $eff_leg = $leg;
       for my $f (@func_stack) {
@@ -830,19 +884,30 @@ sub parse_controls {
 
       my $block_end = $end_line;
       if ($is_if && $cmd =~ /;\s*then\b/) {
+        my $bdepth = if_fi_delta($cmd);
         my @bhd;
-        for (my $k = $i + 1; $k < @lines; $k++) {
-          my $kl = $lines[$k];
-          if (@bhd) {
-            my ($st, $dl) = @{$bhd[0]};
-            if ($st ? ($kl =~ /^\t*\Q$dl\E$/) : ($kl eq $dl)) { shift @bhd; }
-            next;
+        if ($bdepth > 0) {
+          for (my $k = $i + 1; $k < @lines; $k++) {
+            my $kl = $lines[$k];
+            if (@bhd) {
+              my ($st, $dl) = @{$bhd[0]};
+              if ($st ? ($kl =~ /^\t*\Q$dl\E$/) : ($kl eq $dl)) { shift @bhd; }
+              next;
+            }
+            my $bcmd = $kl;
+            while (quote_state_and_cont($bcmd) && $k + 1 < @lines) {
+              $k++;
+              $bcmd .= "\n" . $lines[$k];
+            }
+            if ($bcmd !~ /^\s*#/) {
+              $bdepth += if_fi_delta($bcmd);
+              push @bhd, find_heredocs($bcmd);
+              if ($bdepth <= 0) {
+                $block_end = $k + 1;
+                last;
+              }
+            }
           }
-          if ($kl =~ /^\Q$indent\Efi\b/) {
-            $block_end = $k + 1;
-            last;
-          }
-          push @bhd, find_heredocs($kl) unless $kl =~ /^\s*#/;
         }
       }
 
@@ -897,11 +962,55 @@ sub parse_controls {
         froms     => \@froms,
         var_spans => \@var_spans,
       };
+      if ($leg ne "") {
+        $leg_depth += if_fi_delta($cmd);
+        if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
+      }
       $i++;
       next;
     }
 
-    push @hd, find_heredocs($l) unless $l =~ /^\s*#/;
+    my $logical = $l;
+    my $s_line = $i + 1;
+    if ($l !~ /^\s*#/) {
+      while (quote_state_and_cont($logical) && $i + 1 < @lines) {
+        $i++;
+        $logical .= "\n" . $lines[$i];
+      }
+      my $e_line = $i + 1;
+      if ($logical =~ /^\s*(?:(?:local|export)\s+)?[A-Za-z_][A-Za-z0-9_]*=/) {
+        my $assign_body = $logical;
+        $assign_body =~ s/^\s*(?:(?:local|export)\s+)?//;
+        my @raw_words = split_raw_words($assign_body);
+        if (@raw_words && !grep { $_ !~ /^[A-Za-z_][A-Za-z0-9_]*=/ } @raw_words) {
+          for my $rw (@raw_words) {
+            my ($vn, $rhs) = split /=/, $rw, 2;
+            my @deps = ([$s_line, $e_line]);
+            my $rec;
+            if ($rhs eq "") {
+              $rec = { val => "", known => 1, deps => \@deps };
+            } else {
+              my @tw = tokenize_cmd($rhs, \%vars);
+              if (@tw == 1) {
+                for my $dv (@{$tw[0][2]}) {
+                  push @deps, @{$vars{$dv}{deps}} if exists $vars{$dv};
+                }
+                $rec = { val => $tw[0][0], known => ($tw[0][1] ? 0 : 1), deps => \@deps };
+              } else {
+                $rec = { val => "", known => 0, deps => \@deps };
+              }
+            }
+            $vars{$vn} = $rec;
+            $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
+          }
+        }
+      }
+      if ($leg ne "") {
+        $leg_depth += if_fi_delta($logical);
+        if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
+      }
+      push @hd, find_heredocs($logical);
+    }
     $i++;
   }
   die "unclosed heredoc ($hd[0][1]) while parsing tools/test-affected-tests.sh\n" if @hd;

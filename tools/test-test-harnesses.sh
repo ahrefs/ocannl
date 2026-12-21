@@ -1900,9 +1900,9 @@ harness_leg_run '2: planted #2244 control fails under pinned mawk' planted_2244_
 # trigger nothing extra.
 affected_mutant_self_check_leg() {
   local sc_repo=$TMP/self-check-repo real_repo=$TMP/real-anchor-repo
-  local rel script sc_rc sc_argv=$TMP/sc-argv
-  rm -rf "$sc_repo" "$real_repo"
-  mkdir -p "$sc_repo/tools" || exit 2
+  local rel script sc_rc sc_argv_dir=$TMP/sc-argv-dir sc_argv=$TMP/sc-argv
+  rm -rf "$sc_repo" "$real_repo" "$sc_argv_dir"
+  mkdir -p "$sc_repo/tools" "$sc_argv_dir" || exit 2
   cp "$here/test-harnesses.sh" "$here/fleet-worker-candidates.sh" \
     "$here/test-run.sh" "$here/affected-tests.sh" "$sc_repo/tools/" || exit 2
   while IFS= read -r rel; do
@@ -1923,10 +1923,10 @@ affected_mutant_self_check_leg() {
   cat >"$sc_repo/tools/test-affected-tests.sh" <<'SC_TEST'
 #!/usr/bin/env bash
 : tools/affected-tests.sh
-if [ -n "${SC_ARGV:-}" ]; then
-  printf 'argv:' >>"$SC_ARGV"
-  for a in "$@"; do printf ' [%s]' "$a" >>"$SC_ARGV"; done
-  printf '\n' >>"$SC_ARGV"
+if [ -n "${SC_ARGV_DIR:-}" ]; then
+  line='argv:'
+  for a in "$@"; do line="$line [$a]"; done
+  printf '%s\n' "$line" >"$SC_ARGV_DIR/$$"
 fi
 if [ "${1:-}" = --self-check ]; then
   printf 'OUT_SELF_CHECK %s\n' "$*"
@@ -1943,11 +1943,17 @@ if harness_leg 'negative controls'; then
     'my %rank = (main => 4, link => 2, comment_link => 1);' \
     --files docs/other.md -- @t1/runtest-a
 fi
+shared_between_from='return 0 unless $rank_links;' shared_between_to='return 0;'
 if harness_leg 'link_deps reach control'; then
   link_loop='for (@{$stanza_rule{$t}}) {'
   link_assignment='$hit{$_} = $whole_hit{$_} = 1;'
   if run_affected_mutant 'link_deps' "$link_loop $link_assignment" "$link_loop" HEAD; then
     expect_mutant 'link_deps' 0
+  fi
+fi
+if harness_leg 'shared multi assign'; then
+  if run_affected_mutant 'shared' "$shared_between_from" "$shared_between_to" HEAD; then
+    expect_mutant 'shared' 0
   fi
 fi
 if harness_leg 'with .dot (parens)'; then
@@ -1976,9 +1982,14 @@ SC_TEST
   sc_git init -q && sc_git add -A && sc_git commit -qm base || exit 2
   sc_run() {
     sc_rc=0
+    rm -rf "$sc_argv_dir" && mkdir -p "$sc_argv_dir"
     : >"$sc_argv"
-    (cd "$TMP" && env SC_ARGV="$sc_argv" "$@" "$subject_bash" "$sc_repo/tools/test-harnesses.sh" "${sc_args[@]}") \
+    (cd "$TMP" && env SC_ARGV_DIR="$sc_argv_dir" "$@" "$subject_bash" "$sc_repo/tools/test-harnesses.sh" "${sc_args[@]}") \
       >"$TMP/sc-out" 2>&1 || sc_rc=$?
+    for f in "$sc_argv_dir"/*; do
+      [ -f "$f" ] || continue
+      cat "$f" >>"$sc_argv"
+    done
   }
 
   # 1. staging#2872 shape: editing the anchored `%rank` line in tools/affected-tests.sh
@@ -2136,19 +2147,30 @@ SC_TEST
   fi
   sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
 
-  # 6. Fail-closed: a mutant control outside any recognised leg refuses (exit 2) before running.
-  { head -n 12 "$sc_repo/tools/test-affected-tests.sh"
-    printf "control 'orphan' 'a' 'b' HEAD -- x\n"
-    tail -n +13 "$sc_repo/tools/test-affected-tests.sh"; } >"$TMP/sc-orphan" &&
-    mv "$TMP/sc-orphan" "$sc_repo/tools/test-affected-tests.sh" &&
-    chmod +x "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  # 6. Shared multi-assignment between two closed legs: editing it selects the downstream leg.
+  perl -pi -e 's/shared_between_to=\x27return 0;\x27/shared_between_to=\x27return 1;\x27/' \
+    "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^shared multi assign\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: editing a multi-assignment scalar between closed legs selects the downstream leg'
+  else
+    report 1 'mutant self-check: editing a multi-assignment scalar between closed legs selects the downstream leg' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
+
+  # 7. Fail-closed: a mutant control outside any recognised leg (both before the first leg
+  #    and after a closed leg) refuses (exit 2) before running.
+  printf "\ncontrol 'orphan after closed leg' 'a' 'b' HEAD -- x\n" >>"$sc_repo/tools/test-affected-tests.sh"
   sc_args=(--affected --since HEAD)
   sc_run
   if [ "$sc_rc" = 2 ] && [ ! -s "$sc_argv" ] &&
      grep -qF 'outside any recognised harness_leg' "$TMP/sc-out"; then
-    report 0 'mutant self-check: control outside any recognised leg refuses (exit 2) before running'
+    report 0 'mutant self-check: control after a closed leg refuses (exit 2) before running'
   else
-    report 1 'mutant self-check: control outside any recognised leg refuses (exit 2) before running' \
+    report 1 'mutant self-check: control after a closed leg refuses (exit 2) before running' \
       "exit $sc_rc; argv=$(cat "$sc_argv"); out=$(cat "$TMP/sc-out")"
   fi
   sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
