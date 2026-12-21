@@ -1109,7 +1109,6 @@ module Shell_lexer = struct
             else if
               (not in_double_quotes) && subscript_depth = 0
               && (starts_at line ~pos:index "<(" || starts_at line ~pos:index ">(")
-              && (index = 0 || not (Char.equal line.[index - 1] line.[index]))
             then loop (skip_substitution index) `None false depth 0
             else if (not in_double_quotes) && starts_at line ~pos:index "$'" then
               loop (index + 2) `Ansi_c false depth subscript_depth
@@ -1377,6 +1376,13 @@ module Shell_lexer = struct
     && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
     && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
 
+  let rec drop_pipeline_prefix = function
+    | "!" :: rest -> drop_pipeline_prefix rest
+    | "time" :: "-p" :: "--" :: rest | "time" :: "--" :: rest -> drop_pipeline_prefix rest
+    | "time" :: "-p" :: rest -> drop_pipeline_prefix rest
+    | "time" :: rest -> drop_pipeline_prefix rest
+    | words -> words
+
   let shell_words ?(split_redirections = false) ?(preserve_arrays = false) command =
     let current = Buffer.create (String.length command) in
     let expecting_redirection_target = function
@@ -1384,15 +1390,10 @@ module Shell_lexer = struct
       | [] -> false
     in
     let in_assignment_prefix words =
-      let rec drop_prefix = function
-        | "!" :: rest -> drop_prefix rest
-        | "time" :: "-p" :: "--" :: rest | "time" :: "--" :: rest -> drop_prefix rest
-        | "time" :: "-p" :: rest -> drop_prefix rest
-        | "time" :: rest -> drop_prefix rest
-        | ws -> ws
-      in
       (not (expecting_redirection_target words))
-      && List.for_all (drop_prefix (strip_redirections (List.rev words))) ~f:syntactic_assignment
+      && List.for_all
+           (drop_pipeline_prefix (strip_redirections (List.rev words)))
+           ~f:syntactic_assignment
     in
     let finish words =
       if Buffer.length current = 0 then words
@@ -2186,21 +2187,13 @@ module Shell_context = struct
   (** What a [(] or [{] opens, judged by the operand text before it: a group when nothing precedes
       it but [!] or [time] ([-p], [--]); a function body after a function head in any spelling
       ([f()], [f ()], [function f], [function f()]); otherwise nothing ([arr=(], [<(]). *)
-  let rec drop_pipeline_prefix = function
-    | "!" :: rest -> drop_pipeline_prefix rest
-    | "time" :: "-p" :: "--" :: rest | "time" :: "--" :: rest -> drop_pipeline_prefix rest
-    | "time" :: "-p" :: rest -> drop_pipeline_prefix rest
-    | "time" :: rest -> drop_pipeline_prefix rest
-    | words -> words
-
   let opener text =
-    let drop = drop_pipeline_prefix in
     (* A function name is any word that is not an assignment and needs no quoting. *)
     let name word =
       (not (String.is_empty word))
       && not (String.exists word ~f:(List.mem [ '='; '$'; '\''; '"'; '`'; '\\' ] ~equal:Char.equal))
     in
-    match drop (L.shell_words text) with
+    match L.drop_pipeline_prefix (L.shell_words text) with
     | [] -> `Group
     | [ head ] when Option.exists (String.chop_suffix head ~suffix:"()") ~f:name -> `Function_body
     | [ head; "()" ] when name head -> `Function_body
@@ -2442,7 +2435,6 @@ module Shell_context = struct
               let is_process_substitution () =
                 (not arithmetic) && Char.equal c '(' && index > 0
                 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal
-                && (index < 2 || not (Char.equal text.[index - 2] text.[index - 1]))
               in
               if starts_at index "$'" then continue ~quote:`Ansi_c (index + 2)
               else if starts_at index "$(" then glued (finish_substitution index)
@@ -2718,7 +2710,7 @@ module Shell_context = struct
             | Some compound -> List.concat_map compound.branches ~f:command_words))
 
   let definition_name text =
-    match drop_pipeline_prefix (L.shell_words text) with
+    match L.drop_pipeline_prefix (L.shell_words text) with
     | [ head ] | [ "function"; head ] | [ head; "()" ] | [ "function"; head; "()" ] ->
         Some (Option.value (String.chop_suffix head ~suffix:"()") ~default:head)
     | _ -> None
@@ -5871,7 +5863,7 @@ module Locale_guard = struct
             is_decoded_locale_assignment word || env_args_have_locale ~options:false rest
           else false
     in
-    scan_prefix_assignments (C.drop_pipeline_prefix words)
+    scan_prefix_assignments (L.drop_pipeline_prefix words)
 
   let parse_nested ~nested_refusal ~first body =
     let top, lexical, structural = C.parse ~quoted_heredocs:false body in
@@ -6442,6 +6434,16 @@ module Locale_guard = struct
           "#!/usr/bin/env bash\nset -u\nresult=$(arr[1==2]=x LC_ALL=C)\n",
           "%s: missing startup locale guard (gh-ocannl-2484)",
           "tools/bad-subscript-eq.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "process substitution as append redirection target",
+          "tools/bad-append-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\nprintf x >>>(LC_ALL=C sort)\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-append-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "process substitution after escaped redirect character",
+          "tools/bad-escaped-redirect-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\nprintf '%s\\n' \\<<(LC_ALL=C printf x)\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-escaped-redirect-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
         ( "conditional inside function body before guard",
           "tools/bad-func-cond-before-guard.sh",
           "#!/bin/bash\nprepare() {\n  if true; then :; fi\n}\nprepare\nexport LANG=C\n",
