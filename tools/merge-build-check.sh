@@ -166,11 +166,15 @@
 #            check` and never admitted by the live `cc` integration loop; satisfied by
 #            `tools/linux-shell-leg.sh --all-harnesses`, or a waiver). Boundary of the whole-
 #            manifest outlet (closed): applies only on a two-parent merge without `--all` when
-#            `ask_reach` succeeds and its distinct member set equals the non-empty manifest from
-#            `tools/test-harnesses.sh --list`; deliberately NOT moved out of the build: scoped
-#            (`--affected`) subsets (which keep running in-build), explicit `--all`, and fail-closed
-#            fallbacks (one-parent HEAD, failed git read, quoted path, failed `ask_reach`, unreadable
-#            or empty `--list`, unmarked unreached script with no covering alias, or scoped exit 2).
+#            `ask_reach` succeeds, every unreached script (if any) is covered by the tests tier,
+#            its distinct member set equals the non-empty manifest from `tools/test-harnesses.sh
+#            --list`, and the base side neither modified `tools/test-harnesses.sh` since the merge
+#            base nor added a manifest member absent from `HEAD^2`; deliberately NOT moved out of
+#            the build: scoped (`--affected`) subsets (which keep running in-build), explicit
+#            `--all`, merges where the base changed `tools/test-harnesses.sh` or added a manifest
+#            member absent from `HEAD^2`, and fail-closed fallbacks (one-parent HEAD, failed git
+#            read, quoted path, failed `ask_reach`, unreadable or empty `--list`, unmarked
+#            unreached script with no covering alias, or scoped exit 2).
 #            An exact `affected: SCRIPT: verified hand-run harness marker` line from the
 #            successful single-path ask covers a script with empty harness reach. The checker in
 #            affected-tests.sh owns the marker grammar and conflicts. Any other changed script no
@@ -432,11 +436,31 @@ reaches_whole_manifest() {
   [ -n "$sorted_m" ] && [ "$sorted_r" = "$sorted_m" ]
 }
 
+# head_manifest_covers_merged REACH_TEXT: true when `$head`'s manifest covers every member in
+# REACH_TEXT — specifically, the base side did not modify `tools/test-harnesses.sh` since `$mb`
+# and no manifest member present in `HEAD` is absent from `$head` (gh-ocannl-2587). Fails closed
+# when base changed the harness manifest so base-added members still run on the merged tree.
+head_manifest_covers_merged() {
+  local reach_text=$1 m
+  [ -n "$mb" ] && [ -n "$base" ] && [ -n "$head" ] || return 1
+  git -C "$root" diff --quiet "$mb" "$base" -- tools/test-harnesses.sh || return 1
+  while IFS= read -r m; do
+    [ -n "$m" ] || continue
+    if git -C "$root" cat-file -e "HEAD:$m" 2>/dev/null &&
+       ! git -C "$root" cat-file -e "$head:$m" 2>/dev/null; then
+      return 1
+    fi
+  done <<EOF
+$(printf '%s\n' "$reach_text" | awk 'NF { print $1 }' | env LC_ALL=C sort -u)
+EOF
+  return 0
+}
+
 # scope_tier narrows the tier to what `asked` reaches (`scoped` 1, `reach` its commands, empty
 # when they reach no member), marks `whole_manifest_reached` 1 when `reach` covers every member
-# of `tools/test-harnesses.sh --list`, or says in `scope_why` why the whole tier runs. `scripts`
-# is every asked path matching SHELL_GLOBS: a reach the others make up for would hide one nothing
-# maps, so each is asked alone.
+# of `tools/test-harnesses.sh --list` with no unreached script pending, or says in `scope_why` why
+# the whole tier runs. `scripts` is every asked path matching SHELL_GLOBS: a reach the others make
+# up for would hide one nothing maps, so each is asked alone.
 # A script no member reaches leaves the tier PENDING (`pending` 1, the scripts in `unreached`)
 # unless the ask verifies a hand-run marker. cover_tier settles PENDING once the tests tier is read.
 scope_tier() {
@@ -465,10 +489,10 @@ EOF
     scope_why="what the paths the head side changed reach could not be asked (test-harnesses.sh exit $rc)"
     return
   }
-  if reaches_whole_manifest "$reach"; then
-    whole_manifest_reached=1
-  elif [ ${#unreached[@]} -gt 0 ]; then
+  if [ ${#unreached[@]} -gt 0 ]; then
     pending=1
+  elif reaches_whole_manifest "$reach"; then
+    whole_manifest_reached=1
   else
     scoped=1
   fi
@@ -512,6 +536,12 @@ cover_tier() {
     fi
     covered+=$s$'\t'$found$'\n'
   done
+  if [ "$all" = 0 ] && reaches_whole_manifest "$reach" && head_manifest_covers_merged "$reach"; then
+    harness=0 scoped=0 harness_owed=1
+    why="the $n_paths path(s) the head side changed reach every member of the harness manifest beyond the aliases the tests tier runs, so it does not run here"
+    harness_owed_why="the change reaches every member of the harness manifest, so the full harness tier does not run in this build"
+    return
+  fi
   scoped=1
   narrowed ' beyond the aliases the tests tier runs'
 }
@@ -595,10 +625,13 @@ EOF
     harness=1 scoped=0 pending=0 harness_owed=0 harness_owed_why= why='--all'
     return
   fi
-  if [ "$whole_manifest_reached" = 1 ]; then
+  if [ "$whole_manifest_reached" = 1 ] && head_manifest_covers_merged "$reach"; then
     harness=0 scoped=0 pending=0 harness_owed=1
     why="the $n_paths path(s) the head side changed reach every member of the harness manifest, so it does not run here"
     harness_owed_why="the change reaches every member of the harness manifest, so the full harness tier does not run in this build"
+  elif [ "$whole_manifest_reached" = 1 ]; then
+    scoped=1
+    narrowed ' (manifest differs from head, so the full harness tier runs here)'
   elif [ "$scoped" = 1 ]; then
     narrowed
   elif [ "$pending" = 1 ]; then
@@ -1254,7 +1287,6 @@ read_tests() {
   if cache_key=$(reach_cache_key); then
     if reach_cache_load "$cache_key"; then
       reach_reused=1
-      apply_harness_owed_need
       return 0
     fi
   fi
@@ -1287,7 +1319,6 @@ read_tests() {
   if [ -n "$cache_key" ] && post_key=$(reach_cache_key) && [ "$post_key" = "$cache_key" ]; then
     reach_cache_store "$cache_key"
   fi
-  apply_harness_owed_need
 }
 
 show_affected_reason() {
@@ -1957,6 +1988,7 @@ merged_plan() (
   was_pending=$pending
   cover_tier
   show_cover "$was_pending"
+  apply_harness_owed_need
   [ "$reach_reused" = 0 ] || echo "$me: tests plan: reused cached reach"
   case $tests_verdict/$tests/$tests_incomplete in
     cross-cutting/list/0) echo "$me: tests plan: CROSS-CUTTING (first tier selected)" ;;
@@ -2068,6 +2100,9 @@ finish_tier format "$started"
 run_compile_tier
 started=$SECONDS
 read_tests || finish_tier tests "$started" "$tests_why"
+was_pending=$pending
+cover_tier
+apply_harness_owed_need
 [ "$reach_reused" = 0 ] || timing_rows+=("$me: tests reach: reused cached result")
 show_affected_reason comment-only
 if [ ${#needs[@]} -gt 0 ]; then
@@ -2107,8 +2142,6 @@ elif [ "$tests" = list ]; then
   echo "$me: tests tier: the change reaches no per-test alias"
 fi
 finish_tier tests "$started"
-was_pending=$pending
-cover_tier
 show_cover "$was_pending"
 if [ "$harness" = 1 ]; then
   started=$SECONDS

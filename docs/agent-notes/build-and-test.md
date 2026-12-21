@@ -421,12 +421,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   alone (dominated by `tools/test-affected-tests.sh` at 559 s), beside 11 s format and 140 s
   compile+scans, leaving no real headroom under the 1800 s bound (staging#2486 took 1713 s on
   `tuf-amd-linux`). Accordingly, a two-parent merge whose changed paths reach EVERY member of
-  `tools/test-harnesses.sh --list` (such as `scripts/harness-support.sh` or `tools/opam-env.sh`)
+  `tools/test-harnesses.sh --list` (such as `scripts/harness-support.sh` or `tools/opam-env.sh`),
+  with any unreached scripts covered and the base side having neither modified
+  `tools/test-harnesses.sh` nor added a manifest member absent from `HEAD^2`,
   now moves the full harness tier out of the merge build on every host OS unless `--all` is passed
   (gh-ocannl-2587): it owes `linux:harnesses` (checked via `tools/owed-run.sh check`, never
   admitted by the live `cc` integration loop, satisfied by `tools/linux-shell-leg.sh
   --all-harnesses` or a waiver) and skips running the local harness tier once admitted; scoped
-  (`--affected`) subsets and fail-closed fallbacks stay in-build. That run found one member the merge build could not have passed on
+  (`--affected`) subsets, base-changed manifests, and fail-closed fallbacks stay in-build. That run found one member the merge build could not have passed on
   macOS: `tools/typecheck-scan-cases.sh` named its root by the logical path, and under `$TMPDIR`,
   where ship-pr builds a merge, that is `/var/...` while dune's workspace is `/private/var/...`,
   so dune refused every owning module ("is not in dune workspace"). It resolves the root with

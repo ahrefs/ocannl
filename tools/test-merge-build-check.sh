@@ -3175,8 +3175,75 @@ shell --jobs 4" ]; then
     report 0 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally'
   else report 1 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
-  # 7. Negative control: removing the whole-manifest outlet causes Linux to owe nothing and run
+  # 7. Unreached unmarked script alongside a whole-manifest script stays PENDING for cover_tier
+  #    (local review P1): uncovered keeps the local whole-tier fallback; covered defers to linux:harnesses.
+  local fh_unr_head fh_unr_repo fh_unr_named fh_ba_head fh_ba_manifest fh_ba_repo
+  fixture full-harness-unreached
+  printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/sub/unreached.sh"
+  commit_on base && git -C "$R" branch -f side HEAD
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && last tools/sub/unreached.sh && commit_on side && merge_side
+  fh_unr_head=$(git -C "$R" rev-parse 'HEAD^2')
+  fh_unr_repo=$TMP/owed-full-harness-unr.git
+  git init -q --bare "$fh_unr_repo"
+  plant "$fh_unr_repo" "$fh_unr_head" "$fh_unr_head^{tree}" "$fh_unr_head" "owed-run record
+
+owed-run: v2 linux-shell head=$fh_unr_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/unr1 targets=harnesses"
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$fh_unr_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin"
+  if [ "$rc" = 0 ] &&
+     has 'harness tier: SELECTED -- whole -- no harness reaches tools/sub/unreached.sh' &&
+     grep -qxF 'shell --jobs 4' "$TMP/record"; then
+    report 0 'an uncovered unreached script alongside a whole-manifest script keeps the local whole-tier fallback'
+  else report 1 'an uncovered unreached script alongside a whole-manifest script keeps the local whole-tier fallback' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+  fh_unr_named=$TMP/fh-unr-named
+  printf '%s\n' 'affected: tools/sub/unreached.sh: named as a dependency by the rule of @test/operations/runtest-x' >"$fh_unr_named"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list FAKE_NAMED=$fh_unr_named run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] &&
+     has 'harness tier: tools/sub/unreached.sh is named as a dependency by @test/operations/runtest-x, which the tests tier runs' &&
+     has 'harness tier: OWED (linux:harnesses)' &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted linux:harnesses' "$TMP/out"; then
+    report 0 'covering an unreached script alongside a whole-manifest script settles PENDING into owed linux:harnesses'
+  else report 1 'covering an unreached script alongside a whole-manifest script settles PENDING into owed linux:harnesses' "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$fh_unr_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list FAKE_NAMED=$fh_unr_named run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'merge-build-check: passed' && ! grep -q '^shell ' "$TMP/record"; then
+    report 0 'covered unreached script plus admitted linux:harnesses skips the in-build full harness run'
+  else report 1 'covered unreached script plus admitted linux:harnesses skips the in-build full harness run' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 8. Base-added harness member absent from $head (or base edit to tools/test-harnesses.sh) keeps
+  #    the merged-tree harness tier in-build rather than deferring to a $head receipt (local review P2).
+  fixture full-harness-base-added
+  fh_ba_manifest=$TMP/fh-ba-manifest
+  printf '%s\n' tools/test-one.sh tools/test-base-new.sh >"$fh_ba_manifest"
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side
+  git -C "$R" checkout -q base && printf '#!/bin/sh\n:\n' >"$R/tools/test-base-new.sh" && commit_on base && merge_side
+  fh_ba_head=$(git -C "$R" rev-parse 'HEAD^2')
+  fh_ba_repo=$TMP/owed-full-harness-ba.git
+  git init -q --bare "$fh_ba_repo"
+  plant "$fh_ba_repo" "$fh_ba_head" "$fh_ba_head^{tree}" "$fh_ba_head" "owed-run record
+
+owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/ba1 targets=harnesses"
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-base-new.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$fh_ba_repo FAKE_MANIFEST=$fh_ba_manifest run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'manifest differs from head, so the full harness tier runs here' &&
+     grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
+    report 0 'a base-added harness member absent from head keeps the merged-tree harness tier in-build'
+  else report 1 'a base-added harness member absent from head keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  fixture full-harness-base-edited-manifest
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side
+  git -C "$R" checkout -q base && printf '\n# base changed manifest\n' >>"$R/tools/test-harnesses.sh" && commit_on base && merge_side
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$fh_manifest run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'manifest differs from head, so the full harness tier runs here' &&
+     grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
+    report 0 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build'
+  else report 1 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # 9. Negative control: removing the whole-manifest outlet causes Linux to owe nothing and run
   #    every manifest member in-build.
+  R=$TMP/full-harness-owed
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
   fh_mut_bak=$TMP/mbc-before-fh-mut.sh
   cp "$R/tools/merge-build-check.sh" "$fh_mut_bak"
   sed 's/^reaches_whole_manifest() {/reaches_whole_manifest() { return 1;/' "$fh_mut_bak" >"$R/tools/merge-build-check.sh"
