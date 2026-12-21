@@ -2617,6 +2617,10 @@ let get_node store tn =
         inline_fanin = 1;
       })
 
+(* Read-only scalar-expression classifiers over [traced_store] (ahrefs/ocannl#1000 Slice 1): never
+   insert absent nodes via [get_node] and never mutate [traced_array] fields. Absent nodes default
+   to [false] for [is_scalar_constexpr], [is_accessing], and [is_complex], matching a fresh
+   record. *)
 let is_constexpr_comp traced_store llsc =
   let rec loop llsc =
     match llsc with
@@ -2624,7 +2628,7 @@ let is_constexpr_comp traced_store llsc =
     | Local_scope { id = { tn; _ }; _ }
     | Get (tn, _)
     | Get_merge_buffer (tn, _) ->
-        (get_node traced_store tn).is_scalar_constexpr
+        Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_scalar_constexpr)
     | Get_dynamic _ | Embed_index _ -> false (* a runtime gather or index is never a constexpr *)
     | _ -> not (exists_scalar_children ~stmt:(Fn.const false) ~scalar:(Fn.non loop) llsc)
   in
@@ -2634,20 +2638,19 @@ let is_accessing_comp traced_store llsc =
   let rec loop llsc =
     match llsc with
     | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } ->
-        (get_node traced_store tn).is_accessing
-    | Get (tn, _) -> not (get_node traced_store tn).is_scalar_constexpr
-    | Get_dynamic _ -> true (* accesses the table at a runtime index *)
-    | Get_merge_buffer (tn, _) ->
-        let traced = get_node traced_store tn in
-        traced.is_accessing <- true;
-        true
+        Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_accessing)
+    | Get (tn, _) ->
+        not (Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_scalar_constexpr))
+    | Get_dynamic _ | Get_merge_buffer _ ->
+        true (* accesses a table at a runtime index or reads the merge buffer *)
     | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:loop llsc
   in
   loop llsc
 
 let is_complex_comp traced_store llsc =
   match llsc with
-  | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } -> (get_node traced_store tn).is_complex
+  | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } ->
+      Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_complex)
   | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:(is_accessing_comp traced_store) llsc
 
 let is_scalar_dims tn = Array.for_all ~f:(( = ) 1) @@ Lazy.force tn.Tn.dims
@@ -2738,8 +2741,7 @@ let is_one_hot_selector_assignment traced_store ~(idcs : Indexing.axis_index arr
             (* Only accept a tensor that was itself assigned from Embed_index (a real range
                producer). Read-only inputs and arbitrary computed tensors are NOT range producers
                even if they happen to be non-complex and non-accessing. *)
-            let rt = get_node traced_store rtn in
-            rt.is_range_producer
+            Option.exists (Hashtbl.find traced_store rtn) ~f:(fun rt -> rt.is_range_producer)
         | _ -> false)
     | _ -> false
   in
@@ -13761,13 +13763,12 @@ type placement_env = {
    read-only inputs and read-before-write nodes.
 
    Stage 2 ([land_inherited_footprints]) requires [per_node_caps_done]: it checks explicit
-   [footprint_scoped] entries recorded by stage 1, and its [template_facts] call registers
-   unmentioned template operands into [traced_store] which must not enter stage 1's
-   read-only/read-before-write pass.
+   [footprint_scoped] entries recorded by stage 1; [template_facts] is strictly read-only on
+   [traced_store].
 
    Stage 3 ([guard_transitive_fanin]) requires [inherited_footprints_done]: its graph boundary stops
-   at nodes materialized or landed on cap-backed footprints by stage 1, respects tentative
-   constexprs and [footprint_scoped] entries, and runs over the post-stage-2 [traced_store]. *)
+   at nodes materialized or landed on cap-backed footprints by stage 1 and respects tentative
+   constexprs and [footprint_scoped] entries. *)
 type per_node_caps_done = Per_node_caps_done of placement_env [@@unboxed]
 type inherited_footprints_done = Inherited_footprints_done of placement_env [@@unboxed]
 
@@ -13961,11 +13962,8 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
    node is not consulted here. *)
 let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_done =
   let plc = env.optim_ctx.placements in
-  (* Over a snapshot: [template_facts] registers the template's operands in the traced store through
-     [is_complex_comp] ([get_node]), and the operand of an inherited template need not be mentioned
-     by this routine at all. *)
   if env.footprint_on then
-    List.iter (Hashtbl.data env.traced_store) ~f:(fun traced ->
+    Hashtbl.iter env.traced_store ~f:(fun traced ->
         let tn = traced.tn in
         if
           (not traced.has_assignment) && traced.read_by_other

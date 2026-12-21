@@ -986,6 +986,133 @@ let case_inherited_reader_writes_local () =
   p "inherited-local: executed values see the local as the reader updated it"
     (same got [ expected ])
 
+(* === ahrefs/ocannl#1000 Slice 1 (§8.1 control): an inherited template whose unmentioned operand
+   sits FIRST in the expression (so [is_accessing_comp] visits it without short-circuiting on a
+   self-read of [a]). Stage 2 ([template_facts]) must not insert [x] into [traced_store]; on the
+   base, [get_node] inserted a flagless [x] before [reconcile_traced_store], leaving [x.read_only =
+   false] and omitting [x] from [input_and_output_nodes] while [y] (skipped by short-circuit) was
+   classified [read_only = true]. Also pins Stage-3 [inline_fanin = 2] and executed parity. === *)
+let case_inherited_template_read_only () =
+  let a = mk "airo" and x = mk ~dims:[| n |] "xiro" and y = mk ~dims:[| n |] "yiro" in
+  let o = mk "oiro" in
+  List.iter [ x; y; o ] ~f:materialize;
+  let i = sym () and j = sym () in
+  let producer_llc =
+    loop i
+      (loop j
+         (set a
+            [| iter i; iter j |]
+            (add (get x [| iter i |]) (add (get y [| iter j |]) (tag i j)))))
+  in
+  let ctx = LL.empty_optimize_ctx () in
+  let producer = optimize_in ctx ~name:"fp_iro_producer" producer_llc in
+  p "inherited-ro: the producer routine commits the node virtual with an empty schedule"
+    (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
+  let i' = sym () and j' = sym () in
+  let consumer_llc =
+    loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
+  in
+  let consumer = optimize_in ctx ~name:"fp_iro_consumer" consumer_llc in
+  p "inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer)"
+    (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
+  let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
+  p_all "inherited-ro: both unmentioned operands reconcile as read_only inputs" [ x; y ]
+    ~f:(fun tn ->
+      Option.exists (Hashtbl.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
+      && Set.mem inputs tn);
+  p "inherited-ro: stage-3 fan-in counts both distinct materialized inputs"
+    ((Hashtbl.find_exn consumer.LL.traced_store a).LL.inline_fanin = 2);
+  let xs = Array.init n ~f:(fun i -> Float.of_int (5 + (3 * i))) in
+  let ys = Array.init n ~f:(fun j -> Float.of_int (11 + (2 * j))) in
+  let expected =
+    Array.init (n * n) ~f:(fun c ->
+        let i = c / n and j = c % n in
+        xs.(i) +. ys.(i) +. Float.of_int (1 + (10 * i) + i + j))
+  in
+  let seed = [ (x, xs); (y, ys); (o, blank (n * n)) ] and read = [ o ] in
+  let fp = execute ~name:"fp_iro_consumer" consumer ~seed ~read in
+  let mat =
+    execute ~name:"fp_iro_mat"
+      (optimize ~materialized:[ a ] ~name:"fp_iro_mat" (seq producer_llc consumer_llc))
+      ~seed ~read
+  in
+  p "inherited-ro: executed values match the OCaml oracle" (same fp [ expected ]);
+  p "inherited-ro: footprint and materialized arms agree" (same fp mat)
+
+(* === ahrefs/ocannl#1000 Slice 1 (§8.1 control): an inherited template containing a [Local_scope]
+   over an unmentioned [known_virtual] operand [v] and an unmentioned materialized operand [y].
+   Because [reconcile_traced_store] never prunes [known_virtual] keys, inserting [v] during Stage 2
+   would leave a phantom key in [consumer.traced_store]. === *)
+let case_inherited_virtual_operand () =
+  let a = mk "aivo" and v = mk ~dims:[| n |] "vivo" in
+  let x = mk ~dims:[| n |] "xivo" and y = mk ~dims:[| n |] "yivo" and o = mk "oivo" in
+  virtualize v;
+  List.iter [ x; y; o ] ~f:materialize;
+  let lv = LL.get_scope v in
+  let i = sym () and j = sym () in
+  let v_scope =
+    scope_of
+      ~orig_indices:[| iter i |]
+      lv
+      (seq
+         (LL.Set_local (lv, get x [| iter i |]))
+         (LL.Set_local (lv, add (LL.Get_local lv) (c 3.))))
+  in
+  let producer_llc =
+    loop i (loop j (set a [| iter i; iter j |] (add v_scope (add (get y [| iter j |]) (tag i j)))))
+  in
+  let ctx = LL.empty_optimize_ctx () in
+  let producer = optimize_in ctx ~name:"fp_ivo_producer" producer_llc in
+  p "inherited-virt-op: the producer leaves the node virtual" (known_virtual producer a);
+  let i' = sym () and j' = sym () in
+  let consumer_llc =
+    loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
+  in
+  let consumer = optimize_in ctx ~name:"fp_ivo_consumer" consumer_llc in
+  p "inherited-virt-op: the consumer footprints the inherited node"
+    (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
+  p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
+    (not (Hashtbl.mem consumer.LL.traced_store v));
+  let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
+  p_all "inherited-virt-op: both unmentioned materialized operands reconcile as read_only inputs"
+    [ x; y ] ~f:(fun tn ->
+      Option.exists (Hashtbl.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
+      && Set.mem inputs tn);
+  let xs = Array.init n ~f:(fun i -> Float.of_int (2 + (5 * i))) in
+  let ys = Array.init n ~f:(fun j -> Float.of_int (7 + (3 * j))) in
+  let expected =
+    Array.init (n * n) ~f:(fun c ->
+        let i = c / n and j = c % n in
+        xs.(i) +. 3. +. ys.(i) +. Float.of_int (1 + (10 * i) + i + j))
+  in
+  let seed = [ (x, xs); (y, ys); (o, blank (n * n)) ] and read = [ o ] in
+  let fp = execute ~name:"fp_ivo_consumer" consumer ~seed ~read in
+  let mat =
+    execute ~name:"fp_ivo_mat"
+      (optimize ~materialized:[ a ] ~name:"fp_ivo_mat" (seq producer_llc consumer_llc))
+      ~seed ~read
+  in
+  p "inherited-virt-op: executed values match the OCaml oracle" (same fp [ expected ]);
+  p "inherited-virt-op: footprint and materialized arms agree" (same fp mat)
+
+(* === ahrefs/ocannl#1000 Slice 1: [is_accessing_comp] on [Get_merge_buffer] is read-only and never
+   registers the merge source in [traced_store] or mutates its placement. === *)
+let case_merge_buffer_read_only () =
+  let src = mk ~dims:[| n |] "mb_src" and out = mk ~dims:[| n |] "mb_out" in
+  materialize out;
+  let i = sym () in
+  let llc = loop i (set out [| iter i |] (add (LL.Get_merge_buffer (src, [| iter i |])) (c 1.))) in
+  let opt = optimize ~name:"fp_mb_ro" llc in
+  p "merge-ro: the routine records src as its merge node"
+    (Option.exists opt.LL.merge_node ~f:(Tn.equal src));
+  p "merge-ro: the written target is classified accessing and complex"
+    (let t = Hashtbl.find_exn opt.LL.traced_store out in
+     t.LL.is_accessing && t.LL.is_complex);
+  p "merge-ro: the merge source is absent from traced_store"
+    (not (Hashtbl.mem opt.LL.traced_store src));
+  p "merge-ro: the merge source receives no incidental placement from stage 1"
+    (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src))
+
 (* Each row runs through [case], so a row that raises is a failed claim naming it, and the rows
    after it still run: a negative control that makes one row's executed leg raise (as
    gh-ocannl-1016's did, through [Low_level.validate_scope_bodies]) still hears from every other row
@@ -1016,4 +1143,7 @@ let () =
   case "local-in-producer" case_local_in_producer_statement;
   case "gated-read" case_gated_read;
   case "inherited-local" case_inherited_reader_writes_local;
+  case "inherited-ro" case_inherited_template_read_only;
+  case "inherited-virt-op" case_inherited_virtual_operand;
+  case "merge-ro" case_merge_buffer_read_only;
   Stdio.printf "%!"
