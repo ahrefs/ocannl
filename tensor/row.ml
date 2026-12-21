@@ -2004,6 +2004,56 @@ let zero_padded_single_of_concat dims =
 let zero_padded_var_of_concat dims =
   match zero_padded_single_of_concat dims with Some (Var v) -> Some v | _ -> None
 
+let rec solved_extent_of_dim ?(check_valid_window = false) = function
+  | Dim { d; _ } -> Some d
+  | Sym s -> Some (sym_dim_extent_exn s)
+  | Var _ -> None
+  | Concat dims ->
+      Option.map
+        (Option.all (List.map dims ~f:(solved_extent_of_dim ~check_valid_window)))
+        ~f:(List.sum (module Int) ~f:Fn.id)
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      Option.map (solved_extent_of_dim ~check_valid_window over) ~f:(fun d -> stride * d)
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } as window ->
+      Option.map2 (solved_extent_of_dim ~check_valid_window over)
+        (solved_extent_of_dim ~check_valid_window kernel) ~f:(fun out_d kernel_size ->
+          if check_valid_window then
+            let span =
+              valid_window_span ~window ~stride ~dilation ~kernel ~kernel_size
+                ~output_extent:(fun () -> Some out_d)
+                ()
+            in
+            (stride * (out_d - 1)) + span
+          else valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
+  | Window_pair_offset { stride; over; span } ->
+      Option.map (solved_extent_of_dim ~check_valid_window over) ~f:(fun out_d ->
+          (stride * (out_d - 1)) + span)
+
+let rec validate_valid_windows ?trace ?input_extent dim =
+  match dim with
+  | Dim _ | Sym _ | Var _ -> ()
+  | Concat dims -> List.iter dims ~f:(validate_valid_windows ?trace)
+  | Window_pair_offset { over; _ } -> validate_valid_windows ?trace over
+  | Affine { stride = _; over; conv = None; stride_offset = _ } ->
+      validate_valid_windows ?trace over
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset = _ } as
+    window -> (
+      validate_valid_windows ?trace over;
+      validate_valid_windows ?trace kernel;
+      if not use_padding then
+        match solved_extent_of_dim ~check_valid_window:true kernel with
+        | Some kernel_size ->
+            ignore
+              (valid_window_span ?trace ?input_extent ~window ~stride ~dilation ~kernel ~kernel_size
+                 ~output_extent:(fun () -> solved_extent_of_dim ~check_valid_window:true over)
+                 ()
+                : int)
+        | None -> ())
+
+let validate_valid_windows_in_row ?trace (r : row) =
+  List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
+  List.iter r.dims ~f:(validate_valid_windows ?trace)
+
 let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
   match in_ with
   | Var v2 when equal_dim_var v v2 -> value
@@ -2016,8 +2066,11 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
       let result = Affine { stride; over; conv; stride_offset } in
       match result with
       | res when keep_affine -> res
-      (* Before the solved arms: an identity window keeps its extent's basis (gh-ocannl-1824). *)
+      (* Before the solved arms: an identity window keeps its extent's basis (gh-ocannl-1824).
+         Validate any nested valid window inside a discarded padded kernel subtree before the fold
+         drops [conv] (gh-ocannl-2950). *)
       | Affine { stride; over; conv; stride_offset = _ } when is_identity_window ~stride ~conv ->
+          Option.iter conv ~f:(fun { kernel; _ } -> validate_valid_windows kernel);
           over
       | Affine
           {
@@ -2036,10 +2089,16 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
           let d = (stride * (s.d - 1)) + span in
           Dim { d; basis; proj_id = None; site = None }
       (* A padded extent is the stride's alone, whatever the kernel, as [unify_dim]'s padded arms
-         and a stride-1 padded window have it (gh-ocannl-1968). *)
+         and a stride-1 padded window have it (gh-ocannl-1968). Validate any nested valid window
+         inside the discarded padded kernel subtree before folding away [conv] (gh-ocannl-2950). *)
       | Affine
-          { stride; over = Dim s; conv = None | Some { use_padding = true; _ }; stride_offset = _ }
-        ->
+          {
+            stride;
+            over = Dim s;
+            conv = (None | Some { use_padding = true; _ }) as conv;
+            stride_offset = _;
+          } ->
+          Option.iter conv ~f:(fun { kernel; _ } -> validate_valid_windows kernel);
           Dim
             { d = s.d * stride; basis = stride_input_basis ~stride s; proj_id = None; site = None }
       | res -> res)
@@ -2562,31 +2621,6 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
   | Total_elems { numerator; divided_by; _ }, Exact dims
   | Exact dims, Total_elems { numerator; divided_by; _ } ->
       conjoin_total_exact ~origin ~late ~numerator ~divided_by dims
-
-let rec solved_extent_of_dim ?(check_valid_window = false) = function
-  | Dim { d; _ } -> Some d
-  | Sym s -> Some (sym_dim_extent_exn s)
-  | Var _ -> None
-  | Concat dims ->
-      Option.map
-        (Option.all (List.map dims ~f:(solved_extent_of_dim ~check_valid_window)))
-        ~f:(List.sum (module Int) ~f:Fn.id)
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-      Option.map (solved_extent_of_dim ~check_valid_window over) ~f:(fun d -> stride * d)
-  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } as window ->
-      Option.map2 (solved_extent_of_dim ~check_valid_window over)
-        (solved_extent_of_dim ~check_valid_window kernel) ~f:(fun out_d kernel_size ->
-          if check_valid_window then
-            let span =
-              valid_window_span ~window ~stride ~dilation ~kernel ~kernel_size
-                ~output_extent:(fun () -> Some out_d)
-                ()
-            in
-            (stride * (out_d - 1)) + span
-          else valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
-  | Window_pair_offset { stride; over; span } ->
-      Option.map (solved_extent_of_dim ~check_valid_window over) ~f:(fun out_d ->
-          (stride * (out_d - 1)) + span)
 
 let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
     (constr : dim_constraint) env : constraint_ list * dim_constraint =
@@ -3781,31 +3815,6 @@ let is_resolve_at_use_dim v =
   refuse_retired_read ~table:"resolve_at_use_dim" v.Dim_var.id;
   Set.mem (Session.get resolve_at_use_dim) v
 
-let rec validate_valid_windows ?trace ?input_extent dim =
-  match dim with
-  | Dim _ | Sym _ | Var _ -> ()
-  | Concat dims -> List.iter dims ~f:(validate_valid_windows ?trace)
-  | Window_pair_offset { over; _ } -> validate_valid_windows ?trace over
-  | Affine { stride = _; over; conv = None; stride_offset = _ } ->
-      validate_valid_windows ?trace over
-  | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset = _ } as
-    window -> (
-      validate_valid_windows ?trace over;
-      validate_valid_windows ?trace kernel;
-      if not use_padding then
-        match solved_extent_of_dim ~check_valid_window:true kernel with
-        | Some kernel_size ->
-            ignore
-              (valid_window_span ?trace ?input_extent ~window ~stride ~dilation ~kernel ~kernel_size
-                 ~output_extent:(fun () -> solved_extent_of_dim ~check_valid_window:true over)
-                 ()
-                : int)
-        | None -> ())
-
-let validate_valid_windows_in_row ?trace (r : row) =
-  List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
-  List.iter r.dims ~f:(validate_valid_windows ?trace)
-
 (* Two strided windows over one input extent, both in the valid form [input = stride * (output - 1)
    + span]. A valid window's span is its effective kernel span; a padded window or a plain affine of
    stride [s] reads [input = s * output], so its span is [s], not 1 (gh-ocannl-1823). With [s1 = k *
@@ -4453,67 +4462,23 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
             ~solve:solve_kernel
             (window_kernel_bases ~stride ~dilation ~size:k ~input:i ~extent:s)
       | None -> raise @@ mismatch "solved dimensions for axis: cannot infer kernel dimension")
-  | ( Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ },
-      Affine { stride = s2; over = o2; conv = None | Some { use_padding = true; _ }; _ } ) ->
-      (* A padded window or a plain affine reads [input = s * o = s * (o - 1) + s]: its span is its
-         stride. *)
-      window_pair ~s1 ~span1:s1 ~o1 ~s2 ~span2:s2 ~o2 ()
-  | ( Affine
-        {
-          stride = s1;
-          over = o1;
-          conv = Some { dilation = d1; kernel = Dim k1; use_padding = false };
-          _;
-        },
-      Affine
-        {
-          stride = s2;
-          over = o2;
-          conv = Some { dilation = d2; kernel = Dim k2; use_padding = false };
-          _;
-        } ) ->
-      (* Both sides use: input = stride * (output - 1) + span *)
-      let span1 = effective_kernel_span ~dilation:d1 ~kernel_size:k1.d
-      and span2 = effective_kernel_span ~dilation:d2 ~kernel_size:k2.d in
-      window_pair ~kernels:[ k1; k2 ] ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
-  | ( Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ },
-      Affine
-        {
-          stride = s2;
-          over = o2;
-          conv = Some { dilation = d2; kernel = Dim k2; use_padding = false };
-          _;
-        } )
-  | ( Affine
-        {
-          stride = s2;
-          over = o2;
-          conv = Some { dilation = d2; kernel = Dim k2; use_padding = false };
-          _;
-        },
-      Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ } ) ->
-      (* A padded window or a plain affine reads [input = s1 * o1 = s1 * (o1 - 1) + s1]: its span is
-         its stride (gh-ocannl-1823). *)
-      let span2 = effective_kernel_span ~dilation:d2 ~kernel_size:k2.d in
-      window_pair ~kernels:[ k2 ] ~s1 ~span1:s1 ~o1 ~s2 ~span2 ~o2 ()
-  | Window_pair_offset { stride = s1; over = o1; span = span1 }, other
-    when Option.is_some (pair_window other) ->
-      let s2, span2, o2 = Option.value_exn (pair_window other) in
-      let kernels =
-        match other with
+  | d1, d2 when Option.is_some (pair_window d1) && Option.is_some (pair_window d2) ->
+      (* Shared window-pair reduction (gh-ocannl-1823, gh-ocannl-2038, gh-ocannl-2950): a padded
+         window or plain affine spans its stride and goes first against a valid window or
+         {!Window_pair_offset}; otherwise preserve operand order so nested reductions keep
+         origin/master's closing dependency. *)
+      let is_padded = function
+        | Affine { conv = None | Some { use_padding = true; _ }; _ } -> true
+        | _ -> false
+      in
+      let kernel_of = function
         | Affine { conv = Some { kernel = Dim k; use_padding = false; _ }; _ } -> [ k ]
         | _ -> []
       in
-      window_pair ~kernels ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
-  | other, Window_pair_offset { stride = s1; over = o1; span = span1 }
-    when Option.is_some (pair_window other) ->
-      let s2, span2, o2 = Option.value_exn (pair_window other) in
-      let kernels =
-        match other with
-        | Affine { conv = Some { kernel = Dim k; use_padding = false; _ }; _ } -> [ k ]
-        | _ -> []
-      in
-      window_pair ~kernels ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
+      let d1, d2 = if is_padded d2 && not (is_padded d1) then (d2, d1) else (d1, d2) in
+      let s1, span1, o1 = Option.value_exn (pair_window d1)
+      and s2, span2, o2 = Option.value_exn (pair_window d2) in
+      window_pair ~kernels:(kernel_of d1 @ kernel_of d2) ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
   (* A kernel can be a concatenation residual or a window itself. Rigid symbolic kernels have no
      variables to solve and still take the ordinary mismatch check. Keep the guarded arms separate:
      either side may be a window, and a failed or-pattern guard would skip the other side. *)
@@ -8978,13 +8943,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               (Substituted_row.subst_group env rows)
               constr
           in
-          let subst_rows_list =
-            match substituted_rows with
-            | Substituted_row.Subst_one r -> [ (r :> row) ]
-            | Subst_two (r1, r2) -> [ (r1 :> row); (r2 :> row) ]
-            | Subst_three (r1, r2, r3) -> [ (r1 :> row); (r2 :> row); (r3 :> row) ]
-          in
-          List.iter subst_rows_list ~f:validate_valid_windows_in_row;
+          List.iter (Substituted_row.group_to_list substituted_rows) ~f:(fun r ->
+              validate_valid_windows_in_row (r :> row));
           (match constr with Exact dims -> List.iter dims ~f:validate_valid_windows | _ -> ());
           Env_result.to_pair
             (if is_stage3_up stage then

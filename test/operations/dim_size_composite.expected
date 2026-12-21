@@ -178,8 +178,14 @@ closed Row_ineq [4<+0] ⊑ [] refuses before closed-row alignment drops axis: tr
 closed Row_ineq [] ⊑ [4<+0] refuses before closed-row alignment drops axis: true
 late substitution into Solved_row [i<+k] with open i (Row_eq first then k=-1) refuses: true
 late substitution into Solved_row [i<+k] with open i (k=-1 first then Row_eq) refuses: true
-late substitution into Solved_dim i<+k with open i (Dim_eq first then k=-1) refuses: true
-late substitution into Solved_dim i<+k with open i (k=-1 first then Dim_eq) refuses: true
+Dim_eq x = (i<+k)^1 stores Concat in env.dim_env with no pending equation: true
+late substitution into Solved_dim (i<+k)^1 with open i (Dim_eq first then k=-1) refuses: true
+late substitution into Solved_dim (i<+k)^1 with open i (k=-1 first then Dim_eq) refuses: true
+padded stride-1 fold validates nested valid window i<+k after k=-1 in subst_dim: true
+padded stride-1 fold validates nested valid window i<+k in stored Solved_row: true
+padded stride-2 fold validates nested valid window i<+k after k=-1 in subst_dim: true
+padded stride-2 fold validates nested valid window i<+k in stored Solved_row: true
+padded window own zero-kernel exemption preserved (padded stride-1 4<+0 = 4): true
 identity check does not erase k=-3 with overflowing dilation (1 lsl (num_bits - 2)): true
 s_dim_one identity check does not erase substituted k=-3 with overflowing dilation: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, x then y): x=1_bcast_if_1, y=2_default: true
@@ -190,6 +196,10 @@ use-site transfer across pair (2*x = 2*(y-1)+6) with 4⊑x, Terminal_dim y: x=4_
 use-site transfer across pair (2*(y-1)+6 = 2*x) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w1 = w2): x=1_bcast_if_1, y=4_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w2 = w1): x=1_bcast_if_1, y=4_default: true
+nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w1 = w2): x=2_default, y=1_bcast_if_1: true
+nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w2 = w1): x=2_default, y=1_bcast_if_1: true
+nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (w1 = w2): x=3_default, y=1_bcast_if_1: true
+nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (w2 = w1): x=3_default, y=1_bcast_if_1: true
 nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w1 = w2): terminates cleanly with x=1_bcast_if_1, y=4_default: true
 nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w2 = w1): terminates cleanly with x=1_bcast_if_1, y=4_default: true
 named parameter provenance across pair (2*x = 2*(y-1)+6) names pair_param in refusal: true

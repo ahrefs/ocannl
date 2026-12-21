@@ -1228,20 +1228,87 @@ let () =
               let first, second = if row_first then (c_row, c_k) else (c_k, c_row) in
               let pending, env = run_stage1 [ first ] in
               ignore (run_stage1 ~env (pending @ [ second ]) : _ * _)));
-      List.iter
-        [ ("Dim_eq first then k=-1", true); ("k=-1 first then Dim_eq", false) ]
-        ~f:(fun (ord, dim_first) ->
+      (* Stored-dimension late substitution (Boundary 2): bind x to Concat [i<+k; 1], verify no
+         pending equation remains and env stores the Concat, then solve k = -1 with i still open. *)
+      let check_stored_dim_late_sub ~dim_first =
+        let ord = if dim_first then "Dim_eq first then k=-1" else "k=-1 first then Dim_eq" in
+        let x = Row.get_var ~name:"x" ()
+        and i = Row.get_var ~name:"i" ()
+        and k = Row.get_var ~name:"k" () in
+        let composite = Row.Concat [ valid_window ~kernel:(Row.Var k) (Row.Var i); plain 1 ] in
+        let c_dim = eq (Row.Var x) composite and c_k = eq (Row.Var k) (plain (-1)) in
+        if dim_first then (
+          let pending, env = run_stage1 [ c_dim ] in
+          let stored_concat =
+            match Row.get_dim_from_env env x with Some (Row.Concat _) -> true | _ -> false
+          in
+          p "Dim_eq x = (i<+k)^1 stores Concat in env.dim_env with no pending equation"
+            (no_pending pending && stored_concat);
           check_refused_msg
-            (Printf.sprintf "late substitution into Solved_dim i<+k with open i (%s) refuses" ord)
-            ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+            (Printf.sprintf "late substitution into Solved_dim (i<+k)^1 with open i (%s) refuses"
+               ord) ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              ignore (run_stage1 ~env [ c_k ] : _ * _)))
+        else
+          check_refused_msg
+            (Printf.sprintf "late substitution into Solved_dim (i<+k)^1 with open i (%s) refuses"
+               ord) ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              let pending, env = run_stage1 [ c_k ] in
+              ignore (run_stage1 ~env (pending @ [ c_dim ]) : _ * _))
+      in
+      check_stored_dim_late_sub ~dim_first:true;
+      check_stored_dim_late_sub ~dim_first:false;
+
+      (* Nested valid window inside a padded window's kernel subtree: s_dim_one validates the kernel
+         subtree before padded identity (stride 1) or solved padded (stride 2) folding discards it,
+         both through subst_dim and stored Solved_row rewriting, while preserving padded windows'
+         own zero-kernel exemption. *)
+      let padded_window ~stride ~kernel over =
+        Row.Affine
+          {
+            stride;
+            over;
+            conv = Some { dilation = 1; kernel; use_padding = true };
+            stride_offset = 0;
+          }
+      in
+      List.iter [ 1; 2 ] ~f:(fun stride ->
+          check_refused_msg
+            (Printf.sprintf
+               "padded stride-%d fold validates nested valid window i<+k after k=-1 in subst_dim"
+               stride) ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
               let x = Row.get_var ~name:"x" ()
               and i = Row.get_var ~name:"i" ()
               and k = Row.get_var ~name:"k" () in
-              let c_dim = eq (Row.Var x) (valid_window ~kernel:(Row.Var k) (Row.Var i))
-              and c_k = eq (Row.Var k) (plain (-1)) in
-              let first, second = if dim_first then (c_dim, c_k) else (c_k, c_dim) in
-              let pending, env = run_stage1 [ first ] in
-              ignore (run_stage1 ~env (pending @ [ second ]) : _ * _)));
+              let pending, env = run_stage1 [ eq (Row.Var k) (plain (-1)) ] in
+              let nested =
+                padded_window ~stride
+                  ~kernel:(valid_window ~kernel:(Row.Var k) (Row.Var i))
+                  (plain 4)
+              in
+              ignore (run_stage1 ~env (pending @ [ eq (Row.Var x) nested ]) : _ * _));
+          check_refused_msg
+            (Printf.sprintf
+               "padded stride-%d fold validates nested valid window i<+k in stored Solved_row"
+               stride) ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              let r = Row.get_row_var ()
+              and i = Row.get_var ~name:"i" ()
+              and k = Row.get_var ~name:"k" () in
+              let nested =
+                padded_window ~stride
+                  ~kernel:(valid_window ~kernel:(Row.Var k) (Row.Var i))
+                  (plain 4)
+              in
+              let pending, env =
+                run_stage1
+                  [ Row.Row_eq { r1 = mk_var_row r; r2 = mk_closed_row [ nested ]; origin } ]
+              in
+              ignore (run_stage1 ~env (pending @ [ eq (Row.Var k) (plain (-1)) ]) : _ * _)));
+      let x = Row.get_var ~name:"x" () in
+      let pending, env =
+        run_stage1 [ eq (Row.Var x) (padded_window ~stride:1 ~kernel:(plain 0) (plain 4)) ]
+      in
+      p "padded window own zero-kernel exemption preserved (padded stride-1 4<+0 = 4)"
+        (no_pending pending && has_dim env x "4_default");
 
       (* Identity detection checks k.d = 1 directly rather than effective_kernel_span = 1, so a
          negative kernel whose (k - 1) * dilation wraps to 0 cannot be erased as an identity — both
@@ -1361,27 +1428,70 @@ let () =
               shape_row_of_dims [ Row.Var x; Row.Var y ];
             ]
             (fun env -> has_dim env x "1_bcast_if_1" && has_dim env y "4_default"));
-      (* Bounded termination control (no settling livelock): 4*(3*x-1)+2 = 2*(y-1)+4 with
-         Terminal_dim (true, Var y, origin) and Shape_row [x; y] terminates cleanly in both equation
-         orders, matching origin/master. *)
+      (* Nested window-pair orientation preservation (gh-ocannl-2950): when an outer reduction
+         produces a Window_pair_offset against a nested plain stride or valid window of equal
+         stride, keep origin/master's plain/padded-first and valid/valid operand ordering so the
+         same variable closes first in both outer equation orders. *)
       List.iter
         [ ("w1 = w2", false); ("w2 = w1", true) ]
         ~f:(fun (eq_ord, rev_eq) ->
           let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
-          let w1 = valid_window ~stride:4 ~kernel:(plain 2) (stride_dim 3 (Row.Var x))
-          and w2 = valid_window ~stride:2 ~kernel:(plain 4) (Row.Var y) in
+          let w1 = valid_window ~stride:4 ~kernel:(plain 2) (Row.Var x)
+          and w2 = valid_window ~stride:2 ~kernel:(plain 4) (stride_dim 2 (Row.Var y)) in
           let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
           check_pair_solved
             (Printf.sprintf
-               "nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (%s): terminates \
-                cleanly with x=1_bcast_if_1, y=4_default"
+               "nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (%s): x=2_default, \
+                y=1_bcast_if_1"
                eq_ord)
-            [
-              pair_c;
-              Row.Terminal_dim (true, Row.Var y, origin);
-              shape_row_of_dims [ Row.Var x; Row.Var y ];
-            ]
-            (fun env -> has_dim env x "1_bcast_if_1" && has_dim env y "4_default"));
+            [ pair_c; shape_row_of_dims [ Row.Var x; Row.Var y ] ]
+            (fun env -> has_dim env x "2_default" && has_dim env y "1_bcast_if_1"));
+      List.iter
+        [ ("w1 = w2", false); ("w2 = w1", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+          let w1 = valid_window ~stride:4 ~kernel:(plain 2) (Row.Var x)
+          and w2 =
+            valid_window ~stride:2 ~kernel:(plain 4)
+              (valid_window ~stride:2 ~kernel:(plain 4) (Row.Var y))
+          in
+          let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+          check_pair_solved
+            (Printf.sprintf
+               "nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (%s): x=3_default, \
+                y=1_bcast_if_1"
+               eq_ord)
+            [ pair_c; shape_row_of_dims [ Row.Var x; Row.Var y ] ]
+            (fun env -> has_dim env x "3_default" && has_dim env y "1_bcast_if_1"));
+      (* Bounded termination control (no settling livelock): 4*(3*x-1)+2 = 2*(y-1)+4 with
+         Terminal_dim (true, Var y, origin) and Shape_row [x; y] terminates cleanly under
+         Bounded_run in both equation orders, matching origin/master. *)
+      List.iter
+        [ ("w1 = w2", false); ("w2 = w1", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          let label =
+            Printf.sprintf
+              "nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (%s): terminates \
+               cleanly with x=1_bcast_if_1, y=4_default"
+              eq_ord
+          in
+          let ok =
+            Bounded_run.run label (fun () ->
+                let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+                let w1 = valid_window ~stride:4 ~kernel:(plain 2) (stride_dim 3 (Row.Var x))
+                and w2 = valid_window ~stride:2 ~kernel:(plain 4) (Row.Var y) in
+                let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+                let pending, env =
+                  run_stages
+                    [
+                      pair_c;
+                      Row.Terminal_dim (true, Row.Var y, origin);
+                      shape_row_of_dims [ Row.Var x; Row.Var y ];
+                    ]
+                in
+                no_pending pending && has_dim env x "1_bcast_if_1" && has_dim env y "4_default")
+          in
+          p label ok);
       (* Named-parameter provenance transfer via record_dim_solution: 2*x = 2*(y-1)+6 with named
          Terminal_dim (true, Var y) and unnamed Terminal_dim (true, Var x) preserves the uncapped
          parameter name in the unresolved-parameter refusal in both equation orders. *)
