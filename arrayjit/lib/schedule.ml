@@ -10724,12 +10724,15 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
               readmits expanded seg)
         in
         if admits then
-          let* expanded = expand () in
+          (* Preserve the pre-Result right-to-left [::] minting order: evaluate the tail's accepted
+             folds before committing this fold's [expand ()] so freshly minted [Expand_zero] symbol
+             IDs stay identical to the base (gh-ocannl-1463). *)
+          let* tail = fold_pass rest in
+          let+ expanded = expand () in
           let merged =
             List.fold seg.g_units ~init:(seg_of_unit expanded) ~f:(fun acc u ->
                 merge_segs ~kind:`Normal acc (seg_of_unit u))
           in
-          let+ tail = fold_pass rest in
           merged :: tail
         else
           let+ tail = fold_pass (seg :: rest) in

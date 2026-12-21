@@ -406,39 +406,96 @@ let () =
   let in_any names frames =
     List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
   in
+  let rollback_frames =
+    [ "Ir__Schedule.drain_promotions"; "Ir__Tnode.Placements.unsafe_restore" ]
+  in
   let cur = ref (copy ()) in
   let before_sweep = ref (snapshot !cur) in
+  let rollback_points = ref 0 in
   let rollback_sweep =
-    Interrupt_sweep.run
-      ~within:
-        (in_any
-           [
-             "Ir__Schedule.drain_promotions";
-             "Ir__Schedule.with_fission_state";
-             "Ir__Tnode.Placements.unsafe_restore";
-           ])
-      ~after:(fun ~fired_at:_ ->
+    Interrupt_sweep.run ~within:(in_any rollback_frames)
+      ~after:(fun ~fired_at ->
+        if in_any rollback_frames fired_at then Int.incr rollback_points;
         Ll_test.known_local !cur mid && Ll_test.known_local !cur mid2
         && same_placements !before_sweep !cur)
       (fun () ->
         let opt = copy () in
         cur := opt;
         before_sweep := snapshot opt;
-        ignore
-          (Sched.fission_replay ~promote_locals:true ~plan:three_normal
-             ~schedule:(fun i _ ->
-               if i = 1 then
-                 Error
-                   (Outcome.Illegal_schedule
-                      { check = "test.cb_interrupt"; detail = "refused before interrupt sweep" })
-               else Ok (Some []))
-             ~preset:(fun _ -> Ok [])
-             ~zero_sched:(fun _ -> [])
-             ~static_indices:[] opt
-            : (Sched.segmentation * Sched.fission_segment list, Sched.refusal) Result.t))
+        Sched.fission_replay ~promote_locals:true ~plan:three_normal
+          ~schedule:(fun i _ ->
+            if i = 1 then
+              Error
+                (Outcome.Illegal_schedule
+                   { check = "test.cb_interrupt"; detail = "refused before interrupt sweep" })
+            else Ok (Some []))
+          ~preset:(fun _ -> Ok [])
+          ~zero_sched:(fun _ -> [])
+          ~static_indices:[] opt)
   in
   Interrupt_sweep.report "interrupt during Error-path rollback" rollback_sweep;
   p "interrupt during Error-path rollback escapes cleanly and restores exact placement table"
     (Interrupt_sweep.escapes rollback_sweep
+    && !rollback_points > 0
     && rollback_sweep.Interrupt_sweep.unclean = 0
-    && Result.is_ok rollback_sweep.Interrupt_sweep.uninterrupted)
+    &&
+    match rollback_sweep.Interrupt_sweep.uninterrupted with
+    | Ok
+        (Error
+           (Outcome.Illegal_schedule
+              { check = "test.cb_interrupt"; detail = "refused before interrupt sweep" })) ->
+        true
+    | _ -> false);
+
+  (* --- 9. Zero-fold symbol minting order (gh-ocannl-1463 review checkpoint #1) --- *)
+  (* Two independently foldable zero+reduction pairs separated by a cross-workgroup dependency
+     (reduction 2 reads [z1] over its reduction axis). Right-to-left [fold_pass] commits the later
+     fold's [Expand_zero] before the earlier fold's, so segment 1's expanded-zero loop receives a
+     smaller symbol ID than segment 0's. *)
+  let mk_2d = Ll_test.node_factory ~first_id:9500 ~dims:[| 4; 4 |] () in
+  let mk_1d = Ll_test.node_factory ~first_id:9510 ~dims:[| 4 |] () in
+  let x = mk_2d "zf_x" and z1 = mk_1d "zf_z1" and z2 = mk_1d "zf_z2" in
+  let a = Ll_test.sym () and b = Ll_test.sym () and c = Ll_test.sym () and d = Ll_test.sym () in
+  let red1 =
+    Ll_test.loop_n a 4
+      (Ll_test.loop_n b 4
+         (Ll_test.set z1
+            [| Ll_test.iter a |]
+            (Ll_test.add
+               (Ll_test.get z1 [| Ll_test.iter a |])
+               (Ll_test.get x [| Ll_test.iter a; Ll_test.iter b |]))))
+  in
+  let red2 =
+    Ll_test.loop_n c 4
+      (Ll_test.loop_n d 4
+         (Ll_test.set z2
+            [| Ll_test.iter c |]
+            (Ll_test.add
+               (Ll_test.get z2 [| Ll_test.iter c |])
+               (Ll_test.get z1 [| Ll_test.iter d |]))))
+  in
+  let two_fold_opt =
+    Ll_test.optimize ~materialized:[ x; z1; z2 ] ~dump:false ~name:"two_fold_order"
+      (Ll_test.seq (Ll_test.zero z1) (Ll_test.seq red1 (Ll_test.seq (Ll_test.zero z2) red2)))
+  in
+  let limits = Ir.Backend_intf.no_hardware_limits in
+  let first_loop_sym (o : LL.optimized) =
+    match List.hd (LL.flat_lines [ o.LL.llc ]) with
+    | Some (LL.For_loop { index; _ }) -> Some index
+    | _ -> None
+  in
+  let two_fold_order_ok =
+    match
+      Sched.fission_segmented ~fold_zeros:true
+        ~preset:(fun o -> Ok (Sched.default_gpu ~min_parallel:1 ~limits o))
+        ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
+        ~static_indices:[] two_fold_opt
+    with
+    | Ok ([ (`Normal, 2); (`Normal, 2) ], [ (`Normal, pre0, _, _); (`Normal, pre1, _, _) ]) -> (
+        match (first_loop_sym pre0, first_loop_sym pre1) with
+        | Some sym0, Some sym1 -> Ir.Indexing.Symbol.compare sym1 sym0 < 0
+        | _ -> false)
+    | _ -> false
+  in
+  p "zero-fold pass preserves right-to-left Expand_zero symbol minting order across two folds"
+    two_fold_order_ok

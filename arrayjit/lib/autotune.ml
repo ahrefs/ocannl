@@ -8276,20 +8276,26 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
              was enumerated under both, and carries them as data. The preset flavors keep the
              untuned pipeline's coarse cuts and separate zero, with the default pipeline's
              placements (statement-crossing [Local]s promoted on GPU). *)
+          let run_seeded ~fallback ~admit_narrow segments =
+            let+ ((_, tuples) as segmented), applied =
+              seeded_replay_fission ~fallback ~scatter_packets ~limits ~accum_prec ~admit_narrow
+                ~static_indices segments opt
+            in
+            if applied then
+              ignore
+                (validate_segments_for_model ~limits
+                   (List.map tuples ~f:(fun (_, _, _, post) -> post))
+                  : LL.optimized list);
+            (segmented, applied)
+          in
           let* segmentation, tuples =
             match flavor with
             | F_seeded plan ->
                 (* The untuned compile's own replay, so the candidate is the step it ships, its
                    fallback to the default segments included. *)
-                let+ ((_, tuples) as segmented), applied =
-                  seeded_replay_fission ~scatter_packets ~limits ~accum_prec
-                    ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt
+                let+ segmented, applied =
+                  run_seeded ~fallback:true ~admit_narrow:plan.sp_admit_narrow plan.sp_segments
                 in
-                if applied then
-                  ignore
-                    (validate_segments_for_model ~limits
-                       (List.map tuples ~f:(fun (_, _, _, post) -> post))
-                      : LL.optimized list);
                 if Option.is_some plan.sp_segments && not applied then
                   logf "%s: the plan's segments did not apply; compiled the default segments"
                     candidate;
@@ -8297,28 +8303,16 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             | F_swap { plan; entries; staff } ->
                 (* gh-ocannl-1664: the same replay of the swapped plan, without its fallback: a swap
                    that does not apply is this single's decline. *)
-                let+ ((_, tuples) as segmented), applied =
-                  seeded_replay_fission ~fallback:false ~scatter_packets ~limits ~accum_prec
-                    ~admit_narrow:plan.sp_admit_narrow ~static_indices
-                    (seeded_swap plan (entries @ staff)).sp_segments opt
+                let+ segmented, _ =
+                  run_seeded ~fallback:false ~admit_narrow:plan.sp_admit_narrow
+                    (seeded_swap plan (entries @ staff)).sp_segments
                 in
-                if applied then
-                  ignore
-                    (validate_segments_for_model ~limits
-                       (List.map tuples ~f:(fun (_, _, _, post) -> post))
-                      : LL.optimized list);
                 segmented
             | F_resplit { plan; _ } ->
                 (* gh-ocannl-1697: the re-derived plan's replay, likewise without the fallback. *)
-                let+ ((_, tuples) as segmented), applied =
-                  seeded_replay_fission ~fallback:false ~scatter_packets ~limits ~accum_prec
-                    ~admit_narrow:plan.sp_admit_narrow ~static_indices plan.sp_segments opt
+                let+ segmented, _ =
+                  run_seeded ~fallback:false ~admit_narrow:plan.sp_admit_narrow plan.sp_segments
                 in
-                if applied then
-                  ignore
-                    (validate_segments_for_model ~limits
-                       (List.map tuples ~f:(fun (_, _, _, post) -> post))
-                      : LL.optimized list);
                 segmented
             | F_preset { block_size; privatize; config_thresholds } ->
                 let preset seg =
