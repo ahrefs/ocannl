@@ -59,10 +59,12 @@ and dim =
       (** An affine transformation of a dimension. When [conv] is [None], this is a simple strided
           dimension. When [conv] is [Some], this includes convolution parameters. Invariants:
           [stride > 0], [dilation > 0] (when present), [0 <= stride_offset],
-          [stride_offset < stride] on an axis without a window, and [stride_offset = 0] on an
-          unpadded window; a padded window takes any offset, a tap moved past its margins reading
-          the padding value. [Shape] refuses an einsum spec that breaks them (gh-ocannl-1618,
-          gh-ocannl-1657). *)
+          [stride_offset < stride] on an axis without a window, [stride_offset = 0] on an unpadded
+          window, and [kernel >= 1] on an unpadded valid window ([use_padding = false], enforced by
+          one solver rule in both forward evaluation and kernel inversion as well as at projection
+          derivation, gh-ocannl-2914, gh-ocannl-2950); a padded window takes any offset, a tap moved
+          past its margins reading the padding value. [Shape] refuses an einsum spec that breaks the
+          syntax invariants (gh-ocannl-1618, gh-ocannl-1657). *)
   | Concat of dim list  (** Concatenation of multiple dimensions into a single axis. *)
 
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
@@ -298,13 +300,14 @@ type eager_choice = Eager_top | Eager_closed_row [@@deriving compare, equal, sex
 (** The basis a {!constraint_.Dim_size} claim takes when an ordinary equation has not solved its
     dimension first: for a setter's number, a use-site GLB's basis of its size on a [Var], else
     [default] -- including on a composite [Concat] or valid-window [Affine] target still open at
-    Stage 2, so an arithmetically compatible held size that falls back to [default] on a named
-    [Concat] or valid-window [Affine] (either directly on the composite target, or on a deferred
-    open-kernel valid-window capture variable with no matching use-site GLB) is refused for
-    conflicting bases unless the open component is sized first (gh-ocannl-2847); for a total's unit
-    quotient, a size fact only, the claim-free broadcast top [1_(bcast_if_1)] it has always
-    produced, which every size-1 bound admits (gh-ocannl-2677). [Fallback_broadcast_top]'s site is
-    trace provenance. *)
+    Stage 2, so an arithmetically compatible held size (with a valid-window kernel of at least 1;
+    non-positive valid-window kernels are refused first by the solver rule, gh-ocannl-2950) that
+    falls back to [default] on a named [Concat] or valid-window [Affine] (either directly on the
+    composite target, or on a deferred open-kernel valid-window capture variable with no matching
+    use-site GLB) is refused for conflicting bases unless the open component is sized first
+    (gh-ocannl-2847); for a total's unit quotient, a size fact only, the claim-free broadcast top
+    [1_(bcast_if_1)] it has always produced, which every size-1 bound admits (gh-ocannl-2677).
+    [Fallback_broadcast_top]'s site is trace provenance. *)
 type size_fallback =
   | Fallback_default
   | Fallback_broadcast_top of { site : site_tag; deduction : int; eager : eager_choice }

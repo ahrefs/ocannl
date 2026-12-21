@@ -1,9 +1,13 @@
-(* gh-ocannl-2914: valid-window kernel size check at projection derivation.
+(* gh-ocannl-2914, gh-ocannl-2950: valid-window kernel size check in [Row]'s solver and at
+   projection derivation.
 
-   Where solved windows become projections ([Row.get_proj_equations]'s [to_proj] and
-   [Row.dim_to_proj]), every dimension is already solved, so checking [kernel_size >= 1] for valid
-   ([use_padding = false]) convolution windows refuses size-0 and negative kernels uniformly across
-   all axis and constraint orders, naming the window, kernel axis, and both extents.
+   One shared rule ([check_valid_window_kernel_size]) enforces [kernel_size >= 1] for valid
+   ([use_padding = false]) convolution windows across forward evaluation ([s_dim_one], [unify_dim]'s
+   solved/pair/open-window arms, [solve_row_ineq]'s [join_dim]) and kernel inversion
+   ([kernel_size_of_span]), refusing size-0 and negative kernels during shape inference uniformly
+   across axis orders and bases before projection derivation. Projection derivation ([to_proj] in
+   [Row.get_proj_equations] and [dim_to_proj] in [Row.get_dim_index]) retains the same check as a
+   backstop for direct projection API calls.
 
    Every executed positive case uses a discriminating producer varying with every symbol (plus the
    issue's all-ones control on [[5; 7]]) and explicit [Context.cpu ()]. *)
@@ -81,6 +85,11 @@ let run_exec build =
   try Ok (values (build ()))
   with Row.Shape_error (msg, trace) -> Error (Shape.error_to_string_hum msg trace)
 
+let run_shape_only build =
+  Tensor.unsafe_reinitialize ();
+  try Ok (dims (build ()))
+  with Row.Shape_error (msg, trace) -> Error (Shape.error_to_string_hum msg trace)
+
 let has_all msg needles =
   (not (List.is_empty needles))
   && List.for_all needles ~f:(fun sub -> String.is_substring msg ~substring:sub)
@@ -152,7 +161,7 @@ let () =
           claim_refused
             ~needles:
               [
-                "valid window conv(i+k)";
+                "valid window conv(5+k)";
                 "kernel size at least 1, got 0";
                 "kernel axis k";
                 "output extent 5";
@@ -167,7 +176,7 @@ let () =
           claim_refused
             ~needles:
               [
-                "valid window conv(i+k)";
+                "valid window conv(5+k)";
                 "kernel size at least 1, got 0";
                 "kernel axis k";
                 "output extent 5";
@@ -182,7 +191,7 @@ let () =
           claim_refused ~forbid:"unknown projection"
             ~needles:
               [
-                "valid window conv(i+k)";
+                "valid window conv(5+k)";
                 "kernel size at least 1, got -1";
                 "kernel axis k";
                 "output extent 5";
@@ -230,7 +239,7 @@ let () =
           claim_refused
             ~needles:
               [
-                "valid window conv(i+2*k)";
+                "valid window conv(5+2*k)";
                 "kernel size at least 1, got 0";
                 "kernel axis k";
                 "output extent 5";
@@ -245,7 +254,7 @@ let () =
           claim_refused ~forbid:"unknown projection"
             ~needles:
               [
-                "valid window conv(i+2*k)";
+                "valid window conv(5+2*k)";
                 "kernel size at least 1, got -1";
                 "kernel axis k";
                 "output extent 5";
@@ -296,7 +305,7 @@ let () =
           claim_refused
             ~needles:
               [
-                "valid window conv(2*i+k)";
+                "valid window conv(2*4+k)";
                 "kernel size at least 1, got 0";
                 "kernel axis k";
                 "output extent 4";
@@ -311,46 +320,52 @@ let () =
 (* --- 3. Literal zero-extent kernel axes in both orders + positive 3-axis controls --- *)
 let () =
   Verdict.case "literal zero-extent kernel axes refused uniformly across axis orders" (fun () ->
-      (* The four permutations from lukstafi/ocannl-staging#2772 plus k-first and window-first. *)
+      (* The four permutations from lukstafi/ocannl-staging#2772 plus k-first and window-first.
+         Inverse-order permutations refuse with the still-open kernel variable [k]; forward-order
+         permutations substitute [k := 0] first and refuse with [0]. *)
       List.iter
         [
-          ("i, i<+k, k => i on [4;3;0]", "i, i<+k, k => i", [ 4; 3; 0 ], "conv(i+k)", 3, []);
-          ("i, k, i<+k => i on [4;0;3]", "i, k, i<+k => i", [ 4; 0; 3 ], "conv(i+k)", 3, []);
-          ("k, i, i<+k => i on [0;4;3]", "k, i, i<+k => i", [ 0; 4; 3 ], "conv(i+k)", 3, []);
-          ("i<+k, i, k => i on [3;4;0]", "i<+k, i, k => i", [ 3; 4; 0 ], "conv(i+k)", 3, []);
-          ("i<+k, k, i => i on [3;0;4]", "i<+k, k, i => i", [ 3; 0; 4 ], "conv(i+k)", 3, []);
+          ("i, i<+k, k => i on [4;3;0]", "i, i<+k, k => i", [ 4; 3; 0 ], "conv(4+k)", "k", 3, []);
+          ("i, k, i<+k => i on [4;0;3]", "i, k, i<+k => i", [ 4; 0; 3 ], "conv(4+0)", "0", 3, []);
+          ("k, i, i<+k => i on [0;4;3]", "k, i, i<+k => i", [ 0; 4; 3 ], "conv(4+0)", "0", 3, []);
+          ("i<+k, i, k => i on [3;4;0]", "i<+k, i, k => i", [ 3; 4; 0 ], "conv(4+0)", "0", 3, []);
+          ("i<+k, k, i => i on [3;0;4]", "i<+k, k, i => i", [ 3; 0; 4 ], "conv(4+0)", "0", 3, []);
           ( "i, i<+2*k, k => i on [4;2;0]",
             "i, i<+2*k, k => i",
             [ 4; 2; 0 ],
-            "conv(i+2*k)",
+            "conv(4+2*k)",
+            "k",
             2,
             [ "dilation 2" ] );
           ( "i, k, i<+2*k => i on [4;0;2]",
             "i, k, i<+2*k => i",
             [ 4; 0; 2 ],
-            "conv(i+2*k)",
+            "conv(4+2*0)",
+            "0",
             2,
             [ "dilation 2" ] );
           ( "k, i, i<+2*k => i on [0;4;2]",
             "k, i, i<+2*k => i",
             [ 0; 4; 2 ],
-            "conv(i+2*k)",
+            "conv(4+2*0)",
+            "0",
             2,
             [ "dilation 2" ] );
           ( "i<+2*k, i, k => i on [2;4;0]",
             "i<+2*k, i, k => i",
             [ 2; 4; 0 ],
-            "conv(i+2*k)",
+            "conv(4+2*0)",
+            "0",
             2,
             [ "dilation 2" ] );
         ]
-        ~f:(fun (label, spec, output_dims, win_str, in_d, extra_needles) ->
+        ~f:(fun (label, spec, output_dims, win_str, axis_str, in_d, extra_needles) ->
           claim_refused
             ~needles:
               ([
                  "valid window " ^ win_str;
                  "kernel size at least 1, got 0";
-                 "kernel axis k";
+                 "kernel axis " ^ axis_str;
                  "output extent 4";
                  Printf.sprintf "input extent %d" in_d;
                ]
@@ -366,18 +381,18 @@ let () =
       (* Binary einsum with literal [0] kernel in both operand orders, plus result-side window. *)
       List.iter
         [
-          ("binary i, i<+k; k => i with w:[0]", "i, i<+k; k => i", false);
-          ("binary k; i, i<+k => i with w:[0]", "k; i, i<+k => i", true);
-          ("binary result-side i; k => i<+k with w:[0]", "i; k => i<+k", false);
-          ("binary result-side k; i => i<+k with w:[0]", "k; i => i<+k", true);
+          ("binary i, i<+k; k => i with w:[0]", "i, i<+k; k => i", false, "conv(4+k)", "k");
+          ("binary k; i, i<+k => i with w:[0]", "k; i, i<+k => i", true, "conv(4+0)", "0");
+          ("binary result-side i; k => i<+k with w:[0]", "i; k => i<+k", false, "conv(4+0)", "0");
+          ("binary result-side k; i => i<+k with w:[0]", "k; i => i<+k", true, "conv(4+0)", "0");
         ]
-        ~f:(fun (label, spec, w_first) ->
+        ~f:(fun (label, spec, w_first, win_str, axis_str) ->
           claim_refused
             ~needles:
               [
-                "valid window conv(i+k)";
+                "valid window " ^ win_str;
                 "kernel size at least 1, got 0";
-                "kernel axis k";
+                "kernel axis " ^ axis_str;
                 "output extent 4";
                 "input extent 3";
               ]
@@ -430,7 +445,7 @@ let () =
           claim_refused
             ~needles:
               [
-                "valid window conv(i+k)";
+                "valid window conv(4+k)";
                 "kernel size at least 1, got 0";
                 "kernel axis k";
                 "output extent 4";
@@ -445,22 +460,24 @@ let () =
                  if not set_before then Shape.set_dim k 0;
                  y));
 
-          (* Open output i<+k => i on [7]: k=0 and k=-1 refused, k=1 and k=3 execute exactly. *)
+          (* Open output i<+k => i on [7]: k=0 hits stated-zero; k=-1 refuses in Row's
+             reverse-for-output arm before fabricating an output extent. *)
           List.iter
             [
-              (0, "refused by stated-zero check", [ ":k"; "is sized 0" ]);
+              (0, None, "refused by stated-zero check", [ ":k"; "is sized 0" ]);
               ( -1,
-                "refused naming window, axis and extents",
+                Some "output extent 9",
+                "refused naming window, axis and input extent",
                 [
-                  "valid window conv(i+k)";
+                  "valid window conv(i+-1)";
                   "kernel size at least 1, got -1";
-                  "kernel axis k";
-                  "output extent 9";
+                  "kernel axis -1";
                   "input extent 7";
                 ] );
             ]
-            ~f:(fun (k_val, claim, needles) ->
-              claim_refused ~forbid:"unknown projection" ~claim ~needles
+            ~f:(fun (k_val, forbid, claim, needles) ->
+              let forbid_opt = match forbid with Some f -> f | None -> "unknown projection" in
+              claim_refused ~forbid:forbid_opt ~claim ~needles
                 (Printf.sprintf "i<+k => i on [7], set_dim k=%d (%s)" k_val ord)
                 (run_exec (fun () ->
                      let k = Shape.get_variable_ref "k" in
@@ -495,6 +512,102 @@ let () =
               | Error msg ->
                   Stdio.eprintf "(not part of the golden) %s refused: %s\n%!" label msg;
                   p (label ^ " succeeds") false)))
+
+(* --- 4b. Shape-only (pre-lowering) refusal across axis orders and default/rgb bases
+   (gh-ocannl-2950) --- *)
+let () =
+  let claim_shape_refused ~needles label outcome =
+    match outcome with
+    | Ok ds ->
+        Stdio.eprintf "(not part of the golden) %s UNEXPECTEDLY SOLVED: [%s]\n%!" label
+          (String.concat ~sep:"; " (List.map ds ~f:Int.to_string));
+        p (label ^ ": refused before lowering") false
+    | Error msg ->
+        Stdio.eprintf "(not part of the golden) %s: %s\n%!" label msg;
+        p (label ^ ": refused before lowering") (has_all msg needles)
+  in
+  let term_with_basis ~basis ds =
+    match basis with
+    | None ->
+        NTDSL.term ~label:[ "x" ] ~batch_dims:[] ~input_dims:[] ~output_dims:ds
+          ~fetch_op:(Constant 1.) ()
+    | Some b ->
+        NTDSL.term ~label:[ "x" ] ~batch_dims:[] ~input_dims:[]
+          ~output_axes:(List.map ds ~f:(fun d -> (b, d)))
+          ~fetch_op:(Constant 1.) ()
+  in
+  Verdict.case "shape-only (pre-lowering) refusal across axis orders and default/rgb bases"
+    (fun () ->
+      List.iter
+        [ ("default", None); ("rgb", Some "rgb") ]
+        ~f:(fun (bname, basis) ->
+          (* Inversion in both axis orders: [5; 4] -> k = 0, [5; 3] -> k = -1. *)
+          List.iter
+            [ ("i, i<+k => i", false); ("i<+k, i => i", true) ]
+            ~f:(fun (spec, transposed) ->
+              List.iter
+                [ (4, 0); (3, -1) ]
+                ~f:(fun (in_d, k_got) ->
+                  let ds = if transposed then [ in_d; 5 ] else [ 5; in_d ] in
+                  claim_shape_refused
+                    ~needles:
+                      [
+                        Printf.sprintf "kernel size at least 1, got %d" k_got;
+                        "kernel axis k";
+                        "output extent 5";
+                        Printf.sprintf "input extent %d" in_d;
+                      ]
+                    (Printf.sprintf "shape-only %s %s on [%d;%d] (k=%d)" bname spec (List.hd_exn ds)
+                       (List.last_exn ds) k_got)
+                    (run_shape_only (fun () ->
+                         let x = term_with_basis ~basis ds in
+                         NTDSL.einsum1 spec x ()))));
+
+          (* Literal zero-kernel vs kernel inversion in both axis orders (dense and dilated). *)
+          List.iter
+            [
+              ("i, i<+k, k => i", [ 4; 3; 0 ], "k", 3, []);
+              ("i, k, i<+k => i", [ 4; 0; 3 ], "0", 3, []);
+              ("k, i, i<+k => i", [ 0; 4; 3 ], "0", 3, []);
+              ("i, i<+2*k, k => i", [ 4; 2; 0 ], "k", 2, [ "dilation 2" ]);
+              ("k, i, i<+2*k => i", [ 0; 4; 2 ], "0", 2, [ "dilation 2" ]);
+            ]
+            ~f:(fun (spec, ds, axis_str, in_d, extra) ->
+              let axis_needles =
+                match (basis, axis_str) with
+                | Some b, "0" -> [ Printf.sprintf "kernel axis %s=0" b ]
+                | _ -> [ "kernel axis " ^ axis_str ]
+              in
+              claim_shape_refused
+                ~needles:
+                  ([
+                     "kernel size at least 1, got 0";
+                     "output extent 4";
+                     Printf.sprintf "input extent %d" in_d;
+                   ]
+                  @ axis_needles @ extra)
+                (Printf.sprintf "shape-only %s %s" bname spec)
+                (run_shape_only (fun () ->
+                     let x = term_with_basis ~basis ds in
+                     NTDSL.einsum1 spec x ())));
+
+          (* Binary literal zero-kernel in both operand orders. *)
+          List.iter
+            [ ("i, i<+k; k => i", false, "k"); ("k; i, i<+k => i", true, "0") ]
+            ~f:(fun (spec, w_first, axis_str) ->
+              let axis_needles =
+                match (basis, axis_str) with
+                | Some b, "0" -> [ Printf.sprintf "kernel axis %s=0" b ]
+                | _ -> [ "kernel axis " ^ axis_str ]
+              in
+              claim_shape_refused
+                ~needles:
+                  ([ "kernel size at least 1, got 0"; "output extent 4"; "input extent 3" ]
+                  @ axis_needles)
+                (Printf.sprintf "shape-only %s binary %s with w:[0]" bname spec)
+                (run_shape_only (fun () ->
+                     let x = term_with_basis ~basis [ 4; 3 ] and w = term_with_basis ~basis [ 0 ] in
+                     if w_first then NTDSL.einsum spec w x () else NTDSL.einsum spec x w ())))))
 
 (* --- 5. Direct Row.get_dim_index (dim_to_proj) path --- *)
 let () =

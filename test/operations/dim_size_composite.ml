@@ -332,7 +332,7 @@ let () =
   Verdict.case "Negative controls and channel refusals" (fun () ->
       (* Nonpositive / negative kernel targets under named output. *)
       check_refused "nonpositive kernel 4_rgb<+k = 3 (span=0) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"3" (fun () ->
+        ~substring:"requires kernel size at least 1, got 0" ~op1:"rgb=4" ~op2:"3" (fun () ->
           let k = Row.get_var ~name:"k" () in
           ignore (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (rgb 4)) 3 ] : _ * _));
       check_refused "negative kernel 4_rgb<+k = 2 (span=-1) refused"
@@ -826,3 +826,277 @@ let () =
           let y = NTDSL.einsum1 ~capture_dims:[ tot ] "t => t" cat () in
           ignore (dims y : int list));
       Tensor.rewind_to_last_closure ())
+
+(* --- 5. Solver-level valid-window kernel >= 1 rule across forward, inverse, join_dim and pairs
+   (gh-ocannl-2950) --- *)
+let () =
+  let run_stage1 ?(env = Row.empty_env) ineqs =
+    Row.solve_inequalities ~stage:Row.Stage1 ineqs env
+  in
+  let check_refused_msg label ~needles f =
+    let ok =
+      try
+        f ();
+        Stdio.eprintf "(not part of the golden) UNEXPECTEDLY ACCEPTED for %s\n%!" label;
+        false
+      with Row.Shape_error (msg, trace) ->
+        let full = Shape.error_to_string_hum msg trace in
+        let matched =
+          (not (List.is_empty needles))
+          && List.for_all needles ~f:(fun sub -> String.is_substring full ~substring:sub)
+        in
+        if not matched then
+          Stdio.eprintf "(not part of the golden) unexpected refusal for %s: msg=%S full=%s\n%!"
+            label msg full;
+        matched
+    in
+    p label ok
+  in
+  Verdict.case "Solver-level valid-window kernel >= 1 rule (gh-ocannl-2950)" (fun () ->
+      (* Direct Stage1 and staged kernel inversion in both bases and equation orientations. *)
+      List.iter
+        [ ("win = target", false); ("target = win", true) ]
+        ~f:(fun (ord, rev_eq) ->
+          let mk_eq w t = if rev_eq then eq t w else eq w t in
+          let check_inv label ~dilation ~out_d ~target ~got ~op1 ~op2 =
+            check_refused (Printf.sprintf "Stage1 inverse %s (%s)" label ord)
+              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~op1 ~op2
+              (fun () ->
+                let k = Row.get_var ~name:"k" () in
+                ignore
+                  (run_stage1 [ mk_eq (valid_window ~dilation ~kernel:(Row.Var k) out_d) target ]
+                    : _ * _));
+            check_refused (Printf.sprintf "staged inverse %s (%s)" label ord)
+              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~op1 ~op2
+              (fun () ->
+                let k = Row.get_var ~name:"k" () in
+                ignore
+                  (run_stages [ mk_eq (valid_window ~dilation ~kernel:(Row.Var k) out_d) target ]
+                    : _ * _))
+          in
+          check_inv "4_default<+k = 3_default" ~dilation:1 ~out_d:(plain 4) ~target:(plain 3) ~got:0
+            ~op1:":k" ~op2:"3";
+          check_inv "5_default<+k = 3_default" ~dilation:1 ~out_d:(plain 5) ~target:(plain 3)
+            ~got:(-1) ~op1:":k" ~op2:"3";
+          check_inv "4_rgb<+k = 3_default (kernel rule precedes basis conflict)" ~dilation:1
+            ~out_d:(rgb 4) ~target:(plain 3) ~got:0 ~op1:":k" ~op2:"3";
+          check_inv "4_rgb<+k = 3_rgb (same basis)" ~dilation:1 ~out_d:(rgb 4) ~target:(rgb 3)
+            ~got:0 ~op1:":k" ~op2:"rgb=3";
+          check_inv "4_rgb<+k = 2_rgb (same basis, k=-1)" ~dilation:1 ~out_d:(rgb 4) ~target:(rgb 2)
+            ~got:(-1) ~op1:":k" ~op2:"rgb=2";
+          check_inv "4_rgb<+2*k = 2_default (dilated k=0)" ~dilation:2 ~out_d:(rgb 4)
+            ~target:(plain 2) ~got:0 ~op1:":k" ~op2:"2";
+          check_inv "4_default<+2*k = 2_default (dilated k=0)" ~dilation:2 ~out_d:(plain 4)
+            ~target:(plain 2) ~got:0 ~op1:":k" ~op2:"2");
+
+      (* Held Dim_size nonpositive kernel targets for default and dilated rgb windows. *)
+      check_refused "Dim_size 4_default<+k = 3 refused by kernel rule"
+        ~substring:"requires kernel size at least 1, got 0" ~op1:":k" ~op2:"3" (fun () ->
+          let k = Row.get_var ~name:"k" () in
+          ignore (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (plain 4)) 3 ] : _ * _));
+      check_refused "Dim_size 4_rgb<+2*k = 2 refused by kernel rule"
+        ~substring:"requires kernel size at least 1, got 0" ~op1:":k" ~op2:"2" (fun () ->
+          let k = Row.get_var ~name:"k" () in
+          ignore
+            (run_stages [ dim_size (valid_window ~dilation:2 ~kernel:(Row.Var k) (rgb 4)) 2 ]
+              : _ * _));
+
+      (* Forward literal k=0 and k=-1 evaluation in both orientations and both bases. *)
+      List.iter
+        [ ("win = target", false); ("target = win", true) ]
+        ~f:(fun (ord, rev_eq) ->
+          let mk_eq w t = if rev_eq then eq t w else eq w t in
+          let check_fwd label ~out_d ~k_dim ~target ~got ~op1 ~op2 =
+            check_refused (Printf.sprintf "Stage1 forward %s (%s)" label ord)
+              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~op1 ~op2
+              (fun () ->
+                ignore (run_stage1 [ mk_eq (valid_window ~kernel:k_dim out_d) target ] : _ * _))
+          in
+          check_fwd "4_default<+0_default = 3_default" ~out_d:(plain 4) ~k_dim:(plain 0)
+            ~target:(plain 3) ~got:0 ~op1:"conv(4+0)" ~op2:"3";
+          check_fwd "5_default<+(-1)_default = 3_default" ~out_d:(plain 5) ~k_dim:(plain (-1))
+            ~target:(plain 3) ~got:(-1) ~op1:"conv(5+-1)" ~op2:"3";
+          check_fwd "4_rgb<+0_rgb = 3_rgb" ~out_d:(rgb 4) ~k_dim:(rgb 0) ~target:(rgb 3) ~got:0
+            ~op1:"conv(rgb=4+rgb=0)" ~op2:"rgb=3";
+          check_fwd "4_rgb<+0_default = 3_rgb" ~out_d:(rgb 4) ~k_dim:(plain 0) ~target:(rgb 3)
+            ~got:0 ~op1:"conv(rgb=4+0)" ~op2:"rgb=3");
+
+      (* Reverse-for-output with solved non-positive kernel and open output refuses before solving
+         output. *)
+      List.iter
+        [ ("win = input", false); ("input = win", true) ]
+        ~f:(fun (ord, rev_eq) ->
+          let mk_eq w t = if rev_eq then eq t w else eq w t in
+          check_refused_msg (Printf.sprintf "reverse-for-output i<+0 = 3 (%s)" ord)
+            ~needles:[ "requires kernel size at least 1, got 0"; "input extent 3" ] (fun () ->
+              let i = Row.get_var ~name:"i" () in
+              ignore
+                (run_stage1 [ mk_eq (valid_window ~kernel:(plain 0) (Row.Var i)) (plain 3) ]
+                  : _ * _));
+          check_refused_msg (Printf.sprintf "reverse-for-output i<+(-1) = 7 (%s)" ord)
+            ~needles:[ "requires kernel size at least 1, got -1"; "input extent 7" ] (fun () ->
+              let i = Row.get_var ~name:"i" () in
+              ignore
+                (run_stage1 [ mk_eq (valid_window ~kernel:(plain (-1)) (Row.Var i)) (plain 7) ]
+                  : _ * _));
+          check_refused_msg (Printf.sprintf "reverse-for-output i<+0_rgb = 3_rgb (%s)" ord)
+            ~needles:[ "requires kernel size at least 1, got 0"; "input extent 3" ] (fun () ->
+              let i = Row.get_var ~name:"i" () in
+              ignore
+                (run_stage1 [ mk_eq (valid_window ~kernel:(rgb 0) (Row.Var i)) (rgb 3) ] : _ * _)));
+
+      (* Substitution into a stored window (s_dim_one) and immediate refusal when k=0 arrives first,
+         with k marked emptiable so stated_zero does not mask the valid-window rule. *)
+      List.iter
+        [ ("default", plain 4, plain 0, "conv(i+0)"); ("rgb", rgb 4, rgb 0, "conv(i+rgb=0)") ]
+        ~f:(fun (bname, d4, d0, open_win_str) ->
+          List.iter
+            [
+              ( "i first then k=0",
+                true,
+                [ "requires kernel size at least 1, got 0"; "output extent 4"; "input extent 3" ] );
+              ("k=0 first then i", false, [ "requires kernel size at least 1, got 0"; open_win_str ]);
+            ]
+            ~f:(fun (ord, i_first, needles) ->
+              check_refused_msg
+                (Printf.sprintf "s_dim_one %s (%s) refuses stored window before folding" bname ord)
+                ~needles (fun () ->
+                  let x = Row.get_var ~name:"x" ()
+                  and i = Row.get_var ~name:"i" ()
+                  and k = Row.get_var ~name:"k" () in
+                  let env =
+                    Row.add_zero_permissions ~emptiable_vars:(Set.add Row.dim_var_set_empty k)
+                      Row.empty_env
+                  in
+                  let pending, env =
+                    run_stage1 ~env
+                      [ eq (Row.Var x) (valid_window ~kernel:(Row.Var k) (Row.Var i)) ]
+                  in
+                  let step1, step2 =
+                    if i_first then ([ eq (Row.Var i) d4 ], [ eq (Row.Var k) d0 ])
+                    else ([ eq (Row.Var k) d0 ], [ eq (Row.Var i) d4 ])
+                  in
+                  let pending, env = run_stage1 ~env (pending @ step1) in
+                  ignore (run_stage1 ~env (pending @ step2) : _ * _))));
+
+      (* Open-output, open-input valid window x = i<+0 refuses immediately at Stage1. *)
+      List.iter
+        [ ("x = i<+0", false); ("i<+0 = x", true) ]
+        ~f:(fun (ord, rev_eq) ->
+          check_refused_msg (Printf.sprintf "Stage1 open window %s refuses before binding" ord)
+            ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+              let x = Row.get_var ~name:"x" () and i = Row.get_var ~name:"i" () in
+              let c =
+                if rev_eq then eq (valid_window ~kernel:(plain 0) (Row.Var i)) (Row.Var x)
+                else eq (Row.Var x) (valid_window ~kernel:(plain 0) (Row.Var i))
+              in
+              ignore (run_stage1 [ c ] : _ * _)));
+
+      (* Window-pair arms with non-positive solved kernel refuse immediately at Stage1. *)
+      check_refused_msg "Stage1 valid/valid pair o1<+0 = o2<+3 refuses"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+          ignore
+            (run_stage1
+               [
+                 eq
+                   (valid_window ~kernel:(plain 0) (Row.Var o1))
+                   (valid_window ~kernel:(plain 3) (Row.Var o2));
+               ]
+              : _ * _));
+      check_refused_msg "Stage1 padded/valid pair 2*o1 = o2<+0 refuses"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+          ignore
+            (run_stage1
+               [ eq (stride_dim 2 (Row.Var o1)) (valid_window ~kernel:(plain 0) (Row.Var o2)) ]
+              : _ * _));
+
+      (* Row_ineq join_dim forward span checks: two Row_ineq bounds on the same row variable,
+         testing both matching-extent (3 vs 4<+0, which would silently collapse to Dim 3) and
+         differing-extent (5 vs 4<+0 and 5<+3 vs 4<+0, which would demote to broadcast top). *)
+      let check_join_dim label other_dim =
+        check_refused_msg label ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+            let r = Row.get_row_var () in
+            let r_var =
+              { Row.beg_dims = []; dims = []; bcast = Row.Row_var r; prov = Row.empty_provenance }
+            in
+            let mk_row d =
+              {
+                Row.beg_dims = [];
+                dims = [ d ];
+                bcast = Row.Broadcastable;
+                prov = Row.empty_provenance;
+              }
+            in
+            let bad_win = valid_window ~kernel:(plain 0) (plain 4) in
+            ignore
+              (run_stage1
+                 [
+                   Row.Row_ineq { res = mk_row other_dim; opnd = r_var; origin };
+                   Row.Row_ineq { res = mk_row bad_win; opnd = r_var; origin };
+                 ]
+                : _ * _))
+      in
+      check_join_dim "Row_ineq join_dim refuses [4<+0] against matching [3]" (plain 3);
+      check_join_dim "Row_ineq join_dim refuses [4<+0] against differing [5]" (plain 5);
+      check_join_dim "Row_ineq join_dim refuses [4<+0] against [5<+3]"
+        (valid_window ~kernel:(plain 3) (plain 5));
+
+      (* Valid window-pair closing regressions for equal-stride swap (2*o1 = 2*(o2-1)+6) and
+         unequal-stride deferral (4*(o1-1)+2 = 2*(o2-1)+4). *)
+      let check_pair_closing label ~w1 ~w2 ~glb_target ~expected_o1 ~expected_o2 =
+        List.iter
+          [ ("o1 terminal first", true); ("o2 terminal first", false) ]
+          ~f:(fun (ord, o1_first) ->
+            let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+            let t1 = Row.Terminal_dim (false, Row.Var o1, origin)
+            and t2 = Row.Terminal_dim (false, Row.Var o2, origin) in
+            let terminals = if o1_first then [ t1; t2 ] else [ t2; t1 ] in
+            let glb_c =
+              match glb_target with `O1 d -> bound (plain d) o1 | `O2 d -> bound (plain d) o2
+            in
+            let pending, env =
+              run_stages (eq (w1 (Row.Var o1)) (w2 (Row.Var o2)) :: glb_c :: terminals)
+            in
+            p
+              (Printf.sprintf "%s (%s): o1=%s, o2=%s" label ord expected_o1 expected_o2)
+              (no_pending pending && has_dim env o1 expected_o1 && has_dim env o2 expected_o2))
+      in
+      check_pair_closing "equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1"
+        ~w1:(fun o1 -> stride_dim 2 o1)
+        ~w2:(fun o2 -> valid_window ~stride:2 ~kernel:(plain 6) o2)
+        ~glb_target:(`O1 3) ~expected_o1:"3_default" ~expected_o2:"1_default";
+      check_pair_closing "unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2"
+        ~w1:(fun o1 -> valid_window ~stride:4 ~kernel:(plain 2) o1)
+        ~w2:(fun o2 -> valid_window ~stride:2 ~kernel:(plain 4) o2)
+        ~glb_target:(`O2 2) ~expected_o1:"2_default" ~expected_o2:"2_default";
+      check_pair_closing "unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o1"
+        ~w1:(fun o1 -> valid_window ~stride:4 ~kernel:(plain 2) o1)
+        ~w2:(fun o2 -> valid_window ~stride:2 ~kernel:(plain 4) o2)
+        ~glb_target:(`O1 2) ~expected_o1:"2_default" ~expected_o2:"2_default";
+      (* Direct o2=2 -> o1=2 and o1=1 refusal on the unequal-stride deferred pair. *)
+      let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+      let pending, env =
+        run_stages
+          [
+            eq
+              (valid_window ~stride:4 ~kernel:(plain 2) (Row.Var o1))
+              (valid_window ~stride:2 ~kernel:(plain 4) (Row.Var o2));
+            eq (Row.Var o2) (plain 2);
+          ]
+      in
+      p "unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with o2=2 solves o1=2"
+        (no_pending pending && has_dim env o1 "2_default" && has_dim env o2 "2_default");
+      check_refused_msg "unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with o1=1 refuses"
+        ~needles:[ "incompatible stride" ] (fun () ->
+          let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+          ignore
+            (run_stages
+               [
+                 eq
+                   (valid_window ~stride:4 ~kernel:(plain 2) (Row.Var o1))
+                   (valid_window ~stride:2 ~kernel:(plain 4) (Row.Var o2));
+                 eq (Row.Var o1) (plain 1);
+               ]
+              : _ * _)))

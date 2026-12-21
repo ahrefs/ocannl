@@ -106,3 +106,66 @@ workaround (set_dim open component, set_dim after capture): 4_rgb<+k solves to [
 set_dim on a^i with conflicting xyz partner stated elsewhere: true
 set_dim on a^i with conflicting xyz component equated directly: true
 set_dim on a^i with disagreeing size 2+5 vs 6: true
+Stage1 inverse 4_default<+k = 3_default (win = target): true
+staged inverse 4_default<+k = 3_default (win = target): true
+Stage1 inverse 5_default<+k = 3_default (win = target): true
+staged inverse 5_default<+k = 3_default (win = target): true
+Stage1 inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (win = target): true
+staged inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (win = target): true
+Stage1 inverse 4_rgb<+k = 3_rgb (same basis) (win = target): true
+staged inverse 4_rgb<+k = 3_rgb (same basis) (win = target): true
+Stage1 inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (win = target): true
+staged inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (win = target): true
+Stage1 inverse 4_rgb<+2*k = 2_default (dilated k=0) (win = target): true
+staged inverse 4_rgb<+2*k = 2_default (dilated k=0) (win = target): true
+Stage1 inverse 4_default<+2*k = 2_default (dilated k=0) (win = target): true
+staged inverse 4_default<+2*k = 2_default (dilated k=0) (win = target): true
+Stage1 inverse 4_default<+k = 3_default (target = win): true
+staged inverse 4_default<+k = 3_default (target = win): true
+Stage1 inverse 5_default<+k = 3_default (target = win): true
+staged inverse 5_default<+k = 3_default (target = win): true
+Stage1 inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (target = win): true
+staged inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (target = win): true
+Stage1 inverse 4_rgb<+k = 3_rgb (same basis) (target = win): true
+staged inverse 4_rgb<+k = 3_rgb (same basis) (target = win): true
+Stage1 inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (target = win): true
+staged inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (target = win): true
+Stage1 inverse 4_rgb<+2*k = 2_default (dilated k=0) (target = win): true
+staged inverse 4_rgb<+2*k = 2_default (dilated k=0) (target = win): true
+Stage1 inverse 4_default<+2*k = 2_default (dilated k=0) (target = win): true
+staged inverse 4_default<+2*k = 2_default (dilated k=0) (target = win): true
+Dim_size 4_default<+k = 3 refused by kernel rule: true
+Dim_size 4_rgb<+2*k = 2 refused by kernel rule: true
+Stage1 forward 4_default<+0_default = 3_default (win = target): true
+Stage1 forward 5_default<+(-1)_default = 3_default (win = target): true
+Stage1 forward 4_rgb<+0_rgb = 3_rgb (win = target): true
+Stage1 forward 4_rgb<+0_default = 3_rgb (win = target): true
+Stage1 forward 4_default<+0_default = 3_default (target = win): true
+Stage1 forward 5_default<+(-1)_default = 3_default (target = win): true
+Stage1 forward 4_rgb<+0_rgb = 3_rgb (target = win): true
+Stage1 forward 4_rgb<+0_default = 3_rgb (target = win): true
+reverse-for-output i<+0 = 3 (win = input): true
+reverse-for-output i<+(-1) = 7 (win = input): true
+reverse-for-output i<+0_rgb = 3_rgb (win = input): true
+reverse-for-output i<+0 = 3 (input = win): true
+reverse-for-output i<+(-1) = 7 (input = win): true
+reverse-for-output i<+0_rgb = 3_rgb (input = win): true
+s_dim_one default (i first then k=0) refuses stored window before folding: true
+s_dim_one default (k=0 first then i) refuses stored window before folding: true
+s_dim_one rgb (i first then k=0) refuses stored window before folding: true
+s_dim_one rgb (k=0 first then i) refuses stored window before folding: true
+Stage1 open window x = i<+0 refuses before binding: true
+Stage1 open window i<+0 = x refuses before binding: true
+Stage1 valid/valid pair o1<+0 = o2<+3 refuses: true
+Stage1 padded/valid pair 2*o1 = o2<+0 refuses: true
+Row_ineq join_dim refuses [4<+0] against matching [3]: true
+Row_ineq join_dim refuses [4<+0] against differing [5]: true
+Row_ineq join_dim refuses [4<+0] against [5<+3]: true
+equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true
+equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o2 terminal first): o1=3_default, o2=1_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o1 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o2 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o1 (o1 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o1 (o2 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with o2=2 solves o1=2: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with o1=1 refuses: true
