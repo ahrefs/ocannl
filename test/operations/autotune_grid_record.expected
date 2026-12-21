@@ -39,6 +39,7 @@ agr-rule: siblings with differing local sets render on the pool at their own siz
 agr-rule: a 1-trip read-only sibling keeps the symbol serial and preserves cross-loop values: true
 agr-rule: a lane-0 guard over a partial write declines with Grid_local_not_covering: true
 agr-rule: non-lane0 If guards over a full write decline with Grid_local_not_covering: true
+agr-rule: a lane-0 guard covering tmp[u + lane] renders on the pool and preserves values: true
 agr-conv: a padded row panel within the cap is proposed and renders on the pool: true
 agr-conv: a padded row panel at the cap is proposed and renders on the pool: true
 agr-conv: a padded row panel over the cap is refused: true

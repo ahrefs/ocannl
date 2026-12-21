@@ -1165,6 +1165,7 @@ let () =
         let _, routine = linked in
         let ctx = run_linked linked ~seed:[] in
         let got = Context.get_values ctx out in
+        Context.release ctx;
         let declined =
           match routine.Context.grid.Cs.loops with
           | [ { Cs.site = Grid_serial (Grid_local_not_covering _); _ } ] -> true
@@ -1199,9 +1200,10 @@ let () =
         let g = sym () and lane = sym () and u = sym () in
         let full_write = loop_n u 4 (set_at tmp (iter u) (add (ramp 1. g) (embed u))) in
         let prog = loop_n ~axis:Grid g 4 (mk_body ~tmp ~out ~aux ~g ~lane ~full_write) in
-        let _, routine =
+        let ctx, routine =
           compile_multi_grid ~name ~locals:[ tmp ] ~materialized:[ out; aux ] ~raw:prog ~scoped:prog
         in
+        Context.release ctx;
         match routine.Context.grid.Cs.loops with
         | [ { Cs.site = Grid_serial (Grid_local_not_covering _); _ } ] -> true
         | _ -> false
@@ -1231,7 +1233,39 @@ let () =
                  (seq (set_at aux (iter g) (tick g)) (if_idx (eq (embed lane) (ic 0)) full_write)))
               (set_at out (iter g) (get tmp [| fixed 3 |])))
       in
-      p label (serial_axis && other_sym_guard && nonzero_lane && with_sibling))
+      p label (serial_axis && other_sym_guard && nonzero_lane && with_sibling));
+  (* 9. Positive control for fixed-zero lane specialization (gh-ocannl-2568): under [if (lane ==
+     0)], [tmp[u + lane]] for [u = 0..3] specialises to [tmp[u]] and covers the 4-cell local, so the
+     Grid loop privatizes [tmp] on the pool (16 B) and computes the exact values. *)
+  in_leg ~leg
+    "agr-rule: a lane-0 guard covering tmp[u + lane] renders on the pool and preserves values"
+    (fun label ->
+      let tmp = nf ~dims:[| 4 |] "r9_tmp" in
+      let out = nf "r9_out" in
+      materialize out;
+      Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
+      let g = sym () and lane = sym () and u = sym () in
+      let body =
+        seq
+          (loop_n ~axis:Workgroup lane 4
+             (if_idx
+                (eq (embed lane) (ic 0))
+                (loop_n u 4 (set_at tmp (aff [ (1, u); (1, lane) ] 0) (add (ramp 20. g) (embed u))))))
+          (set_at out (iter g) (add (get tmp [| fixed 0 |]) (get tmp [| fixed 3 |])))
+      in
+      let prog = loop_n ~axis:Grid g 4 body in
+      let linked =
+        compile_multi_grid ~name:"agr_rule_lane0_subst_cover" ~locals:[ tmp ] ~materialized:[ out ]
+          ~raw:prog ~scoped:prog
+      in
+      let _, routine = linked in
+      let ctx = run_linked linked ~seed:[] in
+      let got = Context.get_values ctx out in
+      Context.release ctx;
+      let pool_ok =
+        match pool_privatizing_entries routine.Context.grid with [ (_, 16) ] -> true | _ -> false
+      in
+      p label (pool_ok && Array.equal Float.equal got [| 43.; 45.; 47.; 49. |]))
 
 (* The 41-row output pads at both tested block sizes. Fission exposes an actual panel Grid. At 32
    rows the staged tiles and masked fragment reach the cap with 8 input channels and exceed it with
