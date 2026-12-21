@@ -1624,8 +1624,9 @@ val kernel_workgroup_bytes :
     (gh-ocannl-1255, gh-ocannl-2372). Each size is rounded up to
     {!field:Backend_intf.workgroup_allocation_alignment} (gh-ocannl-1330), with
     {!field:Backend_intf.workgroup_start_alignment} padding between arrays, charged for the largest
-    possible footprint across array orders (gh-ocannl-2465). {!workgroup_memory_bytes} and the
-    seeding predictions ([Sketch_families]) use the same charge. *)
+    possible footprint across array orders (gh-ocannl-2465). Raises {!Utils.User_error} if any
+    allocation size is negative or rounding or summing overflows [int]. {!workgroup_memory_bytes}
+    and the seeding predictions ([Sketch_families]) use the same charge. *)
 
 val workgroup_memory_bytes :
   capabilities:Backend_intf.codegen_capabilities -> Low_level.optimized -> int
@@ -1647,18 +1648,20 @@ val workgroup_memory_bytes :
     the cell's storage precision: the per-warp partials its multi-warp form declares. Pass the
     compiling context's [Context.codegen_capabilities]; the capability-free
     {!Backend_intf.no_codegen_capabilities} counts the tiles alone. Sizes a node by
-    {!Tnode.size_in_bytes_peek}. *)
+    {!Tnode.size_in_bytes_peek}, and raises {!Utils.User_error} (naming the node) if a pipelined
+    tile's byte size or the running total overflows [int]. *)
 
 val thread_private_bytes : Low_level.optimized -> int
 (** The per-work-item scratch bytes the kernel will declare (gh-ocannl-1313): one function-scope
     array per node of its traced store that settles [Local] ({!Tnode.Placements.is_local_peek}),
     sized at its storage precision, workgroup-shared tiles excepted. Settles no placement; sizes a
     node by {!Tnode.size_in_bytes_peek}, from the dims and storage precision every backend's codegen
-    of the kernel reads too. An upper estimate of what codegen declares — the CPU backends'
-    per-chunk privatization and Metal's simdgroup fragments are rendering decisions that can drop
-    arrays from the function scope — and of the device compiler's frame, which may drop an array it
-    proves dead; checked by {!check_hardware_limits_classified} against
-    {!Backend_intf.hardware_limits}' [max_thread_private_bytes]. *)
+    of the kernel reads too, and raises {!Utils.User_error} (naming the node) if the running total
+    overflows [int]. An upper estimate of what codegen declares — the CPU backends' per-chunk
+    privatization and Metal's simdgroup fragments are rendering decisions that can drop arrays from
+    the function scope — and of the device compiler's frame, which may drop an array it proves dead;
+    checked by {!check_hardware_limits_classified} against {!Backend_intf.hardware_limits}'
+    [max_thread_private_bytes]. *)
 
 val check_hardware_limits :
   name:string ->

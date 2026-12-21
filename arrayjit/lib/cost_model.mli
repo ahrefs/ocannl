@@ -72,15 +72,18 @@ val analyze : Low_level.t -> summary
 (** The whole-kernel extraction: footprints from {!Low_level.affine_accesses} image cardinalities,
     op counts from a loop-nest walk. Input is typically post-[optimize] code — the analysis charges
     whatever materialization the code actually performs, so virtual/inlined nodes never appear and
-    recomputation is charged as ops, not bytes. *)
+    recomputation is charged as ops, not bytes. Node byte sizes go through
+    {!Tnode.size_in_bytes_peek} (raising {!Utils.User_error} naming the node on overflow); aggregate
+    byte sums and per-access products saturate at [Int.max_value]. *)
 
 val total_bytes : summary -> int
 (** [read_bytes + write_bytes]: the "bytes moved" denominator of arithmetic intensity — an
     accumulation's cells are charged once in each direction. *)
 
 val footprint_approximate : summary -> bool
-(** [true] when any per-node footprint is an upper bound rather than exact ([fp_approx]) — the byte
-    counts over-approximate while the op count may still be exact. *)
+(** [true] when any per-node footprint is an upper bound rather than exact ([fp_approx]) or the
+    aggregate byte totals saturated [Int.max_value] — the byte counts are then not exact while the
+    op count may still be exact. *)
 
 type floor = { fr_flops : int; fr_bytes : int; fr_exact : bool } [@@deriving sexp_of]
 (** Lower bounds on arithmetic work and compulsory traffic — the dual extraction (gh-ocannl-514

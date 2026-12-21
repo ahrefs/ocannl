@@ -510,6 +510,20 @@ module C_syntax (_ : C_syntax_config) : sig
   val peel_census_enabled : render_ctx -> bool ref
   (** The context's peel-census switch; exposed for [test_render_context]'s white-box checks. *)
 
+  val local_decl_bytes :
+    workgroup_shared:Set.M(Tnode).t ->
+    pipelined:Low_level.pipelined_tile Map.M(Tnode).t ->
+    Tnode.t ->
+    int
+  (** Byte size of a function-scope declared array on a backend without [shared_decl_prefix]:
+      {!Tnode.size_in_bytes_peek}, multiplied by [pt_depth] for a pipelined workgroup-shared tile.
+      Raises {!Utils.User_error} naming the node on overflow. Exposed for white-box unit checks. *)
+
+  val heap_locals : ?bytes:(Tnode.t -> int) -> budget:int -> Tnode.t list -> Set.M(Tnode).t
+  (** Subset of [Local] arrays spilled to the heap once the smallest-first stack total would exceed
+      [budget] or overflow [int] (empty when [heap_local_arrays] is false). Default [bytes] is
+      {!Tnode.size_in_bytes_peek}. Exposed for white-box unit checks. *)
+
   val compile_proc :
     name:String.t ->
     Indexing.static_symbol List.t ->

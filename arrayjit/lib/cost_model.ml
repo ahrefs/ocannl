@@ -58,10 +58,11 @@ let access_cells ?(fixed = fun (_ : Idx.symbol) -> false) (a : Tn.t Affine.acces
   let concat = Array.exists a.a_map ~f:(function Idx.Concat _ -> true | _ -> false) in
   if a.a_whole then (node_cells, a.a_guarded)
   else if concat then (node_cells, true)
+  else if not (Affine.loops_live a.a_loops) then (0, true)
   else
     let domain =
       List.filter_map (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, (lo, hi)) ->
-          if fixed s then None else Some (s, hi - lo + 1))
+          if fixed s then None else Some (s, max 0 (hi - lo + 1)))
     in
     let box = List.fold domain ~init:1 ~f:(fun acc (_, w) -> acc * w) in
     let image, exact_image =
@@ -299,6 +300,19 @@ let ordered_groups tbl =
   let add, totals = ordered_tally tbl ~first:(fun x -> [ x ]) ~combine:(fun xs x -> x :: xs) in
   (add, fun ~f -> totals ~f:(fun key xs -> f key (List.rev xs)))
 
+(* Saturating non-negative byte arithmetic for aggregate cost-model sums and cross-block traffic
+   products: negative operands clamp to 0 (so a dead-loop count never reads as overflow), while
+   positive overflow saturates at [Int.max_value] rather than wrapping negative and reading as
+   "fits" against a cache capacity. Per-node byte sizes go through {!Tnode.size_in_bytes_peek},
+   which refuses overflow with [Utils.User_error] naming the node. *)
+let sat_add a b =
+  let a = max 0 a and b = max 0 b in
+  Option.value ~default:Int.max_value (Idx.Checked.Int.add ~lo:0 a b)
+
+let sat_mul a b =
+  let a = max 0 a and b = max 0 b in
+  Option.value ~default:Int.max_value (Idx.Checked.Int.mul ~lo:0 a b)
+
 let footprints ~read_uncertain ~any_uncertain (accesses : Tn.t Affine.access list) :
     (Tn.t * node_footprint) list =
   (* Per node and direction: sum of per-access cell counts (a union upper bound, capped by the
@@ -314,7 +328,7 @@ let footprints ~read_uncertain ~any_uncertain (accesses : Tn.t Affine.access lis
       let writes, reads = List.partition_tf accs ~f:(fun a -> a.Affine.a_write) in
       let direction ~certain accs =
         let counted = List.map accs ~f:(fun a -> (a, access_cells a)) in
-        let cells = List.sum (module Int) counted ~f:(fun (_, (c, _)) -> c) in
+        let cells = List.fold counted ~init:0 ~f:(fun acc (_, (c, _)) -> sat_add acc c) in
         let exact =
           certain
           && List.for_all counted ~f:(fun (_, (_, approx)) -> not approx)
@@ -325,14 +339,12 @@ let footprints ~read_uncertain ~any_uncertain (accesses : Tn.t Affine.access lis
       let read_cells, reads_approx = direction ~certain:(not (read_uncertain tn)) reads in
       let write_cells, writes_approx = direction ~certain:(not (any_uncertain tn)) writes in
       let rmw_cells =
-        List.sum
-          (module Int)
-          writes
-          ~f:(fun a -> if a.Affine.a_rmw then fst (access_cells a) else 0)
+        List.fold writes ~init:0 ~f:(fun acc a ->
+            if a.Affine.a_rmw then sat_add acc (fst (access_cells a)) else acc)
       in
       let width = Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec) in
-      let node_bytes = Tn.num_elems tn * width in
-      let cap n = min node_bytes (n * width) in
+      let node_bytes = Tn.size_in_bytes_peek tn in
+      let cap n = min node_bytes (sat_mul n width) in
       ( tn,
         {
           fp_read_bytes = cap read_cells;
@@ -718,14 +730,14 @@ let analyze (code : Low_level.t) : summary =
   let per_node = footprints ~read_uncertain ~any_uncertain (Low_level.affine_accesses code) in
   {
     per_node;
-    read_bytes = List.fold per_node ~init:0 ~f:(fun acc (_, fp) -> acc + fp.fp_read_bytes);
-    write_bytes = List.fold per_node ~init:0 ~f:(fun acc (_, fp) -> acc + fp.fp_write_bytes);
+    read_bytes = List.fold per_node ~init:0 ~f:(fun acc (_, fp) -> sat_add acc fp.fp_read_bytes);
+    write_bytes = List.fold per_node ~init:0 ~f:(fun acc (_, fp) -> sat_add acc fp.fp_write_bytes);
     flops;
     flops_approx;
     opaque;
   }
 
-let total_bytes s = s.read_bytes + s.write_bytes
+let total_bytes s = sat_add s.read_bytes s.write_bytes
 
 (* {2 The floor (dual) extraction — gh-ocannl-514 phase 3}
 
@@ -904,6 +916,20 @@ let completion_floor ?(open_placement = fun _ -> false) (code : Low_level.t) : f
                   w.a_rmw && Affine.same_statement w.a_path a.a_path)
           | None -> false
         in
+        let checked_add a b =
+          match Idx.Checked.Int.add ~lo:0 a b with
+          | Some s -> s
+          | None ->
+              inexact := true;
+              Int.max_value
+        in
+        let checked_mul a b =
+          match Idx.Checked.Int.mul ~lo:0 a b with
+          | Some p -> p
+          | None ->
+              inexact := true;
+              Int.max_value
+        in
         let direction accs =
           let counted =
             List.map accs ~f:(fun a ->
@@ -915,7 +941,8 @@ let completion_floor ?(open_placement = fun _ -> false) (code : Low_level.t) : f
                 (a, cells))
           in
           let nz = List.filter counted ~f:(fun (_, c) -> c > 0) in
-          if pairwise_disjoint (List.map nz ~f:fst) then List.sum (module Int) nz ~f:snd
+          if pairwise_disjoint (List.map nz ~f:fst) then
+            List.fold nz ~init:0 ~f:(fun s (_, c) -> checked_add s c)
           else begin
             (* The union exceeds the retained maximum unless the images coincide — which is not
                proved, so the floor is loose. *)
@@ -923,12 +950,20 @@ let completion_floor ?(open_placement = fun _ -> false) (code : Low_level.t) : f
             List.fold nz ~init:0 ~f:(fun m (_, c) -> max m c)
           end
         in
+        ignore (Tn.size_in_bytes_peek tn);
         let width = Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec) in
-        acc + ((direction reads + direction writes) * width))
+        checked_add acc (checked_mul (checked_add (direction reads) (direction writes)) width))
   in
   { fr_flops = flops; fr_bytes = bytes; fr_exact = not !inexact }
 
-let footprint_approximate s = List.exists s.per_node ~f:(fun (_, fp) -> fp.fp_approx)
+let footprint_approximate s =
+  List.exists s.per_node ~f:(fun (_, fp) -> fp.fp_approx)
+  || Option.is_none
+       (List.fold s.per_node ~init:(Some 0) ~f:(fun acc (_, fp) ->
+            Option.bind acc ~f:(fun total ->
+                Option.bind (Idx.Checked.Int.add ~lo:0 total fp.fp_read_bytes) ~f:(fun total ->
+                    Idx.Checked.Int.add ~lo:0 total fp.fp_write_bytes))))
+
 let approximate s = s.flops_approx || footprint_approximate s
 
 let roofline_seconds ?peak_flops ?peak_memory_bandwidth ~flops ~bytes () : float option =
@@ -1033,10 +1068,10 @@ let serial_reread_factors ~is_serial ~is_global ~capacity ~nest_bytes
                 let fixed v = List.exists held ~f:(fun (h, _) -> Idx.equal_symbol h v) in
                 let cells = fst (access_cells ~fixed b) in
                 Hashtbl.update per_node b.a_tn ~f:(fun prev ->
-                    Option.value prev ~default:0 + (cells * elt b)));
+                    sat_add (Option.value prev ~default:0) (sat_mul cells (elt b))));
         min nest_bytes
           (Hashtbl.fold per_node ~init:0 ~f:(fun ~key:tn ~data:bytes acc ->
-               acc + min bytes (Tn.num_elems tn * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)))))
+               sat_add acc (min bytes (Tn.size_in_bytes_peek tn)))))
   in
   fun (a : Tn.t Affine.access) ->
     let dims = Lazy.force a.a_tn.Tn.dims in
@@ -1056,7 +1091,8 @@ let serial_reread_factors ~is_serial ~is_global ~capacity ~nest_bytes
       in
       List.fold (Affine.Loop_chain.to_alist a.a_loops) ~init:1 ~f:(fun factor (s, (lo, hi)) ->
           let w = hi - lo + 1 in
-          if w > 1 && is_serial s && (not (mentions s)) && footprint s > capacity then factor * w
+          if w > 1 && is_serial s && (not (mentions s)) && footprint s > capacity then
+            sat_mul factor w
           else factor)
 
 let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code : Low_level.t) :
@@ -1083,19 +1119,21 @@ let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code :
         let grid =
           List.filter (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, _) -> is_grid s)
         in
-        let blocks = List.fold grid ~init:1 ~f:(fun acc (_, r) -> acc * width r) in
+        let blocks = List.fold grid ~init:1 ~f:(fun acc (_, r) -> sat_mul acc (width r)) in
+        let node_bytes = Tn.size_in_bytes_peek a.a_tn in
         let per_block = min (Tn.num_elems a.a_tn) (fst (access_cells ~fixed:is_grid a)) in
         let w = Ops.prec_in_bytes (Lazy.force a.a_tn.Tn.storage_prec) in
+        let per_block_bytes = min node_bytes (sat_mul per_block w) in
         let cell =
           Hashtbl.find_or_add requested a.a_tn ~default:(fun () ->
               order := a.a_tn :: !order;
               ref 0)
         in
-        cell := !cell + (blocks * per_block * w);
-        if List.is_empty grid then one_block := (a, per_block * w, cell) :: !one_block;
+        cell := sat_add !cell (sat_mul blocks per_block_bytes);
+        if List.is_empty grid then one_block := (a, per_block_bytes, cell) :: !one_block;
         let key = String.concat ~sep:"," (List.map grid ~f:(fun (s, _) -> Idx.symbol_ident s)) in
         let bytes, nest_blocks = Hashtbl.find nests key |> Option.value ~default:(0, blocks) in
-        Hashtbl.set nests ~key ~data:(bytes + (per_block * w), max nest_blocks blocks)));
+        Hashtbl.set nests ~key ~data:(sat_add bytes per_block_bytes, max nest_blocks blocks)));
   let working_set =
     Hashtbl.fold nests ~init:0 ~f:(fun ~key:_ ~data:(bytes, blocks) acc ->
         let resident =
@@ -1103,7 +1141,7 @@ let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code :
           | None -> blocks
           | Some t -> min blocks (max 1 (t / threads))
         in
-        max acc (bytes * resident))
+        max acc (sat_mul bytes resident))
   in
   (* gh-ocannl-1633: the one-block nest's serial re-reads, where it spills the capacity. *)
   (match (cache_capacity_bytes, Hashtbl.find nests "") with
@@ -1115,7 +1153,7 @@ let reuse_traffic ?cache_capacity_bytes ?max_resident_threads ~is_global (code :
       in
       List.iter !one_block ~f:(fun (a, bytes, cell) ->
           let f = factor a in
-          if f > 1 then cell := !cell + ((f - 1) * bytes))
+          if f > 1 then cell := sat_add !cell (sat_mul (f - 1) bytes))
   | _ -> ());
   {
     ru_requested = List.rev_map !order ~f:(fun tn -> (tn, !(Hashtbl.find_exn requested tn)));
@@ -1133,8 +1171,9 @@ let requested_bytes (s : summary) (r : reuse) =
     List.Assoc.find s.per_node tn ~equal:Tn.equal
     |> Option.value_map ~default:0 ~f:(fun fp -> fp.fp_read_bytes)
   in
-  total_bytes s
-  + List.sum (module Int) r.ru_requested ~f:(fun (tn, req) -> max 0 (req - distinct tn))
+  sat_add (total_bytes s)
+    (List.fold r.ru_requested ~init:0 ~f:(fun acc (tn, req) ->
+         sat_add acc (max 0 (req - distinct tn))))
 
 let spills ?cache_capacity_bytes (r : reuse) =
   match cache_capacity_bytes with
@@ -2431,11 +2470,19 @@ type recompute = {
    the extraction's own. *)
 let cost_of_self ~(self : Tn.t) (s : summary) : recompute =
   let others = List.filter s.per_node ~f:(fun (tn, _) -> not (Tn.equal tn self)) in
+  let rc_bytes, bytes_saturated =
+    List.fold others ~init:(0, false) ~f:(fun (acc, sat) (_, fp) ->
+        if sat then (Int.max_value, true)
+        else
+          match Idx.Checked.Int.add ~lo:0 acc fp.fp_read_bytes with
+          | Some total -> (total, false)
+          | None -> (Int.max_value, true))
+  in
   {
     rc_flops = s.flops;
-    rc_bytes = List.sum (module Int) others ~f:(fun (_, fp) -> fp.fp_read_bytes);
+    rc_bytes;
     rc_flops_approx = s.flops_approx;
-    rc_bytes_approx = List.exists others ~f:(fun (_, fp) -> fp.fp_approx);
+    rc_bytes_approx = bytes_saturated || List.exists others ~f:(fun (_, fp) -> fp.fp_approx);
     rc_opaque = s.opaque;
   }
 

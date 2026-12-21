@@ -6203,9 +6203,24 @@ module C_syntax (Raw : C_syntax_config) = struct
      an allocation per call would cost the most against -- in order of size, then of [tns], until
      the next would overflow the budget; that one and every larger array take the heap. Empty on a
      backend without [heap_local_arrays]. *)
-  let heap_locals
-      ?(bytes = fun tn -> Tn.num_elems tn * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec))
-      ~budget (tns : Tn.t list) : Set.M(Tn).t =
+  let local_decl_bytes ~workgroup_shared ~pipelined (tn : Tn.t) : int =
+    let single_bytes = Tn.size_in_bytes_peek tn in
+    if not (Set.mem workgroup_shared tn) then single_bytes
+    else
+      match Map.find pipelined tn with
+      | None -> single_bytes
+      | Some { Low_level.pt_depth; _ } -> (
+          match Indexing.Checked.Int.mul ~lo:0 pt_depth single_bytes with
+          | Some total -> total
+          | None ->
+              let node_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+              raise
+              @@ Utils.User_error
+                   [%string
+                     "Tensor node %{node_name}: pipelined workgroup-shared byte size \
+                      (%{pt_depth#Int} copies * %{single_bytes#Int} bytes) overflows int"])
+
+  let heap_locals ?(bytes = Tn.size_in_bytes_peek) ~budget (tns : Tn.t list) : Set.M(Tn).t =
     if not B.heap_local_arrays then Set.empty (module Tn)
     else
       List.mapi tns ~f:(fun k tn -> (bytes tn, k, tn))
@@ -6213,8 +6228,11 @@ module C_syntax (Raw : C_syntax_config) = struct
       |> List.fold
            ~init:(0, Set.empty (module Tn))
            ~f:(fun (used, heap) (b, _, tn) ->
-             if Set.is_empty heap && used + b <= budget then (used + b, heap)
-             else (used, Set.add heap tn))
+             if not (Set.is_empty heap) then (used, Set.add heap tn)
+             else
+               match Indexing.Checked.Int.add ~lo:0 ~hi:budget used b with
+               | Some next_used -> (next_used, heap)
+               | None -> (used, Set.add heap tn))
       |> snd
 
   (* Releases a {!local_array_decl ~heap} array at the end of its declaring scope. *)
@@ -10103,10 +10121,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       match B.shared_decl_prefix with
       | Some _ -> heap_locals ~budget:routine_stack_locals_bytes private_arrays
       | None ->
-          let bytes tn =
-            (if Set.mem workgroup_shared tn then shared_total_elems ctx tn else Tn.num_elems tn)
-            * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)
-          in
+          let bytes = local_decl_bytes ~workgroup_shared ~pipelined:ctx.current_pipelined in
           heap_locals ~bytes ~budget:routine_stack_locals_bytes (List.map declared ~f:fst)
     in
     (* A single private array left in a CUDA depot can still cost a copy per resident thread. Once

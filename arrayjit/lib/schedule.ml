@@ -11748,23 +11748,49 @@ let mma_emission_scopes (opt : Low_level.optimized) : (Tn.t * Tn.t * Tn.t) list 
   in
   List.rev (go [] opt.llc)
 
+let checked_align_up_bytes ~what ~align bytes =
+  match
+    Option.bind (Indexing.Checked.Int.in_range ~lo:0 bytes) ~f:(fun bytes ->
+        if align <= 1 then Some bytes
+        else
+          let rem = bytes % align in
+          if rem = 0 then Some bytes else Indexing.Checked.Int.add ~lo:0 bytes (align - rem))
+  with
+  | Some aligned -> aligned
+  | None ->
+      raise
+      @@ Utils.User_error
+           [%string
+             "%{what}: byte size %{bytes#Int} aligned to %{align#Int} overflows int or is negative"]
+
+let checked_add_bytes ~what a b =
+  match Indexing.Checked.Int.add ~lo:0 a b with
+  | Some sum -> sum
+  | None ->
+      raise
+      @@ Utils.User_error
+           [%string "%{what}: byte sum (%{a#Int} + %{b#Int}) overflows int or is negative"]
+
 (* gh-ocannl-1330: one workgroup-shared array's charge, its declared bytes rounded up to the
    backend's allocation granule — Metal allocates each [threadgroup] array in 4-byte units, so exact
    sizes summed under-count odd-length [half] tiles. An empty allocation declares nothing. *)
 let workgroup_allocation_bytes ~(capabilities : Backend_intf.codegen_capabilities) bytes =
   let align = max 1 capabilities.Backend_intf.workgroup_allocation_alignment in
-  (bytes + align - 1) / align * align
+  checked_align_up_bytes ~what:"Schedule.workgroup_allocation_bytes" ~align bytes
 
 (* The gate and the seeding predictions lay out the same allocations, including the backend's
    tile-MMA scratch once per kernel (gh-ocannl-1255, gh-ocannl-2372). *)
 let kernel_workgroup_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~workgroup_threads
     ~arrays ~mma_triples =
+  let what = "Schedule.kernel_workgroup_bytes" in
   let alloc = workgroup_allocation_bytes ~capabilities in
   let scratch =
     capabilities.Backend_intf.mma_kernel_workgroup_bytes ~workgroup_threads ~triples:mma_triples
   in
   let align = capabilities.Backend_intf.workgroup_start_alignment in
-  if align <= 1 then List.sum (module Int) arrays ~f:alloc + alloc scratch
+  if align <= 1 then
+    List.fold arrays ~init:(alloc scratch) ~f:(fun acc bytes ->
+        checked_add_bytes ~what acc (alloc bytes))
   else
     (* The compiler chooses the order of the arrays. Charging each array through the aligned start
        of its successor and removing the least possible final padding gives the largest footprint
@@ -11776,15 +11802,16 @@ let kernel_workgroup_bytes ~(capabilities : Backend_intf.codegen_capabilities) ~
           let bytes = alloc bytes in
           if bytes = 0 then (total, trailing)
           else
-            let padded = (bytes + align - 1) / align * align in
-            (total + padded, Int.min trailing (padded - bytes)))
+            let padded = checked_align_up_bytes ~what ~align bytes in
+            let total = checked_add_bytes ~what total padded in
+            (total, Int.min trailing (padded - bytes)))
     in
     Int.max 0 (padded - trailing)
 
 let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
     (opt : Low_level.optimized) : int =
-  let staged =
-    Set.fold opt.workgroup_shared ~init:[] ~f:(fun acc tn ->
+  let _, staged =
+    Set.fold opt.workgroup_shared ~init:(0, []) ~f:(fun (staged_sum, acc) tn ->
         (* A pipelined tile is allocated as [pt_depth] rotating copies (gh-ocannl-487): the IR-level
            dims stay single-copy, so the accounting multiplies here, matching the codegen
            declaration — one array of [pt_depth] copies. *)
@@ -11794,7 +11821,31 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
           | None -> 1
         in
         (* The peek, as in [thread_private_bytes]: estimating forces no node's size. *)
-        (copies * Tn.size_in_bytes_peek tn) :: acc)
+        let single_bytes = Tn.size_in_bytes_peek tn in
+        let node_name () = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+        let tile_bytes =
+          match Indexing.Checked.Int.mul ~lo:0 copies single_bytes with
+          | Some bytes -> bytes
+          | None ->
+              raise
+              @@ Utils.User_error
+                   [%string
+                     "Schedule.workgroup_memory_bytes: tensor node %{node_name ()}: pipelined \
+                      workgroup-shared byte size (%{copies#Int} copies * %{single_bytes#Int} \
+                      bytes) overflows int"]
+        in
+        let next_sum =
+          match Indexing.Checked.Int.add ~lo:0 staged_sum tile_bytes with
+          | Some s -> s
+          | None ->
+              raise
+              @@ Utils.User_error
+                   [%string
+                     "Schedule.workgroup_memory_bytes: total workgroup-shared byte size overflows \
+                      int when adding tensor node %{node_name ()} (%{staged_sum#Int} + \
+                      %{tile_bytes#Int})"]
+        in
+        (next_sum, tile_bytes :: acc))
   in
   let prec (tn : Tn.t) = Lazy.force tn.Tn.storage_prec in
   (* gh-ocannl-1168: the per-simdgroup partials of each lane all-reduce site that may stage them,
@@ -11844,7 +11895,16 @@ let thread_private_bytes (opt : Low_level.optimized) : int =
   let plc = opt.optimize_ctx.placements in
   Hashtbl.fold opt.traced_store ~init:0 ~f:(fun ~key:tn ~data:_ acc ->
       if Tn.Placements.is_local_peek plc tn && not (Set.mem opt.workgroup_shared tn) then
-        acc + Tn.size_in_bytes_peek tn
+        let tn_bytes = Tn.size_in_bytes_peek tn in
+        match Indexing.Checked.Int.add ~lo:0 acc tn_bytes with
+        | Some total -> total
+        | None ->
+            let node_name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+            raise
+            @@ Utils.User_error
+                 [%string
+                   "Schedule.thread_private_bytes: total per-work-item scratch byte size overflows \
+                    int when adding tensor node %{node_name} (%{acc#Int} + %{tn_bytes#Int})"]
       else acc)
 
 (* gh-ocannl-1330: the test seam over the capabilities the gate judges by, one value per domain like
