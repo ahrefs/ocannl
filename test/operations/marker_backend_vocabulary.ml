@@ -385,12 +385,17 @@ let () =
    /^(?:...)$/;] line following the [invalid backend ... ocannl-backend-default:] diagnostic
    (canonical backends), every line starting with [push @gpu_stanzas] or [has_gpu =>] (requiring a
    [/^(?:...)$/] literal with GPU backends, at least one site), and [sub gpu_source]'s unique
-   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends). - Deliberately does NOT read:
-   leading-[#] comment lines, diagnostic/usage/help text, per-machine or per-driver policy tables
-   ([box_jobs_sweep_cap], [box_jobs_local_hazard]), optional opam library names ([--expect-lib]'s
-   [cudajit | hipjit | metal]), scripts outside those four files, or shell expansions/dynamic lists.
-   Any structural change outside these literal shapes fails closed as a parse error rather than
-   silently passing. *)
+   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends). - Closed shell [case] grammar
+   (ahrefs/ocannl#2666 decision, issuecomment-7901876118): only two layouts are accepted — (a)
+   single-line [case ... in <arms> esac] with no ['#'] after [in] and [esac] at end of line, or (b)
+   multiline [case ... in] with an empty or comment-only header tail, standalone [esac] closing
+   line, and no inline ['#'] on any non-comment arm line; both split on [";;"] and refuse [';&']
+   fallthrough or unmodeled layouts. - Deliberately does NOT read: leading-[#] comment lines,
+   diagnostic/usage/help text, per-machine or per-driver policy tables ([box_jobs_sweep_cap],
+   [box_jobs_local_hazard]), optional opam library names ([--expect-lib]'s [cudajit | hipjit |
+   metal]), scripts outside those four files, quoted [";;"] inside a wildcard message, or shell
+   expansions/dynamic lists. Any structural change outside these literal shapes fails closed as a
+   parse error rather than silently passing. *)
 module Shell_vocab = struct
   let lines_with_numbers content =
     String.split content ~on:'\n'
@@ -519,54 +524,49 @@ module Shell_vocab = struct
     in
     loop 0 []
 
-  let find_esac_pos line =
-    let len = String.length line in
-    let rec loop from =
-      match String.substr_index ~pos:from line ~pattern:"esac" with
-      | None -> None
-      | Some idx ->
-          let ok_before =
-            idx = 0 || match line.[idx - 1] with ' ' | '\t' | ';' -> true | _ -> false
-          in
-          let after_idx = idx + 4 in
-          let after = String.sub line ~pos:after_idx ~len:(len - after_idx) in
-          let ok_after =
-            after_idx = len
-            ||
-            match line.[after_idx] with
-            | ' ' | '\t' | '#' -> trailing_comment_or_empty after
-            | _ -> false
-          in
-          if ok_before && ok_after then Some idx else loop (idx + 1)
-    in
-    loop 0
-
-  (* Extracts every [;;]-separated [(pattern, body)] arm from a shell [case ... in ... esac] block,
-     covering both single-line and multiline layouts, including arms on the [case ... in] header
-     line, multiple arms on one line, and arms before [esac] on the closing line. Fails closed on
-     unterminated blocks, trailing tokens after [esac], fallthrough ([;&]), or segments lacking
-     [')']. *)
+  (* Closed two-shape [case ... in ... esac] reader (ahrefs/ocannl#2666 decision,
+     issuecomment-7901876118): 1. Single-line: [case ... in <body...> esac] on one line, with no
+     ['#'] anywhere after [in] and [esac] as the final word on the line (preceded by whitespace or
+     [';']). 2. Multiline: [case ... in] with empty or comment-only header tail, terminated by a
+     standalone [esac] line ([String.strip line = "esac"]), skipping leading-['#'] comment lines and
+     refusing any inline ['#'] on any non-comment arm line. In both shapes, the body is split on
+     [";;"] and every non-empty segment must carry [')'] with no [';&'] fallthrough. Any other
+     layout fails closed with an error naming [where]. *)
   let extract_case_entries ~where case_line rest =
     let header_tail =
       let raw = String.strip (Option.value_exn (after_case_in (String.lstrip case_line))) in
       if String.is_prefix raw ~prefix:"#" then "" else raw
     in
     let body_result =
-      match find_esac_pos header_tail with
-      | Some idx -> Ok (String.sub header_tail ~pos:0 ~len:idx)
-      | None ->
-          let rec collect acc = function
-            | [] -> Error (where ^ ": unterminated case block")
-            | (_, line) :: tl -> (
-                if is_comment_line line then collect acc tl
-                else
-                  match find_esac_pos line with
-                  | Some idx ->
-                      let before = String.sub line ~pos:0 ~len:idx in
-                      Ok (String.concat ~sep:"\n" (List.rev (before :: acc)))
-                  | None -> collect (line :: acc) tl)
-          in
-          collect (if String.is_empty header_tail then [] else [ header_tail ]) rest
+      if not (String.is_empty header_tail) then
+        if String.contains header_tail '#' then
+          Error (where ^ ": inline '#' is not supported in single-line case")
+        else
+          match String.chop_suffix header_tail ~suffix:"esac" with
+          | Some before
+            when (not (String.is_empty before))
+                 &&
+                 match before.[String.length before - 1] with
+                 | ' ' | '\t' | ';' -> true
+                 | _ -> false ->
+              Ok before
+          | _ ->
+              Error
+                (where
+               ^ ": unsupported case header layout (expected single-line '... esac' or multiline \
+                  'case ... in' with empty tail)")
+      else
+        let rec collect acc = function
+          | [] -> Error (where ^ ": unterminated case block (expected standalone 'esac' line)")
+          | (_, line) :: tl ->
+              if is_comment_line line then collect acc tl
+              else if String.equal (String.strip line) "esac" then
+                Ok (String.concat ~sep:"\n" (List.rev acc))
+              else if String.contains line '#' then
+                Error (where ^ ": inline '#' is not supported inside multiline case block")
+              else collect (line :: acc) tl
+        in
+        collect [] rest
     in
     match body_result with
     | Error _ as err -> err
@@ -1065,9 +1065,17 @@ let () =
             (Printf.sprintf
                "case $backend in\n  '' | %s) ;; vulkan) ;;\n  *) die \"unknown\" ;;\nesac\n"
                canonical_pipe))
-    && (not
-          (check_shell_aliases ~quiet:true ~site:"ctl" ~expected:vocab.aliases
-             (Shell_vocab.parse_batch_canonical header_arm_batch_canonical)))
+    && Result.is_error
+         (Shell_vocab.parse_machine_verify_backend_case
+            (Printf.sprintf
+               "case $backend in\n\
+               \  '' | %s) # esac\n\
+               \    ;;\n\
+               \  vulkan) ;;\n\
+               \  *) die \"unknown\" ;;\n\
+                esac\n"
+               canonical_pipe))
+    && Result.is_error (Shell_vocab.parse_batch_canonical header_arm_batch_canonical)
     && Result.is_error (Shell_vocab.parse_affected_gpu_grep_sites "")
     && Result.is_error
          (Shell_vocab.parse_affected_gpu_grep_sites
