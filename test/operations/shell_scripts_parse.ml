@@ -1289,35 +1289,6 @@ module Shell_lexer = struct
       (redirection_operator_end word (skip_descriptor 0))
       ~f:(fun finish -> finish < String.length word)
 
-  (* Only an assignment as written: a quoted ['X=1'] is the command it names, not a prefix. *)
-  let syntactic_assignment word =
-    match String.lsplit2 word ~on:'=' with
-    | Some (name, _) ->
-        let name = Option.value (String.chop_suffix name ~suffix:"+") ~default:name in
-        (* An array element, [A[0]=x], is an assignment word too. *)
-        let name =
-          match String.lsplit2 name ~on:'[' with
-          | Some (base, subscript) when String.is_suffix subscript ~suffix:"]" -> base
-          | _ -> name
-        in
-        (not (String.is_empty name))
-        && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
-        && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
-    | None -> false
-
-  let rec strip_redirections = function
-    | [] -> []
-    | word :: rest -> (
-        match redirection_prefix word with
-        | Some true -> strip_redirections rest
-        | Some false -> strip_redirections (List.drop rest 1)
-        | None -> word :: strip_redirections rest)
-
-  let is_shell_identifier name =
-    (not (String.is_empty name))
-    && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
-    && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
-
   (* Verify that [command.[start]] opens a balanced subscript [...] immediately followed by [=] or
      [+=], so an unclosed bracket or literal word such as a here-string operand [<<<item[] never
      swallows following words. *)
@@ -1376,6 +1347,35 @@ module Shell_lexer = struct
             else scan (index + 1) `None false depth
     in
     start < len && Char.equal command.[start] '[' && scan (start + 1) `None false 1
+
+  (* Only an assignment as written: a quoted ['X=1'] is the command it names, not a prefix. *)
+  let syntactic_assignment word =
+    let len = String.length word in
+    let rec scan_name i =
+      if i < len && (Char.is_alphanum word.[i] || Char.equal word.[i] '_') then scan_name (i + 1)
+      else i
+    in
+    len > 0
+    && (Char.is_alpha word.[0] || Char.equal word.[0] '_')
+    &&
+    let i = scan_name 1 in
+    if i >= len then false
+    else if Char.equal word.[i] '=' || starts_at word ~pos:i "+=" then true
+    else if Char.equal word.[i] '[' then has_closed_subscript_assignment word i
+    else false
+
+  let rec strip_redirections = function
+    | [] -> []
+    | word :: rest -> (
+        match redirection_prefix word with
+        | Some true -> strip_redirections rest
+        | Some false -> strip_redirections (List.drop rest 1)
+        | None -> word :: strip_redirections rest)
+
+  let is_shell_identifier name =
+    (not (String.is_empty name))
+    && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
+    && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
 
   let shell_words ?(split_redirections = false) ?(preserve_arrays = false) command =
     let current = Buffer.create (String.length command) in
@@ -6437,6 +6437,11 @@ module Locale_guard = struct
           "#!/usr/bin/env bash\nset -u\nresult=$(<<<item[ LC_ALL=C sort)\n",
           "%s: missing startup locale guard (gh-ocannl-2484)",
           "tools/bad-herestring-bracket.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "array subscript containing equality operator precedes locale assignment",
+          "tools/bad-subscript-eq.sh",
+          "#!/usr/bin/env bash\nset -u\nresult=$(arr[1==2]=x LC_ALL=C)\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-subscript-eq.sh: missing startup locale guard (gh-ocannl-2484)" );
         ( "conditional inside function body before guard",
           "tools/bad-func-cond-before-guard.sh",
           "#!/bin/bash\nprepare() {\n  if true; then :; fi\n}\nprepare\nexport LANG=C\n",
