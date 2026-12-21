@@ -5384,20 +5384,21 @@ let require_bijective_cover ~dims ~what ?guarded ~env idcs =
        ^ Indexing.symbol_ident s ^ " (extent " ^ Int.to_string e ^ ") appears in more than one axis"
         )
 
-(* gh-ocannl-1844: the dependence check over the site's enclosing loops. [encl] is the stack of
-   descended loops, innermost first, each with its inclusive bounds and its statement; [site_loops]
-   bound the site's own index symbols below that stack (the store-back's tile loops and lane, or the
-   whole-K tile's fresh symbols). The relocated tail reads the site's cells right after the
-   store-back; a write of the accumulator that runs after it would make the tail read a value the
-   final [target] no longer holds. One that follows in the same iteration of every enclosing loop is
-   textually later, which the written-again check refuses. Any other differs from the site in the
-   iteration of some enclosing loop of extent > 1 -- take the outermost -- and lies in its body: so
-   for each such loop [s], every write of [target] in its body (the site's own included) must be
-   proven never to touch a site cell at a different value of [s]. [Affine.pair_conflict] decides it
-   with [s] paired, every loop inside [s] iterated independently on each side, and the loops outside
-   [s] shared; only [Disjoint] or [Same_thread] passes. The proof is symmetric in iteration order,
-   so it holds under a parallel enclosing loop too. Sound acceptance, not an exact test: an
-   undecided write refuses. *)
+(* gh-ocannl-1844, gh-ocannl-2951: the dependence check over the site's enclosing loops, shared by
+   fragment, whole-K, and plain placement sites. [encl] is the stack of descended loops, innermost
+   first, each with its inclusive bounds and its statement; [site_loops] bound the site's own index
+   symbols below that stack (the store-back's tile loops and lane, the whole-K tile's fresh symbols,
+   or the inner output loops rebuilt after a plain reduction loop). The relocated tail reads the
+   site's cells right after the site; a write of the accumulator that runs after it would make the
+   tail read a value the final [target] no longer holds. One that follows in the same iteration of
+   every enclosing loop is textually later, which the written-again check refuses. Any other differs
+   from the site in the iteration of some enclosing loop of extent > 1 -- take the outermost -- and
+   lies in its body: so for each such loop [s], every write of [target] in its body (the site's own
+   included) must be proven never to touch a site cell at a different value of [s].
+   [Affine.pair_conflict] decides it with [s] paired, every loop inside [s] iterated independently
+   on each side, and the loops outside [s] shared; only [Disjoint] or [Same_thread] passes. The
+   proof is symmetric in iteration order, so it holds under a parallel enclosing loop too. Sound
+   acceptance, not an exact test: an undecided write refuses. *)
 let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
     (site_idcs : Indexing.axis_index array) =
   let open Result_syntax in
@@ -5766,8 +5767,9 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
    accumulation nest (the outermost path loop absent from the write indices is the serial reduction
    loop: fuse right after it, re-binding the inner output loops). Unrecognized statements return
    [None] as non-candidates, though they may still write [target] (e.g. [Zero_out], [Scan_loop],
-   opaque [Staged_compilation]); [fuse_at_plain_write] enforces at placement time that no such write
-   follows the chosen site. --- *)
+   opaque [Staged_compilation]); [fuse_at_plain_write] enforces at placement time both that no such
+   write follows the chosen site textually and that every multi-trip enclosing loop separates the
+   site from all [target] writes in its body ([check_enclosing_dependence], gh-ocannl-2951). --- *)
 let rec find_plain_write ~target path guards llc :
     ((floop list * Low_level.scalar_t list * Indexing.axis_index array) option, refusal) Result.t =
   let open Result_syntax in
@@ -5842,35 +5844,41 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Re
       let env_of loops =
         List.map loops ~f:(fun (fc : floop) -> (fc.index, fc.to_ - fc.from_ + 1))
       in
-      let place_at_last_write ~allow_if ~at_site ~epilogue above llc =
+      let place_at_last_write ~what ~allow_if ~at_site ~site_loops ~epilogue above llc =
         (* Descend toward the rightmost [target]-writing subtree (mirroring [fuse_at_fragment])
            along the validated [above] loop spine, never falling back to an earlier sibling once a
-           later one writes [target]. If the rightmost writing subtree holds no eligible site at the
-           expected spine position, refuse rather than placing the tail ahead of a later write. *)
-        let rec go above llc =
+           later one writes [target]. Collect each descended [For_loop] statement into [encl] so
+           [check_enclosing_dependence] inspects the true enclosing statements at the chosen
+           occurrence rather than discovery's stub [path] (gh-ocannl-2951). If the rightmost writing
+           subtree holds no eligible site at the expected spine position, refuse rather than placing
+           the tail ahead of a later write. *)
+        let rec go encl above llc =
           match (above, llc) with
           | _, Seq (a, b) ->
               if writes_target ~target b then
-                let* b' = go above b in
+                let* b' = go encl above b in
                 Ok (Seq (a, b'))
               else
-                let* a' = go above a in
+                let* a' = go encl above a in
                 Ok (Seq (a', b))
           | _, If ({ body; _ } as i) when allow_if ->
-              let* body = go above body in
+              let* body = go encl above body in
               Ok (If { i with body })
           | (a : floop) :: rest, For_loop fc
             when Indexing.equal_symbol fc.index a.index
                  && fc.from_ = a.from_ && fc.to_ = a.to_ && equal_axis_type fc.axis a.axis ->
-              let* body = go rest fc.body in
+              let encl = (fc.index, fc.from_, fc.to_, llc) :: encl in
+              let* body = go encl rest fc.body in
               Ok (For_loop { fc with body })
-          | [], stmt when at_site stmt -> Ok (Seq (stmt, epilogue))
+          | [], stmt when at_site stmt ->
+              let* () = check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops w_idcs in
+              Ok (Seq (stmt, epilogue))
           | _ ->
               refuse_fuse_epilogue
                 "the reduction output is written again after the site the tail would follow — the \
                  tail would read stale values"
         in
-        go above llc
+        go [] above llc
       in
       let* split = split_path [] path in
       match split with
@@ -5892,9 +5900,9 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Re
               w_idcs
           in
           let* epilogue = subst_tail tail ~site_idcs:w_idcs in
-          place_at_last_write ~allow_if:true
+          place_at_last_write ~what:"store-back write" ~allow_if:true
             ~at_site:(function Set { tn; _ } -> Tn.equal tn target | _ -> false)
-            ~epilogue above red_stmt
+            ~site_loops:[] ~epilogue above red_stmt
       | `After (above, red_loop, below) ->
           let* () =
             if not (List.is_empty guards) then
@@ -5918,13 +5926,14 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Re
             List.fold_right rebuild ~init:tail_init ~f:(fun (fc : floop) body ->
                 For_loop { index = fc.index; from_ = 0; to_ = fc.to_; body; axis = Serial })
           in
-          place_at_last_write ~allow_if:false
+          let site_loops = List.map rebuild ~f:(fun (fc : floop) -> (fc.index, 0, fc.to_)) in
+          place_at_last_write ~what:"reduction loop" ~allow_if:false
             ~at_site:(function
               | For_loop fc ->
                   Indexing.equal_symbol fc.index red_loop.index
                   && equal_axis_type fc.axis Serial && writes_tn target fc.body
               | _ -> false)
-            ~epilogue above red_stmt)
+            ~site_loops ~epilogue above red_stmt)
 
 (** Epilogue fusion (gh-ocannl-486); contract in schedule.mli. Sites are tried in order: the lane-0
     fragment store-back synthesized by [contract_tensorized_accumulator] (site 1; the extended
