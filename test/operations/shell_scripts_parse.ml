@@ -5046,10 +5046,6 @@ module Harness_contract = struct
     | Missing_finish -> "missing finish"
     | Redefines name -> "redefines " ^ name
 
-  let failure_suffix = function
-    | Ok () -> ""
-    | Error violation -> " (" ^ describe_violation violation ^ ")"
-
   (* Line-oriented check over stripped lines of the script and its sourced siblings
      (gh-ocannl-2887): checks the six contract rules in fixed order -- non-empty, sources
      [harness-support.sh], [harness_args "$@"], [harness_scratch ], [finish], and no redefinition of
@@ -5140,7 +5136,7 @@ module Harness_contract = struct
       (not (member "tools/test-test-run.sh" ""));
     let correct_outcome = compliant correct in
     Verdict.p "shared harness source and lifecycle are accepted"
-      (equal_outcome correct_outcome (Ok ()) && String.is_empty (failure_suffix correct_outcome));
+      (equal_outcome correct_outcome (Ok ()));
     Verdict.p "new hand-run harnesses are discovered"
       (member "scripts/test-new.sh" ""
       && member "test/operations/new.sh" "# ocannl-harness: standalone\n"
@@ -5160,8 +5156,11 @@ module Harness_contract = struct
           ~f:(fun definition ->
             let outcome = compliant (correct ^ definition ^ "\n") in
             Verdict.pf "duplicate harness %s is refused" name
-              (equal_outcome outcome (Error (Redefines name))
-              && String.equal (failure_suffix outcome) (" (redefines " ^ name ^ ")"))));
+              (match outcome with
+              | Error (Redefines found as violation) ->
+                  String.equal found name
+                  && String.equal (describe_violation violation) ("redefines " ^ name)
+              | Ok () | Error _ -> false)));
     Verdict.p "a comment mentioning support cannot satisfy sourcing"
       (equal_outcome
          (compliant "# harness-support.sh\nharness_args \"$@\"\nharness_scratch example\nfinish\n")
@@ -5193,8 +5192,11 @@ module Harness_contract = struct
       ~f:(fun (case_name, text, expected, expected_description) ->
         let outcome = compliant text in
         let ok =
-          equal_outcome outcome (Error expected)
-          && String.equal (failure_suffix outcome) (" (" ^ expected_description ^ ")")
+          match outcome with
+          | Error violation ->
+              Poly.equal violation expected
+              && String.equal (describe_violation violation) expected_description
+          | Ok () -> false
         in
         if not ok then
           eprintf "harness-contract control %s: got %s\n" case_name
@@ -6657,9 +6659,12 @@ let scan_shell_scripts () =
            List.Assoc.find scripts beside ~equal:String.equal |> Option.map ~f:In_channel.read_all
          in
          let outcome = Harness_contract.compliant (Harness_contract.with_sourced ~sibling text) in
-         Verdict.pf "%s uses the shared harness contract%s" rel
-           (Harness_contract.failure_suffix outcome)
-           (Result.is_ok outcome));
+         Verdict.pf
+           ~detail:(fun () ->
+             match outcome with
+             | Ok () -> ""
+             | Error violation -> Harness_contract.describe_violation violation)
+           "%s uses the shared harness contract" rel (Result.is_ok outcome));
       let first_line = Option.value (first_line_of path) ~default:"" in
       let context = Shell_context.read text in
       Option.iter (Shell_context.note ~rel context) ~f:print_endline;

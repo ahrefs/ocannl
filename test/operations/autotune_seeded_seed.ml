@@ -314,15 +314,7 @@ let () =
   in_leg ~leg:plan_leg "the crowned gradients are bitwise the untuned compile's" (fun label ->
       let (w_tuned, b_tuned), _, _, _, quiet, _ = Lazy.force tuned in
       let got = Array.append w_tuned b_tuned and want = Array.append w_untuned b_untuned in
-      match List.zip (Array.to_list got) (Array.to_list want) with
-      | Ok pairs ->
-          gated_all ~aggregation:`Environment ~when_:quiet ~on:quiet_host label pairs
-            ~f:(fun (a, b) -> bitwise a b)
-      | Unequal_lengths ->
-          gated ~aggregation:`Environment ~when_:quiet ~on:quiet_host
-            ~detail:(fun () ->
-              Printf.sprintf "length %d vs %d" (Array.length got) (Array.length want))
-            label false);
+      gated_all2 ~aggregation:`Environment ~when_:quiet ~on:quiet_host label got want ~f:bitwise);
   (* Only the split reassociates anything: where the plan does not split, it is bitwise the default
      pipeline by construction, and the digest claim is what tells the two apart. *)
   in_leg ~leg:splits_leg
