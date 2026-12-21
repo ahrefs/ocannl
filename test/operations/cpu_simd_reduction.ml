@@ -63,10 +63,16 @@ let dropped_zeros = ref []
    accumulator, so un-mark [zero_initialized_by_code], which no longer holds, and record the node:
    the run gives the accumulation the same all-zeros starting point as the serial lowering. *)
 let reduce_transform ~n ~body_of (s : Tn.t) (opt : LL.optimized) : LL.optimized =
-  (LL.get_node opt.traced_store s).LL.zero_initialized_by_code <- false;
+  let traced_store =
+    Map.update opt.traced_store s ~f:(fun prev ->
+        {
+          (Option.value prev ~default:(LL.default_traced_array s)) with
+          LL.zero_initialized_by_code = false;
+        })
+  in
   dropped_zeros := s :: !dropped_zeros;
   let i = L.sym () in
-  { opt with llc = L.loop_n ~axis:LL.Vectorized i n (body_of i) }
+  { opt with llc = L.loop_n ~axis:LL.Vectorized i n (body_of i); traced_store }
 
 let run ~name ~transform t =
   let comp = named name (Train.forward t) in

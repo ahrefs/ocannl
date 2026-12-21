@@ -2560,9 +2560,10 @@ type lowering = {
 }
 [@@deriving sexp_of]
 (** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered}
-    consumes it -- codegen settles placements in its lineage state, alias planning and fission write
-    its node registry -- so a caller compiling one lowering more than once hands each compile a
-    private copy ([Low_level.copy_traced_store], [Low_level.copy_optimize_ctx]). *)
+    consumes it -- codegen settles placements and alias planning writes into its lineage state,
+    while the persistent [traced_store] is shared in O(1) -- so a caller compiling one lowering more
+    than once hands each compile a private lineage fork ({!Low_level.hermetic_copy} /
+    {!Low_level.copy_optimize_ctx}). *)
 
 module type Backend = sig
   type code [@@deriving sexp_of]

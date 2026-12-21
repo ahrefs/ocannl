@@ -163,7 +163,7 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
   let lowered = List.hd_exn !captured in
   let linked = Context.link_delta pre_compile lowered routine.segments in
   let source = if List.length routine.segments > 1 then name ^ "__seg" else name in
-  let nodes = Hashtbl.keys lowered.LL.traced_store in
+  let nodes = Map.keys lowered.LL.traced_store in
   let fresh =
     List.filter nodes ~f:(fun tn -> Context.mem ctx tn && not (Context.mem pre_compile tn))
   in

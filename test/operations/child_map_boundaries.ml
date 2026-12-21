@@ -344,7 +344,7 @@ let () =
   p "(f) hosted_constant_inits_to_link_time keeps the emptied Scan_loop with Noop body"
     scan_kept_empty;
   let is_hosted_read_only tn =
-    match Hashtbl.find opt.LL.traced_store tn with
+    match Map.find opt.LL.traced_store tn with
     | Some tr -> tr.LL.read_only && not tr.LL.has_assignment
     | None -> false
   in

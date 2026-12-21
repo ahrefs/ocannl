@@ -4140,7 +4140,7 @@ let heap_local_decl ~typ ~ident ~zero_init (tn : Tn.t) : PPrint.document =
    [zero_initialized_by_code] is true), so their [Zero_out] loop must be kept. *)
 let zero_out_loop_redundant ctx tn =
   let traced_store = ctx.current_traced_store in
-  match Hashtbl.find traced_store tn with
+  match Map.find traced_store tn with
   | Some node ->
       let plc = ctx.current_placements in
       node.Low_level.zero_initialized_by_code
@@ -4365,10 +4365,10 @@ exception Vectorization_declined
    order). The second part's creation order is reproduced by a fresh build too, which constructs its
    nodes in the same order. *)
 let store_order ~touched_tns ~(traced_store : Low_level.traced_store) =
-  let touched = List.filter touched_tns ~f:(Hashtbl.mem traced_store) in
+  let touched = List.filter touched_tns ~f:(Map.mem traced_store) in
   let seen = Hash_set.of_list (module Tn) touched in
   let untouched =
-    Hashtbl.keys traced_store
+    Map.keys traced_store
     |> List.filter ~f:(fun tn -> not (Hash_set.mem seen tn))
     |> List.sort ~compare:Tn.compare
   in
@@ -7383,7 +7383,7 @@ module C_syntax (Raw : C_syntax_config) = struct
         let heap = heap_locals ~budget:chunk_stack_locals_bytes privatized in
         let decls =
           let zero_init tn =
-            Hashtbl.find ctx.current_traced_store tn
+            Map.find ctx.current_traced_store tn
             |> Option.value_map ~default:false ~f:(fun node ->
                 node.Low_level.zero_initialized_by_code)
           in
@@ -10101,7 +10101,7 @@ module C_syntax (Raw : C_syntax_config) = struct
              instead (see [parallel_grid_loop]). *)
           && (not (Set.mem grid_privatized tn))
           && not (Set.mem rendered_body.rb_suppressed_simdgroup_fragments tn))
-          (tn, Hashtbl.find_exn ctx.current_traced_store tn))
+          (tn, Map.find_exn ctx.current_traced_store tn))
 
   (* Step 9: shared-tile poisoning and grid-loop wrap under [serial_workgroup_staging]. *)
   let wrap_main ctx ~serial_workgroup_staging ~grid_loops ~declared raw_main_doc : PPrint.document =

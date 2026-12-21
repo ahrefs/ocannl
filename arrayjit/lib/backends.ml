@@ -203,7 +203,7 @@ let alias_eligible ~(lowered : Low_level.optimized) =
   let plc = ctx.placements in
   let replay_buffers = lazy (observable_replay_buffers ctx) in
   fun (tn : Tn.t) ->
-    match Hashtbl.find lowered.Low_level.traced_store tn with
+    match Map.find lowered.Low_level.traced_store tn with
     | None -> false
     | Some node ->
         Tn.Placements.is_in_context_force plc tn (Site "45:export-span")
@@ -301,7 +301,7 @@ let maybe_elide_zeros ~(facts : backend_facts) (segments : Low_level.optimized l
                 let traced_store =
                   if Low_level.has_staged_compilation llc then seg.Low_level.traced_store
                   else
-                    Hashtbl.filteri seg.Low_level.traced_store ~f:(fun ~key ~data:_ ->
+                    Map.filter_keys seg.Low_level.traced_store ~f:(fun key ->
                         Low_level.code_mentions_tn ~merge_buffer:false key llc
                         || not
                              (Low_level.code_mentions_tn ~merge_buffer:false key seg.Low_level.llc))
@@ -340,15 +340,24 @@ let with_segments_census f =
       raise exn
 
 (* Schedule ops applied per segment can CREATE tnodes the pre-fission store has never seen -- a
-   hoisted [Stage] registers its packed-constant tile in the segment's filtered store (its placement
-   lands in the shared lineage fork, but the allocator enumerates the traced store) -- so fold
-   segment-added entries back into [into]. Pre-existing keys are shared mutable records (filtered
-   slices alias them), so only genuinely new keys need adding. *)
+   hoisted [Stage] registers its packed-constant tile in the segment's projected store (its
+   placement lands in the shared lineage fork, but the allocator enumerates the traced store) -- so
+   fold segment-added entries back into [into]. Segment transforms may only ADD freshly minted nodes
+   (gh-ocannl-2625): pre-existing keys must keep identical records (fast-path [phys_equal] on shared
+   lowerings, falling back to {!Low_level.equal_traced_array} when [Autotune.rebase] folds segments
+   from a cached base lowering back into an independent fresh lowering), and any segment that
+   modifies an existing key's record fails loudly rather than having its update dropped silently. *)
 let fold_segment_stores ~(into : Low_level.traced_store) (segments : Low_level.optimized list) :
-    unit =
-  List.iter segments ~f:(fun seg ->
-      Hashtbl.iteri seg.Low_level.traced_store ~f:(fun ~key ~data ->
-          if not (Hashtbl.mem into key) then Hashtbl.add_exn into ~key ~data))
+    Low_level.traced_store =
+  List.fold segments ~init:into ~f:(fun acc seg ->
+      Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
+          if phys_equal a b || Low_level.equal_traced_array a b then a
+          else
+            invalid_arg
+              (Stdlib.Format.asprintf
+                 "Backends.fold_segment_stores: segment modified existing traced_array record for \
+                  %a (segments may only add freshly minted nodes)"
+                 Tn.Debug_name.pp (Tn.debug_name key))))
 
 (* Partition a traced store's in-context nodes into the (working, constants) layout groups, each in
    the routine's PROGRAM order ({!Low_level.layout_order}) -- the one order both the allocator and
@@ -379,7 +388,7 @@ let partition_layout_groups ~(lowered : Low_level.optimized) ?(skip = fun (_ : T
     (Tn.t * Low_level.traced_array) list * (Tn.t * Low_level.traced_array) list =
   let plc = lowered.Low_level.optimize_ctx.placements in
   let working = ref [] and constants = ref [] in
-  Hashtbl.iteri store ~f:(fun ~key ~data:node ->
+  Map.iteri store ~f:(fun ~key ~data:node ->
       if Tn.Placements.is_in_context_force plc key (Site "43:layout-group") && not (skip key) then
         if
           (not key.Tn.context_owned)
@@ -433,10 +442,9 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
       (Schedule.maybe_default_schedules ~facts ~limits ~static_indices lowered)
   in
   let spans = plan_alias_spans ~name:"<footprint>" ~limits ~lowered ~segments in
-  (* Score the union store, as the compile's own fold-back does -- but on a copy: scoring must not
-     mutate the routine's own traced store. *)
-  let store = Hashtbl.copy lowered.Low_level.traced_store in
-  fold_segment_stores ~into:store segments;
+  (* Score the union store, as the compile's own fold-back does -- purely, leaving the routine's own
+     persistent traced store untouched. *)
+  let store = fold_segment_stores ~into:lowered.Low_level.traced_store segments in
   let working, constants = partition_layout_groups ~lowered ~store () in
   let cap = pool_cap () in
   let checked_add_footprint a b =
@@ -1392,13 +1400,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     Option.value (Option.all (List.map (Low_level.flat_lines [ llc ]) ~f:store)) ~default:[]
 
   let floor_nodes ~domain ~as_written (lowered : Low_level.optimized) =
-    let lowered =
-      {
-        lowered with
-        Low_level.traced_store = Low_level.copy_traced_store lowered.Low_level.traced_store;
-        optimize_ctx = Low_level.copy_optimize_ctx lowered.Low_level.optimize_ctx;
-      }
-    in
+    let lowered = Low_level.hermetic_copy lowered in
     (* As in [compile_lowered] and [link_delta]: an as-written routine keeps its zeros. *)
     let lowered =
       if as_written then lowered
@@ -1415,7 +1417,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       | Seeded_search -> Schedule.seedable_shared_target ~limits lowered
     in
     let off_device =
-      Hashtbl.fold lowered.Low_level.traced_store
+      Map.fold lowered.Low_level.traced_store
         ~init:(Set.empty (module Tn))
         ~f:(fun ~key ~data acc ->
           if
@@ -1570,10 +1572,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
                     compile_batch ~names:(Array.of_list seg_names) bindings (Array.of_list segments)))
           in
           (* Keep the whole-routine (pre-fission) lowered code: context allocation and I/O analysis
-             need the union footprint, and each segment's [optimized] carries only its filtered
+             need the union footprint, and each segment's [optimized] carries only its projected
              slice of the traced store -- so fold segment-added entries back in. *)
-          fold_segment_stores ~into:lowered.Low_level.traced_store segments;
-          (Either.Second { batch; count = List.length segments }, lowered)
+          let traced_store = fold_segment_stores ~into:lowered.Low_level.traced_store segments in
+          (Either.Second { batch; count = List.length segments }, { lowered with traced_store })
     in
     Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
     (* Placements of all context nodes are settled by codegen (the [compile] just above), so the
@@ -1596,7 +1598,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
               (Set.filter pd_named ~f:(fun tn ->
                    Tn.Placements.is_in_context_force plc tn (Site "34:context-nodes")))
               pd_embedded
-            |> Set.filter ~f:(Hashtbl.mem lowered.Low_level.traced_store)
+            |> Set.filter ~f:(Map.mem lowered.Low_level.traced_store)
           in
           (* Splicing reconciles in the OTHER direction too (round 5): leaves reaching the routine
              only through an inlined cross-routine computation are absent from the program, yet
@@ -2034,17 +2036,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
   let link_delta (context : context) ?(name = "link_delta") ?(as_written = false) ~probe
       (lowered : Low_level.optimized) (segments : Low_level.optimized list) : link_delta =
     let ctx' = Low_level.copy_optimize_ctx lowered.Low_level.optimize_ctx in
-    let store' = Hashtbl.copy lowered.Low_level.traced_store in
     let copy (o : Low_level.optimized) =
-      {
-        o with
-        Low_level.traced_store =
-          (if phys_equal o.Low_level.traced_store lowered.Low_level.traced_store then store'
-           else Hashtbl.copy o.Low_level.traced_store);
-        optimize_ctx =
-          (if phys_equal o.Low_level.optimize_ctx lowered.Low_level.optimize_ctx then ctx'
-           else Low_level.copy_optimize_ctx o.Low_level.optimize_ctx);
-      }
+      if phys_equal o.Low_level.optimize_ctx lowered.Low_level.optimize_ctx then
+        Low_level.hermetic_copy ~optimize_ctx:ctx' o
+      else Low_level.hermetic_copy o
     in
     let lowered = copy lowered in
     let segments = List.map segments ~f:copy in
@@ -2062,8 +2057,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       match segments with
       | [ single ] -> single
       | segments ->
-          fold_segment_stores ~into:lowered.Low_level.traced_store segments;
-          lowered
+          let traced_store = fold_segment_stores ~into:lowered.Low_level.traced_store segments in
+          { lowered with traced_store }
     in
     let plan = plan_delta context ~alias_spans lowered in
     let groups =

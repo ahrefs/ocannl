@@ -27,7 +27,7 @@ let render (id : LL.scope_id) =
   let llc = B.seq (B.declare_local ~needs_init:true id) (LL.Set_local (id, sum)) in
   let proc : LL.optimized =
     {
-      traced_store = Hashtbl.create (module Tn);
+      traced_store = Map.empty (module Tn);
       optimize_ctx = LL.empty_optimize_ctx ();
       llc;
       merge_node = None;

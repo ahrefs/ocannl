@@ -1628,7 +1628,7 @@ let row_trailing_sub_axis_read () =
    [Tnode.update_memory_mode] instead of materializing the node. Each row first pins that the
    candidate IS a scalar constexpr, so it cannot pass by never having been one. *)
 let is_scalar_constexpr (o : Ir.Low_level.optimized) tn =
-  (Hashtbl.find_exn o.Ir.Low_level.traced_store tn).Ir.Low_level.is_scalar_constexpr
+  (Map.find_exn o.Ir.Low_level.traced_store tn).Ir.Low_level.is_scalar_constexpr
 
 (* Store time: the setter sits under a runtime guard, refused as [142]. Zero-initialized, so both
    flag values have a defined reading (0 or 7), and a replay of the setter without its guard would

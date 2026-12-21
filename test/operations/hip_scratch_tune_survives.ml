@@ -80,12 +80,17 @@ let scratch_segment ~src ~col_sums (forms : LL.optimized list) : LL.optimized =
   let first = List.hd_exn forms in
   let scratch = Lazy.force scratch_tn in
   Tn.Placements.update first.LL.optimize_ctx.LL.placements scratch Tn.Local (Site "999:test-setup");
-  let traced_store = Hashtbl.create (module Tn) in
-  List.iter [ src; col_sums ] ~f:(fun tn ->
-      match List.find_map forms ~f:(fun f -> Hashtbl.find f.LL.traced_store tn) with
-      | Some traced -> Hashtbl.set traced_store ~key:tn ~data:traced
-      | None -> ignore (LL.get_node traced_store tn : LL.traced_array));
-  ignore (LL.get_node traced_store scratch : LL.traced_array);
+  let traced_store =
+    List.fold [ src; col_sums ]
+      ~init:(Map.empty (module Tn))
+      ~f:(fun acc tn ->
+        let data =
+          List.find_map forms ~f:(fun f -> Map.find f.LL.traced_store tn)
+          |> Option.value ~default:(LL.default_traced_array tn)
+        in
+        Map.set acc ~key:tn ~data)
+    |> Map.set ~key:scratch ~data:(LL.default_traced_array scratch)
+  in
   let j = B.sym () and x = B.sym () and y = B.sym () in
   let fill =
     B.loop_n x scratch_floats (B.set scratch [| B.iter x |] (B.get src [| B.fixed 0; B.iter j |]))

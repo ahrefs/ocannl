@@ -370,14 +370,24 @@ let segments (o : LL.optimized) =
     ~f:(fun lines -> { o with LL.llc = LL.unflat_lines lines })
 
 let drop_zero tn found (o : LL.optimized) =
-  (LL.get_node o.LL.traced_store tn).LL.zero_initialized_by_code <- false;
+  let traced_store =
+    Map.update o.LL.traced_store tn ~f:(fun prev ->
+        {
+          (Option.value prev ~default:(LL.default_traced_array tn)) with
+          LL.zero_initialized_by_code = false;
+        })
+  in
   let keep = function
     | LL.Zero_out t when Tn.equal t tn ->
         found := true;
         false
     | _ -> true
   in
-  { o with LL.llc = LL.unflat_lines (List.filter (LL.flat_lines [ o.LL.llc ]) ~f:keep) }
+  {
+    o with
+    LL.llc = LL.unflat_lines (List.filter (LL.flat_lines [ o.LL.llc ]) ~f:keep);
+    traced_store;
+  }
 
 let chain_dims = (8, 16, 12)
 let chain_entry idcs = L.weighted ~weights:[| 1; 2 |] ~modulus:5 ~offset:(-1.) ~stride:1. idcs

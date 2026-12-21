@@ -746,7 +746,7 @@ let known_nodes ?ctx comp =
   Scripted_search.with_root ?ctx @@ fun root ->
   let lowered = Context.lowered_for_decisions root comp Ir.Indexing.Empty in
   let set = Hash_set.create (module Ir.Tnode) in
-  Hashtbl.iter_keys lowered.LL.traced_store ~f:(Hash_set.add set);
+  Map.iter_keys lowered.LL.traced_store ~f:(Hash_set.add set);
   Hashtbl.iter_keys lowered.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table
     ~f:(Hash_set.add set);
   Hash_set.mem set

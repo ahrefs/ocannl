@@ -53,7 +53,9 @@ let group_reduce ~(v : Tn.t) ~(s : Tn.t) (opt : LL.optimized) : LL.optimized =
   in
   Tn.update_memory_mode partial Tn.Local (Site "991:test-setup");
   (* Register the tile in the traced store so [compile_proc]'s local-declaration pass sees it. *)
-  ignore (LL.get_node opt.traced_store partial : LL.traced_array);
+  let traced_store =
+    Map.add_exn opt.traced_store ~key:partial ~data:(LL.default_traced_array partial)
+  in
   let it = L.iter in
   let f0 = L.fixed 0 in
   let wg body_f : LL.t =
@@ -77,7 +79,12 @@ let group_reduce ~(v : Tn.t) ~(s : Tn.t) (opt : LL.optimized) : LL.optimized =
     :: List.concat_map strides ~f:(fun st -> [ stage st; LL.Workgroup_barrier ])
     @ [ write_out ]
   in
-  { opt with llc = LL.unflat_lines stmts; workgroup_shared = Set.add opt.workgroup_shared partial }
+  {
+    opt with
+    llc = LL.unflat_lines stmts;
+    traced_store;
+    workgroup_shared = Set.add opt.workgroup_shared partial;
+  }
 
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }

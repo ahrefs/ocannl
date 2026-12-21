@@ -1551,9 +1551,11 @@ let look_alike ~id (tn : Tn.t) =
     naming [from]: they are the records an identity-keyed recognizer consults, so a control enrols
     [to_] in one explicitly when it wants the positive arm. *)
 let substitute_optimized ~(from : Tn.t) ~(to_ : Tn.t) (o : LL.optimized) : LL.optimized =
-  let traced_store = Hashtbl.copy o.LL.traced_store in
-  Option.iter (Hashtbl.find traced_store from) ~f:(fun traced ->
-      Hashtbl.set traced_store ~key:to_ ~data:traced);
+  let traced_store =
+    match Map.find o.LL.traced_store from with
+    | Some traced -> Map.set o.LL.traced_store ~key:to_ ~data:traced
+    | None -> o.LL.traced_store
+  in
   let optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx in
   let placements = optimize_ctx.LL.placements in
   Option.iter (Tn.Placements.get placements from) ~f:(fun (mode, provenance) ->
@@ -1718,15 +1720,15 @@ let nest_paths (llc : LL.t) : Idx.symbol list list =
       match path stmt with [] -> None | p -> Some p)
 
 (** The [is_complex] fact recorded for [tn] by the structural facts pass. *)
-let is_complex (o : LL.optimized) tn = (Hashtbl.find_exn o.LL.traced_store tn).LL.is_complex
+let is_complex (o : LL.optimized) tn = (Map.find_exn o.LL.traced_store tn).LL.is_complex
 
 (** Whether the facts pass classified [tn] as read before written within the routine — hence a
     routine input whose incoming buffer contents must be preserved. *)
 let read_before_write (o : LL.optimized) tn =
-  (Hashtbl.find_exn o.LL.traced_store tn).LL.read_before_write
+  (Map.find_exn o.LL.traced_store tn).LL.read_before_write
 
 (** Whether [tn] carries no assignment in this routine. *)
-let read_only (o : LL.optimized) tn = (Hashtbl.find_exn o.LL.traced_store tn).LL.read_only
+let read_only (o : LL.optimized) tn = (Map.find_exn o.LL.traced_store tn).LL.read_only
 
 (** {1 Tensorized-seed capability gates} *)
 

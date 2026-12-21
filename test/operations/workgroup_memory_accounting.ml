@@ -81,12 +81,19 @@ let reduce_leg lanes =
      owns the communication. The transform drops the lowered [Zero_out], so [Context.run] below
      starts from a stated zero: allocation's is not one to rely on (gh-ocannl-1873). *)
   let transform (opt : LL.optimized) =
-    (LL.get_node opt.traced_store s.Tensor.value).LL.zero_initialized_by_code <- false;
+    let traced_store =
+      Map.update opt.traced_store s.Tensor.value ~f:(fun prev ->
+          {
+            (Option.value prev ~default:(LL.default_traced_array s.Tensor.value)) with
+            LL.zero_initialized_by_code = false;
+          })
+    in
     let i = L.sym () in
     let f0 = L.fixed 0 in
     let opt =
       {
         opt with
+        traced_store;
         llc =
           L.loop_n ~axis:LL.Workgroup_reduce i lanes
             (L.set_at s.Tensor.value f0

@@ -22,8 +22,11 @@ module LL = Ir.Low_level
 module B = Ll_builders
 
 let make_optimized llc tns : LL.optimized =
-  let traced_store = Hashtbl.create (module Tn) in
-  List.iter tns ~f:(fun tn -> ignore (LL.get_node traced_store tn : LL.traced_array));
+  let traced_store =
+    List.fold tns
+      ~init:(Base.Map.empty (module Tn))
+      ~f:(fun acc tn -> Base.Map.set acc ~key:tn ~data:(LL.default_traced_array tn))
+  in
   {
     traced_store;
     optimize_ctx = Ir.Low_level.empty_optimize_ctx ();

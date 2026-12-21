@@ -68,13 +68,13 @@ let run ~materialize_h =
 let () =
   let yv_default, opt, h = run ~materialize_h:false in
   let h_tn = h.Tensor.value in
-  (match Hashtbl.find opt.LL.traced_store h_tn with
+  (match Map.find opt.LL.traced_store h_tn with
   | None -> p "default: intermediate traced" false
   | Some traced -> p "default: read_before_write stays false" (not traced.LL.read_before_write));
   let (inputs, _outputs), _merge = LL.input_and_output_nodes opt in
   p "default: intermediate is not a routine input" (not (Set.mem inputs h_tn));
   let yv_mat, opt_mat, h_mat = run ~materialize_h:true in
-  (match Hashtbl.find opt_mat.LL.traced_store h_mat.Tensor.value with
+  (match Map.find opt_mat.LL.traced_store h_mat.Tensor.value with
   | None -> p "materialized: intermediate traced" false
   | Some traced -> p "materialized: read_before_write stays false" (not traced.LL.read_before_write));
   p "materialized: intermediate stays non-virtual"

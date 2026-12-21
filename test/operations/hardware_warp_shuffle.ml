@@ -152,9 +152,15 @@ let dropped_zeros = ref []
    fresh index; the renderer owns the communication. The transform drops the lowered [Zero_out] of
    the accumulator, so un-mark [zero_initialized_by_code], which no longer holds. *)
 let reduce_lowering ~n ~body_of (s : Tn.t) (opt : LL.optimized) : LL.optimized =
-  (LL.get_node opt.traced_store s).LL.zero_initialized_by_code <- false;
+  let traced_store =
+    Map.update opt.traced_store s ~f:(fun prev ->
+        {
+          (Option.value prev ~default:(LL.default_traced_array s)) with
+          LL.zero_initialized_by_code = false;
+        })
+  in
   let i = L.sym () in
-  { opt with llc = L.loop_n ~axis:LL.Workgroup_reduce i n (body_of i) }
+  { opt with llc = L.loop_n ~axis:LL.Workgroup_reduce i n (body_of i); traced_store }
 
 let record_zero s transform opt =
   let opt = transform opt in
@@ -291,7 +297,13 @@ let () =
   let tt = TDSL.ndarray tv ~label:[ "tt" ] ~output_dims:[ t ] () in
   let%op z1 = tt ++ "i=>0" in
   let sibling_transform (opt : LL.optimized) : LL.optimized =
-    (LL.get_node opt.traced_store z1.Tensor.value).LL.zero_initialized_by_code <- false;
+    let traced_store =
+      Map.update opt.traced_store z1.Tensor.value ~f:(fun prev ->
+          {
+            (Option.value prev ~default:(LL.default_traced_array z1.Tensor.value)) with
+            LL.zero_initialized_by_code = false;
+          })
+    in
     dropped_zeros := z1.Tensor.value :: !dropped_zeros;
     let j = L.sym () in
     let i = L.sym () in
@@ -304,7 +316,7 @@ let () =
         (L.set_at z1.Tensor.value f0
            (L.add (L.get z1.Tensor.value [| f0 |]) (L.get tt.Tensor.value [| it i |])))
     in
-    { opt with llc = LL.Seq (copy_nest, reduce_nest) }
+    { opt with llc = LL.Seq (copy_nest, reduce_nest); traced_store }
   in
   if on_gpu then
     match
@@ -1153,9 +1165,15 @@ let () =
      [Zero_out], hence un-marking [zero_initialized_by_code] and recording the node as
      [reduce_transform] does). *)
   let replace ~s ~llc_of (opt : LL.optimized) : LL.optimized =
-    (LL.get_node opt.LL.traced_store s).LL.zero_initialized_by_code <- false;
+    let traced_store =
+      Map.update opt.LL.traced_store s ~f:(fun prev ->
+          {
+            (Option.value prev ~default:(LL.default_traced_array s)) with
+            LL.zero_initialized_by_code = false;
+          })
+    in
     dropped_zeros := s :: !dropped_zeros;
-    { opt with llc = llc_of () }
+    { opt with llc = llc_of (); traced_store }
   in
   let pin i body : LL.t = L.if_idx (L.eq (L.embed i) (L.ic 0)) body in
   (* Sibling: a per-lane store into a fresh kernel-local array, registered in the traced store the
@@ -1169,8 +1187,10 @@ let () =
   in
   Tn.update_memory_mode side Tn.Local (Site "992:test-setup");
   let with_side opt =
-    ignore (LL.get_node opt.LL.traced_store side : LL.traced_array);
-    opt
+    {
+      opt with
+      LL.traced_store = Map.set opt.LL.traced_store ~key:side ~data:(LL.default_traced_array side);
+    }
   in
   let side_store x i = L.set_at side (it i) (L.get x [| it i |]) in
   let sx = TDSL.ndarray gv ~label:[ "race_sx" ] ~output_dims:[ n ] () in
@@ -1276,7 +1296,13 @@ let () =
   let lx = TDSL.ndarray gv ~label:[ "race_lx" ] ~output_dims:[ n ] () in
   let%op ls = lx ++ "i=>0" in
   let local_transform opt =
-    ignore (LL.get_node opt.LL.traced_store scratch : LL.traced_array);
+    let opt =
+      {
+        opt with
+        LL.traced_store =
+          Map.set opt.LL.traced_store ~key:scratch ~data:(LL.default_traced_array scratch);
+      }
+    in
     reduce_transform ~n ls.Tensor.value opt ~body_of:(fun i ->
         LL.Seq
           ( L.set_at scratch f0 (L.get lx.Tensor.value [| it i |]),
@@ -1325,7 +1351,12 @@ let () =
   let hx = TDSL.ndarray gv ~label:[ "race_hx" ] ~output_dims:[ n ] () in
   let%op hs = hx ++ "i=>0" in
   let staged_transform (opt : LL.optimized) =
-    ignore (LL.get_node opt.LL.traced_store tile : LL.traced_array);
+    let opt =
+      {
+        opt with
+        LL.traced_store = Map.set opt.LL.traced_store ~key:tile ~data:(LL.default_traced_array tile);
+      }
+    in
     let opt =
       reduce_transform ~n hs.Tensor.value opt ~body_of:(fun i ->
           LL.Seq

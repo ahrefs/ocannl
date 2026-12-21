@@ -205,7 +205,9 @@ let () =
     in
     Ir.Tnode.Placements.update opt.LL.optimize_ctx.LL.placements scratch Ir.Tnode.Local
       (Site "999:test-setup");
-    ignore (LL.get_node opt.LL.traced_store scratch : LL.traced_array);
+    let traced_store =
+      Map.add_exn opt.LL.traced_store ~key:scratch ~data:(LL.default_traced_array scratch)
+    in
     let i = Ir.Indexing.get_symbol () and x = Ir.Indexing.get_symbol () in
     let body =
       LL.Seq
@@ -234,7 +236,7 @@ let () =
           body = LL.For_loop { index = x; from_ = 0; to_ = k - 1; axis = LL.Serial; body };
         }
     in
-    { opt with llc }
+    { opt with llc; traced_store }
   in
   let got_hz = run_mm ~name:"cpu_par_hazard" ~transform:hazard_transform hz in
   (* Per (i, x): scratch[x] := ma[i, x] then out[i, x] := scratch[0], so every row of the output

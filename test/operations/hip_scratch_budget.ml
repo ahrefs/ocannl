@@ -55,7 +55,9 @@ let over_budget_transform ~out_tn ~src_tn ~rows (opt : LL.optimized) : LL.optimi
       ()
   in
   Tn.Placements.update opt.LL.optimize_ctx.LL.placements scratch Tn.Local (Site "999:test-setup");
-  ignore (LL.get_node opt.LL.traced_store scratch : LL.traced_array);
+  let traced_store =
+    Map.add_exn opt.LL.traced_store ~key:scratch ~data:(LL.default_traced_array scratch)
+  in
   let i = Idx.get_symbol () and x = Idx.get_symbol () and y = Idx.get_symbol () in
   let fill =
     LL.For_loop
@@ -96,7 +98,7 @@ let over_budget_transform ~out_tn ~src_tn ~rows (opt : LL.optimized) : LL.optimi
     LL.For_loop
       { index = i; from_ = 0; to_ = rows - 1; axis = LL.Grid; body = LL.Seq (fill, drain) }
   in
-  { opt with LL.llc }
+  { opt with LL.llc; traced_store }
 
 let () =
   let ctx = Context.auto () in

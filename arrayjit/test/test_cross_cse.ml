@@ -184,7 +184,7 @@ let () =
 
       let optimized : LL.optimized =
         {
-          traced_store = Hashtbl.create (module Ir.Tnode);
+          traced_store = Map.empty (module Ir.Tnode);
           optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
           llc = result;
           merge_node = None;

@@ -93,7 +93,7 @@ let () =
     ]
   in
   let big_nodes =
-    Hashtbl.keys opt.LL.traced_store |> List.filter ~f:(fun tn -> Tn.num_elems tn >= batch * vocab)
+    Map.keys opt.LL.traced_store |> List.filter ~f:(fun tn -> Tn.num_elems tn >= batch * vocab)
   in
   let big_non_virtual =
     List.filter big_nodes ~f:(fun tn -> not (Tn.Placements.known_virtual plc tn))

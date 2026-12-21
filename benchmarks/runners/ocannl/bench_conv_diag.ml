@@ -278,7 +278,7 @@ let () =
     in
     ignore logits;
     dump "loss" batch_loss.Tensor.value 1;
-    Hashtbl.iter_keys opt.Ir.Low_level.traced_store ~f:(fun tn ->
+    Map.iter_keys opt.Ir.Low_level.traced_store ~f:(fun tn ->
         match Context.get_values ctx tn with
         | vs ->
             Stdio.printf "node %a sum: %.6g first: %.6g\n" Ir.Tnode.Debug_name.output

@@ -9,6 +9,12 @@ mutating the static's range misses: true
 inherited-template consumer first compile misses: true
 inherited-template alpha-variant sibling hits: true
 inherited-template sibling specializations both reconcile unmentioned inputs read_only: true
+opposite placement arms share one raw analysis in virtual-then-materialized order: true
+opposite placement arms share one raw analysis in materialized-then-virtual order: true
+opposite placement arms diverge in residual IR, placements, traced_store and interface: true
+prior-arm traced_store snapshots are unchanged by opposing specializations and match cold runs: true
+hermetic_copy shares persistent traced_store physically while forking placements: true
+dead-loop unregistered read and inherited virtual reference keep flagless parity in traced_store: true
 merge-buffer first compile misses: true
 merge-buffer alpha-variant sibling hits: true
 merge-buffer sibling specializations keep merge_node and leave source unplaced: true

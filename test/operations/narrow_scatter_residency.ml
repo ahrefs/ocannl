@@ -615,7 +615,7 @@ let () =
   case "widen_narrow_scatters allowlist and decline negative controls" (fun () ->
       let open Ll_test in
       let widen_all p = if Ops.is_narrow_float p then Ops.single else p in
-      let mk_store () = (Tn.Placements.create (), Hashtbl.create (module Tn)) in
+      let mk_store () = (Tn.Placements.create (), Map.empty (module Tn)) in
       let tbl_bf = node_factory ~prec:bf16 ~first_id:24440 ~dims:[| 4; 8 |] () "nsr_tbl_bf" in
       let tbl_f32 =
         node_factory ~prec:Ops.single ~first_id:24441 ~dims:[| 4; 8 |] () "nsr_tbl_f32"
@@ -660,13 +660,15 @@ let () =
       (* 7a: Identity accum_prec leaves IR physically unchanged. *)
       let valid = mk_scatter () in
       let plc, store = mk_store () in
-      let id_res = LL.widen_narrow_scatters ~accum_prec:Fn.id plc store valid in
-      p "identity accum_prec leaves scatter IR physically unchanged" (phys_equal id_res valid);
+      let id_res, id_store = LL.widen_narrow_scatters ~accum_prec:Fn.id plc store valid in
+      p "identity accum_prec leaves scatter IR physically unchanged"
+        (phys_equal id_res valid && phys_equal id_store store);
       (* 7b: f32 target is left physically unchanged. *)
       let f32_sc = mk_scatter ~tn:tbl_f32 () in
       let plc, store = mk_store () in
-      let f32_res = LL.widen_narrow_scatters ~accum_prec:widen_all plc store f32_sc in
-      p "f32 scatter target is left physically unchanged" (phys_equal f32_res f32_sc);
+      let f32_res, f32_store = LL.widen_narrow_scatters ~accum_prec:widen_all plc store f32_sc in
+      p "f32 scatter target is left physically unchanged"
+        (phys_equal f32_res f32_sc && phys_equal f32_store store);
       (* 7c: Routine logging declines. *)
       let saved_log = Utils.settings.debug_log_from_routines in
       let saved_lvl = Utils.settings.log_level in
@@ -676,7 +678,7 @@ let () =
             Utils.settings.debug_log_from_routines <- true;
             Utils.settings.log_level <- 2;
             let plc, store = mk_store () in
-            LL.widen_narrow_scatters ~accum_prec:widen_all plc store valid)
+            fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store valid))
           ~finally:(fun () ->
             Utils.settings.debug_log_from_routines <- saved_log;
             Utils.settings.log_level <- saved_lvl)
@@ -686,7 +688,9 @@ let () =
       let overwrite = mk_scatter ~llsc_of:(fun _ -> LL.Constant 1.0) () in
       let plc, store = mk_store () in
       p "non-add Set_dynamic overwrite declines widening"
-        (phys_equal (LL.widen_narrow_scatters ~accum_prec:widen_all plc store overwrite) overwrite);
+        (phys_equal
+           (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store overwrite))
+           overwrite);
       (* 7e: Statement reading T elsewhere declines. *)
       let extra_read =
         mk_scatter
@@ -707,13 +711,13 @@ let () =
       let plc, store = mk_store () in
       p "scatter reading target T elsewhere declines widening"
         (phys_equal
-           (LL.widen_narrow_scatters ~accum_prec:widen_all plc store extra_read)
+           (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store extra_read))
            extra_read);
       (* 7f: Dead enclosing loop declines. *)
       let dead = mk_scatter ~to_pos:(-1) () in
       let plc, store = mk_store () in
       p "dead enclosing loop declines widening"
-        (phys_equal (LL.widen_narrow_scatters ~accum_prec:widen_all plc store dead) dead);
+        (phys_equal (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store dead)) dead);
       (* 7g: RNG-bearing update declines. *)
       let rng_sc =
         mk_scatter
@@ -736,7 +740,7 @@ let () =
       in
       let plc, store = mk_store () in
       p "RNG-bearing scatter declines widening"
-        (phys_equal (LL.widen_narrow_scatters ~accum_prec:widen_all plc store rng_sc) rng_sc);
+        (phys_equal (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store rng_sc)) rng_sc);
       (* 7h: Valid bf16 scatter (even with CSE-hoisted sibling local) rewrites to 3 statements and
          memoizes the same f32 scatter_acc node across specializations. *)
       let tmp = node_factory ~prec:bf16 ~first_id:24444 ~dims:[| 1 |] () "nsr_cse_tmp" in
@@ -745,9 +749,9 @@ let () =
         mk_scatter ~extra_body:(fun sd -> LL.Seq (LL.Set_local (tmp_id, LL.Constant 0.), sd)) ()
       in
       let plc1, store1 = mk_store () in
-      let r1 = LL.widen_narrow_scatters ~accum_prec:widen_all plc1 store1 with_cse in
+      let r1, store1 = LL.widen_narrow_scatters ~accum_prec:widen_all plc1 store1 with_cse in
       let plc2, store2 = mk_store () in
-      let r2 = LL.widen_narrow_scatters ~accum_prec:widen_all plc2 store2 valid in
+      let r2, _store2 = LL.widen_narrow_scatters ~accum_prec:widen_all plc2 store2 valid in
       let t1 = scatter_targets_of_ll r1 and t2 = scatter_targets_of_ll r2 in
       p
         "valid bf16 scatter (including CSE-hoisted local) rewrites to 3 statements with memoized \
@@ -759,14 +763,14 @@ let () =
             Tn.equal w1 w2
             && String.equal w1.Tn.namespace LL.scatter_accum_namespace
             && Ops.equal_prec (Lazy.force w1.Tn.storage_prec) Ops.single
-            && Hashtbl.mem store1 w1
+            && Map.mem store1 w1
         | _ -> false);
       (* 7i: FP8 E5M2 target declines widening (reverse cast saturates ±inf on untouched cells). *)
       let tbl_fp8 = node_factory ~prec:Ops.fp8 ~first_id:24445 ~dims:[| 4; 8 |] () "nsr_tbl_fp8" in
       let fp8_sc = mk_scatter ~tn:tbl_fp8 () in
       let plc, store = mk_store () in
       p "fp8_e5m2 scatter target declines widening"
-        (phys_equal (LL.widen_narrow_scatters ~accum_prec:widen_all plc store fp8_sc) fp8_sc);
+        (phys_equal (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store fp8_sc)) fp8_sc);
       (* 7j: Partially-initialized routine Local table declines widening, while fully zeroed Local
          table widens cleanly. *)
       let tbl_loc_part =
@@ -811,7 +815,7 @@ let () =
       Tn.Placements.update plc_part tbl_loc_part Tn.Local Tn.Visit_cap;
       p "partially-initialized Local scatter target declines widening"
         (phys_equal
-           (LL.widen_narrow_scatters ~accum_prec:widen_all plc_part store_part partial_prog)
+           (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc_part store_part partial_prog))
            partial_prog);
       let full_prog = LL.Seq (LL.Zero_out tbl_loc_part, slice_sc) in
       let plc_full, store_full = mk_store () in
@@ -819,7 +823,7 @@ let () =
       p "fully-zeroed Local scatter target widens cleanly"
         (List.length
            (LL.flat_lines
-              [ LL.widen_narrow_scatters ~accum_prec:widen_all plc_full store_full full_prog ])
+              [ fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc_full store_full full_prog) ])
         = 4);
       (* 7k: Mismatched Get_dynamic vs Set_dynamic index precision declines widening. *)
       let mismatch_prec_sc =
@@ -841,14 +845,14 @@ let () =
       let plc, store = mk_store () in
       p "mismatched Get_dynamic index precision declines widening"
         (phys_equal
-           (LL.widen_narrow_scatters ~accum_prec:widen_all plc store mismatch_prec_sc)
+           (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store mismatch_prec_sc))
            mismatch_prec_sc);
       (* 7l: Provably single-hit scatter (no multi-trip non-channel loop) declines widening. *)
       let single_hit = mk_scatter ~to_pos:0 () in
       let plc, store = mk_store () in
       p "single-hit scatter (no multi-trip reduction loop) declines widening"
         (phys_equal
-           (LL.widen_narrow_scatters ~accum_prec:widen_all plc store single_hit)
+           (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc store single_hit))
            single_hit);
       (* 7m: Decision-only lowering respects caller-supplied ~accum_prec override. *)
       Tensor.unsafe_reinitialize ();

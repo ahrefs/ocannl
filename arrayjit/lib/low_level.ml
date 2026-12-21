@@ -1706,23 +1706,66 @@ and select_charge = { speculable : bool; arms : read_charge list }
 
 type traced_array = {
   tn : Tn.t;
-  mutable has_assignment : bool;
-  mutable zero_initialized_by_code : bool;
-  mutable zeroed_out : bool;
-  mutable read_before_write : bool;
-  mutable read_only : bool;
-  mutable is_scalar_constexpr : bool;
-  mutable is_accessing : bool;
-  mutable is_complex : bool;
-  mutable prefers_virtual_one_hot : bool;
-  mutable has_non_one_hot_setter : bool;
-  mutable is_range_producer : bool;
-  mutable inline_reduction_extent : int;
-  mutable read_by_other : bool;
-  mutable setter_groups : read_charge list list;
-  mutable inline_fanin : int;
+  has_assignment : bool;
+  zero_initialized_by_code : bool;
+  zeroed_out : bool;
+  read_before_write : bool;
+  read_only : bool;
+  is_scalar_constexpr : bool;
+  is_accessing : bool;
+  is_complex : bool;
+  prefers_virtual_one_hot : bool;
+  has_non_one_hot_setter : bool;
+  is_range_producer : bool;
+  inline_reduction_extent : int;
+  read_by_other : bool;
+  setter_groups : read_charge list list;
+  inline_fanin : int;
 }
 [@@deriving sexp_of]
+
+let default_traced_array tn =
+  {
+    tn;
+    has_assignment = false;
+    zero_initialized_by_code = false;
+    zeroed_out = false;
+    read_before_write = false;
+    read_only = false;
+    is_scalar_constexpr = false;
+    is_accessing = false;
+    is_complex = false;
+    prefers_virtual_one_hot = false;
+    has_non_one_hot_setter = false;
+    is_range_producer = false;
+    inline_reduction_extent = 1;
+    read_by_other = false;
+    setter_groups = [];
+    inline_fanin = 1;
+  }
+
+let equal_traced_array (a : traced_array) (b : traced_array) =
+  phys_equal a b
+  || Tnode.equal a.tn b.tn
+     && Bool.equal a.has_assignment b.has_assignment
+     && Bool.equal a.zero_initialized_by_code b.zero_initialized_by_code
+     && Bool.equal a.zeroed_out b.zeroed_out
+     && Bool.equal a.read_before_write b.read_before_write
+     && Bool.equal a.read_only b.read_only
+     && Bool.equal a.is_scalar_constexpr b.is_scalar_constexpr
+     && Bool.equal a.is_accessing b.is_accessing
+     && Bool.equal a.is_complex b.is_complex
+     && Bool.equal a.prefers_virtual_one_hot b.prefers_virtual_one_hot
+     && Bool.equal a.has_non_one_hot_setter b.has_non_one_hot_setter
+     && Bool.equal a.is_range_producer b.is_range_producer
+     && Int.equal a.inline_reduction_extent b.inline_reduction_extent
+     && Bool.equal a.read_by_other b.read_by_other
+     && Int.equal a.inline_fanin b.inline_fanin
+     && (phys_equal a.setter_groups b.setter_groups
+        || List.equal
+             (List.equal (fun (x : read_charge) (y : read_charge) ->
+                  Sexp.equal (sexp_of_read_charge x) (sexp_of_read_charge y)))
+             a.setter_groups b.setter_groups)
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
@@ -1770,7 +1813,7 @@ let prefer_footprint (optim_ctx : optimize_ctx) tns =
       Hash_set.remove optim_ctx.inline_preferences tn;
       Hash_set.add optim_ctx.footprint_preferences tn)
 
-type traced_store = (Tn.t, traced_array) Base.Hashtbl.t [@@deriving sexp_of]
+type traced_store = traced_array Map.M(Tn).t [@@deriving sexp_of]
 type swizzle_kind = Swizzle_elem | Swizzle_b128 [@@deriving sexp, compare, equal]
 type reading = [ `Materialize | `Inline | `Footprint ] [@@deriving sexp, compare, equal]
 
@@ -1821,11 +1864,10 @@ type optimized = {
 }
 [@@deriving sexp_of]
 
-(* The records stay shared: sound only under the invariant the interface states (gh-ocannl-2625). *)
+(* Persistent [traced_store] is shared in O(1); [optimize_ctx] stays forked until Slice 5. *)
 let hermetic_copy ?optimize_ctx (opt : optimized) : optimized =
   {
     opt with
-    traced_store = Hashtbl.copy opt.traced_store;
     optimize_ctx =
       Option.value_or_thunk optimize_ctx ~default:(fun () -> copy_optimize_ctx opt.optimize_ctx);
   }
@@ -2643,124 +2685,114 @@ let elide_unevaluated_operands static_indices ~(opaque : Indexing.symbol -> bool
     ~init:(ienv_of_static_indices ~node_bounds:false static_indices)
     llc
 
-let get_node store tn =
+(* Private mutable builder for {!trace_node_facts}'s single linear walk, frozen into immutable
+   {!traced_array} records inside persistent {!traced_store} before returning (ahrefs/ocannl#1000
+   Slice 2 / row Y5a). *)
+type traced_array_mut = {
+  m_tn : Tn.t;
+  mutable m_has_assignment : bool;
+  mutable m_zero_initialized_by_code : bool;
+  mutable m_zeroed_out : bool;
+  mutable m_is_scalar_constexpr : bool;
+  mutable m_is_accessing : bool;
+  mutable m_is_complex : bool;
+  mutable m_prefers_virtual_one_hot : bool;
+  mutable m_has_non_one_hot_setter : bool;
+  mutable m_is_range_producer : bool;
+  mutable m_inline_reduction_extent : int;
+  mutable m_read_by_other : bool;
+  mutable m_setter_groups : read_charge list list;
+}
+
+let get_mut_node store tn =
   Hashtbl.find_or_add store tn ~default:(fun () ->
       {
-        tn;
-        has_assignment = false;
-        zero_initialized_by_code = false;
-        zeroed_out = false;
-        read_before_write = false;
-        read_only = false;
-        is_scalar_constexpr = false;
-        is_accessing = false;
-        is_complex = false;
-        prefers_virtual_one_hot = false;
-        has_non_one_hot_setter = false;
-        is_range_producer = false;
-        inline_reduction_extent = 1;
-        read_by_other = false;
-        setter_groups = [];
-        inline_fanin = 1;
+        m_tn = tn;
+        m_has_assignment = false;
+        m_zero_initialized_by_code = false;
+        m_zeroed_out = false;
+        m_is_scalar_constexpr = false;
+        m_is_accessing = false;
+        m_is_complex = false;
+        m_prefers_virtual_one_hot = false;
+        m_has_non_one_hot_setter = false;
+        m_is_range_producer = false;
+        m_inline_reduction_extent = 1;
+        m_read_by_other = false;
+        m_setter_groups = [];
       })
 
-(* Read-only scalar-expression classifiers over [traced_store] (ahrefs/ocannl#1000 Slice 1): never
-   insert absent nodes via [get_node] and never mutate [traced_array] fields. Absent nodes default
-   to [false] for [is_scalar_constexpr], [is_accessing], and [is_complex], matching a fresh
-   record. *)
-let traced_array_fields_equal (a : traced_array) (b : traced_array) =
-  let {
-    tn = tn_a;
-    has_assignment;
-    zero_initialized_by_code;
-    zeroed_out;
-    read_before_write;
-    read_only;
-    is_scalar_constexpr;
-    is_accessing;
-    is_complex;
-    prefers_virtual_one_hot;
-    has_non_one_hot_setter;
-    is_range_producer;
-    inline_reduction_extent;
-    read_by_other;
-    setter_groups;
-    inline_fanin;
-  } =
-    a
-  in
-  Tn.equal tn_a b.tn
-  && Bool.equal has_assignment b.has_assignment
-  && Bool.equal zero_initialized_by_code b.zero_initialized_by_code
-  && Bool.equal zeroed_out b.zeroed_out
-  && Bool.equal read_before_write b.read_before_write
-  && Bool.equal read_only b.read_only
-  && Bool.equal is_scalar_constexpr b.is_scalar_constexpr
-  && Bool.equal is_accessing b.is_accessing
-  && Bool.equal is_complex b.is_complex
-  && Bool.equal prefers_virtual_one_hot b.prefers_virtual_one_hot
-  && Bool.equal has_non_one_hot_setter b.has_non_one_hot_setter
-  && Bool.equal is_range_producer b.is_range_producer
-  && Int.equal inline_reduction_extent b.inline_reduction_extent
-  && Bool.equal read_by_other b.read_by_other
-  && Sexp.equal
-       ([%sexp_of: read_charge list list] setter_groups)
-       ([%sexp_of: read_charge list list] b.setter_groups)
-  && Int.equal inline_fanin b.inline_fanin
+let freeze_traced_array
+    ({
+       m_tn;
+       m_has_assignment;
+       m_zero_initialized_by_code;
+       m_zeroed_out;
+       m_is_scalar_constexpr;
+       m_is_accessing;
+       m_is_complex;
+       m_prefers_virtual_one_hot;
+       m_has_non_one_hot_setter;
+       m_is_range_producer;
+       m_inline_reduction_extent;
+       m_read_by_other;
+       m_setter_groups;
+     } :
+      traced_array_mut) : traced_array =
+  {
+    tn = m_tn;
+    has_assignment = m_has_assignment;
+    zero_initialized_by_code = m_zero_initialized_by_code;
+    zeroed_out = m_zeroed_out;
+    read_before_write = false;
+    read_only = false;
+    is_scalar_constexpr = m_is_scalar_constexpr;
+    is_accessing = m_is_accessing;
+    is_complex = m_is_complex;
+    prefers_virtual_one_hot = m_prefers_virtual_one_hot;
+    has_non_one_hot_setter = m_has_non_one_hot_setter;
+    is_range_producer = m_is_range_producer;
+    inline_reduction_extent = m_inline_reduction_extent;
+    read_by_other = m_read_by_other;
+    setter_groups = m_setter_groups;
+    inline_fanin = 1;
+  }
 
-let snapshot_traced_store (store : traced_store) =
-  Hashtbl.to_alist store
-  |> List.map ~f:(fun (tn, r) -> (tn.Tn.uid, { r with tn = r.tn }))
-  |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
-
-(* Private diagnostic invariant (zero allocation at default [log_level <= 1]): at [log_level > 1],
-   verify that a read-only query leaves [store]'s keys and every field of every existing
-   [traced_array] record unchanged. *)
-let assert_traced_store_unchanged ~where (store : traced_store) f =
-  if Utils.settings.log_level <= 1 then f ()
-  else
-    let before = snapshot_traced_store store in
-    let res = f () in
-    let after = snapshot_traced_store store in
-    let unchanged =
-      List.equal
-        (fun (k1, r1) (k2, r2) -> Int.equal k1 k2 && traced_array_fields_equal r1 r2)
-        before after
-    in
-    if not unchanged then failwith ("Low_level: " ^ where ^ " mutated traced_store");
-    res
-
-let is_constexpr_comp traced_store llsc =
+(* Read-only scalar-expression classifiers: [is_constexpr_comp] and [is_one_hot_selector_assignment]
+   run only inside [trace_node_facts]'s builder walk, while [is_accessing_comp] and
+   [is_complex_comp] are shared with [template_facts] over frozen [traced_store] via boolean field
+   projections. Absent nodes default to [false]. *)
+let is_constexpr_comp (builder : (Tn.t, traced_array_mut) Hashtbl.t) llsc =
   let rec loop llsc =
     match llsc with
     | Get_local { tn; _ }
     | Local_scope { id = { tn; _ }; _ }
     | Get (tn, _)
     | Get_merge_buffer (tn, _) ->
-        Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_scalar_constexpr)
+        Option.exists (Hashtbl.find builder tn) ~f:(fun t -> t.m_is_scalar_constexpr)
     | Get_dynamic _ | Embed_index _ -> false (* a runtime gather or index is never a constexpr *)
     | _ -> not (exists_scalar_children ~stmt:(Fn.const false) ~scalar:(Fn.non loop) llsc)
   in
   loop llsc
 
-let is_accessing_comp traced_store llsc =
+let is_accessing_comp ~is_scalar_constexpr ~is_accessing llsc =
   let rec loop llsc =
     match llsc with
-    | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } ->
-        Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_accessing)
-    | Get (tn, _) ->
-        not (Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_scalar_constexpr))
+    | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } -> is_accessing tn
+    | Get (tn, _) -> not (is_scalar_constexpr tn)
     | Get_dynamic _ | Get_merge_buffer _ ->
         true (* accesses a table at a runtime index or reads the merge buffer *)
     | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:loop llsc
   in
   loop llsc
 
-let is_complex_comp traced_store llsc =
+let is_complex_comp ~is_scalar_constexpr ~is_accessing ~is_complex llsc =
   match llsc with
-  | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } ->
-      Option.exists (Hashtbl.find traced_store tn) ~f:(fun t -> t.is_complex)
-  | _ -> exists_scalar_children ~stmt:(Fn.const false) ~scalar:(is_accessing_comp traced_store) llsc
+  | Get_local { tn; _ } | Local_scope { id = { tn; _ }; _ } -> is_complex tn
+  | _ ->
+      exists_scalar_children ~stmt:(Fn.const false)
+        ~scalar:(is_accessing_comp ~is_scalar_constexpr ~is_accessing)
+        llsc
 
 let is_scalar_dims tn = Array.for_all ~f:(( = ) 1) @@ Lazy.force tn.Tn.dims
 
@@ -2838,8 +2870,8 @@ let is_embedded_range_iterator (k : Indexing.symbol) (expr : scalar_t) : bool =
    will inline such a tensor to [Embed_index k] so the gather rewrite fires. [traced_store] is
    consulted to classify the indirect case. [Set_from_vec] is never a one-hot selector (the caller
    sets [has_non_one_hot_setter] instead). *)
-let is_one_hot_selector_assignment traced_store ~(idcs : Indexing.axis_index array)
-    (llsc : scalar_t) : bool =
+let is_one_hot_selector_assignment (builder : (Tn.t, traced_array_mut) Hashtbl.t)
+    ~(idcs : Indexing.axis_index array) (llsc : scalar_t) : bool =
   let is_range_side k expr =
     is_embedded_range_iterator k expr
     ||
@@ -2850,7 +2882,7 @@ let is_one_hot_selector_assignment traced_store ~(idcs : Indexing.axis_index arr
             (* Only accept a tensor that was itself assigned from Embed_index (a real range
                producer). Read-only inputs and arbitrary computed tensors are NOT range producers
                even if they happen to be non-complex and non-accessing. *)
-            Option.exists (Hashtbl.find traced_store rtn) ~f:(fun rt -> rt.is_range_producer)
+            Option.exists (Hashtbl.find builder rtn) ~f:(fun rt -> rt.m_is_range_producer)
         | _ -> false)
     | _ -> false
   in
@@ -3306,7 +3338,18 @@ let binder_widths (ctx : Access_fold.context) =
    scan's binder), and a setter's fan-in sink is {!read_charge}. A write this pass does not know --
    anything {!direct_write} classifies as a write besides [Set], [Set_from_vec] and [Zero_out] -- is
    refused rather than silently passed over. *)
-let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indices llc =
+let trace_node_facts ~static_indices llc :
+    traced_store * capture_candidate list Map.M(Indexing.Symbol).t * Tn.t option =
+  let builder : (Tn.t, traced_array_mut) Hashtbl.t = Hashtbl.create (module Tnode) in
+  let reverse_node_map : (Indexing.symbol, capture_candidate list) Hashtbl.t =
+    Hashtbl.create (module Indexing.Symbol)
+  in
+  let merge_node_ref = ref None in
+  let is_scalar_constexpr tn =
+    Option.exists (Hashtbl.find builder tn) ~f:(fun t -> t.m_is_scalar_constexpr)
+  in
+  let is_accessing tn = Option.exists (Hashtbl.find builder tn) ~f:(fun t -> t.m_is_accessing) in
+  let is_complex tn = Option.exists (Hashtbl.find builder tn) ~f:(fun t -> t.m_is_complex) in
   let statics_set = Indexing.statics_set static_indices in
   (* Nodes with a non-exempt read seen so far, in program order — the first-touch state behind
      [is_scalar_constexpr] and [zero_initialized_by_code] (the tracer's accesses-empty test). *)
@@ -3341,7 +3384,7 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
     Hashtbl.create (module Tnode)
   in
   let setter_facts ?(vec_len = 0) (ctx : Access_fold.context) ~tn ~idcs ~(rhs : scalar_t) =
-    let traced : traced_array = get_node traced_store tn in
+    let traced : traced_array_mut = get_mut_node builder tn in
     let loop_ranges = binder_widths ctx in
     (* gh-ocannl-2196: the enclosing loops absent from the written indices are a reduction one read
        of a cell replays, so a site mentioning one reads a cell per trip. *)
@@ -3363,8 +3406,8 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
                   (b.index, (b.from_, b.to_)))))
     in
     Hashtbl.add_multi setters ~key:tn ~data:(write, read_charge ~iterated ~self:tn rhs);
-    traced.inline_reduction_extent <-
-      max traced.inline_reduction_extent (reduction_extent loop_ranges idcs);
+    traced.m_inline_reduction_extent <-
+      max traced.m_inline_reduction_extent (reduction_extent loop_ranges idcs);
     (traced, loop_ranges)
   in
   let open Access_fold in
@@ -3372,13 +3415,13 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
   let statement _ () (stmt : t) =
     (match classify_statement stmt with
     | Zero_write tn ->
-        let traced : traced_array = get_node traced_store tn in
-        if (not traced.has_assignment) && not (Hash_set.mem read_seen tn) then (
-          traced.zero_initialized_by_code <- true;
-          traced.is_accessing <- false;
-          traced.is_complex <- false;
-          if is_scalar_dims tn then traced.is_scalar_constexpr <- true);
-        traced.zeroed_out <- true
+        let traced : traced_array_mut = get_mut_node builder tn in
+        if (not traced.m_has_assignment) && not (Hash_set.mem read_seen tn) then (
+          traced.m_zero_initialized_by_code <- true;
+          traced.m_is_accessing <- false;
+          traced.m_is_complex <- false;
+          if is_scalar_dims tn then traced.m_is_scalar_constexpr <- true);
+        traced.m_zeroed_out <- true
     | Indexed_write (_, idcs) -> (
         match stmt with
         | Set _ | Set_from_vec _ -> check_no_concat idcs
@@ -3405,36 +3448,28 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
     match stmt with
     | Set { tn; idcs; llsc; debug = _ } ->
         let traced, loop_ranges = setter_facts ctx ~tn ~idcs ~rhs:llsc in
-        if (not traced.has_assignment) && (not (Hash_set.mem read_seen tn)) && is_scalar_dims tn
+        if (not traced.m_has_assignment) && (not (Hash_set.mem read_seen tn)) && is_scalar_dims tn
         then
           (* An assignment re-executed by an enclosing loop is not a single constant assignment (the
              retired tracer cleared the flag on the statement's second enumerated visit). *)
-          traced.is_scalar_constexpr <-
-            Map.for_all loop_ranges ~f:(fun w -> w <= 1)
-            && assert_traced_store_unchanged ~where:"is_constexpr_comp" traced_store (fun () ->
-                is_constexpr_comp traced_store llsc)
-        else if traced.has_assignment then traced.is_scalar_constexpr <- false;
-        traced.is_accessing <-
-          traced.is_accessing
-          || assert_traced_store_unchanged ~where:"is_accessing_comp" traced_store (fun () ->
-              is_accessing_comp traced_store llsc);
-        traced.is_complex <-
-          traced.is_complex
-          || assert_traced_store_unchanged ~where:"is_complex_comp" traced_store (fun () ->
-              is_complex_comp traced_store llsc);
-        traced.has_assignment <- true;
+          traced.m_is_scalar_constexpr <-
+            Map.for_all loop_ranges ~f:(fun w -> w <= 1) && is_constexpr_comp builder llsc
+        else if traced.m_has_assignment then traced.m_is_scalar_constexpr <- false;
+        traced.m_is_accessing <-
+          traced.m_is_accessing || is_accessing_comp ~is_scalar_constexpr ~is_accessing llsc;
+        traced.m_is_complex <-
+          traced.m_is_complex || is_complex_comp ~is_scalar_constexpr ~is_accessing ~is_complex llsc;
+        traced.m_has_assignment <- true;
         (* task-73617488: track range producers (assigned purely from Embed_index) so the indirect
            arm of is_one_hot_selector_assignment can identify them precisely. *)
         (match llsc with
-        | Embed_index _ -> traced.is_range_producer <- true
+        | Embed_index _ -> traced.m_is_range_producer <- true
         | _ -> ());
         (* task-73617488: track whether all setters are one-hot selector assignments so the
            virtualizer can exempt this tensor from the visit-count Never_virtual rule. *)
-        if
-          assert_traced_store_unchanged ~where:"is_one_hot_selector_assignment" traced_store
-            (fun () -> is_one_hot_selector_assignment traced_store ~idcs llsc)
-        then traced.prefers_virtual_one_hot <- true
-        else traced.has_non_one_hot_setter <- true;
+        if is_one_hot_selector_assignment builder ~idcs llsc then
+          traced.m_prefers_virtual_one_hot <- true
+        else traced.m_has_non_one_hot_setter <- true;
         (* Track which tensors use which loop symbol. Multiple tensors may legitimately share a
            symbol (e.g. Block/concat lowering); all of them are recorded as candidate owners in
            first-seen (trace) order. Sharing a symbol no longer marks tensors [is_complex] -- only
@@ -3443,18 +3478,12 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
     | Set_from_vec { tn; idcs; length; vec_unop = _; arg = arg, _; debug = _ } ->
         let traced, _ = setter_facts ~vec_len:length ctx ~tn ~idcs ~rhs:arg in
         (* Vector operations cannot be scalar constexpr or one-hot selectors. *)
-        traced.is_scalar_constexpr <- false;
-        traced.has_non_one_hot_setter <- true;
-        traced.is_accessing <-
-          traced.is_accessing
-          || assert_traced_store_unchanged ~where:"is_accessing_comp" traced_store (fun () ->
-              is_accessing_comp traced_store arg);
-        traced.is_complex <-
-          traced.is_complex
-          || not
-               (assert_traced_store_unchanged ~where:"is_constexpr_comp" traced_store (fun () ->
-                    is_constexpr_comp traced_store arg));
-        traced.has_assignment <- true;
+        traced.m_is_scalar_constexpr <- false;
+        traced.m_has_non_one_hot_setter <- true;
+        traced.m_is_accessing <-
+          traced.m_is_accessing || is_accessing_comp ~is_scalar_constexpr ~is_accessing arg;
+        traced.m_is_complex <- traced.m_is_complex || not (is_constexpr_comp builder arg);
+        traced.m_has_assignment <- true;
         track_symbol reverse_node_map tn idcs ~enclosing:ctx.loops
     | _ -> ()
   in
@@ -3476,9 +3505,9 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
     Continue ()
   in
   let read_by_other ptr =
-    let traced : traced_array = get_node traced_store ptr in
+    let traced : traced_array_mut = get_mut_node builder ptr in
     if not (Option.exists (current_lhs ()) ~f:(fun (tn, _) -> Tn.equal ptr tn)) then
-      traced.read_by_other <- true
+      traced.m_read_by_other <- true
   in
   let after_scalar _ () (sc : scalar_t) =
     match sc with
@@ -3512,7 +3541,7 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
            [decide_per_node_caps], lands non-virtual, and triggers [scope_target_rejection] unless
            declared virtual. Standalone [Get_local] reads belong to [Declare_local] lexical
            temporaries and deliberately stay out of the tensor registry. *)
-        ignore (get_node traced_store tn : traced_array)
+        ignore (get_mut_node builder tn : traced_array_mut)
     | _ -> ()
   in
   fold ~policy
@@ -3520,10 +3549,21 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
     ~init:() llc;
   let static_range = static_bounds static_indices in
   Hashtbl.iteri setters ~f:(fun ~key:tn ~data ->
-      let traced : traced_array = get_node traced_store tn in
+      let traced : traced_array_mut = get_mut_node builder tn in
       let dims = Lazy.force tn.Tn.dims in
-      traced.setter_groups <-
-        write_overlap_groups (List.rev data) ~touch:(Affine.may_touch_same_cell ~static_range ~dims))
+      traced.m_setter_groups <-
+        write_overlap_groups (List.rev data) ~touch:(Affine.may_touch_same_cell ~static_range ~dims));
+  let traced_store =
+    Hashtbl.fold builder
+      ~init:(Map.empty (module Tn))
+      ~f:(fun ~key ~data acc -> Map.add_exn acc ~key ~data:(freeze_traced_array data))
+  in
+  let frozen_reverse =
+    Hashtbl.fold reverse_node_map
+      ~init:(Map.empty (module Indexing.Symbol))
+      ~f:(fun ~key ~data acc -> Map.add_exn acc ~key ~data)
+  in
+  (traced_store, frozen_reverse, !merge_node_ref)
 
 (* Review round 2 of the gh-610/611 PR: the refusal of a cross-routine merge splice, shared by the
    consumption-time check ([inline_computation]) and the store that a capture walk's merge-tainted
@@ -6081,15 +6121,15 @@ let observable_replay_reads_local ?static_indices ?decide_where plc computations
   && (not (Tn.Placements.known_virtual plc self))
   && replay_reads_local ?static_indices ?decide_where plc computations ~self components
 
-let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize_ctx) traced_store :
-    Tn.t list =
+let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize_ctx)
+    (traced_store : traced_store) : Tn.t list =
   let { placements = plc; computations; _ } = optim_ctx in
   let decide_where = where_condition_decided static_indices in
   (* A later use site can refuse a producer whose scope an earlier reader already captured. Classify
      every undecided observable reader against the same incoming placements so traversal order
      cannot affect the verdict. *)
   let readers =
-    Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced readers ->
+    Map.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced readers ->
         if
           Tn.is_observable tn && stores tn
           && (traced.has_assignment || traced.zeroed_out)
@@ -6110,7 +6150,7 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
   List.iter readers ~f:(fun tn ->
       Tn.Placements.update planned_plc tn On_device Tn.Observed_reader_reads_local);
   let incompatible_virtuals =
-    Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
+    Map.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
         if Tn.is_observable tn && stores tn && (traced.has_assignment || traced.zeroed_out) then
           match (Tn.Placements.get plc tn, Hashtbl.find computations tn) with
           | Some (Virtual, decided_by), Some comps ->
@@ -6405,13 +6445,24 @@ type walk_env = {
   only_store : Tn.t option;
   live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ];
   optim_ctx : optimize_ctx;
-  traced_store : (Tn.t, traced_array) Hashtbl.t;
-  reverse_node_map : (Indexing.symbol, capture_candidate list) Hashtbl.t;
+  mutable traced_store : traced_store;
+  reverse_node_map : capture_candidate list Map.M(Indexing.Symbol).t;
   static_indices : Indexing.static_symbol list;
   statics : Set.M(Indexing.Symbol).t;
   inherited_tns : Tnode.t Hash_set.t;
   inherited_merge_tainted : Tnode.t Hash_set.t;
 }
+
+(* Walk-private functional find-or-register on [env.traced_store]: fast-path read on existing keys,
+   functional insert of [default_traced_array tn] when absent so dead-loop and inherited
+   [known_virtual] references keep exact parity with base [reconcile_traced_store]. *)
+let ensure_node env tn =
+  match Map.find env.traced_store tn with
+  | Some traced -> traced
+  | None ->
+      let traced = default_traced_array tn in
+      env.traced_store <- Map.add_exn env.traced_store ~key:tn ~data:traced;
+      traced
 
 (* gh-ocannl-1620: whether this routine's own writes strictly cover its live reads of the
    routine-local scratch [tn] (vacuously so when it has none). *)
@@ -6701,7 +6752,7 @@ and close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_s
         || refuse_mid_write env tn
       then r
       else
-        let traced = get_node env.traced_store tn in
+        let traced = ensure_node env tn in
         let id = env.fresh_scope tn in
         match instantiate_read env ~traced indices ~enclosing ~id with
         | None -> r
@@ -6916,11 +6967,16 @@ let footprint_prologue env ~opaque ~process_for (traced : traced_array)
              and the candidate's placement queries met a node with no placement at all. Intent
              travels with the node; finalization still settles it per fork. *)
           Tn.update_memory_mode scratch Never_virtual (Site "153:footprint-scratch");
-          let st = get_node env.traced_store scratch in
-          st.has_assignment <- true;
-          st.read_by_other <- true;
-          st.is_accessing <- true;
-          st.is_complex <- true;
+          env.traced_store <-
+            Map.add_exn env.traced_store ~key:scratch
+              ~data:
+                {
+                  (default_traced_array scratch) with
+                  has_assignment = true;
+                  read_by_other = true;
+                  is_accessing = true;
+                  is_complex = true;
+                };
           let write_idcs =
             match fresh with
             | [] -> [| Indexing.Fixed_idx 0 |]
@@ -6967,7 +7023,7 @@ let footprint_get env ~opaque ~process_for ~footprint_ok (traced : traced_array)
     | `Unsupported -> retract ()
 
 let loop_candidates env ~process_for ~owned index body =
-  match Hashtbl.find env.reverse_node_map index with
+  match Map.find env.reverse_node_map index with
   | None | Some [] -> []
   | Some tns ->
       let writers = body_writers body in
@@ -7072,7 +7128,7 @@ let rec virtual_walk_proc env (pos : walk_pos) (llc : t) : t =
   | For_loop { index; from_; to_; body; axis } ->
       walk_for_loop env pos ~index ~from_ ~to_ ~axis ~body
   | Zero_out tn ->
-      let traced : traced_array = get_node env.traced_store tn in
+      let traced : traced_array = ensure_node env tn in
       if can_store_stmt env pos ~deferred:(Hash_set.mem env.deferred_nested tn) tn then
         store_statement env ~capture_hit:None ~guarded:pos.guarded ~in_scan:pos.in_scan
           ~enclosing:pos.enclosing ~enclosing_locals:pos.enclosing_locals traced llc;
@@ -7141,7 +7197,7 @@ let rec virtual_walk_proc env (pos : walk_pos) (llc : t) : t =
 
 and walk_setter env (pos : walk_pos) ~tn ~prec ~rhs ~rebuild ~stored_stmt ~capture_hit =
   let plc = env.optim_ctx.placements in
-  let traced : traced_array = get_node env.traced_store tn in
+  let traced : traced_array = ensure_node env tn in
   let known = Tn.Placements.known_non_virtual plc tn in
   let next = if known then pos.process_for else Set.add pos.process_for tn in
   (* gh-ocannl-616: a footprint read may sit only in the right-hand side of a MATERIALIZED
@@ -7226,7 +7282,7 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
            candidate in [k]'s own setter is served at consumption time by [close_replay]. *)
         List.iteri candidates ~f:(fun k tn ->
             if walk_stores env tn then (
-              let node : traced_array = get_node env.traced_store tn in
+              let node : traced_array = ensure_node env tn in
               let store_pf = List.fold (List.drop candidates k) ~init:pos.process_for ~f:Set.add in
               (* gh-ocannl-1514: the hits of this capture, [tn] owning the code outside every setter
                  (see [active_capture]). *)
@@ -7305,7 +7361,7 @@ and virtual_walk_read env (pos : walk_pos) ~in_scope_locals ~footprint_ok (r : r
          virtual. *)
       r
   | Read_get (tn, indices) ->
-      let traced = get_node env.traced_store tn in
+      let traced = ensure_node env tn in
       if Tn.Placements.known_non_virtual plc traced.tn then (
         (* Review round 13: [Local] is non-virtual yet does NOT persist across routines — a node an
            earlier routine materialized as routine-local scratch has no buffer a later routine can
@@ -7421,10 +7477,10 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~pre
 
 let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope) ?only_store
     ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ]) (optim_ctx : optimize_ctx)
-    traced_store reverse_node_map static_indices
+    (traced_store : traced_store) reverse_node_map static_indices
     ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
     ~(footprint_retracted : Tnode.t Hash_set.t) (llc : t) :
-    t * Tnode.t Hash_set.t * Set.M(Scope_id).t =
+    t * Tnode.t Hash_set.t * Set.M(Scope_id).t * traced_store =
   (* The entry-time snapshot of inherited and merge-tainted deferred computations: everything in the
      table at this point was stored by an earlier routine of the lineage (this routine's own
      computations are stored during the walk below). A node found here with a merge-buffer-reading
@@ -7497,7 +7553,8 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         virtual_walk_proc env top_pos stmt)
   in
   let newly_materialized =
-    materialize_observable_readers ~stores:(walk_stores env) ~static_indices optim_ctx traced_store
+    materialize_observable_readers ~stores:(walk_stores env) ~static_indices optim_ctx
+      env.traced_store
   in
   let retractable_observable_scopes =
     if List.is_empty newly_materialized then Set.empty (module Scope_id)
@@ -7526,7 +7583,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     |> List.concat_mapi ~f:(fun i stmt -> List.rev before.(i) @ [ stmt ] @ List.rev after.(i))
     |> unflat_lines
   in
-  (result, env.spliced_reads, retractable_observable_scopes)
+  (result, env.spliced_reads, retractable_observable_scopes, env.traced_store)
 
 (* Cleanup may resolve [Never_virtual] to [Local] / [On_device] and commit setter-only candidates
    [Virtual] while dropping their stores, so it must not be the first phase to decide a surviving
@@ -10854,7 +10911,7 @@ let hoist_cross_statement_cse llc =
 
 let input_and_output_nodes optimized =
   let plc = optimized.optimize_ctx.placements in
-  ( Hashtbl.fold optimized.traced_store
+  ( Map.fold optimized.traced_store
       ~init:(Set.empty (module Tn), Set.empty (module Tn))
       ~f:(fun ~key ~data (inputs, outputs) ->
         let materialized =
@@ -13654,8 +13711,13 @@ let footprint_eligibility_query (static_indices : Indexing.static_symbol list)
    setter in this routine, so [trace_node_facts] recorded none. The reduction extent is the same
    fiber cardinality the tracer computes at a setter (the product of the widths of the template's
    loops the setter's index vector does not mention), and complexity the same [is_complex_comp]. *)
-let template_facts traced_store ~self (at : Indexing.axis_index array option) (body : t) :
-    int * bool =
+let template_facts (traced_store : traced_store) ~self (at : Indexing.axis_index array option)
+    (body : t) : int * bool =
+  let is_scalar_constexpr tn =
+    Option.exists (Map.find traced_store tn) ~f:(fun t -> t.is_scalar_constexpr)
+  in
+  let is_accessing tn = Option.exists (Map.find traced_store tn) ~f:(fun t -> t.is_accessing) in
+  let is_complex tn = Option.exists (Map.find traced_store tn) ~f:(fun t -> t.is_complex) in
   fold_statement_positions ~init:(1, false) body ~statement:(fun ctx (extent, complex) stmt ->
       match stmt with
       | Set { tn; idcs; llsc; _ } when Tn.equal tn self -> (
@@ -13673,7 +13735,9 @@ let template_facts traced_store ~self (at : Indexing.axis_index array option) (b
                 match Affine.fiber_cardinality ~domain:(Map.to_alist ranges) idcs with
                 | `Exact n | `At_least n -> max extent n
               in
-              Access_fold.Continue (extent, complex || is_complex_comp traced_store llsc))
+              Access_fold.Continue
+                ( extent,
+                  complex || is_complex_comp ~is_scalar_constexpr ~is_accessing ~is_complex llsc ))
       | _ -> Access_fold.Continue (extent, complex))
 
 (* gh-ocannl-616: the materialized nodes a stored template reads once instantiated — its own reads,
@@ -14030,102 +14094,122 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
   let replay_cap_allowed =
     lazy
       (not
-         (Hashtbl.exists env.traced_store ~f:(fun t ->
+         (Map.exists env.traced_store ~f:(fun t ->
               t.has_assignment && Tn.is_observable t.tn && Tn.Placements.known_virtual plc t.tn)))
   in
-  Hashtbl.iter env.traced_store ~f:(fun traced ->
-      let tn = traced.tn in
-      (* Exemption-dependent coverage ([`Covered_rmw_exempt]) is NOT coverage here (gh-ocannl-793):
-         its uncovered read is a statement reading its own store position before anything in the
-         routine wrote it, i.e. the value the previous invocation left. Lowering emits that only
-         from an accumulation that does not initialize -- [=:] reading its own lhs, [=+] and the
-         other operators without the [=:] prefix -- since the initializing [=:+] family lowers to a
-         plain store when injective and behind a neutral fill otherwise. Such a node is
-         read-before-write, persistent state like an SGD momentum buffer, and virtualizing it would
-         leave the read nothing to inline. *)
-      let covered =
-        lazy
-          (match (Lazy.force reads_covered) tn with
-          | `Covered -> true
-          | `Covered_rmw_exempt _ | `Unknown _ -> false)
-      in
-      (* gh-ocannl-616: the explicit request for the footprint form, ahead of the caps — an
-         undecided local producer, or an inherited virtual node with a stored template. The request
-         exempts the node from the caps whether or not the form can serve its reads: where it cannot
-         ([footprint_cells] declines, or an inherited template reads a reader's target), the node
-         falls through to ordinary inlining, as [Context.decide_footprint] promises. *)
-      let footprint_preferred =
-        env.footprint_on
-        && Hash_set.mem env.optim_ctx.footprint_preferences tn
-        && (Option.is_none (Tn.Placements.get plc tn)
-           || (Tn.Placements.known_virtual plc tn && Hashtbl.mem env.optim_ctx.computations tn))
-      in
-      if
-        footprint_preferred
-        && Option.is_some (footprint_cells env tn)
-        && (traced.has_assignment || inherited_readers_clear env tn)
-      then Hashtbl.set env.footprint_scoped ~key:tn ~data:None;
-      let cap_exempt = cap_exempt env traced || footprint_preferred in
-      (* gh-ocannl-1735: a constant scalar is PREFERRED virtual here, not committed. It is exempt
-         from the heuristic caps below (and from the fan-in guard) exactly as a committed node would
-         be, but it stays undecided through [virtual_llc], so a store-time or consumption-time
-         refusal declines to materialization through the ordinary path instead of meeting a
-         commitment it cannot retract ("already virtual"). The coverage rule still applies: a
-         preference does not bypass legality. [specialize_proc] commits the survivors
-         [40:scalar-constexpr] once the walk has asked every site. A node already committed
-         [Virtual] (by declared intent or an earlier routine) needs no commitment. *)
-      if
-        (virtualize_settings ()).inline_scalar_constexprs && traced.is_scalar_constexpr
-        && (not (Tn.Placements.known_non_virtual plc tn))
-        && not (Tn.Placements.known_virtual plc tn)
-      then Hash_set.add env.tentative_constexpr tn;
-      (* Recompute-cost guard: inlining a computation replays its reduction loops (loops enclosing a
-         setter without appearing in its indices) at every read site, and the cost multiplies
-         through chains of virtual consumers -- reads of the consumers replay the producer's
-         reduction too. Cap the tolerated extent. One-hot selector producers are exempt like for the
-         visit cap: they must stay virtual so [rewrite_one_hot_reductions] can fire (the rewrite
-         itself removes the recompute cost). *)
-      if traced.read_by_other && placement_undecided env tn && not cap_exempt then
-        if exceeds_reduction_cap env traced.inline_reduction_extent then
-          land_on_cap env traced Inline_reduction_cap
-        else if
-          reduction_capped && Lazy.force replay_cap_allowed
-          && (Lazy.force affine_replay_cap) ~cap:env.reduction_cap tn
-        then land_on_cap env traced Inline_reduction_cap;
-      (* Visit cap (gh-554): the retired tracer's sampled per-cell counts, as an exact-or-upper
-         cardinality bound; an uncovered read (the tracer's [Recurrent]) also trips the cap. *)
-      if
-        subject_to_visit_cap ~is_complex:traced.is_complex
-        && placement_undecided env tn && not cap_exempt
-      then
-        (* An uncovered read is an input's, whose buffer carries entry values no scratch can serve;
-           only the multiplicity half of the cap has the footprint landing spot. *)
-        if not (Lazy.force covered) then Tn.Placements.update plc tn Never_virtual Visit_cap
-        else if exceeds_visit_cap env tn then land_on_cap env traced Visit_cap;
-      if (not traced.zeroed_out) && not traced.has_assignment then (
-        (* The tensor node is read-only/recurrent for this computation, but maybe computed or
-           specified as virtual by another routine (in this compilation lineage). However, if the
-           placement is unspecified, we assume this will be the first computation involving the
-           tensor node. *)
-        traced.read_only <- true;
-        if Tn.Placements.mode_is_unspecified plc tn then
-          Tn.Placements.update plc tn On_device (Site "37:read-only-input")
-        else if Tn.Placements.known_not_materialized plc tn then (
-          if
-            (* A read-only node has no write to cover a read: any read the emitted code evaluates is
-               refused, and one only in a dead arm decides nothing (gh-ocannl-1620). *)
-            routine_local tn
-          then refuse_uncovered_local tn)
-        else if Tn.Placements.known_non_virtual plc tn then
-          Tn.Placements.update plc tn On_device (Site "35:read-only-shared"));
-      (* We allow sharing virtual nodes across routines. A node with an uncovered read (read before
-         write within this routine — the tracer's [Recurrent]) must own a device buffer whose prior
-         contents are preserved: it is an input of the routine. *)
-      if routine_local tn then refuse_uncovered_local tn
-      else if (not (Tn.Placements.known_virtual plc tn)) && not (Lazy.force covered) then (
-        traced.read_before_write <- true;
-        Tn.Placements.update plc tn On_device Read_before_write));
-  Per_node_caps_done env
+  Per_node_caps_done
+    {
+      env with
+      traced_store =
+        Map.fold env.traced_store ~init:env.traced_store ~f:(fun ~key:tn ~data:traced store ->
+            (* Exemption-dependent coverage ([`Covered_rmw_exempt]) is NOT coverage here
+               (gh-ocannl-793): its uncovered read is a statement reading its own store position
+               before anything in the routine wrote it, i.e. the value the previous invocation left.
+               Lowering emits that only from an accumulation that does not initialize -- [=:]
+               reading its own lhs, [=+] and the other operators without the [=:] prefix -- since
+               the initializing [=:+] family lowers to a plain store when injective and behind a
+               neutral fill otherwise. Such a node is read-before-write, persistent state like an
+               SGD momentum buffer, and virtualizing it would leave the read nothing to inline. *)
+            let covered =
+              lazy
+                (match (Lazy.force reads_covered) tn with
+                | `Covered -> true
+                | `Covered_rmw_exempt _ | `Unknown _ -> false)
+            in
+            (* gh-ocannl-616: the explicit request for the footprint form, ahead of the caps — an
+               undecided local producer, or an inherited virtual node with a stored template. The
+               request exempts the node from the caps whether or not the form can serve its reads:
+               where it cannot ([footprint_cells] declines, or an inherited template reads a
+               reader's target), the node falls through to ordinary inlining, as
+               [Context.decide_footprint] promises. *)
+            let footprint_preferred =
+              env.footprint_on
+              && Hash_set.mem env.optim_ctx.footprint_preferences tn
+              && (Option.is_none (Tn.Placements.get plc tn)
+                 || (Tn.Placements.known_virtual plc tn && Hashtbl.mem env.optim_ctx.computations tn)
+                 )
+            in
+            if
+              footprint_preferred
+              && Option.is_some (footprint_cells env tn)
+              && (traced.has_assignment || inherited_readers_clear env tn)
+            then Hashtbl.set env.footprint_scoped ~key:tn ~data:None;
+            let cap_exempt = cap_exempt env traced || footprint_preferred in
+            (* gh-ocannl-1735: a constant scalar is PREFERRED virtual here, not committed. It is
+               exempt from the heuristic caps below (and from the fan-in guard) exactly as a
+               committed node would be, but it stays undecided through [virtual_llc], so a
+               store-time or consumption-time refusal declines to materialization through the
+               ordinary path instead of meeting a commitment it cannot retract ("already virtual").
+               The coverage rule still applies: a preference does not bypass legality.
+               [specialize_proc] commits the survivors [40:scalar-constexpr] once the walk has asked
+               every site. A node already committed [Virtual] (by declared intent or an earlier
+               routine) needs no commitment. *)
+            if
+              (virtualize_settings ()).inline_scalar_constexprs && traced.is_scalar_constexpr
+              && (not (Tn.Placements.known_non_virtual plc tn))
+              && not (Tn.Placements.known_virtual plc tn)
+            then Hash_set.add env.tentative_constexpr tn;
+            (* Recompute-cost guard: inlining a computation replays its reduction loops (loops
+               enclosing a setter without appearing in its indices) at every read site, and the cost
+               multiplies through chains of virtual consumers -- reads of the consumers replay the
+               producer's reduction too. Cap the tolerated extent. One-hot selector producers are
+               exempt like for the visit cap: they must stay virtual so [rewrite_one_hot_reductions]
+               can fire (the rewrite itself removes the recompute cost). *)
+            if traced.read_by_other && placement_undecided env tn && not cap_exempt then
+              if exceeds_reduction_cap env traced.inline_reduction_extent then
+                land_on_cap env traced Inline_reduction_cap
+              else if
+                reduction_capped && Lazy.force replay_cap_allowed
+                && (Lazy.force affine_replay_cap) ~cap:env.reduction_cap tn
+              then land_on_cap env traced Inline_reduction_cap;
+            (* Visit cap (gh-554): the retired tracer's sampled per-cell counts, as an
+               exact-or-upper cardinality bound; an uncovered read (the tracer's [Recurrent]) also
+               trips the cap. *)
+            if
+              subject_to_visit_cap ~is_complex:traced.is_complex
+              && placement_undecided env tn && not cap_exempt
+            then
+              (* An uncovered read is an input's, whose buffer carries entry values no scratch can
+                 serve; only the multiplicity half of the cap has the footprint landing spot. *)
+              if not (Lazy.force covered) then Tn.Placements.update plc tn Never_virtual Visit_cap
+              else if exceeds_visit_cap env tn then land_on_cap env traced Visit_cap;
+            let is_read_only_now = (not traced.zeroed_out) && not traced.has_assignment in
+            if is_read_only_now then
+              if
+                (* The tensor node is read-only/recurrent for this computation, but maybe computed
+                   or specified as virtual by another routine (in this compilation lineage).
+                   However, if the placement is unspecified, we assume this will be the first
+                   computation involving the tensor node. *)
+                Tn.Placements.mode_is_unspecified plc tn
+              then Tn.Placements.update plc tn On_device (Site "37:read-only-input")
+              else if Tn.Placements.known_not_materialized plc tn then (
+                if
+                  (* A read-only node has no write to cover a read: any read the emitted code
+                     evaluates is refused, and one only in a dead arm decides nothing
+                     (gh-ocannl-1620). *)
+                  routine_local tn
+                then refuse_uncovered_local tn)
+              else if Tn.Placements.known_non_virtual plc tn then
+                Tn.Placements.update plc tn On_device (Site "35:read-only-shared");
+            let read_only = if is_read_only_now then true else traced.read_only in
+            (* We allow sharing virtual nodes across routines. A node with an uncovered read (read
+               before write within this routine — the tracer's [Recurrent]) must own a device buffer
+               whose prior contents are preserved: it is an input of the routine. *)
+            let read_before_write =
+              if routine_local tn then (
+                refuse_uncovered_local tn;
+                traced.read_before_write)
+              else if (not (Tn.Placements.known_virtual plc tn)) && not (Lazy.force covered) then (
+                Tn.Placements.update plc tn On_device Read_before_write;
+                true)
+              else traced.read_before_write
+            in
+            if
+              Bool.equal read_only traced.read_only
+              && Bool.equal read_before_write traced.read_before_write
+            then store
+            else Map.set store ~key:tn ~data:{ traced with read_only; read_before_write });
+    }
 
 (* Stage 2 of {!decide_placements}: inherited-footprint landing (gh-ocannl-616, the gh-573 corner).
    A node an earlier routine of the lineage committed [Virtual] has no setter here, so no cap can
@@ -14139,7 +14223,7 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
 let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_done =
   let plc = env.optim_ctx.placements in
   if env.footprint_on then
-    Hashtbl.iter env.traced_store ~f:(fun traced ->
+    Map.iter env.traced_store ~f:(fun traced ->
         let tn = traced.tn in
         if
           (not traced.has_assignment) && traced.read_by_other
@@ -14152,10 +14236,9 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
           | None -> ()
           | Some comps ->
               let extent, complex =
-                assert_traced_store_unchanged ~where:"template_facts" env.traced_store (fun () ->
-                    List.fold comps ~init:(1, false) ~f:(fun (extent, complex) (at, body) ->
-                        let e, c = template_facts env.traced_store ~self:tn at body in
-                        (max extent e, complex || c)))
+                List.fold comps ~init:(1, false) ~f:(fun (extent, complex) (at, body) ->
+                    let e, c = template_facts env.traced_store ~self:tn at body in
+                    (max extent e, complex || c))
               in
               let refused =
                 exceeds_reduction_cap env extent
@@ -14214,7 +14297,7 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
    a cap-backed footprint exists to be loaded and an observable consumer could be guarded, and the
    guard skips no cap exemption. *)
 let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t)
-    (Inherited_footprints_done env) =
+    (Inherited_footprints_done env) : traced_store =
   let plc = env.optim_ctx.placements in
   let fanin_cap_on = (virtualize_settings ()).max_inline_fanin >= 0 in
   let guard_eligible traced =
@@ -14222,11 +14305,13 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
     && not (Hashtbl.mem env.footprint_scoped traced.tn)
   in
   if
-    fanin_cap_on
-    || Hashtbl.exists env.footprint_scoped ~f:Option.is_some
-       && Hashtbl.exists env.traced_store ~f:(fun traced ->
-           Tn.is_observable traced.tn && guard_eligible traced)
-  then
+    not
+      (fanin_cap_on
+      || Hashtbl.exists env.footprint_scoped ~f:Option.is_some
+         && Map.exists env.traced_store ~f:(fun traced ->
+             Tn.is_observable traced.tn && guard_eligible traced))
+  then env.traced_store
+  else
     (* The reads a stored computation replays when [inline_computation] inlines it: the one read
        collector ({!read_charge_of_proc}, gh-ocannl-1451) that [trace_node_facts] uses for this
        routine's own setters. Used for a dependency this routine only READS whose definition an
@@ -14267,7 +14352,7 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
                         List.exists w2 ~f:(fun b -> Affine.may_touch_same_cell ~dims a b))))
     in
     let setter_groups tn =
-      match Hashtbl.find env.traced_store tn with Some traced -> traced.setter_groups | None -> []
+      match Map.find env.traced_store tn with Some traced -> traced.setter_groups | None -> []
     in
     let all_charges tn = List.concat (setter_groups tn @ inherited_groups tn) in
     (* Every node a charge can load, whichever way its selects go. *)
@@ -14297,10 +14382,10 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
        candidate, the search's channel for undoing it. *)
     let entered p = not (Tn.Placements.known_non_virtual plc p || footprint_has_cap p) in
     (* Tarjan over the entered graph, as this pass found it: nothing lands until it is done. The
-       components come out dependencies first. In program order, never the table's, whose iteration
+       components come out dependencies first. In program order, never the map's, whose iteration
        follows the nodes' uids: no decision reads the order, but the placements land in it. *)
     let roots =
-      Hashtbl.keys env.traced_store
+      Map.keys env.traced_store
       |> List.sort ~compare:(compare_program_order (Lazy.force program_position))
     in
     let components =
@@ -14352,11 +14437,11 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
           (width, best, alts @ all))
       |> fun (_, best, all) -> (best, all)
     in
-    List.iter components ~f:(fun members ->
+    List.fold components ~init:env.traced_store ~f:(fun store members ->
         let s, fanin =
           match members with
           | [ tn ]
-            when Option.is_none (Hashtbl.find env.traced_store tn)
+            when Option.is_none (Map.find env.traced_store tn)
                  && List.is_empty (inherited_groups tn) ->
               ([ Set.singleton (module Tnode) tn ], 1)
           | [ tn ] ->
@@ -14390,11 +14475,17 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
               ([ s ], Set.length s)
         in
         List.iter members ~f:(fun tn -> Hashtbl.set memo ~key:tn ~data:s);
-        List.iter members ~f:(fun tn ->
-            match Hashtbl.find env.traced_store tn with
-            | None -> ()
+        List.fold members ~init:store ~f:(fun store tn ->
+            match Map.find store tn with
+            | None -> store
             | Some traced ->
-                if fanin_cap_on then traced.inline_fanin <- max 1 fanin;
+                let store =
+                  if fanin_cap_on then
+                    let inline_fanin = max 1 fanin in
+                    if Int.equal inline_fanin traced.inline_fanin then store
+                    else Map.set store ~key:tn ~data:{ traced with inline_fanin }
+                  else store
+                in
                 if guard_eligible traced then
                   if
                     Tn.is_observable tn
@@ -14416,14 +14507,15 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
                     fanin_cap_on
                     && (not (cap_exempt env traced))
                     && fanin > (virtualize_settings ()).max_inline_fanin
-                  then land_on_cap env traced Inline_fanin_cap))
+                  then land_on_cap env traced Inline_fanin_cap;
+                store))
 
 let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_store ~reads_covered
     ~read_multiplicity ~affine_replay_cap ~footprint
     ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
     ~(tentative_constexpr : Tn.t Hash_set.t)
     ~(live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ])
-    ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t) =
+    ~(program_position : (Tn.t, int) Hashtbl.t Lazy.t) : traced_store =
   let env =
     {
       optim_ctx;
@@ -14449,16 +14541,16 @@ type recompute_pricer_fn =
   Tnode.t ->
   int option
 
-type analysis = {
-  an_price_cache : (string * int option) list ref;
-  mutable an_price_pricer : recompute_pricer_fn option;
+(* Purely persistent decision-independent facts of a lowered routine (ahrefs/ocannl#1000 Slice 2 /
+   row Y5a): zero mutable fields and zero mutable tables; the bounded recompute-price memo lives
+   beside it in {!price_memo} inside the abstract {!analysis} handle. *)
+type analysis_facts = {
   an_llc : t;
   an_static_indices : Indexing.static_symbol list;
   an_traced_store : traced_store;
-      (** The decision-independent facts. [specialize_proc] hands each candidate a record-copied
-          view, because [decide_placements] writes the placement-dependent [read_only] /
-          [read_before_write] flags under the candidate's own placements. *)
-  an_reverse_node_map : (Indexing.symbol, capture_candidate list) Hashtbl.t;
+      (** Persistent decision-independent facts. [specialize_proc] starts directly from this map in
+          O(1) and returns updated persistent maps per candidate. *)
+  an_reverse_node_map : capture_candidate list Map.M(Indexing.Symbol).t;
   an_merge_node : Tnode.t option;
   an_reads_covered :
     (Tn.t -> [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ]) Lazy.t;
@@ -14477,6 +14569,13 @@ type analysis = {
           routine-local scratch an earlier routine placed ([Local]), so the extra affine pass is
           paid only by routines that mention one. *)
 }
+
+type price_memo = {
+  mutable pm_entries : (string * int option) list;
+  mutable pm_pricer : recompute_pricer_fn option;
+}
+
+type analysis = { an_facts : analysis_facts; an_price_memo : price_memo }
 
 (* gh-ocannl-1620: the nodes [code] reads, through the traversal [trace_node_facts] uses (dead loops
    and projections' discarded operands skipped, both [Where] arms and scope bodies visited) -- over
@@ -14501,53 +14600,44 @@ let live_read_query (code : t) : Tn.t -> bool =
    [specialize_proc] consumes that does not depend on the lineage's placement decisions. Computed
    once per routine; per-candidate compiles replay only [specialize_proc]. *)
 let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc : t) : analysis =
-  let traced_store = Hashtbl.create (module Tnode) in
-  (* Identifies the computations that the code block associated with the symbol belongs to. *)
-  let reverse_node_map = Hashtbl.create (module Indexing.Symbol) in
   [%log "tracing"];
   pin_device_written_bounds llc;
-  let merge_node_ref = ref None in
-  trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indices llc;
+  let traced_store, reverse_node_map, merge_node = trace_node_facts ~static_indices llc in
   (* The affine metrics are lazily-materialized views over the routine's access relations: only the
      facts the decisions actually consult get computed (gh-554). *)
   let rels = lazy (affine_relations llc) in
   let accs = lazy (drop_dead_loop_accesses (fst (Lazy.force rels))) in
   let live = lazy (live_view static_indices llc) in
   let live_accs = lazy (drop_dead_loop_accesses (affine_accesses (Lazy.force live))) in
-  {
-    an_price_cache = ref [];
-    an_price_pricer = None;
-    an_llc = llc;
-    an_static_indices = static_indices;
-    an_traced_store = traced_store;
-    an_reverse_node_map = reverse_node_map;
-    an_merge_node = !merge_node_ref;
-    an_footprint =
-      lazy
-        (footprint_eligibility_query static_indices (Lazy.force accs)
-           (drop_dead_loop_effects (snd (Lazy.force rels))));
-    an_reads_covered = lazy (reads_covered_query static_indices (Lazy.force accs));
-    an_read_multiplicity = lazy (read_multiplicity_query static_indices (Lazy.force accs));
-    an_affine_replay_cap =
-      lazy (affine_replay_cap_query ~static_indices ~live_accesses:live_accs (Lazy.force accs));
-    an_live_reads = lazy (live_read_query (Lazy.force live));
-    an_live_coverage =
-      lazy (reads_covered_query ~guards_dominate:true static_indices (Lazy.force live_accs));
-  }
+  let an_facts =
+    {
+      an_llc = llc;
+      an_static_indices = static_indices;
+      an_traced_store = traced_store;
+      an_reverse_node_map = reverse_node_map;
+      an_merge_node = merge_node;
+      an_footprint =
+        lazy
+          (footprint_eligibility_query static_indices (Lazy.force accs)
+             (drop_dead_loop_effects (snd (Lazy.force rels))));
+      an_reads_covered = lazy (reads_covered_query static_indices (Lazy.force accs));
+      an_read_multiplicity = lazy (read_multiplicity_query static_indices (Lazy.force accs));
+      an_affine_replay_cap =
+        lazy (affine_replay_cap_query ~static_indices ~live_accesses:live_accs (Lazy.force accs));
+      an_live_reads = lazy (live_read_query (Lazy.force live));
+      an_live_coverage =
+        lazy (reads_covered_query ~guards_dominate:true static_indices (Lazy.force live_accs));
+    }
+  in
+  { an_facts; an_price_memo = { pm_entries = []; pm_pricer = None } }
 
 let operand_read_precisions (opt : optimized) =
   let add ps p = if List.mem ps p ~equal:Ops.equal_prec then ps else p :: ps in
   let storage =
-    Hashtbl.fold opt.traced_store ~init:[] ~f:(fun ~key ~data:_ ps ->
+    Map.fold opt.traced_store ~init:[] ~f:(fun ~key ~data:_ ps ->
         add ps (Lazy.force key.Tn.storage_prec))
   in
   fold_read_roundings opt.llc ~init:storage ~f:(fun ps _ p -> add ps p)
-
-(* A candidate-private view of the analysis' traced store: record-level copies, so one candidate's
-   [decide_placements] writes ([read_only], [read_before_write] under its own placements) do not
-   leak into siblings replaying the same analysis. *)
-let copy_traced_store (store : traced_store) : traced_store =
-  Hashtbl.map store ~f:(fun t -> { t with tn = t.tn })
 
 (* gh-ocannl-1646: the replay half of the rule a stored template's scratch reads obey -- covered at
    replay or refused at replay, never silently uninitialized. A node an earlier routine of the
@@ -14645,7 +14735,7 @@ let refuse_uncovered_local_reads (plc : Tn.Placements.t)
    changes which transfer it observes — that computation must not be shared across routines. *)
 let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
     ~(spliced_reads : Tnode.t Hash_set.t) ~(static_indices : Indexing.static_symbol list)
-    ~(merge_node : Tnode.t option) (llc : t) : bool * Set.M(Tnode).t =
+    ~(merge_node : Tnode.t option) (llc : t) : bool * Set.M(Tnode).t * traced_store =
   let accessed = Hash_set.create (module Tnode) in
   let written_seen = Hash_set.create (module Tnode) in
   let fresh_read = Hash_set.create (module Tnode) in
@@ -14661,7 +14751,7 @@ let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
      the raw analysis and [drop_dead_loop_accesses] (review rounds 3-4). *)
   let read ~live tn =
     Hash_set.add accessed tn;
-    match Hashtbl.find traced_store tn with
+    match Map.find traced_store tn with
     | None -> if live then Hash_set.add fresh_read tn
     | Some traced ->
         (* Flag flips are gated PER NODE on [spliced_reads] — the nodes read inside inlined bodies
@@ -14675,18 +14765,17 @@ let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
         if
           live && Hash_set.mem spliced_reads tn
           && (traced.has_assignment || traced.zeroed_out)
-          && not traced.read_before_write
+          && (not traced.read_before_write)
+          && not (Hash_set.mem flipped_rbw tn)
         then
-          if not (Hash_set.mem written_seen tn) then (
-            traced.read_before_write <- true;
-            Hash_set.add flipped_rbw tn)
+          if not (Hash_set.mem written_seen tn) then Hash_set.add flipped_rbw tn
           else Hash_set.add suspects tn
   in
   let written ~live tn =
     Hash_set.add accessed tn;
     if live then (
       Hash_set.add written_seen tn;
-      if not (Hashtbl.mem traced_store tn) then Hash_set.add fresh_written tn)
+      if not (Map.mem traced_store tn) then Hash_set.add fresh_written tn)
   in
   let open Access_fold in
   let policy =
@@ -14754,37 +14843,49 @@ let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
        reads_covered_query ~guards_dominate:true static_indices (Lazy.force final_accs)
      in
      Hash_set.iter suspects ~f:(fun tn ->
-         let traced = Hashtbl.find_exn traced_store tn in
-         if not traced.read_before_write then
+         let traced = Map.find_exn traced_store tn in
+         if (not traced.read_before_write) && not (Hash_set.mem flipped_rbw tn) then
            match covered tn with
            | `Covered -> ()
-           | `Covered_rmw_exempt _ | `Unknown _ ->
-               traced.read_before_write <- true;
-               Hash_set.add flipped_rbw tn));
-  Hash_set.iter fresh_written ~f:(fun tn -> (get_node traced_store tn).has_assignment <- true);
-  Hash_set.iter fresh_read ~f:(fun tn ->
-      let traced = get_node traced_store tn in
-      if traced.has_assignment || traced.zeroed_out then (
-        traced.read_before_write <- true;
-        Hash_set.add flipped_rbw tn)
-      else traced.read_only <- true);
+           | `Covered_rmw_exempt _ | `Unknown _ -> Hash_set.add flipped_rbw tn));
+  let traced_store =
+    Hash_set.fold flipped_rbw ~init:traced_store ~f:(fun store tn ->
+        Map.change store tn
+          ~f:(Option.map ~f:(fun traced -> { traced with read_before_write = true })))
+  in
+  let traced_store =
+    Hash_set.fold fresh_written ~init:traced_store ~f:(fun store tn ->
+        Map.update store tn ~f:(fun prev ->
+            { (Option.value prev ~default:(default_traced_array tn)) with has_assignment = true }))
+  in
+  let traced_store =
+    Hash_set.fold fresh_read ~init:traced_store ~f:(fun store tn ->
+        Map.update store tn ~f:(fun prev ->
+            let traced = Option.value prev ~default:(default_traced_array tn) in
+            if traced.has_assignment || traced.zeroed_out then (
+              Hash_set.add flipped_rbw tn;
+              { traced with read_before_write = true })
+            else { traced with read_only = true }))
+  in
   (* A node mentioned ONLY in dead code still needs a registry entry (its identifier renders, so a
      parameter must declare it and the prune must not drop it) but no interface flags: it neither
      reads nor writes at runtime, and advertising either would create phantom dependencies for
-     schedules that execute nothing (review round 4). [get_node] creates the flagless entry; for
-     already-entried nodes it is a no-op lookup. *)
-  Hash_set.iter accessed ~f:(fun tn -> ignore (get_node traced_store tn : traced_array));
-  let stale =
-    Hashtbl.fold traced_store ~init:[] ~f:(fun ~key ~data acc ->
+     schedules that execute nothing (review round 4). *)
+  let traced_store =
+    Hash_set.fold accessed ~init:traced_store ~f:(fun store tn ->
+        if Map.mem store tn then store
+        else Map.add_exn store ~key:tn ~data:(default_traced_array tn))
+  in
+  let traced_store =
+    Map.fold traced_store ~init:traced_store ~f:(fun ~key ~data store ->
         if
           (not (Hash_set.mem accessed key))
           && (not data.has_assignment) && (not data.zeroed_out)
           && not (Tn.Placements.known_virtual plc key)
-        then key :: acc
-        else acc)
+        then Map.remove store key
+        else store)
   in
-  List.iter stale ~f:(Hashtbl.remove traced_store);
-  (!uses_merge, Set.of_list (module Tnode) (Hash_set.to_list flipped_rbw))
+  (!uses_merge, Set.of_list (module Tnode) (Hash_set.to_list flipped_rbw), traced_store)
 
 (* gh-ocannl-633: a small constant's in-kernel initialization (the unrolled [Constant_fill] fetch)
    is the recipe virtualization inlines; once placement materializes the node, the initialization
@@ -14822,7 +14923,7 @@ let reconcile_traced_store (plc : Tn.Placements.t) (traced_store : traced_store)
    write as candidate or disqualifier is sound either way (dropping dead code, or keeping live
    init). *)
 let hosted_constant_inits_to_link_time (plc : Tn.Placements.t) (traced_store : traced_store)
-    (llc : t) : t =
+    (llc : t) : t * traced_store =
   let candidates : (Tn.t, bool) Hashtbl.t = Hashtbl.create (module Tnode) in
   let reads = Hash_set.create (module Tnode) in
   let eligible tn =
@@ -14853,7 +14954,7 @@ let hosted_constant_inits_to_link_time (plc : Tn.Placements.t) (traced_store : t
         if ok && Hash_set.mem reads tn && Tn.Placements.is_materialized_peek plc tn then tn :: acc
         else acc)
   in
-  if List.is_empty hosted then llc
+  if List.is_empty hosted then (llc, traced_store)
   else
     let hosted = Set.of_list (module Tnode) hosted in
     let rec rewrite (c : t) : t =
@@ -14870,15 +14971,20 @@ let hosted_constant_inits_to_link_time (plc : Tn.Placements.t) (traced_store : t
           | c -> c)
     in
     let llc = rewrite llc in
-    Set.iter hosted ~f:(fun tn ->
-        match Hashtbl.find traced_store tn with
-        | None -> ()
-        | Some traced ->
-            traced.has_assignment <- false;
-            traced.zeroed_out <- false;
-            traced.zero_initialized_by_code <- false;
-            traced.read_only <- true);
-    llc
+    let traced_store =
+      Set.fold hosted ~init:traced_store ~f:(fun store tn ->
+          Map.change store tn
+            ~f:
+              (Option.map ~f:(fun traced ->
+                   {
+                     traced with
+                     has_assignment = false;
+                     zeroed_out = false;
+                     zero_initialized_by_code = false;
+                     read_only = true;
+                   })))
+    in
+    (llc, traced_store)
 
 (* gh-ocannl-1709: the slots are [elide_unevaluated_operands]'s, i.e. [C_syntax.pp_scalar_op]'s.
    [dest] is the node whose value the slot feeds, [None] under a guard. One walk serves both uses
@@ -15722,9 +15828,10 @@ let scatter_accum_node ~(target : Tn.t) (acc_prec : Ops.prec) : Tn.t =
    matching [dyn_value] precision), contains no RNG conversion, and neither [dyn_value], the
    contribution, nor any other sub-part of the statement touches [tn]. *)
 let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices = [])
-    (plc : Tn.Placements.t) (traced_store : traced_store) (llc : t) : t =
-  if Utils.debug_log_from_routines () then llc
+    (plc : Tn.Placements.t) (traced_store : traced_store) (llc : t) : t * traced_store =
+  if Utils.debug_log_from_routines () then (llc, traced_store)
   else
+    let store = ref traced_store in
     let exception Decline in
     let widen_stmt ~prefix_rev (stmt : t) : t list option =
       let found = ref None in
@@ -15855,10 +15962,14 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
               Set_dynamic
                 { tn = acc; idcs; dyn_axis; dyn_value; llsc = retarget_llsc get_acc; debug }
             in
-            let st = get_node traced_store acc in
-            st.has_assignment <- true;
-            st.read_by_other <- true;
-            st.is_accessing <- true;
+            store :=
+              Map.update !store acc ~f:(fun prev ->
+                  {
+                    (Option.value prev ~default:(default_traced_array acc)) with
+                    has_assignment = true;
+                    read_by_other = true;
+                    is_accessing = true;
+                  });
             let scatter_stmt = describe_operand_precisions (replace_site ~site ~replacement stmt) in
             let store_stmt =
               loop_over_dims dims ~body:(fun c ->
@@ -15878,7 +15989,7 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
           | None -> walk (stmt :: prefix_rev) (stmt :: acc_rev) rest)
     in
     let stmts = walk [] [] (flat_lines [ llc ]) in
-    if !changed then unflat_lines stmts else llc
+    if !changed then (unflat_lines stmts, !store) else (llc, traced_store)
 
 (* gh-ocannl-1011: the passes virtualized code receives on its way to being the routine's schedule —
    cleanup's commitments and retractions, simplification under the routine's interval environment,
@@ -15888,13 +15999,18 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
    pricer's synthetic instantiation ({!instantiate_at_synthetic_read}) receives exactly the pipeline
    the emitted code does rather than a remembered subset of it. *)
 let post_virtualization_pipeline ?retractable_observable_scopes plc traced_store ~input_scopes
-    ~static_indices (llc : t) : t =
-  describe_operand_precisions @@ hoist_cross_statement_cse @@ eliminate_common_subexpressions
-  @@ sink_narrow_reduction_loops
-  @@ rewrite_one_hot_reductions ~static_indices
-  @@ hosted_constant_inits_to_link_time plc traced_store
-  @@ simplify_llc static_indices
-  @@ cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static_indices llc
+    ~static_indices (llc : t) : t * traced_store =
+  let llc =
+    simplify_llc static_indices
+    @@ cleanup_virtual_llc ?retractable_observable_scopes plc ~input_scopes ~static_indices llc
+  in
+  let llc, traced_store = hosted_constant_inits_to_link_time plc traced_store llc in
+  let llc =
+    describe_operand_precisions @@ hoist_cross_statement_cse @@ eliminate_common_subexpressions
+    @@ sink_narrow_reduction_loops
+    @@ rewrite_one_hot_reductions ~static_indices llc
+  in
+  (llc, traced_store)
 
 let writes_node (self : Tn.t) (c : t) =
   fold_statement_positions ~init:false c ~statement:(fun _ found stmt ->
@@ -15972,11 +16088,11 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
       guarded ~tag:(fun m -> `Store m) @@ fun () ->
       ignore
         (virtual_llc ~fresh_symbol:pricing_symbol ~fresh_scope:pricing_scope ~only_store:self
-           ~live_local scratch (copy_traced_store traced_store) reverse_node_map static_indices
+           ~live_local scratch traced_store reverse_node_map static_indices
            ~footprint_scoped:(Hashtbl.copy footprint_scoped)
            ~footprint_retracted:(Hash_set.create (module Tnode))
            (unflat_lines stmts)
-          : t * Tnode.t Hash_set.t * Set.M(Scope_id).t);
+          : t * Tnode.t Hash_set.t * Set.M(Scope_id).t * traced_store);
       match Hashtbl.find scratch.computations self with
       | Some computations when not (Tn.Placements.known_non_virtual plc self) ->
           computations_at_reads ~placements:plc ~static_indices ~raw self computations
@@ -16040,12 +16156,14 @@ let instantiate_at_synthetic_read ~(placements : Tn.Placements.t) ~static_indice
         (* The commitment [inline_computation] makes for the body it keeps, so the pipeline below
            sees the placements the emitted code's does. *)
         Option.iter counter ~f:(pin_lane_extract_counter plc);
-        post_virtualization_pipeline plc
-          (Hashtbl.create (module Tnode))
-          ~input_scopes:(Set.empty (module Scope_id))
-          ~static_indices:(static_indices @ List.rev !reader)
-          (Set_local
-             (sink, Local_scope { id; body; orig_indices = call_args; mint = Inlined_computation })))
+        fst
+          (post_virtualization_pipeline plc
+             (Map.empty (module Tnode))
+             ~input_scopes:(Set.empty (module Scope_id))
+             ~static_indices:(static_indices @ List.rev !reader)
+             (Set_local
+                ( sink,
+                  Local_scope { id; body; orig_indices = call_args; mint = Inlined_computation } ))))
   with Utils.User_error m | Invalid_argument m | Failure m -> Error m
 
 (* gh-ocannl-637, gh-ocannl-1011: the modeled op count of one read of a flip candidate — the cost
@@ -16107,33 +16225,33 @@ let recompute_price_key ~static_indices self world =
             code);
       Option.some_if !cacheable (Buffer.contents buf)
 
-let memoized_recompute_price an ~pricer ~static_indices ~world tn =
-  if not (Option.exists an.an_price_pricer ~f:(phys_equal pricer)) then (
-    an.an_price_cache := [];
-    an.an_price_pricer <- Some pricer);
+let memoized_recompute_price (price_memo : price_memo) ~pricer ~static_indices ~world tn =
+  if not (Option.exists price_memo.pm_pricer ~f:(phys_equal pricer)) then (
+    price_memo.pm_entries <- [];
+    price_memo.pm_pricer <- Some pricer);
   let resolved = Result.map_error (world tn) ~f:(function `Store code | `Read code -> code) in
   let compute () = pricer ~static_indices (fun _ -> resolved) tn in
   match recompute_price_key ~static_indices tn resolved with
   | None -> compute ()
   | Some key -> (
-      match List.Assoc.find !(an.an_price_cache) key ~equal:String.equal with
+      match List.Assoc.find price_memo.pm_entries key ~equal:String.equal with
       | Some price ->
-          an.an_price_cache :=
-            (key, price) :: List.Assoc.remove !(an.an_price_cache) key ~equal:String.equal;
+          price_memo.pm_entries <-
+            (key, price) :: List.Assoc.remove price_memo.pm_entries key ~equal:String.equal;
           price
       | None ->
           let price = compute () in
-          an.an_price_cache := List.take ((key, price) :: !(an.an_price_cache)) 128;
+          price_memo.pm_entries <- List.take ((key, price) :: price_memo.pm_entries) 128;
           price)
 
 (* The searchable decision dimensions (gh-555), read off the now-committed placements of
    {!specialize_proc}: cleanup has committed the surviving virtual candidates, and the
    backend-compile finalization ([default_to_most_local]) has not yet rewritten the cap
    provenances. *)
-let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced_store
-    ~walked_placements ~footprint_scoped ~footprint_retracted ~live_local ~program_position :
-    flip_candidate list =
-  let static_indices = an.an_static_indices in
+let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an_facts : analysis_facts)
+    ~(price_memo : price_memo) ~traced_store ~walked_placements ~footprint_scoped
+    ~footprint_retracted ~live_local ~program_position : flip_candidate list =
+  let static_indices = an_facts.an_static_indices in
   let plc = input_ctx.placements in
   (* gh-ocannl-1777: equal-cost candidates are ordered by where the raw lowered code first touches
      them ([program_position]), never by node id. *)
@@ -16149,14 +16267,16 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced
                  walked_placements input_ctx.computations tn computations ->
             Error (`Store (Tn.provenance_to_string Tn.Observed_reader_reads_local))
         | Some computations ->
-            computations_at_reads ~placements:walked_placements ~static_indices ~raw:an.an_llc tn
-              computations
+            computations_at_reads ~placements:walked_placements ~static_indices ~raw:an_facts.an_llc
+              tn computations
         | None ->
             walked_computations ~ctx:input_ctx ~placements:walked_placements ~traced_store
-              ~reverse_node_map:an.an_reverse_node_map ~footprint_scoped ~static_indices ~live_local
-              ~raw:an.an_llc tn)
+              ~reverse_node_map:an_facts.an_reverse_node_map ~footprint_scoped ~static_indices
+              ~live_local ~raw:an_facts.an_llc tn)
   in
-  let price = memoized_recompute_price an ~pricer:!recompute_pricer ~static_indices ~world in
+  let price =
+    memoized_recompute_price price_memo ~pricer:!recompute_pricer ~static_indices ~world
+  in
   (* gh-ocannl-1093: the refusal the world already shows for a recompute reading — the walk's own
      verdict refuses both (the node is captured the same way whichever reading serves its reads), an
      unservable read site only the inlined one, which a footprint-scoped reading serves from scratch
@@ -16167,7 +16287,7 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced
     | (`Inline | `Footprint), Error (`Store code) | `Inline, Error (`Read code) -> Some code
     | `Footprint, Error (`Read _) -> None
   in
-  Hashtbl.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
+  Map.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
       let one_hot = traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter in
       (* gh-ocannl-616: a node an earlier routine left virtual and this specialization
          footprint-scoped has no assignment here, yet its footprint reading is a decision the search
@@ -16191,7 +16311,7 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced
             (virtualize_settings ()).footprint_materialization
             && not (Hash_set.mem footprint_retracted tn)
           then
-            match (Lazy.force an.an_footprint) tn with
+            match (Lazy.force an_facts.an_footprint) tn with
             | Footprint_cells { cells; per_cell; _ } when cells < Tn.num_elems tn -> Some per_cell
             | Footprint_cells _ | Not_footprintable _ -> None
           else None
@@ -16225,7 +16345,7 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced
             let flips =
               if traced.has_assignment then flips else List.filter flips ~f:(equal_reading `Inline)
             in
-            let mult = max 1 ((Lazy.force an.an_read_multiplicity) tn) in
+            let mult = max 1 ((Lazy.force an_facts.an_read_multiplicity) tn) in
             (* One recompute per node, whichever alternatives it prices. *)
             let modeled = lazy (price tn) in
             let alternative fa_flip =
@@ -16272,10 +16392,10 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an : analysis) ~traced
       | c -> c)
 
 let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = Fn.id)
-    (input_ctx : optimize_ctx) (an : analysis) : optimized =
-  let static_indices = an.an_static_indices in
-  let llc = an.an_llc in
-  let traced_store = copy_traced_store an.an_traced_store in
+    (input_ctx : optimize_ctx) ({ an_facts; an_price_memo } : analysis) : optimized =
+  let static_indices = an_facts.an_static_indices in
+  let llc = an_facts.an_llc in
+  let traced_store = an_facts.an_traced_store in
   (* gh-ocannl-616: the footprint decisions of THIS specialization. Per routine rather than per
      lineage — a consumer routine can footprint-scope the reads of a node an earlier routine
      committed [Virtual] — so they live beside the placements table rather than in it; the payload
@@ -16290,28 +16410,31 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   (* gh-ocannl-1620: the live reads of routine-local scratch, and whether this routine covers
      them. *)
   let local_read_covered tn =
-    match (Lazy.force an.an_live_coverage) tn with
+    match (Lazy.force an_facts.an_live_coverage) tn with
     | `Covered -> true
     | `Covered_rmw_exempt _ | `Unknown _ -> false
   in
   let live_local tn =
-    if not ((Lazy.force an.an_live_reads) tn) then `Unread
+    if not ((Lazy.force an_facts.an_live_reads) tn) then `Unread
     else if local_read_covered tn then `Covered
     else `Uncovered
   in
   (* gh-ocannl-1777, gh-ocannl-1877: where the raw lowered code first touches each node -- the order
      of the fan-in pass's traversal, and of equal-cost flip candidates below. *)
-  let program_position = lazy (first_access_positions an.an_llc) in
-  decide_placements ~blends_value_selects input_ctx traced_store ~reads_covered:an.an_reads_covered
-    ~read_multiplicity:an.an_read_multiplicity ~affine_replay_cap:an.an_affine_replay_cap
-    ~footprint:an.an_footprint ~footprint_scoped ~tentative_constexpr ~live_local ~program_position;
+  let program_position = lazy (first_access_positions an_facts.an_llc) in
+  let traced_store =
+    decide_placements ~blends_value_selects input_ctx traced_store
+      ~reads_covered:an_facts.an_reads_covered ~read_multiplicity:an_facts.an_read_multiplicity
+      ~affine_replay_cap:an_facts.an_affine_replay_cap ~footprint:an_facts.an_footprint
+      ~footprint_scoped ~tentative_constexpr ~live_local ~program_position
+  in
   [%log "optimizing"];
   (* gh-ocannl-681: taken BEFORE virtualization, so cleanup can tell the scopes this pass was handed
      from the ones it mints and only retracts its own. *)
   let input_scopes = input_scope_ids llc in
 
-  let virtual_llc_result, spliced_reads, retractable_observable_scopes =
-    virtual_llc ~live_local input_ctx traced_store an.an_reverse_node_map static_indices
+  let virtual_llc_result, spliced_reads, retractable_observable_scopes, traced_store =
+    virtual_llc ~live_local input_ctx traced_store an_facts.an_reverse_node_map static_indices
       ~footprint_scoped ~footprint_retracted llc
   in
   (* gh-ocannl-1735: the deferred [40:scalar-constexpr] commitment. A preferred constant scalar that
@@ -16328,24 +16451,24 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   let walked_placements = Tn.Placements.copy input_ctx.placements in
   validate_virtualization_decision_coverage ~retractable_observable_scopes input_ctx.placements
     virtual_llc_result;
-  let llc =
+  let llc, traced_store =
     post_virtualization_pipeline ~retractable_observable_scopes input_ctx.placements traced_store
       ~input_scopes ~static_indices virtual_llc_result
   in
-  let llc =
+  let llc, traced_store =
     widen_narrow_scatters ~accum_prec ~static_indices input_ctx.placements traced_store llc
   in
   refuse_uncovered_local_reads input_ctx.placements ~static_indices llc;
-  let uses_merge, spliced_rbw =
+  let uses_merge, spliced_rbw, traced_store =
     reconcile_traced_store input_ctx.placements traced_store ~spliced_reads ~static_indices
-      ~merge_node:an.an_merge_node llc
+      ~merge_node:an_facts.an_merge_node llc
   in
   (match llc with
   | Noop -> [%log "routine optimized to an empty schedule: every target virtualized (gh-611)"]
   | _ -> ());
   let flip_candidates =
-    compute_flip_candidates ~input_ctx ~an ~traced_store ~walked_placements ~footprint_scoped
-      ~footprint_retracted ~live_local ~program_position
+    compute_flip_candidates ~input_ctx ~an_facts ~price_memo:an_price_memo ~traced_store
+      ~walked_placements ~footprint_scoped ~footprint_retracted ~live_local ~program_position
   in
   let optimize_ctx = input_ctx in
   {
@@ -16354,7 +16477,7 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
     llc;
     (* A raw-declared merge node whose read was deferred away is dropped: keeping it would make
        linking demand a transfer the final schedule never consumes. *)
-    merge_node = (if uses_merge then an.an_merge_node else None);
+    merge_node = (if uses_merge then an_facts.an_merge_node else None);
     workgroup_shared = Set.empty (module Tnode);
     simdgroup_fragments = Set.empty (module Tnode);
     masked_fragments = Set.empty (module Tnode);
@@ -16364,7 +16487,7 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
     zero_fringe = Set.empty (module Tnode);
     flip_candidates;
     spliced_rbw;
-    source = an.an_llc;
+    source = an_facts.an_llc;
   }
 
 (* gh-560: the identity of a routine's analysis inputs — a canonical rendering of the raw lowered
@@ -16480,7 +16603,7 @@ let cached_analyze_proc (static_indices : Indexing.static_symbol list) (llc : t)
           (* Re-run the (cheap) written-bounds pinning: it is idempotent on this routine's nodes,
              but its raising guard — a writer compiled after a reader settled the written node's
              bounds — must fire regardless of the cache (see [pin_device_written_bounds]). *)
-          pin_device_written_bounds an.an_llc;
+          pin_device_written_bounds an.an_facts.an_llc;
           an
       | None ->
           Int.incr analysis_cache_misses;
@@ -17719,7 +17842,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
     | Workgroup_barrier | Tile_mma _ -> true
     | c -> exists_stmt_children ~stmt:has_sync ~scalar:(Fn.const false) c
   in
-  let traced_store = Hashtbl.copy proc.traced_store in
+  let traced_store = ref proc.traced_store in
   let placements = Tn.Placements.copy proc.optimize_ctx.placements in
   let simdgroup_fragments = ref proc.simdgroup_fragments in
   let masked_fragments = ref proc.masked_fragments in
@@ -17763,11 +17886,17 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           in
           record_minted rep;
           Tn.Placements.update placements rep Tn.Local (Site "678:serial-wg-lowering");
-          let orig_traced = Hashtbl.find traced_store tn in
-          let rep_traced = get_node traced_store rep in
-          Option.iter orig_traced ~f:(fun node ->
-              rep_traced.zero_initialized_by_code <- node.zero_initialized_by_code);
-          Hashtbl.remove traced_store tn;
+          let orig_traced = Map.find !traced_store tn in
+          let rep_traced =
+            match orig_traced with
+            | None -> default_traced_array rep
+            | Some node ->
+                {
+                  (default_traced_array rep) with
+                  zero_initialized_by_code = node.zero_initialized_by_code;
+                }
+          in
+          traced_store := Map.add_exn (Map.remove !traced_store tn) ~key:rep ~data:rep_traced;
           if Set.mem !fragment_scope_tiles tn then
             fragment_scope_tiles := Set.add (Set.remove !fragment_scope_tiles tn) rep;
           simdgroup_fragments := Set.remove !simdgroup_fragments tn;
@@ -17790,7 +17919,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
           in
           record_minted tn;
           Tn.Placements.update placements tn Tn.Local (Site "678:serial-wg-lowering");
-          ignore (get_node traced_store tn : traced_array);
+          traced_store := Map.add_exn !traced_store ~key:tn ~data:(default_traced_array tn);
           Hashtbl.set promoted_locals ~key:id ~data:tn)
       in
       let rec collect_crossing_locals c =
@@ -17835,7 +17964,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
             in
             record_minted tn;
             Tn.Placements.update placements tn Tn.Local (Site "678:serial-wg-lowering");
-            ignore (get_node traced_store tn : traced_array);
+            traced_store := Map.add_exn !traced_store ~key:tn ~data:(default_traced_array tn);
             rounding_temps := (prec, tn) :: !rounding_temps;
             tn
       in
@@ -18428,7 +18557,7 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
   let sw_proc =
     {
       proc with
-      traced_store;
+      traced_store = !traced_store;
       llc = final_llc;
       optimize_ctx = { proc.optimize_ctx with placements };
       simdgroup_fragments = !simdgroup_fragments;

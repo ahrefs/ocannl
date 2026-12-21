@@ -46,7 +46,7 @@ let () = assert ((LL.virtualize_settings ()).max_visits = 1)
 let () = assert (LL.virtualize_settings ()).footprint_materialization
 
 let scratches (o : LL.optimized) =
-  Hashtbl.keys o.LL.traced_store
+  Map.keys o.LL.traced_store
   |> List.filter ~f:(fun tn -> String.equal tn.Tn.namespace LL.footprint_namespace)
   |> List.sort ~compare:Tn.compare
 
@@ -140,8 +140,7 @@ let case_diagonal_reduction () =
   in
   let inl = reduction_cap_off (fun () -> optimize ~name:"fp_diag_inl" llc) in
   p_empty "diagonal: the inlined arm really inlines (no scratch)"
-    ~over:(Hashtbl.keys inl.LL.traced_store)
-    (scratches inl);
+    ~over:(Map.keys inl.LL.traced_store) (scratches inl);
   let inl = execute ~name:"fp_diag_inl" inl ~seed ~read in
   p "diagonal: executed values are the diagonal of the reduction" (same fp [ diagonal ]);
   p "diagonal: footprint and materialized arms agree" (same fp mat);
@@ -197,7 +196,7 @@ let case_full_reader () =
   in
   let opt = optimize ~name:"fp_full" llc in
   p "full: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "full: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "full: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "full: the inline flip is offered, the footprint flip is not (as many cells as the node)"
     (offers opt a `Inline && not (offers opt a `Footprint));
   (* The shape the inherited case below shares — a lone [`Inline] alternative — from the opposite
@@ -232,7 +231,7 @@ let case_guarded_reader () =
   let llc = seq (big_reduction a) consumer in
   let opt = optimize ~name:"fp_guarded" llc in
   p "guarded: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "guarded: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "guarded: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "guarded: the footprint flip is not offered" (not (offers opt a `Footprint));
   let expected = Array.init n ~f:(fun i -> if i < n - 1 then reduced i i else sentinel) in
   let got = execute ~name:"fp_guarded" opt ~seed:[ (o, blank n) ] ~read:[ o ] in
@@ -252,8 +251,7 @@ let case_preference () =
   let dflt = optimize ~name:"fp_pref_default" llc in
   p "preference: the default inlines the producer (no buffer read)"
     (known_virtual dflt a && count_get dflt a = 0);
-  p_empty "preference: the default mints no scratch"
-    ~over:(Hashtbl.keys dflt.LL.traced_store)
+  p_empty "preference: the default mints no scratch" ~over:(Map.keys dflt.LL.traced_store)
     (scratches dflt);
   let ctx = LL.empty_optimize_ctx () in
   Hash_set.add ctx.LL.footprint_preferences a;
@@ -303,7 +301,7 @@ let case_inherited () =
   in
   p "inherited-guarded: the read declines to inlining (no buffer read)" (count_get guarded a = 0);
   p_empty "inherited-guarded: no scratch"
-    ~over:(Hashtbl.keys guarded.LL.traced_store)
+    ~over:(Map.keys guarded.LL.traced_store)
     (scratches guarded);
   let expected = Array.init n ~f:(fun i -> if i < n - 1 then reduced i i else sentinel) in
   let got = execute ~name:"fp_inh_guarded" guarded ~seed:[ (og, blank n) ] ~read:[ og ] in
@@ -372,7 +370,7 @@ let case_candidate_consumer () =
   let opt = optimize ~name:"fp_candidate" llc in
   p "candidate-consumer: the decision retracts to the reduction cap"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "candidate-consumer: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "candidate-consumer: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "candidate-consumer: the intermediate consumer inlines" (known_virtual opt cc);
   p "candidate-consumer: the retracted node is not offered the footprint flip"
     (offers opt a `Inline && not (offers opt a `Footprint));
@@ -398,7 +396,7 @@ let case_shared_loop () =
   let opt = optimize ~name:"fp_shared" llc in
   p "shared-loop: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "shared-loop: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "shared-loop: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let xs = Array.init n ~f:(fun i -> Float.of_int (2 + i)) in
   let got =
     execute ~name:"fp_shared" opt ~seed:[ (x, xs); (o1, blank n); (o2, blank n) ] ~read:[ o1; o2 ]
@@ -413,7 +411,7 @@ let case_key_off () =
   let llc = seq (big_reduction a) (loop i (set o [| iter i |] (get a [| iter i; iter i |]))) in
   let opt = footprint_off (fun () -> optimize ~name:"fp_off" llc) in
   p "key-off: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "key-off: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "key-off: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   p "key-off: no footprint flip" (not (offers opt a `Footprint));
   let got = execute ~name:"fp_off" opt ~seed:[ (o, blank n) ] ~read:[ o ] in
   p "key-off: executed values are the diagonal" (same got [ diagonal ])
@@ -498,7 +496,7 @@ let case_reader_between_setters () =
   let opt = optimize ~name:"fp_between" llc in
   p "between-setters: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "between-setters: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "between-setters: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let seed = [ (o, blank n) ] and read = [ o ] in
   let got = execute ~name:"fp_between" opt ~seed ~read in
   p "between-setters: executed values are the zero-init the reader finds"
@@ -520,7 +518,7 @@ let case_inherited_recurrence () =
       (loop i' (set o [| iter i' |] (add (get a [| iter i'; iter i' |]) (c 1.))))
   in
   p_empty "recurrence: the reader writes a template leaf, so no scratch"
-    ~over:(Hashtbl.keys consumer.LL.traced_store)
+    ~over:(Map.keys consumer.LL.traced_store)
     (scratches consumer);
   p "recurrence: the read is inlined" (count_get consumer a = 0);
   let os = Array.init n ~f:(fun i -> Float.of_int (3 + (2 * i))) in
@@ -578,7 +576,7 @@ let case_producer_statement_writes_input () =
   let opt = optimize ~name:"fp_shared_producer" llc in
   p "shared-producer: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "shared-producer: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "shared-producer: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let xs = Array.init n ~f:(fun i -> Float.of_int (1 + i)) in
   let expected = Array.init n ~f:(fun i -> reduced_plus (1 + i) i i) in
   let doubled = Array.map xs ~f:(fun v -> 2. *. v) in
@@ -612,7 +610,7 @@ let case_input_written_between_setters () =
   let opt = optimize ~name:"fp_between_components" llc in
   p "between-components: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "between-components: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "between-components: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let xs = Array.init n ~f:(fun i -> Float.of_int (1 + i)) in
   let expected =
     Array.init n ~f:(fun i -> reduced_plus (1 + i) i i +. reduced_plus (2 * (1 + i)) i i)
@@ -809,7 +807,7 @@ let case_local_written_between_setters () =
   let opt = optimize ~name:"fp_local_between" llc in
   p "local-between: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "local-between: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "local-between: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let expected = Array.init n ~f:(fun i -> reduced_plus 1 i i +. reduced_plus 2 i i) in
   let seed = [ (o, blank n) ] and read = [ o ] in
   let got = execute ~name:"fp_local_between" opt ~seed ~read in
@@ -837,9 +835,7 @@ let case_preference_ineligible () =
   let opt = optimize_in ctx ~name:"fp_pref_ineligible" llc in
   p "preference-ineligible: the node stays virtual and its read is inlined"
     (known_virtual opt a && count_get opt a = 0);
-  p_empty "preference-ineligible: no scratch"
-    ~over:(Hashtbl.keys opt.LL.traced_store)
-    (scratches opt);
+  p_empty "preference-ineligible: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let expected = Array.init n ~f:(fun i -> if i < n - 1 then reduced i i else sentinel) in
   let got = execute ~name:"fp_pref_ineligible" opt ~seed:[ (o, blank n) ] ~read:[ o ] in
   p "preference-ineligible: executed values respect the guard" (same got [ expected ])
@@ -907,7 +903,7 @@ let case_local_in_producer_statement () =
   let opt = optimize ~name:"fp_local_in_producer" llc in
   p "local-in-producer: the reduction cap materializes the producer"
     (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "local-in-producer: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "local-in-producer: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let expected = Array.init n ~f:(fun i -> reduced_plus (i + 1) i i) in
   let got = execute ~name:"fp_local_in_producer" opt ~seed:[ (o, blank n) ] ~read:[ o ] in
   p "local-in-producer: executed values see the local as each iteration left it"
@@ -932,7 +928,7 @@ let case_gated_read () =
   let llc = seq (big_reduction_over x a) consumer in
   let opt = optimize ~name:"fp_gated" llc in
   p "gated-read: the reduction cap materializes the producer" (is_cap opt a Tn.Inline_reduction_cap);
-  p_empty "gated-read: no scratch" ~over:(Hashtbl.keys opt.LL.traced_store) (scratches opt);
+  p_empty "gated-read: no scratch" ~over:(Map.keys opt.LL.traced_store) (scratches opt);
   let xs = Array.init n ~f:(fun i -> Float.of_int (1 + i)) in
   let expected =
     Array.init n ~f:(fun i -> if i < n - 1 then reduced_plus (2 + i) (i + 1) (i + 1) else 0.)
@@ -978,7 +974,7 @@ let case_inherited_reader_writes_local () =
   in
   let consumer = optimize_in ctx ~name:"fp_irl_consumer" consumer in
   p_empty "inherited-local: the reader writes a local, so no scratch"
-    ~over:(Hashtbl.keys consumer.LL.traced_store)
+    ~over:(Map.keys consumer.LL.traced_store)
     (scratches consumer);
   p "inherited-local: the read is inlined" (count_get consumer a = 0);
   let expected = Array.init n ~f:(fun i -> reduced_plus (i + 1) i i) in
@@ -1031,10 +1027,10 @@ let case_inherited_template_read_only () =
   let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
   p_all "inherited-ro: both unmentioned operands reconcile as read_only inputs" [ x; y ]
     ~f:(fun tn ->
-      Option.exists (Hashtbl.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
+      Option.exists (Map.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
       && Set.mem inputs tn);
   p "inherited-ro: stage-3 fan-in counts both distinct materialized inputs"
-    ((Hashtbl.find_exn consumer.LL.traced_store a).LL.inline_fanin = 2);
+    ((Map.find_exn consumer.LL.traced_store a).LL.inline_fanin = 2);
   let xs = Array.init n ~f:(fun i -> Float.of_int (5 + (3 * i))) in
   let ys = Array.init n ~f:(fun j -> Float.of_int (11 + (2 * j))) in
   let expected =
@@ -1089,11 +1085,11 @@ let case_inherited_virtual_operand () =
   p "inherited-virt-op: the consumer footprints the inherited node"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
-    (not (Hashtbl.mem consumer.LL.traced_store v));
+    (not (Map.mem consumer.LL.traced_store v));
   let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
   p_all "inherited-virt-op: both unmentioned materialized operands reconcile as read_only inputs"
     [ x; y ] ~f:(fun tn ->
-      Option.exists (Hashtbl.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
+      Option.exists (Map.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
       && Set.mem inputs tn);
   let xs = Array.init n ~f:(fun i -> Float.of_int (2 + (5 * i))) in
   let ys = Array.init n ~f:(fun j -> Float.of_int (7 + (3 * j))) in
@@ -1123,10 +1119,9 @@ let case_merge_buffer_read_only () =
   p "merge-ro: the routine records src as its merge node"
     (Option.exists opt.LL.merge_node ~f:(Tn.equal src));
   p "merge-ro: the written target is classified accessing and complex"
-    (let t = Hashtbl.find_exn opt.LL.traced_store out in
+    (let t = Map.find_exn opt.LL.traced_store out in
      t.LL.is_accessing && t.LL.is_complex);
-  p "merge-ro: the merge source is absent from traced_store"
-    (not (Hashtbl.mem opt.LL.traced_store src));
+  p "merge-ro: the merge source is absent from traced_store" (not (Map.mem opt.LL.traced_store src));
   p "merge-ro: the merge source receives no incidental placement from stage 1"
     (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src));
   (* Existing-record control: when [src2] is already traced by an index-only setter ([is_accessing =
@@ -1144,10 +1139,10 @@ let case_merge_buffer_read_only () =
   in
   let opt2 = with_purity_invariant (fun () -> optimize ~name:"fp_mb_ro_existing" llc2) in
   p "merge-ro-existing: the already-traced non-accessing source retains is_accessing = false"
-    (let t = Hashtbl.find_exn opt2.LL.traced_store src2 in
+    (let t = Map.find_exn opt2.LL.traced_store src2 in
      (not t.LL.is_accessing) && not t.LL.is_complex);
   p "merge-ro-existing: the consumer reading its merge buffer is accessing and complex"
-    (let t = Hashtbl.find_exn opt2.LL.traced_store out2 in
+    (let t = Map.find_exn opt2.LL.traced_store out2 in
      t.LL.is_accessing && t.LL.is_complex)
 
 (* === Positive lexical-temporary control (review checkpoint Blocking 1): a standalone

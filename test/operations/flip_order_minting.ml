@@ -127,7 +127,7 @@ let shipped ~name ~nodes ((compiled : Context.t), (routine : Context.routine)) =
      process-wide counter, so they differ from build to build and are compared by position in the
      source only. *)
   let minted =
-    List.concat_map routine.segments ~f:(fun seg -> Hashtbl.keys seg.LL.traced_store)
+    List.concat_map routine.segments ~f:(fun seg -> Map.keys seg.LL.traced_store)
     |> List.filter ~f:(fun tn -> not (List.mem nodes tn ~equal:Tn.equal))
     |> List.dedup_and_sort ~compare:Tn.compare
   in
@@ -156,11 +156,14 @@ let observe ~mint =
                     (if fa.LL.fa_modeled then "" else "~")
                     (Option.value_map fa.LL.fa_refused ~default:"" ~f:(fun c -> "!" ^ c))))))
   in
-  let hash_order = List.map (Hashtbl.keys lowered.LL.traced_store) ~f:(fun tn -> tn.Tn.id) in
+  let hash_order =
+    let tbl = Hashtbl.create (module Tn) in
+    Map.iter_keys lowered.LL.traced_store ~f:(fun tn -> Hashtbl.set tbl ~key:tn ~data:());
+    List.map (Hashtbl.keys tbl) ~f:(fun tn -> tn.Tn.id)
+  in
   (* The program's nodes in session-id order: the same list in every build. *)
   let nodes =
-    List.sort (Hashtbl.keys lowered.LL.traced_store) ~compare:(fun a b ->
-        Int.compare a.Tn.id b.Tn.id)
+    List.sort (Map.keys lowered.LL.traced_store) ~compare:(fun a b -> Int.compare a.Tn.id b.Tn.id)
   in
   let _ctx, plan = Memory_budget.fit ~budget:Memory_budget.Minimize ctx comp IDX.empty in
   let baseline = Memory_budget.footprint ctx comp IDX.empty in
@@ -386,11 +389,13 @@ let cycle ~mint ~b_first =
   in
   let o = optimize ~name:(Printf.sprintf "fo_cycle_%d_%b" mint b_first) llc in
   let decided tn =
-    ( (Hashtbl.find_exn o.LL.traced_store tn).LL.inline_fanin,
+    ( (Map.find_exn o.LL.traced_store tn).LL.inline_fanin,
       Tn.debug_memory_mode (Tn.Placements.get o.LL.optimize_ctx.LL.placements tn) )
   in
   let a_ahead =
-    List.find_map_exn (Hashtbl.keys o.LL.traced_store) ~f:(fun tn ->
+    let tbl = Hashtbl.create (module Tn) in
+    Map.iter_keys o.LL.traced_store ~f:(fun tn -> Hashtbl.set tbl ~key:tn ~data:());
+    List.find_map_exn (Hashtbl.keys tbl) ~f:(fun tn ->
         if Tn.equal tn a then Some true else if Tn.equal tn b then Some false else None)
   in
   eprintf
@@ -497,7 +502,7 @@ let sink ~order ~materialized_cycle =
   let on_cap tn =
     Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
   in
-  let decided tn = ((Hashtbl.find_exn o.LL.traced_store tn).LL.inline_fanin, on_cap tn) in
+  let decided tn = ((Map.find_exn o.LL.traced_store tn).LL.inline_fanin, on_cap tn) in
   eprintf "sink, created %s, materialized %b (not part of the golden): a %d, b %d, t %d\n%!"
     (String.concat ~sep:" " order) materialized_cycle
     (fst (decided a))

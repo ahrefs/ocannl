@@ -610,12 +610,12 @@ let () =
      into traced_store before segment 1 fails on a stale anchor) and a refused live precondition
      after segment 0 both leave the caller's lowering traced_store and placements untouched. *)
   let placement_before = Tn.Placements.raw_entry base_opt.optimize_ctx.placements prod in
-  let traced_before_base = Hashtbl.length base_opt.traced_store in
+  let traced_before_base = Map.length base_opt.traced_store in
   let replay_refused_live =
     WF.replay ~is_gpu:gpu.is_gpu ~limits:gpu.limits stale_no_zero_out base_opt
   in
   let placement_after = Tn.Placements.raw_entry base_opt.optimize_ctx.placements prod in
-  let traced_after_base = Hashtbl.length base_opt.traced_store in
+  let traced_after_base = Map.length base_opt.traced_store in
   p "refused replay after segment 0 live precondition leaves placements and traced_store untouched"
     (Result.is_error replay_refused_live
     && traced_after_base = traced_before_base
@@ -650,11 +650,11 @@ let () =
         Some [ { kind = `Normal; units = 1; ops = [] }; { kind = `Normal; units = 99; ops = [] } ];
     }
   in
-  let traced_before_sr = Hashtbl.length herm_opt.traced_store in
+  let traced_before_sr = Map.length herm_opt.traced_store in
   let replay_refused_sr =
     WF.replay ~is_gpu:false ~limits:Ir.Backend_intf.no_hardware_limits stale_after_prelude herm_opt
   in
-  let traced_after_sr = Hashtbl.length herm_opt.traced_store in
+  let traced_after_sr = Map.length herm_opt.traced_store in
   p
     "refused replay after a mutating Split_reduce prelude leaves the caller's traced_store \
      untouched"

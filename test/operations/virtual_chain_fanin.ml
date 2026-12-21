@@ -1020,7 +1020,7 @@ let phase5 () =
   let o_m3 = optimize_in ctx7 ~name:"vcf_merge_self" llc_m3 in
   p "same-routine merge read: source is the merge param, not an ordinary entry"
     ((match o_m3.LL.merge_node with Some m -> Tn.equal m msrc3 | None -> false)
-    && not (Hashtbl.mem o_m3.LL.traced_store msrc3));
+    && not (Map.mem o_m3.LL.traced_store msrc3));
   (* Review round 2, P1: a write covering only SOME cells does not cover a later spliced read —
      coverage is per-cell and guard-aware, decided by [reads_covered_query] over the final code, not
      by syntactic write-before-read order. Routine B writes ell2[0] only, then consumes v2 = ell2 +
@@ -1098,8 +1098,8 @@ let phase5 () =
   p "dead-write splice: ell3 is read-before-write (a dead write supplies no coverage)"
     (read_before_write o_b4 ell3);
   p "dead-only mention: dead code is dropped wholesale, nothing registered"
-    ((not (Hashtbl.mem o_b4.LL.traced_store ghost))
-    && (not (Hashtbl.mem o_b4.LL.traced_store ghost2))
+    ((not (Map.mem o_b4.LL.traced_store ghost))
+    && (not (Map.mem o_b4.LL.traced_store ghost2))
     &&
     let (ins, outs), _ = LL.input_and_output_nodes o_b4 in
     (not (Set.mem outs ghost)) && not (Set.mem ins ghost2));
@@ -1861,7 +1861,7 @@ let phase7 () =
     in
     (a, b, d, llc, seed, [ out; out2 ], expected)
   in
-  let fanin (o : LL.optimized) tn = (Hashtbl.find_exn o.traced_store tn).LL.inline_fanin in
+  let fanin (o : LL.optimized) tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
   let on_cap o tn =
     Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
   in
@@ -1989,7 +1989,7 @@ let phase8 () =
         let name = "vcf_ties_" ^ label ^ "_" ^ order in
         let llc = List.reduce_exn ~f:seq (setters @ [ consumer; output ]) in
         let o = optimize ~name llc in
-        let fanin tn = (Hashtbl.find_exn o.traced_store tn).LL.inline_fanin in
+        let fanin tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
         let prefix = "setter maxima, " ^ label ^ " " ^ order ^ ": " in
         p (prefix ^ "producer keeps the maximum per-read charge") (fanin a = 2 && known_virtual o a);
         p
@@ -2008,7 +2008,7 @@ let phase8 () =
         (LL.virtualize_settings ()).max_inline_fanin <- cap;
         p
           (prefix ^ "producer stays virtual at its own per-read cap")
-          (known_virtual own_cap a && (Hashtbl.find_exn own_cap.traced_store a).LL.inline_fanin = 2))
+          (known_virtual own_cap a && (Map.find_exn own_cap.traced_store a).LL.inline_fanin = 2))
   in
   check "two" [ [ 0; 1 ]; [ 1; 2 ] ] ~first_id:8500 ~cap:3;
   (* After two ties the union is larger than either charge: compare the next charge with the maximum
@@ -2067,7 +2067,7 @@ let phase9 () =
           let o_b = optimize_in ctx ~name:(name ^ "_b") llc_b in
           let prefix = "inherited/local ties, " ^ label ^ ": " in
           p (prefix ^ "routine A commits the inherited setters virtual") (known_virtual o_a x);
-          let fanin tn = (Hashtbl.find_exn o_b.traced_store tn).LL.inline_fanin in
+          let fanin tn = (Map.find_exn o_b.traced_store tn).LL.inline_fanin in
           p (prefix ^ "own charge is 4, virtual at the cap") (fanin x = 4 && known_virtual o_b x);
           p
             (prefix ^ "downstream charge is 6, materialized by the cap")
@@ -2130,7 +2130,7 @@ let phase10 () =
   let is_fanin_cap o tn =
     Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
   in
-  let fanin (o : LL.optimized) tn = (Hashtbl.find_exn o.traced_store tn).LL.inline_fanin in
+  let fanin (o : LL.optimized) tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
   let where_at cond then_ else_ =
     LL.Ternop (Ir.Ops.Where, (cond, single), (then_, single), (else_, single))
   in
@@ -2296,7 +2296,7 @@ let phase11 () =
   let is_fanin_cap o tn =
     Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
   in
-  let fanin (o : LL.optimized) tn = (Hashtbl.find_exn o.traced_store tn).LL.inline_fanin in
+  let fanin (o : LL.optimized) tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
   let where_at cond then_ else_ =
     LL.Ternop (Ir.Ops.Where, (cond, single), (then_, single), (else_, single))
   in
@@ -2559,11 +2559,11 @@ let phase11 () =
    leaves its producer virtual with no read surviving, exactly as inlining does, so a claim that a
    node was inlined also asks that no scratch was minted. *)
 let footprint_scratches (o : LL.optimized) =
-  Hashtbl.keys o.LL.traced_store
+  Map.keys o.LL.traced_store
   |> List.filter ~f:(fun tn -> String.equal tn.Tn.namespace LL.footprint_namespace)
 
 let no_footprint_scratch name (o : LL.optimized) =
-  p_empty name ~over:(Hashtbl.keys o.LL.traced_store) (footprint_scratches o)
+  p_empty name ~over:(Map.keys o.LL.traced_store) (footprint_scratches o)
 
 let phase12 () =
   with_virtualize_settings (virtualize_settings_snapshot ()) @@ fun () ->
@@ -2592,7 +2592,7 @@ let phase12 () =
   let is_fanin_cap o tn =
     Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
   in
-  let fanin (o : LL.optimized) tn = (Hashtbl.find_exn o.traced_store tn).LL.inline_fanin in
+  let fanin (o : LL.optimized) tn = (Map.find_exn o.traced_store tn).LL.inline_fanin in
   let check_exec ?blends ~name ~materialized ~out ~expected llc o =
     let got = execute ~name o ~seed:(seed out) ~read:[ out ] in
     let mat_name = name ^ "_mat" in
@@ -3083,7 +3083,7 @@ let phase12 () =
    let what = "an observable one-hot selector over a cap-backed footprint" in
    p
      (what ^ ": the selector is a one-hot producer, exempt from the heuristic caps")
-     (let traced = Hashtbl.find_exn o.LL.traced_store s in
+     (let traced = Map.find_exn o.LL.traced_store s in
       traced.LL.prefers_virtual_one_hot && not traced.LL.has_non_one_hot_setter);
    p
      (what ^ ": the producer is read only through one footprint scratch")
@@ -3199,7 +3199,7 @@ let copy_cells ~cells dst src =
   let i = sym () in
   loop_n i cells (set dst [| iter i |] (get src [| iter i |]))
 
-let fanin_of (o : LL.optimized) tn = (Hashtbl.find_exn o.traced_store tn).LL.inline_fanin
+let fanin_of (o : LL.optimized) tn = (Map.find_exn o.traced_store tn).LL.inline_fanin
 
 let fanin_capped o tn =
   Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)

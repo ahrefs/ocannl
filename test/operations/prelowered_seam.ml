@@ -118,7 +118,7 @@ let phase2 () =
   in
   let xv = [| 1.5; 2.5; 3.5; 4.5 |] in
   let opt = optimize ~name:"pls_sibling_scopes" llc in
-  (match Hashtbl.find opt.LL.traced_store x with
+  (match Map.find opt.LL.traced_store x with
   | None -> p "phase2: X traced" false
   | Some traced -> p "phase2: X is classified read-before-write" traced.LL.read_before_write);
   (* As in phase 1, the routine's own [inputs]/[outputs] carry the classification under test:

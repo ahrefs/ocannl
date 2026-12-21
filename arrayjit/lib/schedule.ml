@@ -1570,12 +1570,12 @@ let new_tile prec ~label ~owner dims =
     ~padding:(lazy None)
     ()
 
-(* Place a minted [tile] [Local] in [opt]'s placement table at [site], and give it its traced-store
-   entry. The caller spells [site]: a provenance tag's minter is the binding the tag is written
-   in. *)
-let place_local_tile (opt : Low_level.optimized) tile site =
+(* Place a minted [tile] [Local] in [opt]'s placement table at [site], and return the updated traced
+   store with its fresh entry (enforcing the add-only invariant via [Map.add_exn]). The caller
+   spells [site]: a provenance tag's minter is the binding the tag is written in. *)
+let place_local_tile (opt : Low_level.optimized) traced_store tile site =
   Tn.Placements.update opt.optimize_ctx.placements tile Tn.Local site;
-  ignore (Low_level.get_node opt.traced_store tile : Low_level.traced_array)
+  Map.add_exn traced_store ~key:tile ~data:(Low_level.default_traced_array tile)
 
 (* The factor a [Stage] tile axis is compacted by (gh-ocannl-502, generalized by gh-ocannl-1148):
    the gcd of its tile part's coefficients, so [1] when the part is empty or any term is
@@ -2650,8 +2650,10 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
      [Host_inits.mem] keeps it out of the routine's required inputs. *)
   Tn.update_memory_mode tile Effectively_constant site;
   Tn.Placements.update opt.Low_level.optimize_ctx.placements tile Tn.On_device site;
-  let traced = get_node opt.traced_store tile in
-  traced.read_only <- true;
+  let traced_store =
+    Map.add_exn opt.traced_store ~key:tile
+      ~data:{ (default_traced_array tile) with read_only = true }
+  in
   (* The packing program: odometer enumeration of every tile and outer symbol, evaluated through
      positional [(coefficient, symbol slot)] compiles of the affine maps. Captured eagerly — the
      lazy below must not reference the pre-remap loop structure. *)
@@ -2707,7 +2709,7 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
   in
   (* [pack_constant_tile] zero-fills pad slots of edge tiles, so the packed buffer satisfies the
      [zero_fringe] contract over its whole index space. *)
-  { opt with llc; zero_fringe = Set.add opt.zero_fringe tile }
+  { opt with llc; traced_store; zero_fringe = Set.add opt.zero_fringe tile }
 
 (* In-kernel [Stage]'s rewrite: mint the tile, build its load nest and splice it where {!stage_plan}
    chose. Refuses nothing: the plan judged the op. *)
@@ -2743,7 +2745,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   in
   let extent = stage_extent access and tile_terms = stage_tile_terms decomp in
   let tile = new_tile (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims in
-  place_local_tile opt tile site;
+  let traced_store = place_local_tile opt opt.traced_store tile site in
   let copy_loops, load_src_idcs, tile_store_idcs, copy_reused =
     if dense_copy then (
       let axes = Array.map tile_axes ~f:(fun (a, e) -> (a, Indexing.get_symbol (), e)) in
@@ -3081,6 +3083,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   {
     opt with
     llc;
+    traced_store;
     workgroup_shared = (if shared then Set.add opt.workgroup_shared tile else opt.workgroup_shared);
     swizzled =
       (match swizzle with
@@ -3885,6 +3888,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
   let iprec = Ops.index_prec () in
   let pending = ref plan.pp_copies in
   let privatized_tiles = ref opt.Low_level.privatized_tiles in
+  let traced_store = ref opt.Low_level.traced_store in
   let+ llc =
     rewrite_loop ~what:"Schedule.Privatize" ~sym:over plan.pp_program ~f:(fun fc ->
         let pc =
@@ -3921,7 +3925,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
             (if wide then Tn.Default tile_prec else Tn.Specified tile_prec)
             ~label:"acc" ~owner:target tile_dims
         in
-        place_local_tile opt tile acc_site;
+        traced_store := place_local_tile opt !traced_store tile acc_site;
         if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
         privatized_tiles := (target, tile) :: !privatized_tiles;
         let touched =
@@ -3930,7 +3934,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
             let flag =
               new_tile (Tn.Specified Ops.byte) ~label:"acc_touched" ~owner:target tile_dims
             in
-            place_local_tile opt flag touched_site;
+            traced_store := place_local_tile opt !traced_store flag touched_site;
             Some flag
         in
         let tile_read_idcs =
@@ -4051,7 +4055,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
                transfer ~into_tile:false;
              ]))
   in
-  { opt with llc; privatized_tiles = !privatized_tiles }
+  { opt with llc; traced_store = !traced_store; privatized_tiles = !privatized_tiles }
 
 let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
     (Low_level.optimized, refusal) Result.t =
@@ -4549,10 +4553,12 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
     List.fold_right loops ~init:set ~f:(fun (s, lo, hi) body ->
         For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial })
   in
-  let sr_init, sr_body, sr_combine, sr_zero =
+  let sr_init, sr_body, sr_combine, sr_zero, traced_store =
     match plan.srp_kind with
     | Split_reduce_static { sr_op; sr_identity; sr_idcs; sr_combine_loops; sr_combine_idcs } ->
-        ignore (get_node opt.traced_store partials : traced_array);
+        let traced_store =
+          Map.add_exn opt.traced_store ~key:partials ~data:(default_traced_array partials)
+        in
         let p_idcs = Array.append [| block_it |] sr_idcs in
         let body =
           remap_reads ~writes:true ~source:target ~from_idcs:sr_idcs ~tile:partials
@@ -4562,10 +4568,13 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
         ( Some init,
           body,
           build_combine ~op:sr_op ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
-          None )
+          None,
+          traced_store )
     | Split_reduce_scatter { sr_combine_loops; sr_combine_idcs } ->
-        let traced = get_node opt.traced_store partials in
-        traced.zeroed_out <- true;
+        let traced_store =
+          Map.add_exn opt.traced_store ~key:partials
+            ~data:{ (default_traced_array partials) with zeroed_out = true }
+        in
         (* A dynamic access of [target] moves to its block's row of [partials]. *)
         let to_partials idcs dyn_axis =
           (partials, Array.append [| block_it |] idcs, dyn_axis + 1)
@@ -4597,7 +4606,8 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
         ( None,
           body,
           build_combine ~op:Ops.Add ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
-          Some (Zero_out partials) )
+          Some (Zero_out partials),
+          traced_store )
   in
   let open Result_syntax in
   let replacement = pass1 ~init:sr_init (guard sr_body) in
@@ -4609,7 +4619,7 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
         if idx = plan.srp_stmt_idx then Option.to_list sr_zero @ [ rewritten; sr_combine ]
         else [ s ])
   in
-  { opt with llc = unflat_lines new_stmts }
+  { opt with llc = unflat_lines new_stmts; traced_store }
 
 let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
     (opt : Low_level.optimized) : (Low_level.optimized, split_reduce_error) Result.t =
@@ -4636,6 +4646,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
      single-shot to avoid conflating independent accumulator lifetimes if multi-site tensorization
      is introduced; that extension should promote and mark each site explicitly. *)
   let promoted = ref None in
+  let traced_store = ref opt.traced_store in
   (* Pad masks (gh-ocannl-485) force the contraction: with the accumulator retargeted to a padded
      tile, only the valid region round-trips through the target — the transfers below carry the
      masks. The guarded transfers are not a fragment's plain copies ([Low_level.fragment_transfer]),
@@ -4758,7 +4769,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         let prec = Lazy.force target.Tn.storage_prec in
         let mint ~label ~site =
           let tn = new_tile (Tn.Specified prec) ~label ~owner:target [| m; n |] in
-          place_local_tile opt tn site;
+          traced_store := place_local_tile opt !traced_store tn site;
           tn
         in
         let fragment = mint ~label:"fragment" ~site:(Site "178:mma-fragment") in
@@ -5083,7 +5094,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
     else Ok ()
   in
   match !promoted with
-  | None -> { opt with llc }
+  | None -> { opt with llc; traced_store = !traced_store }
   | Some (fragment, Some scratch) ->
       (* gh-ocannl-1736: the staged masked form. The scratch tile is the pad-masked accumulator tile
          (workgroup-shared, the store-back [Fuse_epilogue] fuses at), the fragment an ordinary
@@ -5091,6 +5102,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
       {
         opt with
         llc;
+        traced_store = !traced_store;
         workgroup_shared = Set.add opt.workgroup_shared scratch;
         masked_fragments = Set.add opt.masked_fragments scratch;
         simdgroup_fragments = Set.add opt.simdgroup_fragments fragment;
@@ -5100,11 +5112,18 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         {
           opt with
           llc;
+          traced_store = !traced_store;
           workgroup_shared =
             (if shared_frag then Set.add opt.workgroup_shared fragment else opt.workgroup_shared);
           masked_fragments = Set.add opt.masked_fragments fragment;
         }
-      else { opt with llc; simdgroup_fragments = Set.add opt.simdgroup_fragments fragment }
+      else
+        {
+          opt with
+          llc;
+          traced_store = !traced_store;
+          simdgroup_fragments = Set.add opt.simdgroup_fragments fragment;
+        }
 
 let apply_tensorize ~i ~j ~k ~lane ~simd_width ~tile (opt : Low_level.optimized) :
     (Low_level.optimized, refusal) Result.t =
@@ -6518,9 +6537,10 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
   let open Low_level in
   let open Result_syntax in
   let site = plan.fmp_site in
+  let traced_store = ref opt.traced_store in
   let mint ~label ~like d =
     let tile = new_tile (Tn.Specified (Lazy.force like.Tn.storage_prec)) ~label ~owner:like d in
-    place_local_tile opt tile tile_site;
+    traced_store := place_local_tile opt !traced_store tile tile_site;
     tile
   in
   let s2 = mint ~label:"shared" ~like:site.fs_s [| width; plan.fmp_bk |] in
@@ -6672,7 +6692,13 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
   in
   let outer = (List.hd_exn site.fs_rows).index in
   let* llc = rewrite_loop ~what:"Schedule.Fold_mma" ~sym:outer opt.llc ~f:(fun _ -> Ok nest) in
-  Ok { opt with llc; workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2 }
+  Ok
+    {
+      opt with
+      llc;
+      traced_store = !traced_store;
+      workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2;
+    }
 
 let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) :
     (Low_level.optimized, refusal) Result.t =
@@ -7556,8 +7582,8 @@ let stage_legality ~shared ~hoisted (opt : Low_level.optimized) (op : optop) : o
         (* Stage mints its tile during apply. Prefer the newest new node if a probe registers other
            nodes as well, so hash traversal cannot choose the proof target. *)
         let tile =
-          Hashtbl.keys staged.Low_level.traced_store
-          |> List.filter ~f:(fun tn -> not (Hashtbl.mem opt.Low_level.traced_store tn))
+          Map.keys staged.Low_level.traced_store
+          |> List.filter ~f:(fun tn -> not (Map.mem opt.Low_level.traced_store tn))
           |> List.max_elt ~compare:Tn.compare
         in
         match tile with
@@ -10391,7 +10417,12 @@ let segment_optimized (full : Low_level.optimized) (llc : Low_level.t) : Low_lev
   let tns, reads_merge = code_footprint llc in
   {
     Low_level.traced_store =
-      Hashtbl.filteri full.Low_level.traced_store ~f:(fun ~key ~data:_ -> Set.mem tns key);
+      Set.fold tns
+        ~init:(Map.empty (module Tn))
+        ~f:(fun acc tn ->
+          match Map.find full.Low_level.traced_store tn with
+          | Some data -> Map.add_exn acc ~key:tn ~data
+          | None -> acc);
     optimize_ctx = full.Low_level.optimize_ctx;
     llc;
     merge_node = (if reads_merge then full.Low_level.merge_node else None);
@@ -11224,9 +11255,10 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
     | _ -> raise Decline
   with Decline -> None
 
-(* The mask-building nest and the per-row, per-channel apply nest replacing [sp]'s statement. The
-   mask node is minted On_device and registered in [traced_store]. *)
-let scatter_packet_nests ~traced_store (sp : scatter_packet_site) : Low_level.t list =
+(* The mask-building nest and the per-row, per-channel apply nest replacing [sp]'s statement,
+   together with the updated [traced_store] registering the minted On_device mask node. *)
+let scatter_packet_nests ~(traced_store : Low_level.traced_store) (sp : scatter_packet_site) :
+    Low_level.t list * Low_level.traced_store =
   let open Low_level in
   let {
     sp_tn = tn;
@@ -11252,10 +11284,16 @@ let scatter_packet_nests ~traced_store (sp : scatter_packet_site) : Low_level.t 
   (* Scratch placement belongs to this fresh node. If fission or replay declines, nothing in the
      caller's placement table keeps the discarded node alive. *)
   Tn.update_memory_mode masks On_device (Site "2443:scatter-mask");
-  let st = get_node (Lazy.force traced_store) masks in
-  st.has_assignment <- true;
-  st.read_by_other <- true;
-  st.is_accessing <- true;
+  let traced_store =
+    Map.add_exn traced_store ~key:masks
+      ~data:
+        {
+          (default_traced_array masks) with
+          has_assignment = true;
+          read_by_other = true;
+          is_accessing = true;
+        }
+  in
   let it s = Indexing.Iterator s in
   let index s = Embed_index (it s) in
   let loop (index, extent) body =
@@ -11364,7 +11402,7 @@ let scatter_packet_nests ~traced_store (sp : scatter_packet_site) : Low_level.t 
              (Set { tn; idcs; llsc = Get_local acc; debug });
          ])
   in
-  [ build; apply ]
+  ([ build; apply ], traced_store)
 
 (* gh-ocannl-2443: the scatter's selector work is independent of the channel. A word of matches
    computed once per row and packet lets the row's channel workers skip empty packets, while a
@@ -11373,15 +11411,16 @@ let scatter_packet_nests ~traced_store (sp : scatter_packet_site) : Low_level.t 
 let packetize_scatter (opt : Low_level.optimized) : Low_level.optimized =
   let plc = opt.Low_level.optimize_ctx.placements in
   let min_parallel = Utils.registered_int ~arg_name:"gpu_schedule_min_parallel" in
-  let traced_store = lazy (Hashtbl.copy opt.Low_level.traced_store) in
-  let lines =
-    List.concat_map (Low_level.flat_lines [ opt.Low_level.llc ]) ~f:(fun stmt ->
+  let lines_rev, traced_store, matched =
+    List.fold (Low_level.flat_lines [ opt.Low_level.llc ])
+      ~init:([], opt.Low_level.traced_store, false) ~f:(fun (acc, traced_store, matched) stmt ->
         match scatter_packet_site ~plc ~min_parallel stmt with
-        | None -> [ stmt ]
-        | Some sp -> scatter_packet_nests ~traced_store sp)
+        | None -> (stmt :: acc, traced_store, matched)
+        | Some sp ->
+            let nests, traced_store = scatter_packet_nests ~traced_store sp in
+            (List.rev_append nests acc, traced_store, true))
   in
-  if Lazy.is_val traced_store then
-    { opt with llc = Low_level.unflat_lines lines; traced_store = Lazy.force traced_store }
+  if matched then { opt with llc = Low_level.unflat_lines (List.rev lines_rev); traced_store }
   else opt
 
 let undo_promotions plc which =
@@ -11994,7 +12033,7 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
    motivated this declared 360452 bytes against hiprtc's measured frame of 360544. *)
 let thread_private_bytes (opt : Low_level.optimized) : int =
   let plc = opt.optimize_ctx.placements in
-  Hashtbl.fold opt.traced_store ~init:0 ~f:(fun ~key:tn ~data:_ acc ->
+  Map.fold opt.traced_store ~init:0 ~f:(fun ~key:tn ~data:_ acc ->
       if Tn.Placements.is_local_peek plc tn && not (Set.mem opt.workgroup_shared tn) then
         let tn_bytes = Tn.size_in_bytes_peek tn in
         match Indexing.Checked.Int.add ~lo:0 acc tn_bytes with

@@ -31,10 +31,14 @@ let outer =
        (B.zero scratch))
 
 let optimized llc nodes =
-  let traced_store = Hashtbl.create (module Tn) in
-  List.iter nodes ~f:(fun tn ->
-      let n = LL.get_node traced_store tn in
-      n.LL.zero_initialized_by_code <- Tn.equal tn scratch);
+  let traced_store =
+    List.fold nodes
+      ~init:(Map.empty (module Tn))
+      ~f:(fun acc tn ->
+        Map.set acc ~key:tn
+          ~data:
+            { (LL.default_traced_array tn) with LL.zero_initialized_by_code = Tn.equal tn scratch })
+  in
   {
     LL.traced_store;
     llc;

@@ -308,7 +308,7 @@ let () =
   materialize x;
   materialize y2;
   let opt = LL.specialize_proc (LL.empty_optimize_ctx ()) (LL.analyze_proc [] sibling) in
-  (match Base.Hashtbl.find opt.LL.traced_store x with
+  (match Base.Map.find opt.LL.traced_store x with
   | None -> Verdict.fail "decide_placements: X not traced -- the fact this leg checks is missing"
   | Some traced ->
       Verdict.p "decide_placements classifies X as read-before-write" traced.LL.read_before_write);

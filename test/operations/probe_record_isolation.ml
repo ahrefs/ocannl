@@ -57,7 +57,7 @@ let reading (r : LL.traced_array) =
   Sexp.to_string (LL.sexp_of_traced_array { r with LL.tn = placeholder })
 
 let records (store : LL.traced_store) =
-  Hashtbl.to_alist store
+  Map.to_alist store
   |> List.map ~f:(fun (tn, r) -> (tn.Ir.Tnode.uid, reading r))
   |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
 
@@ -70,8 +70,8 @@ let leg ~name ~minted:(label, what, minted_ok) (opt : LL.optimized) ~probes =
   let before = records opt.LL.traced_store in
   let applied : LL.optimized list = probes opt in
   let minted =
-    List.concat_map applied ~f:(fun (a : LL.optimized) -> Hashtbl.to_alist a.LL.traced_store)
-    |> List.filter ~f:(fun (tn, _) -> not (Hashtbl.mem opt.LL.traced_store tn))
+    List.concat_map applied ~f:(fun (a : LL.optimized) -> Map.to_alist a.LL.traced_store)
+    |> List.filter ~f:(fun (tn, _) -> not (Map.mem opt.LL.traced_store tn))
   in
   p_exists
     (name ^ ": the applied copy holds " ^ what ^ ", minted there")

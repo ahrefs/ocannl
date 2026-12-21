@@ -1800,14 +1800,14 @@ val scatter_accum_namespace : string
 
 type traced_array = {
   tn : Tnode.t;
-  mutable has_assignment : bool;
+  has_assignment : bool;
       (** The code contains a [Set] or [Set_from_vec] of the node ([Zero_out] is tracked separately
           as [zeroed_out]). Structural replacement (gh-554) for the retired concrete-index tracer's
           per-cell assignment table; per-cell facts are answered by affine queries over the access
           relations instead. *)
-  mutable zero_initialized_by_code : bool;
-  mutable zeroed_out : bool;
-  mutable read_before_write : bool;
+  zero_initialized_by_code : bool;
+  zeroed_out : bool;
+  read_before_write : bool;
       (** The node is read before it is written (i.e. it is recurrent): its entry values are
           consumed, so it is an input of the routine ([input_and_output_nodes]) and not eligible for
           buffer aliasing. For a node that owns a buffer, the verdict is strict of the
@@ -1820,45 +1820,45 @@ type traced_array = {
           node must own a persistent buffer, not [Local] scratch; a node that stays virtual is
           exempt by construction — it has no interface, and the virtualizer's partial-write
           producers depend on that freedom. *)
-  mutable read_only : bool;
+  read_only : bool;
       (** Surprisingly, the notions of read-only and of constant memory mode come apart: small
           hosted constants are not read-only because they are initialized on devices by being
           assigned to; and a volatile memory mode is read-only from the devices' perspective. *)
-  mutable is_scalar_constexpr : bool;
+  is_scalar_constexpr : bool;
       (** True only if the tensor node has all axes of dimension 1, is either zeroed-out or assigned
           before accessed, is assigned at most once, and from an expression involving only constants
           or tensor nodes that were at the time is_scalar_constexpr. *)
-  mutable is_accessing : bool;
+  is_accessing : bool;
       (** False only if the tensor node is built from index embeddings and scalar constant
           expressions. *)
-  mutable is_complex : bool;
+  is_complex : bool;
       (** True only if the tensor node is built from a genuinely complex scalar computation (one
           that accesses other non-constexpr computations). Sharing a loop symbol with another tensor
           does not, by itself, make a node complex (see #134). *)
-  mutable prefers_virtual_one_hot : bool;
+  prefers_virtual_one_hot : bool;
       (** True when at least one setter for this tensor is a one-hot selector assignment, i.e. a
           [Cmpeq] between the embedded range iterator and a loop-variable-free expression. When
           [has_non_one_hot_setter] is false this tensor is exempt from the visit-count
           [Never_virtual] rule (task-73617488). *)
-  mutable has_non_one_hot_setter : bool;
+  has_non_one_hot_setter : bool;
       (** True when at least one setter is NOT a one-hot selector (including [Set_from_vec]). A
           tensor with [prefers_virtual_one_hot && not has_non_one_hot_setter] is the candidate for
           the one-hot virtualizer exemption. *)
-  mutable is_range_producer : bool;
+  is_range_producer : bool;
       (** True when at least one [Set] assigns this tensor from a bare [Embed_index] scalar, i.e.
           the tensor is a [Range_over_offsets] producer. Used by the indirect arm of
           [is_one_hot_selector_assignment] to prove that a [Get(rtn, [k])] will inline to
           [Embed_index k] rather than arbitrary values (task-73617488). *)
-  mutable inline_reduction_extent : int;
+  inline_reduction_extent : int;
       (** The setter-side lower bound for [virtualize_settings.max_inline_reduction]: the largest
           product of trip counts of loops enclosing a setter without appearing in its indices. The
           replay can also retain loops whose indices the inliner could not bind at the read. *)
-  mutable read_by_other : bool;
+  read_by_other : bool;
       (** True when some statement other than the node's own setters reads the node. Unlike the
           read-multiplicity metric, same-cell reads count, while a setter's own read-modify-write
           does not. Gates the recompute-cost guard: a node never read in the routine has no inlining
           cost, so it must stay eligible for virtual dead-code elimination. *)
-  mutable setter_groups : read_charge list list;
+  setter_groups : read_charge list list;
       (** The node's setter statements ([Set]/[Set_from_vec]) as their right-hand sides' fan-in
           contributors ({!val-read_charge}) — including reads inside [Local_scope] bodies, excluding
           the node's own read-modify-write self-reads — grouped by write overlap (gh-ocannl-2228):
@@ -1871,30 +1871,31 @@ type traced_array = {
           component per read. Grouping is conservative: a broad setter bridging disjoint ones, a
           setter under an [If], or two setters reading the same cell of a dependency charge more
           than one cell runs (the materializing direction). *)
-  mutable inline_fanin : int;
+  inline_fanin : int;
       (** The transitive inline fan-in [decide_placements] computed for this node under the current
-          placements, on the candidate's private store copy (at least 1). For a node outside a cycle
-          it is the node's per-read charge: the widest alternative set of distinct materialized
-          nodes one read of the fully-inlined node would load -- conservative, since the tied-maxima
-          unions and capped alternative lists of the nodes it reads can only raise it. The members
-          of a cycle of nodes headed for inlining share one count (gh-ocannl-1962): the union of the
-          loads all members' setters expand to outside the cycle. Written only while the fan-in cap
-          is enabled ([virtualize_settings.max_inline_fanin >= 0]); with it disabled the field keeps
-          its initial [1]. Multiplies into the proxy [fa_recompute_cost] (gh-ocannl-637: the
-          fallback where the cost model's count is not exact), so the search and the memory-budget
-          planner see the fan-in cost of re-inlining a node the fanin cap materialized. *)
+          placements (at least 1). For a node outside a cycle it is the node's per-read charge: the
+          widest alternative set of distinct materialized nodes one read of the fully-inlined node
+          would load -- conservative, since the tied-maxima unions and capped alternative lists of
+          the nodes it reads can only raise it. The members of a cycle of nodes headed for inlining
+          share one count (gh-ocannl-1962): the union of the loads all members' setters expand to
+          outside the cycle. Computed only while the fan-in cap is enabled
+          ([virtualize_settings.max_inline_fanin >= 0]); with it disabled the field keeps its
+          initial [1]. Multiplies into the proxy [fa_recompute_cost] (gh-ocannl-637: the fallback
+          where the cost model's count is not exact), so the search and the memory-budget planner
+          see the fan-in cost of re-inlining a node the fanin cap materialized. *)
 }
 [@@deriving sexp_of]
 
-val get_node : (Tnode.t, traced_array) Base.Hashtbl.t -> Tnode.t -> traced_array
+val default_traced_array : Tnode.t -> traced_array
+(** Default immutable {!traced_array} record for [tn] (all boolean flags [false],
+    [inline_reduction_extent = 1], [inline_fanin = 1], [setter_groups = []]). *)
+
+val equal_traced_array : traced_array -> traced_array -> bool
+(** Structural equality on {!traced_array} records (short-circuiting on physical equality). *)
+
 val optimize_integer_pow : bool ref
 
-type traced_store = (Tnode.t, traced_array) Base.Hashtbl.t [@@deriving sexp_of]
-
-val copy_traced_store : traced_store -> traced_store
-(** A private copy of a traced store: the table AND its [traced_array] records (whose fields are
-    mutable), so writes through the copy never reach the original or a sibling copy. [Hashtbl.copy]
-    alone shares the records, as {!hermetic_copy} does under the invariant stated there. *)
+type traced_store = traced_array Map.M(Tnode).t [@@deriving sexp_of]
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
@@ -2114,16 +2115,16 @@ val post_virtualization_pipeline :
   input_scopes:Set.M(Scope_id).t ->
   static_indices:Indexing.static_symbol list ->
   t ->
-  t
+  t * traced_store
 (** gh-ocannl-1011: the passes virtualized code receives in [specialize_proc], in order —
     [cleanup_virtual_llc] (placement commitments; a scope over a node committed non-virtual after
     the scope was minted, or listed in [retractable_observable_scopes] for a post-final-write
     observable reader, retracts to a read), {!simplify_llc} under the static indices' interval
-    environment, the hosted-constant link-time conversion, {!rewrite_one_hot_reductions},
-    {!sink_narrow_reduction_loops}, {!eliminate_common_subexpressions} and
-    {!hoist_cross_statement_cse}. One function, so the routine and the flip-candidate pricer's
-    synthetic instantiation cannot receive different pipelines. Commits placements in the given
-    table. *)
+    environment, the hosted-constant link-time conversion (returning the updated {!traced_store}),
+    {!rewrite_one_hot_reductions}, {!sink_narrow_reduction_loops},
+    {!eliminate_common_subexpressions} and {!hoist_cross_statement_cse}. One function, so the
+    routine and the flip-candidate pricer's synthetic instantiation cannot receive different
+    pipelines. Commits placements in the given table. *)
 
 val instantiate_at_synthetic_read :
   placements:Tnode.Placements.t ->
@@ -2236,25 +2237,12 @@ type optimized = {
 
 val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
 (** The copy a schedule probe, a legality check or a tuner exploration runs transforms on, so that
-    [opt] is left as it was: a fresh traced-store TABLE and a fork of the lineage state
-    ({!copy_optimize_ctx}). [~optimize_ctx] replaces the fork by the context given, shared, for a
-    caller that holds its own fork or wants the transform's placement writes.
-
-    {b The invariant (gh-ocannl-2625).} The [traced_array] RECORDS stay shared with [opt] (unlike
-    {!copy_traced_store}, which copies them). This is sound because a schedule transform writes the
-    traced record of no node except one it minted in the same application (the [Stage] packed tile,
-    the partials of a scatter's [Split_reduce], the scatter mask): {!get_node} is a find-or-add, so
-    that record is created in this copy's own table and neither [opt] nor a sibling copy sees it.
-    The lowering pipeline does write existing nodes' records -- the analysis walk, on the store it
-    builds, and the passes of [specialize_proc] (placement decisions, reconciliation, hosted
-    constant inits, among others) -- but [specialize_proc] takes its own {!copy_traced_store} at
-    entry, so those writes stay in its private copy whoever calls it; no schedule transform calls
-    it. No type enforces this; [test/operations/probe_record_isolation] pins it for each of the
-    three: [Split_reduce] under the split-reduce probes (the scatter form included), a hoisted
-    [Stage] under its legality probes, and the scatter mask under the tuner's packetized fission. A
-    transform that must update an existing node's record breaks the invariant, and its probes must
-    take {!copy_traced_store} instead. Row Y5 of gh-ocannl-2666 (immutable analysis records) retires
-    both copies and the question. *)
+    [opt] is left as it was: a fork of the lineage state ({!copy_optimize_ctx}), sharing the
+    persistent {!traced_store} in O(1) (whose {!traced_array} records are immutable values since
+    ahrefs/ocannl#1000 Slice 2 / row Y5a). [~optimize_ctx] replaces the fork by the context given,
+    shared, for a caller that holds its own fork or wants the transform's placement writes. Row Y5
+    of gh-ocannl-2666 (persistent [optimize_ctx], Slice 5) retires this copy once [optimize_ctx]
+    itself becomes persistent. *)
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)
@@ -2339,7 +2327,8 @@ val specialize_proc :
     {!optimize}: the analysis keeps both charges, so one analysis serves either), virtualization,
     cleanup, simplification and CSE. Cheap to replay per candidate over one shared [analysis]
     (gh-555): sibling calls with hermetic [optimize_ctx] forks (see [copy_optimize_ctx]) produce
-    hermetic [optimized] results — the traced store is record-copied per call. *)
+    hermetic [optimized] results — the persistent traced store is shared in O(1) and updated
+    functionally per specialization. *)
 
 val validate_virtualization_decision_coverage :
   ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.t -> t -> unit
@@ -2697,13 +2686,14 @@ val widen_narrow_scatters :
   Tnode.Placements.t ->
   traced_store ->
   t ->
-  t
+  t * traced_store
 (** gh-ocannl-2444: accumulates an eligible multi-hit [Half_prec]/[Bfloat16_prec] [Set_dynamic]
     add-scatter into an [accum_prec] buffer (memoized weakly per target and precision in
-    {!scatter_accum_namespace}, declared [On_device] and registered in [traced_store]), bracketed by
-    an exact widening load and one narrowing store-back, so the target rounds once. Called by
-    {!specialize_proc} directly after {!post_virtualization_pipeline}; exposed for direct testing.
-    Which statements qualify (the fail-closed allowlist) is the comment at the implementation. *)
+    {!scatter_accum_namespace}, declared [On_device] and registered in the returned
+    {!traced_store}), bracketed by an exact widening load and one narrowing store-back, so the
+    target rounds once. Called by {!specialize_proc} directly after {!post_virtualization_pipeline};
+    exposed for direct testing. Which statements qualify (the fail-closed allowlist) is the comment
+    at the implementation. *)
 
 val rewrite_one_hot_reductions : ?static_indices:Indexing.static_symbol list -> t -> t
 (** gh-343: rewrites the narrow one-hot embedding pattern -- an [Add] reduction over a loop variable

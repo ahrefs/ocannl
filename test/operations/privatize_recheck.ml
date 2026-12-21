@@ -311,7 +311,7 @@ let scope_legs () =
   in
   (let pre, t = rst_prefix "prc_oracle_hw" in
    let st, x, _, t' = rsut_prefix "prc_oracle_stage" in
-   let keys o = List.sort (Hashtbl.keys o.LL.traced_store) ~compare:Tn.compare in
+   let keys o = List.sort (Map.keys o.LL.traced_store) ~compare:Tn.compare in
    let store = keys st in
    let stage_v = Sched.op_legality st (stage_over x t') in
    p claim_scope_oracle

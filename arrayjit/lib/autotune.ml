@@ -5280,7 +5280,7 @@ let flip_twin_identity ~static_indices ~lineage ~inherited ~enablement ~disablem
     let tn = fc.LL.fc_tn in
     let hood = close (List.filter stmts ~f:(LL.code_mentions_tn ~merge_buffer:false tn)) in
     let produced_here =
-      Option.exists (Hashtbl.find base.LL.traced_store tn) ~f:(fun ta -> ta.LL.has_assignment)
+      Option.exists (Map.find base.LL.traced_store tn) ~f:(fun ta -> ta.LL.has_assignment)
     in
     (* The walk tags each node once, at its first occurrence: every rendered node passes here. *)
     let any_inherited = ref false in
@@ -8209,13 +8209,9 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
     else Ok opts
   in
   let rebase (fresh : LL.optimized) =
-    {
-      base_opt with
-      (* Record copies, not a table copy sharing [traced_array]s: the schedule writes through this
-         store, and no candidate's writes may reach the base or a sibling (gh-ocannl-1526). *)
-      LL.traced_store = LL.copy_traced_store base_opt.LL.traced_store;
-      LL.optimize_ctx = fresh.LL.optimize_ctx;
-    }
+    (* [traced_store] is persistent and shared in O(1); [fresh.optimize_ctx] carries this
+       candidate's private lineage fork (gh-ocannl-1526, ahrefs/ocannl#1000 Slice 2). *)
+    { base_opt with LL.optimize_ctx = fresh.LL.optimize_ctx }
   in
   let preset_sched ?block_size ?(config_thresholds = false) opt =
     segment_preset ?block_size
@@ -9714,7 +9710,7 @@ module Make (D : Driver) = struct
      uploaded dataset) are never written, so they are not copied. *)
   let timing_state_nodes search_ctx (opt : LL.optimized) =
     let placements = D.placements search_ctx in
-    Hashtbl.fold opt.LL.traced_store
+    Map.fold opt.LL.traced_store
       ~init:(Set.empty (module Ir.Tnode))
       ~f:(fun ~key:_ ~data:(traced : LL.traced_array) acc ->
         if not (traced.has_assignment || traced.zeroed_out) then acc

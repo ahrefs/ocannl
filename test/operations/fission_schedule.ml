@@ -119,7 +119,7 @@ let () =
   p_all "capture: the merged segment is hardware-annotated" segs ~f:annotated;
   match segs with
   | [ seg0 ] ->
-      let mem seg tn = Hashtbl.mem seg.LL.traced_store tn in
+      let mem seg tn = Map.mem seg.LL.traced_store tn in
       p "capture: traced store covers the whole chain"
         (mem seg0 d2.Tensor.value && mem seg0 e2.Tensor.value)
   | _ -> p "capture: traced store covers the whole chain" false
@@ -146,10 +146,12 @@ let hand_built ~stmts ~tns_on_device ~tns_local =
   List.iter tns_on_device ~f:(fun tn ->
       Tn.Placements.update plc tn Tn.On_device (Site "49:test-setup"));
   List.iter tns_local ~f:(fun tn -> Tn.Placements.update plc tn Tn.Local (Site "49:test-setup"));
-  let traced_store = Hashtbl.create (module Tn) in
+  let traced_store =
+    List.fold (tns_on_device @ tns_local)
+      ~init:(Map.empty (module Tn))
+      ~f:(fun acc tn -> Map.set acc ~key:tn ~data:(LL.default_traced_array tn))
+  in
   let llc = LL.unflat_lines stmts in
-  List.iter (tns_on_device @ tns_local) ~f:(fun tn ->
-      ignore (LL.get_node traced_store tn : LL.traced_array));
   {
     LL.traced_store;
     optimize_ctx;
