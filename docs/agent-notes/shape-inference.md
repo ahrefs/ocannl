@@ -642,13 +642,19 @@ files.
   `solved_extent_of_dim ~check_valid_window:true`) at two canonical boundaries — constraint entry
   (after `subst_dim`/`subst_row` and before any `equal_row`/`equal_dim`, broadcast-top, or
   closed-row discharge) and stored-binding substitution (`visit_dims_for_dim_solution` /
-  `visit_rows_for_dim_solution`, alongside `s_dim_one` before folding a solved window) — plus
-  inverse solving (`kernel_size_of_span` before `window_kernel_bases`) and the retained
-  projection-time backstops (`to_proj`, `dim_to_proj`), with `is_identity_window` checking `k.d = 1`
-  directly (avoiding 63-bit dilation overflow) and `window_pair_equation` encoding `span < 1`
-  algebraic offsets as the solver-internal `Row.Window_pair_offset` constructor (never reaching
-  projections) so `record_dim_solution` preserves `origin/master`'s closing, use-site transfer, and
-  uncapped `param_dims` provenance without fabricating a non-positive helper kernel. A total's unit quotient (the arms that once bound a factor to
+  `visit_rows_for_dim_solution`, `record_dim_solution`, post-flank `unify_row`, and two-phase
+  `s_dim_one_raw` + `simplify_dim` validating concrete nested kernels before a padded fold discards
+  `conv`) — plus inverse solving (`kernel_size_of_span` before `window_kernel_bases`) and the
+  retained projection-time backstops (`to_proj`, `dim_to_proj`), with `is_identity_window` checking
+  `k.d = 1` directly (avoiding 63-bit dilation overflow) and `window_pair_equation` encoding
+  `span < 1` algebraic offsets as the solver-internal `Row.Window_pair_offset` constructor (never
+  reaching projections) so `record_dim_solution` preserves `origin/master`'s closing, use-site
+  transfer, and uncapped `param_dims` provenance without fabricating a non-positive helper kernel.
+  Raw-AST boundary: an unresolved valid window nested directly inside a padded window's
+  `conv.kernel` in a hand-built `Row` AST is not retained across padded extent folds
+  (`Shape.affine_dim_of_spec` always places a `Row.Var` in `conv.kernel`, so a producer-reachable
+  `v = 2<+p` + `j=+v` remains in its pending `Dim_eq` or in `Solved_dim` and is refused by Boundary
+  1 or Boundary 2a when `p` resolves). A total's unit quotient (the arms that once bound a factor to
   `1_(bcast_if_1)`, and a single remaining factor at 1, also when substitution left it alone) is a
   `Dim_size` too, whose `fallback` is the broadcast top (`unit_quotient` in `tensor/row.ml`,
   gh-ocannl-2677): an ordinary equation that solves the axis first, such as a data flank's strict

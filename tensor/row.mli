@@ -63,8 +63,13 @@ and dim =
           window, and [kernel >= 1] on an unpadded valid window ([use_padding = false], enforced by
           one solver rule in both forward evaluation and kernel inversion as well as at projection
           derivation, gh-ocannl-2914, gh-ocannl-2950); a padded window takes any offset, a tap moved
-          past its margins reading the padding value. [Shape] refuses an einsum spec that breaks the
-          syntax invariants (gh-ocannl-1618, gh-ocannl-1657). *)
+          past its margins reading the padding value. Solver validation runs at constraint entry, on
+          stored bindings and substitutions, in kernel inversion, and on concrete nested kernels
+          before a padded fold discards [conv]; an unresolved valid window nested directly inside a
+          padded window's [conv.kernel] in a hand-built [Row] AST (not emitted by [Shape], which
+          always places a [Var] in [conv.kernel]) is not retained across padded extent folds.
+          [Shape] refuses an einsum spec that breaks the syntax invariants (gh-ocannl-1618,
+          gh-ocannl-1657). *)
   | Concat of dim list  (** Concatenation of multiple dimensions into a single axis. *)
   | Window_pair_offset of { stride : int; over : dim; span : int }
       (** Solver-internal signed-offset relation [stride * (over - 1) + span] with [stride > 0] and

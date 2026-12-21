@@ -182,18 +182,22 @@ Dim_eq x = (i<+k)^1 stores Concat in env.dim_env with no pending equation: true
 late substitution into Solved_dim (i<+k)^1 with open i (Dim_eq first then k=-1) refuses: true
 late substitution into Solved_dim (i<+k)^1 with open i (k=-1 first then Dim_eq) refuses: true
 padded stride-1 fold validates nested valid window i<+k after k=-1 in subst_dim: true
-padded stride-1 fold validates nested valid window i<+k in stored Solved_row: true
+producer-reachable v = 2<+p with P_1(4, kernel=v) folds x to 4: true
+producer-reachable v = 2<+p with P_1(4, kernel=v) in Dim_eq refuses late p=-1: true
+producer-reachable v = (2<+p)^1 with P_1(4, kernel=v) folds x to 4 with no pending eq: true
+producer-reachable v = (2<+p)^1 with P_1(4, kernel=v) in Solved_dim refuses late p=-1: true
+producer-reachable v = 2<+p with P_1(4, kernel=v) in Solved_row refuses late p=-1: true
 padded stride-2 fold validates nested valid window i<+k after k=-1 in subst_dim: true
-padded stride-2 fold validates nested valid window i<+k in stored Solved_row: true
+producer-reachable v = 2<+p with P_2(4, kernel=v) folds x to 8: true
+producer-reachable v = 2<+p with P_2(4, kernel=v) in Dim_eq refuses late p=-1: true
+producer-reachable v = (2<+p)^1 with P_2(4, kernel=v) folds x to 8 with no pending eq: true
+producer-reachable v = (2<+p)^1 with P_2(4, kernel=v) in Solved_dim refuses late p=-1: true
+producer-reachable v = 2<+p with P_2(4, kernel=v) in Solved_row refuses late p=-1: true
 padded window own zero-kernel exemption preserved (padded stride-1 4<+0 = 4): true
 subst_dim multi-var padded stride-1 (i allocated before k, i=4 & k=-1) refuses before folding: true
 subst_dim multi-var padded stride-1 (k allocated before i, i=4 & k=-1) refuses before folding: true
-incremental Solved_row padded stride-1 (i=4 then k=-1) retains and refuses inner window: true
-incremental Solved_row padded stride-1 (i=4 then k=3) folds cleanly to 4: true
 subst_dim multi-var padded stride-2 (i allocated before k, i=4 & k=-1) refuses before folding: true
 subst_dim multi-var padded stride-2 (k allocated before i, i=4 & k=-1) refuses before folding: true
-incremental Solved_row padded stride-2 (i=4 then k=-1) retains and refuses inner window: true
-incremental Solved_row padded stride-2 (i=4 then k=3) folds cleanly to 8: true
 post-flank Row_eq (leading flank r1=r2) refuses before solve_row stores [i<+(-1)]: true
 post-flank Row_eq (leading flank r2=r1) refuses before solve_row stores [i<+(-1)]: true
 post-flank Row_eq (trailing flank r1=r2) refuses before solve_row stores [i<+(-1)]: true
@@ -209,17 +213,19 @@ use-site transfer across pair (2*(y-1)+6 = 2*x) with 4⊑x, Terminal_dim y: x=4_
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w1 = w2): x=1_bcast_if_1, y=4_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w2 = w1): x=1_bcast_if_1, y=4_default: true
 padded forward with nested 2<+k (x = P_1(4)): x=4_default, k=1_bcast_if_1: true
-padded forward with nested 2<+k (x = P_1(4)) refuses late k=-1: true
 padded forward with nested 2<+k (P_1(4) = x): x=4_default, k=1_bcast_if_1: true
-padded forward with nested 2<+k (P_1(4) = x) refuses late k=-1: true
 padded reverse with nested 2<+k (P_2(x) = 8): x=4_default, k=1_bcast_if_1: true
-padded reverse with nested 2<+k (P_2(x) = 8) refuses late k=-1: true
 padded reverse with nested 2<+k (8 = P_2(x)): x=4_default, k=1_bcast_if_1: true
-padded reverse with nested 2<+k (8 = P_2(x)) refuses late k=-1: true
 padded pair with nested 2<+k (P_4(x) = 2*y): x=1_bcast_if_1, y=2_default, k=1_bcast_if_1: true
-padded pair with nested 2<+k (P_4(x) = 2*y) refuses late k=-1: true
 padded pair with nested 2<+k (2*y = P_4(x)): x=1_bcast_if_1, y=2_default, k=1_bcast_if_1: true
-padded pair with nested 2<+k (2*y = P_4(x)) refuses late k=-1: true
+padded identity closing (P_1(x) = 4<+k): x=4_default, k=1_bcast_if_1, p=1_bcast_if_1: true
+padded identity closing (4<+k = P_1(x)): x=4_default, k=1_bcast_if_1, p=1_bcast_if_1: true
+padded forward closing (P_2(4) = i<+k): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded forward closing (i<+k = P_2(4)): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded reverse closing (P_2(i<+k) = 16): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded reverse closing (16 = P_2(i<+k)): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded shared-claim concat closing (P_1(x^4_rgb) = y^2_rgb): x=1_bcast_if_1, y=3_rgb, p=1_bcast_if_1: true
+padded shared-claim concat closing (y^2_rgb = P_1(x^4_rgb)): x=1_bcast_if_1, y=3_rgb, p=1_bcast_if_1: true
 nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w1 = w2): x=2_default, y=1_bcast_if_1: true
 nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w2 = w1): x=2_default, y=1_bcast_if_1: true
 nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (w1 = w2): x=3_default, y=1_bcast_if_1: true

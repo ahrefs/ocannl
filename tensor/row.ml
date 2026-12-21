@@ -2054,25 +2054,6 @@ let validate_valid_windows_in_row ?trace (r : row) =
   List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
   List.iter r.dims ~f:(validate_valid_windows ?trace)
 
-(* Whether [dim] contains a valid ([use_padding = false]) convolution window whose kernel extent is
-   not yet concrete. A padded fold ([s_dim_one] / [simplify_dim] / [unify_dim]) keeps [conv] intact
-   while its kernel subtree carries such an unresolved obligation so a later kernel substitution
-   cannot be erased before validation (gh-ocannl-2950). Plain padded kernels (variables, constants,
-   concats, strides) contain no valid window and fold as before. *)
-let rec has_unresolved_valid_window = function
-  | Dim _ | Sym _ | Var _ -> false
-  | Concat dims -> List.exists dims ~f:has_unresolved_valid_window
-  | Window_pair_offset { over; _ } -> has_unresolved_valid_window over
-  | Affine { over; conv = None; _ } -> has_unresolved_valid_window over
-  | Affine { over; conv = Some { kernel; use_padding; _ }; _ } ->
-      ((not use_padding) && Option.is_none (solved_extent_of_dim kernel))
-      || has_unresolved_valid_window over
-      || has_unresolved_valid_window kernel
-
-let conv_has_unresolved_valid_window = function
-  | None -> false
-  | Some { kernel; _ } -> has_unresolved_valid_window kernel
-
 (* Pure structural substitution with no folding: [subst_dim] runs this over every solved variable in
    [env] before [simplify_dim] validates and folds, eliminating variable-ID order dependence when
    multiple variables in a nested window are solved together (gh-ocannl-2950). *)
@@ -2102,11 +2083,10 @@ let rec simplify_dim = function
       let result = Affine { stride; over; conv; stride_offset } in
       match result with
       (* Before the solved arms: an identity window keeps its extent's basis (gh-ocannl-1824).
-         Validate any nested valid window inside a discarded padded kernel subtree before the fold
-         drops [conv], and retain [conv] while an unresolved nested valid window remains
-         (gh-ocannl-2950). *)
-      | Affine { stride; over; conv; stride_offset = _ }
-        when is_identity_window ~stride ~conv && not (conv_has_unresolved_valid_window conv) ->
+         Validate any concrete nested valid window inside a discarded padded kernel subtree before
+         the fold drops [conv] (gh-ocannl-2950); unresolved raw-AST nested windows are outside the
+         padded-fold boundary. *)
+      | Affine { stride; over; conv; stride_offset = _ } when is_identity_window ~stride ~conv ->
           Option.iter conv ~f:(fun { kernel; _ } -> validate_valid_windows kernel);
           over
       | Affine
@@ -2126,17 +2106,17 @@ let rec simplify_dim = function
           let d = (stride * (s.d - 1)) + span in
           Dim { d; basis; proj_id = None; site = None }
       (* A padded extent is the stride's alone, whatever the kernel, as [unify_dim]'s padded arms
-         and a stride-1 padded window have it (gh-ocannl-1968). Validate any nested valid window
-         inside the discarded padded kernel subtree before folding away [conv], and retain [conv]
-         while an unresolved nested valid window remains (gh-ocannl-2950). *)
+         and a stride-1 padded window have it (gh-ocannl-1968). Validate any concrete nested valid
+         window inside the discarded padded kernel subtree before folding away [conv]
+         (gh-ocannl-2950); unresolved raw-AST nested windows are outside the padded-fold
+         boundary. *)
       | Affine
           {
             stride;
             over = Dim s;
             conv = (None | Some { use_padding = true; _ }) as conv;
             stride_offset = _;
-          }
-        when not (conv_has_unresolved_valid_window conv) ->
+          } ->
           Option.iter conv ~f:(fun { kernel; _ } -> validate_valid_windows kernel);
           Dim
             { d = s.d * stride; basis = stride_input_basis ~stride s; proj_id = None; site = None }
@@ -4302,10 +4282,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
         match settling with
         | _ when not is_open ->
             let constrs, env' = unify_dim ~stage origin eq env in
-            if
-              List.for_all kernels ~f:is_claim_free
-              && not (has_unresolved_valid_window dim1 || has_unresolved_valid_window dim2)
-            then (constrs, env')
+            if List.for_all kernels ~f:is_claim_free then (constrs, env')
             else if phys_equal env' env then ([ held ], env)
             else (held :: constrs, env')
         | None -> ([ held ], env)
@@ -4374,15 +4351,6 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
     let more, env = unify_dim ~stage origin (dim1, dim2) env in
     (constrs @ more, env)
   in
-  (* A padded window's extent is independent of its kernel, so ordinary forward/reverse/identity
-     solving runs immediately; if its kernel subtree carries an unresolved valid window, retain
-     [held] until that nested kernel resolves so a later non-positive kernel cannot bypass
-     validation (gh-ocannl-2950). *)
-  let retain_unresolved_kernel conv (constrs, env') =
-    if not (conv_has_unresolved_valid_window conv) then (constrs, env')
-    else if phys_equal env' env then ([ held ], env)
-    else (held :: constrs, env')
-  in
   match (dim1, dim2) with
   | Dim { d = d1; basis = b1; _ }, Dim { d = d2; basis = b2; _ } when not (String.equal b1 b2) ->
       (* Strict equality checks sizes too, even against the broadcast top. Do not blame its tag when
@@ -4407,31 +4375,28 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
      arm that rewrites the equation into an equivalent one passes [settling] on, so a window or a
      window pair inside it settles as this equation would (gh-ocannl-2038). *)
   | Affine { stride; over; conv; stride_offset = _ }, dim when is_identity_window ~stride ~conv ->
-      retain_unresolved_kernel conv (unify_dim ?settling ~stage origin (over, dim) env)
+      unify_dim ?settling ~stage origin (over, dim) env
   | dim, Affine { stride; over; conv; stride_offset = _ } when is_identity_window ~stride ~conv ->
-      retain_unresolved_kernel conv (unify_dim ?settling ~stage origin (over, dim) env)
+      unify_dim ?settling ~stage origin (over, dim) env
   (* Nonidentity strides are not injective in their basis: cancelling common strides while outputs
      are open would equate the top with [default]. The general padded pair arm below holds their
      size equation until closure, as it does for valid windows. *)
-  | Affine { stride; over = Dim s; conv = (None | Some { use_padding = true; _ }) as conv; _ }, dim
-  | dim, Affine { stride; over = Dim s; conv = (None | Some { use_padding = true; _ }) as conv; _ }
-    ->
+  | Affine { stride; over = Dim s; conv = None | Some { use_padding = true; _ }; _ }, dim
+  | dim, Affine { stride; over = Dim s; conv = None | Some { use_padding = true; _ }; _ } ->
       (* stride_offset doesn't contribute to shapes when conv = None or use_padding = true *)
-      retain_unresolved_kernel conv
-        (unify_dim ?settling ~stage origin
-           (get_dim ~d:(stride * s.d) ~basis:(stride_input_basis ~stride s) (), dim)
-           env)
-  | Affine { stride; over; conv = (None | Some { use_padding = true; _ }) as conv; _ }, Dim s
-  | Dim s, Affine { stride; over; conv = (None | Some { use_padding = true; _ }) as conv; _ } ->
+      unify_dim ?settling ~stage origin
+        (get_dim ~d:(stride * s.d) ~basis:(stride_input_basis ~stride s) (), dim)
+        env
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ }, Dim s
+  | Dim s, Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
       (* stride_offset doesn't contribute to shapes when conv = None or use_padding = true *)
       if s.d >= 0 && s.d % stride = 0 then
         let d = s.d / stride in
         let solve_over basis = unify_dim ?settling ~stage origin (get_dim ~d ~basis (), over) env in
-        retain_unresolved_kernel conv
-          (solve_by_bases ~conflict:"stride: conflicting dimension bases" ~solve:solve_over
-             ~settle:(then_reunify solve_over)
-             (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
-                  String.equal (stride_input_basis ~stride extent) s.basis)))
+        solve_by_bases ~conflict:"stride: conflicting dimension bases" ~solve:solve_over
+          ~settle:(then_reunify solve_over)
+          (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
+               String.equal (stride_input_basis ~stride extent) s.basis))
       else raise @@ mismatch "solved dimensions for axis: incompatible stride"
   | Window_pair_offset { stride; over = Dim s; span }, dim
   | dim, Window_pair_offset { stride; over = Dim s; span } ->
