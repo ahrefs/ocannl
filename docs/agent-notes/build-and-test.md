@@ -1829,16 +1829,32 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   cc-36, where `where_scope_generator` failed its wall-time claim beside a passing
   archive-refusal control's fatal error, gh-ocannl-2299). Legs 36b, 36c and 36d of
   `tools/test-test-run-digest.sh` pin the parser forms, option injection/suppression and real
-  quiet Dune runs (and leg 36e pins `AssertionError` lines). Because `failure_diagnostics()`
-  indents every echoed diagnostic line (`FAIL:`, `FAILED:`, `Fatal error:`, `Exception`,
-  `AssertionError`, and `Error:`, four spaces under `fingerprint:` and two spaces under
-  `batch context`),
-  wrapping `tools/test-run.sh` in `run-against-base.sh --mutants` needs
-  `--red '^[[:space:]]*(FAIL(ED)?:|Fatal error:|Exception([ :]|$)|AssertionError)'` (or exporting
-  `RUN_AGAINST_BASE_RED` to that pattern once): the default `^(FAIL|ERROR)[: ]` matches nothing
-  indented there, and a `FAIL:`-only pattern misses mutants that raise (`Fatal error:`), reporting
-  killed mutants as `MISSED`. `Error:` is omitted on purpose so a `BUILD FAILED` (exit 65)
-  compiler diagnostic cannot masquerade as a killed test mutant.
+  quiet Dune runs (leg 36e pins `AssertionError` lines; leg 36f pins golden-diff paths and
+  script-rule failure lines against the documented `--red` pattern below). Because
+  `failure_diagnostics()` indents every echoed diagnostic line (`FAIL`/`FAILED` followed by space,
+  `:`, or EOL, `Fatal error:`, `Exception`, `AssertionError`, script-rule `<name>: FAIL(ED)` and
+  `<name>: line <N> failed`, confirmed `--- `/`------ ` golden-diff header lines directly followed
+  by `+++ `/`++++++ `, and `Error:`, four spaces under `fingerprint:` and two spaces under
+  `batch context`) and
+  emits Dune `File "…"` sites indented two spaces under `fingerprint:`, wrapping `tools/test-run.sh`
+  in `run-against-base.sh --mutants` needs
+  `--red '^[[:space:]]*(FAIL(ED)?([ :]|$)|Fatal error:|Exception([ :]|$)|AssertionError([ :]|$))|^[[:space:]]+([[:lower:]0-9_][[:alnum:]_.-]*: (FAIL(ED)?([ :]|$)|line [0-9]+ failed([ :(]|$))|File "[^"]+\.expected"|---+ )'`
+  (or exporting `RUN_AGAINST_BASE_RED` to that pattern once): the default `^(FAIL|ERROR)[: ]`
+  matches nothing indented there, and a `FAIL:`-only pattern misses mutants that raise
+  (`Fatal error:`), fail only by a golden diff (`File "….expected"` or `--- ` / `------ ` diff
+  headers, including non-`.expected` goldens such as `test/ppx/*_expected.ml` and inline `%expect`
+  `.ml` files), or fail a script rule (`<name>: line <N> failed`, `<name>: FAIL`, or
+  `harness-support.sh`'s `FAIL  <label>`), reporting killed mutants as `MISSED`. The second branch
+  requires leading whitespace (`^[[:space:]]+`) so column-0 `digest()` lines (`verdict: FAIL (exit
+  1)`, `verdict: BUILD FAILED …`) never match while still matching both 4-space `fingerprint:` and
+  2-space `batch context` (where single-target `--no-buffer` runs place streamed action output and
+  diff headers printed before Dune's `File "…"` header); its script-rule prefix requires
+  `[[:lower:]0-9_]` so capitalized `Error:` compiler diagnostics (even one mentioning `FAIL:` or
+  `line N failed`) never match, keeping `BUILD FAILED` (exit 65) compiler diagnostics `MISSED`.
+  Boundaries: a suppressed diff (`--diff-command -`) on a non-`.expected` file carries only
+  `File "<path>", line <N>` in the log and stays outside the pattern so it cannot collide with a
+  compiler error location, and `batch context` lines from passing actions in a multi-target failing
+  batch remain matched by `^[[:space:]]+` just as `FAIL:`/`Fatal error:`/`AssertionError` are.
   One refusal is asked of dune BEFORE the batch (gh-ocannl-1448): a `dune build` alias operand dune
   does not know (`@test/operations/runtest-misspelt`) used to surface only after the launch had
   resolved the backends, waited for and taken the fleet slot and probed the device. `_resolve`

@@ -4225,12 +4225,27 @@ prepush_scan_alert() { # run dir; at most one notice per queried run
 }
 
 # Extract a failure fingerprint and unattributed batch context from a run log.
-# Closed allowlist of recognized diagnostic heads (after stripping ANSI SGR and
-# trailing CR, anchored at column 0): `Error:` / `Error (warning|alert ...):`,
-# `Fatal error:`, `Exception` (followed by space, `:`, or EOL), `FAIL:`,
-# `FAILED:`, and `AssertionError` (followed by space, `:`, or EOL). Indented
-# traceback source lines, prefix-colliding identifiers (e.g.
-# `AssertionErrorHelper:`), and other Python exception classes stay out.
+# Closed allowlist (after stripping ANSI SGR and trailing CR, anchored at column 0):
+# - Diagnostic heads: `Error:` / `Error (warning|alert ...):`, `Fatal error:`,
+#   `Exception` (followed by space, `:`, or EOL), `FAIL` / `FAILED` (followed by
+#   space, `:`, or EOL — covering `Verdict`, Python unittest, and
+#   `scripts/harness-support.sh`'s `FAIL  <label>`), `AssertionError` (followed
+#   by space, `:`, or EOL), and script-rule failure lines `<name>: FAIL(ED)`
+#   (followed by space, `:`, or EOL) or `<name>: line <N> failed` (followed by
+#   space, `:`, `(`, or EOL) where `<name>` is `[[:lower:]0-9_][[:alnum:]_.-]*`
+#   (so capitalized compiler/Dune headers such as `Error:` never match).
+# - Golden-diff paths: Dune `File "<path>", line <N>` site headers (`.expected`
+#   sites are never suppressed by a following `Warning`/`Alert` line), plus
+#   confirmed diff-header path lines (`--- <path>` or patdiff's `------ <path>`)
+#   directly followed by `+++ ` / `++++++ ` (attributed under a Dune diff site
+#   or active failing action in `fingerprint:`, or in `batch context` when
+#   `--no-buffer` streams the diff before Dune prints its `File "..."` header).
+# Deliberately excluded: indented lines (traceback source lines, quoted child
+# output, 6-space harness detail lines), prefix-colliding identifiers (e.g.
+# `AssertionErrorHelper:`, `FAILOVER:`), generic `<name>: ...` lines without a
+# recognized failure head, other Python exception classes, non-diff `--- `
+# banners not followed by `+++ `, diff body hunks, and suppressed diffs on
+# non-`.expected` files (whose log carries only `File "<path>", line <N>`).
 failure_diagnostics() {
   LC_ALL=C awk '
     BEGIN {
@@ -4238,6 +4253,7 @@ failure_diagnostics() {
       sq = sprintf("%c", 39)
       location = "^File \"[^\"]+\", lines? [0-9]+(-[0-9]+)?"
       error_head = "^Error( \\((warning|alert) [^)]*\\))?:"
+      script_fail = "^[[:lower:]0-9_][[:alnum:]_.-]*: (FAIL(ED)?([ :]|$)|line [0-9]+ failed([ :(]|$))"
       short_target = "(alias )?[^[:space:]]+"
       short_status = " \\((exit -?[0-9]+|got signal [[:alnum:]]+|had unexpected output on [^)]+)\\)$"
       line_limit = 40
@@ -4272,6 +4288,7 @@ failure_diagnostics() {
       gsub(sgr, "")
       sub(/\r$/, "")
       if (in_cmd_quote) {
+        prev_diff_minus = ""
         if (cmd_quote_lines < 64 && !/^(File "|exit: |=== |test-run: |(Entering|Leaving) directory )/) {
           cmd_quote_lines++
           in_cmd_quote = advance_sq($0, 1)
@@ -4281,7 +4298,8 @@ failure_diagnostics() {
       }
       located = $0 ~ (location "(, characters [0-9]+-[0-9]+)?:$")
       error = $0 ~ error_head
-      diagnostic = error || /^(Fatal error:|Exception([ :]|$)|FAIL(ED)?:|AssertionError([ :]|$))/
+      diagnostic = error || /^(Fatal error:|Exception([ :]|$)|FAIL(ED)?([ :]|$)|AssertionError([ :]|$))/ ||
+                   $0 ~ script_fail
 
       # Dune pads the short display program to at least twelve columns.
       # Recognized diagnostic heads (e.g. space-delimited `AssertionError ...`)
@@ -4306,7 +4324,7 @@ failure_diagnostics() {
           pending = ""
           next
         }
-        if (wrap_lines < 8 && !located && !verbose_fail && !boundary && !diagnostic && /[^[:space:]]/) {
+        if (wrap_lines < 8 && !located && !verbose_fail && !boundary && !diagnostic && !/^---+ / && /[^[:space:]]/) {
           wrapped = substr(wrapped " " $0, 1, 300)
           wrap_lines++
           next
@@ -4321,26 +4339,30 @@ failure_diagnostics() {
         compiler = !diff_site && $0 !~ /["\/]dune(-project)?",/
         match($0, location)
         site = substr($0, 1, RLENGTH)
-        active = short_command = 0
+        active = short_command = diff_active = 0
+        prev_diff_minus = ""
         next
       }
-      if (site != "" && /^( *[0-9]+ \|( |$)| *\^+ *$|\.\.\.+$)/) next
+      if (site != "" && /^( *[0-9]+ \|( |$)| *\^+ *$|\.\.\.+$)/) { prev_diff_minus = ""; next }
 
       if (site != "") {
-        if (!/^(Warning|Alert)([ :]|$)/) {
+        if (site ~ /\.expected",/ || !/^(Warning|Alert)([ :]|$)/) {
           start_failure(site)
           active = verbose_fail || short_fail || (command && !diff_site)
+          diff_active = diff_site
+          prev_diff_minus = ""
           short_command = short_fail
           if (!active && compiler && error) {
             active = 1
             add($0)
             active = 0
+            diff_active = 0
             site = ""
             next
           }
         }
         site = ""
-        if (active) {
+        if (active || (diff_active && command)) {
           if (command_multi) { in_cmd_quote = 1; cmd_quote_lines = 0 }
           next
         }
@@ -4348,6 +4370,8 @@ failure_diagnostics() {
       if (verbose_fail || short_fail) {
         start_failure($0)
         active = 1
+        diff_active = 0
+        prev_diff_minus = ""
         short_command = short_fail
         next
       }
@@ -4359,9 +4383,25 @@ failure_diagnostics() {
       short_command = 0
       if (boundary) {
         active = 0
+        diff_active = 0
+        prev_diff_minus = ""
         if (command_multi) { in_cmd_quote = 1; cmd_quote_lines = 0 }
         next
       }
+      if (prev_diff_minus != "" && /^\+\+\++ /) {
+        if (diff_active) {
+          if (nf < line_limit) {
+            diff_line = substr(prev_diff_minus, 1, 300)
+            if (!seen[block, diff_line]++) fingerprint[++nf] = "    " diff_line
+          }
+          diff_active = 0
+        } else {
+          add(prev_diff_minus)
+        }
+        prev_diff_minus = ""
+        next
+      }
+      prev_diff_minus = /^---+ / ? $0 : ""
       if (active && error) {
         pending = wrapped = substr($0, 1, 300)
         wrap_lines = 0
