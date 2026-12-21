@@ -245,13 +245,16 @@
 #         stanza, or any compiler flag outside the closed allowlist
 #         (`:standard`, `-w <spec>`, `-warn-error <spec>`, `-alert <spec>`) in
 #         its own `flags`/`ocamlc_flags`/`ocamlopt_flags` or an enclosing
-#         `(env ...)` stanza (expanding checked-in `(:include ...)` flag files
-#         via `parse_dune`), or an unreadable/uncertain file marks all of that
+#         `(env ...)` stanza (expanding plain source-only `(:include ...)`
+#         flag files via `parse_dune`, verified by `dune rules` to be a
+#         source-tree copy rather than a generated or promoted target), or an
+#         unreadable/uncertain file marks all of that
 #         module's `For_testing` as library-referenced, keeping ordinary reach.
 #         Test, executable, and private-helper owners (`own_tokens`) share this
 #         same `stanza_open_flags` fail-closed compiler-flag audit (failing
 #         closed when the static dune stanza is unread, an enclosing
-#         `(include ...)`/`(dynamic_include ...)` sits above it, or any stanza
+#         `(include ...)`/`(dynamic_include ...)` sits above it, a `(:include ...)`
+#         flag file is generated/promoted rather than source-only, or any stanza
 #         or enclosing `(env ...)` flag falls outside the closed allowlist).
 # Deliberately NOT covered (fail-closed to ordinary or whole-module reach, or
 # outside the claim where noted): nested modules other than top-level
@@ -6486,6 +6489,33 @@ if ($rank_links) {
 # Library-code reference check for For_testing (gh-ocannl-2752): a For_testing
 # edit drops link-only consumers and train- attribution only when no library
 # code references any of its (forward-closed) changed members.
+my %flag_file_source_only;
+sub is_source_only_flag_file {
+  my ($inc) = @_;
+  return $flag_file_source_only{$inc} if exists $flag_file_source_only{$inc};
+  local $rules_soft = 1;
+  my @got = dune_rules($inc);
+  my $ok = 0;
+  if (@got == 1 && defined $got[0]) {
+    my $r = $got[0];
+    my $deps = field($r, "deps");
+    my $act = field($r, "action");
+    my $tgt = defined($act) && ref($act) && @$act == 3 && !ref($act->[2]) ? strip_ctx($act->[2]) : undef;
+    if (ref($deps) && @$deps == 1
+        && ref($deps->[0]) && @{$deps->[0]} == 2
+        && !ref($deps->[0][0]) && $deps->[0][0] eq "File"
+        && ref($deps->[0][1]) && @{$deps->[0][1]} == 2
+        && !ref($deps->[0][1][0]) && $deps->[0][1][0] eq "In_source_tree"
+        && !ref($deps->[0][1][1]) && $deps->[0][1][1] eq $inc
+        && ref($act) && @$act == 3
+        && !ref($act->[0]) && $act->[0] eq "copy"
+        && !ref($act->[1]) && $act->[1] eq $inc
+        && defined($tgt) && $tgt eq $inc) {
+      $ok = 1;
+    }
+  }
+  return $flag_file_source_only{$inc} = $ok;
+}
 sub expand_flag_atoms {
   my ($dir, $seen_inc, @items) = @_;
   my @out;
@@ -6495,7 +6525,9 @@ sub expand_flag_atoms {
       push @out, $x;
     } elsif (@$x == 2 && !ref $x->[0] && $x->[0] eq ":include" && !ref $x->[1]) {
       my $inc = rpath($dir, $x->[1]);
-      if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc}) { push @out, undef; next }
+      if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc} || !is_source_only_flag_file($inc)) {
+        push @out, undef; next;
+      }
       my $raw = slurp($inc);
       if (!defined $raw) { push @out, undef; next }
       my $parsed = eval { parse_dune($raw, $inc) };

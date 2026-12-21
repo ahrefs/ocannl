@@ -917,11 +917,9 @@ if harness_leg 'deleted module'; then
   expect 'an edit in a (subdir)-only directory with no local dune maps its test' 0 @tsub/cases/runtest-td_sub
   subdir_dirs_label='negative control: parsing (subdir) targets into dirs is what keeps a (subdir)-only directory from UNMAPPED'
   if run_affected_mutant "$subdir_dirs_label" '    $walk->($dir, $items);' '    1;' HEAD; then
-    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: tsub/cases/td_sub.ml' "$err" &&
-       ! grep -qxF '@tsub/cases/runtest-td_sub' "$out"; then
-      report_mutant 0 "$subdir_dirs_label"
-    else
-      report_mutant 1 "$subdir_dirs_label" "exit $rc; out: $(tr '\n' ' ' <"$out"); err: $(tr '\n' '|' <"$err")"
+    expect_mutant "$subdir_dirs_label" 3
+    if [ "$self_check" = 0 ] && ! grep -qF 'UNMAPPED: tsub/cases/td_sub.ml' "$err"; then
+      report 1 'the no-(subdir)-walk mutant reports UNMAPPED for tsub/cases/td_sub.ml' "$(tr '\n' '|' <"$err")"
     fi
   fi
   git_q checkout -q -- tsub || exit 2
@@ -4036,24 +4034,16 @@ ML
       '|| $ids =~ $gpu_capability_pred_re)' \
       '|| 0)' \
       --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
-    if [ "$rc" = 0 ] && ! grep -qxF '@tests/runtest-seeded_leg' "$out" &&
-       ! grep -qxF '@tests/runtest-seeded_gated' "$out"; then
-      report_mutant 0 "$gpu_pred_label"
-    else
-      report_mutant 1 "$gpu_pred_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
-    fi
+    expect_mutant "$gpu_pred_label" 0 \
+      @tests/runtest-cuda_leg @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-shared @tests/runtest-skipped_gpu
   fi
   gpu_gated_comb_label='negative control: matching Verdict.gated* combinators with ~when_ is what lists gated-only GPU owners'
   if run_affected_mutant "$gpu_gated_comb_label" \
       'my $gpu_when_combinator_re = qr/\b(?:leg|sub_leg|gated|gated_all|gated_alli|gated_exists)\b/;' \
       'my $gpu_when_combinator_re = qr/\b(?:leg)\b/;' \
       --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
-    if [ "$rc" = 0 ] && grep -qxF '@tests/runtest-seeded_leg' "$out" &&
-       ! grep -qxF '@tests/runtest-seeded_gated' "$out"; then
-      report_mutant 0 "$gpu_gated_comb_label"
-    else
-      report_mutant 1 "$gpu_gated_comb_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
-    fi
+    expect_mutant "$gpu_gated_comb_label" 0 \
+      @tests/runtest-cuda_leg @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu
   fi
   gpu_label='negative control: disabling gate discovery loses the expected GPU aliases'
   # Keep the later reporting branch intact so the cut isolates discovery.
@@ -5852,7 +5842,7 @@ if harness_leg 'own_tokens flag audit'; then
   saved_repo=$repo
   repo=$TMP/own-tokens-flags-repo
   mkdir -p "$repo/tools" "$repo/flaglib" "$repo/tenv_open" "$repo/tenv_safe" \
-    "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" || exit 2
+    "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" "$repo/tgen_flag" || exit 2
   cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   printf '(library (name flaglib) (modules flaglib))\n' >"$repo/flaglib/dune"
@@ -5890,21 +5880,38 @@ DUNE
   printf '(env (_ (flags (:standard -open Flaglib))))\n' >"$repo/tinc_open/extra.inc"
   printf 'let () = ignore used\n' >"$repo/tinc_open/t_inc_open.ml"
   : >"$repo/tinc_open/t_inc_open.expected"
+  cat >"$repo/tgen_flag/dune" <<'DUNE'
+(rule (mode promote) (target flags.sexp) (action (write-file %{target} "(-open Flaglib)")))
+(test (name t_gen_flag) (modules t_gen_flag) (libraries flaglib) (flags (:standard (:include flags.sexp))))
+DUNE
+  # Stale promoted copy in the source tree looks safe, while the rule generates -open.
+  printf '(-w -a)\n' >"$repo/tgen_flag/flags.sexp"
+  printf 'let () = ()\n' >"$repo/tgen_flag/t_gen_flag.ml"
+  : >"$repo/tgen_flag/t_gen_flag.expected"
   git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
 
   printf 'let used = 2\nlet other = 2\n' >"$repo/flaglib/flaglib.ml"
-  affected --referenced-only HEAD --why @tenv_open/runtest-t_env_open --why @tinc_open/runtest-t_inc_open --why @tenv_safe/runtest-t_env_safe
-  expect 'env/stanza (:include) with -open and enclosing (include) read as unknown while safe (:include) stays known' 0 \
-    @tenv_open/runtest-t_env_open @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
+  affected --referenced-only HEAD --why @tenv_open/runtest-t_env_open --why @tinc_open/runtest-t_inc_open --why @tenv_safe/runtest-t_env_safe --why @tgen_flag/runtest-t_gen_flag
+  expect 'env/stanza (:include) with -open, promoted (:include), and enclosing (include) read as unknown while safe source (:include) stays known' 0 \
+    @tenv_open/runtest-t_env_open @tgen_flag/runtest-t_gen_flag @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
   if grep -qF 'unlisted compiler flag -open in env above tests t_env_open (tenv_open)' "$err" &&
      grep -qF 'enclosing dune include above tests t_inc_open (tinc_open)' "$err" &&
+     grep -qF 'unreadable compiler flags in tests t_gen_flag (tgen_flag)' "$err" &&
      grep -qF 'affected: why @tenv_safe/runtest-t_env_safe: LINK-ONLY:' "$err"; then
-    report 0 '--why names stanza_open_flags reasons for unknown owners and keeps safe (:include) link-only'
+    report 0 '--why names stanza_open_flags reasons for unknown/promoted owners and keeps safe source (:include) link-only'
   else
-    report 1 '--why names stanza_open_flags reasons for unknown owners and keeps safe (:include) link-only' \
+    report 1 '--why names stanza_open_flags reasons for unknown/promoted owners and keeps safe source (:include) link-only' \
       "$(grep '^affected: why ' "$err" | tr '\n' '|')"
   fi
-  own_flags_label='negative control: auditing own_tokens through stanza_open_flags keeps env/stanza (:include -open) and enclosing (include) first-tier'
+  gen_flag_label='negative control: rejecting rule-generated (:include) flag files keeps stale promoted copies fail-closed'
+  if run_affected_mutant "$gen_flag_label" \
+      'if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc} || !is_source_only_flag_file($inc)) {' \
+      'if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc}) {' \
+      --referenced-only HEAD; then
+    expect_mutant "$gen_flag_label" 0 \
+      @tenv_open/runtest-t_env_open @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
+  fi
+  own_flags_label='negative control: auditing own_tokens through stanza_open_flags keeps env/stanza (:include -open), promoted (:include), and enclosing (include) first-tier'
   if run_affected_mutant "$own_flags_label" \
       '    if (defined(my $flag_why = stanza_open_flags($i))) {' \
       '    if (defined(my $flag_why = undef)) {' \
