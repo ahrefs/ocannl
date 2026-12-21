@@ -246,14 +246,22 @@ files.
     is held until `v` is solved so `sum_solved_components` decides basis compatibility (accepting
     `4_default` / `0_rgb`, refusing `0_(bcast_if_1)` / `1_(bcast_if_1)`), while `[v] = [v; 0]`
     discharges immediately as an exact identity before singleton peeling. `Concat [ x ], Dim n`
-    flows into `Concat xs, Dim n`, where a zero-residual claim on an emptiable variable holds
-    instead of conflicting prematurely so staggered explicit `0_rgb` agrees across orders while
-    unstated discardable segments still guess `0_default` and fail at closure. Closing readers
-    (`eliminate_dim_entry`, `close_dim_terminal`, `pending_minimum_size`) still exclude
-    `is_zero_padded_var` self-bounds via `non_self_glb` so closure cannot stall. Extent-only policy
-    readers (`marked` over `dims_mentioning`, `resolve_at_use_dim` propagation, `At_least_dim`
-    re-emission on `Var v := Concat dims`, and `subst_row_constraint_impl`'s `Strided_var` counter
-    substitution) recognize a zero-padded single-variable `Concat` via `zero_padded_var_of_concat`.
+    flows into `Concat xs, Dim n`, which rejects open `Concat = 0/1_(bcast_if_1)` (unsatisfiable
+    under `sum_solved_components`), settles a size-1 `default` residual during `settle_window` via
+    `settle_open [ default_basis; bcast_if_1 ]` (both `1_default` and `1_(bcast_if_1)` fold to
+    `1_default`, preserving `2*Concat[i] = 2` with `4_default ⊑ i` without deferring ordinary-pass
+    residuals), holds a zero-residual named
+    claim while Stage-1 emptiability
+    aliases can still register or while `v` may be empty (unstated discardable segments still guess
+    `0_default` and fail at closure), and settles an emptiable zero residual at the Stage 2+
+    fixpoint (`settling`) by adopting a compatible `Dim 0` GLB basis or falling back to `0_default`
+    (catching conflicting `0_hsv` GLBs). Closing readers (`eliminate_dim_entry`,
+    `close_dim_terminal`, `pending_minimum_size`) still exclude `is_zero_padded_var` self-bounds
+    via `non_self_glb` so closure cannot stall. Extent-only policy readers (`marked` over
+    `dims_mentioning`, `resolve_at_use_dim` propagation, `Dim_constr` for `At_least_dim`,
+    `collect_dim_factors` for `Total_elems`, and `subst_row_constraint_impl`'s `Strided_var`
+    counter substitution) recognize a zero-padded single-variable `Concat` via
+    `zero_padded_var_of_concat` / `flatten_concat`.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
     `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure

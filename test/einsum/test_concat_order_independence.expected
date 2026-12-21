@@ -75,3 +75,9 @@ marked may_be_empty: c emptiable, c = [a; 0], a = 0 is accepted: true
 marked closure_guesses_empty: c discardable, c = [a; 0] closes both to 0_default: true
 marked is_concat_component: c component, c = [a; 0] refuses unconstrained guess of a: true
 resolve_at_use_dim: c marked, c = [a; 0], 4 <= a closes both to 4_default: true
+zero-residual GLB basis check: [4_rgb; u] = 4_rgb with 0_hsv <= u refuses in both orders: true
+open Concat = 1_bcast / 0_bcast refuses in both orders (cannot survive sum_solved_components): true
+2*Concat[x] = 2_default and 2*[x; 0] = 2_default with 4_default <= x settle to x = 1_bcast in all orders and replay: true
+late At_least_dim after v = [a; z] and z = 0 attaches to a and closes both to 5_default: true
+Total_elems 4 over closed row [[a; z]] with z = 0 factors a = 4_default: true
+Stage-1 named zero residual: [v] = 0_rgb, v = w (only w emptiable), w = 0_rgb accepts in all orders: true

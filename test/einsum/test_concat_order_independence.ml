@@ -1301,4 +1301,114 @@ let () =
              [ eq (Var c) (Row.Concat [ Var a; dim0 ]); ineq (tagged 4 Row.default_basis) (Var a) ]
          with
          | Ok ([], env) -> var_is env a 4 Row.default_basis && var_is env c 4 Row.default_basis
-         | _ -> false))
+         | _ -> false);
+
+      (* Local review pins: zero-residual GLB basis check, broadcast-top concat rejection, late
+         At_least_dim transfer, Total_elems factorization, and Stage-1 named-zero deferral. *)
+      p_all ~min:2
+        "zero-residual GLB basis check: [4_rgb; u] = 4_rgb with 0_hsv <= u refuses in both orders"
+        [ false; true ] ~f:(fun glb_first ->
+          let u = Row.get_var () in
+          let init = env_with ~emptiable:[ u ] () in
+          let c_eq = eq (Row.Concat [ tagged 4 "rgb"; Var u ]) (tagged 4 "rgb")
+          and c_glb = ineq (tagged 0 "hsv") (Var u) in
+          let cs = if glb_first then [ c_glb; c_eq ] else [ c_eq; c_glb ] in
+          match solve_batches ~init [ (Row.Stage4, cs) ] with Error _ -> true | Ok _ -> false);
+      p_all ~min:4
+        "open Concat = 1_bcast / 0_bcast refuses in both orders (cannot survive \
+         sum_solved_components)"
+        (List.cartesian_product
+           [ (fun x -> Row.Concat [ Var x ]); (fun x -> Row.Concat [ Var x; dim0 ]) ]
+           [ (bcast1, false); (bcast0, true) ])
+        ~f:(fun (mk, (target, emp)) ->
+          let x1 = Row.get_var () and x2 = Row.get_var () in
+          let init1 = if emp then env_with ~emptiable:[ x1 ] () else Row.empty_env in
+          let init2 = if emp then env_with ~emptiable:[ x2 ] () else Row.empty_env in
+          let r1 = solve_batches ~init:init1 [ (Row.Stage4, [ eq (mk x1) target ]) ]
+          and r2 =
+            solve_batches ~init:init2 [ (Row.Stage4, [ eq (Var x2) target; eq (mk x2) target ]) ]
+          in
+          match (r1, r2) with Error _, Error _ -> true | _ -> false);
+      p_all ~min:6
+        "2*Concat[x] = 2_default and 2*[x; 0] = 2_default with 4_default <= x settle to x = \
+         1_bcast in all orders and replay"
+        (List.cartesian_product
+           [ (fun x -> Row.Concat [ Var x ]); (fun x -> Row.Concat [ Var x; dim0 ]) ]
+           [ 0; 1; 2 ])
+        ~f:(fun (mk, k) ->
+          let stride2 over = Row.Affine { stride = 2; over; conv = None; stride_offset = 0 } in
+          let x = Row.get_var () in
+          let cs =
+            [
+              eq (stride2 (mk x)) (tagged 2 Row.default_basis);
+              ineq (tagged 4 Row.default_basis) (Var x);
+            ]
+          in
+          let res = List.nth_exn (all_orders_and_batched ~init:Row.empty_env cs) k in
+          let x_r = Row.get_var () in
+          let replay =
+            solve_batches ~init:Row.empty_env
+              [
+                ( Row.Stage1,
+                  [
+                    eq (Var x_r) bcast1;
+                    eq (stride2 (mk x_r)) (tagged 2 Row.default_basis);
+                    ineq (tagged 4 Row.default_basis) (Var x_r);
+                  ] );
+                (Row.Stage4, []);
+              ]
+          in
+          match (res, replay) with
+          | Ok ([], env1), Ok ([], env2) ->
+              var_is env1 x 1 Row.bcast_if_1 && var_is env2 x_r 1 Row.bcast_if_1
+          | _ -> false);
+      p "late At_least_dim after v = [a; z] and z = 0 attaches to a and closes both to 5_default"
+        (let v = Row.get_var () and a = Row.get_var () and z = Row.get_var () in
+         let init = env_with ~emptiable:[ z ] () in
+         let c_min =
+           Row.Dim_constr { d = Var v; constr = At_least_dim { d_min = 5; sites = [] }; origin }
+         in
+         match
+           solve_batches ~init
+             ([
+                (Row.Stage1, [ eq (Var v) (Row.Concat [ Var a; Var z ]) ]);
+                (Row.Stage1, [ eq (Var z) dim0 ]);
+                (Row.Stage1, [ c_min ]);
+                (Row.Stage4, [ close [ a ] ]);
+              ]
+             @ List.map closing ~f:(fun s -> (s, [])))
+         with
+         | Ok ([], env) -> var_is env a 5 Row.default_basis && var_is env v 5 Row.default_basis
+         | _ -> false);
+      p "Total_elems 4 over closed row [[a; z]] with z = 0 factors a = 4_default"
+        (let a = Row.get_var () and z = Row.get_var () in
+         let init = env_with ~emptiable:[ z ] () in
+         let r : Row.t =
+           {
+             beg_dims = [];
+             dims = [ Row.Concat [ Var a; Var z ] ];
+             bcast = Broadcastable;
+             prov = Row.provenance ~sh_id:2948 ~kind:`Output;
+           }
+         in
+         let tot : Row.constraint_ =
+           Row.Rows_constr
+             {
+               r = One_row r;
+               constr = Total_elems { numerator = Num_elems 4; divided_by = []; keep_axis = false };
+               origin;
+             }
+         in
+         match solve_batches ~init [ (Row.Stage1, [ eq (Var z) dim0; tot ]); (Row.Stage4, []) ] with
+         | Ok ([], env) -> var_is env a 4 Row.default_basis
+         | _ -> false);
+      p_all ~min:7
+        "Stage-1 named zero residual: [v] = 0_rgb, v = w (only w emptiable), w = 0_rgb accepts in \
+         all orders"
+        (List.init 7 ~f:Fn.id) ~f:(fun k ->
+          let v = Row.get_var () and w = Row.get_var () in
+          let init = env_with ~emptiable:[ w ] () in
+          let cs = [ eq (Row.Concat [ Var v ]) rgb0; eq (Var v) (Var w); eq (Var w) rgb0 ] in
+          match List.nth_exn (all_orders_and_batched ~init cs) k with
+          | Ok ([], env) -> var_is env v 0 "rgb" && var_is env w 0 "rgb"
+          | _ -> false))
