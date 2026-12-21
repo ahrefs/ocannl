@@ -2820,6 +2820,99 @@ let capture_ties_for_proxy ~spec ~dim_var_env ~row_var_env (dim_refs : delayed_v
           | `Dim _ | `Not_set_yet -> [])
       | None, None -> [])
 
+(** Contracted axes of a parsed einsum spec: labels (including convolution constituents and
+    concatenation elements) and row variables of the RHS slots absent from the result, in
+    first-occurrence order with each slot walked in the [to_dims] kind order (batch, output, input;
+    leading axes, then the row variable, then trailing axes) — the order in which
+    [derive_projections] first encounters them. Fixed-index axes are never product axes.
+
+    Returns [Error msg] when a concatenation axis is partially reduced over. *)
+let contracted_axes_of_spec ~dim_var_env ~row_var_env ~(ls_lhs : parsed_axis_labels)
+    ~(ls_rhs_list : parsed_axis_labels list) :
+    ([ `Dim of Row.dim | `Rvar of Row.row_var ] list, string) Result.t =
+  let items_of_slot (ls : parsed_axis_labels) =
+    let axis_items = function
+      | Label l -> [ `Lbl l ]
+      | Fixed_index _ -> []
+      | Affine_spec { over_label; conv; _ } ->
+          `Lbl over_label
+          :: (match conv with Some { kernel_label; _ } -> [ `Lbl kernel_label ] | None -> [])
+      | Concat_spec cs -> [ `Cnc cs ]
+    in
+    let row_items beg_specs bcast specs =
+      List.concat_map beg_specs ~f:axis_items
+      @ (match bcast with Some name -> [ `Rv name ] | None -> [])
+      @ List.concat_map specs ~f:axis_items
+    in
+    row_items ls.given_beg_batch ls.bcast_batch ls.given_batch
+    @ row_items ls.given_beg_output ls.bcast_output ls.given_output
+    @ row_items ls.given_beg_input ls.bcast_input ls.given_input
+  in
+  let lhs_items = items_of_slot ls_lhs in
+  let lhs_labels =
+    Set.of_list
+      (module String)
+      (List.concat_map lhs_items ~f:(function
+        | `Lbl l -> [ l ]
+        | `Cnc cs -> concat_labels cs
+        | `Rv _ -> []))
+  in
+  let lhs_rvars =
+    Set.of_list
+      (module String)
+      (List.filter_map lhs_items ~f:(function `Rv name -> Some name | _ -> None))
+  in
+  let lookup_var name =
+    Row.Var (Hashtbl.find_or_add dim_var_env name ~default:(fun () -> Row.get_var ~name ()))
+  in
+  let seen_labels = ref (Set.empty (module String)) in
+  let seen_rvars = ref (Set.empty (module String)) in
+  With_return.with_return (fun { return } ->
+      let contracted =
+        List.concat_map ls_rhs_list ~f:(fun ls ->
+            List.concat_map (items_of_slot ls) ~f:(function
+              | `Lbl l ->
+                  if Set.mem lhs_labels l || Set.mem !seen_labels l then []
+                  else (
+                    seen_labels := Set.add !seen_labels l;
+                    [ `Dim (lookup_var l) ])
+              | `Cnc cs ->
+                  (* A sized component ([3^o]) is named by no other slot, so it counts as unknown:
+                     [3^o => o] is an extraction, which has no product-space shape here, like [p^o
+                     => o]. *)
+                  let is_known = function
+                    | Concat_label l -> Set.mem lhs_labels l || Set.mem !seen_labels l
+                    | Concat_size _ -> false
+                  in
+                  if List.for_all cs ~f:is_known then []
+                  else if List.exists cs ~f:is_known then
+                    return
+                      (Error
+                         ("a concatenation axis is partially reduced over: "
+                         ^ String.concat ~sep:"^" (List.map cs ~f:concat_component_text)))
+                  else (
+                    seen_labels :=
+                      List.fold cs ~init:!seen_labels ~f:(fun acc -> function
+                        | Concat_label l -> Set.add acc l
+                        | Concat_size _ -> acc);
+                    [
+                      `Dim
+                        (Row.Concat
+                           (List.map cs ~f:(function
+                             | Concat_label l -> lookup_var l
+                             | Concat_size n -> Row.get_default_dim ~d:n ())));
+                    ])
+              | `Rv name ->
+                  if Set.mem lhs_rvars name || Set.mem !seen_rvars name then []
+                  else (
+                    seen_rvars := Set.add !seen_rvars name;
+                    let v =
+                      Hashtbl.find_or_add row_var_env name ~default:(fun () -> Row.get_row_var ())
+                    in
+                    [ `Rvar v ])))
+      in
+      Ok contracted)
+
 (** The product-space proxy shape of an einsum-family operation (gh-512): the result's axes followed
     by the reduced-over (contracted) axes, matching the product-space order of [derive_projections]
     — result rows in [to_dims] order, then contracted axes by first occurrence over the RHS slots
@@ -2899,88 +2992,10 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
     einsum_slot_spec_to_dims_bio ~fixed_index:`Unit_dim ~spec_text:spec ~sh_id:cur_sh.id
       ~row_var_env ~dim_var_env ls_lhs
   in
-  (* Contracted axes, from the parsed spec: labels (including convolution constituents and
-     concatenation elements) and row variables of the RHS slots absent from the result, in
-     first-occurrence order with each slot walked in the to_dims kind order (batch, output, input;
-     leading axes, then the row variable, then trailing axes) — the order in which
-     [derive_projections] first encounters them. Fixed-index axes are never product axes. *)
-  let items_of_slot (ls : parsed_axis_labels) =
-    let axis_items = function
-      | Label l -> [ `Lbl l ]
-      | Fixed_index _ -> []
-      | Affine_spec { over_label; conv; _ } ->
-          `Lbl over_label
-          :: (match conv with Some { kernel_label; _ } -> [ `Lbl kernel_label ] | None -> [])
-      | Concat_spec cs -> [ `Cnc cs ]
-    in
-    let row_items beg_specs bcast specs =
-      List.concat_map beg_specs ~f:axis_items
-      @ (match bcast with Some name -> [ `Rv name ] | None -> [])
-      @ List.concat_map specs ~f:axis_items
-    in
-    row_items ls.given_beg_batch ls.bcast_batch ls.given_batch
-    @ row_items ls.given_beg_output ls.bcast_output ls.given_output
-    @ row_items ls.given_beg_input ls.bcast_input ls.given_input
-  in
-  let lhs_items = items_of_slot ls_lhs in
-  let lhs_labels =
-    Set.of_list
-      (module String)
-      (List.concat_map lhs_items ~f:(function
-        | `Lbl l -> [ l ]
-        | `Cnc cs -> concat_labels cs
-        | `Rv _ -> []))
-  in
-  let lhs_rvars =
-    Set.of_list
-      (module String)
-      (List.filter_map lhs_items ~f:(function `Rv name -> Some name | _ -> None))
-  in
-  let lookup_var name =
-    Row.Var (Hashtbl.find_or_add dim_var_env name ~default:(fun () -> Row.get_var ~name ()))
-  in
-  let seen_labels = ref (Set.empty (module String)) in
-  let seen_rvars = ref (Set.empty (module String)) in
   let contracted =
-    List.concat_map ls_rhs_list ~f:(fun ls ->
-        List.concat_map (items_of_slot ls) ~f:(function
-          | `Lbl l ->
-              if Set.mem lhs_labels l || Set.mem !seen_labels l then []
-              else (
-                seen_labels := Set.add !seen_labels l;
-                [ `Dim (lookup_var l) ])
-          | `Cnc cs ->
-              (* A sized component ([3^o]) is named by no other slot, so it counts as unknown: [3^o
-                 => o] is an extraction, which has no product-space shape here, like [p^o => o]. *)
-              let is_known = function
-                | Concat_label l -> Set.mem lhs_labels l || Set.mem !seen_labels l
-                | Concat_size _ -> false
-              in
-              if List.for_all cs ~f:is_known then []
-              else if List.exists cs ~f:is_known then
-                cannot
-                  ("a concatenation axis is partially reduced over: "
-                  ^ String.concat ~sep:"^" (List.map cs ~f:concat_component_text))
-              else (
-                seen_labels :=
-                  List.fold cs ~init:!seen_labels ~f:(fun acc -> function
-                    | Concat_label l -> Set.add acc l
-                    | Concat_size _ -> acc);
-                [
-                  `Dim
-                    (Row.Concat
-                       (List.map cs ~f:(function
-                         | Concat_label l -> lookup_var l
-                         | Concat_size n -> Row.get_default_dim ~d:n ())));
-                ])
-          | `Rv name ->
-              if Set.mem lhs_rvars name || Set.mem !seen_rvars name then []
-              else (
-                seen_rvars := Set.add !seen_rvars name;
-                let v =
-                  Hashtbl.find_or_add row_var_env name ~default:(fun () -> Row.get_row_var ())
-                in
-                [ `Rvar v ])))
+    match contracted_axes_of_spec ~dim_var_env ~row_var_env ~ls_lhs ~ls_rhs_list with
+    | Ok contracted -> contracted
+    | Error msg -> cannot msg
   in
   let contracted_dims_around idx =
     let dim_of = function `Dim d -> Some d | `Rvar _ -> None in
@@ -3669,6 +3684,182 @@ let solve_with_sizing ~zero_perms:{ discardable_vars; emptiable_vars; non_zero_v
   in
   Row.solve_inequalities ~stage:Stage1 (open_sizing @ unsolved) env
 
+let dims_of_shape (sh : t) : Row.dim list =
+  sh.batch.beg_dims @ sh.batch.dims @ sh.output.beg_dims @ sh.output.dims @ sh.input.beg_dims
+  @ sh.input.dims
+
+type product_inventory = {
+  iterators : (Row.proj_id * int * Idx.symbol) list;
+  concat_groups : Idx.symbol list list;
+  extent_syms : (Idx.symbol option * Idx.static_symbol) list;
+}
+[@@deriving sexp_of]
+
+(** Collects the product-space iterators, concatenation symbol groups, and symbolic extent
+    associations for a step's shapes (result first, then operands) from a solved projection
+    environment.
+
+    Iterator order is preserved across three passes:
+    - Top-level shape dimensions deduplicated by [proj_id], then by iterator symbol (the ordering
+      affects performance of naive backends).
+    - Solver-recorded compound-projection constituents (notably unary convolution kernels and concat
+      components) whose iterator symbols are not yet present.
+    - Any remaining symbols named in [Idx.Concat] groups, resolved via [symbol_to_proj]. *)
+let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : product_inventory =
+  let all_dims : Row.dim list = List.concat_map ~f:dims_of_shape shapes in
+  (* Pass 1: shape-derived product projections. Note: the ordering affects performance of naive
+     backends. *)
+  let all_product_projs : (Row.proj_id * int * Idx.symbol) list =
+    Utils.unique_keep_first ~equal:(fun (p, _, _) (q, _, _) -> Row.equal_proj_id p q)
+    @@ List.filter_map all_dims ~f:(Row.get_product_proj proj_env)
+  in
+  (* Deduplicate by iterator symbol. When Conv_input with d=1 over dimension is used, multiple
+     proj_ids can share the same iterator (e.g., input height and kernel height). We keep the first
+     occurrence for each unique iterator symbol. *)
+  let shape_iterators =
+    Utils.unique_keep_first
+      ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
+      all_product_projs
+  in
+  (* gh-490 symbolic extents: associate each symbolic axis's product iterator with the axis's static
+     symbol. The product-space entry is the maximum extent; lowering guards loop bodies with
+     [iterator < value] when the symbol is bound. A maximum-one axis has no iterator, but retain its
+     symbol under [None] so a consumer such as [Set_vec_unop] can reject the dynamic extent rather
+     than silently treating it as the maximum (gh-ocannl-817). Distinct symbols sharing an iterator
+     cannot arise (a [Sym] unifies only with itself), but check defensively. *)
+  let extent_syms : (Idx.symbol option * Idx.static_symbol) list =
+    let all =
+      List.filter_map all_dims ~f:(fun dim ->
+          match dim with
+          | Row.Sym { sym; _ } ->
+              let iter = Option.map (Row.get_product_proj proj_env dim) ~f:(fun (_, _, s) -> s) in
+              Some (iter, sym)
+          | _ -> None)
+      |> List.dedup_and_sort ~compare:[%compare: Idx.symbol option * Idx.static_symbol]
+    in
+    List.iter all ~f:(fun (it, sym) ->
+        List.iter all ~f:(fun (it2, sym2) ->
+            match (it, it2) with
+            | Some it, Some it2
+              when Idx.equal_symbol it it2 && not (Idx.equal_static_symbol sym sym2) ->
+                raise
+                @@ Row.Shape_error
+                     ( "derive_projections: distinct symbolic extents share a product iterator",
+                       [ Shape_mismatch shapes ] )
+            | Some _, Some _ | Some _, None | None, Some _ | None, None -> ()));
+    all
+  in
+  (* Pass 2: most product projections occur as top-level dimensions of the result or operands.
+     Constituents that occur only inside a compound projection do not: notably a unary convolution's
+     kernel, and concat components. Include those solver-recorded iterators after the shape-derived
+     axes. *)
+  let all_product_dim_entries =
+    Row.product_dim_iterators proj_env
+    |> Utils.unique_keep_first ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
+  in
+  let with_solver_iterators =
+    let seen = Set.of_list (module Idx.Symbol) (List.map shape_iterators ~f:(fun (_, _, s) -> s)) in
+    shape_iterators @ List.filter all_product_dim_entries ~f:(fun (_, _, s) -> not (Set.mem seen s))
+  in
+  let symbol_to_proj =
+    Map.of_alist_exn
+      (module Idx.Symbol)
+      (List.map all_product_dim_entries ~f:(fun (p, d, s) -> (s, (p, d))))
+  in
+  (* Collect Concat groups from product dimensions and Concat dimensions. Concat can appear either
+     as Row.Concat dim or as a regular Dim whose proj_id maps to Idx.Concat. *)
+  let product_indices : Idx.axis_index list =
+    List.filter_map all_dims ~f:(fun dim ->
+        match dim with
+        | Row.Concat _ -> Some (Row.get_dim_index proj_env dim)
+        | Dim { proj_id = Some _; _ } -> (
+            match Row.get_product_proj proj_env dim with
+            | Some _ -> Some (Row.get_dim_index proj_env dim)
+            | None -> (
+                (* Also check if dim's projection maps to Idx.Concat *)
+                try
+                  match Row.get_dim_index proj_env dim with
+                  | Idx.Concat _ as idx -> Some idx
+                  | _ -> None
+                with _ -> None))
+        | _ -> (
+            match Row.get_product_proj proj_env dim with
+            | Some _ -> Some (Row.get_dim_index proj_env dim)
+            | None -> None))
+  in
+  let concat_groups : Idx.symbol list list =
+    List.filter_map product_indices ~f:(function Idx.Concat syms -> Some syms | _ -> None)
+  in
+  (* Pass 3: include any concat-group symbols still absent from [with_solver_iterators]. Because
+     [with_solver_iterators] already contains every symbol of [all_product_dim_entries] — the sole
+     source of [symbol_to_proj] — [missing_entries] is currently empty; kept verbatim as a distinct
+     step. *)
+  let iterators =
+    let seen =
+      Set.of_list (module Idx.Symbol) (List.map with_solver_iterators ~f:(fun (_, _, s) -> s))
+    in
+    let missing_symbols =
+      concat_groups |> List.concat
+      |> Utils.unique_keep_first ~equal:Idx.equal_symbol
+      |> List.filter ~f:(fun s -> not (Set.mem seen s))
+    in
+    let missing_entries =
+      List.filter_map missing_symbols ~f:(fun s ->
+          Map.find symbol_to_proj s |> Option.map ~f:(fun (p, d) -> (p, d, s)))
+    in
+    with_solver_iterators @ missing_entries
+  in
+  { iterators; concat_groups; extent_syms }
+
+(** Groups product iterators into connected components by concatenation co-occurrence, preserving
+    each component's first-occurrence order in [iterators].
+
+    Symbols within the same [Concat] group are unioned into one product component so lowering
+    iterates them as sequential sibling loops (via [unflat_lines]) rather than nested loops.
+    First-occurrence order governs the component array only; within a component, entries are
+    prepended as [iterators] is scanned. *)
+let%debug4_sexp concat_components ~(concat_groups : Idx.symbol list list)
+    ~(iterators : (Row.proj_id * int * Idx.symbol) list) : Idx.component array =
+  let symbol_classes : (Idx.symbol, Idx.symbol) Hashtbl.t = Hashtbl.create (module Idx.Symbol) in
+  let find_repr sym =
+    let rec loop s =
+      match Hashtbl.find symbol_classes s with
+      | None -> s
+      | Some parent when Idx.equal_symbol parent s -> s
+      | Some parent ->
+          let repr = loop parent in
+          Hashtbl.set symbol_classes ~key:s ~data:repr;
+          repr
+    in
+    loop sym
+  in
+  let union sym1 sym2 =
+    let r1 = find_repr sym1 and r2 = find_repr sym2 in
+    if not (Idx.equal_symbol r1 r2) then Hashtbl.set symbol_classes ~key:r1 ~data:r2
+  in
+  (* Union all symbols within each Concat group to make them iterate sequentially *)
+  List.iter concat_groups ~f:(fun syms ->
+      match syms with [] -> () | first :: rest -> List.iter rest ~f:(fun s -> union first s));
+  (* Group iterator entries by their representative symbol *)
+  let components : (Idx.symbol, (Row.proj_id * int * Idx.symbol) list) Hashtbl.t =
+    Hashtbl.create (module Idx.Symbol)
+  in
+  List.iter iterators ~f:(fun ((_, _, sym) as entry) ->
+      let repr = find_repr sym in
+      Hashtbl.update components repr ~f:(function None -> [ entry ] | Some l -> entry :: l));
+  (* Convert to arrays, preserving order by first occurrence *)
+  let seen_reprs = Hash_set.create (module Idx.Symbol) in
+  let ordered_components =
+    List.filter_map iterators ~f:(fun (_, _, sym) ->
+        let repr = find_repr sym in
+        if Hash_set.mem seen_reprs repr then None
+        else (
+          Hash_set.add seen_reprs repr;
+          Hashtbl.find components repr))
+  in
+  Array.of_list_map ordered_components ~f:(fun entries ->
+      List.map entries ~f:(fun (_, d, s) -> (d, s)))
+
 (** Computes the indexing into subtensors given the shape information of a tensor.
     [derive_projections] should only be invoked when the shapes are fully inferred already! Sets
     [unsafe_projections] as a side effect. Raises if projections were already computed. *)
@@ -3728,172 +3919,15 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
     match update_step.neutral_elem with Some v -> not (Float.is_finite v) | None -> false
   in
   let proj_env : Row.proj_env = Row.solve_proj_equations ~clamp_padded ~resolved_padding proj_eqs in
-  let dims_of (sh : t) =
-    sh.batch.beg_dims @ sh.batch.dims @ sh.output.beg_dims @ sh.output.dims @ sh.input.beg_dims
-    @ sh.input.dims
-  in
   let lhs = update_step.shape in
   let lhs_dims = to_dims_impl lhs in
   let rhs_dims = Array.of_list_map ~f:to_dims_impl rhs in
-  let all_dims : Row.dim list = List.concat_map ~f:dims_of @@ (lhs :: rhs) in
-  (* Note: the ordering will affect performance of naive backends. *)
-  let all_product_projs : (Row.proj_id * int * Idx.symbol) list =
-    Utils.unique_keep_first ~equal:(fun (p, _, _) (q, _, _) -> Row.equal_proj_id p q)
-    @@ List.filter_map all_dims ~f:(Row.get_product_proj proj_env)
+  let ({ iterators; concat_groups; extent_syms } : product_inventory) =
+    product_inventory proj_env (lhs :: rhs)
   in
-  (* Deduplicate by iterator symbol. When Conv_input with d=1 over dimension is used, multiple
-     proj_ids can share the same iterator (e.g., input height and kernel height). We keep the first
-     occurrence for each unique iterator symbol. *)
-  let unique_by_iterator =
-    Utils.unique_keep_first
-      ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
-      all_product_projs
-  in
-  (* gh-490 symbolic extents: associate each symbolic axis's product iterator with the axis's static
-     symbol. The product-space entry is the maximum extent; lowering guards loop bodies with
-     [iterator < value] when the symbol is bound. A maximum-one axis has no iterator, but retain its
-     symbol under [None] so a consumer such as [Set_vec_unop] can reject the dynamic extent rather
-     than silently treating it as the maximum (gh-ocannl-817). Distinct symbols sharing an iterator
-     cannot arise (a [Sym] unifies only with itself), but check defensively. *)
-  let extent_syms : (Idx.symbol option * Idx.static_symbol) list =
-    let all =
-      List.filter_map all_dims ~f:(fun dim ->
-          match dim with
-          | Row.Sym { sym; _ } ->
-              let iter = Option.map (Row.get_product_proj proj_env dim) ~f:(fun (_, _, s) -> s) in
-              Some (iter, sym)
-          | _ -> None)
-      |> List.dedup_and_sort ~compare:[%compare: Idx.symbol option * Idx.static_symbol]
-    in
-    List.iter all ~f:(fun (it, sym) ->
-        List.iter all ~f:(fun (it2, sym2) ->
-            match (it, it2) with
-            | Some it, Some it2
-              when Idx.equal_symbol it it2 && not (Idx.equal_static_symbol sym sym2) ->
-                raise
-                @@ Row.Shape_error
-                     ( "derive_projections: distinct symbolic extents share a product iterator",
-                       [ Shape_mismatch (lhs :: rhs) ] )
-            | Some _, Some _ | Some _, None | None, Some _ | None, None -> ()));
-    all
-  in
-  (* Most product projections occur as top-level dimensions of the result or operands. Constituents
-     that occur only inside a compound projection do not: notably a unary convolution's kernel, and
-     concat components. Include those solver-recorded iterators after the shape-derived axes. *)
-  let all_product_dim_entries =
-    Row.product_dim_iterators proj_env
-    |> Utils.unique_keep_first ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
-  in
-  let unique_by_iterator =
-    let seen =
-      Set.of_list (module Idx.Symbol) (List.map unique_by_iterator ~f:(fun (_, _, s) -> s))
-    in
-    unique_by_iterator
-    @ List.filter all_product_dim_entries ~f:(fun (_, _, s) -> not (Set.mem seen s))
-  in
-  let symbol_to_proj =
-    Map.of_alist_exn
-      (module Idx.Symbol)
-      (List.map all_product_dim_entries ~f:(fun (p, d, s) -> (s, (p, d))))
-  in
-  (* Build connected components from Concat indices. Symbols that appear together in a Concat must
-     be iterated together. We use union-find to group symbols into connected components. Include
-     both product dimensions and Concat dimensions. Note: Concat can appear either as Row.Concat dim
-     or as a regular Dim whose proj_id maps to Idx.Concat. *)
-  let product_indices : Idx.axis_index list =
-    List.filter_map all_dims ~f:(fun dim ->
-        match dim with
-        | Row.Concat _ -> Some (Row.get_dim_index proj_env dim)
-        | Dim { proj_id = Some _; _ } -> (
-            match Row.get_product_proj proj_env dim with
-            | Some _ -> Some (Row.get_dim_index proj_env dim)
-            | None -> (
-                (* Also check if dim's projection maps to Idx.Concat *)
-                try
-                  match Row.get_dim_index proj_env dim with
-                  | Idx.Concat _ as idx -> Some idx
-                  | _ -> None
-                with _ -> None))
-        | _ -> (
-            match Row.get_product_proj proj_env dim with
-            | Some _ -> Some (Row.get_dim_index proj_env dim)
-            | None -> None))
-  in
-  let concat_groups : Idx.symbol list list =
-    List.filter_map product_indices ~f:(function Idx.Concat syms -> Some syms | _ -> None)
-  in
-  let unique_by_iterator =
-    let seen =
-      Set.of_list (module Idx.Symbol) (List.map unique_by_iterator ~f:(fun (_, _, s) -> s))
-    in
-    let missing_symbols =
-      concat_groups |> List.concat
-      |> Utils.unique_keep_first ~equal:Idx.equal_symbol
-      |> List.filter ~f:(fun s -> not (Set.mem seen s))
-    in
-    let missing_entries =
-      List.filter_map missing_symbols ~f:(fun s ->
-          Map.find symbol_to_proj s |> Option.map ~f:(fun (p, d) -> (p, d, s)))
-    in
-    unique_by_iterator @ missing_entries
-  in
-  (* Union-find to group symbols that appear in the same Concat. Symbols within the same Concat must
-     be in the same iteration group so that they are iterated SEQUENTIALLY (via unflat_lines), not
-     NESTED. For (a, b) ++^ "a; b => a^b", i2 and i3 should be in the same group: - First iterate i2
-     (RHS[0] active) - Then iterate i3 (RHS[1] active) This is achieved by making them part of the
-     same product component. *)
-  let symbol_classes : (Idx.symbol, Idx.symbol) Hashtbl.t = Hashtbl.create (module Idx.Symbol) in
-  let find_repr sym =
-    let rec loop s =
-      match Hashtbl.find symbol_classes s with
-      | None -> s
-      | Some parent when Idx.equal_symbol parent s -> s
-      | Some parent ->
-          let repr = loop parent in
-          Hashtbl.set symbol_classes ~key:s ~data:repr;
-          repr
-    in
-    loop sym
-  in
-  let union sym1 sym2 =
-    let r1 = find_repr sym1 and r2 = find_repr sym2 in
-    if not (Idx.equal_symbol r1 r2) then Hashtbl.set symbol_classes ~key:r1 ~data:r2
-  in
-  (* Union all symbols within each Concat group to make them iterate sequentially *)
-  List.iter concat_groups ~f:(fun syms ->
-      match syms with [] -> () | first :: rest -> List.iter rest ~f:(fun s -> union first s));
-  (* Group unique_by_iterator entries by their representative symbol *)
-  let components : (Idx.symbol, (Row.proj_id * int * Idx.symbol) list) Hashtbl.t =
-    Hashtbl.create (module Idx.Symbol)
-  in
-  List.iter unique_by_iterator ~f:(fun ((_, _, sym) as entry) ->
-      let repr = find_repr sym in
-      Hashtbl.update components repr ~f:(function None -> [ entry ] | Some l -> entry :: l));
-  (* Convert to arrays, preserving order by first occurrence *)
-  let seen_reprs = Hash_set.create (module Idx.Symbol) in
-  let ordered_components =
-    List.filter_map unique_by_iterator ~f:(fun (_, _, sym) ->
-        let repr = find_repr sym in
-        if Hash_set.mem seen_reprs repr then None
-        else (
-          Hash_set.add seen_reprs repr;
-          Hashtbl.find components repr))
-  in
-  let product_components : Idx.component array =
-    Array.of_list_map ordered_components ~f:(fun entries ->
-        List.map entries ~f:(fun (_, d, s) -> (d, s)))
-  in
+  let product_components : Idx.component array = concat_components ~concat_groups ~iterators in
   let indices_of_sh (sh : t) =
-    Array.of_list_map ~f:(Row.get_dim_index proj_env)
-    @@ List.concat
-         [
-           sh.batch.beg_dims;
-           sh.batch.dims;
-           sh.output.beg_dims;
-           sh.output.dims;
-           sh.input.beg_dims;
-           sh.input.dims;
-         ]
+    Array.of_list_map ~f:(Row.get_dim_index proj_env) (dims_of_shape sh)
   in
   (* Extract padding from proj_env and set the padding fields on shapes *)
   let update_padding old_padding new_padding =
