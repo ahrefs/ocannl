@@ -189,6 +189,10 @@ shared_through fixture_dune
 # prerequisites above that line so a future refactor cannot reopen the gap.
 leg_9_25() {
 repeat_src=${SRC%/*}/repeat-steps.sh
+[ -r "$repeat_src" ] || {
+  harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot inspect leg 9-25 repeat structure"
+  return
+}
 completed_line=$(grep -n '^  completed=0$' "$repeat_src" | cut -d: -f1)
 signal_trap_line=$(grep -n "^  trap 'repeat_signal TERM' TERM$" "$repeat_src" | cut -d: -f1)
 exit_trap_line=$(grep -n '^  trap repeat_exit EXIT$' "$repeat_src" | cut -d: -f1)
@@ -2600,6 +2604,10 @@ if [ -n "$why" ]; then
   skip "$reap_nc_resolve_label" "$why"
   return
 fi
+[ -r "${SRC%/*}/repeat-steps.sh" ] || {
+  harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot cut leg 85 mutants"
+  return
+}
 reap_held=
 export REPEAT_TEST_ACTION_PID=$TMP/reap-action.pid
 argv_mode=action reap_case reap-repeat-hung 142 -- argv_probe reap-repeat-hung repeat --test-cap 2 2 build @cheap ||
@@ -3032,12 +3040,14 @@ ML
   # The counts are what an iteration re-executing the test means: with the replay cut out of the
   # step, the iterations' dune --force re-runs the alias action alone, and the test stanza's run
   # and the target rule stay at their build-phase run.
-  direct_mutant=$TMP/no-direct-replay.sh
-  awk '
+  [ -r "${SRC%/*}/repeat-steps.sh" ] || {
+    harness_abandon "repeat-steps.sh is not staged beside $SRC; cannot cut leg 84 mutant"
+    return
+  }
+  direct_mutant=$(SRC=${SRC%/*}/repeat-steps.sh mutant no-direct-replay '
     /^      if \[ "\$pre" = replay \]; then$/ && !done { sub(/"\$pre" = replay/, "\"$pre\" = none"); done = 1 }
-    { print }' "${SRC%/*}/repeat-steps.sh" >"$direct_mutant"
-  if [ ! -s "$direct_mutant" ] || ! grep -q '"$pre" = none' "$direct_mutant" ||
-     ! bash -n "$direct_mutant"; then
+    { print }')
+  if [ -z "$direct_mutant" ] || ! grep -q '"$pre" = none' "$direct_mutant"; then
     report 1 "$direct_nc_label" "the mutant was not made"
   else
     cp "$direct_mutant" "$direct_root/tools/repeat-steps.sh"

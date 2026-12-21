@@ -2787,13 +2787,21 @@ if [ -z "$sk_all" ]; then report 0 "$sk_label"; else report 1 "$sk_label" "$sk_a
 # prepush's is prepush-rewrite.sh, repeat's is repeat-steps.sh, read from beside
 # SRC: the tree's, also where a subject is staged) and are put back after each
 # set.
+for eq_req in bisect-steps.sh prepush-rewrite.sh repeat-steps.sh; do
+  [ -r "${SRC%/*}/$eq_req" ] || {
+    harness_abandon "$eq_req is not staged beside $SRC; cannot cut leg 95 mutants"
+    return
+  }
+done
 eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff every copy was rewritten
-  local f n=0
-  for f in test-run.sh bisect-steps.sh prepush-rewrite.sh repeat-steps.sh; do
-    perl -0pe "$1" "${SRC%/*}/$f" >"$repeat_root/tools/$f"
-    cmp -s "${SRC%/*}/$f" "$repeat_root/tools/$f" || n=$((n + 1))
-  done
+  local f n=0 cmp_rc
   eq_made=0
+  for f in test-run.sh bisect-steps.sh prepush-rewrite.sh repeat-steps.sh; do
+    [ -r "${SRC%/*}/$f" ] && perl -0pe "$1" "${SRC%/*}/$f" >"$repeat_root/tools/$f" || return 0
+    cmp_rc=0
+    cmp -s "${SRC%/*}/$f" "$repeat_root/tools/$f" || cmp_rc=$?
+    [ "$cmp_rc" = 1 ] && n=$((n + 1))
+  done
   [ "$n" = 4 ] && bash -n "$repeat_root/tools/test-run.sh" &&
     bash -n "$repeat_root/tools/bisect-steps.sh" &&
     bash -n "$repeat_root/tools/prepush-rewrite.sh" &&
@@ -3022,6 +3030,11 @@ harness_leg_run '96: a flag refuses a value; a query refuses an option-shaped ru
 # own work: which members reach dune (both ways), what --list prints, and every
 # case that runs nothing.
 leg_98() {
+pp_src=${SRC%/*}/prepush-rewrite.sh
+[ -r "$pp_src" ] || {
+  harness_abandon "prepush-rewrite.sh is not staged beside $SRC; cannot cut leg 98 mutants"
+  return
+}
 pp_label="prepush: affected's list without slow-/train- reaches dune as run's; --list prints it"
 pp_refuse_label="prepush: usage errors, a cross-cutting or incomplete verdict and an unknown line run nothing"
 pp_verdict_label="prepush: the verdict is affected's trailer, not its prose; without one nothing runs"
@@ -3121,9 +3134,8 @@ pp_range_check
 if [ -z "$pp_range_detail" ]; then report 0 "prepush --since OLD..NEW: affected is asked the range itself, and --list prints its filtered list";
 else report 1 "prepush --since OLD..NEW: affected is asked the range itself, and --list prints its filtered list" "$pp_range_detail"; fi
 # Negative control: a range handed to affected as --since must lose the oracle.
-pp_src=${SRC%/*}/prepush-rewrite.sh
-perl -pe 's/^    \*\.\.\*\) pp_since=\("\$pp_base"\) /    *..*) pp_since=(--since "\$pp_base") /' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
-if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
+if ! perl -pe 's/^    \*\.\.\*\) pp_since=\("\$pp_base"\) /    *..*) pp_since=(--since "\$pp_base") /' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh" ||
+   cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
   report 1 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle" "mutant was not made"
 else
   pp_range_check

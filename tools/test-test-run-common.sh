@@ -217,7 +217,7 @@ escape_release=""
 # subject either, and the harness stops there with the reason (exit 2).
 stage_error=
 stage_sourced() { # <fixture root>; 1 with $stage_error saying why
-  local dest=$1 rel staged=0
+  local dest=$1 rel staged=0 checked=0
   stage_error=
   while IFS= read -r rel; do
     mkdir -p "$dest/$(dirname "$rel")" && cp "$HERE/../$rel" "$dest/$rel" ||
@@ -226,6 +226,13 @@ stage_sourced() { # <fixture root>; 1 with $stage_error saying why
   done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$SRC")
   [ "$staged" -ge 3 ] ||
     { stage_error="only $staged sourced file(s) found in $SRC; the scan is broken"; return 1; }
+  while IFS= read -r rel; do
+    [ -r "$dest/$rel" ] ||
+      { stage_error="staged root $dest is missing required sourced file $rel"; return 1; }
+    checked=$((checked + 1))
+  done < <(sed -n 's/^\[ -r \([A-Za-z0-9_./-]*\) \] || die .*/\1/p' "$SRC")
+  [ "$checked" -ge 3 ] ||
+    { stage_error="only $checked required sourced file guard(s) found in $SRC; the check is broken"; return 1; }
 }
 stage_shared() { # <fixture root most later legs run against>
   stage_sourced "$1" || { echo "$stage_error" >&2; exit 2; }
