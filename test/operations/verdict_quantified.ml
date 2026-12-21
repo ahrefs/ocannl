@@ -144,6 +144,18 @@ let () =
         ~to_string:Int.to_string
   (* === Shape: what a non-empty collection prints, compared against [p]'s own line. === *)
   | "shape_p" -> Verdict.p "the claim" true
+  | "shape_p_detail_true" ->
+      Verdict.p ~detail:(fun () -> failwith "detail evaluated") "the claim" true
+  | "shape_p_detail_false" ->
+      Verdict.p ~detail:(fun () -> "measured 3 vs bound 2") "the claim" false
+  | "shape_p_detail_multiline" -> Verdict.p ~detail:(fun () -> "line1\nline2\r") "the claim" false
+  | "shape_p_detail_in_leg" ->
+      in_leg ~leg:(fixture_leg true) "the leg claim" (fun label ->
+          p ~detail:(fun () -> "why") label false)
+  | "shape_pf_detail_true" ->
+      Verdict.pf ~detail:(fun () -> failwith "detail evaluated") "%s claim" "the" true
+  | "shape_pf_detail_false" ->
+      Verdict.pf ~detail:(fun () -> "missing finish") "%s uses the contract" "tools/x.sh" false
   | "shape_p_all" -> Verdict.p_all "the claim" seeds ~f:even
   | "shape_p_all2" -> Verdict.p_all2 "the claim" got want ~f:Float.equal
   | "shape_pf_all2" -> Verdict.pf_all2 "%s" "the claim" got want ~f:Float.equal
@@ -182,6 +194,10 @@ let () =
       gated_all ~when_:true ~on:"a fixture backend"
         ~unless:[ ("contended", true) ]
         "the gated claim" seeds ~f:even
+  | "gated_all2_bypassed" ->
+      gated_all2 ~when_:true ~on:"a fixture backend"
+        ~unless:[ ("contended", true) ]
+        "the gated claim" got want ~f:Float.equal
   | "shape_pf_close" -> pf_close "%s" "the claim" got want ~tol:(fun _ -> 0.)
   | "shape_pass_fail_close" -> pass_fail_close "the claim" got want ~tol:(fun _ -> 0.)
   (* gh-ocannl-1224: two of four cells differ beyond 0.25; the second-differing one, at index 3, is
@@ -267,6 +283,8 @@ let () =
       gated_alli ~when_:true ~on:"a fixture backend" "the gated claim" seeds ~f:(fun i n -> n > i)
   | "gated_exists_open" ->
       gated_exists ~when_:true ~on:"a fixture backend" "the gated claim" seeds ~f:(fun n -> n > 4)
+  | "gated_all2_open" ->
+      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" got want ~f:Float.equal
   | "gated_all_closed" ->
       gated_all ~when_:false ~on:"a fixture backend" "the gated claim" [] ~f:(fun _ ->
           failwith "predicate evaluated")
@@ -276,11 +294,27 @@ let () =
   | "gated_exists_closed" ->
       gated_exists ~when_:false ~on:"a fixture backend" "the gated claim" [] ~f:(fun _ ->
           failwith "predicate evaluated")
+  | "gated_all2_closed" ->
+      gated_all2 ~when_:false ~on:"a fixture backend" "the gated claim" [||] [| 1.0 |]
+        ~f:(fun _ _ -> failwith "predicate evaluated")
   | "gated_all_empty" -> gated_all ~when_:true ~on:"a fixture backend" "the gated claim" [] ~f:even
   | "gated_alli_empty" ->
       gated_alli ~when_:true ~on:"a fixture backend" "the gated claim" [] ~f:(fun i n -> n > i)
   | "gated_exists_empty" ->
       gated_exists ~when_:true ~on:"a fixture backend" "the gated claim" [] ~f:(fun n -> n > 4)
+  | "gated_all2_empty" ->
+      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" [||] [||] ~f:Float.equal
+  | "gated_all2_length" ->
+      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" got [| 1.0; 2.0 |]
+        ~f:Float.equal
+  | "gated_all2_length_left_empty" ->
+      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" [||] want ~f:Float.equal
+  | "gated_all2_short" ->
+      gated_all2 ~min:3 ~when_:true ~on:"a fixture backend" "the gated claim" [| 1.0 |] [| 1.0 |]
+        ~f:Float.equal
+  | "gated_all2_false" ->
+      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" got [| 1.0; 9.0; 8.0 |]
+        ~f:Float.equal
   | "leg_open" -> leg_body (fixture_leg true)
   | "leg_closed" -> leg_body (fixture_leg false)
   | "leg_sub_closed" ->
@@ -379,10 +413,16 @@ let () =
         ~f:(fun i n -> n > i)
   | "min0_gated_exists_open" ->
       gated_exists ~min:0 ~when_:true ~on:"a fixture backend" "some seed is even" seeds ~f:even
+  | "min0_gated_all2_open" ->
+      gated_all2 ~min:0 ~when_:true ~on:"a fixture backend" "the readback matches" got want
+        ~f:Float.equal
   (* Where the gate is closed the claim is not evaluated, its floor included: a floor computed from
      the gated population, [~min:(List.length xs)], is zero exactly there. *)
   | "min0_gated_all_closed" ->
       gated_all ~min:0 ~when_:false ~on:"a fixture backend" "the gated claim" [] ~f:even
+  | "min0_gated_all2_closed" ->
+      gated_all2 ~min:0 ~when_:false ~on:"a fixture backend" "the gated claim" [||] [||]
+        ~f:Float.equal
   | "refusals" ->
       List.iter [ "all"; "none"; "alli" ] ~f:(fun quantifier ->
           List.iter [ true; false ] ~f:(fun holds ->
@@ -479,6 +519,7 @@ let () =
           "min0_gated_all_open";
           "min0_gated_alli_open";
           "min0_gated_exists_open";
+          "min0_gated_all2_open";
         ] ~f:(fun mode ->
           let ((_, stdout, _) as child) = run_child mode in
           let ok =
@@ -496,10 +537,47 @@ let () =
           if not ok then Fresh_process.report ~label:mode child;
           Verdict.claimf "%s refuses a floor below 1 at the call, naming the emptiness form" mode ok);
       let closed_status, closed_stdout, closed_stderr = run_child "min0_gated_all_closed" in
+      let closed2_status, closed2_stdout, closed2_stderr = run_child "min0_gated_all2_closed" in
       Verdict.p "a closed gate skips a zero floor with the claim, printing gated's passing line"
         (Poly.equal closed_status (Unix.WEXITED 0)
         && String.equal closed_stdout "the gated claim: true\n"
-        && not (String.is_substring closed_stderr ~substring:"Invalid_argument"));
+        && (not (String.is_substring closed_stderr ~substring:"Invalid_argument"))
+        && Poly.equal closed2_status (Unix.WEXITED 0)
+        && String.equal closed2_stdout "the gated claim: true\n"
+        && not (String.is_substring closed2_stderr ~substring:"Invalid_argument"));
+      (* gh-ocannl-2973: [p ?detail] and [pf ?detail] evaluate their detail only on failure,
+         rendering through [short_fail] while keeping passing rows byte-identical to [p]. *)
+      let p_dt_status, p_dt_out, p_dt_err = run_child "shape_p_detail_true" in
+      let pf_dt_status, pf_dt_out, pf_dt_err = run_child "shape_pf_detail_true" in
+      Verdict.p
+        "passing `p ~detail` and `pf ~detail` print `p`'s row without evaluating their detail"
+        (Poly.equal p_dt_status (Unix.WEXITED 0)
+        && Poly.equal pf_dt_status (Unix.WEXITED 0)
+        && String.equal p_dt_out "the claim: true\n"
+        && String.equal pf_dt_out "the claim: true\n"
+        && (not (String.is_substring p_dt_err ~substring:"detail evaluated"))
+        && not (String.is_substring pf_dt_err ~substring:"detail evaluated"));
+      let p_df_status, p_df_out, p_df_err = run_child "shape_p_detail_false" in
+      Verdict.p "failing `p ~detail` renders `<label> (<detail>): false` on stdout and stderr"
+        (Poly.equal p_df_status (Unix.WEXITED 1)
+        && String.equal p_df_out "the claim (measured 3 vs bound 2): false\n"
+        && String.is_substring p_df_err
+             ~substring:"FAIL: the claim (measured 3 vs bound 2): false\n");
+      let pf_df_status, pf_df_out, pf_df_err = run_child "shape_pf_detail_false" in
+      Verdict.p "failing `pf ~detail` renders `<label> (<detail>): false` on stdout and stderr"
+        (Poly.equal pf_df_status (Unix.WEXITED 1)
+        && String.equal pf_df_out "tools/x.sh uses the contract (missing finish): false\n"
+        && String.is_substring pf_df_err
+             ~substring:"FAIL: tools/x.sh uses the contract (missing finish): false\n");
+      let p_ml_status, p_ml_out, _ = run_child "shape_p_detail_multiline" in
+      Verdict.p "failing `p ~detail` sanitizes control characters in its detail onto one line"
+        (Poly.equal p_ml_status (Unix.WEXITED 1)
+        && String.equal p_ml_out "the claim (line1 line2 ): false\n");
+      let leg_df_status, leg_df_out, leg_df_err = run_child "shape_p_detail_in_leg" in
+      Verdict.p "failing `p ~detail` inside `in_leg` satisfies the single boolean-row invariant"
+        (Poly.equal leg_df_status (Unix.WEXITED 1)
+        && String.equal leg_df_out "the leg claim (why): false\n"
+        && not (String.is_substring leg_df_err ~substring:"must make exactly one claim"));
       refused "an evaluated gated claim that fails names its detail in p's dialect"
         ~line:"the gated claim (measured 3 vs bound 2): false" (run_child "gated_false");
       (* The trap gh-ocannl-997 removes: a skip must print what an evaluated pass prints, so the
@@ -549,7 +627,7 @@ let () =
            (Verdict.sweep_owner_of_field (Verdict.sweep_owner_field ci_job_owner))
            (Some ci_job_owner));
       (* The quantified gated forms keep both properties, and an open gate keeps the floor. *)
-      List.iter [ "gated_all"; "gated_alli"; "gated_exists" ] ~f:(fun form ->
+      List.iter [ "gated_all"; "gated_alli"; "gated_exists"; "gated_all2" ] ~f:(fun form ->
           let open_status, opened, _ = run_child (form ^ "_open") in
           let closed_status, closed, closed_stderr = run_child (form ^ "_closed") in
           Verdict.claimf "%s prints gated's passing line whether evaluated or skipped" form
@@ -565,6 +643,23 @@ let () =
             (Printf.sprintf "%s refuses an empty population where its gate is open" form)
             ~line:"the gated claim (empty): false"
             (run_child (form ^ "_empty")));
+      refused "gated_all2 reports a length mismatch as a failed claim naming both lengths"
+        ~line:"the gated claim (length 3 vs 2): false" (run_child "gated_all2_length");
+      refused "gated_all2 reports a one-sided empty readback as a length mismatch"
+        ~line:"the gated claim (length 0 vs 3): false"
+        (run_child "gated_all2_length_left_empty");
+      refused "gated_all2 reports a pair below its stated floor, naming the shortfall"
+        ~line:"the gated claim (only 1 of 3): false" (run_child "gated_all2_short");
+      let g2_status, g2_out, g2_err = run_child "gated_all2_false" in
+      Verdict.p
+        "an open gated_all2 value failure prints `p`'s bare false row and names the failing-cell \
+         count and first cell on stderr"
+        (Poly.equal g2_status (Unix.WEXITED 1)
+        && String.equal g2_out "the gated claim: false\n"
+        && String.is_substring g2_err
+             ~substring:
+               "the gated claim: 2 of 3 cells fail the predicate; first at 1 (not part of the \
+                golden)\n");
       (* gh-ocannl-1703: a leg's two sides print one sequence, because there is one sequence. *)
       let leg_rows =
         "every leg seed is even: true\n\
@@ -816,10 +911,13 @@ let () =
             Some
               "the gated claim: population 3, witnesses 1, witness floor 1 (not part of the golden)"
           );
+          ("gated_all2_open", Some "the gated claim: population 3, floor 1 (not part of the golden)");
           ("gated_all_closed", None);
           ("gated_alli_closed", None);
           ("gated_exists_closed", None);
+          ("gated_all2_closed", None);
           ("gated_all_bypassed", None);
+          ("gated_all2_bypassed", None);
         ]
         ~f:(fun (mode, expected_line) ->
           let status, _, err = run_child_with_population (Some "*") mode in
@@ -854,6 +952,7 @@ let () =
         [
           "shape_p_all_false";
           "shape_p_all2_false";
+          "gated_all2_false";
           "shape_p_close_false";
           "all_empty";
           "all_short";

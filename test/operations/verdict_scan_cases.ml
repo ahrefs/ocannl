@@ -592,6 +592,10 @@ let () = ignore (Stdlib.List.sort cmp [ 2; 1 ])|ocaml},
         {ocaml|open Verdict.Claims
 let () = p_all ~min:0 "every row holds" rows ~f:holds|ocaml},
         [ "2:p_all:0"; "1 read" ] );
+      ( "a floor of zero on gated_all2",
+        {ocaml|open Verdict.Claims
+let () = gated_all2 ~min:0 ~when_ ~on "every cell matches" got want ~f:Float.equal|ocaml},
+        [ "2:gated_all2:0"; "1 read" ] );
       ( "a negative floor, which the parser folds into one constant",
         {ocaml|let () = Verdict.p_alli ~min:(-1) "every row exceeds its index" rows ~f:above|ocaml},
         [ "1:Verdict.p_alli:-1"; "1 read" ] );
@@ -628,6 +632,135 @@ let () = p_all ~min:0 "every row holds" rows ~f:holds|ocaml},
         fail "floor -- %s: expected [%s], found [%s]" name
           (String.concat ~sep:"; " expected)
           (String.concat ~sep:"; " found));
+  (* gh-ocannl-2973: gated_all2 gate census (both arrays, arity-aware partial completion), tolerance
+     census, declared_gated_forms from verdict.mli, and ?detail on p/pf in provenance and
+     refusal-control readers. *)
+  List.iter
+    [
+      ( "gated_all2 gate reading first array is refused",
+        {ocaml|let () =
+  let ok = Array.length got > 0 in
+  Verdict.gated_all2 ~when_:ok ~on:"cc" "cells match" got want ~f:Float.equal|ocaml},
+        [ "read:got" ] );
+      ( "gated_all2 gate reading second array is refused",
+        {ocaml|let () =
+  let ok = Array.length want > 0 in
+  Verdict.gated_all2 ~when_:ok ~on:"cc" "cells match" got want ~f:Float.equal|ocaml},
+        [ "read:want" ] );
+      ( "gated_all2 independent gate passes",
+        {ocaml|let () =
+  Verdict.gated_all2 ~when_:on_cpu ~on:"cc" "cells match" got want ~f:Float.equal|ocaml},
+        [ "1 gated" ] );
+      ( "gated_all2 unbound partial with two positionals is unread",
+        {ocaml|let () = ignore (Verdict.gated_all2 ~when_:on_cpu ~on:"cc" "cells match" got)|ocaml},
+        [ "unread:Verdict.gated_all2" ] );
+      ( "gated_all2 let-bound partial completed on second array catches a gate reading it",
+        {ocaml|let () =
+  let ok = Array.length want > 0 in
+  let check = Verdict.gated_all2 ~when_:ok ~on:"cc" "cells match" got in
+  check want ~f:Float.equal|ocaml},
+        [ "read:want" ] );
+    ]
+    ~f:(fun (name, source, expected) ->
+      let found =
+        Attempt.attempted ~what:"gated_all2 source" ~name ~default:[ "<raised>" ] (fun () ->
+            let census = Scan.gate_census source in
+            let reads =
+              List.concat_map census.Scan.readings ~f:(fun r ->
+                  List.map r.Scan.reads ~f:(fun id -> "read:" ^ id))
+            in
+            let unread = List.map census.Scan.unread ~f:(fun (callee, _) -> "unread:" ^ callee) in
+            if not (List.is_empty reads && List.is_empty unread) then reads @ unread
+            else [ Printf.sprintf "%d gated" census.Scan.gated_sites ])
+      in
+      if List.equal String.equal found expected then printf "ok: gated_all2 -- %s\n" name
+      else
+        fail "gated_all2 -- %s: expected [%s], found [%s]" name
+          (String.concat ~sep:"; " expected)
+          (String.concat ~sep:"; " found));
+  let tol_census =
+    Scan.tolerance_census
+      {ocaml|let () =
+  Verdict.gated_all2 ~when_:on_cpu ~on:"cc" "cells close" got want ~f:(fun a b ->
+      Float.(abs (a - b) < 1e-3))|ocaml}
+  in
+  Verdict.p "tolerance reader flags a hand-rolled float tolerance on gated_all2"
+    (match tol_census.Scan.hand_rolled with
+    | [ { Scan.tolerance_callee = "Verdict.gated_all2"; _ } ] -> true
+    | _ -> false);
+  let detail_prov_ok =
+    let has_quantifier source =
+      let ast = Test_scan.Ocaml_source.parse source in
+      List.exists (Test_scan.Verdict_provenance.claims ast) ~f:(fun claim ->
+          List.exists claim.value.sources ~f:(fun s ->
+              match s.origin with
+              | Test_scan.Verdict_provenance.Quantifier _ -> true
+              | Parameter _ | Steering _ -> false))
+    in
+    has_quantifier
+      {ocaml|let () = Verdict.p ~detail:(fun () -> "why") "all ok" (List.for_all xs ~f:holds)|ocaml}
+    && has_quantifier
+         {ocaml|let () = Verdict.pf ~detail:(fun () -> "why") "%s ok" tag (List.for_all xs ~f:holds)|ocaml}
+  in
+  Verdict.p "provenance reader follows unguarded quantifiers through `p ~detail` and `pf ~detail`"
+    detail_prov_ok;
+  let detail_diag_ok =
+    let formats source =
+      List.map (Test_scan.Refusal_control_scan.diagnostics source) ~f:(fun d -> d.format)
+    in
+    List.equal String.equal
+      (formats
+         {ocaml|let () =
+  Verdict.p ~detail:(fun () -> "why") "p detail label" ok;
+  Verdict.pf ~detail:(fun () -> "why") "%s pf detail label" tag ok;
+  Verdict.gated_all2 ~when_:on_cpu ~on:"cc" "gated_all2 label" got want ~f:Float.equal|ocaml})
+      [ "p detail label"; "%s pf detail label"; "gated_all2 label" ]
+  in
+  Verdict.p "refusal-control reader extracts labels from `p ~detail`, `pf ~detail` and `gated_all2`"
+    detail_diag_ok;
+  let check_declared_gated ~interface pred =
+    pred (Test_scan.Verdict_callee.declared_gated_forms interface)
+  in
+  let declared_gated_ok =
+    check_declared_gated
+      ~interface:
+        {ocaml|type leg
+module Claims : sig
+  val p : ?detail:(unit -> string) -> string -> bool -> unit
+  val gated : when_:bool -> on:string -> string -> bool -> unit
+  val gated_all2 :
+    when_:bool ->
+    on:string ->
+    string ->
+    'a array ->
+    'b array ->
+    f:('a -> 'b -> bool) ->
+    unit
+end
+include module type of Claims
+val leg : when_:bool -> on:string -> unit -> leg|ocaml}
+      (List.equal String.equal [ "gated"; "gated_all2" ])
+    && check_declared_gated
+         ~interface:
+           {ocaml|module Claims : sig
+  val p : ?detail:(unit -> string) -> string -> bool -> unit
+  include sig val hidden : when_:bool -> unit end
+end|ocaml}
+         (List.exists ~f:(String.is_prefix ~prefix:"<unreadable"))
+    && check_declared_gated
+         ~interface:
+           {ocaml|module Claims : sig
+  val nested : ('a, unit, string, when_:bool -> unit) format4 -> 'a
+end|ocaml}
+         (List.exists ~f:(String.is_prefix ~prefix:"<unreadable"))
+    && check_declared_gated ~interface:{ocaml|type leg
+val p : string -> bool -> unit|ocaml}
+         (List.exists ~f:(String.is_prefix ~prefix:"<no Claims signature"))
+  in
+  Verdict.p
+    "declared_gated_forms reads when_-taking Claims vals from verdict.mli and fails closed on \
+     unreadable items"
+    declared_gated_ok;
   (* The census the ratchet leans on to tell "nothing to report" from "nothing read": on a source
      with literals it must count them, and it must place the ones an application receives. *)
   let counted = Scan.scan {ocaml|let unapplied = "c"

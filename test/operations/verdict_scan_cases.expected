@@ -128,11 +128,21 @@ ok: skip list -- a comparator wrapper a sort runs
 ok: skip list -- a sequence consumer the table marks consuming
 ok: skip list -- a sequence transformation that only builds
 ok: floor -- a floor of zero on an opened p_all
+ok: floor -- a floor of zero on gated_all2
 ok: floor -- a negative floor, which the parser folds into one constant
 ok: floor -- a zero written in hexadecimal, with underscores, and under a type constraint
 ok: floor -- a hexadecimal floor above one, and a floor of one
 ok: floor -- a computed floor, which the runtime refusal judges
 ok: floor -- a p_all the source binds itself
+ok: gated_all2 -- gated_all2 gate reading first array is refused
+ok: gated_all2 -- gated_all2 gate reading second array is refused
+ok: gated_all2 -- gated_all2 independent gate passes
+ok: gated_all2 -- gated_all2 unbound partial with two positionals is unread
+ok: gated_all2 -- gated_all2 let-bound partial completed on second array catches a gate reading it
+tolerance reader flags a hand-rolled float tolerance on gated_all2: true
+provenance reader follows unguarded quantifiers through `p ~detail` and `pf ~detail`: true
+refusal-control reader extracts labels from `p ~detail`, `pf ~detail` and `gated_all2`: true
+declared_gated_forms reads when_-taking Claims vals from verdict.mli and fails closed on unreadable items: true
 the walk counts every string literal it passes: true
 and places the ones a named function receives: true
 verdict_ratchet refuses a corpus built to trip its refusals, exiting 1: true

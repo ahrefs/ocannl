@@ -3440,7 +3440,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   value that also reads a parameter, a pattern variable or a computation (`Context.auto ()`) is the
   test's own, so an implication over a computed antecedent (`(not ran) || finite`) passes, and so
   does a census computed under the backend. The remedy is `Verdict.gated ~when_` (a `gated_*` form
-  for a quantified claim; a branch with `skipped` for a pairwise one, which has no gated form). Its
+  for a quantified claim, including `gated_all2` for a pairwise array claim). Its
   header in `test/support/verdict_scan.ml` states the boundary: claims through a wrapper or a
   pipeline, a source function's result, and a fold below a conjunction (`ok && ((not on_metal) ||
   dialect)`, partly checked everywhere) are not read. The tree's 32 folded sites converted with

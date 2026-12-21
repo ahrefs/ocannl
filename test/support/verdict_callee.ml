@@ -111,6 +111,7 @@ let members =
     "gated_all";
     "gated_alli";
     "gated_exists";
+    "gated_all2";
     "pass_fail";
     "pass_fail_all2";
     "pass_fail_close";
@@ -249,6 +250,82 @@ let declared_leg_constructors verdict_mli =
     every test binds its leg to (gh-ocannl-1794). Held equal by [verdict_ratchet] to the values of
     [test/support/verdict.mli] whose return type is [leg] ({!declared_leg_constructors}). *)
 let leg_constructors = [ "leg"; "sub_leg" ]
+
+(** The gated claim forms declared inside [module Claims : sig ... end] in
+    [test/support/verdict.mli], read from the parsed interface ([Ppxlib.Parse.interface]) rather
+    than from a name-prefix guess over [verdict.ml].
+
+    Recognised forms (closed, fail-closed):
+    - Top-level [module Claims : sig ... end]: its signature items are walked; if absent or given a
+      non-signature module type, returns an [<no Claims signature ...>] sentinel so coverage fails
+      loudly.
+    - Inside [Claims]:
+    - [val <name> : <ty>]: walks the top-level arrow spine (peeling [Ptyp_poly] and [Ptyp_alias]);
+      records [<name>] when any top-level arrow takes [when_] ([Labelled "when_"] or
+      [Optional "when_"]). If [when_] does not appear on the top-level spine but appears nested
+      inside [<ty>] (e.g., in a [format4] continuation or callback), emits an
+      [<unreadable nested when_ parameter ...>] sentinel.
+    - [Psig_attribute] (odoc comments and attributes): ignored.
+    - Every other signature item inside [Claims] ([include], [module], [type], etc.) emits an
+      [<unreadable Claims signature item ...>] sentinel.
+
+    Deliberately not read: values outside [module Claims] (such as {!Verdict.leg} and
+    {!Verdict.sub_leg}, which are leg constructors covered by {!declared_leg_constructors}) and
+    arguments of non-[when_] labels. *)
+let declared_gated_forms verdict_mli =
+  let is_when_label = function
+    | Asttypes.Labelled "when_" | Optional "when_" -> true
+    | Labelled _ | Optional _ | Nolabel -> false
+  in
+  let rec has_top_when (ct : core_type) =
+    match ct.ptyp_desc with
+    | Ptyp_arrow (label, _, rhs) -> is_when_label label || has_top_when rhs
+    | Ptyp_poly (_, inner) | Ptyp_alias (inner, _) -> has_top_when inner
+    | _ -> false
+  in
+  let mentions_when ct =
+    let found = ref false in
+    let iter =
+      object
+        inherit Ast_traverse.iter as super
+
+        method! core_type_desc desc =
+          (match desc with
+          | Ptyp_arrow (label, _, _) when is_when_label label -> found := true
+          | _ -> ());
+          super#core_type_desc desc
+      end
+    in
+    iter#core_type ct;
+    !found
+  in
+  let top_items = Ocaml_source.parse_interface ~file:"test/support/verdict.mli" verdict_mli in
+  match
+    List.find_map top_items ~f:(fun item ->
+        match item.psig_desc with
+        | Psig_module
+            {
+              pmd_name = { txt = Some "Claims"; _ };
+              pmd_type = { pmty_desc = Pmty_signature items; _ };
+              _;
+            } ->
+            Some items
+        | _ -> None)
+  with
+  | None -> [ "<no Claims signature in test/support/verdict.mli>" ]
+  | Some items ->
+      List.filter_map items ~f:(fun item ->
+          let line = item.psig_loc.loc_start.pos_lnum in
+          match item.psig_desc with
+          | Psig_value { pval_name = { txt; _ }; pval_type; pval_loc; _ } ->
+              if has_top_when pval_type then Some txt
+              else if mentions_when pval_type then
+                Some
+                  (Printf.sprintf "<unreadable nested when_ parameter in %s, line %d>" txt
+                     pval_loc.loc_start.pos_lnum)
+              else None
+          | Psig_attribute _ -> None
+          | _ -> Some (Printf.sprintf "<unreadable Claims signature item, line %d>" line))
 
 (** Libraries whose exports this resolver knows: no claim name, and no module named [Verdict]. *)
 let standard_libraries = [ "Base"; "Core"; "Stdlib"; "Caml"; "Stdio" ]

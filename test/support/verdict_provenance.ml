@@ -660,6 +660,7 @@ let claims_without_boolean_argument =
     "gated_all";
     "gated_alli";
     "gated_exists";
+    "gated_all2";
     "pass_fail_all2";
     (* Paired numeric collections and a tolerance. *)
     "p_close";

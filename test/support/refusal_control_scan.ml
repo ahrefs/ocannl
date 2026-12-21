@@ -165,6 +165,7 @@ let refusing_claims =
     "gated_all";
     "gated_alli";
     "gated_exists";
+    "gated_all2";
     "in_leg";
     "in_legf";
   ]

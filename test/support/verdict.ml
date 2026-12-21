@@ -74,16 +74,28 @@ let claim name b =
     record_failure name;
     Stdio.eprintf "FAIL: %s: false\n" (one_line name))
 
-let p name b =
-  (* Flushed, so that a run cut short by a crash still shows every check that had passed -- the
-     tests that spelled this helper themselves were split on whether to add [%!], and the flush is
-     free at test scale. It cannot reorder anything: flushing empties a buffer, it does not move
-     writes past one another. *)
-  Stdio.printf "%s: %b\n%!" (one_line name) b;
+(* A failure the claim itself could not express (a short population, or a caller's [?detail]): the
+   line says so where a reader will find it rather than printing the bare [false]. *)
+let short_fail name detail =
+  record_failure name;
   boolean_rows := name :: !boolean_rows;
-  claim name b
+  let line = Printf.sprintf "%s (%s): false" (one_line name) (one_line detail) in
+  Stdio.printf "%s\n%!" line;
+  Stdio.eprintf "FAIL: %s\n" line
 
-let pf fmt = Printf.ksprintf (fun label b -> p label b) fmt
+let p ?detail name b =
+  match detail with
+  | Some detail when not b -> short_fail name (detail ())
+  | Some _ | None ->
+      (* Flushed, so that a run cut short by a crash still shows every check that had passed -- the
+         tests that spelled this helper themselves were split on whether to add [%!], and the flush
+         is free at test scale. It cannot reorder anything: flushing empties a buffer, it does not
+         move writes past one another. *)
+      Stdio.printf "%s: %b\n%!" (one_line name) b;
+      boolean_rows := name :: !boolean_rows;
+      claim name b
+
+let pf ?detail fmt = Printf.ksprintf (fun label b -> p ?detail label b) fmt
 let claimf fmt = Printf.ksprintf (fun label b -> claim label b) fmt
 
 (* Every [?min] goes through here before it is compared with anything. A floor below one used to be
@@ -100,16 +112,6 @@ let check_floor name min =
           subset>, or, where nothing in scope must be non-empty, Verdict.p over the unguarded \
           quantifier with the reason said at the site (and a verdict_ratchet exemption)"
          (one_line name) min)
-
-(* A failure the claim itself could not express: the collection was too small for the quantifier to
-   mean anything, so the line says so where a reader will find it rather than printing the bare
-   [false] a satisfied-looking claim shares. *)
-let short_fail name detail =
-  record_failure name;
-  boolean_rows := name :: !boolean_rows;
-  let line = Printf.sprintf "%s (%s): false" (one_line name) (one_line detail) in
-  Stdio.printf "%s\n%!" line;
-  Stdio.eprintf "FAIL: %s\n" line
 
 (* Opt-in stderr population counts for passing quantified claims (gh-ocannl-2390). Read once from
    [OCANNL_TOOL_VERDICT_POPULATION]. Grammar (closed): unset, empty, or whitespace-only disables it
@@ -617,9 +619,7 @@ let hatched ~unless label evaluate =
       announcing_skip := true;
       Exn.protect ~f:(fun () -> p label true) ~finally:(fun () -> announcing_skip := false)
 
-let p_unless ?detail ~unless label b =
-  hatched ~unless label (fun () ->
-      match detail with Some detail when not b -> short_fail label (detail ()) | _ -> p label b)
+let p_unless ?detail ~unless label b = hatched ~unless label (fun () -> p ?detail label b)
 
 (* [evaluate], hatched where [unless] is given. *)
 let maybe_hatched ?unless label evaluate =
@@ -638,10 +638,7 @@ let gate ?aggregation ~when_ ~on label evaluate =
 
 let gated ?aggregation ?detail ?unless ~when_ ~on label b =
   gate ?aggregation ~when_ ~on label (fun () ->
-      maybe_hatched ?unless label (fun () ->
-          match detail with
-          | Some detail when not b -> short_fail label (detail ())
-          | Some _ | None -> p label b))
+      maybe_hatched ?unless label (fun () -> p ?detail label b))
 
 let gated_all ?aggregation ?min ?unless ~when_ ~on label xs ~f =
   gate ?aggregation ~when_ ~on label (fun () ->
@@ -654,6 +651,10 @@ let gated_alli ?aggregation ?min ?unless ~when_ ~on label xs ~f =
 let gated_exists ?aggregation ?min ?unless ~when_ ~on label xs ~f =
   gate ?aggregation ~when_ ~on label (fun () ->
       maybe_hatched ?unless label (fun () -> p_exists ?min label xs ~f))
+
+let gated_all2 ?aggregation ?min ?unless ~when_ ~on label got want ~f =
+  gate ?aggregation ~when_ ~on label (fun () ->
+      maybe_hatched ?unless label (fun () -> p_all2 ?min label got want ~f))
 
 let pass_fail ?detail label b =
   if b then (
@@ -788,6 +789,7 @@ module Claims = struct
   let gated_all = gated_all
   let gated_alli = gated_alli
   let gated_exists = gated_exists
+  let gated_all2 = gated_all2
   let pass_fail = pass_fail
   let pass_fail_all2 = pass_fail_all2
   let pass_fail_close = pass_fail_close

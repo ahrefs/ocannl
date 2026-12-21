@@ -1005,7 +1005,7 @@ Synthetic controls: scanner refusal diagnostics exercised by this control golden
   [scanner-refusal:867689fd61f87847c2ff0522e5f916d2] locale-guard live negative
   [scanner-refusal:ac074b168e19f7f99423326fcdea5669] shebang
   [scanner-refusal:8743bc48ff2a3da0c15e40f654ad6ff7] shebang
-  [scanner-refusal:5939f55575c43fadef8c835ea339a4b3] shared harness contract
+  [scanner-refusal:3184b30e46c2d310e18bbae7c1c8ae9e] shared harness contract
   [scanner-refusal:15ee2c44c18fee32abb92315075e99ab] parses
   [scanner-refusal:f574a9b9751d21a02afcc893a83b2dbe] below the repository's
   [scanner-refusal:df499c21fa547ff9ae85177d1c2eafd8] tools/*.sh
