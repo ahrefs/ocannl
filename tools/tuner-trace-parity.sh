@@ -44,8 +44,10 @@
 #   stanzas not in the named expected-noise table below, a stanza is automatically derived as
 #   expected noise when EVERY matching backing source file satisfies all of:
 #     - contains at least one direct search/tune call (`Scripted_search.search` or a qualified
-#       `<ModulePath>.tune`, `<ModulePath>.tune_deferred`, or `<ModulePath>.tune_placements`, not
-#       preceded by `.` and not passed as a labelled argument value such as `~tune:Mod.tune`);
+#       `<ModulePath>.tune`, `<ModulePath>.tune_deferred`, or `<ModulePath>.tune_placements`, in
+#       callee position — preceded by start-of-file or an expression-starting delimiter/operator/
+#       keyword, never `.`, a label `:`, or a preceding caller expression such as `run
+#       Scripted_search.search ~log:false ~progress:false`);
 #     - every such call passes both literal `~log:false` and literal `~progress:false` at delimiter
 #       depth 0 of its own application arguments (tracking `()`, `[]`, `{}`, `begin ... end`);
 #     - contains no `Autotune.Seam.set Autotune.on_batch_wall` (imperative mutation has no lexical
@@ -990,6 +992,9 @@ sub find_wrapper_body {
     }
     return (undef, undef) unless defined $body_start;
     $d = 0;
+    my $let_depth = 0;
+    my $if_depth = 0;
+    my $match_depth = 0;
     my $expect_expr = 1;
     while ($i < $len) {
       my $c = substr($code, $i, 1);
@@ -1026,10 +1031,37 @@ sub find_wrapper_body {
           $d--;
           $expect_expr = 0 if $d == 0;
         } elsif ($d == 0) {
-          if ($decl_kw{$w} && !$expect_expr) {
-            last;
+          if ($w eq 'let') {
+            last unless $expect_expr;
+            $let_depth++;
+            $expect_expr = 1;
+          } elsif ($w eq 'in') {
+            last if $let_depth == 0;
+            $let_depth--;
+            $expect_expr = 1;
+          } elsif ($w eq 'if') {
+            $if_depth++;
+            $expect_expr = 1;
+          } elsif ($w eq 'then') {
+            last if $if_depth == 0;
+            $expect_expr = 1;
+          } elsif ($w eq 'else') {
+            last if $if_depth == 0;
+            $if_depth--;
+            $expect_expr = 1;
+          } elsif ($w eq 'match' || $w eq 'try') {
+            $match_depth++;
+            $expect_expr = 1;
+          } elsif ($w eq 'with') {
+            last if $match_depth == 0;
+            $match_depth--;
+            $expect_expr = 1;
+          } else {
+            if ($decl_kw{$w} && !$expect_expr) {
+              last;
+            }
+            $expect_expr = $expect_expr_kw{$w} ? 1 : 0;
           }
-          $expect_expr = $expect_expr_kw{$w} ? 1 : 0;
         }
         $i = pos($code);
         next;
@@ -1047,6 +1079,7 @@ sub find_wrapper_body {
 
 my $scripted_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'])/;
 my $tune_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*search|(?:[A-Z][A-Za-z0-9_']*\s*\.\s*)+(?:tune|tune_deferred|tune_placements))(?![A-Za-z0-9_'])/;
+my $callee_pre_re = qr/(?:\A|[(\[{;,|=<>+\-*\/^@&]|->|\@\@|\|>|:=|::|(?<![A-Za-z0-9_'.])(?:in|then|else|do|begin|with|when|of|try|match|if|assert|raise))\s*\z/;
 
 sub is_silenced_code {
   my ($code) = @_;
@@ -1055,9 +1088,10 @@ sub is_silenced_code {
     my ($s, $e) = ($-[0], $+[0]);
     my $pre = substr($code, 0, $s);
     next if $pre =~ /\.\s*\z/;
-    # A tune function passed as a labelled argument value (e.g. `~tune:Mod.tune`) is not a direct
-    # call; fail closed rather than borrowing labels from the outer call.
-    if ($pre =~ /[~?][a-z_][A-Za-z0-9_']*\s*:\s*\z/) {
+    # A tune reference not in callee position (e.g. `~tune:Mod.tune` or positional
+    # `run Scripted_search.search ~log:false ~progress:false`) may belong to an enclosing call;
+    # fail closed rather than attributing the outer call's labels to it.
+    if ($pre !~ /$callee_pre_re/) {
       return 0;
     }
     my ($lf, $pf) = scan_app_args($code, $e);
@@ -1215,7 +1249,7 @@ if [ -z "$tests_file" ]; then
     die "cannot unite helper-only lists"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if ! grep -qxF -- "$name" "$tmp/all.tests"; then
+    if ! grep -qxF -- "$name" "$tmp/all.tests" && ! grep -qxF -- "$name" "$tmp/all.silenced"; then
       helper_only_present+=("$name")
     fi
   done <"$tmp/all.helper_only"

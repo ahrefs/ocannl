@@ -486,6 +486,14 @@ EOF
  (name tuner_one_stream)
  (modules tuner_one_stream)
  (libraries scripted_search))
+(test
+ (name tuner_positional_ho)
+ (modules tuner_positional_ho)
+ (libraries scripted_search))
+(test
+ (name tuner_enclosing_let)
+ (modules tuner_enclosing_let)
+ (libraries scripted_search autotune))
 EOF
   cat >"$ops/tuner_mixed".ml <<'EOF'
 let () =
@@ -507,7 +515,29 @@ let () =
     print_endline "one stream ok";
     prerr_endline "autotune-progress: wall_s=0.1 event=search_done routine=\"r_os\" elapsed_s=0.1 outcome=searched")
 EOF
-  commit mixed_silenced 'add partially silenced, nested-silenced, and one-stream-silenced tests'; } || fixture_ok=0
+  cat >"$ops/tuner_positional_ho".ml <<'EOF'
+let run (f : ?log:bool -> ?progress:bool -> ?measure:(unit -> unit) -> (unit -> unit) -> unit)
+    ~log:_ ~progress:_ =
+  f (fun () ->
+    print_endline "positional ho ok";
+    prerr_endline "autotune-crown: routine=\"r_ho\" outcome=searched crowned=\"baseline\" best_ms=5.0000")
+let () = run Scripted_search.search ~log:false ~progress:false
+EOF
+  cat >"$ops/tuner_enclosing_let".ml <<'EOF'
+let live_helper () =
+  print_endline "enclosing let ok";
+  prerr_endline "autotune-crown: routine=\"r_el\" outcome=searched crowned=\"baseline\" best_ms=5.5000"
+let () =
+  let _ = Scripted_search.scripted ~measure:(fun () -> ()) @@ fun () -> live_helper () in
+  Autotune.tune ~log:false ~progress:false (fun () -> ())
+EOF
+  commit mixed_silenced 'add partially silenced, nested, one-stream, positional HO, and enclosing-let tests'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$ops/helper_only".ml <<'EOF'
+let () =
+  Scripted_search.search ~log:false ~progress:false (fun () -> ())
+EOF
+  commit helper_to_silenced 'helper_only becomes a derived-silenced scripted test'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$cfg/copied_plain".ml <<'EOF'
 let () = print_endline "copied plain ok"
@@ -550,7 +580,7 @@ EOF
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock silenced_test silenced_to_live mixed_silenced dune_gen_ml missing_unlinked_ml orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock silenced_test silenced_to_live mixed_silenced helper_to_silenced dune_gen_ml missing_unlinked_ml orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -1466,14 +1496,27 @@ leg10() {
   untouched
 
   # 3. Tests with at least one unsilenced search, nested ~log:false ~progress:false inside a
-  # callback argument, or only one silenced stream MUST stay compared.
+  # callback argument, only one silenced stream, positional higher-order reference, or an enclosing
+  # `let ... in` boundary MUST stay compared.
   run mixed_silenced mixed_silenced
-  expect_rc "mixed/nested/one-stream silenced tests all compare SAME" 0
+  expect_rc "mixed/nested/one-stream/positional-HO/enclosing-let tests all compare SAME" 0
   has_sub "tuner_mixed (one silenced + one live search) is compared" "$err" 'tuner-trace-parity: SAME     tuner_mixed (exit 0,'
   has_sub "tuner_nested_silenced (silenced labels only inside ~measure callback) is compared" "$err" 'tuner-trace-parity: SAME     tuner_nested_silenced (exit 0,'
   has_sub "tuner_one_stream (only ~log:false, progress still on) is compared" "$err" 'tuner-trace-parity: SAME     tuner_one_stream (exit 0,'
-  has "verdict reports 5 compared tests and 3 expected-noise" "$err" \
-    "tuner-trace-parity: no difference between $(short mixed_silenced) and $(short mixed_silenced) over 5 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  has_sub "tuner_positional_ho (positional higher-order Scripted_search.search) is compared" "$err" 'tuner-trace-parity: SAME     tuner_positional_ho (exit 0,'
+  has_sub "tuner_enclosing_let (@@ body ends before enclosing in) is compared" "$err" 'tuner-trace-parity: SAME     tuner_enclosing_let (exit 0,'
+  has "verdict reports 7 compared tests and 3 expected-noise" "$err" \
+    "tuner-trace-parity: no difference between $(short mixed_silenced) and $(short mixed_silenced) over 7 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  # Transitioning from helper_only at base to derived-silenced at head reports EXPECTED_NOISE once
+  # and does not double-count in HELPER_ONLY.
+  run --list base helper_to_silenced
+  expect_rc "--list base helper_to_silenced exits 0" 0
+  has "reports helper_only as derived EXPECTED_NOISE when head silences it" "$err" \
+    'tuner-trace-parity: EXPECTED_NOISE  helper_only -- derived: every search call passes ~log:false ~progress:false, silencing both tuner streams'
+  lacks "does not double-count helper_only in HELPER_ONLY when head silences it" "$err" \
+    'tuner-trace-parity: HELPER_ONLY'
   untouched
 
   # Negative control: matching ANY silenced call instead of EVERY call falsely drops tuner_mixed.
