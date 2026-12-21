@@ -6,6 +6,12 @@ static-indexed first compile misses: true
 same static symbol hits: true
 a fresh static symbol misses: true
 mutating the static's range misses: true
+inherited-template consumer first compile misses: true
+inherited-template alpha-variant sibling hits: true
+inherited-template sibling specializations both reconcile unmentioned inputs read_only: true
+merge-buffer first compile misses: true
+merge-buffer alpha-variant sibling hits: true
+merge-buffer sibling specializations keep merge_node and leave source unplaced: true
 sibling Context.compile shares the analysis: true
 decision_surface shares the analysis too: true
 decision_surface matches the capture compile's flip candidates: true

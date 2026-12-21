@@ -88,7 +88,67 @@ let phase1 () =
   p "a fresh static symbol misses" (Poly.equal (h6, m6) (`Hits 0, `Misses 1));
   Idx.set_static_range static' (Some 2);
   let _, h7, m7 = delta (fun () -> optimize (static_llc static') ~static_indices:[ static' ]) in
-  p "mutating the static's range misses" (Poly.equal (h7, m7) (`Hits 0, `Misses 1))
+  p "mutating the static's range misses" (Poly.equal (h7, m7) (`Hits 0, `Misses 1));
+  (* ahrefs/ocannl#1000 Slice 1: sibling specializations over one cached analysis with an inherited
+     template reading unmentioned operands share the analysis and keep reconciled inputs and
+     traced_store hermetic. *)
+  let ia = Ll_test.node_factory ~first_id:3200 ~dims:[| 4; 4 |] () "ac_ia" in
+  let ix = Ll_test.node_factory ~first_id:3210 ~dims:[| 4 |] () "ac_ix" in
+  let iy = Ll_test.node_factory ~first_id:3220 ~dims:[| 4 |] () "ac_iy" in
+  let io = Ll_test.node_factory ~first_id:3230 ~dims:[| 4; 4 |] () "ac_io" in
+  List.iter [ ix; iy; io ] ~f:materialize;
+  let inh_ctx = LL.empty_optimize_ctx () in
+  let i = sym () and j = sym () in
+  ignore
+    (Ll_test.optimize_in inh_ctx ~name:"ac_inh_prod"
+       (Ll_test.loop_n i 4
+          (Ll_test.loop_n j 4
+             (Ll_test.set ia
+                [| iter i; iter j |]
+                (Ll_test.add
+                   (Ll_test.get ix [| iter i |])
+                   (Ll_test.add (Ll_test.get iy [| iter j |]) (Ll_test.tag i j))))))
+      : LL.optimized);
+  let build_consumer () =
+    let i' = sym () and j' = sym () in
+    Ll_test.loop_n i' 4
+      (Ll_test.loop_n j' 4
+         (Ll_test.set io
+            [| iter i'; iter j' |]
+            (Ll_test.add (Ll_test.get ia [| iter i'; iter i' |]) (Ll_test.embed j'))))
+  in
+  let inh1, h8, m8 =
+    delta (fun () ->
+        Ll_test.optimize_in (LL.copy_optimize_ctx inh_ctx) ~name:"ac_inh_cons1" (build_consumer ()))
+  in
+  p "inherited-template consumer first compile misses" (Poly.equal (h8, m8) (`Hits 0, `Misses 1));
+  let inh2, h9, m9 =
+    delta (fun () ->
+        Ll_test.optimize_in (LL.copy_optimize_ctx inh_ctx) ~name:"ac_inh_cons2" (build_consumer ()))
+  in
+  p "inherited-template alpha-variant sibling hits" (Poly.equal (h9, m9) (`Hits 1, `Misses 0));
+  p_all "inherited-template sibling specializations both reconcile unmentioned inputs read_only"
+    [ inh1; inh2 ] ~f:(fun o ->
+      let inputs, _ = fst (LL.input_and_output_nodes o) in
+      List.for_all [ ix; iy ] ~f:(fun tn ->
+          Option.exists (Hashtbl.find o.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
+          && Set.mem inputs tn));
+  (* Get_merge_buffer analysis reuse keeps the merge source out of traced_store and unplaced. *)
+  let msrc = mk "ac_msrc" and mout = mk "ac_mout" in
+  materialize mout;
+  let build_merge () =
+    let i = sym () in
+    loop i (set i mout (Ll_test.add (LL.Get_merge_buffer (msrc, [| iter i |])) (c 1.)))
+  in
+  let mo1, h10, m10 = delta (fun () -> optimize (build_merge ()) ~static_indices:[]) in
+  p "merge-buffer first compile misses" (Poly.equal (h10, m10) (`Hits 0, `Misses 1));
+  let mo2, h11, m11 = delta (fun () -> optimize (build_merge ()) ~static_indices:[]) in
+  p "merge-buffer alpha-variant sibling hits" (Poly.equal (h11, m11) (`Hits 1, `Misses 0));
+  p_all "merge-buffer sibling specializations keep merge_node and leave source unplaced"
+    [ mo1; mo2 ] ~f:(fun o ->
+      Option.exists o.LL.merge_node ~f:(Tn.equal msrc)
+      && (not (Hashtbl.mem o.LL.traced_store msrc))
+      && Option.is_none (Tn.Placements.get o.LL.optimize_ctx.LL.placements msrc))
 
 open Ocannl
 open Ocannl.Operation.DSL_modules

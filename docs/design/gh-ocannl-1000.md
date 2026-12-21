@@ -536,12 +536,19 @@ lines 64–93) requires distinguishing **three** identities so cache lookup is n
 - **Private mutable builder in `analyze_proc`:** `trace_node_facts` keeps a module-private mutable
   builder (`traced_array_mut` in a local `Hashtbl`) for the single linear pass over the raw IR, then
   freezes it into immutable `traced_array` records in a persistent `traced_store` map.
-- **Read-only template queries (Slice 1):** `template_facts`, `is_complex_comp`, and
-  `is_accessing_comp` stop calling `Hashtbl.find_or_add` (`get_node`) and stop mutating
-  `is_accessing` on `Get_merge_buffer`. Instead they read the store purely and return newly
-  discovered template operands and merge-access facts explicitly, merged between stages 1 and 3 of
-  `decide_placements`. This dissolves g6c's `Hashtbl.data` snapshot while preserving stage-3 fan-in
-  and numerical results.
+- **Read-only template queries (Slice 1):** `template_facts`, `is_complex_comp`,
+  `is_accessing_comp`, `is_constexpr_comp`, and `is_one_hot_selector_assignment` stop calling
+  `Hashtbl.find_or_add` (`get_node`) and stop mutating `is_accessing` on `Get_merge_buffer`.
+  No post-stage-2 re-insertion of unmentioned template operands is needed or wanted: stage 3
+  (`guard_transitive_fanin`) already obtains inherited reads through `read_charge_of_proc` over
+  `optim_ctx.computations` and relies on absent nodes hitting its external-leaf branch, while
+  `reconcile_traced_store` owns fresh-read registration (`read_only <- true`) for spliced operands
+  (pre-inserting a flagless record in stage 2 skipped `fresh_read` and omitted spliced operands from
+  `input_and_output_nodes`, and left phantom `known_virtual` keys unpruned). `trace_node_facts`
+  registers raw input `Local_scope` targets explicitly to preserve `scope_target_rejection`
+  (`gh-ocannl-681`) while keeping standalone `Get_local` lexical temporaries and `Get_merge_buffer`
+  sources out of the tensor registry. This dissolves g6c's `Hashtbl.data` snapshot while preserving
+  stage-3 fan-in and numerical results.
 - **Separate price memo from semantic analysis:** `an_price_cache` and `an_price_pricer`
   (`low_level.ml:14091–14092, 15749–15764`) move out of the immutable `analysis` record into a
   caller-owned or cache-entry-side memo so `analysis` itself is purely persistent.
@@ -582,6 +589,29 @@ representation:**
   overhead exceeds 5%, switch the internal backing map to `Int.Map.t` keyed by `tn.uid` (avoiding
   comparator indirection) or use a walk-local transient `Hashtbl` inside `virtual_llc` while keeping
   the module boundary persistent.
+- **Slice 2 representation decision (2026-12-21, `mac-studio` Apple M4 Max, `OCANNL_BACKEND=cc`):**
+  **Use `Map.M(Tnode).t`.** Measured in a dedicated single-owner CPU window on `mac-studio` (Apple
+  M4 Max, `OCANNL_BACKEND=cc`, `benchmarks/check-box.sh` READY, fixture `gpt2_mini_train`
+  `content-v1` sha256 `2c2458fd4f8fcb8073929bf8b6bedf74c7e5d1dbb77839b632ea216207ade50d`) comparing
+  three compile-time-specialized implementations sharing `trace_node_facts`' mutable `Hashtbl`
+  builder — baseline `Hashtbl` (with deep `copy_traced_store` and `Hashtbl.copy` in
+  `hermetic_copy`), persistent `Map.M(Tnode).t`, and persistent `Map.M(Int).t` keyed by `tn.uid`
+  (both with copy-on-write functional record updates and $O(1)$ specialize/hermetic copies modeling
+  Slice 2) — in Latin-square interleaved replicates with a drift control and a separate lookup-census
+  build. `Map.M(Tnode).t` clears §5.2's 5% gate on both criteria, improving `gpt2_mini_train`
+  `lower_ms + transform_ms` (~3–5% faster cold and warm) and `gpt2_mini_train` candidate search
+  (`search_gpt2_seeds`, ~7–9% faster cold and warm), while keeping direct `Tnode.t` keys consistent
+  with `computations : Map.M(Tnode).t` and avoiding a `uid` projection layer. Neither `Int.Map.t`
+  nor a walk-local `Hashtbl` inside `virtual_llc` is needed. Inner-loop lookup overhead in
+  `decide_placements` and top-level `virtual_llc` is negligible compared to the ~5.65M allocated
+  words/compile saved by eliminating 272× `copy_traced_store` copies on `gpt2_mini_train` and the
+  `Hashtbl.copy` / `filteri` table copies eliminated during search (the accompanying wall-time drop
+  in nested `walked_computations` is consistent with reduced allocation and GC pressure, though GC
+  pause time was not separately instrumented). Complete cold and warm per-phase tables
+  (`decide_placements`, top-level and nested `virtual_llc`, `specialize_proc`, and
+  `Compile_cost.with_census` `lower+transform` wall time and allocated words, plus node, lookup, and
+  `analysis_cache_stats ()` counts) for all three arms across all four workloads are recorded in
+  `lukstafi/ocannl-staging#2927` and `ahrefs/ocannl#1000`.
 
 ## 6. Disposition of all 10 mutable `Tnode.t` fields (Open point 3)
 
@@ -641,13 +671,13 @@ explicitly), and lands behind compatibility adapters until Slice 11 removes lega
 Compiler architecture (Slices 1–6) lands *before* the sharded test migration (Slices 10a–10e) so the
 type, seal, and digest contracts are validated before churning ~300 test files.
 
-1. **Slice 1 (next wave — concrete): read-only inherited-template analysis + Open point 4 measurement.**
-   - *Goal:* Make `template_facts`, `is_complex_comp`, and `is_accessing_comp` read-only (returning
-     newly discovered template operands and `Get_merge_buffer` `is_accessing` facts explicitly and
-     merging them between stages 1 and 3 of `decide_placements`, removing stage 2's `Hashtbl.data`
-     snapshot); run the Open point 4 lookup-cost measurement (§5.2) to select the persistent-map
-     representation for Slice 2.
-   - *Files:* `arrayjit/lib/low_level.{ml,mli}`, `test/operations/footprint_materialization.ml`
+1. **Slice 1 (landed): read-only inherited-template analysis + Open point 4 measurement.**
+   - *Goal:* Make `template_facts`, `is_complex_comp`, `is_accessing_comp`, `is_constexpr_comp`,
+     and `is_one_hot_selector_assignment` strictly read-only on `traced_store` (removing stage 2's
+     `Hashtbl.data` snapshot and keeping stage-3 fan-in and `reconcile_traced_store` as the sole
+     owners of inherited reads and fresh-input registration); run the Open point 4 lookup-cost
+     measurement (§5.2), which selected **`Map.M(Tnode).t`** for Slice 2.
+   - *Files:* `arrayjit/lib/low_level.ml`, `test/operations/footprint_materialization.ml`
      (+ `.expected`), `test/operations/analysis_cache.ml` (+ `.expected`).
    - *Pinned by:* extended `footprint_materialization` (inherited template with unmentioned operand:
      store unchanged, stage-3 fan-in and executed output preserved), `analysis_cache`,

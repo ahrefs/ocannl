@@ -119,3 +119,25 @@ inherited-local: the producer routine leaves the node virtual: true
 inherited-local: the reader writes a local, so no scratch: true
 inherited-local: the read is inlined: true
 inherited-local: executed values see the local as the reader updated it: true
+inherited-ro: the producer routine commits the node virtual with an empty schedule: true
+inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer): true
+inherited-ro: both unmentioned operands reconcile as read_only inputs: true
+inherited-ro: stage-3 fan-in counts both distinct materialized inputs: true
+inherited-ro: executed values match the OCaml oracle: true
+inherited-ro: footprint and materialized arms agree: true
+inherited-virt-op: the producer leaves the node virtual: true
+inherited-virt-op: the consumer footprints the inherited node: true
+inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store: true
+inherited-virt-op: both unmentioned materialized operands reconcile as read_only inputs: true
+inherited-virt-op: executed values match the OCaml oracle: true
+inherited-virt-op: footprint and materialized arms agree: true
+merge-ro: the routine records src as its merge node: true
+merge-ro: the written target is classified accessing and complex: true
+merge-ro: the merge source is absent from traced_store: true
+merge-ro: the merge source receives no incidental placement from stage 1: true
+merge-ro-existing: the already-traced non-accessing source retains is_accessing = false: true
+merge-ro-existing: the consumer reading its merge buffer is accessing and complex: true
+lexical-tmp: the lexical temporary commits virtual (not materialized): true
+lexical-tmp: executed values add the lexical temporary to x: true
+undeclared-scope: a raw Local_scope over a fresh undeclared node is rejected: true
+undeclared-scope: the rejection names the fresh node: true
