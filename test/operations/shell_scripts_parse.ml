@@ -2198,12 +2198,12 @@ module Shell_context = struct
     let finish_substitution index = L.emit_substitution ~line_of ~emit:note_expansion text index in
     let finish_backtick index = L.emit_backtick ~line_of ~emit:note_expansion text index in
     let finish_parameter index = L.emit_parameter ~line_of ~emit:note_expansion text index in
-    let rec loop index quote escaped parens dbracket =
+    let rec loop index quote escaped parens arithmetic dbracket =
       if index < length then
         let c = text.[index] in
-        let continue ?(quote = quote) ?(escaped = false) ?(parens = parens) ?(dbracket = dbracket)
-            next =
-          loop next quote escaped parens dbracket
+        let continue ?(quote = quote) ?(escaped = false) ?(parens = parens)
+            ?(arithmetic = arithmetic) ?(dbracket = dbracket) next =
+          loop next quote escaped parens arithmetic dbracket
         in
         match quote with
         | `Single -> continue ?quote:(Option.some_if (Char.equal c '\'') `None) (index + 1)
@@ -2245,7 +2245,7 @@ module Shell_context = struct
                 continue finish
               in
               let is_process_substitution () =
-                Char.equal c '(' && index > 0
+                (not arithmetic) && Char.equal c '(' && index > 0
                 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal
                 && (match frame.phase with Pattern _ -> false | Commands | Header _ -> true)
                 && (index = 1
@@ -2265,12 +2265,18 @@ module Shell_context = struct
                 else continue (index + 1)
               else if parens > 0 then
                 if Char.equal c '(' then continue ~parens:(parens + 1) (index + 1)
-                else if Char.equal c ')' then continue ~parens:(parens - 1) (index + 1)
+                else if Char.equal c ')' then
+                  let next_parens = parens - 1 in
+                  continue ~parens:next_parens
+                    ~arithmetic:(arithmetic && next_parens > 0)
+                    (index + 1)
                 else continue (index + 1)
               else
                 match frame.phase with
                 | Header _ | Pattern _ ->
-                    if Char.equal c '(' then continue ~parens:1 (index + 1) else continue (index + 1)
+                    if Char.equal c '(' then
+                      continue ~parens:1 ~arithmetic:(starts_at index "((") (index + 1)
+                    else continue (index + 1)
                 | Commands -> command_step ()
             and command_step () =
               if word_start && starts_at index "[[" && word_ends_at (index + 2) then
@@ -2301,7 +2307,7 @@ module Shell_context = struct
                       let finish = finish_substitution (index - 1) in
                       glued_at := finish - 1;
                       continue finish
-                  | `Group | `No -> continue ~parens:1 (index + 1)
+                  | `Group | `No -> continue ~parens:1 ~arithmetic:(starts_at index "((") (index + 1)
               else if Char.equal c ')' then (
                 (match frame.kind with
                 | Some (Group `Paren | Function `Paren) -> pop index (index + 1)
@@ -2460,7 +2466,7 @@ module Shell_context = struct
                     continue (index + 2))
                   else text_step ())
     in
-    loop 0 `None false 0 false;
+    loop 0 `None false 0 false false;
     end_statement length length;
     while List.length !frames > 1 do
       let frame = top () in
@@ -5990,6 +5996,7 @@ module Locale_guard = struct
            set -u\n\
            arr=(a b)\n\
            n=$((1 + 2))\n\
+           (( 1 <(2) ))\n\
            export LANG=C\n\
            LC_ALL=C sort /dev/null\n",
           Guarded );
