@@ -21,6 +21,11 @@
 
 type 'v t
 
+val check_capacity_mib : key:string -> int -> int
+(** Validates a [*_kernel_cache_mib] setting: returns [mib] when non-negative, or raises
+    {!Utils.Invalid_config_value} naming [key]. Shared by every backend's cache capacity lazy and
+    any caller inspecting the key so negative values never bypass {!Utils.Invalid_config_value}. *)
+
 val create : capacity_bytes:(unit -> int) -> 'v t
 (** [capacity_bytes] is read on every {!publish} and {!find}, so a configuration read lazily by the
     caller applies from first use. *)

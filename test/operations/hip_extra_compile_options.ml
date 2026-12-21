@@ -29,23 +29,17 @@ let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~d
 let on_hip = String.equal backend_name "hip"
 let hip_leg = Verdict.leg ~when_:on_hip ~on:backend_name ()
 
-(* Mirrors [Hip_backend.Impl]'s kernel-cache enable condition ([kernel_cache_capacity_bytes] default
-   ["256"], runtime-checked for single-default agreement by [Utils.get_global_arg], and runtime
-   debug off). Spelled through [Utils.settings] rather than [Utils.with_runtime_debug] because
-   [verdict_ratchet]'s [Verdict_scan.leg_gate_allowed_paths] permits [Utils.settings] directly. *)
+(* Mirrors [Hip_backend.Impl]'s kernel-cache enable condition ([hip_kernel_cache_mib] > 0 via
+   [Utils.registered_int], and runtime debug off). Spelled through [Utils.settings] rather than
+   [Utils.with_runtime_debug] because [verdict_ratchet]'s [Verdict_scan.leg_gate_allowed_paths]
+   permits [Utils.settings] directly. *)
 let hip_cache_leg =
   Verdict.sub_leg ~aggregation:`Environment hip_leg
     ~when_:
       (lazy
         ((not
             (Utils.settings.output_debug_files_in_build_directory && Utils.settings.log_level > 1))
-        &&
-        match
-          Int.of_string_opt
-            (String.strip (Utils.get_global_arg ~default:"256" ~arg_name:"hip_kernel_cache_mib"))
-        with
-        | Some m -> m > 0
-        | None -> false))
+        && Utils.registered_int ~arg_name:"hip_kernel_cache_mib" > 0))
     ~on:(backend_name ^ " (kernel cache disabled)")
 
 let p2 n = Float.ldexp 1. n

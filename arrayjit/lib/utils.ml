@@ -256,8 +256,9 @@ let config_key_registry : config_key_group list =
               with_default "cc_vector_bytes" Integer "-1";
               with_default "cc_vector_registers" Integer "-1";
             ]
-          @ plain [ "cc_fp16_arithmetic"; "cc_parallel_grid" ]
+          @ plain [ "cc_fp16_arithmetic" ]
           @ [
+              with_default "cc_parallel_grid" Keyword "auto";
               with_default "cc_parallel_chunks" Integer "0";
               with_default "cc_grid_private_bytes_cap" Integer "262144";
               with_default "cc_grid_min_updates" Integer "16384";
@@ -280,16 +281,15 @@ let config_key_registry : config_key_group list =
            gh-ocannl-647 made HIP's guarded float-to-fp8 conversion unconditional rather than a \
            thing this flag chooses";
         keys =
-          plain
-            [
-              "large_models";
-              "big_models";
-              "log_level";
-              "debug_log_from_routines";
-              "debug_log_to_stream_files";
-              "output_debug_files_in_build_directory";
-              "prefer_backend_uniformity";
-            ];
+          plain [ "large_models"; "big_models" ]
+          @ [ with_default "log_level" Integer "0" ]
+          @ plain
+              [
+                "debug_log_from_routines";
+                "debug_log_to_stream_files";
+                "output_debug_files_in_build_directory";
+                "prefer_backend_uniformity";
+              ];
       };
     Keyed_keys
       {
@@ -723,13 +723,12 @@ let config_key_registry : config_key_group list =
            compiler options, so a reused kernel was compiled from the same text under the same \
            options: only the compile's cost changes";
         keys =
-          plain
-            [
-              "hip_kernel_cache_mib";
-              "cuda_kernel_cache_mib";
-              "cc_kernel_cache_mib";
-              "metal_kernel_cache_mib";
-            ];
+          [
+            with_default "hip_kernel_cache_mib" Integer "256";
+            with_default "cuda_kernel_cache_mib" Integer "64";
+            with_default "cc_kernel_cache_mib" Integer "256";
+            with_default "metal_kernel_cache_mib" Integer "64";
+          ];
       };
     Execution_neutral_keys
       {
@@ -762,16 +761,13 @@ let config_key_registry : config_key_group list =
            host memory. The kernels are unchanged, and every candidate of a search meets the same \
            mechanics as every other";
         keys =
-          [ with_default "multidev_num_devices" Integer "0" ]
-          @ plain
-              [
-                "cuda_printf_fifo_size";
-                "cuda_host_register_min_bytes";
-                "hip_printf_fifo_size";
-                "exit_stream_teardown_timeout";
-                "fixed_state_for_init";
-                "checkpoint_load_mmap";
-              ];
+          [
+            with_default "multidev_num_devices" Integer "0";
+            with_default "cuda_printf_fifo_size" Integer_or_unset "";
+            with_default "cuda_host_register_min_bytes" Integer "4194304";
+            with_default "hip_printf_fifo_size" Integer_or_unset "";
+          ]
+          @ plain [ "exit_stream_teardown_timeout"; "fixed_state_for_init"; "checkpoint_load_mmap" ];
       };
     Execution_neutral_keys
       {
@@ -2259,11 +2255,7 @@ let get_global_flag ~default ~arg_name:n =
    what a kernel computes ([with_runtime_debug], [debug_log_from_routines]) sit at level 2 and are
    unaffected. *)
 let original_log_level =
-  settings.log_level <-
-    (let s = String.strip @@ get_global_arg ~default:"0" ~arg_name:"log_level" in
-     match Int.of_string_opt s with
-     | Some ll -> ll
-     | None -> invalid_arg @@ "ocannl_log_level setting should be an integer; found: " ^ s);
+  settings.log_level <- registered_int ~arg_name:"log_level";
   settings.log_level
 
 (* Originally from the library core.filename_base. *)

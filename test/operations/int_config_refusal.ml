@@ -1,14 +1,17 @@
-(* gh-ocannl-2920: every malformed integer setting (and [toc_entry_minimal_span] and
-   [tune_flip_profit_margin]) fails with [Utils.Invalid_config_value] naming the key, rather than
-   raising a bare [Failure "Int.of_string"] or [Utils.User_error].
+(* gh-ocannl-2920, gh-ocannl-2957: every malformed integer/keyword setting (including [log_level],
+   [cc_parallel_grid], [cc_vector_registers > 256], [*_kernel_cache_mib], [*_printf_fifo_size],
+   [cuda_host_register_min_bytes], [toc_entry_minimal_span] and [tune_flip_profit_margin]) fails
+   with [Utils.Invalid_config_value] naming the key, rather than raising a bare [Failure
+   "Int.of_string"], [Invalid_argument], [Utils.User_error], or silently dropping it.
 
    Also pins: - [Low_level.virtualize_settings] is read on first use, so linking [arrayjit.ir]
    without compiling exits 0 even under [OCANNL_VIRTUALIZE_MAX_VISITS=x] and populates no
    [virtualize_*] records in [Utils.resolved_config ()]; -
-   [Sketch_families.cpu_grid_rendering_disabled] propagates malformed [cc_parallel_chunks]
-   ([Invalid_config_value]) and [cc_parallel_grid] ([Invalid_argument]) instead of swallowing them
-   into [None]; - [Train.tune_placements] propagates malformed [tune_flip_profit_margin] via
-   [must_propagate] without a [Utils.User_error] special case. *)
+   [Sketch_families.cpu_grid_rendering_disabled] propagates malformed [cc_parallel_chunks] and
+   [cc_parallel_grid] ([Invalid_config_value]) instead of swallowing them into [None]; -
+   [Train.tune_placements] propagates malformed [tune_flip_profit_margin] via [must_propagate]
+   without a [Utils.User_error] special case; - malformed [log_level] fails cleanly at [Utils]
+   initialization even from a bare executable ([tools/routine_artifact.exe]). *)
 
 open Base
 open Stdio
@@ -26,9 +29,6 @@ let run_probe_action f =
       eprintf "INVALID_CONFIG key=%s value=%S expected=%s printed=%s\n%!" key value expected
         (Exn.to_string exn);
       Stdlib.exit 10
-  | exception (Invalid_argument msg as exn) ->
-      eprintf "INVALID_ARG msg=%s printed=%s\n%!" msg (Exn.to_string exn);
-      Stdlib.exit 12
   | exception exn ->
       eprintf "OTHER_EXN %s\n%!" (Exn.to_string exn);
       Stdlib.exit 11
@@ -101,6 +101,14 @@ let cpu_limits =
     simd_vector = { Ir.Vector_file.bytes = 32; registers = 16 };
   }
 
+let compile_trivial_on ~make =
+  let a = TDSL.range 4 in
+  let%op b = a + a in
+  let comp = Train.forward b in
+  Context_test.with_root ~make (fun root ->
+      let _ctx, _routine = Context.compile root comp Ir.Indexing.Empty in
+      "compiled")
+
 let run_child mode extra =
   match mode with
   | "noop" ->
@@ -109,7 +117,7 @@ let run_child mode extra =
             List.count (Utils.resolved_config ()) ~f:(fun r ->
                 Set.mem virtualize_config_keys r.Utils.key)
           in
-          Printf.sprintf "noop virt_records=%d" virt_records)
+          Printf.sprintf "noop virt_records=%d log_level=%d" virt_records Utils.settings.log_level)
   | "cc-codegen-tag" ->
       run_probe_action (fun () ->
           Context.Cc_backend.codegen_tag_with ~probed_compiler:"cc" ~probed_target_fp:"fp"
@@ -120,6 +128,13 @@ let run_child mode extra =
   | "cc-vector-registers" ->
       run_probe_action (fun () ->
           Int.to_string (Context.Cc_backend.vector_file_setting ()).registers)
+  | "cc-parallel-grid" ->
+      run_probe_action (fun () ->
+          match Ir.C_syntax.explicit_parallel_grid () with
+          | None -> "auto"
+          | Some `Dispatch -> "dispatch"
+          | Some `Openmp -> "openmp"
+          | Some `None -> "none")
   | "cc-parallel-chunks" ->
       run_probe_action (fun () ->
           match Ir.C_syntax.explicit_parallel_chunks () with
@@ -129,6 +144,37 @@ let run_child mode extra =
       run_probe_action (fun () ->
           Int.to_string (Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap))
   | "cc-grid-floor" -> run_probe_action (fun () -> Int.to_string (Ir.C_syntax.grid_min_updates ()))
+  | "cc-kernel-cache" ->
+      run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.cpu ()))
+  | "metal-kernel-cache" ->
+      run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.metal ()))
+  | "cuda-kernel-cache" ->
+      run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.cuda ()))
+  | "hip-kernel-cache" ->
+      run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.hip ()))
+  | "cuda-host-register" ->
+      run_probe_action (fun () ->
+          let a =
+            Operation.init ~mutable_:true ~l:"icr_hr_a" ~prec:Ir.Ops.single ~o:[ 4 ]
+              ~f:(fun _ -> 0.)
+              ~grad_spec:Tensor.Prohibit_grad ()
+          in
+          let%op b = a + a in
+          let comp = Train.forward b in
+          Context_test.with_root
+            ~make:(fun () -> Context.cuda ())
+            (fun root ->
+              let ctx, _routine = Context.compile root comp Ir.Indexing.Empty in
+              let ba = Bigarray.Genarray.create Bigarray.float32 Bigarray.c_layout [| 4 |] in
+              let host = Ir.Ndarray.as_array Ir.Ops.Single ba in
+              ignore (Context.from_host ctx a.Tensor.value host : Context.t);
+              "transferred"))
+  | "cuda-device-open" ->
+      run_probe_action (fun () ->
+          Context_test.with_root ~make:(fun () -> Context.cuda ()) (fun _ctx -> "opened"))
+  | "hip-device-open" ->
+      run_probe_action (fun () ->
+          Context_test.with_root ~make:(fun () -> Context.hip ()) (fun _ctx -> "opened"))
   | "virtualize-settings" ->
       run_probe_action (fun () ->
           let s = Ir.Low_level.virtualize_settings () in
@@ -218,11 +264,16 @@ let run_child mode extra =
       Stdlib.exit 2
 
 let clean_env = Fresh_process.strip_ocannl_env (Unix.environment ())
+let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 
 let run_probe ?(extra_env = []) ?key mode extra_args =
   let env = Array.append clean_env (Array.of_list extra_env) in
   let key_args = match key with Some k -> [ "--key"; k ] | None -> [] in
   Fresh_process.run ~env (("--probe" :: mode :: key_args) @ extra_args)
+
+let run_exe_probe ~exe ?(extra_env = []) args =
+  let env = Array.append clean_env (Array.of_list extra_env) in
+  Fresh_process.run ~exe ~env args
 
 let refused_runtime ~label ~key ~expected_substrings result =
   let ok =
@@ -263,6 +314,7 @@ let real_site_probe_for =
       ("cc_parallel_chunks", "cc-parallel-chunks");
       ("cc_grid_private_bytes_cap", "cc-grid-cap");
       ("cc_grid_min_updates", "cc-grid-floor");
+      ("cc_kernel_cache_mib", "cc-kernel-cache");
       ("virtualize_max_visits", "virtualize-settings");
       ("virtualize_max_inline_reduction", "virtualize-settings");
       ("virtualize_max_inline_fanin", "virtualize-settings");
@@ -271,7 +323,7 @@ let real_site_probe_for =
       ("max_shape_error_origins", "max-shape-error-origins");
     ]
 
-let run_parent () =
+let run_parent routine_artifact_exe =
   (* 1. Registry-derived refusal claim over every registered integer key ([Integer],
      [Exact_integer], [Integer_or_unset]). Non-startup keys in [real_site_probe_for] are driven
      through their real library read sites; startup keys are driven through real [Utils]
@@ -299,14 +351,22 @@ let run_parent () =
             refused_runtime ~label:("getter/" ^ key) ~key ~expected_substrings:[ expected ]
               (run_probe ~key "registered-getter" [ flag ]));
 
-  (* Pin that every real-site probe key is actually registered as an integer kind in the registry:
-     leaving any of them [plain] removes it from [registered_integer_keys] above and fails here. *)
+  (* Pin that every real-site probe key (plus the startup, GPU-backend and unset-allowed debug
+     integer keys) is actually registered as an integer kind in the registry: leaving any of them
+     [plain] removes it from [registered_integer_keys] above and fails here. *)
   let registered_set = Set.of_list (module String) (List.map registered_integer_keys ~f:fst) in
   p_all
-    "every integer key with a real-site probe (plus the five unset-allowed debug integer keys) is \
-     registered as an integer kind"
+    "every integer key with a real-site probe (plus log_level, the GPU cache/host/printf keys and \
+     the five unset-allowed debug integer keys) is registered as an integer kind"
     (Map.keys real_site_probe_for
     @ [
+        "log_level";
+        "metal_kernel_cache_mib";
+        "cuda_kernel_cache_mib";
+        "hip_kernel_cache_mib";
+        "cuda_host_register_min_bytes";
+        "cuda_printf_fifo_size";
+        "hip_printf_fifo_size";
         "diff_max_distance_factor";
         "debug_log_prune_upto";
         "debug_log_truncate_children";
@@ -314,6 +374,10 @@ let run_parent () =
         "toc_entry_minimal_size";
       ])
     ~f:(fun key -> Set.mem registered_set key);
+  p "cc_parallel_grid is registered as Keyword with default auto"
+    (match Utils.registered_config_default "cc_parallel_grid" with
+    | Some (Utils.Keyword, "auto") -> true
+    | _ -> false);
 
   (* 2. [virtualize_settings] read on first use: linking [arrayjit.ir] without compiling exits 0
      even under a malformed virtualize cap env var and records no [virtualize_*] reads. *)
@@ -361,16 +425,30 @@ let run_parent () =
        (run_probe "sketch-tree"
           [ "--ocannl_cc_parallel_grid=auto"; "--ocannl_cc_parallel_chunks=abc" ]));
   p
-    "Autotune.matmul_sketch_tree propagates Invalid_argument on malformed cc_parallel_grid naming \
-     the key"
-    (let result = run_probe "sketch-tree" [ "--ocannl_cc_parallel_grid=bogus" ] in
-     let ok =
-       Fresh_process.matches ~stream:`Stderr ~exit:12
-         ~contains:[ "INVALID_ARG"; "cc_parallel_grid" ]
-         result
-     in
-     if not ok then Fresh_process.report ~label:"sketch-tree/grid=bogus" result;
-     ok);
+    "Autotune.matmul_sketch_tree propagates Invalid_config_value on malformed cc_parallel_grid \
+     naming the key"
+    (refused_runtime ~label:"sketch-tree/grid=bogus" ~key:"cc_parallel_grid"
+       ~expected_substrings:[ "auto, dispatch, openmp, none or false" ]
+       (run_probe "sketch-tree" [ "--ocannl_cc_parallel_grid=bogus" ]));
+  p_all
+    "C_syntax.explicit_parallel_grid refuses malformed cc_parallel_grid with Invalid_config_value"
+    [ "bogus"; ""; "   " ] ~f:(fun value ->
+      refused_runtime ~label:("cc-parallel-grid=" ^ value) ~key:"cc_parallel_grid"
+        ~expected_substrings:[ "auto, dispatch, openmp, none or false" ]
+        (run_probe "cc-parallel-grid" [ "--ocannl_cc_parallel_grid=" ^ value ]));
+  p_all "C_syntax.explicit_parallel_grid accepts every valid cc_parallel_grid spelling"
+    [
+      ("auto", "OK:auto");
+      (" Auto ", "OK:auto");
+      ("dispatch", "OK:dispatch");
+      ("openmp", "OK:openmp");
+      ("none", "OK:none");
+      ("false", "OK:none");
+      (" NONE ", "OK:none");
+    ]
+    ~f:(fun (value, expected_out) ->
+      succeeded_with ~label:("cc-parallel-grid-ok=" ^ value) ~stdout_substring:expected_out
+        (run_probe "cc-parallel-grid" [ "--ocannl_cc_parallel_grid=" ^ value ]));
   p "Autotune.matmul_sketch_tree with cc_parallel_chunks=1 still refutes CPU Grid shapes"
     (succeeded_with ~label:"sketch-tree/chunks=1" ~stdout_substring:"OK:tree-chunk-witnessed"
        (run_probe "sketch-tree"
@@ -400,13 +478,56 @@ let run_parent () =
     (succeeded_with ~label:"tune-placements/margin=1.5" ~stdout_substring:"OK:tuned"
        (run_probe "tune-placements" [ "--ocannl_tune_flip_profit_margin=1.5" ]));
 
-  (* 6. Positive controls for stripped valid integers and unset [Integer_or_unset]. *)
+  (* 6. gh-ocannl-2957: [log_level] startup refusal (including from a bare executable),
+     [cc_vector_registers > 256] range refusal, [cc_kernel_cache_mib < 0] refusal, and positive
+     controls for stripped valid integers and unset [Integer_or_unset]. *)
+  p_all "malformed log_level is refused at Utils startup with Invalid_config_value naming the key"
+    [
+      ("cmdline-abc", "abc", [], [ "--ocannl_log_level=abc" ]);
+      ("cmdline-empty", "", [], [ "--ocannl_log_level=" ]);
+      ("env-spaces", "   ", [ "OCANNL_LOG_LEVEL=   " ], []);
+    ]
+    ~f:(fun (label, value, extra_env, extra_args) ->
+      refused_startup ~label:("log-level/" ^ label) ~key:"log_level" ~value ~expected:"an integer"
+        (run_probe ~extra_env "noop" extra_args));
+  p_all "tools/routine_artifact.exe refuses malformed log_level cleanly with full printed message"
+    [
+      ("env-abc", "abc", [ "OCANNL_LOG_LEVEL=abc" ], []);
+      ("cmdline-abc", "abc", [], [ "--ocannl_log_level=abc" ]);
+    ]
+    ~f:(fun (label, value, extra_env, extra_args) ->
+      refused_startup
+        ~label:("routine-artifact/log-level/" ^ label)
+        ~key:"log_level" ~value ~expected:"an integer"
+        (run_exe_probe ~exe:routine_artifact_exe ~extra_env
+           ([ "--routine"; "icr_probe"; "--ext"; ".c" ] @ extra_args)));
+  p "tools/routine_artifact.exe succeeds under valid OCANNL_LOG_LEVEL= 0 "
+    (succeeded_with ~label:"routine-artifact/log-level-ok" ~stdout_substring:"icr_probe.c"
+       (run_exe_probe ~exe:routine_artifact_exe ~extra_env:[ "OCANNL_LOG_LEVEL= 0 " ]
+          [ "--routine"; "icr_probe"; "--ext"; ".c" ]));
+  p_all "cc_vector_registers > 256 is refused with Invalid_config_value naming the key"
+    [ "257"; "999" ] ~f:(fun value ->
+      refused_runtime ~label:("cc-vector-registers=" ^ value) ~key:"cc_vector_registers"
+        ~expected_substrings:[ "-1 (auto) or a count from 0 to 256" ]
+        (run_probe "cc-vector-registers" [ "--ocannl_cc_vector_registers=" ^ value ]));
+  p_all "negative cc_kernel_cache_mib is refused with Invalid_config_value naming the key"
+    [ "-1"; "-64" ] ~f:(fun value ->
+      refused_runtime ~label:("cc-kernel-cache=" ^ value) ~key:"cc_kernel_cache_mib"
+        ~expected_substrings:[ "a non-negative integer (MiB)" ]
+        (run_probe "cc-kernel-cache" [ "--ocannl_cc_kernel_cache_mib=" ^ value ]));
   p_all "valid stripped integers and unset Integer_or_unset settings are accepted"
     [
+      ("noop", [ "--ocannl_log_level= 0 " ], "OK:noop virt_records=0 log_level=0");
+      ("noop", [ "--ocannl_log_level= 1 " ], "OK:noop virt_records=0 log_level=1");
       ("cc-codegen-tag", [ "--ocannl_cc_backend_optimization_level= 2 " ], "OK:");
       ("cc-vector-bytes", [ "--ocannl_cc_vector_bytes= 16 " ], "OK:16");
+      ("cc-vector-registers", [ "--ocannl_cc_vector_registers=-1" ], "OK:");
+      ("cc-vector-registers", [ "--ocannl_cc_vector_registers=0" ], "OK:0");
       ("cc-vector-registers", [ "--ocannl_cc_vector_registers= 8 " ], "OK:8");
+      ("cc-vector-registers", [ "--ocannl_cc_vector_registers=256" ], "OK:256");
       ("cc-parallel-chunks", [ "--ocannl_cc_parallel_chunks= 4 " ], "OK:4");
+      ("cc-kernel-cache", [ "--ocannl_cc_kernel_cache_mib= 0 " ], "OK:compiled");
+      ("cc-kernel-cache", [ "--ocannl_cc_kernel_cache_mib= 256 " ], "OK:compiled");
       ("stack-threshold", [ "--ocannl_stack_threshold_in_bytes= 8192 " ], "OK:local");
       ("noop", [ "--ocannl_debug_log_prune_upto= 4 " ], "OK:noop");
       ("noop", [ "--ocannl_debug_log_prune_upto=" ], "OK:noop");
@@ -418,7 +539,140 @@ let run_parent () =
     ~f:(fun (mode, args, expected_out) ->
       succeeded_with
         ~label:("positive/" ^ mode ^ "/" ^ String.concat ~sep:" " args)
-        ~stdout_substring:expected_out (run_probe mode args))
+        ~stdout_substring:expected_out (run_probe mode args));
+
+  (* 7. Backend-gated real-site probes for Metal, CUDA and HIP settings (gh-ocannl-2957). *)
+  let metal_leg = Verdict.leg ~when_:(String.equal backend_name "metal") ~on:backend_name () in
+  in_leg ~leg:metal_leg
+    "Metal compile refuses malformed and negative metal_kernel_cache_mib with Invalid_config_value"
+    (fun label ->
+      p_all label
+        [ ("abc", "an integer"); ("-1", "a non-negative integer (MiB)") ]
+        ~f:(fun (value, expected) ->
+          refused_runtime ~label:("metal-kernel-cache=" ^ value) ~key:"metal_kernel_cache_mib"
+            ~expected_substrings:[ expected ]
+            (run_probe "metal-kernel-cache" [ "--ocannl_metal_kernel_cache_mib=" ^ value ])));
+  in_leg ~leg:metal_leg "Metal compile accepts valid metal_kernel_cache_mib values (0 and 64)"
+    (fun label ->
+      p_all label [ " 0 "; " 64 " ] ~f:(fun value ->
+          succeeded_with
+            ~label:("metal-kernel-cache-ok=" ^ value)
+            ~stdout_substring:"OK:compiled"
+            (run_probe "metal-kernel-cache" [ "--ocannl_metal_kernel_cache_mib=" ^ value ])));
+
+  let cuda_leg = Verdict.leg ~when_:(String.equal backend_name "cuda") ~on:backend_name () in
+  in_leg ~leg:cuda_leg
+    "CUDA compile refuses malformed and negative cuda_kernel_cache_mib with Invalid_config_value"
+    (fun label ->
+      p_all label
+        [ ("abc", "an integer"); ("-1", "a non-negative integer (MiB)") ]
+        ~f:(fun (value, expected) ->
+          refused_runtime ~label:("cuda-kernel-cache=" ^ value) ~key:"cuda_kernel_cache_mib"
+            ~expected_substrings:[ expected ]
+            (run_probe "cuda-kernel-cache" [ "--ocannl_cuda_kernel_cache_mib=" ^ value ])));
+  in_leg ~leg:cuda_leg "CUDA compile accepts valid cuda_kernel_cache_mib values (0 and 64)"
+    (fun label ->
+      p_all label [ " 0 "; " 64 " ] ~f:(fun value ->
+          succeeded_with ~label:("cuda-kernel-cache-ok=" ^ value) ~stdout_substring:"OK:compiled"
+            (run_probe "cuda-kernel-cache" [ "--ocannl_cuda_kernel_cache_mib=" ^ value ])));
+  in_leg ~leg:cuda_leg
+    "CUDA device open refuses malformed and non-positive cuda_printf_fifo_size with \
+     Invalid_config_value" (fun label ->
+      p_all label
+        [
+          ("abc", "an integer, or nothing to leave it unset");
+          ("0", "a positive integer (bytes), or nothing to leave it unset");
+          ("-1", "a positive integer (bytes), or nothing to leave it unset");
+        ]
+        ~f:(fun (value, expected) ->
+          refused_runtime ~label:("cuda-printf-fifo=" ^ value) ~key:"cuda_printf_fifo_size"
+            ~expected_substrings:[ expected ]
+            (run_probe "cuda-device-open"
+               [
+                 "--ocannl_log_level=2";
+                 "--ocannl_debug_log_from_routines=true";
+                 "--ocannl_cuda_printf_fifo_size=" ^ value;
+               ])));
+  in_leg ~leg:cuda_leg
+    "CUDA device open accepts unset and valid positive cuda_printf_fifo_size values" (fun label ->
+      p_all label [ ""; " 1048576 " ] ~f:(fun value ->
+          succeeded_with ~label:("cuda-printf-fifo-ok=" ^ value) ~stdout_substring:"OK:opened"
+            (run_probe "cuda-device-open"
+               [
+                 "--ocannl_log_level=2";
+                 "--ocannl_debug_log_from_routines=true";
+                 "--ocannl_cuda_printf_fifo_size=" ^ value;
+               ])));
+  let cuda_host_reg_leg =
+    Verdict.sub_leg cuda_leg ~aggregation:`Environment
+      ~when_:
+        (lazy
+          (Context_test.with_auto_root (fun ctx ->
+               Option.value ~default:0 (Ll_test.debug_counter ctx "host_register_eligible_devices")
+               > 0)))
+      ~on:"cuda (integrated or no host-register support)"
+  in
+  in_leg ~leg:cuda_host_reg_leg
+    "CUDA host transfer refuses malformed and negative cuda_host_register_min_bytes with \
+     Invalid_config_value" (fun label ->
+      p_all label
+        [ ("abc", "an integer"); ("-1", "a non-negative integer (bytes)") ]
+        ~f:(fun (value, expected) ->
+          refused_runtime ~label:("cuda-host-register=" ^ value) ~key:"cuda_host_register_min_bytes"
+            ~expected_substrings:[ expected ]
+            (run_probe "cuda-host-register" [ "--ocannl_cuda_host_register_min_bytes=" ^ value ])));
+  in_leg ~leg:cuda_host_reg_leg
+    "CUDA host transfer accepts valid cuda_host_register_min_bytes values (0 and 4194304)"
+    (fun label ->
+      p_all label [ " 0 "; " 4194304 " ] ~f:(fun value ->
+          succeeded_with
+            ~label:("cuda-host-register-ok=" ^ value)
+            ~stdout_substring:"OK:transferred"
+            (run_probe "cuda-host-register" [ "--ocannl_cuda_host_register_min_bytes=" ^ value ])));
+
+  let hip_leg = Verdict.leg ~when_:(String.equal backend_name "hip") ~on:backend_name () in
+  in_leg ~leg:hip_leg
+    "HIP compile refuses malformed and negative hip_kernel_cache_mib with Invalid_config_value"
+    (fun label ->
+      p_all label
+        [ ("abc", "an integer"); ("-1", "a non-negative integer (MiB)") ]
+        ~f:(fun (value, expected) ->
+          refused_runtime ~label:("hip-kernel-cache=" ^ value) ~key:"hip_kernel_cache_mib"
+            ~expected_substrings:[ expected ]
+            (run_probe "hip-kernel-cache" [ "--ocannl_hip_kernel_cache_mib=" ^ value ])));
+  in_leg ~leg:hip_leg "HIP compile accepts valid hip_kernel_cache_mib values (0 and 256)"
+    (fun label ->
+      p_all label [ " 0 "; " 256 " ] ~f:(fun value ->
+          succeeded_with ~label:("hip-kernel-cache-ok=" ^ value) ~stdout_substring:"OK:compiled"
+            (run_probe "hip-kernel-cache" [ "--ocannl_hip_kernel_cache_mib=" ^ value ])));
+  in_leg ~leg:hip_leg
+    "HIP device open refuses malformed and non-positive hip_printf_fifo_size with \
+     Invalid_config_value" (fun label ->
+      p_all label
+        [
+          ("abc", "an integer, or nothing to leave it unset");
+          ("0", "a positive integer (bytes), or nothing to leave it unset");
+          ("-1", "a positive integer (bytes), or nothing to leave it unset");
+        ]
+        ~f:(fun (value, expected) ->
+          refused_runtime ~label:("hip-printf-fifo=" ^ value) ~key:"hip_printf_fifo_size"
+            ~expected_substrings:[ expected ]
+            (run_probe "hip-device-open"
+               [
+                 "--ocannl_log_level=2";
+                 "--ocannl_debug_log_from_routines=true";
+                 "--ocannl_hip_printf_fifo_size=" ^ value;
+               ])));
+  in_leg ~leg:hip_leg "HIP device open accepts unset and valid positive hip_printf_fifo_size values"
+    (fun label ->
+      p_all label [ ""; " 1048576 " ] ~f:(fun value ->
+          succeeded_with ~label:("hip-printf-fifo-ok=" ^ value) ~stdout_substring:"OK:opened"
+            (run_probe "hip-device-open"
+               [
+                 "--ocannl_log_level=2";
+                 "--ocannl_debug_log_from_routines=true";
+                 "--ocannl_hip_printf_fifo_size=" ^ value;
+               ])))
 
 let () =
   let argv = Stdlib.Sys.argv in
@@ -428,4 +682,10 @@ let () =
     if String.equal argv.(i) "--probe" then probe_mode := Some argv.(i + 1)
     else if String.equal argv.(i) "--key" then probe_key := Some argv.(i + 1)
   done;
-  match !probe_mode with Some mode -> run_child mode !probe_key | None -> run_parent ()
+  match !probe_mode with
+  | Some mode -> run_child mode !probe_key
+  | None ->
+      if Array.length argv < 2 then (
+        eprintf "usage: %s <routine_artifact.exe>\n%!" argv.(0);
+        Stdlib.exit 2);
+      run_parent argv.(1)

@@ -1145,9 +1145,16 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                 let dev = { dev; primary_context; timing_phase_probe; timing_phase_lock } in
                 set_ctx primary_context;
                 if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
-                  Int.of_string_opt
-                  @@ Utils.get_global_arg ~arg_name:"hip_printf_fifo_size" ~default:""
+                  Utils.registered_int_or_unset ~arg_name:"hip_printf_fifo_size"
                   |> Option.iter ~f:(fun size ->
+                      if size <= 0 then
+                        raise
+                          (Utils.Invalid_config_value
+                             {
+                               key = "hip_printf_fifo_size";
+                               value = Int.to_string size;
+                               expected = "a positive integer (bytes), or nothing to leave it unset";
+                             });
                       try H.Context.(set_limit PRINTF_FIFO_SIZE) size
                       with
                       | H.Hip_error { status; message }
@@ -1773,13 +1780,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      checks. *)
   let kernel_cache_capacity_bytes =
     lazy
-      (let mib = Utils.get_global_arg ~default:"256" ~arg_name:"hip_kernel_cache_mib" in
-       match Int.of_string_opt (String.strip mib) with
-       | Some m when m >= 0 -> m * 1024 * 1024
-       | _ ->
-           raise
-           @@ Utils.User_error
-                ("hip_kernel_cache_mib must be a non-negative integer (MiB); found: " ^ mib))
+      (Kernel_code_cache.check_capacity_mib ~key:"hip_kernel_cache_mib"
+         (Utils.registered_int ~arg_name:"hip_kernel_cache_mib")
+      * 1024 * 1024)
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
     Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)

@@ -961,7 +961,10 @@ let () =
   let step_only = Bench_args.flag args ~name:"step-only" in
   let step_segments = Bench_args.flag args ~name:"step-segments" in
   if elements % 256 <> 0 then invalid_arg "elements must be a multiple of 256";
-  if not (String.equal (Utils.get_global_arg ~arg_name:"metal_kernel_cache_mib" ~default:"64") "0")
+  if
+    Ir.Kernel_code_cache.check_capacity_mib ~key:"metal_kernel_cache_mib"
+      (Utils.registered_int ~arg_name:"metal_kernel_cache_mib")
+    <> 0
   then invalid_arg "set OCANNL_METAL_KERNEL_CACHE_MIB=0 to witness every Metal compile";
   let root = Context.auto () in
   Exn.protect
