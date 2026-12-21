@@ -34,8 +34,9 @@
 #              - a list of more than TESTS_MAX aliases (200, sized below): it does not run, and
 #                is OWED: such a build would not fit the bound. A cross-cutting change's first
 #                tier is held to the same length.
-#            Whenever the head side changed any `*.sh` path (including base-side renames) reached
-#            by a sweep-driver Dune rule (`affected: PATH: reached by sweep driver alias @ALIAS`),
+#            Whenever the head side changed any path matching SHELL_GLOBS (`*.sh`, `tools/*.pl`,
+#            `tools/*.py`, including base-side renames) reached by a sweep-driver Dune rule
+#            (`affected: PATH: reached by sweep driver alias @ALIAS`),
 #            those validated aliases are merged into the effective tests-tier list within
 #            `TESTS_MAX` even when the ordinary list is OWED (gh-ocannl-2541): when the ordinary
 #            list plus missing sweep-driver aliases exceeds `TESTS_MAX`, the verified sweep-driver
@@ -57,13 +58,14 @@
 #            builds anything: `tools/owed-run.sh check HEAD_SIDE NEED...`, NEED `runtest` for
 #            an OWED list, `train` for an INCOMPLETE one, each `train-` alias reached, and on
 #            non-Linux hosts (`uname -s` != Linux) the scoped Linux shell leg (gh-ocannl-2414):
-#            when the head side changed any `*.sh` path reached by the harness census or a
+#            when the head side changed any path matching SHELL_GLOBS (`*.sh`, `tools/*.pl`,
+#            `tools/*.py`, including base-side renames) reached by the harness census or a
 #            sweep-driver Dune rule (`affected: PATH: reached by sweep driver alias @ALIAS`),
 #            each reached harness member (`linux:member:<MEMBER>`, or `linux:harnesses` when
-#            the whole manifest is reached or the census ask failed on a `*.sh`) and each
+#            the whole manifest is reached or the census ask failed on a matched script) and each
 #            reached sweep-driver alias (`linux:@DIR/runtest-NAME`). A merge build running on
 #            Linux satisfies the Linux shell leg by itself; changes touching no census- or
-#            sweep-reached `*.sh` owe nothing new. The record is the ref
+#            sweep-reached matched script owe nothing new. The record is the ref
 #            refs/owed-runs/<head sha> on the PR repository, fetched with a
 #            bound and failing closed; tools/owed-run.sh's header is its boundary (what it
 #            admits: a finished, clean, exit-0 `--expect-backend cc` run of the full suite or
@@ -167,7 +169,9 @@
 #            then, and this build only the clash of two.
 # The harness tier's scope is a fail-closed allowlist: it narrows only when HEAD is a two-parent
 # merge, its merge base and both sides' changes were read, git listed every changed path
-# unquoted, each changed path matching `*.sh` (SHELL_GLOB), asked alone, reaches a member, has a verified marker, or is
+# unquoted, each changed path matching SHELL_GLOBS (`*.sh`, `tools/*.pl`, `tools/*.py`;
+# case-sensitive, `*` crossing `/`; `.pl`/`.py` outside `tools/` and OCaml sources are
+# deliberately not matched), asked alone, reaches a member, has a verified marker, or is
 # covered (above: named as a dependency by an alias in the effective list the tests tier runs here,
 # read whole-line from that ask), and the ask for all the paths answers. Anything else -- a one-parent
 # HEAD, a failed git read, a path git had to quote, an ask that fails (test-harnesses.sh refuses a
@@ -307,7 +311,25 @@ if [ "$compile_only" = 1 ] &&
 fi
 [ -z "$plan_base" ] || { [ "$plan" = 1 ] && [ "$plan_merge" = 0 ]; } ||
   { echo "$me: --base requires --plan" >&2; exit 2; }
-SHELL_GLOB='*.sh'
+# Closed allowlist of script globs held to the harness-tier fail-closed rule and the non-Linux
+# Linux-shell gate (gh-ocannl-2414, gh-ocannl-2971): case-sensitive, `*` crossing `/`.
+# `.pl`/`.py` outside `tools/` (e.g. `benchmarks/`, `docs/`, `test/`) and OCaml sources are
+# deliberately excluded. `tools/merge-build-replay.py` parses this single-line array directly,
+# and `tools/merge-build-check-linux-scripts.pl` receives it on argv.
+SHELL_GLOBS=('*.sh' 'tools/*.pl' 'tools/*.py')
+
+# matches_shell_glob PATH sets `matched_glob` to the first pattern in SHELL_GLOBS matching PATH.
+matches_shell_glob() {
+  local p=$1 g
+  matched_glob=
+  for g in "${SHELL_GLOBS[@]}"; do
+    # shellcheck disable=SC2254 # g is an intentional glob pattern from SHELL_GLOBS
+    case $p in
+      $g) matched_glob=$g; return 0 ;;
+    esac
+  done
+  return 1
+}
 host_os=$(uname -s 2>/dev/null || echo unknown)
 host_arch=$(uname -m 2>/dev/null || echo unknown)
 # The harness tier's members run this many at once (tools/test-harnesses.sh --jobs): the width
@@ -346,7 +368,7 @@ EOF
 # for shell changes (gh-ocannl-2414).
 read_linux_scripts_nul() {
   local out tag p line m rc=0
-  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3") || return 1
+  out=$(perl -- "$self_dir/merge-build-check-linux-scripts.pl" "$root" "$1" "$2" "$3" "${SHELL_GLOBS[@]}") || return 1
   while IFS=$'\t' read -r tag p; do
     [ -n "$tag" ] || continue
     case $tag in
@@ -380,7 +402,7 @@ ask_reach() {
 
 # scope_tier narrows the tier to what `asked` reaches (`scoped` 1, `reach` its commands, empty
 # when they reach no member), or says in `scope_why` why the whole tier runs. `scripts` is every
-# asked path matching SHELL_GLOB: a reach the others make up for would hide one nothing maps, so
+# asked path matching SHELL_GLOBS: a reach the others make up for would hide one nothing maps, so
 # each is asked alone.
 # A script no member reaches leaves the tier PENDING (`pending` 1, the scripts in `unreached`)
 # unless the ask verifies a hand-run marker. cover_tier settles PENDING once the tests tier is read.
@@ -461,7 +483,7 @@ cover_tier() {
 select_tiers() {
   harness=1 scoped=0 pending=0 scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   linux_harness_members=() linux_harness_all=0 linux_scope_err=
-  local head_names base_pairs p old new other n=0 rc=0 hit=
+  local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob=
   if [ -z "$base" ]; then
     [ "$all" = 0 ] || { why='--all'; return; }
     why='HEAD is not a two-parent merge, so the whole harness tier runs'
@@ -493,23 +515,21 @@ select_tiers() {
     [ -n "$p" ] || continue
     n=$((n + 1))
     asked+=("$p")
-    case $p in
-      $SHELL_GLOB)
-        scripts+=("$p")
-        [ -n "$hit" ] || hit="$p matches $SHELL_GLOB" ;;
-    esac
+    if matches_shell_glob "$p"; then
+      scripts+=("$p")
+      [ -n "$hit" ] || hit="$p matches $matched_glob"
+    fi
     # A path counts by its other name when a rename on the base side touched it (the head side's
     # own renames are among its names already).
     while IFS=$'\t' read -r old new; do
       [ -n "$old" ] || continue
       if [ "$old" = "$p" ]; then other=$new; elif [ "$new" = "$p" ]; then other=$old; else continue; fi
       asked+=("$other")
-      case $other in
-        $SHELL_GLOB)
-          scripts+=("$other")
-          renamed_scripts+=("$other")
-          [ -n "$hit" ] || hit="$p was renamed from or to $other, which matches $SHELL_GLOB" ;;
-      esac
+      if matches_shell_glob "$other"; then
+        scripts+=("$other")
+        renamed_scripts+=("$other")
+        [ -n "$hit" ] || hit="$p was renamed from or to $other, which matches $matched_glob"
+      fi
     done <<EOF
 $base_pairs
 EOF
@@ -519,7 +539,7 @@ EOF
   if [ -n "$hit" ]; then
     script_line="a script changed on the head side -- $hit"
   else
-    script_line="no script changed on the head side -- none of the $n path(s) it changed matches $SHELL_GLOB, by either name of a rename"
+    script_line="no script changed on the head side -- none of the $n path(s) it changed matches ${SHELL_GLOBS[*]}, by either name of a rename"
   fi
   if [ "$n" = 0 ]; then
     if [ "$all" = 1 ]; then
@@ -715,8 +735,8 @@ owed_needs() {
   [ "$n" = 0 ] || train_why='the change reaches train- aliases, which this build does not run'
 }
 
-# read_sweep_aliases extracts and validates sweep-driver Dune aliases reached by head-side `*.sh`
-# changes (including base-side renames), sets `sweep_all` (sorted unique validated aliases) and
+# read_sweep_aliases extracts and validates sweep-driver Dune aliases reached by head-side
+# SHELL_GLOBS script changes (including base-side renames), sets `sweep_all` (sorted unique
 # `sweep_pairs` (`SCRIPT<TAB>ALIAS` for each validated reach), and merges missing aliases into the
 # effective `$tests_dir/list` within `TESTS_MAX` (gh-ocannl-2541). When the ordinary list plus
 # missing sweep-driver aliases exceeds `TESTS_MAX`, verified sweep-driver aliases take priority and
@@ -857,10 +877,10 @@ record_sweep_deps() {
   done
 }
 
-# linux_shell_needs appends scoped Linux shell-leg NEEDs (gh-ocannl-2414) to `needs` on non-Linux
-# hosts when the head side changed any `*.sh` path reached by the harness census or a sweep-driver
-# Dune rule, and on Linux when a reached sweep-driver alias is absent from this merge build's
-# effective `$tests_dir/list`. A Linux merge build always runs the harness tier locally and
+# linux_shell_needs appends scoped Linux shell-leg NEEDs (gh-ocannl-2414, gh-ocannl-2971) to
+# `needs` on non-Linux hosts when the head side changed any path matching SHELL_GLOBS reached by
+# the harness census or a sweep-driver Dune rule, and on Linux when a reached sweep-driver alias is
+# absent from this merge build's effective `$tests_dir/list`. A Linux merge build always runs the harness tier locally and
 # satisfies scheduled sweep-driver aliases by itself. Sets `linux_why` and `linux_leg_args` when
 # any Linux need is added; fails closed (`tests=unread`) when non-Linux shell scope could not be
 # read.

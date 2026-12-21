@@ -108,7 +108,7 @@ if harness_leg 'each set counts the merges it would build, and what each step ad
     else report 1 'per-set counts and the beyond-the-previous-set column' "exit $rc; $(cat "$out")"; fi
     # The paths listed under each set: from the second on, only those of the merges it adds.
     want=$'set md:\n  replayed 6, would build 2\n  beyond ml: 1 merge(s); the paths that triggered those, by merges:\n        1  n.md\n'
-    want+=$'\nset shell-tier: *.sh  (tools/merge-build-check.sh)\n  replayed 6, would build 2\n'
+    want+=$'\nset shell-tier: *.sh tools/*.pl tools/*.py  (tools/merge-build-check.sh)\n  replayed 6, would build 2\n'
     want+=$'  beyond md: 2 merge(s); the paths that triggered those, by merges:\n        1  r.txt\n        1  s/t.sh'
     got=$(sed -n '/^set md:/,/^set all:/p' "$out" | sed '/^set all:/d; s/^set md:.*/set md:/')
     if [ "$got" = "$want" ]; then
@@ -170,6 +170,12 @@ if harness_leg 'the shell-tier replay agrees with merge-build-check.sh on every 
       commit main8 && merge m8 f8 || bad=' (m8 could not be built)'
     side f9 && last r.sh && commit f9 && git -C "$R" checkout -q main && last s/t.sh && commit main9 &&
       merge m9 f9 || bad+=' (m9 could not be built)'
+    side f10 && mkdir -p "$R/tools/sub" && printf '1;\n' >"$R/tools/sub/h.pl" && commit f10 &&
+      git -C "$R" checkout -q main && last a.ml && commit main10 && merge m10 f10 || bad+=' (m10 could not be built)'
+    side f11 && mkdir -p "$R/tools/sub" && printf 'pass\n' >"$R/tools/sub/h.py" && commit f11 &&
+      git -C "$R" checkout -q main && last b.ml && commit main11 && merge m11 f11 || bad+=' (m11 could not be built)'
+    side f12 && mkdir -p "$R/other" && printf '1;\n' >"$R/other/outside.pl" && commit f12 &&
+      git -C "$R" checkout -q main && last c.ml && commit main12 && merge m12 f12 || bad+=' (m12 could not be built)'
     R=$shared
     fixture_bad=${bad-}
     for trigger in same-input any-input; do
@@ -189,18 +195,18 @@ if harness_leg 'the shell-tier replay agrees with merge-build-check.sh on every 
       selected=$((selected + gate))
       [ "$gate" = "$mine" ] || bad+=" $subject(gate $gate, replay $mine)"
     done < <(sed -n 's/^  \([0-9a-f]\{10\}\) \([^:]*\): \(.*\)$/\1 \2 \3/p' "$out")
-    label="under $trigger, the replay and the gate read a head-side script on the same 4 of 8 merges"
-    if [ "$rc" = 0 ] && [ "$n" = 8 ] && [ "$selected" = 4 ] && [ -z "$bad" ]; then
+    label="under $trigger, the replay and the gate read a head-side script on the same 6 of 11 merges"
+    if [ "$rc" = 0 ] && [ "$n" = 11 ] && [ "$selected" = 6 ] && [ -z "$bad" ]; then
       report 0 "$label"
     else report 1 "$label" \
       "exit $rc, $n merge(s) compared, gate selected $selected; disagreements:${bad:- none}; $(cat "$out")"; fi
     done
     # Negative controls: a replay that ignores renames' other names loses m3, one without the
     # quoted-path fallback loses m8, and one that reads paths both sides changed, as the tier did
-    # before it read the head side, loses m9; the comparison must see each.
-    for control in 'rename-blind:m3:-:83-:s/for n in (p, \*other.get(p, \[\]))/for n in (p,)/' \
-                   'quote-blind:m8:-:83-:s/if src == CHECK_PATH and quoted:/if False:/' \
-                   'both-sides:m9:-:83-:s/hits = matching(head, globs, other)/hits = matching(base \& head, globs, other)/'; do
+    # before it read the head side, loses m9/m10/m11; the comparison must see each.
+    for control in 'rename-blind:m3:-:115-:s/for n in (p, \*other.get(p, \[\]))/for n in (p,)/' \
+                   'quote-blind:m8:-:115-:s/if src == CHECK_PATH and quoted:/if False:/' \
+                   'both-sides:m9:-:113-:s/hits = matching(head, globs, other)/hits = matching(base \& head, globs, other)/'; do
       what=${control%%:*} rest=${control#*:}
       merge_name=${rest%%:*} rest=${rest#*:}
       verdict=${rest%%:*} rest=${rest#*:}
@@ -315,8 +321,8 @@ if harness_leg 'built-in sets are read from where they are defined #definitions'
     D=$TMP/defs
     rm -rf "$D" && git clone -q "$R" "$D" 2>/dev/null
     printf 'command tools/merge-build-check.sh\ninput *.md\ninput *.txt\ntrigger any-input\n' >"$D/.github/ship-pr-merge-build"
-    sed "s/^SHELL_GLOB='\\*\\.sh'\$/SHELL_GLOB='*.ml'/" "$D/tools/merge-build-check.sh" >"$D/check.new" &&
-      mv "$D/check.new" "$D/tools/merge-build-check.sh"
+    cp "$D/tools/merge-build-check.sh" "$TMP/def-orig.sh"
+    sed "s/^SHELL_GLOBS=.*/SHELL_GLOBS=('*.ml')/" "$TMP/def-orig.sh" >"$D/tools/merge-build-check.sh"
     replay --repo "$D" origin/main
     # any-input from the config: config (*.md *.txt) builds where each side changed one: m2 (n.md)
     # and m3 (r.txt); shell-tier, now *.ml and read off the head side whatever the trigger, counts
@@ -327,11 +333,28 @@ if harness_leg 'built-in sets are read from where they are defined #definitions'
        [ "$(row config)" = 62- ] && [ "$(row shell-tier)" = 633 ]; then
       report 0 'edited definitions change the default sets and trigger'
     else report 1 'edited definitions change the default sets and trigger' "exit $rc; $(cat "$out")"; fi
+    # Legacy scalar SHELL_GLOB='...' remains accepted for historical checkouts.
+    sed "s/^SHELL_GLOBS=.*/SHELL_GLOB='*.ml'/" "$TMP/def-orig.sh" >"$D/tools/merge-build-check.sh"
+    replay --repo "$D" --set shell-tier origin/main
+    if [ "$rc" = 0 ] && has 'set shell-tier: *.ml  (tools/merge-build-check.sh)' &&
+       [ "$(row shell-tier)" = 63- ]; then
+      report 0 'legacy scalar SHELL_GLOB definition remains supported'
+    else report 1 'legacy scalar SHELL_GLOB definition remains supported' "exit $rc; $(cat "$out")"; fi
+    # Duplicate or mixed assignments are refused (exit 2).
+    sed "s/^SHELL_GLOBS=.*/SHELL_GLOBS=('*.ml')/" "$TMP/def-orig.sh" >"$D/tools/merge-build-check.sh"
     printf "SHELL_GLOB='*.sh'\n" >>"$D/tools/merge-build-check.sh"
     replay --repo "$D" --set shell-tier origin/main
-    if [ "$rc" = 2 ] && has "tools/merge-build-check.sh has 2 \`SHELL_GLOB='...'\` assignment(s), not exactly one"; then
+    if [ "$rc" = 2 ] && has "tools/merge-build-check.sh has 2 \`SHELL_GLOBS=(...)\` / \`SHELL_GLOB='...'\` assignment(s), not exactly one"; then
       report 0 'an ambiguous shell-tier definition is refused'
     else report 1 'an ambiguous shell-tier definition is refused' "exit $rc; $(cat "$out")"; fi
+    # Malformed SHELL_GLOBS assignments (empty, unquoted, or adjacent quotes without whitespace) fail closed (exit 2).
+    for bad_glob in 'SHELL_GLOBS=()' 'SHELL_GLOBS=(*.sh)' "SHELL_GLOBS=('*.sh''tools/*.pl')"; do
+      sed "s|^SHELL_GLOBS=.*|$bad_glob|" "$TMP/def-orig.sh" >"$D/tools/merge-build-check.sh"
+      replay --repo "$D" --set shell-tier origin/main
+      if [ "$rc" = 2 ] && has "tools/merge-build-check.sh has an unreadable shell-glob assignment: $bad_glob"; then
+        report 0 "unreadable shell-tier definition refused: $bad_glob"
+      else report 1 "unreadable shell-tier definition refused: $bad_glob" "exit $rc; $(cat "$out")"; fi
+    done
     rm "$D/.github/ship-pr-merge-build"
     replay --repo "$D" --set config origin/main
     if [ "$rc" = 2 ] && has 'cannot read .github/ship-pr-merge-build'; then
@@ -411,7 +434,7 @@ if harness_leg "this repository's built-in sets parse #definitions"; then
   python3 "$SRC" --repo "$O" HEAD..HEAD >"$out" 2>&1 || rc=$?
   if [ "$rc" = 0 ] && has 'merge-build-replay: 0 first-parent merge(s) of HEAD..HEAD, 0 replayed' &&
      grep -q '^set config: .*(.github/ship-pr-merge-build)$' "$out" &&
-     grep -q '^set shell-tier: .*(tools/merge-build-check.sh)$' "$out"; then
+     grep -qF 'set shell-tier: *.sh tools/*.pl tools/*.py  (tools/merge-build-check.sh)' "$out"; then
     report 0 "this repository's config and merge-build-check.sh give both built-in sets"
   else report 1 "this repository's config and merge-build-check.sh give both built-in sets" "exit $rc; $(cat "$out")"; fi
 fi

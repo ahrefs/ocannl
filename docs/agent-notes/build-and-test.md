@@ -368,7 +368,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `git remote -v` names it) reproduces the counts above (166, 238, 245, 6 of 474). Per named
   glob set it prints the merges replayed, the merges that would build, and the paths that
   triggered the ones it adds over the set before it; with no `--set` it replays the config's
-  `input` lines and the shell tier's `SHELL_GLOB`, read from where each is defined. Spell a time
+  `input` lines and the shell tier's `SHELL_GLOBS` (or legacy `SHELL_GLOB`), read from where each is defined. Spell a time
   and a zone in `--since`/`--until`: git fills a bare date with the current time of day and a
   zoneless one with the local zone. `tools/test-merge-build-replay.sh` pins its shell-tier replay
   to the script's own `--plan` merge by merge. When the replay reads the config (its `config`
@@ -6749,15 +6749,17 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (no GitHub PR timeline event, e.g. staging#2812). `--dry-run` prints what would be deleted and
   pushes nothing; offline harnesses override the GitHub lookup with
   `OCANNL_TOOL_OWED_RUN_PR_LOOKUP`.
-- **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541).** On non-Linux hosts (`uname -s` != `Linux`),
-  `tools/merge-build-check.sh` owes a Linux shell leg when the head side's diff touches a `*.sh`
-  source (including base-side renames) reached by the harness census
-  (`tools/test-harnesses.sh --affected --list --files`) or by a sweep-driver Dune rule
-  (`tools/affected-tests.sh` emits `affected: PATH: reached by sweep driver alias @ALIAS` for
-  literal `.sh` dependencies of rules executing `test/operations/sweep_harness_driver.exe`, or
+- **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541, gh-ocannl-2971).** On non-Linux hosts (`uname -s` != `Linux`),
+  `tools/merge-build-check.sh` owes a Linux shell leg when the head side's diff touches a path
+  matching `SHELL_GLOBS` (`*.sh`, `tools/*.pl`, or `tools/*.py`, including base-side renames)
+  reached by the harness census (`tools/test-harnesses.sh --affected --list --files`) or by a
+  sweep-driver Dune rule (`tools/affected-tests.sh` emits
+  `affected: PATH: reached by sweep driver alias @ALIAS` for literal `*.sh`, `tools/*.pl`, or
+  `tools/*.py` dependencies of rules executing `test/operations/sweep_harness_driver.exe`, or
   `sweep-driver reach unavailable` when the Dune probe did not run, failing closed). Changes
-  touching no such script (including non-shell files, `# harness: none` scripts, and unreached
-  non-sweep `*.sh` files) owe nothing new. Validated reached sweep-driver aliases are merged into
+  touching no such script (including non-shell files, `.pl`/`.py` outside `tools/`,
+  `# harness: none` scripts, and unreached non-sweep `*.sh` / `tools/*.pl` / `tools/*.py` files)
+  owe nothing new. Validated reached sweep-driver aliases are merged into
   the effective tests-tier list within `TESTS_MAX` even when the ordinary tests list is OWED
   (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
   if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
@@ -6765,7 +6767,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   all 42 harnesses. A merge build running on Linux satisfies the harness tier and those scheduled
   sweep-driver aliases by itself, owing `linux:@ALIAS` only if a reached sweep-driver alias is
   absent from the effective list; non-Linux hosts still owe `linux:member:<MEMBER>` (collapsed to
-  `linux:harnesses` when the entire manifest is reached, a census ask fails on a `*.sh`, or a
+  `linux:harnesses` when the entire manifest is reached, a census ask fails on a matched script, or a
   base-added member is absent from the PR head) and `linux:@<DIR>/runtest-<NAME>` for every reached
   sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
   print the exact `fleet-worker.sh execution leg ... --cpu --wait-window -- tools/linux-shell-leg.sh`

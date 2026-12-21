@@ -27,11 +27,16 @@ NAME appends to it); a `@OTHER` element includes the globs of a set defined earl
 built-in one. `--set NAME` alone selects a built-in set, read from where it is defined in the
 replayed repository's working tree, never copied here:
   config      the `input` lines of `.github/ship-pr-merge-build` (what triggers the merge build);
-  shell-tier  `SHELL_GLOB` in `tools/merge-build-check.sh`: the merges whose HEAD side changed a
-              shell script, by either name of a rename on either side, whatever `--trigger`
-              says. Those are the merges whose harness tier that script holds to its fail-closed
-              rule (each changed script must reach a member, or the whole tier runs); the tier
-              itself also runs for a non-script that reaches a harness, which no glob replays.
+  shell-tier  `SHELL_GLOBS` (or legacy `SHELL_GLOB`) in `tools/merge-build-check.sh`: the merges
+              whose HEAD side changed a matched script (`*.sh`, `tools/*.pl`, `tools/*.py`), by
+              either name of a rename on either side, whatever `--trigger` says. Recognised
+              forms (closed allowlist): exactly one top-level assignment, either
+              `SHELL_GLOBS=('GLOB' ...)` (one or more single-quoted non-whitespace globs on one
+              line) or legacy `SHELL_GLOB='GLOB'`; zero, multiple, empty, unquoted, multiline,
+              or double-quoted assignments are refused (exit 2). Those are the merges whose
+              harness tier that script holds to its fail-closed rule (each changed script must
+              reach a member, or the whole tier runs); the tier itself also runs for a non-script
+              that reaches a harness, which no glob replays.
               As the script does, it also counts every merge where git would QUOTE a path either
               side changed (a double quote, a backslash or a control character in it), whatever
               the globs say.
@@ -129,10 +134,23 @@ def config_definition(repo: str) -> tuple[list[str], str | None]:
 
 
 def shell_tier_definition(repo: str) -> list[str]:
-    found = re.findall(r"^SHELL_GLOB='([^']+)'$", read_text(repo, CHECK_PATH), re.M)
-    if len(found) != 1:
-        raise Usage(f"{CHECK_PATH} has {len(found)} `SHELL_GLOB='...'` assignment(s), not exactly one")
-    return found
+    lines = [
+        line
+        for line in read_text(repo, CHECK_PATH).splitlines()
+        if re.match(r"^SHELL_GLOBS?=", line)
+    ]
+    if len(lines) != 1:
+        raise Usage(
+            f"{CHECK_PATH} has {len(lines)} `SHELL_GLOBS=(...)` / `SHELL_GLOB='...'` assignment(s), not exactly one"
+        )
+    line = lines[0]
+    m_scalar = re.fullmatch(r"SHELL_GLOB='([^'\s]+)'", line)
+    if m_scalar:
+        return [m_scalar.group(1)]
+    m_array = re.fullmatch(r"SHELL_GLOBS=\(([^()\n]*)\)", line)
+    if m_array and re.fullmatch(r"\s*'[^'\s]+'(?:\s+'[^'\s]+')*\s*", m_array.group(1)):
+        return re.findall(r"'([^'\s]+)'", m_array.group(1))
+    raise Usage(f"{CHECK_PATH} has an unreadable shell-glob assignment: {line}")
 
 
 def builtin_globs(repo: str, name: str) -> list[str]:
