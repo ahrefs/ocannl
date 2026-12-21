@@ -296,14 +296,17 @@ run_affected_mutant() { # LABEL FROM TO [--edit FROM TO]... [--noop-refuses REAS
     my $text = <$reader>;
     while (@ARGV) {
       my ($from, $to) = splice @ARGV, 0, 2;
+      die "empty mutant anchor\n" if $from eq "";
+      die "no-op mutant edit: FROM and TO are identical [$from]\n" if $from eq $to;
       my $replacement = $noop ? $from : $to;
       my $count = $text =~ s/\Q$from\E/$replacement/g;
       die "expected one match for [$from], got ", $count || 0, "\n" unless $count == 1;
     }
     print $text or die "cannot write mutant: $!\n";
     close STDOUT or die "cannot close mutant: $!\n";
-  ' "$repo/tools/affected-tests.sh" "$self_check" "${edits[@]}" >"$mutant"; then
-    report 1 "$label" 'could not construct the scratch mutant'
+  ' "$repo/tools/affected-tests.sh" "$self_check" "${edits[@]}" >"$mutant" 2>"$err"; then
+    rm -f -- "$mutant"
+    report 1 "$label" "could not construct the scratch mutant: $(tr '\n' ' ' <"$err" | sed 's/ *$//')"
     return 1
   fi
   rc=0

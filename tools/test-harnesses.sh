@@ -146,6 +146,37 @@
 # not the empty selection the other forms refuse: exit 0, `harnesses: 0 run, 0
 # failed`, no slot. --list prints the commands and runs nothing.
 #
+# Automatic mutant-anchor self-check (gh-ocannl-2967): under --affected
+# --since BASE, when tools/test-affected-tests.sh is among the selected
+# members and the diff against `git merge-base HEAD BASE` touches
+# tools/test-affected-tests.sh or tools/affected-tests.sh, this script inspects
+# the unified-0 diff and appends one
+# `tools/test-affected-tests.sh --self-check --only '<ERE>'` entry covering
+# exactly the legs of tools/test-affected-tests.sh whose mutant controls are
+# touched. Recognised forms (closed allowlist):
+#   - legs opened by `if harness_leg 'NAME'; then` or mapped by
+#     `harness_leg_run 'NAME' FUNC` to top-level `FUNC() { ... }`;
+#   - line-leading invocations (optional `if `, optional `VAR=VAL ` prefix) of
+#     `run_affected_mutant` (including `--edit FROM TO` pairs and its enclosing
+#     `if ...; then ... fi` block), `control`, `reach_control`, `hcontrol`,
+#     `hctl` and `quote_uncertainty`, with scalar `VAR=...` substitutions in
+#     `FROM`/`TO` words and heredoc bodies skipped;
+#   - a leg in the working tree (with at least one control) is selected when
+#     (1) the diff of tools/test-affected-tests.sh overlaps a control's span,
+#     a variable assignment feeding its `FROM`/`TO`, or a leg-local wrapper
+#     (`hctl`, `quote_uncertainty`), or (2) tools/affected-tests.sh changed and
+#     any control's `FROM` anchor in that leg is unresolved, no longer occurs
+#     exactly once in the working-tree tools/affected-tests.sh, or matches
+#     lines overlapped by (or split by an insertion/deletion in) the diff of
+#     tools/affected-tests.sh.
+# Fail-closed: a control outside any recognised leg, a leg name that cannot be
+# quoted in `--only 'ERE'`, or a git/Perl failure refuses the run (exit 2)
+# before taking a slot. Deliberately NOT covered: `--affected --files` (no diff
+# base is given), non-`--affected` runs, edits to top-level helpers
+# (`run_affected_mutant`, `report_mutant`, `control`, `reach_control`,
+# `hcontrol`) outside any leg, dynamic `eval`-built controls, and anchors in
+# other harnesses.
+#
 # On a fleet box a run takes one of the box's run-time correctness slots
 # itself, as --cpu (no member holds a device), as tools/test-run.sh and
 # tools/fmt-check.sh take theirs and through the same probe,
@@ -543,7 +574,573 @@ read_affected() {
     fi
   done <"$dir/commands" >"$affected_table"
 }
-[ "$affected" = 0 ] || read_affected
+# Inspect the diff of tools/test-affected-tests.sh and tools/affected-tests.sh
+# against the --since merge-base and print, one per line in file order, each
+# leg of tools/test-affected-tests.sh whose mutant controls are touched
+# (gh-ocannl-2967; closed allowlist documented in the header).
+affected_self_check_perl='
+use strict;
+use warnings;
+
+my ($wt_test_p, $wt_aff_p, $base_test_p, $base_aff_p, $diff_test_p, $diff_aff_p) = @ARGV;
+
+sub slurp {
+  my ($p) = @_;
+  open my $fh, "<", $p or die "cannot open $p: $!\n";
+  local $/ = undef;
+  my $s = <$fh>;
+  close $fh;
+  return defined $s ? $s : "";
+}
+
+sub quote_state_and_cont {
+  my ($s) = @_;
+  my ($state, $i, $len, $trailing_bs) = (0, 0, length($s), 0);
+  while ($i < $len) {
+    my $c = substr($s, $i, 1);
+    $trailing_bs = 0;
+    if ($state == 0) {
+      if ($c eq "\x27") { $state = 1; }
+      elsif ($c eq "\"") { $state = 2; }
+      elsif ($c eq "\\") {
+        if ($i + 1 == $len) { $trailing_bs = 1; } else { $i++; }
+      } elsif ($c eq "#" && ($i == 0 || substr($s, $i - 1, 1) =~ /[ \t\n;]/)) {
+        my $nl = index($s, "\n", $i);
+        last if $nl < 0;
+        $i = $nl;
+      }
+    } elsif ($state == 1) {
+      $state = 0 if $c eq "\x27";
+    } elsif ($state == 2) {
+      if ($c eq "\"") { $state = 0; }
+      elsif ($c eq "\\") {
+        if ($i + 1 == $len) { $trailing_bs = 1; } else { $i++; }
+      }
+    }
+    $i++;
+  }
+  return ($state != 0 || $trailing_bs);
+}
+
+sub find_heredocs {
+  my ($s) = @_;
+  my @out;
+  my ($state, $i, $len) = (0, 0, length($s));
+  while ($i < $len) {
+    my $c = substr($s, $i, 1);
+    if ($state == 0) {
+      if ($c eq "\x27") { $state = 1; }
+      elsif ($c eq "\"") { $state = 2; }
+      elsif ($c eq "\\") { $i++; }
+      elsif ($c eq "#" && ($i == 0 || substr($s, $i - 1, 1) =~ /[ \t\n;]/)) {
+        my $nl = index($s, "\n", $i);
+        last if $nl < 0;
+        $i = $nl;
+      } elsif ($c eq "<" && substr($s, $i, 3) eq "<<<") {
+        $i += 2;
+      } elsif ($c eq "<" && substr($s, $i, 2) eq "<<") {
+        my $rest = substr($s, $i + 2);
+        if ($rest =~ /^(-?)[ \t]*(?:\x27([^\x27\n]+)\x27|"([^"\n]+)"|\\([A-Za-z0-9_.-]+)|([A-Za-z0-9_.-]+))/) {
+          my $strip = $1 eq "-" ? 1 : 0;
+          my $delim = defined $2 ? $2 : defined $3 ? $3 : defined $4 ? $4 : $5;
+          push @out, [$strip, $delim];
+          $i += 2 + $+[0] - 1;
+        }
+      }
+    } elsif ($state == 1) {
+      $state = 0 if $c eq "\x27";
+    } elsif ($state == 2) {
+      if ($c eq "\"") { $state = 0; }
+      elsif ($c eq "\\") { $i++; }
+    }
+    $i++;
+  }
+  return @out;
+}
+
+sub tokenize_cmd {
+  my ($s, $vars) = @_;
+  my @words;
+  my ($pos, $len) = (0, length($s));
+  while ($pos < $len) {
+    pos($s) = $pos;
+    if ($s =~ /\G(?:[ \t]+|\\\n)+/gc) { $pos = pos($s); next; }
+    last if $s =~ /\G(?:;|&&|\|\||\||\n|#)/gc;
+    my ($w, $had, $unknown) = ("", 0, 0);
+    my %used_vars;
+    while ($pos < $len) {
+      pos($s) = $pos;
+      if ($s =~ /\G\x27([^\x27]*)\x27/gcs) {
+        $w .= $1; $had = 1; $pos = pos($s);
+      } elsif ($s =~ /\G"((?:\\.|[^"\\])*)"/gcs) {
+        my $inner = $1; $had = 1; $pos = pos($s);
+        my ($out, $j, $ilen) = ("", 0, length($inner));
+        while ($j < $ilen) {
+          my $c = substr($inner, $j, 1);
+          if ($c eq "\\" && $j + 1 < $ilen) {
+            my $nc = substr($inner, $j + 1, 1);
+            if ($nc eq "\n") { $j += 2; next; }
+            if ($nc =~ /[\$"\\`]/) { $out .= $nc; $j += 2; next; }
+            $out .= "\\" . $nc; $j += 2; next;
+          }
+          if ($c eq "`") { $unknown = 1; $out .= $c; $j++; next; }
+          if ($c eq "\$") {
+            my $rest = substr($inner, $j);
+            if ($rest =~ /^\$\(/) { $unknown = 1; $out .= "\$"; $j++; next; }
+            if ($rest =~ /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}/) {
+              my $vn = $1;
+              if (exists $vars->{$vn}) { $out .= $vars->{$vn}{val}; $used_vars{$vn} = 1; }
+              else { $unknown = 1; $out .= "\${$vn}"; }
+              $j += length($vn) + 3; next;
+            }
+            if ($rest =~ /^\$([A-Za-z_][A-Za-z0-9_]*)/) {
+              my $vn = $1;
+              if (exists $vars->{$vn}) { $out .= $vars->{$vn}{val}; $used_vars{$vn} = 1; }
+              else { $unknown = 1; $out .= "\$$vn"; }
+              $j += length($vn) + 1; next;
+            }
+            $unknown = 1 if $rest =~ /^\$[\{\@\*\#\?\-\$\!0-9]/;
+          }
+          $out .= $c;
+          $j++;
+        }
+        $w .= $out;
+      } elsif ($s =~ /\G\\\n/gc) {
+        $pos = pos($s);
+        last if $had;
+      } elsif ($s =~ /\G\\(.)/gcs) {
+        $w .= $1; $had = 1; $pos = pos($s);
+      } elsif ($s =~ /\G([^\s\x27"\\;|&<>#\n]+)/gc) {
+        my $tok = $1; $had = 1; $pos = pos($s);
+        $unknown = 1 if $tok =~ /`|\$\(/;
+        $tok =~ s/\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))/
+          my $vn = defined $1 ? $1 : $2;
+          if (exists $vars->{$vn}) { $used_vars{$vn} = 1; $vars->{$vn}{val} }
+          else { $unknown = 1; "\$$vn" }
+        /ge;
+        $unknown = 1 if $tok =~ /\$[\{\@\*\#\?\-\$\!0-9]/;
+        $w .= $tok;
+      } else {
+        last;
+      }
+    }
+    last unless $had;
+    push @words, [$w, $unknown, [keys %used_vars]];
+  }
+  return @words;
+}
+
+sub parse_controls {
+  my ($src) = @_;
+  my @lines = split /\n/, $src, -1;
+  my (%func_leg, @leg_order, %leg_seen);
+  {
+    my @hd;
+    for my $l (@lines) {
+      if (@hd) {
+        my ($strip, $delim) = @{$hd[0]};
+        if ($strip ? ($l =~ /^\t*\Q$delim\E$/) : ($l eq $delim)) { shift @hd; }
+        next;
+      }
+      if ($l !~ /^\s*#/) {
+        if ($l =~ /^\s*if harness_leg\s+\x27([^\x27]+)\x27;\s*then/) {
+          push @leg_order, $1 unless $leg_seen{$1}++;
+        } elsif ($l =~ /^\s*harness_leg_run\s+\x27([^\x27]+)\x27\s+([A-Za-z_][A-Za-z0-9_]*)\b/) {
+          $func_leg{$2} = $1;
+          push @leg_order, $1 unless $leg_seen{$1}++;
+        }
+        push @hd, find_heredocs($l);
+      }
+    }
+  }
+
+  my $leg = "";
+  my (@func_stack, @controls, @hd);
+  my (%top_vars, %vars, %wrapper_spans);
+  my $i = 0;
+
+  while ($i < @lines) {
+    my $l = $lines[$i];
+    if (@hd) {
+      my ($strip, $delim) = @{$hd[0]};
+      if ($strip ? ($l =~ /^\t*\Q$delim\E$/) : ($l eq $delim)) { shift @hd; }
+      $i++;
+      next;
+    }
+
+    if ($l =~ /^(\s*)([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{(.*)$/) {
+      my ($ind, $fn, $rest) = ($1, $2, $3);
+      if ($rest !~ /\}\s*$/) { push @func_stack, [$fn, $ind, $i + 1]; }
+    } elsif (@func_stack && $l =~ /^\Q$func_stack[-1][1]\E\}\s*$/) {
+      my $closed = pop @func_stack;
+      if ($closed->[0] =~ /^(?:hctl|quote_uncertainty)$/ && $leg ne "") {
+        push @{$wrapper_spans{$leg}}, [$closed->[2], $i + 1];
+      }
+    }
+
+    if ($l !~ /^\s*#/ && $l =~ /^\s*if harness_leg\s+\x27([^\x27]+)\x27;\s*then/) {
+      $leg = $1;
+      %vars = %top_vars;
+    }
+
+    if ($l !~ /^\s*#/ && $l =~ /^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/) {
+      my ($vn, $rhs) = ($1, $2);
+      my ($s_line, $j) = ($i + 1, $i);
+      while (quote_state_and_cont($rhs) && $j + 1 < @lines) {
+        $j++;
+        $rhs .= "\n" . $lines[$j];
+      }
+      my @tw = tokenize_cmd($rhs, \%vars);
+      if (@tw == 1 && !$tw[0][1]) {
+        my @deps = ([$s_line, $j + 1]);
+        for my $dv (@{$tw[0][2]}) {
+          push @deps, @{$vars{$dv}{deps}} if exists $vars{$dv};
+        }
+        my $rec = { val => $tw[0][0], deps => \@deps };
+        $vars{$vn} = $rec;
+        $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
+      } elsif ($rhs eq "") {
+        my $rec = { val => "", deps => [[$s_line, $j + 1]] };
+        $vars{$vn} = $rec;
+        $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
+      } else {
+        delete $vars{$vn};
+      }
+    }
+
+    if ($l !~ /^\s*#/ && $l =~ /^(\s*)(?:if\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\x27[^\x27]*\x27|"[^"]*"|\S+)\s+)*(run_affected_mutant|control|reach_control|hcontrol|hctl|quote_uncertainty)\s/) {
+      my $indent = $1;
+      my $is_if = ($l =~ /^\s*if\s+/);
+      my $cmd = $l;
+      my $start_line = $i + 1;
+      while (quote_state_and_cont($cmd) && $i + 1 < @lines) {
+        $i++;
+        $cmd .= "\n" . $lines[$i];
+      }
+      my $end_line = $i + 1;
+      push @hd, find_heredocs($cmd);
+
+      my $in_wrapper = grep { $_->[0] =~ /^(?:control|reach_control|hcontrol|hctl|quote_uncertainty)$/ } @func_stack;
+      if ($in_wrapper) { $i++; next; }
+
+      my $eff_leg = $leg;
+      for my $f (@func_stack) {
+        if (exists $func_leg{$f->[0]}) { $eff_leg = $func_leg{$f->[0]}; last; }
+      }
+
+      my $block_end = $end_line;
+      if ($is_if && $cmd =~ /;\s*then\b/) {
+        my @bhd;
+        for (my $k = $i + 1; $k < @lines; $k++) {
+          my $kl = $lines[$k];
+          if (@bhd) {
+            my ($st, $dl) = @{$bhd[0]};
+            if ($st ? ($kl =~ /^\t*\Q$dl\E$/) : ($kl eq $dl)) { shift @bhd; }
+            next;
+          }
+          if ($kl =~ /^\Q$indent\Efi\b/) {
+            $block_end = $k + 1;
+            last;
+          }
+          push @bhd, find_heredocs($kl) unless $kl =~ /^\s*#/;
+        }
+      }
+
+      my $stripped = $cmd;
+      $stripped =~ s/^\s*(?:if\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\x27[^\x27]*\x27|"[^"]*"|\S+)\s+)*//;
+      my @w = tokenize_cmd($stripped, \%vars);
+      my $fn = $w[0][0];
+      my (@froms, @var_spans);
+      my $add_word_vars = sub {
+        my ($wd) = @_;
+        return unless defined $wd;
+        for my $vn (@{$wd->[2]}) {
+          push @var_spans, @{$vars{$vn}{deps}} if exists $vars{$vn};
+        }
+      };
+
+      if ($fn eq "control") {
+        my $idx = (defined $w[1] && $w[1][0] eq "--stops") ? 4 : 2;
+        push @froms, $w[$idx] // ["", 1, []];
+        $add_word_vars->($w[$idx]);
+        $add_word_vars->($w[$idx + 1]);
+      } elsif ($fn eq "reach_control" || $fn eq "hcontrol" || $fn eq "hctl") {
+        push @froms, $w[2] // ["", 1, []];
+        $add_word_vars->($w[2]);
+        $add_word_vars->($w[3]);
+      } elsif ($fn eq "quote_uncertainty") {
+        push @froms, $w[2] // ["", 1, []];
+        $add_word_vars->($w[2]);
+      } elsif ($fn eq "run_affected_mutant") {
+        push @froms, $w[2] // ["", 1, []];
+        $add_word_vars->($w[2]);
+        $add_word_vars->($w[3]);
+        for (my $k = 4; $k < @w; $k++) {
+          if ($w[$k][0] eq "--edit" && $k + 2 < @w) {
+            push @froms, $w[$k + 1];
+            $add_word_vars->($w[$k + 1]);
+            $add_word_vars->($w[$k + 2]);
+            $k += 2;
+          } elsif ($w[$k][0] eq "--noop-refuses" || $w[$k][0] eq "--cwd") {
+            $k += 1;
+          } else {
+            last;
+          }
+        }
+      }
+
+      push @controls, {
+        leg       => $eff_leg,
+        fn        => $fn,
+        start     => $start_line,
+        block_end => $block_end,
+        froms     => \@froms,
+        var_spans => \@var_spans,
+      };
+      $i++;
+      next;
+    }
+
+    push @hd, find_heredocs($l) unless $l =~ /^\s*#/;
+    $i++;
+  }
+  die "unclosed heredoc ($hd[0][1]) while parsing tools/test-affected-tests.sh\n" if @hd;
+  return (\@controls, \@leg_order, \%wrapper_spans);
+}
+
+sub parse_diff_hunks {
+  my ($diff_text) = @_;
+  my (%old_lines, %new_lines, @old_inserts, @new_deletes);
+  for my $l (split /\n/, $diff_text) {
+    next unless $l =~ /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+    my ($os, $oc, $ns, $nc) = ($1, defined $2 ? $2 : 1, $3, defined $4 ? $4 : 1);
+    if ($oc > 0) { $old_lines{$_} = 1 for $os .. ($os + $oc - 1); }
+    elsif ($nc > 0) { push @old_inserts, $os; }
+    if ($nc > 0) { $new_lines{$_} = 1 for $ns .. ($ns + $nc - 1); }
+    elsif ($oc > 0) { push @new_deletes, $ns; }
+  }
+  return (\%old_lines, \%new_lines, \@old_inserts, \@new_deletes);
+}
+
+sub span_hit {
+  my ($s, $e, $lines_h, $splits) = @_;
+  for my $ln ($s .. $e) { return 1 if $lines_h->{$ln}; }
+  for my $sp (@$splits) { return 1 if $sp >= $s && $sp < $e; }
+  return 0;
+}
+
+sub line_starts {
+  my ($s) = @_;
+  my @st = (0);
+  my $pos = 0;
+  while ((my $nl = index($s, "\n", $pos)) >= 0) {
+    $pos = $nl + 1;
+    push @st, $pos;
+  }
+  return \@st;
+}
+
+sub off_to_line {
+  my ($starts, $off) = @_;
+  my ($lo, $hi) = (0, $#$starts);
+  while ($lo < $hi) {
+    my $mid = int(($lo + $hi + 1) / 2);
+    if ($starts->[$mid] <= $off) { $lo = $mid; } else { $hi = $mid - 1; }
+  }
+  return $lo + 1;
+}
+
+my $wt_test   = slurp($wt_test_p);
+my $wt_aff    = slurp($wt_aff_p);
+my $base_test = slurp($base_test_p);
+my $base_aff  = slurp($base_aff_p);
+my $diff_test = slurp($diff_test_p);
+my $diff_aff  = slurp($diff_aff_p);
+
+my ($wt_ctls, $wt_legs, $wt_wraps) = parse_controls($wt_test);
+my %wt_ctl_leg;
+for my $c (@$wt_ctls) {
+  die "mutant control at tools/test-affected-tests.sh:$c->{start} ($c->{fn}) is outside any recognised harness_leg\n"
+    if $c->{leg} eq "";
+  $wt_ctl_leg{$c->{leg}} = 1;
+}
+
+my %triggered;
+
+if ($diff_test ne "") {
+  my ($t_old, $t_new, $t_oins, $t_ndel) = parse_diff_hunks($diff_test);
+  for my $c (@$wt_ctls) {
+    if (span_hit($c->{start}, $c->{block_end}, $t_new, $t_ndel)) {
+      $triggered{$c->{leg}} = 1;
+      next;
+    }
+    for my $vs (@{$c->{var_spans}}) {
+      if (span_hit($vs->[0], $vs->[1], $t_new, $t_ndel)) {
+        $triggered{$c->{leg}} = 1;
+        last;
+      }
+    }
+  }
+  for my $leg (keys %$wt_wraps) {
+    for my $sp (@{$wt_wraps->{$leg}}) {
+      $triggered{$leg} = 1 if span_hit($sp->[0], $sp->[1], $t_new, $t_ndel);
+    }
+  }
+  if ($base_test ne "") {
+    my ($b_ctls, undef, $b_wraps) = parse_controls($base_test);
+    for my $c (@$b_ctls) {
+      next unless $c->{leg} ne "" && $wt_ctl_leg{$c->{leg}};
+      if (span_hit($c->{start}, $c->{block_end}, $t_old, $t_oins)) {
+        $triggered{$c->{leg}} = 1;
+        next;
+      }
+      for my $vs (@{$c->{var_spans}}) {
+        if (span_hit($vs->[0], $vs->[1], $t_old, $t_oins)) {
+          $triggered{$c->{leg}} = 1;
+          last;
+        }
+      }
+    }
+    for my $leg (keys %$b_wraps) {
+      next unless $wt_ctl_leg{$leg};
+      for my $sp (@{$b_wraps->{$leg}}) {
+        $triggered{$leg} = 1 if span_hit($sp->[0], $sp->[1], $t_old, $t_oins);
+      }
+    }
+  }
+}
+
+if ($diff_aff ne "") {
+  my ($a_old, $a_new, $a_oins, $a_ndel) = parse_diff_hunks($diff_aff);
+  my $wt_starts   = line_starts($wt_aff);
+  my $base_starts = line_starts($base_aff);
+  for my $c (@$wt_ctls) {
+    next if $triggered{$c->{leg}};
+    for my $f (@{$c->{froms}}) {
+      my ($txt, $unk) = @$f;
+      if ($unk || $txt eq "") {
+        $triggered{$c->{leg}} = 1;
+        last;
+      }
+      my $wt_cnt = 0;
+      while ($wt_aff =~ /\Q$txt\E/g) {
+        $wt_cnt++;
+        my $s = off_to_line($wt_starts, $-[0]);
+        my $e = off_to_line($wt_starts, $+[0] - 1);
+        if (span_hit($s, $e, $a_new, $a_ndel)) {
+          $triggered{$c->{leg}} = 1;
+        }
+      }
+      if ($wt_cnt != 1) {
+        $triggered{$c->{leg}} = 1;
+        last;
+      }
+      if ($base_aff ne "" && !$triggered{$c->{leg}}) {
+        while ($base_aff =~ /\Q$txt\E/g) {
+          my $s = off_to_line($base_starts, $-[0]);
+          my $e = off_to_line($base_starts, $+[0] - 1);
+          if (span_hit($s, $e, $a_old, $a_oins)) {
+            $triggered{$c->{leg}} = 1;
+            last;
+          }
+        }
+      }
+      last if $triggered{$c->{leg}};
+    }
+  }
+}
+
+for my $leg (@$wt_legs) {
+  print "$leg\n" if $triggered{$leg} && $wt_ctl_leg{$leg};
+}
+'
+affected_self_check_ere=
+detect_affected_self_check() {
+  local dir mb diff_rc=0 perl_rc=0 leg escaped pieces=()
+  [ "$affected" = 1 ] && [ -n "$since" ] || return 0
+  awk -F '\t' '$1 == "tools/test-affected-tests.sh" { found = 1 } END { exit !found }' "$affected_table" || return 0
+  mb=$(git -C "$root" merge-base HEAD "$since" 2>/dev/null) || {
+    echo "test-harnesses.sh: --affected: cannot resolve merge-base of HEAD and $since for mutant-anchor check" >&2
+    exit_with 2
+  }
+  git -C "$root" diff --quiet --no-renames --no-ext-diff --no-textconv "$mb" -- \
+    tools/affected-tests.sh tools/test-affected-tests.sh || diff_rc=$?
+  case $diff_rc in
+    0) return 0 ;;
+    1) ;;
+    *)
+      echo "test-harnesses.sh: --affected: git diff failed (exit $diff_rc) while checking mutant anchors" >&2
+      exit_with 2 ;;
+  esac
+  [ -f "$root/tools/test-affected-tests.sh" ] && [ -r "$root/tools/test-affected-tests.sh" ] || {
+    echo "test-harnesses.sh: --affected: cannot read $root/tools/test-affected-tests.sh for mutant-anchor check" >&2
+    exit_with 2
+  }
+  [ -f "$root/tools/affected-tests.sh" ] && [ -r "$root/tools/affected-tests.sh" ] || {
+    echo "test-harnesses.sh: --affected: cannot read $root/tools/affected-tests.sh for mutant-anchor check" >&2
+    exit_with 2
+  }
+  dir=$(mktemp -d "${TMPDIR:-/tmp}/test-harnesses-selfcheck.XXXXXX") ||
+    { echo "test-harnesses.sh: cannot create the mutant-anchor scratch directory" >&2; exit_with 2; }
+  scratch+=("$dir")
+  git -C "$root" diff --unified=0 --no-renames --no-ext-diff --no-textconv --no-color "$mb" -- \
+    tools/test-affected-tests.sh >"$dir/diff-test" || {
+    echo "test-harnesses.sh: --affected: git diff of tools/test-affected-tests.sh failed" >&2
+    exit_with 2
+  }
+  git -C "$root" diff --unified=0 --no-renames --no-ext-diff --no-textconv --no-color "$mb" -- \
+    tools/affected-tests.sh >"$dir/diff-aff" || {
+    echo "test-harnesses.sh: --affected: git diff of tools/affected-tests.sh failed" >&2
+    exit_with 2
+  }
+  : >"$dir/base-test"
+  if git -C "$root" cat-file -e "${mb}:tools/test-affected-tests.sh" 2>/dev/null; then
+    git -C "$root" show "${mb}:tools/test-affected-tests.sh" >"$dir/base-test" || {
+      echo "test-harnesses.sh: --affected: git show of ${mb}:tools/test-affected-tests.sh failed" >&2
+      exit_with 2
+    }
+  fi
+  : >"$dir/base-aff"
+  if git -C "$root" cat-file -e "${mb}:tools/affected-tests.sh" 2>/dev/null; then
+    git -C "$root" show "${mb}:tools/affected-tests.sh" >"$dir/base-aff" || {
+      echo "test-harnesses.sh: --affected: git show of ${mb}:tools/affected-tests.sh failed" >&2
+      exit_with 2
+    }
+  fi
+  perl -e "$affected_self_check_perl" \
+    "$root/tools/test-affected-tests.sh" "$root/tools/affected-tests.sh" \
+    "$dir/base-test" "$dir/base-aff" "$dir/diff-test" "$dir/diff-aff" \
+    >"$dir/legs" 2>"$dir/err" || perl_rc=$?
+  if [ "$perl_rc" != 0 ]; then
+    cat "$dir/err" >&2
+    echo "test-harnesses.sh: --affected: mutant-anchor check failed (exit $perl_rc); nothing run" >&2
+    exit_with 2
+  fi
+  [ -s "$dir/legs" ] || return 0
+  while IFS= read -r leg || [ -n "$leg" ]; do
+    [ -n "$leg" ] || continue
+    case $leg in
+      *\'* | *$'\t'* | *$'\r'*)
+        echo "test-harnesses.sh: --affected: leg name '$leg' cannot be quoted for --only" >&2
+        exit_with 2 ;;
+    esac
+    escaped=$(perl -e 'my $s = $ARGV[0]; $s =~ s/([\\^\$.|?*+()\[\]\{\}])/\\$1/g; print $s' -- "$leg") || exit_with 2
+    pieces+=("$escaped")
+  done <"$dir/legs"
+  [ ${#pieces[@]} -gt 0 ] || return 0
+  if [ ${#pieces[@]} -eq 1 ]; then
+    affected_self_check_ere="^${pieces[0]}\$"
+  else
+    local joined=${pieces[0]} idx
+    for ((idx = 1; idx < ${#pieces[@]}; idx++)); do
+      joined="$joined|${pieces[idx]}"
+    done
+    affected_self_check_ere="^($joined)\$"
+  fi
+  [ -n "$slot_record" ] || printf "test-harnesses.sh: --affected: diff touches mutant anchor(s) in tools/test-affected-tests.sh; adding: tools/test-affected-tests.sh --self-check --only '%s'\n" \
+    "$affected_self_check_ere" >&2
+}
+[ "$affected" = 0 ] || { read_affected; detect_affected_self_check; }
 explicit_set=$'\n'
 if [ ${#explicit_members[@]} -gt 0 ]; then
   every_members=$'\n'$(group=all members)$'\n'
@@ -640,7 +1237,7 @@ cd "$root" || exit_with 2
 # The members this run selects, in the manifest's order: its script, the
 # command --list prints for it, and its arguments as one --only selector
 # (empty: every leg).
-run_scripts=() run_commands=() run_selectors=() run_tiers=()
+run_scripts=() run_commands=() run_selectors=() run_tiers=() run_self_check=() run_out_tags=()
 while read -r tier script; do
   [ "$group" = all ] || [ "$tier" = "$group" ] || continue
   selector=
@@ -665,9 +1262,20 @@ while read -r tier script; do
   total=$((total + 1))
   if [ "$list" = 1 ]; then
     printf '%s\n' "$command"
-    continue
+  else
+    run_scripts+=("$script") run_commands+=("$command") run_selectors+=("$selector") \
+      run_tiers+=("$tier") run_self_check+=(0) run_out_tags+=('')
   fi
-  run_scripts+=("$script") run_commands+=("$command") run_selectors+=("$selector") run_tiers+=("$tier")
+  if [ "$script" = tools/test-affected-tests.sh ] && [ -n "$affected_self_check_ere" ]; then
+    total=$((total + 1))
+    sc_command="$script --self-check --only '$affected_self_check_ere'"
+    if [ "$list" = 1 ]; then
+      printf '%s\n' "$sc_command"
+    else
+      run_scripts+=("$script") run_commands+=("$sc_command") run_selectors+=("$affected_self_check_ere") \
+        run_tiers+=("$tier") run_self_check+=(1) run_out_tags+=(self-check)
+    fi
+  fi
 done < <(manifest)
 [ "$total" -gt 0 ] || { echo "no harnesses selected" >&2; exit_with 2; }
 [ "$list" = 1 ] && exit_with 0
@@ -688,8 +1296,8 @@ export PATH="$interpreter_dir:$PATH"
 outputs=$(mktemp -d "${TMPDIR:-/tmp}/test-harnesses-output.XXXXXX") ||
   { echo "test-harnesses.sh: cannot create the member output directory" >&2; exit_with 2; }
 scratch+=("$outputs")
-member_output() { # SCRIPT: sets output
-  output=$outputs/${1//\//_}.out
+member_output() { # SCRIPT [TAG]: sets output
+  output=$outputs/${1//\//_}${2:+.$2}.out
 }
 command_not_found='^(.+: line [0-9]+: .+|[^:]+: [^:]+): command not found$'
 capture_status() { # SCRIPT COMMAND_RC RELAY_RC
@@ -875,14 +1483,15 @@ record_parallel_timings() {
 }
 member_argv() { # INDEX: sets args
   args=()
-  [ -z "${run_selectors[$1]}" ] || args=(--only "${run_selectors[$1]}")
+  [ "${run_self_check[$1]:-0}" = 1 ] && args+=(--self-check)
+  [ -z "${run_selectors[$1]}" ] || args+=(--only "${run_selectors[$1]}")
 }
 if [ "$jobs" = 1 ]; then
   for ((i = 0; i < total; i++)); do
     script=${run_scripts[i]}
     member_argv "$i"
     printf '\nHARNESS %s (%s; bash %s)\n' "${run_commands[i]}" "${run_tiers[i]}" "$member_banner"
-    member_output "$script"
+    member_output "$script" "${run_out_tags[i]}"
     rc=0
     serial_running_idx=$i serial_running_started=$SECONDS
     if [ "$ci_real_dune" = 1 ]; then
@@ -918,7 +1527,7 @@ else
     [ -z "$interrupted" ] || break
     while [ "$started" -lt "$total" ] && [ "$running" -lt "$jobs" ]; do
       script=${run_scripts[started]}
-      member_output "$script"
+      member_output "$script" "${run_out_tags[started]}"
       member_argv "$started"
       member_started[started]=$SECONDS
       OCANNL_TOOL_HARNESS_NAME=$script "$member_bash" "$root/$script" ${args[@]+"${args[@]}"} \
@@ -928,7 +1537,7 @@ else
     done
     while [ "$printed" -lt "$started" ] && [ -n "${ended[printed]-}" ]; do
       script=${run_scripts[printed]}
-      member_output "$script"
+      member_output "$script" "${run_out_tags[printed]}"
       printf '\nHARNESS %s (%s; bash %s)\n' "${run_commands[printed]}" "${run_tiers[printed]}" "$member_banner"
       cat "$output" "$output.err"
       member_ended "$printed" "${ended[printed]}" "$output.err" "${member_times[printed]}"
@@ -945,7 +1554,7 @@ else
     stop_members
     for ((i = printed; i < started; i++)); do
       script=${run_scripts[i]}
-      member_output "$script"
+      member_output "$script" "${run_out_tags[i]}"
       printf '\nHARNESS %s (%s; bash %s)\n' "${run_commands[i]}" "${run_tiers[i]}" "$member_banner"
       cat "$output" "$output.err"
       printf 'HARNESS %s exit: %s\n' "$script" "${ended[i]}"

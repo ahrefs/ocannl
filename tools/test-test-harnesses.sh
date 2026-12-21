@@ -18,6 +18,10 @@
 # Serial relays are owned directly by the dispatcher, drain within a bound
 # after ordinary completion, and leave no relay behind on TERM to the
 # dispatcher PID alone, in both ordinary serial and --ci-real-dune runs.
+# Automatic mutant-anchor self-check (gh-ocannl-2967): under --affected
+# --since BASE, edits to mutant anchors in tools/test-affected-tests.sh or
+# anchored lines in tools/affected-tests.sh add a targeted --self-check --only
+# leg, while unrelated edits add nothing extra.
 # The modern-PATH witness is gated separately; aggregate controls remain ungated.
 # Usage: tools/test-test-harnesses.sh [--keep|--help]
 set -u
@@ -875,7 +879,7 @@ unset AF_COMMANDS
 for mutant in every-member no-selector; do
   case $mutant in
     every-member) af_from='[ -n "$reached" ] || continue' af_to=':' ;;
-    no-selector) af_from='[ -z "${run_selectors[$1]}" ] || args=(--only "${run_selectors[$1]}")' af_to=':' ;;
+    no-selector) af_from='[ -z "${run_selectors[$1]}" ] || args+=(--only "${run_selectors[$1]}")' af_to=':' ;;
   esac
   af_twin=$fixture/tools/affected-twin.sh
   if ! AF_FROM=$af_from AF_TO=$af_to perl -0pe 'BEGIN { $n = 0 } $n += s/\Q$ENV{AF_FROM}\E/$ENV{AF_TO}/g; END { exit($n == 1 ? 0 : 1) }' \
@@ -1888,6 +1892,313 @@ PLANTED_2244
   fi
 }
 harness_leg_run '2: planted #2244 control fails under pinned mawk' planted_2244_leg
+
+# Automatic mutant-anchor self-check (gh-ocannl-2967): under --affected
+# --since BASE, editing a mutant control/anchor in tools/test-affected-tests.sh
+# or an anchored line in tools/affected-tests.sh appends one targeted
+# `tools/test-affected-tests.sh --self-check --only '...'` run; unrelated edits
+# trigger nothing extra.
+affected_mutant_self_check_leg() {
+  local sc_repo=$TMP/self-check-repo real_repo=$TMP/real-anchor-repo
+  local rel script sc_rc sc_argv=$TMP/sc-argv
+  rm -rf "$sc_repo" "$real_repo"
+  mkdir -p "$sc_repo/tools" || exit 2
+  cp "$here/test-harnesses.sh" "$here/fleet-worker-candidates.sh" \
+    "$here/test-run.sh" "$here/affected-tests.sh" "$sc_repo/tools/" || exit 2
+  while IFS= read -r rel; do
+    mkdir -p "$sc_repo/$(dirname "$rel")" && cp "$here/../$rel" "$sc_repo/$rel" || exit 2
+  done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$here/test-run.sh")
+  while IFS= read -r script; do
+    [ "$script" = tools/test-affected-tests.sh ] && continue
+    mkdir -p "$sc_repo/$(dirname "$script")"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$sc_repo/$script"
+    chmod +x "$sc_repo/$script"
+  done <"$TMP/all"
+
+  # Synthetic tools/test-affected-tests.sh exercising every recognised form:
+  # control (with '\'' escape), run_affected_mutant with scalar variables,
+  # run_affected_mutant with --edit and ERE metacharacters in the leg name,
+  # harness_leg_run wrapping a function with reach_control, and an unrelated
+  # leg containing a heredoc mentioning a decoy anchor.
+  cat >"$sc_repo/tools/test-affected-tests.sh" <<'SC_TEST'
+#!/usr/bin/env bash
+: tools/affected-tests.sh
+if [ -n "${SC_ARGV:-}" ]; then
+  printf 'argv:' >>"$SC_ARGV"
+  for a in "$@"; do printf ' [%s]' "$a" >>"$SC_ARGV"; done
+  printf '\n' >>"$SC_ARGV"
+fi
+if [ "${1:-}" = --self-check ]; then
+  printf 'OUT_SELF_CHECK %s\n' "$*"
+  [ "${SC_FAIL_SELF:-0}" = 0 ] || exit 1
+  exit 0
+fi
+printf 'OUT_NORMAL %s\n' "$*"
+exit 0
+# Fixture declarations below are never executed (exit above) and are read
+# statically by test-harnesses.sh's mutant-anchor detector.
+if harness_leg 'negative controls'; then
+  control 'the guess tier'"'"'s rank is what lists an alias needing one listed blind' \
+    'my %rank = (main => 4, guess => 3, link => 2, comment_link => 1);' \
+    'my %rank = (main => 4, link => 2, comment_link => 1);' \
+    --files docs/other.md -- @t1/runtest-a
+fi
+if harness_leg 'link_deps reach control'; then
+  link_loop='for (@{$stanza_rule{$t}}) {'
+  link_assignment='$hit{$_} = $whole_hit{$_} = 1;'
+  if run_affected_mutant 'link_deps' "$link_loop $link_assignment" "$link_loop" HEAD; then
+    expect_mutant 'link_deps' 0
+  fi
+fi
+if harness_leg 'with .dot (parens)'; then
+  if run_affected_mutant 'multi' \
+      'if (lstat($path)) {' 'if (stat($path)) {' \
+      --edit 'die "--targets-out: refusing symlink `$path`\n" if -l _;' '0;' \
+      HEAD; then
+    report_mutant 0 'multi'
+  fi
+fi
+leg_wrapped() {
+  reach_control 'wrapped reach' \
+    'next unless $best > $now;' 'next;' \
+    HEAD -- @t1/a -- @t1/b
+}
+harness_leg_run 'wrapped leg' leg_wrapped
+if harness_leg 'unrelated leg'; then
+  cat >/dev/null <<'DECOY'
+control 'decoy inside heredoc' 'my %rank = (main => 4, guess => 3, link => 2, comment_link => 1);' 'x' --files a -- b
+DECOY
+  report 0 'plain check'
+fi
+SC_TEST
+  chmod +x "$sc_repo/tools/test-affected-tests.sh"
+  sc_git() { git -C "$sc_repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+  sc_git init -q && sc_git add -A && sc_git commit -qm base || exit 2
+  sc_run() {
+    sc_rc=0
+    : >"$sc_argv"
+    (cd "$TMP" && env SC_ARGV="$sc_argv" "$@" "$subject_bash" "$sc_repo/tools/test-harnesses.sh" "${sc_args[@]}") \
+      >"$TMP/sc-out" 2>&1 || sc_rc=$?
+  }
+
+  # 1. staging#2872 shape: editing the anchored `%rank` line in tools/affected-tests.sh
+  #    automatically appends `--self-check --only '^negative controls$'`.
+  perl -0777 -pi -e 's/\Qmy %rank = (main => 4, guess => 3, link => 2, comment_link => 1);\E/my %rank = (main => 5, guess => 3, link => 2, comment_link => 1);/' \
+    "$sc_repo/tools/affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF 'tools/test-affected-tests.sh' "$TMP/sc-out" &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^negative controls\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: editing anchored %rank line adds --self-check --only for negative controls'
+  else
+    report 1 'mutant self-check: editing anchored %rank line adds --self-check --only for negative controls' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+
+  # Running serial (--jobs 1) and parallel (--jobs 2) runs both legs without clobbering outputs.
+  for width in 1 2; do
+    sc_args=(--affected --since HEAD --jobs "$width")
+    sc_run
+    if [ "$sc_rc" = 0 ] &&
+       grep -qxF 'argv:' "$sc_argv" &&
+       grep -qxF 'argv: [--self-check] [--only] [^negative controls$]' "$sc_argv" &&
+       grep -qxF 'OUT_NORMAL ' "$TMP/sc-out" &&
+       grep -qxF 'OUT_SELF_CHECK --self-check --only ^negative controls$' "$TMP/sc-out" &&
+       grep -qxF 'harnesses: 2 run, 0 failed' "$TMP/sc-out"; then
+      report 0 "mutant self-check: runs normal and self-check legs cleanly (--jobs $width)"
+    else
+      report 1 "mutant self-check: runs normal and self-check legs cleanly (--jobs $width)" \
+        "exit $sc_rc; argv=$(tr '\n' '|' <"$sc_argv"); out=$(tail -n 12 "$TMP/sc-out" | tr '\n' '|')"
+    fi
+  done
+
+  # A failing automatic self-check leg makes the aggregate exit 1.
+  sc_args=(--affected --since HEAD)
+  sc_run SC_FAIL_SELF=1
+  if [ "$sc_rc" = 1 ] && grep -qxF 'harnesses: 2 run, 1 failed' "$TMP/sc-out"; then
+    report 0 'mutant self-check: a failing automatic self-check leg fails the run'
+  else
+    report 1 'mutant self-check: a failing automatic self-check leg fails the run' \
+      "exit $sc_rc; $(tail -n 8 "$TMP/sc-out" | tr '\n' '|')"
+  fi
+
+  # Group filter (--shell) excludes promotion member tools/test-affected-tests.sh and its self-check.
+  sc_args=(--shell --affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] && ! grep -v '^affected: ' "$TMP/sc-out" | grep -q .; then
+    report 0 'mutant self-check: --shell group filter does not add promotion self-check leg'
+  else
+    report 1 'mutant self-check: --shell group filter does not add promotion self-check leg' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+
+  # Stated boundary: --affected --files has no diff base and adds no self-check leg.
+  sc_args=(--affected --list --files tools/affected-tests.sh)
+  sc_run
+  if [ "$sc_rc" = 0 ] && ! grep -qF -- '--self-check' "$TMP/sc-out"; then
+    report 0 'mutant self-check: --affected --files adds no self-check leg (stated boundary)'
+  else
+    report 1 'mutant self-check: --affected --files adds no self-check leg (stated boundary)' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/affected-tests.sh || exit 2
+
+  # 2. Negative control: an unanchored edit in tools/affected-tests.sh triggers nothing extra.
+  printf '\n# unanchored comment edit\n' >>"$sc_repo/tools/affected-tests.sh"
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF 'tools/test-affected-tests.sh' "$TMP/sc-out" &&
+     ! grep -qF -- '--self-check' "$TMP/sc-out"; then
+    report 0 'mutant self-check (negative control): unanchored affected-tests.sh edit triggers nothing extra'
+  else
+    report 1 'mutant self-check (negative control): unanchored affected-tests.sh edit triggers nothing extra' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/affected-tests.sh || exit 2
+
+  # 3. Anchor collision: duplicating an anchored line elsewhere in affected-tests.sh triggers its leg.
+  printf '\n# duplicate: my %%rank = (main => 4, guess => 3, link => 2, comment_link => 1);\n' \
+    >>"$sc_repo/tools/affected-tests.sh"
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^negative controls\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: duplicating an anchored line in affected-tests.sh triggers its leg'
+  else
+    report 1 'mutant self-check: duplicating an anchored line in affected-tests.sh triggers its leg' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/affected-tests.sh || exit 2
+
+  # 4. Editing a feeding variable, an --edit anchor with ERE metacharacters, and a harness_leg_run body.
+  perl -pi -e 's/link_loop=/link_loop=/; s/\$stanza_rule\{\$t\}/\$stanza_rule{\$u}/' \
+    "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^link_deps reach control\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: editing a scalar variable feeding FROM selects its leg'
+  else
+    report 1 'mutant self-check: editing a scalar variable feeding FROM selects its leg' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
+
+  perl -pi -e 's/refusing symlink/refusing symlinks/' "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^with \\.dot \\(parens\\)\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: editing an --edit anchor ERE-escapes metacharacters in the leg name'
+  else
+    report 1 'mutant self-check: editing an --edit anchor ERE-escapes metacharacters in the leg name' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
+
+  perl -pi -e 's/wrapped reach/wrapped reach edited/' "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^wrapped leg\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: editing a control inside a harness_leg_run function selects its leg'
+  else
+    report 1 'mutant self-check: editing a control inside a harness_leg_run function selects its leg' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+
+  # Also touch negative controls simultaneously: both legs combined in file order.
+  perl -pi -e 's/guess => 3/guess => 9/' "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^(negative controls|wrapped leg)\$'" "$TMP/sc-out"; then
+    report 0 'mutant self-check: multiple touched legs combine in file order'
+  else
+    report 1 'mutant self-check: multiple touched legs combine in file order' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
+
+  # 5. Negative control: editing a non-control line inside an unrelated leg triggers nothing extra.
+  perl -pi -e 's/plain check/plain check updated/' "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD --list)
+  sc_run
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF 'tools/test-affected-tests.sh' "$TMP/sc-out" &&
+     ! grep -qF -- '--self-check' "$TMP/sc-out"; then
+    report 0 'mutant self-check (negative control): editing a non-control line in test-affected-tests.sh triggers nothing extra'
+  else
+    report 1 'mutant self-check (negative control): editing a non-control line in test-affected-tests.sh triggers nothing extra' \
+      "exit $sc_rc; $(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
+
+  # 6. Fail-closed: a mutant control outside any recognised leg refuses (exit 2) before running.
+  { head -n 12 "$sc_repo/tools/test-affected-tests.sh"
+    printf "control 'orphan' 'a' 'b' HEAD -- x\n"
+    tail -n +13 "$sc_repo/tools/test-affected-tests.sh"; } >"$TMP/sc-orphan" &&
+    mv "$TMP/sc-orphan" "$sc_repo/tools/test-affected-tests.sh" &&
+    chmod +x "$sc_repo/tools/test-affected-tests.sh" || exit 2
+  sc_args=(--affected --since HEAD)
+  sc_run
+  if [ "$sc_rc" = 2 ] && [ ! -s "$sc_argv" ] &&
+     grep -qF 'outside any recognised harness_leg' "$TMP/sc-out"; then
+    report 0 'mutant self-check: control outside any recognised leg refuses (exit 2) before running'
+  else
+    report 1 'mutant self-check: control outside any recognised leg refuses (exit 2) before running' \
+      "exit $sc_rc; argv=$(cat "$sc_argv"); out=$(cat "$TMP/sc-out")"
+  fi
+  sc_git checkout -q -- tools/test-affected-tests.sh || exit 2
+
+  # 7. Real repository test-affected-tests.sh + affected-tests.sh under --list (no dune):
+  #    pins that the anchor extractor parses the shipping harness completely, catches a real
+  #    %rank breakage in negative controls alone, and adds nothing for an unanchored edit.
+  mkdir -p "$real_repo/tools" || exit 2
+  cp "$here/test-harnesses.sh" "$here/fleet-worker-candidates.sh" \
+    "$here/test-run.sh" "$here/affected-tests.sh" "$here/test-affected-tests.sh" "$real_repo/tools/" || exit 2
+  while IFS= read -r rel; do
+    mkdir -p "$real_repo/$(dirname "$rel")" && cp "$here/../$rel" "$real_repo/$rel" || exit 2
+  done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$here/test-run.sh")
+  while IFS= read -r script; do
+    [ "$script" = tools/test-affected-tests.sh ] && continue
+    mkdir -p "$real_repo/$(dirname "$script")"
+    printf '#!/usr/bin/env bash\nexit 0\n' >"$real_repo/$script"
+    chmod +x "$real_repo/$script"
+  done <"$TMP/all"
+  real_git() { git -C "$real_repo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+  real_git init -q && real_git add -A && real_git commit -qm base || exit 2
+
+  perl -0777 -pi -e 's/\Qmy %rank = (main => 4, guess => 3, link => 2, comment_link => 1);\E/my %rank = (main => 5, guess => 3, link => 2, comment_link => 1);/' \
+    "$real_repo/tools/affected-tests.sh" || exit 2
+  sc_rc=0
+  (cd "$TMP" && "$subject_bash" "$real_repo/tools/test-harnesses.sh" --affected --since HEAD --list) \
+    >"$TMP/real-out" 2>&1 || sc_rc=$?
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF "tools/test-affected-tests.sh --self-check --only '^negative controls\$'" "$TMP/real-out"; then
+    report 0 'mutant self-check (real harness): %rank edit selects only negative controls'
+  else
+    report 1 'mutant self-check (real harness): %rank edit selects only negative controls' \
+      "exit $sc_rc; $(cat "$TMP/real-out")"
+  fi
+  real_git checkout -q -- tools/affected-tests.sh || exit 2
+
+  printf '\n# unanchored real affected-tests.sh edit\n' >>"$real_repo/tools/affected-tests.sh"
+  sc_rc=0
+  (cd "$TMP" && "$subject_bash" "$real_repo/tools/test-harnesses.sh" --affected --since HEAD --list) \
+    >"$TMP/real-out" 2>&1 || sc_rc=$?
+  if [ "$sc_rc" = 0 ] &&
+     grep -qxF 'tools/test-affected-tests.sh' "$TMP/real-out" &&
+     ! grep -qF -- '--self-check' "$TMP/real-out"; then
+    report 0 'mutant self-check (real harness negative control): unanchored affected-tests.sh edit triggers nothing extra'
+  else
+    report 1 'mutant self-check (real harness negative control): unanchored affected-tests.sh edit triggers nothing extra' \
+      "exit $sc_rc; $(cat "$TMP/real-out")"
+  fi
+}
+harness_leg_run '3: affected mutant anchor self-check' affected_mutant_self_check_leg
 
 cp "$TMP/member-before-mawk" "$fixture/$mawk_member"
 rm -f "$mawk_no_fallback" "$mawk_with_fb"
