@@ -109,35 +109,8 @@ let exposed_by surface arg =
   in
   List.exists owners ~f:(fun owner -> definition_owned_by owner arg.definition)
 
-let pattern_binds pattern name =
-  let found = ref false in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! pattern pattern =
-        (match pattern.ppat_desc with
-        | Ppat_var { txt; _ } when String.equal txt name -> found := true
-        | _ -> ());
-        super#pattern pattern
-    end
-  in
-  iterator#pattern pattern;
-  !found
-
-let pattern_names pattern =
-  let found = ref [] in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! pattern pattern =
-        (match pattern.ppat_desc with Ppat_var { txt; _ } -> found := txt :: !found | _ -> ());
-        super#pattern pattern
-    end
-  in
-  iterator#pattern pattern;
-  List.dedup_and_sort !found ~compare:String.compare
+let pattern_names = Lexical_scope.pattern_names
+let pattern_binds pattern name = List.mem (pattern_names pattern) name ~equal:String.equal
 
 type throwaway = Not_throwaway | Wildcard | Named_throwaway of string list
 

@@ -967,22 +967,10 @@ let rec bound_name pattern =
   | Ppat_constraint (inner, _) -> bound_name inner
   | _ -> None
 
-(** Every variable a pattern binds, tuple and record patterns included. Used for taint, where
-    [let values, src = run () in] must taint [src] -- a source reached through a tuple is a source.
-*)
-let pattern_names pattern =
-  let found = ref [] in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! pattern p =
-        (match p.ppat_desc with Ppat_var { txt; _ } -> found := txt :: !found | _ -> ());
-        super#pattern p
-    end
-  in
-  iterator#pattern pattern;
-  !found
+(** Every variable a pattern binds, tuple, record, and [as]-alias patterns included. Used for taint
+    and binding tracking, where [let values, src = run () in] and nested [as] aliases must bind
+    their names -- a source reached through a tuple or alias is a source. *)
+let pattern_names = Lexical_scope.pattern_names
 
 (** A deliberately narrow escape hatch for text classifiers over the compiler invocation rather than
     over generated code. The attribute belongs to one value binding: suppressing a whole file would

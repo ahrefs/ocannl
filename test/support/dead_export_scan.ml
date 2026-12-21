@@ -95,21 +95,7 @@ let module_name_of_source source =
   | Some stem when valid_module_stem stem -> Some (String.capitalize stem)
   | Some _ | None -> None
 
-let pattern_names pattern =
-  let names = ref [] in
-  let iterator =
-    object
-      inherit Ast_traverse.iter as super
-
-      method! pattern pattern =
-        (match pattern.ppat_desc with
-        | Ppat_var { txt; _ } | Ppat_alias (_, { txt; _ }) -> names := txt :: !names
-        | _ -> ());
-        super#pattern pattern
-    end
-  in
-  iterator#pattern pattern;
-  List.dedup_and_sort !names ~compare:String.compare
+let pattern_names = Lexical_scope.pattern_names
 
 let deriver_of_expression expression =
   let rec head expression =

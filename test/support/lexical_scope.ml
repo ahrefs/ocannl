@@ -58,6 +58,9 @@ let pattern_vars patterns =
   List.iter patterns ~f:collector#pattern;
   !found
 
+(** Every value name a pattern binds (variables and [as] aliases), deduplicated and sorted. *)
+let pattern_names pattern = pattern_vars [ pattern ] |> List.dedup_and_sort ~compare:String.compare
+
 let pattern_unpacks patterns =
   let found = ref [] in
   let collector =

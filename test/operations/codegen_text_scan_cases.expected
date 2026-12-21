@@ -47,6 +47,12 @@ ok: source -- a predicate over the backend's NAME pins nothing, however it is sp
 ok: source -- an unannotated compiler-plan classifier remains visible as an unattributed pin
 ok: source -- the compiler-plan annotation is binding-scoped and cannot hide a real generated-text pin
 ok: source -- a source reached through a tuple pattern is still a source
+ok: source -- a source reached through a top-level as alias is still a source
+ok: source -- a source reached only through a nested as alias is still a source
+ok: source -- a source matched only through a nested as alias is still a source
+ok: source -- a function parameter bound only through an as alias stays parameter-dependent
+ok: source -- a source parameter rebound through an as alias is marked replaced
+ok: source -- an emitter alias bound through an as pattern is still an emitter
 ok: source -- a test binding its own build_file is not reading the artifact directory
 ok: source -- the qualified Utils.build_file is a read of the artifact directory
 ok: source -- the qualified Utils.routine_artifact_path is a read of the artifact directory

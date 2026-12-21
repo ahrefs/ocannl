@@ -676,6 +676,43 @@ let () =
   let _vals, src = run () in
   p "vec" (String.is_substring src ~substring:"_uniform_vec(")|ocaml},
       {|"_uniform_vec(" +partial(opaque)|} );
+    ( "a source reached through a top-level as alias is still a source",
+      {ocaml|let run () = (values, Generated.read "uvl_fwd")
+let () =
+  let (_vals, _src) as pair = run () in
+  p "vec" (String.is_substring (snd pair) ~substring:"_uniform_vec(")|ocaml},
+      {|"_uniform_vec("|} );
+    ( "a source reached only through a nested as alias is still a source",
+      {ocaml|let run () = ((values, Generated.read "uvl_fwd"), 0)
+let () =
+  let ((_vals, _src) as pair), _tag = run () in
+  p "vec" (String.is_substring (snd pair) ~substring:"_uniform_vec(")|ocaml},
+      {|"_uniform_vec(" +partial(opaque)|} );
+    ( "a source matched only through a nested as alias is still a source",
+      {ocaml|let run () = ((values, Generated.read "uvl_fwd"), 0)
+let () =
+  match run () with
+  | ((_vals, _src) as pair), _tag ->
+      p "vec" (String.is_substring (snd pair) ~substring:"_uniform_vec(")|ocaml},
+      {|"_uniform_vec(" +partial(opaque)|} );
+    ( "a function parameter bound only through an as alias stays parameter-dependent",
+      {ocaml|let check ((_, _) as pair) =
+  p "vec" (String.is_substring (snd pair) ~substring:"_uniform_vec(")
+let () = ignore (Generated.read "uvl_fwd")|ocaml},
+      "+partial(callback)" );
+    ( "a source parameter rebound through an as alias is marked replaced",
+      {ocaml|let has src ~marker =
+  let (_ as src) = default_source () in
+  String.is_substring src ~substring:marker
+let () = p "m" (has (Generated.read "r") ~marker:"replaced alias marker")|ocaml},
+      "+partial(rebound)" );
+    ( "an emitter alias bound through an as pattern is still an emitter",
+      {ocaml|module CR = Ir.Low_level.Canonical_render
+let (_ as write) = CR.emit
+let () =
+  write ~buf policy llc;
+  p "free" (String.is_substring (Buffer.contents buf) ~substring:"s0")|ocaml},
+      {|"s0" +rendered|} );
     ( "a test binding its own build_file is not reading the artifact directory",
       {ocaml|let build_file path ~extra_pad entries = write path entries ~extra_pad
 let () =
