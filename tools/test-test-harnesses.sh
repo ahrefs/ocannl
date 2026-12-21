@@ -777,9 +777,9 @@ af_slot FAKE_FW_MODE=noprobe -- --affected --since HEAD~1
 if [ "$got" = 0 ] && af_ran && [ -z "$slot_calls" ] && [ "$(sed 's/.* //' "$SLOT_RECORD" | sort -u)" = slot=none ]; then
   report 0 '--affected off the fleet runs the same commands directly'
 else report 1 '--affected off the fleet runs the same commands directly' "$(af_detail)"; fi
-# The one command prepush closes with: the form test-run.sh prints, run as it
+# The one command prepush closes with: the form prepush-rewrite.sh prints, run as it
 # stands, so the two tools cannot drift apart on its spelling.
-af_form=$(sed -n '/test-run: prepush: run them/s/.*: tools\/test-harnesses\.sh \([^%]*\)%s.*/\1/p' "$here/test-run.sh")
+af_form=$(sed -n '/test-run: prepush: run them/s/.*: tools\/test-harnesses\.sh \([^%]*\)%s.*/\1/p' "$here/prepush-rewrite.sh")
 # shellcheck disable=SC2086 # the printed form's words, split on purpose
 af_slot -- $af_form HEAD~1
 if [ -n "$af_form" ] && [ "$got" = 0 ] && af_ran; then

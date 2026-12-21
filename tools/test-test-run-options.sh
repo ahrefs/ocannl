@@ -2784,18 +2784,20 @@ fi
 if [ -z "$sk_all" ]; then report 0 "$sk_label"; else report 1 "$sk_label" "$sk_all"; fi
 
 # The mutants replace the fixture's copies (bisect's parser is bisect-steps.sh,
-# read from beside SRC: the tree's, also where a subject is staged)
-# and are put back after each set.
-eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff both copies were rewritten
+# prepush's is prepush-rewrite.sh, read from beside SRC: the tree's, also where
+# a subject is staged) and are put back after each set.
+eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff every copy was rewritten
   local f n=0
-  for f in test-run.sh bisect-steps.sh; do
+  for f in test-run.sh bisect-steps.sh prepush-rewrite.sh; do
     perl -0pe "$1" "${SRC%/*}/$f" >"$repeat_root/tools/$f"
     cmp -s "${SRC%/*}/$f" "$repeat_root/tools/$f" || n=$((n + 1))
   done
   eq_made=0
-  [ "$n" = 2 ] && bash -n "$repeat_root/tools/test-run.sh" && bash -n "$repeat_root/tools/bisect-steps.sh" && eq_made=1
+  [ "$n" = 3 ] && bash -n "$repeat_root/tools/test-run.sh" &&
+    bash -n "$repeat_root/tools/bisect-steps.sh" &&
+    bash -n "$repeat_root/tools/prepush-rewrite.sh" && eq_made=1
 }
-eq_restore() { cp "$SRC" "${SRC%/*}/bisect-steps.sh" "$repeat_root/tools/"; }
+eq_restore() { cp "$SRC" "${SRC%/*}/bisect-steps.sh" "${SRC%/*}/prepush-rewrite.sh" "$repeat_root/tools/"; }
 eq_mutate 's/(--[a-z-]+) \| \1=\*\)(\s*opt_value)/$1)$2/g'
 if [ "$eq_made" != 1 ]; then
   report 1 "$eq_nc_label" "the mutant was not made"
@@ -3117,15 +3119,16 @@ pp_range_check
 if [ -z "$pp_range_detail" ]; then report 0 "prepush --since OLD..NEW: affected is asked the range itself, and --list prints its filtered list";
 else report 1 "prepush --since OLD..NEW: affected is asked the range itself, and --list prints its filtered list" "$pp_range_detail"; fi
 # Negative control: a range handed to affected as --since must lose the oracle.
-perl -pe 's/^    \*\.\.\*\) pp_since=\("\$pp_base"\) /    *..*) pp_since=(--since "\$pp_base") /' "$SRC" >"$repeat_root/tools/test-run.sh"
-if cmp -s "$SRC" "$repeat_root/tools/test-run.sh"; then
+pp_src=${SRC%/*}/prepush-rewrite.sh
+perl -pe 's/^    \*\.\.\*\) pp_since=\("\$pp_base"\) /    *..*) pp_since=(--since "\$pp_base") /' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
+if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
   report 1 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle" "mutant was not made"
 else
   pp_range_check
   if [ -n "$pp_range_detail" ]; then report 0 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle";
   else report 1 "prepush --since OLD..NEW: a mutant asking --since OLD..NEW loses the oracle" "mutant survived"; fi
 fi
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 
 # A TERM after the run's relay has ended still runs pp_close (gh-ocannl-2332).
 # The relay's signals are pinned at their default before pp_close's EXIT trap,
@@ -3323,15 +3326,15 @@ pp_tier_check
 if [ -z "$pp_tier_detail" ]; then report 0 "prepush --referenced-only: run/list/start filter the first tier and label its scope";
 else report 1 "prepush --referenced-only: run/list/start filter the first tier and label its scope" "$pp_tier_detail"; fi
 # Negative control: accepting the flag without passing it through must fail.
-perl -pe 's/^    pp_query --referenced-only$/    pp_query/' "$SRC" >"$repeat_root/tools/test-run.sh"
-if cmp -s "$SRC" "$repeat_root/tools/test-run.sh"; then
+perl -pe 's/^    pp_query --referenced-only$/    pp_query/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
+if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
   report 1 "prepush --referenced-only: missing-forwarding mutant loses the oracle" "mutant was not made"
 else
   pp_tier_check
   if [ -n "$pp_tier_detail" ]; then report 0 "prepush --referenced-only: missing-forwarding mutant loses the oracle";
   else report 1 "prepush --referenced-only: missing-forwarding mutant loses the oracle" "mutant survived"; fi
 fi
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 
 # Non-cross-cutting changes still require the full local prepush list.
 pp_tier_guard_check() {
@@ -3353,17 +3356,17 @@ else report 1 "prepush --referenced-only: non-cross-cutting defaults refuse run/
 # verdict guard must turn the corresponding probe red.
 for pp_control in slow guard; do
   case $pp_control in
-    slow) perl -pe 's/^    pp_slow=\(\$\{pp_full_slow.*$/    :/' "$SRC" >"$repeat_root/tools/test-run.sh" ;;
-    guard) perl -pe 's/\[ "\$pp_verdict" = cross-cutting \]/[ 1 = 1 ]/' "$SRC" >"$repeat_root/tools/test-run.sh" ;;
+    slow) perl -pe 's/^    pp_slow=\(\$\{pp_full_slow.*$/    :/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh" ;;
+    guard) perl -pe 's/\[ "\$pp_verdict" = cross-cutting \]/[ 1 = 1 ]/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh" ;;
   esac
-  if cmp -s "$SRC" "$repeat_root/tools/test-run.sh"; then
+  if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
     report 1 "prepush first tier: $pp_control mutant loses the oracle" "mutant was not made"
   else
     case $pp_control in slow) pp_tier_check; pp_control_detail=$pp_tier_detail ;; guard) pp_tier_guard_check; pp_control_detail=$pp_guard_detail ;; esac
     if [ -n "$pp_control_detail" ]; then report 0 "prepush first tier: $pp_control mutant loses the oracle";
     else report 1 "prepush first tier: $pp_control mutant loses the oracle" "mutant survived"; fi
   fi
-  cp "$SRC" "$repeat_root/tools/test-run.sh"
+  cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 done
 
 # Detached prepush shares the foreground cap intake, including a slow alias
@@ -3412,15 +3415,15 @@ pp_start_check
 if [ -z "$pp_start_detail" ]; then report 0 "prepush --start: wait last and DIR preserve failure, argv and foreground cap/source";
 else report 1 "prepush --start: wait last and DIR preserve failure, argv and foreground cap/source" "$pp_start_detail"; fi
 # Negative control: accepting --start but routing it through run must lose.
-perl -pe 's/^  sub=\$pp_mode$/  sub=run/' "$SRC" >"$repeat_root/tools/test-run.sh"
-if cmp -s "$SRC" "$repeat_root/tools/test-run.sh"; then
+perl -pe 's/^  sub=\$pp_mode$/  sub=run/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
+if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"; then
   report 1 "prepush --start: foreground mutant loses the detached oracle" "mutant was not made"
 else
   pp_start_check
   if [ -n "$pp_start_detail" ]; then report 0 "prepush --start: foreground mutant loses the detached oracle";
   else report 1 "prepush --start: foreground mutant loses the detached oracle" "mutant survived"; fi
 fi
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 
 # An empty detached batch must not report success and invite `&& wait last`
 # to answer an older run. Seed that older run and check no replacement exists.
@@ -3529,14 +3532,14 @@ for probe in "cc|$pp_out|$pp_cc_err|--since base|2|is CROSS-CUTTING" \
 done
 if [ -z "$pp_detail" ]; then report 0 "$pp_refuse_label"; else report 1 "$pp_refuse_label" "$pp_detail"; fi
 # Negative control: undo only the dedicated first-tier refusal.
-perl -pe 's/if \[ "\$pp_cross" = 1 \] && \[ "\$pp_tier" = 1 \]; then/if false; then/' "$SRC" >"$repeat_root/tools/test-run.sh"
+perl -pe 's/if \[ "\$pp_cross" = 1 \] && \[ "\$pp_tier" = 1 \]; then/if false; then/' "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
 PP_AFFECTED_OUT=$pp_out PP_AFFECTED_ERR=$pp_cc_err TMPDIR=$pp_tmp \
   argv_probe pp-wide-control prepush --since base --referenced-only
 if [ "$argv_rc" = 2 ] && grep -qF 'this change is CROSS-CUTTING' <<<"$argv_err" &&
    ! grep -qF 'the first tier is itself cross-cutting (9 of 10 aliases)' <<<"$argv_err"; then
   report 0 'prepush wide first tier: reverting its message loses the oracle'
 else report 1 'prepush wide first tier: reverting its message loses the oracle' "$argv_err"; fi
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 
 # The verdict is the trailer (gh-ocannl-1921): `STDERR LINES ('~' between
 # them)|affected's exit|prepush's exit|what its stderr says`, exit 0 a run of
@@ -3591,9 +3594,9 @@ if [ -z "$pp_detail" ]; then report 0 "$pp_verdict_label"; else report 1 "$pp_ve
 # and the fourth (incomplete, exit 3). Every other case goes red.
 pp_nc_label="negative control: reading affected's prose and exit status instead, every case but the two they also decide goes red"
 perl -0pe 's/\n    pp_verdict=.*?\n  }\n  pp_query\n/\n    pp_incomplete=\$((pp_rc \/ 3))\n    pp_cross=0\n    ! grep -q "^affected: CROSS-CUTTING:" "\$pp_dir\/affected.err" || pp_cross=1\n  }\n  pp_query\n/s' \
-  "$SRC" >"$repeat_root/tools/test-run.sh"
-if cmp -s "$SRC" "$repeat_root/tools/test-run.sh" || ! bash -n "$repeat_root/tools/test-run.sh" ||
-   grep -qF 'verdict=' <(sed -n '/^if \[ "\$sub" = prepush \]; then$/,/^fi$/p' "$repeat_root/tools/test-run.sh" | grep -v '^ *#'); then
+  "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
+if cmp -s "$pp_src" "$repeat_root/tools/prepush-rewrite.sh" || ! bash -n "$repeat_root/tools/prepush-rewrite.sh" ||
+   grep -qF 'verdict=' <(grep -v '^ *#' "$repeat_root/tools/prepush-rewrite.sh"); then
   report 1 "$pp_nc_label" "the mutant was not made"
 else
   pp_held=
@@ -3603,7 +3606,7 @@ else
   done
   if [ "$pp_held" = " 0 3" ]; then report 0 "$pp_nc_label"; else report 1 "$pp_nc_label" "held under the mutant: cases${pp_held:- <none>} (want 0 3)"; fi
 fi
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 
 # The harness commands (gh-ocannl-1929): `TAG|affected --harnesses' STDOUT
 # LINES ('~' between them)|its exit|affected's list|its stderr|its exit|
@@ -3672,9 +3675,9 @@ pp_harness_control() { # LABEL FROM TO WANT: the cases WANT alone hold under the
   local label="negative control: $1" want=$4
   FROM=$2 TO=$3 \
     perl -0pe 'BEGIN { $n = 0 } $n += s/\Q$ENV{FROM}\E/$ENV{TO}/g; END { exit($n == 1 ? 0 : 1) }' \
-    "$SRC" >"$repeat_root/tools/test-run.sh"
+    "$pp_src" >"$repeat_root/tools/prepush-rewrite.sh"
   # shellcheck disable=SC2181 # perl's status, read after the redirection
-  if [ $? != 0 ] || ! bash -n "$repeat_root/tools/test-run.sh"; then
+  if [ $? != 0 ] || ! bash -n "$repeat_root/tools/prepush-rewrite.sh"; then
     report 1 "$label" "the mutant was not made"
     return
   fi
@@ -3696,7 +3699,7 @@ pp_harness_control 'a closing line naming another base than the run'\''s turns e
       } >&2' '"master" ;;
         esac
       } >&2' ' 1 3 8'
-cp "$SRC" "$repeat_root/tools/test-run.sh"
+cp "$pp_src" "$repeat_root/tools/prepush-rewrite.sh"
 rm -f "$pp_stub"
 }
 harness_leg_run '98: prepush runs affected'\''s list without slow-/train- members #options' leg_98
