@@ -697,6 +697,10 @@ locale-guard negative control (locale assignment inside arithmetic expansion) re
 locale-guard negative control (locale assignment inside for-loop header process substitution) reaches its refusal: true
 locale-guard negative control (unreadable nested command substitution fails closed) reaches its refusal: true
 locale-guard negative control (locale assignment inside array process substitution) reaches its refusal: true
+locale-guard negative control (locale assignment inside concatenated array process substitution) reaches its refusal: true
+locale-guard negative control (concatenated array process substitution before guard) reaches its refusal: true
+locale-guard negative control (locale assignment in single-quoted default inside double-quoted parameter expansion) reaches its refusal: true
+locale-guard negative control (substitution in single-quoted default inside double-quoted parameter expansion before guard) reaches its refusal: true
 locale-guard negative control (locale assignment inside double-bracket process substitution) reaches its refusal: true
 locale-guard negative control (locale assignment inside unquoted heredoc arithmetic expansion) reaches its refusal: true
 locale-guard negative control (array process substitution before guard) reaches its refusal: true

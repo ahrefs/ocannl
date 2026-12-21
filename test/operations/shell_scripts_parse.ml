@@ -913,7 +913,9 @@ module Shell_lexer = struct
             else if starts_at line ~pos:index "$(" then
               loop (skip_command_substitution line (index + 2)) `Double false depth
             else if starts_at line ~pos:index "${" then
-              loop (skip_parameter_expansion line (index + 2)) `Double false depth
+              loop
+                (skip_parameter_expansion ~in_double_quotes:true line (index + 2))
+                `Double false depth
             else if Char.equal character '`' then loop (index + 1) `Backtick_double false depth
             else if Char.equal character '"' then loop (glue (index + 1)) `None false depth
             else loop (index + 1) `Double false depth
@@ -1020,8 +1022,8 @@ module Shell_lexer = struct
     in
     loop index `None false 1
 
-  and skip_parameter_expansion ?(substitution = fun _ _ -> ()) ?(backtick = fun _ _ -> ()) line
-      index =
+  and skip_parameter_expansion ?(in_double_quotes = false) ?(substitution = fun _ _ -> ())
+      ?(backtick = fun _ _ -> ()) line index =
     let skip_substitution start =
       let finish = skip_command_substitution line (start + 2) in
       substitution start finish;
@@ -1039,6 +1041,21 @@ module Shell_lexer = struct
         match quote with
         | `Single ->
             if Char.equal character '\'' then loop (index + 1) `None false depth
+            else if in_double_quotes then
+              if
+                Char.equal character '\\'
+                && index + 1 < String.length line
+                && List.mem [ '$'; '`'; '"'; '\\'; '\n' ] line.[index + 1] ~equal:Char.equal
+              then loop (index + 2) `Single false depth
+              else if starts_at line ~pos:index "$(" then
+                loop (skip_substitution index) `Single false depth
+              else if starts_at line ~pos:index "${" then
+                loop
+                  (skip_parameter_expansion ~in_double_quotes:true ~substitution ~backtick line
+                     (index + 2))
+                  `Single false depth
+              else if Char.equal character '`' then loop (skip_backticks index) `Single false depth
+              else loop (index + 1) `Single false depth
             else loop (index + 1) `Single false depth
         | `Ansi_c ->
             if escaped then loop (index + 1) `Ansi_c false depth
@@ -1052,7 +1069,8 @@ module Shell_lexer = struct
               loop (skip_substitution index) `Double false depth
             else if starts_at line ~pos:index "${" then
               loop
-                (skip_parameter_expansion ~substitution ~backtick line (index + 2))
+                (skip_parameter_expansion ~in_double_quotes:true ~substitution ~backtick line
+                   (index + 2))
                 `Double false depth
             else if Char.equal character '`' then loop (skip_backticks index) `Double false depth
             else if Char.equal character '"' then loop (index + 1) `None false depth
@@ -1064,9 +1082,10 @@ module Shell_lexer = struct
               loop (skip_substitution index) `None false depth
             else if starts_at line ~pos:index "${" then
               loop
-                (skip_parameter_expansion ~substitution ~backtick line (index + 2))
+                (skip_parameter_expansion ~in_double_quotes ~substitution ~backtick line (index + 2))
                 `None false depth
-            else if starts_at line ~pos:index "$'" then loop (index + 2) `Ansi_c false depth
+            else if (not in_double_quotes) && starts_at line ~pos:index "$'" then
+              loop (index + 2) `Ansi_c false depth
             else if Char.equal character '\'' then loop (index + 1) `Single false depth
             else if Char.equal character '"' then loop (index + 1) `Double false depth
             else if Char.equal character '`' then loop (skip_backticks index) `None false depth
@@ -1131,7 +1150,9 @@ module Shell_lexer = struct
                 (skip_command_substitution line (index + 2))
                 start `Double false nesting fragments
             else if starts_at line ~pos:index "${" then
-              loop (skip_parameter_expansion line (index + 2)) start `Double false nesting fragments
+              loop
+                (skip_parameter_expansion ~in_double_quotes:true line (index + 2))
+                start `Double false nesting fragments
             else if Char.equal character '`' then
               loop (index + 1) start `Backtick_double false nesting fragments
             else if Char.equal character '"' then
@@ -1287,7 +1308,7 @@ module Shell_lexer = struct
               Buffer.add_substring current command ~pos:(index + 1) ~len:(finish - index - 1);
               loop finish `Double false array_depth words)
             else if starts_at command ~pos:index "${" then (
-              let finish = skip_parameter_expansion command (index + 2) in
+              let finish = skip_parameter_expansion ~in_double_quotes:true command (index + 2) in
               Buffer.add_substring current command ~pos:(index + 1) ~len:(finish - index - 1);
               loop finish `Double false array_depth words)
             else if Char.equal character '`' then
@@ -1670,7 +1691,7 @@ module Shell_lexer = struct
             if starts_at text ~pos:index "$(" then
               take (skip_command_substitution text (index + 2)) `Double
             else if starts_at text ~pos:index "${" then
-              take (skip_parameter_expansion text (index + 2)) `Double
+              take (skip_parameter_expansion ~in_double_quotes:true text (index + 2)) `Double
             else if Char.equal c '`' then take (index + 1) `Backtick_double
             else if Char.equal c '\\' && index + 1 < length && Char.equal text.[index + 1] '\n' then (
               Int.incr number;
@@ -1765,7 +1786,7 @@ module Shell_lexer = struct
             let finish = emit_substitution ~line_of ~emit text index in
             scan_substitutions ~line_of ~emit text finish stop `Double false
           else if starts_at text ~pos:index "${" then
-            let finish = emit_parameter ~line_of ~emit text index in
+            let finish = emit_parameter ~in_double_quotes:true ~line_of ~emit text index in
             scan_substitutions ~line_of ~emit text finish stop `Double false
           else if Char.equal c '`' then
             let finish = emit_backtick ~line_of ~emit text index in
@@ -1809,8 +1830,8 @@ module Shell_lexer = struct
     emit (line_of index) (backtick text index finish);
     finish
 
-  and emit_parameter ~line_of ~emit text index =
-    skip_parameter_expansion
+  and emit_parameter ?(in_double_quotes = false) ~line_of ~emit text index =
+    skip_parameter_expansion ~in_double_quotes
       ~substitution:(fun start finish ->
         if starts_at text ~pos:start "$((" then
           scan_substitutions ~line_of ~emit text (start + 3)
@@ -1835,7 +1856,8 @@ module Shell_lexer = struct
         if Char.equal text.[index] '\\' then loop (Int.min length (index + 2))
         else if starts_at text ~pos:index "$(" then
           loop (emit_substitution ~line_of ~emit text index)
-        else if starts_at text ~pos:index "${" then loop (emit_parameter ~line_of ~emit text index)
+        else if starts_at text ~pos:index "${" then
+          loop (emit_parameter ~in_double_quotes:true ~line_of ~emit text index)
         else if Char.equal text.[index] '`' then loop (emit_backtick ~line_of ~emit text index)
         else loop (index + 1)
     in
@@ -2197,7 +2219,9 @@ module Shell_context = struct
     let glued_at = ref (-1) in
     let finish_substitution index = L.emit_substitution ~line_of ~emit:note_expansion text index in
     let finish_backtick index = L.emit_backtick ~line_of ~emit:note_expansion text index in
-    let finish_parameter index = L.emit_parameter ~line_of ~emit:note_expansion text index in
+    let finish_parameter ?(in_double_quotes = false) index =
+      L.emit_parameter ~in_double_quotes ~line_of ~emit:note_expansion text index
+    in
     let rec loop index quote escaped parens arithmetic dbracket =
       if index < length then
         let c = text.[index] in
@@ -2215,7 +2239,8 @@ module Shell_context = struct
             if escaped then continue (index + 1)
             else if Char.equal c '\\' then continue ~escaped:true (index + 1)
             else if starts_at index "$(" then continue (finish_substitution index)
-            else if starts_at index "${" then continue (finish_parameter index)
+            else if starts_at index "${" then
+              continue (finish_parameter ~in_double_quotes:true index)
             else if Char.equal c '`' then continue (finish_backtick index)
             else continue ?quote:(Option.some_if (Char.equal c '"') `None) (index + 1)
         | `None -> (
@@ -2248,9 +2273,7 @@ module Shell_context = struct
                 (not arithmetic) && Char.equal c '(' && index > 0
                 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal
                 && (match frame.phase with Pattern _ -> false | Commands | Header _ -> true)
-                && (index = 1
-                   || Char.is_whitespace text.[index - 2]
-                   || List.mem [ ';'; '&'; '|'; '('; '=' ] text.[index - 2] ~equal:Char.equal)
+                && (index < 2 || not (Char.equal text.[index - 2] text.[index - 1]))
               in
               if starts_at index "$'" then continue ~quote:`Ansi_c (index + 2)
               else if starts_at index "$(" then glued (finish_substitution index)
@@ -2301,12 +2324,6 @@ module Shell_context = struct
                       push (Function `Paren) ~at:index ~next:(index + 1) ~phase:Commands
                         ~open_branch:(Some (false, false));
                       continue (index + 1)
-                  | (`Group | `No)
-                    when index > 0 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal ->
-                      (* A process substitution holds a command list, read as a [$()] body is. *)
-                      let finish = finish_substitution (index - 1) in
-                      glued_at := finish - 1;
-                      continue finish
                   | `Group | `No -> continue ~parens:1 ~arithmetic:(starts_at index "((") (index + 1)
               else if Char.equal c ')' then (
                 (match frame.kind with
@@ -5526,7 +5543,9 @@ module Locale_guard = struct
               loop (L.skip_command_substitution word (index + 2)) `Double false)
             else if L.starts_at word ~pos:index "${" then (
               Buffer.add_char buf 'X';
-              loop (L.skip_parameter_expansion word (index + 2)) `Double false)
+              loop
+                (L.skip_parameter_expansion ~in_double_quotes:true word (index + 2))
+                `Double false)
             else if Char.equal c '`' then (
               Buffer.add_char buf 'X';
               loop (L.skip_backtick word (index + 1)) `Double false)
@@ -6125,6 +6144,29 @@ module Locale_guard = struct
           "#!/usr/bin/env bash\nset -u\nfiles=(<(LC_ALL=C sort /dev/null))\n",
           "%s: missing startup locale guard (gh-ocannl-2484)",
           "tools/bad-array-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment inside concatenated array process substitution",
+          "tools/bad-array-concat-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\nfiles=(prefix<(LC_ALL=C printf x))\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-array-concat-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "concatenated array process substitution before guard",
+          "tools/bad-array-concat-procsub-before-guard.sh",
+          "#!/usr/bin/env bash\nset -u\nfiles=(prefix<(printf x))\nexport LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-array-concat-procsub-before-guard.sh: subshell precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "locale assignment in single-quoted default inside double-quoted parameter expansion",
+          "tools/bad-dquoted-param-squote.sh",
+          "#!/usr/bin/env bash\nset -u\nvalue=\"${missing:-'$(LC_ALL=C printf x)'}\"\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-dquoted-param-squote.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "substitution in single-quoted default inside double-quoted parameter expansion before \
+           guard",
+          "tools/bad-dquoted-param-squote-before-guard.sh",
+          "#!/usr/bin/env bash\nset -u\nvalue=\"${missing:-'$(printf x)'}\"\nexport LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-dquoted-param-squote-before-guard.sh: subshell precedes startup locale guard \
+           (gh-ocannl-2484)" );
         ( "locale assignment inside double-bracket process substitution",
           "tools/bad-dbracket-procsub.sh",
           "#!/usr/bin/env bash\nset -u\n[[ -r <(LC_ALL=C printf x) ]]\n",
