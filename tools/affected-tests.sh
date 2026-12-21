@@ -334,9 +334,12 @@
 #     executable of another name a run-and-diff rule runs); a probe dune does
 #     not load falls back the same way, and says so.
 #   - For a changed `dune` file, the old probe: the probe with that file at
-#     the old revision. Both answer `dune show aliases`/`targets` and `dune
-#     rules` for every target of its directory, and their forms (dune's
-#     canonical text) are compared too.
+#     the old revision (or at `HEAD^1` on a verified two-parent merge of the
+#     requested range's right-hand side into `HEAD^1`, where `HEAD` carries a
+#     merged tree distinct from `HEAD^1` and the worktree matches `HEAD:f`).
+#     Both answer `dune show aliases`/`targets` and `dune rules` for every
+#     target of its directory, and their forms (dune's canonical text) are
+#     compared too.
 #     For these compared files, tests' literal `modules` lists (or their
 #     default names) on either side also own preprocessed rules and changed
 #     sources. Ordered sets and other nonliteral module forms keep the unknown
@@ -437,8 +440,12 @@
 #     `.packages/HASH` staging area holds for the action: each is read as the
 #     shared install area's link it stages, followed the same way.
 #   - A changed `dune` file compared across revisions (git forms only; both
-#     sides have it; the worktree's copy is the right-hand side's; both probes
-#     load) reaches what dune says changed: a rule of its directory that differs
+#     sides have it; the worktree's copy is the right-hand side's -- or `HEAD`'s
+#     when `HEAD` is a two-parent merge whose `HEAD^2` is the range's right-hand
+#     side, whose unique merge base is the left-hand side, whose tree differs
+#     from `HEAD^1`'s, and whose `HEAD^1` holds the file, in which case the old
+#     probe reads `HEAD^1:f` (gh-ocannl-2564); both probes load) reaches what
+#     dune says changed: a rule of its directory that differs
 #     between the probes -- a changed twin lists its aliases; a changed `.exe`,
 #     `.pp.ml`, object or archive rule reaches its stanza as a whole; any other
 #     changed target is read like a changed path, by the aliases' rules, a
@@ -4036,33 +4043,78 @@ finish_probe() { # PROBE SUFFIX: its tests' goldens, and its listings
   perl "$tmp/tests.pl" "$p" "$tmp/probe-targets$s" "$tmp/manifest$s" 2>>"$tmp/err" || return 1
 }
 # A changed dune file is compared across revisions (the old probe below) when
-# both sides have it and the worktree's copy is the right-hand side's; any other
-# keeps the reach of its whole directory, and says why.
+# both sides have it and the worktree's copy is the right-hand side's -- or,
+# on a verified two-parent merge of `$new_rev` (`HEAD^2`) into `HEAD^1` whose
+# unique merge base is `$old_rev` and whose tree differs from `HEAD^1`'s
+# (excluding ship-pr's synthetic base-alone shared-red commit), when the
+# worktree's copy matches `HEAD:f` and `HEAD^1` holds `f`, in which case the
+# old probe reads `HEAD^1:f` (gh-ocannl-2564). Out of scope (fail closed to
+# today's guard and whole-directory reach): base-alone commits, dirty worktree
+# copies, deleted/added/renamed dune files, octopus or criss-cross merges,
+# non-merge-base ranges, and merges with conflict resolutions.
+merge_p1=
+if [ "$mode" != files ] && [ "$in_git" = 1 ] && [ -n "$new_rev" ] && [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" != 0 ]; then
+  p1=$(git rev-parse --verify -q 'HEAD^1^{commit}' 2>/dev/null || true)
+  p2=$(git rev-parse --verify -q 'HEAD^2^{commit}' 2>/dev/null || true)
+  if [ -n "$p1" ] && [ -n "$p2" ] && ! git rev-parse --verify -q 'HEAD^3^{commit}' >/dev/null 2>&1; then
+    old_oid=$(git rev-parse --verify -q "${old_rev}^{commit}" 2>/dev/null || true)
+    new_oid=$(git rev-parse --verify -q "${new_rev}^{commit}" 2>/dev/null || true)
+    mb_all=$(git merge-base --all "$p1" "$p2" 2>/dev/null || true)
+    head_tree=$(git rev-parse --verify -q 'HEAD^{tree}' 2>/dev/null || true)
+    p1_tree=$(git rev-parse --verify -q 'HEAD^1^{tree}' 2>/dev/null || true)
+    if [ -n "$old_oid" ] && [ -n "$new_oid" ] && [ -n "$head_tree" ] && [ -n "$p1_tree" ] &&
+       [ "$new_oid" = "$p2" ] && [ "$mb_all" = "$old_oid" ] && [ "$head_tree" != "$p1_tree" ]; then
+      merge_p1=$p1
+    fi
+  fi
+fi
 scoped=()
+scoped_rev=()
+scoped_side=()
 : >"$tmp/unscoped"
 while IFS= read -r f; do
   case $f in dune | */dune) ;; *) continue ;; esac
   why=
+  cmp_rev=$old_rev
+  cmp_side='the old revision'
   if [ "$mode" = files ]; then why="--files names no revision to compare it with"
   elif [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" = 0 ]; then why="no probe"
   elif [ ! -f "$f" ]; then why="it is deleted"
   elif ! git cat-file -e "$old_rev:$f" 2>/dev/null; then why="$old_rev has no such file"
-  elif [ -n "$new_rev" ] && ! git show "$new_rev:$f" 2>/dev/null | cmp -s - "$f"; then
+  elif [ -n "$merge_p1" ] && git cat-file blob "HEAD:$f" >"$tmp/head-dune" 2>/dev/null && cmp -s "$tmp/head-dune" "$f"; then
+    if git cat-file blob "$merge_p1:$f" >/dev/null 2>&1; then
+      cmp_rev=$merge_p1
+      cmp_side="HEAD^1 (${merge_p1:0:8})"
+    else
+      why="HEAD^1 (${merge_p1:0:8}) has no such file"
+    fi
+  elif [ -n "$new_rev" ] && ! { git cat-file blob "$new_rev:$f" >"$tmp/new-dune" 2>/dev/null && cmp -s "$tmp/new-dune" "$f"; }; then
     why="the worktree's copy is not $new_rev's"
   fi
   if [ -n "$why" ]; then printf '%s\t%s\n' "$f" "$why" >>"$tmp/unscoped"; else scoped+=("$f"); fi
+  if [ -z "$why" ]; then scoped_rev+=("$cmp_rev"); scoped_side+=("$cmp_side"); fi
 done <"$tmp/changed"
+populate_old_probe() {
+  local i f r
+  : >"$tmp/scoped-sides"
+  for ((i = 0; i < ${#scoped[@]}; i++)); do
+    f=${scoped[i]}
+    r=${scoped_rev[i]}
+    printf '%s\t%s\n' "$f" "${scoped_side[i]}" >>"$tmp/scoped-sides" || return 1
+    git cat-file blob "$r:$f" >"$tmp/probe-old/$f" 2>>"$tmp/err" || return 1
+  done
+}
 qroot=.
 probe_ok=0
 old_ok=0
-for x in manifest forms manifest-old forms-old old-targets old-aliases scoped; do : >"$tmp/$x"; done
+for x in manifest forms manifest-old forms-old old-targets old-aliases scoped scoped-sides; do : >"$tmp/$x"; done
 if [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" = 0 ]; then
   echo "affected: OCANNL_TOOL_AFFECTED_PROBE=0: no probe, so every alias action dune does not dump stays blind" >&2
 elif make_tree "$tmp/probe"; then
-  # The old probe: this one with each compared dune file at the old revision.
+  # The old probe: this one with each compared dune file at its comparison revision.
   if [ ${#scoped[@]} -gt 0 ]; then
     if cp -R "$tmp/probe" "$tmp/probe-old" && printf '%s\n' "${scoped[@]}" >"$tmp/scoped" &&
-       while IFS= read -r f; do git show "$old_rev:$f" >"$tmp/probe-old/$f" || exit 1; done <"$tmp/scoped" &&
+       populate_old_probe &&
        perl "$tmp/convert.pl" "$tmp/probe-old" "$tmp/manifest-old" "$tmp/forms-old" 0 "$tmp/scoped" &&
        finish_probe "$tmp/probe-old" -old; then
       old_dirs=()
@@ -4075,6 +4127,7 @@ elif make_tree "$tmp/probe"; then
     if [ "$old_ok" = 0 ]; then
       while IFS= read -r f; do printf '%s\t%s\n' "$f" "the old probe failed: $(tail -1 "$tmp/err" 2>/dev/null)" >>"$tmp/unscoped"; done <"$tmp/scoped"
       : >"$tmp/scoped"
+      : >"$tmp/scoped-sides"
     fi
   fi
   # The probe answers for the worktree only if it lists the same aliases: dune
@@ -4095,7 +4148,7 @@ if [ "${OCANNL_TOOL_AFFECTED_PROBE:-1}" != 0 ] && [ "$probe_ok" = 0 ]; then
   if [ -s "$tmp/scoped" ]; then
     while IFS= read -r f; do printf '%s\t%s\n' "$f" "the probe failed" >>"$tmp/unscoped"; done <"$tmp/scoped"
   fi
-  for x in manifest forms manifest-old forms-old scoped; do : >"$tmp/$x"; done
+  for x in manifest forms manifest-old forms-old scoped scoped-sides; do : >"$tmp/$x"; done
 fi
 
 listings() { # Dune 3.24 prints these listings on stderr, and exits 0 even after an
@@ -4965,13 +5018,14 @@ sub under { my ($x, $root) = @_; $root eq "." || $x eq $root || index($x, "$root
 # owner, keeps the reach of the whole directory beneath the file, and says why.
 my (%covered, %direct, %delta_paths);
 my %unscoped = map { my ($f, $w) = split /\t/; ($f => $w) } grep { $_ ne "" } split /\n/, slurp("$tmp/unscoped");
+my %scoped_side = map { my ($f, $s) = split /\t/, $_, 2; ($f => $s) } grep { $_ ne "" } split /\n/, slurp("$tmp/scoped-sides");
 my @scoped = grep { $_ ne "" } split /\n/, slurp("$tmp/scoped");
 if (@scoped) {
   my @sdirs = map { (dir_of($_))[0] } @scoped;
   my ($old_aliases, $old_targets);
   { local $listing_soft = 1; $old_aliases = listing("old-aliases", @sdirs); $old_targets = listing("old-targets", @sdirs) }
   unless ($old_aliases && $old_targets) {
-    $unscoped{$_} = "dune does not load the old revision's dune file beside these sources (see dune show in the old probe)" for @scoped;
+    $unscoped{$_} = "dune does not load " . ($scoped_side{$_} // "the old revision") . "'s dune file beside these sources (see dune show in the old probe)" for @scoped;
     @scoped = ();
   }
   my %twin_of;   # twin path -> [aliases], either side
@@ -5243,7 +5297,8 @@ if (@scoped) {
       $unscoped{$f} = join("; ", @why);
       next FILE;
     }
-    $covered{$f} = 1;
+    my $cmp_side = $scoped_side{$f} // "the old revision";
+    $covered{$f} = $cmp_side;
     # A stanza whose modules are not all known (a generated one) has no names to
     # rank it by: whole.
     $whole{$_} = 1 for grep { $st[$_]{gen_mod} || !$st[$_]{mods} } keys %split;
@@ -5256,14 +5311,14 @@ if (@scoped) {
     $hit{$_} = $whole_hit{$_} = 1 for keys %whole;
     hit_reason($_, $f, "$f (a compared dune edit changed the stanza as a whole)") for keys %whole;
     $direct{"\@$_"} //= $direct_here{$_} for keys %direct_here;
-    $direct_why{"\@$_"} //= "$f, compared with the old revision: $direct_here{$_}" for keys %direct_here;
+    $direct_why{"\@$_"} //= "$f, compared with $cmp_side: $direct_here{$_}" for keys %direct_here;
     $direct_path{"\@$_"} //= $f for keys %direct_here;
     $delta_paths{$_} //= $f for @paths;
     push @parts, scalar(keys %whole) . " stanza(s) changed as a whole" if %whole;
     push @parts, scalar(@by_membership) . " library stanza(s) changed only in their modules or libraries (" .
       join(", ", map { label($_) } @by_membership) . "), reached by their modules" if @by_membership;
     push @parts, scalar(keys %direct_here) . " alias(es) whose own rules changed" if %direct_here;
-    print STDERR "affected: $f: compared with the old revision: " . join(", ", @parts) . "\n";
+    print STDERR "affected: $f: compared with $cmp_side: " . join(", ", @parts) . "\n";
   }
 }
 print STDERR "affected: $_: its whole directory, because $unscoped{$_}\n" for sort keys %unscoped;
@@ -5354,7 +5409,7 @@ for my $p (@changed) {
   # An included fragment counts as the dune file of every directory including it.
   my @frag_of = @{$fragment_dirs{$p} // []};
   if ($covered{$p}) {
-    push @parts, "compared with the old revision (above)";
+    push @parts, "compared with $covered{$p} (above)";
   } elsif ($b eq "dune" || $b eq "dune-project" || $b eq "dune-workspace" || @frag_of) {
     for my $root (@frag_of ? @frag_of : ($d)) {
       $data_dirs{$root} = 1;
@@ -7689,6 +7744,7 @@ if [ "$rc" = 4 ] && [ "$probe_ok" = 1 ]; then
   if [ -s "$tmp/scoped" ]; then
     while IFS= read -r f; do printf '%s\t%s\n' "$f" "the probe failed" >>"$tmp/unscoped"; done <"$tmp/scoped"
     : >"$tmp/scoped"
+    : >"$tmp/scoped-sides"
   fi
   listings
   rc=0
