@@ -191,3 +191,11 @@ float slot precision decisions: bfloat16 Relu_gate(16., ...) executes to 6 + (6 
 float slot precision decisions: half Where(2048. < 2049 + i, ...) stays undecided and refuses: true
 float slot precision decisions: half open Relu_gate(1e-8, ...) stays undecided and refuses: true
 float slot precision decisions: half shut Relu_gate(1e-8, ...) stays undecided and refuses: true
+float slot precision decisions: nested double-guarded Where in single Relu_gate stays undecided and refuses: true
+float slot precision decisions: nested double-guarded Where in single Relu_gate retains x read: true
+float slot precision decisions: nested double-guarded Where in single Relu_gate matches as-written: true
+float slot precision decisions: nested double-guarded Where on Metal opens gate at i=0: true
+float slot precision decisions: half Mul3(500., 500., 0.) Relu_gate stays undecided and refuses: true
+float slot precision decisions: half Mul3(500., 500., 0.) Relu_gate retains x read: true
+float slot precision decisions: half Mul3(500., 500., 0.) Relu_gate matches as-written: true
+float slot precision decisions: half Mul3(500., 500., 0.) on native-half GPU overflows to NaN and returns x: true

@@ -2356,6 +2356,20 @@ let interval_of_node ~node_bounds ~prec (tn : Tn.t) : interval_result =
   in
   { ival = Interval.at_prec prec ival; srcs }
 
+(* Backend-reachable evaluation precisions for a slot of precision [prec]: backends widen narrow
+   floats ([half], [bfloat16], [fp8]) to [Ops.single] through [compute_prec] / [accum_prec] and
+   never narrow [single] (matching [const_in_open_unit], gh-ocannl-2958); [Metal_backend] also
+   renders [double]-annotated scalar [Where] conditions as [float] ([metal_backend.ml]), so [double]
+   asks [[ prec; Ops.single ]] as well (unlike [const_in_open_unit], which serves only
+   [Satur01_gate], refused at [double] on Metal). *)
+let eval_prec_candidates (prec : Ops.prec) : Ops.prec list =
+  match prec with
+  | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
+      [ prec; Ops.single ]
+  | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
+  | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
+      [ prec ]
+
 (** [interval_of ~ienv ~prec llsc] bounds the value [llsc] has where it is rendered at precision
     [prec] -- matching [C_syntax.pp_scalar]'s convention that homogeneous operations evaluate their
     arguments at the consumer's precision, while [Where] conditions keep their annotation precision.
@@ -2454,15 +2468,19 @@ and interval_of_uncached ~ienv ~(prec : Ops.prec) (llsc : scalar_t) : interval_r
   | Ternop (op, ((v1, p1) as _a1), (v2, _), (v3, _)) -> (
       match op with
       | Ops.Where ->
-          (* Heterogeneous: the condition is evaluated at its annotation precision. Branch selection
-             propagates the condition's sources (binding constraint 2). *)
-          let c = interval_of ~ienv ~prec:p1 v1 in
-          if Interval.definitely_true c.ival then
+          (* Heterogeneous: the condition is evaluated at its annotation precision mapped through
+             backend [compute_prec] / [accum_prec] (and Metal's [double]-to-[float] scalar guard
+             fallback), so select a branch only when every precision in {!eval_prec_candidates} of
+             [p1] decides the same way. Branch selection propagates all consulted sources (binding
+             constraint 2). *)
+          let cs = List.map (eval_prec_candidates p1) ~f:(fun q -> interval_of ~ienv ~prec:q v1) in
+          let c_srcs = List.fold cs ~init:no_srcs ~f:(fun acc r -> Set.union acc r.srcs) in
+          if List.for_all cs ~f:(fun r -> Interval.definitely_true r.ival) then
             let t = interval_of ~ienv ~prec v2 in
-            { t with srcs = Set.union c.srcs t.srcs }
-          else if Interval.definitely_false c.ival then
+            { t with srcs = Set.union c_srcs t.srcs }
+          else if List.for_all cs ~f:(fun r -> Interval.definitely_false r.ival) then
             let e = interval_of ~ienv ~prec v3 in
-            { e with srcs = Set.union c.srcs e.srcs }
+            { e with srcs = Set.union c_srcs e.srcs }
           else
             let t = interval_of ~ienv ~prec v2 and e = interval_of ~ienv ~prec v3 in
             { ival = at (Interval.join t.ival e.ival); srcs = Set.union t.srcs e.srcs }
@@ -2478,10 +2496,12 @@ and interval_of_uncached ~ienv ~(prec : Ops.prec) (llsc : scalar_t) : interval_r
           let a = interval_of ~ienv ~prec v1
           and b = interval_of ~ienv ~prec v2
           and c = interval_of ~ienv ~prec v3 in
-          {
-            ival = at (Interval.mul (Interval.mul a.ival b.ival) c.ival);
-            srcs = Set.union a.srcs (Set.union b.srcs c.srcs);
-          })
+          (* [Mul3] renders left-associated ([v1 * v2 * v3]) on every backend: pass the intermediate
+             product through [at] so an overflowing/wrapping intermediate (e.g. [Mul3(500., 500.,
+             0.)] in native half, where [500h * 500h = +inf] and [+inf * 0 = NaN]) widens before
+             multiplying by [c]. *)
+          let ab = at (Interval.mul a.ival b.ival) in
+          { ival = at (Interval.mul ab c.ival); srcs = Set.union a.srcs (Set.union b.srcs c.srcs) })
   | Unop (op, (v, _)) -> (
       let r () = interval_of ~ienv ~prec v in
       let lift1 rule =
@@ -2589,25 +2609,15 @@ let try_interval_fold ~ienv ~prec ?(preserve_c_type = false) (llsc : scalar_t) :
 (* A test is decided only if it comes out the same at every precision it may be EVALUATED at. That
    is the precision of its slot as the renderer reads it -- a homogeneous operator's operands at the
    operator's result precision, a [Where] condition at its own annotation ([C_syntax.pp_scalar_op])
-   -- mapped through the backend's [compute_prec] / [accum_prec], which is unknown when the IR is
-   rewritten. Backends only widen narrow floats ([half], [bfloat16], [fp8]) to [Ops.single] and
-   never narrow [single] (matching [const_in_open_unit], gh-ocannl-2958); [Metal_backend] also
-   renders [double]-annotated scalar [Where] conditions as [float] ([metal_backend.ml]), so [double]
-   asks [[ prec; Ops.single ]] as well (unlike [const_in_open_unit], which serves only
-   [Satur01_gate], refused at [double] on Metal). Thus narrow floats and [double] ask
+   -- mapped through {!eval_prec_candidates} (which models backend [compute_prec] / [accum_prec]
+   widening of narrow floats and Metal's [double]-to-[float] scalar guard fallback; nested [Where]
+   conditions inside [interval_of] share the same candidates). Thus narrow floats and [double] ask
    [[ prec; Ops.single ]] (a half gate of [1e-8] is shut in half where it is open in single,
    [2048 < 2049] is false in half where it is true in single, and [16777216 < 16777217] is true in
    double where Metal's float guard sees false), while [single] and integer slots ask only
    [[ prec ]]. *)
 let decided_at_every_precision ~ienv ~prec (c : scalar_t) : bool option =
-  let candidates =
-    match prec with
-    | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
-        [ prec; Ops.single ]
-    | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
-    | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
-        [ prec ]
-  in
+  let candidates = eval_prec_candidates prec in
   let verdict q =
     let r = interval_of ~ienv ~prec:q c in
     if Interval.definitely_true r.ival then Some true
