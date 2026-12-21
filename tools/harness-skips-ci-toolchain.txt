@@ -13,6 +13,7 @@ tools/test-typecheck-scan-cases.sh	the repository tables, checked through a symb
 
 # The comment-only check's engine reads sources through Test_scan.Scan_attempt, so it links the
 # repository's test_scan library, which this job cannot build: the harness skips only when `dune
-# installed-libraries` lacks one of the external libraries the engine's build needs (base, stdio,
-# ppxlib); ci.yml's "Run the comment-only check's harness" step runs it strict where they are.
+# installed-libraries` lacks any required external library in the engine's transitive closure
+# (derived from `dune describe external-lib-deps` and `dune describe package-entries`); ci.yml's
+# "Run the comment-only check's harness" step runs it strict where they are.
 tools/test-comment-only-check.sh	every leg: the engine needs ppxlib and the repository's test_scan library built
