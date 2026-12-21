@@ -2095,30 +2095,21 @@ let elems_mismatch n1 n2 =
             %{total_elems_to_string n2}"],
          [] )
 
-let conjoin_same_divisor ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2 =
-  let constr1 = Total_elems { numerator = n1; divided_by = vars1; keep_axis = ka1 } in
-  let constr2 = Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka2 } in
+let conjoin_same_divisor ~origin ~late ~n1 ~ka1 ~n2 ~divided_by ~ka2 =
+  (* Only keep the identity-reshape preference if both sources agree on it, and preserve the stored
+     side's divisor-list ordering. *)
+  let kept numerator = Total_elems { numerator; divided_by; keep_axis = ka1 && ka2 } in
   match (n1, n2) with
-  | n1, n2 when [%equal: total_elems] n1 n2 ->
-      (* Only keep the identity-reshape preference if both sources agree on it. *)
-      Some ([], Total_elems { numerator = n2; divided_by = vars2; keep_axis = ka1 && ka2 })
+  | n1, n2 when [%equal: total_elems] n1 n2 -> Some ([], kept n2)
   | Num_elems _, Num_elems _ ->
       (* Both are solved and different - this is a mismatch *)
       elems_mismatch n1 n2
   | Num_elems n, Range_elems { lo; hi } | Range_elems { lo; hi }, Num_elems n ->
       (* The exact total must fall within the slack window; keep the exact side. *)
-      if lo <= n && n <= hi then
-        Some
-          ([], Total_elems { numerator = Num_elems n; divided_by = vars2; keep_axis = ka1 && ka2 })
-      else elems_mismatch n1 n2
+      if lo <= n && n <= hi then Some ([], kept (Num_elems n)) else elems_mismatch n1 n2
   | Range_elems { lo = lo1; hi = hi1 }, Range_elems { lo = lo2; hi = hi2 } ->
       let lo = Int.max lo1 lo2 and hi = Int.min hi1 hi2 in
-      if lo <= hi then
-        Some
-          ( [],
-            Total_elems
-              { numerator = Range_elems { lo; hi }; divided_by = vars2; keep_axis = ka1 && ka2 } )
-      else elems_mismatch n1 n2
+      if lo <= hi then Some ([], kept (Range_elems { lo; hi })) else elems_mismatch n1 n2
   | Range_elems _, Strided_var _ | Strided_var _, Range_elems _ ->
       (* Cannot arise from user specs; wait for one side to close. *)
       None
@@ -2131,14 +2122,12 @@ let conjoin_same_divisor ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2 =
       (* So var = n * denom / coeff (rounded up for a round-up constraint) *)
       match solve_strided_var ~coeff_val ~denom ~round_up n with
       | Some d ->
-          (* Under round-up the solved [var] no longer determines the total exactly, so keep the
-             [Num_elems] side; the exact case keeps [constr1] as before. *)
-          let kept =
-            if round_up then
-              Total_elems { numerator = Num_elems n; divided_by = vars2; keep_axis = ka1 && ka2 }
-            else constr1
-          in
-          Some ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], kept)
+          (* Under round-up the solved [var] no longer determines the total exactly, so keep
+             [Num_elems n]. In the exact case keep [n1] with combined [keep_axis] and [divided_by]
+             so indexed substitution preserves the existing next-pass [Reapply] timing when [var]
+             solves (gh-ocannl-2947). *)
+          let retained = if round_up then kept (Num_elems n) else kept n1 in
+          Some ([ Dim_eq { d1 = Var var; d2 = get_default_dim ~d (); origin } ], retained)
       | None ->
           (* n * denom is not divisible by coeff - this is a mismatch *)
           elems_mismatch n1 n2)
@@ -2154,44 +2143,30 @@ let conjoin_same_divisor ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2 =
       if equal_dim_var v1 v2 then
         (* Same variable but different coefficients/denominators - check if they're equal *)
         let val1 = Utils.safe_force c1 * d2 and val2 = Utils.safe_force c2 * d1 in
-        if val1 <> val2 then elems_mismatch n1 n2 else Some ([], constr2)
+        if val1 <> val2 then elems_mismatch n1 n2 else Some ([], kept n2)
       else
-        (* Different variables - try to derive equations *)
-        (* c1 * v1 / d1 = c2 * v2 / d2 *)
-        (* c1 * v1 * d2 = c2 * v2 * d1 *)
+        (* Different variables: c1 * v1 / d1 = c2 * v2 / d2, i.e. lhs * v1 = rhs * v2. *)
         let c1_val = Utils.safe_force c1 in
         let c2_val = Utils.safe_force c2 in
         let lhs = c1_val * d2 in
         let rhs = c2_val * d1 in
-        if lhs = rhs then Some ([ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ], constr2)
+        let scale_eq ~scaled ~stride ~base =
+          Dim_eq
+            {
+              d1 = Var scaled;
+              d2 = Affine { stride; over = Var base; conv = None; stride_offset = 0 };
+              origin;
+            }
+        in
+        if lhs = rhs then Some ([ Dim_eq { d1 = Var v1; d2 = Var v2; origin } ], kept n2)
         else if lhs % rhs = 0 then
-          (* lhs = k * rhs, so c1 * v1 * d2 = k * c2 * v2 * d1 *)
-          (* v1 = (k * c2 * d1) / (c1 * d2) * v2 *)
-          let k = lhs / rhs in
-          Some
-            ( [
-                Dim_eq
-                  {
-                    d1 = Var v1;
-                    d2 = Affine { stride = k; over = Var v2; conv = None; stride_offset = 0 };
-                    origin;
-                  };
-              ],
-              constr2 )
+          (* lhs = k * rhs gives k * v1 = v2; keep [n1] so the stored total tracks the free [v1]
+             rather than [v2] once [v2] solves to [Affine]. *)
+          Some ([ scale_eq ~scaled:v2 ~stride:(lhs / rhs) ~base:v1 ], kept n1)
         else if rhs % lhs = 0 then
-          (* rhs = k * lhs, so c2 * v2 * d1 = k * c1 * v1 * d2 *)
-          (* v2 = (k * c1 * d2) / (c2 * d1) * v1 *)
-          let k = rhs / lhs in
-          Some
-            ( [
-                Dim_eq
-                  {
-                    d1 = Var v2;
-                    d2 = Affine { stride = k; over = Var v1; conv = None; stride_offset = 0 };
-                    origin;
-                  };
-              ],
-              constr1 )
+          (* rhs = k * lhs gives v1 = k * v2; keep [n2] so the stored total tracks the free [v2]
+             rather than [v1] once [v1] solves to [Affine]. *)
+          Some ([ scale_eq ~scaled:v1 ~stride:(rhs / lhs) ~base:v2 ], kept n2)
         else
           (* Neither divides the other - we can't make progress *)
           (* Keep both constraints - this will be resolved later *)
@@ -2468,7 +2443,7 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
     when [%equal: dim_var list]
            (List.sort ~compare:compare_dim_var vars1)
            (List.sort ~compare:compare_dim_var vars2) ->
-      conjoin_same_divisor ~origin ~late ~n1 ~vars1 ~ka1 ~n2 ~vars2 ~ka2
+      conjoin_same_divisor ~origin ~late ~n1 ~ka1 ~n2 ~divided_by:vars2 ~ka2
   | ( Total_elems
         { numerator = Strided_var { var = v1; round_up = false; _ } as n1; divided_by = vars1; _ },
       other )
@@ -3185,10 +3160,11 @@ let normalize_evicted_rows_constraint stage env (rows : Substituted_row.group) c
    [row_conjunction] returns [None]); a waiting arm must requeue the whole constraint.
 
    [On_var { updated }]: reduced by the row's flanks and held on the row variable's [Bounds_row]
-   entry, with flank equations and conjunction residuals in [extras]. [updated = false] means the
-   store was initial or left the stored constraint unchanged (so discharge returns immediately);
-   [updated = true] means a conjunction replaced an existing constraint (so discharge still runs on
-   the combined constraint).
+   entry, with flank equations and conjunction residuals in [extras]. [updated = false] suppresses
+   eager discharge (the store was initial, left the stored constraint unchanged, only updated
+   [keep_axis], switched between equivalent same-divisor [Strided_var] representatives, or retained
+   an incoming exact [Strided_var] over an already-stored same-divisor [Num_elems]); [updated =
+   true] lets eager discharge run on the combined constraint.
 
    [In_extras]: [reduce_row_constraint] raised [Given_up], so nothing was stored on the row
    variable; instead, the whole-row [Rows_constr] sits in [extras] ahead of any closing shortcut
@@ -3282,7 +3258,22 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
                   | Some (extras, constr) ->
                       if equal_row_constraint constr bounds.constr then
                         Some (extras, constr, env, false)
-                      else Some (extras, constr, update_row_bounds env ~key:v ~constr (), true)))
+                      else
+                        (* Updating only [keep_axis], switching between equivalent same-divisor
+                           [Strided_var] representatives, or retaining an incoming exact
+                           [Strided_var] over an already-stored same-divisor [Num_elems] must not
+                           trigger eager [Strided_var] GLB closure in one arrival order only. *)
+                        let updated =
+                          match (constr, bounds.constr) with
+                          | ( Total_elems { numerator = n1; divided_by = d1; keep_axis = _ },
+                              Total_elems { numerator = n2; divided_by = d2; keep_axis = _ } )
+                            when [%equal: dim_var list] d1 d2 -> (
+                              match (n1, n2) with
+                              | Strided_var _, (Strided_var _ | Num_elems _) -> false
+                              | _ -> not ([%equal: total_elems] n1 n2))
+                          | _ -> true
+                        in
+                        Some (extras, constr, update_row_bounds env ~key:v ~constr (), updated)))
     in
     (* The requeue goes first: [solve_inequalities] reverses the emitted list, so the retry sees
        what the arm derived (the GLB arm's closed middle). *)
@@ -3406,13 +3397,14 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
            closing, including bounds reached through intervening result rows. *)
         match candidate env v with
         | Some (Bounds_row { glb = Some ({ bcast = Broadcastable; _ } as glb); _ }) -> (
-            let glb_dims = glb.dims in
+            let glb_dims = glb.beg_dims @ glb.dims in
             (* Check if all GLB dimensions are known *)
             match collect_factors glb_dims with
             | Some (_known_product, []) ->
                 (* Check if GLB has at most one dimension greater than 1 *)
                 let greater_than_one =
-                  List.filter glb_dims ~f:(function Dim { d; _ } -> d > 1 | _ -> false)
+                  List.filter glb_dims ~f:(fun dim ->
+                      Option.exists (solved_extent_of_dim dim) ~f:(fun d -> d > 1))
                 in
                 if List.length greater_than_one <= 1 then
                   (* Closing the middle to its GLB does not discharge the total: an [Unretained]
