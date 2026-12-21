@@ -345,13 +345,12 @@ let with_segments_census f =
    fold segment-added entries back into [into]. Segment transforms may only ADD freshly minted nodes
    (gh-ocannl-2625): when [strict] holds (every real compiled routine), pre-existing keys must keep
    identical records (fast-path [phys_equal] on shared lowerings, falling back to
-   {!Low_level.equal_traced_array} with [~alpha_sites:true] when [Autotune.rebase] folds segments
-   from a cached base lowering back into an independent fresh lowering whose [setter_groups] may
-   carry alpha-renamed loop symbols after a cache eviction), and any segment that modifies an
-   existing key's record fails loudly rather than having its update dropped silently. Hand-built
-   [as_written] test seams ([Context.lowering_as_written]) may stitch independently-optimized
-   segments that carry different per-segment flags for a shared node, so [~strict:false] keeps
-   [into]'s existing entry there. *)
+   {!Low_level.equal_traced_array} with [~alpha_sites:true] for consistent symbol-bijection equality
+   when [Autotune.rebase] folds segments from a cached base lowering back into an independent fresh
+   lowering after a cache eviction), and any segment that modifies an existing key's record fails
+   loudly rather than having its update dropped silently. Hand-built [as_written] test seams
+   ([Context.lowering_as_written]) may stitch independently-optimized segments that carry different
+   per-segment flags for a shared node, so [~strict:false] keeps [into]'s existing entry there. *)
 let fold_segment_stores ?(strict = true) ~(into : Low_level.traced_store)
     (segments : Low_level.optimized list) : Low_level.traced_store =
   List.fold segments ~init:into ~f:(fun acc seg ->

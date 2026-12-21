@@ -1893,8 +1893,10 @@ val default_traced_array : Tnode.t -> traced_array
 val equal_traced_array : ?alpha_sites:bool -> traced_array -> traced_array -> bool
 (** Structural equality on {!traced_array} records (short-circuiting on physical equality), using
     typed node-identity comparators rather than diagnostic S-expressions. With [~alpha_sites:true],
-    {!read_charge.sites} compares per-node site cardinality and [Iterated] count modulo
-    alpha-varying loop-symbol IDs across independent lowerings of the same routine. *)
+    {!traced_array.setter_groups} compares equal iff a single consistent bijection over loop symbols
+    and local-scope IDs maps every {!type-read_charge} and {!Read_site.t} set of the first record
+    onto the second (preserving tensor-node identity, fixed indices, offsets, coefficients, and
+    [Direct]/[Iterated] tags across independent lowerings of the same routine). *)
 
 val optimize_integer_pow : bool ref
 

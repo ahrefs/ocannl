@@ -1744,23 +1744,293 @@ let default_traced_array tn =
     inline_fanin = 1;
   }
 
-let equal_read_site_set ~alpha_sites (a : Set.M(Read_site).t) (b : Set.M(Read_site).t) =
-  if not alpha_sites then Set.equal a b
-  else
-    let is_iterated = function Read_site.Iterated _ -> true | Direct _ -> false in
-    Int.equal (Set.length a) (Set.length b)
-    && Int.equal (Set.count a ~f:is_iterated) (Set.count b ~f:is_iterated)
-
-let rec equal_read_charge ~alpha_sites ({ loads = la; sites = sa; selects = xa } as a : read_charge)
+let rec equal_read_charge_exact ({ loads = la; sites = sa; selects = xa } as a : read_charge)
     ({ loads = lb; sites = sb; selects = xb } as b : read_charge) =
   phys_equal a b
-  || Set.equal la lb
-     && Map.equal (equal_read_site_set ~alpha_sites) sa sb
-     && List.equal (equal_select_charge ~alpha_sites) xa xb
+  || (Set.equal la lb && Map.equal Set.equal sa sb && List.equal equal_select_charge_exact xa xb)
 
-and equal_select_charge ~alpha_sites ({ speculable = sa; arms = aa } as a : select_charge)
+and equal_select_charge_exact ({ speculable = sa; arms = aa } as a : select_charge)
     ({ speculable = sb; arms = ab } as b : select_charge) =
-  phys_equal a b || (Bool.equal sa sb && List.equal (equal_read_charge ~alpha_sites) aa ab)
+  phys_equal a b || (Bool.equal sa sb && List.equal equal_read_charge_exact aa ab)
+
+type alpha_env = {
+  sym_fwd : Indexing.Symbol.t Map.M(Indexing.Symbol).t;
+  sym_bwd : Indexing.Symbol.t Map.M(Indexing.Symbol).t;
+  scope_fwd : Scope_id.t Map.M(Scope_id).t;
+  scope_bwd : Scope_id.t Map.M(Scope_id).t;
+}
+
+let empty_alpha_env =
+  {
+    sym_fwd = Map.empty (module Indexing.Symbol);
+    sym_bwd = Map.empty (module Indexing.Symbol);
+    scope_fwd = Map.empty (module Scope_id);
+    scope_bwd = Map.empty (module Scope_id);
+  }
+
+let bind_sym env a b k =
+  match (Map.find env.sym_fwd a, Map.find env.sym_bwd b) with
+  | Some b', Some a' ->
+      if Indexing.equal_symbol b b' && Indexing.equal_symbol a a' then k env else false
+  | None, None ->
+      k
+        {
+          env with
+          sym_fwd = Map.add_exn env.sym_fwd ~key:a ~data:b;
+          sym_bwd = Map.add_exn env.sym_bwd ~key:b ~data:a;
+        }
+  | Some _, None | None, Some _ -> false
+
+let bind_scope env (a : scope_id) (b : scope_id) k =
+  if not (Tnode.equal a.tn b.tn) then false
+  else
+    match (Map.find env.scope_fwd a, Map.find env.scope_bwd b) with
+    | Some b', Some a' -> if equal_scope_id b b' && equal_scope_id a a' then k env else false
+    | None, None ->
+        k
+          {
+            env with
+            scope_fwd = Map.add_exn env.scope_fwd ~key:a ~data:b;
+            scope_bwd = Map.add_exn env.scope_bwd ~key:b ~data:a;
+          }
+    | Some _, None | None, Some _ -> false
+
+let rec match_list f env xs ys k =
+  match (xs, ys) with
+  | [], [] -> k env
+  | x :: xs, y :: ys -> f env x y (fun env -> match_list f env xs ys k)
+  | [], _ :: _ | _ :: _, [] -> false
+
+let rec match_bag f env xs ys k =
+  match (xs, ys) with
+  | [], [] -> k env
+  | x :: xs, _ ->
+      let rec pick prev = function
+        | [] -> false
+        | y :: rest ->
+            f env x y (fun env' -> match_bag f env' xs (List.rev_append prev rest) k)
+            || pick (y :: prev) rest
+      in
+      pick [] ys
+  | [], _ :: _ -> false
+
+let match_axis_index env (a : Indexing.axis_index) (b : Indexing.axis_index) k =
+  match (a, b) with
+  | Fixed_idx x, Fixed_idx y -> if Int.equal x y then k env else false
+  | Sub_axis, Sub_axis -> k env
+  | Iterator sa, Iterator sb -> bind_sym env sa sb k
+  | Concat la, Concat lb -> match_list bind_sym env la lb k
+  | Affine { symbols = sa; offset = oa }, Affine { symbols = sb; offset = ob } ->
+      if Int.equal oa ob && Int.equal (List.length sa) (List.length sb) then
+        match_bag
+          (fun env (ca, s1) (cb, s2) k -> if Int.equal ca cb then bind_sym env s1 s2 k else false)
+          env sa sb k
+      else false
+  | (Fixed_idx _ | Sub_axis | Iterator _ | Concat _ | Affine _), _ -> false
+
+let match_idcs env (a : Indexing.axis_index array) (b : Indexing.axis_index array) k =
+  let n = Array.length a in
+  if not (Int.equal n (Array.length b)) then false
+  else
+    let rec go i env =
+      if Int.equal i n then k env else match_axis_index env a.(i) b.(i) (go (i + 1))
+    in
+    go 0 env
+
+let rec match_scalar_arg env ((sa, pa) : scalar_arg) ((sb, pb) : scalar_arg) k =
+  if not (Ops.equal_prec pa pb) then false else match_scalar env sa sb k
+
+and match_scalar env (a : scalar_t) (b : scalar_t) k =
+  match (a, b) with
+  | ( Local_scope { id = ia; body = ba; orig_indices = oa; mint = ma },
+      Local_scope { id = ib; body = bb; orig_indices = ob; mint = mb } ) ->
+      if not (equal_scope_mint ma mb) then false
+      else bind_scope env ia ib (fun env -> match_idcs env oa ob (fun env -> match_t env ba bb k))
+  | Get_local ia, Get_local ib -> bind_scope env ia ib k
+  | Get (ta, ia), Get (tb, ib) -> if Tnode.equal ta tb then match_idcs env ia ib k else false
+  | ( Get_dynamic { tn = ta; idcs = ia; dyn_axis = da; dyn_value = va },
+      Get_dynamic { tn = tb; idcs = ib; dyn_axis = db; dyn_value = vb } ) ->
+      if Tnode.equal ta tb && Int.equal da db then
+        match_idcs env ia ib (fun env -> match_scalar_arg env va vb k)
+      else false
+  | Get_merge_buffer (ta, ia), Get_merge_buffer (tb, ib) ->
+      if Tnode.equal ta tb then match_idcs env ia ib k else false
+  | Round_read (ra, pa), Round_read (rb, pb) ->
+      if Ops.equal_prec pa pb then match_read env ra rb k else false
+  | Ternop (oa, a1, a2, a3), Ternop (ob, b1, b2, b3) ->
+      if Ops.equal_ternop oa ob then
+        match_scalar_arg env a1 b1 (fun env ->
+            match_scalar_arg env a2 b2 (fun env -> match_scalar_arg env a3 b3 k))
+      else false
+  | Binop (oa, a1, a2), Binop (ob, b1, b2) ->
+      if Ops.equal_binop oa ob then
+        match_scalar_arg env a1 b1 (fun env -> match_scalar_arg env a2 b2 k)
+      else false
+  | Unop (oa, a1), Unop (ob, b1) ->
+      if Ops.equal_unop oa ob then match_scalar_arg env a1 b1 k else false
+  | Constant fa, Constant fb -> if Float.equal fa fb then k env else false
+  | Constant_bits ca, Constant_bits cb -> if Int64.equal ca cb then k env else false
+  | Embed_index ia, Embed_index ib -> match_axis_index env ia ib k
+  | ( ( Local_scope _ | Get_local _ | Get _ | Get_dynamic _ | Get_merge_buffer _ | Round_read _
+      | Ternop _ | Binop _ | Unop _ | Constant _ | Constant_bits _ | Embed_index _ ),
+      _ ) ->
+      false
+
+and match_read env (a : read) (b : read) k =
+  match (a, b) with
+  | ( Read_local_scope { id = ia; body = ba; orig_indices = oa; mint = ma },
+      Read_local_scope { id = ib; body = bb; orig_indices = ob; mint = mb } ) ->
+      if not (equal_scope_mint ma mb) then false
+      else bind_scope env ia ib (fun env -> match_idcs env oa ob (fun env -> match_t env ba bb k))
+  | Read_local ia, Read_local ib -> bind_scope env ia ib k
+  | Read_get (ta, ia), Read_get (tb, ib) ->
+      if Tnode.equal ta tb then match_idcs env ia ib k else false
+  | ( Read_get_dynamic { tn = ta; idcs = ia; dyn_axis = da; dyn_value = va },
+      Read_get_dynamic { tn = tb; idcs = ib; dyn_axis = db; dyn_value = vb } ) ->
+      if Tnode.equal ta tb && Int.equal da db then
+        match_idcs env ia ib (fun env -> match_scalar_arg env va vb k)
+      else false
+  | Read_merge_buffer (ta, ia), Read_merge_buffer (tb, ib) ->
+      if Tnode.equal ta tb then match_idcs env ia ib k else false
+  | Read_constant fa, Read_constant fb -> if Float.equal fa fb then k env else false
+  | Read_constant_bits ca, Read_constant_bits cb -> if Int64.equal ca cb then k env else false
+  | Read_round (ra, pa), Read_round (rb, pb) ->
+      if Ops.equal_prec pa pb then match_read env ra rb k else false
+  | ( ( Read_local_scope _ | Read_local _ | Read_get _ | Read_get_dynamic _ | Read_merge_buffer _
+      | Read_constant _ | Read_constant_bits _ | Read_round _ ),
+      _ ) ->
+      false
+
+and match_carried env (a : carried) (b : carried) k =
+  bind_scope env a.prev b.prev (fun env ->
+      bind_scope env a.next b.next (fun env -> match_scalar env a.init b.init k))
+
+and match_t env (a : t) (b : t) k =
+  match (a, b) with
+  | Noop, Noop | Workgroup_barrier, Workgroup_barrier -> k env
+  | Comment sa, Comment sb -> if String.equal sa sb then k env else false
+  | Staged_compilation _, Staged_compilation _ -> k env
+  | Seq (a1, a2), Seq (b1, b2) -> match_t env a1 b1 (fun env -> match_t env a2 b2 k)
+  | ( For_loop { index = ia; from_ = fa; to_ = ta; body = ba; axis = axa },
+      For_loop { index = ib; from_ = fb; to_ = tb; body = bb; axis = axb } ) ->
+      if Int.equal fa fb && Int.equal ta tb && equal_axis_type axa axb then
+        bind_sym env ia ib (fun env -> match_t env ba bb k)
+      else false
+  | ( Scan_loop { index = ia; from_ = fa; to_ = ta; direction = da; carried = ca; body = ba },
+      Scan_loop { index = ib; from_ = fb; to_ = tb; direction = db; carried = cb; body = bb } ) ->
+      if Int.equal fa fb && Int.equal ta tb && equal_scan_direction da db then
+        bind_sym env ia ib (fun env ->
+            match_list match_carried env ca cb (fun env -> match_t env ba bb k))
+      else false
+  | Zero_out ta, Zero_out tb -> if Tnode.equal ta tb then k env else false
+  | ( Set { tn = ta; idcs = ia; llsc = la; debug = _ },
+      Set { tn = tb; idcs = ib; llsc = lb; debug = _ } ) ->
+      if Tnode.equal ta tb then match_idcs env ia ib (fun env -> match_scalar env la lb k)
+      else false
+  | ( Set_dynamic { tn = ta; idcs = ia; dyn_axis = da; dyn_value = va; llsc = la; debug = _ },
+      Set_dynamic { tn = tb; idcs = ib; dyn_axis = db; dyn_value = vb; llsc = lb; debug = _ } ) ->
+      if Tnode.equal ta tb && Int.equal da db then
+        match_idcs env ia ib (fun env ->
+            match_scalar_arg env va vb (fun env -> match_scalar env la lb k))
+      else false
+  | ( Set_from_vec { tn = ta; idcs = ia; length = lena; vec_unop = va; arg = aa; debug = _ },
+      Set_from_vec { tn = tb; idcs = ib; length = lenb; vec_unop = vb; arg = ab; debug = _ } ) ->
+      if Tnode.equal ta tb && Int.equal lena lenb && Ops.equal_vec_unop va vb then
+        match_idcs env ia ib (fun env -> match_scalar_arg env aa ab k)
+      else false
+  | Set_local (ia, la), Set_local (ib, lb) ->
+      bind_scope env ia ib (fun env -> match_scalar env la lb k)
+  | Declare_local { id = ia; needs_init = na }, Declare_local { id = ib; needs_init = nb } ->
+      if Bool.equal na nb then bind_scope env ia ib k else false
+  | If { cond = ca; body = ba }, If { cond = cb; body = bb } ->
+      match_scalar_arg env ca cb (fun env -> match_t env ba bb k)
+  | ( Tile_mma
+        {
+          d = tda, ida;
+          a = taa, iaa;
+          b = tba, iba;
+          ta;
+          tb;
+          m = ma;
+          n = na;
+          k = ka;
+          ldd = ldda;
+          lda = ldaa;
+          ldb = ldba;
+          lane = la;
+          tile = tla;
+          fallback = fa;
+        },
+      Tile_mma
+        {
+          d = tdb, idb;
+          a = tab, iab;
+          b = tbb, ibb;
+          ta = ta';
+          tb = tb';
+          m = mb;
+          n = nb;
+          k = kb;
+          ldd = lddb;
+          lda = ldab;
+          ldb = ldbb;
+          lane = lb;
+          tile = tlb;
+          fallback = fb;
+        } ) ->
+      if
+        Tnode.equal tda tdb && Tnode.equal taa tab && Tnode.equal tba tbb && Bool.equal ta ta'
+        && Bool.equal tb tb' && Int.equal ma mb && Int.equal na nb && Int.equal ka kb
+        && Int.equal ldda lddb && Int.equal ldaa ldab && Int.equal ldba ldbb
+        && Option.equal Register_tile.equal tla tlb
+      then
+        match_idcs env ida idb (fun env ->
+            match_idcs env iaa iab (fun env ->
+                match_idcs env iba ibb (fun env ->
+                    bind_sym env la lb (fun env -> match_t env fa fb k))))
+      else false
+  | ( ( Noop | Workgroup_barrier | Comment _ | Staged_compilation _ | Seq _ | For_loop _
+      | Scan_loop _ | Zero_out _ | Set _ | Set_dynamic _ | Set_from_vec _ | Set_local _
+      | Declare_local _ | If _ | Tile_mma _ ),
+      _ ) ->
+      false
+
+let match_read_site_direct env (a : Read_site.direct) (b : Read_site.direct) k =
+  match (a, b) with
+  | Static ia, Static ib -> match_idcs env ia ib k
+  | ( Gather { idcs = ia; dyn_axis = da; dyn_value = va },
+      Gather { idcs = ib; dyn_axis = db; dyn_value = vb } ) ->
+      if Int.equal da db then match_idcs env ia ib (fun env -> match_scalar_arg env va vb k)
+      else false
+  | (Static _ | Gather _), _ -> false
+
+let match_read_site env (a : Read_site.t) (b : Read_site.t) k =
+  match (a, b) with
+  | Direct da, Direct db | Iterated da, Iterated db -> match_read_site_direct env da db k
+  | (Direct _ | Iterated _), _ -> false
+
+let rec match_read_charge env ({ loads = la; sites = sa; selects = xa } : read_charge)
+    ({ loads = lb; sites = sb; selects = xb } : read_charge) k =
+  if not (Set.equal la lb) then false
+  else
+    let alist_a = Map.to_alist sa and alist_b = Map.to_alist sb in
+    match_list
+      (fun env (ta, set_a) (tb, set_b) k ->
+        if Tnode.equal ta tb && Int.equal (Set.length set_a) (Set.length set_b) then
+          match_bag match_read_site env (Set.to_list set_a) (Set.to_list set_b) k
+        else false)
+      env alist_a alist_b
+      (fun env -> match_list match_select_charge env xa xb k)
+
+and match_select_charge env ({ speculable = sa; arms = aa } : select_charge)
+    ({ speculable = sb; arms = ab } : select_charge) k =
+  if Bool.equal sa sb then match_list match_read_charge env aa ab k else false
+
+let equal_setter_groups ~alpha_sites sg_a sg_b =
+  phys_equal sg_a sg_b
+  || List.equal (List.equal equal_read_charge_exact) sg_a sg_b
+  || alpha_sites
+     && match_list (match_list match_read_charge) empty_alpha_env sg_a sg_b (fun _ -> true)
 
 let equal_traced_array ?(alpha_sites = false)
     ({
@@ -1807,7 +2077,7 @@ let equal_traced_array ?(alpha_sites = false)
      && Bool.equal acc_a acc_b && Bool.equal cmp_a cmp_b && Bool.equal pvoh_a pvoh_b
      && Bool.equal hnohs_a hnohs_b && Bool.equal irp_a irp_b && Int.equal ire_a ire_b
      && Bool.equal rbo_a rbo_b && Int.equal ifi_a ifi_b
-     && (phys_equal sg_a sg_b || List.equal (List.equal (equal_read_charge ~alpha_sites)) sg_a sg_b)
+     && equal_setter_groups ~alpha_sites sg_a sg_b
 
 type optimize_ctx = {
   computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
@@ -16619,10 +16889,11 @@ let alpha_digest ?(syms = []) ?(tn_token = fun tn -> "t" ^ Int.to_string tn.Tn.u
 (* gh-560: sibling candidate compiles of one routine (the placement A/B arms, flip refinements and
    schedule candidates of [Train.tune_placements] / [Autotune.tune] each re-lower the routine from
    the same assignments) share one [analyze_proc] result and replay only [specialize_proc]. Safe by
-   the gh-555 hermeticity contract: the analysis is decision-independent, [specialize_proc]
-   record-copies the traced store per candidate; the bounded scalar-price memo is the only shared
-   specialization state. Bounded, process-global, move-to-front on hit; entries keyed by stale
-   [Tn.uid]s can never alias fresh nodes (uids are never reused), they just age out. *)
+   the gh-555 hermeticity contract: the analysis facts are immutable and persistent,
+   [specialize_proc] starts directly from [an_facts.an_traced_store] in O(1) without copying, and
+   the bounded scalar-price memo is the only shared specialization state. Bounded, process-global,
+   move-to-front on hit; entries keyed by stale [Tn.uid]s can never alias fresh nodes (uids are
+   never reused), they just age out. *)
 let analysis_cache_capacity = 8
 let analysis_cache : (string * analysis) list ref = ref []
 let analysis_cache_hits = ref 0

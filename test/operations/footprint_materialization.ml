@@ -982,21 +982,13 @@ let case_inherited_reader_writes_local () =
   p "inherited-local: executed values see the local as the reader updated it"
     (same got [ expected ])
 
-(* Enables [Low_level]'s private before/after [traced_store] snapshot invariant around
-   [template_facts] and the scalar classifiers (active at [log_level > 1]) for the duration of
-   [f]. *)
-let with_purity_invariant f =
-  let saved = Utils.settings.log_level in
-  Utils.settings.log_level <- Int.max 2 saved;
-  Exn.protect ~f ~finally:(fun () -> Utils.settings.log_level <- saved)
-
 (* === ahrefs/ocannl#1000 Slice 1 (§8.1 control): an inherited template whose unmentioned operand
    sits FIRST in the expression (so [is_accessing_comp] visits it without short-circuiting on a
-   self-read of [a]). Stage 2 ([template_facts]) must not insert [x] into [traced_store] or mutate
-   any existing record (enforced directly via [with_purity_invariant]); on the base, [get_node]
-   inserted a flagless [x] before [reconcile_traced_store], leaving [x.read_only = false] and
-   omitting [x] from [input_and_output_nodes] while [y] (skipped by short-circuit) was classified
-   [read_only = true]. Also pins Stage-3 [inline_fanin = 2] and executed parity. === *)
+   self-read of [a]). Stage 2 ([template_facts]) is read-only on the persistent [traced_store] and
+   must not insert [x] or alter any existing record; on the pre-Slice-1 base, [get_node] inserted a
+   flagless [x] before [reconcile_traced_store], leaving [x.read_only = false] and omitting [x] from
+   [input_and_output_nodes] while [y] (skipped by short-circuit) was classified [read_only = true].
+   Also pins Stage-3 [inline_fanin = 2] and executed parity. === *)
 let case_inherited_template_read_only () =
   let a = mk "airo" and x = mk ~dims:[| n |] "xiro" and y = mk ~dims:[| n |] "yiro" in
   let o = mk "oiro" in
@@ -1010,18 +1002,14 @@ let case_inherited_template_read_only () =
             (add (get x [| iter i |]) (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer =
-    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_iro_producer" producer_llc)
-  in
+  let producer = optimize_in ctx ~name:"fp_iro_producer" producer_llc in
   p "inherited-ro: the producer routine commits the node virtual with an empty schedule"
     (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer =
-    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_iro_consumer" consumer_llc)
-  in
+  let consumer = optimize_in ctx ~name:"fp_iro_consumer" consumer_llc in
   p "inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer)"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
@@ -1071,17 +1059,13 @@ let case_inherited_virtual_operand () =
     loop i (loop j (set a [| iter i; iter j |] (add v_scope (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer =
-    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_ivo_producer" producer_llc)
-  in
+  let producer = optimize_in ctx ~name:"fp_ivo_producer" producer_llc in
   p "inherited-virt-op: the producer leaves the node virtual" (known_virtual producer a);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer =
-    with_purity_invariant (fun () -> optimize_in ctx ~name:"fp_ivo_consumer" consumer_llc)
-  in
+  let consumer = optimize_in ctx ~name:"fp_ivo_consumer" consumer_llc in
   p "inherited-virt-op: the consumer footprints the inherited node"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
@@ -1115,7 +1099,7 @@ let case_merge_buffer_read_only () =
   materialize out;
   let i = sym () in
   let llc = loop i (set out [| iter i |] (add (LL.Get_merge_buffer (src, [| iter i |])) (c 1.))) in
-  let opt = with_purity_invariant (fun () -> optimize ~name:"fp_mb_ro" llc) in
+  let opt = optimize ~name:"fp_mb_ro" llc in
   p "merge-ro: the routine records src as its merge node"
     (Option.exists opt.LL.merge_node ~f:(Tn.equal src));
   p "merge-ro: the written target is classified accessing and complex"
@@ -1126,8 +1110,7 @@ let case_merge_buffer_read_only () =
     (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src));
   (* Existing-record control: when [src2] is already traced by an index-only setter ([is_accessing =
      false]), a distinct setter reading [Get_merge_buffer (src2, _)] must not flip [src2]'s existing
-     record to [is_accessing = true], verified both directly during the query via
-     [with_purity_invariant] and in the final traced store. *)
+     record to [is_accessing = true] in the final traced store. *)
   let src2 = mk ~dims:[| n |] "mb_src_existing" and out2 = mk ~dims:[| n |] "mb_out_existing" in
   materialize src2;
   materialize out2;
@@ -1137,7 +1120,7 @@ let case_merge_buffer_read_only () =
       (loop i1 (set src2 [| iter i1 |] (embed i1)))
       (loop i2 (set out2 [| iter i2 |] (add (LL.Get_merge_buffer (src2, [| iter i2 |])) (c 1.))))
   in
-  let opt2 = with_purity_invariant (fun () -> optimize ~name:"fp_mb_ro_existing" llc2) in
+  let opt2 = optimize ~name:"fp_mb_ro_existing" llc2 in
   p "merge-ro-existing: the already-traced non-accessing source retains is_accessing = false"
     (let t = Map.find_exn opt2.LL.traced_store src2 in
      (not t.LL.is_accessing) && not t.LL.is_complex);

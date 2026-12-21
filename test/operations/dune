@@ -925,6 +925,7 @@
   stdio
   arrayjit.verdict
   ll_test
+  lowering_fingerprint
   arrayjit.ir
   arrayjit.utils
   arrayjit.context)

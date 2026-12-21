@@ -9250,8 +9250,8 @@ module Make (D : Driver) = struct
      context's lineage): link-time buffer allocation consults that fork, so placement mutations by
      schedule ops — fission's Local promotions above all — must land there or the allocator would
      miss buffers the kernels reference. Candidate hermeticity is unchanged: each compile forks the
-     lineage table anew. The traced store is record-copied from the base (schedule ops register
-     their tiles in it, and write through its records).
+     lineage table anew. The persistent [traced_store] is shared in O(1) from the base (schedule ops
+     return updated maps adding only freshly minted tiles, and existing records are immutable).
 
      gh-ocannl-1526: that "fresh" lowering is no longer one. The search lowers its program once
      ([D.lower_outcome]) and holds the lowering; every compile from [search_ctx] compiles a private

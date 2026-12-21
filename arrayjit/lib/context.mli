@@ -298,7 +298,8 @@ val compile :
 type lowering
 (** A lowering: the optimized code of one routine, its name and bindings, and what its program asks
     of the context the routine is linked on. {!compile_lowered} consumes it -- codegen settles
-    placements in its lineage state, alias planning and fission write its node registry -- so each
+    placements in its lineage state and alias planning writes [alias_candidates] in its
+    [optimize_ctx] (its {!Ir.Low_level.type-traced_store} is persistent and shared) -- so each
     lowering is compiled once; compiling one program's lowering several times means compiling
     {!copy_lowering}s of it. *)
 
@@ -406,11 +407,12 @@ val lower_outcome :
     (phase [Lowering]); the admission refusals are raised. *)
 
 val copy_lowering : lowering -> lowering
-(** A private copy of a lowering for one {!compile_lowered}: the same program, admission, name and
-    bindings, and a copy of the code's mutable parts (the node registry's records and the lineage
-    fork), so that nothing a compile of the copy settles reaches the lowering copied from or another
-    copy. How a search compiles its one lowering for every candidate (gh-ocannl-1526); the copy is
-    timed as lowering cost ({!Ir.Compile_cost.time_lower}). *)
+(** A private copy of a lowering for one {!compile_lowered}: the same program, admission, name,
+    bindings, and shared persistent {!Ir.Low_level.type-traced_store} (O(1)), with a fresh fork of
+    the mutable lineage state ({!Ir.Low_level.copy_optimize_ctx}), so that nothing a compile of the
+    copy settles reaches the lowering copied from or another copy. How a search compiles its one
+    lowering for every candidate (gh-ocannl-1526); the copy is timed as lowering cost
+    ({!Ir.Compile_cost.time_lower}). *)
 
 val compile_outcome :
   ?name:string ->

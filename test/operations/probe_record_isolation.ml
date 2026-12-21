@@ -1,8 +1,8 @@
-(* gh-ocannl-2625: a schedule probe runs its transform on {!Ir.Low_level.hermetic_copy}, which
-   copies the traced-store TABLE but shares its records with the code probed. The probes leave that
-   code's records as they were only because a schedule transform writes the record of no node except
-   one it minted in the same application -- the invariant stated beside [hermetic_copy] in
-   low_level.mli.
+(* gh-ocannl-2625 (updated by ahrefs/ocannl#1000 Slice 2 / row Y5a): a schedule probe runs its
+   transform on {!Ir.Low_level.hermetic_copy}, which shares the persistent [traced_store] map and
+   its immutable [traced_array] records in O(1) while forking [optimize_ctx]. A schedule transform
+   returns an updated map adding only freshly minted nodes (enforced by [Map.add_exn] at creation
+   sites and [Backends.fold_segment_stores]), leaving the probed code's store and records untouched.
 
    Four legs over the three record-writing transforms of schedule.ml, each over code lowered as a
    compile would hand it to its transform, each snapshotting every traced record before its probes
