@@ -2123,8 +2123,8 @@ val post_virtualization_pipeline :
     [cleanup_virtual_llc] (placement commitments; a scope over a node committed non-virtual after
     the scope was minted, or listed in [retractable_observable_scopes] for a post-final-write
     observable reader, retracts to a read), {!simplify_llc} under the static indices' interval
-    environment, the hosted-constant link-time conversion (returning the updated {!traced_store}),
-    {!rewrite_one_hot_reductions}, {!sink_narrow_reduction_loops},
+    environment, the hosted-constant link-time conversion (returning the updated
+    {!type-traced_store}), {!rewrite_one_hot_reductions}, {!sink_narrow_reduction_loops},
     {!eliminate_common_subexpressions} and {!hoist_cross_statement_cse}. One function, so the
     routine and the flip-candidate pricer's synthetic instantiation cannot receive different
     pipelines. Commits placements in the given table. *)
@@ -2241,11 +2241,11 @@ type optimized = {
 val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
 (** The copy a schedule probe, a legality check or a tuner exploration runs transforms on, so that
     [opt] is left as it was: a fork of the lineage state ({!copy_optimize_ctx}), sharing the
-    persistent {!traced_store} in O(1) (whose {!traced_array} records are immutable values since
-    ahrefs/ocannl#1000 Slice 2 / row Y5a). [~optimize_ctx] replaces the fork by the context given,
-    shared, for a caller that holds its own fork or wants the transform's placement writes. Row Y5
-    of gh-ocannl-2666 (persistent [optimize_ctx], Slice 5) retires this copy once [optimize_ctx]
-    itself becomes persistent. *)
+    persistent {!type-traced_store} in O(1) (whose {!traced_array} records are immutable values
+    since ahrefs/ocannl#1000 Slice 2 / row Y5a). [~optimize_ctx] replaces the fork by the context
+    given, shared, for a caller that holds its own fork or wants the transform's placement writes.
+    Row Y5 of gh-ocannl-2666 (persistent [optimize_ctx], Slice 5) retires this copy once
+    [optimize_ctx] itself becomes persistent. *)
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)
@@ -2693,7 +2693,7 @@ val widen_narrow_scatters :
 (** gh-ocannl-2444: accumulates an eligible multi-hit [Half_prec]/[Bfloat16_prec] [Set_dynamic]
     add-scatter into an [accum_prec] buffer (memoized weakly per target and precision in
     {!scatter_accum_namespace}, declared [On_device] and registered in the returned
-    {!traced_store}), bracketed by an exact widening load and one narrowing store-back, so the
+    {!type-traced_store}), bracketed by an exact widening load and one narrowing store-back, so the
     target rounds once. Called by {!specialize_proc} directly after {!post_virtualization_pipeline};
     exposed for direct testing. Which statements qualify (the fail-closed allowlist) is the comment
     at the implementation. *)

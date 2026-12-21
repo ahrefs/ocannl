@@ -180,7 +180,10 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
       loss_value = 0.;
       (* Filled after snapshotting the compile's metadata below. *)
       order = List.map (params @ List.map roles ~f:snd) ~f:rank;
-      hash_order = List.map nodes ~f:label;
+      hash_order =
+        (let tbl = Hashtbl.create (module Tn) in
+         List.iter nodes ~f:(fun tn -> Hashtbl.set tbl ~key:tn ~data:());
+         List.map (Hashtbl.keys tbl) ~f:label);
       param_labels = List.map params ~f:label;
       layout = layout_of ctx fresh;
       param_layout = layout_of ctx params;
