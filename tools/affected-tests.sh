@@ -1196,6 +1196,38 @@ sub parse_dune {
   return $stack[0];
 }
 
+sub rpath {   # BASE/P normalized, repository-relative; undef when it leaves the repository
+  my ($base, $p) = @_;
+  return undef if $p =~ m{^/};
+  my @parts = $base eq "." ? () : split m{/}, $base;
+  for my $c (split m{/}, $p) {
+    next if $c eq "" || $c eq ".";
+    if ($c eq "..") { @parts or return undef; pop @parts } else { push @parts, $c }
+  }
+  return @parts ? join("/", @parts) : ".";
+}
+# Stanzas of DIR, `(subdir ...)` flattened into the directory it names.
+# Optional $opt hash: `resolve => sub($dir, $arg)` (defaults to `rpath`) and
+# `on_subdir => sub($sub)` called for each resolved `(subdir ...)` target.
+sub dune_stanzas {
+  my ($dir, $items, $opt) = @_;
+  my $resolve = ($opt && $opt->{resolve}) // \&rpath;
+  my $on_subdir = $opt && $opt->{on_subdir};
+  my @out;
+  for my $x (@$items) {
+    next unless ref $x && @$x && !ref $x->[0];
+    if ($x->[0] eq "subdir" && @$x >= 2 && !ref $x->[1]) {
+      my $sub = $resolve->($dir, $x->[1]);
+      if (defined $sub) {
+        $on_subdir->($sub) if $on_subdir;
+        push @out, dune_stanzas($sub, [@$x[2 .. $#$x]], $opt);
+        next;
+      }
+    }
+    push @out, { dir => $dir, kind => $x->[0], x => $x };
+  }
+  return @out;
+}
 sub dump_dune_markers {
   my ($items, $ordinal) = @_;
   for my $item (@$items) {
@@ -3696,29 +3728,13 @@ perl -e '
   my ($ds_pl, $df_list) = @ARGV;
   require $ds_pl;
   my %seen;
-  my $norm = sub {
+  my $subdir_path = sub {
     my ($base, $p) = @_;
     return undef if !defined $p || ref $p || $p eq "" || $p =~ /^\x01/ || $p =~ /%\{/ || $p =~ /[\x00-\x20\x7f]/ || $p =~ m{^/};
-    my @parts = $base eq "." ? () : split m{/}, $base;
-    for my $c (split m{/}, $p) {
-      next if $c eq "" || $c eq ".";
-      return undef if $c eq "..";
-      push @parts, $c;
-    }
-    my $out = @parts ? join("/", @parts) : ".";
-    return undef if $out =~ /^-/;
+    return undef if grep { $_ eq ".." } split m{/}, $p;
+    my $out = rpath($base, $p);
+    return undef if !defined $out || $out =~ /^-/;
     return $out;
-  };
-  my $walk;
-  $walk = sub {
-    my ($dir, $items) = @_;
-    for my $x (@$items) {
-      next unless ref $x && @$x >= 2 && !ref $x->[0] && $x->[0] eq "subdir" && !ref $x->[1];
-      my $sub = $norm->($dir, $x->[1]);
-      next unless defined $sub;
-      $seen{$sub} = 1;
-      $walk->($sub, [@$x[2 .. $#$x]]);
-    }
   };
   open my $fh, "<", $df_list or die "cannot read $df_list: $!\n";
   while (my $f = <$fh>) {
@@ -3732,7 +3748,7 @@ perl -e '
     close $dfh;
     next unless defined $raw && index($raw, "subdir") >= 0;
     my $items = eval { parse_dune($raw, $f) } or next;
-    $walk->($dir, $items);
+    dune_stanzas($dir, $items, { resolve => $subdir_path, on_subdir => sub { $seen{$_[0]} = 1 } });
   }
   print "$_\n" for sort keys %seen;
 ' "$tmp/dune-source.pl" "$tmp/dune-files" >"$tmp/dirs" || die "failed to list dune directories"
@@ -4529,30 +4545,6 @@ sub dfield {   # the arguments of a stanza's first (NAME ...) field
 sub dfields {   # all (NAME ...) fields of a stanza -> ([args], ...)
   my ($x, $name) = @_;
   return map { [@$_[1 .. $#$_]] } grep { ref $_ && @$_ && !ref $_->[0] && $_->[0] eq $name } @$x[1 .. $#$x];
-}
-# Stanzas of DIR, `(subdir ...)` flattened into the directory it names.
-sub dune_stanzas {
-  my ($dir, $items) = @_;
-  my @out;
-  for my $x (@$items) {
-    next unless ref $x && @$x && !ref $x->[0];
-    if ($x->[0] eq "subdir" && @$x >= 2 && !ref $x->[1]) {
-      my $sub = rpath($dir, $x->[1]);
-      if (defined $sub) { push @out, dune_stanzas($sub, [@$x[2 .. $#$x]]); next }
-    }
-    push @out, { dir => $dir, kind => $x->[0], x => $x };
-  }
-  return @out;
-}
-sub rpath {   # BASE/P normalized, repository-relative; undef when it leaves the repository
-  my ($base, $p) = @_;
-  return undef if $p =~ m{^/};
-  my @parts = $base eq "." ? () : split m{/}, $base;
-  for my $c (split m{/}, $p) {
-    next if $c eq "" || $c eq ".";
-    if ($c eq "..") { @parts or return undef; pop @parts } else { push @parts, $c }
-  }
-  return @parts ? join("/", @parts) : ".";
 }
 # Backend declaration resolution shared by `--gpu-gated` and `slow-` backend
 # reporting: reuses `parse_dune`'s `; ocannl-backend:` tags and reads
@@ -6524,7 +6516,11 @@ sub expand_flag_atoms {
     if (!ref $x) {
       push @out, $x;
     } elsif (@$x == 2 && !ref $x->[0] && $x->[0] eq ":include" && !ref $x->[1]) {
-      my $inc = rpath($dir, $x->[1]);
+      my $raw_inc = $x->[1];
+      if ($raw_inc eq "" || $raw_inc =~ /^\x01/ || $raw_inc =~ /%\{/ || $raw_inc =~ /[\x00-\x1f\x7f]/) {
+        push @out, undef; next;
+      }
+      my $inc = rpath($dir, $raw_inc);
       if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc} || !is_source_only_flag_file($inc)) {
         push @out, undef; next;
       }

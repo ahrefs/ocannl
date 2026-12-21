@@ -916,7 +916,9 @@ if harness_leg 'deleted module'; then
   affected HEAD
   expect 'an edit in a (subdir)-only directory with no local dune maps its test' 0 @tsub/cases/runtest-td_sub
   subdir_dirs_label='negative control: parsing (subdir) targets into dirs is what keeps a (subdir)-only directory from UNMAPPED'
-  if run_affected_mutant "$subdir_dirs_label" '    $walk->($dir, $items);' '    1;' HEAD; then
+  if run_affected_mutant "$subdir_dirs_label" \
+      '    dune_stanzas($dir, $items, { resolve => $subdir_path, on_subdir => sub { $seen{$_[0]} = 1 } });' \
+      '    1;' HEAD; then
     expect_mutant "$subdir_dirs_label" 3
     if [ "$self_check" = 0 ] && ! grep -qF 'UNMAPPED: tsub/cases/td_sub.ml' "$err"; then
       report 1 'the no-(subdir)-walk mutant reports UNMAPPED for tsub/cases/td_sub.ml' "$(tr '\n' '|' <"$err")"
@@ -5842,7 +5844,7 @@ if harness_leg 'own_tokens flag audit'; then
   saved_repo=$repo
   repo=$TMP/own-tokens-flags-repo
   mkdir -p "$repo/tools" "$repo/flaglib" "$repo/tenv_open" "$repo/tenv_safe" \
-    "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" "$repo/tgen_flag" || exit 2
+    "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" "$repo/tgen_flag" "$repo/tnonlit/cases" || exit 2
   cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   printf '(library (name flaglib) (modules flaglib))\n' >"$repo/flaglib/dune"
@@ -5888,20 +5890,50 @@ DUNE
   printf '(-w -a)\n' >"$repo/tgen_flag/flags.sexp"
   printf 'let () = ()\n' >"$repo/tgen_flag/t_gen_flag.ml"
   : >"$repo/tgen_flag/t_gen_flag.expected"
+  # Nonliteral (:include ...) operands whose `..` would cancel a dynamic `%{...}`
+  # or opaque `\x01` block-string component against a safe child flags.sexp while
+  # Dune resolves to the parent directory's `-open` flags.sexp.
+  printf '(-open Flaglib)\n' >"$repo/tnonlit/flags.sexp"
+  printf '(-w -a)\n' >"$repo/tnonlit/cases/flags.sexp"
+  cat >"$repo/tnonlit/cases/dune" <<'DUNE'
+(test (name t_var_inc) (modules t_var_inc) (libraries flaglib)
+ (flags (:standard (:include %{env:FLAGS_DIR=.}/../flags.sexp))))
+(test (name t_blk_inc) (modules t_blk_inc) (libraries flaglib)
+ (flags (:standard (:include
+  "\| ./../flags.sexp
+ ))))
+DUNE
+  printf 'let () = ignore used\n' >"$repo/tnonlit/cases/t_var_inc.ml"
+  : >"$repo/tnonlit/cases/t_var_inc.expected"
+  printf 'let () = ignore used\n' >"$repo/tnonlit/cases/t_blk_inc.ml"
+  : >"$repo/tnonlit/cases/t_blk_inc.expected"
   git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
 
   printf 'let used = 2\nlet other = 2\n' >"$repo/flaglib/flaglib.ml"
-  affected --referenced-only HEAD --why @tenv_open/runtest-t_env_open --why @tinc_open/runtest-t_inc_open --why @tenv_safe/runtest-t_env_safe --why @tgen_flag/runtest-t_gen_flag
-  expect 'env/stanza (:include) with -open, promoted (:include), and enclosing (include) read as unknown while safe source (:include) stays known' 0 \
-    @tenv_open/runtest-t_env_open @tgen_flag/runtest-t_gen_flag @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
+  affected --referenced-only HEAD \
+    --why @tenv_open/runtest-t_env_open --why @tinc_open/runtest-t_inc_open \
+    --why @tenv_safe/runtest-t_env_safe --why @tgen_flag/runtest-t_gen_flag \
+    --why @tnonlit/cases/runtest-t_var_inc --why @tnonlit/cases/runtest-t_blk_inc
+  expect 'env/stanza (:include) with -open, promoted/nonliteral (:include), and enclosing (include) read as unknown while safe source (:include) stays known' 0 \
+    @tenv_open/runtest-t_env_open @tgen_flag/runtest-t_gen_flag @tinc_open/runtest-t_inc_open @tnonlit/cases/runtest-t_blk_inc @tnonlit/cases/runtest-t_var_inc @tstanza_open/runtest-t_stanza_open
   if grep -qF 'unlisted compiler flag -open in env above tests t_env_open (tenv_open)' "$err" &&
      grep -qF 'enclosing dune include above tests t_inc_open (tinc_open)' "$err" &&
      grep -qF 'unreadable compiler flags in tests t_gen_flag (tgen_flag)' "$err" &&
+     grep -qF 'unreadable compiler flags in tests t_var_inc (tnonlit/cases)' "$err" &&
+     grep -qF 'unreadable compiler flags in tests t_blk_inc (tnonlit/cases)' "$err" &&
      grep -qF 'affected: why @tenv_safe/runtest-t_env_safe: LINK-ONLY:' "$err"; then
-    report 0 '--why names stanza_open_flags reasons for unknown/promoted owners and keeps safe source (:include) link-only'
+    report 0 '--why names stanza_open_flags reasons for unknown/promoted/nonliteral owners and keeps safe source (:include) link-only'
   else
-    report 1 '--why names stanza_open_flags reasons for unknown/promoted owners and keeps safe source (:include) link-only' \
+    report 1 '--why names stanza_open_flags reasons for unknown/promoted/nonliteral owners and keeps safe source (:include) link-only' \
       "$(grep '^affected: why ' "$err" | tr '\n' '|')"
+  fi
+  nonlit_flag_label='negative control: rejecting nonliteral (:include) operands before rpath keeps %{...}/.. and block-string/.. fail-closed'
+  if run_affected_mutant "$nonlit_flag_label" \
+      'if ($raw_inc eq "" || $raw_inc =~ /^\x01/ || $raw_inc =~ /%\{/ || $raw_inc =~ /[\x00-\x1f\x7f]/) {' \
+      'if (0) {' \
+      --referenced-only HEAD; then
+    expect_mutant "$nonlit_flag_label" 0 \
+      @tenv_open/runtest-t_env_open @tgen_flag/runtest-t_gen_flag @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
   fi
   gen_flag_label='negative control: rejecting rule-generated (:include) flag files keeps stale promoted copies fail-closed'
   if run_affected_mutant "$gen_flag_label" \
@@ -5909,7 +5941,7 @@ DUNE
       'if (!defined $inc || !-f $inc || -l $inc || $seen_inc->{$inc}) {' \
       --referenced-only HEAD; then
     expect_mutant "$gen_flag_label" 0 \
-      @tenv_open/runtest-t_env_open @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
+      @tenv_open/runtest-t_env_open @tinc_open/runtest-t_inc_open @tnonlit/cases/runtest-t_blk_inc @tnonlit/cases/runtest-t_var_inc @tstanza_open/runtest-t_stanza_open
   fi
   own_flags_label='negative control: auditing own_tokens through stanza_open_flags keeps env/stanza (:include -open), promoted (:include), and enclosing (include) first-tier'
   if run_affected_mutant "$own_flags_label" \
