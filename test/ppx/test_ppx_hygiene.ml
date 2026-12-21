@@ -88,19 +88,26 @@ let run_cd_projections_vec_unop_once () =
 let run_cd_projections_skipped_when_none () =
   Tensor.unsafe_reinitialize ();
   let a = mk_val 11.0 in
-  let calls = ref 0 in
-  let pick p =
-    Int.incr calls;
+  let grad_entered = ref false in
+  let lhs_missing_calls = ref 0 in
+  let rhs_missing_calls = ref 0 in
+  let pick counter p =
+    Int.incr counter;
     p
   in
   let%cd op_asn ~t ~t1 ~projections = v =: id t1.value ~projections in
-  let%cd grad_asn ~t:_ ~g:_ ~t1 ~projections = g1 =+ t1.grad ~projections:(pick projections) in
+  let grad_asn ~t:_ ~g ~t1 ~projections =
+    grad_entered := true;
+    [%cd
+      g1 =+ g ~projections:(pick lhs_missing_calls projections);
+      g =+ t1.grad ~projections:(pick rhs_missing_calls projections)]
+  in
   let res =
     Tensor.unop ~op_label:"cd_proj_none" ~transpose_op:Shape.Pointwise_un ~op_asn ~grad_asn
-      ~grad_spec:Tensor.Prohibit_grad a ()
+      ~grad_spec:Tensor.Require_grad a ()
   in
   ignore res;
-  !calls
+  (!grad_entered, !lhs_missing_calls, !rhs_missing_calls)
 
 (* 2. %cd make_vb binder freshness: user __cd_declared in zero_valid flag (assignment LHS,
    standalone declaration, and nested quotation), plus non-colliding baseline. *)
@@ -197,6 +204,20 @@ let run_op_pipe_no_capture_nested () =
   let ctx = Train.forward_once (Context.cpu ()) res in
   Context.get_value ctx res.Tensor.value [| 0 |]
 
+let run_op_pipe_avoids_string_token () =
+  Tensor.unsafe_reinitialize ();
+  let a = TDSL.ndarray [| 4.0 |] ~output_dims:[ 1 ] () in
+  let tag = ref "" in
+  let%op res =
+    a
+    |>
+    [%oc fun __x ->
+       tag := "__x_";
+       __x]
+  in
+  let ctx = Train.forward_once (Context.cpu ()) res in
+  (Context.get_value ctx res.Tensor.value [| 0 |], !tag)
+
 let run_op_pipe_non_colliding () =
   Tensor.unsafe_reinitialize ();
   let a = TDSL.ndarray [| -5.0; 9.0 |] ~output_dims:[ 2 ] () in
@@ -243,8 +264,12 @@ let () =
     (Float.equal v_un 23.0);
   p "%cd Set_vec_unop non-ident ~projections evaluates once (calls = 1)"
     (Int.equal (run_cd_projections_vec_unop_once ()) 1);
-  p "%cd skipped None-operand assignment does not evaluate ~projections (calls = 0)"
-    (Int.equal (run_cd_projections_skipped_when_none ()) 0);
+  let grad_entered, lhs_none_calls, rhs_none_calls = run_cd_projections_skipped_when_none () in
+  p "%cd skipped None-operand test actually enters grad_asn" grad_entered;
+  p "%cd skipped None-LHS assignment does not evaluate ~projections (calls = 0)"
+    (Int.equal lhs_none_calls 0);
+  p "%cd present-LHS / None-RHS assignment does not evaluate ~projections (calls = 0)"
+    (Int.equal rhs_none_calls 0);
   p "%cd make_vb zero_valid reads user __cd_declared = true" (run_cd_make_vb_zero_valid true);
   p "%cd make_vb zero_valid reads user __cd_declared = false"
     (not (run_cd_make_vb_zero_valid false));
@@ -268,6 +293,9 @@ let () =
     (Float.equal (run_op_pipe_no_capture_multi ()) 33.0);
   p "%op pipeline |> does not capture user __x in nested %op (13.0)"
     (Float.equal (run_op_pipe_no_capture_nested ()) 13.0);
+  let tok_v, tok_tag = run_op_pipe_avoids_string_token () in
+  p "%op pipeline |> avoids string-literal token __x_ (4.0)" (Float.equal tok_v 4.0);
+  p "%op pipeline |> string-literal token __x_ preserved" (String.equal tok_tag "__x_");
   p "%op non-colliding pipeline |> computes relu (9.0)"
     (Float.equal (run_op_pipe_non_colliding ()) 9.0);
   let sb_v, ss_v, sboth_v, sunit_v = run_op_schemed_params () in

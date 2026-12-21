@@ -1116,9 +1116,7 @@ let rec translate ~dsl_name ~is_toplevel ?(in_block = false) ?scheme_name ~opt_l
       in
       let vbs2, fn = loop fn in
       let vbs = reduce_vbss [ vbs1; vbs2 ] in
-      let used = Hash_set.create (module String) in
-      (collect_idents_visitor used)#expression fn;
-      let x_var = fresh_in_set used "__x" in
+      let x_var = make_fresh_ident fn "__x" in
       let app = [%expr [%e fn] [%e Ast_builder.Default.evar ~loc x_var]] in
       ( vbs,
         [%expr

@@ -186,8 +186,10 @@ let run_cd_projections_vec_unop_once () =
 let run_cd_projections_skipped_when_none () =
   Tensor.unsafe_reinitialize ();
   (let a = mk_val 11.0 in
-   let calls = ref 0 in
-   let pick p = Int.incr calls; p in
+   let grad_entered = ref false in
+   let lhs_missing_calls = ref 0 in
+   let rhs_missing_calls = ref 0 in
+   let pick counter p = Int.incr counter; p in
    let op_asn =
      let open! NTDSL.O in
        fun ~t ~t1 ~projections ->
@@ -220,42 +222,72 @@ let run_cd_projections_skipped_when_none () =
                                          projections_debug =
                                            (projections.Tensor.projections_debug)
                                        })))]))) in
-   let grad_asn =
-     let open! NTDSL.O in
-       fun ~t:_ ~g:_ ~t1 ~projections ->
-         (Option.value ~default:Ir.Assignments.empty_comp) @@
-           (Option.map
-              (Option.map t1.Tensor.diff ~f:(fun d -> d.Tensor.grad))
-              ~f:(fun lhs ->
-                    Ir.Assignments.sequence
-                      [Ir.Assignments.to_comp
-                         (Option.value_map ~default:Ir.Assignments.Noop
-                            ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
-                            (();
-                             Option.map
-                               (Option.map
-                                  (Option.map t1.Tensor.diff
-                                     ~f:(fun d -> d.Tensor.grad))
-                                  ~f:(fun tn -> Ir.Assignments.Node tn))
-                               ~f:(fun rhs ->
-                                     let __cd_projections = pick projections in
-                                     Ir.Assignments.Accum_op
-                                       {
-                                         initialize_neutral = false;
-                                         accum = Ir.Ops.Add;
-                                         lhs;
-                                         rhs =
-                                           (Unop
-                                              { op = Ir.Ops.Identity; rhs });
-                                         projections =
-                                           (__cd_projections.Tensor.projections);
-                                         projections_debug =
-                                           (__cd_projections.Tensor.projections_debug)
-                                       })))])) in
+   let grad_asn ~t:_ ~g ~t1 ~projections =
+     grad_entered := true;
+     (let open! NTDSL.O in
+        Ir.Assignments.sequence
+          (let __cd_stmt1 =
+             (Option.value ~default:Ir.Assignments.empty_comp) @@
+               (Option.map
+                  (Option.map t1.Tensor.diff ~f:(fun d -> d.Tensor.grad))
+                  ~f:(fun lhs ->
+                        Ir.Assignments.sequence
+                          [Ir.Assignments.to_comp
+                             (Option.value_map ~default:Ir.Assignments.Noop
+                                ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                                (();
+                                 Option.map (Some (Ir.Assignments.Node g))
+                                   ~f:(fun rhs ->
+                                         let __cd_projections =
+                                           pick lhs_missing_calls projections in
+                                         Ir.Assignments.Accum_op
+                                           {
+                                             initialize_neutral = false;
+                                             accum = Ir.Ops.Add;
+                                             lhs;
+                                             rhs =
+                                               (Unop
+                                                  { op = Ir.Ops.Identity; rhs
+                                                  });
+                                             projections =
+                                               (__cd_projections.Tensor.projections);
+                                             projections_debug =
+                                               (__cd_projections.Tensor.projections_debug)
+                                           })))])) in
+           [__cd_stmt1;
+           (Option.value ~default:Ir.Assignments.empty_comp) @@
+             (Option.map (Some g)
+                ~f:(fun lhs ->
+                      Ir.Assignments.sequence
+                        [Ir.Assignments.to_comp
+                           (Option.value_map ~default:Ir.Assignments.Noop
+                              ~f:(fun leaf -> Ir.Assignments.Leaf leaf)
+                              (();
+                               Option.map
+                                 (Option.map
+                                    (Option.map t1.Tensor.diff
+                                       ~f:(fun d -> d.Tensor.grad))
+                                    ~f:(fun tn -> Ir.Assignments.Node tn))
+                                 ~f:(fun rhs ->
+                                       let __cd_projections =
+                                         pick rhs_missing_calls projections in
+                                       Ir.Assignments.Accum_op
+                                         {
+                                           initialize_neutral = false;
+                                           accum = Ir.Ops.Add;
+                                           lhs;
+                                           rhs =
+                                             (Unop
+                                                { op = Ir.Ops.Identity; rhs });
+                                           projections =
+                                             (__cd_projections.Tensor.projections);
+                                           projections_debug =
+                                             (__cd_projections.Tensor.projections_debug)
+                                         })))]))])) in
    let res =
      Tensor.unop ~op_label:"cd_proj_none" ~transpose_op:Shape.Pointwise_un
-       ~op_asn ~grad_asn ~grad_spec:Tensor.Prohibit_grad a () in
-   ignore res; !calls)
+       ~op_asn ~grad_asn ~grad_spec:Tensor.Require_grad a () in
+   ignore res; ((!grad_entered), (!lhs_missing_calls), (!rhs_missing_calls)))
 let run_cd_make_vb_zero_valid __cd_declared =
   Tensor.unsafe_reinitialize ();
   (let r_zv =
@@ -568,6 +600,17 @@ let run_op_pipe_no_capture_nested () =
             (fun y -> let open! TDSL.O in (+) ?label:(Some []) y __x) __x_) in
    let ctx = Train.forward_once (Context.cpu ()) res in
    Context.get_value ctx res.Tensor.value [|0|])
+let run_op_pipe_avoids_string_token () =
+  Tensor.unsafe_reinitialize ();
+  (let a = TDSL.ndarray [|4.0|] ~output_dims:[1] () in
+   let tag = ref "" in
+   let res =
+     let open! TDSL.O in
+       let __x__ = a in
+       Tensor.Scheme.For_ppx.at_site Stdlib.__POS__
+         (fun () -> (fun __x -> tag := "__x_"; __x) __x__) in
+   let ctx = Train.forward_once (Context.cpu ()) res in
+   ((Context.get_value ctx res.Tensor.value [|0|]), (!tag)))
 let run_op_pipe_non_colliding () =
   Tensor.unsafe_reinitialize ();
   (let a = TDSL.ndarray [|(-5.0);9.0|] ~output_dims:[2] () in
@@ -678,46 +721,58 @@ let () =
      (Float.equal v_un 23.0);
    p "%cd Set_vec_unop non-ident ~projections evaluates once (calls = 1)"
      (Int.equal (run_cd_projections_vec_unop_once ()) 1);
-   p
-     "%cd skipped None-operand assignment does not evaluate ~projections (calls = 0)"
-     (Int.equal (run_cd_projections_skipped_when_none ()) 0);
-   p "%cd make_vb zero_valid reads user __cd_declared = true"
-     (run_cd_make_vb_zero_valid true);
-   p "%cd make_vb zero_valid reads user __cd_declared = false"
-     (not (run_cd_make_vb_zero_valid false));
-   p "%cd standalone record zero_valid reads user __cd_declared = true"
-     (run_cd_make_vb_standalone true);
-   p "%cd standalone record zero_valid reads user __cd_declared = false"
-     (not (run_cd_make_vb_standalone false));
-   p "%cd non-colliding zero_valid = true marks node"
-     (run_cd_make_vb_non_colliding ());
-   (let (nested_zv, nested_val) = run_cd_make_vb_nested_quotation () in
-    p "%cd make_vb zero_valid avoids nested quotation __cd_declared (marked)"
-      nested_zv;
-    p "%cd make_vb zero_valid avoids nested quotation __cd_declared (33.0)"
-      (Float.equal nested_val 33.0);
-    (let (cb_has_label, cb_val) = run_cd_comment_block_no_capture () in
-     p "%cd ~~(...) comment avoids user __comment_block (label preserved)"
-       cb_has_label;
-     p "%cd ~~(...) comment avoids user __comment_block (31.0)"
-       (Float.equal cb_val 31.0);
-     p "%cd non-colliding ~~(...) comment executes (37.0)"
-       (Float.equal (run_cd_comment_block_non_colliding ()) 37.0);
-     p "%op pipeline |> does not capture user __x (10.0 + 3.0 = 13.0)"
-       (Float.equal (run_op_pipe_no_capture_value ()) 13.0);
-     p "%op pipeline |> avoids both __x and __x_ (3.0 + 10.0 + 20.0 = 33.0)"
-       (Float.equal (run_op_pipe_no_capture_multi ()) 33.0);
-     p "%op pipeline |> does not capture user __x in nested %op (13.0)"
-       (Float.equal (run_op_pipe_no_capture_nested ()) 13.0);
-     p "%op non-colliding pipeline |> computes relu (9.0)"
-       (Float.equal (run_op_pipe_non_colliding ()) 9.0);
-     (let (sb_v, ss_v, sboth_v, sunit_v) = run_op_schemed_params () in
-      p "%op schemed param __ocannl_body is not shadowed (6.0)"
-        (Float.equal sb_v 6.0);
-      p "%op schemed param __ocannl_scheme is not shadowed (7.0)"
-        (Float.equal ss_v 7.0);
-      p "%op schemed params __ocannl_body + __ocannl_scheme (16.0)"
-        (Float.equal sboth_v 16.0);
-      p
-        "%op unit-staged schemed params __ocannl_body + __ocannl_scheme (19.0)"
-        (Float.equal sunit_v 19.0)))))
+   (let (grad_entered, lhs_none_calls, rhs_none_calls) =
+      run_cd_projections_skipped_when_none () in
+    p "%cd skipped None-operand test actually enters grad_asn" grad_entered;
+    p
+      "%cd skipped None-LHS assignment does not evaluate ~projections (calls = 0)"
+      (Int.equal lhs_none_calls 0);
+    p
+      "%cd present-LHS / None-RHS assignment does not evaluate ~projections (calls = 0)"
+      (Int.equal rhs_none_calls 0);
+    p "%cd make_vb zero_valid reads user __cd_declared = true"
+      (run_cd_make_vb_zero_valid true);
+    p "%cd make_vb zero_valid reads user __cd_declared = false"
+      (not (run_cd_make_vb_zero_valid false));
+    p "%cd standalone record zero_valid reads user __cd_declared = true"
+      (run_cd_make_vb_standalone true);
+    p "%cd standalone record zero_valid reads user __cd_declared = false"
+      (not (run_cd_make_vb_standalone false));
+    p "%cd non-colliding zero_valid = true marks node"
+      (run_cd_make_vb_non_colliding ());
+    (let (nested_zv, nested_val) = run_cd_make_vb_nested_quotation () in
+     p
+       "%cd make_vb zero_valid avoids nested quotation __cd_declared (marked)"
+       nested_zv;
+     p "%cd make_vb zero_valid avoids nested quotation __cd_declared (33.0)"
+       (Float.equal nested_val 33.0);
+     (let (cb_has_label, cb_val) = run_cd_comment_block_no_capture () in
+      p "%cd ~~(...) comment avoids user __comment_block (label preserved)"
+        cb_has_label;
+      p "%cd ~~(...) comment avoids user __comment_block (31.0)"
+        (Float.equal cb_val 31.0);
+      p "%cd non-colliding ~~(...) comment executes (37.0)"
+        (Float.equal (run_cd_comment_block_non_colliding ()) 37.0);
+      p "%op pipeline |> does not capture user __x (10.0 + 3.0 = 13.0)"
+        (Float.equal (run_op_pipe_no_capture_value ()) 13.0);
+      p "%op pipeline |> avoids both __x and __x_ (3.0 + 10.0 + 20.0 = 33.0)"
+        (Float.equal (run_op_pipe_no_capture_multi ()) 33.0);
+      p "%op pipeline |> does not capture user __x in nested %op (13.0)"
+        (Float.equal (run_op_pipe_no_capture_nested ()) 13.0);
+      (let (tok_v, tok_tag) = run_op_pipe_avoids_string_token () in
+       p "%op pipeline |> avoids string-literal token __x_ (4.0)"
+         (Float.equal tok_v 4.0);
+       p "%op pipeline |> string-literal token __x_ preserved"
+         (String.equal tok_tag "__x_");
+       p "%op non-colliding pipeline |> computes relu (9.0)"
+         (Float.equal (run_op_pipe_non_colliding ()) 9.0);
+       (let (sb_v, ss_v, sboth_v, sunit_v) = run_op_schemed_params () in
+        p "%op schemed param __ocannl_body is not shadowed (6.0)"
+          (Float.equal sb_v 6.0);
+        p "%op schemed param __ocannl_scheme is not shadowed (7.0)"
+          (Float.equal ss_v 7.0);
+        p "%op schemed params __ocannl_body + __ocannl_scheme (16.0)"
+          (Float.equal sboth_v 16.0);
+        p
+          "%op unit-staged schemed params __ocannl_body + __ocannl_scheme (19.0)"
+          (Float.equal sunit_v 19.0)))))))

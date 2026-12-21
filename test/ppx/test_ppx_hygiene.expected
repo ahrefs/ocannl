@@ -5,7 +5,9 @@
 %cd non-ident ~projections with user __cd_projections evaluates once (calls = 1): true
 %cd non-ident ~projections with user __cd_projections computes value (23.0): true
 %cd Set_vec_unop non-ident ~projections evaluates once (calls = 1): true
-%cd skipped None-operand assignment does not evaluate ~projections (calls = 0): true
+%cd skipped None-operand test actually enters grad_asn: true
+%cd skipped None-LHS assignment does not evaluate ~projections (calls = 0): true
+%cd present-LHS / None-RHS assignment does not evaluate ~projections (calls = 0): true
 %cd make_vb zero_valid reads user __cd_declared = true: true
 %cd make_vb zero_valid reads user __cd_declared = false: true
 %cd standalone record zero_valid reads user __cd_declared = true: true
@@ -19,6 +21,8 @@
 %op pipeline |> does not capture user __x (10.0 + 3.0 = 13.0): true
 %op pipeline |> avoids both __x and __x_ (3.0 + 10.0 + 20.0 = 33.0): true
 %op pipeline |> does not capture user __x in nested %op (13.0): true
+%op pipeline |> avoids string-literal token __x_ (4.0): true
+%op pipeline |> string-literal token __x_ preserved: true
 %op non-colliding pipeline |> computes relu (9.0): true
 %op schemed param __ocannl_body is not shadowed (6.0): true
 %op schemed param __ocannl_scheme is not shadowed (7.0): true
