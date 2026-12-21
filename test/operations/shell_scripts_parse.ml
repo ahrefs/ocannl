@@ -114,6 +114,10 @@ let script_floor = 12
 (** Well below the repository's count of [trap] commands (gh-ocannl-2332). *)
 let trap_floor = 40
 
+(** Well below the repository's count of standalone [tools/*.sh] scripts checked for an unset-locale
+    startup guard (gh-ocannl-2484). *)
+let locale_guard_floor = 8
+
 (* Named because their breakage is not discovered by a test run: the first is the SessionStart hook,
    the second is what runs the suite. If the scan can no longer see these two it is not seeing the
    repository, whatever else it found. *)
@@ -5316,6 +5320,717 @@ module Real_dune_legs = struct
     Out_channel.write_all output ~data:(String.concat rows)
 end
 
+(** Standalone Bash scripts under [tools/*.sh] that assign a locale variable carry an unset-locale
+    startup guard (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
+
+    {1 Trap}
+
+    Under Homebrew Bash 5.3 on macOS with neither [LANG] nor [LC_ALL] set (e.g. a headless SSH
+    session carrying only [LC_CTYPE=UTF-8]), assigning a locale variable ([local LC_ALL=C] or a
+    command-prefix [LC_ALL=C cmd]) inside a forked subshell invokes CoreFoundation through
+    [libintl_setlocale], which segfaults (exit 139). Exporting [LANG=C] once at startup before any
+    subshell forks prevents the lookup.
+
+    {1 Closed boundary}
+
+    - {b Scope:} direct children [tools/*.sh] whose first line parses via {!Shebang.parse} as Bash
+      ([#!/usr/bin/env bash], [#!/bin/bash], etc.). Non-Bash scripts ([#!/bin/sh], sourced files
+      without a Bash shebang) and scripts outside [tools/*.sh] are outside this check.
+    - {b Harness initialization:} an unconditional top-level statement before any conditional/loop
+      or locale assignment that sources [test-test-run-common.sh], or sources [harness-support.sh]
+      followed by an unconditional top-level [harness_args] call, is covered by [harness_args] and
+      needs no separate standalone guard.
+    - {b Locale assignments:} any shell command (top-level, inside compounds or functions, or inside
+      [$(...)], backticks, process substitutions, or unquoted heredoc expansions) assigning one of
+      [LC_ALL], [LC_CTYPE], [LC_COLLATE], [LC_NUMERIC], [LC_TIME], [LC_MESSAGES], or [LANG] via a
+      bare/command-prefix assignment ([VAR=...], [VAR+=...]) or via an assignment argument to
+      [export], [local], [declare], [typeset], [readonly], or [env] (unwrapping [builtin],
+      [command], [exec]; stopping at the first non-option, non-assignment word for [env]).
+    - {b Accepted startup guards:} an unconditional top-level statement (not async, outside every
+      compound block/function/conditional/loop/subshell, and preceded by no subshell, pipeline,
+      background job, conditional/loop, or earlier locale assignment) whose tokens match either
+      [[ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C], [export LC_ALL=C], or
+      [export LANG=C].
+    - {b Closed over the former line scanner:} comments, quoted string arguments
+      ([echo "LC_ALL=C"]), and heredoc literal bodies are data rather than assignments or guards,
+      while live expansions inside unquoted heredocs remain scanned; array literals ([arr=(...)])
+      and arithmetic ([((...))], [$((...))]) are not mistaken for subshells.
+    - {b Out of scope:} indirect assignments via [eval] or [printf -v], dynamic variable or command
+      names, assignments inside sourced external files, and scripts outside [tools/*.sh]. *)
+module Locale_guard = struct
+  module C = Shell_context
+  module L = Shell_lexer
+
+  let source = "test/operations/shell_scripts_parse.ml"
+
+  let locale_vars =
+    [ "LC_ALL"; "LC_CTYPE"; "LC_COLLATE"; "LC_NUMERIC"; "LC_TIME"; "LC_MESSAGES"; "LANG" ]
+
+  let checked_scripts = ref 0
+
+  type violation =
+    | Missing_guard
+    | Guard_in_block
+    | Guard_in_subshell
+    | Guard_after_conditional
+    | Guard_after_subshell
+    | Guard_after_locale_assignment
+    | Unread_structure of { line : int; reason : string }
+
+  type outcome = Out_of_scope | Harness | No_locale | Guarded | Violation of violation
+
+  let in_scope ~rel ~first_line =
+    String.is_prefix rel ~prefix:"tools/"
+    && String.is_suffix rel ~suffix:".sh"
+    && (not (String.contains (String.drop_prefix rel 6) '/'))
+    &&
+    match Shebang.parse first_line with
+    | Ok (Shebang.Interp (Shebang.Path path)) -> String.equal (Shebang.basename path) "bash"
+    | Ok (Shebang.Interp (Shebang.Via_env { command; _ })) -> String.equal command "bash"
+    | Ok Shebang.Sourced | Error _ -> false
+
+  let refusal ~rel = function
+    | Missing_guard -> Refusals.fail "%s: missing startup locale guard (gh-ocannl-2484)" rel
+    | Guard_in_block ->
+        Refusals.fail "%s: startup locale guard sits inside an open block (gh-ocannl-2484)" rel
+    | Guard_in_subshell ->
+        Refusals.fail "%s: startup locale guard sits inside a subshell (gh-ocannl-2484)" rel
+    | Guard_after_conditional ->
+        Refusals.fail "%s: conditional or loop precedes startup locale guard (gh-ocannl-2484)" rel
+    | Guard_after_subshell ->
+        Refusals.fail "%s: subshell precedes startup locale guard (gh-ocannl-2484)" rel
+    | Guard_after_locale_assignment ->
+        Refusals.fail "%s: locale assignment precedes startup locale guard (gh-ocannl-2484)" rel
+    | Unread_structure { line; reason } ->
+        Refusals.fail
+          "%s:%d: the locale-guard check cannot read this script's structure (%s) (gh-ocannl-2484)"
+          rel line reason
+
+  (* Decode the literal path suffix of a sourced target word while skipping command and parameter
+     substitutions so embedded quotes or [&&] inside [$(...)] never truncate the path. *)
+  let sourced_target_basename word =
+    let length = String.length word in
+    let buf = Buffer.create length in
+    let rec loop index quote escaped =
+      if index >= length then Buffer.contents buf
+      else
+        let c = word.[index] in
+        match quote with
+        | `Single ->
+            if Char.equal c '\'' then loop (index + 1) `None false
+            else (
+              Buffer.add_char buf c;
+              loop (index + 1) `Single false)
+        | `Ansi_c ->
+            if escaped then (
+              Buffer.add_char buf c;
+              loop (index + 1) `Ansi_c false)
+            else if Char.equal c '\\' then loop (index + 1) `Ansi_c true
+            else if Char.equal c '\'' then loop (index + 1) `None false
+            else (
+              Buffer.add_char buf c;
+              loop (index + 1) `Ansi_c false)
+        | `Double ->
+            if escaped then (
+              Buffer.add_char buf c;
+              loop (index + 1) `Double false)
+            else if Char.equal c '\\' then loop (index + 1) `Double true
+            else if L.starts_at word ~pos:index "$(" then (
+              Buffer.add_char buf 'X';
+              loop (L.skip_command_substitution word (index + 2)) `Double false)
+            else if L.starts_at word ~pos:index "${" then (
+              Buffer.add_char buf 'X';
+              loop (L.skip_parameter_expansion word (index + 2)) `Double false)
+            else if Char.equal c '`' then (
+              Buffer.add_char buf 'X';
+              loop (L.skip_backtick word (index + 1)) `Double false)
+            else if Char.equal c '"' then loop (index + 1) `None false
+            else (
+              Buffer.add_char buf c;
+              loop (index + 1) `Double false)
+        | `None ->
+            if escaped then (
+              Buffer.add_char buf c;
+              loop (index + 1) `None false)
+            else if Char.equal c '\\' then loop (index + 1) `None true
+            else if L.starts_at word ~pos:index "$'" then loop (index + 2) `Ansi_c false
+            else if L.starts_at word ~pos:index "$(" then (
+              Buffer.add_char buf 'X';
+              loop (L.skip_command_substitution word (index + 2)) `None false)
+            else if L.starts_at word ~pos:index "${" then (
+              Buffer.add_char buf 'X';
+              loop (L.skip_parameter_expansion word (index + 2)) `None false)
+            else if Char.equal c '`' then (
+              Buffer.add_char buf 'X';
+              loop (L.skip_backtick word (index + 1)) `None false)
+            else if Char.equal c '\'' then loop (index + 1) `Single false
+            else if Char.equal c '"' then loop (index + 1) `Double false
+            else (
+              Buffer.add_char buf c;
+              loop (index + 1) `None false)
+    in
+    Stdlib.Filename.basename (loop 0 `None false)
+
+  let is_locale_var_lhs lhs =
+    let name = Option.value (String.chop_suffix lhs ~suffix:"+") ~default:lhs in
+    List.mem locale_vars name ~equal:String.equal
+
+  let is_raw_syntactic_assignment word =
+    match String.lsplit2 word ~on:'=' with
+    | Some (lhs, _) ->
+        let name = Option.value (String.chop_suffix lhs ~suffix:"+") ~default:lhs in
+        let name =
+          match String.lsplit2 name ~on:'[' with
+          | Some (base, sub) when String.is_suffix sub ~suffix:"]" -> base
+          | _ -> name
+        in
+        (not (String.is_empty name))
+        && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
+        && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
+    | None -> false
+
+  let is_raw_locale_assignment word =
+    match String.lsplit2 word ~on:'=' with Some (lhs, _) -> is_locale_var_lhs lhs | None -> false
+
+  let is_decoded_locale_assignment word =
+    match String.lsplit2 (L.literal_shell_word word) ~on:'=' with
+    | Some (lhs, _) -> is_locale_var_lhs lhs
+    | None -> false
+
+  let rec strip_redirections = function
+    | [] -> []
+    | word :: rest -> (
+        match L.redirection_prefix word with
+        | Some true -> strip_redirections rest
+        | Some false -> strip_redirections (List.drop rest 1)
+        | None -> word :: strip_redirections rest)
+
+  let simple_command_has_locale_assignment text =
+    let words = strip_redirections (L.shell_words ~split_redirections:true text) in
+    let rec drop_pipeline_prefixes = function
+      | "!" :: rest -> drop_pipeline_prefixes rest
+      | "time" :: "-p" :: "--" :: rest | "time" :: ("-p" | "--") :: rest | "time" :: rest ->
+          drop_pipeline_prefixes rest
+      | words -> words
+    in
+    let rec scan_prefix_assignments = function
+      | word :: rest when is_raw_syntactic_assignment word ->
+          is_raw_locale_assignment word || scan_prefix_assignments rest
+      | rest -> scan_command rest
+    and scan_command = function
+      | [] -> false
+      | words -> (
+          match unwrap_command words with
+          | None -> false
+          | Some (("export" | "local" | "declare" | "typeset" | "readonly"), args) ->
+              decl_args_have_locale args
+          | Some ("env", args) -> env_args_have_locale ~options:true args
+          | Some _ -> false)
+    and unwrap_command = function
+      | [] -> None
+      | word :: rest -> (
+          match L.static_shell_word word with
+          | Some "command" -> unwrap_command_builtin rest
+          | Some "builtin" -> unwrap_builtin rest
+          | Some "exec" -> unwrap_exec rest
+          | Some name -> Some (name, rest)
+          | None -> None)
+    and unwrap_command_builtin = function
+      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "-p") ->
+          unwrap_command_builtin rest
+      | w :: _
+        when Option.exists (L.static_shell_word w) ~f:(fun s ->
+                 String.equal s "-v" || String.equal s "-V") ->
+          None
+      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "--") ->
+          unwrap_command rest
+      | rest -> unwrap_command rest
+    and unwrap_builtin = function
+      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "--") ->
+          unwrap_command rest
+      | rest -> unwrap_command rest
+    and unwrap_exec = function
+      | w :: _ :: rest when Option.equal String.equal (L.static_shell_word w) (Some "-a") ->
+          unwrap_exec rest
+      | w :: rest
+        when Option.exists (L.static_shell_word w) ~f:(fun s ->
+                 String.equal s "-c" || String.equal s "-l") ->
+          unwrap_exec rest
+      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "--") ->
+          unwrap_command rest
+      | rest -> unwrap_command rest
+    and decl_args_have_locale = function
+      | [] -> false
+      | word :: rest ->
+          let decoded = L.literal_shell_word word in
+          if String.equal decoded "--" then List.exists rest ~f:is_decoded_locale_assignment
+          else if
+            String.length decoded > 1 && (Char.equal decoded.[0] '-' || Char.equal decoded.[0] '+')
+          then decl_args_have_locale rest
+          else is_decoded_locale_assignment word || decl_args_have_locale rest
+    and env_args_have_locale ~options = function
+      | [] -> false
+      | word :: rest ->
+          let decoded = L.literal_shell_word word in
+          if options && String.equal decoded "--" then env_args_have_locale ~options:false rest
+          else if options && String.equal decoded "-" then env_args_have_locale ~options rest
+          else if options && List.mem [ "-u"; "-C"; "-S" ] decoded ~equal:String.equal then
+            env_args_have_locale ~options (List.drop rest 1)
+          else if options && String.is_prefix decoded ~prefix:"-" then
+            env_args_have_locale ~options rest
+          else if String.contains decoded '=' then
+            is_decoded_locale_assignment word || env_args_have_locale ~options:false rest
+          else false
+    in
+    scan_prefix_assignments (drop_pipeline_prefixes words)
+
+  let rec branch_has_locale_assignment (b : C.branch) =
+    List.exists b.statements ~f:statement_has_locale_assignment
+
+  and statement_has_locale_assignment (stmt : C.statement) =
+    List.exists stmt.operands ~f:operand_has_locale_assignment
+
+  and operand_has_locale_assignment (operand : C.operand) =
+    List.exists operand.expansions ~f:(fun (line, exp) ->
+        expansion_has_locale_assignment ~first:line exp)
+    ||
+    match operand.compound with
+    | None -> simple_command_has_locale_assignment operand.text
+    | Some compound -> List.exists compound.branches ~f:branch_has_locale_assignment
+
+  and expansion_has_locale_assignment ~first = function
+    | L.Substitution body | L.Backtick body ->
+        let top, _, _ = C.parse ~quoted_heredocs:false body in
+        branch_has_locale_assignment top
+    | L.Heredoc { quoted = false; body } ->
+        List.exists (L.heredoc_expansions ~first body) ~f:(fun (line, exp) ->
+            expansion_has_locale_assignment ~first:line exp)
+    | L.Heredoc { quoted = true; _ } -> false
+
+  let is_guard_statement (stmt : C.statement) =
+    (not stmt.async)
+    &&
+    match (stmt.operands, stmt.connectors) with
+    | [ { text; compound = None; expansions = [] } ], [] -> (
+        match L.shell_words text with [ "export"; ("LC_ALL=C" | "LANG=C") ] -> true | _ -> false)
+    | ( [
+          { text = t1; compound = None; expansions = [] };
+          { text = t2; compound = None; expansions = [] };
+          { text = t3; compound = None; expansions = [] };
+        ],
+        [ C.Or; C.Or ] ) ->
+        List.equal String.equal (L.shell_words t1) [ "["; "-n"; {|"${LANG:-}"|}; "]" ]
+        && List.equal String.equal (L.shell_words t2) [ "["; "-n"; {|"${LC_ALL:-}"|}; "]" ]
+        && List.equal String.equal (L.shell_words t3) [ "export"; "LANG=C" ]
+    | _ -> false
+
+  let rec find_nested_guard_in_branch ~enclosing (b : C.branch) =
+    List.find_map b.statements ~f:(fun stmt ->
+        if is_guard_statement stmt then Some enclosing
+        else find_nested_guard_in_statement ~enclosing:(Some enclosing) stmt)
+
+  and find_nested_guard_in_statement ~enclosing (stmt : C.statement) =
+    List.find_map stmt.operands ~f:(fun operand ->
+        match
+          List.find_map operand.expansions ~f:(fun (line, exp) ->
+              find_nested_guard_in_expansion ~first:line exp)
+        with
+        | Some _ as hit -> hit
+        | None -> (
+            match operand.compound with
+            | None -> None
+            | Some { kind; branches } ->
+                let reason =
+                  match enclosing with
+                  | Some r -> r
+                  | None -> (
+                      match kind with
+                      | C.Function _ | C.Group `Brace -> Guard_in_block
+                      | C.Group `Paren -> Guard_in_subshell
+                      | C.If | C.Loop | C.Case -> Guard_after_conditional)
+                in
+                List.find_map branches ~f:(find_nested_guard_in_branch ~enclosing:reason)))
+
+  and find_nested_guard_in_expansion ~first = function
+    | L.Substitution body | L.Backtick body ->
+        let top, _, _ = C.parse ~quoted_heredocs:false body in
+        find_nested_guard_in_branch ~enclosing:Guard_in_subshell top
+    | L.Heredoc { quoted = false; body } ->
+        List.find_map (L.heredoc_expansions ~first body) ~f:(fun (line, exp) ->
+            find_nested_guard_in_expansion ~first:line exp)
+    | L.Heredoc { quoted = true; _ } -> None
+
+  let expansion_has_subshell ~first = function
+    | L.Substitution _ | L.Backtick _ -> true
+    | L.Heredoc { quoted = false; body } -> not (List.is_empty (L.heredoc_expansions ~first body))
+    | L.Heredoc { quoted = true; _ } -> false
+
+  let rec branch_has_subshell (b : C.branch) = List.exists b.statements ~f:statement_has_subshell
+
+  and statement_has_subshell (stmt : C.statement) =
+    stmt.async
+    || List.exists stmt.connectors ~f:C.is_pipe
+    || List.exists stmt.operands ~f:(fun operand ->
+        List.exists operand.expansions ~f:(fun (line, exp) ->
+            expansion_has_subshell ~first:line exp)
+        ||
+        match operand.compound with
+        | None -> false
+        | Some { kind = C.Group `Paren | C.Function `Paren; _ } -> true
+        | Some { branches; _ } -> List.exists branches ~f:branch_has_subshell)
+
+  let rec branch_has_conditional (b : C.branch) =
+    List.exists b.statements ~f:statement_has_conditional
+
+  and statement_has_conditional (stmt : C.statement) =
+    List.exists stmt.operands ~f:(fun operand ->
+        match operand.compound with
+        | None -> false
+        | Some { kind = C.If | C.Loop | C.Case; _ } -> true
+        | Some { kind = C.Function _; _ } -> false
+        | Some { kind = C.Group _; branches } -> List.exists branches ~f:branch_has_conditional)
+
+  let top_level_harness_action (stmt : C.statement) =
+    if stmt.async || not (List.is_empty stmt.connectors) then None
+    else
+      match stmt.operands with
+      | [ { text; compound = None; _ } ] -> (
+          match C.command_argv ~split_redirections:true text with
+          | ("." | "source") :: target :: _ -> (
+              match sourced_target_basename target with
+              | "test-test-run-common.sh" -> Some `Common
+              | "harness-support.sh" -> Some `Support
+              | _ -> None)
+          | "harness_args" :: _ -> Some `Harness_args
+          | _ -> None)
+      | _ -> None
+
+  let check ~rel ~first_line (context : C.t) =
+    if not (in_scope ~rel ~first_line) then Out_of_scope
+    else
+      match context.lexical @ context.structure_refusals with
+      | (line, reason) :: _ ->
+          Violation (Unread_structure { line; reason = reason.Refusals.message })
+      | [] ->
+          let sourced_hs = ref false
+          and harness_init = ref false
+          and has_locale = ref false
+          and saw_guard = ref false
+          and guarded_ok = ref false
+          and cond_seen = ref false
+          and barrier = ref None
+          and guard_failure = ref None in
+          List.iter context.top.statements ~f:(fun stmt ->
+              if is_guard_statement stmt then (
+                if not !saw_guard then (
+                  saw_guard := true;
+                  has_locale := true;
+                  if (not !cond_seen) && Option.is_none !barrier then guarded_ok := true
+                  else
+                    guard_failure :=
+                      Some
+                        (match !barrier with
+                        | Some reason -> reason
+                        | None -> Guard_after_conditional)))
+              else
+                let has_loc = statement_has_locale_assignment stmt in
+                (if (not !cond_seen) && (not !has_locale) && not has_loc then
+                   match top_level_harness_action stmt with
+                   | Some `Common -> harness_init := true
+                   | Some `Support -> sourced_hs := true
+                   | Some `Harness_args when !sourced_hs -> harness_init := true
+                   | Some `Harness_args | None -> ());
+                (if not !saw_guard then
+                   match find_nested_guard_in_statement ~enclosing:None stmt with
+                   | Some reason ->
+                       saw_guard := true;
+                       has_locale := true;
+                       guard_failure := Some reason
+                   | None -> ());
+                if has_loc then (
+                  has_locale := true;
+                  if (not !saw_guard) && Option.is_none !barrier then
+                    barrier := Some Guard_after_locale_assignment);
+                if (not !saw_guard) || not !harness_init then (
+                  if statement_has_conditional stmt then cond_seen := true;
+                  if (not !saw_guard) && Option.is_none !barrier && statement_has_subshell stmt then
+                    barrier := Some Guard_after_subshell));
+          if !harness_init then Harness
+          else if not !has_locale then No_locale
+          else if !guarded_ok then Guarded
+          else Violation (Option.value !guard_failure ~default:Missing_guard)
+
+  let report ~fail ~rel ~first_line context =
+    match check ~rel ~first_line context with
+    | Out_of_scope | Harness | No_locale -> ()
+    | Guarded -> Int.incr checked_scripts
+    | Violation v ->
+        Int.incr checked_scripts;
+        fail (refusal ~rel v).Refusals.message
+
+  let first_line_of_text text =
+    match String.lsplit2 text ~on:'\n' with Some (line, _) -> line | None -> text
+
+  let controls () =
+    let ok_cases =
+      [
+        ( "guarded standalone script",
+          "tools/ok-guard.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n\
+           root=$(pwd)\n\
+           f() { local LC_ALL=C; :; }\n",
+          Guarded );
+        ( "top-level export after helper definition",
+          "tools/ok-export.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           die() { echo \"$*\" >&2; exit 2; }\n\
+           export LC_ALL=C\n\
+           root=$(pwd)\n",
+          Guarded );
+        ( "harness initialized via harness_args",
+          "tools/ok-harness.sh",
+          "#!/usr/bin/env bash\n\
+           . \"$HERE/harness-support.sh\"\n\
+           harness_args \"$@\"\n\
+           LC_ALL=C sort /dev/null\n",
+          Harness );
+        ( "harness initialized via test-test-run-common.sh",
+          "tools/ok-common.sh",
+          "#!/usr/bin/env bash\n. \"$HERE/test-test-run-common.sh\"\nLC_ALL=C sort /dev/null\n",
+          Harness );
+        ( "locale-free bash script",
+          "tools/ok-no-locale.sh",
+          "#!/usr/bin/env bash\nset -u\necho ok\n",
+          No_locale );
+        ( "POSIX sh script is out of scope",
+          "tools/ok-posix-sh.sh",
+          "#!/bin/sh\nLC_ALL=C sort /dev/null\n",
+          Out_of_scope );
+        ( "script outside tools/ is out of scope",
+          "scripts/ok-outside.sh",
+          "#!/usr/bin/env bash\nLC_ALL=C sort /dev/null\n",
+          Out_of_scope );
+        ( "quoted heredoc body is data",
+          "tools/ok-quoted-heredoc.sh",
+          "#!/usr/bin/env bash\nset -u\ncat <<'EOF'\nLC_ALL=C sort /dev/null\nEOF\n",
+          No_locale );
+        ( "unquoted heredoc literal line is data",
+          "tools/ok-unquoted-heredoc.sh",
+          "#!/usr/bin/env bash\nset -u\ncat <<EOF\nLC_ALL=C sort /dev/null\nEOF\n",
+          No_locale );
+        ( "quoted string argument is not a locale assignment",
+          "tools/ok-quoted-arg.sh",
+          "#!/usr/bin/env bash\nset -u\necho \"LC_ALL=C\"\nprintf 'LANG=C\\n'\n",
+          No_locale );
+        ( "array literal and arithmetic before guard are not subshells",
+          "tools/ok-array-arith.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           arr=(a b)\n\
+           n=$((1 + 2))\n\
+           export LANG=C\n\
+           LC_ALL=C sort /dev/null\n",
+          Guarded );
+        ( "env stops scanning assignments at the command word",
+          "tools/ok-env-command-arg.sh",
+          "#!/usr/bin/env bash\nset -u\nenv sort LC_ALL=C\n",
+          No_locale );
+      ]
+    in
+    List.iter ok_cases ~f:(fun (name, rel, text, expected) ->
+        let actual = check ~rel ~first_line:(first_line_of_text text) (C.read text) in
+        Verdict.pf "locale-guard positive control (%s) is accepted" name
+          (Poly.equal actual expected));
+    let bad_cases =
+      [
+        ( "unguarded local assignment in function",
+          "tools/bad-local.sh",
+          "#!/usr/bin/env bash\nset -u\nf() { local LC_ALL=C; :; }\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-local.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "unguarded command-prefix assignment",
+          "tools/bad-prefix.sh",
+          "#!/usr/bin/env bash\nset -u\nLC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-prefix.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "commented-out guard",
+          "tools/bad-comment.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           # [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n\
+           LC_ALL=C awk '{print}'\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-comment.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "subshell before guard",
+          "tools/bad-after-subshell.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           root=$(pwd)\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n\
+           LC_ALL=C sort /dev/null\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-after-subshell.sh: subshell precedes startup locale guard (gh-ocannl-2484)" );
+        ( "pipeline before guard",
+          "tools/bad-after-pipeline.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           echo hi | cat >/dev/null\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-after-pipeline.sh: subshell precedes startup locale guard (gh-ocannl-2484)" );
+        ( "guard inside function body",
+          "tools/bad-in-func.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           init() {\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n\
+           }\n\
+           LC_ALL=C sort /dev/null\n",
+          "%s: startup locale guard sits inside an open block (gh-ocannl-2484)",
+          "tools/bad-in-func.sh: startup locale guard sits inside an open block (gh-ocannl-2484)" );
+        ( "guard inside subshell",
+          "tools/bad-in-subshell.sh",
+          "#!/usr/bin/env bash\nset -u\n( export LANG=C )\nLC_ALL=C sort /dev/null\n",
+          "%s: startup locale guard sits inside a subshell (gh-ocannl-2484)",
+          "tools/bad-in-subshell.sh: startup locale guard sits inside a subshell (gh-ocannl-2484)"
+        );
+        ( "locale assignment before guard",
+          "tools/bad-before-guard.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           LC_ALL=C true\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n",
+          "%s: locale assignment precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-before-guard.sh: locale assignment precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "guard inside conditional",
+          "tools/bad-in-if.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           if false; then\n\
+           export LANG=C\n\
+           fi\n\
+           f() { local LC_ALL=C; :; }\n",
+          "%s: conditional or loop precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-in-if.sh: conditional or loop precedes startup locale guard (gh-ocannl-2484)"
+        );
+        ( "conditional before top-level guard",
+          "tools/bad-after-if.sh",
+          "#!/usr/bin/env bash\nset -u\nif false; then\n  :\nfi\nexport LANG=C\n",
+          "%s: conditional or loop precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-after-if.sh: conditional or loop precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "unguarded env locale assignment",
+          "tools/bad-env.sh",
+          "#!/usr/bin/env bash\nset -u\nenv -u LANG LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-env.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "harness_args after conditional",
+          "tools/bad-harness-after-cond.sh",
+          "#!/usr/bin/env bash\n\
+           . \"$HERE/harness-support.sh\"\n\
+           if false; then :; fi\n\
+           harness_args \"$@\"\n\
+           LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-harness-after-cond.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "harness without harness_args",
+          "tools/bad-harness-no-init.sh",
+          "#!/usr/bin/env bash\n. \"$HERE/harness-support.sh\"\nLC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-harness-no-init.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "harness_args after locale assignment",
+          "tools/bad-harness-after-locale.sh",
+          "#!/usr/bin/env bash\n\
+           . \"$HERE/harness-support.sh\"\n\
+           LC_ALL=C true\n\
+           harness_args \"$@\"\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-harness-after-locale.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "guard inside heredoc does not count",
+          "tools/bad-guard-in-heredoc.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           cat <<'EOF'\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] || export LANG=C\n\
+           EOF\n\
+           LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-guard-in-heredoc.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "live locale assignment inside unquoted heredoc expansion",
+          "tools/bad-heredoc-expansion.sh",
+          "#!/usr/bin/env bash\nset -u\ncat <<EOF\n$(LC_ALL=C sort /dev/null)\nEOF\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-heredoc-expansion.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "quoted assignment argument to export",
+          "tools/bad-quoted-export.sh",
+          "#!/usr/bin/env bash\nset -u\nf() { export \"LC_ALL=C\"; }\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-quoted-export.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "unreadable script structure fails closed",
+          "tools/bad-unread-structure.sh",
+          "#!/usr/bin/env bash\nset -u\n}\nLC_ALL=C sort /dev/null\n",
+          "%s:%d: the locale-guard check cannot read this script's structure (%s) (gh-ocannl-2484)",
+          "tools/bad-unread-structure.sh:3: the locale-guard check cannot read this script's \
+           structure (`}` does not close or continue the innermost open construct (the top level)) \
+           (gh-ocannl-2484)" );
+      ]
+    in
+    List.iter bad_cases ~f:(fun (name, rel, text, format, expected_message) ->
+        let actual =
+          match check ~rel ~first_line:(first_line_of_text text) (C.read text) with
+          | Violation v -> [ refusal ~rel v ]
+          | Out_of_scope | Harness | No_locale | Guarded -> []
+        in
+        let ok =
+          Refusals.check_failures ~source ~formats:[ format ] actual
+          && List.equal String.equal
+               (List.map actual ~f:(fun r -> r.Refusals.message))
+               [ expected_message ]
+        in
+        if not ok then
+          eprintf "locale-guard negative control %s: got [%s], want [%s]\n" name
+            (String.concat ~sep:"; " (List.map actual ~f:(fun r -> r.Refusals.message)))
+            expected_message;
+        Verdict.pf "locale-guard negative control (%s) reaches its refusal" name ok)
+
+  (* Negative control against a real standalone repository script: delete its startup guard line in
+     memory and verify the arm names that file as missing its guard. *)
+  let live_negative_control scripts =
+    let target = "tools/ci-durations.sh" in
+    let guard_line = {|[ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C|} in
+    let ok =
+      match List.Assoc.find scripts target ~equal:String.equal with
+      | None -> false
+      | Some path ->
+          let text = In_channel.read_all path in
+          let lines = String.split_lines text in
+          let stripped_lines =
+            List.filter lines ~f:(fun line -> not (String.equal (String.strip line) guard_line))
+          in
+          let removed = List.length stripped_lines < List.length lines in
+          let stripped = String.concat ~sep:"\n" stripped_lines ^ "\n" in
+          let first_line = first_line_of_text stripped in
+          let refused =
+            match check ~rel:target ~first_line (C.read stripped) with
+            | Violation v ->
+                let r = refusal ~rel:target v in
+                Refusals.check_failures ~source
+                  ~formats:[ "%s: missing startup locale guard (gh-ocannl-2484)" ]
+                  [ r ]
+                && String.equal r.Refusals.message
+                     (target ^ ": missing startup locale guard (gh-ocannl-2484)")
+            | Out_of_scope | Harness | No_locale | Guarded -> false
+          in
+          removed && refused
+    in
+    Verdict.pf "locale-guard live negative control on %s refuses when its guard is deleted" target
+      ok
+end
+
 (* The fixture's probe_* assignments name substitution boundaries. Heredoc reports cover the paired
    readers' logical continuation handling before the body and its closing delimiter. *)
 let dump_shell_fixture path =
@@ -5381,8 +6096,10 @@ let scan_shell_scripts () =
   Real_dune_legs.controls ();
   Real_dune_legs.manifest_controls ();
   Trap_order.controls ();
-  (* The floor below counts the repository's trap commands, not the fixtures'. *)
+  Locale_guard.controls ();
+  (* The floors below count the repository's scripts, not the fixtures'. *)
   Trap_order.trap_sites := 0;
+  Locale_guard.checked_scripts := 0;
   let base = base_dir argv.(1) in
   let output, paths =
     match List.drop (Array.to_list argv) 2 with
@@ -5428,6 +6145,7 @@ let scan_shell_scripts () =
       Errexit_negation.report ~fail:Verdict.fail ~rel context;
       Errexit_and_list.report ~fail:Verdict.fail ~rel context;
       Trap_order.report ~fail:Verdict.fail ~rel context;
+      Locale_guard.report ~fail:Verdict.fail ~rel ~first_line context;
       match Shebang.parse first_line with
       | Error reason -> Verdict.fail (Printf.sprintf "%s: %s" rel reason)
       | Ok parsed ->
@@ -5466,10 +6184,17 @@ let scan_shell_scripts () =
             Verdict.p_empty (Printf.sprintf "%s parses" rel) ~over:usable complaints);
   eprintf "shell scripts scanned: %d\n" (List.length scripts);
   eprintf "trap commands read: %d (not part of the golden)\n" !Trap_order.trap_sites;
+  eprintf "standalone tools/*.sh scripts checked for locale guard: %d (not part of the golden)\n"
+    !Locale_guard.checked_scripts;
+  Locale_guard.live_negative_control scripts;
   Verdict.p
     "the trap-order check read no fewer trap commands than its floor, well below the repository's \
      count"
     (!Trap_order.trap_sites >= trap_floor);
+  Verdict.p
+    "the locale-guard check audited no fewer standalone tools/*.sh scripts than its floor, well \
+     below the repository's count"
+    (!Locale_guard.checked_scripts >= locale_guard_floor);
   Verdict.pf "the scan reached at least the %d shell scripts this repository is known to have"
     script_floor
     (List.length scripts >= script_floor);
