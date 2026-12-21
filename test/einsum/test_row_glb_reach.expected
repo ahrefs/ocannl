@@ -59,9 +59,9 @@ leaf l <= w, w >= 8, w a held window extent: l after Stage1 ?, Stage2 ?, Stage3 
 with no window, the leaf waits through stage 6b and takes the minimum at stage 7: true
 through a held window extent, the leaf keeps its broadcast guess at stage 5: true
 pending_total=false, rename=false: Stage5(u=[,..], v=[,..], c1=c1), Stage6a(u=[?], v=[?], c1=c1)
-pending_total=false, rename=true: Stage5(u=[,..], v=[,..], c1=c1), Stage6a(u=[?], v=[?], c1=c3)
+pending_total=false, rename=true: Stage5(u=[,..], v=[,..], c1=c1), Stage6a(u=[?], v=[?], c1=c3^0)
 pending_total=true, rename=false: Stage5(u=[,..], v=[,..], c1=c1), Stage6a(u=[,..], v=[,..], c1=c1)
-pending_total=true, rename=true: Stage5(u=[,..], v=[,..], c1=c1), Stage6a(u=[,..], v=[,..], c1=c3)
+pending_total=true, rename=true: Stage5(u=[,..], v=[,..], c1=c1), Stage6a(u=[,..], v=[,..], c1=c3^0)
 without a pending total, agreeing minima close both draws at Stage6a: true
 without a pending total, an in-pass counter rename still closes both draws at Stage6a: true
 with a pending total on an unrenamed counter, both draws stay deferred at Stage6a: true

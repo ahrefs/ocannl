@@ -56,3 +56,35 @@ composite kernel variables wait for the iterator before guessing: true
 an unbounded iterator closes before the composite kernel variables: true
 a fixed-index kernel component waits for the iterator minimum before closing: true
 a rigid symbolic kernel cannot be equated with a concrete kernel size: true
+latent [y; z] <= v with z = 0_default and y = 0_bcast / 1_bcast / 0_rgb agrees in both orders and replay: true
+latent [y; z] <= v with z = 0_default refuses v = 0_bcast in both orders: true
+counterexample 1: [y; 0] = [x; 0] with x = y = 0_rgb or 0_bcast keeps bindings and whole sum in all orders: true
+counterexample 1 incompatible control: [y; 0] = [x; 0] with x = 0_rgb, y = 0_default refuses in all orders: true
+counterexample 2: y = x keeps [y; 0] as a 2-part Concat and settles to 0_rgb in both orders: true
+counterexample 2 tagged-zero control: y = x before vs after [y; 0_rgb] = [x; 0_rgb], x = 4_default accepts in both orders: true
+counterexample 2 tagged-zero all orders: y = x, [y; 0_rgb] = [x; 0_rgb], x = 4_rgb accepts in all orders: true
+counterexample 2 tagged-zero incompatible control: y = x, [y; 0_rgb] = [x; 0_rgb], x = 4_hsv refuses in all orders: true
+counterexample 3: v = [v; 0] stays pending before and after v = w, then accepts w = 0_rgb: true
+counterexample 3: v = [v; 0], v = w, w = 0_rgb accepts in all arrival orders and replay: true
+counterexample 3 incompatible control: v = [v; 0], v = w refuses w = 0_bcast / 1_bcast in all orders: true
+counterexample 4: [y; 0] <= v, [x; 0] <= v keeps Concat on v and matches replay for 0_bcast / 1_bcast / 0_rgb: true
+counterexample 4 incompatible control: [y; 0] <= v, [x; 0] <= v refuses v = 0_bcast in both orders: true
+open singleton Concat [a] stays Concat [b] under a = b and folds 1_bcast -> 1_default: true
+distinct-var singleton [x] = [y; 0] accepts x = y = 0_bcast in both orientations and all orders: true
+distinct-var singleton [x] = [y; 0] accepts x = y = 1_bcast in equation-first and sizes-first orders in both orientations: true
+closed boundary: [x] = [y; 0] equation-first refuses mixed claim-free pairs (1_default/1_bcast, 0_default/0_bcast) in both orientations and size orders: true
+conflicting named zero and positive component [x; y] = [0_rgb; 4_hsv] refuses: true
+marked is_non_zero: c non-zero, a emptiable, c = [a; 0], a = 0 is refused: true
+marked may_be_empty: c emptiable, c = [a; 0], a = 0 is accepted: true
+marked closure_guesses_empty: c discardable, c = [a; 0] closes both to 0_default: true
+marked is_concat_component: c component, c = [a; 0] refuses unconstrained guess of a: true
+resolve_at_use_dim: c marked, c = [a; z] and c = [2*a; z], z = 0 before or after binding closes a = 4_default: true
+zero-residual GLB basis check: [4_rgb; u] = 4_rgb with 0_hsv <= u refuses in both orders: true
+open Concat = 1_bcast / 0_bcast refuses in both orders (cannot survive sum_solved_components): true
+2*Concat[x] = 2_default and 2*[x; 0] = 2_default with 4_default <= x settle to x = 1_bcast in all orders and replay: true
+nested window over positive-prefix Concat with 4_default <= x settles to x = 1_bcast in both directions: true
+Stage-4 GLB merges demote incompatible Concat bounds to 1_bcast (matching origin/master): true
+multi-var residual retains bcast claim: [2_bcast; x; y] = 3_bcast, x = 0_default, y = 1_bcast accepts in all orders: true
+late At_least_dim after v = [a; z] and z = 0 attaches to a and closes both to 5_default: true
+Total_elems 4 over closed row [[a; z]] with z = 0 factors a = 4_default: true
+Stage-1 named zero residual: [v] = 0_rgb, v = w (only w emptiable), w = 0_rgb accepts in all orders: true

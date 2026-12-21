@@ -447,11 +447,12 @@ let () =
    renamed counter misses membership and both draws close to their minima anyway.
 
    To trigger an in-pass counter rename inside [Stage6a]'s [draws] pass (not earlier), an auxiliary
-   packed draw [d_ren] carries an axis [c2] marked resolve-at-use with GLB [c3] (arrived via [Concat
-   [c3; z_ren]] with discardable [z_ren = 0]), plus [c1 <= c2] and [c3 <= c1]. At [Stage6a],
-   [d_ren]'s [Shape_row] emits [c2 = c3], whose re-emitted [c1 <= c3] meets [c3 <= c1] by
-   antisymmetry and emits [c1 = c3] ahead of [u] and [v] in the same pass. Both no-pending-total
-   controls confirm the rename leaves [c3] eligible when no third total is pending. *)
+   packed draw [d_ren] carries an axis [c2] marked resolve-at-use with GLB [[c3; 0]] (arrived via
+   [Concat [c3; z_ren]] with discardable [z_ren = 0]), plus [c1 <= c2] and [c3 <= c1]. At [Stage6a],
+   [d_ren]'s [Shape_row] emits [c2 = [c3; 0]], whose re-emitted [c1 <= [c3; 0]] binds [c1 := [c3;
+   0]] ahead of [u] and [v] in the same pass (gh-ocannl-2948 keeps open zero-padded [Concat]
+   intact). Both no-pending-total controls confirm the renamed counter [c3] stays eligible when no
+   third total is pending. *)
 let () =
   Verdict.case "shared counter minimum guard with a pending total and in-pass counter rename"
   @@ fun () ->
@@ -520,7 +521,10 @@ let () =
       let c1_sub = List.hd_exn (Row.subst_row env { (closed []) with dims = [ Var c1 ] }).dims in
       if Row.equal_dim c1_sub (Var c1) then "c1"
       else if Row.equal_dim c1_sub (Var c3) then "c3"
-      else Row.dim_to_string Axis_size c1_sub
+      else
+        match c1_sub with
+        | Row.Concat [ Var v; Dim { d = 0; _ } ] when Row.equal_dim_var v c3 -> "c3^0"
+        | _ -> Row.dim_to_string Axis_size c1_sub
     in
     let _, trace =
       List.fold
@@ -549,12 +553,12 @@ let () =
   pf "without a pending total, agreeing minima close both draws at Stage6a"
     (String.equal u_free "[?]" && String.equal v_free "[?]");
   pf "without a pending total, an in-pass counter rename still closes both draws at Stage6a"
-    (String.equal c5_free_ren "c1" && String.equal c6_free_ren "c3" && String.equal u_free_ren "[?]"
-   && String.equal v_free_ren "[?]");
+    (String.equal c5_free_ren "c1" && String.equal c6_free_ren "c3^0"
+   && String.equal u_free_ren "[?]" && String.equal v_free_ren "[?]");
   pf "with a pending total on an unrenamed counter, both draws stay deferred at Stage6a"
     (String.equal u_held "[,..]" && String.equal v_held "[,..]");
   pf "with a pending total on a counter renamed within Stage6a, both draws stay deferred"
-    (String.equal c5_held_ren "c1" && String.equal c6_held_ren "c3"
+    (String.equal c5_held_ren "c1" && String.equal c6_held_ren "c3^0"
    && String.equal u_held_ren "[,..]" && String.equal v_held_ren "[,..]")
 
 (* gh-ocannl-2463: the minima agree at three blocks, but the third total has yet to determine its
