@@ -14,7 +14,6 @@ opposite placement arms share one raw analysis in materialized-then-virtual orde
 opposite placement arms diverge in residual IR, placements, traced_store and interface: true
 prior-arm traced_store snapshots are unchanged by opposing specializations and match cold runs: true
 hermetic_copy shares persistent traced_store physically while forking placements: true
-equal_traced_array ~alpha_sites:true matches bijective renamings and rejects changed sites: true
 dead-loop unregistered read and inherited virtual reference keep flagless parity in traced_store: true
 merge-buffer first compile misses: true
 merge-buffer alpha-variant sibling hits: true
@@ -23,4 +22,5 @@ sibling Context.compile shares the analysis: true
 decision_surface shares the analysis too: true
 decision_surface matches the capture compile's flip candidates: true
 decision_surface reports a nonempty surface here: true
-strict fold_segment_stores accepts alpha-equivalent independent lowerings after cache eviction: true
+same-source fold_segment_stores rejects a segment modifying an existing traced_array record: true
+distinct-source fold_segment_stores accepts rebased independent lowerings after cache eviction: true

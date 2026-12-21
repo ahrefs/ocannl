@@ -267,47 +267,6 @@ let phase1 () =
     (phys_equal hc.LL.traced_store m1.LL.traced_store
     && Option.is_some (Tn.Placements.get hc.LL.optimize_ctx.placements probe_tn)
     && Option.is_none (Tn.Placements.get m1.LL.optimize_ctx.placements probe_tn));
-  (* [equal_traced_array ~alpha_sites:true] requires a consistent symbol bijection across
-     [setter_groups]: it accepts independent lowerings with fresh loop symbols while rejecting
-     same-cardinality constant-index changes ([x[0]] vs [x[1]]) and non-bijective index collapses
-     ([x[i, j]] vs [x[i, i]]). *)
-  let eq_x = Ll_test.node_factory ~first_id:3492 ~dims:[| 4; 4 |] () "ac_eq_x" in
-  let eq_o = Ll_test.node_factory ~first_id:3493 ~dims:[| 4; 4 |] () "ac_eq_o" in
-  List.iter [ eq_x; eq_o ] ~f:materialize;
-  let mk_eq_2d ~diag () =
-    let i = sym () and j = sym () in
-    let idx2 = if diag then iter i else iter j in
-    Ll_test.loop_n i 4
-      (Ll_test.loop_n j 4
-         (Ll_test.set eq_o [| iter i; iter j |] (Ll_test.get eq_x [| iter i; idx2 |])))
-  in
-  let mk_eq_const k =
-    let i = sym () in
-    Ll_test.loop_n i 4
-      (Ll_test.set eq_o
-         [| iter i; Idx.Fixed_idx 0 |]
-         (Ll_test.get eq_x [| Idx.Fixed_idx k; Idx.Fixed_idx 0 |]))
-  in
-  LL.clear_analysis_cache ();
-  let eq_ij_1 = Ll_test.optimize ~name:"ac_eq_ij1" (mk_eq_2d ~diag:false ()) in
-  LL.clear_analysis_cache ();
-  let eq_ij_2 = Ll_test.optimize ~name:"ac_eq_ij2" (mk_eq_2d ~diag:false ()) in
-  LL.clear_analysis_cache ();
-  let eq_ii = Ll_test.optimize ~name:"ac_eq_ii" (mk_eq_2d ~diag:true ()) in
-  LL.clear_analysis_cache ();
-  let eq_c0 = Ll_test.optimize ~name:"ac_eq_c0" (mk_eq_const 0) in
-  LL.clear_analysis_cache ();
-  let eq_c1 = Ll_test.optimize ~name:"ac_eq_c1" (mk_eq_const 1) in
-  let ta_ij_1 = Map.find_exn eq_ij_1.LL.traced_store eq_o in
-  let ta_ij_2 = Map.find_exn eq_ij_2.LL.traced_store eq_o in
-  let ta_ii = Map.find_exn eq_ii.LL.traced_store eq_o in
-  let ta_c0 = Map.find_exn eq_c0.LL.traced_store eq_o in
-  let ta_c1 = Map.find_exn eq_c1.LL.traced_store eq_o in
-  p "equal_traced_array ~alpha_sites:true matches bijective renamings and rejects changed sites"
-    ((not (LL.equal_traced_array ta_ij_1 ta_ij_2))
-    && LL.equal_traced_array ~alpha_sites:true ta_ij_1 ta_ij_2
-    && (not (LL.equal_traced_array ~alpha_sites:true ta_ij_1 ta_ii))
-    && not (LL.equal_traced_array ~alpha_sites:true ta_c0 ta_c1));
   (* Dead-loop-only unregistered read and nested inherited known_virtual reference parity
      (ensure_node): virtual_llc drops dead loops (keeping dl_dead absent from traced_store and
      inputs), while a shared-loop template for dl_w retaining a raw Read_get of later candidate dl_v
@@ -411,10 +370,12 @@ let phase2 () =
   p "decision_surface matches the capture compile's flip candidates"
     (Poly.equal (List.map surface ~f:render) (List.map !captured ~f:render));
   p "decision_surface reports a nonempty surface here" (not (List.is_empty surface));
-  (* Independent-lowering fissioned fold-back control (strict [Backends.fold_segment_stores] with
-     [~alpha_sites:true]): lower a two-stage program twice across [LL.clear_analysis_cache ()] so
-     their [setter_groups] carry fresh loop symbols, then compile the second lowering with segments
-     derived from the first (modeling [Autotune.rebase] after cache eviction). *)
+  (* Fissioned fold-back controls ([Backends.fold_segment_stores]): 1. When segments share
+     [lowered.source], modifying an existing key's [traced_array] record fails loudly with
+     [Invalid_argument] rather than being silently dropped. 2. When segments come from an
+     independent lowering after [LL.clear_analysis_cache ()] (distinct [source], modeling
+     [Autotune.rebase] after cache eviction), fold-back keeps the target lowering's existing records
+     and executes cleanly. *)
   let fb_x = NTDSL.init ~l:"ac_fb_x" ~prec:Ir.Ops.single ~o:[ 4 ] ~f:(fun _ -> 1.) () in
   let%op fb_h = fb_x + 1. in
   let%op fb_y = fb_h + 2. in
@@ -427,9 +388,25 @@ let phase2 () =
   LL.clear_analysis_cache ();
   let fb_l2 = Context.lower ~name:"ac_fb_2" fb_root fb_comp Idx.Empty in
   let fb_o1 = Context.lowered fb_l1 and fb_o2 = Context.lowered fb_l2 in
-  let fb_t1 = Map.find_exn fb_o1.LL.traced_store fb_y.Tensor.value in
-  let fb_t2 = Map.find_exn fb_o2.LL.traced_store fb_y.Tensor.value in
   let fb_segs1 = LL.flat_lines [ fb_o1.LL.llc ] in
+  let same_source_mut_rejected =
+    match
+      Context.compile_lowered
+        ~lowered_transform:(fun o ->
+          let y_rec = Map.find_exn o.LL.traced_store fb_y.Tensor.value in
+          let bad_store =
+            Map.set o.LL.traced_store ~key:fb_y.Tensor.value
+              ~data:{ y_rec with LL.read_only = not y_rec.LL.read_only }
+          in
+          List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun stmt ->
+              { o with LL.llc = stmt; traced_store = bad_store }))
+        fb_root (Context.copy_lowering fb_l1)
+    with
+    | _ -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"fold_segment_stores"
+  in
+  p "same-source fold_segment_stores rejects a segment modifying an existing traced_array record"
+    same_source_mut_rejected;
   let fb_code =
     Context.compile_lowered
       ~lowered_transform:(fun o ->
@@ -439,10 +416,9 @@ let phase2 () =
   in
   let fb_ctx, fb_routine = Context.link fb_code in
   let fb_vals = Context.get_values (Context.run fb_ctx fb_routine) fb_y.Tensor.value in
-  p "strict fold_segment_stores accepts alpha-equivalent independent lowerings after cache eviction"
+  p "distinct-source fold_segment_stores accepts rebased independent lowerings after cache eviction"
     (List.length fb_segs1 >= 2
-    && (not (LL.equal_traced_array fb_t1 fb_t2))
-    && LL.equal_traced_array ~alpha_sites:true fb_t1 fb_t2
+    && (not (phys_equal fb_o1.LL.source fb_o2.LL.source))
     && Array.equal Float.equal fb_vals [| 4.; 4.; 4.; 4. |])
 
 let () =

@@ -8351,6 +8351,23 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           in
           let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
           let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
+          (* Segment transforms may only add freshly minted nodes (gh-ocannl-2625). When [fresh]
+             came from a distinct lowering (cross-lineage compile or disabled lowering reuse),
+             [rebase] substituted [base_opt], so [Backends.fold_segment_stores] sees a distinct
+             [source] and skips its [phys_equal] check; validate rebased segments here against the
+             consumed [base_opt.traced_store] (and [opt.traced_store] when a split-reduce prelude
+             minted partials before fission). *)
+          let (_ : LL.traced_store) =
+            List.fold (opt :: posts) ~init:base_opt.LL.traced_store ~f:(fun acc seg ->
+                Map.merge_skewed acc seg.LL.traced_store ~combine:(fun ~key a b ->
+                    if phys_equal a b then a
+                    else
+                      invalid_arg
+                        (Stdlib.Format.asprintf
+                           "Autotune.ct_transform: rebased segment modified existing traced_array \
+                            record for %a (segments may only add freshly minted nodes)"
+                           Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name key))))
+          in
           let units =
             List.filter_mapi (List.zip_exn saved_with_registries posts)
               ~f:(fun i ((s, registry), post) ->

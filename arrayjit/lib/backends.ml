@@ -342,21 +342,22 @@ let with_segments_census f =
 (* Schedule ops applied per segment can CREATE tnodes the pre-fission store has never seen -- a
    hoisted [Stage] registers its packed-constant tile in the segment's projected store (its
    placement lands in the shared lineage fork, but the allocator enumerates the traced store) -- so
-   fold segment-added entries back into [into]. Segment transforms may only ADD freshly minted nodes
-   (gh-ocannl-2625): when [strict] holds (every real compiled routine), pre-existing keys must keep
-   identical records (fast-path [phys_equal] on shared lowerings, falling back to
-   {!Low_level.equal_traced_array} with [~alpha_sites:true] for consistent symbol-bijection equality
-   when [Autotune.rebase] folds segments from a cached base lowering back into an independent fresh
-   lowering after a cache eviction), and any segment that modifies an existing key's record fails
-   loudly rather than having its update dropped silently. Hand-built [as_written] test seams
-   ([Context.lowering_as_written]) may stitch independently-optimized segments that carry different
-   per-segment flags for a shared node, so [~strict:false] keeps [into]'s existing entry there. *)
-let fold_segment_stores ?(strict = true) ~(into : Low_level.traced_store)
-    (segments : Low_level.optimized list) : Low_level.traced_store =
-  List.fold segments ~init:into ~f:(fun acc seg ->
+   fold segment-added entries back into [into.traced_store]. Segment transforms may only ADD freshly
+   minted nodes (gh-ocannl-2625): when a segment shares [into]'s pre-transform lowering ([phys_equal
+   seg.source into.source]), pre-existing keys must remain physically identical ([phys_equal a b])
+   and any modification fails loudly rather than being dropped silently. When [not (phys_equal
+   seg.source into.source)] -- e.g. [Autotune.rebase] folding segments projected from [base_opt]
+   back into a separately lowered [fresh], or hand-built [Context.lowering_as_written] seams
+   stitching independently-optimized segments -- [into]'s entry is kept and freshly minted keys are
+   added; [Autotune.ct_transform] validates its rebased segments against [base_opt.traced_store]
+   directly. Limit: a custom [?lowered_transform] outside [Autotune] that replaces [source] bypasses
+   this [phys_equal] check. *)
+let fold_segment_stores ~(into : Low_level.optimized) (segments : Low_level.optimized list) :
+    Low_level.traced_store =
+  List.fold segments ~init:into.Low_level.traced_store ~f:(fun acc seg ->
+      let check_phys = phys_equal seg.Low_level.source into.Low_level.source in
       Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
-          if (not strict) || phys_equal a b || Low_level.equal_traced_array ~alpha_sites:true a b
-          then a
+          if (not check_phys) || phys_equal a b then a
           else
             invalid_arg
               (Stdlib.Format.asprintf
@@ -449,7 +450,7 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
   let spans = plan_alias_spans ~name:"<footprint>" ~limits ~lowered ~segments in
   (* Score the union store, as the compile's own fold-back does -- purely, leaving the routine's own
      persistent traced store untouched. *)
-  let store = fold_segment_stores ~into:lowered.Low_level.traced_store segments in
+  let store = fold_segment_stores ~into:lowered segments in
   let working, constants = partition_layout_groups ~lowered ~store () in
   let cap = pool_cap () in
   let checked_add_footprint a b =
@@ -1579,10 +1580,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           (* Keep the whole-routine (pre-fission) lowered code: context allocation and I/O analysis
              need the union footprint, and each segment's [optimized] carries only its projected
              slice of the traced store -- so fold segment-added entries back in. *)
-          let traced_store =
-            fold_segment_stores ~strict:(not as_written) ~into:lowered.Low_level.traced_store
-              segments
-          in
+          let traced_store = fold_segment_stores ~into:lowered segments in
           (Either.Second { batch; count = List.length segments }, { lowered with traced_store })
     in
     Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
@@ -2065,10 +2063,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       match segments with
       | [ single ] -> single
       | segments ->
-          let traced_store =
-            fold_segment_stores ~strict:(not as_written) ~into:lowered.Low_level.traced_store
-              segments
-          in
+          let traced_store = fold_segment_stores ~into:lowered segments in
           { lowered with traced_store }
     in
     let plan = plan_delta context ~alias_spans lowered in
