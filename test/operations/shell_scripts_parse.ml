@@ -1230,7 +1230,31 @@ module Shell_lexer = struct
       (redirection_operator_end word (skip_descriptor 0))
       ~f:(fun finish -> finish < String.length word)
 
-  let shell_words ?(split_redirections = false) command =
+  (* Only an assignment as written: a quoted ['X=1'] is the command it names, not a prefix. *)
+  let syntactic_assignment word =
+    match String.lsplit2 word ~on:'=' with
+    | Some (name, _) ->
+        let name = Option.value (String.chop_suffix name ~suffix:"+") ~default:name in
+        (* An array element, [A[0]=x], is an assignment word too. *)
+        let name =
+          match String.lsplit2 name ~on:'[' with
+          | Some (base, subscript) when String.is_suffix subscript ~suffix:"]" -> base
+          | _ -> name
+        in
+        (not (String.is_empty name))
+        && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
+        && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
+    | None -> false
+
+  let rec strip_redirections = function
+    | [] -> []
+    | word :: rest -> (
+        match redirection_prefix word with
+        | Some true -> strip_redirections rest
+        | Some false -> strip_redirections (List.drop rest 1)
+        | None -> word :: strip_redirections rest)
+
+  let shell_words ?(split_redirections = false) ?(preserve_arrays = false) command =
     let current = Buffer.create (String.length command) in
     let finish words =
       if Buffer.length current = 0 then words
@@ -1239,60 +1263,89 @@ module Shell_lexer = struct
         Buffer.clear current;
         word :: words
     in
-    let rec loop index quote escaped words =
+    let rec loop index quote escaped array_depth words =
       if index >= String.length command then List.rev (finish words)
       else
         let character = command.[index] in
         match quote with
         | `Single ->
             Buffer.add_char current character;
-            if Char.equal character '\'' then loop (index + 1) `None false words
-            else loop (index + 1) `Single false words
+            if Char.equal character '\'' then loop (index + 1) `None false array_depth words
+            else loop (index + 1) `Single false array_depth words
         | `Ansi_c ->
             Buffer.add_char current character;
-            if escaped then loop (index + 1) `Ansi_c false words
-            else if Char.equal character '\\' then loop (index + 1) `Ansi_c true words
-            else if Char.equal character '\'' then loop (index + 1) `None false words
-            else loop (index + 1) `Ansi_c false words
+            if escaped then loop (index + 1) `Ansi_c false array_depth words
+            else if Char.equal character '\\' then loop (index + 1) `Ansi_c true array_depth words
+            else if Char.equal character '\'' then loop (index + 1) `None false array_depth words
+            else loop (index + 1) `Ansi_c false array_depth words
         | `Double ->
             Buffer.add_char current character;
-            if escaped then loop (index + 1) `Double false words
-            else if Char.equal character '\\' then loop (index + 1) `Double true words
+            if escaped then loop (index + 1) `Double false array_depth words
+            else if Char.equal character '\\' then loop (index + 1) `Double true array_depth words
             else if starts_at command ~pos:index "$(" then (
               let finish = skip_command_substitution command (index + 2) in
               Buffer.add_substring current command ~pos:(index + 1) ~len:(finish - index - 1);
-              loop finish `Double false words)
+              loop finish `Double false array_depth words)
             else if starts_at command ~pos:index "${" then (
               let finish = skip_parameter_expansion command (index + 2) in
               Buffer.add_substring current command ~pos:(index + 1) ~len:(finish - index - 1);
-              loop finish `Double false words)
-            else if Char.equal character '`' then loop (index + 1) `Backtick_double false words
-            else if Char.equal character '"' then loop (index + 1) `None false words
-            else loop (index + 1) `Double false words
+              loop finish `Double false array_depth words)
+            else if Char.equal character '`' then
+              loop (index + 1) `Backtick_double false array_depth words
+            else if Char.equal character '"' then loop (index + 1) `None false array_depth words
+            else loop (index + 1) `Double false array_depth words
         | (`Backtick_none | `Backtick_double) as backtick ->
             Buffer.add_char current character;
-            if escaped then loop (index + 1) backtick false words
-            else if Char.equal character '\\' then loop (index + 1) backtick true words
+            if escaped then loop (index + 1) backtick false array_depth words
+            else if Char.equal character '\\' then loop (index + 1) backtick true array_depth words
             else if Char.equal character '`' then
               loop (index + 1)
                 (match backtick with `Backtick_double -> `Double | `Backtick_none -> `None)
-                false words
-            else loop (index + 1) backtick false words
+                false array_depth words
+            else loop (index + 1) backtick false array_depth words
         | `None ->
             if escaped then (
               Buffer.add_char current character;
-              loop (index + 1) `None false words)
+              loop (index + 1) `None false array_depth words)
             else if Char.equal character '\\' then (
               Buffer.add_char current character;
-              loop (index + 1) `None true words)
-            else if Char.is_whitespace character then loop (index + 1) `None false (finish words)
+              loop (index + 1) `None true array_depth words)
+            else if starts_at command ~pos:index "$(" then (
+              let finish = skip_command_substitution command (index + 2) in
+              Buffer.add_substring current command ~pos:index ~len:(finish - index);
+              loop finish `None false array_depth words)
+            else if starts_at command ~pos:index "${" then (
+              let finish = skip_parameter_expansion command (index + 2) in
+              Buffer.add_substring current command ~pos:index ~len:(finish - index);
+              loop finish `None false array_depth words)
+            else if starts_at command ~pos:index "$'" then (
+              Buffer.add_string current "$'";
+              loop (index + 2) `Ansi_c false array_depth words)
+            else if Char.equal character '\'' then (
+              Buffer.add_char current character;
+              loop (index + 1) `Single false array_depth words)
+            else if Char.equal character '"' then (
+              Buffer.add_char current character;
+              loop (index + 1) `Double false array_depth words)
+            else if Char.equal character '`' then (
+              Buffer.add_char current character;
+              loop (index + 1) `Backtick_none false array_depth words)
+            else if array_depth > 0 then (
+              Buffer.add_char current character;
+              let next_depth =
+                if Char.equal character '(' then array_depth + 1
+                else if Char.equal character ')' then array_depth - 1
+                else array_depth
+              in
+              loop (index + 1) `None false next_depth words)
+            else if Char.is_whitespace character then loop (index + 1) `None false 0 (finish words)
             else if
               split_redirections
               && (starts_at command ~pos:index "<(" || starts_at command ~pos:index ">(")
             then (
               let finish = skip_command_substitution command (index + 2) in
               Buffer.add_substring current command ~pos:index ~len:(finish - index);
-              loop finish `None false words)
+              loop finish `None false 0 words)
             else if
               split_redirections
               && (Char.equal character '<' || Char.equal character '>'
@@ -1306,32 +1359,20 @@ module Shell_lexer = struct
               let words = if descriptor then words else finish words in
               let stop = Option.value_exn (redirection_operator_end command index) in
               Buffer.add_substring current command ~pos:index ~len:(stop - index);
-              loop stop `None false (finish words))
-            else if starts_at command ~pos:index "$(" then (
-              let finish = skip_command_substitution command (index + 2) in
-              Buffer.add_substring current command ~pos:index ~len:(finish - index);
-              loop finish `None false words)
-            else if starts_at command ~pos:index "${" then (
-              let finish = skip_parameter_expansion command (index + 2) in
-              Buffer.add_substring current command ~pos:index ~len:(finish - index);
-              loop finish `None false words)
-            else if starts_at command ~pos:index "$'" then (
-              Buffer.add_string current "$'";
-              loop (index + 2) `Ansi_c false words)
-            else if Char.equal character '\'' then (
+              loop stop `None false 0 (finish words))
+            else if
+              preserve_arrays && Char.equal character '('
+              &&
+              let previous = Buffer.contents current in
+              String.is_suffix previous ~suffix:"=" && syntactic_assignment previous
+            then (
               Buffer.add_char current character;
-              loop (index + 1) `Single false words)
-            else if Char.equal character '"' then (
-              Buffer.add_char current character;
-              loop (index + 1) `Double false words)
-            else if Char.equal character '`' then (
-              Buffer.add_char current character;
-              loop (index + 1) `Backtick_none false words)
+              loop (index + 1) `None false 1 words)
             else (
               Buffer.add_char current character;
-              loop (index + 1) `None false words)
+              loop (index + 1) `None false 0 words)
     in
-    loop 0 `None false []
+    loop 0 `None false 0 []
 
   (** The errexit effect of one simple command (see {!options_errexit}), read through what can stand
       in front of the builtin: redirections, assignments, [!], [time] ([-p], [--]), and the
@@ -1350,14 +1391,6 @@ module Shell_lexer = struct
       POSIX shell lacks; [builtin set +e]; [set +"$e"]) may turn it off at run time but is not
       trusted to -- loud. Turning it on is reported for every spelling, wherever it may run. *)
   let command_errexit ?(shadowed = []) command =
-    let rec strip_redirections = function
-      | [] -> []
-      | word :: rest -> (
-          match redirection_prefix word with
-          | Some true -> strip_redirections rest
-          | Some false -> strip_redirections (List.drop rest 1)
-          | None -> word :: strip_redirections rest)
-    in
     let is_time word = String.equal (literal_shell_word word) "time" in
     let rec drop_command_prefixes = function
       | word :: rest when assignment_prefix word -> drop_command_prefixes rest
@@ -1706,30 +1739,108 @@ module Shell_lexer = struct
     let stop = if Char.equal text.[finish - 1] '`' then finish - 1 else finish in
     Backtick (String.sub text ~pos:(index + 1) ~len:(Int.max 0 (stop - index - 1)))
 
+  (* Collect executable substitutions ([$(...)], backticks) across [text.[index..stop-1]], recursing
+     through arithmetic expansions [$((...))] and parameter expansions [${...}]. *)
+  let rec scan_substitutions ~line_of ~emit text index stop quote escaped =
+    if index < stop then
+      let c = text.[index] in
+      match quote with
+      | `Single ->
+          scan_substitutions ~line_of ~emit text (index + 1) stop
+            (if Char.equal c '\'' then `None else `Single)
+            false
+      | `Ansi_c ->
+          if escaped then scan_substitutions ~line_of ~emit text (index + 1) stop `Ansi_c false
+          else if Char.equal c '\\' then
+            scan_substitutions ~line_of ~emit text (index + 1) stop `Ansi_c true
+          else
+            scan_substitutions ~line_of ~emit text (index + 1) stop
+              (if Char.equal c '\'' then `None else `Ansi_c)
+              false
+      | `Double ->
+          if escaped then scan_substitutions ~line_of ~emit text (index + 1) stop `Double false
+          else if Char.equal c '\\' then
+            scan_substitutions ~line_of ~emit text (index + 1) stop `Double true
+          else if starts_at text ~pos:index "$(" then
+            let finish = emit_substitution ~line_of ~emit text index in
+            scan_substitutions ~line_of ~emit text finish stop `Double false
+          else if starts_at text ~pos:index "${" then
+            let finish = emit_parameter ~line_of ~emit text index in
+            scan_substitutions ~line_of ~emit text finish stop `Double false
+          else if Char.equal c '`' then
+            let finish = emit_backtick ~line_of ~emit text index in
+            scan_substitutions ~line_of ~emit text finish stop `Double false
+          else
+            scan_substitutions ~line_of ~emit text (index + 1) stop
+              (if Char.equal c '"' then `None else `Double)
+              false
+      | `None ->
+          if escaped then scan_substitutions ~line_of ~emit text (index + 1) stop `None false
+          else if Char.equal c '\\' then
+            scan_substitutions ~line_of ~emit text (index + 1) stop `None true
+          else if starts_at text ~pos:index "$'" then
+            scan_substitutions ~line_of ~emit text (index + 2) stop `Ansi_c false
+          else if starts_at text ~pos:index "$(" then
+            let finish = emit_substitution ~line_of ~emit text index in
+            scan_substitutions ~line_of ~emit text finish stop `None false
+          else if starts_at text ~pos:index "${" then
+            let finish = emit_parameter ~line_of ~emit text index in
+            scan_substitutions ~line_of ~emit text finish stop `None false
+          else if Char.equal c '`' then
+            let finish = emit_backtick ~line_of ~emit text index in
+            scan_substitutions ~line_of ~emit text finish stop `None false
+          else if Char.equal c '\'' then
+            scan_substitutions ~line_of ~emit text (index + 1) stop `Single false
+          else if Char.equal c '"' then
+            scan_substitutions ~line_of ~emit text (index + 1) stop `Double false
+          else scan_substitutions ~line_of ~emit text (index + 1) stop `None false
+
+  and emit_substitution ~line_of ~emit text index =
+    let finish = skip_command_substitution text (index + 2) in
+    if starts_at text ~pos:index "$((" then
+      scan_substitutions ~line_of ~emit text (index + 3)
+        (Int.max (index + 3) (finish - 2))
+        `None false
+    else Option.iter (command_substitution text index finish) ~f:(emit (line_of index));
+    finish
+
+  and emit_backtick ~line_of ~emit text index =
+    let finish = skip_backtick text (index + 1) in
+    emit (line_of index) (backtick text index finish);
+    finish
+
+  and emit_parameter ~line_of ~emit text index =
+    skip_parameter_expansion
+      ~substitution:(fun start finish ->
+        if starts_at text ~pos:start "$((" then
+          scan_substitutions ~line_of ~emit text (start + 3)
+            (Int.max (start + 3) (finish - 2))
+            `None false
+        else Option.iter (command_substitution text start finish) ~f:(emit (line_of start)))
+      ~backtick:(fun start finish -> emit (line_of start) (backtick text start finish))
+      text (index + 2)
+
   (* In unquoted heredoc data only escapes and expansions have shell syntax. Quote marks are
      data. *)
   let heredoc_expansions ~first text =
     let length = String.length text in
-    let rec loop index line acc =
-      let advance finish expansion =
-        let next_line =
-          line
-          + String.count (String.sub text ~pos:index ~len:(finish - index)) ~f:(Char.equal '\n')
-        in
-        let acc = Option.value_map expansion ~default:acc ~f:(fun e -> (line, e) :: acc) in
-        loop finish next_line acc
-      in
-      if index >= length then List.rev acc
-      else if Char.equal text.[index] '\\' then advance (Int.min length (index + 2)) None
-      else if starts_at text ~pos:index "$(" then
-        let finish = skip_command_substitution text (index + 2) in
-        advance finish (command_substitution text index finish)
-      else if Char.equal text.[index] '`' then
-        let finish = skip_backtick text (index + 1) in
-        advance finish (Some (backtick text index finish))
-      else loop (index + 1) (if Char.equal text.[index] '\n' then line + 1 else line) acc
+    let line_of offset =
+      first
+      + String.count (String.sub text ~pos:0 ~len:(Int.min length offset)) ~f:(Char.equal '\n')
     in
-    loop 0 first []
+    let acc = ref [] in
+    let emit line exp = acc := (line, exp) :: !acc in
+    let rec loop index =
+      if index < length then
+        if Char.equal text.[index] '\\' then loop (Int.min length (index + 2))
+        else if starts_at text ~pos:index "$(" then
+          loop (emit_substitution ~line_of ~emit text index)
+        else if starts_at text ~pos:index "${" then loop (emit_parameter ~line_of ~emit text index)
+        else if Char.equal text.[index] '`' then loop (emit_backtick ~line_of ~emit text index)
+        else loop (index + 1)
+    in
+    loop 0;
+    List.rev !acc
 end
 
 (** The execution context the two errexit checks judge a statement in (gh-ocannl-1220).
@@ -2084,73 +2195,9 @@ module Shell_context = struct
     (* The last index that a word continues past -- an escaped character, a substitution's closer --
        so the character after it starts no word: [foo\ #bar] and [$(x)#y] hold no comment. *)
     let glued_at = ref (-1) in
-    let note_substitution index finish =
-      Option.iter (L.command_substitution text index finish) ~f:(note_expansion (line_of index))
-    in
-    let note_backtick index finish =
-      note_expansion (line_of index) (L.backtick text index finish)
-    in
-    let finish_backtick index =
-      let finish = L.skip_backtick text (index + 1) in
-      note_backtick index finish;
-      finish
-    in
-    let rec finish_substitution index =
-      let finish = L.skip_command_substitution text (index + 2) in
-      if starts_at index "$((" then
-        scan_arithmetic_expansions (index + 3) (Int.max (index + 3) (finish - 2)) `None false
-      else note_substitution index finish;
-      finish
-    and finish_parameter index =
-      L.skip_parameter_expansion
-        ~substitution:(fun start finish ->
-          if starts_at start "$((" then
-            scan_arithmetic_expansions (start + 3) (Int.max (start + 3) (finish - 2)) `None false
-          else note_substitution start finish)
-        ~backtick:note_backtick text (index + 2)
-    and scan_arithmetic_expansions index stop quote escaped =
-      if index < stop then
-        let c = text.[index] in
-        match quote with
-        | `Single ->
-            scan_arithmetic_expansions (index + 1) stop
-              (if Char.equal c '\'' then `None else `Single)
-              false
-        | `Ansi_c ->
-            if escaped then scan_arithmetic_expansions (index + 1) stop `Ansi_c false
-            else if Char.equal c '\\' then scan_arithmetic_expansions (index + 1) stop `Ansi_c true
-            else
-              scan_arithmetic_expansions (index + 1) stop
-                (if Char.equal c '\'' then `None else `Ansi_c)
-                false
-        | `Double ->
-            if escaped then scan_arithmetic_expansions (index + 1) stop `Double false
-            else if Char.equal c '\\' then scan_arithmetic_expansions (index + 1) stop `Double true
-            else if starts_at index "$(" then
-              scan_arithmetic_expansions (finish_substitution index) stop `Double false
-            else if starts_at index "${" then
-              scan_arithmetic_expansions (finish_parameter index) stop `Double false
-            else if Char.equal c '`' then
-              scan_arithmetic_expansions (finish_backtick index) stop `Double false
-            else
-              scan_arithmetic_expansions (index + 1) stop
-                (if Char.equal c '"' then `None else `Double)
-                false
-        | `None ->
-            if escaped then scan_arithmetic_expansions (index + 1) stop `None false
-            else if Char.equal c '\\' then scan_arithmetic_expansions (index + 1) stop `None true
-            else if starts_at index "$'" then
-              scan_arithmetic_expansions (index + 2) stop `Ansi_c false
-            else if starts_at index "$(" then
-              scan_arithmetic_expansions (finish_substitution index) stop `None false
-            else if starts_at index "${" then
-              scan_arithmetic_expansions (finish_parameter index) stop `None false
-            else if Char.equal c '`' then
-              scan_arithmetic_expansions (finish_backtick index) stop `None false
-            else if Char.equal c '\'' then scan_arithmetic_expansions (index + 1) stop `Single false
-            else if Char.equal c '"' then scan_arithmetic_expansions (index + 1) stop `Double false
-            else scan_arithmetic_expansions (index + 1) stop `None false
-    in
+    let finish_substitution index = L.emit_substitution ~line_of ~emit:note_expansion text index in
+    let finish_backtick index = L.emit_backtick ~line_of ~emit:note_expansion text index in
+    let finish_parameter index = L.emit_parameter ~line_of ~emit:note_expansion text index in
     let rec loop index quote escaped parens dbracket =
       if index < length then
         let c = text.[index] in
@@ -2197,12 +2244,21 @@ module Shell_context = struct
                 glued_at := finish - 1;
                 continue finish
               in
+              let is_process_substitution () =
+                Char.equal c '(' && index > 0
+                && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal
+                && (match frame.phase with Pattern _ -> false | Commands | Header _ -> true)
+                && (index = 1
+                   || Char.is_whitespace text.[index - 2]
+                   || List.mem [ ';'; '&'; '|'; '('; '=' ] text.[index - 2] ~equal:Char.equal)
+              in
               if starts_at index "$'" then continue ~quote:`Ansi_c (index + 2)
               else if starts_at index "$(" then glued (finish_substitution index)
               else if starts_at index "${" then glued (finish_parameter index)
               else if Char.equal c '\'' then continue ~quote:`Single (index + 1)
               else if Char.equal c '"' then continue ~quote:`Double (index + 1)
               else if Char.equal c '`' then glued (finish_backtick index)
+              else if is_process_substitution () then glued (finish_substitution (index - 1))
               else if dbracket then
                 if word_start && starts_at index "]]" && word_ends_at (index + 2) then
                   continue ~dbracket:false (index + 2)
@@ -2213,13 +2269,7 @@ module Shell_context = struct
                 else continue (index + 1)
               else
                 match frame.phase with
-                | Header _ ->
-                    if Char.equal c '(' then
-                      if index > 0 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal then
-                        glued (finish_substitution (index - 1))
-                      else continue ~parens:1 (index + 1)
-                    else continue (index + 1)
-                | Pattern _ ->
+                | Header _ | Pattern _ ->
                     if Char.equal c '(' then continue ~parens:1 (index + 1) else continue (index + 1)
                 | Commands -> command_step ()
             and command_step () =
@@ -2502,27 +2552,11 @@ module Shell_context = struct
   (** The words of a simple command from its command name on, as written (not decoded), past what
       can stand in front of it: [!], [time] ([-p], [--]), assignments and redirections. *)
   let command_argv ?(split_redirections = false) text =
-    (* Only an assignment as written: a quoted [ 'X=1' ] is the command it names, not a prefix. *)
-    let syntactic_assignment word =
-      match String.lsplit2 word ~on:'=' with
-      | Some (name, _) ->
-          let name = Option.value (String.chop_suffix name ~suffix:"+") ~default:name in
-          (* An array element, [A[0]=x], is an assignment word too. *)
-          let name =
-            match String.lsplit2 name ~on:'[' with
-            | Some (base, subscript) when String.is_suffix subscript ~suffix:"]" -> base
-            | _ -> name
-          in
-          (not (String.is_empty name))
-          && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
-          && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
-      | None -> false
-    in
     let rec drop = function
       | "!" :: rest -> drop rest
       | "time" :: "-p" :: "--" :: rest | "time" :: ("-p" | "--") :: rest | "time" :: rest ->
           drop rest
-      | word :: rest when syntactic_assignment word -> drop rest
+      | word :: rest when L.syntactic_assignment word -> drop rest
       | word :: rest -> (
           match L.redirection_prefix word with
           | Some true -> drop rest
@@ -2530,16 +2564,8 @@ module Shell_context = struct
           | None -> word :: rest)
       | [] -> []
     in
-    let rec without_redirections = function
-      | [] -> []
-      | word :: rest -> (
-          match L.redirection_prefix word with
-          | Some true -> without_redirections rest
-          | Some false -> without_redirections (List.drop rest 1)
-          | None -> word :: without_redirections rest)
-    in
     let words = L.shell_words ~split_redirections text in
-    drop (if split_redirections then without_redirections words else words)
+    drop (if split_redirections then L.strip_redirections words else words)
 
   (** The command name a simple command runs, past what can stand in front of it ({!command_argv}).
       [command] and [builtin] are names of their own: neither runs a function. *)
@@ -5399,7 +5425,8 @@ end
       bare/command-prefix assignment ([VAR=...], [VAR+=...]) or via an assignment argument to
       [export], [local], [declare], [typeset], [readonly], or [env] (unwrapping [builtin],
       [command], [exec]; stopping at the first non-option, non-assignment word for [env]).
-    - {b Accepted startup guards:} an unconditional top-level statement (not async, outside every
+    - {b Accepted startup guards:} an unconditional top-level statement at column 0 occupying its
+      complete physical line (not async, no trailing statement/semicolon/continuation, outside every
       compound block/function/conditional/loop/subshell, and preceded by no subshell, pipeline,
       background job, conditional/loop, or earlier locale assignment) whose tokens match either
       [[ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C], [export LC_ALL=C], or
@@ -5528,20 +5555,6 @@ module Locale_guard = struct
     let name = Option.value (String.chop_suffix lhs ~suffix:"+") ~default:lhs in
     List.mem locale_vars name ~equal:String.equal
 
-  let is_raw_syntactic_assignment word =
-    match String.lsplit2 word ~on:'=' with
-    | Some (lhs, _) ->
-        let name = Option.value (String.chop_suffix lhs ~suffix:"+") ~default:lhs in
-        let name =
-          match String.lsplit2 name ~on:'[' with
-          | Some (base, sub) when String.is_suffix sub ~suffix:"]" -> base
-          | _ -> name
-        in
-        (not (String.is_empty name))
-        && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
-        && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
-    | None -> false
-
   let is_raw_locale_assignment word =
     match String.lsplit2 word ~on:'=' with Some (lhs, _) -> is_locale_var_lhs lhs | None -> false
 
@@ -5550,142 +5563,31 @@ module Locale_guard = struct
     | Some (lhs, _) -> is_locale_var_lhs lhs
     | None -> false
 
-  let rec strip_redirections = function
-    | [] -> []
-    | word :: rest -> (
-        match L.redirection_prefix word with
-        | Some true -> strip_redirections rest
-        | Some false -> strip_redirections (List.drop rest 1)
-        | None -> word :: strip_redirections rest)
-
-  (* Like [Shell_lexer.shell_words ~split_redirections:true], but keeps compound array assignments
-     ([NAME=(...)] and [NAME+=(...)]) as a single word so internal whitespace does not terminate
-     prefix-assignment scanning before a following locale assignment. *)
-  let command_words_preserving_arrays command =
-    let length = String.length command in
-    let current = Buffer.create length in
-    let finish words =
-      if Buffer.length current = 0 then words
-      else
-        let word = Buffer.contents current in
-        Buffer.clear current;
-        word :: words
-    in
-    let rec loop index quote escaped array_depth words =
-      if index >= length then List.rev (finish words)
-      else
-        let c = command.[index] in
-        match quote with
-        | `Single ->
-            Buffer.add_char current c;
-            loop (index + 1) (if Char.equal c '\'' then `None else `Single) false array_depth words
-        | `Ansi_c ->
-            Buffer.add_char current c;
-            if escaped then loop (index + 1) `Ansi_c false array_depth words
-            else if Char.equal c '\\' then loop (index + 1) `Ansi_c true array_depth words
-            else
-              loop (index + 1)
-                (if Char.equal c '\'' then `None else `Ansi_c)
-                false array_depth words
-        | `Double ->
-            Buffer.add_char current c;
-            if escaped then loop (index + 1) `Double false array_depth words
-            else if Char.equal c '\\' then loop (index + 1) `Double true array_depth words
-            else if L.starts_at command ~pos:index "$(" then (
-              let stop = L.skip_command_substitution command (index + 2) in
-              Buffer.add_substring current command ~pos:(index + 1) ~len:(stop - index - 1);
-              loop stop `Double false array_depth words)
-            else if L.starts_at command ~pos:index "${" then (
-              let stop = L.skip_parameter_expansion command (index + 2) in
-              Buffer.add_substring current command ~pos:(index + 1) ~len:(stop - index - 1);
-              loop stop `Double false array_depth words)
-            else if Char.equal c '`' then loop (index + 1) `Backtick_double false array_depth words
-            else if Char.equal c '"' then loop (index + 1) `None false array_depth words
-            else loop (index + 1) `Double false array_depth words
-        | (`Backtick_none | `Backtick_double) as backtick ->
-            Buffer.add_char current c;
-            if escaped then loop (index + 1) backtick false array_depth words
-            else if Char.equal c '\\' then loop (index + 1) backtick true array_depth words
-            else if Char.equal c '`' then
-              loop (index + 1)
-                (match backtick with `Backtick_double -> `Double | `Backtick_none -> `None)
-                false array_depth words
-            else loop (index + 1) backtick false array_depth words
-        | `None ->
-            if escaped then (
-              Buffer.add_char current c;
-              loop (index + 1) `None false array_depth words)
-            else if Char.equal c '\\' then (
-              Buffer.add_char current c;
-              loop (index + 1) `None true array_depth words)
-            else if L.starts_at command ~pos:index "$(" then (
-              let stop = L.skip_command_substitution command (index + 2) in
-              Buffer.add_substring current command ~pos:index ~len:(stop - index);
-              loop stop `None false array_depth words)
-            else if L.starts_at command ~pos:index "${" then (
-              let stop = L.skip_parameter_expansion command (index + 2) in
-              Buffer.add_substring current command ~pos:index ~len:(stop - index);
-              loop stop `None false array_depth words)
-            else if L.starts_at command ~pos:index "$'" then (
-              Buffer.add_string current "$'";
-              loop (index + 2) `Ansi_c false array_depth words)
-            else if Char.equal c '\'' then (
-              Buffer.add_char current c;
-              loop (index + 1) `Single false array_depth words)
-            else if Char.equal c '"' then (
-              Buffer.add_char current c;
-              loop (index + 1) `Double false array_depth words)
-            else if Char.equal c '`' then (
-              Buffer.add_char current c;
-              loop (index + 1) `Backtick_none false array_depth words)
-            else if array_depth > 0 then (
-              Buffer.add_char current c;
-              let next_depth =
-                if Char.equal c '(' then array_depth + 1
-                else if Char.equal c ')' then array_depth - 1
-                else array_depth
-              in
-              loop (index + 1) `None false next_depth words)
-            else if Char.is_whitespace c then loop (index + 1) `None false 0 (finish words)
-            else if L.starts_at command ~pos:index "<(" || L.starts_at command ~pos:index ">(" then (
-              let stop = L.skip_command_substitution command (index + 2) in
-              Buffer.add_substring current command ~pos:index ~len:(stop - index);
-              loop stop `None false 0 words)
-            else if Char.equal c '<' || Char.equal c '>' || L.starts_at command ~pos:index "&>" then (
-              let previous = Buffer.contents current in
-              let descriptor =
-                String.for_all previous ~f:Char.is_digit
-                || Option.value_map (L.variable_descriptor previous) ~default:false
-                     ~f:String.is_empty
-              in
-              let words = if descriptor then words else finish words in
-              let stop = Option.value_exn (L.redirection_operator_end command index) in
-              Buffer.add_substring current command ~pos:index ~len:(stop - index);
-              loop stop `None false 0 (finish words))
-            else if
-              Char.equal c '('
-              &&
-              let previous = Buffer.contents current in
-              String.is_suffix previous ~suffix:"=" && is_raw_syntactic_assignment previous
-            then (
-              Buffer.add_char current c;
-              loop (index + 1) `None false 1 words)
-            else (
-              Buffer.add_char current c;
-              loop (index + 1) `None false 0 words)
-    in
-    loop 0 `None false 0 []
+  (* Classify a short-option bundle starting with ['-'] (not ["--"] or ["-"]): returns [`Next_word]
+     when a flag in [arg_flags] ends the bundle and consumes the next argv word, [`Same_word] when
+     all flags are handled within the word, or [`Other] if an unrecognized flag appears before any
+     [arg_flags] letter. *)
+  let short_option_bundle ~no_arg_flags ~arg_flags word =
+    let len = String.length word in
+    if len < 2 || (not (Char.equal word.[0] '-')) || Char.equal word.[1] '-' then `Other
+    else
+      let rec loop i =
+        if i >= len then `Same_word
+        else
+          let ch = word.[i] in
+          if List.mem arg_flags ch ~equal:Char.equal then
+            if i + 1 = len then `Next_word else `Same_word
+          else if List.mem no_arg_flags ch ~equal:Char.equal then loop (i + 1)
+          else `Other
+      in
+      loop 1
 
   let simple_command_has_locale_assignment text =
-    let words = strip_redirections (command_words_preserving_arrays text) in
-    let rec drop_pipeline_prefixes = function
-      | "!" :: rest -> drop_pipeline_prefixes rest
-      | "time" :: "-p" :: "--" :: rest | "time" :: ("-p" | "--") :: rest | "time" :: rest ->
-          drop_pipeline_prefixes rest
-      | words -> words
+    let words =
+      L.strip_redirections (L.shell_words ~split_redirections:true ~preserve_arrays:true text)
     in
     let rec scan_prefix_assignments = function
-      | word :: rest when is_raw_syntactic_assignment word ->
+      | word :: rest when L.syntactic_assignment word ->
           is_raw_locale_assignment word || scan_prefix_assignments rest
       | rest -> scan_command rest
     and scan_command = function
@@ -5695,7 +5597,9 @@ module Locale_guard = struct
           | None -> false
           | Some (("export" | "local" | "declare" | "typeset" | "readonly"), args) ->
               decl_args_have_locale args
-          | Some ("env", args) -> env_args_have_locale ~options:true args
+          | Some (name, args)
+            when String.equal name "env" || String.equal (Shebang.basename name) "env" ->
+              env_args_have_locale ~options:true args
           | Some _ -> false)
     and unwrap_command = function
       | [] -> None
@@ -5707,29 +5611,34 @@ module Locale_guard = struct
           | Some name -> Some (name, rest)
           | None -> None)
     and unwrap_command_builtin = function
-      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "-p") ->
-          unwrap_command_builtin rest
-      | w :: _
-        when Option.exists (L.static_shell_word w) ~f:(fun s ->
-                 String.equal s "-v" || String.equal s "-V") ->
-          None
-      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "--") ->
-          unwrap_command rest
-      | rest -> unwrap_command rest
+      | [] -> None
+      | w :: rest -> (
+          match L.static_shell_word w with
+          | Some "--" -> unwrap_command rest
+          | Some s
+            when String.length s >= 2
+                 && Char.equal s.[0] '-'
+                 && (not (Char.equal s.[1] '-'))
+                 && String.for_all (String.drop_prefix s 1) ~f:(fun c ->
+                     List.mem [ 'p'; 'v'; 'V' ] c ~equal:Char.equal) ->
+              if String.contains s 'v' || String.contains s 'V' then None
+              else unwrap_command_builtin rest
+          | _ -> unwrap_command (w :: rest))
     and unwrap_builtin = function
       | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "--") ->
           unwrap_command rest
       | rest -> unwrap_command rest
     and unwrap_exec = function
-      | w :: _ :: rest when Option.equal String.equal (L.static_shell_word w) (Some "-a") ->
-          unwrap_exec rest
-      | w :: rest
-        when Option.exists (L.static_shell_word w) ~f:(fun s ->
-                 String.equal s "-c" || String.equal s "-l") ->
-          unwrap_exec rest
-      | w :: rest when Option.equal String.equal (L.static_shell_word w) (Some "--") ->
-          unwrap_command rest
-      | rest -> unwrap_command rest
+      | [] -> None
+      | w :: rest -> (
+          match L.static_shell_word w with
+          | Some "--" -> unwrap_command rest
+          | Some s -> (
+              match short_option_bundle ~no_arg_flags:[ 'c'; 'l' ] ~arg_flags:[ 'a' ] s with
+              | `Next_word -> unwrap_exec (List.drop rest 1)
+              | `Same_word -> unwrap_exec rest
+              | `Other -> unwrap_command (w :: rest))
+          | None -> unwrap_command (w :: rest))
     and decl_args_have_locale = function
       | [] -> false
       | word :: rest ->
@@ -5748,16 +5657,27 @@ module Locale_guard = struct
           else if
             options
             && List.mem
-                 [ "-u"; "-C"; "-S"; "-a"; "-P"; "--unset"; "--chdir"; "--split-string"; "--argv0" ]
+                 [ "--unset"; "--chdir"; "--split-string"; "--argv0" ]
                  decoded ~equal:String.equal
           then env_args_have_locale ~options (List.drop rest 1)
-          else if options && String.is_prefix decoded ~prefix:"-" then
+          else if options && String.is_prefix decoded ~prefix:"--" then
             env_args_have_locale ~options rest
+          else if options && String.is_prefix decoded ~prefix:"-" then
+            let env_short_arg_flags = [ 'u'; 'C'; 'S'; 'a'; 'P' ] in
+            let rec scan_short i =
+              if i >= String.length decoded then `Same_word
+              else if List.mem env_short_arg_flags decoded.[i] ~equal:Char.equal then
+                if i + 1 = String.length decoded then `Next_word else `Same_word
+              else scan_short (i + 1)
+            in
+            match scan_short 1 with
+            | `Next_word -> env_args_have_locale ~options (List.drop rest 1)
+            | `Same_word -> env_args_have_locale ~options rest
           else if String.contains decoded '=' then
             is_decoded_locale_assignment word || env_args_have_locale ~options:false rest
           else false
     in
-    scan_prefix_assignments (drop_pipeline_prefixes words)
+    scan_prefix_assignments (C.drop_pipeline_prefix words)
 
   let parse_nested ~nested_refusal ~first body =
     let top, lexical, structural = C.parse ~quoted_heredocs:false body in
@@ -5880,8 +5800,44 @@ module Locale_guard = struct
         match operand.compound with
         | None -> false
         | Some { kind = C.If | C.Loop | C.Case; _ } -> true
-        | Some { kind = C.Function _; _ } -> false
-        | Some { kind = C.Group _; branches } -> List.exists branches ~f:branch_has_conditional)
+        | Some { kind = C.Function _ | C.Group _; branches } ->
+            List.exists branches ~f:branch_has_conditional)
+
+  (* Preserve the former audit's guard-line placement requirement: the top-level guard must begin at
+     column 0 and occupy its complete physical line (no leading whitespace, no sibling statement
+     sharing the line, no trailing semicolon or backslash line continuation). *)
+  let is_column_zero_complete_guard_line ~raw_lines ~line_counts (stmt : C.statement) =
+    stmt.line >= 1
+    && stmt.line <= Array.length raw_lines
+    && Option.equal Int.equal (Hashtbl.find line_counts stmt.line) (Some 1)
+    &&
+    let raw = String.chop_suffix_if_exists raw_lines.(stmt.line - 1) ~suffix:"\r" in
+    (String.is_prefix raw ~prefix:"[" || String.is_prefix raw ~prefix:"export")
+    &&
+    let without_comment =
+      let len = String.length raw in
+      let rec find i quote escaped =
+        if i >= len then raw
+        else
+          let c = raw.[i] in
+          match quote with
+          | `Single -> find (i + 1) (if Char.equal c '\'' then `None else `Single) false
+          | `Double ->
+              if escaped then find (i + 1) `Double false
+              else if Char.equal c '\\' then find (i + 1) `Double true
+              else find (i + 1) (if Char.equal c '"' then `None else `Double) false
+          | `None ->
+              if escaped then find (i + 1) `None false
+              else if Char.equal c '\\' then find (i + 1) `None true
+              else if Char.equal c '\'' then find (i + 1) `Single false
+              else if Char.equal c '"' then find (i + 1) `Double false
+              else if Char.equal c '#' && L.comment_starts raw i then String.prefix raw i
+              else find (i + 1) `None false
+      in
+      String.rstrip (find 0 `None false)
+    in
+    (not (String.is_suffix without_comment ~suffix:";"))
+    && not (String.is_suffix without_comment ~suffix:"\\")
 
   let top_level_harness_action (stmt : C.statement) =
     if stmt.async || not (List.is_empty stmt.connectors) then None
@@ -5898,13 +5854,16 @@ module Locale_guard = struct
           | _ -> None)
       | _ -> None
 
-  let check ~rel ~first_line (context : C.t) =
+  let check ~rel ~first_line ~text (context : C.t) =
     if not (in_scope ~rel ~first_line) then Out_of_scope
     else
       match context.lexical @ context.structure_refusals with
       | (line, reason) :: _ ->
           Violation (Unread_structure { line; reason = reason.Refusals.message })
       | [] -> (
+          let raw_lines = Array.of_list (String.split ~on:'\n' text) in
+          let line_counts = Hashtbl.create (module Int) in
+          List.iter context.top.statements ~f:(fun stmt -> Hashtbl.incr line_counts stmt.line);
           let sourced_hs = ref false
           and harness_init = ref false
           and has_locale = ref false
@@ -5915,7 +5874,10 @@ module Locale_guard = struct
           and guard_failure = ref None
           and nested_refusal = ref None in
           List.iter context.top.statements ~f:(fun stmt ->
-              if is_guard_statement stmt then (
+              if
+                is_guard_statement stmt
+                && is_column_zero_complete_guard_line ~raw_lines ~line_counts stmt
+              then (
                 if not !saw_guard then (
                   saw_guard := true;
                   has_locale := true;
@@ -5957,8 +5919,8 @@ module Locale_guard = struct
               else if !guarded_ok then Guarded
               else Violation (Option.value !guard_failure ~default:Missing_guard))
 
-  let report ~fail ~rel ~first_line context =
-    match check ~rel ~first_line context with
+  let report ~fail ~rel ~first_line ~text context =
+    match check ~rel ~first_line ~text context with
     | Out_of_scope | Harness | No_locale -> ()
     | Guarded -> Int.incr checked_scripts
     | Violation v ->
@@ -6038,7 +6000,7 @@ module Locale_guard = struct
       ]
     in
     List.iter ok_cases ~f:(fun (name, rel, text, expected) ->
-        let actual = check ~rel ~first_line:(first_line_of_text text) (C.read text) in
+        let actual = check ~rel ~first_line:(first_line_of_text text) ~text (C.read text) in
         Verdict.pf "locale-guard positive control (%s) is accepted" name
           (Poly.equal actual expected));
     let bad_cases =
@@ -6151,6 +6113,70 @@ module Locale_guard = struct
           "%s:%d: the locale-guard check cannot read this script's structure (%s) (gh-ocannl-2484)",
           "tools/bad-nested-unread.sh:3: the locale-guard check cannot read this script's \
            structure (dollar-quoted heredoc delimiter) (gh-ocannl-2484)" );
+        ( "locale assignment inside array process substitution",
+          "tools/bad-array-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\nfiles=(<(LC_ALL=C sort /dev/null))\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-array-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment inside double-bracket process substitution",
+          "tools/bad-dbracket-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\n[[ -r <(LC_ALL=C printf x) ]]\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-dbracket-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment inside unquoted heredoc arithmetic expansion",
+          "tools/bad-heredoc-arith.sh",
+          "#!/usr/bin/env bash\nset -u\ncat <<EOF\n$(( $(LC_ALL=C printf 1) + 1 ))\nEOF\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-heredoc-arith.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "array process substitution before guard",
+          "tools/bad-array-procsub-before-guard.sh",
+          "#!/usr/bin/env bash\nset -u\nfiles=(<(printf x))\nexport LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-array-procsub-before-guard.sh: subshell precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "double-bracket process substitution before guard",
+          "tools/bad-dbracket-procsub-before-guard.sh",
+          "#!/usr/bin/env bash\nset -u\n[[ -r <(printf x) ]]\nexport LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-dbracket-procsub-before-guard.sh: subshell precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "unquoted heredoc arithmetic substitution before guard",
+          "tools/bad-heredoc-arith-before-guard.sh",
+          "#!/usr/bin/env bash\nset -u\ncat <<EOF\n$(( $(printf 1) + 1 ))\nEOF\nexport LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-heredoc-arith-before-guard.sh: subshell precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "absolute /usr/bin/env locale assignment",
+          "tools/bad-abs-env.sh",
+          "#!/usr/bin/env bash\nset -u\n/usr/bin/env LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-abs-env.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "bundled env -iu option before locale assignment",
+          "tools/bad-env-bundled.sh",
+          "#!/usr/bin/env bash\nset -u\nenv -iu LANG LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-env-bundled.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "bundled exec -cl wrapper before env locale assignment",
+          "tools/bad-exec-bundled.sh",
+          "#!/usr/bin/env bash\nset -u\nexec -cl env LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-exec-bundled.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "indented top-level guard is refused",
+          "tools/bad-indented-guard.sh",
+          "#!/usr/bin/env bash\nset -u\n  export LANG=C\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-indented-guard.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "compound-line guard is refused",
+          "tools/bad-compound-line-guard.sh",
+          "#!/usr/bin/env bash\nset -u\n:; export LANG=C\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-compound-line-guard.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "conditional inside function body before guard",
+          "tools/bad-func-cond-before-guard.sh",
+          "#!/bin/bash\nprepare() {\n  if true; then :; fi\n}\nprepare\nexport LANG=C\n",
+          "%s: conditional or loop precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-func-cond-before-guard.sh: conditional or loop precedes startup locale guard \
+           (gh-ocannl-2484)" );
         ( "harness_args after conditional",
           "tools/bad-harness-after-cond.sh",
           "#!/usr/bin/env bash\n\
@@ -6204,7 +6230,7 @@ module Locale_guard = struct
     in
     List.iter bad_cases ~f:(fun (name, rel, text, format, expected_message) ->
         let actual =
-          match check ~rel ~first_line:(first_line_of_text text) (C.read text) with
+          match check ~rel ~first_line:(first_line_of_text text) ~text (C.read text) with
           | Violation v -> [ refusal ~rel v ]
           | Out_of_scope | Harness | No_locale | Guarded -> []
         in
@@ -6238,7 +6264,7 @@ module Locale_guard = struct
           let stripped = String.concat ~sep:"\n" stripped_lines ^ "\n" in
           let first_line = first_line_of_text stripped in
           let refused =
-            match check ~rel:target ~first_line (C.read stripped) with
+            match check ~rel:target ~first_line ~text:stripped (C.read stripped) with
             | Violation v ->
                 let r = refusal ~rel:target v in
                 Refusals.check_failures ~source
@@ -6368,7 +6394,7 @@ let scan_shell_scripts () =
       Errexit_negation.report ~fail:Verdict.fail ~rel context;
       Errexit_and_list.report ~fail:Verdict.fail ~rel context;
       Trap_order.report ~fail:Verdict.fail ~rel context;
-      Locale_guard.report ~fail:Verdict.fail ~rel ~first_line context;
+      Locale_guard.report ~fail:Verdict.fail ~rel ~first_line ~text context;
       match Shebang.parse first_line with
       | Error reason -> Verdict.fail (Printf.sprintf "%s: %s" rel reason)
       | Ok parsed ->

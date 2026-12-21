@@ -696,6 +696,18 @@ locale-guard negative control (locale assignment after compound array prefix ass
 locale-guard negative control (locale assignment inside arithmetic expansion) reaches its refusal: true
 locale-guard negative control (locale assignment inside for-loop header process substitution) reaches its refusal: true
 locale-guard negative control (unreadable nested command substitution fails closed) reaches its refusal: true
+locale-guard negative control (locale assignment inside array process substitution) reaches its refusal: true
+locale-guard negative control (locale assignment inside double-bracket process substitution) reaches its refusal: true
+locale-guard negative control (locale assignment inside unquoted heredoc arithmetic expansion) reaches its refusal: true
+locale-guard negative control (array process substitution before guard) reaches its refusal: true
+locale-guard negative control (double-bracket process substitution before guard) reaches its refusal: true
+locale-guard negative control (unquoted heredoc arithmetic substitution before guard) reaches its refusal: true
+locale-guard negative control (absolute /usr/bin/env locale assignment) reaches its refusal: true
+locale-guard negative control (bundled env -iu option before locale assignment) reaches its refusal: true
+locale-guard negative control (bundled exec -cl wrapper before env locale assignment) reaches its refusal: true
+locale-guard negative control (indented top-level guard is refused) reaches its refusal: true
+locale-guard negative control (compound-line guard is refused) reaches its refusal: true
+locale-guard negative control (conditional inside function body before guard) reaches its refusal: true
 locale-guard negative control (harness_args after conditional) reaches its refusal: true
 locale-guard negative control (harness without harness_args) reaches its refusal: true
 locale-guard negative control (harness_args after locale assignment) reaches its refusal: true
