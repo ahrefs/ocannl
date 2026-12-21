@@ -352,13 +352,19 @@ let () =
   in
   p_all ~min:2 "recorded: no search was cut" recorded.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
-  p "recorded: the next call replays the recorded decision"
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(recorded.keyed && after_recorded.keyed)
+    (recorded.ios @ after_recorded.ios)
+    "recorded: the next call replays the recorded decision"
     (after_recorded.replayed && List.length after_recorded.searches = 1);
   p_all ~min:2 "stopped: no search was cut by its share" stopped.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
   p_empty "stopped: the call's budget stopped the flips before any" ~over:stopped.searches
     (flips stopped);
-  p "stopped: nothing was recorded, so the next call compares the arms afresh"
+  Cache_plant.unless_unkeyed_or_refused
+    ~identity:(stopped.keyed && after_stopped.keyed)
+    (Cache_plant.of_kind `Placement after_stopped.ios)
+    "stopped: nothing was recorded, so the next call compares the arms afresh"
     ((not after_stopped.replayed) && List.length (arms after_stopped) = 2);
   p_empty "pinned stopped: the call's budget stopped the flips before any"
     ~over:pinned_stopped.searches (flips pinned_stopped);

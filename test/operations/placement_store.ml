@@ -165,12 +165,6 @@ let refused_on = Cache_plant.refused_on
    it waives, what refused and why ([Cache_plant.refused_in]). *)
 let refused_in ops label = Cache_plant.refused_in (List.concat ops) label
 
-(* [label] over [b], evaluated where none of the operations [ops] was refused; a refusal waives it
-   as an environment skip, never as a pass. A refusal that is no transient -- a filename the
-   filesystem rejects, a commit that always fails -- would waive these on every run, which the
-   process-wide claim before run 8 keeps red. *)
-let unless_refused ops label b = Cache_plant.unless_refused (List.concat ops) label b
-
 (* The gate and the hatch of a claim resting on a recording: where it is absent ([recorded] false),
    [why] says which -- a reason the run could not record here closes the gate, skipping on it, and
    unclean evidence opens it with the contention hatch taken, a bypass. Every claim that is
@@ -190,6 +184,13 @@ let given_recording ~recorded ~why ops label b =
   else
     let when_, on, unless = recording_gate ~recorded why in
     gated ~aggregation:`Environment ~when_ ~on ~unless label b
+
+(* [given_consuming_recording ~consuming_keyed ~recorded ~why ops label b]: like {!given_recording},
+   and also skips on {!Cache_plant.unkeyed_on} when the consuming call itself had no concrete timing
+   identity (so it could not consult the cache regardless of what the recording call stored). *)
+let given_consuming_recording ~consuming_keyed ~recorded ~why ops label b =
+  if not consuming_keyed then Cache_plant.unless_unkeyed ~identity:false label b
+  else given_recording ~recorded ~why ops label b
 
 (* A recording run's own record claim: [b] (it recorded) where its context is keyed, none of its
    placement stores [ops] was refused, and its evidence was [clean]; skipped otherwise, on the
@@ -486,7 +487,11 @@ let () =
       ~failed:(on_record (fun c -> c.failed))
       ~clean:recorder_clean (ops placement_stores record)
   in
-  let given_entry = given_recording ~recorded:(Option.is_some entry) ~why:unrecorded in
+  let replay_keyed = on_replay (fun c -> c.persisted.identity) in
+  let given_entry =
+    given_consuming_recording ~consuming_keyed:replay_keyed ~recorded:(Option.is_some entry)
+      ~why:unrecorded
+  in
   p "the replaying process runs to completion and reports what it observed" (Option.is_some replay);
   p "the replaying process numbers the graph's tensor nodes differently"
     (on_record (fun r -> on_replay (fun c -> c.uid <> r.uid)));
@@ -495,8 +500,7 @@ let () =
   p_close "the replaying process's routine computes the right values"
     (Option.value_map replay ~default:[||] ~f:(fun c -> c.values))
     reference ~tol:approx_tol;
-  unless_refused
-    [ ops placement_lookups replay ]
+  Cache_plant.unless_unkeyed_or_refused ~identity:replay_keyed (ops placement_lookups replay)
     "across processes, the replay is exact when the recording process recorded a decision: one \
      search, no flips"
     (on_replay (fun c -> if Option.is_some entry then c.arms = 1 && c.flips = 0 else c.arms = 2));
@@ -514,7 +518,7 @@ let () =
   (* An entry is recorded only over clean evidence, so the gate's second half is the record's own
      precondition, kept explicit: the schedule entry this replays is the recorder's clean
      search's. *)
-  given_recording
+  given_consuming_recording ~consuming_keyed:replay_keyed
     ~recorded:(Option.is_some entry && recorder_clean)
     ~why:unrecorded
     [ ops schedule_stores record; ops lookups replay ]
@@ -539,13 +543,18 @@ let () =
     (if Option.is_some held_before_control then "an entry" else "no entry");
   let control = spawn_child Control in
   let on_control f = Option.value_map control ~default:false ~f in
+  let control_keyed = on_control (fun c -> c.persisted.identity) in
   p "the control process runs to completion and reports what it observed" (Option.is_some control);
   p "the control process, whose lineage inherits a decision, poses a different problem digest"
     (on_record (fun r -> on_control (fun c -> not (String.equal c.digest r.digest))));
   p_close "the control process's routine computes the right values"
     (Option.value_map control ~default:[||] ~f:(fun c -> c.values))
     reference ~tol:approx_tol;
-  let given_held = given_recording ~recorded:(Option.is_some held_before_control) ~why:unrecorded in
+  let given_held =
+    given_consuming_recording ~consuming_keyed:control_keyed
+      ~recorded:(Option.is_some held_before_control)
+      ~why:unrecorded
+  in
   given_held [] "the control process replays nothing recorded: both arms report"
     (on_control (fun c -> c.arms = 2));
   given_held [] "the control process leaves the entry recorded for the other problem untouched"
@@ -697,43 +706,46 @@ let () =
   (* --- Run 2: warm. --- *)
   let arms2, flips2, shipped2, materialized2, got2, persisted2 = run () in
   p_close "the warm run's routine computes the right values" got2 expected ~tol:approx_tol;
-  (* A refused lookup makes the warm run a cold one; the claims resting on the replay are skipped
-     then, as on a refused store, and where run 1 recorded nothing. The first claim reads both ways:
-     without an entry the warm run must search both arms. *)
-  unless_refused
-    [ placement_lookups persisted2 ]
+  let given_warm1 =
+    given_consuming_recording ~consuming_keyed:persisted2.identity ~recorded:stored1
+      ~why:unrecorded1
+  in
+  (* A refused lookup or an unkeyed warm run makes the warm run a cold one; the claims resting on
+     the replay are skipped then, as on a refused store, and where run 1 recorded nothing. The first
+     claim reads both ways: without an entry a keyed warm run must search both arms. *)
+  Cache_plant.unless_unkeyed_or_refused ~identity:persisted2.identity (placement_lookups persisted2)
     "the warm run replays the decision exactly when the cold run recorded one: one search, no flips"
     (if stored1 then List.length arms2 = 1 && List.length flips2 = 0 else List.length arms2 = 2);
-  given_stored1
+  given_warm1
     [ placement_lookups persisted2 ]
     "a replay ships the recorded label"
     (String.equal (arm shipped2) (arm shipped1));
-  unless_refused
-    [ placement_lookups persisted2 ]
+  Cache_plant.unless_unkeyed_or_refused ~identity:persisted2.identity (placement_lookups persisted2)
     "the warm run's ship says it replayed the placement exactly when it ran the one search"
     (Bool.equal shipped2.s.Train.ship_replayed stored1
     && Bool.equal shipped2.s.Train.ship_replayed (List.length arms2 = 1));
   p "the warm run's ship names the routine it returned" shipped2.routine_agrees;
-  given_stored1
+  given_warm1
     [ placement_lookups persisted2 ]
     "a replay's ship carries its one search's report"
     (match (arms2, shipped2.s.Train.ship_report) with
     | [ r ], Some sr -> phys_equal r sr
     | _ -> false);
-  given_stored1
+  given_warm1
     [ placement_lookups persisted2 ]
     "a replay ships the recorded placement of the intermediate"
     (Bool.equal materialized2 materialized1);
   (* The recorded decision reproduces the lowering the cold run tuned: the one search is a
      schedule-cache replay of the winner the cold run's shipped search crowned, which a clean run 1
      -- the only kind that records -- stored. *)
-  given_recording ~recorded:(stored1 && clean1) ~why:unrecorded1
+  given_consuming_recording ~consuming_keyed:persisted2.identity ~recorded:(stored1 && clean1)
+    ~why:unrecorded1
     [ schedule_stores persisted1; lookups persisted2 ]
     "a replay's one search is a schedule-cache replay"
     (match arms2 with [ r ] -> replayed r | _ -> false);
   (* The same fact without the cache in between (gh-ocannl-1022): the replayed search tuned the very
      lowering whose digest the entry records. *)
-  given_stored1
+  given_warm1
     [ placement_lookups persisted2 ]
     "a replay's one search tunes the lowering the recorded decision was measured on"
     (match (entry1, arms2) with
@@ -847,10 +859,15 @@ let () =
         && r.Autotune.timings_unreadable > 0
     | _ -> false
   in
+  let run2c_keyed =
+    match run2c with None -> true | Some (_, _, _, _, _, persisted2c) -> persisted2c.identity
+  in
   let given_run2c label b =
     if run2c_unreadable then
       skipped ~aggregation:`Environment ~backend:"unreadable timing clock" label
-    else given_stored1 run2c_ops label b
+    else
+      given_consuming_recording ~consuming_keyed:run2c_keyed ~recorded:stored1 ~why:unrecorded1
+        run2c_ops label b
   in
   let run2c_values_label = "after a failed replay compile, the routine computes the right values" in
   given_run2c run2c_values_label
@@ -918,12 +935,15 @@ let () =
   p "a bypassed store compares both arms, in position, whatever the store holds"
     (List.length arms3b = 2);
   (* Skipped where run 1 could not cache (gh-ocannl-1043: its own context's identity) or never had
-     clean evidence, and on a refused store or lookup in between. *)
+     clean evidence, where run 3b itself had no timing identity, and on a refused store or lookup in
+     between. *)
   let label =
     "a bypassed store's arms replay the schedule cache, whenever the cold run cached them"
   in
   (if refused_in [ schedule_stores persisted1; lookups persisted3b ] label then
      skipped ~aggregation:`Environment ~backend:refused_on label
+   else if not persisted3b.identity then
+     skipped ~aggregation:`Environment ~backend:Cache_plant.unkeyed_on label
    else
      let when_, on, unless = recording_gate ~recorded:(persisted1.identity && clean1) unrecorded1 in
      gated_all ~aggregation:`Environment ~when_ ~on ~unless label arms3b ~f:replayed);
@@ -961,9 +981,10 @@ let () =
       p_close
         (Printf.sprintf "after an entry that %s, the routine computes the right values" how)
         got expected ~tol:approx_tol;
-      (* Skipped also on a refused read of it: the run then never saw the stale entry, and tunes
-         both arms cold. *)
-      given_recording ~recorded:(Option.is_some recorded) ~why:unrecorded1
+      (* Skipped also on an unkeyed run or a refused read of the stale entry: the run then never saw
+         the stale entry, and tunes both arms cold. *)
+      given_consuming_recording ~consuming_keyed:persisted.identity
+        ~recorded:(Option.is_some recorded) ~why:unrecorded1
         [ corrupting; placement_lookups persisted ]
         (Printf.sprintf "an entry that %s is ignored and the placements re-tuned" how)
         (List.length arms = 2);
@@ -971,7 +992,7 @@ let () =
          the stale entry would have to be planted again, and the warm directory would replay a
          cached abandonment. *)
       let clean = clean_evidence (arms @ flips) in
-      given_recording
+      given_consuming_recording ~consuming_keyed:persisted.identity
         ~recorded:(clean && Option.is_some recorded)
         ~why:
           (if Option.is_none recorded then unrecorded1
@@ -1055,12 +1076,11 @@ let () =
     "with a timing context, the cold run records a decision of its own, whenever its evidence was \
      clean"
     (Option.is_some entry6);
-  let given_entry6 =
-    given_recording ~recorded:(Option.is_some entry6)
-      ~why:
-        (unrecorded_on ~identity:persisted6.identity ~failed:failed6 ~clean:clean6
-           (placement_stores persisted6))
+  let unrecorded6 =
+    unrecorded_on ~identity:persisted6.identity ~failed:failed6 ~clean:clean6
+      (placement_stores persisted6)
   in
+  let given_entry6 = given_recording ~recorded:(Option.is_some entry6) ~why:unrecorded6 in
   given_entry6 []
     "with a timing context, the recorded outcome digest is the shipped search's own source digest"
     (shipped6.report_delivered
@@ -1096,7 +1116,8 @@ let () =
     (String.concat ~sep:"; " (List.map arms6w ~f:source_digest))
     (Option.value_map entry6 ~default:"-" ~f:(fun e -> e.SC.outcome_digest));
   (* "No flips" is an absence: an empty flip-report list is the passing case, as in run 2. *)
-  given_entry6
+  given_consuming_recording ~consuming_keyed:persisted6w.identity ~recorded:(Option.is_some entry6)
+    ~why:unrecorded6
     [ placement_lookups persisted6w ]
     "with a timing context, the warm run replays the recorded decision: one search, no flips, the \
      recorded label, tuning the recorded lowering"

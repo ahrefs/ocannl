@@ -21086,6 +21086,7 @@
   ocannl
   arrayjit.verdict
   test_utils
+  scripted_search
   arrayjit.context
   arrayjit.autotune)
  (preprocess

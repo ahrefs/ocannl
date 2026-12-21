@@ -4,8 +4,11 @@
    (without a caller identity) still read their own identity once per search (gh-ocannl-1026).
 
    Each leg injects a transient flip through {!Autotune.on_timing_identity} between what used to be
-   the independent reads (placement store, Arm A, Arm B, flips, and placement-store replay) and
-   asserts that every phase agrees on the single read and its cache I/O. *)
+   the independent reads (placement store, Arm A, Arm B, flips, and placement-store replay), plus a
+   keyed-to-unkeyed transition across consecutive calls, and asserts that every phase agrees on the
+   single read and its cache I/O. Schedule and placement stores are judged on separate
+   {!Cache_plant.store_ledger}s so a persistent refusal of placement commits cannot hide behind
+   successful schedule stores. *)
 
 open Base
 open Ocannl
@@ -16,11 +19,6 @@ module SC = Ir.Schedule_cache
 module Cache_plant = Test_utils.Cache_plant
 
 let cache_dir = "autotune_cache_tune_placements_single_read"
-
-let clear_cache_dir dir =
-  if Stdlib.Sys.file_exists dir && Stdlib.Sys.is_directory dir then
-    Array.iter (Stdlib.Sys.readdir dir) ~f:(fun f ->
-        Stdlib.Sys.remove (Stdlib.Filename.concat dir f))
 
 let concrete_id : BI.timing_identity option =
   Some
@@ -43,17 +41,11 @@ let make_flipping ~first ~rest =
   in
   (calls, hook)
 
-let with_deterministic_timings ~measure f =
-  Autotune.Seam.with_value Autotune.on_candidate_measured (fun ~label:_ ~digest:_ _ -> measure ())
-  @@ fun () -> Autotune.with_uncontended_test_windows f
-
 let has_store_for key (ios : SC.cache_io list) =
   List.exists ios ~f:(fun io ->
       match io.op with
       | SC.Store -> Option.equal String.equal (Some io.key) key
       | SC.Lookup -> false)
-
-let is_placement_io (io : SC.cache_io) = String.is_prefix io.key ~prefix:"placements-"
 
 let () =
   let a =
@@ -106,10 +98,10 @@ let () =
           let run_placements ?(placement_store = true) ?(inline_flips = 0) ~hook () =
             let reports = ref [] and flip_reports = ref [] and shipped = ref None in
             let n_arm = ref 0 in
-            let (), ios =
+            let ((), ios), _record =
               Autotune.Seam.with_value Autotune.on_timing_identity hook @@ fun () ->
-              with_deterministic_timings
-                ~measure:(fun () -> match !n_arm with 0 -> 4.0 | 1 -> 50.0 | _ -> 100.0)
+              Scripted_search.scripted
+                ~measure:(fun _ -> match !n_arm with 0 -> 4.0 | 1 -> 50.0 | _ -> 100.0)
                 (fun () ->
                   SC.recording_cache_io (fun () ->
                       let out_ctx, _routine =
@@ -127,11 +119,12 @@ let () =
             (List.rev !reports, List.rev !flip_reports, Option.value_exn !shipped, ios)
           in
 
-          let ledger = Cache_plant.store_ledger () in
+          let schedule_ledger = Cache_plant.store_ledger () in
+          let placement_ledger = Cache_plant.store_ledger () in
 
           (* --- Leg 1: Some -> None (transient error after first read) on cold placement tune
              --- *)
-          clear_cache_dir cache_dir;
+          Scripted_search.clear_cache_dir cache_dir;
           let calls1, hook1 = make_flipping ~first:concrete_id ~rest:None in
           let reports1, _, shipped1, ios1 = run_placements ~hook:hook1 () in
           let (pl1, a1, b1), lookup1_ios =
@@ -142,7 +135,9 @@ let () =
           in
           let p1 = { Cache_plant.keyed = true; ios = ios1 } in
           let p1_lookup = { Cache_plant.keyed = true; ios = lookup1_ios } in
-          Cache_plant.charge ledger ~dir:cache_dir ~bound:3 p1;
+          Cache_plant.charge schedule_ledger ~dir:cache_dir ~bound:2 (Cache_plant.only `Schedule p1);
+          Cache_plant.charge placement_ledger ~dir:cache_dir ~bound:1
+            (Cache_plant.only `Placement p1);
           p "cold (Some -> None): timing_identity read exactly once across placement and both arms"
             (!calls1 = 1);
           p_all ~min:2 "cold (Some -> None): both arms report the first read's concrete identity"
@@ -172,8 +167,27 @@ let () =
                 && match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false)
             | _ -> false);
 
+          (* --- Leg 2b: Cross-call keyed-to-unkeyed transition against Leg 1's directory --- *)
+          let calls2b, hook2b = make_flipping ~first:None ~rest:concrete_id in
+          let reports2b, _, shipped2b, ios2b = run_placements ~hook:hook2b () in
+          let pl2b, verify2b_ios =
+            SC.recording_cache_io (fun () -> SC.lookup_placements ~dir:cache_dir ~key:pl_key)
+          in
+          let p2b_verify = { Cache_plant.keyed = true; ios = verify2b_ios } in
+          p "cross-call (Some -> None): unkeyed consuming call reads timing_identity once"
+            (!calls2b = 1);
+          p "cross-call (Some -> None): unkeyed consuming call searches both arms cold, un-replayed"
+            ((not shipped2b.Train.ship_replayed) && List.length reports2b = 2);
+          p_all ~min:2 "cross-call (Some -> None): both arms report None" reports2b ~f:(fun r ->
+              Option.is_none r.Autotune.timing_identity);
+          p_empty ~over:reports2b "cross-call (Some -> None): unkeyed consuming call does no I/O"
+            ios2b;
+          Cache_plant.rests_on ~kind:`Placement [ p1; p2b_verify ]
+            "cross-call (Some -> None): prior recorded placement entry stays untouched"
+            (Option.is_some pl2b);
+
           (* --- Leg 3: None -> Some (transient error on first read, recovered before arms) --- *)
-          clear_cache_dir cache_dir;
+          Scripted_search.clear_cache_dir cache_dir;
           let calls3, hook3 = make_flipping ~first:None ~rest:concrete_id in
           let reports3, _, _, ios3 = run_placements ~hook:hook3 () in
           let pl3 = SC.lookup_placements ~dir:cache_dir ~key:pl_key in
@@ -190,7 +204,7 @@ let () =
 
           (* --- Leg 4: placement_store=false (Some -> None): arm A reads once, arm B reuses it
              --- *)
-          clear_cache_dir cache_dir;
+          Scripted_search.clear_cache_dir cache_dir;
           let calls4, hook4 = make_flipping ~first:concrete_id ~rest:None in
           let reports4, _, _, ios4 = run_placements ~placement_store:false ~hook:hook4 () in
           let (a4, b4), lookup4_ios =
@@ -199,37 +213,48 @@ let () =
           in
           let p4 = { Cache_plant.keyed = true; ios = ios4 } in
           let p4_lookup = { Cache_plant.keyed = true; ios = lookup4_ios } in
-          Cache_plant.charge ledger ~dir:cache_dir ~bound:2 p4;
+          Cache_plant.charge schedule_ledger ~dir:cache_dir ~bound:2 (Cache_plant.only `Schedule p4);
           p "bypass (Some -> None): timing_identity read exactly once across both arms" (!calls4 = 1);
           p_all ~min:2 "bypass (Some -> None): both arms report the first read's concrete identity"
             reports4 ~f:(fun r -> equal_tid r.Autotune.timing_identity concrete_id);
           p_empty ~over:reports4 "bypass (Some -> None): placement store performed no I/O"
-            (List.filter ios4 ~f:is_placement_io);
-          Cache_plant.rests_on [ p4; p4_lookup ]
+            (Cache_plant.of_kind `Placement ios4);
+          Cache_plant.rests_on ~kind:`Schedule [ p4; p4_lookup ]
             "bypass (Some -> None): both arms stored under the single read's key"
             (has_store_for arm_a_key ios4 && has_store_for arm_b_key ios4 && Option.is_some a4
            && Option.is_some b4);
 
           (* --- Leg 5: inline_flips=1 (Some -> None): placement, arms and flip share one read
              --- *)
-          clear_cache_dir cache_dir;
+          Scripted_search.clear_cache_dir cache_dir;
           let calls5, hook5 = make_flipping ~first:concrete_id ~rest:None in
-          let reports5, flips5, _, _ = run_placements ~inline_flips:1 ~hook:hook5 () in
+          let reports5, flips5, _, ios5 = run_placements ~inline_flips:1 ~hook:hook5 () in
+          let pl5, lookup5_ios =
+            SC.recording_cache_io (fun () -> SC.lookup_placements ~dir:cache_dir ~key:pl_key)
+          in
+          let p5 = { Cache_plant.keyed = true; ios = ios5 } in
+          let p5_lookup = { Cache_plant.keyed = true; ios = lookup5_ios } in
+          Cache_plant.charge schedule_ledger ~dir:cache_dir ~bound:2 (Cache_plant.only `Schedule p5);
+          Cache_plant.charge placement_ledger ~dir:cache_dir ~bound:1
+            (Cache_plant.only `Placement p5);
           p "flips (Some -> None): timing_identity read once across placement, arms and flips"
             (!calls5 = 1);
           p_all ~min:3 "flips (Some -> None): arms and flip all report the single concrete identity"
             (reports5 @ flips5) ~f:(fun r -> equal_tid r.Autotune.timing_identity concrete_id);
+          Cache_plant.rests_on ~kind:`Placement [ p5; p5_lookup ]
+            "flips (Some -> None): placement store committed under the single read's key"
+            (has_store_for pl_key ios5 && Option.is_some pl5);
 
           (* --- Leg 6: direct Autotune.tune reads its own identity once per search (gh-ocannl-1026)
              --- *)
-          clear_cache_dir cache_dir;
+          Scripted_search.clear_cache_dir cache_dir;
           let calls6, hook6 = make_flipping ~first:concrete_id ~rest:None in
           let run_direct () =
             let report = ref None in
-            let (), ios =
+            let ((), ios), _record =
               Autotune.Seam.with_value Autotune.on_timing_identity hook6 @@ fun () ->
-              with_deterministic_timings
-                ~measure:(fun () -> 1.0)
+              Scripted_search.scripted
+                ~measure:(fun _ -> 1.0)
                 (fun () ->
                   SC.recording_cache_io (fun () ->
                       let out_ctx, _routine =
@@ -246,10 +271,11 @@ let () =
           let r6b, ios6b = run_direct () in
           let calls6_after_second = !calls6 in
           let p6a = { Cache_plant.keyed = true; ios = ios6a } in
-          Cache_plant.charge ledger ~dir:cache_dir ~bound:1 p6a;
+          Cache_plant.charge schedule_ledger ~dir:cache_dir ~bound:1
+            (Cache_plant.only `Schedule p6a);
           p "direct Autotune.tune: first search reads once and surfaces the concrete identity"
             (calls6_after_first = 1 && equal_tid r6a.Autotune.timing_identity concrete_id);
-          Cache_plant.rests_on [ p6a ]
+          Cache_plant.rests_on ~kind:`Schedule [ p6a ]
             "direct Autotune.tune: first search stored under its concrete identity"
             (has_store_for arm_a_key ios6a);
           p "direct Autotune.tune: second search reads its own identity once and sees None"
@@ -257,5 +283,7 @@ let () =
           p_empty ~over:[ r6b ] "direct Autotune.tune: unkeyed second search attempts no cache I/O"
             ios6b;
 
-          Cache_plant.judge_stores ledger ~dir:cache_dir
-            "tune_placements_single_read: not every keyed store was refused"))
+          Cache_plant.judge_stores schedule_ledger ~dir:cache_dir
+            "tune_placements_single_read: not every keyed schedule store was refused";
+          Cache_plant.judge_stores placement_ledger ~dir:cache_dir
+            "tune_placements_single_read: not every keyed placement store was refused"))

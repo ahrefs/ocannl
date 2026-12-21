@@ -629,7 +629,9 @@ val tune_placements :
     before doing anything. It reads {!Context.timing_identity} at most once (through
     {!Autotune.read_timing_identity}, gh-ocannl-2953) and threads that single value to its placement
     store and every arm, flip and replay search, surfacing it on each delivered
-    {!Autotune.report.timing_identity}.
+    {!Autotune.report.timing_identity} whose search reached cache identity resolution (reports
+    emitted before the base lowering completes, such as a pre-search baseline failure, or on a
+    search-less call with no cache directory, carry [None]).
 
     [call_budget] (config [tune_call_budget_seconds], gh-ocannl-1440; zero or less means none) is a
     wall-clock budget for the whole call, on one clock from its start, the placement-store replay
