@@ -161,6 +161,15 @@ Stage1 padded/valid pair 2*o1 = o2<+0 refuses: true
 Row_ineq join_dim refuses [4<+0] against matching [3]: true
 Row_ineq join_dim refuses [4<+0] against differing [5]: true
 Row_ineq join_dim refuses [4<+0] against [5<+3]: true
+Dim_constr At_least_dim 3 on concrete 4<+0 refuses: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, x then y): x=1_bcast_if_1, y=2_default: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, y then x): x=1_bcast_if_1, y=2_default: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w2 = w1, x then y): x=1_bcast_if_1, y=2_default: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w2 = w1, y then x): x=1_bcast_if_1, y=2_default: true
+equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
+equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o2 (o1 then o2): o1=7, o2=5: true
+equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true
+equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o2 (o2 then o1): o1=7, o2=5: true
 equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true
 equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o2 terminal first): o1=3_default, o2=1_default: true
 unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o1 terminal first): o1=2_default, o2=2_default: true

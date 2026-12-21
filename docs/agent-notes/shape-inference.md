@@ -639,10 +639,11 @@ files.
   `Dim_size` and deferred open-kernel capture equations); the valid-window kernel positivity
   prerequisite is now settled by one solver rule (`check_valid_window_kernel_size`, gh-ocannl-2950)
   used across forward evaluation (`s_dim_one`, `unify_dim`'s solved/pair/open-window arms,
-  `solve_row_ineq`'s `join_dim`), inverse solving (`kernel_size_of_span` before `window_kernel_bases`),
-  and the retained projection-time backstops (`to_proj`, `dim_to_proj`), with `window_pair_equation`
-  swapping equal strides and deferring unequal-stride `span < 1` pairs rather than fabricating a
-  non-positive helper kernel. A total's unit quotient (the arms that once bound a factor to
+  `solve_row_ineq`'s `join_dim`, `solved_extent_of_dim ~check_valid_window:true` for `At_least_dim`),
+  inverse solving (`kernel_size_of_span` before `window_kernel_bases`), and the retained
+  projection-time backstops (`to_proj`, `dim_to_proj`), with `window_pair_equation` returning
+  `` `Defer_dependent (o1, o2) `` whenever `span < 1` so `closing_dim_dependencies` preserves
+  closure and fixed-index minima without fabricating a non-positive helper kernel. A total's unit quotient (the arms that once bound a factor to
   `1_(bcast_if_1)`, and a single remaining factor at 1, also when substitution left it alone) is a
   `Dim_size` too, whose `fallback` is the broadcast top (`unit_quotient` in `tensor/row.ml`,
   gh-ocannl-2677): an ordinary equation that solves the axis first, such as a data flank's strict

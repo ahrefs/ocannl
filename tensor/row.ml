@@ -2526,19 +2526,27 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
   | Exact dims, Total_elems { numerator; divided_by; _ } ->
       conjoin_total_exact ~origin ~late ~numerator ~divided_by dims
 
-let rec solved_extent_of_dim = function
+let rec solved_extent_of_dim ?(check_valid_window = false) = function
   | Dim { d; _ } -> Some d
   | Sym s -> Some (sym_dim_extent_exn s)
   | Var _ -> None
   | Concat dims ->
       Option.map
-        (Option.all (List.map dims ~f:solved_extent_of_dim))
+        (Option.all (List.map dims ~f:(solved_extent_of_dim ~check_valid_window)))
         ~f:(List.sum (module Int) ~f:Fn.id)
   | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-      Option.map (solved_extent_of_dim over) ~f:(fun d -> stride * d)
-  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } ->
-      Option.map2 (solved_extent_of_dim over) (solved_extent_of_dim kernel)
-        ~f:(fun out_d kernel_size -> valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
+      Option.map (solved_extent_of_dim ~check_valid_window over) ~f:(fun d -> stride * d)
+  | Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; _ } as window ->
+      Option.map2 (solved_extent_of_dim ~check_valid_window over)
+        (solved_extent_of_dim ~check_valid_window kernel) ~f:(fun out_d kernel_size ->
+          if check_valid_window then
+            let span =
+              valid_window_span ~window ~stride ~dilation ~kernel ~kernel_size
+                ~output_extent:(fun () -> Some out_d)
+                ()
+            in
+            (stride * (out_d - 1)) + span
+          else valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
 
 let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
     (constr : dim_constraint) env : constraint_ list * dim_constraint =
@@ -2579,7 +2587,7 @@ let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : 
           d_min <= 0
         then ([], Unconstrained_dim)
         else
-          match solved_extent_of_dim dim with
+          match solved_extent_of_dim ~check_valid_window:true dim with
           | Some d ->
               if d < d_min then
                 raise
@@ -3451,7 +3459,8 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
                 (* Check if GLB has at most one dimension greater than 1 *)
                 let greater_than_one =
                   List.filter glb_dims ~f:(fun dim ->
-                      Option.exists (solved_extent_of_dim dim) ~f:(fun d -> d > 1))
+                      Option.exists (solved_extent_of_dim ~check_valid_window:true dim) ~f:(fun d ->
+                          d > 1))
                 in
                 if List.length greater_than_one <= 1 then
                   (* Closing the middle to its GLB does not discharge the total: an [Unretained]
@@ -3731,12 +3740,14 @@ let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
     let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
     if stride = 1 && span = 1 then `Equate (o1, o2)
     else if span < 1 then
-      (* Unequal dividing strides with [span1 < span2] would require a non-positive helper kernel
-         ([o2 = stride * (o1 - 1) + span]). Defer so no synthetic non-positive valid window enters
-         the solver (gh-ocannl-2950); rigid symbolic outputs still refuse immediately. *)
+      (* A pair whose reduced form [o2 = stride * (o1 - 1) + span] would have [span < 1] cannot be
+         encoded as a valid-window [Affine] without introducing a non-positive kernel
+         (gh-ocannl-2950). Retain the original pair and report the dependency [(o1, o2)] so
+         [closing_dim_dependencies] keeps [o2] waiting for [o1] during closure; rigid symbolic
+         outputs still refuse immediately. *)
       match (o1, o2) with
       | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
-      | _ -> `Defer
+      | _ -> `Defer_dependent (o1, o2)
     else
       `Equate
         ( o2,
@@ -3752,7 +3763,6 @@ let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
     `Refuse
       "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
        divisor"
-  else if s1 = s2 && span1 < span2 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
   else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
   else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
   else
@@ -4146,7 +4156,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
             else (
               settling.settled <- true;
               (held :: constrs, env')))
-    | `Defer -> ([ held ], env)
+    | `Defer | `Defer_dependent _ -> ([ held ], env)
     | `Refuse msg -> raise @@ mismatch msg
   in
   (* Several tags satisfy the equation. [default] suits every window, but a bound on the variable or
@@ -8267,6 +8277,21 @@ let concat_closing_dependent d1 d2 =
       | _ -> None)
   | _ -> None
 
+let window_pair_closing_dependent env d1 d2 =
+  match (pair_window d1, pair_window d2) with
+  | Some (s1, span1, o1), Some (s2, span2, o2) -> (
+      match window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 with
+      | `Defer_dependent (indep, dep) ->
+          let indep_vars = vars_of_dim indep and dep_vars = vars_of_dim dep in
+          let dep_only = Set.diff dep_vars indep_vars
+          and indep_only = Set.diff indep_vars dep_vars in
+          let has_min vs =
+            Set.exists vs ~f:(fun v -> Option.is_some (pending_minimum_size env v))
+          in
+          if has_min dep_only && not (has_min indep_only) then indep_only else dep_only
+      | `Equate _ | `Defer | `Refuse _ -> dim_var_set_empty)
+  | _ -> dim_var_set_empty
+
 let closing_dim_dependencies ineqs env =
   let waiting_on_window (waiting, kernels) extent window =
     match (extent, window) with
@@ -8288,6 +8313,7 @@ let closing_dim_dependencies ineqs env =
           | Some (v, _, _, _) -> Set.add waiting v
           | None -> waiting
         in
+        let waiting = Set.union waiting (window_pair_closing_dependent env d1 d2) in
         (waiting, kernels)
     | _ -> waiting)
 
@@ -8843,7 +8869,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             match (constr, d) with
             | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
             | At_least_dim _, (Concat _ | Affine _) ->
-                if Option.is_some (solved_extent_of_dim d) then (extras, env)
+                if Option.is_some (solved_extent_of_dim ~check_valid_window:true d) then
+                  (extras, env)
                 else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
             | _, Var v -> (
                 match find_dim env.dim_env v with

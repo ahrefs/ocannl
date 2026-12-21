@@ -1043,8 +1043,98 @@ let () =
       check_join_dim "Row_ineq join_dim refuses [4<+0] against [5<+3]"
         (valid_window ~kernel:(plain 3) (plain 5));
 
-      (* Valid window-pair closing regressions for equal-stride swap (2*o1 = 2*(o2-1)+6) and
-         unequal-stride deferral (4*(o1-1)+2 = 2*(o2-1)+4). *)
+      (* Whole-extent At_least_dim constraint on a concrete non-positive valid window refuses via
+         solved_extent_of_dim ~check_valid_window:true. *)
+      check_refused_msg "Dim_constr At_least_dim 3 on concrete 4<+0 refuses"
+        ~needles:[ "requires kernel size at least 1, got 0"; "output extent 4"; "input extent 3" ]
+        (fun () ->
+          ignore
+            (run_stage1
+               [
+                 Row.Dim_constr
+                   {
+                     d = valid_window ~kernel:(plain 0) (plain 4);
+                     constr = Row.At_least_dim { d_min = 3; sites = [] };
+                     origin;
+                   };
+               ]
+              : _ * _));
+
+      (* Valid window-pair closing regressions for span < 1 pairs (2*o1 = 2*(o2-1)+6 and 4*(o1-1)+2
+         = 2*(o2-1)+4, including nested-output Shape_row closure and At_least_dim minima). *)
+      let shape_row_of_dims ds =
+        Row.Shape_row
+          ( { Row.beg_dims = []; dims = ds; bcast = Row.Broadcastable; prov = Row.empty_provenance },
+            origin )
+      in
+      (* Nested-output unequal-stride pair: 4*(2*x-1)+2 = 2*(y-1)+4 with Shape_row closing x and y
+         solves x=1_(bcast_if_1), y=2_default in both equation and row orders. *)
+      List.iter
+        [ ("w1 = w2", false); ("w2 = w1", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          List.iter
+            [ ("x then y", true); ("y then x", false) ]
+            ~f:(fun (row_ord, x_first) ->
+              let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+              let w1 = valid_window ~stride:4 ~kernel:(plain 2) (stride_dim 2 (Row.Var x))
+              and w2 = valid_window ~stride:2 ~kernel:(plain 4) (Row.Var y) in
+              let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+              let sr =
+                shape_row_of_dims
+                  (if x_first then [ Row.Var x; Row.Var y ] else [ Row.Var y; Row.Var x ])
+              in
+              let pending, env = run_stages [ pair_c; sr ] in
+              p
+                (Printf.sprintf
+                   "nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (%s, %s): x=1_bcast_if_1, \
+                    y=2_default"
+                   eq_ord row_ord)
+                (no_pending pending && has_dim env x "1_bcast_if_1" && has_dim env y "2_default")));
+      (* Fixed-index minimum preserved across equal-stride span < 1 pair 2*o1 = 2*(o2-1)+6:
+         At_least_dim 5 on o1 closes to (5, 3), and At_least_dim 5 on o2 closes to (7, 5). *)
+      List.iter
+        [ ("o1 then o2", true); ("o2 then o1", false) ]
+        ~f:(fun (row_ord, o1_first) ->
+          let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+          let sr =
+            shape_row_of_dims
+              (if o1_first then [ Row.Var o1; Row.Var o2 ] else [ Row.Var o2; Row.Var o1 ])
+          in
+          let pending, env =
+            run_stages
+              [
+                eq (stride_dim 2 (Row.Var o1))
+                  (valid_window ~stride:2 ~kernel:(plain 6) (Row.Var o2));
+                Row.Dim_constr
+                  { d = Row.Var o1; constr = Row.At_least_dim { d_min = 5; sites = [] }; origin };
+                sr;
+              ]
+          in
+          p
+            (Printf.sprintf
+               "equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (%s): o1=5, o2=3"
+               row_ord)
+            (no_pending pending && has_dim env o1 "5_default" && has_dim env o2 "3_default");
+          let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
+          let sr =
+            shape_row_of_dims
+              (if o1_first then [ Row.Var o1; Row.Var o2 ] else [ Row.Var o2; Row.Var o1 ])
+          in
+          let pending, env =
+            run_stages
+              [
+                eq (stride_dim 2 (Row.Var o1))
+                  (valid_window ~stride:2 ~kernel:(plain 6) (Row.Var o2));
+                Row.Dim_constr
+                  { d = Row.Var o2; constr = Row.At_least_dim { d_min = 5; sites = [] }; origin };
+                sr;
+              ]
+          in
+          p
+            (Printf.sprintf
+               "equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o2 (%s): o1=7, o2=5"
+               row_ord)
+            (no_pending pending && has_dim env o1 "7_default" && has_dim env o2 "5_default"));
       let check_pair_closing label ~w1 ~w2 ~glb_target ~expected_o1 ~expected_o2 =
         List.iter
           [ ("o1 terminal first", true); ("o2 terminal first", false) ]
