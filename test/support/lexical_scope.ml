@@ -61,6 +61,18 @@ let pattern_vars patterns =
 (** Every value name a pattern binds (variables and [as] aliases), deduplicated and sorted. *)
 let pattern_names pattern = pattern_vars [ pattern ] |> List.dedup_and_sort ~compare:String.compare
 
+(** Every value name bound directly to the whole matched value (through variables, type constraints,
+    and [as]-alias chains, never destructuring sub-patterns), deduplicated and sorted. *)
+let pattern_whole_names pattern =
+  let rec go acc pattern =
+    match pattern.ppat_desc with
+    | Ppat_var { txt; _ } -> txt :: acc
+    | Ppat_constraint (inner, _) -> go acc inner
+    | Ppat_alias (inner, { txt; _ }) -> go (txt :: acc) inner
+    | _ -> acc
+  in
+  go [] pattern |> List.dedup_and_sort ~compare:String.compare
+
 let pattern_unpacks patterns =
   let found = ref [] in
   let collector =

@@ -205,6 +205,10 @@ let resident src m =
   let all pattern = String.substr_index_all src ~may_overlap:false ~pattern in
   List.length (all m.load) = 1 && stores src m
 
+let resident_alias src m =
+  let (all as _all) = fun pattern -> String.substr_index_all src ~may_overlap:false ~pattern in
+  List.length (all m.load) = 1 && stores src m
+
 let contains src fragment = String.is_substring src ~substring:fragment
 let absent src m = not (String.is_substring (String.lowercase src) ~substring:m.missing)
 let lines src = String.split_lines src
@@ -239,6 +243,7 @@ let helper_frontier_expected =
     {|Kit.has_barrier ["__syncthreads()"] source 0|};
     {|Kit.stores ["simdgroup_store("] +partial(computed) source 0|};
     {|Kit.resident ["simdgroup_load(" "simdgroup_store(" "wmma::load_matrix_sync("] +partial(computed) source 0|};
+    {|Kit.resident_alias ["simdgroup_load(" "simdgroup_store(" "wmma::load_matrix_sync("] +partial(computed) source 0|};
     {|Kit.contains [] text 1 source 0|};
     {|Kit.absent [] +partial(forwarded) source 0|};
     {|Kit.names_metal ["metal"] source 0|};
@@ -713,6 +718,17 @@ let () =
   write ~buf policy llc;
   p "free" (String.is_substring (Buffer.contents buf) ~substring:"s0")|ocaml},
       {|"s0" +rendered|} );
+    ( "an emitter alias with a variable and an as-alias is still an emitter",
+      {ocaml|module CR = Ir.Low_level.Canonical_render
+let (write as _write) = CR.emit
+let () =
+  write ~buf policy llc;
+  p "free" (String.is_substring (Buffer.contents buf) ~substring:"s0")|ocaml},
+      {|"s0" +rendered|} );
+    ( "a local predicate with a variable and an as-alias still pins caller fragments",
+      {ocaml|let (has as _has) = fun src marker -> String.is_substring src ~substring:marker
+let () = p "m" (has (Generated.read "r") "needle")|ocaml},
+      {|"needle"|} );
     ( "a test binding its own build_file is not reading the artifact directory",
       {ocaml|let build_file path ~extra_pad entries = write path entries ~extra_pad
 let () =

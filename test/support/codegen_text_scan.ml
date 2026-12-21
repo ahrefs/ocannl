@@ -1019,6 +1019,7 @@ let peel_params expr =
 type binding = {
   binding_id : int * int;
   names : string list;
+  whole_names : string list;
   params : (Asttypes.arg_label * string * expression option) list;
   body : expression;
 }
@@ -1037,6 +1038,7 @@ let bindings_of ?(include_compiler_plan = false) collect =
             {
               binding_id = span vb.pvb_expr.pexp_loc;
               names = pattern_names vb.pvb_pat;
+              whole_names = Lexical_scope.pattern_whole_names vb.pvb_pat;
               params;
               body;
             }
@@ -1050,14 +1052,13 @@ let bindings_of ?(include_compiler_plan = false) collect =
 let bindings_in_structure structure = bindings_of (fun it -> it#structure structure)
 let bindings_in_expression expr = bindings_of (fun it -> it#expression expr)
 
-(** Single-name bindings for emitter aliases, including compiler-plan classifiers: the annotation
+(** Whole-value bindings for emitter aliases, including compiler-plan classifiers: the annotation
     suppresses their pins, but an emitter alias they export can still be used outside the
     classifier. *)
 let emitter_bindings structure =
   bindings_of ~include_compiler_plan:true (fun it -> it#structure structure)
-  |> List.filter_map ~f:(function
-    | { names = [ name ]; params; body; _ } -> Some (name, params, body)
-    | _ -> None)
+  |> List.concat_map ~f:(fun { whole_names; params; body; _ } ->
+      List.map whole_names ~f:(fun name -> (name, params, body)))
 
 (** Local names that reach an emitter, to a fixed point, with where a call to each of them leaves
     its generated text.
@@ -1883,9 +1884,9 @@ let predicates scope ~emitters ~aliases ~seeds ~outer ~function_parameters bindi
   let consumed = ref [] in
   let uncertain_source = ref [] in
   let predicates =
-    List.concat_map bindings ~f:(fun { binding_id; names; params; body } ->
-        match (names, params) with
-        | [ _name ], _ :: _ ->
+    List.concat_map bindings ~f:(fun { binding_id; whole_names; params; body; _ } ->
+        match (whole_names, params) with
+        | _ :: _, _ :: _ ->
             let destinations = param_destinations params in
             let destination_of p = List.Assoc.find destinations p ~equal:String.equal in
             let params = List.map params ~f:(fun (_label, name, _default) -> name) in
@@ -2268,12 +2269,14 @@ let helper_predicates ~emitters ~support_aliases ~module_name ~path ~contents =
                         Hashtbl.set derived ~key:n ~data:origins;
                         changed := true))))
     done;
-    (* The nested functions, by name, with how their parameters are addressed. *)
+    (* The nested functions, by whole-value name, with how their parameters are addressed. *)
     let nested =
-      List.filter_map inner ~f:(fun b ->
-          match (b.names, b.params) with
-          | [ n ], _ :: _ -> Some (n, param_destinations b.params)
-          | _ -> None)
+      List.concat_map inner ~f:(fun b ->
+          match (b.whole_names, b.params) with
+          | _ :: _, _ :: _ ->
+              let destinations = param_destinations b.params in
+              List.map b.whole_names ~f:(fun n -> (n, destinations))
+          | _ -> [])
     in
     let applications_of fname =
       let found = ref [] in

@@ -337,4 +337,14 @@ let g = ()|ocaml}
     ~implemented:true ~honest:true;
   case "a standard ignore alias with an extra as-binding remains a discard"
     {ocaml|let f ?(feature = true) () = let (ignore as _discard) = Stdlib.ignore in ignore feature|ocaml}
-    ~implemented:false ~honest:false
+    ~implemented:false ~honest:false;
+  case "a returned closure with an as-aliased shadowed Base.ignore keeps it effectful"
+    {ocaml|module Base = struct
+  let ignore x = enable x
+end
+open Base
+let make () =
+  ignore true;
+  let (_ as ignore) = Base.ignore in
+  fun ?(_feature = true) () -> ignore _feature|ocaml}
+    ~implemented:true ~honest:false
