@@ -250,6 +250,33 @@ let run_op_schemed_params () =
     Context.get_value ctx r3.Tensor.value [| 0 |],
     Context.get_value ctx r4.Tensor.value [| 0 |] )
 
+(* 6. %op in_source_order component temporaries avoid result-label parameters (both ~label and
+   tensor label sources) in block tensors, concat, and concat with captures. *)
+let%op block_label_param ~label:__op_component1 x = [ relu x; x ]
+let%op concat_param_label __op_component1 x = (relu x, x) ++^ "i; j => i^j"
+
+let%op concat_capture_param_label __op_component1 x =
+  ignore i;
+  (relu x, x) ++^ "i; j => i^j" [ "i" ]
+
+let run_op_component_result_label () =
+  Tensor.unsafe_reinitialize ();
+  let p_lbl = TDSL.ndarray ~label:[ "param_c1" ] [| 1.0; 2.0 |] ~output_dims:[ 2 ] () in
+  let x = TDSL.ndarray ~label:[ "arg_x" ] [| 3.0; 4.0 |] ~output_dims:[ 2 ] () in
+  let r_block = block_label_param ~label:[ "param_lbl" ] x in
+  let r_concat = concat_param_label p_lbl x in
+  let r_capture = concat_capture_param_label p_lbl x in
+  let lbl_list (t : Tensor.t) =
+    match Ir.Tnode.Label.sexp_of_t t.value.label with
+    | Sexp.List xs ->
+        List.map xs ~f:(function Sexp.Atom s -> s | _ -> failwith "unexpected label sexp")
+    | _ -> failwith "unexpected label sexp"
+  in
+  let has s t = List.mem (lbl_list t) s ~equal:String.equal in
+  ( has "param_lbl" r_block,
+    has "param_c1" r_concat && not (has "relu" r_concat),
+    has "param_c1" r_capture && not (has "relu" r_capture) )
+
 let () =
   let v_once, n_once = run_cd_projections_eval_once () in
   p "%cd non-ident ~projections evaluates once (calls = 1)" (Int.equal n_once 1);
@@ -257,7 +284,9 @@ let () =
   p "%cd ident ~projections computes expected value (19.0)"
     (Float.equal (run_cd_projections_ident_unwrapped ()) 19.0);
   let v_un, seen_un, calls_un = run_cd_projections_user_name () in
-  p "%cd non-ident ~projections avoids user __cd_projections (tag = 42)" (Int.equal seen_un 42);
+  (* Freshness of [__cd_projections_] is pinned by [test_ppx_hygiene_expected.ml]; the runtime
+     claims verify single evaluation, argument forwarding, and computed value. *)
+  p "%cd non-ident ~projections with user __cd_projections forwards tag (42)" (Int.equal seen_un 42);
   p "%cd non-ident ~projections with user __cd_projections evaluates once (calls = 1)"
     (Int.equal calls_un 1);
   p "%cd non-ident ~projections with user __cd_projections computes value (23.0)"
@@ -294,8 +323,10 @@ let () =
   p "%op pipeline |> does not capture user __x in nested %op (13.0)"
     (Float.equal (run_op_pipe_no_capture_nested ()) 13.0);
   let tok_v, tok_tag = run_op_pipe_avoids_string_token () in
-  p "%op pipeline |> avoids string-literal token __x_ (4.0)" (Float.equal tok_v 4.0);
-  p "%op pipeline |> string-literal token __x_ preserved" (String.equal tok_tag "__x_");
+  (* Freshness of [__x__] over the string token ["__x_"] is pinned by
+     [test_ppx_hygiene_expected.ml]; the runtime claims verify the piped value and tag write. *)
+  p "%op pipeline |> with string token __x_ computes piped value (4.0)" (Float.equal tok_v 4.0);
+  p "%op pipeline |> with string token __x_ writes tag" (String.equal tok_tag "__x_");
   p "%op non-colliding pipeline |> computes relu (9.0)"
     (Float.equal (run_op_pipe_non_colliding ()) 9.0);
   let sb_v, ss_v, sboth_v, sunit_v = run_op_schemed_params () in
@@ -303,4 +334,11 @@ let () =
   p "%op schemed param __ocannl_scheme is not shadowed (7.0)" (Float.equal ss_v 7.0);
   p "%op schemed params __ocannl_body + __ocannl_scheme (16.0)" (Float.equal sboth_v 16.0);
   p "%op unit-staged schemed params __ocannl_body + __ocannl_scheme (19.0)"
-    (Float.equal sunit_v 19.0)
+    (Float.equal sunit_v 19.0);
+  let block_ok, concat_ok, capture_ok = run_op_component_result_label () in
+  p "%op block tensor component temporary avoids ~label:__op_component1" block_ok;
+  p "%op concat component temporary avoids tensor param __op_component1 in result label" concat_ok;
+  p
+    "%op concat-with-captures component temporary avoids tensor param __op_component1 in result \
+     label"
+    capture_ok

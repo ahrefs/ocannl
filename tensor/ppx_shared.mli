@@ -182,7 +182,8 @@ val in_source_order :
   expression
 (** [f exprs'] under [let]s that run the effects of [exprs] in source order: every member but a
     variable, a constant or the last is bound to [prefix ^ "<position>"], [prefix] extended with
-    underscores until no identifier in [exprs] starts with it. *)
+    underscores until no identifier or string-literal token in [exprs] or [f exprs] starts with it.
+    [f] must be pure. *)
 
 val expr_expander_with_punning :
   (?ident_label:pattern -> expression -> value_binding list * expression) ->

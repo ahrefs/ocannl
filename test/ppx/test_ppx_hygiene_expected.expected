@@ -1,7 +1,7 @@
 %cd non-ident ~projections evaluates once (calls = 1): true
 %cd non-ident ~projections computes expected value (17.0): true
 %cd ident ~projections computes expected value (19.0): true
-%cd non-ident ~projections avoids user __cd_projections (tag = 42): true
+%cd non-ident ~projections with user __cd_projections forwards tag (42): true
 %cd non-ident ~projections with user __cd_projections evaluates once (calls = 1): true
 %cd non-ident ~projections with user __cd_projections computes value (23.0): true
 %cd Set_vec_unop non-ident ~projections evaluates once (calls = 1): true
@@ -21,10 +21,13 @@
 %op pipeline |> does not capture user __x (10.0 + 3.0 = 13.0): true
 %op pipeline |> avoids both __x and __x_ (3.0 + 10.0 + 20.0 = 33.0): true
 %op pipeline |> does not capture user __x in nested %op (13.0): true
-%op pipeline |> avoids string-literal token __x_ (4.0): true
-%op pipeline |> string-literal token __x_ preserved: true
+%op pipeline |> with string token __x_ computes piped value (4.0): true
+%op pipeline |> with string token __x_ writes tag: true
 %op non-colliding pipeline |> computes relu (9.0): true
 %op schemed param __ocannl_body is not shadowed (6.0): true
 %op schemed param __ocannl_scheme is not shadowed (7.0): true
 %op schemed params __ocannl_body + __ocannl_scheme (16.0): true
 %op unit-staged schemed params __ocannl_body + __ocannl_scheme (19.0): true
+%op block tensor component temporary avoids ~label:__op_component1: true
+%op concat component temporary avoids tensor param __op_component1 in result label: true
+%op concat-with-captures component temporary avoids tensor param __op_component1 in result label: true

@@ -299,8 +299,10 @@ files.
   inside the assignment callback (identifiers stay unwrapped), and the remaining capturing fixed
   binders across `%cd` and `%op` — `make_vb`'s `__cd_declared` (over `zero_valid` flags),
   `~~(e1 e2; block)`'s `__comment_block`, `%op` `|>`'s `__x`, and `wrap_schemed`'s
-  `__ocannl_body`/`__ocannl_scheme` — share `Ppx_shared.make_fresh_ident` and `fresh_in_set`
-  (gh-ocannl-2956; pinned by `test/ppx/test_ppx_hygiene.ml`).
+  `__ocannl_body`/`__ocannl_scheme` — share `Ppx_shared.make_fresh_ident` and `fresh_in_set`, and
+  `Ppx_shared.in_source_order` avoids identifiers and string tokens in both `exprs` and `f exprs`
+  so component temporaries do not capture result-label parameters (gh-ocannl-2956; pinned by
+  `test/ppx/test_ppx_hygiene.ml`).
 
 - Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op` marks the function a
   `()` stage returns (or a unit body's tail `fun`) with an internal `ocannl.scheme` attribute
