@@ -1,5 +1,10 @@
 name: Lean proofs
 
+# This workflow's push runs are path-filtered, so most master commits have no run of it. The
+# launch gate (ludics `pr-review.sh base --snapshot`) carries its last verdict forward only by
+# proving that no commit since that run touches these paths. Today that proof also gives up when
+# any commit in the range touches `.github/workflows/` (lukstafi/ludics#1951). While it
+# does, a commit that touches this file or `lean/` gives the gate a fresh verdict at that commit.
 on:
   pull_request:
     paths:
