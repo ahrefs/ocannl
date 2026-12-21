@@ -14,7 +14,14 @@
     expression can consume a value and still arrange to have no effect. The rule closes the silent
     accepted-and-discarded shape that shipped in [Nn_blocks], while executed tests remain the oracle
     for optimizer plumbing whose argument can be forwarded incorrectly without any discard in the
-    source. *)
+    source.
+
+    {b Boundary (closed).} The outer function, class, object, and record walks do not model local
+    modules ([Pexp_letmodule], [Ppat_unpack], or functor parameters), and {!ignore_binding_state}
+    fails closed: once [ignore] is shadowed in scope ([ignore_is_shadowed = true]), a [let]
+    rebinding never clears that shadow (while [open Base] still resets it). Further module-system
+    modelling is out of scope because [optional_arg_inventory] is scheduled to retire with
+    ahrefs/ocannl#2665. *)
 
 open Base
 open Ppxlib.Parsetree
@@ -151,15 +158,18 @@ let binding_defines_standard_ignore ~qualified_standard_visible binding =
   List.mem (Lexical_scope.pattern_whole_names binding.pvb_pat) "ignore" ~equal:String.equal
   && is_ignore ~unqualified_visible:false ~qualified_standard_visible binding.pvb_expr
 
-let ignore_binding_state ~qualified_standard_visible bindings =
-  let bindings = List.filter bindings ~f:(fun binding -> pattern_binds binding.pvb_pat "ignore") in
-  match bindings with
-  | [] -> None
-  | _ ->
-      Some
-        (not
-           (List.for_all bindings ~f:(fun binding ->
-                binding_defines_standard_ignore ~qualified_standard_visible binding)))
+let ignore_binding_state ~already_shadowed ~qualified_standard_visible bindings =
+  if already_shadowed then true
+  else
+    let bindings =
+      List.filter bindings ~f:(fun binding -> pattern_binds binding.pvb_pat "ignore")
+    in
+    match bindings with
+    | [] -> false
+    | _ ->
+        not
+          (List.for_all bindings ~f:(fun binding ->
+               binding_defines_standard_ignore ~qualified_standard_visible binding))
 
 let direct_values_bound_by_structure items =
   List.concat_map items ~f:(fun item ->
@@ -515,13 +525,12 @@ let rec function_paths ?(locals = []) ~module_values ~module_path ~opened_paths 
         let qualified_standard_visible =
           qualified_standard_visible_in module_values ~module_path ~opened_paths
         in
+        let next_ignore =
+          ignore_binding_state ~already_shadowed:ignore_is_shadowed ~qualified_standard_visible
+            bindings
+        in
         let binding_ignore_is_shadowed =
-          match recursive with
-          | Nonrecursive -> ignore_is_shadowed
-          | Recursive ->
-              Option.value
-                (ignore_binding_state ~qualified_standard_visible bindings)
-                ~default:ignore_is_shadowed
+          match recursive with Nonrecursive -> ignore_is_shadowed | Recursive -> next_ignore
         in
         let new_locals =
           List.concat_map bindings ~f:(fun binding ->
@@ -537,11 +546,7 @@ let rec function_paths ?(locals = []) ~module_values ~module_path ~opened_paths 
                       (match recursive with Nonrecursive -> Some locals | Recursive -> None);
                   }))
         in
-        returned_paths ~locals:(new_locals @ locals) ~opened_paths
-          ~ignore_is_shadowed:
-            (Option.value
-               (ignore_binding_state ~qualified_standard_visible bindings)
-               ~default:ignore_is_shadowed)
+        returned_paths ~locals:(new_locals @ locals) ~opened_paths ~ignore_is_shadowed:next_ignore
           body
     | Pexp_open (open_declaration, body) ->
         let opened_ignore_state =
@@ -723,7 +728,9 @@ let rec meaningfully_used ?(ignore_is_shadowed = false) ~module_values ~module_p
     qualified_standard_visible_in (effective_module_values ()) ~module_path
       ~opened_paths:!opened_modules qualifier position
   in
-  let ignore_state bindings = ignore_binding_state ~qualified_standard_visible bindings in
+  let ignore_state bindings =
+    ignore_binding_state ~already_shadowed:!ignore_shadowed ~qualified_standard_visible bindings
+  in
   let iterator =
     object (self)
       inherit Ast_traverse.iter as super
@@ -737,15 +744,13 @@ let rec meaningfully_used ?(ignore_is_shadowed = false) ~module_values ~module_p
               in
               let next_ignore = ignore_state bindings in
               within_ignore_state
-                (match (recursive, next_ignore) with
-                | Recursive, Some state -> state
-                | _ -> !ignore_shadowed)
+                (match recursive with Recursive -> next_ignore | Nonrecursive -> !ignore_shadowed)
                 (fun () ->
                   within_shadow
                     (match recursive with Recursive -> binds_name | Nonrecursive -> false)
                     (fun () ->
                       List.iter bindings ~f:(fun binding -> self#expression binding.pvb_expr)));
-              within_ignore_state (Option.value next_ignore ~default:!ignore_shadowed) (fun () ->
+              within_ignore_state next_ignore (fun () ->
                   within_shadow binds_name (fun () -> walk rest))
           | item :: rest ->
               self#structure_item item;
@@ -853,16 +858,15 @@ let rec meaningfully_used ?(ignore_is_shadowed = false) ~module_values ~module_p
                   in
                   if not discarded then
                     within_ignore_state
-                      (match (recursive, ignore_state bindings) with
-                      | Recursive, Some state -> state
-                      | _ -> !ignore_shadowed)
+                      (match recursive with
+                      | Recursive -> ignore_state bindings
+                      | Nonrecursive -> !ignore_shadowed)
                       (fun () ->
                         within_shadow
                           (match recursive with Recursive -> binds | Nonrecursive -> false)
                           (fun () -> self#expression binding.pvb_expr)));
-              within_ignore_state
-                (Option.value (ignore_state bindings) ~default:!ignore_shadowed)
-                (fun () -> within_shadow binds (fun () -> self#class_expr body))
+              within_ignore_state (ignore_state bindings) (fun () ->
+                  within_shadow binds (fun () -> self#class_expr body))
           | _ -> super#class_expr class_expression
 
       method! expression expression =
@@ -925,16 +929,15 @@ let rec meaningfully_used ?(ignore_is_shadowed = false) ~module_values ~module_p
                   in
                   if not discarded then
                     within_ignore_state
-                      (match (recursive, ignore_state bindings) with
-                      | Recursive, Some state -> state
-                      | _ -> !ignore_shadowed)
+                      (match recursive with
+                      | Recursive -> ignore_state bindings
+                      | Nonrecursive -> !ignore_shadowed)
                       (fun () ->
                         within_shadow
                           (match recursive with Recursive -> binds | Nonrecursive -> false)
                           (fun () -> self#expression binding.pvb_expr)));
-              within_ignore_state
-                (Option.value (ignore_state bindings) ~default:!ignore_shadowed)
-                (fun () -> within_shadow binds (fun () -> self#expression body))
+              within_ignore_state (ignore_state bindings) (fun () ->
+                  within_shadow binds (fun () -> self#expression body))
           | Pexp_function (params, _, body) ->
               let visible = ref true in
               let ignore_visible = ref (not !ignore_shadowed) in
@@ -1108,9 +1111,8 @@ let class_optional_args ~source ~definition ~dsl ~module_values ~module_path ~op
         in
         walk ~opened_paths
           ~ignore_is_shadowed:
-            (Option.value
-               (ignore_binding_state ~qualified_standard_visible bindings)
-               ~default:ignore_is_shadowed)
+            (ignore_binding_state ~already_shadowed:ignore_is_shadowed ~qualified_standard_visible
+               bindings)
           body
     | Pcl_constraint (inner, _) -> walk ~ignore_is_shadowed ~opened_paths inner
     | Pcl_open (open_declaration, body) ->
@@ -1163,9 +1165,8 @@ let object_method_optional_args ~source ~definition ~dsl ~module_values ~module_
         in
         walk ~opened_paths
           ~ignore_is_shadowed:
-            (Option.value
-               (ignore_binding_state ~qualified_standard_visible bindings)
-               ~default:ignore_is_shadowed)
+            (ignore_binding_state ~already_shadowed:ignore_is_shadowed ~qualified_standard_visible
+               bindings)
           body
     | Pexp_open (open_declaration, body) ->
         let newly_opened =
@@ -1275,13 +1276,12 @@ let record_field_optional_args ~source ~definition ~dsl ~module_values ~module_p
         let qualified_standard_visible =
           qualified_standard_visible_in module_values ~module_path ~opened_paths
         in
+        let next_ignore =
+          ignore_binding_state ~already_shadowed:ignore_is_shadowed ~qualified_standard_visible
+            bindings
+        in
         let binding_ignore_is_shadowed =
-          match recursive with
-          | Nonrecursive -> ignore_is_shadowed
-          | Recursive ->
-              Option.value
-                (ignore_binding_state ~qualified_standard_visible bindings)
-                ~default:ignore_is_shadowed
+          match recursive with Nonrecursive -> ignore_is_shadowed | Recursive -> next_ignore
         in
         let new_locals =
           List.concat_map bindings ~f:(fun binding ->
@@ -1297,11 +1297,7 @@ let record_field_optional_args ~source ~definition ~dsl ~module_values ~module_p
                       (match recursive with Nonrecursive -> Some locals | Recursive -> None);
                   }))
         in
-        walk ~definition ~locals:(new_locals @ locals) ~opened_paths
-          ~ignore_is_shadowed:
-            (Option.value
-               (ignore_binding_state ~qualified_standard_visible bindings)
-               ~default:ignore_is_shadowed)
+        walk ~definition ~locals:(new_locals @ locals) ~opened_paths ~ignore_is_shadowed:next_ignore
           body
     | Pexp_open (open_declaration, body) ->
         let opened_ignore_state =
@@ -1402,7 +1398,7 @@ let args_in_source ?interface ~source content =
          ~opened_paths:!top_opened_paths ~position [ qualifier ])
   in
   let top_ignore_binding_state bindings =
-    ignore_binding_state ~qualified_standard_visible bindings
+    ignore_binding_state ~already_shadowed:!top_ignore_shadowed ~qualified_standard_visible bindings
   in
   let within_module name f =
     let saved = !module_path in
@@ -1509,8 +1505,7 @@ let args_in_source ?interface ~source content =
                 | _ -> self#structure_item item);
                 match item.pstr_desc with
                 | Pstr_value (_, bindings) ->
-                    Option.iter (top_ignore_binding_state bindings) ~f:(fun state ->
-                        top_ignore_shadowed := state);
+                    top_ignore_shadowed := top_ignore_binding_state bindings;
                     walk rest
                 | Pstr_open open_declaration ->
                     let newly_opened =

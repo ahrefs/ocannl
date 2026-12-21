@@ -178,3 +178,5 @@ a standard ignore alias with an extra as-binding remains a discard: implementati
 a standard ignore alias with an extra as-binding remains a discard: honesty classified: true
 a returned closure with an as-aliased shadowed Base.ignore keeps it effectful: implementation classified: true
 a returned closure with an as-aliased shadowed Base.ignore keeps it effectful: honesty classified: true
+a local module Base shadowing ignore keeps a preceding custom ignore effectful: implementation classified: true
+a local module Base shadowing ignore keeps a preceding custom ignore effectful: honesty classified: true

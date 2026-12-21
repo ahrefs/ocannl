@@ -347,4 +347,11 @@ let make () =
   ignore true;
   let (_ as ignore) = Base.ignore in
   fun ?(_feature = true) () -> ignore _feature|ocaml}
+    ~implemented:true ~honest:false;
+  case "a local module Base shadowing ignore keeps a preceding custom ignore effectful"
+    {ocaml|let ignore b = if b then enable b
+let make () =
+  let module Base = struct let ignore = ignore end in
+  let (_ as ignore) = Base.ignore in
+  fun ?(_feature = true) () -> ignore _feature|ocaml}
     ~implemented:true ~honest:false

@@ -729,6 +729,11 @@ let () =
       {ocaml|let (has as _has) = fun src marker -> String.is_substring src ~substring:marker
 let () = p "m" (has (Generated.read "r") "needle")|ocaml},
       {|"needle"|} );
+    ( "a local predicate bound through a pattern-local open still pins caller fragments",
+      {ocaml|module T = struct type t = string -> string -> bool end
+let T.((has : t)) = fun src marker -> String.is_substring src ~substring:marker
+let () = p "m" (has (Generated.read "r") "needle")|ocaml},
+      {|"needle"|} );
     ( "a test binding its own build_file is not reading the artifact directory",
       {ocaml|let build_file path ~extra_pad entries = write path entries ~extra_pad
 let () =

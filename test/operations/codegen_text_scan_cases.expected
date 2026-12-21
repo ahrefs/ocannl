@@ -55,6 +55,7 @@ ok: source -- a source parameter rebound through an as alias is marked replaced
 ok: source -- an emitter alias bound through an as pattern is still an emitter
 ok: source -- an emitter alias with a variable and an as-alias is still an emitter
 ok: source -- a local predicate with a variable and an as-alias still pins caller fragments
+ok: source -- a local predicate bound through a pattern-local open still pins caller fragments
 ok: source -- a test binding its own build_file is not reading the artifact directory
 ok: source -- the qualified Utils.build_file is a read of the artifact directory
 ok: source -- the qualified Utils.routine_artifact_path is a read of the artifact directory

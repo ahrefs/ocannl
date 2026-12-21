@@ -62,14 +62,21 @@ let pattern_vars patterns =
 let pattern_names pattern = pattern_vars [ pattern ] |> List.dedup_and_sort ~compare:String.compare
 
 (** Every value name bound directly to the whole matched value (through variables, type constraints,
-    and [as]-alias chains, never destructuring sub-patterns), deduplicated and sorted. *)
+    pattern-local opens, [as]-alias chains, and or-patterns where every branch binds the whole
+    value; never destructuring sub-patterns), deduplicated and sorted. *)
 let pattern_whole_names pattern =
   let rec go acc pattern =
     match pattern.ppat_desc with
     | Ppat_var { txt; _ } -> txt :: acc
-    | Ppat_constraint (inner, _) -> go acc inner
+    | Ppat_constraint (inner, _) | Ppat_open (_, inner) -> go acc inner
     | Ppat_alias (inner, { txt; _ }) -> go (txt :: acc) inner
-    | _ -> acc
+    | Ppat_or (left, right) ->
+        let right_names = go [] right in
+        List.filter (go [] left) ~f:(List.mem right_names ~equal:String.equal) @ acc
+    | Ppat_any | Ppat_constant _ | Ppat_interval _ | Ppat_tuple _ | Ppat_construct _
+    | Ppat_variant _ | Ppat_record _ | Ppat_array _ | Ppat_type _ | Ppat_lazy _ | Ppat_unpack _
+    | Ppat_exception _ | Ppat_extension _ ->
+        acc
   in
   go [] pattern |> List.dedup_and_sort ~compare:String.compare
 
