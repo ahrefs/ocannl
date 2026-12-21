@@ -716,6 +716,9 @@ locale-guard negative control (bundled env -iu option before locale assignment) 
 locale-guard negative control (bundled exec -cl wrapper before env locale assignment) reaches its refusal: true
 locale-guard negative control (indented top-level guard is refused) reaches its refusal: true
 locale-guard negative control (compound-line guard is refused) reaches its refusal: true
+locale-guard negative control (continued guard statement across newline is refused) reaches its refusal: true
+locale-guard negative control (guard sharing a line with an earlier multi-line statement is refused) reaches its refusal: true
+locale-guard negative control (here-string operand with open bracket does not swallow locale assignment) reaches its refusal: true
 locale-guard negative control (conditional inside function body before guard) reaches its refusal: true
 locale-guard negative control (harness_args after conditional) reaches its refusal: true
 locale-guard negative control (harness without harness_args) reaches its refusal: true

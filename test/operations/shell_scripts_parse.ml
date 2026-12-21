@@ -1318,8 +1318,82 @@ module Shell_lexer = struct
     && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
     && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
 
+  (* Verify that [command.[start]] opens a balanced subscript [...] immediately followed by [=] or
+     [+=], so an unclosed bracket or literal word such as a here-string operand [<<<item[] never
+     swallows following words. *)
+  let has_closed_subscript_assignment command start =
+    let len = String.length command in
+    let rec scan index quote escaped depth =
+      if index >= len then false
+      else
+        let c = command.[index] in
+        match quote with
+        | `Single ->
+            if Char.equal c '\'' then scan (index + 1) `None false depth
+            else scan (index + 1) `Single false depth
+        | `Ansi_c ->
+            if escaped then scan (index + 1) `Ansi_c false depth
+            else if Char.equal c '\\' then scan (index + 1) `Ansi_c true depth
+            else if Char.equal c '\'' then scan (index + 1) `None false depth
+            else scan (index + 1) `Ansi_c false depth
+        | `Double ->
+            if escaped then scan (index + 1) `Double false depth
+            else if Char.equal c '\\' then scan (index + 1) `Double true depth
+            else if starts_at command ~pos:index "$(" then
+              scan (skip_command_substitution command (index + 2)) `Double false depth
+            else if starts_at command ~pos:index "${" then
+              scan
+                (skip_parameter_expansion ~in_double_quotes:true command (index + 2))
+                `Double false depth
+            else if Char.equal c '`' then scan (index + 1) `Backtick_double false depth
+            else if Char.equal c '"' then scan (index + 1) `None false depth
+            else scan (index + 1) `Double false depth
+        | (`Backtick_none | `Backtick_double) as bt ->
+            if escaped then scan (index + 1) bt false depth
+            else if Char.equal c '\\' then scan (index + 1) bt true depth
+            else if Char.equal c '`' then
+              scan (index + 1)
+                (match bt with `Backtick_double -> `Double | `Backtick_none -> `None)
+                false depth
+            else scan (index + 1) bt false depth
+        | `None ->
+            if escaped then scan (index + 1) `None false depth
+            else if Char.equal c '\\' then scan (index + 1) `None true depth
+            else if starts_at command ~pos:index "$(" then
+              scan (skip_command_substitution command (index + 2)) `None false depth
+            else if starts_at command ~pos:index "${" then
+              scan (skip_parameter_expansion command (index + 2)) `None false depth
+            else if starts_at command ~pos:index "$'" then scan (index + 2) `Ansi_c false depth
+            else if Char.equal c '\'' then scan (index + 1) `Single false depth
+            else if Char.equal c '"' then scan (index + 1) `Double false depth
+            else if Char.equal c '`' then scan (index + 1) `Backtick_none false depth
+            else if Char.equal c '[' then scan (index + 1) `None false (depth + 1)
+            else if Char.equal c ']' then
+              if depth = 1 then
+                let after = index + 1 in
+                (after < len && Char.equal command.[after] '=') || starts_at command ~pos:after "+="
+              else scan (index + 1) `None false (depth - 1)
+            else scan (index + 1) `None false depth
+    in
+    start < len && Char.equal command.[start] '[' && scan (start + 1) `None false 1
+
   let shell_words ?(split_redirections = false) ?(preserve_arrays = false) command =
     let current = Buffer.create (String.length command) in
+    let expecting_redirection_target = function
+      | prev :: _ -> Poly.equal (redirection_prefix prev) (Some false)
+      | [] -> false
+    in
+    let in_assignment_prefix words =
+      let rec drop_prefix = function
+        | "!" :: rest -> drop_prefix rest
+        | "time" :: "-p" :: "--" :: rest | "time" :: "--" :: rest -> drop_prefix rest
+        | "time" :: "-p" :: rest -> drop_prefix rest
+        | "time" :: rest -> drop_prefix rest
+        | ws -> ws
+      in
+      (not (expecting_redirection_target words))
+      && List.for_all (drop_prefix (strip_redirections (List.rev words))) ~f:syntactic_assignment
+    in
     let finish words =
       if Buffer.length current = 0 then words
       else
@@ -1441,6 +1515,7 @@ module Shell_lexer = struct
               loop stop `None false 0 0 (finish words))
             else if
               preserve_arrays && Char.equal character '('
+              && (not (expecting_redirection_target words))
               &&
               let previous = Buffer.contents current in
               String.is_suffix previous ~suffix:"=" && syntactic_assignment previous
@@ -1448,8 +1523,9 @@ module Shell_lexer = struct
               Buffer.add_char current character;
               loop (index + 1) `None false 1 0 words)
             else if
-              preserve_arrays && Char.equal character '['
+              preserve_arrays && Char.equal character '[' && in_assignment_prefix words
               && is_shell_identifier (Buffer.contents current)
+              && has_closed_subscript_assignment command index
             then (
               Buffer.add_char current character;
               loop (index + 1) `None false 0 1 words)
@@ -2077,6 +2153,7 @@ module Shell_context = struct
   type statement = {
     id : int;
     line : int;  (** The physical line of the logical line it starts on. *)
+    end_line : int;  (** The physical line of the logical line it ends on. *)
     operands : operand list;
     connectors : connector list;  (** Between consecutive operands. *)
     async : bool;  (** Ended by a lone [&]. *)
@@ -2227,10 +2304,13 @@ module Shell_context = struct
       | _ ->
           Int.incr ids;
           let frame = top () in
+          let start_offset = Option.value !statement_start ~default:finish in
+          let end_offset = if finish > start_offset then finish - 1 else finish in
           frame.statements <-
             {
               id = !ids;
-              line = line_of (Option.value !statement_start ~default:finish);
+              line = line_of start_offset;
+              end_line = line_of end_offset;
               operands = List.rev !operands;
               connectors = List.rev !connectors;
               async;
@@ -5921,7 +6001,7 @@ module Locale_guard = struct
      column 0 and occupy its complete physical line (no leading whitespace, no sibling statement
      sharing the line, no trailing semicolon or backslash line continuation). *)
   let is_column_zero_complete_guard_line ~raw_lines ~line_counts (stmt : C.statement) =
-    stmt.line >= 1
+    stmt.line = stmt.end_line && stmt.line >= 1
     && stmt.line <= Array.length raw_lines
     && Option.equal Int.equal (Hashtbl.find line_counts stmt.line) (Some 1)
     &&
@@ -5977,7 +6057,10 @@ module Locale_guard = struct
       | [] -> (
           let raw_lines = Array.of_list (String.split ~on:'\n' text) in
           let line_counts = Hashtbl.create (module Int) in
-          List.iter context.top.statements ~f:(fun stmt -> Hashtbl.incr line_counts stmt.line);
+          List.iter context.top.statements ~f:(fun stmt ->
+              for line = stmt.line to Int.max stmt.line stmt.end_line do
+                Hashtbl.incr line_counts line
+              done);
           let sourced_hs = ref false
           and harness_init = ref false
           and has_locale = ref false
@@ -6335,6 +6418,25 @@ module Locale_guard = struct
           "#!/usr/bin/env bash\nset -u\n:; export LANG=C\n",
           "%s: missing startup locale guard (gh-ocannl-2484)",
           "tools/bad-compound-line-guard.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "continued guard statement across newline is refused",
+          "tools/bad-continued-guard.sh",
+          "#!/usr/bin/env bash\n\
+           set -u\n\
+           [ -n \"${LANG:-}\" ] || [ -n \"${LC_ALL:-}\" ] ||\n\
+          \  export LANG=C; :\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-continued-guard.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "guard sharing a line with an earlier multi-line statement is refused",
+          "tools/bad-shared-line-after-continuation.sh",
+          "#!/usr/bin/env bash\nset -u\necho a ||\nexport; export LANG=C\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-shared-line-after-continuation.sh: missing startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "here-string operand with open bracket does not swallow locale assignment",
+          "tools/bad-herestring-bracket.sh",
+          "#!/usr/bin/env bash\nset -u\nresult=$(<<<item[ LC_ALL=C sort)\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-herestring-bracket.sh: missing startup locale guard (gh-ocannl-2484)" );
         ( "conditional inside function body before guard",
           "tools/bad-func-cond-before-guard.sh",
           "#!/bin/bash\nprepare() {\n  if true; then :; fi\n}\nprepare\nexport LANG=C\n",
