@@ -7198,6 +7198,29 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
                   };
               ]
           in
+          let flat_truncated_glb_evidence () =
+            (* When [closing_target] truncated a non-empty closed stored GLB to empty common outer
+               flanks (e.g. mixed-split [beg_dims=[6]] and [dims=[6]], gh-ocannl-2981/2984), recover
+               the flat trailing rigid evidence from the stored closed GLB and settled [held_caps].
+               A singleton matches any closed bound on its flat last axis. Returns [None] for a
+               genuine rank-0 or non-closed stored GLB. *)
+            match find_row env.row_env v with
+            | Some (Bounds_row { glb = Some raw_glb; _ }) -> (
+                let raw_glb = subst_row env raw_glb in
+                match raw_glb with
+                | { bcast = Broadcastable; beg_dims; dims; _ }
+                  when not (List.is_empty beg_dims && List.is_empty dims) ->
+                    let combined =
+                      List.fold
+                        (Option.value (Map.find !(Lazy.force held_caps) v) ~default:[])
+                        ~init:(rigid_trailing_dim raw_glb)
+                        ~f:(fun acc cap ->
+                          join_rigid_opt acc (rigid_trailing_dim (subst_row env cap)))
+                    in
+                    Some combined
+                | _ -> None)
+            | _ -> None
+          in
           match (numerator, divided_by, glb) with
           | Num_elems 1, [], (None | Some { beg_dims = []; dims = []; _ })
             when keep_axis && is_stage5_up stage ->
@@ -7243,6 +7266,18 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
           | Num_elems d, [], Some glb when d <> 1 && last_dim_is (trailing_glb_dims glb) (( = ) d)
             ->
               singleton_row_eq ~d ~site:56 (rigid_trailing_dim glb)
+          | Num_elems d, [], Some { beg_dims = []; dims = []; bcast = Broadcastable; _ }
+            when d <> 1 && is_stage3_up stage -> (
+              match flat_truncated_glb_evidence () with
+              | Some (Some (Dim { d = d'; _ }) as rigid) when d' = d ->
+                  singleton_row_eq ~d ~site:56 rigid
+              | Some None -> (
+                  match no_glb_default with
+                  | Defer_no_glb_default deferred ->
+                      deferred := true;
+                      (Env_result.make [] env, Waiting_for_glb v)
+                  | Allow_no_glb_default -> singleton_row_eq ~d ~site:55 None)
+              | None | Some (Some _) -> classified (keep_constr ()))
           | Num_elems _, [], Some flank when from_refuted && is_stage3_up stage ->
               (* gh-ocannl-2035: the flank of a refuted GLB holding the total (exact or within the
                  round-up slack range). *)

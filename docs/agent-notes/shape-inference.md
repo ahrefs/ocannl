@@ -952,7 +952,11 @@ files.
   from `pending_glb` and settled `held_caps` (`join_rigid` over `Dim`/`Sym` trailing dims of
   `trailing_glb_dims`, handling gh-ocannl-2984's unequal-rank held caps while demoting conflicting
   caps to top so ordinary comparison still refuses) and falls back to `default_basis` when none
-  matches `d`. Pinned under both `unify_row` retry orders in `test/einsum/test_row_stage3_basis`.
+  matches `d`. When `closing_target` truncates a non-empty closed stored GLB to empty common outer
+  flanks (mixed-split `beg_dims = [6]` and `dims = [6]`, `closing_flanks = (0, 0)`), `eliminate_row_constraint`
+  recovers the flat trailing evidence from the stored closed GLB and `held_caps` (leaving a genuine
+  rank-0 cap `[]` untouched). Pinned under both `unify_row` retry orders in
+  `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes

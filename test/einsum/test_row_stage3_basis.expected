@@ -32,3 +32,9 @@ Stage7 bare Shape_row with Total_elems 6 closes to [6(default)]: true
 open beg_dims=[6_rgb] GLB leaves v open at Stage3: true
 open beg_dims=[x; 6_rgb] GLB does not copy leading rgb across open middle: true
 conflicting held named caps ([x; 6_rgb] and [y; 6_xyz]) still refuse: true
+mixed-split closed bounds (beg=[6_default], dims=[6_default], total-first) -> [6(default)]: true
+mixed-split closed bounds (beg=[6_default], dims=[6_default], bounds-first) -> [6(default)]: true
+mixed-split closed bounds (beg=[6_rgb], dims=[6_rgb], total-first) -> [6(rgb)]: true
+mixed-split closed bounds (beg=[6_rgb], dims=[6_rgb], bounds-first) -> [6(rgb)]: true
+mixed-split unresolved closed bounds (beg=[x], dims=[x]) -> [6(default)], x=6(default): true
+genuine rank-0 closed GLB [] does not take mixed-split fallback at Stage3: true

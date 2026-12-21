@@ -573,25 +573,84 @@ let () =
    p "open beg_dims=[x; 6_rgb] GLB does not copy leading rgb across open middle"
      (is_singleton_with_basis env3 v3 ~d:6 ~basis:Row.default_basis));
 
-  let v = Row.get_row_var () and x = Row.get_var () and y = Row.get_var () in
-  let refused =
-    match
-      let pending, env =
-        Row.solve_inequalities ~stage:Stage1
-          [
-            Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
-            Row.Row_ineq
-              { res = closed_row ~dims:[ Row.Var x; dim_rgb 6 ] (); opnd = open_row v; origin };
-            Row.Row_ineq
-              { res = closed_row ~dims:[ Row.Var y; dim_xyz 6 ] (); opnd = open_row v; origin };
-          ]
-          Row.empty_env
-      in
-      Row.solve_inequalities ~stage:Stage3
-        (pending @ [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ])
-        env
-    with
-    | exception Row.Shape_error _ -> true
-    | _ -> false
+  (let v = Row.get_row_var () and x = Row.get_var () and y = Row.get_var () in
+   let refused =
+     match
+       let pending, env =
+         Row.solve_inequalities ~stage:Stage1
+           [
+             Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
+             Row.Row_ineq
+               { res = closed_row ~dims:[ Row.Var x; dim_rgb 6 ] (); opnd = open_row v; origin };
+             Row.Row_ineq
+               { res = closed_row ~dims:[ Row.Var y; dim_xyz 6 ] (); opnd = open_row v; origin };
+           ]
+           Row.empty_env
+       in
+       Row.solve_inequalities ~stage:Stage3
+         (pending @ [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ])
+         env
+     with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "conflicting held named caps ([x; 6_rgb] and [y; 6_xyz]) still refuse" refused);
+
+  (* 7d. Mixed-split closed bounds (closing_flanks = (0, 0)): Stage3 total followed by beg_dims=[6]
+     and dims=[6] (default and rgb, plus unresolved [x] and genuine rank-0 control). *)
+  List.iter
+    [ (dim_default 6, Row.default_basis, "default"); (dim_rgb 6, "rgb", "rgb") ]
+    ~f:(fun (d6, basis, bname) ->
+      List.iter
+        [ (true, "total-first"); (false, "bounds-first") ]
+        ~f:(fun (total_first, order_desc) ->
+          let v = Row.get_row_var () in
+          let total =
+            Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin }
+          in
+          let bounds =
+            [
+              Row.Row_ineq { res = closed_row ~beg_dims:[ d6 ] (); opnd = open_row v; origin };
+              Row.Row_ineq { res = closed_row ~dims:[ d6 ] (); opnd = open_row v; origin };
+            ]
+          in
+          let jobs = if total_first then total :: bounds else bounds @ [ total ] in
+          let ok =
+            match Row.solve_inequalities ~stage:Stage3 jobs Row.empty_env with
+            | [], env -> is_singleton_with_basis env v ~d:6 ~basis
+            | _ | (exception Row.Shape_error _) -> false
+          in
+          pf "mixed-split closed bounds (beg=[6_%s], dims=[6_%s], %s) -> [6(%s)]" bname bname
+            order_desc basis ok));
+
+  (let v = Row.get_row_var () and x = Row.get_var () in
+   let ok =
+     match
+       Row.solve_inequalities ~stage:Stage3
+         [
+           Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+           Row.Row_ineq { res = closed_row ~beg_dims:[ Row.Var x ] (); opnd = open_row v; origin };
+           Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
+         ]
+         Row.empty_env
+     with
+     | [], env ->
+         is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
+         && String.equal (dim_str env x) "6(default)"
+     | _ | (exception Row.Shape_error _) -> false
+   in
+   p "mixed-split unresolved closed bounds (beg=[x], dims=[x]) -> [6(default)], x=6(default)" ok);
+
+  let v = Row.get_row_var () in
+  let _, env =
+    Row.solve_inequalities ~stage:Stage1
+      [ Row.Row_ineq { res = closed_row (); opnd = open_row v; origin } ]
+      Row.empty_env
   in
-  p "conflicting held named caps ([x; 6_rgb] and [y; 6_xyz]) still refuse" refused
+  let _, env =
+    Row.solve_inequalities ~stage:Stage3
+      [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+      env
+  in
+  p "genuine rank-0 closed GLB [] does not take mixed-split fallback at Stage3"
+    (String.equal (row_dims_str env v) "unsolved")
