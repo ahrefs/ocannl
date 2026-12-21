@@ -14,8 +14,10 @@
 (b2) compiled compound-index scatter matches the dense one-hot loop: true
 (b2) emitted code defines the compound scatter's index scope once: true
 (b2) bf16 index reduction scope is not read directly by any If condition: true
-(b2) bf16 index reduction keeps widened residency and scatters to rows 1 and 2: true
+(b2) bf16 index reduction matches active accumulator residency without premature rounding: true
 (b2) emitted code defines the bf16 scatter's index scope once: true
+(b2) bf16 index reduction above 256 preserves f32 carrier without rounding to 256 or 260: true
+(b2) emitted code defines the above-256 bf16 scatter's index scope once: true
 (b2) plain Get scatter index emits no Declare_local: true
 (b2) impure Local_scope scatter index is not hoisted to Declare_local: true
 (b3) CSE keeps Set_dynamic's index and read-back gather as structurally equal Local_scopes: true

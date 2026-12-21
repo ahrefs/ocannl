@@ -129,35 +129,10 @@ let () =
    [stmt_write_for_read] still records the gather as the scatter's own read-modify-write
    ([a_stmt_write], gh-ocannl-1244). *)
 let () =
-  let code_name tn =
-    match Test_utils.Node_lookup.code_name tn with
-    | Some name -> name
-    | None -> failwith "child_map_boundaries: compiled node has no code name"
-  in
   let count_var_decls ~src (id : LL.scope_id) =
-    let target = LL.scope_local_name ~node:(code_name id.LL.tn) id in
-    let is_type_word w =
-      (not (String.is_empty w))
-      && String.for_all w ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
-      && not
-           (List.mem
-              [ "return"; "else"; "case"; "goto"; "do"; "if"; "for"; "while" ]
-              w ~equal:String.equal)
-    in
+    let prefix = Scope_emission.local_prefix id.LL.scope_id in
     String.split_lines (Generated.main_logic src)
-    |> List.count ~f:(fun line ->
-        let lhs =
-          match String.lsplit2 line ~on:'=' with Some (before, _) -> before | None -> line
-        in
-        let lhs = String.strip lhs in
-        let lhs = Option.value ~default:lhs (String.chop_suffix lhs ~suffix:";") in
-        let words =
-          String.split_on_chars lhs ~on:[ ' '; '\t' ] |> List.filter ~f:(Fn.non String.is_empty)
-        in
-        match List.rev words with
-        | name :: (_ :: _ as type_words) ->
-            String.equal name target && List.for_all type_words ~f:is_type_word
-        | _ -> false)
+    |> List.count ~f:(fun line -> Scope_emission.declares ~prefix (String.lstrip line))
   in
   let scopes_of tn llc =
     let ids = ref [] in
@@ -323,12 +298,28 @@ let () =
     match idx2_scopes with [ scope_id ] -> count_var_decls ~src:src2 scope_id | _ -> -1
   in
   p "(b2) emitted code defines the compound scatter's index scope once" (def_count2 = 1);
-  (* Narrow-precision (bfloat16) index reduction: [256 + 1 - 256 = 1] and [512 + 2 - 512 = 2] cancel
-     to 0 under per-step bf16 rounding, scattering into row 0 instead of rows 1 and 2 if the guard
-     disqualifies the index reduction from widened accumulator residency in
-     [C_syntax.scope_census]. *)
+  (* Narrow-precision (bfloat16) index reductions under the active backend's accumulator residency
+     ([Ll.backend_accum_prec Ops.bfloat16]). The first routine exercises: - [256, 1, -256] and [512,
+     2, -512]: cancel to 0 under per-step bf16 rounding, and sum to 1 and 2 under widened f32
+     accumulation; - [1, 3/1024, -4/1024]: sums to 1023/1024 in f32 (non-integral, rejected by the
+     guard), whereas narrowing the hoisted carrier to bf16 rounds it to 1 and wrongly scatters to
+     row 1. The second routine (260 classes) distinguishes a single-precision carrier from a bf16
+     carrier above 256: [256, 2, -1] sums to 257 (bf16 rounds to 256) and [256, 1, 2] sums to 259
+     (bf16 rounds to 260, out of range). *)
+  let bf_accum_prec = Ll.backend_accum_prec Ops.bfloat16 in
+  let expected_bf_scatter ~num_classes ~init_tbl ~labels_rows ~g_vals =
+    let tbl = Array.copy init_tbl in
+    let step acc x = Ops.round_to_prec bf_accum_prec (acc +. Ops.round_to_prec Ops.bfloat16 x) in
+    Array.iteri g_vals ~f:(fun pos gv ->
+        let sum = List.fold labels_rows.(pos) ~init:0. ~f:step in
+        let trunc = Float.round_towards_zero sum in
+        if Float.(sum >= 0. && sum < Float.of_int num_classes && Float.equal sum trunc) then
+          let r = Int.of_float trunc in
+          tbl.(r) <- tbl.(r) +. gv);
+    tbl
+  in
   let mk_bf = Ll.node_factory ~prec:Ops.bfloat16 ~first_id:26890 ~dims:[| 1 |] () in
-  let bf_pos = 2 and bf_parts = 3 in
+  let bf_pos = 3 and bf_parts = 3 in
   let labels_bf = mk_bf ~dims:[| bf_pos; bf_parts |] "cse_oh_bf_labels"
   and idx_bf = mk_bf ~dims:[| bf_pos |] "cse_oh_bf_idx"
   and g_bf = mk ~dims:[| bf_pos |] "cse_oh_bf_g"
@@ -363,21 +354,81 @@ let () =
     (match bf_scopes with
     | [ scope_id ] -> not (if_cond_reads_local scope_id o_bf.LL.llc)
     | _ -> false);
-  let labels_bf_v = [| 256.; 1.; -256.; 512.; 2.; -512. |] and g_bf_v = [| 10.; 200. |] in
-  let expected_bf = [| 1.; 12.; 203.; 4. |] in
+  let labels_bf_rows =
+    [| [ 256.; 1.; -256. ]; [ 512.; 2.; -512. ]; [ 1.; 3. /. 1024.; -4. /. 1024. ] |]
+  in
+  let labels_bf_v = Array.concat_map labels_bf_rows ~f:Array.of_list
+  and g_bf_v = [| 10.; 200.; 3000. |] in
+  let expected_bf =
+    expected_bf_scatter ~num_classes:classes ~init_tbl:tbl_v ~labels_rows:labels_bf_rows
+      ~g_vals:g_bf_v
+  in
   let got_bf =
     List.hd_exn
       (Ll.execute ~name:"cmb_cse_one_hot_bf16" o_bf
          ~seed:[ (labels_bf, labels_bf_v); (g_bf, g_bf_v); (tbl_bf, tbl_v) ]
          ~read:[ tbl_bf ])
   in
-  p_all2 "(b2) bf16 index reduction keeps widened residency and scatters to rows 1 and 2" got_bf
-    expected_bf ~f:Float.equal;
+  p_all2 "(b2) bf16 index reduction matches active accumulator residency without premature rounding"
+    got_bf expected_bf ~f:Float.equal;
   let src_bf = Generated.read "cmb_cse_one_hot_bf16" in
   let def_count_bf =
     match bf_scopes with [ scope_id ] -> count_var_decls ~src:src_bf scope_id | _ -> -1
   in
   p "(b2) emitted code defines the bf16 scatter's index scope once" (def_count_bf = 1);
+  let wide_classes = 260 and bf2_pos = 2 in
+  let labels_bf2 = mk_bf ~dims:[| bf2_pos; bf_parts |] "cse_oh_bf2_labels"
+  and idx_bf2 = mk_bf ~dims:[| bf2_pos |] "cse_oh_bf2_idx"
+  and g_bf2 = mk ~dims:[| bf2_pos |] "cse_oh_bf2_g"
+  and tbl_bf2 = mk ~dims:[| wide_classes |] "cse_oh_bf2_tbl" in
+  Ll.materialize labels_bf2;
+  Ll.materialize g_bf2;
+  Ll.materialize tbl_bf2;
+  Ll.virtualize idx_bf2;
+  let ib2 = Ll.sym () and jb2 = Ll.sym () and ib2' = Ll.sym () and kb2 = Ll.sym () in
+  let raw_bf2 =
+    Ll.seq
+      (Ll.loop_n ib2 bf2_pos
+         (Ll.seq
+            (Ll.set_at idx_bf2 (Ll.iter ib2) (Ll.c 0.))
+            (Ll.loop_n jb2 bf_parts
+               (Ll.set_at idx_bf2 (Ll.iter ib2)
+                  (Ll.add_own
+                     (Ll.get idx_bf2 [| Ll.iter ib2 |])
+                     (Ll.get labels_bf2 [| Ll.iter ib2; Ll.iter jb2 |]))))))
+      (Ll.loop_n ib2' bf2_pos
+         (Ll.loop_n kb2 wide_classes
+            (Ll.set_at tbl_bf2 (Ll.iter kb2)
+               (Ll.add
+                  (Ll.get tbl_bf2 [| Ll.iter kb2 |])
+                  (Ll.mul
+                     (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed kb2)
+                        (Ll.get idx_bf2 [| Ll.iter ib2' |]))
+                     (Ll.get g_bf2 [| Ll.iter ib2' |]))))))
+  in
+  let o_bf2 = Ll.optimize ~name:"cmb_cse_one_hot_bf16_hi" raw_bf2 in
+  let bf2_scopes = scopes_of idx_bf2 o_bf2.LL.llc in
+  let labels_bf2_rows = [| [ 256.; 2.; -1. ]; [ 256.; 1.; 2. ] |] in
+  let labels_bf2_v = Array.concat_map labels_bf2_rows ~f:Array.of_list
+  and g_bf2_v = [| 10.; 200. |]
+  and tbl_bf2_v = Array.create ~len:wide_classes 0. in
+  let expected_bf2 =
+    expected_bf_scatter ~num_classes:wide_classes ~init_tbl:tbl_bf2_v ~labels_rows:labels_bf2_rows
+      ~g_vals:g_bf2_v
+  in
+  let got_bf2 =
+    List.hd_exn
+      (Ll.execute ~name:"cmb_cse_one_hot_bf16_hi" o_bf2
+         ~seed:[ (labels_bf2, labels_bf2_v); (g_bf2, g_bf2_v); (tbl_bf2, tbl_bf2_v) ]
+         ~read:[ tbl_bf2 ])
+  in
+  p_all2 "(b2) bf16 index reduction above 256 preserves f32 carrier without rounding to 256 or 260"
+    got_bf2 expected_bf2 ~f:Float.equal;
+  let src_bf2 = Generated.read "cmb_cse_one_hot_bf16_hi" in
+  let def_count_bf2 =
+    match bf2_scopes with [ scope_id ] -> count_var_decls ~src:src_bf2 scope_id | _ -> -1
+  in
+  p "(b2) emitted code defines the above-256 bf16 scatter's index scope once" (def_count_bf2 = 1);
   (* Boundary checks: plain materialized [Get] index emits no [Declare_local] ahead of the [If], and
      an impure [Local_scope] index passed directly to [rewrite_one_hot_reductions] is never
      laundered to statement level. *)

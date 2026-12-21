@@ -11227,6 +11227,38 @@ let build_guarded_gather ~ienv ~table ~table_idcs ~dyn_axis ~(index_expr : scala
   | Some in_range ->
       Ternop (Ops.Where, (in_range, guard_prec), (gathered, value_prec), (Constant 0., value_prec))
 
+(* gh-ocannl-2816: single-precision carrier nodes for hoisted narrow-float scatter index scopes,
+   memoized weakly per source node so sibling specializations share one stable node without
+   retaining dropped graphs (gh-ocannl-1859). Keeping the carrier at [Ops.single] preserves a
+   widened narrow-float accumulator's f32 result across the [Set_local] without rounding it back to
+   storage precision before the guard and scatter read it, while widening unwidened narrow results
+   losslessly. *)
+let scatter_index_carrier_namespace = "scatter_idx"
+
+let fresh_scatter_index_carrier_id =
+  let c = Stdlib.Atomic.make (-1) in
+  fun () -> Stdlib.Atomic.fetch_and_add c 1 + 1
+
+let scatter_index_carrier_memo : Tn.t Tn.Weak_table.t = Tn.Weak_table.create 16
+let clear_scatter_index_carrier_memo () = Tn.Weak_table.reset scatter_index_carrier_memo
+let () = Tn.register_before_accessibility_snapshot clear_scatter_index_carrier_memo
+
+let scatter_index_carrier ~(like : Tn.t) : Tn.t =
+  match Tn.Weak_table.find_opt scatter_index_carrier_memo like with
+  | Some tn -> tn
+  | None ->
+      let tn =
+        Tn.create ~namespace:scatter_index_carrier_namespace (Tn.Specified Ops.single)
+          ~id:(fresh_scatter_index_carrier_id ())
+          ~label:(Tn.Label.cons "scatter_idx" like.Tn.label)
+          ~unpadded_dims:(lazy [| 1 |])
+          ~padding:(lazy None)
+          ()
+      in
+      Tn.update_memory_mode tn Tn.Virtual (Site "2816:scatter-index-carrier");
+      Tn.Weak_table.replace scatter_index_carrier_memo like tn;
+      tn
+
 (* gh-ocannl-2816: bind pure, unconditional top-level [Local_scope] / [Read_local_scope]
    computations in a guarded scatter's index expression once ahead of the [If], via a fresh
    [Declare_local] + [Set_local] holding the original [Local_scope], and read that local in both the
@@ -11234,7 +11266,9 @@ let build_guarded_gather ~ienv ~table ~table_idcs ~dyn_axis ~(index_expr : scala
    gh-ocannl-1244). Keeping the computation inside [Local_scope] on the [Set_local] RHS preserves
    [C_syntax.scope_census]'s accumulator classification (so a narrow-float index reduction keeps its
    widened accumulator residency instead of being disqualified by the [If] condition reading its
-   local) and isolates any inner declarations inside the scope's block.
+   local) and isolates any inner declarations inside the scope's block. For narrow-float scopes, the
+   binding uses {!scatter_index_carrier} at [Ops.single] so a widened accumulator's f32 result is
+   preserved without a premature narrowing conversion before the guard and scatter read it.
 
    Deliberately does not bind: non-scope expressions (plain [Get] / arithmetic without a scope, so
    materialized-id scatters keep their shape for {!Schedule.scatter_packet_site}); scopes inside
@@ -11393,7 +11427,12 @@ let hoist_scatter_index_scopes ~(grad : scalar_t) (iv : scalar_t) : t list * sca
             match dedup with
             | Some prev_id -> Hashtbl.set replace_map ~key:id ~data:prev_id
             | None ->
-                let bound_id = get_scope id.tn in
+                let carrier_tn =
+                  if Ops.is_narrow_float (Lazy.force id.tn.Tn.storage_prec) then
+                    scatter_index_carrier ~like:id.tn
+                  else id.tn
+                in
+                let bound_id = get_scope carrier_tn in
                 Hashtbl.set replace_map ~key:id ~data:bound_id;
                 already_lifted := (scope_sc, bound_id) :: !already_lifted;
                 prefix_stmts :=
