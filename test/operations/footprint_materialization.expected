@@ -135,3 +135,5 @@ merge-ro: the routine records src as its merge node: true
 merge-ro: the written target is classified accessing and complex: true
 merge-ro: the merge source is absent from traced_store: true
 merge-ro: the merge source receives no incidental placement from stage 1: true
+undeclared-scope: a raw Local_scope over a fresh undeclared node is rejected: true
+undeclared-scope: the rejection names the fresh node: true

@@ -1113,6 +1113,32 @@ let case_merge_buffer_read_only () =
   p "merge-ro: the merge source receives no incidental placement from stage 1"
     (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src))
 
+(* === gh-ocannl-681 / local Codex review P2: a raw input [Local_scope] over a fresh undeclared node
+   (no setter, no virtual declaration) must still be registered by [trace_node_facts], decided
+   non-virtual by stage 1, and rejected by [scope_target_rejection]. === *)
+let case_undeclared_scope_target_rejected () =
+  let fresh = mk ~dims:[| n |] "fresh_scope_tn" and out = mk ~dims:[| n |] "fresh_scope_out" in
+  materialize out;
+  let i = sym () in
+  let id = LL.get_scope fresh in
+  let llc =
+    loop i
+      (set out
+         [| iter i |]
+         (scope_of ~orig_indices:[| iter i |] id (LL.Set_local (id, add (embed i) (c 1.)))))
+  in
+  let rejected =
+    match optimize ~name:"fp_undeclared_scope" llc with
+    | (_ : LL.optimized) -> None
+    | exception Invalid_argument msg -> Some msg
+  in
+  p "undeclared-scope: a raw Local_scope over a fresh undeclared node is rejected"
+    (Option.is_some rejected);
+  p "undeclared-scope: the rejection names the fresh node"
+    (Option.exists rejected ~f:(fun msg ->
+         String.is_substring msg
+           ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name fresh))))
+
 (* Each row runs through [case], so a row that raises is a failed claim naming it, and the rows
    after it still run: a negative control that makes one row's executed leg raise (as
    gh-ocannl-1016's did, through [Low_level.validate_scope_bodies]) still hears from every other row
@@ -1146,4 +1172,5 @@ let () =
   case "inherited-ro" case_inherited_template_read_only;
   case "inherited-virt-op" case_inherited_virtual_operand;
   case "merge-ro" case_merge_buffer_read_only;
+  case "undeclared-scope" case_undeclared_scope_target_rejected;
   Stdio.printf "%!"
