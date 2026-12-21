@@ -203,6 +203,23 @@ gh2947_keep_axis_only_glb (false,true): stores keep_axis=false: true
 gh2947_keep_axis_only_glb (false,true): keeps v open at Stage2: true
 gh2947_keep_axis_only_glb (false,true): later v=[4] leaves no pending: true
 gh2947_keep_axis_only_glb (false,true): later v=[4] solves w=2: true
+gh2947_strided_rep_glb (1y_first): no pending at Stage2: true
+gh2947_strided_rep_glb (1y_first): keeps v open at Stage2: true
+gh2947_strided_rep_glb (1y_first): later v=[4] leaves no pending: true
+gh2947_strided_rep_glb (1y_first): later v=[4] solves x=2: true
+gh2947_strided_rep_glb (1y_first): later v=[4] solves y=4: true
+gh2947_strided_rep_glb (2x_first): no pending at Stage2: true
+gh2947_strided_rep_glb (2x_first): keeps v open at Stage2: true
+gh2947_strided_rep_glb (2x_first): later v=[4] leaves no pending: true
+gh2947_strided_rep_glb (2x_first): later v=[4] solves x=2: true
+gh2947_strided_rep_glb (2x_first): later v=[4] solves y=4: true
+gh2947_num_strided_revisit_stage3: leaves no pending: true
+gh2947_num_strided_revisit_stage3: solves w=6: true
+gh2947_num_strided_revisit_stage3: closes v to [6]: true
+gh2947_num_strided_revisit_stage7: leaves no pending: true
+gh2947_num_strided_revisit_stage7: solves w=6: true
+gh2947_num_strided_revisit_stage7: closes v to []: true
+gh2947_num_strided_revisit_stage7: solves x=6: true
 gh2947_glb_beg_dims_mixed: leaves v open at Stage2: true
 gh2947_glb_beg_dims_mixed: keeps whole-row constraint pending: true
 gh2947_glb_beg_dims_mixed: replay v=[4] leaves no pending: true
@@ -211,6 +228,10 @@ gh2947_glb_beg_dims_only: leaves v open at Stage2: true
 gh2947_glb_beg_dims_only: keeps whole-row constraint pending: true
 gh2947_glb_beg_dims_var: leaves v open at Stage2: true
 gh2947_glb_beg_dims_var: keeps whole-row constraint pending: true
+gh2947_glb_beg_dims_affine: leaves v open at Stage2: true
+gh2947_glb_beg_dims_affine: keeps whole-row constraint pending: true
+gh2947_glb_beg_dims_affine: replay v=[4] leaves no pending: true
+gh2947_glb_beg_dims_affine: replay v=[4] solves w=2: true
 gh2947_glb_beg_dims_pos_mixed: closes v to [1; 4] at Stage2: true
 gh2947_glb_beg_dims_pos_mixed: solves w=2: true
 gh2947_glb_beg_dims_pos_mixed: leaves no pending: true

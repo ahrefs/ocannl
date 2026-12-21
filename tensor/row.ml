@@ -3220,19 +3220,35 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
                   match row_conjunction ~prov:r.prov ~origin stage reduced stored_constr with
                   | None -> None
                   | Some (extras, constr) ->
+                      (* Replacing an incoming exact [Strided_var] with the stored [Num_elems] drops
+                         the counter from [v]'s substitution index before the derived [Dim_eq] runs,
+                         so at elimination stages queue one revisit of the reduced numeric total
+                         ahead of [extras] (driver reversal runs [Dim_eq] first, then
+                         elimination). *)
+                      let revisit =
+                        match (reduced, constr) with
+                        | ( Total_elems { numerator = Strided_var { round_up = false; _ }; _ },
+                            Total_elems { numerator = Num_elems _; _ } )
+                          when is_stage3_up stage ->
+                            [ Rows_constr { r = One_row (row_of_var v r.prov); constr; origin } ]
+                        | _ -> []
+                      in
+                      let extras = revisit @ extras in
                       if equal_row_constraint constr bounds.constr then
                         Some (extras, constr, env, false)
                       else
-                        (* A conjunction that only clears [keep_axis] must update the stored
-                           preference without triggering eager [Strided_var] GLB closure in one
-                           arrival order and not the other. *)
+                        (* Updating only [keep_axis], or switching between equivalent same-divisor
+                           [Strided_var] representatives accompanied by their defining equation,
+                           must not trigger eager [Strided_var] GLB closure in one arrival order
+                           only. *)
                         let updated =
                           match (constr, bounds.constr) with
-                          | Total_elems t1, Total_elems t2 ->
-                              not
-                                (equal_row_constraint
-                                   (Total_elems { t1 with keep_axis = t2.keep_axis })
-                                   bounds.constr)
+                          | ( Total_elems { numerator = n1; divided_by = d1; keep_axis = _ },
+                              Total_elems { numerator = n2; divided_by = d2; keep_axis = _ } )
+                            when [%equal: dim_var list] d1 d2 -> (
+                              match (n1, n2) with
+                              | Strided_var _, Strided_var _ -> false
+                              | _ -> not ([%equal: total_elems] n1 n2))
                           | _ -> true
                         in
                         Some (extras, constr, update_row_bounds env ~key:v ~constr (), updated)))
@@ -3365,7 +3381,8 @@ let%track5_sexp apply_row_constraint ?(candidate = fun env v -> find_row env.row
             | Some (_known_product, []) ->
                 (* Check if GLB has at most one dimension greater than 1 *)
                 let greater_than_one =
-                  List.filter glb_dims ~f:(function Dim { d; _ } -> d > 1 | _ -> false)
+                  List.filter glb_dims ~f:(fun dim ->
+                      Option.exists (solved_extent_of_dim dim) ~f:(fun d -> d > 1))
                 in
                 if List.length greater_than_one <= 1 then
                   (* Closing the middle to its GLB does not discharge the total: an [Unretained]
