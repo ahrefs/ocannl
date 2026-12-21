@@ -2533,8 +2533,10 @@ let strip_or_pin_projection ~op ~kept_arg ~discarded =
 
 (* Whether replacing [orig] with [replacement] at evaluation precision [eval] preserves store-width
    RNG pinning, integer-slot [float_valued] promotion, and (when [preserve_c_type] is true) C
-   arithmetic promotion width ({!c_int_typed} and {!renders_no_wider_at_slot}). Shared by
-   {!try_interval_fold}, [fold_llc]'s two-constant [Binop] arm, and [preserve_where_arm]. *)
+   arithmetic promotion width ({!c_int_typed} and {!renders_no_wider_at_slot}, requiring both to
+   satisfy {!renders_no_wider_at_slot} because that predicate is conservative under binary operators
+   such as [Tanh_approx x * 1.0] at [double]). Shared by {!try_interval_fold}, {!fp_algebra_step},
+   [fold_llc]'s two-constant [Binop] and exact-identity arms, and [preserve_where_arm]. *)
 let preserves_scalar_replacement ~eval ~preserve_c_type ~orig ~replacement =
   ((not (mentions_rng_conversion orig)) || mentions_rng_conversion replacement)
   && ((not (Ops.is_integer eval)) || Bool.equal (float_valued orig) (float_valued replacement))
@@ -2545,9 +2547,8 @@ let preserves_scalar_replacement ~eval ~preserve_c_type ~orig ~replacement =
         && Bool.equal
              (c_int_typed ~strict:true ~prec:eval orig)
              (c_int_typed ~strict:true ~prec:eval replacement)
-        && Bool.equal
-             (renders_no_wider_at_slot ~prec:eval orig)
-             (renders_no_wider_at_slot ~prec:eval replacement))
+        && renders_no_wider_at_slot ~prec:eval orig
+        && renders_no_wider_at_slot ~prec:eval replacement)
 
 (* Interval-driven comparison folding for [simplify_llc]: when the interval of a comparison /
    logical connective is decided, replace it by the constant and settle the consumed bounds. Only
@@ -7817,9 +7818,8 @@ let rec unroll_pow ~(base : scalar_t) ~(exp : int) : scalar_t =
    [eval] (gh-ocannl-2018): [Ops.integer_leaf_holds] gates it, so [(x + 3) - 5] stays as it is at
    uint32 and [0 - x] stays a subtraction at any unsigned precision. [ToPowOf] expects its operands
    simplified. *)
-let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Ops.prec) :
-    (scalar_t * Ops.prec) option =
-  let known_eval = Option.is_some eval in
+let fp_algebra_step ?eval ?(preserve_c_type = false) (licence : Fp_licence.t)
+    ((llsc, prec) : scalar_t * Ops.prec) : (scalar_t * Ops.prec) option =
   let eval = Option.value eval ~default:prec in
   let mintable c = (not (Ops.is_integer eval)) || Ops.integer_leaf_holds eval c in
   (* Declining here, not in the arm's guard: an or-pattern's bindings cannot reach a guard, and no
@@ -7831,140 +7831,128 @@ let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Op
   let reassociate = licensed licence.reassociate in
   let mul_div = float_only licence.reassociate in
   let contract = float_only licence.contract in
-  match llsc with
-  | Binop (Add, (v, _), (Constant 0., _))
-  | Binop (Sub, (v, _), (Constant 0., _))
-  | Binop (Add, (Constant 0., _), (v, _))
-    when identities ->
-      (* When [~eval] is omitted (e.g. raw [Fp_algebra.rewrite]), the caller has neither parent
-         promotion context nor slot precision: decline stripping [+ 0] / [- 0] unless [v] already
-         establishes the slot's C type on its own. *)
-      if
-        known_eval
-        || typed_at_slot ~prec:eval v
-           && ((not (float_valued v)) || renders_no_wider ~prec:Ops.double v)
-      then Some (v, prec)
-      else None
-  | Binop (Sub, (Constant 0., _), (llsc, prec1)) when identities && mintable (-1.) ->
-      Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec)
-  | Binop (Mul, (v, _), (Constant 0., _))
-  | Binop (Div, (Constant 0., _), (v, _))
-  | Binop (Mul, (Constant 0., _), (v, _))
-    when identities ->
-      (* When [~eval] is omitted (raw [Fp_algebra.rewrite]), a float-annotated subexpression like
-         [0. * Sin z] can still sit inside an integer store where erasing [Sin z] drops
-         [float_valued]; decline unless [~eval] is explicitly known non-integer or [v] is not
-         [float_valued]. *)
-      if
-        ((known_eval && not (Ops.is_integer eval)) || not (float_valued v))
-        && not (mentions_rng_conversion v)
-      then Some (Constant 0., prec)
-      else None
-  | Binop
-      ( Add,
-        ( Binop (Add, (Constant c2, prec2), llsc), prec3
-        | Binop (Add, llsc, (Constant c2, prec2)), prec3 ),
-        (Constant c1, prec1) )
-  | Binop
-      ( Add,
-        (Constant c1, prec1),
-        ( Binop (Add, (Constant c2, prec2), llsc), prec3
-        | Binop (Add, llsc, (Constant c2, prec2)), prec3 ) )
-    when reassociate ->
-      minted (c1 +. c2) (fun c -> (Binop (Add, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
-  | Binop
-      ( Sub,
-        ( Binop (Add, (Constant c2, prec2), llsc), prec3
-        | Binop (Add, llsc, (Constant c2, prec2)), prec3 ),
-        (Constant c1, prec1) )
-    when reassociate ->
-      minted (c2 -. c1) (fun c -> (Binop (Add, (c, Ops.promote_prec prec2 prec1), llsc), prec3))
-  | Binop
-      ( Sub,
-        (Constant c1, prec1),
-        ( Binop (Add, (Constant c2, prec2), llsc), prec3
-        | Binop (Add, llsc, (Constant c2, prec2)), prec3 ) )
-    when reassociate ->
-      (* c1 - (c2 + x) = (c1 - c2) - x: the summand keeps its negation. *)
-      minted (c1 -. c2) (fun c -> (Binop (Sub, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
-  | Binop (Add, llv1, (Binop (Sub, llv2, llv3), prec3))
-  | Binop (Add, (Binop (Sub, llv2, llv3), prec3), llv1)
-    when reassociate ->
-      Some (Binop (Sub, (Binop (Add, llv1, llv2), prec), llv3), prec3)
-  | Binop (Sub, llv1, (Binop (Sub, llv2, llv3), prec3)) when reassociate ->
-      Some (Binop (Sub, (Binop (Add, llv1, llv3), prec), llv2), prec3)
-  | Binop (Sub, (Binop (Sub, llv1, llv2), prec1), llv3) when reassociate ->
-      Some (Binop (Sub, llv1, (Binop (Add, llv2, llv3), prec1)), prec1)
-  | Binop
-      ( Mul,
-        ( Binop (Mul, (Constant c2, prec2), llsc), prec3
-        | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ),
-        (Constant c1, prec1) )
-  | Binop
-      ( Mul,
-        (Constant c1, prec1),
-        ( Binop (Mul, (Constant c2, prec2), llsc), prec3
-        | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ) )
-    when reassociate ->
-      minted (c1 *. c2) (fun c -> (Binop (Mul, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
-  | Binop
-      ( Div,
-        ( Binop (Mul, (Constant c2, prec2), llsc), prec3
-        | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ),
-        (Constant c1, prec1) )
-    when mul_div ->
-      Some (Binop (Mul, (Constant (c2 /. c1), Ops.promote_prec prec2 prec1), llsc), prec3)
-  | Binop (Div, (Constant c1, prec1), (Binop (Mul, (Constant c2, prec2), llsc), prec3))
-  | Binop (Div, (Constant c1, prec1), (Binop (Mul, llsc, (Constant c2, prec2)), prec3))
-    when mul_div ->
-      (* TODO: this might worsen the conditioning in hand-designed formula cases. *)
-      Some (Binop (Div, (Constant (c1 /. c2), Ops.promote_prec prec1 prec2), llsc), prec3)
-  | Binop (Mul, llv1, (Binop (Div, llv2, llv3), prec23))
-  | Binop (Mul, (Binop (Div, llv2, llv3), prec23), llv1)
-    when mul_div ->
-      Some (Binop (Div, (Binop (Mul, llv1, llv2), prec), llv3), prec23)
-  | Binop (Div, llv1, (Binop (Div, llv2, llv3), prec23)) when mul_div ->
-      Some (Binop (Div, (Binop (Mul, llv1, llv3), prec), llv2), prec23)
-  | Binop (Div, (Binop (Div, llv1, llv2), prec12), llv3) when mul_div ->
-      (* (a / b) / c = a / (b * c). *)
-      Some (Binop (Div, llv1, (Binop (Mul, llv2, llv3), prec)), prec12)
-  | Binop (ToPowOf, (v1, _), (Constant c, _))
-    when !optimize_integer_pow && reassociate
-         (* A base that exact simplification folds to a constant stays a power: the folded product
-            would be computed in double, not at the target's multiplication rounding. On the raw
-            lowering such a base can still be wrapped ([Identity], a fixed embedded index). *)
-         && (not
-               (Ops.is_float eval
-               &&
-               let rec folds_to_constant = function
-                 | Constant _ | Constant_bits _ | Embed_index (Fixed_idx _ | Sub_axis) -> true
-                 | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> folds_to_constant a
-                 | Get _ | Get_dynamic _ | Get_local _ | Get_merge_buffer _ | Local_scope _
-                 | Embed_index _ ->
-                     false
-                 | sc ->
-                     not
-                       (exists_scalar_children ~stmt:(Fn.const false)
-                          ~scalar:(Fn.non folds_to_constant) sc)
-               in
-               folds_to_constant v1))
-         && Float.is_finite c && Float.is_integer c
-         (* Negative powers keep the helper's reciprocal-after-positive-power order; [unroll_pow]
-            instead reciprocates the base before multiplication. *)
-         && Float.(c >= 0. && c <= 8.)
-         &&
-         let rec effect_free = function
-           | Local_scope _ -> false
-           | sc ->
-               not (exists_scalar_children ~stmt:(Fn.const false) ~scalar:(Fn.non effect_free) sc)
-         in
-         effect_free v1 ->
-      Some (unroll_pow ~base:v1 ~exp:(Float.to_int c), prec)
-  | Binop (Add, (Binop (Mul, llv1, llv2), prec12), llv3)
-  | Binop (Add, llv3, (Binop (Mul, llv1, llv2), prec12))
-    when contract ->
-      Some (Ternop (FMA, llv1, llv2, llv3), Ops.promote_prec prec12 prec)
-  | _ -> None
+  let candidate =
+    match llsc with
+    | Binop (Add, (v, _), (Constant 0., _))
+    | Binop (Sub, (v, _), (Constant 0., _))
+    | Binop (Add, (Constant 0., _), (v, _))
+      when identities ->
+        Some (v, prec)
+    | Binop (Sub, (Constant 0., _), (llsc, prec1)) when identities && mintable (-1.) ->
+        Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec)
+    | Binop (Mul, (_, _), (Constant 0., _))
+    | Binop (Div, (Constant 0., _), (_, _))
+    | Binop (Mul, (Constant 0., _), (_, _))
+      when identities ->
+        Some (Constant 0., prec)
+    | Binop
+        ( Add,
+          ( Binop (Add, (Constant c2, prec2), llsc), prec3
+          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ),
+          (Constant c1, prec1) )
+    | Binop
+        ( Add,
+          (Constant c1, prec1),
+          ( Binop (Add, (Constant c2, prec2), llsc), prec3
+          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ) )
+      when reassociate ->
+        minted (c1 +. c2) (fun c -> (Binop (Add, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
+    | Binop
+        ( Sub,
+          ( Binop (Add, (Constant c2, prec2), llsc), prec3
+          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ),
+          (Constant c1, prec1) )
+      when reassociate ->
+        minted (c2 -. c1) (fun c -> (Binop (Add, (c, Ops.promote_prec prec2 prec1), llsc), prec3))
+    | Binop
+        ( Sub,
+          (Constant c1, prec1),
+          ( Binop (Add, (Constant c2, prec2), llsc), prec3
+          | Binop (Add, llsc, (Constant c2, prec2)), prec3 ) )
+      when reassociate ->
+        (* c1 - (c2 + x) = (c1 - c2) - x: the summand keeps its negation. *)
+        minted (c1 -. c2) (fun c -> (Binop (Sub, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
+    | Binop (Add, llv1, (Binop (Sub, llv2, llv3), prec3))
+    | Binop (Add, (Binop (Sub, llv2, llv3), prec3), llv1)
+      when reassociate ->
+        Some (Binop (Sub, (Binop (Add, llv1, llv2), prec), llv3), prec3)
+    | Binop (Sub, llv1, (Binop (Sub, llv2, llv3), prec3)) when reassociate ->
+        Some (Binop (Sub, (Binop (Add, llv1, llv3), prec), llv2), prec3)
+    | Binop (Sub, (Binop (Sub, llv1, llv2), prec1), llv3) when reassociate ->
+        Some (Binop (Sub, llv1, (Binop (Add, llv2, llv3), prec1)), prec1)
+    | Binop
+        ( Mul,
+          ( Binop (Mul, (Constant c2, prec2), llsc), prec3
+          | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ),
+          (Constant c1, prec1) )
+    | Binop
+        ( Mul,
+          (Constant c1, prec1),
+          ( Binop (Mul, (Constant c2, prec2), llsc), prec3
+          | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ) )
+      when reassociate ->
+        minted (c1 *. c2) (fun c -> (Binop (Mul, (c, Ops.promote_prec prec1 prec2), llsc), prec3))
+    | Binop
+        ( Div,
+          ( Binop (Mul, (Constant c2, prec2), llsc), prec3
+          | Binop (Mul, llsc, (Constant c2, prec2)), prec3 ),
+          (Constant c1, prec1) )
+      when mul_div ->
+        Some (Binop (Mul, (Constant (c2 /. c1), Ops.promote_prec prec2 prec1), llsc), prec3)
+    | Binop (Div, (Constant c1, prec1), (Binop (Mul, (Constant c2, prec2), llsc), prec3))
+    | Binop (Div, (Constant c1, prec1), (Binop (Mul, llsc, (Constant c2, prec2)), prec3))
+      when mul_div ->
+        (* TODO: this might worsen the conditioning in hand-designed formula cases. *)
+        Some (Binop (Div, (Constant (c1 /. c2), Ops.promote_prec prec1 prec2), llsc), prec3)
+    | Binop (Mul, llv1, (Binop (Div, llv2, llv3), prec23))
+    | Binop (Mul, (Binop (Div, llv2, llv3), prec23), llv1)
+      when mul_div ->
+        Some (Binop (Div, (Binop (Mul, llv1, llv2), prec), llv3), prec23)
+    | Binop (Div, llv1, (Binop (Div, llv2, llv3), prec23)) when mul_div ->
+        Some (Binop (Div, (Binop (Mul, llv1, llv3), prec), llv2), prec23)
+    | Binop (Div, (Binop (Div, llv1, llv2), prec12), llv3) when mul_div ->
+        (* (a / b) / c = a / (b * c). *)
+        Some (Binop (Div, llv1, (Binop (Mul, llv2, llv3), prec)), prec12)
+    | Binop (ToPowOf, (v1, _), (Constant c, _))
+      when !optimize_integer_pow && reassociate
+           (* A base that exact simplification folds to a constant stays a power: the folded product
+              would be computed in double, not at the target's multiplication rounding. On the raw
+              lowering such a base can still be wrapped ([Identity], a fixed embedded index). *)
+           && (not
+                 (Ops.is_float eval
+                 &&
+                 let rec folds_to_constant = function
+                   | Constant _ | Constant_bits _ | Embed_index (Fixed_idx _ | Sub_axis) -> true
+                   | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> folds_to_constant a
+                   | Get _ | Get_dynamic _ | Get_local _ | Get_merge_buffer _ | Local_scope _
+                   | Embed_index _ ->
+                       false
+                   | sc ->
+                       not
+                         (exists_scalar_children ~stmt:(Fn.const false)
+                            ~scalar:(Fn.non folds_to_constant) sc)
+                 in
+                 folds_to_constant v1))
+           && Float.is_finite c && Float.is_integer c
+           (* Negative powers keep the helper's reciprocal-after-positive-power order; [unroll_pow]
+              instead reciprocates the base before multiplication. *)
+           && Float.(c >= 0. && c <= 8.)
+           &&
+           let rec effect_free = function
+             | Local_scope _ -> false
+             | sc ->
+                 not (exists_scalar_children ~stmt:(Fn.const false) ~scalar:(Fn.non effect_free) sc)
+           in
+           effect_free v1 ->
+        Some (unroll_pow ~base:v1 ~exp:(Float.to_int c), prec)
+    | Binop (Add, (Binop (Mul, llv1, llv2), prec12), llv3)
+    | Binop (Add, llv3, (Binop (Mul, llv1, llv2), prec12))
+      when contract ->
+        Some (Ternop (FMA, llv1, llv2, llv3), Ops.promote_prec prec12 prec)
+    | _ -> None
+  in
+  Option.filter candidate ~f:(fun (replacement, _) ->
+      preserves_scalar_replacement ~eval ~preserve_c_type ~orig:llsc ~replacement)
 
 (* Exact canonicalization: every rewrite here preserves IEEE results. The licensed floating-point
    algebra runs once, on the raw lowering ({!Fp_algebra}, gh-ocannl-998); here [fp_algebra_step]
@@ -8375,8 +8363,8 @@ let fold_llc static_indices llc =
        (gh-ocannl-1958). [preserve_c_type]: an enclosing operator or sibling can observe the
        difference between a narrower C type ({!c_int_typed} / non-[renders_no_wider_at_slot]) and a
        slot-typed [Constant] at [eval] (gh-ocannl-2946). *)
-    let own ((_, p) as arg) =
-      loop_scalar ~ienv ~render ~eval:p ~divided:false ~preserve_c_type:false arg
+    let own ?(preserve_c_type = false) ((_, p) as arg) =
+      loop_scalar ~ienv ~render ~eval:p ~divided:false ~preserve_c_type arg
     in
     let divided = divided || match llsc with Binop (Div, _, _) -> true | _ -> false in
     let at_precision ~preserve_c_type p arg =
@@ -8386,46 +8374,10 @@ let fold_llc static_indices llc =
     in
     let loop_scalar = loop_scalar ~ienv ~render ~eval ~divided ~preserve_c_type in
     let loop_proc = loop_proc ~ienv in
-    let is_unsigned_wide =
-      match eval with Ops.Uint32_prec _ | Ops.Uint64_prec _ -> true | _ -> false
-    in
-    let arith_sibling_preserve ~outer ~is_div s =
-      (is_unsigned_wide && float_valued s)
-      || (not (typed_at_slot ~prec:eval s))
-         && (outer || is_div || Ops.is_float eval || not (renders_no_wider_at_slot ~prec:eval s))
-    in
-    let binop_child_preserve_c_type ~op ~child_idx sibling =
-      match op with
-      | Ops.Arg1 -> if child_idx = 0 then preserve_c_type else false
-      | Ops.Arg2 -> if child_idx = 1 then preserve_c_type else false
-      | Ops.And | Ops.Or | Ops.Threefry4x32_crypto | Ops.Threefry4x32_light
-      | Ops.Uint4x32_to_prec_uniform_lane ->
-          false
-      | Ops.ToPowOf -> is_unsigned_wide
-      | Ops.Div -> arith_sibling_preserve ~outer:preserve_c_type ~is_div:true sibling
-      | Ops.Add | Ops.Sub | Ops.Mul ->
-          arith_sibling_preserve ~outer:preserve_c_type ~is_div:false sibling
-      | Ops.Max | Ops.Min | Ops.Mod ->
-          if Ops.is_integer eval then
-            (is_unsigned_wide && float_valued sibling) || not (typed_at_slot ~prec:eval sibling)
-          else false
-      | Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne ->
-          if is_unsigned_wide then float_valued sibling || not (typed_at_slot ~prec:eval sibling)
-          else false
-      | Ops.Relu_gate | Ops.Satur01_gate ->
-          if child_idx = 0 then is_unsigned_wide
-          else (is_unsigned_wide && float_valued sibling) || (Ops.is_integer eval && preserve_c_type)
-    in
-    let unop_child_preserve_c_type = function
-      | Ops.Identity -> preserve_c_type
-      | Ops.Neg -> true
-      | Ops.Trunc -> Ops.is_integer eval && preserve_c_type
-      | Ops.Relu | Ops.Satur01 -> is_unsigned_wide || (Ops.is_integer eval && preserve_c_type)
-      | Ops.Exp | Ops.Log | Ops.Exp2 | Ops.Log2 | Ops.Sin | Ops.Cos | Ops.Sqrt | Ops.Recip
-      | Ops.Recip_sqrt | Ops.Tanh_approx ->
-          is_unsigned_wide
-      | Ops.Not | Ops.Uint4x32_to_prec_uniform1 -> false
-    in
+    (* Structural C-type boundary (gh-ocannl-2946): [preserve_c_type = false] holds only at
+       truth-only or direct-conversion boundaries (store roots, [If]/[Where] conditions, [And]/[Or]
+       operands, [Not] at float slots) and through transparent wrappers ([Arg1]/[Arg2], [Identity]);
+       every other operator sets [preserve_c_type = true] on its operands. *)
     (* gh-ocannl-1498: in a [uint4x32] slot the SOURCE precision of what renders there picks the
        conversion, so a rewrite that hands a child the wrapper's place -- a projection, an
        [Identity], a decided [Where], a unit or signed-zero identity, a [Where] branch or a
@@ -8629,7 +8581,8 @@ let fold_llc static_indices llc =
           (v1, prec1),
           (v2, prec2) ) ->
         let ps = operand_eval_precisions ~eval (Ops.Binop op) [| prec1; prec2 |] in
-        (Binop (op, own (v1, ps.(0)), own (v2, ps.(1))), prec)
+        ( Binop (op, own ~preserve_c_type:true (v1, ps.(0)), own ~preserve_c_type:true (v2, ps.(1))),
+          prec )
     | Binop (ToPowOf, (Constant _, prec1), (Constant exponent, prec2))
       when Ops.is_float (Ops.promote_prec prec1 prec2)
            && Float.is_finite exponent && Float.is_integer exponent ->
@@ -8670,34 +8623,28 @@ let fold_llc static_indices llc =
         else (llsc, prec)
     | Binop (ToPowOf, llv1, llv2) -> (
         let ps = operand_eval_precisions ~eval (Ops.Binop ToPowOf) [| snd llv1; snd llv2 |] in
-        let v1 = at_precision ~preserve_c_type:is_unsigned_wide ps.(0) llv1 in
-        let v2 = at_precision ~preserve_c_type:is_unsigned_wide ps.(1) llv2 in
+        let v1 = at_precision ~preserve_c_type:true ps.(0) llv1 in
+        let v2 = at_precision ~preserve_c_type:true ps.(1) llv2 in
         let result = (Binop (ToPowOf, v1, v2), prec) in
-        match fp_algebra_step ~eval licence result with
+        match fp_algebra_step ~eval ~preserve_c_type licence result with
         | Some r -> (fst (loop_scalar r), prec)
         | None -> result)
     | Binop (op, llv1, llv2) -> (
         match strip_exact_identity llsc with
-        | Some llv when (not preserve_c_type) || typed_at_slot ~prec:eval (fst llv) ->
+        | Some llv
+          when preserves_scalar_replacement ~eval ~preserve_c_type ~orig:llsc ~replacement:(fst llv)
+          ->
             (* Keep the replaced [Binop]'s annotation [prec] so heterogeneous consumers such as a
                [Where] condition keep evaluating at [prec] (gh-ocannl-2946). *)
             (fst (loop_scalar (at_slot llv)), prec)
         | Some _ | None -> (
-            match fp_algebra_step ~eval licence (llsc, prec) with
-            | Some rewritten
-              when (not preserve_c_type)
-                   || typed_at_slot ~prec:eval (fst rewritten)
-                   || not (typed_at_slot ~prec:eval llsc) ->
-                (fst (loop_scalar rewritten), prec)
-            | Some _ | None ->
+            match fp_algebra_step ~eval ~preserve_c_type licence (llsc, prec) with
+            | Some rewritten -> (fst (loop_scalar rewritten), prec)
+            | None ->
                 let ps = operand_eval_precisions ~eval (Ops.Binop op) [| snd llv1; snd llv2 |] in
-                (* Simplify [v1] against [llv2], then [v2] against the already-simplified [v1] so
-                   two siblings cannot simultaneously strip their own typed wrappers and drop C
-                   promotion (e.g. [((x < y) * 1.) / (denom * 1.)], gh-ocannl-2946). *)
-                let p1 = binop_child_preserve_c_type ~op ~child_idx:0 (fst llv2) in
-                let v1 = at_precision ~preserve_c_type:p1 ps.(0) llv1 in
-                let p2 = binop_child_preserve_c_type ~op ~child_idx:1 (fst v1) in
-                let v2 = at_precision ~preserve_c_type:p2 ps.(1) llv2 in
+                let child_preserve = match op with Ops.And | Ops.Or -> false | _ -> true in
+                let v1 = at_precision ~preserve_c_type:child_preserve ps.(0) llv1 in
+                let v2 = at_precision ~preserve_c_type:child_preserve ps.(1) llv2 in
                 let result = (Binop (op, v1, v2), prec) in
                 if
                   Ops.equal_binop op Ops.And
@@ -8743,51 +8690,17 @@ let fold_llc static_indices llc =
                 then llv1
                 else simp
               in
-              let arm_preserve other =
-                preserve_c_type
-                || (is_unsigned_wide && float_valued other)
-                || not (typed_at_slot ~prec:eval other)
-              in
               let v2 =
-                preserve_where_arm ~orig:llv2
-                  ~simp:(at_precision ~preserve_c_type:(arm_preserve (fst llv3)) ps.(1) llv2)
+                preserve_where_arm ~orig:llv2 ~simp:(at_precision ~preserve_c_type:true ps.(1) llv2)
               in
               let v3 =
-                preserve_where_arm ~orig:llv3
-                  ~simp:(at_precision ~preserve_c_type:(arm_preserve (fst v2)) ps.(2) llv3)
+                preserve_where_arm ~orig:llv3 ~simp:(at_precision ~preserve_c_type:true ps.(2) llv3)
               in
               (v1, v2, v3)
-          | Ops.FMA ->
-              ( at_precision ~preserve_c_type:is_unsigned_wide ps.(0) llv1,
-                at_precision ~preserve_c_type:is_unsigned_wide ps.(1) llv2,
-                at_precision ~preserve_c_type:is_unsigned_wide ps.(2) llv3 )
-          | Ops.Mul3 ->
-              (* [Ops.ternop_c_syntax] emits [(a * b * c)], which C parses left-associated as [((a *
-                 b) * c)]: [a] and [b] multiply before [c] participates, so [c] being
-                 [typed_at_slot] does not promote [(a * b)] (gh-ocannl-2946). *)
-              let ab_preserve =
-                arith_sibling_preserve ~outer:preserve_c_type ~is_div:false (fst llv3)
-              in
-              let v1 =
-                at_precision
-                  ~preserve_c_type:
-                    (arith_sibling_preserve ~outer:ab_preserve ~is_div:false (fst llv2))
-                  ps.(0) llv1
-              in
-              let v2 =
-                at_precision
-                  ~preserve_c_type:
-                    (arith_sibling_preserve ~outer:ab_preserve ~is_div:false (fst v1))
-                  ps.(1) llv2
-              in
-              let ab_expr = Binop (Ops.Mul, v1, v2) in
-              let v3 =
-                at_precision
-                  ~preserve_c_type:
-                    (arith_sibling_preserve ~outer:preserve_c_type ~is_div:false ab_expr)
-                  ps.(2) llv3
-              in
-              (v1, v2, v3)
+          | Ops.FMA | Ops.Mul3 ->
+              ( at_precision ~preserve_c_type:true ps.(0) llv1,
+                at_precision ~preserve_c_type:true ps.(1) llv2,
+                at_precision ~preserve_c_type:true ps.(2) llv3 )
         in
         let result = (Ternop (op, v1, v2, v3), prec) in
         if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 && equal_scalar_arg llv3 v3 then
@@ -8830,7 +8743,8 @@ let fold_llc static_indices llc =
     | Unop (op, (Constant c, _)) -> (Constant (Ops.interpret_unop op c), prec)
     | Unop (op, llsc) ->
         let ps = operand_eval_precisions ~eval (Ops.Unop op) [| snd llsc |] in
-        let v = at_precision ~preserve_c_type:(unop_child_preserve_c_type op) ps.(0) llsc in
+        let child_preserve = match op with Ops.Not -> not (Ops.is_float eval) | _ -> true in
+        let v = at_precision ~preserve_c_type:child_preserve ps.(0) llsc in
         let result = (Unop (op, v), prec) in
         if equal_scalar_arg llsc v then result else loop_scalar result
   in

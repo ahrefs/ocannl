@@ -10,17 +10,22 @@
    2. [fp_algebra_step] inspects [eval] rather than [prec] and keeps [mentions_rng_conversion]: at
    [half] under [narrow_compute_f32=true, fp16_arithmetic=Fp16_auto], [((x + (y + draw * 0)) - x) +
    y] keeps [rendered_store_prec = half] (returning [y] on cc instead of [2y]); direct
-   [LL.fp_algebra_step] controls and an executed [Ir.Fp_algebra.rewrite] [finite_math]-only leg
-   separate [eval]-vs-[prec] licensing from the RNG guard, and also pin raw [Fp_algebra.rewrite]
-   against dropping [float_valued] on [0 * Sin z] in an [int32] store or dropping float promotion on
-   [((x < y) + 0.) / denom] at [single].
+   [LL.fp_algebra_step] controls and executed [Ir.Fp_algebra.rewrite] [finite_math]-only legs
+   separate [eval]-vs-[prec] licensing from the RNG guard, and pin [Fp_algebra.rewrite]'s threaded
+   [eval] and [preserve_c_type] against dropping [float_valued] on [0 * Sin z] in an [int32] store,
+   dropping float promotion on [((x < y) + 0.) / denom] at [single], or stripping [+ 0.] from [Trunc
+   (1. < x) + 0.] inside a [uint32] store.
 
-   3. [fold_llc] constant [Binop] folding, [try_interval_fold], and [And -> Mul] preserve observable
-   C-[int] truth types: at [single] (cc/CUDA/HIP), [(1 < 2) / denom], [(i < dim) / denom], and [((0
-   <= i) && (i < dim)) / denom] keep integer division [0] instead of [0.5]; at [double] (cc),
-   [Tanh_approx x + (1 < 2)] and [Tanh_approx x + (i < dim)] stay [float]-promoted; at [uint32],
-   [-(1 < 2) / denom] keeps signed [-1 / 2 = 0]; while truth-only contexts ([If], direct comparison
-   stores, [(i < dim) * x] masked products) continue to fold.
+   3. [fold_llc] constant [Binop] folding, [try_interval_fold], [And -> Mul], and identity stripping
+   preserve observable C-[int] truth types and slot annotations under the single structural rule
+   ([preserve_c_type = false] only at store roots, [If]/[Where] conditions, [And]/[Or] operands,
+   [Not] at float slots, and transparent [Arg1]/[Arg2]/[Identity] wrappers): at [single]
+   (cc/CUDA/HIP), [(1 < 2) / denom], [(i < dim) / denom], [((0 <= i) && (i < dim)) / denom], and
+   [((x < y) * 1.) / (denom * 1.)] keep their C arithmetic promotion; at [double] (cc), [Tanh_approx
+   x + (1 < 2)] and [Tanh_approx x + (i < dim)] stay [float]-promoted; at [uint32], [-(1 < 2) /
+   denom] and unsigned widening under [Tanh_approx] / [Sin] / [Mul3] preserve signedness; while
+   truth-only contexts ([If], [Where] conditions, direct comparison stores, and typed-operand
+   identities) continue to fold.
 
    4. [try_interval_fold] keeps [mentions_rng_conversion] on [And (0, draw)] and [Or (1, draw)]
    (including at truth-only positions), and declined interval folds leave proposed node bounds in
@@ -111,7 +116,7 @@ let raw_carrier ~out ins =
   let sum = List.fold ins ~init:(c 0.) ~f:(fun acc tn -> add_own acc (get tn at)) in
   loop_n s dim (set out at sum)
 
-let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected
+let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected ?(transform_opt = Fn.id)
     ?(check_opt = fun ~target:_ _ -> ()) ?(c_int_worked = false) ?(cc_only_worked = false)
     ?(signed_zero_worked = false) ?expected_gpu_f64 () =
   let x = fresh_node ~prec (name ^ "_x")
@@ -125,7 +130,7 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected
     let at = [| iter s |] in
     loop_n s dim (set out at (make_rhs s (get x at) (get y at) (get z at)))
   in
-  let code_opt = build out_opt in
+  let code_opt = transform_opt (build out_opt) in
   let code_raw = build out_raw in
   let o_opt = optimize ~name:(name ^ "_opt") code_opt in
   check_opt ~target:out_opt o_opt;
@@ -512,6 +517,20 @@ let case_binop_const_and_interval_c_type () =
         (mul_own (embed s) (c 10.))
         (add_own (c 4.) (binop_own Ops.Div (add_own sin_z diff) (c 2.))))
     ();
+  (* Confirm checkpoint Blocking 1: [uint32] [Mul3] with a [float_valued] third operand widens all
+     three operands separately in [C_syntax.integer_op]; folding [2 < 1] to [0u] wraps [(2 < 1) - (x
+     < y)] to [4294967295u] and stores [10*i + 3] instead of [10*i + 1]. *)
+  let sz_sin_pos = [| 1.; 2.; 3.; 1. |] in
+  check_differential ~label:"uint32 10*i + 2 + Tanh_approx (Mul3 ((2 < 1) - (x < y), z, Sin z))"
+    ~name:"flt_u32_mul3_tanh_sub_cmp" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz_sin_pos)
+    ~expected:exp_u32_tanh ~c_int_worked:true
+    ~make_rhs:(fun s x y z ->
+      let diff = binop_own Ops.Sub (binop_own Ops.Cmplt (c 2.) (c 1.)) (binop_own Ops.Cmplt x y) in
+      let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
+      let prod = LL.apply_op (Ops.Ternop Ops.Mul3) [| diff; z; sin_z |] in
+      let t = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| prod |] in
+      add_own (mul_own (embed s) (c 10.)) (add_own (c 2.) t))
+    ();
   (* Review checkpoint Blocking 2: arithmetic identity stripping ([* 1.], [+ 0.]) must preserve the
      replaced expression's annotation for heterogeneous slots such as [Ll_builders.where_]'s [iprec
      ()]-annotated condition. For [x = 0.5, 0.25, 0.75, 0.125], [(int32_t)x = 0] selects [b],
@@ -529,61 +548,48 @@ let case_binop_const_and_interval_c_type () =
     ~expected:sb_arms
     ~make_rhs:(fun _ x a b -> where_ (add_own x (c 0.)) a b)
     ();
-  (* Review checkpoint Blocking 3: raw [Ir.Fp_algebra.rewrite] (calling [fp_algebra_step] without
-     [~eval] under [fp_finite_math=true]) must neither drop [float_valued] on [0. * Sin z] inside an
-     [int32] store nor drop float promotion on [((x < y) + 0.) / denom] at [single]. *)
+  (* Review checkpoint Blocking 3 & confirm Blocking 2: [Ir.Fp_algebra.rewrite] threads [eval] and
+     [preserve_c_type] so under [fp_finite_math=true] it skips integer stores ([0. * Sin z] at
+     [int32], [Trunc (1. < x) + 0.] at [uint32]) and declines stripping [+ 0.] from C-[int]
+     comparisons inside floating arithmetic ([((x < y) + 0.) / denom] at [single]). *)
   let finite_math_only = { LL.Fp_licence.exact with finite_math = true } in
-  let check_fp_algebra_raw ~label ~name ~prec ~seed_vals ~expected ~make_rhs =
-    let x = fresh_node ~prec (name ^ "_x")
-    and y = fresh_node ~prec (name ^ "_y")
-    and z = fresh_node ~prec (name ^ "_z")
-    and out_opt = fresh_node ~prec (name ^ "_out_opt")
-    and out_raw = fresh_node ~prec (name ^ "_out_raw") in
-    List.iter [ x; y; z; out_opt; out_raw ] ~f:materialize;
-    let build out =
-      let s = sym () in
-      let at = [| iter s |] in
-      loop_n s dim (set out at (make_rhs (get x at) (get y at) (get z at)))
-    in
-    let code_opt = Ir.Fp_algebra.rewrite finite_math_only (build out_opt) in
-    let o_opt = optimize ~name:(name ^ "_opt") code_opt in
-    let o_raw =
-      optimize_scoped ~name:(name ^ "_raw")
-        ~raw:(raw_carrier ~out:out_raw [ x; y; z ])
-        (build out_raw)
-    in
-    let sx', sy', sz' = seed_vals in
-    let got_opt =
-      execute ~name:(name ^ "_opt") o_opt
-        ~seed:[ (x, sx'); (y, sy'); (z, sz'); (out_opt, blank dim) ]
-        ~read:[ out_opt ]
-      |> List.hd_exn
-    in
-    let got_raw =
-      execute ~name:(name ^ "_raw") o_raw
-        ~seed:[ (x, sx'); (y, sy'); (z, sz'); (out_raw, blank dim) ]
-        ~read:[ out_raw ]
-      |> List.hd_exn
-    in
-    p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
-    p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
-  in
   let sx_odd = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 3)) in
   let sy_even = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 2)) in
   let sz_pos = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
-  check_fp_algebra_raw ~label:"int32 Fp_algebra finite_math 0. * Sin z keeps float_valued"
+  check_differential ~label:"int32 Fp_algebra finite_math 0. * Sin z keeps float_valued"
     ~name:"flt_fpa_i32_0_mul_sin" ~prec:Ops.int32 ~seed_vals:(sx_odd, sy_even, sz_pos)
-    ~expected:sx_odd ~make_rhs:(fun x _ z ->
+    ~expected:sx_odd
+    ~transform_opt:(Ir.Fp_algebra.rewrite finite_math_only)
+    ~make_rhs:(fun _ x _ z ->
       let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
       let term = mul_own (c 0.) sin_z in
-      mul_own (binop_own Ops.Div (add_own x term) (c 2.)) (c 2.));
-  check_fp_algebra_raw ~label:"single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float"
+      mul_own (binop_own Ops.Div (add_own x term) (c 2.)) (c 2.))
+    ();
+  check_differential ~label:"single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float"
     ~name:"flt_fpa_f32_cmp_add0_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:exp_f32_half
-    ~make_rhs:(fun x y z ->
+    ~transform_opt:(Ir.Fp_algebra.rewrite finite_math_only)
+    ~c_int_worked:true
+    ~make_rhs:(fun _ x y z ->
       let num = add_own (binop_own Ops.Cmplt x y) (c 0.) in
       let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
-      add_own x (binop_own Ops.Div num denom));
-  (* Positive controls: truth-only contexts and typed-sibling products still fold. *)
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  let sx_gt1 = Array.init dim ~f:(fun i -> Float.of_int (i + 2)) in
+  let exp_u32_trunc_wrap = Array.init dim ~f:(fun i -> Float.of_int ((10 * i) + 3)) in
+  check_differential
+    ~label:"uint32 Fp_algebra finite_math 10*i + 2 + Tanh_approx (Neg (Trunc (1. < x) + 0.))"
+    ~name:"flt_fpa_u32_trunc_add0" ~prec:Ops.uint32 ~seed_vals:(sx_gt1, sy_even, sz_pos)
+    ~expected:exp_u32_trunc_wrap
+    ~transform_opt:(Ir.Fp_algebra.rewrite finite_math_only)
+    ~c_int_worked:true
+    ~make_rhs:(fun s x _ _ ->
+      let cmp = binop_own Ops.Cmplt (c 1.) x in
+      let tr = LL.apply_op (Ops.Unop Ops.Trunc) [| cmp |] in
+      let neg = LL.apply_op (Ops.Unop Ops.Neg) [| add_own tr (c 0.) |] in
+      let t = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| neg |] in
+      add_own (mul_own (embed s) (c 10.)) (add_own (c 2.) t))
+    ();
+  (* Positive controls: truth-only contexts and typed-operand identities still fold. *)
   let s = sym () in
   let at = [| iter s |] in
   let f_x = fresh_node ~prec:Ops.single "flt_pos_fx" in
@@ -616,14 +622,18 @@ let case_binop_const_and_interval_c_type () =
   in
   p "positive control: direct int32 store (1 < 2) folds to Constant"
     (count_scalar ~f:is_cmplt store_i32 = 0 && store_i32_ok);
-  let masked_prod, masked_prod_ok =
+  let where_ival, where_ival_ok =
     simp_idemp
-      (loop_n s dim (set f_out at (mul_own (binop_own Ops.Cmplt (embed s) (ic dim)) (get f_x at))))
+      (loop_n s dim
+         (set f_out at (where_ (binop_own Ops.Cmplt (embed s) (ic dim)) (get f_x at) (c 0.))))
   in
-  p "positive control: masked product (i < dim) * x folds to x"
-    (count_scalar ~f:is_cmplt masked_prod = 0
-    && count_scalar ~f:is_mul masked_prod = 0
-    && masked_prod_ok)
+  p "positive control: Where (i < dim, x, 0) folds to x"
+    (count_scalar ~f:is_cmplt where_ival = 0 && where_ival_ok);
+  let typed_ident, typed_ident_ok =
+    simp_idemp (loop_n s dim (set f_out at (add_own (mul_own (get f_x at) (c 1.)) (get f_x at))))
+  in
+  p "positive control: typed operand identity (x * 1.) + x strips * 1."
+    (count_scalar ~f:is_mul typed_ident = 0 && typed_ident_ok)
 
 let case_try_interval_fold_rng_and_bounds () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in

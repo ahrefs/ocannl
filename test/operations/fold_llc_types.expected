@@ -68,6 +68,8 @@ uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y)): optimized matches unelided: t
 uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y)): optimized matches worked values: true
 uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))) / 2: optimized matches unelided: true
 uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))) / 2: optimized matches worked values: true
+uint32 10*i + 2 + Tanh_approx (Mul3 ((2 < 1) - (x < y), z, Sin z)): optimized matches unelided: true
+uint32 10*i + 2 + Tanh_approx (Mul3 ((2 < 1) - (x < y), z, Sin z)): optimized matches worked values: true
 single Where (x * 1. at iprec, a, b) keeps condition annotation: optimized matches unelided: true
 single Where (x * 1. at iprec, a, b) keeps condition annotation: optimized matches worked values: true
 single Where (x + 0. at iprec, a, b) keeps condition annotation: optimized matches unelided: true
@@ -76,11 +78,14 @@ int32 Fp_algebra finite_math 0. * Sin z keeps float_valued: optimized matches un
 int32 Fp_algebra finite_math 0. * Sin z keeps float_valued: optimized matches worked values: true
 single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float: optimized matches unelided: true
 single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float: optimized matches worked values: true
+uint32 Fp_algebra finite_math 10*i + 2 + Tanh_approx (Neg (Trunc (1. < x) + 0.)): optimized matches unelided: true
+uint32 Fp_algebra finite_math 10*i + 2 + Tanh_approx (Neg (Trunc (1. < x) + 0.)): optimized matches worked values: true
 positive control: If (1 < 2) erases guard: true
 positive control: If (i < dim) erases guard: true
 positive control: direct single store (1 < 2) folds to Constant: true
 positive control: direct int32 store (1 < 2) folds to Constant: true
-positive control: masked product (i < dim) * x folds to x: true
+positive control: Where (i < dim, x, 0) folds to x: true
+positive control: typed operand identity (x * 1.) + x strips * 1.: true
 half And (0, draw) keeps RNG pin: optimized IR retains mentions_rng_conversion: true
 half And (0, draw) keeps RNG pin: store RHS keeps rendered_store_prec = half: true
 half And (0, draw) keeps RNG pin: optimized matches unelided: true

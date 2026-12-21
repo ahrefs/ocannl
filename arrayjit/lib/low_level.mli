@@ -2546,12 +2546,18 @@ module Fp_licence : sig
 end
 
 val fp_algebra_step :
-  ?eval:Ops.prec -> Fp_licence.t -> scalar_t * Ops.prec -> (scalar_t * Ops.prec) option
+  ?eval:Ops.prec ->
+  ?preserve_c_type:bool ->
+  Fp_licence.t ->
+  scalar_t * Ops.prec ->
+  (scalar_t * Ops.prec) option
 (** One step of the licensed algebra at the root of the expression: the first licensed rewrite that
     matches (first-match order matters), not yet re-simplified, or [None]. A [ToPowOf] is expected
     with its operands already simplified. [eval] is the precision the slot evaluates the expression
     at, by default its annotation: at an integer one, a rewrite that would mint a constant no leaf
-    can hold does not match. *)
+    can hold does not match. When [preserve_c_type] is true, rewrites that would alter C arithmetic
+    promotion width ({!c_int_typed} or narrower rendering at [eval]) are declined; RNG conversions
+    and integer-slot [float_valued] promotion are always preserved. *)
 
 val simplify_llc : Indexing.static_symbol list -> t -> t
 (** Top-down algebraic simplification with interval-driven comparison folding (in particular, it
