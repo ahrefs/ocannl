@@ -5580,9 +5580,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   build is a free negative control. `@check` also proves compilation and never execution, so pair it
   with a runnable probe wherever one exists. Two PRs in two days paid for this: gh-ocannl-758
   (staging#490) shipped a HIP arm unparsed beyond syntax and edited the CUDA arm blind the next day, and
-  gh-ocannl-773 (staging#494) touched both again. `tools/machine-verify.sh` (gh-ocannl-796, renamed
-  from `tools/remote-verify.sh` by gh-ocannl-1047) scripts that off-box loop, and it stays the
-  pre-merge check for anything beyond type-checking. Installing cudajit or hipjit on a runner means a
+  gh-ocannl-773 (staging#494) touched both again. `tools/machine-verify.sh` (gh-ocannl-796)
+  scripts that off-box loop, and it stays the pre-merge check for anything beyond type-checking.
+  Installing cudajit or hipjit on a runner means a
   CUDA or ROCm toolkit per run (gh-ocannl-794, closed), which is why the stand-ins are interface
   copies the agreement rule keeps honest rather than a hand-kept second API; the daily sweep
   compiles and runs both backends on their boxes, so a runtime break that skipped machine
@@ -5590,8 +5590,7 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   Metal is the same shape -- an optional library over the `metal` package behind a `select` -- and
   `--expect-lib metal` proves it on mac-studio.
 - `tools/machine-verify.sh BOX BRANCH` is the one-off counterpart to the scheduled sweep for a pushed
-  branch. `tools/remote-verify.sh` survives as a forwarding shim that prints a deprecation line on
-  stderr; new callers name the new script. The verified machine's procedure is ONE file,
+  branch. The verified machine's procedure is ONE file,
   `tools/machine-verify-far.sh` (POSIX sh: dash on Ubuntu, the macOS `/bin/sh` on mac-studio), fed
   unchanged through the same quoted argument string either to `ssh BOX` or, when BOX is this
   machine, to a local `/bin/sh -c` under `env -i` from `$HOME`, keeping only the session basics
@@ -5688,7 +5687,7 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   unpiped output with a convenience pipe: the procedure travels on a separate file descriptor
   while child stdin is `/dev/null`, the procedure's `exit:` sentinel is the build verdict plus
   cleanup, and the caller's `ssh exit:` / `local exit:` sentinel is the transport's verdict.
-  `tools/test-machine-verify.sh` runs the shipped pair and the shim through fake SSH/opam/Dune and
+  `tools/test-machine-verify.sh` runs the shipped pair through fake SSH/opam/Dune and
   real disposable Git repositories, directly in Ubuntu CI rather than inside Dune; the fake `ssh -G`
   places BOX at 192.0.2.1 (TEST-NET-1, never assigned) or 127.0.0.1, and the fakes read their
   controls from a file because the local transport clears the environment. It checks actual

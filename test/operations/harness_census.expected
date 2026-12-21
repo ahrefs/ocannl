@@ -276,7 +276,6 @@ tools/test-machine-verify.sh	tools/machine-verify-far.sh
 tools/test-machine-verify.sh	tools/machine-verify.sh
 tools/test-machine-verify.sh	tools/opam-env.sh
 tools/test-machine-verify.sh	tools/per-test-cap.sh
-tools/test-machine-verify.sh	tools/remote-verify.sh
 tools/test-machine-verify.sh	tools/sweep-supervisor.sh
 tools/test-machine-verify.sh	tools/test-machine-verify.sh
 tools/test-merge-build-check.sh	.github/fleet-leg

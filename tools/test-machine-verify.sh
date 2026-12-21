@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Hermetic loopback tests for the working-tree machine-verify.sh, its
-# verification procedure machine-verify-far.sh and the remote-verify.sh shim.
+# Hermetic loopback tests for the working-tree machine-verify.sh and its
+# verification procedure machine-verify-far.sh.
 # Usage: tools/test-machine-verify.sh [--keep] [--help] [--only REGEX] [--list-legs]
 # Each leg is a function run by `harness_leg_run 'N: ...' leg_N`
 # (scripts/harness-support.sh) over the shared fixtures built below, and
@@ -21,7 +21,7 @@ TMP=$(cd "$TMP" && pwd -P)
 HERE=$(cd "$(dirname "$0")" && pwd)
 REAL_GIT=$(command -v git)
 REAL_PERL=$(command -v perl)
-for f in machine-verify.sh machine-verify-far.sh remote-verify.sh box-jobs.sh batch-backends.sh \
+for f in machine-verify.sh machine-verify-far.sh box-jobs.sh batch-backends.sh \
   credential-env.sh per-test-cap.sh device-probe.sh sweep-supervisor.sh; do
   printf 'testing %s (cksum %s)\n' "$HERE/$f" "$(cksum <"$HERE/$f")"
 done
@@ -32,13 +32,12 @@ done
 # The far side clears every ambient OCANNL_* variable, as it must, so only a
 # file can fake a box's GPU; every width decision is still those files' own.
 mkdir -p "$TMP/tools" || exit 2
-cp "$HERE/machine-verify.sh" "$HERE/machine-verify-far.sh" "$HERE/remote-verify.sh" \
+cp "$HERE/machine-verify.sh" "$HERE/machine-verify-far.sh" \
   "$HERE/box-jobs.sh" "$HERE/batch-backends.sh" "$HERE/credential-env.sh" "$HERE/per-test-cap.sh" \
   "$HERE/device-probe.sh" "$HERE/sweep-supervisor.sh" "$TMP/tools/" || exit 2
 printf '. %q\n' "$TMP/fixture.env" >>"$TMP/tools/box-jobs.sh" || exit 2
 SRC=$TMP/tools/machine-verify.sh
 FAR=$TMP/tools/machine-verify-far.sh
-SHIM=$TMP/tools/remote-verify.sh
 BOX_JOBS=$TMP/tools/box-jobs.sh
 BATCH_BACKENDS=$TMP/tools/batch-backends.sh
 CREDENTIAL_ENV=$TMP/tools/credential-env.sh
@@ -753,24 +752,6 @@ grep -q '^machine-verify: device probe: hip: answered in [0-9.]*s$' "$TMP/runs/p
 report $? 'probe-answer: an answering device is recorded and the trip runs' "$TMP/runs/probe-answer"
 }
 harness_leg_run '6: the per-test cap and the device probe' leg_6
-
-leg_7() {
-# The deprecated name forwards every argument and says so on stderr.
-shim_case() { # NAME
-  local ok=0
-  run_case "$SHIM" "$1" success --test @fixture || ok=1
-  [ "$(cat "$TMP/runs/$1/rc")" = 0 ] || ok=1
-  grep -qx 'remote-verify.sh: deprecated name; forwarding to tools/machine-verify.sh' "$TMP/runs/$1/stdout" || ok=1
-  grep -q "^machine-verify: verified .*commit=$SHA backend=cc" "$TMP/runs/$1/stdout" || ok=1
-  grep -q '|cc|build -j 4 @fixture' "$TMP/runs/$1/audit" || ok=1
-  report "$ok" "$1: forwards to machine-verify.sh with a deprecation line" "$TMP/runs/$1"
-}
-shim_case shim-ssh
-ENDPOINT=127.0.0.1 shim_case shim-local
-[ "$(used_transport shim-local)" = local ] && [ "$(used_transport shim-ssh)" = ssh ]
-report $? 'shim: placement is decided by machine-verify.sh, not by the old name'
-}
-harness_leg_run '7: the deprecated remote-verify.sh name forwards' leg_7
 
 # The per-command cap's slow budget (gh-ocannl-2106) and its oracles: leg 10 runs them, and the
 # negative controls (leg 9) run them against mutants. A trip copy whose SLOW_RUN_CAP_DEFAULT is 2s
