@@ -78,7 +78,14 @@ let run_both_retry_orders ~setup ~check =
       | _ -> false
     in
     let retries, others = List.partition_tf normal_order ~f:is_retry in
-    let shape_ok = List.length retries = 1 && List.exists others ~f:is_fwd_ineq in
+    let first_retry_idx = List.findi normal_order ~f:(fun _ c -> is_retry c) |> Option.map ~f:fst in
+    let first_fwd_idx =
+      List.findi normal_order ~f:(fun _ c -> is_fwd_ineq c) |> Option.map ~f:fst
+    in
+    let shape_ok =
+      List.length retries = 1
+      && match (first_retry_idx, first_fwd_idx) with Some ri, Some fi -> ri < fi | _ -> false
+    in
     let jobs =
       match order with
       | `Retry_first -> extra_before @ normal_order @ extra_after
@@ -653,4 +660,140 @@ let () =
       env
   in
   p "genuine rank-0 closed GLB [] does not take mixed-split fallback at Stage3"
-    (String.equal (row_dims_str env v) "unsolved")
+    (String.equal (row_dims_str env v) "unsolved");
+
+  (* 7e. Nonempty retained prefix after suffix truncation (closing_flanks = (1, 0)): a singleton
+     emitted into dims must match the full flat closed bound's last axis, never the truncated
+     prefix. Exercise each case in both total-first and bounds-first arrival orders. *)
+  List.iter
+    [ (true, "total-first"); (false, "bounds-first") ]
+    ~f:(fun (total_first, order_desc) ->
+      let run_two_bounds b1 b2 =
+        let v = Row.get_row_var () in
+        let total = Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } in
+        let bounds =
+          [
+            Row.Row_ineq { res = b1; opnd = open_row v; origin };
+            Row.Row_ineq { res = b2; opnd = open_row v; origin };
+          ]
+        in
+        let jobs = if total_first then total :: bounds else bounds @ [ total ] in
+        (v, Row.solve_inequalities ~stage:Stage3 jobs Row.empty_env)
+      in
+      let ok1 =
+        match
+          run_two_bounds
+            (closed_row ~beg_dims:[ dim_rgb 6; dim_default 6 ] ())
+            (closed_row ~beg_dims:[ dim_rgb 6 ] ~dims:[ dim_default 6 ] ())
+        with
+        | v, ([], env) -> is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
+        | _ | (exception Row.Shape_error _) -> false
+      in
+      pf "truncated prefix ([6_rgb; 6_default]<>[] & [6_rgb]<>[6_default], %s) -> [6(default)]"
+        order_desc ok1;
+      let ok2 =
+        match
+          run_two_bounds
+            (closed_row ~beg_dims:[ dim_default 2; dim_rgb 6 ] ())
+            (closed_row ~beg_dims:[ dim_default 2 ] ~dims:[ dim_rgb 6 ] ())
+        with
+        | v, ([], env) -> is_singleton_with_basis env v ~d:6 ~basis:"rgb"
+        | _ | (exception Row.Shape_error _) -> false
+      in
+      pf "truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], %s) -> [6(rgb)]" order_desc ok2;
+      let x = Row.get_var () in
+      let ok3 =
+        match
+          run_two_bounds
+            (closed_row ~beg_dims:[ Row.Var x; dim_rgb 6 ] ())
+            (closed_row ~beg_dims:[ Row.Var x ] ~dims:[ dim_rgb 6 ] ())
+        with
+        | v, ([], env) -> is_singleton_with_basis env v ~d:6 ~basis:"rgb"
+        | _ | (exception Row.Shape_error _) -> false
+      in
+      pf "truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], %s) -> [6(rgb)]" order_desc ok3);
+
+  (* 7f. Deferred owner retries must not bypass singleton elimination: - Terminal_row with
+     Total_elems 6 + queued [2; 6_default] / [2; 6_rgb] closes to singleton [6] rather than taking
+     full [2; 6] (product 12). - Stage6a Shape_row with Total_elems 6 + mixed-split [6_default]<>[]
+     & []<>[6_default] closes to [6(default)] rather than empty []. - Stage6a Shape_row with
+     Total_elems 6 + queued [x] closes to [6(default)] and solves x = 6(default). *)
+  List.iter
+    [
+      (false, dim_default 6, Row.default_basis, "non-param, default");
+      (true, dim_rgb 6, "rgb", "param, rgb");
+    ]
+    ~f:(fun (is_param, d6, basis, desc) ->
+      let v = Row.get_row_var () in
+      let _, env =
+        Row.solve_inequalities ~stage:Stage1
+          [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+          Row.empty_env
+      in
+      let ok =
+        match
+          Row.solve_inequalities ~stage:Stage3
+            [
+              Row.Terminal_row (is_param, open_row v, origin);
+              Row.Row_ineq
+                { res = closed_row ~dims:[ dim_default 2; d6 ] (); opnd = open_row v; origin };
+            ]
+            env
+        with
+        | [], env -> is_singleton_with_basis env v ~d:6 ~basis
+        | _ | (exception Row.Shape_error _) -> false
+      in
+      pf "Stage3 Terminal_row (%s) with Total_elems 6 + queued [2; 6] closes to [6(%s)]" desc basis
+        ok);
+
+  List.iter
+    [ (dim_default 6, Row.default_basis, "default"); (dim_rgb 6, "rgb", "rgb") ]
+    ~f:(fun (d6, basis, bname) ->
+      let v = Row.get_row_var () in
+      let _, env =
+        Row.solve_inequalities ~stage:Stage1
+          [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+          Row.empty_env
+      in
+      let ok =
+        match
+          Row.solve_inequalities ~stage:Stage6a
+            [
+              Row.Shape_row (open_row v, origin);
+              Row.Row_ineq { res = closed_row ~beg_dims:[ d6 ] (); opnd = open_row v; origin };
+              Row.Row_ineq { res = closed_row ~dims:[ d6 ] (); opnd = open_row v; origin };
+            ]
+            env
+        with
+        | [], env -> is_singleton_with_basis env v ~d:6 ~basis
+        | _ | (exception Row.Shape_error _) -> false
+      in
+      pf "Stage6a Shape_row with Total_elems 6 + mixed-split [6_%s] closes to [6(%s)]" bname basis
+        ok);
+
+  let v = Row.get_row_var () and x = Row.get_var () in
+  let _, env =
+    Row.solve_inequalities ~stage:Stage1
+      [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+      Row.empty_env
+  in
+  let ok =
+    match
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage6a
+          [
+            Row.Shape_row (open_row v, origin);
+            Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
+          ]
+          env
+      in
+      List.fold [ Row.Stage6b; Stage7 ] ~init:(pending, env) ~f:(fun (pending, env) stage ->
+          Row.solve_inequalities ~stage pending env)
+    with
+    | [], env ->
+        is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
+        && String.equal (dim_str env x) "6(default)"
+    | _ | (exception Row.Shape_error _) -> false
+  in
+  p "Stage6a..Stage7 Shape_row with Total_elems 6 + queued [x] closes to [6(default)], x=6(default)"
+    ok

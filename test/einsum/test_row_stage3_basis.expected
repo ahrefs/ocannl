@@ -38,3 +38,14 @@ mixed-split closed bounds (beg=[6_rgb], dims=[6_rgb], total-first) -> [6(rgb)]: 
 mixed-split closed bounds (beg=[6_rgb], dims=[6_rgb], bounds-first) -> [6(rgb)]: true
 mixed-split unresolved closed bounds (beg=[x], dims=[x]) -> [6(default)], x=6(default): true
 genuine rank-0 closed GLB [] does not take mixed-split fallback at Stage3: true
+truncated prefix ([6_rgb; 6_default]<>[] & [6_rgb]<>[6_default], total-first) -> [6(default)]: true
+truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], total-first) -> [6(rgb)]: true
+truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], total-first) -> [6(rgb)]: true
+truncated prefix ([6_rgb; 6_default]<>[] & [6_rgb]<>[6_default], bounds-first) -> [6(default)]: true
+truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], bounds-first) -> [6(rgb)]: true
+truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], bounds-first) -> [6(rgb)]: true
+Stage3 Terminal_row (non-param, default) with Total_elems 6 + queued [2; 6] closes to [6(default)]: true
+Stage3 Terminal_row (param, rgb) with Total_elems 6 + queued [2; 6] closes to [6(rgb)]: true
+Stage6a Shape_row with Total_elems 6 + mixed-split [6_default] closes to [6(default)]: true
+Stage6a Shape_row with Total_elems 6 + mixed-split [6_rgb] closes to [6(rgb)]: true
+Stage6a..Stage7 Shape_row with Total_elems 6 + queued [x] closes to [6(default)], x=6(default): true
