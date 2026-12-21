@@ -166,3 +166,17 @@ a dynamic binary capture operand generates no read: implementation classified: t
 a dynamic binary capture operand generates no read: honesty classified: true
 recursive-module definitions retain qualification: implementation classified: true
 recursive-module definitions retain qualification: honesty classified: true
+an optional argument bound only through an as alias is seen as used: implementation classified: true
+an optional argument bound only through an as alias is seen as used: honesty classified: true
+an optional argument discarded through an underscore as alias is rejected: implementation classified: true
+an optional argument discarded through an underscore as alias is rejected: honesty classified: true
+a nested as alias shadows the outer option: implementation classified: true
+a nested as alias shadows the outer option: honesty classified: true
+a match as alias shadows a preceding optional function alias: implementation classified: true
+a match as alias shadows a preceding optional function alias: honesty classified: true
+a standard ignore alias with an extra as-binding remains a discard: implementation classified: true
+a standard ignore alias with an extra as-binding remains a discard: honesty classified: true
+a returned closure with an as-aliased shadowed Base.ignore keeps it effectful: implementation classified: true
+a returned closure with an as-aliased shadowed Base.ignore keeps it effectful: honesty classified: true
+a local module Base shadowing ignore keeps a preceding custom ignore effectful: implementation classified: true
+a local module Base shadowing ignore keeps a preceding custom ignore effectful: honesty classified: true

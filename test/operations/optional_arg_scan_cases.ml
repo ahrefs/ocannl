@@ -320,4 +320,38 @@ let g = ()|ocaml}
 end and B : sig val f : ?other:bool -> unit -> unit end = struct
   let f ?(other = true) () = enable other
 end|ocaml}
-    ~implemented:false ~honest:false
+    ~implemented:false ~honest:false;
+  case "an optional argument bound only through an as alias is seen as used"
+    {ocaml|let f ?arg:((_, _) as pair = (1, 2)) () = enable pair|ocaml} ~implemented:true
+    ~honest:true;
+  case "an optional argument discarded through an underscore as alias is rejected"
+    {ocaml|let f ?(feature = true) () = let (_ as _unused) = feature in ()|ocaml} ~implemented:false
+    ~honest:false;
+  case "a nested as alias shadows the outer option"
+    {ocaml|let f ?(feature = true) () = let _ = feature in let (_ as feature) = false in enable feature|ocaml}
+    ~implemented:false ~honest:false;
+  case "a match as alias shadows a preceding optional function alias"
+    {ocaml|let g ?(feature = true) () = ignore feature
+let make ?(marker = true) x = if marker then (match x with _ as g -> g) else (match x with _ as g -> g)
+let g = ()|ocaml}
+    ~implemented:true ~honest:true;
+  case "a standard ignore alias with an extra as-binding remains a discard"
+    {ocaml|let f ?(feature = true) () = let (ignore as _discard) = Stdlib.ignore in ignore feature|ocaml}
+    ~implemented:false ~honest:false;
+  case "a returned closure with an as-aliased shadowed Base.ignore keeps it effectful"
+    {ocaml|module Base = struct
+  let ignore x = enable x
+end
+open Base
+let make () =
+  ignore true;
+  let (_ as ignore) = Base.ignore in
+  fun ?(_feature = true) () -> ignore _feature|ocaml}
+    ~implemented:true ~honest:false;
+  case "a local module Base shadowing ignore keeps a preceding custom ignore effectful"
+    {ocaml|let ignore b = if b then enable b
+let make () =
+  let module Base = struct let ignore = ignore end in
+  let (_ as ignore) = Base.ignore in
+  fun ?(_feature = true) () -> ignore _feature|ocaml}
+    ~implemented:true ~honest:false
