@@ -718,39 +718,44 @@ let () = p_all ~min:0 "every row holds" rows ~f:holds|ocaml},
   in
   Verdict.p "refusal-control reader extracts labels from `p ~detail`, `pf ~detail` and `gated_all2`"
     detail_diag_ok;
-  let mli_base =
-    String.concat ~sep:"\n"
-      [
-        "type leg";
-        "module Claims : sig";
-        "  val p : ?detail:(unit -> string) -> string -> bool -> unit";
-        "  val gated : when_:bool -> on:string -> string -> bool -> unit";
-        "  val gated_all2 : when_:bool -> on:string -> string -> 'a array -> 'b array -> f:('a -> \
-         'b -> bool) -> unit";
-        "end";
-        "include module type of Claims";
-        "val leg : when_:bool -> on:string -> unit -> leg";
-      ]
+  let check_declared_gated ~interface pred =
+    pred (Test_scan.Verdict_callee.declared_gated_forms interface)
   in
   let declared_gated_ok =
-    List.equal String.equal
-      (Test_scan.Verdict_callee.declared_gated_forms mli_base)
-      [ "gated"; "gated_all2" ]
-    && List.exists
-         (Test_scan.Verdict_callee.declared_gated_forms
-            (String.substr_replace_first mli_base ~pattern:"module Claims : sig"
-               ~with_:"module Claims : sig\n  include Other"))
-         ~f:(String.is_prefix ~prefix:"<unreadable")
-    && List.exists
-         (Test_scan.Verdict_callee.declared_gated_forms
-            (String.substr_replace_first mli_base ~pattern:"module Claims : sig"
-               ~with_:
-                 "module Claims : sig\n\
-                 \  val nested : ('a, unit, string, when_:bool -> unit) format4 -> 'a"))
-         ~f:(String.is_prefix ~prefix:"<unreadable")
-    && List.exists
-         (Test_scan.Verdict_callee.declared_gated_forms "type leg\nval p : string -> bool -> unit\n")
-         ~f:(String.is_prefix ~prefix:"<no Claims signature")
+    check_declared_gated
+      ~interface:
+        {ocaml|type leg
+module Claims : sig
+  val p : ?detail:(unit -> string) -> string -> bool -> unit
+  val gated : when_:bool -> on:string -> string -> bool -> unit
+  val gated_all2 :
+    when_:bool ->
+    on:string ->
+    string ->
+    'a array ->
+    'b array ->
+    f:('a -> 'b -> bool) ->
+    unit
+end
+include module type of Claims
+val leg : when_:bool -> on:string -> unit -> leg|ocaml}
+      (List.equal String.equal [ "gated"; "gated_all2" ])
+    && check_declared_gated
+         ~interface:
+           {ocaml|module Claims : sig
+  val p : ?detail:(unit -> string) -> string -> bool -> unit
+  include sig val hidden : when_:bool -> unit end
+end|ocaml}
+         (List.exists ~f:(String.is_prefix ~prefix:"<unreadable"))
+    && check_declared_gated
+         ~interface:
+           {ocaml|module Claims : sig
+  val nested : ('a, unit, string, when_:bool -> unit) format4 -> 'a
+end|ocaml}
+         (List.exists ~f:(String.is_prefix ~prefix:"<unreadable"))
+    && check_declared_gated ~interface:{ocaml|type leg
+val p : string -> bool -> unit|ocaml}
+         (List.exists ~f:(String.is_prefix ~prefix:"<no Claims signature"))
   in
   Verdict.p
     "declared_gated_forms reads when_-taking Claims vals from verdict.mli and fails closed on \

@@ -1214,13 +1214,13 @@ let tolerance_census content =
 
 (** {1 A gate that reads the population it quantifies (gh-ocannl-1289)}
 
-    [Verdict.gated_all ~when_ ~on label xs ~f] (and [gated_alli], [gated_exists]) skips its claim
-    where [when_] is false. A gate computed from the values under test turns the regression the
-    claim exists to catch into a skip: had the population emptied or lost its interesting members,
-    the gate closes, the skip prints [p]'s passing line, and the golden stays green. That is the
-    gh-ocannl-1115 trap, and it shipped twice in one wave through these very forms — a gate asking
-    whether the claim's own [results] were non-empty (staging#1049), and one asking whether the
-    [real] seeds [results] was mapped from held a tensorized one (staging#1063).
+    [Verdict.gated_all ~when_ ~on label xs ~f] (and [gated_alli], [gated_exists], [gated_all2])
+    skips its claim where [when_] is false. A gate computed from the values under test turns the
+    regression the claim exists to catch into a skip: had the population emptied or lost its
+    interesting members, the gate closes, the skip prints [p]'s passing line, and the golden stays
+    green. That is the gh-ocannl-1115 trap, and it shipped twice in one wave through these very
+    forms — a gate asking whether the claim's own [results] were non-empty (staging#1049), and one
+    asking whether the [real] seeds [results] was mapped from held a tensorized one (staging#1063).
     [Verdict.gated ~when_ ~on label b] carries the same trap when [b] quantifies: [placement_store]
     gated [(not (List.is_empty stores)) && List.for_all stores ~f:refused] on [stores] being
     non-empty until gh-ocannl-1361. A gate comes from an invariant — the backend, an advertised
@@ -1228,12 +1228,14 @@ let tolerance_census content =
 
     {2 What is read}
 
-    Every application of [gated], [gated_all], [gated_alli] or [gated_exists] that carries its
-    [~when_] and both positional arguments, where {!Verdict_callee} -- the resolver every Verdict
-    reader shares -- reads the name as [Verdict]'s, [Ambiguous] (reported as such, with the remedy
-    of qualifying the call) or [Free]: a [gated] name nothing binds is read too, since it exists
-    nowhere but in [Verdict.Claims]. A file's own [gated_all], and another module's, are not
-    [Verdict]'s; a name a structure of the file exports is followed to its definition there, so
+    Every application of [gated], [gated_all], [gated_alli], [gated_exists] or [gated_all2] that
+    carries its [~when_], its label and every positional population slot {!leg_population_slots}
+    assigns it (two positionals for [gated], [gated_all], [gated_alli] and [gated_exists]; three for
+    [gated_all2]), where {!Verdict_callee} -- the resolver every Verdict reader shares -- reads the
+    name as [Verdict]'s, [Ambiguous] (reported as such, with the remedy of qualifying the call) or
+    [Free]: a [gated] name nothing binds is read too, since it exists nowhere but in
+    [Verdict.Claims]. A file's own [gated_all], and another module's, are not [Verdict]'s; a name a
+    structure of the file exports is followed to its definition there, so
     [module Checks = struct let gated_all = Verdict.gated_all end] opened is [Verdict]'s. A partial
     application bound by [let] to a name, under any number of further partial applications, is
     completed at each application of that name, and [x |> f] and [f @@ x] are read as [f x]; so the

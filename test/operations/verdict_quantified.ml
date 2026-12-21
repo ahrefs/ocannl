@@ -313,7 +313,7 @@ let () =
       gated_all2 ~min:3 ~when_:true ~on:"a fixture backend" "the gated claim" [| 1.0 |] [| 1.0 |]
         ~f:Float.equal
   | "gated_all2_false" ->
-      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" got [| 1.0; 9.0; 3.0 |]
+      gated_all2 ~when_:true ~on:"a fixture backend" "the gated claim" got [| 1.0; 9.0; 8.0 |]
         ~f:Float.equal
   | "leg_open" -> leg_body (fixture_leg true)
   | "leg_closed" -> leg_body (fixture_leg false)
@@ -658,7 +658,7 @@ let () =
         && String.equal g2_out "the gated claim: false\n"
         && String.is_substring g2_err
              ~substring:
-               "the gated claim: 1 of 3 cells fail the predicate; first at 1 (not part of the \
+               "the gated claim: 2 of 3 cells fail the predicate; first at 1 (not part of the \
                 golden)\n");
       (* gh-ocannl-1703: a leg's two sides print one sequence, because there is one sequence. *)
       let leg_rows =
