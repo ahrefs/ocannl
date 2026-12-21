@@ -125,6 +125,7 @@ SWEEP_SRC="$HERE/sweep.sh"
 [ -f "$SWEEP_SRC" ] || { echo "no $SWEEP_SRC" >&2; exit 2; }
 
 harness_scratch "test-test-run"
+harness_fake_dune_prelude || { echo "cannot write fake-dune prelude under $TMP" >&2; exit 2; }
 if [ -n "$subject_rev" ]; then
   SRC=$TMP/revision-subject.sh
   harness_git -C "$HERE" show "${subject_commit}:tools/test-run.sh" >"$SRC" ||
@@ -748,35 +749,15 @@ for arg in "$@"; do
         printf '%s %s\n' "$pos" "$side" >>"$REPEAT_TEST_BOUNDARY_ARGS" ;;
   esac
 done
-# The runner's own is told by where it points: the trace of a directory holding
-# a run's metadata (`wt`, `cap`, `log`), which nothing hands dune any longer
-# through the environment (gh-ocannl-1448).
-own_trace() { # <word>; 0 iff it is --trace-file=<a run directory>/trace.csexp
-  local d
-  case $1 in --trace-file=*/trace.csexp) ;; *) return 1 ;; esac
-  d=${1#--trace-file=}
-  d=${d%/trace.csexp}
-  [ -f "$d/wt" ] && [ -f "$d/cap" ] && [ -f "$d/log" ]
-}
-if [ $# -ge 2 ] && own_trace "$2"; then
-  trace_to=${2#--trace-file=}
-  trace_sub=$1
-  shift 2
-  set -- "$trace_sub" "$@"
-  [ -z "${REPEAT_TEST_TRACE:-}" ] || cp "$REPEAT_TEST_TRACE" "$trace_to"
+. "$HARNESS_FAKE_DUNE_PRELUDE"
+if [ -n "${REPEAT_TEST_KEEP_BOUNDARY:-}" ]; then
+  harness_fake_dune_strip --keep-boundary -- "$@"
+else
+  harness_fake_dune_strip -- "$@"
 fi
-# The runner's injected `--always-show-command-line` sits immediately after the
-# subcommand (and `own_trace` above). Strip at most one there unless a leg asks
-# to observe the raw boundary flag (`REPEAT_TEST_KEEP_BOUNDARY=1`), so a doubled
-# or misplaced flag still surfaces in `REPEAT_TEST_CALLS`.
-if [ -z "${REPEAT_TEST_KEEP_BOUNDARY:-}" ] && [ $# -ge 2 ] && [ "$2" = --always-show-command-line ]; then
-  case $1 in
-    build | runtest | test | exec)
-      boundary_sub=$1
-      shift 2
-      set -- "$boundary_sub" "$@" ;;
-  esac
-fi
+set -- ${harness_fake_dune_argv[@]+"${harness_fake_dune_argv[@]}"}
+trace_to=$harness_fake_dune_trace
+[ -z "$trace_to" ] || [ -z "${REPEAT_TEST_TRACE:-}" ] || cp "$REPEAT_TEST_TRACE" "$trace_to"
 # A build directory the argv names is made, as dune would (leg 81: a `fresh`
 # run's own goes with the run).
 if [ -n "${REPEAT_TEST_MKBUILD:-}" ]; then
@@ -1388,30 +1369,9 @@ shared_slot() {
 slot_fake=$TMP/fake-fleet-worker.sh
 cat >"$slot_fake" <<'FAKE'
 #!/usr/bin/env bash
-# The runner's own trace option (leg 80) is kept out of the slot calls these
-# legs pin, by the fixture dune's rule: exactly `--trace-file=<the run's
-# directory>/trace.csexp` (a directory holding a run's `wt`, `cap` and `log`),
-# once, right after the subcommand that follows the dune it runs. Every other
-# word stays verbatim.
-own_trace() { # <word>; 0 iff it is --trace-file=<a run directory>/trace.csexp
-  local d
-  case $1 in --trace-file=*/trace.csexp) ;; *) return 1 ;; esac
-  d=${1#--trace-file=}
-  d=${d%/trace.csexp}
-  [ -f "$d/wt" ] && [ -f "$d/cap" ] && [ -f "$d/log" ]
-}
-shown=() prev2= prev1= dropped= dropped_boundary=
-for arg in "$@"; do
-  if [ -z "$dropped" ] && own_trace "$arg" && [ "${prev2##*/}" = dune ]; then
-    case $prev1 in build | runtest | test | exec) dropped=1; continue ;; esac
-  fi
-  if [ -z "$dropped_boundary" ] && [ "$arg" = --always-show-command-line ] && [ "${prev2##*/}" = dune ]; then
-    case $prev1 in build | runtest | test | exec) dropped_boundary=1; continue ;; esac
-  fi
-  shown+=("$arg")
-  prev2=$prev1 prev1=$arg
-done
-printf '%s\n' "${shown[*]}" >>"$FAKE_FW_CALLS"
+. "$HARNESS_FAKE_DUNE_PRELUDE"
+harness_fake_dune_strip_wrapped -- "$@"
+printf '%s\n' "${harness_fake_dune_argv[*]-}" >>"$FAKE_FW_CALLS"
 tokens=${FAKE_FW_TOKENS:-2}
 if [ "$1 $2 $3" = "execution slot --probe" ]; then
   [ "${FAKE_FW_MODE:-}" = noprobe ] && { echo "fleet-worker.sh: execution slot [--wait <seconds>] ..." >&2; exit 2; }
