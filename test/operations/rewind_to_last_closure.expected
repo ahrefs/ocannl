@@ -87,3 +87,27 @@ a node created in the window outside the frontend is not: true
 a write that changes a node's precision counts as a session mutation: true
 re-setting the precision the node holds is not counted: true
 a conflicting precision is refused, and not counted: true
+noop_forward_closure runs under limit_constant_fill_size=0: true
+under limit_constant_fill_size=0, term_init has Noop forward code: true
+Train.forward_once closes a Noop host-backed literal: true
+rewind after forward_once of a Noop literal discards later open work: true
+Noop literal closed by forward_once survives rewind and lowers for decisions: true
+tainted: lowered_for_decisions over the Noop literal is refused, naming the failure: true
+Train.to_routine closes a Noop host-backed literal: true
+Noop literal closed by to_routine survives rewind: true
+Train.run_once closes t even when ~f returns an unrelated Noop comp: true
+tensor closed by run_once over custom Noop survives rewind: true
+Require_grad term_init under limit_constant_fill_size=0 has Noop forward code: true
+Train.update_once closes a host-backed literal: true
+host-backed literal closed by update_once survives rewind: true
+Train.forward_once closes a Keep_shape_no_padding tensor: true
+Train.to_routine closes a Keep_shape_no_padding tensor: true
+Train.init_params closes a Keep_shape_no_padding parameter: true
+Keep_shape_no_padding tensors closed by Train entry points survive rewind: true
+Train.forward_once on an already-closed Noop literal does not close unrelated open work: true
+Train.to_routine on an already-closed Noop literal does not close unrelated open work: true
+Train.to_routine on a pure Noop comp with no tensor does not close unrelated open work: true
+raw Context.compile on a pure Noop comp does not close unrelated open work: true
+refused Train.forward_once on a dead context does not close a Noop literal: true
+failing shape closure on a Noop literal raises, taints, and leaves the literal open: true
+the caller's context stays live after a failing Noop shape closure: true

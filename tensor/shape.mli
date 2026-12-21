@@ -418,6 +418,13 @@ end
 val check_untainted : unit -> unit
 (** Raises [Row.Shape_error] when the session is tainted. *)
 
+val finish_inference : unit -> unit
+(** Finalizes open shape inference for the session: solves active constraints through the closing
+    stages, applies the solution to every active step and scheme instance, derives projections,
+    marks their shapes {!field-closed}, commits symbol roles, and records the closure checkpoint.
+    Raises while tracing a shape scheme or inside an [op_asn] construction window, or when the
+    session is tainted; a failure taints the session without marking anything closed. *)
+
 val taint_provenance : unit -> string option
 (** The first failure's provenance, when the session is tainted. *)
 

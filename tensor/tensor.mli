@@ -401,6 +401,12 @@ val bump_next_id : int -> unit
 val get_next_id : unit -> int
 (** [get_next_id ()] returns the next tensor ID that will be allocated by the session. *)
 
+val close_if_open_comp : ?extra_nodes:Set.M(Ir.Tnode).t -> comp -> unit
+(** Closes shape inference ({!Shape.finish_inference}) when [comp] (or [extra_nodes]) refers to a
+    node still open in the current session. Used by [Train] compilation entry points so a [Noop]
+    computation over an open host-backed literal still records a closure; a no-op when lowering
+    already closed inference or when every referenced node was closed earlier. *)
+
 val rewind_to_last_closure : ?reason:string -> unit -> unit
 (** Restores a usable session after a failed construction, without discarding closed or compiled
     work (gh-ocannl-1301). A construction that fails after mutating the inference session taints it:
