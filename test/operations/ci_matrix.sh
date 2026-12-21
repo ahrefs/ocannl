@@ -1459,15 +1459,30 @@ elif leg == 'windows-helper':
         assert step_keys == {'if', 'shell', 'run'}, \
             'Windows curl DLL step has unexpected keys: %s' % sorted(step_keys)
         cond = step_single_line(step, 'if', 'Windows curl DLL step')
-        for event, win_opt in (('schedule', False), ('workflow_dispatch', False), ('workflow_dispatch', True)):
-            assert expression(cond, event, windows=win_opt, runner_os='Windows'), \
-                'Windows curl DLL step must run on Windows (%s, windows_only=%s)' % (event, win_opt)
-            for other_os in ('Linux', 'macOS'):
-                assert not expression(cond, event, windows=win_opt, runner_os=other_os), \
-                    'Windows curl DLL step must stay scoped to Windows (ran on %s)' % other_os
-            for status in ('failure', 'cancelled'):
-                assert not expression(cond, event, windows=win_opt, job_status=status, runner_os='Windows'), \
-                    'Windows curl DLL step must skip on %s' % status
+        _, ordinary = compiler_input(text)
+        win_suites = sorted({job[2] for job in windows})
+        head, ancestor, master = 'a' * 40, 'b' * 40, 'refs/heads/master'
+        win_contexts = (
+            ('schedule', False, ''),
+            ('workflow_dispatch', False, ''),
+            ('workflow_dispatch', False, head),
+            ('workflow_dispatch', False, ancestor),
+            ('workflow_dispatch', True, head),
+            ('workflow_dispatch', True, ancestor),
+        )
+        for event, win_opt, expected in win_contexts:
+            for suite in win_suites:
+                ctx = dict(windows=win_opt, compiler=ordinary, expected_sha=expected,
+                           sha=head, ref=master, suite=suite)
+                assert expression(cond, event, runner_os='Windows', **ctx), \
+                    'Windows curl DLL step must run on Windows (%s, windows_only=%s, expected_sha=%s, suite=%s)' % (
+                        event, win_opt, expected, suite)
+                for other_os in ('Linux', 'macOS'):
+                    assert not expression(cond, event, runner_os=other_os, **ctx), \
+                        'Windows curl DLL step must stay scoped to Windows (ran on %s)' % other_os
+                for status in ('failure', 'cancelled'):
+                    assert not expression(cond, event, job_status=status, runner_os='Windows', **ctx), \
+                        'Windows curl DLL step must skip on %s' % status
         shell = step_single_line(step, 'shell', 'Windows curl DLL step')
         assert shell == win_shell, 'Windows curl DLL step shell drifted: ' + shell
         script = workflow_script(step)
@@ -1495,6 +1510,14 @@ elif leg == 'windows-helper':
                 win_step, win_step.replace("runner.os == 'Windows'",
                                            "runner.os == 'Windows' && !inputs.windows_only", 1), 1),
              'windows_only=True'),
+            ('skips historical expected_sha dispatch', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && (!inputs.expected_sha || inputs.expected_sha == github.sha)", 1), 1),
+             'expected_sha=' + 'b' * 40),
+            ('skips Windows train suite', source.replace(
+                win_step, win_step.replace("runner.os == 'Windows'",
+                                           "runner.os == 'Windows' && matrix.suite != 'train'", 1), 1),
+             'suite=train'),
             ('wrong shell without pipefail', source.replace(
                 win_step, win_step.replace('-eo pipefail', '-e', 1), 1),
              'shell drifted'),
@@ -1607,11 +1630,13 @@ elif leg == 'windows-helper':
     git_run(origin, 'tag', 'workflow-tag')
     assert old_sha != workflow_sha
 
-    def make_shallow_checkout(name, target_sha):
+    def make_shallow_checkout(name, target_sha, prefetch_sha=None):
         checkout = work / name
         checkout.mkdir()
         git_run(checkout, '-c', 'init.defaultBranch=master', 'init')
         git_run(checkout, 'remote', 'add', 'origin', origin.resolve().as_uri())
+        if prefetch_sha is not None:
+            git_run(checkout, 'fetch', '--no-tags', '--depth=1', 'origin', prefetch_sha)
         git_run(checkout, 'fetch', '--no-tags', '--depth=1', 'origin', target_sha)
         git_run(checkout, 'checkout', '--detach', 'FETCH_HEAD')
         assert git_run(checkout, 'rev-parse', 'HEAD').stdout.strip() == target_sha
@@ -1686,14 +1711,7 @@ elif leg == 'windows-helper':
 
     # Once the workflow revision is present locally, the step reuses it without fetching,
     # even when FETCH_HEAD points at the old checkout rather than workflow_sha.
-    local_checkout = work / 'checkout-old-local'
-    local_checkout.mkdir()
-    git_run(local_checkout, '-c', 'init.defaultBranch=master', 'init')
-    git_run(local_checkout, 'remote', 'add', 'origin', origin.resolve().as_uri())
-    git_run(local_checkout, 'fetch', '--no-tags', '--depth=1', 'origin', workflow_sha)
-    git_run(local_checkout, 'fetch', '--no-tags', '--depth=1', 'origin', old_sha)
-    git_run(local_checkout, 'checkout', '--detach', 'FETCH_HEAD')
-    assert git_run(local_checkout, 'rev-parse', 'HEAD').stdout.strip() == old_sha
+    local_checkout = make_shallow_checkout('checkout-old-local', old_sha, prefetch_sha=workflow_sha)
     assert git_run(local_checkout, 'rev-parse', 'FETCH_HEAD').stdout.strip() == old_sha
     assert git_run(local_checkout, 'cat-file', '-e', workflow_sha + ':scripts/windows-curl-dlls.sh',
                    check=False).returncode == 0
