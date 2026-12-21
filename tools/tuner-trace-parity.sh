@@ -809,8 +809,10 @@ sub strip_ocaml {
 }
 
 my %stop_kw = map { $_ => 1 } qw(
-  in then else with and let match if try fun function of when do done to downto
-  for while type val module struct sig open exception assert raise rec as
+  and as assert asr class constraint do done downto else end exception external
+  for fun function functor if in include inherit initializer land lazy let lor
+  lsl lsr lxor match method mod module mutable new nonrec object of open or
+  private rec sig struct then to try type val virtual when while with
 );
 my %decl_kw = map { $_ => 1 } qw(
   let type module open exception val external include class
@@ -818,10 +820,14 @@ my %decl_kw = map { $_ => 1 } qw(
 my %expect_expr_kw = map { $_ => 1 } qw(
   in then else do with of when try match if fun function let and rec assert raise
 );
+my %end_block_kw = map { $_ => 1 } qw(begin struct sig object);
 
 # Scan the depth-0 arguments of an OCaml application starting at $pos in $code.
-# Tracks balanced `()`, `[]`, `{}`, and `begin ... end` so arguments inside nested sub-expressions
-# (such as `~measure:(fun _ -> ...)`) never leak into the outer call.
+# Uses a strict allowlist of OCaml simple-expression argument tokens (labelled args, numeric/
+# stripped literals, polymorphic variant tags, dereference `!`, non-keyword identifiers/paths,
+# dot-projections/indexing, and balanced `()`, `[]`, `{}`, `begin|struct|sig|object ... end`).
+# Any other token at depth 0 (including every custom symbolic or word infix operator such as
+# `$`, `|>`, `@@`, `mod`, `land`, etc.) ends the application immediately.
 # Returns ($log_false, $prog_false, $end_pos, $body_paren_s, $body_paren_e), where
 # ($body_paren_s, $body_paren_e) is the span of the final positional `(...)` argument iff the
 # final positional argument is a parenthesized expression.
@@ -838,18 +844,7 @@ sub scan_app_args {
     my $c = substr($code, $i, 1);
     if ($c =~ /\s/) { $i++; next; }
     if ($depth == 0) {
-      if ($c eq ')' || $c eq ']' || $c eq '}' || $c eq ';' || $c eq ',' || $c eq '|') {
-        last;
-      }
-      my $two = ($i + 1 < $len) ? substr($code, $i, 2) : "";
-      if ($two eq '->' || $two eq '@@' || $two eq '|>' || $two eq ':=' || $two eq '<>' ||
-          $two eq '<=' || $two eq '>=' || $two eq '&&' || $two eq '||' || $two eq '::') {
-        last;
-      }
-      if ($c eq '=' || $c eq '<' || $c eq '>' || $c eq '+' || $c eq '-' || $c eq '*' ||
-          $c eq '/' || $c eq '^' || $c eq '@' || $c eq ':') {
-        last;
-      }
+      # Labelled argument: ~name[:val] or ?name[:val] (never custom operators like `~+` / `?+`).
       if ($c eq '~' || $c eq '?') {
         pos($code) = $i;
         if ($code =~ /\G([~?])([a-z_][A-Za-z0-9_']*)/g) {
@@ -873,14 +868,24 @@ sub scan_app_args {
           $after_label_colon = 0;
           next;
         }
+        last;
       }
+      # OCaml numeric literals (hex/octal/binary/decimal ints and floats with signed exponents,
+      # plus the `0` placeholder emitted by `strip_ocaml` for strings/quoted strings/chars).
+      pos($code) = $i;
+      if ($code =~ /\G(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*(?:\.[0-9a-fA-F_]*)?(?:[pP][+-]?[0-9][0-9_]*)?[lLn]?|0[oO][0-7][0-7_]*[lLn]?|0[bB][01][01_]*[lLn]?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?[lLn]?)/g) {
+        if (!$after_label_colon) {
+          $body_ps = undef;
+          $body_pe = undef;
+        }
+        $after_label_colon = 0;
+        $i = pos($code);
+        next;
+      }
+      # Non-keyword identifier or dot-chained path, or `begin ... end` block.
       pos($code) = $i;
       if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
         my $w = $1;
-        if ($w eq 'end' || $stop_kw{$w}) {
-          last;
-        }
-        $i = pos($code);
         if ($w eq 'begin') {
           if (!$after_label_colon) {
             $body_ps = undef;
@@ -888,9 +893,13 @@ sub scan_app_args {
           }
           $after_label_colon = 0;
           $depth++;
+          $i = pos($code);
           next;
         }
-        # Consume dot-chained module/field segments as one atomic expression.
+        if ($stop_kw{$w}) {
+          last;
+        }
+        $i = pos($code);
         pos($code) = $i;
         if ($code =~ /\G(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_']*)+/g) {
           $i = pos($code);
@@ -902,7 +911,9 @@ sub scan_app_args {
         $after_label_colon = 0;
         next;
       }
-      if ($code =~ /\G[0-9][0-9A-Za-z_.]*/g) {
+      # Polymorphic variant tag `` `Tag ``.
+      pos($code) = $i;
+      if ($code =~ /\G`[A-Za-z_][A-Za-z0-9_']*/g) {
         if (!$after_label_colon) {
           $body_ps = undef;
           $body_pe = undef;
@@ -911,6 +922,38 @@ sub scan_app_args {
         $i = pos($code);
         next;
       }
+      # Prefix dereference `!` (only when not followed by an operator character such as `!=` / `!+`).
+      if ($c eq '!' && ($i + 1 >= $len || substr($code, $i + 1, 1) !~ /[!$%&*+\-.\/:<=>?@^|~]/)) {
+        if (!$after_label_colon) {
+          $body_ps = undef;
+          $body_pe = undef;
+        }
+        $after_label_colon = 0;
+        $i++;
+        next;
+      }
+      # Field projection `.ident` or local-open / indexing `.(`, `.[`, `.{` on preceding atom.
+      if ($c eq '.') {
+        pos($code) = $i;
+        if ($code =~ /\G\.\s*[A-Za-z_][A-Za-z0-9_']*/g) {
+          $body_ps = undef;
+          $body_pe = undef;
+          $after_label_colon = 0;
+          $i = pos($code);
+          next;
+        }
+        if ($code =~ /\G\.\s*([(\[{])/g) {
+          $cur_pos_paren_s = undef;
+          $body_ps = undef;
+          $body_pe = undef;
+          $after_label_colon = 0;
+          $depth++;
+          $i = pos($code);
+          next;
+        }
+        last;
+      }
+      # Balanced delimited sub-expression.
       if ($c eq '(' || $c eq '[' || $c eq '{') {
         if (!$after_label_colon) {
           if ($c eq '(') {
@@ -928,12 +971,9 @@ sub scan_app_args {
         $i++;
         next;
       }
-      if (!$after_label_colon) {
-        $body_ps = undef;
-        $body_pe = undef;
-      }
-      $after_label_colon = 0;
-      $i++;
+      # Anything else at depth 0 (infix operators `$`, `|>`, `@@`, `+`, `-`, `;`, `,`, etc.) ends
+      # the application immediately.
+      last;
     } else {
       if ($c eq '(' || $c eq '[' || $c eq '{') {
         $depth++; $i++; next;
@@ -951,7 +991,7 @@ sub scan_app_args {
       pos($code) = $i;
       if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
         my $w = $1;
-        if ($w eq 'begin') { $depth++; }
+        if ($end_block_kw{$w}) { $depth++; }
         elsif ($w eq 'end') { $depth--; }
         $i = pos($code);
         next;
@@ -962,15 +1002,33 @@ sub scan_app_args {
   return ($log_false, $prog_false, $i, $body_ps, $body_pe);
 }
 
+# Pop open inner control frames back to a target frame kind (returning 1 if found, 0 otherwise).
+sub pop_to_frame {
+  my ($frames_ref, $target, $pop_target) = @_;
+  my $idx = $#$frames_ref;
+  while ($idx >= 0) {
+    if ($frames_ref->[$idx] eq $target) {
+      splice(@$frames_ref, $pop_target ? $idx : $idx + 1);
+      return 1;
+    }
+    # Only unclosed inner match/try/function/if-without-else arms can be implicitly terminated
+    # by an enclosing `in`, `and`, `else`, or `done`.
+    last unless $frames_ref->[$idx] eq 'cases' || $frames_ref->[$idx] eq 'then';
+    $idx--;
+  }
+  return 0;
+}
+
 # Resolve the explicit inline body of a `Scripted_search.scripted` or
 # `Autotune.Seam.with_value Autotune.on_batch_wall` call: either its final positional `(...)`
-# argument, or `@@ fun ... -> ...` up to the enclosing delimiter, `;;`, or next top-level
-# structure item. Returns (undef, undef) when no inline body is found (fail-closed).
+# argument, or `@@ fun ... -> ...` up to the enclosing delimiter, `;;`, enclosing binding/branch/
+# loop boundary (`in`, `and`, `|`, `then`, `else`, `with`, `to`, `downto`, `do`, `done`), or next
+# top-level structure item. Returns (undef, undef) when no inline body is found (fail-closed).
 sub find_wrapper_body {
   my ($code, $end_pos, $body_ps, $body_pe) = @_;
   my $len = length($code);
   pos($code) = $end_pos;
-  if ($code =~ /\G\s*\@\@\s*(?:fun|function)(?![A-Za-z0-9_'])/g) {
+  if ($code =~ /\G\s*\@\@\s*fun(?![A-Za-z0-9_'])/g) {
     my $i = pos($code);
     my $d = 0;
     my $body_start;
@@ -992,9 +1050,7 @@ sub find_wrapper_body {
     }
     return (undef, undef) unless defined $body_start;
     $d = 0;
-    my $let_depth = 0;
-    my $if_depth = 0;
-    my $match_depth = 0;
+    my @frames;
     my $expect_expr = 1;
     while ($i < $len) {
       my $c = substr($code, $i, 1);
@@ -1012,19 +1068,54 @@ sub find_wrapper_body {
       if ($d == 0) {
         my $two = ($i + 1 < $len) ? substr($code, $i, 2) : "";
         if ($two eq ';;') { last; }
-        if ($two eq '->' || $two eq '@@' || $two eq '|>' || $two eq ':=' || $two eq '<>' ||
-            $two eq '<=' || $two eq '>=' || $two eq '&&' || $two eq '||' || $two eq '::') {
-          $expect_expr = 1; $i += 2; next;
+        # Bare `|` (not `||`, `|>`, or a multi-char operator starting with `|`) is a case arm
+        # separator and only stays inside an open inner `match`/`try`/`function` frame.
+        if ($c eq '|' && ($i + 1 >= $len || substr($code, $i + 1, 1) !~ /[!$%&*+\-.\/:<=>?@^|~]/)) {
+          last unless @frames && $frames[-1] eq 'cases';
+          $expect_expr = 1;
+          $i++;
+          next;
         }
-        if ($c eq ';' || $c eq '|' || $c eq '=' || $c eq '<' || $c eq '>' || $c eq '+' ||
-            $c eq '-' || $c eq '*' || $c eq '/' || $c eq '^' || $c eq '@' || $c eq ',' || $c eq ':') {
-          $expect_expr = 1; $i++; next;
+        # `->` stays inside an inner `fun` parameter list or an open `match`/`try`/`function` arm;
+        # an unmatched `->` terminates an enclosing `when` guard.
+        if ($two eq '->' && ($i + 2 >= $len || substr($code, $i + 2, 1) !~ /[!$%&*+\-.\/:<=>?@^|~]/)) {
+          if (@frames && $frames[-1] eq 'fun_head') {
+            pop @frames;
+          } elsif (!(@frames && $frames[-1] eq 'cases')) {
+            last;
+          }
+          $expect_expr = 1;
+          $i += 2;
+          next;
+        }
+        # Multi-character symbolic operators (including `@@`, `|>`, `||`, `&&`, custom ops).
+        pos($code) = $i;
+        if ($code =~ /\G[!$%&*+\-.\/:<=>?@^|~]+/g) {
+          my $op = $&;
+          # Prefix `!` does not affect enclosing frame state; binary/separator operators expect expr.
+          $expect_expr = 1 unless $op eq '.';
+          $i = pos($code);
+          next;
+        }
+        if ($c eq ';' || $c eq ',') {
+          $expect_expr = 1;
+          $i++;
+          next;
         }
       }
       pos($code) = $i;
       if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
         my $w = $1;
-        if ($w eq 'begin') {
+        $i = pos($code);
+        # Binding operators (`let*`, `and+`, ...) share the `let`/`and` frame grammar.
+        my $is_bind_op = 0;
+        if (($w eq 'let' || $w eq 'and') && $i < $len && substr($code, $i, 1) =~ /[!$%&*+\-.\/:<=>?@^|~]/) {
+          pos($code) = $i;
+          $code =~ /\G[!$%&*+\-.\/:<=>?@^|~]+/g;
+          $i = pos($code);
+          $is_bind_op = 1;
+        }
+        if ($end_block_kw{$w}) {
           $d++;
         } elsif ($w eq 'end') {
           last if $d == 0;
@@ -1032,38 +1123,58 @@ sub find_wrapper_body {
           $expect_expr = 0 if $d == 0;
         } elsif ($d == 0) {
           if ($w eq 'let') {
-            last unless $expect_expr;
-            $let_depth++;
+            last unless $expect_expr || $is_bind_op;
+            push @frames, 'let';
+            $expect_expr = 1;
+          } elsif ($w eq 'and') {
+            last unless pop_to_frame(\@frames, 'let', 0);
             $expect_expr = 1;
           } elsif ($w eq 'in') {
-            last if $let_depth == 0;
-            $let_depth--;
+            last unless pop_to_frame(\@frames, 'let', 1);
             $expect_expr = 1;
           } elsif ($w eq 'if') {
-            $if_depth++;
+            push @frames, 'if';
             $expect_expr = 1;
           } elsif ($w eq 'then') {
-            last if $if_depth == 0;
+            last unless @frames && $frames[-1] eq 'if';
+            $frames[-1] = 'then';
             $expect_expr = 1;
           } elsif ($w eq 'else') {
-            last if $if_depth == 0;
-            $if_depth--;
+            last unless pop_to_frame(\@frames, 'then', 1);
             $expect_expr = 1;
           } elsif ($w eq 'match' || $w eq 'try') {
-            $match_depth++;
+            push @frames, 'match_head';
             $expect_expr = 1;
           } elsif ($w eq 'with') {
-            last if $match_depth == 0;
-            $match_depth--;
+            last unless @frames && $frames[-1] eq 'match_head';
+            $frames[-1] = 'cases';
             $expect_expr = 1;
+          } elsif ($w eq 'fun') {
+            push @frames, 'fun_head';
+            $expect_expr = 1;
+          } elsif ($w eq 'function') {
+            push @frames, 'cases';
+            $expect_expr = 1;
+          } elsif ($w eq 'for' || $w eq 'while') {
+            push @frames, 'loop_head';
+            $expect_expr = 1;
+          } elsif ($w eq 'to' || $w eq 'downto') {
+            last unless @frames && $frames[-1] eq 'loop_head';
+            $expect_expr = 1;
+          } elsif ($w eq 'do') {
+            last unless @frames && $frames[-1] eq 'loop_head';
+            $frames[-1] = 'loop_body';
+            $expect_expr = 1;
+          } elsif ($w eq 'done') {
+            last unless pop_to_frame(\@frames, 'loop_body', 1);
+            $expect_expr = 0;
           } else {
-            if ($decl_kw{$w} && !$expect_expr) {
+            if ($decl_kw{$w} && !$expect_expr && !@frames) {
               last;
             }
             $expect_expr = $expect_expr_kw{$w} ? 1 : 0;
           }
         }
-        $i = pos($code);
         next;
       }
       $expect_expr = 0 if $d == 0;

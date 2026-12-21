@@ -96,8 +96,8 @@ module Seam = struct
   let with_value _ _ f = f ()
 end
 let on_batch_wall = ()
-let tune ?log:_ ?progress:_ f = f ()
-let tune_deferred ?log:_ ?progress:_ f = f ()
+let tune ?keep_fraction:_ ?log:_ ?progress:_ f = f ()
+let tune_deferred ?keep_fraction:_ ?log:_ ?progress:_ f = f ()
 EOF
 printf '(executable (name ocannl_read_config))\n' >"$cfg/dune"
 printf 'backend=cc\n' >"$cfg/ocannl_config"
@@ -456,7 +456,7 @@ let run_silenced () =
     Autotune.tune ~log:false ~progress:false (fun () -> ()));
   Scripted_search.scripted ~measure:(fun () -> ()) @@ fun () ->
   let _ = 1 in
-  Autotune.tune_deferred ~log:false ~progress:false (fun () -> ())
+  Autotune.tune_deferred ~keep_fraction:1e-3 ~log:false ~progress:false (fun () -> ())
 let () =
   run_silenced ();
   let oc = open_out (Sys.getenv "TUNER_PARITY_SILENCED_RAN") in
@@ -493,6 +493,18 @@ EOF
 (test
  (name tuner_enclosing_let)
  (modules tuner_enclosing_let)
+ (libraries scripted_search autotune))
+(test
+ (name tuner_infix_dollar)
+ (modules tuner_infix_dollar)
+ (libraries scripted_search))
+(test
+ (name tuner_enclosing_and)
+ (modules tuner_enclosing_and)
+ (libraries scripted_search autotune))
+(test
+ (name tuner_enclosing_match)
+ (modules tuner_enclosing_match)
  (libraries scripted_search autotune))
 EOF
   cat >"$ops/tuner_mixed".ml <<'EOF'
@@ -531,7 +543,35 @@ let () =
   let _ = Scripted_search.scripted ~measure:(fun () -> ()) @@ fun () -> live_helper () in
   Autotune.tune ~log:false ~progress:false (fun () -> ())
 EOF
-  commit mixed_silenced 'add partially silenced, nested, one-stream, positional HO, and enclosing-let tests'; } || fixture_ok=0
+  cat >"$ops/tuner_infix_dollar".ml <<'EOF'
+let ( $ ) x f = f x
+let report ~log:_ ~progress:_ _ = ()
+let () =
+  Scripted_search.search (fun () ->
+    print_endline "infix dollar ok";
+    prerr_endline "autotune-crown: routine=\"r_dlr\" outcome=searched crowned=\"baseline\" best_ms=6.5000")
+  $ report ~log:false ~progress:false
+EOF
+  cat >"$ops/tuner_enclosing_and".ml <<'EOF'
+let live_helper () =
+  print_endline "enclosing and ok";
+  prerr_endline "autotune-crown: routine=\"r_ea\" outcome=searched crowned=\"baseline\" best_ms=5.6000"
+let () =
+  let _ = Scripted_search.scripted ~measure:(fun () -> ()) @@ fun () -> live_helper ()
+  and _ = Autotune.tune ~log:false ~progress:false (fun () -> ())
+  in ()
+EOF
+  cat >"$ops/tuner_enclosing_match".ml <<'EOF'
+let live_helper () =
+  print_endline "enclosing match ok";
+  prerr_endline "autotune-crown: routine=\"r_em\" outcome=searched crowned=\"baseline\" best_ms=5.7000"
+let run flag =
+  match flag with
+  | true -> Scripted_search.scripted ~measure:(fun () -> ()) @@ fun () -> live_helper ()
+  | false -> Autotune.tune ~log:false ~progress:false (fun () -> ())
+let () = run true
+EOF
+  commit mixed_silenced 'add partially silenced, nested, one-stream, positional HO, infix-$, and enclosing-let/and/match tests'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/helper_only".ml <<'EOF'
 let () =
@@ -1496,17 +1536,32 @@ leg10() {
   untouched
 
   # 3. Tests with at least one unsilenced search, nested ~log:false ~progress:false inside a
-  # callback argument, only one silenced stream, positional higher-order reference, or an enclosing
-  # `let ... in` boundary MUST stay compared.
+  # callback argument, only one silenced stream, positional higher-order reference, custom infix
+  # operator `$`, or enclosing `let ... in` / `and` / `match` boundaries MUST stay compared.
   run mixed_silenced mixed_silenced
-  expect_rc "mixed/nested/one-stream/positional-HO/enclosing-let tests all compare SAME" 0
+  expect_rc "mixed/nested/one-stream/positional-HO/infix-$/enclosing-let/and/match tests all compare SAME" 0
   has_sub "tuner_mixed (one silenced + one live search) is compared" "$err" 'tuner-trace-parity: SAME     tuner_mixed (exit 0,'
   has_sub "tuner_nested_silenced (silenced labels only inside ~measure callback) is compared" "$err" 'tuner-trace-parity: SAME     tuner_nested_silenced (exit 0,'
   has_sub "tuner_one_stream (only ~log:false, progress still on) is compared" "$err" 'tuner-trace-parity: SAME     tuner_one_stream (exit 0,'
   has_sub "tuner_positional_ho (positional higher-order Scripted_search.search) is compared" "$err" 'tuner-trace-parity: SAME     tuner_positional_ho (exit 0,'
   has_sub "tuner_enclosing_let (@@ body ends before enclosing in) is compared" "$err" 'tuner-trace-parity: SAME     tuner_enclosing_let (exit 0,'
-  has "verdict reports 7 compared tests and 3 expected-noise" "$err" \
-    "tuner-trace-parity: no difference between $(short mixed_silenced) and $(short mixed_silenced) over 7 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  has_sub "tuner_infix_dollar (custom infix $ stops application before report's labels) is compared" "$err" 'tuner-trace-parity: SAME     tuner_infix_dollar (exit 0,'
+  has_sub "tuner_enclosing_and (@@ body ends before enclosing and) is compared" "$err" 'tuner-trace-parity: SAME     tuner_enclosing_and (exit 0,'
+  has_sub "tuner_enclosing_match (@@ body ends before enclosing match arm |) is compared" "$err" 'tuner-trace-parity: SAME     tuner_enclosing_match (exit 0,'
+  has "verdict reports 10 compared tests and 3 expected-noise" "$err" \
+    "tuner-trace-parity: no difference between $(short mixed_silenced) and $(short mixed_silenced) over 10 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  # Negative control: dropping signed scientific-exponent parsing in scan_app_args breaks
+  # derivation on `~keep_fraction:1e-3` before `~log:false ~progress:false`.
+  local m_nosci
+  m_nosci=$(mutated nosci \
+    '      if ($code =~ /\G(?:0[xX][0-9a-fA-F][0-9a-fA-F_]*(?:\.[0-9a-fA-F_]*)?(?:[pP][+-]?[0-9][0-9_]*)?[lLn]?|0[oO][0-7][0-7_]*[lLn]?|0[bB][01][01_]*[lLn]?|[0-9][0-9_]*(?:\.[0-9_]*)?(?:[eE][+-]?[0-9][0-9_]*)?[lLn]?)/g) {' \
+    '      if ($code =~ /\G[0-9][0-9A-Za-z_.]*/g) {') ||
+    { harness_abandon "cannot write nosci mutant"; return; }
+  run_with "$m_nosci" --list silenced_test silenced_test
+  expect_rc "no-sci-float mutant --list exits 0" 0
+  has "no-sci-float mutant stops at 1e-3 minus and fails to derive tuner_silenced_both" "$out" 'tuner_silenced_both'
   untouched
 
   # Transitioning from helper_only at base to derived-silenced at head reports EXPECTED_NOISE once
