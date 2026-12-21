@@ -2784,20 +2784,22 @@ fi
 if [ -z "$sk_all" ]; then report 0 "$sk_label"; else report 1 "$sk_label" "$sk_all"; fi
 
 # The mutants replace the fixture's copies (bisect's parser is bisect-steps.sh,
-# prepush's is prepush-rewrite.sh, read from beside SRC: the tree's, also where
-# a subject is staged) and are put back after each set.
+# prepush's is prepush-rewrite.sh, repeat's is repeat-steps.sh, read from beside
+# SRC: the tree's, also where a subject is staged) and are put back after each
+# set.
 eq_mutate() { # PERL-0-PROGRAM: sets eq_made to 1 iff every copy was rewritten
   local f n=0
-  for f in test-run.sh bisect-steps.sh prepush-rewrite.sh; do
+  for f in test-run.sh bisect-steps.sh prepush-rewrite.sh repeat-steps.sh; do
     perl -0pe "$1" "${SRC%/*}/$f" >"$repeat_root/tools/$f"
     cmp -s "${SRC%/*}/$f" "$repeat_root/tools/$f" || n=$((n + 1))
   done
   eq_made=0
-  [ "$n" = 3 ] && bash -n "$repeat_root/tools/test-run.sh" &&
+  [ "$n" = 4 ] && bash -n "$repeat_root/tools/test-run.sh" &&
     bash -n "$repeat_root/tools/bisect-steps.sh" &&
-    bash -n "$repeat_root/tools/prepush-rewrite.sh" && eq_made=1
+    bash -n "$repeat_root/tools/prepush-rewrite.sh" &&
+    bash -n "$repeat_root/tools/repeat-steps.sh" && eq_made=1
 }
-eq_restore() { cp "$SRC" "${SRC%/*}/bisect-steps.sh" "${SRC%/*}/prepush-rewrite.sh" "$repeat_root/tools/"; }
+eq_restore() { cp "$SRC" "${SRC%/*}/bisect-steps.sh" "${SRC%/*}/prepush-rewrite.sh" "${SRC%/*}/repeat-steps.sh" "$repeat_root/tools/"; }
 eq_mutate 's/(--[a-z-]+) \| \1=\*\)(\s*opt_value)/$1)$2/g'
 if [ "$eq_made" != 1 ]; then
   report 1 "$eq_nc_label" "the mutant was not made"

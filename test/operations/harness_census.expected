@@ -144,6 +144,7 @@ tools/test-affected-tests.sh	tools/opam-env.sh
 tools/test-affected-tests.sh	tools/owed-run.sh
 tools/test-affected-tests.sh	tools/per-test-cap.sh
 tools/test-affected-tests.sh	tools/prepush-rewrite.sh
+tools/test-affected-tests.sh	tools/repeat-steps.sh
 tools/test-affected-tests.sh	tools/test-affected-tests.sh
 tools/test-affected-tests.sh	tools/test-harnesses.sh
 tools/test-affected-tests.sh	tools/test-run.sh
@@ -328,6 +329,7 @@ tools/test-merge-build-check.sh	tools/owed-run.sh
 tools/test-merge-build-check.sh	tools/owed-run.sh	declares	-
 tools/test-merge-build-check.sh	tools/per-test-cap.sh
 tools/test-merge-build-check.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check.sh	tools/repeat-steps.sh
 tools/test-merge-build-check.sh	tools/test-harnesses.sh
 tools/test-merge-build-check.sh	tools/test-merge-build-check.sh
 tools/test-merge-build-check.sh	tools/test-run.sh
@@ -368,6 +370,7 @@ tools/test-mutation-run.sh	tools/opam-env.sh
 tools/test-mutation-run.sh	tools/per-test-cap.sh
 tools/test-mutation-run.sh	tools/prepush-rewrite.sh
 tools/test-mutation-run.sh	tools/promote.sh
+tools/test-mutation-run.sh	tools/repeat-steps.sh
 tools/test-mutation-run.sh	tools/test-mutation-run.sh
 tools/test-mutation-run.sh	tools/test-run.sh
 tools/test-owed-run-tty.sh	scripts/harness-support.sh
@@ -403,6 +406,7 @@ tools/test-promotion-record.sh	tools/opam-env.sh
 tools/test-promotion-record.sh	tools/per-test-cap.sh
 tools/test-promotion-record.sh	tools/prepush-rewrite.sh
 tools/test-promotion-record.sh	tools/promote.sh
+tools/test-promotion-record.sh	tools/repeat-steps.sh
 tools/test-promotion-record.sh	tools/test-promotion-record.sh
 tools/test-promotion-record.sh	tools/test-run.sh
 tools/test-real-dune-registrations.sh	benchmarks/test-*.sh	declares	--only '^1:'
@@ -436,6 +440,7 @@ tools/test-refusal-manifest-sync.sh	tools/per-test-cap.sh
 tools/test-refusal-manifest-sync.sh	tools/prepush-rewrite.sh
 tools/test-refusal-manifest-sync.sh	tools/promote.sh
 tools/test-refusal-manifest-sync.sh	tools/refusal-manifest-sync.sh
+tools/test-refusal-manifest-sync.sh	tools/repeat-steps.sh
 tools/test-refusal-manifest-sync.sh	tools/test-refusal-manifest-sync.sh
 tools/test-refusal-manifest-sync.sh	tools/test-run.sh
 tools/test-row-trace-compact.sh	scripts/harness-support.sh
@@ -461,6 +466,7 @@ tools/test-test-harnesses.sh	tools/harness-skips-ci-shell.txt
 tools/test-test-harnesses.sh	tools/opam-env.sh
 tools/test-test-harnesses.sh	tools/per-test-cap.sh
 tools/test-test-harnesses.sh	tools/prepush-rewrite.sh
+tools/test-test-harnesses.sh	tools/repeat-steps.sh
 tools/test-test-harnesses.sh	tools/test-harnesses.sh
 tools/test-test-harnesses.sh	tools/test-run.sh
 tools/test-test-harnesses.sh	tools/test-test-harnesses.sh
@@ -486,6 +492,7 @@ tools/test-test-run-bisect.sh	tools/lab-map.sh
 tools/test-test-run-bisect.sh	tools/opam-env.sh
 tools/test-test-run-bisect.sh	tools/per-test-cap.sh
 tools/test-test-run-bisect.sh	tools/prepush-rewrite.sh
+tools/test-test-run-bisect.sh	tools/repeat-steps.sh
 tools/test-test-run-bisect.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-bisect.sh	tools/sweep-supervisor.sh
 tools/test-test-run-bisect.sh	tools/sweep-unit-state.sh
@@ -523,6 +530,7 @@ tools/test-test-run-devices.sh	tools/lab-map.sh
 tools/test-test-run-devices.sh	tools/opam-env.sh
 tools/test-test-run-devices.sh	tools/per-test-cap.sh
 tools/test-test-run-devices.sh	tools/prepush-rewrite.sh
+tools/test-test-run-devices.sh	tools/repeat-steps.sh
 tools/test-test-run-devices.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-devices.sh	tools/sweep-supervisor.sh
 tools/test-test-run-devices.sh	tools/sweep-unit-state.sh
@@ -553,6 +561,7 @@ tools/test-test-run-digest.sh	tools/lab-map.sh
 tools/test-test-run-digest.sh	tools/opam-env.sh
 tools/test-test-run-digest.sh	tools/per-test-cap.sh
 tools/test-test-run-digest.sh	tools/prepush-rewrite.sh
+tools/test-test-run-digest.sh	tools/repeat-steps.sh
 tools/test-test-run-digest.sh	tools/replay-rules.py
 tools/test-test-run-digest.sh	tools/replay-rules.py	declares	-
 tools/test-test-run-digest.sh	tools/replay-rules.sh
@@ -582,6 +591,7 @@ tools/test-test-run-last.sh	tools/mutant.sh
 tools/test-test-run-last.sh	tools/opam-env.sh
 tools/test-test-run-last.sh	tools/per-test-cap.sh
 tools/test-test-run-last.sh	tools/prepush-rewrite.sh
+tools/test-test-run-last.sh	tools/repeat-steps.sh
 tools/test-test-run-last.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-last.sh	tools/sweep-supervisor.sh
 tools/test-test-run-last.sh	tools/sweep-unit-state.sh
@@ -610,6 +620,7 @@ tools/test-test-run-lifecycle.sh	tools/lab-map.sh
 tools/test-test-run-lifecycle.sh	tools/opam-env.sh
 tools/test-test-run-lifecycle.sh	tools/per-test-cap.sh
 tools/test-test-run-lifecycle.sh	tools/prepush-rewrite.sh
+tools/test-test-run-lifecycle.sh	tools/repeat-steps.sh
 tools/test-test-run-lifecycle.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-lifecycle.sh	tools/sweep-supervisor.sh
 tools/test-test-run-lifecycle.sh	tools/sweep-unit-state.sh
@@ -641,6 +652,7 @@ tools/test-test-run-options.sh	tools/opam-env.sh
 tools/test-test-run-options.sh	tools/owed-run.sh
 tools/test-test-run-options.sh	tools/per-test-cap.sh
 tools/test-test-run-options.sh	tools/prepush-rewrite.sh
+tools/test-test-run-options.sh	tools/repeat-steps.sh
 tools/test-test-run-options.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-options.sh	tools/sweep-supervisor.sh
 tools/test-test-run-options.sh	tools/sweep-unit-state.sh
