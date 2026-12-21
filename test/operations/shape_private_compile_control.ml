@@ -328,6 +328,47 @@ let () =
   in_file_rejected "Shape Scheme.restore_after_check is no longer bound outside Boundary"
     shape_target "let _bad = Scheme.restore_after_check\n"
     [ "Unbound"; "value"; "Scheme"; "restore_after_check" ];
+  (* gh-ocannl-2990 (SHP-9): padding_elem is float option; the unreachable Some None state is
+     gone. *)
+  Compile_control.assert_compiles ~name:"reading and matching padding_elem as float option compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let read_pad (sh : shape) : float option = sh.padding_elem\n\
+         let match_pad (sh : shape) = match sh.padding_elem with None -> 0. | Some v -> v\n"));
+  rejected "matching padding_elem against Some None is rejected as a type error"
+    "let bad (sh : shape) = match sh.padding_elem with Some None -> true | _ -> false\n"
+    [
+      "This";
+      "pattern";
+      "should";
+      "not";
+      "be";
+      "a";
+      "constructor";
+      "the";
+      "expected";
+      "type";
+      "is";
+      "Base";
+      "float";
+    ];
+  in_file_rejected "an in-file set_padding_elem with Some None is rejected as a type error"
+    shape_target "let _bad (sh : t) = set_padding_elem sh (Some None)\n"
+    [
+      "This";
+      "expression";
+      "should";
+      "not";
+      "be";
+      "a";
+      "constructor";
+      "the";
+      "expected";
+      "type";
+      "is";
+      "Base";
+      "float";
+    ];
   let tensor_target = load_in_file_target ~include_dirs ~pp_file:tensor_pp ~cmt_file:tensor_cmt in
   in_file_ok "in-file waived references to Tensor's internal boundaries compile" tensor_target
     "let _w1 = (Boundary.record_checkpoint [@alert \"-session_boundary\"])\n\

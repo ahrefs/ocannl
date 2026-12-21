@@ -65,6 +65,9 @@ an in-file unwaived Shape close_session is refused by the frontend's alert: true
 an in-file unwaived Shape restore_after_check is refused by the frontend's alert: true
 an in-file unwaived Shape Checkpoint.rewind is refused by the frontend's alert: true
 Shape Scheme.restore_after_check is no longer bound outside Boundary: true
+reading and matching padding_elem as float option compiles: true
+matching padding_elem against Some None is rejected as a type error: true
+an in-file set_padding_elem with Some None is rejected as a type error: true
 in-file waived references to Tensor's internal boundaries compile: true
 an in-file unwaived Tensor Boundary.record_checkpoint is refused by the frontend's alert: true
 an in-file unwaived Tensor Boundary.restore_checkpoint is refused by the frontend's alert: true
