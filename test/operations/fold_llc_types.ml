@@ -499,16 +499,18 @@ let case_binop_const_and_interval_c_type () =
     ();
   let exp_u32_sin_sub =
     Array.init dim ~f:(fun i ->
-        let v = Float.of_int (10 * i) +. 4. +. Float.sin sz.(i) -. 1. in
+        let v = Float.of_int (10 * i) +. 4. +. ((Float.sin sz.(i) -. 1.) /. 2.) in
         Float.round_towards_zero v)
   in
-  check_differential ~label:"uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y)))"
+  check_differential ~label:"uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))) / 2"
     ~name:"flt_u32_sin_add_sub_cmp" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz)
     ~expected:exp_u32_sin_sub ~c_int_worked:true
     ~make_rhs:(fun s x y z ->
       let diff = binop_own Ops.Sub (binop_own Ops.Cmplt (c 2.) (c 1.)) (binop_own Ops.Cmplt x y) in
       let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
-      add_own (mul_own (embed s) (c 10.)) (add_own (c 4.) (add_own sin_z diff)))
+      add_own
+        (mul_own (embed s) (c 10.))
+        (add_own (c 4.) (binop_own Ops.Div (add_own sin_z diff) (c 2.))))
     ();
   (* Review checkpoint Blocking 2: arithmetic identity stripping ([* 1.], [+ 0.]) must preserve the
      replaced expression's annotation for heterogeneous slots such as [Ll_builders.where_]'s [iprec

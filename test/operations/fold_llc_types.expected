@@ -66,8 +66,8 @@ single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f: optimized matches unelided:
 single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f: optimized matches worked values: true
 uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y)): optimized matches unelided: true
 uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y)): optimized matches worked values: true
-uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))): optimized matches unelided: true
-uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))): optimized matches worked values: true
+uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))) / 2: optimized matches unelided: true
+uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y))) / 2: optimized matches worked values: true
 single Where (x * 1. at iprec, a, b) keeps condition annotation: optimized matches unelided: true
 single Where (x * 1. at iprec, a, b) keeps condition annotation: optimized matches worked values: true
 single Where (x + 0. at iprec, a, b) keeps condition annotation: optimized matches unelided: true

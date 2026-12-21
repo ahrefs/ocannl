@@ -7832,9 +7832,9 @@ let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Op
   let mul_div = float_only licence.reassociate in
   let contract = float_only licence.contract in
   match llsc with
-  | Binop (Add, (v, prec1), (Constant 0., _))
-  | Binop (Sub, (v, prec1), (Constant 0., _))
-  | Binop (Add, (Constant 0., _), (v, prec1))
+  | Binop (Add, (v, _), (Constant 0., _))
+  | Binop (Sub, (v, _), (Constant 0., _))
+  | Binop (Add, (Constant 0., _), (v, _))
     when identities ->
       (* When [~eval] is omitted (e.g. raw [Fp_algebra.rewrite]), the caller has neither parent
          promotion context nor slot precision: decline stripping [+ 0] / [- 0] unless [v] already
@@ -7843,10 +7843,10 @@ let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Op
         known_eval
         || typed_at_slot ~prec:eval v
            && ((not (float_valued v)) || renders_no_wider ~prec:Ops.double v)
-      then Some (v, prec1)
+      then Some (v, prec)
       else None
   | Binop (Sub, (Constant 0., _), (llsc, prec1)) when identities && mintable (-1.) ->
-      Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec1)
+      Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec)
   | Binop (Mul, (v, _), (Constant 0., _))
   | Binop (Div, (Constant 0., _), (v, _))
   | Binop (Mul, (Constant 0., _), (v, _))
