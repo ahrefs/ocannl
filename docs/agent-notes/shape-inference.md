@@ -181,13 +181,17 @@ files.
   - Arithmetic: in `unify_dim`'s `Concat`/`Dim` arm a zero residual on a single non-emptiable `Var`
     waits once its basis is decided (a conflict still refuses, so a GLB merge of `4` and `[u; 4_a]`
     still demotes to the broadcast top), and closure then sizes the component (here, refused by the
-    sum); a single-component zero residual (`[k; u; 2] = [k; 2]`) waits before erasing to its
-    component too. When the variable may be empty, both zero-residual arms emit a basis-free
-    `Dim_size 0` rather than binding `0` with the surviving axis's basis, so `[4_rgb; u] = 4_rgb`
-    with `u = 0_default` or `u = 0_rgb` agrees in every order. A zero residual also carries no
-    claim, since substitution erases a 0-sized component, so a claim with nowhere else to land is
-    refused there, emptiable or not. Out of scope: a hand-built non-variable component (an affine
-    `2v`) left alone with a zero residual, whose `v = 0` the affine arms construct.
+    sum); a single-component zero residual (`[k; u; 2] = [k; 2]`) holds its original equation too
+    (so cancellation of an open `k` does not discard `k`'s eventual basis when `k = 4_rgb,
+    u = 0_rgb`). When the variable may be empty, both zero-residual arms hold until the Stage 2+
+    fixpoint (`settling`) and then adopt a compatible `Dim 0` GLB basis or fall back to
+    `0_default`, so `[4_rgb; u] = 4_rgb` accepts `u = 0_default` or `u = 0_rgb` while catching a
+    conflicting `0_hsv` GLB in every order. A zero-residual named claim with no solved carrier is
+    held while Stage-1 emptiability aliases can still register or while the variable may be empty
+    (so an explicit `0_rgb` is accepted under `sum_solved_components`, while an unstated
+    discardable segment guesses `0_default` and fails at closure). Out of scope: a hand-built
+    non-variable component (an affine `2v`) left alone with a zero residual, whose `v = 0` the
+    affine arms construct.
   - Pairing: only the equal-arity, variables-only, no-solved-component case pairs (the first
     `Row.Concat` bullet). A stage-4+ generalization paired the rest too and left the leftover to
     arithmetic: `[a; b; c] = [d; e]` gave `c = 0`, `[a; b] = [4; e]` chose `b = 4`, and `[a; b;
@@ -244,23 +248,32 @@ files.
     `Dim _`. In `unify_dim`, a bare-variable neutral zero-padded self-equation
     (`Var v = Concat [v; 0]`, `is_zero_padded_var` dropping claim-free zeros after `flatten_concat`)
     is held until `v` is solved so `sum_solved_components` decides basis compatibility (accepting
-    `4_default` / `0_rgb`, refusing `0_(bcast_if_1)` / `1_(bcast_if_1)`), while `[v] = [v; 0]`
-    discharges immediately as an exact identity before singleton peeling. `Concat [ x ], Dim n`
-    flows into `Concat xs, Dim n`, which rejects open `Concat = 0/1_(bcast_if_1)` (unsatisfiable
-    under `sum_solved_components`), settles a size-1 `default` residual during `settle_window` via
+    `4_default` / `0_rgb`, refusing `0_(bcast_if_1)` / `1_(bcast_if_1)`). Before singleton
+    peeling, `Concat [ Var x ] = Concat dims` with `neutral_zero_padded_var_of_concat dims = Some y`
+    discharges when `x = y` and equates `Var x = Var y` otherwise, preserving sum semantics
+    without binding `x := [y; 0]` while keeping multi-component peeling (`[c] = [a; b]`) intact.
+    `Concat [ x ], Dim n` flows into `Concat xs, Dim n`. In
+    `Concat = Concat`, `cancel_common_dims` reports whether an open component was cancelled so
+    equations carrying a named basis (`[x; 0_rgb] = [x; 0_rgb]`, `[k; 0_rgb; 2] = [k; 2]`) or a
+    one-sided zero residual (`[k; u; 2] = [k; 2]`) hold until the cancelled variable solves or
+    Stage 2+ `settling` sizes an emptiable residual. `Concat xs, Dim n` rejects open
+    `Concat = 0/1_(bcast_if_1)` (unsatisfiable under `sum_solved_components`), defers zero-padded
+    size-1 `default` targets (`sum = 0, residual = 1`) until `settle_window` and settles via
     `settle_open [ default_basis; bcast_if_1 ]` (both `1_default` and `1_(bcast_if_1)` fold to
-    `1_default`, preserving `2*Concat[i] = 2` with `4_default ⊑ i` without deferring ordinary-pass
-    residuals), holds a zero-residual named
-    claim while Stage-1 emptiability
-    aliases can still register or while `v` may be empty (unstated discardable segments still guess
-    `0_default` and fail at closure), and settles an emptiable zero residual at the Stage 2+
-    fixpoint (`settling`) by adopting a compatible `Dim 0` GLB basis or falling back to `0_default`
-    (catching conflicting `0_hsv` GLBs). Closing readers (`eliminate_dim_entry`,
-    `close_dim_terminal`, `pending_minimum_size`) still exclude `is_zero_padded_var` self-bounds
-    via `non_self_glb` so closure cannot stall. Extent-only policy readers (`marked` over
-    `dims_mentioning`, `resolve_at_use_dim` propagation, `Dim_constr` for `At_least_dim`,
-    `collect_dim_factors` for `Total_elems`, and `subst_row_constraint_impl`'s `Strided_var`
-    counter substitution) recognize a zero-padded single-variable `Concat` via
+    `1_default`, preserving interleaved `1_(bcast_if_1)` arrivals and `2*Concat[i] = 2` with
+    `4_default ⊑ i` while keeping non-zero prefixes eager), defers multi-variable residuals instead
+    of normalizing a named claim into `0/1_(bcast_if_1)` or dropping a solved claim on a zero
+    residual, holds a zero-residual named claim while Stage-1 emptiability aliases can still
+    register or while `v` may be empty (unstated discardable segments still guess `0_default` and
+    fail at closure), and settles an emptiable zero residual at the Stage 2+ fixpoint (`settling`)
+    by adopting a compatible `Dim 0` GLB basis or falling back to `0_default` (catching conflicting
+    `0_hsv` GLBs). Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
+    `pending_minimum_size`) still exclude `is_zero_padded_var` self-bounds via `non_self_glb` so
+    closure cannot stall. Extent-only policy readers (`marked` over `dims_mentioning`,
+    `is_resolve_at_use_dim_in` over `dims_mentioning` including surviving `Affine` components
+    regardless of zero arrival order, `Dim_constr` for `At_least_dim`, `collect_dim_factors` for
+    `Total_elems`, and `subst_row_constraint_impl`'s `Strided_var` counter substitution) recognize a
+    zero-padded single-component `Concat` via `zero_padded_single_of_concat` /
     `zero_padded_var_of_concat` / `flatten_concat`.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
