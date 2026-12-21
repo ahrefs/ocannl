@@ -235,27 +235,32 @@ files.
   - In `unify_dim`'s equal-arity variable-pairing arm for `Concat = Concat`, once `cancel_common_dims`
     has cancelled all structurally identical claim-free components (including neutral `0`s), pairing
     the sole residual pair discharges directly without re-running on `(dim1, dim2)` (and longer
-    residuals recurse on the residuals only), preventing asymmetric `s_dim_one` zero-erasure from
-    triggering the occurs check on `[y; 0] = [x; 0]` or manufacturing a stricter bare-variable
+    residuals recurse on the residuals only), preventing a manufactured stricter bare-variable
     identity when both variables later solve to `0_(bcast_if_1)` or `0_rgb`.
-  - For a bare-variable neutral zero-padded identity (`Var v = Concat [v; 0]`, dropping claim-free
-    `0_default` and `0_(bcast_if_1)` after `flatten_concat` while keeping tagged zeros'
-    `concat_claim`), `unify_dim` recognizes and discharges it symmetrically before the `Var` arm
-    and occurs check, matching `s_dim_one`'s existing zero-erasure so `y = x; [y; 0] = [x; 0]` and
-    `[y; 0] = [x; 0]; y = x` agree. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
-    `pending_minimum_size`) treat any self-bound GLB (`Var v` after `s_dim_one` normalization, or
-    neutral zero-padded `Concat [v; 0]`) as absent (`non_self_glb`) so closure cannot stall.
-    Boundary: when every component of a zero-padded `Concat` solves to an empty or broadcast basis
-    (`0_(bcast_if_1)`, `0_rgb`, `1_(bcast_if_1)`), order-independence and answer-first replay stay
-    governed by `s_dim_one`'s existing zero-erasure (which drops every `Dim { d = 0; _ }` on
-    substitution, diverging from `sum_solved_components`) and are not claimed by gh-ocannl-2916.
-    Keep zero normalization local to `unify_dim` rather than normalizing `Concat` globally in
-    `subst_dim`, which would bypass `Concat [Var v], Dim 0` (`may_be_empty`) and alter
-    `solve_dim_ineq` GLB merges.
+  - Open `Concat` preservation across substitution (gh-ocannl-2948, removing gh-ocannl-2916's
+    zero-erasure boundary): `s_dim_one` and `subst_dim` share one closing rule
+    (`close_concat_if_concrete` via `concrete_extent` / `sum_solved_components`), keeping every
+    open `Concat` intact (no zero filter, no `[ single ] -> single` unwrap) until all components are
+    `Dim _`. In `unify_dim`, a bare-variable neutral zero-padded self-equation
+    (`Var v = Concat [v; 0]`, `is_zero_padded_var` dropping claim-free zeros after `flatten_concat`)
+    is held until `v` is solved so `sum_solved_components` decides basis compatibility (accepting
+    `4_default` / `0_rgb`, refusing `0_(bcast_if_1)` / `1_(bcast_if_1)`), while `[v] = [v; 0]`
+    discharges immediately as an exact identity before singleton peeling. `Concat [ x ], Dim n`
+    flows into `Concat xs, Dim n`, where a zero-residual claim on an emptiable variable holds
+    instead of conflicting prematurely so staggered explicit `0_rgb` agrees across orders while
+    unstated discardable segments still guess `0_default` and fail at closure. Closing readers
+    (`eliminate_dim_entry`, `close_dim_terminal`, `pending_minimum_size`) still exclude
+    `is_zero_padded_var` self-bounds via `non_self_glb` so closure cannot stall. Extent-only policy
+    readers (`marked` over `dims_mentioning`, `resolve_at_use_dim` propagation, `At_least_dim`
+    re-emission on `Var v := Concat dims`, and `subst_row_constraint_impl`'s `Strided_var` counter
+    substitution) recognize a zero-padded single-variable `Concat` via `zero_padded_var_of_concat`.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
     `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure
-    publication).
+    publication), and the `open Concat preserved across substitution (gh-ocannl-2948)` case in
+    `test/einsum/test_concat_order_independence.ml` (latent `[y; z] <= v`, all four gh-ocannl-2948
+    counterexamples in all arrival orders / batched / replay, and `marked`/`resolve_at_use_dim`
+    controls).
 - A nonidentity plain or padded stride derives `default` from a claim-free extent
   (gh-ocannl-2245), through `stride_input_basis` in substitution and unification. Copying
   `1_(bcast_if_1)`'s tag onto size 2 created a concatenation claim from a filler: 20 of

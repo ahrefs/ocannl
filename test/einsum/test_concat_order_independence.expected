@@ -56,3 +56,22 @@ composite kernel variables wait for the iterator before guessing: true
 an unbounded iterator closes before the composite kernel variables: true
 a fixed-index kernel component waits for the iterator minimum before closing: true
 a rigid symbolic kernel cannot be equated with a concrete kernel size: true
+latent [y; z] <= v with z = 0_default and y = 0_bcast / 1_bcast / 0_rgb agrees in both orders and replay: true
+latent [y; z] <= v with z = 0_default refuses v = 0_bcast in both orders: true
+counterexample 1: [y; 0] = [x; 0] with x = y = 0_rgb or 0_bcast keeps bindings and whole sum in all orders: true
+counterexample 1 incompatible control: [y; 0] = [x; 0] with x = 0_rgb, y = 0_default refuses in all orders: true
+counterexample 2: y = x keeps [y; 0] as a 2-part Concat and settles to 0_rgb in both orders: true
+counterexample 2 tagged-zero control: y = x before vs after [y; 0_rgb] = [x; 0_rgb], x = 4_default accepts in both orders: true
+counterexample 2 tagged-zero all orders: y = x, [y; 0_rgb] = [x; 0_rgb], x = 4_rgb accepts in all orders: true
+counterexample 3: v = [v; 0] stays pending before and after v = w, then accepts w = 0_rgb: true
+counterexample 3: v = [v; 0], v = w, w = 0_rgb accepts in all arrival orders and replay: true
+counterexample 3 incompatible control: v = [v; 0], v = w refuses w = 0_bcast / 1_bcast in all orders: true
+counterexample 4: [y; 0] <= v, [x; 0] <= v keeps Concat on v and matches replay for 0_bcast / 1_bcast / 0_rgb: true
+counterexample 4 incompatible control: [y; 0] <= v, [x; 0] <= v refuses v = 0_bcast in both orders: true
+open singleton Concat [a] stays Concat [b] under a = b and folds 1_bcast -> 1_default: true
+conflicting named zero and positive component [x; y] = [0_rgb; 4_hsv] refuses: true
+marked is_non_zero: c non-zero, a emptiable, c = [a; 0], a = 0 is refused: true
+marked may_be_empty: c emptiable, c = [a; 0], a = 0 is accepted: true
+marked closure_guesses_empty: c discardable, c = [a; 0] closes both to 0_default: true
+marked is_concat_component: c component, c = [a; 0] refuses unconstrained guess of a: true
+resolve_at_use_dim: c marked, c = [a; 0], 4 <= a closes both to 4_default: true

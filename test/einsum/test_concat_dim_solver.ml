@@ -178,25 +178,25 @@ let test_ac3_stage_gate_defers () =
            };
        ])
 
-(* gh-ocannl-2738, gh-ocannl-2813, gh-ocannl-2860 — the existing-GLB merge's stage-4 equality
-   attempt can solve the operand variable itself. The attempt's solution stands, and the merge
-   re-emits the incoming [res ⊑ opnd] inequality alongside [unify_dim]'s re-emitted [glb2 ⊑ opnd]
-   instead of forcing [opnd = glb2]. This fixes both directions: - [[B(3) <= vv], [[vv; B(2)] <=
-   vv]] solves [vv = 1(bcast_if_1)] (the broadcast top), which satisfies both inequalities and was
-   spuriously refused by the forced equation. - [[4 <= vv], [[vv; 1] <= vv]] stays refused: the
+(* gh-ocannl-2738, gh-ocannl-2813, gh-ocannl-2860, gh-ocannl-2948 — the existing-GLB merge's stage-4
+   equality attempt can solve the operand variable itself. The attempt's solution stands, and the
+   merge re-emits the incoming [res ⊑ opnd] inequality alongside [unify_dim]'s re-emitted [glb2 ⊑
+   opnd] instead of forcing [opnd = glb2]. This fixes both directions: - [[B(3) <= vv], [[vv; B(2)]
+   <= vv]] solves [vv = 1(bcast_if_1)] (the broadcast top), which satisfies both inequalities and
+   was spuriously refused by the forced equation. - [[4 <= vv], [[vv; 1] <= vv]] stays refused: the
    attempt solves [vv = 3(default)], and the incomplete merge refuses [4 <= 3] rather than searching
    for [1(bcast_if_1)]. - [[[vv; 0] <= vv], [4 <= vv]] stays accepted with [vv = 4(default)]. -
-   [[[u; vv] <= vv], [[u; B(1)] <= vv], [u = 0(default)]] (with [u] emptiable) is refused: the
-   attempt solves [vv = 1(default)], [u = 0] erases [u], [glb2 <= vv] and [vv = glb2] both reduce to
-   [1(default)] and pass, while the re-checked incoming [res <= vv] reads [1(bcast_if_1) <=
-   1(default)] and fails. *)
+   [[[u; vv] <= vv], [[u; B(1)] <= vv], [u = 0(default)]] (with [u] emptiable) is accepted with [u =
+   0(default), vv = 1(default)] once [s_dim_one] folds via [sum_solved_components] ([0(default) +
+   1(bcast_if_1) = 1(default)], matching answer-first replay), whereas [u = 0(rgb)] folds both sums
+   to [1(rgb)] and is refused against [1(default)]. *)
 let test_glb_merge_solving_operand () =
   Stdio.printf "GLB merge whose equality attempt solves the operand variable\n";
   let ineq vv res =
     Row.Dim_ineq { res; opnd = Row.Var vv; from_ = Sexp.List []; origin = dummy_origin }
   in
   let bcast d = Row.get_bcast_dim ~d () in
-  let dim d = Row.get_dim ~d ~basis:"default" () in
+  let dim ?(basis = "default") d = Row.get_dim ~d ~basis () in
   let check_refused ?emptiable_vars name cs =
     report name ~expect:Raised (run ?emptiable_vars ~stage:Stage4 cs)
   in
@@ -217,18 +217,29 @@ let test_glb_merge_solving_operand () =
   check_both_orders "[[vv; 0] <= vv], [4 <= vv]"
     (fun vv -> (ineq vv (Row.Concat [ Row.Var vv; dim 0 ]), ineq vv (dim 4)))
     ~check:(fun label vv cs -> check_accepted label cs ~checks:[ ("vv", vv, "4(default)") ]);
-  (* Keep [u = 0(default)] last: placing it between the two bounds triggers a pre-existing base
-     [assert false] when [s_dim_one] collapses [v]'s stored GLB [[u; v]] to [Var v]. *)
+  (* Under gh-ocannl-2948, [sum_solved_components [0_default; 1_(bcast_if_1)] = 1_default], so both
+     bounds fold to [1(default)] and accept in any order (including [u = 0] between the bounds). *)
   let u = Row.get_var () and vv = Row.get_var () in
   let emptiable_vars = Set.add Row.dim_var_set_empty u in
-  check_refused ~emptiable_vars "[[u; vv] <= vv], [[u; B(1)] <= vv], [u = 0] at stage 4 is refused"
+  check_accepted ~emptiable_vars "[[u; vv] <= vv], [[u; B(1)] <= vv], [u = 0]"
     [
       ineq vv (Row.Concat [ Row.Var u; Row.Var vv ]);
       ineq vv (Row.Concat [ Row.Var u; bcast 1 ]);
       Row.Dim_eq { d1 = Row.Var u; d2 = dim 0; origin = dummy_origin };
+    ]
+    ~checks:[ ("u", u, "0(default)"); ("vv", vv, "1(default)") ];
+  (* Companion refusal: [u = 0(rgb)] folds [[u; B(1)]] to [1(rgb)], which fails [1(rgb) <=
+     1(default)]. *)
+  let u = Row.get_var () and vv = Row.get_var () in
+  let emptiable_vars = Set.add Row.dim_var_set_empty u in
+  check_refused ~emptiable_vars
+    "[[u; vv] <= vv], [[u; B(1)] <= vv], [u = 0(rgb)] at stage 4 is refused"
+    [
+      ineq vv (Row.Concat [ Row.Var u; Row.Var vv ]);
+      ineq vv (Row.Concat [ Row.Var u; bcast 1 ]);
+      Row.Dim_eq { d1 = Row.Var u; d2 = dim ~basis:"rgb" 0; origin = dummy_origin };
     ];
-  (* Companion control: replacing [B(1)] with [1(default)] succeeds, confirming the refusal above
-     comes from [1(bcast_if_1) <= 1(default)] and not from [u = 0(default)]. *)
+  (* Companion control: replacing [B(1)] with [1(default)] succeeds with the same bindings. *)
   let u = Row.get_var () and vv = Row.get_var () in
   let emptiable_vars = Set.add Row.dim_var_set_empty u in
   check_accepted ~emptiable_vars "[[u; vv] <= vv], [[u; 1] <= vv], [u = 0]"
