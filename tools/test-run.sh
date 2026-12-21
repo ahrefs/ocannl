@@ -4272,12 +4272,13 @@ failure_diagnostics() {
       }
       return state
     }
-    function add(line,   owner) {
-      owner = active ? block : 0
-      if ((active && nf >= line_limit) || (!active && nc >= line_limit)) return
+    function add(line, force_fp,   in_fp, owner) {
+      in_fp = force_fp || active
+      owner = in_fp ? block : 0
+      if ((in_fp && nf >= line_limit) || (!in_fp && nc >= line_limit)) return
       line = substr(line, 1, 300)
       if (seen[owner, line]++) return
-      if (active) fingerprint[++nf] = "    " line
+      if (in_fp) fingerprint[++nf] = "    " line
       else context[++nc] = "  " line
     }
     function start_failure(site) {
@@ -4389,15 +4390,8 @@ failure_diagnostics() {
         next
       }
       if (prev_diff_minus != "" && /^\+\+\++ /) {
-        if (diff_active) {
-          if (nf < line_limit) {
-            diff_line = substr(prev_diff_minus, 1, 300)
-            if (!seen[block, diff_line]++) fingerprint[++nf] = "    " diff_line
-          }
-          diff_active = 0
-        } else {
-          add(prev_diff_minus)
-        }
+        add(prev_diff_minus, diff_active)
+        if (diff_active) diff_active = 0
         prev_diff_minus = ""
         next
       }

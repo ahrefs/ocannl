@@ -1161,6 +1161,7 @@ case ${KILL_TEST_MODE:-} in
     exit 1 ;;
   golden_suppressed)
     printf 'File "fixture/golden/suppressed_fixture.expected", line 1, characters 0-0:\n' >&2
+    printf 'Warning: concurrent warning line must not drop an .expected site\n' >&2
     exit 1 ;;
   script_rule)
     printf 'File "fixture/script/dune", lines 10-14, characters 0-90:\n10 | (rule\n11 |  (alias runtest-sweep_leg_scripts))\n' >&2
@@ -1254,7 +1255,7 @@ DUNE
           '  File "fixture/golden/patdiff_fixture.expected", line 1' \
           '    ------ _build/default/fixture/golden/patdiff_fixture.expected')
         if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
-           ! grep -qF 'patdiff_fixture.expected' <<<"$red_hits"; then
+           ! grep -qF -- '------ _build/default/fixture/golden/patdiff_fixture.expected' <<<"$red_hits"; then
           report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
           failed=1
         fi ;;
