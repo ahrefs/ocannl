@@ -528,9 +528,9 @@ let case_inherited_recurrence () =
   let got = execute ~name:"fp_rec_consumer" consumer ~seed:[ (o, os) ] ~read:[ o ] in
   p "recurrence: executed values read the pre-write cell, as inlining does" (same got [ expected ])
 
-(* === An inherited template whose operand the consumer routine never mentions: the consumer's
-   traced store learns of it while the footprint decision is made, which must not disturb the
-   decision pass; the operand is then an input of the consumer. === *)
+(* === An inherited template whose operand the consumer routine never mentions: stage 2 queries the
+   template read-only without mutating the store, and [reconcile_traced_store] registers the spliced
+   operand as a [read_only] input of the consumer. === *)
 let case_inherited_operand () =
   let a = mk "aio" and x = mk ~dims:[| n |] "xio" and o = mk ~dims:[| n |] "oio" in
   materialize o;
@@ -1111,7 +1111,128 @@ let case_merge_buffer_read_only () =
   p "merge-ro: the merge source is absent from traced_store"
     (not (Hashtbl.mem opt.LL.traced_store src));
   p "merge-ro: the merge source receives no incidental placement from stage 1"
-    (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src))
+    (Option.is_none (Tn.Placements.get opt.LL.optimize_ctx.LL.placements src));
+  (* Existing-record control: when [src2] is already traced by an index-only setter ([is_accessing =
+     false]), a distinct setter reading [Get_merge_buffer (src2, _)] must not flip [src2]'s existing
+     record to [is_accessing = true]. *)
+  let src2 = mk ~dims:[| n |] "mb_src_existing" and out2 = mk ~dims:[| n |] "mb_out_existing" in
+  materialize src2;
+  materialize out2;
+  let i1 = sym () and i2 = sym () in
+  let llc2 =
+    seq
+      (loop i1 (set src2 [| iter i1 |] (embed i1)))
+      (loop i2 (set out2 [| iter i2 |] (add (LL.Get_merge_buffer (src2, [| iter i2 |])) (c 1.))))
+  in
+  let opt2 = optimize ~name:"fp_mb_ro_existing" llc2 in
+  p "merge-ro-existing: the already-traced non-accessing source retains is_accessing = false"
+    (let t = Hashtbl.find_exn opt2.LL.traced_store src2 in
+     (not t.LL.is_accessing) && not t.LL.is_complex);
+  p "merge-ro-existing: the consumer reading its merge buffer is accessing and complex"
+    (let t = Hashtbl.find_exn opt2.LL.traced_store out2 in
+     t.LL.is_accessing && t.LL.is_complex)
+
+(* === ahrefs/ocannl#1000 Slice 1 (§8.1 direct before/after store snapshot): calling
+   [LL.template_facts] over templates referencing unmentioned materialized/virtual operands and
+   [Get_merge_buffer] sources (both absent and already traced) leaves every key and every field of
+   every existing [traced_array] record unchanged. === *)
+let case_template_facts_store_snapshot () =
+  let placeholder = mk ~dims:[| 1 |] "tf_snap_placeholder" in
+  let snapshot (store : LL.traced_store) =
+    Hashtbl.to_alist store
+    |> List.map ~f:(fun (tn, r) ->
+        (tn.Tn.uid, Sexp.to_string (LL.sexp_of_traced_array { r with LL.tn = placeholder })))
+    |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+  in
+  let a = mk "tfs_a" and src_existing = mk ~dims:[| n |] "tfs_src_ex" in
+  let x_unmentioned = mk ~dims:[| n |] "tfs_x_unm" in
+  let v_unmentioned = mk ~dims:[| n |] "tfs_v_unm" in
+  let src_unmentioned = mk ~dims:[| n |] "tfs_src_unm" in
+  let o = mk ~dims:[| n |] "tfs_o" in
+  materialize src_existing;
+  materialize o;
+  let i0 = sym () and i0b = sym () in
+  let seed_opt =
+    optimize ~name:"fp_tfs_seed"
+      (seq
+         (loop i0 (set src_existing [| iter i0 |] (embed i0)))
+         (loop i0b (set o [| iter i0b |] (c 0.))))
+  in
+  let store = LL.copy_traced_store seed_opt.LL.traced_store in
+  let before = snapshot store in
+  let lv = LL.get_scope v_unmentioned in
+  let i = sym () and j = sym () in
+  let tmpl_operands =
+    loop i
+      (loop j
+         (set a
+            [| iter i; iter j |]
+            (add
+               (scope_of
+                  ~orig_indices:[| iter i |]
+                  lv
+                  (seq
+                     (LL.Set_local (lv, get x_unmentioned [| iter i |]))
+                     (LL.Set_local (lv, add (LL.Get_local lv) (c 1.)))))
+               (add (get x_unmentioned [| iter i |]) (tag i j)))))
+  in
+  let ext1, cplx1 = LL.template_facts store ~self:a None tmpl_operands in
+  let after1 = snapshot store in
+  p "template-facts-snap: operand query reports extent 1 and complex = true" (ext1 = 1 && cplx1);
+  p "template-facts-snap: operand query leaves store keys and records identical"
+    (List.equal (fun (k1, v1) (k2, v2) -> k1 = k2 && String.equal v1 v2) before after1);
+  let i2 = sym () and j2 = sym () in
+  let tmpl_merge_existing =
+    loop i2
+      (loop j2
+         (set a
+            [| iter i2; iter j2 |]
+            (add (LL.Get_merge_buffer (src_existing, [| iter i2 |])) (c 1.))))
+  in
+  let ext2, cplx2 = LL.template_facts store ~self:a None tmpl_merge_existing in
+  let after2 = snapshot store in
+  p "template-facts-snap: existing-merge query reports extent 1 and complex = true"
+    (ext2 = 1 && cplx2);
+  p "template-facts-snap: existing-merge query leaves store keys and existing records identical"
+    (List.equal (fun (k1, v1) (k2, v2) -> k1 = k2 && String.equal v1 v2) before after2);
+  let i3 = sym () and j3 = sym () in
+  let tmpl_merge_unmentioned =
+    loop i3
+      (loop j3
+         (set a
+            [| iter i3; iter j3 |]
+            (add (LL.Get_merge_buffer (src_unmentioned, [| iter i3 |])) (c 1.))))
+  in
+  let ext3, cplx3 = LL.template_facts store ~self:a None tmpl_merge_unmentioned in
+  let after3 = snapshot store in
+  p "template-facts-snap: unmentioned-merge query reports extent 1 and complex = true"
+    (ext3 = 1 && cplx3);
+  p "template-facts-snap: unmentioned-merge query leaves store keys and records identical"
+    (List.equal (fun (k1, v1) (k2, v2) -> k1 = k2 && String.equal v1 v2) before after3)
+
+(* === Positive lexical-temporary control (review checkpoint Blocking 1): a standalone
+   [Declare_local] / [Set_local] / [Get_local] temporary over a fresh undeclared node must NOT be
+   registered in [traced_store], so cleanup commits it virtual and execution succeeds. === *)
+let case_lexical_local_temporary () =
+  let fresh = mk ~dims:[| 1 |] "lex_tmp_tn" in
+  let x = mk ~dims:[| n |] "lex_tmp_x" and out = mk ~dims:[| n |] "lex_tmp_out" in
+  materialize x;
+  materialize out;
+  let l = LL.get_scope fresh in
+  let i = sym () in
+  let llc =
+    seq (declare_local l)
+      (seq
+         (LL.Set_local (l, c 7.))
+         (loop i (set out [| iter i |] (add (get x [| iter i |]) (LL.Get_local l)))))
+  in
+  let opt = optimize ~name:"fp_lex_tmp" llc in
+  p "lexical-tmp: the lexical temporary commits virtual (not materialized)"
+    (known_virtual opt fresh && not (known_non_virtual opt fresh));
+  let xs = Array.init n ~f:(fun k -> Float.of_int (2 + (3 * k))) in
+  let expected = Array.map xs ~f:(fun v -> v +. 7.) in
+  let got = execute ~name:"fp_lex_tmp" opt ~seed:[ (x, xs); (out, blank n) ] ~read:[ out ] in
+  p "lexical-tmp: executed values add the lexical temporary to x" (same got [ expected ])
 
 (* === gh-ocannl-681 / local Codex review P2: a raw input [Local_scope] over a fresh undeclared node
    (no setter, no virtual declaration) must still be registered by [trace_node_facts], decided
@@ -1172,5 +1293,7 @@ let () =
   case "inherited-ro" case_inherited_template_read_only;
   case "inherited-virt-op" case_inherited_virtual_operand;
   case "merge-ro" case_merge_buffer_read_only;
+  case "template-facts-snap" case_template_facts_store_snapshot;
+  case "lexical-tmp" case_lexical_local_temporary;
   case "undeclared-scope" case_undeclared_scope_target_rejected;
   Stdio.printf "%!"

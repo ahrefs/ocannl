@@ -3379,12 +3379,13 @@ let trace_node_facts traced_store ~merge_node_ref reverse_node_map ~static_indic
            the statement), so a touch inside it precedes the gather's in program order. *)
         read_by_other ptr;
         Hash_set.add read_seen ptr
-    | Local_scope { id = { tn; _ }; _ } | Get_local { tn; _ } ->
-        (* gh-ocannl-681 / ahrefs/ocannl#1000 Slice 1: register raw input scope targets explicitly
-           in the builder rather than relying on a side effect of [is_accessing_comp], so a
-           [Local_scope] over a fresh node with no setter or declared placement still enters
+    | Local_scope { id = { tn; _ }; _ } ->
+        (* gh-ocannl-681 / ahrefs/ocannl#1000 Slice 1: register raw input [Local_scope] targets
+           explicitly in the builder rather than relying on a side effect of [is_accessing_comp], so
+           a [Local_scope] over a fresh node with no setter or declared placement still enters
            [decide_per_node_caps], lands non-virtual, and triggers [scope_target_rejection] unless
-           declared virtual. *)
+           declared virtual. Standalone [Get_local] reads belong to [Declare_local] lexical
+           temporaries and deliberately stay out of the tensor registry. *)
         ignore (get_node traced_store tn : traced_array)
     | _ -> ()
   in
