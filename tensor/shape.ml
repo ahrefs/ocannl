@@ -621,15 +621,31 @@ let refuse_closed_unsolved_ref ?(as_row = false) ~operation (r : delayed_var_ref
               variable. Capture it afresh in an operation of the open work."],
            [] )
 
-type einsum_spec = { exec : string; source : string option } [@@deriving equal, sexp_of]
+type parsed_einsum =
+  | Parsed_zero of { ls_lhs : parsed_axis_labels }
+  | Parsed_unary of { ls_rhs : parsed_axis_labels; ls_lhs : parsed_axis_labels }
+  | Parsed_binary of {
+      ls_rhs1 : parsed_axis_labels;
+      ls_rhs2 : parsed_axis_labels;
+      ls_lhs : parsed_axis_labels;
+    }
+  | Parsed_ternary of {
+      ls_rhs1 : parsed_axis_labels;
+      ls_rhs2 : parsed_axis_labels;
+      ls_rhs3 : parsed_axis_labels;
+      ls_lhs : parsed_axis_labels;
+    }
+  | Parsed_nary of { arity : int; ls_rhses : parsed_axis_labels list; ls_lhs : parsed_axis_labels }
+[@@deriving sexp_of]
 
-let einsum_spec ?source exec =
-  let source =
-    match source with Some s when not (String.equal s exec) -> Some s | Some _ | None -> None
-  in
-  { exec; source }
+type einsum_spec = {
+  exec : string;
+  source : string option;
+  parsed : parsed_einsum Lazy.t; [@sexp_drop_if fun _ -> true] [@equal.ignore]
+}
+[@@deriving equal, sexp_of]
 
-let spec_text { exec; source } = Option.value source ~default:exec
+let spec_text { exec; source; _ } = Option.value source ~default:exec
 
 type compose_type =
   | Pointwise_bin
@@ -724,6 +740,138 @@ let get_update_id () =
   Int.incr update_uid;
   Update_id.Update_id !update_uid
 
+type parsed_einsum_step =
+  | Parsed_permute of {
+      spec : einsum_spec;
+      dim_refs : delayed_var_ref list;
+      ls_rhs : parsed_axis_labels;
+      ls_lhs : parsed_axis_labels;
+      sh : t;
+    }
+  | Parsed_einsum of {
+      spec : einsum_spec;
+      dim_refs : delayed_var_ref list;
+      ls_rhs1 : parsed_axis_labels;
+      ls_rhs2 : parsed_axis_labels;
+      ls_lhs : parsed_axis_labels;
+      sh1 : t;
+      sh2 : t;
+    }
+  | Parsed_einsum_tern of {
+      spec : einsum_spec;
+      dim_refs : delayed_var_ref list;
+      ls_rhs1 : parsed_axis_labels;
+      ls_rhs2 : parsed_axis_labels;
+      ls_rhs3 : parsed_axis_labels;
+      ls_lhs : parsed_axis_labels;
+      sh1 : t;
+      sh2 : t;
+      sh3 : t;
+    }
+  | Parsed_block of {
+      spec : einsum_spec;
+      delayed_vars : delayed_var_ref list;
+      rhs_slots : (parsed_axis_labels * t) list;
+      ls_lhs : parsed_axis_labels;
+    }
+[@@deriving sexp_of]
+
+let spec_of_parsed = function
+  | Parsed_permute { spec; _ }
+  | Parsed_einsum { spec; _ }
+  | Parsed_einsum_tern { spec; _ }
+  | Parsed_block { spec; _ } ->
+      spec
+
+let dim_refs_of_parsed = function
+  | Parsed_permute { dim_refs; _ }
+  | Parsed_einsum { dim_refs; _ }
+  | Parsed_einsum_tern { dim_refs; _ } ->
+      dim_refs
+  | Parsed_block { delayed_vars; _ } -> delayed_vars
+
+let slots_of_parsed = function
+  | Parsed_permute { ls_rhs; ls_lhs; _ } -> ([ ls_rhs ], ls_lhs)
+  | Parsed_einsum { ls_rhs1; ls_rhs2; ls_lhs; _ } -> ([ ls_rhs1; ls_rhs2 ], ls_lhs)
+  | Parsed_einsum_tern { ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; _ } ->
+      ([ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs)
+  | Parsed_block { rhs_slots; ls_lhs; _ } -> (List.map rhs_slots ~f:fst, ls_lhs)
+
+let operands_of_parsed = function
+  | Parsed_permute { sh; _ } -> [ sh ]
+  | Parsed_einsum { sh1; sh2; _ } -> [ sh1; sh2 ]
+  | Parsed_einsum_tern { sh1; sh2; sh3; _ } -> [ sh1; sh2; sh3 ]
+  | Parsed_block { rhs_slots; _ } -> List.map rhs_slots ~f:snd
+
+let block_slots_of_parsed ~arity = function
+  | Parsed_zero { ls_lhs } when arity = 0 -> Some ([], ls_lhs)
+  | Parsed_unary { ls_rhs; ls_lhs } when arity = 1 -> Some ([ ls_rhs ], ls_lhs)
+  | Parsed_binary { ls_rhs1; ls_rhs2; ls_lhs } when arity = 2 -> Some ([ ls_rhs1; ls_rhs2 ], ls_lhs)
+  | Parsed_ternary { ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs } when arity = 3 ->
+      Some ([ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs)
+  | Parsed_nary { arity = parsed_arity; ls_rhses; ls_lhs } when parsed_arity = arity ->
+      Some (ls_rhses, ls_lhs)
+  | _ -> None
+
+let raise_arity_mismatch ~spec ~kind ~error_shapes =
+  let kind_str, count =
+    match kind with
+    | `Permute -> ("permutation", "one argument")
+    | `Einsum -> ("einsum", "two arguments")
+    | `Einsum_tern -> ("einsum", "three arguments")
+    | `Block n -> ("block", Printf.sprintf "%d arguments" n)
+  in
+  raise
+  @@ Row.Shape_error
+       ( Printf.sprintf "Invalid %s spec (expected %s): %s" kind_str count (spec_text spec),
+         [ Shape_mismatch error_shapes ] )
+
+(* Pair an einsum-family logic with the immutable arity-classified [parsed_einsum] cached on
+   [spec.parsed], raising on arity mismatch before any reader below the preflight runs. *)
+let parse_einsum_step ~(shape : t) (logic : logic) : parsed_einsum_step option =
+  match logic with
+  | Transpose (Permute (spec, dim_refs), sh) -> (
+      match Lazy.force spec.parsed with
+      | Parsed_unary { ls_rhs; ls_lhs } ->
+          Some (Parsed_permute { spec; dim_refs; ls_rhs; ls_lhs; sh })
+      | _ -> raise_arity_mismatch ~spec ~kind:`Permute ~error_shapes:[ shape; sh ])
+  | Broadcast (Einsum (spec, dim_refs), sh1, sh2) -> (
+      match Lazy.force spec.parsed with
+      | Parsed_binary { ls_rhs1; ls_rhs2; ls_lhs } ->
+          Some (Parsed_einsum { spec; dim_refs; ls_rhs1; ls_rhs2; ls_lhs; sh1; sh2 })
+      | _ -> raise_arity_mismatch ~spec ~kind:`Einsum ~error_shapes:[ shape; sh1; sh2 ])
+  | Broadcast_tern (Einsum_tern (spec, dim_refs), sh1, sh2, sh3) -> (
+      match Lazy.force spec.parsed with
+      | Parsed_ternary { ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs } ->
+          Some
+            (Parsed_einsum_tern { spec; dim_refs; ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; sh1; sh2; sh3 })
+      | _ -> raise_arity_mismatch ~spec ~kind:`Einsum_tern ~error_shapes:[ shape; sh1; sh2; sh3 ])
+  | Block { spec; delayed_vars; rhses } -> (
+      let arity = List.length rhses in
+      match block_slots_of_parsed ~arity (Lazy.force spec.parsed) with
+      | Some (ls_rhses, ls_lhs) ->
+          Some
+            (Parsed_block { spec; delayed_vars; rhs_slots = List.zip_exn ls_rhses rhses; ls_lhs })
+      | None -> raise_arity_mismatch ~spec ~kind:(`Block arity) ~error_shapes:(shape :: rhses))
+  | Terminal _ | Broadcast _ | Transpose _ | Broadcast_tern _ -> None
+
+(* Update operand shapes in an already arity-checked [parsed_einsum_step] when [dealias_operands]
+   substitutes copied shapes into a step's [logic], without re-parsing or re-checking arity. *)
+let rebase_parsed_einsum (parsed : parsed_einsum_step option) (logic : logic) :
+    parsed_einsum_step option =
+  match (parsed, logic) with
+  | Some (Parsed_permute p), Transpose (Permute _, sh) -> Some (Parsed_permute { p with sh })
+  | Some (Parsed_einsum p), Broadcast (Einsum _, sh1, sh2) ->
+      Some (Parsed_einsum { p with sh1; sh2 })
+  | Some (Parsed_einsum_tern p), Broadcast_tern (Einsum_tern _, sh1, sh2, sh3) ->
+      Some (Parsed_einsum_tern { p with sh1; sh2; sh3 })
+  | Some (Parsed_block p), Block { rhses; _ } ->
+      Some
+        (Parsed_block
+           { p with rhs_slots = List.map2_exn p.rhs_slots rhses ~f:(fun (ls, _) sh -> (ls, sh)) })
+  | None, (Terminal _ | Broadcast _ | Transpose _ | Broadcast_tern _) -> None
+  | _ -> assert false
+
 (** Data required for a shape inference update step. {!propagate_shapes} generates the step's
     constraints as the tensor is constructed and solves them eagerly (the first solver stage). The
     constraints stay active until the closure: [finish_inference], forced when dimensions or
@@ -750,6 +898,9 @@ module Update_step_record : sig
         (** The storage precision of the node the step writes, where the caller has that node:
             [Uint4x32_to_prec]'s packing factor reads it. Left lazy, as the node's precision may
             settle after the step is made; left out of sexps, which would force it. *)
+    parsed_einsum : parsed_einsum_step option Lazy.t; [@sexp_drop_if fun _ -> true]
+        (** Arity-checked parsed spec for an einsum-family step ([None] for other logics), forced by
+            [propagate_shapes]'s preflight; left out of sexps, which would force it. *)
     mutable discarded_by : string option; [@sexp_drop_if fun _ -> true]
         (** The provenance of the rewind that discarded the step (gh-ocannl-1789): the mark lives on
             the step, so it lasts exactly as long as someone can present it. *)
@@ -800,6 +951,7 @@ end = struct
     mutable unsafe_projections : Idx.projections option;
     neutral_elem : float option;
     result_prec : Ir.Ops.prec Lazy.t option; [@sexp_drop_if fun _ -> true]
+    parsed_einsum : parsed_einsum_step option Lazy.t; [@sexp_drop_if fun _ -> true]
     mutable discarded_by : string option; [@sexp_drop_if fun _ -> true]
   }
   [@@deriving sexp_of]
@@ -836,6 +988,7 @@ end = struct
         unsafe_projections = None;
         neutral_elem;
         result_prec;
+        parsed_einsum = lazy (parse_einsum_step ~shape logic);
         discarded_by = None;
       }
     in
@@ -855,7 +1008,12 @@ end = struct
   let count_discarded () =
     Made.fold (fun step n -> if Option.is_some step.discarded_by then n + 1 else n) made 0
 
-  let with_logic step logic = { step with logic }
+  let with_logic step logic =
+    {
+      step with
+      logic;
+      parsed_einsum = lazy (rebase_parsed_einsum (Lazy.force step.parsed_einsum) logic);
+    }
 
   let set_projections step projections =
     if Option.is_some step.unsafe_projections then
@@ -873,6 +1031,7 @@ end = struct
          unsafe_projections;
          neutral_elem = _;
          result_prec = _;
+         parsed_einsum = _;
          discarded_by = _;
        } as step) =
     { snap_step = step; snap_projections = unsafe_projections }
@@ -892,6 +1051,7 @@ type update_step = Update_step_record.update_step = private {
   mutable unsafe_projections : Idx.projections option;
   neutral_elem : float option;
   result_prec : Ir.Ops.prec Lazy.t option; [@sexp_drop_if fun _ -> true]
+  parsed_einsum : parsed_einsum_step option Lazy.t; [@sexp_drop_if fun _ -> true]
   mutable discarded_by : string option; [@sexp_drop_if fun _ -> true]
 }
 [@@deriving sexp_of]
@@ -947,9 +1107,9 @@ let is_placeholder_name name =
     Renaming each occurrence to a label of its own ([_1], [_2], ... in slot order; see
     {!is_placeholder_name}) before any elaboration gives it a fresh variable in every environment
     keyed by label -- the constraint elaboration, the projection elaboration and the product-space
-    proxy alike, and identically on each re-parse of the spec. The [given_] lists are rebuilt from
-    the renamed [labels] map by {!axis_map_to_dims_bio}, the ordering elaboration itself reads, so
-    the two stay one view of the slot. *)
+    proxy alike. The [given_] lists are rebuilt from the renamed [labels] map by
+    {!axis_map_to_dims_bio}, the ordering elaboration itself reads, so the two stay one view of the
+    slot. *)
 let anonymize_placeholders (slots : parsed_axis_labels list) =
   let counter = ref 0 in
   let anonymize (slot : parsed_axis_labels) =
@@ -978,7 +1138,12 @@ let anonymize_placeholders (slots : parsed_axis_labels list) =
   in
   List.map slots ~f:anonymize
 
-let einsum_of_spec ?text spec =
+(* Not session state -- a scoped counter hook, installed by [For_testing.with_einsum_parse_counter]
+   only. *)
+let einsum_parse_observer : (unit -> unit) option ref = ref None
+
+let einsum_of_spec ?text spec : parsed_einsum =
+  Option.iter !einsum_parse_observer ~f:(fun f -> f ());
   let rhses, lhs =
     try Einsum_parser.einsum_of_spec spec
     with Einsum_parser.Parse_error msg ->
@@ -990,8 +1155,22 @@ let einsum_of_spec ?text spec =
       raise @@ Utils.User_error ("Shape.einsum_of_spec: while parsing: " ^ shown ^ " error: " ^ msg)
   in
   match List.rev (anonymize_placeholders (rhses @ [ lhs ])) with
-  | lhs :: rev_rhses -> (List.rev rev_rhses, lhs)
+  | lhs :: rev_rhses -> (
+      match List.rev rev_rhses with
+      | [] -> Parsed_zero { ls_lhs = lhs }
+      | [ ls_rhs ] -> Parsed_unary { ls_rhs; ls_lhs = lhs }
+      | [ ls_rhs1; ls_rhs2 ] -> Parsed_binary { ls_rhs1; ls_rhs2; ls_lhs = lhs }
+      | [ ls_rhs1; ls_rhs2; ls_rhs3 ] -> Parsed_ternary { ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs = lhs }
+      | ls_rhses -> Parsed_nary { arity = List.length ls_rhses; ls_rhses; ls_lhs = lhs })
   | [] -> assert false
+
+let einsum_spec ?source exec =
+  let source =
+    match source with Some s when not (String.equal s exec) -> Some s | Some _ | None -> None
+  in
+  let text = Option.value source ~default:exec in
+  let parsed = lazy (einsum_of_spec ~text exec) in
+  { exec; source; parsed }
 
 (** Converts an axes-keyed map into an array of values in the axis order of {!to_dims} (batch,
     output, input). If the map is incomplete, the result might be invalid: gaps in the array are
@@ -1644,8 +1823,7 @@ let refuse_result_side_padded_window ~spec ~(error_shapes : t list) (ls_lhs : pa
     not: it may be set later. The answer reads no shape, so it holds for every application. Only
     operand windows count: a result-side padded window is {!refuse_result_side_padded_window}'s to
     refuse, whatever its kernel. *)
-let unsized_padded_kernels ~spec ~(dim_refs : delayed_var_ref list) =
-  let ls_rhs_list, ls_lhs = einsum_of_spec spec in
+let unsized_padded_kernels ~ls_rhs_list ~ls_lhs ~(dim_refs : delayed_var_ref list) =
   let operand_axes = List.concat_map ls_rhs_list ~f:(fun ls -> Map.data ls.labels) in
   let axes = Map.data ls_lhs.labels @ operand_axes in
   let sizing =
@@ -1665,15 +1843,6 @@ let unsized_padded_kernels ~spec ~(dim_refs : delayed_var_ref list) =
         Some kernel_label
     | _ -> None)
   |> List.dedup_and_sort ~compare:String.compare
-
-(** The spec (execution text and source) and captures of an einsum-family logic. *)
-let einsum_of_logic = function
-  | Transpose (Permute (spec, dim_refs), _)
-  | Broadcast (Einsum (spec, dim_refs), _, _)
-  | Broadcast_tern (Einsum_tern (spec, dim_refs), _, _, _)
-  | Block { spec; delayed_vars = dim_refs; _ } ->
-      Some (spec, dim_refs)
-  | Transpose _ | Broadcast _ | Broadcast_tern _ | Terminal _ -> None
 
 (* For einsum-family and Block specs, compute concatenation components that the spec structurally
    allows to be empty (dimension 0): a variable v is emptiable if: 1. v appears in a component of a
@@ -1849,16 +2018,100 @@ let no_empties =
 
 let state = Session.fingerprinted session "state" Row.empty_env
 
-(* [projection_sizing]: given by {!derive_projections} only, the one way to ask for its constraints;
-   the step's capture sizes are added there and are absent from the result
-   ({!capture_constraints}). *)
-let%debug4_sexp get_inequalities ?projection_sizing
-    ({ shape = cur_sh; logic; result_prec; _ } as _upd : update_step) :
+let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_einsum_step) :
     proj_axis_env * zero_permissions * Row.constraint_ list =
-  let for_projections = Option.is_some projection_sizing in
-  unmark_unused cur_sh.id;
-  let _debug_cur_sh : t = cur_sh in
-  let _debug_logic : logic = logic in
+  let open Row in
+  match parsed with
+  | Parsed_permute { spec = einsum_spec; dim_refs; ls_rhs; ls_lhs; sh } ->
+      let spec = spec_text einsum_spec in
+      unmark_unused sh.id;
+      add_var_used_in_spec_or_compose cur_sh.input.bcast;
+      add_var_used_in_spec_or_compose sh.input.bcast;
+      let row_var_env = Hashtbl.create (module String) in
+      let dim_var_env = Hashtbl.create (module String) in
+      let extras_rhs, proj_env_rhs, (b_rhs, i_rhs, o_rhs) =
+        einsum_slot_spec_to_dims_bio ~spec_text:spec ~sh_id:sh.id ~row_var_env ~dim_var_env ls_rhs
+      in
+      let extras_lhs, proj_env_lhs, (b_lhs, i_lhs, o_lhs) =
+        einsum_slot_spec_to_dims_bio ~spec_text:spec ~sh_id:cur_sh.id ~row_var_env ~dim_var_env
+          ls_lhs
+      in
+      check_dim_row_var_name_clash ~spec
+        ~error_trace:[ Shape_mismatch [ cur_sh; sh ] ]
+        dim_var_env row_var_env;
+      let extras_dim_refs =
+        capture_constraints ?projection_sizing ~spec:einsum_spec ~dim_var_env ~row_var_env
+          ~error_shapes:[ cur_sh; sh ] dim_refs
+      in
+      let proj_env =
+        let combine ~key:_ _ _ = assert false in
+        Map.merge_skewed ~combine proj_env_rhs proj_env_lhs
+      in
+      let emptiable_vars, non_zero_vars =
+        emptiable_and_required_of_bios ~bio_lhs:(b_lhs, i_lhs, o_lhs)
+          ~bio_rhs_list:[ (b_rhs, i_rhs, o_rhs) ]
+      in
+      let eq_res = spec_row_eq ~spec ~spec_side:`Rhs ~operation:"Permute RESULT" cur_sh in
+      let eq_arg = spec_row_eq ~spec ~spec_side:`Lhs ~operation:"Permute ARGUMENT" sh in
+      ( proj_env,
+        { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
+        extras_dim_refs @ extras_rhs @ extras_lhs
+        @ [
+            eq_res `Batch b_lhs;
+            eq_arg `Batch b_rhs;
+            eq_res `Input i_lhs;
+            eq_arg `Input i_rhs;
+            eq_res `Output o_lhs;
+            eq_arg `Output o_rhs;
+          ] )
+  | Parsed_einsum { spec = einsum_spec; dim_refs; ls_rhs1; ls_rhs2; ls_lhs; sh1; sh2 } ->
+      unmark_unused sh1.id;
+      unmark_unused sh2.id;
+      add_var_used_in_spec_or_compose cur_sh.input.bcast;
+      add_var_used_in_spec_or_compose sh1.input.bcast;
+      add_var_used_in_spec_or_compose sh2.input.bcast;
+      let proj_env, emptiable_vars, non_zero_vars, inequalities =
+        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
+          ~rhs_slots:[ (ls_rhs1, sh1); (ls_rhs2, sh2) ]
+          ~cur_sh ~ls_lhs ~dim_refs ~result_label:"Broadcast RESULT"
+          ~arg_label_prefix:"Broadcast ARGUMENT" ~error_shapes:[ cur_sh; sh1; sh2 ]
+          ~lhs_constraints_first:true ()
+      in
+      ( proj_env,
+        { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
+        inequalities )
+  | Parsed_block { spec = einsum_spec; delayed_vars; rhs_slots; ls_lhs } ->
+      let rhses = List.map rhs_slots ~f:snd in
+      List.iter rhses ~f:(fun sh -> unmark_unused sh.id);
+      add_var_used_in_spec_or_compose cur_sh.input.bcast;
+      List.iter rhses ~f:(fun sh -> add_var_used_in_spec_or_compose sh.input.bcast);
+      let proj_env, emptiable_vars, non_zero_vars, inequalities =
+        einsum_n_constraints ?projection_sizing ~spec:einsum_spec ~rhs_slots ~cur_sh ~ls_lhs
+          ~dim_refs:delayed_vars ~result_label:"Block RESULT" ~arg_label_prefix:"Block ARGUMENT"
+          ~error_shapes:(cur_sh :: rhses) ()
+      in
+      (proj_env, { discardable_vars = emptiable_vars; emptiable_vars; non_zero_vars }, inequalities)
+  | Parsed_einsum_tern
+      { spec = einsum_spec; dim_refs; ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; sh1; sh2; sh3 } ->
+      unmark_unused sh1.id;
+      unmark_unused sh2.id;
+      unmark_unused sh3.id;
+      add_var_used_in_spec_or_compose cur_sh.input.bcast;
+      add_var_used_in_spec_or_compose sh1.input.bcast;
+      add_var_used_in_spec_or_compose sh2.input.bcast;
+      add_var_used_in_spec_or_compose sh3.input.bcast;
+      let proj_env, emptiable_vars, non_zero_vars, inequalities =
+        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
+          ~rhs_slots:[ (ls_rhs1, sh1); (ls_rhs2, sh2); (ls_rhs3, sh3) ]
+          ~cur_sh ~ls_lhs ~dim_refs ~result_label:"Broadcast RESULT"
+          ~arg_label_prefix:"Broadcast ARGUMENT" ~error_shapes:[ cur_sh; sh1; sh2; sh3 ] ()
+      in
+      ( proj_env,
+        { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
+        inequalities )
+
+let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
+    proj_axis_env * zero_permissions * Row.constraint_ list =
   let open Row in
   let defaults ineqs = (dim_map_empty, no_empties, ineqs) in
   let ineq ?(res_sh = cur_sh) lhs_kind opnd_sh rhs_kind operation =
@@ -2122,58 +2375,9 @@ let%debug4_sexp get_inequalities ?projection_sizing
             Row_eq { r1 = cur_sh.input; r2 = sh.input; origin = get_origin `Input };
             Row_eq { r1 = cur_sh.output; r2 = sh.output; origin = get_origin `Output };
           ] )
-  | Transpose (Permute (einsum_spec, dim_refs), sh) ->
-      let spec = spec_text einsum_spec in
-      unmark_unused sh.id;
-      add_var_used_in_spec_or_compose cur_sh.input.bcast;
-      add_var_used_in_spec_or_compose sh.input.bcast;
-      let ls_rhs, ls_lhs =
-        match einsum_of_spec ~text:spec einsum_spec.exec with
-        | [ ls_rhs ], ls_lhs -> (ls_rhs, ls_lhs)
-        | _ ->
-            raise
-            @@ Shape_error
-                 ( "Invalid permutation spec (expected one argument): " ^ spec,
-                   [ Shape_mismatch [ cur_sh; sh ] ] )
-      in
-      let row_var_env = Hashtbl.create (module String) in
-      let dim_var_env = Hashtbl.create (module String) in
-
-      let extras_rhs, proj_env_rhs, (b_rhs, i_rhs, o_rhs) =
-        einsum_slot_spec_to_dims_bio ~spec_text:spec ~sh_id:sh.id ~row_var_env ~dim_var_env ls_rhs
-      in
-      let extras_lhs, proj_env_lhs, (b_lhs, i_lhs, o_lhs) =
-        einsum_slot_spec_to_dims_bio ~spec_text:spec ~sh_id:cur_sh.id ~row_var_env ~dim_var_env
-          ls_lhs
-      in
-      check_dim_row_var_name_clash ~spec
-        ~error_trace:[ Shape_mismatch [ cur_sh; sh ] ]
-        dim_var_env row_var_env;
-      let extras_dim_refs =
-        capture_constraints ?projection_sizing ~spec:einsum_spec ~dim_var_env ~row_var_env
-          ~error_shapes:[ cur_sh; sh ] dim_refs
-      in
-      let proj_env =
-        let combine ~key:_ _ _ = assert false in
-        Map.merge_skewed ~combine proj_env_rhs proj_env_lhs
-      in
-      let emptiable_vars, non_zero_vars =
-        emptiable_and_required_of_bios ~bio_lhs:(b_lhs, i_lhs, o_lhs)
-          ~bio_rhs_list:[ (b_rhs, i_rhs, o_rhs) ]
-      in
-      let eq_res = spec_row_eq ~spec ~spec_side:`Rhs ~operation:"Permute RESULT" cur_sh in
-      let eq_arg = spec_row_eq ~spec ~spec_side:`Lhs ~operation:"Permute ARGUMENT" sh in
-      ( proj_env,
-        { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
-        extras_dim_refs @ extras_rhs @ extras_lhs
-        @ [
-            eq_res `Batch b_lhs;
-            eq_arg `Batch b_rhs;
-            eq_res `Input i_lhs;
-            eq_arg `Input i_rhs;
-            eq_res `Output o_lhs;
-            eq_arg `Output o_rhs;
-          ] )
+  | Transpose (Permute _, _) ->
+      (* [parsed_einsum] is [Some _] for every einsum-family logic. *)
+      assert false
   | Transpose (Uint4x32_to_prec, sh) ->
       let target_prec =
         match result_prec with
@@ -2240,81 +2444,23 @@ let%debug4_sexp get_inequalities ?projection_sizing
                  ];
              };
          ]
-  | Broadcast (Einsum (einsum_spec, dim_refs), sh1, sh2) ->
-      let spec = spec_text einsum_spec in
-      unmark_unused sh1.id;
-      unmark_unused sh2.id;
-      add_var_used_in_spec_or_compose cur_sh.input.bcast;
-      add_var_used_in_spec_or_compose sh1.input.bcast;
-      add_var_used_in_spec_or_compose sh2.input.bcast;
-      let ls_rhs1, ls_rhs2, ls_lhs =
-        match einsum_of_spec ~text:spec einsum_spec.exec with
-        | [ ls_rhs1; ls_rhs2 ], ls_lhs -> (ls_rhs1, ls_rhs2, ls_lhs)
-        | _ ->
-            raise
-            @@ Shape_error
-                 ( "Invalid einsum spec (expected two arguments): " ^ spec,
-                   [ Shape_mismatch [ cur_sh; sh1; sh2 ] ] )
-      in
-      let proj_env, emptiable_vars, non_zero_vars, inequalities =
-        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
-          ~rhs_slots:[ (ls_rhs1, sh1); (ls_rhs2, sh2) ]
-          ~cur_sh ~ls_lhs ~dim_refs ~result_label:"Broadcast RESULT"
-          ~arg_label_prefix:"Broadcast ARGUMENT" ~error_shapes:[ cur_sh; sh1; sh2 ]
-          ~lhs_constraints_first:true ()
-      in
-      ( proj_env,
-        { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
-        inequalities )
-  | Block { spec = einsum_spec; delayed_vars; rhses } ->
-      let spec = spec_text einsum_spec in
-      List.iter rhses ~f:(fun sh -> unmark_unused sh.id);
-      add_var_used_in_spec_or_compose cur_sh.input.bcast;
-      List.iter rhses ~f:(fun sh -> add_var_used_in_spec_or_compose sh.input.bcast);
-      let ls_rhses, ls_lhs =
-        match einsum_of_spec ~text:spec einsum_spec.exec with
-        | ls_rhses, ls_lhs when List.length ls_rhses = List.length rhses -> (ls_rhses, ls_lhs)
-        | _ ->
-            raise
-            @@ Shape_error
-                 ( Printf.sprintf "Invalid block spec (expected %d arguments): %s"
-                     (List.length rhses) spec,
-                   [ Shape_mismatch (cur_sh :: rhses) ] )
-      in
-      let proj_env, emptiable_vars, non_zero_vars, inequalities =
-        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
-          ~rhs_slots:(List.zip_exn ls_rhses rhses) ~cur_sh ~ls_lhs ~dim_refs:delayed_vars
-          ~result_label:"Block RESULT" ~arg_label_prefix:"Block ARGUMENT"
-          ~error_shapes:(cur_sh :: rhses) ()
-      in
-      (proj_env, { discardable_vars = emptiable_vars; emptiable_vars; non_zero_vars }, inequalities)
-  | Broadcast_tern (Einsum_tern (einsum_spec, dim_refs), sh1, sh2, sh3) ->
-      let spec = spec_text einsum_spec in
-      unmark_unused sh1.id;
-      unmark_unused sh2.id;
-      unmark_unused sh3.id;
-      add_var_used_in_spec_or_compose cur_sh.input.bcast;
-      add_var_used_in_spec_or_compose sh1.input.bcast;
-      add_var_used_in_spec_or_compose sh2.input.bcast;
-      add_var_used_in_spec_or_compose sh3.input.bcast;
-      let ls_rhs1, ls_rhs2, ls_rhs3, ls_lhs =
-        match einsum_of_spec ~text:spec einsum_spec.exec with
-        | [ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs -> (ls_rhs1, ls_rhs2, ls_rhs3, ls_lhs)
-        | _ ->
-            raise
-            @@ Shape_error
-                 ( "Invalid einsum spec (expected three arguments): " ^ spec,
-                   [ Shape_mismatch [ cur_sh; sh1; sh2; sh3 ] ] )
-      in
-      let proj_env, emptiable_vars, non_zero_vars, inequalities =
-        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
-          ~rhs_slots:[ (ls_rhs1, sh1); (ls_rhs2, sh2); (ls_rhs3, sh3) ]
-          ~cur_sh ~ls_lhs ~dim_refs ~result_label:"Broadcast RESULT"
-          ~arg_label_prefix:"Broadcast ARGUMENT" ~error_shapes:[ cur_sh; sh1; sh2; sh3 ] ()
-      in
-      ( proj_env,
-        { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
-        inequalities )
+  | Broadcast (Einsum _, _, _) | Block _ | Broadcast_tern (Einsum_tern _, _, _, _) ->
+      (* [parsed_einsum] is [Some _] for every einsum-family logic. *)
+      assert false
+
+(* [projection_sizing]: given by {!derive_projections} only, the one way to ask for its constraints;
+   the step's capture sizes are added there and are absent from the result
+   ({!capture_constraints}). *)
+let%debug4_sexp get_inequalities ?projection_sizing
+    ({ shape = cur_sh; logic; result_prec; parsed_einsum; _ } as _upd : update_step) :
+    proj_axis_env * zero_permissions * Row.constraint_ list =
+  let for_projections = Option.is_some projection_sizing in
+  unmark_unused cur_sh.id;
+  let _debug_cur_sh : t = cur_sh in
+  let _debug_logic : logic = logic in
+  match Lazy.force parsed_einsum with
+  | Some parsed -> einsum_step_inequalities ?projection_sizing ~cur_sh parsed
+  | None -> non_einsum_inequalities ~for_projections ~cur_sh ~result_prec logic
 
 (* Depth of tensor-operation constructions in progress: [Tensor.op] raises it around its [op_asn]
    (see [with_construction_window]). While it is positive, finalizing inference is refused at the
@@ -2936,18 +3082,20 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
     match logic with
     | Broadcast (Einsum (es, dim_refs), sh1, sh2) -> (
         let spec = spec_text es in
-        match einsum_of_spec ~text:spec es.exec with
-        | [ ls1; ls2 ], ls_lhs -> (spec, dim_refs, [ ls1; ls2 ], ls_lhs, [ sh1; sh2 ])
+        match Lazy.force es.parsed with
+        | Parsed_binary { ls_rhs1; ls_rhs2; ls_lhs } ->
+            (spec, dim_refs, [ ls_rhs1; ls_rhs2 ], ls_lhs, [ sh1; sh2 ])
         | _ -> invalid ("invalid binary einsum spec: " ^ spec) [ cur_sh; sh1; sh2 ])
     | Transpose (Permute (es, dim_refs), sh1) -> (
         let spec = spec_text es in
-        match einsum_of_spec ~text:spec es.exec with
-        | [ ls1 ], ls_lhs -> (spec, dim_refs, [ ls1 ], ls_lhs, [ sh1 ])
+        match Lazy.force es.parsed with
+        | Parsed_unary { ls_rhs; ls_lhs } -> (spec, dim_refs, [ ls_rhs ], ls_lhs, [ sh1 ])
         | _ -> invalid ("invalid permutation spec: " ^ spec) [ cur_sh; sh1 ])
     | Broadcast_tern (Einsum_tern (es, dim_refs), sh1, sh2, sh3) -> (
         let spec = spec_text es in
-        match einsum_of_spec ~text:spec es.exec with
-        | [ ls1; ls2; ls3 ], ls_lhs -> (spec, dim_refs, [ ls1; ls2; ls3 ], ls_lhs, [ sh1; sh2; sh3 ])
+        match Lazy.force es.parsed with
+        | Parsed_ternary { ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs } ->
+            (spec, dim_refs, [ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs, [ sh1; sh2; sh3 ])
         | _ -> invalid ("invalid ternary einsum spec: " ^ spec) [ cur_sh; sh1; sh2; sh3 ])
     | _ ->
         invalid
@@ -3869,6 +4017,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
     @@ Utils.User_error "derive_projections: projections already computed for this update_step";
   let original_step = update_step in
   let update_step, dealiased = dealias_operands update_step in
+  let parsed_einsum = Lazy.force update_step.parsed_einsum in
   let resolved_padding = fresh_proj_ids update_step in
   let _debug_update_step : update_step = update_step in
   let sizing = ref [] in
@@ -3902,7 +4051,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
      get_inequalities provides indexing information that is lost after substitution. *)
   let proj_eqs : Row.proj_equation list =
     Row.get_proj_equations
-      ?spec:(Option.map (einsum_of_logic update_step.logic) ~f:(fun (es, _) -> spec_text es))
+      ?spec:(Option.map parsed_einsum ~f:(fun p -> spec_text (spec_of_parsed p)))
       (terminal_rows_for_inputs @ ineqs)
       proj_axis_env local_env
   in
@@ -4309,57 +4458,41 @@ let propagate_inline (update_step : update_step) : unit =
 (* Read parsed axes only: check names, affine parameters and empty concat components without
    building rows, which would itself write the solver's used-in-spec and safe-to-guess sets. No
    capture may be bound until all labels pass. *)
-let refuse_invalid_einsum_spec (update_step : update_step) =
-  Option.iter (einsum_of_logic update_step.logic) ~f:(fun (einsum_spec, dim_refs) ->
-      let spec = spec_text einsum_spec in
-      let rhses, lhs = einsum_of_spec ~text:spec einsum_spec.exec in
-      let operands = fst (projected_operands update_step.logic) in
-      let error_shapes = update_step.shape :: operands in
-      let expected, kind, count =
-        match update_step.logic with
-        | Transpose (Permute _, _) -> (1, "permutation", "one argument")
-        | Broadcast (Einsum _, _, _) -> (2, "einsum", "two arguments")
-        | Broadcast_tern (Einsum_tern _, _, _, _) -> (3, "einsum", "three arguments")
-        | Block { rhses; _ } ->
-            let n = List.length rhses in
-            (n, "block", Printf.sprintf "%d arguments" n)
-        | _ -> assert false
-      in
-      if List.length rhses <> expected then
-        raise
-        @@ Row.Shape_error
-             ( Printf.sprintf "Invalid %s spec (expected %s): %s" kind count spec,
-               [ Shape_mismatch error_shapes ] );
-      let dim_var_env = Hashtbl.create (module String) in
-      let row_var_env = Hashtbl.create (module String) in
-      List.iter (rhses @ [ lhs ]) ~f:(fun slot ->
-          let dims, rows = slot_names slot in
-          List.iter dims ~f:(fun name -> Hashtbl.set dim_var_env ~key:name ~data:());
-          List.iter rows ~f:(fun name -> Hashtbl.set row_var_env ~key:name ~data:()));
-      check_dim_row_var_name_clash ~spec ~error_trace:[ Shape_mismatch error_shapes ] dim_var_env
-        row_var_env;
-      check_capture_labels ~spec:einsum_spec ~dim_var_env ~row_var_env ~error_shapes dim_refs;
-      List.iter (rhses @ [ lhs ]) ~f:(fun slot ->
-          Map.iter slot.labels ~f:(refuse_invalid_axis_spec ~spec)))
+let refuse_invalid_einsum_spec ~cur_sh (parsed : parsed_einsum_step) =
+  let einsum_spec = spec_of_parsed parsed in
+  let dim_refs = dim_refs_of_parsed parsed in
+  let spec = spec_text einsum_spec in
+  let rhses, lhs = slots_of_parsed parsed in
+  let error_shapes = cur_sh :: operands_of_parsed parsed in
+  let dim_var_env = Hashtbl.create (module String) in
+  let row_var_env = Hashtbl.create (module String) in
+  List.iter (rhses @ [ lhs ]) ~f:(fun slot ->
+      let dims, rows = slot_names slot in
+      List.iter dims ~f:(fun name -> Hashtbl.set dim_var_env ~key:name ~data:());
+      List.iter rows ~f:(fun name -> Hashtbl.set row_var_env ~key:name ~data:()));
+  check_dim_row_var_name_clash ~spec ~error_trace:[ Shape_mismatch error_shapes ] dim_var_env
+    row_var_env;
+  check_capture_labels ~spec:einsum_spec ~dim_var_env ~row_var_env ~error_shapes dim_refs;
+  List.iter (rhses @ [ lhs ]) ~f:(fun slot ->
+      Map.iter slot.labels ~f:(refuse_invalid_axis_spec ~spec))
 
 (* {!refuse_result_side_padded_window} over the step's result slot. *)
-let refuse_result_side_padded_windows (update_step : update_step) =
-  Option.iter (einsum_of_logic update_step.logic) ~f:(fun (einsum_spec, _) ->
-      let spec = spec_text einsum_spec in
-      let _, ls_lhs = einsum_of_spec ~text:spec einsum_spec.exec in
-      refuse_result_side_padded_window ~spec
-        ~error_shapes:(update_step.shape :: fst (projected_operands update_step.logic))
-        ls_lhs)
+let refuse_result_side_padded_windows ~cur_sh (parsed : parsed_einsum_step) =
+  let spec = spec_text (spec_of_parsed parsed) in
+  let _, ls_lhs = slots_of_parsed parsed in
+  refuse_result_side_padded_window ~spec ~error_shapes:(cur_sh :: operands_of_parsed parsed) ls_lhs
 
 (* What projection derivation would refuse at every closure (gh-ocannl-1803). *)
-let refuse_unsized_kernels (update_step : update_step) =
-  Option.iter (einsum_of_logic update_step.logic) ~f:(fun (einsum_spec, dim_refs) ->
-      Option.iter
-        (List.hd (unsized_padded_kernels ~spec:einsum_spec.exec ~dim_refs))
-        ~f:(fun name ->
-          let v = Row.get_var ~name () in
-          raise
-          @@ Row.unsized_kernel_error ~spec:(spec_text einsum_spec) ~use_padding:true v (Row.Var v)))
+let refuse_unsized_kernels (parsed : parsed_einsum_step) =
+  let einsum_spec = spec_of_parsed parsed in
+  let dim_refs = dim_refs_of_parsed parsed in
+  let ls_rhs_list, ls_lhs = slots_of_parsed parsed in
+  Option.iter
+    (List.hd (unsized_padded_kernels ~ls_rhs_list ~ls_lhs ~dim_refs))
+    ~f:(fun name ->
+      let v = Row.get_var ~name () in
+      raise
+      @@ Row.unsized_kernel_error ~spec:(spec_text einsum_spec) ~use_padding:true v (Row.Var v))
 
 (** The concatenations of a spec that have no meaning, whatever the shapes (gh-ocannl-2017). A
     concatenated axis is one axis of alternatives: a position lies in one segment, and an integer
@@ -4393,188 +4526,183 @@ let refuse_unsized_kernels (update_step : update_step) =
       indexes at [Fixed_idx 0] and names no segment, so the lowering of a block selects its operand
       by position (in [Assignments]), and two swapped width-1 operands would swap silently. Other
       einsums multiply their operands, which may share a segment. *)
-let refuse_meaningless_concats (update_step : update_step) =
-  Option.iter (einsum_of_logic update_step.logic) ~f:(fun (einsum_spec, _) ->
-      let spec = spec_text einsum_spec in
-      let ls_rhs_list, ls_lhs = einsum_of_spec ~text:spec einsum_spec.exec in
-      let refuse msg =
-        raise
-        @@ Row.Shape_error
-             ([%string "einsum spec \"%{spec}\": %{msg}"], [ Shape_mismatch [ update_step.shape ] ])
+let refuse_meaningless_concats ~cur_sh (parsed : parsed_einsum_step) =
+  let spec = spec_text (spec_of_parsed parsed) in
+  let ls_rhs_list, ls_lhs = slots_of_parsed parsed in
+  let refuse msg =
+    raise
+    @@ Row.Shape_error ([%string "einsum spec \"%{spec}\": %{msg}"], [ Shape_mismatch [ cur_sh ] ])
+  in
+  let axes_of (ls : parsed_axis_labels) = Map.data ls.labels in
+  let outside_concats axes =
+    List.concat_map axes ~f:(function
+      | Label l -> [ l ]
+      | Affine_spec { over_label; conv; _ } ->
+          over_label
+          :: Option.value_map conv ~default:[] ~f:(fun { kernel_label; _ } -> [ kernel_label ])
+      | Fixed_index _ | Concat_spec _ -> [])
+    |> List.dedup_and_sort ~compare:String.compare
+  in
+  let in_concats axes =
+    List.concat_map axes ~f:(function
+      | Concat_spec components -> concat_labels components
+      | Label _ | Fixed_index _ | Affine_spec _ -> [])
+  in
+  let concats axes =
+    List.filter_map axes ~f:(function Concat_spec components -> Some components | _ -> None)
+  in
+  let concat_text components =
+    String.concat ~sep:"^" (List.map components ~f:concat_component_text)
+  in
+  let slots = List.map (ls_lhs :: ls_rhs_list) ~f:axes_of in
+  List.iter (List.concat_map slots ~f:concats) ~f:(fun components ->
+      Option.iter
+        (List.find_a_dup (in_concats [ Concat_spec components ]) ~compare:String.compare)
+        ~f:(fun label ->
+          refuse
+            [%string
+              "the component %{label} appears twice in the concatenated axis %{concat_text \
+               components}, but a segment is one range of positions with one index, so only one of \
+               its copies would be read or written. To repeat a tensor along an axis, pass it once \
+               per copy under distinct components: (x, x) ++^ \"a; b => a^b\""]));
+  (* A slot's axes in the order the spec writes them, so the message names the concatenations as
+     written: batch, input, output, and within a kind the axes counted from the front, then those
+     counted from the end, the last one last. *)
+  let in_spec_order (ls : parsed_axis_labels) =
+    Map.to_alist ls.labels
+    |> List.sort ~compare:(fun ((k1 : AxisKey.t), _) ((k2 : AxisKey.t), _) ->
+        let rank (k : AxisKey.t) = (k.from_end, if k.from_end then -k.pos else k.pos) in
+        match AxisKey.compare_kind k1.in_axes k2.in_axes with
+        | 0 -> [%compare: bool * int] (rank k1) (rank k2)
+        | c -> c)
+    |> List.map ~f:snd
+  in
+  List.iter (ls_lhs :: ls_rhs_list) ~f:(fun ls ->
+      let rec check = function
+        | [] -> ()
+        | components :: rest ->
+            List.iter rest ~f:(fun other ->
+                let same c c' =
+                  match (c, c') with
+                  | Concat_label l, Concat_label l' -> String.equal l l'
+                  | Concat_size n, Concat_size n' -> n = n'
+                  | Concat_label _, Concat_size _ | Concat_size _, Concat_label _ -> false
+                in
+                if not (List.equal same components other) then
+                  let labels = in_concats [ Concat_spec other ] in
+                  Option.iter
+                    (List.find
+                       (in_concats [ Concat_spec components ])
+                       ~f:(List.mem labels ~equal:String.equal))
+                    ~f:(fun label ->
+                      refuse
+                        [%string
+                          "the component %{label} names segments of two different concatenated \
+                           axes of one tensor, %{concat_text components} and %{concat_text other}, \
+                           so only the blocks where both axes are in segment %{label} would be \
+                           reached (their diagonal), and the two concatenations would become one \
+                           set of alternatives. On one tensor, a component may repeat only with \
+                           its whole concatenation (a^b, a^b => a^b is its diagonal, like aa => \
+                           a). For the diagonal of two segments, extract them under distinct \
+                           labels first: x ++ \"a^b, d^c => a, d\", then ++ \"aa => a\""]));
+            check rest
       in
-      let axes_of (ls : parsed_axis_labels) = Map.data ls.labels in
-      let outside_concats axes =
-        List.concat_map axes ~f:(function
-          | Label l -> [ l ]
-          | Affine_spec { over_label; conv; _ } ->
-              over_label
-              :: Option.value_map conv ~default:[] ~f:(fun { kernel_label; _ } -> [ kernel_label ])
-          | Fixed_index _ | Concat_spec _ -> [])
-        |> List.dedup_and_sort ~compare:String.compare
-      in
-      let in_concats axes =
-        List.concat_map axes ~f:(function
-          | Concat_spec components -> concat_labels components
-          | Label _ | Fixed_index _ | Affine_spec _ -> [])
-      in
-      let concats axes =
-        List.filter_map axes ~f:(function Concat_spec components -> Some components | _ -> None)
-      in
-      let concat_text components =
-        String.concat ~sep:"^" (List.map components ~f:concat_component_text)
-      in
-      let slots = List.map (ls_lhs :: ls_rhs_list) ~f:axes_of in
-      List.iter (List.concat_map slots ~f:concats) ~f:(fun components ->
-          Option.iter
-            (List.find_a_dup (in_concats [ Concat_spec components ]) ~compare:String.compare)
-            ~f:(fun label ->
+      check (concats (in_spec_order ls)));
+  let result_axes = axes_of ls_lhs in
+  let operands = List.map ls_rhs_list ~f:axes_of in
+  List.iter (List.concat_map slots ~f:concats) ~f:(fun components ->
+      let labels = in_concats [ Concat_spec components ] in
+      List.iter slots ~f:(fun axes ->
+          match List.filter (outside_concats axes) ~f:(List.mem labels ~equal:String.equal) with
+          | first :: second :: _ ->
               refuse
                 [%string
-                  "the component %{label} appears twice in the concatenated axis %{concat_text \
-                   components}, but a segment is one range of positions with one index, so only \
-                   one of its copies would be read or written. To repeat a tensor along an axis, \
-                   pass it once per copy under distinct components: (x, x) ++^ \"a; b => a^b\""]));
-      (* A slot's axes in the order the spec writes them, so the message names the concatenations as
-         written: batch, input, output, and within a kind the axes counted from the front, then
-         those counted from the end, the last one last. *)
-      let in_spec_order (ls : parsed_axis_labels) =
-        Map.to_alist ls.labels
-        |> List.sort ~compare:(fun ((k1 : AxisKey.t), _) ((k2 : AxisKey.t), _) ->
-            let rank (k : AxisKey.t) = (k.from_end, if k.from_end then -k.pos else k.pos) in
-            match AxisKey.compare_kind k1.in_axes k2.in_axes with
-            | 0 -> [%compare: bool * int] (rank k1) (rank k2)
-            | c -> c)
-        |> List.map ~f:snd
+                  "one tensor's axes need both %{first} and %{second}, components of the same \
+                   concatenation %{concat_text components}, but a position of that axis lies in \
+                   one segment, so no position has both and the operation would compute nothing. \
+                   Name one component per tensor (x ++ \"a^b => a\" takes a segment; (x, y) ++^ \
+                   \"a; b => a^b\" joins two)"]
+          | _ -> ()));
+  (* Keep the per-concatenation check above for its more specific diagnostic; the fused check
+     subsumes its refusals. Concatenations sharing a label, even transitively and across slots,
+     select alternatives of one product component. Integer segments have no symbols and join
+     nothing. The accumulated components are disjoint, so a new concatenation merges every one it
+     meets. *)
+  let product_components =
+    List.fold (List.concat_map slots ~f:concats) ~init:[] ~f:(fun fused components ->
+        let labels = in_concats [ Concat_spec components ] in
+        let touching, separate =
+          List.partition_tf fused ~f:(fun other ->
+              List.exists labels ~f:(List.mem other ~equal:String.equal))
+        in
+        let merged = List.dedup_and_sort (labels @ List.concat touching) ~compare:String.compare in
+        if List.is_empty merged then separate else merged :: separate)
+  in
+  List.iter product_components ~f:(fun labels ->
+      List.iter slots ~f:(fun axes ->
+          match List.filter (outside_concats axes) ~f:(List.mem labels ~equal:String.equal) with
+          | first :: second :: _ ->
+              let component = String.concat ~sep:", " labels in
+              refuse
+                [%string
+                  "one tensor's axes need both %{first} and %{second}, alternatives of the fused \
+                   product component {%{component}}. Concatenations sharing labels select one \
+                   alternative of that component, so no position has both and the operation would \
+                   compute nothing. Name one alternative per tensor"]
+          | _ -> ()));
+  let operand_labels =
+    List.concat_map operands ~f:(fun axes -> outside_concats axes @ in_concats axes)
+  in
+  let result_concats = concats result_axes in
+  List.iter result_concats ~f:(fun components ->
+      if
+        not
+          (List.exists
+             (in_concats [ Concat_spec components ])
+             ~f:(List.mem operand_labels ~equal:String.equal))
+      then
+        let text = concat_text components in
+        refuse
+          [%string
+            "no operand names a component of the concatenated result axis %{text}, so nothing says \
+             what its segments hold. To write part of the axis, name the segment (a => 2^a^3 \
+             writes a between two skipped segments); to repeat a reduced operand in every cell, \
+             use a plain axis and size it (x ++ \"a => b\" [\"b\"], then Shape.set_dim b 5)"]);
+  match (parsed, result_concats) with
+  | Parsed_block _, [ components ] when List.length components = List.length operands ->
+      let position label =
+        List.findi components ~f:(fun _ c ->
+            match c with Concat_label l -> String.equal l label | Concat_size _ -> false)
+        |> Option.map ~f:fst
       in
-      List.iter (ls_lhs :: ls_rhs_list) ~f:(fun ls ->
-          let rec check = function
-            | [] -> ()
-            | components :: rest ->
-                List.iter rest ~f:(fun other ->
-                    let same c c' =
-                      match (c, c') with
-                      | Concat_label l, Concat_label l' -> String.equal l l'
-                      | Concat_size n, Concat_size n' -> n = n'
-                      | Concat_label _, Concat_size _ | Concat_size _, Concat_label _ -> false
-                    in
-                    if not (List.equal same components other) then
-                      let labels = in_concats [ Concat_spec other ] in
-                      Option.iter
-                        (List.find
-                           (in_concats [ Concat_spec components ])
-                           ~f:(List.mem labels ~equal:String.equal))
-                        ~f:(fun label ->
-                          refuse
-                            [%string
-                              "the component %{label} names segments of two different concatenated \
-                               axes of one tensor, %{concat_text components} and %{concat_text \
-                               other}, so only the blocks where both axes are in segment %{label} \
-                               would be reached (their diagonal), and the two concatenations would \
-                               become one set of alternatives. On one tensor, a component may \
-                               repeat only with its whole concatenation (a^b, a^b => a^b is its \
-                               diagonal, like aa => a). For the diagonal of two segments, extract \
-                               them under distinct labels first: x ++ \"a^b, d^c => a, d\", then \
-                               ++ \"aa => a\""]));
-                check rest
-          in
-          check (concats (in_spec_order ls)));
-      let result_axes = axes_of ls_lhs in
-      let operands = List.map ls_rhs_list ~f:axes_of in
-      List.iter (List.concat_map slots ~f:concats) ~f:(fun components ->
-          let labels = in_concats [ Concat_spec components ] in
-          List.iter slots ~f:(fun axes ->
-              match List.filter (outside_concats axes) ~f:(List.mem labels ~equal:String.equal) with
-              | first :: second :: _ ->
-                  refuse
-                    [%string
-                      "one tensor's axes need both %{first} and %{second}, components of the same \
-                       concatenation %{concat_text components}, but a position of that axis lies \
-                       in one segment, so no position has both and the operation would compute \
-                       nothing. Name one component per tensor (x ++ \"a^b => a\" takes a segment; \
-                       (x, y) ++^ \"a; b => a^b\" joins two)"]
-              | _ -> ()));
-      (* Keep the per-concatenation check above for its more specific diagnostic; the fused check
-         subsumes its refusals. Concatenations sharing a label, even transitively and across slots,
-         select alternatives of one product component. Integer segments have no symbols and join
-         nothing. The accumulated components are disjoint, so a new concatenation merges every one
-         it meets. *)
-      let product_components =
-        List.fold (List.concat_map slots ~f:concats) ~init:[] ~f:(fun fused components ->
-            let labels = in_concats [ Concat_spec components ] in
-            let touching, separate =
-              List.partition_tf fused ~f:(fun other ->
-                  List.exists labels ~f:(List.mem other ~equal:String.equal))
-            in
-            let merged =
-              List.dedup_and_sort (labels @ List.concat touching) ~compare:String.compare
-            in
-            if List.is_empty merged then separate else merged :: separate)
+      let filled =
+        List.filter_map operands ~f:(fun axes ->
+            match
+              List.filter_map
+                (List.dedup_and_sort ~compare:String.compare
+                   (outside_concats axes @ in_concats axes))
+                ~f:position
+            with
+            | [ position ] -> Some position
+            | _ -> None)
       in
-      List.iter product_components ~f:(fun labels ->
-          List.iter slots ~f:(fun axes ->
-              match List.filter (outside_concats axes) ~f:(List.mem labels ~equal:String.equal) with
-              | first :: second :: _ ->
-                  let component = String.concat ~sep:", " labels in
-                  refuse
-                    [%string
-                      "one tensor's axes need both %{first} and %{second}, alternatives of the \
-                       fused product component {%{component}}. Concatenations sharing labels \
-                       select one alternative of that component, so no position has both and the \
-                       operation would compute nothing. Name one alternative per tensor"]
-              | _ -> ()));
-      let operand_labels =
-        List.concat_map operands ~f:(fun axes -> outside_concats axes @ in_concats axes)
-      in
-      let result_concats = concats result_axes in
-      List.iter result_concats ~f:(fun components ->
-          if
-            not
-              (List.exists
-                 (in_concats [ Concat_spec components ])
-                 ~f:(List.mem operand_labels ~equal:String.equal))
-          then
-            let text = concat_text components in
-            refuse
-              [%string
-                "no operand names a component of the concatenated result axis %{text}, so nothing \
-                 says what its segments hold. To write part of the axis, name the segment (a => \
-                 2^a^3 writes a between two skipped segments); to repeat a reduced operand in \
-                 every cell, use a plain axis and size it (x ++ \"a => b\" [\"b\"], then \
-                 Shape.set_dim b 5)"]);
-      match (update_step.logic, result_concats) with
-      | Block _, [ components ] when List.length components = List.length operands ->
-          let position label =
-            List.findi components ~f:(fun _ c ->
-                match c with Concat_label l -> String.equal l label | Concat_size _ -> false)
-            |> Option.map ~f:fst
-          in
-          let filled =
-            List.filter_map operands ~f:(fun axes ->
-                match
-                  List.filter_map
-                    (List.dedup_and_sort ~compare:String.compare
-                       (outside_concats axes @ in_concats axes))
-                    ~f:position
-                with
-                | [ position ] -> Some position
-                | _ -> None)
-          in
-          if not (List.is_sorted filled ~compare:Int.compare) then
-            let text = concat_text components in
-            refuse
-              [%string
-                "the operands are not in the order of the segments of the concatenated result axis \
-                 %{text}. List them in that order: (y, x) ++^ \"a; b => a^b\" rather than (x, y) \
-                 ++^ \"b; a => a^b\""]
-      | _ -> ())
+      if not (List.is_sorted filled ~compare:Int.compare) then
+        let text = concat_text components in
+        refuse
+          [%string
+            "the operands are not in the order of the segments of the concatenated result axis \
+             %{text}. List them in that order: (y, x) ++^ \"a; b => a^b\" rather than (x, y) ++^ \
+             \"b; a => a^b\""]
+  | _ -> ()
 
 let%debug4_sexp propagate_shapes (update_step : update_step) : unit =
   check_untainted ();
   refuse_discarded_operands update_step;
-  refuse_invalid_einsum_spec update_step;
-  refuse_result_side_padded_windows update_step;
-  refuse_unsized_kernels update_step;
-  refuse_meaningless_concats update_step;
+  Option.iter (Lazy.force update_step.parsed_einsum) ~f:(fun parsed ->
+      refuse_invalid_einsum_spec ~cur_sh:update_step.shape parsed;
+      refuse_result_side_padded_windows ~cur_sh:update_step.shape parsed;
+      refuse_unsized_kernels parsed;
+      refuse_meaningless_concats ~cur_sh:update_step.shape parsed);
   if tracing_in_progress () then propagate_inline update_step
   else timed `Inline_step (fun () -> propagate_inline update_step)
 
@@ -4590,6 +4718,20 @@ module For_testing = struct
     let previous = !after_closure_publication in
     after_closure_publication := Some hook;
     Exn.protect ~f ~finally:(fun () -> after_closure_publication := previous)
+
+  let with_einsum_parse_counter f =
+    let count = ref 0 in
+    let previous = !einsum_parse_observer in
+    einsum_parse_observer :=
+      Some
+        (fun () ->
+          Int.incr count;
+          Option.iter previous ~f:(fun g -> g ()));
+    Exn.protect
+      ~f:(fun () ->
+        let result = f () in
+        (result, !count))
+      ~finally:(fun () -> einsum_parse_observer := previous)
 end
 
 let%debug4_sexp finish_inference_body (() : unit) : unit =

@@ -1,0 +1,19 @@
+refused with exact binary arity diagnostic: true
+leaves session untainted: true
+permits a subsequent valid binary einsum: true
+einsum_spec construction does not raise on malformed syntax: true
+equal_einsum_spec does not force lazy parse: true
+sexp_of_einsum_spec does not force lazy parse: true
+sexp_of_update_step does not force lazy parse: true
+make_update_step leaves session untainted: true
+propagate_shapes refuses malformed syntax with User_error: true
+malformed syntax refusal leaves session untainted: true
+malformed spec with source quotes source and evaluated exec: true
+unregistered wrong-arity step is still refused with exact arity diagnostic: true
+product_space_shape refuses wrong-arity binary spec with exact diagnostic: true
+product_space_shape refuses Block before forcing malformed spec parse: true
+six einsum steps (including einmax1 and tropical pspace) parse exactly six times: true
+reusing a binary-cached einsum_spec in Permute still refuses with exact arity diagnostic: true
+reused-spec arity mismatch leaves session untainted: true
+interleaved refused Permute + binary product_space_shape + closure parses once: true
+interleaved Block + binary product_space_shape + closure parses once: true

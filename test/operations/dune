@@ -8433,6 +8433,14 @@
   arrayjit.context))
 
 (test
+ (name einsum_spec_arity_refusals)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- shape registration and projection refusal only, no compilation or device access
+ (modules einsum_spec_arity_refusals)
+ (libraries base ocannl arrayjit.utils arrayjit.verdict))
+
+(test
  (name embedded_read_only)
  (package neural_nets_lib)
  (deps
