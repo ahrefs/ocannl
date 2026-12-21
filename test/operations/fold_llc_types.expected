@@ -1,0 +1,115 @@
+int32 sin(z) * 0 preserves float_valued: sin survives: true
+int32 sin(z) * 0 preserves float_valued: optimized matches unelided: true
+int32 sin(z) * 0 preserves float_valued: optimized matches worked values: true
+int32 0 * sin(z) preserves float_valued: sin survives: true
+int32 0 * sin(z) preserves float_valued: optimized matches unelided: true
+int32 0 * sin(z) preserves float_valued: optimized matches worked values: true
+int32 0 / (sin(z) + 2) preserves float_valued: sin survives: true
+int32 0 / (sin(z) + 2) preserves float_valued: optimized matches unelided: true
+int32 0 / (sin(z) + 2) preserves float_valued: optimized matches worked values: true
+int32 y * 0 positive control folds: y eliminated from inputs: true
+int32 y * 0 positive control folds: optimized matches unelided: true
+int32 y * 0 positive control folds: optimized matches worked values: true
+int32 float_valued ((Recip(x) + 2^30) - 2^30) * 2^30 avoids reassoc: optimized matches unelided: true
+int32 float_valued ((Recip(x) + 2^30) - 2^30) * 2^30 avoids reassoc: optimized matches worked values: true
+half draw * 0 keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half draw * 0 keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half draw * 0 keeps RNG pin: optimized matches unelided: true
+half draw * 0 keeps RNG pin: optimized matches worked values: true
+half 0 * draw keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half 0 * draw keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half 0 * draw keeps RNG pin: optimized matches unelided: true
+half 0 * draw keeps RNG pin: optimized matches worked values: true
+half 0 / (draw + 2) keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half 0 / (draw + 2) keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half 0 / (draw + 2) keeps RNG pin: optimized matches unelided: true
+half 0 / (draw + 2) keeps RNG pin: optimized matches worked values: true
+half widening control without draw returns 2y on cc: optimized matches unelided: true
+half widening control without draw returns 2y on cc: cc matches worked values: true
+half Fp_algebra finite_math draw * 0 keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half Fp_algebra finite_math draw * 0 keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half Fp_algebra finite_math draw * 0 keeps RNG pin: optimized matches unelided: true
+half Fp_algebra finite_math draw * 0 keeps RNG pin: optimized matches worked values: true
+fp_algebra_step: exact licence at eval=half refuses integer-annotated draw-free * 0: true
+fp_algebra_step: finite_math licence at eval=half folds draw-free * 0 and keeps prec: true
+fp_algebra_step: finite_math licence at eval=half refuses draw * 0: true
+fp_algebra_step: finite_math licence at eval=half refuses 0 / draw: true
+fp_algebra_step: exact licence at eval=int32 folds draw-free non-float * 0: true
+fp_algebra_step: finite_math licence at eval=int32 refuses sin(x) * 0: true
+single (1 < 2) / ((x < z) + (y < z)): optimized matches unelided: true
+single (1 < 2) / ((x < z) + (y < z)): optimized matches worked values: true
+single (i < dim) / ((x < z) + (y < z)): optimized matches unelided: true
+single (i < dim) / ((x < z) + (y < z)): optimized matches worked values: true
+single ((0 <= i) && (i < dim)) / ((x < z) + (y < z)): optimized matches unelided: true
+single ((0 <= i) && (i < dim)) / ((x < z) + (y < z)): optimized matches worked values: true
+double Tanh_approx x + (1 < 2): optimized matches unelided: true
+double Tanh_approx x + (1 < 2): cc matches worked values: true
+double Tanh_approx x + (1 < 2): GPU matches worked values: true
+double Tanh_approx x + (i < dim): optimized matches unelided: true
+double Tanh_approx x + (i < dim): cc matches worked values: true
+double Tanh_approx x + (i < dim): GPU matches worked values: true
+uint32 -(1 < 2) / ((x < z) + (y < z)): optimized matches unelided: true
+uint32 -(1 < 2) / ((x < z) + (y < z)): optimized matches worked values: true
+single ((1 < 2) * 1.0f) / ((x < z) + (y < z)): optimized matches unelided: true
+single ((1 < 2) * 1.0f) / ((x < z) + (y < z)): optimized matches worked values: true
+single ((x < y) * 1.0f) / ((x < z) + (y < z)): optimized matches unelided: true
+single ((x < y) * 1.0f) / ((x < z) + (y < z)): optimized matches worked values: true
+single ((1 < 2) - 0.0f) / ((x < z) + (y < z)): optimized matches unelided: true
+single ((1 < 2) - 0.0f) / ((x < z) + (y < z)): optimized matches worked values: true
+double (Tanh_approx x * 1.0) + (x < y): optimized matches unelided: true
+double (Tanh_approx x * 1.0) + (x < y): optimized matches worked values: true
+uint32 -((x < y) + 0) / ((x < z) + (y < z)): optimized matches unelided: true
+uint32 -((x < y) + 0) / ((x < z) + (y < z)): optimized matches worked values: true
+positive control: If (1 < 2) erases guard: true
+positive control: If (i < dim) erases guard: true
+positive control: direct single store (1 < 2) folds to Constant: true
+positive control: direct int32 store (1 < 2) folds to Constant: true
+positive control: masked product (i < dim) * x folds to x: true
+half And (0, draw) keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half And (0, draw) keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half And (0, draw) keeps RNG pin: optimized matches unelided: true
+half And (0, draw) keeps RNG pin: optimized matches worked values: true
+half Or (1, draw) - 1 keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half Or (1, draw) - 1 keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half Or (1, draw) - 1 keeps RNG pin: optimized matches unelided: true
+half Or (1, draw) - 1 keeps RNG pin: optimized matches worked values: true
+try_interval_fold truth-only Or (1, draw): retains mentions_rng_conversion: true
+try_interval_fold truth-only Or (1, draw): simplify_llc is idempotent: true
+try_interval_fold truth-only And (0, draw): retains mentions_rng_conversion: true
+try_interval_fold truth-only And (0, draw): simplify_llc is idempotent: true
+try_interval_fold declined by RNG guard: bounds remain Bounds_proposed: true
+try_interval_fold draw-free Or with [1, 3] bounds: settles bounds: true
+try_interval_fold declined by preserve_c_type guard: bounds remain Bounds_proposed: true
+try_interval_fold safe fold: folds comparison and settles bounds: true
+half Arg1 (y, draw) keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half Arg1 (y, draw) keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half Arg1 (y, draw) keeps RNG pin: optimized matches unelided: true
+half Arg1 (y, draw) keeps RNG pin: optimized matches worked values: true
+half Arg2 (draw, y) keeps RNG pin: optimized IR retains mentions_rng_conversion: true
+half Arg2 (draw, y) keeps RNG pin: store RHS keeps rendered_store_prec = half: true
+half Arg2 (draw, y) keeps RNG pin: optimized matches unelided: true
+half Arg2 (draw, y) keeps RNG pin: optimized matches worked values: true
+half deferred Arg1 (y, draw): routine A defers v: true
+half deferred Arg1 (y, draw): stored template retains mentions_rng_conversion: true
+half deferred Arg1 (y, draw): optimized IR retains mentions_rng_conversion: true
+half deferred Arg1 (y, draw): store RHS keeps rendered_store_prec = half: true
+half deferred Arg1 (y, draw): deferred agrees with materialized: true
+half deferred Arg1 (y, draw): deferred matches worked values: true
+half deferred Arg2 (draw, y): routine A defers v: true
+half deferred Arg2 (draw, y): stored template retains mentions_rng_conversion: true
+half deferred Arg2 (draw, y): optimized IR retains mentions_rng_conversion: true
+half deferred Arg2 (draw, y): store RHS keeps rendered_store_prec = half: true
+half deferred Arg2 (draw, y): deferred agrees with materialized: true
+half deferred Arg2 (draw, y): deferred matches worked values: true
+half Arg1 with dead buffer draw: dead_seed absent from inputs: true
+half Arg1 with dead buffer draw: optimized IR retains mentions_rng_conversion: true
+half Arg1 with dead buffer draw: store RHS keeps rendered_store_prec = half: true
+half Arg1 with dead buffer draw: executes without dead_seed and matches worked values: true
+simplify_llc Arg1 (y, draw): expected shape: true
+simplify_llc Arg1 (y, draw): simplify_llc is idempotent: true
+simplify_llc Arg2 (draw, y): expected shape: true
+simplify_llc Arg2 (draw, y): simplify_llc is idempotent: true
+simplify_llc ordinary Arg1 (y, z) strips: expected shape: true
+simplify_llc ordinary Arg1 (y, z) strips: simplify_llc is idempotent: true
+simplify_llc already-pinned Arg1 (draw, draw) strips: expected shape: true
+simplify_llc already-pinned Arg1 (draw, draw) strips: simplify_llc is idempotent: true

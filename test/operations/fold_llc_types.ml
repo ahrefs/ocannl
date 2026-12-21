@@ -1,0 +1,710 @@
+(* gh-ocannl-2946: [Low_level.fold_llc]'s algebraic ([fp_algebra_step]), constant-Binop, interval
+   ([try_interval_fold]), pure-index-conjunction, and [Arg1]/[Arg2] projection-stripping rewrites
+   preserve C arithmetic promotion width ([float_valued], [c_int_typed], [renders_no_wider_at_slot])
+   and store-width RNG pinning ([mentions_rng_conversion]).
+
+   1. [fp_algebra_step] [* 0] / [0 /] at [int32] keeps [float_valued]: [((x + (sin z * 0)) / 2) *
+   2], mirrored [0 * sin z], and [0 / (sin z + 2)] stay odd [x] instead of integer-dividing to [x -
+   1].
+
+   2. [fp_algebra_step] inspects [eval] rather than [prec] and keeps [mentions_rng_conversion]: at
+   [half] under [narrow_compute_f32=true, fp16_arithmetic=Fp16_auto], [((x + (y + draw * 0)) - x) +
+   y] keeps [rendered_store_prec = half] (returning [y] on cc instead of [2y]); direct
+   [LL.fp_algebra_step] controls and an integer-slot [Where (draw * 0 < 1, ...)] inside a [half]
+   store separate [eval]-vs-[prec] licensing from the RNG guard.
+
+   3. [fold_llc] constant [Binop] folding, [try_interval_fold], and [And -> Mul] preserve observable
+   C-[int] truth types: at [single] (cc/CUDA/HIP), [(1 < 2) / denom], [(i < dim) / denom], and [((0
+   <= i) && (i < dim)) / denom] keep integer division [0] instead of [0.5]; at [double] (cc),
+   [Tanh_approx x + (1 < 2)] and [Tanh_approx x + (i < dim)] stay [float]-promoted; at [uint32],
+   [-(1 < 2) / denom] keeps signed [-1 / 2 = 0]; while truth-only contexts ([If], direct comparison
+   stores, [(i < dim) * x] masked products) continue to fold.
+
+   4. [try_interval_fold] keeps [mentions_rng_conversion] on [And (0, draw)] and [Or (1, draw)]
+   (including at truth-only positions), and declined interval folds leave proposed node bounds in
+   [Bounds_proposed] rather than calling [settle_srcs].
+
+   5. [Arg1]/[Arg2] projection stripping in [virtual_walk_scalar], [close_replay_scalar], and
+   [fold_llc] preserves an RNG pin carried only by the discarded operand using a closed witness
+   without retaining dead buffer reads or instantiating dead computations, while ordinary and
+   already-pinned projections still strip. *)
+
+open Base
+open Ll_test
+open Verdict.Claims
+module LL = Ir.Low_level
+module Ops = Ir.Ops
+module Tn = Ir.Tnode
+
+let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+let supports_f64 = (Context.codegen_capabilities (Context.auto ())).Ir.Backend_intf.supports_f64
+let f64_leg = Verdict.leg ~when_:supports_f64 ~on:backend_name ()
+
+let c_int_truth_leg =
+  Verdict.leg ~when_:(not (String.equal backend_name "metal")) ~on:backend_name ()
+
+let cc_leg = Verdict.leg ~when_:(String.equal backend_name "cc") ~on:backend_name ()
+
+let gpu_f64_leg =
+  Verdict.leg
+    ~when_:(String.equal backend_name "cuda" || String.equal backend_name "hip")
+    ~on:backend_name ()
+
+let dim = 4
+let next_first_id = ref 29460
+
+let fresh_node ?(dims = [| dim |]) ~prec label =
+  next_first_id := !next_first_id + 1;
+  node_factory ~prec ~first_id:!next_first_id ~dims () label
+
+let inputs (o : LL.optimized) =
+  let (ins, _), _ = LL.input_and_output_nodes o in
+  ins
+
+let template_count (ctx : LL.optimize_ctx) self ~f =
+  Option.map (Hashtbl.find ctx.LL.computations self) ~f:(fun comps ->
+      List.sum (module Int) comps ~f:(fun (_, body) -> count_scalar ~f body))
+
+let is_sin = function LL.Unop (Ops.Sin, _) -> true | _ -> false
+let is_cmplt = function LL.Binop (Ops.Cmplt, _, _) -> true | _ -> false
+let is_mul = function LL.Binop (Ops.Mul, _, _) -> true | _ -> false
+let is_projection = function LL.Binop ((Ops.Arg1 | Ops.Arg2), _, _) -> true | _ -> false
+let has_rng_conversion (llc : LL.t) = count_scalar ~f:LL.mentions_rng_conversion llc > 0
+let rng_draw = LL.Unop (Ops.Uint4x32_to_prec_uniform1, (LL.Constant_bits (-1L), Ops.uint4x32))
+
+let widen_half = function
+  | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ -> Ops.single
+  | p -> p
+
+let find_set_rhs ~target (llc : LL.t) : LL.scalar_t option =
+  let found = ref None in
+  walk llc ~on_stmt:(function
+    | LL.Set { tn; llsc; _ } when Option.is_none !found && Tn.equal tn target -> found := Some llsc
+    | _ -> ());
+  !found
+
+let check_half_pin label ~target (o : LL.optimized) =
+  p (label ^ ": optimized IR retains mentions_rng_conversion") (has_rng_conversion o.LL.llc);
+  let rhs_pinned =
+    match find_set_rhs ~target o.LL.llc with
+    | Some rhs ->
+        LL.mentions_rng_conversion rhs
+        && Ops.equal_prec
+             (LL.rendered_store_prec ~comp_prec:widen_half ~store_prec:Ops.half rhs)
+             Ops.half
+    | None -> false
+  in
+  p (label ^ ": store RHS keeps rendered_store_prec = half") rhs_pinned
+
+let count_if_stmts (llc : LL.t) = count_stmt ~f:(function LL.If _ -> true | _ -> false) llc
+
+let raw_carrier ~out ins =
+  let s = sym () in
+  let at = [| iter s |] in
+  let sum = List.fold ins ~init:(c 0.) ~f:(fun acc tn -> add_own acc (get tn at)) in
+  loop_n s dim (set out at sum)
+
+let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected
+    ?(check_opt = fun ~target:_ _ -> ()) ?(c_int_worked = false) ?(cc_only_worked = false)
+    ?expected_gpu_f64 () =
+  let x = fresh_node ~prec (name ^ "_x")
+  and y = fresh_node ~prec (name ^ "_y")
+  and z = fresh_node ~prec (name ^ "_z")
+  and out_opt = fresh_node ~prec (name ^ "_out_opt")
+  and out_raw = fresh_node ~prec (name ^ "_out_raw") in
+  List.iter [ x; y; z; out_opt; out_raw ] ~f:materialize;
+  let build out =
+    let s = sym () in
+    let at = [| iter s |] in
+    loop_n s dim (set out at (make_rhs s (get x at) (get y at) (get z at)))
+  in
+  let code_opt = build out_opt in
+  let code_raw = build out_raw in
+  let o_opt = optimize ~name:(name ^ "_opt") code_opt in
+  check_opt ~target:out_opt o_opt;
+  let o_raw =
+    optimize_scoped ~name:(name ^ "_raw") ~raw:(raw_carrier ~out:out_raw [ x; y; z ]) code_raw
+  in
+  let sx, sy, sz = seed_vals in
+  let is_f64 = Ops.equal_prec prec Ops.double in
+  if is_f64 then (
+    let got_opt, got_raw =
+      if supports_f64 then
+        ( execute ~name:(name ^ "_opt") o_opt
+            ~seed:[ (x, sx); (y, sy); (z, sz); (out_opt, blank dim) ]
+            ~read:[ out_opt ]
+          |> List.hd_exn,
+          execute ~name:(name ^ "_raw") o_raw
+            ~seed:[ (x, sx); (y, sy); (z, sz); (out_raw, blank dim) ]
+            ~read:[ out_raw ]
+          |> List.hd_exn )
+      else ([||], [||])
+    in
+    in_leg ~leg:f64_leg (label ^ ": optimized matches unelided") (fun claim ->
+        p_all2 claim got_opt got_raw ~f:Float.equal);
+    match expected_gpu_f64 with
+    | Some exp_gpu ->
+        in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
+            p_all2 claim got_opt expected ~f:Float.equal);
+        in_leg ~leg:gpu_f64_leg (label ^ ": GPU matches worked values") (fun claim ->
+            p_all2 claim got_opt exp_gpu ~f:Float.equal)
+    | None ->
+        in_leg ~leg:f64_leg (label ^ ": optimized matches worked values") (fun claim ->
+            p_all2 claim got_opt expected ~f:Float.equal))
+  else
+    let prefill =
+      if Ops.equal_prec prec Ops.uint32 || Ops.equal_prec prec Ops.uint64 then
+        Array.create ~len:dim 777.
+      else blank dim
+    in
+    let got_opt =
+      execute ~name:(name ^ "_opt") o_opt
+        ~seed:[ (x, sx); (y, sy); (z, sz); (out_opt, prefill) ]
+        ~read:[ out_opt ]
+      |> List.hd_exn
+    in
+    let got_raw =
+      execute ~name:(name ^ "_raw") o_raw
+        ~seed:[ (x, sx); (y, sy); (z, sz); (out_raw, prefill) ]
+        ~read:[ out_raw ]
+      |> List.hd_exn
+    in
+    p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
+    if c_int_worked then
+      in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
+          p_all2 claim got_opt expected ~f:Float.equal)
+    else if cc_only_worked then
+      in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
+          p_all2 claim got_opt expected ~f:Float.equal)
+    else p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
+
+let case_fp_algebra_int32_float_valued () =
+  let sx = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 3)) in
+  let sy = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 2)) in
+  let sz = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
+  let wrap x term = mul_own (binop_own Ops.Div (add_own x term) (c 2.)) (c 2.) in
+  check_differential ~label:"int32 sin(z) * 0 preserves float_valued" ~name:"flt_i32_sin_mul0"
+    ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~check_opt:(fun ~target:_ o ->
+      p "int32 sin(z) * 0 preserves float_valued: sin survives" (count_scalar ~f:is_sin o.LL.llc > 0))
+    ~make_rhs:(fun _ x _ z ->
+      let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
+      wrap x (mul_own sin_z (c 0.)))
+    ();
+  check_differential ~label:"int32 0 * sin(z) preserves float_valued" ~name:"flt_i32_0_mul_sin"
+    ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~check_opt:(fun ~target:_ o ->
+      p "int32 0 * sin(z) preserves float_valued: sin survives" (count_scalar ~f:is_sin o.LL.llc > 0))
+    ~make_rhs:(fun _ x _ z ->
+      let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
+      wrap x (mul_own (c 0.) sin_z))
+    ();
+  check_differential ~label:"int32 0 / (sin(z) + 2) preserves float_valued"
+    ~name:"flt_i32_0_div_sin" ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~check_opt:(fun ~target:_ o ->
+      p "int32 0 / (sin(z) + 2) preserves float_valued: sin survives"
+        (count_scalar ~f:is_sin o.LL.llc > 0))
+    ~make_rhs:(fun _ x _ z ->
+      let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
+      wrap x (binop_own Ops.Div (c 0.) (add_own sin_z (c 2.))))
+    ();
+  (* Positive control: non-float-valued [y * 0] still folds to [0] at [int32]. *)
+  let expected_even = Array.map sx ~f:(fun v -> v -. 1.) in
+  check_differential ~label:"int32 y * 0 positive control folds" ~name:"flt_i32_y_mul0_ctrl"
+    ~prec:Ops.int32 ~seed_vals:(sx, sy, sz) ~expected:expected_even
+    ~check_opt:(fun ~target:_ o ->
+      p "int32 y * 0 positive control folds: y eliminated from inputs" (Set.length (inputs o) = 1))
+    ~make_rhs:(fun _ x y _ -> wrap x (mul_own y (c 0.)))
+    ();
+  (* Local review finding 1: [float_valued] arithmetic in an [int32] slot evaluates in floating
+     point ([C_syntax.integer_op]), so unlicensed reassociation must not fire. For [x = 2^(30-i)],
+     [Recip(x) < 2^-23] is below half-ULP of [2^30] even in double, so [((Recip(x) + 2^30) - 2^30) *
+     2^30] is [0] unassociated, whereas reassociation cancels [2^30] and yields [2^i]. *)
+  let big = 1073741824. in
+  let sx_reassoc = Array.init dim ~f:(fun i -> Float.ldexp 1. (30 - i)) in
+  let exp_reassoc = Array.init dim ~f:(fun i -> Float.of_int (10 + i)) in
+  check_differential ~label:"int32 float_valued ((Recip(x) + 2^30) - 2^30) * 2^30 avoids reassoc"
+    ~name:"flt_i32_fv_no_reassoc" ~prec:Ops.int32 ~seed_vals:(sx_reassoc, sy, sz)
+    ~expected:exp_reassoc
+    ~make_rhs:(fun s x _ _ ->
+      let recip_x = LL.apply_op (Ops.Unop Ops.Recip) [| x |] in
+      let shifted = binop_own Ops.Sub (add_own recip_x (c big)) (c big) in
+      add_own (add_own (c 10.) (embed s)) (mul_own shifted (c big)))
+    ()
+
+let case_fp_algebra_half_rng_and_eval () =
+  let sx = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
+  let sy = Array.init dim ~f:(fun i -> Float.of_int (i + 1) *. 0x1p-13) in
+  let sz = Array.init dim ~f:(fun i -> Float.of_int (i + 5)) in
+  let two_y = Array.map sy ~f:(fun v -> 2. *. v) in
+  let cancel x y term = add_own (binop_own Ops.Sub (add_own x (add_own y term)) x) y in
+  Test_utils.with_policy
+    (fun pol ->
+      { pol with Ir.Numerics.narrow_compute_f32 = true; fp16_arithmetic = Ir.Numerics.Fp16_auto })
+    (fun () ->
+      check_differential ~label:"half draw * 0 keeps RNG pin" ~name:"flt_h_draw_mul0" ~prec:Ops.half
+        ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half draw * 0 keeps RNG pin")
+        ~make_rhs:(fun _ x y _ -> cancel x y (mul_own rng_draw (c 0.)))
+        ();
+      check_differential ~label:"half 0 * draw keeps RNG pin" ~name:"flt_h_0_mul_draw"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half 0 * draw keeps RNG pin")
+        ~make_rhs:(fun _ x y _ -> cancel x y (mul_own (c 0.) rng_draw))
+        ();
+      check_differential ~label:"half 0 / (draw + 2) keeps RNG pin" ~name:"flt_h_0_div_draw"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half 0 / (draw + 2) keeps RNG pin")
+        ~make_rhs:(fun _ x y _ -> cancel x y (binop_own Ops.Div (c 0.) (add_own rng_draw (c 2.))))
+        ();
+      (* Widening control without RNG: cc computes at single and returns [2y]. *)
+      check_differential ~label:"half widening control without draw returns 2y on cc"
+        ~name:"flt_h_widen_ctrl" ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:two_y
+        ~cc_only_worked:true
+        ~make_rhs:(fun _ x y _ -> add_own (binop_own Ops.Sub (add_own x y) x) y)
+        ();
+      (* Isolates the [mentions_rng_conversion] guard inside [fp_algebra_step] independently of
+         [eval] vs [prec] and without [Where]'s condition rescue: running [Ir.Fp_algebra.rewrite
+         LL.Fp_licence.all] (as [fp_finite_math=true] does) calls [fp_algebra_step] with
+         [finite_math=true] on the [half]-annotated [draw * 0], so only [not
+         (mentions_rng_conversion v)] prevents [draw * 0] from folding to [0.] and unpinning the
+         [half] store. *)
+      let x = fresh_node ~prec:Ops.half "flt_fpa_x"
+      and y = fresh_node ~prec:Ops.half "flt_fpa_y"
+      and out_opt = fresh_node ~prec:Ops.half "flt_fpa_opt"
+      and out_raw = fresh_node ~prec:Ops.half "flt_fpa_raw" in
+      List.iter [ x; y; out_opt; out_raw ] ~f:materialize;
+      let s1 = sym () and s2 = sym () in
+      let build_fpa s out =
+        let at = [| iter s |] in
+        let gx = get x at and gy = get y at in
+        let draw0 = LL.Binop (Ops.Mul, (rng_draw, Ops.uint4x32), (c 0., Ops.half)) in
+        let y_plus_draw0 = LL.Binop (Ops.Add, (gy, Ops.half), (draw0, Ops.half)) in
+        loop_n s dim (set out at (add_own (binop_own Ops.Sub (add_own gx y_plus_draw0) gx) gy))
+      in
+      let finite_math_only = { LL.Fp_licence.exact with finite_math = true } in
+      let code_opt = Ir.Fp_algebra.rewrite finite_math_only (build_fpa s1 out_opt) in
+      let o_opt = optimize ~name:"flt_h_fpa_draw0_opt" code_opt in
+      check_half_pin "half Fp_algebra finite_math draw * 0 keeps RNG pin" ~target:out_opt o_opt;
+      let o_raw =
+        optimize_scoped ~name:"flt_h_fpa_draw0_raw"
+          ~raw:(raw_carrier ~out:out_raw [ x; y ])
+          (build_fpa s2 out_raw)
+      in
+      let got_opt =
+        execute ~name:"flt_h_fpa_draw0_opt" o_opt
+          ~seed:[ (x, sx); (y, sy); (out_opt, blank dim) ]
+          ~read:[ out_opt ]
+        |> List.hd_exn
+      in
+      let got_raw =
+        execute ~name:"flt_h_fpa_draw0_raw" o_raw
+          ~seed:[ (x, sx); (y, sy); (out_raw, blank dim) ]
+          ~read:[ out_raw ]
+        |> List.hd_exn
+      in
+      p_all2 "half Fp_algebra finite_math draw * 0 keeps RNG pin: optimized matches unelided"
+        got_opt got_raw ~f:Float.equal;
+      p_all2 "half Fp_algebra finite_math draw * 0 keeps RNG pin: optimized matches worked values"
+        got_opt sy ~f:Float.equal);
+  (* Direct [LL.fp_algebra_step] unit controls separating [eval]-vs-[prec] from RNG pinning. *)
+  let s = sym () in
+  let at = [| iter s |] in
+  let h_x = fresh_node ~prec:Ops.half "flt_unit_hx" in
+  let i32_x = fresh_node ~prec:Ops.int32 "flt_unit_i32x" in
+  let draw_free_int_ann = LL.Binop (Ops.Mul, (get h_x at, Ops.int32), (c 0., Ops.int32)) in
+  p "fp_algebra_step: exact licence at eval=half refuses integer-annotated draw-free * 0"
+    (Option.is_none
+       (LL.fp_algebra_step ~eval:Ops.half LL.Fp_licence.exact (draw_free_int_ann, Ops.int32)));
+  let draw_free_half = LL.Binop (Ops.Mul, (get h_x at, Ops.half), (c 0., Ops.half)) in
+  p "fp_algebra_step: finite_math licence at eval=half folds draw-free * 0 and keeps prec"
+    (match LL.fp_algebra_step ~eval:Ops.half LL.Fp_licence.all (draw_free_half, Ops.half) with
+    | Some (LL.Constant 0., p_out) -> Ops.equal_prec p_out Ops.half
+    | _ -> false);
+  let draw_mul0 = LL.Binop (Ops.Mul, (rng_draw, Ops.uint4x32), (c 0., Ops.half)) in
+  p "fp_algebra_step: finite_math licence at eval=half refuses draw * 0"
+    (Option.is_none (LL.fp_algebra_step ~eval:Ops.half LL.Fp_licence.all (draw_mul0, Ops.half)));
+  let zero_div_draw = LL.Binop (Ops.Div, (c 0., Ops.half), (rng_draw, Ops.uint4x32)) in
+  p "fp_algebra_step: finite_math licence at eval=half refuses 0 / draw"
+    (Option.is_none (LL.fp_algebra_step ~eval:Ops.half LL.Fp_licence.all (zero_div_draw, Ops.half)));
+  let int_mul0 = LL.Binop (Ops.Mul, (get i32_x at, Ops.int32), (c 0., Ops.int32)) in
+  p "fp_algebra_step: exact licence at eval=int32 folds draw-free non-float * 0"
+    (match LL.fp_algebra_step ~eval:Ops.int32 LL.Fp_licence.exact (int_mul0, Ops.int32) with
+    | Some (LL.Constant 0., p_out) -> Ops.equal_prec p_out Ops.int32
+    | _ -> false);
+  let int_sin_mul0 =
+    LL.Binop
+      (Ops.Mul, (LL.apply_op (Ops.Unop Ops.Sin) [| get i32_x at |], Ops.int32), (c 0., Ops.int32))
+  in
+  p "fp_algebra_step: finite_math licence at eval=int32 refuses sin(x) * 0"
+    (Option.is_none
+       (LL.fp_algebra_step ~eval:Ops.int32 LL.Fp_licence.all (int_sin_mul0, Ops.int32)))
+
+let case_binop_const_and_interval_c_type () =
+  let sx = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
+  let sy = Array.init dim ~f:(fun i -> 10. +. Float.of_int i) in
+  let sz = Array.init dim ~f:(fun i -> 20. +. Float.of_int i) in
+  (* Constant comparison under float Div: [1 / 2 = 0], not [1.0f / 2 = 0.5]. *)
+  check_differential ~label:"single (1 < 2) / ((x < z) + (y < z))" ~name:"flt_f32_const_cmp_div"
+    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~make_rhs:(fun _ x y z ->
+      let num = binop_own Ops.Cmplt (c 1.) (c 2.) in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  (* Interval-proven comparison under float Div: [(i < dim) / ((x < z) + (y < z))]. *)
+  check_differential ~label:"single (i < dim) / ((x < z) + (y < z))" ~name:"flt_f32_ival_cmp_div"
+    ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~make_rhs:(fun s x y z ->
+      let num = binop_own Ops.Cmplt (embed s) (c (Float.of_int dim)) in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  (* Pure index conjunction under float Div: [((0 <= i) && (i < dim)) / denom]. Using [Fixed_idx]
+     operands gives every comparison and operand [iprec ()] annotation, matching
+     [is_pure_index_conjunction] while staying descriptive under [validate_operand_precisions]. *)
+  check_differential ~label:"single ((0 <= i) && (i < dim)) / ((x < z) + (y < z))"
+    ~name:"flt_f32_and_conj_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~c_int_worked:true
+    ~make_rhs:(fun s x y z ->
+      let lo = binop_own Ops.Cmple (embed_idx (fixed 0)) (embed s) in
+      let hi = binop_own Ops.Cmplt (embed s) (embed_idx (fixed dim)) in
+      let num = binop_own Ops.And lo hi in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  (* Double Tanh_approx + constant comparison: [tanhf(x) + (1 < 2)] stays float on cc ([1.0]). *)
+  let sx_tiny = Array.init dim ~f:(fun i -> Float.ldexp 1. (-30 + i)) in
+  let sy_gt = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
+  let sz_two = Array.init dim ~f:(fun i -> 2. +. Float.of_int i) in
+  let exp_f64_cc = Array.init dim ~f:(fun i -> 1. +. Float.of_int (2 * i)) in
+  let exp_f64_gpu = Array.mapi sx_tiny ~f:(fun i x -> 1. +. Float.of_int (2 * i) +. x) in
+  check_differential ~label:"double Tanh_approx x + (1 < 2)" ~name:"flt_f64_tanh_const_cmp"
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64_cc
+    ~expected_gpu_f64:exp_f64_gpu
+    ~make_rhs:(fun s x _ _ ->
+      let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
+      let cmp = binop_own Ops.Cmplt (c 1.) (c 2.) in
+      add_own (mul_own (embed s) (c 2.)) (add_own tanh_x cmp))
+    ();
+  (* Double Tanh_approx + interval comparison: [tanhf(x) + (i < dim)] stays float on cc ([1.0]). *)
+  check_differential ~label:"double Tanh_approx x + (i < dim)" ~name:"flt_f64_tanh_ival_cmp"
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64_cc
+    ~expected_gpu_f64:exp_f64_gpu
+    ~make_rhs:(fun s x _ _ ->
+      let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
+      let cmp = binop_own Ops.Cmplt (embed s) (c (Float.of_int dim)) in
+      add_own (mul_own (embed s) (c 2.)) (add_own tanh_x cmp))
+    ();
+  (* Uint32 Neg over constant comparison: [-(1 < 2) / denom = -1 / 2 = 0], not [2147483647]. *)
+  check_differential ~label:"uint32 -(1 < 2) / ((x < z) + (y < z))" ~name:"flt_u32_neg_const_cmp"
+    ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:sx ~c_int_worked:true
+    ~make_rhs:(fun _ x y z ->
+      let neg_cmp = LL.apply_op (Ops.Unop Ops.Neg) [| binop_own Ops.Cmplt (c 1.) (c 2.) |] in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div neg_cmp denom))
+    ();
+  (* Local review finding 2: unit/signed-zero/integer-zero identity stripping must not drop C
+     promotion under [preserve_c_type]. *)
+  let exp_f32_half = Array.map sx ~f:(fun x -> x +. 0.5) in
+  check_differential ~label:"single ((1 < 2) * 1.0f) / ((x < z) + (y < z))"
+    ~name:"flt_f32_const_cmp_mul1_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz)
+    ~expected:exp_f32_half
+    ~make_rhs:(fun _ x y z ->
+      let num = mul_own (binop_own Ops.Cmplt (c 1.) (c 2.)) (c 1.) in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  check_differential ~label:"single ((x < y) * 1.0f) / ((x < z) + (y < z))"
+    ~name:"flt_f32_rt_cmp_mul1_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:exp_f32_half
+    ~make_rhs:(fun _ x y z ->
+      let num = mul_own (binop_own Ops.Cmplt x y) (c 1.) in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  check_differential ~label:"single ((1 < 2) - 0.0f) / ((x < z) + (y < z))"
+    ~name:"flt_f32_const_cmp_sub0_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz)
+    ~expected:exp_f32_half
+    ~make_rhs:(fun _ x y z ->
+      let num = binop_own Ops.Sub (binop_own Ops.Cmplt (c 1.) (c 2.)) (c 0.) in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  check_differential ~label:"double (Tanh_approx x * 1.0) + (x < y)" ~name:"flt_f64_tanh_mul1_cmp"
+    ~prec:Ops.double ~seed_vals:(sx_tiny, sy_gt, sz_two) ~expected:exp_f64_gpu
+    ~make_rhs:(fun s x y _ ->
+      let tanh_x = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| x |] in
+      let promoted = mul_own tanh_x (c 1.) in
+      add_own (mul_own (embed s) (c 2.)) (add_own promoted (binop_own Ops.Cmplt x y)))
+    ();
+  let exp_u32_wrap = Array.map sx ~f:(fun x -> x +. 2147483647.) in
+  check_differential ~label:"uint32 -((x < y) + 0) / ((x < z) + (y < z))"
+    ~name:"flt_u32_neg_cmp_add0" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:exp_u32_wrap
+    ~make_rhs:(fun _ x y z ->
+      let promoted = add_own (binop_own Ops.Cmplt x y) (c 0.) in
+      let neg_p = LL.apply_op (Ops.Unop Ops.Neg) [| promoted |] in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div neg_p denom))
+    ();
+  (* Positive controls: truth-only contexts and typed-sibling products still fold. *)
+  let s = sym () in
+  let at = [| iter s |] in
+  let f_x = fresh_node ~prec:Ops.single "flt_pos_fx" in
+  let f_out = fresh_node ~prec:Ops.single "flt_pos_fout" in
+  let i_out = fresh_node ~prec:Ops.int32 "flt_pos_iout" in
+  let simp_idemp llc =
+    let s1 = LL.simplify_llc [] llc in
+    let s2 = LL.simplify_llc [] s1 in
+    (s1, LL.equal s1 s2)
+  in
+  let if_const, if_const_ok =
+    simp_idemp
+      (loop_n s dim
+         (if_at Ops.single (binop_own Ops.Cmplt (c 1.) (c 2.)) (set f_out at (get f_x at))))
+  in
+  p "positive control: If (1 < 2) erases guard" (count_if_stmts if_const = 0 && if_const_ok);
+  let if_ival, if_ival_ok =
+    simp_idemp
+      (loop_n s dim
+         (if_at Ops.int32 (binop_own Ops.Cmplt (embed s) (ic dim)) (set f_out at (get f_x at))))
+  in
+  p "positive control: If (i < dim) erases guard" (count_if_stmts if_ival = 0 && if_ival_ok);
+  let store_f32, store_f32_ok =
+    simp_idemp (loop_n s dim (set f_out at (binop_own Ops.Cmplt (c 1.) (c 2.))))
+  in
+  p "positive control: direct single store (1 < 2) folds to Constant"
+    (count_scalar ~f:is_cmplt store_f32 = 0 && store_f32_ok);
+  let store_i32, store_i32_ok =
+    simp_idemp (loop_n s dim (set i_out at (binop_own Ops.Cmplt (c 1.) (c 2.))))
+  in
+  p "positive control: direct int32 store (1 < 2) folds to Constant"
+    (count_scalar ~f:is_cmplt store_i32 = 0 && store_i32_ok);
+  let masked_prod, masked_prod_ok =
+    simp_idemp
+      (loop_n s dim (set f_out at (mul_own (binop_own Ops.Cmplt (embed s) (ic dim)) (get f_x at))))
+  in
+  p "positive control: masked product (i < dim) * x folds to x"
+    (count_scalar ~f:is_cmplt masked_prod = 0
+    && count_scalar ~f:is_mul masked_prod = 0
+    && masked_prod_ok)
+
+let case_try_interval_fold_rng_and_bounds () =
+  let sx = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
+  let sy = Array.init dim ~f:(fun i -> Float.of_int (i + 1) *. 0x1p-13) in
+  let sz = Array.init dim ~f:(fun i -> Float.of_int (i + 5)) in
+  let cancel x y term = add_own (binop_own Ops.Sub (add_own x (add_own y term)) x) y in
+  Test_utils.with_policy
+    (fun pol ->
+      { pol with Ir.Numerics.narrow_compute_f32 = true; fp16_arithmetic = Ir.Numerics.Fp16_auto })
+    (fun () ->
+      check_differential ~label:"half And (0, draw) keeps RNG pin" ~name:"flt_h_and0_draw"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half And (0, draw) keeps RNG pin")
+        ~make_rhs:(fun _ x y _ -> cancel x y (binop_own Ops.And (ic 0) rng_draw))
+        ();
+      check_differential ~label:"half Or (1, draw) - 1 keeps RNG pin" ~name:"flt_h_or1_draw"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half Or (1, draw) - 1 keeps RNG pin")
+        ~make_rhs:(fun _ x y _ ->
+          cancel x y (binop_own Ops.Sub (binop_own Ops.Or (ic 1) rng_draw) (c 1.)))
+        ());
+  (* Truth-only isolation: direct store [h_out[i] = Or (1, draw)] has [preserve_c_type = false], so
+     only [try_interval_fold]'s [mentions_rng_conversion] guard stops it from folding to [1.]. *)
+  let s = sym () in
+  let at = [| iter s |] in
+  let h_out = fresh_node ~prec:Ops.half "flt_ival_truth_hout" in
+  let truth_only_or = loop_n s dim (set h_out at (binop_own Ops.Or (ic 1) rng_draw)) in
+  let s1 = LL.simplify_llc [] truth_only_or in
+  let s2 = LL.simplify_llc [] s1 in
+  p "try_interval_fold truth-only Or (1, draw): retains mentions_rng_conversion"
+    (has_rng_conversion s1);
+  p "try_interval_fold truth-only Or (1, draw): simplify_llc is idempotent" (LL.equal s1 s2);
+  let truth_only_and = loop_n s dim (set h_out at (binop_own Ops.And (ic 0) rng_draw)) in
+  let a1 = LL.simplify_llc [] truth_only_and in
+  let a2 = LL.simplify_llc [] a1 in
+  p "try_interval_fold truth-only And (0, draw): retains mentions_rng_conversion"
+    (has_rng_conversion a1);
+  p "try_interval_fold truth-only And (0, draw): simplify_llc is idempotent" (LL.equal a1 a2);
+  (* Non-settlement of proposed bounds when [try_interval_fold] declines (both RNG and C-type
+     refusals), contrasted with settlement on a safe consuming fold. [b_rng] is read directly by
+     [Or] (with positive bounds [1, 3] deciding [Or] true without any inner comparison child) so
+     only [Or]'s own [try_interval_fold] could consume its bounds. *)
+  let b_rng = fresh_node ~prec:Ops.int32 "flt_bounds_rng" in
+  Tn.propose_bounds ~what:"fold_llc_types" b_rng (Ir.Interval.of_int_range 1 3);
+  let _ =
+    LL.simplify_llc [] (loop_n s dim (set h_out at (binop_own Ops.Or (get b_rng at) rng_draw)))
+  in
+  p "try_interval_fold declined by RNG guard: bounds remain Bounds_proposed"
+    (match b_rng.Tn.bounds with Tn.Bounds_proposed _ -> true | _ -> false);
+  let b_rng_ok = fresh_node ~prec:Ops.int32 "flt_bounds_rng_ok" in
+  let h_other = fresh_node ~prec:Ops.half "flt_bounds_hother" in
+  Tn.propose_bounds ~what:"fold_llc_types" b_rng_ok (Ir.Interval.of_int_range 1 3);
+  let _ =
+    LL.simplify_llc []
+      (loop_n s dim (set h_out at (binop_own Ops.Or (get b_rng_ok at) (get h_other at))))
+  in
+  p "try_interval_fold draw-free Or with [1, 3] bounds: settles bounds"
+    (match b_rng_ok.Tn.bounds with Tn.Bounds_settled _ -> true | _ -> false);
+  let b_ctype = fresh_node ~prec:Ops.int32 "flt_bounds_ctype" in
+  Tn.propose_bounds ~what:"fold_llc_types" b_ctype (Ir.Interval.of_int_range 0 3);
+  let f_x = fresh_node ~prec:Ops.single "flt_bounds_fx"
+  and f_y = fresh_node ~prec:Ops.single "flt_bounds_fy"
+  and f_z = fresh_node ~prec:Ops.single "flt_bounds_fz"
+  and f_out = fresh_node ~prec:Ops.single "flt_bounds_fout" in
+  let _ =
+    LL.simplify_llc []
+      (loop_n s dim
+         (set f_out at
+            (binop_own Ops.Div
+               (binop_own Ops.Cmplt (get b_ctype at) (ic 10))
+               (add_own
+                  (binop_own Ops.Cmplt (get f_x at) (get f_z at))
+                  (binop_own Ops.Cmplt (get f_y at) (get f_z at))))))
+  in
+  p "try_interval_fold declined by preserve_c_type guard: bounds remain Bounds_proposed"
+    (match b_ctype.Tn.bounds with Tn.Bounds_proposed _ -> true | _ -> false);
+  let b_ok = fresh_node ~prec:Ops.int32 "flt_bounds_settled" in
+  Tn.propose_bounds ~what:"fold_llc_types" b_ok (Ir.Interval.of_int_range 0 3);
+  let folded_b =
+    LL.simplify_llc [] (loop_n s dim (set f_out at (binop_own Ops.Cmplt (get b_ok at) (ic 10))))
+  in
+  p "try_interval_fold safe fold: folds comparison and settles bounds"
+    (count_scalar ~f:is_cmplt folded_b = 0
+    && match b_ok.Tn.bounds with Tn.Bounds_settled _ -> true | _ -> false)
+
+let case_arg1_arg2_projections () =
+  let sx = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
+  let sy = Array.init dim ~f:(fun i -> Float.of_int (i + 1) *. 0x1p-13) in
+  let sz = Array.init dim ~f:(fun i -> Float.of_int (i + 5)) in
+  let cancel x y sel = add_own (binop_own Ops.Sub (add_own x sel) x) y in
+  let arg1_draw kept = LL.Binop (Ops.Arg1, (kept, Ops.half), (rng_draw, Ops.uint4x32)) in
+  let arg2_draw kept = LL.Binop (Ops.Arg2, (rng_draw, Ops.uint4x32), (kept, Ops.half)) in
+  Test_utils.with_policy
+    (fun pol ->
+      { pol with Ir.Numerics.narrow_compute_f32 = true; fp16_arithmetic = Ir.Numerics.Fp16_auto })
+    (fun () ->
+      (* 1. Direct routine ([virtual_walk_scalar] + [fold_llc]). *)
+      check_differential ~label:"half Arg1 (y, draw) keeps RNG pin" ~name:"flt_h_arg1_draw"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half Arg1 (y, draw) keeps RNG pin")
+        ~make_rhs:(fun _ x y _ -> cancel x y (arg1_draw y))
+        ();
+      check_differential ~label:"half Arg2 (draw, y) keeps RNG pin" ~name:"flt_h_arg2_draw"
+        ~prec:Ops.half ~seed_vals:(sx, sy, sz) ~expected:sy
+        ~check_opt:(check_half_pin "half Arg2 (draw, y) keeps RNG pin")
+        ~make_rhs:(fun _ x y _ -> cancel x y (arg2_draw y))
+        ();
+      (* 2. Two-routine deferred/replayed lineage (exercises [close_replay_scalar]
+         independently). *)
+      let check_deferred ~tag ~label ~make_proj =
+        let build pfx =
+          let x = fresh_node ~prec:Ops.half (pfx ^ "_x")
+          and y = fresh_node ~prec:Ops.half (pfx ^ "_y")
+          and v = fresh_node ~prec:Ops.half (pfx ^ "_v")
+          and out = fresh_node ~prec:Ops.half (pfx ^ "_out") in
+          List.iter [ x; y; out ] ~f:materialize;
+          let s1 = sym () and s2 = sym () in
+          let llc_a =
+            loop_n s1 dim
+              (set v
+                 [| iter s1 |]
+                 (cancel
+                    (get x [| iter s1 |])
+                    (get y [| iter s1 |])
+                    (make_proj (get y [| iter s1 |]))))
+          in
+          let llc_b = loop_n s2 dim (set out [| iter s2 |] (get v [| iter s2 |])) in
+          (x, y, v, out, llc_a, llc_b)
+        in
+        let x, y, v, out, llc_a, llc_b = build tag in
+        let ctx = LL.empty_optimize_ctx () in
+        let o_a = optimize_in ctx ~name:(tag ^ "_a") llc_a in
+        p (label ^ ": routine A defers v") (known_virtual o_a v);
+        p
+          (label ^ ": stored template retains mentions_rng_conversion")
+          (Option.value (template_count ctx v ~f:LL.mentions_rng_conversion) ~default:0 > 0);
+        let o_b = optimize_in ctx ~name:(tag ^ "_b") llc_b in
+        check_half_pin label ~target:out o_b;
+        let got =
+          execute ~name:(tag ^ "_b") o_b ~seed:[ (x, sx); (y, sy); (out, blank dim) ] ~read:[ out ]
+          |> List.hd_exn
+        in
+        let xm, ym, vm, outm, llc_am, llc_bm = build (tag ^ "m") in
+        materialize vm;
+        let ctx_m = LL.empty_optimize_ctx () in
+        let o_am = optimize_in ctx_m ~name:(tag ^ "m_a") llc_am in
+        let o_bm = optimize_in ctx_m ~name:(tag ^ "m_b") llc_bm in
+        let after_am = run ~name:(tag ^ "m_a") o_am ~seed:[ (xm, sx); (ym, sy) ] in
+        let got_m =
+          execute ~ctx:after_am ~name:(tag ^ "m_b") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
+          |> List.hd_exn
+        in
+        p_all2 (label ^ ": deferred agrees with materialized") got got_m ~f:Float.equal;
+        p_all2 (label ^ ": deferred matches worked values") got sy ~f:Float.equal
+      in
+      check_deferred ~tag:"flt_h_def_arg1" ~label:"half deferred Arg1 (y, draw)"
+        ~make_proj:arg1_draw;
+      check_deferred ~tag:"flt_h_def_arg2" ~label:"half deferred Arg2 (draw, y)"
+        ~make_proj:arg2_draw;
+      (* 3. Discarded draw reading a buffer: closed witness drops the dead buffer read so
+         [dead_seed] is absent from inputs and unseeded at execution while the pin survives. *)
+      let x = fresh_node ~prec:Ops.half "flt_dead_x"
+      and y = fresh_node ~prec:Ops.half "flt_dead_y"
+      and dead_seed = fresh_node ~prec:Ops.uint4x32 "flt_dead_seed"
+      and out = fresh_node ~prec:Ops.half "flt_dead_out" in
+      List.iter [ x; y; out ] ~f:materialize;
+      let s = sym () in
+      let at = [| iter s |] in
+      let dead_draw = LL.Unop (Ops.Uint4x32_to_prec_uniform1, (get dead_seed at, Ops.uint4x32)) in
+      let llc_dead =
+        loop_n s dim
+          (set out at
+             (cancel (get x at) (get y at)
+                (LL.Binop (Ops.Arg1, (get y at, Ops.half), (dead_draw, Ops.uint4x32)))))
+      in
+      let o_dead = optimize ~name:"flt_h_arg1_dead_seed" llc_dead in
+      p "half Arg1 with dead buffer draw: dead_seed absent from inputs"
+        (not (Set.mem (inputs o_dead) dead_seed));
+      check_half_pin "half Arg1 with dead buffer draw" ~target:out o_dead;
+      let got_dead =
+        execute ~name:"flt_h_arg1_dead_seed" o_dead
+          ~seed:[ (x, sx); (y, sy); (out, blank dim) ]
+          ~read:[ out ]
+        |> List.hd_exn
+      in
+      p_all2 "half Arg1 with dead buffer draw: executes without dead_seed and matches worked values"
+        got_dead sy ~f:Float.equal);
+  (* 4. Direct [simplify_llc] controls isolating [fold_llc]'s [Arg1]/[Arg2] arms and positive
+     controls for ordinary and already-pinned projections. *)
+  let s = sym () in
+  let at = [| iter s |] in
+  let h_y = fresh_node ~prec:Ops.half "flt_simp_hy"
+  and h_z = fresh_node ~prec:Ops.half "flt_simp_hz"
+  and h_out = fresh_node ~prec:Ops.half "flt_simp_hout" in
+  let check_simp label llc pred =
+    let s1 = LL.simplify_llc [] llc in
+    let s2 = LL.simplify_llc [] s1 in
+    p (label ^ ": expected shape") (pred s1);
+    p (label ^ ": simplify_llc is idempotent") (LL.equal s1 s2)
+  in
+  check_simp "simplify_llc Arg1 (y, draw)"
+    (loop_n s dim (set h_out at (arg1_draw (get h_y at))))
+    (fun llc -> has_rng_conversion llc && count_scalar ~f:is_projection llc = 1);
+  check_simp "simplify_llc Arg2 (draw, y)"
+    (loop_n s dim (set h_out at (arg2_draw (get h_y at))))
+    (fun llc -> has_rng_conversion llc && count_scalar ~f:is_projection llc = 1);
+  check_simp "simplify_llc ordinary Arg1 (y, z) strips"
+    (loop_n s dim
+       (set h_out at (LL.Binop (Ops.Arg1, (get h_y at, Ops.half), (get h_z at, Ops.half)))))
+    (fun llc -> count_scalar ~f:is_projection llc = 0);
+  check_simp "simplify_llc already-pinned Arg1 (draw, draw) strips"
+    (loop_n s dim
+       (set h_out at (LL.Binop (Ops.Arg1, (rng_draw, Ops.uint4x32), (rng_draw, Ops.uint4x32)))))
+    (fun llc -> has_rng_conversion llc && count_scalar ~f:is_projection llc = 0)
+
+let () =
+  case_fp_algebra_int32_float_valued ();
+  case_fp_algebra_half_rng_and_eval ();
+  case_binop_const_and_interval_c_type ();
+  case_try_interval_fold_rng_and_bounds ();
+  case_arg1_arg2_projections ()

@@ -2511,18 +2511,51 @@ and interval_of_uncached ~ienv ~(prec : Ops.prec) (llsc : scalar_t) : interval_r
     settlement is transitive and fires at every consumption point). *)
 let settle_srcs { srcs; _ } = Set.iter srcs ~f:Tn.settle_bounds
 
+(* Closed, read-free, index-free, constant-free RNG conversion witness kept in the discarded slot of
+   an [Arg1]/[Arg2] projection when the original discarded operand carried the sole
+   {!mentions_rng_conversion} pin (gh-ocannl-2946). [C_syntax] never renders a projection's
+   discarded operand, while {!rendered_store_prec} checks {!mentions_rng_conversion} before peeling
+   projections; normalizing to this closed witness avoids retaining dead tensor reads or invalid
+   lane moduli that structural walks visit. *)
+let rng_pin_witness : scalar_arg =
+  (Unop (Ops.Uint4x32_to_prec_uniform1, (Constant_bits 0L, Ops.uint4x32)), Ops.uint4x32)
+
+(* Whether replacing [orig] with a constant [folded] at evaluation precision [eval] preserves
+   store-width RNG pinning, integer-slot [float_valued] promotion, and (when [preserve_c_type] is
+   true) C arithmetic promotion width ({!c_int_typed} and {!renders_no_wider_at_slot}). *)
+let preserves_constant_fold ~eval ~preserve_c_type ~orig ~folded =
+  ((not (mentions_rng_conversion orig)) || mentions_rng_conversion folded)
+  && ((not (Ops.is_integer eval)) || Bool.equal (float_valued orig) (float_valued folded))
+  && ((not preserve_c_type)
+     || Bool.equal
+          (c_int_typed ~strict:false ~prec:eval orig)
+          (c_int_typed ~strict:false ~prec:eval folded)
+        && Bool.equal
+             (c_int_typed ~strict:true ~prec:eval orig)
+             (c_int_typed ~strict:true ~prec:eval folded)
+        && Bool.equal
+             (renders_no_wider_at_slot ~prec:eval orig)
+             (renders_no_wider_at_slot ~prec:eval folded))
+
 (* Interval-driven comparison folding for [simplify_llc]: when the interval of a comparison /
    logical connective is decided, replace it by the constant and settle the consumed bounds. Only
    these [0,1]-valued operations are folded -- their decided intervals are exact points by
    construction. [prec] is the precision the expression is evaluated at, not its annotation: at a
-   homogeneous slot the operands render at the slot's precision (gh-ocannl-1957). *)
-let try_interval_fold ~ienv ~prec (llsc : scalar_t) : scalar_t option =
+   homogeneous slot the operands render at the slot's precision (gh-ocannl-1957). Declines before
+   [interval_of]/[settle_srcs] when folding would drop an RNG pin or an observable C-[int] truth
+   type (gh-ocannl-2946). *)
+let try_interval_fold ~ienv ~prec ?(preserve_c_type = false) (llsc : scalar_t) : scalar_t option =
   match llsc with
-  | Binop ((Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne | Ops.And | Ops.Or), _, _) ->
+  | Binop ((Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne | Ops.And | Ops.Or), _, _)
+    when (not (mentions_rng_conversion llsc))
+         && not (preserve_c_type && c_int_typed ~strict:false ~prec llsc) ->
       let r = interval_of ~ienv ~prec llsc in
-      if Interval.is_singleton r.ival then (
-        settle_srcs r;
-        Some (Constant r.ival.Interval.lo))
+      if Interval.is_singleton r.ival then
+        let folded = Constant r.ival.Interval.lo in
+        if preserves_constant_fold ~eval:prec ~preserve_c_type ~orig:llsc ~folded then (
+          settle_srcs r;
+          Some folded)
+        else None
       else None
   | _ -> None
 
@@ -6631,7 +6664,16 @@ and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay
   | Get_dynamic { tn; idcs; dyn_axis; dyn_value } ->
       scalar_of_read (walk_read (Read_get_dynamic { tn; idcs; dyn_axis; dyn_value }))
   | Round_read (r, t) -> Round_read (walk_read r, t)
-  | Binop (Arg1, (a, _), _) | Binop (Arg2, _, (a, _)) -> loop ~prec a
+  | Binop (Arg1, (a, p1), (discarded, _)) ->
+      let a = loop ~prec a in
+      if mentions_rng_conversion discarded && not (mentions_rng_conversion a) then
+        Binop (Arg1, (a, p1), rng_pin_witness)
+      else a
+  | Binop (Arg2, (discarded, _), (a, p2)) ->
+      let a = loop ~prec a in
+      if mentions_rng_conversion discarded && not (mentions_rng_conversion a) then
+        Binop (Arg2, rng_pin_witness, (a, p2))
+      else a
   | Ternop _ | Binop _ | Unop _ ->
       let walk_conditional ~prec sub =
         let sub_locals =
@@ -7262,8 +7304,18 @@ and virtual_walk_scalar env (pos : walk_pos) ~in_scope_locals ~footprint_ok ~pre
   | Local_scope { id; body; orig_indices; mint } ->
       scalar_of_read (walk_read (Read_local_scope { id; body; orig_indices; mint }))
   | Round_read (r, t) -> Round_read (walk_read r, t)
-  (* Projected operands never run, so do not instantiate their reads. *)
-  | Binop (Arg1, (value, _), _) | Binop (Arg2, _, (value, _)) -> loop ~prec value
+  (* Projected operands never run, so do not instantiate their reads; preserve an RNG pin carried
+     only by the discarded operand via {!rng_pin_witness} (gh-ocannl-2946). *)
+  | Binop (Arg1, (value, p1), (discarded, _)) ->
+      let value = loop ~prec value in
+      if mentions_rng_conversion discarded && not (mentions_rng_conversion value) then
+        Binop (Arg1, (value, p1), rng_pin_witness)
+      else value
+  | Binop (Arg2, (discarded, _), (value, p2)) ->
+      let value = loop ~prec value in
+      if mentions_rng_conversion discarded && not (mentions_rng_conversion value) then
+        Binop (Arg2, rng_pin_witness, (value, p2))
+      else value
   | Ternop _ | Binop _ | Unop _ ->
       let walk_conditional ~prec sub =
         let sub_locals =
@@ -7771,8 +7823,8 @@ let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Op
   (* Declining here, not in the arm's guard: an or-pattern's bindings cannot reach a guard, and no
      later arm matches the shapes these do. *)
   let minted c build = if mintable c then Some (build (Constant c)) else None in
-  let licensed flag = flag || not (Ops.is_float prec) in
-  let float_only flag = flag && Ops.is_float prec in
+  let licensed flag = flag || (Ops.is_integer eval && not (float_valued llsc)) in
+  let float_only flag = flag && Ops.is_float eval in
   let identities = licensed licence.finite_math in
   let reassociate = licensed licence.reassociate in
   let mul_div = float_only licence.reassociate in
@@ -7785,11 +7837,13 @@ let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Op
       Some (llsc, prec1)
   | Binop (Sub, (Constant 0., _), (llsc, prec1)) when identities && mintable (-1.) ->
       Some (Binop (Mul, (Constant (-1.), prec1), (llsc, prec1)), prec1)
-  | Binop (Mul, (_, prec1), (Constant 0., _))
-  | Binop (Div, (Constant 0., _), (_, prec1))
-  | Binop (Mul, (Constant 0., _), (_, prec1))
+  | Binop (Mul, (v, _), (Constant 0., _))
+  | Binop (Div, (Constant 0., _), (v, _))
+  | Binop (Mul, (Constant 0., _), (v, _))
     when identities ->
-      Some (Constant 0., prec1)
+      if ((not (Ops.is_integer eval)) || not (float_valued v)) && not (mentions_rng_conversion v)
+      then Some (Constant 0., prec)
+      else None
   | Binop
       ( Add,
         ( Binop (Add, (Constant c2, prec2), llsc), prec3
@@ -7864,7 +7918,7 @@ let fp_algebra_step ?eval (licence : Fp_licence.t) ((llsc, prec) : scalar_t * Op
             would be computed in double, not at the target's multiplication rounding. On the raw
             lowering such a base can still be wrapped ([Identity], a fixed embedded index). *)
          && (not
-               (Ops.is_float prec
+               (Ops.is_float eval
                &&
                let rec folds_to_constant = function
                  | Constant _ | Constant_bits _ | Embed_index (Fixed_idx _ | Sub_axis) -> true
@@ -8166,6 +8220,19 @@ let fold_llc static_indices llc =
   let licence = Fp_licence.exact in
   let positive_zero c = Float.(c = 0.) && not (Stdlib.Float.sign_bit c) in
   let negative_zero c = Float.(c = 0.) && Stdlib.Float.sign_bit c in
+  (* Exact IEEE unit/signed-zero identities that drop a typed constant operand: [x * 1 = x], [x / 1
+     = x], [x - (+0) = x], and [x + (-0) = x]. [x + (+0)] is not one ([-0 + 0 = +0]): it is
+     [fp_finite_math]'s. *)
+  let strip_exact_identity = function
+    | Binop (Mul, llv, (Constant 1., _))
+    | Binop (Div, llv, (Constant 1., _))
+    | Binop (Mul, (Constant 1., _), llv) ->
+        Some llv
+    | Binop (Sub, llv, (Constant c, _)) when positive_zero c -> Some llv
+    | Binop (Add, llv, (Constant c, _)) when negative_zero c -> Some llv
+    | Binop (Add, (Constant c, _), llv) when negative_zero c -> Some llv
+    | _ -> None
+  in
   (* gh-ocannl-2258, gh-ocannl-2551: a [Local_scope] whose [id] is read or written outside its own
      body (e.g. by a sibling operand's inlined computation) must not collapse away its binder,
      matching [C_syntax.collapse_exact_scopes]'s [get_local_read_ids] guard. *)
@@ -8204,7 +8271,7 @@ let fold_llc static_indices llc =
        statement's slot is also evaluated there, and a heterogeneous slot (a guard, a dynamic index,
        a vector argument) at its own annotation (gh-ocannl-1788). *)
     let loop_scalar ((_, prec) as arg) =
-      loop_scalar ~ienv ~render:prec ~eval:prec ~divided:false arg
+      loop_scalar ~ienv ~render:prec ~eval:prec ~divided:false ~preserve_c_type:false arg
     in
     match llc with
     | Noop -> Noop
@@ -8282,21 +8349,80 @@ let fold_llc static_indices llc =
                 cond = (c', cprec);
                 body = loop_proc ~ienv:(ienv_narrow_from_cond ienv ~cprec c') body;
               })
-  and loop_scalar ~ienv ~render ~eval ~divided ((llsc, prec) : scalar_t * Ops.prec) :
-      scalar_t * Ops.prec =
+  and loop_scalar ~ienv ~render ~eval ~divided ~preserve_c_type ((llsc, prec) : scalar_t * Ops.prec)
+      : scalar_t * Ops.prec =
     (* [prec] is the operand's annotation, [eval] the precision its slot evaluates it at: the
        enclosing homogeneous operator's evaluation precision, or a heterogeneous slot's own
        annotation (gh-ocannl-1788). A homogeneous child keeps [eval]; a heterogeneous one is
        evaluated at its own annotation. [render] is the enclosing store's precision, whatever the
        slot (gh-ocannl-1769). [divided]: the slot is under a [Div] with no conversion between
-       (gh-ocannl-1958). *)
-    let own ((_, p) as arg) = loop_scalar ~ienv ~render ~eval:p ~divided:false arg in
-    let divided = divided || match llsc with Binop (Div, _, _) -> true | _ -> false in
-    let at_precision p arg =
-      loop_scalar ~ienv ~render ~eval:p ~divided:(divided && Ops.equal_prec p eval) arg
+       (gh-ocannl-1958). [preserve_c_type]: an enclosing operator or sibling can observe the
+       difference between a narrower C type ({!c_int_typed} / non-[renders_no_wider_at_slot]) and a
+       slot-typed [Constant] at [eval] (gh-ocannl-2946). *)
+    let own ((_, p) as arg) =
+      loop_scalar ~ienv ~render ~eval:p ~divided:false ~preserve_c_type:false arg
     in
-    let loop_scalar = loop_scalar ~ienv ~render ~eval ~divided in
+    let divided = divided || match llsc with Binop (Div, _, _) -> true | _ -> false in
+    let at_precision ~preserve_c_type p arg =
+      loop_scalar ~ienv ~render ~eval:p
+        ~divided:(divided && Ops.equal_prec p eval)
+        ~preserve_c_type arg
+    in
+    let loop_scalar = loop_scalar ~ienv ~render ~eval ~divided ~preserve_c_type in
     let loop_proc = loop_proc ~ienv in
+    let is_unsigned_wide =
+      match eval with Ops.Uint32_prec _ | Ops.Uint64_prec _ -> true | _ -> false
+    in
+    let binop_children_preserve_c_type op a b =
+      match op with
+      | Ops.Arg1 -> (preserve_c_type, false)
+      | Ops.Arg2 -> (false, preserve_c_type)
+      | Ops.And | Ops.Or | Ops.ToPowOf | Ops.Threefry4x32_crypto | Ops.Threefry4x32_light
+      | Ops.Uint4x32_to_prec_uniform_lane ->
+          (false, false)
+      | Ops.Div -> (not (typed_at_slot ~prec:eval b), not (typed_at_slot ~prec:eval a))
+      | Ops.Add | Ops.Sub | Ops.Mul ->
+          let for_sibling s =
+            (not (typed_at_slot ~prec:eval s))
+            && (preserve_c_type || Ops.is_float eval || not (renders_no_wider_at_slot ~prec:eval s))
+          in
+          (for_sibling b, for_sibling a)
+      | Ops.Max | Ops.Min | Ops.Mod ->
+          if Ops.is_integer eval then
+            (not (typed_at_slot ~prec:eval b), not (typed_at_slot ~prec:eval a))
+          else (false, false)
+      | Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne ->
+          if is_unsigned_wide then
+            (not (typed_at_slot ~prec:eval b), not (typed_at_slot ~prec:eval a))
+          else (false, false)
+      | Ops.Relu_gate | Ops.Satur01_gate ->
+          (is_unsigned_wide, Ops.is_integer eval && preserve_c_type)
+    in
+    let ternop_children_preserve_c_type op a b c =
+      match op with
+      | Ops.Where ->
+          ( false,
+            preserve_c_type || not (typed_at_slot ~prec:eval c),
+            preserve_c_type || not (typed_at_slot ~prec:eval b) )
+      | Ops.FMA -> (false, false, false)
+      | Ops.Mul3 ->
+          let for_siblings s1 s2 =
+            (not (typed_at_slot ~prec:eval s1 || typed_at_slot ~prec:eval s2))
+            && (preserve_c_type || Ops.is_float eval
+               || (not (renders_no_wider_at_slot ~prec:eval s1))
+               || not (renders_no_wider_at_slot ~prec:eval s2))
+          in
+          (for_siblings b c, for_siblings a c, for_siblings a b)
+    in
+    let unop_child_preserve_c_type = function
+      | Ops.Identity -> preserve_c_type
+      | Ops.Neg -> true
+      | Ops.Trunc -> Ops.is_integer eval && preserve_c_type
+      | Ops.Relu | Ops.Satur01 -> is_unsigned_wide || (Ops.is_integer eval && preserve_c_type)
+      | Ops.Exp | Ops.Log | Ops.Exp2 | Ops.Log2 | Ops.Sin | Ops.Cos | Ops.Sqrt | Ops.Recip
+      | Ops.Recip_sqrt | Ops.Tanh_approx | Ops.Not | Ops.Uint4x32_to_prec_uniform1 ->
+          false
+    in
     (* gh-ocannl-1498: in a [uint4x32] slot the SOURCE precision of what renders there picks the
        conversion, so a rewrite that hands a child the wrapper's place -- a projection, an
        [Identity], a decided [Where], a unit or signed-zero identity, a [Where] branch or a
@@ -8492,8 +8618,16 @@ let fold_llc static_indices llc =
     | Embed_index (Iterator _) -> (llsc, prec)
     | Embed_index (Affine _) -> (llsc, prec) (* Cannot simplify affine expressions to constants *)
     | Embed_index (Concat _) -> (llsc, prec) (* Cannot simplify concat to constants *)
-    | Binop (Arg1, llv1, _) -> loop_scalar (at_slot llv1)
-    | Binop (Arg2, _, llv2) -> loop_scalar (at_slot llv2)
+    | Binop (Arg1, llv1, (discarded, _)) ->
+        let v1 = loop_scalar (at_slot llv1) in
+        if mentions_rng_conversion discarded && not (mentions_rng_conversion (fst v1)) then
+          (Binop (Arg1, v1, rng_pin_witness), prec)
+        else (fst v1, prec)
+    | Binop (Arg2, (discarded, _), llv2) ->
+        let v2 = loop_scalar (at_slot llv2) in
+        if mentions_rng_conversion discarded && not (mentions_rng_conversion (fst v2)) then
+          (Binop (Arg2, rng_pin_witness, v2), prec)
+        else (fst v2, prec)
     (* gh-ocannl-1498: an RNG binop is never folded itself ([Ops.interpret_binop] has no reading of
        it on doubles), but its operands are simplified like any others. So a producer inlined
        beneath a threefry goes through the same rewrites as its materialized setter, whose
@@ -8532,54 +8666,59 @@ let fold_llc static_indices llc =
                 && Ops.integer_leaf_holds eval (Ops.interpret_binop op c1 c2)
                 && ((not (Ops.equal_binop op Div)) || Float.(Stdlib.Float.rem c1 c2 = 0.))) ->
         (llsc, prec)
-    | Binop (op, (Constant c1, prec1), (Constant c2, prec2)) ->
+    | Binop (op, (Constant c1, _), (Constant c2, _)) ->
         (* Folded in double and rounded once, to its slot's precision by the closing walk at a
            narrow float (gh-ocannl-2046) and by the literal's parse otherwise. For operands
            representable at the target precision (f32, f16, bf16) that is the target's correctly
            rounded result: 53 >= 2p + 2 bits, so double rounding is innocuous. A constant that is
            not representable there is rounded once after folding, where a kernel would round each
-           operand first -- the documented choice. *)
-        (Constant (Ops.interpret_binop op c1 c2), Ops.promote_prec prec1 prec2)
-    | Binop (Mul, (llsc, prec1), (Constant 1., _))
-    | Binop (Div, (llsc, prec1), (Constant 1., _))
-    | Binop (Mul, (Constant 1., _), (llsc, prec1)) ->
-        loop_scalar (at_slot (llsc, prec1))
-    (* The zero identities that hold in IEEE arithmetic: [x - (+0) = x] and [x + (-0) = x] for every
-       [x], signed zeros, infinities and NaNs included. [x + (+0)] is not one ([-0 + 0 = +0]): it is
-       [fp_finite_math]'s. *)
-    | Binop (Sub, (llsc, prec1), (Constant c, _)) when positive_zero c ->
-        loop_scalar (at_slot (llsc, prec1))
-    | (Binop (Add, (llsc, prec1), (Constant c, _)) | Binop (Add, (Constant c, _), (llsc, prec1)))
-      when negative_zero c ->
-        loop_scalar (at_slot (llsc, prec1))
+           operand first -- the documented choice. Decline when folding would change an observable C
+           type (e.g. a C-[int] comparison becoming a float literal under [Div] or beside
+           [Tanh_approx], gh-ocannl-2946). *)
+        let folded = Constant (Ops.interpret_binop op c1 c2) in
+        if preserves_constant_fold ~eval ~preserve_c_type ~orig:llsc ~folded then (folded, prec)
+        else (llsc, prec)
     | Binop (ToPowOf, llv1, llv2) -> (
         let ps = operand_eval_precisions ~eval (Ops.Binop ToPowOf) [| snd llv1; snd llv2 |] in
-        let v1 = at_precision ps.(0) llv1 in
-        let v2 = at_precision ps.(1) llv2 in
+        let v1 = at_precision ~preserve_c_type:false ps.(0) llv1 in
+        let v2 = at_precision ~preserve_c_type:false ps.(1) llv2 in
         let result = (Binop (ToPowOf, v1, v2), prec) in
         match fp_algebra_step ~eval licence result with Some r -> loop_scalar r | None -> result)
     | Binop (op, llv1, llv2) -> (
-        match fp_algebra_step ~eval licence (llsc, prec) with
-        | Some rewritten -> loop_scalar rewritten
-        | None ->
-            let ps = operand_eval_precisions ~eval (Ops.Binop op) [| snd llv1; snd llv2 |] in
-            let v1 = at_precision ps.(0) llv1 in
-            let v2 = at_precision ps.(1) llv2 in
-            let result = (Binop (op, v1, v2), prec) in
-            if
-              Ops.equal_binop op Ops.And
-              && is_pure_index_conjunction (fst result)
-              && index_comparisons_total ~ienv ~prec (fst result)
-            then
-              (* Two total pure comparisons yield 0/1; their product is an eager conjunction.
-                 [Where] still gates its arms, so an unmatched solved index never reads a tensor. *)
-              loop_scalar (Binop (Ops.Mul, v1, v2), prec)
-            else if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 then
-              (* At the rewriting fixpoint, try the interval-driven comparison fold. *)
-              match try_interval_fold ~ienv ~prec:eval (fst result) with
-              | Some c -> (c, prec)
-              | None -> result
-            else loop_scalar result)
+        match strip_exact_identity llsc with
+        | Some llv when (not preserve_c_type) || typed_at_slot ~prec:eval (fst llv) ->
+            loop_scalar (at_slot llv)
+        | Some _ | None -> (
+            match fp_algebra_step ~eval licence (llsc, prec) with
+            | Some rewritten
+              when (not preserve_c_type)
+                   || typed_at_slot ~prec:eval (fst rewritten)
+                   || not (typed_at_slot ~prec:eval llsc) ->
+                loop_scalar rewritten
+            | Some _ | None ->
+                let ps = operand_eval_precisions ~eval (Ops.Binop op) [| snd llv1; snd llv2 |] in
+                let p1, p2 = binop_children_preserve_c_type op (fst llv1) (fst llv2) in
+                let v1 = at_precision ~preserve_c_type:p1 ps.(0) llv1 in
+                let v2 = at_precision ~preserve_c_type:p2 ps.(1) llv2 in
+                let result = (Binop (op, v1, v2), prec) in
+                if
+                  Ops.equal_binop op Ops.And
+                  && is_pure_index_conjunction (fst result)
+                  && index_comparisons_total ~ienv ~prec (fst result)
+                  && ((not preserve_c_type)
+                     || c_int_typed ~strict:true ~prec:eval (fst v1)
+                        && c_int_typed ~strict:true ~prec:eval (fst v2))
+                then
+                  (* Two total pure comparisons yield 0/1; their product is an eager conjunction.
+                     [Where] still gates its arms, so an unmatched solved index never reads a
+                     tensor. *)
+                  loop_scalar (Binop (Ops.Mul, v1, v2), prec)
+                else if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 then
+                  (* At the rewriting fixpoint, try the interval-driven comparison fold. *)
+                  match try_interval_fold ~ienv ~prec:eval ~preserve_c_type (fst result) with
+                  | Some c -> (c, prec)
+                  | None -> result
+                else loop_scalar result))
     | Ternop
         (Where, ((Binop (Cmpeq, (Embed_index a, _), (Embed_index b, _)), _) as cond), then_, else_)
       when Indexing.equal_axis_index a b && preserves_where_fold ~cond ~kept:then_ ~dropped:else_ ->
@@ -8596,6 +8735,7 @@ let fold_llc static_indices llc =
         let ps = operand_eval_precisions ~eval (Ops.Ternop op) [| snd llv1; snd llv2; snd llv3 |] in
         let llv1 = match op with Ops.Where -> llv1 | _ -> at_slot llv1 in
         let llv2 = at_slot llv2 and llv3 = at_slot llv3 in
+        let p1, p2, p3 = ternop_children_preserve_c_type op (fst llv1) (fst llv2) (fst llv3) in
         (* A condition is independent of an enclosing division, even at the same precision. *)
         let v1 =
           match op with
@@ -8604,14 +8744,14 @@ let fold_llc static_indices llc =
               if mentions_rng_conversion (fst llv1) && not (mentions_rng_conversion (fst simp)) then
                 llv1
               else simp
-          | _ -> at_precision ps.(0) llv1
+          | _ -> at_precision ~preserve_c_type:p1 ps.(0) llv1
         in
         let v2 =
-          let simp = at_precision ps.(1) llv2 in
+          let simp = at_precision ~preserve_c_type:p2 ps.(1) llv2 in
           match op with Ops.Where -> preserve_where_arm ~orig:llv2 ~simp | _ -> simp
         in
         let v3 =
-          let simp = at_precision ps.(2) llv3 in
+          let simp = at_precision ~preserve_c_type:p3 ps.(2) llv3 in
           match op with Ops.Where -> preserve_where_arm ~orig:llv3 ~simp | _ -> simp
         in
         let result = (Ternop (op, v1, v2, v3), prec) in
@@ -8655,7 +8795,7 @@ let fold_llc static_indices llc =
     | Unop (op, (Constant c, _)) -> (Constant (Ops.interpret_unop op c), prec)
     | Unop (op, llsc) ->
         let ps = operand_eval_precisions ~eval (Ops.Unop op) [| snd llsc |] in
-        let v = at_precision ps.(0) llsc in
+        let v = at_precision ~preserve_c_type:(unop_child_preserve_c_type op) ps.(0) llsc in
         let result = (Unop (op, v), prec) in
         if equal_scalar_arg llsc v then result else loop_scalar result
   in

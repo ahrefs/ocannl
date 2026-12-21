@@ -364,6 +364,7 @@
   (alias runtest-digest_identity_flips)
   (alias runtest-env_spelling_gate)
   (alias runtest-f16_accum_ab)
+  (alias runtest-fold_llc_types)
   (alias runtest-fragment_scope_move_legality)
   (alias runtest-gebp_padded_parity)
   (alias runtest-hardware_warp_shuffle)
@@ -9285,6 +9286,29 @@
  (libraries base stdio unix arrayjit.utils arrayjit.verdict fresh_process)
  (preprocess
   (pps ppx_sexp_conv ppx_minidebug)))
+
+; gh-ocannl-2946: fold_llc's algebraic, constant, interval, and Arg1/Arg2 folds preserve C type
+; and store-width RNG pinning.
+
+(test
+ (name fold_llc_types)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules fold_llc_types)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  test_utils
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
 
 ; gh-ocannl-616, end to end: a matrix product read only through `++ "ii => i"`, through the ambient
 ; backend's whole default pipeline (the two-launch form on a GPU).
