@@ -78,6 +78,8 @@ shape-only rgb i, i<+2*k, k => i: refused before lowering: true
 shape-only rgb k, i, i<+2*k => i: refused before lowering: true
 shape-only rgb binary i, i<+k; k => i with w:[0]: refused before lowering: true
 shape-only rgb binary k; i, i<+k => i with w:[0]: refused before lowering: true
+shape-only overflowing dilation k=-3 (before registration): refused before lowering: true
+shape-only overflowing dilation k=-3 (after registration): refused before lowering: true
 get_dim_index on 5<+0 refused naming extents: true
 get_dim_index on 5<+-1 refused naming extents: true
 get_proj_equations on (2*5)<+0 reports output extent 10 and input extent 9: true

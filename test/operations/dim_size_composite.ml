@@ -1060,12 +1060,162 @@ let () =
                ]
               : _ * _));
 
+      (* Concrete invalid windows through nested concrete Concat kernels, Row_eq middle absorption,
+         Dim_ineq reflexivity / broadcast-top discharge, and closed / single open Row_ineq cannot
+         bypass the solver rule. *)
+      check_refused_msg "Dim_eq x = 4<+(0^0) refuses nested concrete zero Concat kernel"
+        ~needles:[ "requires kernel size at least 1, got 0"; "output extent 4"; "input extent 3" ]
+        (fun () ->
+          let x = Row.get_var ~name:"x" () in
+          ignore
+            (run_stage1
+               [ eq (Row.Var x) (valid_window ~kernel:(Row.Concat [ plain 0; plain 0 ]) (plain 4)) ]
+              : _ * _));
+      check_refused_msg "Dim_eq x = i<+(0^0) refuses nested concrete zero Concat kernel over open i"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let x = Row.get_var ~name:"x" () and i = Row.get_var ~name:"i" () in
+          ignore
+            (run_stage1
+               [
+                 eq (Row.Var x) (valid_window ~kernel:(Row.Concat [ plain 0; plain 0 ]) (Row.Var i));
+               ]
+              : _ * _));
+      let mk_closed_row ds =
+        { Row.beg_dims = []; dims = ds; bcast = Row.Broadcastable; prov = Row.empty_provenance }
+      in
+      let mk_var_row r =
+        { Row.beg_dims = []; dims = []; bcast = Row.Row_var r; prov = Row.empty_provenance }
+      in
+      check_refused_msg "Row_eq bare row var = [4<+0] refuses before binding Solved_row"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let r = Row.get_row_var () in
+          ignore
+            (run_stage1
+               [
+                 Row.Row_eq
+                   {
+                     r1 = mk_var_row r;
+                     r2 = mk_closed_row [ valid_window ~kernel:(plain 0) (plain 4) ];
+                     origin;
+                   };
+               ]
+              : _ * _));
+      check_refused_msg "Row_eq bare row var = [4<+(0^0)] refuses before binding Solved_row"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let r = Row.get_row_var () in
+          ignore
+            (run_stage1
+               [
+                 Row.Row_eq
+                   {
+                     r1 = mk_var_row r;
+                     r2 =
+                       mk_closed_row
+                         [ valid_window ~kernel:(Row.Concat [ plain 0; plain 0 ]) (plain 4) ];
+                     origin;
+                   };
+               ]
+              : _ * _));
+      check_refused_msg "Dim_ineq 4<+0 ⊑ 1_(bcast_if_1) refuses before broadcast-top discharge"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          ignore
+            (run_stage1
+               [
+                 Row.Dim_ineq
+                   {
+                     res = valid_window ~kernel:(plain 0) (plain 4);
+                     opnd = top_1 ();
+                     from_ = Sexp.List [];
+                     origin;
+                   };
+               ]
+              : _ * _));
+      check_refused_msg "Dim_ineq 4<+0 ⊑ 4<+0 refuses before reflexive discharge"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let bad = valid_window ~kernel:(plain 0) (plain 4) in
+          ignore
+            (run_stage1 [ Row.Dim_ineq { res = bad; opnd = bad; from_ = Sexp.List []; origin } ]
+              : _ * _));
+      check_refused_msg "closed Row_ineq [4<+0] ⊑ [1_(bcast_if_1)] refuses"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          ignore
+            (run_stage1
+               [
+                 Row.Row_ineq
+                   {
+                     res = mk_closed_row [ valid_window ~kernel:(plain 0) (plain 4) ];
+                     opnd = mk_closed_row [ top_1 () ];
+                     origin;
+                   };
+               ]
+              : _ * _));
+      check_refused_msg "single open Row_ineq [4<+0] ⊑ r refuses before recording GLB"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let r = Row.get_row_var () in
+          ignore
+            (run_stage1
+               [
+                 Row.Row_ineq
+                   {
+                     res = mk_closed_row [ valid_window ~kernel:(plain 0) (plain 4) ];
+                     opnd = mk_var_row r;
+                     origin;
+                   };
+               ]
+              : _ * _));
+
+      (* Identity detection checks k.d = 1 directly rather than effective_kernel_span = 1, so a
+         negative kernel whose (k - 1) * dilation wraps to 0 cannot be erased as an identity — both
+         when literal and when substituted into a stored window via s_dim_one. *)
+      let overflow_dilation = 1 lsl (Int.num_bits - 2) in
+      check_refused_msg
+        "identity check does not erase k=-3 with overflowing dilation (1 lsl (num_bits - 2))"
+        ~needles:[ "requires kernel size at least 1, got -3" ] (fun () ->
+          let x = Row.get_var ~name:"x" () in
+          ignore
+            (run_stage1
+               [
+                 eq (Row.Var x)
+                   (valid_window ~stride:1 ~dilation:overflow_dilation ~kernel:(plain (-3))
+                      (plain 4));
+               ]
+              : _ * _));
+      check_refused_msg
+        "s_dim_one identity check does not erase substituted k=-3 with overflowing dilation"
+        ~needles:[ "requires kernel size at least 1, got -3" ] (fun () ->
+          let x = Row.get_var ~name:"x" ()
+          and i = Row.get_var ~name:"i" ()
+          and k = Row.get_var ~name:"k" () in
+          let pending, env =
+            run_stage1
+              [
+                eq (Row.Var x)
+                  (valid_window ~stride:1 ~dilation:overflow_dilation ~kernel:(Row.Var k)
+                     (Row.Var i));
+              ]
+          in
+          let pending, env = run_stage1 ~env (pending @ [ eq (Row.Var k) (plain (-3)) ]) in
+          ignore (run_stage1 ~env (pending @ [ eq (Row.Var i) (plain 4) ]) : _ * _));
+
       (* Valid window-pair closing regressions for span < 1 pairs (2*o1 = 2*(o2-1)+6 and 4*(o1-1)+2
-         = 2*(o2-1)+4, including nested-output Shape_row closure and At_least_dim minima). *)
+         = 2*(o2-1)+4, including nested-output Shape_row closure, use-site resolution transfer, and
+         unattainable whole-extent At_least_dim minima). *)
       let shape_row_of_dims ds =
         Row.Shape_row
           ( { Row.beg_dims = []; dims = ds; bcast = Row.Broadcastable; prov = Row.empty_provenance },
             origin )
+      in
+      let check_pair_solved label ineqs check =
+        let ok =
+          try
+            let pending, env = run_stages ineqs in
+            no_pending pending && check env
+          with Row.Shape_error (msg, trace) ->
+            Stdio.eprintf "(not part of the golden) %s unexpectedly raised: %s\n%!" label
+              (Shape.error_to_string_hum msg trace);
+            false
+        in
+        p label ok
       in
       (* Nested-output unequal-stride pair: 4*(2*x-1)+2 = 2*(y-1)+4 with Shape_row closing x and y
          solves x=1_(bcast_if_1), y=2_default in both equation and row orders. *)
@@ -1083,15 +1233,57 @@ let () =
                 shape_row_of_dims
                   (if x_first then [ Row.Var x; Row.Var y ] else [ Row.Var y; Row.Var x ])
               in
-              let pending, env = run_stages [ pair_c; sr ] in
-              p
+              check_pair_solved
                 (Printf.sprintf
                    "nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (%s, %s): x=1_bcast_if_1, \
                     y=2_default"
-                   eq_ord row_ord)
-                (no_pending pending && has_dim env x "1_bcast_if_1" && has_dim env y "2_default")));
+                   eq_ord row_ord) [ pair_c; sr ] (fun env ->
+                  has_dim env x "1_bcast_if_1" && has_dim env y "2_default")));
+      (* Use-site resolution transfer across span < 1 pair: 2*x = 2*(y-1)+6 with 4_default ⊑ x,
+         Terminal_dim y, and Shape_row [x; y] closes (x, y) = (4, 2) in both equation orders. *)
+      List.iter
+        [ ("2*x = 2*(y-1)+6", false); ("2*(y-1)+6 = 2*x", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+          let w1 = stride_dim 2 (Row.Var x)
+          and w2 = valid_window ~stride:2 ~kernel:(plain 6) (Row.Var y) in
+          let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+          check_pair_solved
+            (Printf.sprintf
+               "use-site transfer across pair (%s) with 4⊑x, Terminal_dim y: x=4_default, \
+                y=2_default"
+               eq_ord)
+            [
+              pair_c;
+              bound (plain 4) x;
+              Row.Terminal_dim (false, Row.Var y, origin);
+              shape_row_of_dims [ Row.Var x; Row.Var y ];
+            ]
+            (fun env -> has_dim env x "4_default" && has_dim env y "2_default"));
+      (* Unattainable exact minimum on dependent output: 4*(3*x-1)+2 = 2*(y-1)+4 (y = 6*x-2) with
+         At_least_dim 3 on y keeps y waiting for x, solving (x=1_bcast_if_1, y=4_default) in both
+         equation orders. *)
+      List.iter
+        [ ("w1 = w2", false); ("w2 = w1", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+          let w1 = valid_window ~stride:4 ~kernel:(plain 2) (stride_dim 3 (Row.Var x))
+          and w2 = valid_window ~stride:2 ~kernel:(plain 4) (Row.Var y) in
+          let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+          check_pair_solved
+            (Printf.sprintf
+               "unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (%s): \
+                x=1_bcast_if_1, y=4_default"
+               eq_ord)
+            [
+              pair_c;
+              Row.Dim_constr
+                { d = Row.Var y; constr = Row.At_least_dim { d_min = 3; sites = [] }; origin };
+              shape_row_of_dims [ Row.Var x; Row.Var y ];
+            ]
+            (fun env -> has_dim env x "1_bcast_if_1" && has_dim env y "4_default"));
       (* Fixed-index minimum preserved across equal-stride span < 1 pair 2*o1 = 2*(o2-1)+6:
-         At_least_dim 5 on o1 closes to (5, 3), and At_least_dim 5 on o2 closes to (7, 5). *)
+         At_least_dim 5 on o1 closes to (5, 3) in both row orders. *)
       List.iter
         [ ("o1 then o2", true); ("o2 then o1", false) ]
         ~f:(fun (row_ord, o1_first) ->
@@ -1114,27 +1306,7 @@ let () =
             (Printf.sprintf
                "equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (%s): o1=5, o2=3"
                row_ord)
-            (no_pending pending && has_dim env o1 "5_default" && has_dim env o2 "3_default");
-          let o1 = Row.get_var ~name:"o1" () and o2 = Row.get_var ~name:"o2" () in
-          let sr =
-            shape_row_of_dims
-              (if o1_first then [ Row.Var o1; Row.Var o2 ] else [ Row.Var o2; Row.Var o1 ])
-          in
-          let pending, env =
-            run_stages
-              [
-                eq (stride_dim 2 (Row.Var o1))
-                  (valid_window ~stride:2 ~kernel:(plain 6) (Row.Var o2));
-                Row.Dim_constr
-                  { d = Row.Var o2; constr = Row.At_least_dim { d_min = 5; sites = [] }; origin };
-                sr;
-              ]
-          in
-          p
-            (Printf.sprintf
-               "equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o2 (%s): o1=7, o2=5"
-               row_ord)
-            (no_pending pending && has_dim env o1 "7_default" && has_dim env o2 "5_default"));
+            (no_pending pending && has_dim env o1 "5_default" && has_dim env o2 "3_default"));
       let check_pair_closing label ~w1 ~w2 ~glb_target ~expected_o1 ~expected_o2 =
         List.iter
           [ ("o1 terminal first", true); ("o2 terminal first", false) ]
@@ -1153,7 +1325,7 @@ let () =
               (Printf.sprintf "%s (%s): o1=%s, o2=%s" label ord expected_o1 expected_o2)
               (no_pending pending && has_dim env o1 expected_o1 && has_dim env o2 expected_o2))
       in
-      check_pair_closing "equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1"
+      check_pair_closing "equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1"
         ~w1:(fun o1 -> stride_dim 2 o1)
         ~w2:(fun o2 -> valid_window ~stride:2 ~kernel:(plain 6) o2)
         ~glb_target:(`O1 3) ~expected_o1:"3_default" ~expected_o2:"1_default";

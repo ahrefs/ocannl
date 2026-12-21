@@ -162,16 +162,28 @@ Row_ineq join_dim refuses [4<+0] against matching [3]: true
 Row_ineq join_dim refuses [4<+0] against differing [5]: true
 Row_ineq join_dim refuses [4<+0] against [5<+3]: true
 Dim_constr At_least_dim 3 on concrete 4<+0 refuses: true
+Dim_eq x = 4<+(0^0) refuses nested concrete zero Concat kernel: true
+Dim_eq x = i<+(0^0) refuses nested concrete zero Concat kernel over open i: true
+Row_eq bare row var = [4<+0] refuses before binding Solved_row: true
+Row_eq bare row var = [4<+(0^0)] refuses before binding Solved_row: true
+Dim_ineq 4<+0 ⊑ 1_(bcast_if_1) refuses before broadcast-top discharge: true
+Dim_ineq 4<+0 ⊑ 4<+0 refuses before reflexive discharge: true
+closed Row_ineq [4<+0] ⊑ [1_(bcast_if_1)] refuses: true
+single open Row_ineq [4<+0] ⊑ r refuses before recording GLB: true
+identity check does not erase k=-3 with overflowing dilation (1 lsl (num_bits - 2)): true
+s_dim_one identity check does not erase substituted k=-3 with overflowing dilation: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, x then y): x=1_bcast_if_1, y=2_default: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, y then x): x=1_bcast_if_1, y=2_default: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w2 = w1, x then y): x=1_bcast_if_1, y=2_default: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w2 = w1, y then x): x=1_bcast_if_1, y=2_default: true
+use-site transfer across pair (2*x = 2*(y-1)+6) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
+use-site transfer across pair (2*(y-1)+6 = 2*x) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
+unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w1 = w2): x=1_bcast_if_1, y=4_default: true
+unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w2 = w1): x=1_bcast_if_1, y=4_default: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
-equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o2 (o1 then o2): o1=7, o2=5: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true
-equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o2 (o2 then o1): o1=7, o2=5: true
-equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true
-equal-stride swap 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o2 terminal first): o1=3_default, o2=1_default: true
+equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true
+equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o2 terminal first): o1=3_default, o2=1_default: true
 unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o1 terminal first): o1=2_default, o2=2_default: true
 unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o2 terminal first): o1=2_default, o2=2_default: true
 unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o1 (o1 terminal first): o1=2_default, o2=2_default: true

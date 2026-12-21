@@ -638,12 +638,14 @@ files.
   Before retrying basis-free composite `Dim_size` in the solver, cover both paths (direct composite
   `Dim_size` and deferred open-kernel capture equations); the valid-window kernel positivity
   prerequisite is now settled by one solver rule (`check_valid_window_kernel_size`, gh-ocannl-2950)
-  used across forward evaluation (`s_dim_one`, `unify_dim`'s solved/pair/open-window arms,
-  `solve_row_ineq`'s `join_dim`, `solved_extent_of_dim ~check_valid_window:true` for `At_least_dim`),
-  inverse solving (`kernel_size_of_span` before `window_kernel_bases`), and the retained
-  projection-time backstops (`to_proj`, `dim_to_proj`), with `window_pair_equation` returning
-  `` `Defer_dependent (o1, o2) `` whenever `span < 1` so `closing_dim_dependencies` preserves
-  closure and fixed-index minima without fabricating a non-positive helper kernel. A total's unit quotient (the arms that once bound a factor to
+  used across forward/structural evaluation (`s_dim_one`, `validate_valid_windows` in `unify_dim` /
+  `unify_row` / `solve_dim_ineq` / `solve_row_ineq`, `solved_extent_of_dim ~check_valid_window:true`
+  for `At_least_dim`), inverse solving (`kernel_size_of_span` before `window_kernel_bases`), and the
+  retained projection-time backstops (`to_proj`, `dim_to_proj`), with `is_identity_window` checking
+  `k.d = 1` directly (avoiding 63-bit dilation overflow) and `window_pair_equation` returning
+  `` `Defer_dependent (o1, o2) `` whenever `span < 1` (propagating `resolve_at_use_dim` / parameter
+  provenance at merge-pairs settling and holding `o2` in `closing_dim_dependencies`) so closure and
+  fixed-index minima stay preserved without fabricating a non-positive helper kernel. A total's unit quotient (the arms that once bound a factor to
   `1_(bcast_if_1)`, and a single remaining factor at 1, also when substitution left it alone) is a
   `Dim_size` too, whose `fallback` is the broadcast top (`unit_quotient` in `tensor/row.ml`,
   gh-ocannl-2677): an ordinary equation that solves the axis first, such as a data flank's strict
@@ -1471,11 +1473,14 @@ files.
   Stage5 `solve_inequalities`' handler rewords a size failure of a pair stored with both outputs
   open (`unsized_window_pair_message`) to name both windows, the sizes closing chose, and the
   widths that fit both (gh-ocannl-2040). It rewords only what closing's sizes broke, so a width
-  that arrives and does not fit keeps its own `incompatible stride`. The
-  helper's span can be below 1 (`o2 = o1 - 2`), and `s_dim_one` refuses a helper output below 1,
-  which is the window not fitting; without that, a width arriving after the pair gave `o2 = 0`
-  or a negative extent where solving concretely refuses. Reorienting the helper would not do:
-  at unequal strides no orientation has a positive span.
+  that arrives and does not fit keeps its own `incompatible stride`. When the reduced helper span
+  would be below 1 (`o2 = o1 - 2` or `o2 = 2 * (o1 - 1)`), `window_pair_equation` no longer builds
+  a synthetic non-positive valid-window helper (gh-ocannl-2950); instead it returns
+  `` `Defer_dependent (o1, o2) ``, propagating `resolve_at_use_dim` / parameter provenance from
+  `o2` to `o1` at merge-pairs settling and keeping `o2` waiting on `o1` in
+  `closing_dim_dependencies`, while the concrete solved arms refuse any width that cannot fit
+  either window. Reorienting the helper would not do: at unequal strides no orientation has a
+  positive span, and swapping equal strides moves fixed-index minima off the open variable.
   A stride-1 valid window of span 1 over an unsolved extent is the identity and collapses in
   `unify_dim`'s stride-1 arm and in `s_dim_one` (`is_identity_window`); kept, a residual add
   equating its `over` with it reads as an occurs-check cycle. Collapsed, nothing constrains the

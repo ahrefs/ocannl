@@ -516,7 +516,7 @@ let () =
 (* --- 4b. Shape-only (pre-lowering) refusal across axis orders and default/rgb bases
    (gh-ocannl-2950) --- *)
 let () =
-  let claim_shape_refused ~needles label outcome =
+  let claim_shape_refused ?forbid ~needles label outcome =
     match outcome with
     | Ok ds ->
         Stdio.eprintf "(not part of the golden) %s UNEXPECTEDLY SOLVED: [%s]\n%!" label
@@ -524,7 +524,12 @@ let () =
         p (label ^ ": refused before lowering") false
     | Error msg ->
         Stdio.eprintf "(not part of the golden) %s: %s\n%!" label msg;
-        p (label ^ ": refused before lowering") (has_all msg needles)
+        let forbidden_absent =
+          match forbid with
+          | None -> true
+          | Some sub -> not (String.is_substring msg ~substring:sub)
+        in
+        p (label ^ ": refused before lowering") (has_all msg needles && forbidden_absent)
   in
   let term_with_basis ~basis ds =
     match basis with
@@ -607,7 +612,25 @@ let () =
                 (Printf.sprintf "shape-only %s binary %s with w:[0]" bname spec)
                 (run_shape_only (fun () ->
                      let x = term_with_basis ~basis [ 4; 3 ] and w = term_with_basis ~basis [ 0 ] in
-                     if w_first then NTDSL.einsum spec w x () else NTDSL.einsum spec x w ())))))
+                     if w_first then NTDSL.einsum spec w x () else NTDSL.einsum spec x w ()))));
+
+      (* Overflowing dilation: (k - 1) * dilation wraps to 0 at k = -3, dilation = 1 lsl (num_bits -
+         2); identity detection checks k.d = 1 directly so Row refuses before solving i = 7. *)
+      let overflow_dilation = 1 lsl (Int.num_bits - 2) in
+      let overflow_spec = Printf.sprintf "i<+%d*k => i" overflow_dilation in
+      List.iter
+        [ ("before registration", true); ("after registration", false) ]
+        ~f:(fun (ord, set_before) ->
+          claim_shape_refused ~forbid:"output extent"
+            ~needles:[ "kernel size at least 1, got -3"; "input extent 7"; "conflicting sizes:" ]
+            (Printf.sprintf "shape-only overflowing dilation k=-3 (%s)" ord)
+            (run_shape_only (fun () ->
+                 let k = Shape.get_variable_ref "k" in
+                 if set_before then Shape.set_dim k (-3);
+                 let x = term_with_basis ~basis:None [ 7 ] in
+                 let y = NTDSL.einsum1 ~capture_dims:[ k ] overflow_spec x () in
+                 if not set_before then Shape.set_dim k (-3);
+                 y))))
 
 (* --- 5. Direct Row.get_dim_index (dim_to_proj) path --- *)
 let () =
