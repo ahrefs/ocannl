@@ -2177,7 +2177,7 @@ let adopt_minted ~caller ~minted result =
     The plan's decision context is minted here and returned only through its compiled child, so the
     child adopts it (gh-ocannl-1762, {!Context.adopt_ancestor}): releasing the returned context
     releases it too, with the constant pools it holds. *)
-let compile_within_budget ?budget ?max_candidates ?budget_report ctx comp bindings =
+let compile_within_budget ?extra_nodes ?budget ?max_candidates ?budget_report ctx comp bindings =
   let planned, budget_plan = fit_memory_budget ?budget ?max_candidates ctx comp bindings in
   let budgeted = Option.is_some budget_plan in
   let compiled, routine =
@@ -2186,9 +2186,13 @@ let compile_within_budget ?budget ?max_candidates ?budget_report ctx comp bindin
       (fun () -> compile_with_model_gate ~budgeted planned comp bindings)
   in
   adopt_minted ~caller:ctx ~minted:planned compiled;
-  release_on_raise ~caller:ctx ~what:"a compile its budget report failed on"
+  release_on_raise ~caller:ctx ~what:"a compile whose shape closure or budget report failed"
     (fun () -> compiled)
-    (fun () -> Option.iter budget_report ~f:(fun f -> Option.iter budget_plan ~f));
+    (fun () ->
+      (* gh-ocannl-2954: lowering closes shapes when it reads them; a [Noop] routine over an open
+         host-backed literal reads none, so close here after admission/compilation succeeds. *)
+      Tensor.close_if_open_comp ?extra_nodes comp;
+      Option.iter budget_report ~f:(fun f -> Option.iter budget_plan ~f));
   (compiled, routine)
 
 let%track7_sexp to_routine (ctx : Context.t) ?(output_cd_file = false) ?budget ?max_candidates
@@ -2288,7 +2292,9 @@ let%track3_sexp run_once ?(output_cd_file = false) ?(skip_init = false) ?reinit_
     release_on_raise ~caller:ctx ~what:"an initialization context"
       (fun () -> initialized)
       (fun () ->
-        compile_within_budget ?budget ?max_candidates ?budget_report initialized update bindings)
+        compile_within_budget
+          ~extra_nodes:(Set.singleton (module Tn) t.Tensor.value)
+          ?budget ?max_candidates ?budget_report initialized update bindings)
   in
   (* gh-ocannl-1762: the initialization context is an ancestor the caller never holds, so the
      returned context releases it (and the parameter pools it owns) with its own. *)

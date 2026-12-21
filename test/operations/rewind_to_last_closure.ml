@@ -559,6 +559,185 @@ let precision_writes () =
   p "a conflicting precision is refused, and not counted"
     (Result.is_error refused && Ocannl_tensor.Session.serial () = after_noop)
 
+(* gh-ocannl-2954: a host-backed literal lowers to [Noop] and never triggers a shape read during
+   lowering. [Train] compilation entry points ([forward_once], [run_once], [update_once],
+   [to_routine]) still close open shapes of the computation they compile -- under
+   [limit_constant_fill_size=0] and for [Keep_shape_no_padding], whose [Tnode.dims] does not call
+   [Shape.to_dims] -- without over-closing unrelated open work or closing on a refused compile. *)
+let noop_forward_closure () =
+  let is_noop asgns = Option.is_none (Ir.Assignments.find_map_leaves asgns ~f:Option.some) in
+  let host values =
+    Ir.Ndarray.as_array Ir.Ops.Single
+      (Bigarray.genarray_of_array1 (Bigarray.Array1.of_array Float32 C_layout values))
+  in
+  let named_noop name =
+    { Ir.Assignments.empty_comp with asgns = Ir.Assignments.Block_comment (name, Noop) }
+  in
+  Utils.with_stated_config
+    [ ("limit_constant_fill_size", "0") ]
+    (fun () ->
+      p "noop_forward_closure runs under limit_constant_fill_size=0"
+        (Ir.Assignments.limit_constant_fill_size () = 0);
+      Tensor.rewind_to_last_closure ();
+      let ctx = Context.auto () in
+      (* 1. Train.forward_once on a host-backed Reshape literal (the #2954 reproducer). *)
+      let live = leaf "rw_noop_fwd" [| 1.; 2. |] in
+      p "under limit_constant_fill_size=0, term_init has Noop forward code"
+        (is_noop live.Tensor.forward.asgns);
+      let ctx = Train.forward_once ctx live in
+      p "Train.forward_once closes a Noop host-backed literal" live.Tensor.shape.Shape.closed;
+      let open_draw = TDSL.uniform () () in
+      Tensor.rewind_to_last_closure ~reason:"rw: noop forward_once" ();
+      p "rewind after forward_once of a Noop literal discards later open work"
+        (refused_with
+           (fun () -> Ir.Tnode.check_valid open_draw.Tensor.value)
+           ~substrings:[ discarded; "rw: noop forward_once" ]);
+      let lower () =
+        ignore
+          (Context.lowered_for_decisions ~name:"rw_noop_decisions" ctx live.Tensor.forward
+             Ir.Indexing.Empty
+            : Ir.Low_level.optimized)
+      in
+      p "Noop literal closed by forward_once survives rewind and lowers for decisions"
+        (Result.is_ok (outcome lower)
+        && Array.equal Float.equal (Context.get_values ctx live.Tensor.value) [| 1.; 2. |]);
+      let bad = outcome (fun () -> TDSL.O.( + ) live (leaf "rw_noop_bad" [| 1.; 2.; 3. |])) in
+      let msg = match bad with Error msg -> msg | Ok () -> "" in
+      p "tainted: lowered_for_decisions over the Noop literal is refused, naming the failure"
+        (Result.is_error bad && refused_with lower ~substrings:[ tainted; msg ]);
+      Tensor.rewind_to_last_closure ();
+      (* 2. Train.to_routine on Train.forward of a host-backed literal. *)
+      let lit_tr = leaf "rw_noop_tr" [| 3.; 4. |] in
+      let ctx, _routine = Train.to_routine ctx Train.IDX.empty (Train.forward lit_tr) in
+      p "Train.to_routine closes a Noop host-backed literal" lit_tr.Tensor.shape.Shape.closed;
+      Tensor.rewind_to_last_closure ~reason:"rw: noop to_routine" ();
+      p "Noop literal closed by to_routine survives rewind"
+        (Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid lit_tr.Tensor.value))
+        && Array.equal Float.equal (Context.get_values ctx lit_tr.Tensor.value) [| 3.; 4. |]);
+      (* 3. Train.run_once with a custom ~f returning a bare named Noop not embedding t.value. *)
+      let lit_ro = leaf "rw_noop_ro" [| 5.; 6. |] in
+      let ctx = Train.run_once ~f:(fun _ -> named_noop "rw_custom_noop") ctx lit_ro in
+      p "Train.run_once closes t even when ~f returns an unrelated Noop comp"
+        lit_ro.Tensor.shape.Shape.closed;
+      Tensor.rewind_to_last_closure ~reason:"rw: noop run_once" ();
+      p "tensor closed by run_once over custom Noop survives rewind"
+        (Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid lit_ro.Tensor.value)));
+      (* 4. Train.update_once on a Require_grad host-backed literal. *)
+      let lit_upd = leaf ~grad_spec:Tensor.Require_grad "rw_noop_upd" [| 7.; 8. |] in
+      p "Require_grad term_init under limit_constant_fill_size=0 has Noop forward code"
+        (is_noop lit_upd.Tensor.forward.asgns);
+      let ctx = Train.update_once ctx lit_upd in
+      p "Train.update_once closes a host-backed literal" lit_upd.Tensor.shape.Shape.closed;
+      Tensor.rewind_to_last_closure ~reason:"rw: noop update_once" ();
+      p "host-backed literal closed by update_once survives rewind"
+        (Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid lit_upd.Tensor.value)));
+      (* 5. Keep_shape_no_padding: Tnode.dims is already concrete and does not call
+         Shape.to_dims. *)
+      let kept_fwd =
+        Tensor.term
+          ~init_data:(Keep_shape_no_padding (host [| 9.; 10. |]))
+          ~label:[ "rw_noop_kept_fwd" ] ()
+      in
+      let ctx = Train.forward_once ctx kept_fwd in
+      p "Train.forward_once closes a Keep_shape_no_padding tensor"
+        kept_fwd.Tensor.shape.Shape.closed;
+      let kept_tr =
+        Tensor.term
+          ~init_data:(Keep_shape_no_padding (host [| 11.; 12. |]))
+          ~label:[ "rw_noop_kept_tr" ] ()
+      in
+      let ctx, _ = Train.to_routine ctx Train.IDX.empty (Train.forward kept_tr) in
+      p "Train.to_routine closes a Keep_shape_no_padding tensor" kept_tr.Tensor.shape.Shape.closed;
+      Tensor.rewind_to_last_closure ~reason:"rw: noop kept" ();
+      p "Keep_shape_no_padding tensors closed by Train entry points survive rewind"
+        (Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid kept_fwd.Tensor.value))
+        && Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid kept_tr.Tensor.value)));
+      (* 6. Boundary: already-closed Noop literals, pure Noop comps and raw Context.compile do not
+         close unrelated open work. *)
+      let closed_fwd = leaf "rw_noop_closed_fwd" [| 1.; 2. |] in
+      let closed_tr = leaf "rw_noop_closed_tr" [| 1.; 2. |] in
+      ignore (Shape.to_dims closed_fwd.Tensor.shape : int array);
+      let check_keeps_open what run =
+        let unrel = leaf "rw_noop_unrel" [| 1.; 2. |] in
+        run ();
+        let stayed_open = not unrel.Tensor.shape.Shape.closed in
+        Tensor.rewind_to_last_closure ~reason:("rw: " ^ what) ();
+        let discarded_after =
+          refused_with
+            (fun () -> Ir.Tnode.check_valid unrel.Tensor.value)
+            ~substrings:[ discarded; "rw: " ^ what ]
+        in
+        pf "%s does not close unrelated open work" what (stayed_open && discarded_after)
+      in
+      let ctx_ref = ref ctx in
+      check_keeps_open "Train.forward_once on an already-closed Noop literal" (fun () ->
+          ctx_ref := Train.forward_once !ctx_ref closed_fwd);
+      check_keeps_open "Train.to_routine on an already-closed Noop literal" (fun () ->
+          let c, _ = Train.to_routine !ctx_ref Train.IDX.empty (Train.forward closed_tr) in
+          ctx_ref := c);
+      check_keeps_open "Train.to_routine on a pure Noop comp with no tensor" (fun () ->
+          let c, _ = Train.to_routine !ctx_ref Train.IDX.empty (named_noop "rw_pure_noop") in
+          ctx_ref := c);
+      check_keeps_open "raw Context.compile on a pure Noop comp" (fun () ->
+          let c, _ = Context.compile !ctx_ref (named_noop "rw_raw_noop") Ir.Indexing.Empty in
+          ctx_ref := c);
+      let ctx = !ctx_ref in
+      (* 7. Boundary: a refused compile (dead context) does not close the session. *)
+      let dead_ctx = Context.auto () in
+      Context.release dead_ctx;
+      let dead_lit = leaf "rw_noop_dead" [| 1.; 2. |] in
+      let dead_res = outcome (fun () -> Train.forward_once dead_ctx dead_lit) in
+      p "refused Train.forward_once on a dead context does not close a Noop literal"
+        (Result.is_error dead_res && not dead_lit.Tensor.shape.Shape.closed);
+      Tensor.rewind_to_last_closure ();
+      (* 8. Boundary: failing shape closure during forward_once over a Noop literal taints the
+         session without closing the literal, and leaves the caller's context live. *)
+      let _unconstrained = TDSL.param "rw_noop_unconstrained" () in
+      let fail_lit = leaf "rw_noop_fail" [| 1.; 2. |] in
+      let fail_res = outcome (fun () -> Train.forward_once ctx fail_lit) in
+      p "failing shape closure on a Noop literal raises, taints, and leaves the literal open"
+        (Result.is_error fail_res
+        && (not fail_lit.Tensor.shape.Shape.closed)
+        && refused_with (fun () -> NTDSL.O.relu live) ~substrings:[ tainted ]);
+      Tensor.rewind_to_last_closure ();
+      p "the caller's context stays live after a failing Noop shape closure"
+        (Array.equal Float.equal (Context.get_values ctx live.Tensor.value) [| 1.; 2. |]);
+      (* 9. Boundary: init_params inside run_once does not close the session ahead of the main
+         compile, so a wrapped-parameter consumer refused by memory_budget or duplicate fragments
+         leaves an earlier checkpoint rewindable. *)
+      let ck_budget = Tensor.checkpoint ~label:"before_wrapped_budget_refusal" () in
+      let p_budget = TDSL.wrap_param ~l:"rw_wrap_budget" (host [| 1.; 2. |]) () in
+      let y_budget = TDSL.O.relu p_budget in
+      let budget_res =
+        Utils.with_stated_config
+          [ ("buffer_aliasing", "false"); ("memory_budget", "minimize") ]
+          (fun () -> outcome (fun () -> Train.forward_once ctx y_budget))
+      in
+      p
+        "refused Train.forward_once ~budget over a wrapped parameter leaves earlier checkpoint \
+         rewindable"
+        (Result.is_error budget_res
+        && (not y_budget.Tensor.shape.Shape.closed)
+        && (not p_budget.Tensor.shape.Shape.closed)
+        && Result.is_ok (outcome (fun () -> Tensor.rewind ck_budget)));
+      Tensor.rewind_to_last_closure ();
+      let dup_x = leaf "rw_wrap_dup_x" [| 1.; 2. |] in
+      let ctx_dup = Train.forward_once ctx dup_x in
+      let ck_dup = Tensor.checkpoint ~label:"before_wrapped_dup_refusal" () in
+      let p_dup = TDSL.wrap_param ~l:"rw_wrap_dup" (host [| 3.; 4. |]) () in
+      let y_dup = TDSL.O.relu p_dup in
+      let dup_res =
+        outcome (fun () -> Train.run_once ~f:(fun _ -> Train.forward dup_x) ctx_dup y_dup)
+      in
+      p
+        "refused duplicate-fragment Train.run_once over a wrapped parameter leaves earlier \
+         checkpoint rewindable"
+        (Result.is_error dup_res
+        && (not y_dup.Tensor.shape.Shape.closed)
+        && (not p_dup.Tensor.shape.Shape.closed)
+        && Result.is_ok (outcome (fun () -> Tensor.rewind ck_dup)));
+      Tensor.rewind_to_last_closure ())
+
 let () =
   match Sys.get_argv () with
   | [| _; "fresh" |] -> fresh_leg ()
@@ -570,4 +749,5 @@ let () =
       context_entry_points ();
       exact_allocated_nodes ();
       every_creation_path ();
-      precision_writes ()
+      precision_writes ();
+      noop_forward_closure ()
