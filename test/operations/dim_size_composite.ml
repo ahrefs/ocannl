@@ -1310,6 +1310,134 @@ let () =
       p "padded window own zero-kernel exemption preserved (padded stride-1 4<+0 = 4)"
         (no_pending pending && has_dim env x "4_default");
 
+      (* Confirm-3 multi-variable, incremental-stored-row, and post-flank controls (gh-ocannl-2950):
+         subst_dim separates pure substitution from simplification so variable-ID order never drops
+         an invalid inner window, incremental Solved_row retains unresolved nested valid-window
+         obligations across solves, and unify_row validates post-flank absorbed axes before
+         solve_row. *)
+      List.iter [ 1; 2 ] ~f:(fun stride ->
+          List.iter
+            [ ("i allocated before k", true); ("k allocated before i", false) ]
+            ~f:(fun (ord, i_first) ->
+              check_refused_msg
+                (Printf.sprintf
+                   "subst_dim multi-var padded stride-%d (%s, i=4 & k=-1) refuses before folding"
+                   stride ord) ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+                  let i, k =
+                    if i_first then
+                      let i = Row.get_var ~name:"i" () in
+                      let k = Row.get_var ~name:"k" () in
+                      (i, k)
+                    else
+                      let k = Row.get_var ~name:"k" () in
+                      let i = Row.get_var ~name:"i" () in
+                      (i, k)
+                  in
+                  let x = Row.get_var ~name:"x" () in
+                  let pending, env =
+                    run_stage1 [ eq (Row.Var i) (plain 4); eq (Row.Var k) (plain (-1)) ]
+                  in
+                  let nested =
+                    padded_window ~stride
+                      ~kernel:(valid_window ~kernel:(Row.Var k) (Row.Var i))
+                      (plain 4)
+                  in
+                  ignore (run_stage1 ~env (pending @ [ eq (Row.Var x) nested ]) : _ * _)));
+          check_refused_msg
+            (Printf.sprintf
+               "incremental Solved_row padded stride-%d (i=4 then k=-1) retains and refuses inner \
+                window"
+               stride) ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              let r = Row.get_row_var ()
+              and i = Row.get_var ~name:"i" ()
+              and k = Row.get_var ~name:"k" () in
+              let nested =
+                padded_window ~stride
+                  ~kernel:(valid_window ~kernel:(Row.Var k) (Row.Var i))
+                  (plain 4)
+              in
+              let pending, env =
+                run_stage1
+                  [ Row.Row_eq { r1 = mk_var_row r; r2 = mk_closed_row [ nested ]; origin } ]
+              in
+              let pending, env = run_stage1 ~env (pending @ [ eq (Row.Var i) (plain 4) ]) in
+              ignore (run_stage1 ~env (pending @ [ eq (Row.Var k) (plain (-1)) ]) : _ * _));
+          (* Positive control: once the nested valid kernel solves to positive k=3, the padded
+             window folds cleanly to 4*stride. *)
+          let r = Row.get_row_var ()
+          and i = Row.get_var ~name:"i" ()
+          and k = Row.get_var ~name:"k" () in
+          let nested =
+            padded_window ~stride ~kernel:(valid_window ~kernel:(Row.Var k) (Row.Var i)) (plain 4)
+          in
+          let pending, env =
+            run_stage1 [ Row.Row_eq { r1 = mk_var_row r; r2 = mk_closed_row [ nested ]; origin } ]
+          in
+          let pending, env = run_stage1 ~env (pending @ [ eq (Row.Var i) (plain 4) ]) in
+          let pending, env = run_stage1 ~env (pending @ [ eq (Row.Var k) (plain 3) ]) in
+          let folded_ok =
+            match Row.get_row_from_env env r with
+            | Some { Row.beg_dims = []; dims = [ Row.Dim { d; _ } ]; bcast = Row.Broadcastable; _ }
+              ->
+                d = 4 * stride
+            | _ -> false
+          in
+          p
+            (Printf.sprintf
+               "incremental Solved_row padded stride-%d (i=4 then k=3) folds cleanly to %d" stride
+               (4 * stride))
+            (no_pending pending && folded_ok));
+      (* Post-flank substitution before solve_row: Row_eq ([k; ..r..], [-1; i<+k]) and its trailing
+         and reversed orientations refuse before storing [i<+(-1)]. *)
+      List.iter
+        [
+          ("leading flank r1=r2", true, false);
+          ("leading flank r2=r1", true, true);
+          ("trailing flank r1=r2", false, false);
+          ("trailing flank r2=r1", false, true);
+        ]
+        ~f:(fun (ord, leading, rev_eq) ->
+          check_refused_msg
+            (Printf.sprintf "post-flank Row_eq (%s) refuses before solve_row stores [i<+(-1)]" ord)
+            ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              let r = Row.get_row_var ()
+              and i = Row.get_var ~name:"i" ()
+              and k = Row.get_var ~name:"k" () in
+              let win = valid_window ~kernel:(Row.Var k) (Row.Var i) in
+              let open_r, closed_r =
+                if leading then
+                  ( {
+                      Row.beg_dims = [ Row.Var k ];
+                      dims = [];
+                      bcast = Row.Row_var r;
+                      prov = Row.empty_provenance;
+                    },
+                    {
+                      Row.beg_dims = [ plain (-1); win ];
+                      dims = [];
+                      bcast = Row.Broadcastable;
+                      prov = Row.empty_provenance;
+                    } )
+                else
+                  ( {
+                      Row.beg_dims = [];
+                      dims = [ Row.Var k ];
+                      bcast = Row.Row_var r;
+                      prov = Row.empty_provenance;
+                    },
+                    {
+                      Row.beg_dims = [];
+                      dims = [ win; plain (-1) ];
+                      bcast = Row.Broadcastable;
+                      prov = Row.empty_provenance;
+                    } )
+              in
+              let c =
+                if rev_eq then Row.Row_eq { r1 = closed_r; r2 = open_r; origin }
+                else Row.Row_eq { r1 = open_r; r2 = closed_r; origin }
+              in
+              ignore (run_stage1 [ c ] : _ * _)));
+
       (* Identity detection checks k.d = 1 directly rather than effective_kernel_span = 1, so a
          negative kernel whose (k - 1) * dilation wraps to 0 cannot be erased as an identity — both
          when literal and when substituted into a stored window via s_dim_one. *)

@@ -186,6 +186,18 @@ padded stride-1 fold validates nested valid window i<+k in stored Solved_row: tr
 padded stride-2 fold validates nested valid window i<+k after k=-1 in subst_dim: true
 padded stride-2 fold validates nested valid window i<+k in stored Solved_row: true
 padded window own zero-kernel exemption preserved (padded stride-1 4<+0 = 4): true
+subst_dim multi-var padded stride-1 (i allocated before k, i=4 & k=-1) refuses before folding: true
+subst_dim multi-var padded stride-1 (k allocated before i, i=4 & k=-1) refuses before folding: true
+incremental Solved_row padded stride-1 (i=4 then k=-1) retains and refuses inner window: true
+incremental Solved_row padded stride-1 (i=4 then k=3) folds cleanly to 4: true
+subst_dim multi-var padded stride-2 (i allocated before k, i=4 & k=-1) refuses before folding: true
+subst_dim multi-var padded stride-2 (k allocated before i, i=4 & k=-1) refuses before folding: true
+incremental Solved_row padded stride-2 (i=4 then k=-1) retains and refuses inner window: true
+incremental Solved_row padded stride-2 (i=4 then k=3) folds cleanly to 8: true
+post-flank Row_eq (leading flank r1=r2) refuses before solve_row stores [i<+(-1)]: true
+post-flank Row_eq (leading flank r2=r1) refuses before solve_row stores [i<+(-1)]: true
+post-flank Row_eq (trailing flank r1=r2) refuses before solve_row stores [i<+(-1)]: true
+post-flank Row_eq (trailing flank r2=r1) refuses before solve_row stores [i<+(-1)]: true
 identity check does not erase k=-3 with overflowing dilation (1 lsl (num_bits - 2)): true
 s_dim_one identity check does not erase substituted k=-3 with overflowing dilation: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, x then y): x=1_bcast_if_1, y=2_default: true

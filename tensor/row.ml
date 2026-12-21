@@ -2054,22 +2054,59 @@ let validate_valid_windows_in_row ?trace (r : row) =
   List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
   List.iter r.dims ~f:(validate_valid_windows ?trace)
 
-let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
+(* Whether [dim] contains a valid ([use_padding = false]) convolution window whose kernel extent is
+   not yet concrete. A padded fold ([s_dim_one] / [simplify_dim] / [unify_dim]) keeps [conv] intact
+   while its kernel subtree carries such an unresolved obligation so a later kernel substitution
+   cannot be erased before validation (gh-ocannl-2950). Plain padded kernels (variables, constants,
+   concats, strides) contain no valid window and fold as before. *)
+let rec has_unresolved_valid_window = function
+  | Dim _ | Sym _ | Var _ -> false
+  | Concat dims -> List.exists dims ~f:has_unresolved_valid_window
+  | Window_pair_offset { over; _ } -> has_unresolved_valid_window over
+  | Affine { over; conv = None; _ } -> has_unresolved_valid_window over
+  | Affine { over; conv = Some { kernel; use_padding; _ }; _ } ->
+      ((not use_padding) && Option.is_none (solved_extent_of_dim kernel))
+      || has_unresolved_valid_window over
+      || has_unresolved_valid_window kernel
+
+let conv_has_unresolved_valid_window = function
+  | None -> false
+  | Some { kernel; _ } -> has_unresolved_valid_window kernel
+
+(* Pure structural substitution with no folding: [subst_dim] runs this over every solved variable in
+   [env] before [simplify_dim] validates and folds, eliminating variable-ID order dependence when
+   multiple variables in a nested window are solved together (gh-ocannl-2950). *)
+let rec s_dim_one_raw v ~value ~in_ =
   match in_ with
   | Var v2 when equal_dim_var v v2 -> value
-  | Affine { stride; over; conv; stride_offset } -> (
-      let over = s_dim_one ~keep_affine v ~value ~in_:over in
+  | Affine { stride; over; conv; stride_offset } ->
+      let over = s_dim_one_raw v ~value ~in_:over in
       let conv =
         Option.map conv ~f:(fun { dilation; kernel; use_padding } ->
-            { dilation; kernel = s_dim_one ~keep_affine v ~value ~in_:kernel; use_padding })
+            { dilation; kernel = s_dim_one_raw v ~value ~in_:kernel; use_padding })
+      in
+      Affine { stride; over; conv; stride_offset }
+  | Concat dims -> Concat (List.map dims ~f:(fun d -> s_dim_one_raw v ~value ~in_:d))
+  | Window_pair_offset { stride; over; span } ->
+      Window_pair_offset { stride; over = s_dim_one_raw v ~value ~in_:over; span }
+  | Dim _ | Sym _ | Var _ -> in_
+
+let rec simplify_dim = function
+  | (Dim _ | Sym _ | Var _) as d -> d
+  | Affine { stride; over; conv; stride_offset } -> (
+      let over = simplify_dim over in
+      let conv =
+        Option.map conv ~f:(fun { dilation; kernel; use_padding } ->
+            { dilation; kernel = simplify_dim kernel; use_padding })
       in
       let result = Affine { stride; over; conv; stride_offset } in
       match result with
-      | res when keep_affine -> res
       (* Before the solved arms: an identity window keeps its extent's basis (gh-ocannl-1824).
          Validate any nested valid window inside a discarded padded kernel subtree before the fold
-         drops [conv] (gh-ocannl-2950). *)
-      | Affine { stride; over; conv; stride_offset = _ } when is_identity_window ~stride ~conv ->
+         drops [conv], and retain [conv] while an unresolved nested valid window remains
+         (gh-ocannl-2950). *)
+      | Affine { stride; over; conv; stride_offset = _ }
+        when is_identity_window ~stride ~conv && not (conv_has_unresolved_valid_window conv) ->
           Option.iter conv ~f:(fun { kernel; _ } -> validate_valid_windows kernel);
           over
       | Affine
@@ -2090,26 +2127,28 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
           Dim { d; basis; proj_id = None; site = None }
       (* A padded extent is the stride's alone, whatever the kernel, as [unify_dim]'s padded arms
          and a stride-1 padded window have it (gh-ocannl-1968). Validate any nested valid window
-         inside the discarded padded kernel subtree before folding away [conv] (gh-ocannl-2950). *)
+         inside the discarded padded kernel subtree before folding away [conv], and retain [conv]
+         while an unresolved nested valid window remains (gh-ocannl-2950). *)
       | Affine
           {
             stride;
             over = Dim s;
             conv = (None | Some { use_padding = true; _ }) as conv;
             stride_offset = _;
-          } ->
+          }
+        when not (conv_has_unresolved_valid_window conv) ->
           Option.iter conv ~f:(fun { kernel; _ } -> validate_valid_windows kernel);
           Dim
             { d = s.d * stride; basis = stride_input_basis ~stride s; proj_id = None; site = None }
       | res -> res)
   | Concat dims ->
-      let dims = List.map dims ~f:(fun d -> s_dim_one ~keep_affine v ~value ~in_:d) in
-      close_concat_if_concrete ~keep_affine (Concat dims)
+      let dims = List.map dims ~f:simplify_dim in
+      close_concat_if_concrete ~keep_affine:false (Concat dims)
   | Window_pair_offset { stride; over; span } -> (
-      let over = s_dim_one ~keep_affine v ~value ~in_:over in
+      let over = simplify_dim over in
       let result = Window_pair_offset { stride; over; span } in
       match over with
-      | Dim s when not keep_affine ->
+      | Dim s ->
           let basis =
             derived_window_basis s { d = span; basis = default_basis; proj_id = None; site = None }
           in
@@ -2123,7 +2162,10 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
                  ("solved dimensions for axis: incompatible stride", [ Dim_mismatch [ result ] ]);
           Dim { d; basis; proj_id = None; site = None }
       | _ -> result)
-  | Dim _ | Sym _ | Var _ -> in_
+
+let s_dim_one ?(keep_affine = false) v ~value ~in_ =
+  let substituted = s_dim_one_raw v ~value ~in_ in
+  if keep_affine then substituted else simplify_dim substituted
 
 (* Helper functions for total_elems operations *)
 let total_elems_to_string = function
@@ -3036,17 +3078,21 @@ let rec close_concrete_concats ~keep_affine dim =
 
 (* A concatenated axis of concrete components is a plain axis of their sum whatever brought it
    there: substituting a variable, or a spec with none to substitute ([2^3 =>], gh-ocannl-2019),
-   including nested inside an [Affine]'s extent or kernel. Under [keep_affine] the parts stay, for
-   the projections to index. *)
+   including nested inside an [Affine]'s extent or kernel. Substitute every solved variable purely
+   first ([s_dim_one_raw]) and only then validate and fold ([simplify_dim]) so folding never depends
+   on variable ID order (gh-ocannl-2950). Under [keep_affine] the parts stay, for the projections to
+   index. *)
 let subst_dim ?(keep_affine = false) env dim =
   let vars = vars_of_dim dim in
-  let dim =
-    List.fold (Set.elements vars) ~init:dim ~f:(fun acc v ->
+  let dim, changed =
+    List.fold (Set.elements vars) ~init:(dim, false) ~f:(fun (acc, changed) v ->
         match find_dim env.dim_env v with
-        | Some (Solved_dim d) -> s_dim_one ~keep_affine v ~value:d ~in_:acc
-        | _ -> acc)
+        | Some (Solved_dim d) -> (s_dim_one_raw v ~value:d ~in_:acc, true)
+        | _ -> (acc, changed))
   in
-  close_concrete_concats ~keep_affine dim
+  if keep_affine then dim
+  else if changed then simplify_dim dim
+  else close_concrete_concats ~keep_affine:false dim
 
 (** Substitute [value] for row variable [v] inside [in_], uniformly composing both flanks.
 
@@ -3863,7 +3909,9 @@ let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
    affine spans its stride, a valid window its effective kernel span, and a solver-internal
    {!Window_pair_offset} its signed offset span. *)
 let pair_window = function
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+  | Affine { stride; over; conv = None; _ } -> Some (stride, stride, over)
+  | Affine { stride; over; conv = Some { use_padding = true; kernel; _ }; _ }
+    when not (has_unresolved_valid_window kernel) ->
       Some (stride, stride, over)
   | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
       Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
@@ -4066,6 +4114,7 @@ let visit_rows_for_dim_solution ~stage env v ~value =
 (* The environment after the dimension solution [v := value], from the environment its visits
    returned. *)
 let record_dim_solution env v ~value =
+  validate_valid_windows value;
   let env =
     match Map.find env.param_dims v with
     | None -> env
@@ -4344,6 +4393,14 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       if String.equal b1 b2 then ([], env)
       else raise @@ mismatch "solved dimensions for axis: different bases"
   | Var v1, Var v2 when equal_dim_var v1 v2 -> ([], env)
+  (* A padded window whose kernel subtree still contains an unresolved valid window waits before
+     folding away [conv] so a later kernel solution cannot bypass validation (gh-ocannl-2950). *)
+  | Affine { conv = Some { use_padding = true; _ } as conv; _ }, _
+    when conv_has_unresolved_valid_window conv ->
+      ([ held ], env)
+  | _, Affine { conv = Some { use_padding = true; _ } as conv; _ }
+    when conv_has_unresolved_valid_window conv ->
+      ([ held ], env)
   (* Two arms, not an or-pattern: a guard failing on the first alternative would skip the second. An
      arm that rewrites the equation into an equivalent one passes [settling] on, so a window or a
      window pair inside it settles as this equation would (gh-ocannl-2038). *)
@@ -5438,6 +5495,7 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
              current). *)
           let value_subst = Substituted_row.subst env value in
           let value : row = (value_subst :> row) in
+          validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] value;
           (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
           let r2 : row = value in
           let ineqs : constraint_ list ref = ref ineqs in
