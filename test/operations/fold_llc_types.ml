@@ -10,8 +10,10 @@
    2. [fp_algebra_step] inspects [eval] rather than [prec] and keeps [mentions_rng_conversion]: at
    [half] under [narrow_compute_f32=true, fp16_arithmetic=Fp16_auto], [((x + (y + draw * 0)) - x) +
    y] keeps [rendered_store_prec = half] (returning [y] on cc instead of [2y]); direct
-   [LL.fp_algebra_step] controls and an integer-slot [Where (draw * 0 < 1, ...)] inside a [half]
-   store separate [eval]-vs-[prec] licensing from the RNG guard.
+   [LL.fp_algebra_step] controls and an executed [Ir.Fp_algebra.rewrite] [finite_math]-only leg
+   separate [eval]-vs-[prec] licensing from the RNG guard, and also pin raw [Fp_algebra.rewrite]
+   against dropping [float_valued] on [0 * Sin z] in an [int32] store or dropping float promotion on
+   [((x < y) + 0.) / denom] at [single].
 
    3. [fold_llc] constant [Binop] folding, [try_interval_fold], and [And -> Mul] preserve observable
    C-[int] truth types: at [single] (cc/CUDA/HIP), [(1 < 2) / denom], [(i < dim) / denom], and [((0
@@ -42,6 +44,11 @@ let f64_leg = Verdict.leg ~when_:supports_f64 ~on:backend_name ()
 
 let c_int_truth_leg =
   Verdict.leg ~when_:(not (String.equal backend_name "metal")) ~on:backend_name ()
+
+let signed_zero_leg =
+  Verdict.leg
+    ~when_:(not (String.equal backend_name "hip" && Ir.Cuda_like_config.hip_fast_math ()))
+    ~on:backend_name ()
 
 let cc_leg = Verdict.leg ~when_:(String.equal backend_name "cc") ~on:backend_name ()
 
@@ -106,7 +113,7 @@ let raw_carrier ~out ins =
 
 let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected
     ?(check_opt = fun ~target:_ _ -> ()) ?(c_int_worked = false) ?(cc_only_worked = false)
-    ?expected_gpu_f64 () =
+    ?(signed_zero_worked = false) ?expected_gpu_f64 () =
   let x = fresh_node ~prec (name ^ "_x")
   and y = fresh_node ~prec (name ^ "_y")
   and z = fresh_node ~prec (name ^ "_z")
@@ -172,6 +179,9 @@ let check_differential ~label ~name ~prec ~make_rhs ~seed_vals ~expected
     p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
     if c_int_worked then
       in_leg ~leg:c_int_truth_leg (label ^ ": optimized matches worked values") (fun claim ->
+          p_all2 claim got_opt expected ~f:Float.equal)
+    else if signed_zero_worked then
+      in_leg ~leg:signed_zero_leg (label ^ ": optimized matches worked values") (fun claim ->
           p_all2 claim got_opt expected ~f:Float.equal)
     else if cc_only_worked then
       in_leg ~leg:cc_leg (label ^ ": cc matches worked values") (fun claim ->
@@ -446,6 +456,131 @@ let case_binop_const_and_interval_c_type () =
       let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
       add_own x (binop_own Ops.Div neg_p denom))
     ();
+  (* Review checkpoint Blocking 1a: simultaneous identity removal on both operands of [Div] must
+     keep promotion on at least one operand so [((x < y) * 1.) / (((x < z) + (y < z)) * 1.)] stays
+     [0.5] instead of turning into integer division [0]. *)
+  check_differential ~label:"single ((x < y) * 1.) / (((x < z) + (y < z)) * 1.)"
+    ~name:"flt_f32_both_mul1_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:exp_f32_half
+    ~make_rhs:(fun _ x y z ->
+      let num = mul_own (binop_own Ops.Cmplt x y) (c 1.) in
+      let denom = mul_own (add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z)) (c 1.) in
+      add_own x (binop_own Ops.Div num denom))
+    ();
+  (* Review checkpoint Blocking 1b: [Mul3 (2 < 1, Neg (x < y), z)] renders left-associated as [((2 <
+     1) * (-(x < y))) * z], yielding [+0.0f] ([Recip = +inf]); folding [2 < 1] to [0.0f] would yield
+     [-0.0f] ([Recip = -inf]), selecting [-x] instead of [x]. *)
+  check_differential ~label:"single Mul3 (2 < 1, Neg (x < y), z) preserves +0.0f"
+    ~name:"flt_f32_mul3_signed_zero" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:sx
+    ~signed_zero_worked:true
+    ~make_rhs:(fun _ x y z ->
+      let prod =
+        LL.apply_op (Ops.Ternop Ops.Mul3)
+          [|
+            binop_own Ops.Cmplt (c 2.) (c 1.);
+            LL.apply_op (Ops.Unop Ops.Neg) [| binop_own Ops.Cmplt x y |];
+            z;
+          |]
+      in
+      let recip = LL.apply_op (Ops.Unop Ops.Recip) [| prod |] in
+      where_own (binop_own Ops.Cmplt recip (c 0.)) (LL.apply_op (Ops.Unop Ops.Neg) [| x |]) x)
+    ();
+  (* Review checkpoint Blocking 1c: unsigned subtraction before widening to floating point
+     ([C_syntax.integer_op]) must preserve signedness: [2 + Tanh_approx ((2 < 1) - (x < y))] yields
+     [1] ([2 + tanhf(-1) = 1.238]), whereas folding [2 < 1] to [0u] wraps to [0xFFFFFFFFu] and
+     yields [3]. Same when widened by a [float_valued] sibling ([Sin z]). *)
+  let exp_u32_tanh = Array.init dim ~f:(fun i -> Float.of_int ((10 * i) + 1)) in
+  check_differential ~label:"uint32 10*i + 2 + Tanh_approx ((2 < 1) - (x < y))"
+    ~name:"flt_u32_tanh_sub_cmp" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz) ~expected:exp_u32_tanh
+    ~c_int_worked:true
+    ~make_rhs:(fun s x y _ ->
+      let diff = binop_own Ops.Sub (binop_own Ops.Cmplt (c 2.) (c 1.)) (binop_own Ops.Cmplt x y) in
+      let t = LL.apply_op (Ops.Unop Ops.Tanh_approx) [| diff |] in
+      add_own (mul_own (embed s) (c 10.)) (add_own (c 2.) t))
+    ();
+  let exp_u32_sin_sub =
+    Array.init dim ~f:(fun i ->
+        let v = Float.of_int (10 * i) +. 4. +. Float.sin sz.(i) -. 1. in
+        Float.round_towards_zero v)
+  in
+  check_differential ~label:"uint32 10*i + 4 + (Sin z + ((2 < 1) - (x < y)))"
+    ~name:"flt_u32_sin_add_sub_cmp" ~prec:Ops.uint32 ~seed_vals:(sx, sy, sz)
+    ~expected:exp_u32_sin_sub ~c_int_worked:true
+    ~make_rhs:(fun s x y z ->
+      let diff = binop_own Ops.Sub (binop_own Ops.Cmplt (c 2.) (c 1.)) (binop_own Ops.Cmplt x y) in
+      let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
+      add_own (mul_own (embed s) (c 10.)) (add_own (c 4.) (add_own sin_z diff)))
+    ();
+  (* Review checkpoint Blocking 2: arithmetic identity stripping ([* 1.], [+ 0.]) must preserve the
+     replaced expression's annotation for heterogeneous slots such as [Ll_builders.where_]'s [iprec
+     ()]-annotated condition. For [x = 0.5, 0.25, 0.75, 0.125], [(int32_t)x = 0] selects [b],
+     whereas losing the [int32] annotation evaluates at [single] and selects [a]. *)
+  let sx_frac = [| 0.5; 0.25; 0.75; 0.125 |] in
+  let sa_arms = Array.init dim ~f:(fun i -> 10. +. Float.of_int i) in
+  let sb_arms = Array.init dim ~f:(fun i -> 100. +. Float.of_int i) in
+  check_differential ~label:"single Where (x * 1. at iprec, a, b) keeps condition annotation"
+    ~name:"flt_where_cond_mul1_ann" ~prec:Ops.single ~seed_vals:(sx_frac, sa_arms, sb_arms)
+    ~expected:sb_arms
+    ~make_rhs:(fun _ x a b -> where_ (mul_own x (c 1.)) a b)
+    ();
+  check_differential ~label:"single Where (x + 0. at iprec, a, b) keeps condition annotation"
+    ~name:"flt_where_cond_add0_ann" ~prec:Ops.single ~seed_vals:(sx_frac, sa_arms, sb_arms)
+    ~expected:sb_arms
+    ~make_rhs:(fun _ x a b -> where_ (add_own x (c 0.)) a b)
+    ();
+  (* Review checkpoint Blocking 3: raw [Ir.Fp_algebra.rewrite] (calling [fp_algebra_step] without
+     [~eval] under [fp_finite_math=true]) must neither drop [float_valued] on [0. * Sin z] inside an
+     [int32] store nor drop float promotion on [((x < y) + 0.) / denom] at [single]. *)
+  let finite_math_only = { LL.Fp_licence.exact with finite_math = true } in
+  let check_fp_algebra_raw ~label ~name ~prec ~seed_vals ~expected ~make_rhs =
+    let x = fresh_node ~prec (name ^ "_x")
+    and y = fresh_node ~prec (name ^ "_y")
+    and z = fresh_node ~prec (name ^ "_z")
+    and out_opt = fresh_node ~prec (name ^ "_out_opt")
+    and out_raw = fresh_node ~prec (name ^ "_out_raw") in
+    List.iter [ x; y; z; out_opt; out_raw ] ~f:materialize;
+    let build out =
+      let s = sym () in
+      let at = [| iter s |] in
+      loop_n s dim (set out at (make_rhs (get x at) (get y at) (get z at)))
+    in
+    let code_opt = Ir.Fp_algebra.rewrite finite_math_only (build out_opt) in
+    let o_opt = optimize ~name:(name ^ "_opt") code_opt in
+    let o_raw =
+      optimize_scoped ~name:(name ^ "_raw")
+        ~raw:(raw_carrier ~out:out_raw [ x; y; z ])
+        (build out_raw)
+    in
+    let sx', sy', sz' = seed_vals in
+    let got_opt =
+      execute ~name:(name ^ "_opt") o_opt
+        ~seed:[ (x, sx'); (y, sy'); (z, sz'); (out_opt, blank dim) ]
+        ~read:[ out_opt ]
+      |> List.hd_exn
+    in
+    let got_raw =
+      execute ~name:(name ^ "_raw") o_raw
+        ~seed:[ (x, sx'); (y, sy'); (z, sz'); (out_raw, blank dim) ]
+        ~read:[ out_raw ]
+      |> List.hd_exn
+    in
+    p_all2 (label ^ ": optimized matches unelided") got_opt got_raw ~f:Float.equal;
+    p_all2 (label ^ ": optimized matches worked values") got_opt expected ~f:Float.equal
+  in
+  let sx_odd = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 3)) in
+  let sy_even = Array.init dim ~f:(fun i -> Float.of_int ((2 * i) + 2)) in
+  let sz_pos = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
+  check_fp_algebra_raw ~label:"int32 Fp_algebra finite_math 0. * Sin z keeps float_valued"
+    ~name:"flt_fpa_i32_0_mul_sin" ~prec:Ops.int32 ~seed_vals:(sx_odd, sy_even, sz_pos)
+    ~expected:sx_odd ~make_rhs:(fun x _ z ->
+      let sin_z = LL.apply_op (Ops.Unop Ops.Sin) [| z |] in
+      let term = mul_own (c 0.) sin_z in
+      mul_own (binop_own Ops.Div (add_own x term) (c 2.)) (c 2.));
+  check_fp_algebra_raw ~label:"single Fp_algebra finite_math ((x < y) + 0.) / denom keeps float"
+    ~name:"flt_fpa_f32_cmp_add0_div" ~prec:Ops.single ~seed_vals:(sx, sy, sz) ~expected:exp_f32_half
+    ~make_rhs:(fun x y z ->
+      let num = add_own (binop_own Ops.Cmplt x y) (c 0.) in
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      add_own x (binop_own Ops.Div num denom));
   (* Positive controls: truth-only contexts and typed-sibling products still fold. *)
   let s = sym () in
   let at = [| iter s |] in
