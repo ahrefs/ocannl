@@ -638,12 +638,37 @@ drives buffer allocation and the host/device transfer decisions a backend must m
 
 The optimized `Low_level.t` can be:
 
-1. **Printed** using `to_doc` (OCANNL `%cd` syntax) or `to_doc_cstyle` (C-like syntax).
+1. **Printed** using `to_doc` (OCANNL `%cd` syntax) or `to_doc_cstyle` (C-style operator spellings).
 2. **Backend Compilation**: each backend pattern-matches on `Low_level.t` to generate device-specific
    code.
 3. **Staged Compilation**: `Staged_compilation` nodes allow backends to embed generated code during
    optimization — important for backends that need to emit complex patterns the simple `Low_level.t`
    grammar cannot represent directly.
+
+### Choosing a Dump View
+
+Reach for `Low_level.to_doc` (the `%cd` syntax also written to `build_files/<exe>/*.ll`, or flat
+`build_files/` with `build_files_prefix=.`) when inspecting loop structure, virtualization, CSE, and
+indexing without C-syntax noise — add `output_prec_in_ll_files=true` to annotate each node with
+`<prec>` or `<unsettled>`. Reach for `Low_level.to_doc_cstyle` (a supported debugging surface pinned
+by `test/operations/ll_printer_styles.ml`) when you want to read per-statement, precision-dispatched
+C operator spellings (`Ops.unop_c_syntax`, `binop_c_syntax`, `ternop_c_syntax`, `vec_unop_c_syntax`
+— for example `expf` vs `exp` or `fmaxf` vs `OCANNL_MAX`) directly on a lowered `Low_level.t` before
+scheduling and backend rendering; like `to_doc`, it is pure and leaves unsettled precisions unforced
+(showing those statements at `single` with `/* precision unsettled */`), and it does not emit
+implicit type casts. Enable `output_debug_files_in_build_directory=true` and read the rendered
+`build_files/<exe>/` kernels (`.c`, `.cu`, `.metal`, `.hip`) when you need post-schedule code,
+implicit precision casts (via each backend's `convert_precision` hook, defaulting to
+`Ops.c_convert_precision`), backend dialect overrides, buffer addressing, or (with `log_level >= 2`)
+debug symbols.
+
+From a test or the toplevel:
+
+```ocaml
+let lowering = Context.lower ctx comp bindings in
+let doc = Ir.Low_level.to_doc_cstyle () (Context.lowered lowering).Ir.Low_level.llc in
+PPrint.ToChannel.pretty 0.9 100 Stdio.stdout doc
+```
 
 This optimization pipeline enables OCANNL to achieve high performance by eliminating intermediate
 tensor allocations and generating specialized code for each computation pattern.
