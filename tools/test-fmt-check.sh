@@ -16,6 +16,10 @@ harness_args "$@"
 harness_require perl
 harness_scratch fmt-check
 fixture_dir=$TMP
+# Isolate from inherited OCANNL_* gate settings (e.g. OCANNL_TOOL_FMT_CHECK_ODOC=0,
+# OCANNL_TOOL_FMT_CHECK_SCANS=0) and alternate Dune build directories.
+harness_scrub_ocannl_env
+unset DUNE_BUILD_DIR
 # No leg reaches this host's fleet: the default command's slot (gh-ocannl-1519) is driven by
 # the fake fleet-worker.sh below, and every other leg runs with the fleet turned off.
 export OCANNL_TOOL_FLEET_WORKER=none
@@ -594,6 +598,42 @@ type rec_t = { bar : int }
 val foo : rec_t -> int
 EOF
 (cd "$odoc_project" && OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+
+# Alternate DUNE_BUILD_DIR with stale clean _build/ beside it: must read the alternate build
+# directory rather than passing against the stale clean _build/ artifacts.
+got=0
+(cd "$odoc_project" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-build" OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") \
+  >"$fixture_dir/odoc-alt-broken.log" 2>&1 || got=$?
+if [ "$got" -eq 1 ] && grep -Fq 'unresolvedroot(X).y' "$fixture_dir/odoc-alt-broken.log"; then
+  report 0 "real odoc: DUNE_BUILD_DIR with stale clean _build rejects planted {!X.y}"
+else
+  report 1 "real odoc: DUNE_BUILD_DIR with stale clean _build rejects planted {!X.y}" \
+    "exited $got; see $fixture_dir/odoc-alt-broken.log"
+fi
+
+# Alternate DUNE_BUILD_DIR with no default _build/ present at all must succeed on a clean tree.
+odoc_alt_only="$fixture_dir/odoc-alt-only"
+mkdir -p "$odoc_alt_only/arrayjit/lib"
+printf '(lang dune 3.20)\n(package (name arrayjit))\n' >"$odoc_alt_only/dune-project"
+grep -v '^version' "$script_dir/../.ocamlformat" >"$odoc_alt_only/.ocamlformat"
+printf '(library\n (name demo)\n (public_name arrayjit.demo))\n' >"$odoc_alt_only/arrayjit/lib/dune"
+cat >"$odoc_alt_only/arrayjit/lib/demo.mli" <<'EOF'
+(** Stdlib {!Stdlib.Gc.full_major} target under alternate DUNE_BUILD_DIR. *)
+val foo : int
+EOF
+cat >"$odoc_alt_only/arrayjit/lib/demo.ml" <<'EOF'
+let foo = 1
+EOF
+(cd "$odoc_alt_only" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-only-build" OPAMSWITCH=$switch opam exec -- dune fmt) >/dev/null 2>&1 || true
+got=0
+(cd "$odoc_alt_only" && DUNE_BUILD_DIR="$fixture_dir/odoc-alt-only-build" OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") \
+  >"$fixture_dir/odoc-alt-clean.log" 2>&1 || got=$?
+if [ "$got" -eq 0 ] && [ ! -e "$odoc_alt_only/_build" ]; then
+  report 0 "real odoc: DUNE_BUILD_DIR without default _build passes on clean tree"
+else
+  report 1 "real odoc: DUNE_BUILD_DIR without default _build passes on clean tree" \
+    "exited $got; see $fixture_dir/odoc-alt-clean.log"
+fi
 
 got=0
 (cd "$odoc_project" && OCANNL_TOOL_FMT_CHECK_SCANS=0 "$subject") >"$fixture_dir/odoc-broken.log" 2>&1 || got=$?

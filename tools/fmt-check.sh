@@ -15,13 +15,15 @@
 # cross-references (gh-ocannl-2703): it requires `odoc` in the opam switch
 # (refusing with exit 2 when absent, never silently skipping), builds
 # `dune build -p arrayjit @doc`, and inspects every built library under
-# `_build/default/arrayjit/lib/.*.objs` via `odoc errors` over both its
-# compile-time `.odoc` files and its linked `_doc/_odocls/arrayjit/<lib>.odocl`
-# file (so a warm cached build still reads every warning without `--force`).
+# `${DUNE_BUILD_DIR:-_build}/default/arrayjit/lib/.*.objs` via `odoc errors`
+# over both its compile-time `.odoc` files and its linked
+# `${DUNE_BUILD_DIR:-_build}/default/_doc/_odocls/arrayjit/<lib>.odocl` file
+# (so a warm cached build still reads every warning without `--force`).
 #
 # Odoc check boundary (fail-closed):
-# - Checked scope: all libraries built under `arrayjit/lib/` in the current
-#   switch (excluding libraries outside `arrayjit/lib/` such as `test/support/`,
+# - Checked scope: all libraries built under
+#   `${DUNE_BUILD_DIR:-_build}/default/arrayjit/lib/` in the current switch
+#   (excluding libraries outside `arrayjit/lib/` such as `test/support/`,
 #   `arrayjit/autotune/`, and `neural_nets_lib`, and excluding optional backend
 #   libraries not enabled in the current switch).
 # - Ignored (closed allowlist):
@@ -118,13 +120,18 @@ EOF
 # allowlist documented in this script's header.
 check_arrayjit_odoc() {
   local odoc_started odoc_build_status odoc_errors_status ocaml_where opam_lib
-  local d base lib odocl ext_pkgs pkg pkg_dir ws_pkgs opam_file
+  local d base lib odocl ext_pkgs pkg pkg_dir ws_pkgs opam_file build_dir
   local obj_dirs unit_odocs odoc_files
 
   in_switch sh -c 'command -v odoc >/dev/null 2>&1'
   if ! "${scrubbed_command[@]}"; then
     verdict 2 "odoc is not installed in the opam switch (install odoc or set OCANNL_TOOL_FMT_CHECK_ODOC=0 to skip)"
   fi
+
+  build_dir=${DUNE_BUILD_DIR:-_build}
+  while [ "$build_dir" != / ] && [ "${build_dir%/}" != "$build_dir" ]; do
+    build_dir=${build_dir%/}
+  done
 
   echo "fmt-check: checking arrayjit/lib odoc references (dune build -p arrayjit @doc)"
   odoc_started=$SECONDS
@@ -136,10 +143,10 @@ check_arrayjit_odoc() {
   fi
 
   shopt -s nullglob
-  obj_dirs=(_build/default/arrayjit/lib/.*.objs)
+  obj_dirs=("$build_dir"/default/arrayjit/lib/.*.objs)
   shopt -u nullglob
   if [ "${#obj_dirs[@]}" -eq 0 ]; then
-    verdict 2 "no built library artifacts found under _build/default/arrayjit/lib/.*.objs"
+    verdict 2 "no built library artifacts found under $build_dir/default/arrayjit/lib/.*.objs"
   fi
 
   odoc_files=()
@@ -155,7 +162,7 @@ check_arrayjit_odoc() {
       continue
     fi
     odoc_files+=("${unit_odocs[@]}")
-    odocl="_build/default/_doc/_odocls/arrayjit/${lib}.odocl"
+    odocl="$build_dir/default/_doc/_odocls/arrayjit/${lib}.odocl"
     if [ ! -f "$odocl" ]; then
       verdict 2 "missing linked odoc artifact $odocl for arrayjit/lib library '$lib'"
     fi
@@ -166,7 +173,7 @@ check_arrayjit_odoc() {
     done
   done
   if [ "${#odoc_files[@]}" -eq 0 ]; then
-    verdict 2 "no .odoc artifacts found under _build/default/arrayjit/lib/.*.objs/byte"
+    verdict 2 "no .odoc artifacts found under $build_dir/default/arrayjit/lib/.*.objs/byte"
   fi
 
   in_switch ocamlc -where
