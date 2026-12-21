@@ -66,6 +66,12 @@ and dim =
           past its margins reading the padding value. [Shape] refuses an einsum spec that breaks the
           syntax invariants (gh-ocannl-1618, gh-ocannl-1657). *)
   | Concat of dim list  (** Concatenation of multiple dimensions into a single axis. *)
+  | Window_pair_offset of { stride : int; over : dim; span : int }
+      (** Solver-internal signed-offset relation [stride * (over - 1) + span] with [stride > 0] and
+          [span <= 0], minted only by [window_pair_equation] when reducing two strided windows whose
+          span difference is non-positive (gh-ocannl-2950). Never reaches projections: the original
+          window pair stays in the constraint list, and projection derivation reads the real windows
+          directly. *)
 
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
 [@@deriving equal, hash, compare, sexp]

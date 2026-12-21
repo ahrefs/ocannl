@@ -109,6 +109,7 @@ and dim =
   | Sym of sym_dim
   | Affine of { stride : int; over : dim; conv : convolution option; stride_offset : int }
   | Concat of dim list
+  | Window_pair_offset of { stride : int; over : dim; span : int }
 
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
 [@@deriving equal, hash, compare, sexp]
@@ -354,7 +355,13 @@ let is_identity_window ~stride ~conv =
          directly avoids 63-bit signed overflow when [(k - 1) * dilation] wraps to 0 (e.g. [k = -3],
          [dilation = 1 lsl 61], gh-ocannl-2950). *)
       k.d = 1 && is_reserved_basis k.basis
-  | Some { kernel = Var _ | Sym _ | Affine _ | Concat _; use_padding = false; _ } -> false
+  | Some
+      {
+        kernel = Var _ | Sym _ | Affine _ | Concat _ | Window_pair_offset _;
+        use_padding = false;
+        _;
+      } ->
+      false
 
 (* A kernel inferred from its window: a reserved tag can make the window the identity, whose input
    is its extent's whatever the rule says. *)
@@ -424,6 +431,10 @@ let rec dim_to_string ?var_to_string style = function
         List.map dims ~f:(dim_to_string ?var_to_string style) |> String.concat ~sep:"^"
       in
       [%string "(%{dims_str})"]
+  | Window_pair_offset { stride; over; span } ->
+      let over_str = dim_to_string ?var_to_string style over in
+      let stride_str = if stride = 1 then over_str else Int.to_string stride ^ "*" ^ over_str in
+      [%string "pair(%{stride_str}+%{span#Int})"]
 
 module Row_var = struct
   type t = Row_var of int [@@deriving equal, hash, compare, sexp]
@@ -549,6 +560,7 @@ let rec collect_dim_vars ~extent_only = function
       | _ -> over_vars)
   | Concat dims ->
       Set.union_list (module Dim_var) (List.map dims ~f:(collect_dim_vars ~extent_only))
+  | Window_pair_offset { over; _ } -> collect_dim_vars ~extent_only over
 
 let vars_of_dim = collect_dim_vars ~extent_only:false
 
@@ -1460,6 +1472,8 @@ end = struct
           in
           Affine { stride; over = fresh_dim over; conv; stride_offset }
       | Concat dims -> Concat (List.map dims ~f:fresh_dim)
+      | Window_pair_offset { stride; over; span } ->
+          Window_pair_offset { stride; over = fresh_dim over; span }
     in
     let fresh_row ({ beg_dims; dims; bcast; prov } : row) : row =
       let beg_dims = List.map beg_dims ~f:fresh_dim in
@@ -1924,6 +1938,8 @@ let rec dim_to_int_exn = function
   | Sym s -> sym_dim_extent_exn s
   | Var _ -> invalid_arg "dim_to_int: dim still unknown"
   | Affine _ -> invalid_arg "dim_to_int: affine dimension cannot be converted to single int"
+  | Window_pair_offset _ ->
+      invalid_arg "dim_to_int: window-pair offset cannot be converted to single int"
   | Concat dims -> List.sum (module Int) dims ~f:dim_to_int_exn
 
 (* The axis a concatenation of solved components is: their sum. *)
@@ -1960,7 +1976,7 @@ let rec concrete_extent = function
   | Dim s -> Some s
   | Concat dims ->
       Option.map (Option.all (List.map dims ~f:concrete_extent)) ~f:sum_solved_components
-  | Var _ | Sym _ | Affine _ -> None
+  | Var _ | Sym _ | Affine _ | Window_pair_offset _ -> None
 
 let close_concat_if_concrete ~keep_affine = function
   | Concat _ as dim when not keep_affine ->
@@ -2030,6 +2046,24 @@ let rec s_dim_one ?(keep_affine = false) v ~value ~in_ =
   | Concat dims ->
       let dims = List.map dims ~f:(fun d -> s_dim_one ~keep_affine v ~value ~in_:d) in
       close_concat_if_concrete ~keep_affine (Concat dims)
+  | Window_pair_offset { stride; over; span } -> (
+      let over = s_dim_one ~keep_affine v ~value ~in_:over in
+      let result = Window_pair_offset { stride; over; span } in
+      match over with
+      | Dim s when not keep_affine ->
+          let basis =
+            derived_window_basis s { d = span; basis = default_basis; proj_id = None; site = None }
+          in
+          let d = (stride * (s.d - 1)) + span in
+          (* [Window_pair_offset] computes a real window's output: below 1, that window is wider
+             than the extent the two share, which the solved arms refuse when they meet it
+             (gh-ocannl-1972). *)
+          if d < 1 then
+            raise
+            @@ Shape_error
+                 ("solved dimensions for axis: incompatible stride", [ Dim_mismatch [ result ] ]);
+          Dim { d; basis; proj_id = None; site = None }
+      | _ -> result)
   | Dim _ | Sym _ | Var _ -> in_
 
 (* Helper functions for total_elems operations *)
@@ -2550,6 +2584,9 @@ let rec solved_extent_of_dim ?(check_valid_window = false) = function
             in
             (stride * (out_d - 1)) + span
           else valid_window_extent ~stride ~dilation ~out_d ~kernel_size)
+  | Window_pair_offset { stride; over; span } ->
+      Option.map (solved_extent_of_dim ~check_valid_window over) ~f:(fun out_d ->
+          (stride * (out_d - 1)) + span)
 
 let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
     (constr : dim_constraint) env : constraint_ list * dim_constraint =
@@ -2580,7 +2617,7 @@ let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : 
                ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
                  [ Dim_mismatch [ dim ] ] )
         else ([], constr)
-    | (Concat _ | Affine _), At_least_dim { d_min; _ } -> (
+    | (Concat _ | Affine _ | Window_pair_offset _), At_least_dim { d_min; _ } -> (
         if
           (* For composite axes ([Concat] and [Affine]), the minimum applies to the whole extent:
              check immediately once [solved_extent_of_dim] knows the extent (including rigid
@@ -2621,6 +2658,7 @@ let rec dim_contains_sym = function
   | Affine { over; conv = None; _ } -> dim_contains_sym over
   | Affine { over; conv = Some { kernel; _ }; _ } ->
       dim_contains_sym over || dim_contains_sym kernel
+  | Window_pair_offset { over; _ } -> dim_contains_sym over
   | Concat dims -> List.exists dims ~f:dim_contains_sym
 
 (* gh-490 v1: symbolic dimensions do not participate in total-elements arithmetic; fail fast instead
@@ -2841,7 +2879,7 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr :
       reapply_unless_evict res
   | Total_elems { numerator = Strided_var { var; _ } as numerator; divided_by; keep_axis }
     when match subst_in_dim (Var var) with
-         | Affine _ -> true
+         | Affine _ | Window_pair_offset _ -> true
          | Concat dims -> Option.is_none (zero_padded_var_of_concat dims)
          | _ -> false ->
       (* The tie's variable is solved to a window or a concatenation whose extent the substitution
@@ -2904,7 +2942,8 @@ let subst_row_constraint_impl ~subst_in_dim ~get_dim_val stage constr :
           @@ Shape_error
                ( "Total_elems constraints are not supported with symbolic dimensions",
                  [ Dim_mismatch [ value ] ] )
-      | Affine _ -> (* The deferring arm above takes [Affine]. *) assert false)
+      | Affine _ | Window_pair_offset _ ->
+          (* The deferring arm above takes [Affine] / [Window_pair_offset]. *) assert false)
   | Total_elems { numerator; divided_by; keep_axis } ->
       subst_total_elems_divided_by numerator divided_by ~keep_axis
   | Exact dims ->
@@ -2958,6 +2997,8 @@ let rec close_concrete_concats ~keep_affine dim =
               { dilation; kernel = close_concrete_concats ~keep_affine kernel; use_padding })
         in
         Affine { stride; over; conv; stride_offset }
+    | Window_pair_offset { stride; over; span } ->
+        Window_pair_offset { stride; over = close_concrete_concats ~keep_affine over; span }
 
 (* A concatenated axis of concrete components is a plain axis of their sum whatever brought it
    there: substituting a variable, or a spec with none to substitute ([2^3 =>], gh-ocannl-2019),
@@ -3663,6 +3704,7 @@ let rec dim_var_occurs_in_dim (v : dim_var) (d : dim) : bool =
   | Affine { over; conv = Some { kernel; _ }; _ } ->
       dim_var_occurs_in_dim v over || dim_var_occurs_in_dim v kernel
   | Concat dims -> List.exists dims ~f:(dim_var_occurs_in_dim v)
+  | Window_pair_offset { over; _ } -> dim_var_occurs_in_dim v over
 
 (* --- Arithmetic normalization for [Concat] strict equality (consumed by [unify_dim] below). A
    concatenated axis denotes the SUM of its components, so two concats are equated arithmetically
@@ -3743,6 +3785,7 @@ let rec validate_valid_windows ?trace ?input_extent dim =
   match dim with
   | Dim _ | Sym _ | Var _ -> ()
   | Concat dims -> List.iter dims ~f:(validate_valid_windows ?trace)
+  | Window_pair_offset { over; _ } -> validate_valid_windows ?trace over
   | Affine { stride = _; over; conv = None; stride_offset = _ } ->
       validate_valid_windows ?trace over
   | Affine { stride; over; conv = Some { dilation; kernel; use_padding }; stride_offset = _ } as
@@ -3750,15 +3793,18 @@ let rec validate_valid_windows ?trace ?input_extent dim =
       validate_valid_windows ?trace over;
       validate_valid_windows ?trace kernel;
       if not use_padding then
-        match kernel with
-        | Dim k ->
+        match solved_extent_of_dim ~check_valid_window:true kernel with
+        | Some kernel_size ->
             ignore
-              (valid_window_span ?trace ?input_extent ~window ~stride ~dilation ~kernel
-                 ~kernel_size:k.d
-                 ~output_extent:(fun () -> solved_extent_of_dim over)
+              (valid_window_span ?trace ?input_extent ~window ~stride ~dilation ~kernel ~kernel_size
+                 ~output_extent:(fun () -> solved_extent_of_dim ~check_valid_window:true over)
                  ()
                 : int)
-        | _ -> ())
+        | None -> ())
+
+let validate_valid_windows_in_row ?trace (r : row) =
+  List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
+  List.iter r.dims ~f:(validate_valid_windows ?trace)
 
 (* Two strided windows over one input extent, both in the valid form [input = stride * (output - 1)
    + span]. A valid window's span is its effective kernel span; a padded window or a plain affine of
@@ -3766,11 +3812,10 @@ let rec validate_valid_windows ?trace ?input_extent dim =
    s2], [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] holds exactly when [o2 = k * (o1 - 1) +
    (span1 - span2) / s2 + 1]: a valid helper window of stride [k] and span [(span1 - span2) / s2 +
    1] over [o1], the identity when [k] and that span are both 1. Unless [s2] divides [span1 -
-   span2], no outputs satisfy it. When the reduced span would be below 1 (a valid window wider than
-   the other side's span, e.g. [o2 = o1 - 2] or [o2 = 2 * (o1 - 1)]), no synthetic non-positive
-   valid-window helper is built (gh-ocannl-2950): [`Defer_dependent (o1, o2)] retains the original
-   pair, propagates [resolve_at_use_dim] / parameter provenance from [o2] to [o1] at merge-pairs
-   settling, and keeps [o2] waiting on [o1] in [closing_dim_dependencies].
+   span2], no outputs satisfy it. When the reduced span is below 1 (a valid window wider than the
+   other side's span, e.g. [o2 = o1 - 2] or [o2 = 2 * (o1 - 1)]), the algebraic offset is encoded as
+   the solver-internal {!Window_pair_offset} rather than a valid [Affine] window so real valid
+   windows keep [kernel_size >= 1] unconditionally (gh-ocannl-2950).
 
    Strides that do not divide each other (2 and 3) make neither output a function of the other: [2 *
    o1 = 3 * o2] holds for every [o1 = 3 * k]. Such a pair waits for one side to be solved, and the
@@ -3782,15 +3827,7 @@ let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
   let reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
     let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
     if stride = 1 && span = 1 then `Equate (o1, o2)
-    else if span < 1 then
-      (* A pair whose reduced form [o2 = stride * (o1 - 1) + span] would have [span < 1] cannot be
-         encoded as a valid-window [Affine] without introducing a non-positive kernel
-         (gh-ocannl-2950). Retain the original pair and report the dependency [(o1, o2)] so
-         [closing_dim_dependencies] keeps [o2] waiting for [o1] during closure; rigid symbolic
-         outputs still refuse immediately. *)
-      match (o1, o2) with
-      | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
-      | _ -> `Defer_dependent (o1, o2)
+    else if span < 1 then `Equate (o2, Window_pair_offset { stride; over = o1; span })
     else
       `Equate
         ( o2,
@@ -3814,12 +3851,14 @@ let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
     | _ -> `Defer
 
 (* A window of [unify_dim]'s pair arms, as [(stride, span, output)]: a padded window or a plain
-   affine spans its stride, a valid window its effective kernel span. *)
+   affine spans its stride, a valid window its effective kernel span, and a solver-internal
+   {!Window_pair_offset} its signed offset span. *)
 let pair_window = function
   | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
       Some (stride, stride, over)
   | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
       Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
+  | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
   | _ -> None
 
 (* gh-ocannl-2040: a pair [window_pair_equation] defers, with both outputs open, that fails once the
@@ -3984,14 +4023,20 @@ let checked_visit ~what ~compare ~equal ~sexp_of_key ~sexp_of_data ~bindings vis
     | Ok _, Error e -> fail ("only the indexed visit raised: " ^ Exn.to_string e)
     | Error e, Ok _ -> fail ("only the whole visit raised: " ^ Exn.to_string e)
 
-(* The dimension solution [v := value]'s visits: of the dim entries, then of the row entries. *)
+(* The dimension solution [v := value]'s visits: of the dim entries, then of the row entries.
+   Boundary 2 of the valid-window kernel >= 1 rule (gh-ocannl-2950): validate every rewritten stored
+   dim/row/Exact binding so late kernel substitution refuses immediately even while the window's
+   output stays open. *)
 let visit_dims_for_dim_solution env v ~value =
   checked_visit ~what:"dim-entry" ~compare:compare_dim_var ~equal:equal_dim_entry
     ~sexp_of_key:sexp_of_dim_var ~sexp_of_data:sexp_of_dim_entry
     ~bindings:(fun env -> dim_bindings env.dim_env)
     (fun ~whole ->
       visit_dims_for_dim ~whole env v
-        ~subst:(fun in_ -> s_dim_one v ~value ~in_)
+        ~subst:(fun in_ ->
+          let d = s_dim_one v ~value ~in_ in
+          validate_valid_windows d;
+          d)
         ~emit:(s_dim_one_entry_emissions v ~value))
 
 let visit_rows_for_dim_solution ~stage env v ~value =
@@ -3999,8 +4044,15 @@ let visit_rows_for_dim_solution ~stage env v ~value =
     ~equal:equal_row_entry ~sexp_of_key:sexp_of_row_var ~sexp_of_data:sexp_of_row_entry
     ~bindings:(fun env -> row_bindings env.row_env)
     (fun ~whole ->
-      visit_rows_for_dim ~whole env v ~subst:(s_dim_one_in_row v ~value)
-        ~subst_constr:(s_dim_one_in_bounds_constr stage v ~value))
+      visit_rows_for_dim ~whole env v
+        ~subst:(fun in_ ->
+          let r = s_dim_one_in_row v ~value in_ in
+          validate_valid_windows_in_row r;
+          r)
+        ~subst_constr:(fun ~key ~origin constr ->
+          let constr', emitted = s_dim_one_in_bounds_constr stage v ~value ~key ~origin constr in
+          (match constr' with Exact dims -> List.iter dims ~f:validate_valid_windows | _ -> ());
+          (constr', emitted)))
 
 (* The environment after the dimension solution [v := value], from the environment its visits
    returned. *)
@@ -4077,7 +4129,8 @@ let is_resolve_at_use_dim_in env v =
   || marked_with env (Session.get resolve_at_use_dim) v ~match_concat:(fun repr dims ->
       match zero_padded_single_of_concat dims with
       | Some (Var r) -> equal_dim_var repr r
-      | Some (Affine _ as aff) -> Set.mem (collect_dim_vars ~extent_only:true aff) repr
+      | Some ((Affine _ | Window_pair_offset _) as aff) ->
+          Set.mem (collect_dim_vars ~extent_only:true aff) repr
       | _ -> false)
 
 (* A variable appearing both as a concatenation component and as a required standalone or affine
@@ -4207,30 +4260,6 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
               settling.settled <- true;
               (held :: constrs, env')))
     | `Defer -> ([ held ], env)
-    | `Defer_dependent (indep, dep) -> (
-        match (settling, dep) with
-        | Some ({ merge_pairs = true; _ } as settling), Var v ->
-            let targets = collect_dim_vars ~extent_only:true indep in
-            let marked_new = ref false in
-            if is_resolve_at_use_dim_in env v then
-              Set.iter targets ~f:(fun w ->
-                  if not (is_resolve_at_use_dim w) then (
-                    add_resolve_at_use_dim w;
-                    marked_new := true));
-            let param_ineqs =
-              match find_dim env.dim_env v with
-              | Some (Bounds_dim { is_in_param = true; origin = origin1; _ })
-                when not
-                       (Set.for_all (vars_of_dim indep) ~f:(fun w ->
-                            match find_dim env.dim_env w with
-                            | Some (Bounds_dim { is_in_param = true; _ }) -> true
-                            | _ -> false)) ->
-                  [ Terminal_dim (true, indep, merge_origins origin origin1) ]
-              | _ -> []
-            in
-            if !marked_new || not (List.is_empty param_ineqs) then settling.settled <- true;
-            (held :: param_ineqs, env)
-        | _ -> ([ held ], env))
     | `Refuse msg -> raise @@ mismatch msg
   in
   (* Several tags satisfy the equation. [default] suits every window, but a bound on the variable or
@@ -4333,51 +4362,46 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           (window_bases ~size:d ~tags:[ s.basis ] ~derives:(fun extent ->
                String.equal (stride_input_basis ~stride extent) s.basis))
       else raise @@ mismatch "solved dimensions for axis: incompatible stride"
-  | ( (Affine
-         {
-           stride;
-           over = Dim s;
-           conv = Some { dilation; kernel = Dim k as k_dim; use_padding = false };
-           _;
-         } as window),
+  | Window_pair_offset { stride; over = Dim s; span }, dim
+  | dim, Window_pair_offset { stride; over = Dim s; span } ->
+      let basis =
+        derived_window_basis s { d = span; basis = default_basis; proj_id = None; site = None }
+      in
+      let d = (stride * (s.d - 1)) + span in
+      if d < 1 then raise @@ mismatch "solved dimensions for axis: incompatible stride";
+      unify_dim ?settling ~stage origin (get_dim ~d ~basis (), dim) env
+  | Window_pair_offset { stride; over; span }, Dim s
+  | Dim s, Window_pair_offset { stride; over; span } ->
+      let numerator : int = s.d - span in
+      if numerator >= 0 && numerator % stride = 0 then
+        let d = (numerator / stride) + 1 in
+        let solve_over basis = unify_dim ?settling ~stage origin (get_dim ~d ~basis (), over) env in
+        let kernel = { d = span; basis = default_basis; proj_id = None; site = None } in
+        solve_by_bases
+          ~conflict:"convolution: conflicting dimension bases between stride and kernel"
+          ~solve:solve_over ~settle:(then_reunify solve_over)
+          (window_output_bases ~size:d ~input:s ~kernel)
+      else raise @@ mismatch "solved dimensions for axis: incompatible stride"
+  | ( Affine
+        { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ },
       dim )
   | ( dim,
-      (Affine
-         {
-           stride;
-           over = Dim s;
-           conv = Some { dilation; kernel = Dim k as k_dim; use_padding = false };
-           _;
-         } as window) ) ->
-      (* input_size = stride * (output_size - 1) + effective_kernel_span *)
-      let span =
-        valid_window_span
-          ~trace:[ Dim_mismatch [ dim1; dim2 ] ]
-          ~window ~stride ~dilation ~kernel:k_dim ~kernel_size:k.d
-          ~output_extent:(fun () -> Some s.d)
-          ()
-      in
+      Affine
+        { stride; over = Dim s; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } )
+    ->
+      (* input_size = stride * (output_size - 1) + effective_kernel_span; entry validation above has
+         already enforced [k.d >= 1]. *)
+      let span = effective_kernel_span ~dilation ~kernel_size:k.d in
       let basis = derived_window_basis s k in
       unify_dim ?settling ~stage origin
         (get_dim ~d:((stride * (s.d - 1)) + span) ~basis (), dim)
         env
-  | ( (Affine
-         { stride; over; conv = Some { dilation; kernel = Dim k as k_dim; use_padding = false }; _ }
-       as window),
-      Dim s )
-  | ( Dim s,
-      (Affine
-         { stride; over; conv = Some { dilation; kernel = Dim k as k_dim; use_padding = false }; _ }
-       as window) ) ->
+  | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }, Dim s
+  | Dim s, Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ }
+    ->
       (* Reverse: solve for output_size given input_size s. input_size = stride * (output_size - 1)
          + effective_kernel_span output_size = (input_size - effective_kernel_span) / stride + 1 *)
-      let span : int =
-        valid_window_span
-          ~trace:[ Dim_mismatch [ dim1; dim2 ] ]
-          ~window ~stride ~dilation ~kernel:k_dim ~kernel_size:k.d
-          ~output_extent:(fun () -> solved_extent_of_dim over)
-          ~input_extent:s.d ()
-      in
+      let span : int = effective_kernel_span ~dilation ~kernel_size:k.d in
       let numerator : int = s.d - span in
       if numerator >= 0 && numerator % stride = 0 then
         let d = (numerator / stride) + 1 in
@@ -4434,58 +4458,62 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       (* A padded window or a plain affine reads [input = s * o = s * (o - 1) + s]: its span is its
          stride. *)
       window_pair ~s1 ~span1:s1 ~o1 ~s2 ~span2:s2 ~o2 ()
-  | ( (Affine
-         {
-           stride = s1;
-           over = o1;
-           conv = Some { dilation = d1; kernel = Dim k1 as k1_dim; use_padding = false };
-           _;
-         } as w1),
-      (Affine
-         {
-           stride = s2;
-           over = o2;
-           conv = Some { dilation = d2; kernel = Dim k2 as k2_dim; use_padding = false };
-           _;
-         } as w2) ) ->
+  | ( Affine
+        {
+          stride = s1;
+          over = o1;
+          conv = Some { dilation = d1; kernel = Dim k1; use_padding = false };
+          _;
+        },
+      Affine
+        {
+          stride = s2;
+          over = o2;
+          conv = Some { dilation = d2; kernel = Dim k2; use_padding = false };
+          _;
+        } ) ->
       (* Both sides use: input = stride * (output - 1) + span *)
-      let trace = [ Dim_mismatch [ dim1; dim2 ] ] in
-      let span1 =
-        valid_window_span ~trace ~window:w1 ~stride:s1 ~dilation:d1 ~kernel:k1_dim ~kernel_size:k1.d
-          ~output_extent:(fun () -> solved_extent_of_dim o1)
-          ()
-      and span2 =
-        valid_window_span ~trace ~window:w2 ~stride:s2 ~dilation:d2 ~kernel:k2_dim ~kernel_size:k2.d
-          ~output_extent:(fun () -> solved_extent_of_dim o2)
-          ()
-      in
+      let span1 = effective_kernel_span ~dilation:d1 ~kernel_size:k1.d
+      and span2 = effective_kernel_span ~dilation:d2 ~kernel_size:k2.d in
       window_pair ~kernels:[ k1; k2 ] ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
   | ( Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ },
-      (Affine
-         {
-           stride = s2;
-           over = o2;
-           conv = Some { dilation = d2; kernel = Dim k2 as k2_dim; use_padding = false };
-           _;
-         } as w2) )
-  | ( (Affine
-         {
-           stride = s2;
-           over = o2;
-           conv = Some { dilation = d2; kernel = Dim k2 as k2_dim; use_padding = false };
-           _;
-         } as w2),
+      Affine
+        {
+          stride = s2;
+          over = o2;
+          conv = Some { dilation = d2; kernel = Dim k2; use_padding = false };
+          _;
+        } )
+  | ( Affine
+        {
+          stride = s2;
+          over = o2;
+          conv = Some { dilation = d2; kernel = Dim k2; use_padding = false };
+          _;
+        },
       Affine { stride = s1; over = o1; conv = None | Some { use_padding = true; _ }; _ } ) ->
       (* A padded window or a plain affine reads [input = s1 * o1 = s1 * (o1 - 1) + s1]: its span is
          its stride (gh-ocannl-1823). *)
-      let span2 =
-        valid_window_span
-          ~trace:[ Dim_mismatch [ dim1; dim2 ] ]
-          ~window:w2 ~stride:s2 ~dilation:d2 ~kernel:k2_dim ~kernel_size:k2.d
-          ~output_extent:(fun () -> solved_extent_of_dim o2)
-          ()
-      in
+      let span2 = effective_kernel_span ~dilation:d2 ~kernel_size:k2.d in
       window_pair ~kernels:[ k2 ] ~s1 ~span1:s1 ~o1 ~s2 ~span2 ~o2 ()
+  | Window_pair_offset { stride = s1; over = o1; span = span1 }, other
+    when Option.is_some (pair_window other) ->
+      let s2, span2, o2 = Option.value_exn (pair_window other) in
+      let kernels =
+        match other with
+        | Affine { conv = Some { kernel = Dim k; use_padding = false; _ }; _ } -> [ k ]
+        | _ -> []
+      in
+      window_pair ~kernels ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
+  | other, Window_pair_offset { stride = s1; over = o1; span = span1 }
+    when Option.is_some (pair_window other) ->
+      let s2, span2, o2 = Option.value_exn (pair_window other) in
+      let kernels =
+        match other with
+        | Affine { conv = Some { kernel = Dim k; use_padding = false; _ }; _ } -> [ k ]
+        | _ -> []
+      in
+      window_pair ~kernels ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 ()
   (* A kernel can be a concatenation residual or a window itself. Rigid symbolic kernels have no
      variables to solve and still take the ordinary mismatch check. Keep the guarded arms separate:
      either side may be a window, and a failed or-pattern guard would skip the other side. *)
@@ -4518,7 +4546,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       | Var v2 ->
           if is_resolve_at_use_dim v then add_resolve_at_use_dim v2;
           if is_resolve_at_use_dim v2 then add_resolve_at_use_dim v
-      | Affine _ when is_resolve_at_use_dim v ->
+      | (Affine _ | Window_pair_offset _) when is_resolve_at_use_dim v ->
           Set.iter (collect_dim_vars ~extent_only:true dim2) ~f:add_resolve_at_use_dim
       | _ -> ());
       let ineqs = ref [] in
@@ -4586,8 +4614,8 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
   (* Single-component concat against a non-[Dim] peels to its component (after the neutral
      zero-padded [Concat] guard above); against a [Dim] it flows into the [Concat]/[Dim] arm below
      so [may_be_empty], [lost_claim] and broadcast-top rejection apply uniformly. *)
-  | Concat [ x ], ((Sym _ | Affine _ | Concat _) as d)
-  | ((Sym _ | Affine _ | Concat _) as d), Concat [ x ] ->
+  | Concat [ x ], ((Sym _ | Affine _ | Window_pair_offset _ | Concat _) as d)
+  | ((Sym _ | Affine _ | Window_pair_offset _ | Concat _) as d), Concat [ x ] ->
       unify_dim ?settling ~stage origin (x, d) env
   | Concat xs, Concat ys -> (
       (* Arithmetic equality of two concatenated axes. Cancel structurally-equal components, then
@@ -5317,6 +5345,8 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
     @@ List.zip_exn dims1 dims2
   in
   let r1 = subst_row env @@ fst eq and r2 = subst_row env @@ snd eq in
+  validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] r1;
+  validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] r2;
   let l = List.length in
   match (r1, r2) with
   | r1, r2 when equal_row r1 r2 -> ([], env)
@@ -5443,8 +5473,6 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
              current). *)
           let value_subst = Substituted_row.subst env value in
           let value : row = (value_subst :> row) in
-          List.iter value.beg_dims ~f:validate_valid_windows;
-          List.iter value.dims ~f:validate_valid_windows;
           (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
           let r2 : row = value in
           let ineqs : constraint_ list ref = ref ineqs in
@@ -5682,7 +5710,8 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
               match find_dim env.dim_env res_v with
               | None | Some (Solved_dim (Dim _)) | Some (Solved_dim (Sym _)) -> false
               | Some (Solved_dim (Var v)) -> equal_dim_var opnd_v v
-              | Some (Solved_dim (Affine _)) -> false (* Affine dimensions can't be cyclic *)
+              | Some (Solved_dim (Affine _)) | Some (Solved_dim (Window_pair_offset _)) ->
+                  false (* Affine dimensions can't be cyclic *)
               | Some (Solved_dim (Concat _)) -> false (* Concat dimensions can't be cyclic *)
               | Some (Bounds_dim { res = ress; _ }) -> below ress))
     in
@@ -5709,7 +5738,8 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
       raise
       @@ Shape_error
            ("dimension comparison for axis: different bases", [ Dim_mismatch [ res; opnd ] ])
-  | Affine _, _ | _, Affine _ -> ([ Dim_eq { d1 = opnd; d2 = res; origin } ], env)
+  | Affine _, _ | _, Affine _ | Window_pair_offset _, _ | _, Window_pair_offset _ ->
+      ([ Dim_eq { d1 = opnd; d2 = res; origin } ], env)
   | Var res_v, Var opnd_v -> (
       match (find_dim env.dim_env res_v, find_dim env.dim_env opnd_v) with
       | Some (Bounds_dim { res = res1; _ }), _ when List.mem ~equal:equal_dim_var res1 opnd_v ->
@@ -5876,7 +5906,13 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
                  these axes broadcast (mirroring the differing-[Dim] arm). *)
               demote ()
           | Var _, _ -> assert false
-          | _, Var _ | Affine _, _ | _, Affine _ | Concat _, _ | _, Concat _ ->
+          | _, Var _
+          | Affine _, _
+          | _, Affine _
+          | Window_pair_offset _, _
+          | _, Window_pair_offset _
+          | Concat _, _
+          | _, Concat _ ->
               (* [glb2] can collapse to a bare [Var _] when [s_dim_one] collapses an identity
                  window; merge it by equality just like an uncollapsed composite GLB. *)
               merge_by_equality ())
@@ -5975,6 +6011,8 @@ let rec rename_dim rn = function
       let conv = Option.map conv ~f:(fun c -> { c with kernel = rename_dim rn c.kernel }) in
       Affine { stride; over = rename_dim rn over; conv; stride_offset }
   | Concat dims -> Concat (List.map dims ~f:(rename_dim rn))
+  | Window_pair_offset { stride; over; span } ->
+      Window_pair_offset { stride; over = rename_dim rn over; span }
 
 let rename_row rn { beg_dims; dims; bcast; prov } =
   {
@@ -6131,6 +6169,8 @@ let equal_modulo_proj (r1 : t) (r2 : t) =
         in
         Affine { stride; over = erase over; conv; stride_offset }
     | Concat dims -> Concat (List.map dims ~f:erase)
+    | Window_pair_offset { stride; over; span } ->
+        Window_pair_offset { stride; over = erase over; span }
   in
   let erase_row r =
     { r with beg_dims = List.map r.beg_dims ~f:erase; dims = List.map r.dims ~f:erase }
@@ -6176,11 +6216,16 @@ let replayable_sum = function
   | _ -> false
 
 let may_become_pair a b =
-  let flexible = function Var _ | Affine _ -> true | d -> replayable_sum d in
+  let flexible = function
+    | Var _ | Affine _ | Window_pair_offset _ -> true
+    | d -> replayable_sum d
+  in
   match (a, b) with Concat _, _ | _, Concat _ -> flexible a && flexible b | _ -> false
 
 let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) env :
     constraint_ list * _ =
+  validate_valid_windows_in_row ~trace:[ Row_mismatch [ res; opnd ] ] res;
+  validate_valid_windows_in_row ~trace:[ Row_mismatch [ res; opnd ] ] opnd;
   let l = List.length in
   let res_dims_l : int = l res.dims and opnd_dims_l : int = l opnd.dims in
   let res_beg_dims = res.beg_dims and opnd_beg_dims = opnd.beg_dims in
@@ -6412,8 +6457,6 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
          entailed fact [rank res_v >= rank opnd_v - surplus] has a nonpositive weight, which the
          rank graph (nonnegative weights only) cannot represent. *)
       let r_res = middle res in
-      List.iter r_res.beg_dims ~f:validate_valid_windows;
-      List.iter r_res.dims ~f:validate_valid_windows;
       (* The same guard applies when the edge predates the cap. *)
       let forward_glb_to_operands glb ws =
         if not (forwardable glb) then []
@@ -6450,8 +6493,6 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           let hold_incoming = ref false in
           let hold_old_glb = ref false in
           let join_dim d1 d2 =
-            validate_valid_windows ~trace:[ Dim_mismatch [ d1; d2 ] ] d1;
-            validate_valid_windows ~trace:[ Dim_mismatch [ d1; d2 ] ] d2;
             let hold_mixed kind =
               (* Give equalities a chance to reconcile the bounds before rows close by role. From
                  Stage6b on, the open-row arm above emits an equation for the middle before this arm
@@ -6552,15 +6593,16 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                 hold_old_glb := true;
                 d1
             | Var _, Sym _ | Sym _, Var _ -> hold_mixed "symbolic dimension"
-            | Var _, Affine _ | Affine _, Var _ -> hold_mixed "stride or window"
+            | Var _, (Affine _ | Window_pair_offset _) | (Affine _ | Window_pair_offset _), Var _ ->
+                hold_mixed "stride or window"
             | Var _, Concat _ | Concat _, Var _ -> hold_mixed "concatenation"
             (* An unresolved composite can still disagree after substitution. Prefer a rigid axis
                and retain whichever comparison the join would discard. For two composites keep the
                stored one, so a retry never exchanges them. *)
-            | (Dim _ | Sym _), (Affine _ | Concat _) when both_closed ->
+            | (Dim _ | Sym _), (Affine _ | Window_pair_offset _ | Concat _) when both_closed ->
                 hold_old_glb := true;
                 d1
-            | (Affine _ | Concat _), _ when both_closed ->
+            | (Affine _ | Window_pair_offset _ | Concat _), _ when both_closed ->
                 if not (equal_dim d1 d2) then hold_incoming := true;
                 d2
             | _, Dim _ -> d2
@@ -6952,7 +6994,7 @@ let%debug5_sexp rec close_dim_terminal ~deferred_dims ~(stage : stage) ~is_param
             [ Dim_eq { d1 = dim; d2 = get_bcast_dim ~d:guess_d ~site:53 (); origin } ])
       | _ when not (is_stage6_up stage) -> [ Terminal_dim (is_param, dim, origin) ]
       | _ -> [])
-  | Affine _ ->
+  | Affine _ | Window_pair_offset _ ->
       (* The input dimension itself cannot be dim-1, and the over dimension doesn't become
          transitively terminal. *)
       []
@@ -7169,7 +7211,7 @@ let packed_minimum_demand ~held_caps ~deferred_dims env w counter =
            They keep the prediction to the axes stage 7 closes at their minima first. *)
         | Var x when Set.mem deferred_dims x || in_param_bound_component env x -> None
         | Var x -> pending_minimum_size env x
-        | Sym _ | Affine _ | Concat _ -> None
+        | Sym _ | Affine _ | Window_pair_offset _ | Concat _ -> None
       in
       match (glb.bcast, Option.all (List.map (glb.beg_dims @ glb.dims) ~f:least)) with
       | Broadcastable, Some sizes ->
@@ -7233,7 +7275,7 @@ let glb_has_bounded_axis ~minimum env (glb : row) =
   List.exists (glb.beg_dims @ glb.dims) ~f:(function
     | Dim _ | Sym _ -> true
     | Var v -> dim_has_use_bound ~minimum env v
-    | Affine _ | Concat _ -> false)
+    | Affine _ | Window_pair_offset _ | Concat _ -> false)
 
 (* gh-ocannl-2180: what a row that resolves at its use sites closes to, given its GLB. The GLB's
    dimension variables belong to the operation results that minted them and carry their role (a
@@ -7642,7 +7684,7 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
                  here left a [28 -> 28] parameter's draw at 28 elements, broadcast along the other
                  axis. *)
               match subst_dim env (Var var) with
-              | (Affine _ | Concat _) as dim
+              | (Affine _ | Window_pair_offset _ | Concat _) as dim
                 when denom = Utils.safe_force coeff && not (Set.is_empty (vars_of_dim dim)) ->
                   (* gh-ocannl-2159: do not force a composite with open parts to 1. Larger totals
                      keep the exact-solving path below: known row axes can size the parts. Close
@@ -7651,7 +7693,7 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
                      alone need not visit it. *)
                   let part_eqs =
                     match dim with
-                    | Affine _ ->
+                    | Affine _ | Window_pair_offset _ ->
                         Set.to_list (vars_of_dim dim)
                         |> List.concat_map ~f:(fun v ->
                             match find_dim env.dim_env v with
@@ -8085,6 +8127,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
     | Affine { over; conv = None; _ } -> finalize_dim_bounds over
     | Affine { over; conv = Some { kernel; _ }; _ } ->
         finalize_dim_bounds over @ finalize_dim_bounds kernel
+    | Window_pair_offset { over; _ } -> finalize_dim_bounds over
     | Concat dims -> List.concat_map dims ~f:finalize_dim_bounds
     | Var v -> (
         let defer_guess = Set.mem deferred_dims v in
@@ -8110,6 +8153,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
     | Dim _ | Sym _ -> false
     | Affine { over; conv = None; _ } -> has_dim_var over
     | Affine { over; conv = Some { kernel; _ }; _ } -> has_dim_var over || has_dim_var kernel
+    | Window_pair_offset { over; _ } -> has_dim_var over
     | Concat dims -> List.exists dims ~f:has_dim_var
     | Var _ -> true
   in
@@ -8325,14 +8369,6 @@ let concat_closing_dependent d1 d2 =
       | _ -> None)
   | _ -> None
 
-let window_pair_closing_dependent d1 d2 =
-  match (pair_window d1, pair_window d2) with
-  | Some (s1, span1, o1), Some (s2, span2, o2) -> (
-      match window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 with
-      | `Defer_dependent (indep, dep) -> Set.diff (vars_of_dim dep) (vars_of_dim indep)
-      | `Equate _ | `Defer | `Refuse _ -> dim_var_set_empty)
-  | _ -> dim_var_set_empty
-
 let closing_dim_dependencies ineqs env =
   let waiting_on_window (waiting, kernels) extent window =
     match (extent, window) with
@@ -8354,7 +8390,6 @@ let closing_dim_dependencies ineqs env =
           | Some (v, _, _, _) -> Set.add waiting v
           | None -> waiting
         in
-        let waiting = Set.union waiting (window_pair_closing_dependent d1 d2) in
         (waiting, kernels)
     | _ -> waiting)
 
@@ -8726,6 +8761,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                 | Some { dilation; kernel; use_padding = false } ->
                     Option.map (numeric kernel) ~f:(fun kernel ->
                         add (add over (scale dilation kernel)) (constant (1 - dilation - stride))))
+        | Window_pair_offset { stride; over; span } ->
+            Option.map (numeric over) ~f:(fun over ->
+                add (scale stride over) (constant (span - stride)))
       in
       let check ~broadcast d1 d2 =
         match Option.both (numeric d1) (numeric d2) with
@@ -8783,6 +8821,14 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                        ( "solved dimensions for axis: incompatible stride",
                          [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
                 learn over (remainder / stride))
+        | Window_pair_offset { stride; over; span } when stride > 0 ->
+            let remainder = size - (span - stride) in
+            if remainder < stride || remainder % stride <> 0 then
+              raise
+                (Shape_error
+                   ( "solved dimensions for axis: incompatible stride",
+                     [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
+            learn over (remainder / stride)
         | _ -> ()
       in
       List.iter (ineqs @ sizes) ~f:(fun source ->
@@ -8852,9 +8898,11 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               unify_dim ~stage origin (d1, d2) env)
       | Dim_size { dim; size; fallback; origin } -> (
           let dim = subst_dim env dim in
+          validate_valid_windows ~trace:[ Dim_mismatch [ dim ] ] ~input_extent:size dim;
           match dim with
           | Dim { d; _ } when d = size -> ([], env)
-          | (Var _ | Affine _ | Concat _) when not (is_stage2_up stage) -> ([ ineq ], env)
+          | (Var _ | Affine _ | Window_pair_offset _ | Concat _) when not (is_stage2_up stage) ->
+              ([ ineq ], env)
           | _ -> (
               (* A quotient's top satisfies every use-site bound of its size ([glb ⊑ top]), and it
                  is what the quotient always gave: naming the axis after a GLB could refuse a
@@ -8869,7 +8917,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                     | Some (Bounds_dim { glb = Some (Dim { d; basis; _ }); _ }) when d = size ->
                         get_dim ~d:size ~basis ()
                     | _ -> get_default_dim ~d:size ())
-                | (Sym _ | Affine _ | Concat _), Fallback_default -> get_default_dim ~d:size ()
+                | (Sym _ | Affine _ | Window_pair_offset _ | Concat _), Fallback_default ->
+                    get_default_dim ~d:size ()
               in
               (* A setter's 0 arrives here when its reference has no basis: it meets the statement
                  rule as the [Dim_eq] a basis would make it (gh-ocannl-2368). *)
@@ -8905,11 +8954,12 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
                   ~f:(fun v -> Var v)
             | d -> d
           in
+          validate_valid_windows ~trace:[ Dim_mismatch [ d ] ] d;
           let extras, constr = apply_dim_constraint ~source:Direct ~stage d orig_constr env in
           let extras, env =
             match (constr, d) with
             | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
-            | At_least_dim _, (Concat _ | Affine _) ->
+            | At_least_dim _, (Concat _ | Affine _ | Window_pair_offset _) ->
                 if Option.is_some (solved_extent_of_dim ~check_valid_window:true d) then
                   (extras, env)
                 else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
@@ -8928,6 +8978,14 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               (Substituted_row.subst_group env rows)
               constr
           in
+          let subst_rows_list =
+            match substituted_rows with
+            | Substituted_row.Subst_one r -> [ (r :> row) ]
+            | Subst_two (r1, r2) -> [ (r1 :> row); (r2 :> row) ]
+            | Subst_three (r1, r2, r3) -> [ (r1 :> row); (r2 :> row); (r3 :> row) ]
+          in
+          List.iter subst_rows_list ~f:validate_valid_windows_in_row;
+          (match constr with Exact dims -> List.iter dims ~f:validate_valid_windows | _ -> ());
           Env_result.to_pair
             (if is_stage3_up stage then
                eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin
@@ -8938,6 +8996,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       | Terminal_dim (is_param, d, origin) ->
           let env = update_dim_is_param ~origin d is_param env in
           let d = subst_dim env d in
+          validate_valid_windows ~trace:[ Dim_mismatch [ d ] ] d;
           let env =
             if is_param then
               add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
@@ -8953,6 +9012,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           let env = update_row_is_param ~origin r is_param env in
           let r_subst = Substituted_row.subst env r in
           let r = (r_subst :> row) in
+          validate_valid_windows_in_row ~trace:[ Row_mismatch [ r ] ] r;
           let env = update_row_is_param ~origin r is_param env in
           let env =
             List.fold (r.beg_dims @ r.dims) ~init:env ~f:(fun env d ->
@@ -8971,10 +9031,13 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             (close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~stage ~is_param
                origin env r_subst)
       | Shape_row (r, origin) ->
+          let r_subst = Substituted_row.subst env r in
+          validate_valid_windows_in_row
+            ~trace:[ Row_mismatch [ (r_subst :> row) ] ]
+            (r_subst :> row);
           Env_result.to_pair
             (process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row ~stage
-               origin env
-            @@ Substituted_row.subst env r)
+               origin env r_subst)
     in
 
     (* Fold function that processes constraint, propagates origin, and handles errors *)
@@ -9165,7 +9228,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
               | Some (Bounds_dim { glb; opnd; res; _ }) ->
                   Option.is_some glb || not (List.is_empty opnd && List.is_empty res)
               | Some (Solved_dim _) | None -> false)
-          | Dim _ | Sym _ | Affine _ | Concat _ -> true
+          | Dim _ | Sym _ | Affine _ | Window_pair_offset _ | Concat _ -> true
         in
         let subsets (_, claims) =
           let split, free = List.partition_tf (targets claims) ~f:coupled in
@@ -9556,7 +9619,7 @@ let rec row_to_bases env =
         match find_dim env.dim_env v with
         | None | Some (Bounds_dim _) -> Option.value v.name ~default:""
         | Some (Solved_dim dim) -> f dim)
-    | Affine _ -> ""
+    | Affine _ | Window_pair_offset _ -> ""
     | Concat dims -> List.map dims ~f |> String.concat ~sep:"^"
   in
   function
@@ -9581,6 +9644,8 @@ let fresh_row_proj r =
         in
         Affine { stride; over = fresh_dim over; conv; stride_offset }
     | Concat dims -> Concat (List.map dims ~f:fresh_dim)
+    | Window_pair_offset { stride; over; span } ->
+        Window_pair_offset { stride; over = fresh_dim over; span }
   in
   { r with beg_dims = List.map r.beg_dims ~f:fresh_dim; dims = List.map r.dims ~f:fresh_dim }
 
@@ -9748,7 +9813,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
               raise @@ unsized_kernel_error ?spec ~use_padding v dim
           | Dim { d; _ }, _ -> d
           | (Sym _ as dim), _ -> raise @@ symbolic_kernel_error dim
-          | (Affine _ as dim), _ ->
+          | ((Affine _ | Window_pair_offset _) as dim), _ ->
               raise
               @@ Shape_error
                    ("projection_of_solved_dims: still not fully inferred", [ Dim_mismatch [ dim ] ])
@@ -9770,6 +9835,11 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
             stride_offset;
             target_id = None;
           }
+    | Window_pair_offset _ as dim ->
+        raise
+        @@ Shape_error
+             ( "to_proj: solver-internal Window_pair_offset reached projection derivation",
+               [ Dim_mismatch [ dim ] ] )
     | d -> (
         match subst_dim ~keep_affine:true env d with
         | Dim solved_dim -> dim_leaf ~where:"to_proj (subst)" solved_dim
@@ -9777,6 +9847,12 @@ let%track4_sexp get_proj_equations ?spec (inequalities : constraint_ list) proj_
         | Var v when Map.mem proj_axis_env v -> Solved (Map.find_exn proj_axis_env v)
         | Var v -> Var v
         | Affine _ as affine -> to_proj affine
+        | Window_pair_offset _ as dim ->
+            raise
+            @@ Shape_error
+                 ( "to_proj (subst): solver-internal Window_pair_offset reached projection \
+                    derivation",
+                   [ Dim_mismatch [ dim ] ] )
         | Concat dims ->
             let proj_dims =
               List.map dims ~f:(fun d ->
@@ -10130,7 +10206,7 @@ let rec dim_to_proj proj_env : dim -> proj = function
             | Some d -> d
             | None -> raise @@ unsized_kernel_error ~use_padding v kernel)
         | Sym _ -> raise @@ symbolic_kernel_error kernel
-        | Affine _ | Concat _ ->
+        | Affine _ | Window_pair_offset _ | Concat _ ->
             raise
             @@ Shape_error
                  ( "projection_of_solved_dims: a window kernel must be a single axis",
@@ -10147,6 +10223,11 @@ let rec dim_to_proj proj_env : dim -> proj = function
           stride_offset;
           target_id = None;
         }
+  | Window_pair_offset _ as dim ->
+      raise
+      @@ Shape_error
+           ( "dim_to_proj: solver-internal Window_pair_offset reached projection derivation",
+             [ Dim_mismatch [ dim ] ] )
   | Concat dims ->
       let proj_dims =
         List.map dims ~f:(fun d ->
@@ -10194,6 +10275,11 @@ let get_dim_index proj_env =
     | Dim { proj_id = Some proj_id; d; _ } -> index_of_proj_id proj_env proj_id d
     | Affine _ as dim -> get_proj_index proj_env (dim_to_proj proj_env dim)
     | Concat _ as dim -> get_proj_index proj_env (dim_to_proj proj_env dim)
+    | Window_pair_offset _ as dim ->
+        raise
+        @@ Shape_error
+             ( "get_dim_index: solver-internal Window_pair_offset reached projection derivation",
+               [ Dim_mismatch [ dim ] ] )
   in
   loop
 
@@ -10722,7 +10808,7 @@ let rec get_product_proj proj_env dim =
            ( "projection_of_solved_dims: still not fully inferred for variable "
              ^ Sexp.to_string_hum ([%sexp_of: dim_var] v),
              [ Dim_mismatch [ dim ] ] )
-  | Affine _ -> None
+  | Affine _ | Window_pair_offset _ -> None
   | Concat _ -> None
 
 let%debug6_sexp get_dim_padding (proj_env : proj_env) (dim : dim) : axis_padding option =

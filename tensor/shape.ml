@@ -3578,7 +3578,7 @@ let%debug4_sexp row_to_dims (row : Row.t) : int array =
              ( "Not enough shape information: unresolved variable "
                ^ Sexp.to_string_hum ([%sexp_of: dim_var] v),
                [ Row_mismatch [ row ] ] )
-    | Affine _ ->
+    | Affine _ | Window_pair_offset _ ->
         (* FIXME: reconsider this, we could return the input dimension of the convolution. *)
         raise
         @@ Row.Shape_error
@@ -4048,7 +4048,8 @@ let compute_row_product env (row : Row.t) : int option =
           | Row.Dim { d; _ } -> Some d
           | Row.Sym _ -> None (* Symbolic dims don't participate in row-product arithmetic. *)
           | Row.Var v -> Row.get_dim_val env v
-          | Row.Affine _ -> None (* TODO: handle affine/convolution input dimensions *)
+          | Row.Affine _ | Row.Window_pair_offset _ ->
+              None (* TODO: handle affine/convolution input dimensions *)
           | Row.Concat dims ->
               List.fold dims ~init:(Some 0) ~f:(fun acc d ->
                   match acc with
@@ -4084,7 +4085,7 @@ let carried_row_of env row_var =
   let carried = function
     | Row.Dim d -> Some (Row.Dim { d with proj_id = None; site = None })
     | Row.Sym s -> Some (Row.Sym { s with sym_proj_id = None })
-    | Row.Var _ | Row.Affine _ | Row.Concat _ -> None
+    | Row.Var _ | Row.Affine _ | Row.Window_pair_offset _ | Row.Concat _ -> None
   in
   match row.bcast with
   | Row.Row_var _ -> None
@@ -4137,7 +4138,8 @@ let publish_ref_solutions ~closure env var_refs =
           match Row.get_dim_from_env env dim_var with
           | Some (Row.Dim { d; basis; _ }) -> Delayed_ref.set_solved_dim ~basis delayed_ref d
           | Some (Row.Sym { sym; _ }) -> Delayed_ref.set_solved_sym delayed_ref sym
-          | Some (Row.Var _ | Row.Affine _ | Row.Concat _) | None -> () (* Not yet resolved *))
+          | Some (Row.Var _ | Row.Affine _ | Row.Window_pair_offset _ | Row.Concat _) | None ->
+              () (* Not yet resolved *))
       | `Row row_var -> (
           match Row.get_row_from_env env row_var with
           | Some row -> (
@@ -5412,6 +5414,7 @@ module Scheme = struct
       | Affine { over; conv; _ } ->
           vars_of_dim over
           @ Option.value_map conv ~default:[] ~f:(fun c -> vars_of_dim c.Row.kernel)
+      | Window_pair_offset { over; _ } -> vars_of_dim over
       | Concat dims -> List.concat_map dims ~f:vars_of_dim
     in
     let vars_of_row (r : Row.t) =

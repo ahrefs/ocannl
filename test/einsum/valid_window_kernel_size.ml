@@ -378,24 +378,26 @@ let () =
                  in
                  NTDSL.einsum1 spec t ())));
 
-      (* Binary einsum with literal [0] kernel in both operand orders, plus result-side window. *)
+      (* Binary einsum with literal [0] kernel in both operand orders, plus result-side window. When
+         w:[0] arrives first, Row's entry / stored-binding validator refuses conv(i+0) immediately
+         before i is sized to 4. *)
       List.iter
         [
           ("binary i, i<+k; k => i with w:[0]", "i, i<+k; k => i", false, "conv(4+k)", "k");
-          ("binary k; i, i<+k => i with w:[0]", "k; i, i<+k => i", true, "conv(4+0)", "0");
+          ("binary k; i, i<+k => i with w:[0]", "k; i, i<+k => i", true, "conv(i+0)", "0");
           ("binary result-side i; k => i<+k with w:[0]", "i; k => i<+k", false, "conv(4+0)", "0");
-          ("binary result-side k; i => i<+k with w:[0]", "k; i => i<+k", true, "conv(4+0)", "0");
+          ("binary result-side k; i => i<+k with w:[0]", "k; i => i<+k", true, "conv(i+0)", "0");
         ]
         ~f:(fun (label, spec, w_first, win_str, axis_str) ->
+          let extent_needles = if w_first then [] else [ "output extent 4"; "input extent 3" ] in
           claim_refused
             ~needles:
-              [
-                "valid window " ^ win_str;
-                "kernel size at least 1, got 0";
-                "kernel axis " ^ axis_str;
-                "output extent 4";
-                "input extent 3";
-              ]
+              ([
+                 "valid window " ^ win_str;
+                 "kernel size at least 1, got 0";
+                 "kernel axis " ^ axis_str;
+               ]
+              @ extent_needles)
             label
             (run_exec (fun () ->
                  let x =
@@ -605,10 +607,11 @@ let () =
                 | Some b, "0" -> [ Printf.sprintf "kernel axis %s=0" b ]
                 | _ -> [ "kernel axis " ^ axis_str ]
               in
+              let extent_needles =
+                if w_first then [] else [ "output extent 4"; "input extent 3" ]
+              in
               claim_shape_refused
-                ~needles:
-                  ([ "kernel size at least 1, got 0"; "output extent 4"; "input extent 3" ]
-                  @ axis_needles)
+                ~needles:(("kernel size at least 1, got 0" :: extent_needles) @ axis_needles)
                 (Printf.sprintf "shape-only %s binary %s with w:[0]" bname spec)
                 (run_shape_only (fun () ->
                      let x = term_with_basis ~basis [ 4; 3 ] and w = term_with_basis ~basis [ 0 ] in

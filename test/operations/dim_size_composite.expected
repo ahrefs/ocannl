@@ -170,6 +170,16 @@ Dim_ineq 4<+0 ⊑ 1_(bcast_if_1) refuses before broadcast-top discharge: true
 Dim_ineq 4<+0 ⊑ 4<+0 refuses before reflexive discharge: true
 closed Row_ineq [4<+0] ⊑ [1_(bcast_if_1)] refuses: true
 single open Row_ineq [4<+0] ⊑ r refuses before recording GLB: true
+Dim_eq (x = win) refuses concrete Affine zero kernel 4<+(2*0): true
+Dim_eq (win = x) refuses concrete Affine zero kernel 4<+(2*0): true
+Row_eq ([4<+0], [4<+0]) refuses before equal_row discharge: true
+Row_ineq ([4<+0], [4<+0]) refuses before equal_row discharge: true
+closed Row_ineq [4<+0] ⊑ [] refuses before closed-row alignment drops axis: true
+closed Row_ineq [] ⊑ [4<+0] refuses before closed-row alignment drops axis: true
+late substitution into Solved_row [i<+k] with open i (Row_eq first then k=-1) refuses: true
+late substitution into Solved_row [i<+k] with open i (k=-1 first then Row_eq) refuses: true
+late substitution into Solved_dim i<+k with open i (Dim_eq first then k=-1) refuses: true
+late substitution into Solved_dim i<+k with open i (k=-1 first then Dim_eq) refuses: true
 identity check does not erase k=-3 with overflowing dilation (1 lsl (num_bits - 2)): true
 s_dim_one identity check does not erase substituted k=-3 with overflowing dilation: true
 nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, x then y): x=1_bcast_if_1, y=2_default: true
@@ -180,6 +190,10 @@ use-site transfer across pair (2*x = 2*(y-1)+6) with 4⊑x, Terminal_dim y: x=4_
 use-site transfer across pair (2*(y-1)+6 = 2*x) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w1 = w2): x=1_bcast_if_1, y=4_default: true
 unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w2 = w1): x=1_bcast_if_1, y=4_default: true
+nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w1 = w2): terminates cleanly with x=1_bcast_if_1, y=4_default: true
+nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w2 = w1): terminates cleanly with x=1_bcast_if_1, y=4_default: true
+named parameter provenance across pair (2*x = 2*(y-1)+6) names pair_param in refusal: true
+named parameter provenance across pair (2*(y-1)+6 = 2*x) names pair_param in refusal: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true
 equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true

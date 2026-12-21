@@ -1164,6 +1164,85 @@ let () =
                ]
               : _ * _));
 
+      (* Confirm-round concrete-kernel and discharge controls (gh-ocannl-2950): concrete Affine
+         kernel, Row_eq / Row_ineq equal_row & closed-row alignment discharge, and late substitution
+         into stored Solved_row / Solved_dim bindings while the window output remains open. *)
+      List.iter
+        [ ("x = win", false); ("win = x", true) ]
+        ~f:(fun (ord, rev_eq) ->
+          check_refused_msg
+            (Printf.sprintf "Dim_eq (%s) refuses concrete Affine zero kernel 4<+(2*0)" ord)
+            ~needles:
+              [ "requires kernel size at least 1, got 0"; "output extent 4"; "input extent 3" ]
+            (fun () ->
+              let x = Row.get_var ~name:"x" () in
+              let win = valid_window ~kernel:(stride_dim 2 (plain 0)) (plain 4) in
+              let c = if rev_eq then eq win (Row.Var x) else eq (Row.Var x) win in
+              ignore (run_stage1 [ c ] : _ * _)));
+      check_refused_msg "Row_eq ([4<+0], [4<+0]) refuses before equal_row discharge"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let bad = valid_window ~kernel:(plain 0) (plain 4) in
+          ignore
+            (run_stage1
+               [ Row.Row_eq { r1 = mk_closed_row [ bad ]; r2 = mk_closed_row [ bad ]; origin } ]
+              : _ * _));
+      check_refused_msg "Row_ineq ([4<+0], [4<+0]) refuses before equal_row discharge"
+        ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+          let bad = valid_window ~kernel:(plain 0) (plain 4) in
+          ignore
+            (run_stage1
+               [
+                 Row.Row_ineq { res = mk_closed_row [ bad ]; opnd = mk_closed_row [ bad ]; origin };
+               ]
+              : _ * _));
+      List.iter
+        [ ("[4<+0] ⊑ []", true); ("[] ⊑ [4<+0]", false) ]
+        ~f:(fun (ord, bad_on_res) ->
+          check_refused_msg
+            (Printf.sprintf "closed Row_ineq %s refuses before closed-row alignment drops axis" ord)
+            ~needles:[ "requires kernel size at least 1, got 0" ] (fun () ->
+              let bad = mk_closed_row [ valid_window ~kernel:(plain 0) (plain 4) ]
+              and empty = mk_closed_row [] in
+              let c =
+                if bad_on_res then Row.Row_ineq { res = bad; opnd = empty; origin }
+                else Row.Row_ineq { res = empty; opnd = bad; origin }
+              in
+              ignore (run_stage1 [ c ] : _ * _)));
+      List.iter
+        [ ("Row_eq first then k=-1", true); ("k=-1 first then Row_eq", false) ]
+        ~f:(fun (ord, row_first) ->
+          check_refused_msg
+            (Printf.sprintf "late substitution into Solved_row [i<+k] with open i (%s) refuses" ord)
+            ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              let r = Row.get_row_var ()
+              and i = Row.get_var ~name:"i" ()
+              and k = Row.get_var ~name:"k" () in
+              let c_row =
+                Row.Row_eq
+                  {
+                    r1 = mk_var_row r;
+                    r2 = mk_closed_row [ valid_window ~kernel:(Row.Var k) (Row.Var i) ];
+                    origin;
+                  }
+              and c_k = eq (Row.Var k) (plain (-1)) in
+              let first, second = if row_first then (c_row, c_k) else (c_k, c_row) in
+              let pending, env = run_stage1 [ first ] in
+              ignore (run_stage1 ~env (pending @ [ second ]) : _ * _)));
+      List.iter
+        [ ("Dim_eq first then k=-1", true); ("k=-1 first then Dim_eq", false) ]
+        ~f:(fun (ord, dim_first) ->
+          check_refused_msg
+            (Printf.sprintf "late substitution into Solved_dim i<+k with open i (%s) refuses" ord)
+            ~needles:[ "requires kernel size at least 1, got -1" ] (fun () ->
+              let x = Row.get_var ~name:"x" ()
+              and i = Row.get_var ~name:"i" ()
+              and k = Row.get_var ~name:"k" () in
+              let c_dim = eq (Row.Var x) (valid_window ~kernel:(Row.Var k) (Row.Var i))
+              and c_k = eq (Row.Var k) (plain (-1)) in
+              let first, second = if dim_first then (c_dim, c_k) else (c_k, c_dim) in
+              let pending, env = run_stage1 [ first ] in
+              ignore (run_stage1 ~env (pending @ [ second ]) : _ * _)));
+
       (* Identity detection checks k.d = 1 directly rather than effective_kernel_span = 1, so a
          negative kernel whose (k - 1) * dilation wraps to 0 cannot be erased as an identity — both
          when literal and when substituted into a stored window via s_dim_one. *)
@@ -1282,6 +1361,59 @@ let () =
               shape_row_of_dims [ Row.Var x; Row.Var y ];
             ]
             (fun env -> has_dim env x "1_bcast_if_1" && has_dim env y "4_default"));
+      (* Bounded termination control (no settling livelock): 4*(3*x-1)+2 = 2*(y-1)+4 with
+         Terminal_dim (true, Var y, origin) and Shape_row [x; y] terminates cleanly in both equation
+         orders, matching origin/master. *)
+      List.iter
+        [ ("w1 = w2", false); ("w2 = w1", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+          let w1 = valid_window ~stride:4 ~kernel:(plain 2) (stride_dim 3 (Row.Var x))
+          and w2 = valid_window ~stride:2 ~kernel:(plain 4) (Row.Var y) in
+          let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+          check_pair_solved
+            (Printf.sprintf
+               "nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (%s): terminates \
+                cleanly with x=1_bcast_if_1, y=4_default"
+               eq_ord)
+            [
+              pair_c;
+              Row.Terminal_dim (true, Row.Var y, origin);
+              shape_row_of_dims [ Row.Var x; Row.Var y ];
+            ]
+            (fun env -> has_dim env x "1_bcast_if_1" && has_dim env y "4_default"));
+      (* Named-parameter provenance transfer via record_dim_solution: 2*x = 2*(y-1)+6 with named
+         Terminal_dim (true, Var y) and unnamed Terminal_dim (true, Var x) preserves the uncapped
+         parameter name in the unresolved-parameter refusal in both equation orders. *)
+      let named_param_origin : Row.constraint_origin =
+        {
+          lhs_name = "pair_param";
+          lhs_kind = `Output;
+          rhs_name = Row.param_origin_rhs;
+          rhs_kind = `Output;
+          operation = Some "set_terminal";
+        }
+      in
+      List.iter
+        [ ("2*x = 2*(y-1)+6", false); ("2*(y-1)+6 = 2*x", true) ]
+        ~f:(fun (eq_ord, rev_eq) ->
+          check_refused_msg
+            (Printf.sprintf
+               "named parameter provenance across pair (%s) names pair_param in refusal" eq_ord)
+            ~needles:[ "pair_param" ] (fun () ->
+              let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+              let w1 = stride_dim 2 (Row.Var x)
+              and w2 = valid_window ~stride:2 ~kernel:(plain 6) (Row.Var y) in
+              let pair_c = if rev_eq then eq w2 w1 else eq w1 w2 in
+              ignore
+                (run_stages
+                   [
+                     pair_c;
+                     Row.Terminal_dim (true, Row.Var y, [ named_param_origin ]);
+                     Row.Terminal_dim (true, Row.Var x, []);
+                     shape_row_of_dims [ Row.Var x; Row.Var y ];
+                   ]
+                  : _ * _)));
       (* Fixed-index minimum preserved across equal-stride span < 1 pair 2*o1 = 2*(o2-1)+6:
          At_least_dim 5 on o1 closes to (5, 3) in both row orders. *)
       List.iter
