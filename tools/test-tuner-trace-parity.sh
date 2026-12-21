@@ -34,7 +34,14 @@
 # comment in a `scripted_search`-linked test source), `quoted_ext_code` (`helper_only` carrying
 # `{%example|...|}` / `{%%example.item tag|...|tag}` quoted extensions in code), `clock_driver`
 # (adds `tuner_clock` linking `scripted_search` for `with_observed_identity` and installing a
-# scripted clock via `Autotune.Seam.with_value Autotune.on_batch_wall`).
+# scripted clock via `Autotune.Seam.with_value Autotune.on_batch_wall`), `unlinked_clock` (adds
+# `tuner_unlinked_clock` installing `Autotune.on_batch_wall` without linking `scripted_search`),
+# `silenced_test` (adds `tuner_silenced_both` whose every search/tune call passes
+# `~log:false ~progress:false`), `silenced_to_live` (`tuner_silenced_both` drops
+# `~log:false ~progress:false` and emits a trace), `mixed_silenced` (adds `tuner_mixed`,
+# `tuner_nested_silenced`, `tuner_one_stream` which must stay compared), `dune_gen_ml` (adds
+# `copy_files` and `(select ...)` test stanzas), and `missing_unlinked_ml` (unlinked stanza with
+# missing `.ml`).
 #
 # Cancellation boundary: cancelling a parity run is tested for the fork window, a stopped leader,
 # and several leaders polled in one pass. How a process reaper other than init treats an already
@@ -68,7 +75,7 @@ R=$TMP/repo
 # Planted directories by variable, and expected-noise stems split so tools/affected-tests.sh
 # never links this harness to the repository's own test sources.
 ops=$R/test/operations cfg=$R/test/config sup=$R/test/support
-noise_replay=autotune_replay_fallback
+noise_disp=autotune_dispersion_attribution
 noise_fiss=autotune_fission_sketch
 noise_seeded=autotune_seeded_singles
 mkdir -p "$ops" "$cfg" "$sup" "$TMP/subject-tmp"
@@ -77,8 +84,8 @@ printf '_build/\n' >"$R/.gitignore"
 printf 'a planted repository\n' >"$R/README"
 printf '(library (name scripted_search) (modules scripted_search))\n(library (name autotune) (modules autotune))\n' >"$sup/dune"
 cat >"$sup/scripted_search".ml <<'EOF'
-let scripted f = f ()
-let search f = f ()
+let scripted ?measure:_ f = f ()
+let search ?log:_ ?progress:_ ?measure:_ f = f ()
 let with_observed_identity f = f ()
 let scripted_helper () = ()
 EOF
@@ -89,6 +96,8 @@ module Seam = struct
   let with_value _ _ f = f ()
 end
 let on_batch_wall = ()
+let tune ?log:_ ?progress:_ f = f ()
+let tune_deferred ?log:_ ?progress:_ f = f ()
 EOF
 printf '(executable (name ocannl_read_config))\n' >"$cfg/dune"
 printf 'backend=cc\n' >"$cfg/ocannl_config"
@@ -127,8 +136,8 @@ cat >"$ops/dune" <<EOF
  (name other_plain)
  (modules other_plain))
 (test
- (name ${noise_replay})
- (modules ${noise_replay})
+ (name ${noise_disp})
+ (modules ${noise_disp})
  (libraries scripted_search))
 (test
  (name ${noise_seeded})
@@ -224,7 +233,7 @@ let () =
   output_string oc "ran\n"; close_out oc;
   prerr_endline "autotune: plain should never run"
 EOF
-for nm in "$noise_replay" "$noise_seeded"; do
+for nm in "$noise_disp" "$noise_seeded"; do
   cat >"$ops/$nm".ml <<'EOF'
 let () =
   Scripted_search.scripted (fun () ->
@@ -420,6 +429,120 @@ let () =
 EOF
   commit clock_driver 'add scripted-clock test installing Autotune.on_batch_wall'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name tuner_unlinked_clock)
+ (modules tuner_unlinked_clock)
+ (libraries autotune))
+EOF
+  cat >"$ops/tuner_unlinked_clock".ml <<'EOF'
+let () =
+  Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> ()) (fun () ->
+    print_endline "unlinked clock ok";
+    prerr_endline "autotune-crown: routine=\"r_uc\" outcome=searched crowned=\"baseline\" best_ms=9.0000")
+EOF
+  commit unlinked_clock 'add on_batch_wall test without linking scripted_search'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name tuner_silenced_both)
+ (modules tuner_silenced_both)
+ (libraries scripted_search autotune))
+EOF
+  cat >"$ops/tuner_silenced_both".ml <<'EOF'
+let run_silenced () =
+  Scripted_search.search ~log:false ~progress:false (fun () -> ());
+  Scripted_search.scripted ~measure:(fun () -> ()) (fun () ->
+    Autotune.tune ~log:false ~progress:false (fun () -> ()));
+  Scripted_search.scripted ~measure:(fun () -> ()) @@ fun () ->
+  let _ = 1 in
+  Autotune.tune_deferred ~log:false ~progress:false (fun () -> ())
+let () =
+  run_silenced ();
+  let oc = open_out (Sys.getenv "TUNER_PARITY_SILENCED_RAN") in
+  output_string oc "ran\n"; close_out oc;
+  print_endline "silenced should never run"
+EOF
+  commit silenced_test 'add scripted test silencing both tuner streams on every search'; } || fixture_ok=0
+{ git -C "$R" checkout -q silenced_test &&
+  cat >"$ops/tuner_silenced_both".ml <<'EOF'
+let () =
+  Scripted_search.search (fun () ->
+    print_endline "now live";
+    prerr_endline "autotune-crown: routine=\"r_sl\" outcome=searched crowned=\"baseline\" best_ms=4.0000")
+EOF
+  commit silenced_to_live 'unsilence tuner_silenced_both so it becomes compared'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name tuner_mixed)
+ (modules tuner_mixed)
+ (libraries scripted_search autotune))
+(test
+ (name tuner_nested_silenced)
+ (modules tuner_nested_silenced)
+ (libraries scripted_search))
+(test
+ (name tuner_one_stream)
+ (modules tuner_one_stream)
+ (libraries scripted_search))
+EOF
+  cat >"$ops/tuner_mixed".ml <<'EOF'
+let () =
+  Scripted_search.search ~log:false ~progress:false (fun () -> ());
+  Scripted_search.search (fun () ->
+    print_endline "mixed ok";
+    prerr_endline "autotune-crown: routine=\"r_m\" outcome=searched crowned=\"baseline\" best_ms=6.0000")
+EOF
+  cat >"$ops/tuner_nested_silenced".ml <<'EOF'
+let helper ~log:_ ~progress:_ = ()
+let () =
+  Scripted_search.search ~measure:(fun () -> helper ~log:false ~progress:false) (fun () ->
+    print_endline "nested ok";
+    prerr_endline "autotune-crown: routine=\"r_ns\" outcome=searched crowned=\"baseline\" best_ms=7.0000")
+EOF
+  cat >"$ops/tuner_one_stream".ml <<'EOF'
+let () =
+  Scripted_search.search ~log:false (fun () ->
+    print_endline "one stream ok";
+    prerr_endline "autotune-progress: wall_s=0.1 event=search_done routine=\"r_os\" elapsed_s=0.1 outcome=searched")
+EOF
+  commit mixed_silenced 'add partially silenced, nested-silenced, and one-stream-silenced tests'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >"$cfg/copied_plain".ml <<'EOF'
+let () = print_endline "copied plain ok"
+EOF
+  cat >"$ops/selected_clock.real".ml <<'EOF'
+let () =
+  Autotune.Seam.with_value Autotune.on_batch_wall (fun () -> ()) (fun () ->
+    print_endline "selected clock ok";
+    prerr_endline "autotune-crown: routine=\"r_sc\" outcome=searched crowned=\"baseline\" best_ms=8.0000")
+EOF
+  cat >"$ops/selected_clock.missing".ml <<'EOF'
+let () = print_endline "missing arm"
+EOF
+  cat >>"$ops/dune" <<'EOF'
+(copy_files (files ../config/copied_plain.ml))
+(test
+ (name copied_plain)
+ (modules copied_plain))
+(test
+ (name selected_clock)
+ (modules selected_clock)
+ (libraries
+  (select selected_clock.ml from
+   (autotune -> selected_clock.real.ml)
+   (-> selected_clock.missing.ml))))
+EOF
+  commit dune_gen_ml 'add copy_files and select-backed test stanzas'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cat >>"$ops/dune" <<'EOF'
+(test
+ (name phantom_unlinked)
+ (modules phantom_unlinked))
+EOF
+  commit missing_unlinked_ml 'unlinked stanza with missing ml source'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
   git -C "$R" checkout -q --orphan orphan_branch &&
   printf 'orphan history\n' >"$R/README" &&
   commit orphan 'orphan history with identical tests' &&
@@ -427,7 +550,7 @@ EOF
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock silenced_test silenced_to_live mixed_silenced dune_gen_ml missing_unlinked_ml orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -443,6 +566,7 @@ export TUNER_PARITY_FIXTURE_CLOCK_B=$TMP/clock_b
 export TUNER_PARITY_PLAIN_RAN=$TMP/plain_ran
 export TUNER_PARITY_NOISE_RAN=$TMP/noise_ran
 export TUNER_PARITY_HELPER_RAN=$TMP/helper_ran
+export TUNER_PARITY_SILENCED_RAN=$TMP/silenced_ran
 export TUNER_PARITY_SLEEPER_PID=$TMP/sleeper_pid
 export TUNER_PARITY_GRANDCHILD_PID=$TMP/grandchild_pid
 
@@ -515,9 +639,9 @@ leg1() {
   has "--list prints tuner_beta" "$out" 'tuner_beta'
   lacks "--list excludes plain test" "$out" 'other_plain'
   lacks "--list excludes helper-only test" "$out" 'helper_only'
-  lacks "--list excludes expected-noise replay test" "$out" "$noise_replay"
+  lacks "--list excludes expected-noise dispersion test" "$out" "$noise_disp"
   lacks "--list excludes expected-noise GPU-gated seeded test" "$out" "$noise_seeded"
-  has_sub "--list reports expected-noise replay test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_replay --"
+  has_sub "--list reports expected-noise dispersion test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_disp --"
   has_sub "--list reports expected-noise seeded test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_seeded --"
   has_sub "--list reports expected-noise fission test on stderr" "$err" "tuner-trace-parity: EXPECTED_NOISE  $noise_fiss --"
   has "--list reports helper-only test in one line on stderr" "$err" \
@@ -1183,8 +1307,8 @@ leg9() {
   # scripted_search) includes helper_only, runs it, and refuses base vs base on its empty trace.
   local m_linkonly m_nostrip m_nodot m_noqext m_noclock
   m_linkonly=$(mutated linkonly \
-    '  if ($matched) {' \
-    '  if (1) {') ||
+    '    if ($matched) {' \
+    '    if ($matched || $is_linked{$name}) {') ||
     { harness_abandon "cannot write linkonly mutant"; return; }
   run_with "$m_linkonly" --list base base
   expect_rc "link-only mutant --list exits 0" 0
@@ -1205,8 +1329,8 @@ leg9() {
   # Negative control 2: skipping OCaml comment/string stripping causes comments and strings in
   # helper_only.ml to falsely match Scripted_search.scripted/search.
   m_nostrip=$(mutated nostrip \
-    '  my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");' \
-    '  my $code = $src;') ||
+    '    my $code = strip_ocaml($src, "$path at $short_sha");' \
+    '    my $code = $src;') ||
     { harness_abandon "cannot write nostrip mutant"; return; }
   run_with "$m_nostrip" --list base base
   expect_rc "no-strip mutant --list exits 0" 0
@@ -1217,8 +1341,8 @@ leg9() {
   # Negative control 3: dropping the across-whitespace leading-dot guard lets
   # `Other. Scripted_search.search` / `Other.(* comment *)Scripted_search.scripted` match.
   m_nodot=$(mutated nodot \
-    '    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {' \
-    '    if (1) {') ||
+    '      if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {' \
+    '      if (1) {') ||
     { harness_abandon "cannot write nodot mutant"; return; }
   run_with "$m_nodot" --list base base
   expect_rc "no-leading-dot mutant --list exits 0" 0
@@ -1246,8 +1370,8 @@ leg9() {
   # Negative control 5: dropping the Autotune.on_batch_wall clock-installation arm drops
   # tuner_clock into HELPER_ONLY instead of comparing it.
   m_noclock=$(mutated noclock \
-    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'\''])/;' \
-    '  my $scripted_re = qr/(?<![A-Za-z0-9_'\''])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'\''])/;') ||
+    'my $scripted_re = qr/(?<![A-Za-z0-9_'\''])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'\''])/;' \
+    'my $scripted_re = qr/(?<![A-Za-z0-9_'\''])Scripted_search\s*\.\s*(?:scripted|search)(?![A-Za-z0-9_'\''])/;') ||
     { harness_abandon "cannot write noclock mutant"; return; }
   run_with "$m_noclock" --list clock_driver clock_driver
   expect_rc "no-clock-arm mutant --list on clock_driver" 0
@@ -1257,5 +1381,124 @@ leg9() {
   untouched
 }
 harness_leg_run '9: source-based Scripted_search derivation, helper-only skipping, fail-closed errors, and negative controls' leg9
+
+leg10() {
+  fixture || return
+  # 1. Unlinked Autotune.on_batch_wall test (does not link scripted_search) is compared.
+  run --list unlinked_clock unlinked_clock
+  expect_rc "--list unlinked_clock includes tuner_unlinked_clock" 0
+  has "--list prints tuner_unlinked_clock" "$out" 'tuner_unlinked_clock'
+  run unlinked_clock unlinked_clock
+  expect_rc "unlinked on_batch_wall test compares SAME against itself" 0
+  has_sub "tuner_unlinked_clock is SAME" "$err" 'tuner-trace-parity: SAME     tuner_unlinked_clock (exit 0,'
+  has "verdict reports 3 tests (including unlinked on_batch_wall test)" "$err" \
+    "tuner-trace-parity: no difference between $(short unlinked_clock) and $(short unlinked_clock) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  run base unlinked_clock
+  expect_rc "adding unlinked on_batch_wall test on head" 1
+  has "reports tuner_unlinked_clock as ADDED" "$err" 'tuner-trace-parity: ADDED    tuner_unlinked_clock (exit 0 at head only)'
+  untouched
+
+  # Negative control: restricting the candidate pool back to scripted_search linkers drops
+  # tuner_unlinked_clock.
+  local m_linkgate
+  m_linkgate=$(mutated linkgate \
+    '  filter_expected_noise "$tmp/base.all" "$tmp/base.candidates"' \
+    '  filter_expected_noise "$tmp/base.linked" "$tmp/base.candidates"') ||
+    { harness_abandon "cannot write linkgate mutant"; return; }
+  harness_line_mutant "$m_linkgate" "$m_linkgate.2" \
+    '  filter_expected_noise "$tmp/head.all" "$tmp/head.candidates"' \
+    '  filter_expected_noise "$tmp/head.linked" "$tmp/head.candidates"' &&
+    mv "$m_linkgate.2" "$m_linkgate" && chmod +x "$m_linkgate" ||
+    { harness_abandon "cannot finish linkgate mutant"; return; }
+  run_with "$m_linkgate" --list unlinked_clock unlinked_clock
+  expect_rc "link-gated mutant --list exits 0" 0
+  lacks "link-gated mutant drops tuner_unlinked_clock (proves unlinked pool is load-bearing)" \
+    "$out" 'tuner_unlinked_clock'
+  untouched
+
+  # 2. Planted silenced test (every search/tune call passes ~log:false ~progress:false) is derived
+  # as expected noise without appearing in expected_noise_reason, and is never executed.
+  rm -f "$TUNER_PARITY_SILENCED_RAN"
+  run --list silenced_test silenced_test
+  expect_rc "--list silenced_test exits 0" 0
+  lacks "--list excludes derived silenced test tuner_silenced_both" "$out" 'tuner_silenced_both'
+  has "--list reports derived silenced test on EXPECTED_NOISE stderr line" "$err" \
+    'tuner-trace-parity: EXPECTED_NOISE  tuner_silenced_both -- derived: every search call passes ~log:false ~progress:false, silencing both tuner streams'
+  run silenced_test silenced_test
+  expect_rc "silenced_test against itself exits 0 (derived expected noise, not exit 2)" 0
+  has "verdict counts derived silenced test in expected-noise (4 total)" "$err" \
+    "tuner-trace-parity: no difference between $(short silenced_test) and $(short silenced_test) over 2 test(s) (backend cc; 4 expected-noise skipped; 1 helper-only skipped)"
+  if [ ! -e "$TUNER_PARITY_SILENCED_RAN" ]; then
+    report 0 "derived silenced test tuner_silenced_both was never run"
+  else
+    report 1 "derived silenced test tuner_silenced_both was never run" "sentinel file created"
+  fi
+  untouched
+
+  # Transitioning from silenced at base to unsilenced at head compares as ADDED and does not
+  # report EXPECTED_NOISE for the transitioned test.
+  run silenced_test silenced_to_live
+  expect_rc "silenced test transitioning to live on head exits 1" 1
+  has "reports tuner_silenced_both as ADDED when head unsilences it" "$err" \
+    'tuner-trace-parity: ADDED    tuner_silenced_both (exit 0 at head only)'
+  lacks "does not report tuner_silenced_both as EXPECTED_NOISE when compared as ADDED" "$err" \
+    'EXPECTED_NOISE  tuner_silenced_both'
+  untouched
+
+  # Negative control: disabling silenced-stream derivation runs tuner_silenced_both and dies with
+  # exit 2 on its empty trace.
+  local m_nosil
+  m_nosil=$(mutated nosil \
+    '    if ($all_matched_silenced) {' \
+    '    if (0) {') ||
+    { harness_abandon "cannot write nosil mutant"; return; }
+  run_with "$m_nosil" --list silenced_test silenced_test
+  expect_rc "no-silenced-derivation mutant --list exits 0" 0
+  has "no-silenced-derivation mutant falsely includes tuner_silenced_both" "$out" 'tuner_silenced_both'
+  rm -f "$TUNER_PARITY_SILENCED_RAN"
+  run_with "$m_nosil" silenced_test silenced_test
+  expect_rc "no-silenced-derivation mutant refuses silenced_test with empty tuner trace" 2 \
+    'tuner-trace-parity: empty tuner trace'
+  has_sub "no-silenced-derivation mutant names tuner_silenced_both" "$err" 'tuner_silenced_both'
+  rm -f "$TUNER_PARITY_SILENCED_RAN"
+  untouched
+
+  # 3. Tests with at least one unsilenced search, nested ~log:false ~progress:false inside a
+  # callback argument, or only one silenced stream MUST stay compared.
+  run mixed_silenced mixed_silenced
+  expect_rc "mixed/nested/one-stream silenced tests all compare SAME" 0
+  has_sub "tuner_mixed (one silenced + one live search) is compared" "$err" 'tuner-trace-parity: SAME     tuner_mixed (exit 0,'
+  has_sub "tuner_nested_silenced (silenced labels only inside ~measure callback) is compared" "$err" 'tuner-trace-parity: SAME     tuner_nested_silenced (exit 0,'
+  has_sub "tuner_one_stream (only ~log:false, progress still on) is compared" "$err" 'tuner-trace-parity: SAME     tuner_one_stream (exit 0,'
+  has "verdict reports 5 compared tests and 3 expected-noise" "$err" \
+    "tuner-trace-parity: no difference between $(short mixed_silenced) and $(short mixed_silenced) over 5 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  # Negative control: matching ANY silenced call instead of EVERY call falsely drops tuner_mixed.
+  local m_anysil
+  m_anysil=$(mutated anysil \
+    '    return 0 unless $t->{silenced};' \
+    '    return 1 if $t->{silenced};') ||
+    { harness_abandon "cannot write anysil mutant"; return; }
+  run_with "$m_anysil" --list mixed_silenced mixed_silenced
+  expect_rc "any-silenced mutant --list exits 0" 0
+  lacks "any-silenced mutant falsely drops tuner_mixed (proves all-calls check is load-bearing)" \
+    "$out" 'tuner_mixed'
+  untouched
+
+  # 4. Dune-generated sources (`copy_files` and `(select ...)`) resolve cleanly, and an unlinked
+  # stanza with a missing `.ml` still fails closed.
+  run dune_gen_ml dune_gen_ml
+  expect_rc "copy_files and (select ...) stanzas resolve cleanly" 0
+  has_sub "select-backed on_batch_wall test selected_clock is compared" "$err" 'tuner-trace-parity: SAME     selected_clock (exit 0,'
+  untouched
+
+  run base missing_unlinked_ml
+  expect_rc "unlinked stanza with missing .ml file refuses" 2 'no test/operations/phantom_unlinked.ml'
+  untouched
+}
+harness_leg_run '10: unlinked on_batch_wall pool, derived silenced-stream expected noise, mixed/nested controls, and Dune-generated sources' leg10
 
 finish

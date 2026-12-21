@@ -22,27 +22,47 @@
 # Test derivation (closed, fail-closed):
 #   At each revision, `test/operations/dune` is parsed as balanced s-expressions (handling `;`
 #   comments, `"\|`/`"\>` Dune block strings, and `"..."` strings; unbalanced parens or missing
-#   file refuse the run). Every `(test)`, `(tests)`, `(executable)` or `(executables)` stanza
-#   whose `(libraries ...)` contains the exact atom `scripted_search` is collected, minus the
-#   closed expected-noise table below. For each remaining stem `<name>`, `test/operations/<name>.ml`
-#   is read from the revision's git tree (absent file, non-blob entry, or unterminated OCaml
-#   comment, regular string, or quoted string refuses the run with exit 2).
-#   Recognised forms (closed allowlist): after stripping OCaml nested `(* ... *)` comments
+#   file refuse the run). Every `(test)`, `(tests)`, `(executable)` or `(executables)` stanza stem
+#   `<name>` is inspected regardless of which libraries it links (linking `scripted_search` is no
+#   longer a gate; `scripted_search` linkage is tracked solely to report `HELPER_ONLY` skips).
+#   Each stanza's source file(s) are read from the revision's git tree: `(select <name>.ml from
+#   (... -> <src>) ...)` inside `(libraries ...)` resolves to all `<src>` arms, top-level
+#   `(copy_files (files ...))` / `(copy_files# (files ...))` and `(rule ... (action ... (copy
+#   <src> <name>.ml)))` / `(copy# ...)` resolve to their normalized source paths, and all other
+#   stanzas resolve to `test/operations/<name>.ml` (absent file, non-blob entry, or unterminated
+#   OCaml comment, regular string, or quoted string/extension refuses the run with exit 2).
+#   Recognised scripted forms (closed allowlist): after stripping OCaml nested `(* ... *)` comments
 #   (tracking regular strings, quoted strings, quoted extensions and char literals inside
 #   comments), `"..."` strings, `{id|...|id}` quoted strings, `{%ext|...|}` / `{%%ext id|...|id}`
-#   quoted extensions, and `'...'` char literals, the source must contain either:
+#   quoted extensions, and `'...'` char literals, at least one backing source file must contain:
 #     - a qualified reference `Scripted_search.scripted` or `Scripted_search.search`, OR
 #     - a scripted batch-clock installation `Autotune.Seam.with_value Autotune.on_batch_wall` or
 #       `Autotune.Seam.set Autotune.on_batch_wall`
 #   (allowing whitespace/comments around `.` and between tokens, bounded against adjacent
 #   identifier characters and a preceding `.` across whitespace or comments).
+#   Derived silenced-stream expected noise (closed, fail-closed toward comparing): among matched
+#   stanzas not in the named expected-noise table below, a stanza is automatically derived as
+#   expected noise when EVERY matching backing source file satisfies all of:
+#     - contains at least one direct search/tune call (`Scripted_search.search` or a qualified
+#       `<ModulePath>.tune`, `<ModulePath>.tune_deferred`, or `<ModulePath>.tune_placements`, not
+#       preceded by `.` and not passed as a labelled argument value such as `~tune:Mod.tune`);
+#     - every such call passes both literal `~log:false` and literal `~progress:false` at delimiter
+#       depth 0 of its own application arguments (tracking `()`, `[]`, `{}`, `begin ... end`);
+#     - contains no `Autotune.Seam.set Autotune.on_batch_wall` (imperative mutation has no lexical
+#       body boundary);
+#     - every `Scripted_search.scripted` and `Autotune.Seam.with_value Autotune.on_batch_wall` call
+#       has an explicit inline body (its final unlabelled `(...)` argument or `@@ fun ... -> ...`)
+#       that directly encloses at least one of those silenced search/tune calls.
 #   Deliberately NOT covered: `open Scripted_search`, `open Autotune`, local opens, module aliases
 #   (`module S = Scripted_search`), secondary modules in multi-module stanzas, bare
-#   `Autotune.Seam.get Autotune.on_batch_wall`, or tests that do not link `scripted_search` (such
-#   as unlinked `Autotune.on_batch_wall` tests). Stanzas linking `scripted_search` whose `<name>.ml`
-#   does not match the allowlist (e.g. linked only for `with_observed_identity`, `Driver`, or
-#   `with_settings`) are excluded from that revision's compared set; any stem excluded on both sides
-#   (not compared on either side) is named in one `HELPER_ONLY` line on stderr.
+#   `Autotune.Seam.get Autotune.on_batch_wall`; and for silenced-stream derivation, boolean
+#   variables/puns (`~log ~progress`), optional forwarding (`?log ?progress`), computed booleans
+#   (`~log:(not true)`), indirect wrapper helpers called inside `Scripted_search.scripted`, and
+#   `~tune:Mod.tune` indirection (all fail closed into the compared set, where the empty-trace
+#   exit-2 guard catches genuinely silent runs). Stanzas linking `scripted_search` whose backing
+#   source(s) do not match the scripted allowlist (e.g. linked only for `with_observed_identity`,
+#   `Driver`, or `with_settings`) are excluded from that revision's compared set; any stem excluded
+#   on both sides (not compared on either side) is named in one `HELPER_ONLY` line on stderr.
 #   An empty union across BASE and HEAD refuses the run; when only one revision has tests, the
 #   comparison reports them as ADDED or REMOVED (exit 1).
 #   `--tests FILE` replaces derivation with the test stems in FILE (blank and `#` lines skipped;
@@ -51,24 +71,21 @@
 #   `--list` prints the derived tests on stdout and expected-noise/helper-only entries on stderr,
 #   and builds nothing.
 #
-# Expected noise (closed, single-owner in `expected_noise_reason`; reported on stderr whenever the
-# stanza exists at BASE or HEAD):
+# Expected noise (named table in `expected_noise_reason`, plus derived silenced-stream tests;
+# reported on stderr whenever the stanza exists at BASE or HEAD and is not compared on either side):
 #   autotune_dispersion_attribution -- uses Autotune.on_batch_wall for scripted legs, but also runs
 #                                      a real Host_load.read counter leg with non-deterministic stderr
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
 #                                 (covered by its fast scripted cc twin autotune_fission_sketch_scripted)
-#   autotune_replay_fallback   -- passes ~log:false ~progress:false to every search, silencing both
-#                                 tuner streams
-#   autotune_round_expansion   -- passes ~log:false ~progress:false to every search, silencing both
-#                                 tuner streams
 #   autotune_seeded_seed       -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
 #                                 only structural checks run, no search
 #   autotune_seeded_singles    -- search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc
 #                                 only structural checks run, no search
-#   autotune_sketch_placements -- passes ~log:false ~progress:false to every search, silencing both
-#                                 tuner streams
-#   helper_context_census      -- passes ~log:false ~progress:false to every search, silencing both
-#                                 tuner streams
+#   autotune_timing_modes      -- uses Autotune.on_batch_wall only to test Autotune.time_routine
+#                                 (no Autotune.tune search) and also runs real wall-clock timing legs
+#   bench_line_samples         -- multi-mode CLI helper for bench_line_readers (requires a
+#                                 subcommand; trace modes run unscripted searches)
+#   (plus any scripted test derived as passing ~log:false ~progress:false to every search call)
 #
 # Comparison and narrow normalization boundary:
 #   - `stdout` and exit status are compared raw, byte for byte, with no normalization. (A test's
@@ -288,44 +305,43 @@ trap 'on_signal 130' INT
 trap 'on_signal 143' TERM
 trap cleanup EXIT
 
-# Sole owner of the expected-noise set: both filtering and reporting consult this function.
+# Sole owner of the named expected-noise set (silenced-stream tests are derived from sources).
 expected_noise_reason() {
   case $1 in
     autotune_dispersion_attribution)
       echo "uses Autotune.on_batch_wall for scripted legs, but also runs a real Host_load.read counter leg with non-deterministic stderr" ;;
     autotune_fission_sketch)
       echo "unscripted @slow test; times searches for real across backends" ;;
-    autotune_replay_fallback)
-      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
-    autotune_round_expansion)
-      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
     autotune_seeded_seed)
       echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
     autotune_seeded_singles)
       echo "search legs are GPU-gated (CUDA/HIP seeded untuned plan); on cc only structural checks run, no search" ;;
-    autotune_sketch_placements)
-      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
-    helper_context_census)
-      echo "passes ~log:false ~progress:false to every search, silencing both tuner streams" ;;
+    autotune_timing_modes)
+      echo "uses Autotune.on_batch_wall only to test Autotune.time_routine (no Autotune.tune search) and also runs real wall-clock timing legs" ;;
+    bench_line_samples)
+      echo "multi-mode CLI helper for bench_line_readers (requires a subcommand; trace modes run unscripted searches)" ;;
     *) return 1 ;;
   esac
 }
 
-# parse_dune SHA OUT_SCRIPTED OUT_ALL OUT_META: parse test/operations/dune at SHA as balanced
-# s-expressions, writing every test/executable stem linking `scripted_search` to OUT_SCRIPTED,
-# every test/executable stem to OUT_ALL, and per-test fixture ENV/ARG lines (excluding parity-
-# pinned backend/autotune_log/autotune_progress) to OUT_META. Fail-closed on missing file or
-# syntax error.
+derived_silenced_reason="derived: every search call passes ~log:false ~progress:false, silencing both tuner streams"
+
+# parse_dune SHA OUT_LINKED OUT_ALL OUT_META OUT_SOURCES: parse test/operations/dune at SHA as
+# balanced s-expressions, writing every test/executable stem linking `scripted_search` to
+# OUT_LINKED, every test/executable stem to OUT_ALL, per-test fixture ENV/ARG lines (excluding
+# parity-pinned backend/autotune_log/autotune_progress) to OUT_META, and per-stem backing git
+# source paths (`<stem>\t<path>...`) to OUT_SOURCES (resolving `(select ...)`, `(copy_files ...)`,
+# and `(rule ... (copy/copy# ...))`). Fail-closed on missing file or syntax error.
 parse_dune() {
-  local sha=$1 out_scripted=$2 out_all=$3 out_meta=$4
+  local sha=$1 out_linked=$2 out_all=$3 out_meta=$4 out_sources=$5
   git -C "$repo" cat-file -e "$sha:test/operations/dune" 2>/dev/null ||
     die "no test/operations/dune at ${sha:0:12}"
   git -C "$repo" show "$sha:test/operations/dune" >"$tmp/dune.src" 2>"$tmp/dune.err" || {
     cat "$tmp/dune.err" >&2; die "cannot read test/operations/dune at ${sha:0:12}"; }
-  perl - "$tmp/dune.src" "$out_scripted" "$out_all" "$out_meta" <<'PERL' || die "cannot parse test/operations/dune at ${sha:0:12}"
+  perl - "$tmp/dune.src" "$out_linked" "$out_all" "$out_meta" "$out_sources" <<'PERL' || die "cannot parse test/operations/dune at ${sha:0:12}"
 use strict;
 use warnings;
-my ($src, $out_scripted, $out_all, $out_meta) = @ARGV;
+my ($src, $out_linked, $out_all, $out_meta, $out_sources) = @ARGV;
 open my $fh, "<", $src or die "open $src: $!\n";
 local $/;
 my $text = <$fh>;
@@ -421,7 +437,42 @@ sub is_pinned_arg {
   return $a =~ /\A--ocannl[_-](?:backend|autotune[_-]log|autotune[_-]progress)(?:=|\z)/i;
 }
 
-my (%scripted, %all, %meta);
+sub resolve_ops_path {
+  my ($rel) = @_;
+  return undef if !defined($rel) || $rel eq "" || $rel =~ m{\A/} || $rel =~ /[\*\?\[\{]/ || $rel =~ /%\{/;
+  my @parts = ("test", "operations", split m{/}, $rel);
+  my @norm;
+  for my $p (@parts) {
+    next if $p eq "" || $p eq ".";
+    if ($p eq "..") {
+      return undef unless @norm;
+      pop @norm;
+    } else {
+      push @norm, $p;
+    }
+  }
+  return @norm ? join("/", @norm) : undef;
+}
+
+my (%linked, %all, %meta, %gen_src, %stanza_select);
+
+# Walk a Dune action tree looking for `(copy SRC DST)` / `(copy# SRC DST)` producing a `.ml` file.
+sub walk_copy_action {
+  my ($node) = @_;
+  return unless ref($node) eq "ARRAY" && @$node >= 1 && is_tok($node->[0]);
+  my $head = $node->[0][1];
+  if (($head eq "copy" || $head eq "copy#") && @$node >= 3 && is_tok($node->[1]) && is_tok($node->[2])) {
+    my ($from, $to) = ($node->[1][1], $node->[2][1]);
+    if ($to =~ /\A([A-Za-z0-9_]+\.ml)\z/) {
+      my $rp = resolve_ops_path($from);
+      $gen_src{$1} = [ $rp ] if defined $rp;
+    }
+  } else {
+    for my $child (@$node[1 .. $#$node]) {
+      walk_copy_action($child) if ref($child) eq "ARRAY";
+    }
+  }
+}
 
 # Walk a Dune action tree looking for `(run PROG ARG...)` for a test stem; collect enclosing
 # `(setenv K V ...)` and literal arguments, skipping parity-pinned settings.
@@ -465,10 +516,30 @@ sub walk_action {
 for my $stanza (@{ $stack[0] }) {
   next unless ref($stanza) eq "ARRAY" && @$stanza >= 1 && is_tok($stanza->[0]);
   my $kind = $stanza->[0][1];
-  if ($kind eq "test" || $kind eq "tests" || $kind eq "executable" || $kind eq "executables") {
+  if ($kind eq "copy_files" || $kind eq "copy_files#") {
+    my @paths;
+    if (@$stanza >= 2 && is_tok($stanza->[1])) {
+      push @paths, $stanza->[1][1];
+    } else {
+      for my $field (@$stanza[1 .. $#$stanza]) {
+        next unless ref($field) eq "ARRAY" && @$field >= 2 && is_tok($field->[0]) && $field->[0][1] eq "files";
+        for my $item (@$field[1 .. $#$field]) {
+          push @paths, $item->[1] if is_tok($item);
+        }
+      }
+    }
+    for my $p (@paths) {
+      my $rp = resolve_ops_path($p);
+      next unless defined $rp;
+      if ($rp =~ m{(?:\A|/)([A-Za-z0-9_]+\.ml)\z}) {
+        $gen_src{$1} = [ $rp ];
+      }
+    }
+  } elsif ($kind eq "test" || $kind eq "tests" || $kind eq "executable" || $kind eq "executables") {
     my @names;
     my $has_scripted = 0;
     my $action_node;
+    my %local_select;
     for my $field (@$stanza[1 .. $#$stanza]) {
       next unless ref($field) eq "ARRAY" && @$field >= 2 && is_tok($field->[0]);
       my $fkey = $field->[0][1];
@@ -478,7 +549,21 @@ for my $stanza (@{ $stack[0] }) {
         }
       } elsif ($fkey eq "libraries") {
         for my $item (@$field[1 .. $#$field]) {
-          $has_scripted = 1 if is_tok($item) && $item->[1] eq "scripted_search";
+          if (is_tok($item)) {
+            $has_scripted = 1 if $item->[1] eq "scripted_search";
+          } elsif (ref($item) eq "ARRAY" && @$item >= 4 &&
+                   is_tok($item->[0]) && $item->[0][1] eq "select" &&
+                   is_tok($item->[1]) && is_tok($item->[2]) && $item->[2][1] eq "from") {
+            my $dst = $item->[1][1];
+            my @srcs;
+            for my $cl (@$item[3 .. $#$item]) {
+              next unless ref($cl) eq "ARRAY" && @$cl >= 2 &&
+                          is_tok($cl->[-2]) && $cl->[-2][1] eq "->" && is_tok($cl->[-1]);
+              my $rp = resolve_ops_path($cl->[-1][1]);
+              push @srcs, $rp if defined $rp;
+            }
+            $local_select{$dst} = \@srcs if @srcs;
+          }
         }
       } elsif ($fkey eq "action") {
         $action_node = $field->[1];
@@ -487,7 +572,8 @@ for my $stanza (@{ $stack[0] }) {
     for my $n (@names) {
       next unless $n =~ /\A[A-Za-z0-9_]+\z/;
       $all{$n} = 1;
-      $scripted{$n} = 1 if $has_scripted;
+      $linked{$n} = 1 if $has_scripted;
+      $stanza_select{$n} = $local_select{"$n.ml"} if exists $local_select{"$n.ml"};
     }
     if (defined $action_node && @names == 1 && $names[0] =~ /\A[A-Za-z0-9_]+\z/) {
       walk_action($action_node, [], $names[0], undef);
@@ -506,6 +592,7 @@ for my $stanza (@{ $stack[0] }) {
       }
     }
     next unless defined $action_node;
+    walk_copy_action($action_node);
     my $primary;
     if (defined $alias_name && $alias_name =~ /\Aruntest-([A-Za-z0-9_]+)\z/) {
       $primary = $1;
@@ -516,9 +603,9 @@ for my $stanza (@{ $stack[0] }) {
   }
 }
 
-open my $os, ">", $out_scripted or die "open $out_scripted: $!\n";
-for my $n (sort keys %scripted) { print $os "$n\n"; }
-close $os;
+open my $ol, ">", $out_linked or die "open $out_linked: $!\n";
+for my $n (sort keys %linked) { print $ol "$n\n"; }
+close $ol;
 open my $oa, ">", $out_all or die "open $out_all: $!\n";
 for my $n (sort keys %all) { print $oa "$n\n"; }
 close $oa;
@@ -532,10 +619,16 @@ for my $n (sort keys %meta) {
   }
 }
 close $om;
+open my $osrc, ">", $out_sources or die "open $out_sources: $!\n";
+for my $n (sort keys %all) {
+  my $paths = $stanza_select{$n} // $gen_src{"$n.ml"} // [ "test/operations/$n.ml" ];
+  print $osrc join("\t", $n, @$paths), "\n";
+}
+close $osrc;
 PERL
 }
 
-# filter_expected_noise IN_LINKED OUT_CANDIDATES: remove expected-noise entries from IN_LINKED.
+# filter_expected_noise IN_STEMS OUT_CANDIDATES: remove named expected-noise entries from IN_STEMS.
 filter_expected_noise() {
   local in_f=$1 out_f=$2 name
   : >"$out_f"
@@ -548,27 +641,62 @@ filter_expected_noise() {
   done <"$in_f"
 }
 
-# classify_scripted_sources SHA IN_CANDIDATES OUT_COMPARED OUT_HELPER_ONLY:
-# Read test/operations/<name>.ml at SHA for each candidate stem in IN_CANDIDATES via one
+# classify_scripted_sources SHA IN_CANDIDATES IN_LINKED IN_SOURCES OUT_COMPARED OUT_SILENCED OUT_HELPER_ONLY:
+# Read the backing `.ml` source(s) at SHA for each candidate stem in IN_CANDIDATES via one
 # `git cat-file --batch` pass, strip OCaml nested comments, regular strings, quoted strings/
-# extensions, and char literals, and split stems into OUT_COMPARED (matches
-# `Scripted_search.scripted`, `Scripted_search.search`, or
-# `Autotune.Seam.{with_value,set} Autotune.on_batch_wall`) and OUT_HELPER_ONLY (no match).
+# extensions, and char literals, and split stems into:
+#   - OUT_COMPARED: matches `Scripted_search.scripted`, `Scripted_search.search`, or
+#     `Autotune.Seam.{with_value,set} Autotune.on_batch_wall`, and is not derived-silenced;
+#   - OUT_SILENCED: matches the scripted allowlist and every search/tune call explicitly passes
+#     `~log:false` and `~progress:false` at delimiter depth 0 (with every wrapper body directly
+#     enclosing at least one such call and no imperative `Autotune.Seam.set`);
+#   - OUT_HELPER_ONLY: links `scripted_search` (in IN_LINKED) and does not match the allowlist.
 # Fail-closed on missing files, non-blobs, or unterminated OCaml lexical constructs.
 classify_scripted_sources() {
-  local sha=$1 in_f=$2 out_cmp=$3 out_helper=$4
+  local sha=$1 in_f=$2 linked_f=$3 sources_f=$4 out_cmp=$5 out_sil=$6 out_helper=$7
   : >"$out_cmp"
+  : >"$out_sil"
   : >"$out_helper"
   [ -s "$in_f" ] || return 0
-  awk -v sha="$sha" 'NF { printf "%s:test/operations/%s.ml\n", sha, $0 }' "$in_f" >"$tmp/batch.in" ||
-    die "cannot prepare source batch list at ${sha:0:12}"
+  perl - "$sha" "$in_f" "$sources_f" "$tmp/batch.in" "$tmp/batch.plan" <<'PERL' || die "cannot prepare source batch list at ${sha:0:12}"
+use strict;
+use warnings;
+my ($sha, $in_f, $sources_f, $batch_in, $batch_plan) = @ARGV;
+my %cand;
+open my $cfh, "<", $in_f or die "open $in_f: $!\n";
+while (my $line = <$cfh>) {
+  chomp $line;
+  $cand{$line} = 1 if $line ne "";
+}
+close $cfh;
+my %srcs;
+open my $sfh, "<", $sources_f or die "open $sources_f: $!\n";
+while (my $line = <$sfh>) {
+  chomp $line;
+  my ($name, @paths) = split /\t/, $line;
+  next unless defined($name) && $cand{$name};
+  $srcs{$name} = \@paths;
+}
+close $sfh;
+open my $bi, ">", $batch_in or die "open $batch_in: $!\n";
+open my $bp, ">", $batch_plan or die "open $batch_plan: $!\n";
+for my $name (sort keys %cand) {
+  my $paths = $srcs{$name} // [ "test/operations/$name.ml" ];
+  print $bp join("\t", $name, @$paths), "\n";
+  for my $p (@$paths) {
+    print $bi "$sha:$p\n";
+  }
+}
+close $bi;
+close $bp;
+PERL
   git -C "$repo" cat-file --batch <"$tmp/batch.in" >"$tmp/batch.out" 2>"$tmp/batch.err" || {
     cat "$tmp/batch.err" >&2; die "cannot read test sources at ${sha:0:12}"; }
-  perl - "${sha:0:12}" "$in_f" "$tmp/batch.out" "$out_cmp" "$out_helper" <<'PERL' || die "cannot inspect scripted test sources at ${sha:0:12}"
+  perl - "${sha:0:12}" "$tmp/batch.plan" "$linked_f" "$tmp/batch.out" "$out_cmp" "$out_sil" "$out_helper" <<'PERL' || die "cannot inspect scripted test sources at ${sha:0:12}"
 use strict;
 use warnings;
 
-my ($short_sha, $in_f, $batch_f, $out_cmp, $out_helper) = @ARGV;
+my ($short_sha, $plan_f, $linked_f, $batch_f, $out_cmp, $out_sil, $out_helper) = @ARGV;
 
 sub match_quoted_opener {
   my ($s_ref, $i) = @_;
@@ -592,6 +720,11 @@ sub skip_ocaml_literal {
     $i++;
     my $closed = 0;
     while ($i < $len) {
+      pos($$s_ref) = $i;
+      if ($$s_ref =~ /\G[^"\\]+/gc) {
+        $i = pos($$s_ref);
+        next;
+      }
       my $ch = substr($$s_ref, $i, 1);
       if ($ch eq '\\') {
         die "unterminated escape in string $ctx\n" if $i + 1 >= $len;
@@ -633,6 +766,19 @@ sub strip_ocaml {
   my $i = 0;
   my $comment_depth = 0;
   while ($i < $len) {
+    pos($s) = $i;
+    if ($comment_depth == 0) {
+      if ($s =~ /\G[^("'{]+/gc) {
+        $out .= $&;
+        $i = pos($s);
+        next;
+      }
+    } else {
+      if ($s =~ /\G[^("'{*]+/gc) {
+        $i = pos($s);
+        next;
+      }
+    }
     my $c = substr($s, $i, 1);
     if ($c eq "(" && $i + 1 < $len && substr($s, $i + 1, 1) eq "*") {
       $out .= " " if $comment_depth == 0;
@@ -647,7 +793,9 @@ sub strip_ocaml {
     }
     my $next_i = skip_ocaml_literal(\$s, $i, $label, $comment_depth > 0);
     if (defined $next_i) {
-      $out .= " " if $comment_depth == 0;
+      # Preserve an atomic expression placeholder for literals (not comments) so `~tag:"foo" (fun ...)`
+      # does not lose the argument between `~tag:` and `(fun ...)`.
+      $out .= " 0 " if $comment_depth == 0;
       $i = $next_i;
       next;
     }
@@ -658,51 +806,351 @@ sub strip_ocaml {
   return $out;
 }
 
-open my $ifh, "<", $in_f or die "open $in_f: $!\n";
-my @names;
-while (my $line = <$ifh>) {
-  chomp $line;
-  push @names, $line if $line ne "";
-}
-close $ifh;
+my %stop_kw = map { $_ => 1 } qw(
+  in then else with and let match if try fun function of when do done to downto
+  for while type val module struct sig open exception assert raise rec as
+);
+my %decl_kw = map { $_ => 1 } qw(
+  let type module open exception val external include class
+);
+my %expect_expr_kw = map { $_ => 1 } qw(
+  in then else do with of when try match if fun function let and rec assert raise
+);
 
-open my $bfh, "<:raw", $batch_f or die "open $batch_f: $!\n";
-my (@cmp, @helper);
-for my $name (@names) {
-  my $hdr = <$bfh>;
-  die "truncated git cat-file output for test/operations/$name.ml at $short_sha\n" unless defined $hdr;
-  $hdr =~ s/\r?\n\z//;
-  if ($hdr =~ /\smissing\z/) {
-    die "no test/operations/$name.ml at $short_sha\n";
-  }
-  $hdr =~ /\A[0-9a-f]+\s+(\S+)\s+([0-9]+)\z/
-    or die "unexpected git cat-file header '$hdr' for test/operations/$name.ml at $short_sha\n";
-  my ($type, $size) = ($1, $2);
-  die "test/operations/$name.ml is $type, not a file, at $short_sha\n" unless $type eq "blob";
-  my $src = "";
-  my $got = 0;
-  while ($got < $size) {
-    my $n = read($bfh, my $chunk, $size - $got);
-    die "truncated blob for test/operations/$name.ml at $short_sha\n" if !defined($n) || $n == 0;
-    $src .= $chunk;
-    $got += $n;
-  }
-  my $nl = "";
-  my $n = read($bfh, $nl, 1);
-  die "missing record terminator after test/operations/$name.ml at $short_sha\n"
-    unless defined($n) && $n == 1 && $nl eq "\n";
-  my $code = strip_ocaml($src, "test/operations/$name.ml at $short_sha");
-  my $matched = 0;
-  my $scripted_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'])/;
-  while ($code =~ /$scripted_re/g) {
-    if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {
-      $matched = 1;
-      last;
+# Scan the depth-0 arguments of an OCaml application starting at $pos in $code.
+# Tracks balanced `()`, `[]`, `{}`, and `begin ... end` so arguments inside nested sub-expressions
+# (such as `~measure:(fun _ -> ...)`) never leak into the outer call.
+# Returns ($log_false, $prog_false, $end_pos, $body_paren_s, $body_paren_e), where
+# ($body_paren_s, $body_paren_e) is the span of the final positional `(...)` argument iff the
+# final positional argument is a parenthesized expression.
+sub scan_app_args {
+  my ($code, $pos) = @_;
+  my $len = length($code);
+  my $i = $pos;
+  my $depth = 0;
+  my ($log_false, $prog_false) = (0, 0);
+  my ($body_ps, $body_pe);
+  my $after_label_colon = 0;
+  my $cur_pos_paren_s;
+  while ($i < $len) {
+    my $c = substr($code, $i, 1);
+    if ($c =~ /\s/) { $i++; next; }
+    if ($depth == 0) {
+      if ($c eq ')' || $c eq ']' || $c eq '}' || $c eq ';' || $c eq ',' || $c eq '|') {
+        last;
+      }
+      my $two = ($i + 1 < $len) ? substr($code, $i, 2) : "";
+      if ($two eq '->' || $two eq '@@' || $two eq '|>' || $two eq ':=' || $two eq '<>' ||
+          $two eq '<=' || $two eq '>=' || $two eq '&&' || $two eq '||' || $two eq '::') {
+        last;
+      }
+      if ($c eq '=' || $c eq '<' || $c eq '>' || $c eq '+' || $c eq '-' || $c eq '*' ||
+          $c eq '/' || $c eq '^' || $c eq '@' || $c eq ':') {
+        last;
+      }
+      if ($c eq '~' || $c eq '?') {
+        pos($code) = $i;
+        if ($code =~ /\G([~?])([a-z_][A-Za-z0-9_']*)/g) {
+          my ($sigil, $lbl) = ($1, $2);
+          $i = pos($code);
+          pos($code) = $i;
+          if ($code =~ /\G\s*:/g) {
+            $i = pos($code);
+            pos($code) = $i;
+            if ($sigil eq '~' && ($lbl eq 'log' || $lbl eq 'progress') &&
+                $code =~ /\G\s*false(?![A-Za-z0-9_'.])/g) {
+              $log_false = 1 if $lbl eq 'log';
+              $prog_false = 1 if $lbl eq 'progress';
+              $i = pos($code);
+              $after_label_colon = 0;
+              next;
+            }
+            $after_label_colon = 1;
+            next;
+          }
+          $after_label_colon = 0;
+          next;
+        }
+      }
+      pos($code) = $i;
+      if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
+        my $w = $1;
+        if ($w eq 'end' || $stop_kw{$w}) {
+          last;
+        }
+        $i = pos($code);
+        if ($w eq 'begin') {
+          if (!$after_label_colon) {
+            $body_ps = undef;
+            $body_pe = undef;
+          }
+          $after_label_colon = 0;
+          $depth++;
+          next;
+        }
+        # Consume dot-chained module/field segments as one atomic expression.
+        pos($code) = $i;
+        if ($code =~ /\G(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_']*)+/g) {
+          $i = pos($code);
+        }
+        if (!$after_label_colon) {
+          $body_ps = undef;
+          $body_pe = undef;
+        }
+        $after_label_colon = 0;
+        next;
+      }
+      if ($code =~ /\G[0-9][0-9A-Za-z_.]*/g) {
+        if (!$after_label_colon) {
+          $body_ps = undef;
+          $body_pe = undef;
+        }
+        $after_label_colon = 0;
+        $i = pos($code);
+        next;
+      }
+      if ($c eq '(' || $c eq '[' || $c eq '{') {
+        if (!$after_label_colon) {
+          if ($c eq '(') {
+            $cur_pos_paren_s = $i;
+          } else {
+            $cur_pos_paren_s = undef;
+            $body_ps = undef;
+            $body_pe = undef;
+          }
+        } else {
+          $cur_pos_paren_s = undef;
+        }
+        $after_label_colon = 0;
+        $depth++;
+        $i++;
+        next;
+      }
+      if (!$after_label_colon) {
+        $body_ps = undef;
+        $body_pe = undef;
+      }
+      $after_label_colon = 0;
+      $i++;
+    } else {
+      if ($c eq '(' || $c eq '[' || $c eq '{') {
+        $depth++; $i++; next;
+      }
+      if ($c eq ')' || $c eq ']' || $c eq '}') {
+        $depth--;
+        if ($depth == 0 && $c eq ')' && defined $cur_pos_paren_s) {
+          $body_ps = $cur_pos_paren_s;
+          $body_pe = $i + 1;
+          $cur_pos_paren_s = undef;
+        }
+        $i++;
+        next;
+      }
+      pos($code) = $i;
+      if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
+        my $w = $1;
+        if ($w eq 'begin') { $depth++; }
+        elsif ($w eq 'end') { $depth--; }
+        $i = pos($code);
+        next;
+      }
+      $i++;
     }
   }
-  if ($matched) {
-    push @cmp, $name;
-  } else {
+  return ($log_false, $prog_false, $i, $body_ps, $body_pe);
+}
+
+# Resolve the explicit inline body of a `Scripted_search.scripted` or
+# `Autotune.Seam.with_value Autotune.on_batch_wall` call: either its final positional `(...)`
+# argument, or `@@ fun ... -> ...` up to the enclosing delimiter, `;;`, or next top-level
+# structure item. Returns (undef, undef) when no inline body is found (fail-closed).
+sub find_wrapper_body {
+  my ($code, $end_pos, $body_ps, $body_pe) = @_;
+  my $len = length($code);
+  pos($code) = $end_pos;
+  if ($code =~ /\G\s*\@\@\s*(?:fun|function)(?![A-Za-z0-9_'])/g) {
+    my $i = pos($code);
+    my $d = 0;
+    my $body_start;
+    # Advance past `fun` parameters to `->` at depth 0.
+    while ($i < $len) {
+      my $c = substr($code, $i, 1);
+      if ($c =~ /\s/) { $i++; next; }
+      if ($c eq '(' || $c eq '[' || $c eq '{') { $d++; $i++; next; }
+      if ($c eq ')' || $c eq ']' || $c eq '}') {
+        return (undef, undef) if $d == 0;
+        $d--; $i++; next;
+      }
+      if ($d == 0 && $i + 1 < $len && substr($code, $i, 2) eq '->') {
+        $body_start = $i + 2;
+        $i += 2;
+        last;
+      }
+      $i++;
+    }
+    return (undef, undef) unless defined $body_start;
+    $d = 0;
+    my $expect_expr = 1;
+    while ($i < $len) {
+      my $c = substr($code, $i, 1);
+      if ($c =~ /\s/) { $i++; next; }
+      if ($c eq '(' || $c eq '[' || $c eq '{') {
+        $d++; $i++; next;
+      }
+      if ($c eq ')' || $c eq ']' || $c eq '}') {
+        last if $d == 0;
+        $d--;
+        $expect_expr = 0 if $d == 0;
+        $i++;
+        next;
+      }
+      if ($d == 0) {
+        my $two = ($i + 1 < $len) ? substr($code, $i, 2) : "";
+        if ($two eq ';;') { last; }
+        if ($two eq '->' || $two eq '@@' || $two eq '|>' || $two eq ':=' || $two eq '<>' ||
+            $two eq '<=' || $two eq '>=' || $two eq '&&' || $two eq '||' || $two eq '::') {
+          $expect_expr = 1; $i += 2; next;
+        }
+        if ($c eq ';' || $c eq '|' || $c eq '=' || $c eq '<' || $c eq '>' || $c eq '+' ||
+            $c eq '-' || $c eq '*' || $c eq '/' || $c eq '^' || $c eq '@' || $c eq ',' || $c eq ':') {
+          $expect_expr = 1; $i++; next;
+        }
+      }
+      pos($code) = $i;
+      if ($code =~ /\G([A-Za-z_][A-Za-z0-9_']*)/g) {
+        my $w = $1;
+        if ($w eq 'begin') {
+          $d++;
+        } elsif ($w eq 'end') {
+          last if $d == 0;
+          $d--;
+          $expect_expr = 0 if $d == 0;
+        } elsif ($d == 0) {
+          if ($decl_kw{$w} && !$expect_expr) {
+            last;
+          }
+          $expect_expr = $expect_expr_kw{$w} ? 1 : 0;
+        }
+        $i = pos($code);
+        next;
+      }
+      $expect_expr = 0 if $d == 0;
+      $i++;
+    }
+    return ($body_start, $i);
+  }
+  if (defined $body_ps && defined $body_pe) {
+    return ($body_ps, $body_pe);
+  }
+  return (undef, undef);
+}
+
+my $scripted_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*(?:scripted|search)|Autotune\s*\.\s*Seam\s*\.\s*(?:with_value|set)\s+Autotune\s*\.\s*on_batch_wall)(?![A-Za-z0-9_'])/;
+my $tune_re = qr/(?<![A-Za-z0-9_'])(?:Scripted_search\s*\.\s*search|(?:[A-Z][A-Za-z0-9_']*\s*\.\s*)+(?:tune|tune_deferred|tune_placements))(?![A-Za-z0-9_'])/;
+
+sub is_silenced_code {
+  my ($code) = @_;
+  my @tune_sites;
+  while ($code =~ /$tune_re/g) {
+    my ($s, $e) = ($-[0], $+[0]);
+    my $pre = substr($code, 0, $s);
+    next if $pre =~ /\.\s*\z/;
+    # A tune function passed as a labelled argument value (e.g. `~tune:Mod.tune`) is not a direct
+    # call; fail closed rather than borrowing labels from the outer call.
+    if ($pre =~ /[~?][a-z_][A-Za-z0-9_']*\s*:\s*\z/) {
+      return 0;
+    }
+    my ($lf, $pf) = scan_app_args($code, $e);
+    push @tune_sites, { start => $s, end => $e, silenced => ($lf && $pf) ? 1 : 0 };
+  }
+  return 0 unless @tune_sites;
+  for my $t (@tune_sites) {
+    return 0 unless $t->{silenced};
+  }
+  while ($code =~ /$scripted_re/g) {
+    my ($s, $e, $m) = ($-[0], $+[0], $&);
+    next if substr($code, 0, $s) =~ /\.\s*\z/;
+    next if $m =~ /Scripted_search\s*\.\s*search\z/;
+    # Imperative `Autotune.Seam.set Autotune.on_batch_wall` has no lexical body boundary.
+    return 0 if $m =~ /\bset\b/;
+    my (undef, undef, $end_p, $bps, $bpe) = scan_app_args($code, $e);
+    my ($bs, $be) = find_wrapper_body($code, $end_p, $bps, $bpe);
+    return 0 unless defined $bs && defined $be;
+    my $has_inner = 0;
+    for my $t (@tune_sites) {
+      if ($t->{start} >= $bs && $t->{end} <= $be) { $has_inner = 1; last; }
+    }
+    return 0 unless $has_inner;
+  }
+  return 1;
+}
+
+my %is_linked;
+open my $lfh, "<", $linked_f or die "open $linked_f: $!\n";
+while (my $line = <$lfh>) {
+  chomp $line;
+  $is_linked{$line} = 1 if $line ne "";
+}
+close $lfh;
+
+open my $pfh, "<", $plan_f or die "open $plan_f: $!\n";
+my @plan;
+while (my $line = <$pfh>) {
+  chomp $line;
+  my ($name, @paths) = split /\t/, $line;
+  push @plan, [ $name, \@paths ] if defined($name) && $name ne "";
+}
+close $pfh;
+
+open my $bfh, "<:raw", $batch_f or die "open $batch_f: $!\n";
+my (@cmp, @sil, @helper);
+for my $entry (@plan) {
+  my ($name, $paths) = @$entry;
+  my $any_matched = 0;
+  my $all_matched_silenced = 1;
+  for my $path (@$paths) {
+    my $hdr = <$bfh>;
+    die "truncated git cat-file output for $path at $short_sha\n" unless defined $hdr;
+    $hdr =~ s/\r?\n\z//;
+    if ($hdr =~ /\smissing\z/) {
+      die "no $path at $short_sha\n";
+    }
+    $hdr =~ /\A[0-9a-f]+\s+(\S+)\s+([0-9]+)\z/
+      or die "unexpected git cat-file header '$hdr' for $path at $short_sha\n";
+    my ($type, $size) = ($1, $2);
+    die "$path is $type, not a file, at $short_sha\n" unless $type eq "blob";
+    my $src = "";
+    my $got = 0;
+    while ($got < $size) {
+      my $n = read($bfh, my $chunk, $size - $got);
+      die "truncated blob for $path at $short_sha\n" if !defined($n) || $n == 0;
+      $src .= $chunk;
+      $got += $n;
+    }
+    my $nl = "";
+    my $n = read($bfh, $nl, 1);
+    die "missing record terminator after $path at $short_sha\n"
+      unless defined($n) && $n == 1 && $nl eq "\n";
+    my $code = strip_ocaml($src, "$path at $short_sha");
+    my $matched = 0;
+    while ($code =~ /$scripted_re/g) {
+      if (substr($code, 0, $-[0]) !~ /\.\s*\z/) {
+        $matched = 1;
+        last;
+      }
+    }
+    if ($matched) {
+      $any_matched = 1;
+      $all_matched_silenced = 0 unless is_silenced_code($code);
+    }
+  }
+  if ($any_matched) {
+    if ($all_matched_silenced) {
+      push @sil, $name;
+    } else {
+      push @cmp, $name;
+    }
+  } elsif ($is_linked{$name}) {
     push @helper, $name;
   }
 }
@@ -714,6 +1162,9 @@ close $bfh;
 open my $oc, ">", $out_cmp or die "open $out_cmp: $!\n";
 for my $n (@cmp) { print $oc "$n\n"; }
 close $oc;
+open my $os, ">", $out_sil or die "open $out_sil: $!\n";
+for my $n (@sil) { print $os "$n\n"; }
+close $os;
 open my $oh, ">", $out_helper or die "open $out_helper: $!\n";
 for my $n (@helper) { print $oh "$n\n"; }
 close $oh;
@@ -721,9 +1172,10 @@ PERL
 }
 
 noise_present=()
+noise_reasons=()
 helper_only_present=()
-parse_dune "$base" "$tmp/base.linked" "$tmp/base.all" "$tmp/base.meta"
-parse_dune "$head" "$tmp/head.linked" "$tmp/head.all" "$tmp/head.meta"
+parse_dune "$base" "$tmp/base.linked" "$tmp/base.all" "$tmp/base.meta" "$tmp/base.sources"
+parse_dune "$head" "$tmp/head.linked" "$tmp/head.all" "$tmp/head.meta" "$tmp/head.sources"
 if [ -n "$tests_file" ]; then
   awk '/^[[:space:]]*(#|$)/ { next } { print }' "$tests_file" | env LC_ALL=C sort -u >"$tmp/base.tests" ||
     die "cannot read $tests_file"
@@ -735,22 +1187,28 @@ if [ -n "$tests_file" ]; then
   [ -s "$tmp/base.tests" ] || die "no test named in $tests_file"
   cp "$tmp/base.tests" "$tmp/head.tests" || die "cannot copy test list"
 else
-  filter_expected_noise "$tmp/base.linked" "$tmp/base.candidates"
-  filter_expected_noise "$tmp/head.linked" "$tmp/head.candidates"
-  classify_scripted_sources "$base" "$tmp/base.candidates" "$tmp/base.tests" "$tmp/base.helper_only"
-  classify_scripted_sources "$head" "$tmp/head.candidates" "$tmp/head.tests" "$tmp/head.helper_only"
-  env LC_ALL=C sort -u "$tmp/base.all" "$tmp/head.all" >"$tmp/all.stanzas" ||
-    die "cannot unite stanza lists"
-  while IFS= read -r name; do
-    [ -n "$name" ] || continue
-    if expected_noise_reason "$name" >/dev/null 2>&1; then
-      noise_present+=("$name")
-    fi
-  done <"$tmp/all.stanzas"
+  filter_expected_noise "$tmp/base.all" "$tmp/base.candidates"
+  filter_expected_noise "$tmp/head.all" "$tmp/head.candidates"
+  classify_scripted_sources "$base" "$tmp/base.candidates" "$tmp/base.linked" "$tmp/base.sources" "$tmp/base.tests" "$tmp/base.silenced" "$tmp/base.helper_only"
+  classify_scripted_sources "$head" "$tmp/head.candidates" "$tmp/head.linked" "$tmp/head.sources" "$tmp/head.tests" "$tmp/head.silenced" "$tmp/head.helper_only"
 fi
 
 env LC_ALL=C sort -u "$tmp/base.tests" "$tmp/head.tests" >"$tmp/all.tests" || die "cannot unite test lists"
 if [ -z "$tests_file" ]; then
+  env LC_ALL=C sort -u "$tmp/base.all" "$tmp/head.all" >"$tmp/all.stanzas" ||
+    die "cannot unite stanza lists"
+  env LC_ALL=C sort -u "$tmp/base.silenced" "$tmp/head.silenced" >"$tmp/all.silenced" ||
+    die "cannot unite silenced lists"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if reason=$(expected_noise_reason "$name" 2>/dev/null); then
+      noise_present+=("$name")
+      noise_reasons+=("$reason")
+    elif grep -qxF -- "$name" "$tmp/all.silenced" && ! grep -qxF -- "$name" "$tmp/all.tests"; then
+      noise_present+=("$name")
+      noise_reasons+=("$derived_silenced_reason")
+    fi
+  done <"$tmp/all.stanzas"
   # Only report stems not compared on either side (a stem that transitions between helper-only and
   # scripted across BASE..HEAD is compared as ADDED or REMOVED instead).
   env LC_ALL=C sort -u "$tmp/base.helper_only" "$tmp/head.helper_only" >"$tmp/all.helper_only" ||
@@ -766,9 +1224,10 @@ fi
   die "no scripted tuner test found in test/operations/dune at ${base:0:12} or ${head:0:12}: nothing to compare"
 
 report_skipped() {
-  local name
-  for name in ${noise_present[@]+"${noise_present[@]}"}; do
-    echo "$me: EXPECTED_NOISE  $name -- $(expected_noise_reason "$name")" >&2
+  local i=0
+  while [ "$i" -lt "${#noise_present[@]}" ]; do
+    echo "$me: EXPECTED_NOISE  ${noise_present[$i]} -- ${noise_reasons[$i]}" >&2
+    i=$((i + 1))
   done
   if [ "${#helper_only_present[@]}" -gt 0 ]; then
     echo "$me: HELPER_ONLY (${#helper_only_present[@]} skipped, no Scripted_search.scripted/search or Autotune.on_batch_wall): ${helper_only_present[*]}" >&2
