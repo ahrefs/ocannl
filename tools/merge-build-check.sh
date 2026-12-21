@@ -115,8 +115,8 @@
 #            `rev-parse --symbolic-full-name` with an ambiguity fallback matching git's
 #            `$GIT_DIR/<rev>` > `refs/<rev>` > `refs/tags/<rev>` > `refs/heads/<rev>` commit-lookup
 #            order. When `$root` itself has no configured remotes and does not resolve the name
-#            as a ref (as in `ship-pr`'s `git init --template=` scratch checkout), it reads at
-#            most 16 plain unquoted `<gdir>/objects` lines of an immediate regular non-symlink
+#            as a ref (as in `ship-pr`'s `git init --template=` scratch checkout), it reads plain
+#            unquoted `<gdir>/objects` lines of an immediate regular non-symlink
 #            `objects/info/alternates` file (no recursive alternates). Boundary (deliberately not
 #            handled): raw text prefix
 #            stripping without a matching `refs/remotes/<remote>/` ref and configured remote,
@@ -1337,7 +1337,7 @@ resolve_ref_in_gdir() {
 }
 
 find_ref_git_dir() {
-  local raw=$1 require_symbolic=$2 own_gdir own_common alt_file alt alt_abs cand_gdir count=0
+  local raw=$1 require_symbolic=$2 own_gdir own_common alt_file alt alt_abs cand_gdir
   ref_git_dir=
   own_gdir=$(git -C "$root" rev-parse --git-dir 2>/dev/null || true)
   case $own_gdir in
@@ -1360,16 +1360,14 @@ find_ref_git_dir() {
   esac
   # ship-pr's merge-build and --plan-only run in a `git init --template=` scratch repository
   # with no remotes or refs of its own, borrowing the source clone's objects via
-  # `objects/info/alternates`. Read at most 16 plain unquoted `<gdir>/objects` lines from an
-  # immediate regular non-symlink alternates file (no recursive chaining).
+  # `objects/info/alternates`. Read plain unquoted `<gdir>/objects` lines from an immediate
+  # regular non-symlink alternates file (no recursive chaining).
   alt_file=$own_common/objects/info/alternates
   if [ ! -L "$alt_file" ] && [ -f "$alt_file" ] && [ -r "$alt_file" ]; then
     while IFS= read -r alt || [ -n "$alt" ]; do
       case $alt in
         '' | '#'* | '"'*) continue ;;
       esac
-      count=$((count + 1))
-      [ "$count" -le 16 ] || break
       case $alt in
         /* | [A-Za-z]:/* | [A-Za-z]:\\*)
           alt_abs=$(CDPATH= cd -- "$alt" 2>/dev/null && pwd -P) || continue ;;
