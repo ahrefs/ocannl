@@ -334,6 +334,7 @@ let no_search_report ~timing =
     (* No base lowering reached yet: [tune] fills this in once its base compile has captured one,
        and every report from then on carries it. *)
     source_digest = "";
+    timing_identity = None;
     best_steps = [];
     compile_cost = Ir.Compile_cost.empty;
   }
@@ -6661,6 +6662,13 @@ let on_staffed_start :
    identity, and no config key selects it. *)
 let on_seeded_plan : (seeded_plan option -> seeded_plan option) Seam.t = Seam.make Fn.id
 
+(* gh-ocannl-2953: test seam around {!Driver.timing_identity} so tests can inject transient
+   [Some]/[None] flips between reads and verify single-read threading across [Train.tune_placements]
+   and direct [Autotune.tune] calls. *)
+let on_timing_identity :
+    (Ir.Backend_intf.timing_identity option -> Ir.Backend_intf.timing_identity option) Seam.t =
+  Seam.make Fn.id
+
 (* gh-ocannl-1697: whether a seeded single's window is cut as hopeless ({!seeded_hopeless_ratio}).
    Off: on gpt2_mini_train/HIP the cut bought 7-12% more seeded singles per budget, but its arm's
    tuned step p50 lost to the base in 5 of 6 pairs while the split sweep alone lost in none, and the
@@ -7116,6 +7124,7 @@ module Search_state_parts = struct
      [base] or [search_env]. *)
   type search_census = {
     sc_source_digest : string;
+    sc_timing_identity : Ir.Backend_intf.timing_identity option;
     sc_declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t;
     sc_privatize_declines : (Outcome.rejection_key, decline_acc) Hashtbl.Poly.t;
     sc_cache_replay_refusal : Outcome.classified_cause option;
@@ -10003,6 +10012,7 @@ module Make (D : Driver) = struct
       census =
         {
           sc_source_digest = base_digest;
+          sc_timing_identity = env.base.base_report.timing_identity;
           sc_declines = env.base.declines;
           sc_privatize_declines = env.base.privatize_declines;
           sc_cache_replay_refusal = cache_replay_refusal;
@@ -10206,6 +10216,7 @@ module Make (D : Driver) = struct
       best_spread = winner_spread st best_c;
       best_schedule = Option.value_map best_c ~default:[] ~f:(fun c -> flat_schedule c.form);
       source_digest = st.census.sc_source_digest;
+      timing_identity = st.census.sc_timing_identity;
       best_steps = List.rev st.pool.trajectory_steps;
       (* Filled in by [emit_report], like every report's. *)
       compile_cost = Ir.Compile_cost.empty;
@@ -10629,11 +10640,14 @@ module Make (D : Driver) = struct
             Some (blind, blind_opt, blind_canon, blind_digest)
           else None
 
+  let read_timing_identity ctx = Seam.get on_timing_identity (D.timing_identity ctx)
+
   (* Stage 3 of the prologue: resolve the cache regime and timing identity, apply {!blind_rebase} if
      a bounds-blind winner is stored, construct the lazy seeded plan and search shape over the final
      base, compute [key] and [use_cache], and initialize the pre-search census tables. *)
-  let resolve_cache_identity ?name ~(cfg : search_settings) ~cache_dir ~facts ~backend ~routine_name
-      ~static_indices ~base_report comp bindings (lowered : lowered_base) : base =
+  let resolve_cache_identity ?name ?timing_identity ~(cfg : search_settings) ~cache_dir ~facts
+      ~backend ~routine_name ~static_indices ~base_report comp bindings (lowered : lowered_base) :
+      base =
     (* The key this call's schedule entry is stored and looked up under, and (gh-ocannl-1022) the
        [source_digest] of every report from here on, failures included: they all describe a search
        of this lowering. *)
@@ -10643,8 +10657,15 @@ module Make (D : Driver) = struct
         ~capabilities:lowered.lb_capabilities ~backend ()
     in
     (* One identity per search (gh-ocannl-1026): discovering it can compile header probes and, on
-       HIP, starts a new kernel-cache generation, so every key this search derives shares one. *)
-    let timing_identity = lazy (D.timing_identity lowered.lb_search_ctx) in
+       HIP, starts a new kernel-cache generation, so every key this search derives shares one. When
+       an enclosing caller already owns the read (e.g. [Train.tune_placements] threading one lazy
+       read across its placement store and every arm, flip and replay search, gh-ocannl-2953), reuse
+       it instead of re-reading the backend. *)
+    let timing_identity =
+      match timing_identity with
+      | Some tid -> tid
+      | None -> lazy (read_timing_identity lowered.lb_search_ctx)
+    in
     let key_of canon = SC.cache_key ~timing_identity:(Lazy.force timing_identity) ~regime canon in
     let held, base_opt, canon, base_digest, base_pristine, base_report =
       match
@@ -10720,6 +10741,7 @@ module Make (D : Driver) = struct
                 else ""))
     in
     let key = key_of canon in
+    let base_report = { base_report with timing_identity = Lazy.force timing_identity } in
     let use_cache =
       (not (String.is_empty cfg.cache_dir)) && SC.complete canon && Option.is_some key
     in
@@ -13339,7 +13361,7 @@ module Make (D : Driver) = struct
 
   let tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds ?repeats
       ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites ?timing_ctx
-      ?abandon ?call_budget ?report ctx comp bindings : searched =
+      ?timing_identity ?abandon ?call_budget ?report ctx comp bindings : searched =
     (* gh-ocannl-559: with the search off, [tune] still replays an explicitly provided cache -- a
        pinned schedule is deterministic, and committing one is how a reproducible run keeps a tuned
        schedule -- but never times candidates, whose crowning is the largest cross-machine
@@ -13460,8 +13482,8 @@ module Make (D : Driver) = struct
           ~base_opt:lowered.lb_opt
       in
       let base =
-        resolve_cache_identity ?name ~cfg ~cache_dir ~facts ~backend ~routine_name ~static_indices
-          ~base_report comp bindings lowered
+        resolve_cache_identity ?name ?timing_identity ~cfg ~cache_dir ~facts ~backend ~routine_name
+          ~static_indices ~base_report comp bindings lowered
       in
       let lineage_refusal =
         check_lineage_refusal ?name ?timing_ctx ~inst ~static_indices ctx comp bindings base
@@ -13580,8 +13602,8 @@ module Make (D : Driver) = struct
      diagnostic the search emits, the untuned control it gates, the cache-hit and fallback lines,
      and every progress line read {!log_enabled} and {!progress_enabled} inside the scope. *)
   let tune ?name ?search ?beam_width ?rounds ?repeats ?timing ?seed_block_sizes ?cache_dir
-      ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?abandon ?log ?progress ?report ctx comp
-      bindings =
+      ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?timing_identity ?abandon ?log ?progress
+      ?report ctx comp bindings =
     exclusive_search @@ fun () ->
     let settings_guard = SC.capture_settings_guard ~operation:"Autotune.tune" () in
     with_streams ?log ?progress (fun () ->
@@ -13589,7 +13611,7 @@ module Make (D : Driver) = struct
             let { report; ship; instrumentation } =
               tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds
                 ?repeats ?timing ?seed_block_sizes ?cache_dir ?keep_fraction ?max_split_reduce_sites
-                ?timing_ctx ?abandon ?report ctx comp bindings
+                ?timing_ctx ?timing_identity ?abandon ?report ctx comp bindings
             in
             (* Shipped first, reported after: the report counts the shipping compile, and one that
                raises reports its own failure instead (gh-ocannl-550). A substitute for the searched
@@ -13625,8 +13647,8 @@ module Make (D : Driver) = struct
   }
 
   let tune_deferred ?name ?search ?beam_width ?rounds ?repeats ?timing ?seed_block_sizes ?cache_dir
-      ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?abandon ?call_budget ?log ?progress
-      ?report ctx comp bindings =
+      ?keep_fraction ?max_split_reduce_sites ?timing_ctx ?timing_identity ?abandon ?call_budget ?log
+      ?progress ?report ctx comp bindings =
     exclusive_search @@ fun () ->
     let settings_guard = SC.capture_settings_guard ~operation:"Autotune.tune_deferred" () in
     with_streams ?log ?progress (fun () ->
@@ -13637,8 +13659,8 @@ module Make (D : Driver) = struct
               let { report; ship; instrumentation } =
                 tune_in_stream_scope ~settings_guard ~timing_state ?name ?search ?beam_width ?rounds
                   ?repeats ?timing ?seed_block_sizes ?cache_dir ?keep_fraction
-                  ?max_split_reduce_sites ?timing_ctx ?abandon ?call_budget ?report ctx comp
-                  bindings
+                  ?max_split_reduce_sites ?timing_ctx ?timing_identity ?abandon ?call_budget ?report
+                  ctx comp bindings
               in
               (* Reported first, compiled on demand (gh-ocannl-1408): nothing the search compiled
                  stays resident, a validating cache replay included, whose kept code the compile

@@ -68,6 +68,7 @@ type call = {
   shipped : Train.shipped;
   output : float array;
   ios : SC.cache_io list;
+  identity : bool;
 }
 
 let run ?placement_store ?ship_arm ?(a_wins = true) ~timing ~cache_dir tag =
@@ -99,7 +100,15 @@ let run ?placement_store ?ship_arm ?(a_wins = true) ~timing ~cache_dir tag =
     (String.concat ~sep:"; "
        (List.map reports ~f:(fun r ->
             Printf.sprintf "%s %s" (Autotune.outcome_name r.Autotune.outcome) r.Autotune.best_label)));
-  { reports; shipped; output; ios }
+  let identity =
+    match shipped.Train.ship_report with
+    | Some r -> Option.is_some r.Autotune.timing_identity
+    | None -> (
+        match reports with
+        | r :: _ -> Option.is_some r.Autotune.timing_identity
+        | [] -> failwith (tag ^ ": tune_placements delivered no report"))
+  in
+  { reports; shipped; output; ios; identity }
 
 let replay (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
@@ -107,8 +116,7 @@ let replay (r : Autotune.report) =
 let searched (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
 
-let identity = Option.is_some (Context.timing_identity (Context.auto ()))
-let hit_claim ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
+let hit_claim ~identity ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
 let is_cc = String.equal backend "cc"
 let cache_dir = "autotune_cache_tune_arm_a_replay"
 
@@ -120,7 +128,7 @@ let scenario ~timing =
   let cold = run ~timing ~cache_dir (tag "cold") in
   let warm = run ~timing ~cache_dir (tag "warm") in
   let bypass = run ~timing ~cache_dir ~placement_store:false (tag "bypass") in
-  Cache_plant.not_every_store_refused ~expected:identity
+  Cache_plant.not_every_store_refused ~expected:cold.identity
     (tag "cold: not every schedule-cache store was refused")
     cold.ios;
   p
@@ -141,13 +149,15 @@ let scenario ~timing =
     (tag "cold: on cc, arm A's crown is a fissioned form")
     (match cold.reports with a_report :: _ -> a_report.Autotune.fissioned | [] -> false);
   let warm_ios = cold.ios @ warm.ios in
-  hit_claim warm_ios
+  hit_claim ~identity:(cold.identity && warm.identity) warm_ios
     (tag "warm: the recorded decision replayed arm A's schedule from the cache, unsubstituted")
     (warm.shipped.ship_replayed
     && (not warm.shipped.ship_substituted)
     && match warm.reports with [ r ] -> replay r | _ -> false);
   let bypass_ios = cold.ios @ bypass.ios in
-  hit_claim bypass_ios
+  hit_claim
+    ~identity:(cold.identity && bypass.identity)
+    bypass_ios
     (tag "bypass: both arms replayed their cached schedules, and arm A shipped unsubstituted")
     (List.length bypass.reports = 2
     && List.for_all bypass.reports ~f:replay

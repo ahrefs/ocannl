@@ -83,6 +83,7 @@ type call = {
   compiled : int;  (** [Context.backend_compiles] over the whole call. *)
   output : float array;
   ios : SC.cache_io list;  (** The call's schedule-cache and placement-store operations. *)
+  identity : bool;  (** Whether this call's single timing-identity read returned a concrete key. *)
   baseline_records : Autotune.compile_record list;
       (** The call's compile records of attempt [baseline], oldest first. *)
 }
@@ -131,7 +132,15 @@ let run ?placement_store tag =
             Printf.sprintf "%s compiles %d replay %d"
               (Autotune.outcome_name r.Autotune.outcome)
               r.Autotune.compiles r.Autotune.replay_compiles)));
-  { reports; shipped; compiled; output; ios; baseline_records }
+  let identity =
+    match shipped.Train.ship_report with
+    | Some r -> Option.is_some r.Autotune.timing_identity
+    | None -> (
+        match reports with
+        | r :: _ -> Option.is_some r.Autotune.timing_identity
+        | [] -> failwith (tag ^ ": tune_placements delivered no report"))
+  in
+  { reports; shipped; compiled; output; ios; identity; baseline_records }
 
 let replay (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
@@ -171,15 +180,14 @@ let cold = run "cold"
 let warm = run "warm"
 let bypass = run ~placement_store:false "bypass"
 
-(* Every claim about a warm hit rests on the cold call's stores and the warm lookups: where the
-   context has no timing identity (no cache key) or the filesystem refused one of them, it is an
+(* Every claim about a warm hit rests on the cold call's stores and the warm lookups: where either
+   call had no timing identity (no cache key) or the filesystem refused one of them, it is an
    environment skip, never a pass (review round 2). What no refusal waives: the cold call's stores
    were not all refused. *)
-let identity = Option.is_some (Context.timing_identity (Context.auto ()))
-let hit_claim ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
+let hit_claim ~identity ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
 
 let () =
-  Cache_plant.not_every_store_refused ~expected:identity
+  Cache_plant.not_every_store_refused ~expected:cold.identity
     "cold: not every schedule-cache store was refused" cold.ios
 
 let () =
@@ -194,30 +202,40 @@ let () =
       r.Autotune.replay_compiles = 0);
   accounted "cold" cold;
   let warm_ios = cold.ios @ warm.ios in
-  hit_claim warm_ios "warm: the recorded decision replayed in one search, a schedule-cache hit"
+  let warm_id = cold.identity && warm.identity in
+  hit_claim ~identity:warm_id warm_ios
+    "warm: the recorded decision replayed in one search, a schedule-cache hit"
     (warm.shipped.ship_replayed && match warm.reports with [ r ] -> replay r | _ -> false);
-  hit_claim warm_ios "warm: the hit compiled its schedule once, to validate it"
+  hit_claim ~identity:warm_id warm_ios "warm: the hit compiled its schedule once, to validate it"
     (match warm.reports with [ r ] -> r.Autotune.replay_compiles = one_compile | _ -> false);
-  hit_claim warm_ios "warm: the shipped routine took no compile -- the validated code, linked again"
+  hit_claim ~identity:warm_id warm_ios
+    "warm: the shipped routine took no compile -- the validated code, linked again"
     (warm.shipped.ship_compiles = 0);
-  hit_claim warm_ios "warm: the hit compiled nothing but its schedule -- no serial baseline"
+  hit_claim ~identity:warm_id warm_ios
+    "warm: the hit compiled nothing but its schedule -- no serial baseline"
     (match warm.reports with [ r ] -> replay r && compiled_only_its_replay r | _ -> false);
-  hit_claim warm_ios "warm: its baseline was lowered, never rendered" (baseline_only_lowered warm);
+  hit_claim ~identity:warm_id warm_ios "warm: its baseline was lowered, never rendered"
+    (baseline_only_lowered warm);
   accounted "warm" warm;
   let shipped_report = bypass.shipped.ship_report in
   let bypass_ios = cold.ios @ bypass.ios in
-  hit_claim bypass_ios "bypass: both arms compared afresh, and arm B shipped, a schedule-cache hit"
+  let bypass_id = cold.identity && bypass.identity in
+  hit_claim ~identity:bypass_id bypass_ios
+    "bypass: both arms compared afresh, and arm B shipped, a schedule-cache hit"
     (List.length bypass.reports = 2
     && (not bypass.shipped.ship_replayed)
     && String.equal bypass.shipped.ship_arm "B"
     && Option.exists shipped_report ~f:replay);
-  hit_claim bypass_ios "bypass: that hit compiled its schedule once"
+  hit_claim ~identity:bypass_id bypass_ios "bypass: that hit compiled its schedule once"
     (Option.exists shipped_report ~f:(fun r -> r.Autotune.replay_compiles = one_compile));
-  hit_claim bypass_ios "bypass: the shipped arm took no compile" (bypass.shipped.ship_compiles = 0);
-  hit_claim bypass_ios "bypass: each arm's hit compiled nothing but its schedule"
+  hit_claim ~identity:bypass_id bypass_ios "bypass: the shipped arm took no compile"
+    (bypass.shipped.ship_compiles = 0);
+  hit_claim ~identity:bypass_id bypass_ios
+    "bypass: each arm's hit compiled nothing but its schedule"
     (List.length bypass.reports = 2
     && List.for_all bypass.reports ~f:(fun r -> replay r && compiled_only_its_replay r));
-  hit_claim bypass_ios "bypass: no baseline was rendered" (baseline_only_lowered bypass);
+  hit_claim ~identity:bypass_id bypass_ios "bypass: no baseline was rendered"
+    (baseline_only_lowered bypass);
   (* Where a search times its baseline, it compiles it: on a CPU backend the cold searches' records
      are not only the base compile's, so the claims above are not vacuous for want of any baseline
      compile. A GPU backend never dispatches the serial form (gh-ocannl-532), so it compiles
@@ -296,26 +314,36 @@ let run_routine (ctx, routine) =
   Context.release ctx;
   values
 
+let report_keyed tag = function
+  | Some r -> Option.is_some r.Autotune.timing_identity
+  | None -> failwith (tag ^ ": tune_deferred delivered no report")
+
 let () =
   let d, report, call_compiles, compile, shipping, _, ios = deferred () in
-  hit_claim ios "deferred: the warm search is a cache hit" (Option.exists report ~f:replay);
+  let def_id = cold.identity && report_keyed "deferred" report in
+  hit_claim ~identity:def_id ios "deferred: the warm search is a cache hit"
+    (Option.exists report ~f:replay);
   (* The call compiled only what its report counts, and on a hit that is the replay alone: a ship
      compiled before the report would be counted beside it, one compiled after outside it. *)
-  hit_claim ios "deferred: nothing compiled for the ship before compile_deferred"
+  hit_claim ~identity:def_id ios "deferred: nothing compiled for the ship before compile_deferred"
     (Option.exists report ~f:(fun r ->
          r.Autotune.compiles = call_compiles && compiled_only_its_replay r));
   let first = compile () in
   let second = compile () in
-  hit_claim ios "deferred: the shipped routine is the validated code linked again, no compile"
+  hit_claim ~identity:def_id ios
+    "deferred: the shipped routine is the validated code linked again, no compile"
     (!shipping = 0 && not (Autotune.shipped_substitute d));
   p "deferred: a second compile_deferred returns the same routine"
     (phys_equal (fst first) (fst second) && phys_equal (snd first) (snd second));
   p_all2 "deferred: it computes the cold output bit for bit" (run_routine first) cold.output
     ~f:Float.equal;
-  let d, _, _, compile, shipping, refused, ios = deferred ~refuse:() () in
+  let d, report_refused, _, compile, shipping, refused, ios = deferred ~refuse:() () in
+  let refused_id = cold.identity && report_keyed "refused relink" report_refused in
   let shipped = compile () in
-  hit_claim ios "refused relink: the device refused the relink's allocation once" (!refused = 1);
-  hit_claim ios "refused relink: the untuned default shipped in the schedule's place"
+  hit_claim ~identity:refused_id ios
+    "refused relink: the device refused the relink's allocation once" (!refused = 1);
+  hit_claim ~identity:refused_id ios
+    "refused relink: the untuned default shipped in the schedule's place"
     (Autotune.shipped_substitute d && !shipping >= 1);
   p_all2 "refused relink: the untuned default computes the cold output bit for bit"
     (run_routine shipped) cold.output ~f:Float.equal

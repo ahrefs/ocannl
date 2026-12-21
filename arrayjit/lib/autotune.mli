@@ -1664,6 +1664,15 @@ val on_seeded_plan : (seeded_plan option -> seeded_plan option) Seam.t
     setting does alone: the keys that steer the plan render in the trajectory's settings themselves.
     The default is the identity and no configuration selects it. *)
 
+val on_timing_identity :
+  (Ir.Backend_intf.timing_identity option -> Ir.Backend_intf.timing_identity option) Seam.t
+(** Test seam for the backend timing-identity read (gh-ocannl-2953): called once per
+    {!Make.read_timing_identity} invocation with the value {!Driver.timing_identity} returned; the
+    caller keys its cache (or disables caching on [None]) under what it returns. It is how a test
+    injects a transient OS error between reads to verify that {!Train.tune_placements} reads once
+    and threads the result across its placement store and every arm, flip and replay search. The
+    default is the identity and no configuration selects it. *)
+
 val seeded_hopeless_cut : bool Seam.t
 (** Whether {!tune} cuts a seeded single's window as hopeless, at {!seeded_hopeless_ratio}
     (gh-ocannl-1697). Default [false], and no configuration selects it: on [gpt2_mini_train]/HIP
@@ -2284,6 +2293,11 @@ module Make (D : Driver) : sig
       ["baseline"] for its baseline (gh-ocannl-2246). Those observers see every tagged call that
       raises after its validation began, a cut or stopped one included. *)
 
+  val read_timing_identity : D.ctx -> Ir.Backend_intf.timing_identity option
+  (** Reads {!Driver.timing_identity} once through {!on_timing_identity} (gh-ocannl-2953): the one
+      seam-observing entry point shared by {!tune}/{!tune_deferred} and callers such as
+      [Train.tune_placements] that thread a single lazy read across several searches. *)
+
   val tune :
     ?name:string ->
     (* Names the computation, exactly as {!Context.compile}'s [name] names its single routine
@@ -2350,6 +2364,11 @@ module Make (D : Driver) : sig
        time the routine does not keep on other weights — 23% on cifar_resnet/cc's default-placements
        arm (gh-ocannl-1557). Give it the weights [ctx] will run with ([Context.set_values]) when
        they are known. *)
+    ?timing_identity:Ir.Backend_intf.timing_identity option Lazy.t ->
+    (* Optional single-read timing identity owned by an enclosing caller (gh-ocannl-2953), such as
+       [Train.tune_placements] sharing one read across its placement store and every arm, flip and
+       replay search. Omitted, this search reads its own lazily via {!read_timing_identity}, once
+       per search (gh-ocannl-1026). *)
     ?abandon:abandon_rule ->
     (* gh-ocannl-1110: stop the search, raising {!Search_abandoned} after delivering an {!Abandoned}
        report, when {!abandon_verdict} decides at [k = beam_width] admitted timings. Absent (the
@@ -2476,6 +2495,7 @@ module Make (D : Driver) : sig
     ?keep_fraction:float ->
     ?max_split_reduce_sites:int ->
     ?timing_ctx:D.ctx ->
+    ?timing_identity:Ir.Backend_intf.timing_identity option Lazy.t ->
     ?abandon:abandon_rule ->
     ?call_budget:call_budget ->
     ?log:bool ->

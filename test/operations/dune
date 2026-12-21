@@ -21074,6 +21074,25 @@
  (preprocess
   (pps ppx_ocannl)))
 
+(test
+ ; ocannl-backend: cc -- Context.cpu (); tests single-read timing-identity threading on cc.
+ ; cc-vector-width: independent -- asserts only on timing-identity read count and cache keying, not
+ ; the search menu.
+ (name tune_placements_single_read)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules tune_placements_single_read)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  test_utils
+  scripted_search
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_ocannl)))
+
 (executable
  ; cc-vector-width: independent -- claims are about arm selection, checked against the run's own
  ; measurements.

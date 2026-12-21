@@ -107,7 +107,7 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
   let search_attempts () =
     List.count !attempts ~f:(fun (s, _) -> s = !n_searches) |> Float.of_int
   in
-  let (root, (ctx, routine), keyed, ios), _record =
+  let (root, (ctx, routine), ios), _record =
     Autotune.Seam.with_value Autotune.on_candidate_attempt on_attempt @@ fun () ->
     Autotune.Seam.with_value Autotune.call_budget_elapsed (fun _real ->
         Float.of_int (List.length !attempts) +. if !n_arm >= 2 then jump else 0.)
@@ -117,7 +117,6 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
       ~measure:(fun _ -> script ())
       (fun () ->
         let root = Context.cpu () in
-        let keyed = Option.is_some (Context.timing_identity root) in
         let compiled, ios =
           SC.recording_cache_io (fun () ->
               Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~placement_store
@@ -129,13 +128,18 @@ let run ?call_budget ?(settings = []) ?(placement_store = false) ?(jump = 0.) ?(
                 ~flip_report:(fun r -> reports := (true, r) :: !reports)
                 root loss comp Ir.Indexing.Empty)
         in
-        (root, compiled, keyed, ios))
+        (root, compiled, ios))
   in
   let ctx = Context.run ctx routine in
   let output = Context.get_values ctx loss.Tensor.value in
   Context.release ctx;
   Context.release root;
   let attempts = List.rev !attempts and reports = List.rev !reports in
+  let keyed =
+    match reports with
+    | (_, r) :: _ -> Option.is_some r.Autotune.timing_identity
+    | [] -> failwith (tag ^ ": tune_placements delivered no report")
+  in
   let searches =
     List.mapi reports ~f:(fun i (flip, report) ->
         let own = List.filter_map attempts ~f:(fun (s, l) -> Option.some_if (s = i + 1) l) in
@@ -348,13 +352,17 @@ let () =
   in
   p_all ~min:2 "recorded: no search was cut" recorded.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
-  p "recorded: the next call replays the recorded decision"
+  Cache_plant.unless_unkeyed
+    ~identity:(recorded.keyed && after_recorded.keyed)
+    "recorded: the next call replays the recorded decision"
     (after_recorded.replayed && List.length after_recorded.searches = 1);
   p_all ~min:2 "stopped: no search was cut by its share" stopped.searches ~f:(fun s ->
       not s.report.Autotune.budget_cut);
   p_empty "stopped: the call's budget stopped the flips before any" ~over:stopped.searches
     (flips stopped);
-  p "stopped: nothing was recorded, so the next call compares the arms afresh"
+  Cache_plant.unless_unkeyed
+    ~identity:(stopped.keyed && after_stopped.keyed)
+    "stopped: nothing was recorded, so the next call compares the arms afresh"
     ((not after_stopped.replayed) && List.length (arms after_stopped) = 2);
   p_empty "pinned stopped: the call's budget stopped the flips before any"
     ~over:pinned_stopped.searches (flips pinned_stopped);
