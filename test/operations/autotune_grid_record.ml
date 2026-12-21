@@ -126,16 +126,19 @@ let pool_privatizing (g : Cs.grid_summary) =
       | Cs.Grid_pool { private_bytes } -> 0 < private_bytes && private_bytes <= forced_cap
       | _ -> false)
 
-let matmul_grid_loop llc =
+let matmul_grid_loop_stmt llc =
   let loops =
     List.filter_map (Ll_test.loop_sites llc) ~f:(fun loop ->
         match loop.ls_stmt with
         | Ir.Low_level.For_loop { axis = Grid; index; body; _ } ->
             let tiles = Ll_test.count_stmt body ~f:(function Tile_mma _ -> true | _ -> false) in
-            Option.some_if (tiles > 0) index
+            Option.some_if (tiles > 0) (index, loop.ls_stmt)
         | _ -> None)
   in
-  match loops with [ index ] -> Some (Ir.Indexing.symbol_ident index) | _ -> None
+  match loops with [ hit ] -> Some hit | _ -> None
+
+let matmul_grid_loop llc =
+  Option.map (matmul_grid_loop_stmt llc) ~f:(fun (index, _) -> Ir.Indexing.symbol_ident index)
 
 let grid_site loop entries =
   Option.bind loop ~f:(fun loop ->
@@ -1137,7 +1140,98 @@ let () =
       p label
         (declined
         && Array.equal Float.equal got1 [| 1.; 2.; 3.; 4. |]
-        && Array.equal Float.equal got2 [| 54.; 8.; 9.; 10. |]))
+        && Array.equal Float.equal got2 [| 54.; 8.; 9.; 10. |]));
+  (* 7. Negative control (gh-ocannl-2568): a whole-workgroup [lane == 0] guard over a partial write
+     still declines with [Grid_local_not_covering] and preserves serial values. Both [tmp[lane]]
+     (which would falsely appear covering if [lane] were added to the usable loops) and a partial
+     inner loop [0..2] on a 4-cell local must stay serial. *)
+  in_leg ~leg "agr-rule: a lane-0 guard over a partial write declines with Grid_local_not_covering"
+    (fun label ->
+      let check_partial ~name ~read_idx ~expected mk_init =
+        let tmp = nf ~dims:[| 4 |] (name ^ "_tmp") in
+        let out = nf (name ^ "_out") in
+        materialize out;
+        Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
+        let g = sym () and lane = sym () in
+        let body =
+          seq
+            (loop_n ~axis:Workgroup lane 4 (if_idx (eq (embed lane) (ic 0)) (mk_init tmp g lane)))
+            (set_at out (iter g) (get tmp [| fixed read_idx |]))
+        in
+        let prog = loop_n ~axis:Grid g 4 body in
+        let linked =
+          compile_multi_grid ~name ~locals:[ tmp ] ~materialized:[ out ] ~raw:prog ~scoped:prog
+        in
+        let _, routine = linked in
+        let ctx = run_linked linked ~seed:[] in
+        let got = Context.get_values ctx out in
+        let declined =
+          match routine.Context.grid.Cs.loops with
+          | [ { Cs.site = Grid_serial (Grid_local_not_covering _); _ } ] -> true
+          | _ -> false
+        in
+        declined && Array.equal Float.equal got expected
+      in
+      let by_lane =
+        check_partial ~name:"agr_rule_lane0_partial_lane" ~read_idx:0 ~expected:[| 1.; 2.; 3.; 4. |]
+          (fun tmp g lane -> set_at tmp (iter lane) (tick g))
+      in
+      let by_loop =
+        check_partial ~name:"agr_rule_lane0_partial_loop" ~read_idx:2
+          ~expected:[| 12.; 13.; 14.; 15. |] (fun tmp g _lane ->
+            let u = sym () in
+            loop_n u 3 (set_at tmp (iter u) (add (ramp 10. g) (embed u))))
+      in
+      p label (by_lane && by_loop));
+  (* 8. Negative control (gh-ocannl-2568): [If] guards outside [Schedule.lane0_loop]'s exact shape
+     (a [Serial] loop, a guard on another symbol, a [lane == 1] guard, or a [Workgroup] loop with a
+     sibling statement beside [if (lane == 0)]) still decline with [Grid_local_not_covering] even
+     when their guarded body covers the local. *)
+  in_leg ~leg "agr-rule: non-lane0 If guards over a full write decline with Grid_local_not_covering"
+    (fun label ->
+      let check_declined ~name mk_body =
+        let tmp = nf ~dims:[| 4 |] (name ^ "_tmp") in
+        let out = nf (name ^ "_out") in
+        let aux = nf (name ^ "_aux") in
+        materialize out;
+        materialize aux;
+        Ir.Tnode.update_memory_mode tmp Ir.Tnode.Never_virtual (Site "99:test-setup");
+        let g = sym () and lane = sym () and u = sym () in
+        let full_write = loop_n u 4 (set_at tmp (iter u) (add (ramp 1. g) (embed u))) in
+        let prog = loop_n ~axis:Grid g 4 (mk_body ~tmp ~out ~aux ~g ~lane ~full_write) in
+        let _, routine =
+          compile_multi_grid ~name ~locals:[ tmp ] ~materialized:[ out; aux ] ~raw:prog ~scoped:prog
+        in
+        match routine.Context.grid.Cs.loops with
+        | [ { Cs.site = Grid_serial (Grid_local_not_covering _); _ } ] -> true
+        | _ -> false
+      in
+      let serial_axis =
+        check_declined ~name:"agr_rule_if_serial" (fun ~tmp ~out ~aux:_ ~g ~lane ~full_write ->
+            seq
+              (loop_n ~axis:Serial lane 4 (if_idx (eq (embed lane) (ic 0)) full_write))
+              (set_at out (iter g) (get tmp [| fixed 3 |])))
+      in
+      let other_sym_guard =
+        check_declined ~name:"agr_rule_if_other_sym" (fun ~tmp ~out ~aux:_ ~g ~lane ~full_write ->
+            seq
+              (loop_n ~axis:Workgroup lane 4 (if_idx (eq (embed g) (ic 0)) full_write))
+              (set_at out (iter g) (get tmp [| fixed 3 |])))
+      in
+      let nonzero_lane =
+        check_declined ~name:"agr_rule_if_lane1" (fun ~tmp ~out ~aux:_ ~g ~lane ~full_write ->
+            seq
+              (loop_n ~axis:Workgroup lane 4 (if_idx (eq (embed lane) (ic 1)) full_write))
+              (set_at out (iter g) (get tmp [| fixed 3 |])))
+      in
+      let with_sibling =
+        check_declined ~name:"agr_rule_if_sibling" (fun ~tmp ~out ~aux ~g ~lane ~full_write ->
+            seq
+              (loop_n ~axis:Workgroup lane 4
+                 (seq (set_at aux (iter g) (tick g)) (if_idx (eq (embed lane) (ic 0)) full_write)))
+              (set_at out (iter g) (get tmp [| fixed 3 |])))
+      in
+      p label (serial_axis && other_sym_guard && nonzero_lane && with_sibling))
 
 (* The 41-row output pads at both tested block sizes. Fission exposes an actual panel Grid. At 32
    rows the staged tiles and masked fragment reach the cap with 8 input channels and exceed it with
@@ -1276,9 +1370,11 @@ let () =
           (not j.j_proposed) && site_below_floor j))
 
 (* Shared typed-census compile helper: applies [p]'s schedule, captures the contraction Grid loop's
-   symbol, compiles, releases, and looks up its census entry under [census_order]. *)
-let compile_site_census ~name ~comp ~census_order ?note p =
+   symbol, compiles, optionally prefills/executes/reads back [outputs], releases, and looks up its
+   census entry under [census_order]. *)
+let compile_site_raw ?(prefill = false) ~execute ~name ~comp ~census_order ?note p =
   let site_loop = ref None in
+  let outputs, comp_code = comp name in
   let ctx, routine =
     Context.compile ~name
       ~lowered_transform:(fun opt ->
@@ -1290,14 +1386,37 @@ let compile_site_census ~name ~comp ~census_order ?note p =
         in
         site_loop := matmul_grid_loop scheduled.llc;
         [ scheduled ])
-      (Context.auto ()) (comp name) Ir.Indexing.Empty
+      (Context.auto ()) comp_code Ir.Indexing.Empty
+  in
+  let ctx, values =
+    if execute then
+      let ctx =
+        if prefill then
+          List.fold outputs ~init:ctx ~f:(fun ctx tn ->
+              Context.set_values ctx tn
+                (Array.init (Ir.Tnode.num_elems tn) ~f:(fun idx -> Float.of_int (100_000 + idx))))
+        else ctx
+      in
+      let ctx = Context.run ctx routine in
+      (ctx, Some (List.map outputs ~f:(Context.get_values ctx)))
+    else (ctx, None)
   in
   Context.release ctx;
   let grid = routine.Context.grid in
+  let site = grid_site !site_loop (census_order grid.Cs.loops) in
   let prefix = match note with None -> name | Some s -> name ^ " " ^ s in
-  Stdio.eprintf "agr: %s %s: %s (not part of the golden)\n%!" prefix
-    (Autotune.sketch_params_label p) (Cs.grid_summary_string grid);
-  grid_site !site_loop (census_order grid.Cs.loops)
+  Stdio.eprintf "agr: %s %s (loop=%s site=%s): %s (not part of the golden)\n%!" prefix
+    (Autotune.sketch_params_label p)
+    (Option.value !site_loop ~default:"none")
+    (Option.value_map site ~default:"none" ~f:(fun s -> Sexp.to_string (Cs.sexp_of_grid_site s)))
+    (Cs.grid_summary_string grid);
+  (site, routine, values)
+
+let compile_site_census ~name ~comp ~census_order ?note p =
+  let site, _, _ =
+    compile_site_raw ~execute:false ~name ~comp:(fun n -> ([], comp n)) ~census_order ?note p
+  in
+  site
 
 (* gh-ocannl-2285: the fused tail contributes a store per padded output cell and per Workgroup
    iteration. Re-ask refused seeds at their own renderer count and the admitted boundary seed one
@@ -1459,7 +1578,7 @@ let () =
         ~output_dims:[ n ] ()
     in
     let%op out = relu (prod + bias) in
-    Train.forward out
+    ([ prod.Tensor.value; out.Tensor.value ], Train.forward out)
   in
   let exact_refused_and_tight ~expected_floor = function
     | ( false,
@@ -1557,15 +1676,17 @@ let () =
          ~floor:default_floor)
   in
   (* 5. Multi-K whole-triple Grid (32x8x(4*8), bm=16, fused): loop-site contraction over m_ko places
-     transfers outside the outer contraction loop (10,240 < 16,384). Tested directly against the
-     scheduled Grid loop's [Cs.grid_update_count] and seeding proposals, because whole-triple's
-     lane-0-guarded fragment currently declines on privatization before the renderer reaches the
-     launch floor. *)
+     lane-0-guarded transfers outside the outer contraction loop (10,240 < 16,384). Under
+     gh-ocannl-2568, [first_access_standalone_covering] recognizes [Schedule.lane0_loop]'s whole-
+     workgroup initializer, so the site reaches the launch floor at 16,384 and 10,241
+     ([Grid_below_min_updates]), privatizes its 512 B fragment on the pool at 10,240, and executes
+     bitwise identically to the serial-rendered and unscheduled runs. *)
   let rk_whole_multi_k =
     lazy
       (let tag = "agr_rk_whole_multik_fused" in
        let comp = multi_k_fused_comp ~m:32 ~ko:4 ~k:8 ~n:8 in
-       let lowering = Ll_test.captured_lowering ~name:tag (comp tag) in
+       let _, probe_code = comp tag in
+       let lowering = Ll_test.captured_lowering ~name:tag probe_code in
        let site = Option.value_exn (Autotune.detect_matmul lowering.Ir.Low_level.llc) in
        let limits = Context.hardware_limits (Context.auto ()) in
        let seeds () = Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits lowering in
@@ -1573,41 +1694,87 @@ let () =
          List.filter (without_launch_floor seeds) ~f:(fun p ->
              p.Autotune.sk_mma && p.sk_epilogue && p.sk_bk = 0 && p.sk_bm = 16)
        in
-       List.map candidates ~f:(fun p ->
+       let ref_values =
+         let ref_outs, ref_code = comp (tag ^ "_ref") in
+         let ctx, routine =
+           Context.compile ~name:(tag ^ "_ref")
+             ~lowered_transform:(fun opt -> [ opt ])
+             (Context.auto ()) ref_code Ir.Indexing.Empty
+         in
+         let ctx = Context.run ctx routine in
+         let vals = List.map ref_outs ~f:(Context.get_values ctx) in
+         Context.release ctx;
+         vals
+       in
+       List.mapi candidates ~f:(fun idx p ->
            let scheduled =
              Ir.Schedule.apply
                (Ir.Schedule.or_raise_transform
                   (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p lowering))
                lowering
            in
-           let grid_loop =
-             List.filter_map (Ll_test.loop_sites scheduled.llc) ~f:(fun loop ->
-                 match loop.ls_stmt with
-                 | Ir.Low_level.For_loop { axis = Grid; body; _ }
-                   when Ll_test.count_stmt body ~f:(function Tile_mma _ -> true | _ -> false) > 0 ->
-                     Some loop.ls_stmt
-                 | _ -> None)
-           in
-           match grid_loop with
-           | [ stmt ] ->
+           match matmul_grid_loop_stmt scheduled.llc with
+           | Some (_loop_sym, stmt) ->
                let updates = Cs.grid_update_count ~cap:Int.max_value stmt in
                let bound =
                  Autotune.cpu_mma_grid_updates_bound ~epilogue_cell_updates:1 site p
                    ~cap:Int.max_value
                in
-               let proposed_at floor_val =
+               let run_at phase ~census_order ~execute ~prefill floor_val =
                  Scripted_search.with_settings
                    [ ("cc_grid_min_updates", Int.to_string floor_val) ]
-                   (fun () -> List.mem (seeds ()) p ~equal:equal_params)
+                   (fun () ->
+                     let proposed = List.mem (seeds ()) p ~equal:equal_params in
+                     let note =
+                       Printf.sprintf "floor=%d %s" floor_val
+                         (if proposed then "proposed" else "refused")
+                     in
+                     let site_res, routine, values =
+                       compile_site_raw ~execute ~prefill
+                         ~name:(Printf.sprintf "%s_%s_%d" tag phase idx)
+                         ~comp ~census_order ~note p
+                     in
+                     (proposed, site_res, routine, values))
                in
                Stdio.eprintf "agr: %s %s: updates=%d bound=%d (not part of the golden)\n%!" tag
                  (Autotune.sketch_params_label p) updates bound;
+               let prop_default, site_default, _, _ =
+                 run_at "default" ~census_order:Fn.id ~execute:false ~prefill:false default_floor
+               in
+               let prop_exact, site_exact, routine_exact, vals_pool =
+                 run_at "exact" ~census_order:List.rev ~execute:true ~prefill:true updates
+               in
+               let prop_above, site_above, _, vals_serial =
+                 run_at "above" ~census_order:Fn.id ~execute:true ~prefill:true (updates + 1)
+               in
+               let parity =
+                 match (vals_pool, vals_serial) with
+                 | Some [ p_prod; p_out ], Some [ s_prod; s_out ] -> (
+                     match ref_values with
+                     | [ r_prod; r_out ] ->
+                         Array.length p_out = 256
+                         && Array.equal Float.equal p_prod s_prod
+                         && Array.equal Float.equal p_prod r_prod
+                         && Array.equal Float.equal p_out s_out
+                         && Array.equal Float.equal p_out r_out
+                     | _ -> false)
+                 | _ -> false
+               in
+               let tensorized =
+                 Ll_test.all_tensorized ~what:"agr-repeated-k whole multi-K 32x8x(4*8)"
+                   (Ll_test.renderings routine_exact.Context.mma)
+               in
                ( updates,
                  bound,
-                 proposed_at default_floor,
-                 proposed_at updates,
-                 proposed_at (updates + 1) )
-           | _ -> (-1, -2, true, false, true)))
+                 prop_default,
+                 prop_exact,
+                 prop_above,
+                 site_default,
+                 site_exact,
+                 site_above,
+                 tensorized,
+                 parity )
+           | None -> (-1, -2, true, false, true, None, None, None, false, false)))
   in
   in_leg ~leg
     "agr-repeated-k: 64^3 fused hoisted-grid 16x0x16 is refused at 40,000 and exact at 28,672"
@@ -1717,8 +1884,22 @@ let () =
     "agr-repeated-k: multi-K whole-triple Grid 32x8x(4*8) fused bound equals scheduled IR updates \
      and gates seeding exactly" (fun label ->
       p_all label (Lazy.force rk_whole_multi_k)
-        ~f:(fun (updates, bound, prop_default, prop_exact, prop_above) ->
+        ~f:(fun (updates, bound, prop_default, prop_exact, prop_above, _, _, _, _, _) ->
           updates = 10_240 && bound = updates && (not prop_default) && prop_exact && not prop_above));
+  in_leg ~leg
+    "agr-repeated-k: multi-K whole-triple Grid 32x8x(4*8) fused privatizes on the pool at its \
+     floor and matches serial bitwise" (fun label ->
+      p_all label (Lazy.force rk_whole_multi_k)
+        ~f:(fun (_, _, _, _, _, site_default, site_exact, site_above, tensorized, parity) ->
+          tensorized && parity
+          &&
+          match (site_default, site_exact, site_above) with
+          | ( Some (Cs.Grid_serial (Grid_below_min_updates { updates = 10_240; floor = f_def })),
+              Some (Cs.Grid_pool { private_bytes = 512 }),
+              Some (Cs.Grid_serial (Grid_below_min_updates { updates = 10_240; floor = 10_241 })) )
+            ->
+              f_def = default_floor
+          | _ -> false));
   (* 7. Outer-guard contrast (gh-ocannl-2352 review): unfused 32x16x16 whole-triple Grid enclosed by
      a batch guard [for b = 0..1 { if (b < 1) { for i ... } }] outside [m_i]. [Tensorize] only skims
      guards inside [m_i], so this guard stays outside the Grid launch and mints no fragment:

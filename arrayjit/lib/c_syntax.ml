@@ -4033,6 +4033,14 @@ type grid_local_info = {
   mutable gl_count : int;
 }
 
+(* Matches [Schedule.lane0_loop]'s guard condition ([lane == 0] or [0 == lane]), agreeing with
+   [Low_level.is_lane0_guard]. *)
+let is_lane0_guard lane = function
+  | Low_level.Binop (Ops.Cmpeq, (Embed_index (Indexing.Iterator guard_lane), _), (Constant zero, _))
+  | Binop (Ops.Cmpeq, (Constant zero, _), (Embed_index (Indexing.Iterator guard_lane), _)) ->
+      Indexing.equal_symbol lane guard_lane && Float.equal zero 0.
+  | _ -> false
+
 (* The privatization rule's write-dominance check: whether [tn]'s FIRST access (program order) under
    [body] is a standalone covering write — a [Zero_out], or an unguarded [Set] nest that rewrites
    the whole array and COMPLETES before any other access to [tn] executes. The completion
@@ -4046,7 +4054,16 @@ type grid_local_info = {
    axis: a fresh usable-loop symbol of matching extent, or a mixed-radix affine combination of such
    symbols, each symbol used once across the index vector — the nest then enumerates every cell.
    Extra enclosing usable loops merely repeat the covering nest (required non-degenerate, or the
-   write never executes). *)
+   write never executes).
+
+   One guarded form is admitted (gh-ocannl-2568): [Schedule.lane0_loop]'s exact whole-workgroup
+   initializer [for lane = 0..w-1 (Workgroup) { if (lane == 0) inner }] (with [w >= 1] and no
+   sibling statement beside the [If]). This rule is consulted only by cc's pool Grid gate
+   ([parallel_grid_safe]), where a [Workgroup] loop runs serially inside each chunk: [lane = 0]
+   executes [inner] once before any following statement, and the other lanes do nothing. [inner] is
+   judged with [lane] fixed at [0] for destination-index coverage and WITHOUT adding [lane] to the
+   usable loops, so a write indexed by [lane] cannot claim the loop's extent. Every other [If] stays
+   non-covering. *)
 let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
   let count_accesses (llc : Low_level.t) =
     let c = ref 0 in
@@ -4059,40 +4076,57 @@ let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
   let dims = Lazy.force tn.Tn.dims in
   (* Coverage by affine query ({!Affine.covers_box}): the nest enumerates every cell exactly once.
      Only the usable [loops] participate as the box environment — coverage through a loop that
-     interleaves other accesses to [tn] must not count (see the completion requirement above). *)
-  let covering ~loops (idcs : Indexing.axis_index array) =
+     interleaves other accesses to [tn] must not count (see the completion requirement above).
+     [fixed_zero] holds lane symbols fixed at [0] by a recognised [Schedule.lane0_loop] guard; they
+     are substituted to [Fixed_idx 0] rather than added to [loops]. *)
+  let covering ~loops ~fixed_zero (idcs : Indexing.axis_index array) =
+    let idcs =
+      match fixed_zero with
+      | [] -> idcs
+      | syms ->
+          Array.map idcs ~f:(fun idx ->
+              List.fold syms ~init:idx ~f:(fun acc s ->
+                  Indexing.subst_symbol s ~by:(Indexing.Fixed_idx 0) acc))
+    in
     let range s =
       List.find_map loops ~f:(fun (s', from_, to_) ->
           if Indexing.equal_symbol s s' then Some (from_, to_) else None)
     in
     Affine.covers_box ~range (Affine.view ~dims idcs)
   in
-  let rec stmt (llc : Low_level.t) ~loops =
+  let rec stmt (llc : Low_level.t) ~loops ~fixed_zero =
     match llc with
-    | Low_level.Seq _ -> level (Low_level.flat_lines [ llc ]) ~loops
+    | Low_level.Seq _ -> level (Low_level.flat_lines [ llc ]) ~loops ~fixed_zero
+    | For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } when to_ >= 0 -> (
+        match Low_level.nonempty_stmts body with
+        | [ If { cond = cond, _; body = inner } ] when is_lane0_guard lane cond ->
+            level (Low_level.flat_lines [ inner ]) ~loops ~fixed_zero:(lane :: fixed_zero)
+        | _ -> level (Low_level.flat_lines [ body ]) ~loops:((lane, 0, to_) :: loops) ~fixed_zero)
     | For_loop { index; from_; to_; body; _ } ->
-        to_ >= from_ && level (Low_level.flat_lines [ body ]) ~loops:((index, from_, to_) :: loops)
+        to_ >= from_
+        && level (Low_level.flat_lines [ body ]) ~loops:((index, from_, to_) :: loops) ~fixed_zero
     | Zero_out tn2 -> tn2.Tn.uid = tn.Tn.uid
     | Set { tn = tn2; idcs; _ } ->
         (* [count_accesses = 1]: the write itself, so the right-hand side does not read [tn] (a
            read-modify-write is not a covering first access). *)
-        tn2.Tn.uid = tn.Tn.uid && count_accesses llc = 1 && covering ~loops idcs
-    (* [If] = guarded (partial coverage); dynamic/vector writes, [Tile_mma] operand traffic and a
-       scan's serial trajectory are conservatively never covering. *)
+        tn2.Tn.uid = tn.Tn.uid && count_accesses llc = 1 && covering ~loops ~fixed_zero idcs
+    (* Every [If] other than [Schedule.lane0_loop] above is guarded (partial coverage);
+       dynamic/vector writes, [Tile_mma] operand traffic and a scan's serial trajectory are
+       conservatively never covering. *)
     | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | If _ | Set_dynamic _
     | Set_from_vec _ | Set_local _ | Declare_local _ | Tile_mma _ | Scan_loop _ ->
         false
-  and level stmts ~loops =
+  and level stmts ~loops ~fixed_zero =
     match List.filter stmts ~f:touches with
     | [] -> false
-    | [ only ] -> stmt only ~loops
+    | [ only ] -> stmt only ~loops ~fixed_zero
     | first :: _ :: _ ->
         (* Later siblings access [tn] too: they run after [first] completes, but the loops collected
            so far re-run them interleaved with [first] — coverage must come from [first]'s own
            nest. *)
-        stmt first ~loops:[]
+        stmt first ~loops:[] ~fixed_zero
   in
-  level (Low_level.flat_lines [ body ]) ~loops:[]
+  level (Low_level.flat_lines [ body ]) ~loops:[] ~fixed_zero:[]
 
 (* The heap form of {!local_array_decl}. *)
 let heap_local_decl ~typ ~ident ~zero_init (tn : Tn.t) : PPrint.document =
