@@ -21,7 +21,6 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
    testable with synthetic sizes (it does not need real device memory). *)
 let plan_pool_segments ~(cap : int) ~(what : string) ~(debug_name : int -> string)
     (items : (int * int) list) : (int * int) list * int list =
-  let align_up off a = if a <= 1 then off else (off + a - 1) / a * a in
   let seg = ref 0 and bump = ref 0 in
   let closed =
     ref []
@@ -29,6 +28,11 @@ let plan_pool_segments ~(cap : int) ~(what : string) ~(debug_name : int -> strin
   in
   let assignments =
     List.mapi items ~f:(fun i (size, align) ->
+        if size < 0 then
+          raise
+          @@ Utils.User_error
+               (Printf.sprintf "%s: tensor node %s has negative byte size %d" what (debug_name i)
+                  size);
         if size > cap then
           raise
           @@ Utils.User_error
@@ -36,16 +40,21 @@ let plan_pool_segments ~(cap : int) ~(what : string) ~(debug_name : int -> strin
                   "%s: tensor node %s needs %d bytes, over the %d-byte per-pool cap; set \
                    large_models=true for uint64 offsets"
                   what (debug_name i) size cap);
-        let offset = align_up !bump align in
-        if offset + size > cap then (
-          (* Close the current pool and open a new one starting this item at offset 0. *)
-          closed := !bump :: !closed;
-          Int.incr seg;
-          bump := size;
-          (!seg, 0))
-        else (
-          bump := offset + size;
-          (!seg, offset)))
+        let fits_in_current =
+          Option.bind (Schedule.checked_align_up ~align !bump) ~f:(fun offset ->
+              Option.map (Indexing.Checked.Int.add ~lo:0 ~hi:cap offset size) ~f:(fun end_off ->
+                  (offset, end_off)))
+        in
+        match fits_in_current with
+        | Some (offset, end_off) ->
+            bump := end_off;
+            (!seg, offset)
+        | None ->
+            (* Close the current pool and open a new one starting this item at offset 0. *)
+            closed := !bump :: !closed;
+            Int.incr seg;
+            bump := size;
+            (!seg, 0))
   in
   let segment_sizes = if List.is_empty items then [] else List.rev (!bump :: !closed) in
   (assignments, segment_sizes)
@@ -68,45 +77,60 @@ let log_buffer_aliasing () = Utils.get_global_flag ~default:false ~arg_name:"log
    at the cap). Pure, so the coloring is unit testable with synthetic sizes. *)
 let plan_arena_offsets ~(cap : int) (items : (int * int * string * (int * int) option) list) :
     (int list * int) option =
-  let arr = Array.of_list items in
-  let n = Array.length arr in
-  let order =
-    List.sort (List.init n ~f:Fn.id) ~compare:(fun i j ->
-        let si, _, _, _ = arr.(i) and sj, _, _, _ = arr.(j) in
-        match compare_int sj si with 0 -> compare_int i j | c -> c)
-  in
-  let conflicts i j =
-    let _, _, ci, spi = arr.(i) and _, _, cj, spj = arr.(j) in
-    match (spi, spj) with
-    | Some (lo1, hi1), Some (lo2, hi2) when String.equal ci cj -> not (hi1 < lo2 || hi2 < lo1)
-    | _ -> true
-  in
-  let offsets = Array.create ~len:n 0 in
-  let placed = ref [] in
-  let total = ref 0 in
-  List.iter order ~f:(fun i ->
-      let size, align, _, _ = arr.(i) in
-      let align_up off = if align <= 1 then off else (off + align - 1) / align * align in
-      let ranges =
-        List.filter_map !placed ~f:(fun j ->
-            if conflicts i j then
-              let sj, _, _, _ = arr.(j) in
-              Some (offsets.(j), offsets.(j) + sj)
-            else None)
-        |> List.sort ~compare:(fun (a, _) (b, _) -> compare_int a b)
-      in
-      let off =
-        List.fold ranges ~init:(align_up 0) ~f:(fun off (lo, hi) ->
-            if off + size <= lo then off else max off (align_up hi))
-      in
-      offsets.(i) <- off;
-      placed := i :: !placed;
-      total := max !total (off + size));
-  if !total > cap then None else Some (Array.to_list offsets, !total)
+  if cap < 0 then None
+  else
+    let arr = Array.of_list items in
+    let n = Array.length arr in
+    let order =
+      List.sort (List.init n ~f:Fn.id) ~compare:(fun i j ->
+          let si, _, _, _ = arr.(i) and sj, _, _, _ = arr.(j) in
+          match compare_int sj si with 0 -> compare_int i j | c -> c)
+    in
+    let conflicts i j =
+      let _, _, ci, spi = arr.(i) and _, _, cj, spj = arr.(j) in
+      match (spi, spj) with
+      | Some (lo1, hi1), Some (lo2, hi2) when String.equal ci cj -> not (hi1 < lo2 || hi2 < lo1)
+      | _ -> true
+    in
+    let offsets = Array.create ~len:n 0 in
+    let ends = Array.create ~len:n 0 in
+    let placed = ref [] in
+    let total = ref 0 in
+    let ok =
+      List.for_all order ~f:(fun i ->
+          let size, align, _, _ = arr.(i) in
+          if size < 0 || size > cap then false
+          else
+            let ranges =
+              List.filter_map !placed ~f:(fun j ->
+                  if conflicts i j then Some (offsets.(j), ends.(j)) else None)
+              |> List.sort ~compare:(fun (a, _) (b, _) -> compare_int a b)
+            in
+            let off_opt =
+              List.fold ranges ~init:(Schedule.checked_align_up ~align 0)
+                ~f:(fun off_opt (lo, hi) ->
+                  Option.bind off_opt ~f:(fun off ->
+                      Option.bind (Indexing.Checked.Int.add ~lo:0 ~hi:cap off size)
+                        ~f:(fun end_off ->
+                          if end_off <= lo then Some off
+                          else Option.map (Schedule.checked_align_up ~align hi) ~f:(max off))))
+            in
+            match
+              Option.bind off_opt ~f:(fun off ->
+                  Option.map (Indexing.Checked.Int.add ~lo:0 ~hi:cap off size) ~f:(fun end_off ->
+                      (off, end_off)))
+            with
+            | None -> false
+            | Some (off, end_off) ->
+                offsets.(i) <- off;
+                ends.(i) <- end_off;
+                placed := i :: !placed;
+                total := max !total end_off;
+                true)
+    in
+    if ok && !total <= cap then Some (Array.to_list offsets, !total) else None
 
-let size_in_bytes_of (key : Tn.t) =
-  let prec = Lazy.force key.Tn.storage_prec in
-  Array.fold (Lazy.force key.Tn.dims) ~init:1 ~f:( * ) * Ops.prec_in_bytes prec
+let size_in_bytes_of (key : Tn.t) = Tn.size_in_bytes_peek key
 
 (* gh-ocannl-2461: an observable virtual result replays after the routine has returned. Its reads
    extend buffer lifetimes beyond the last use in the scheduled code. Follow the same stored
@@ -415,6 +439,15 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
   fold_segment_stores ~into:store segments;
   let working, constants = partition_layout_groups ~lowered ~store () in
   let cap = pool_cap () in
+  let checked_add_footprint a b =
+    match Indexing.Checked.Int.add ~lo:0 a b with
+    | Some total -> total
+    | None ->
+        raise
+        @@ Utils.User_error
+             (Printf.sprintf
+                "Backends.score_footprint: total footprint byte size (%d + %d) overflows int" a b)
+  in
   let bump ~what group =
     let _, segment_sizes =
       plan_pool_segments ~cap ~what
@@ -422,7 +455,7 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
           Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name (fst (List.nth_exn group i))))
         (layout_items group)
     in
-    List.fold segment_sizes ~init:0 ~f:( + )
+    List.fold segment_sizes ~init:0 ~f:checked_add_footprint
   in
   let fp_dedicated = bump ~what:"Backends.score_footprint" working in
   let fp_planned =
@@ -435,7 +468,7 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
   let fp_working = match arena with Some (_, total) -> total | None -> fp_dedicated in
   let fp_constants = bump ~what:"Backends.score_footprint" constants in
   {
-    fp_total = fp_working + fp_constants;
+    fp_total = checked_add_footprint fp_working fp_constants;
     fp_working;
     fp_constants;
     fp_dedicated;

@@ -72,15 +72,18 @@ val analyze : Low_level.t -> summary
 (** The whole-kernel extraction: footprints from {!Low_level.affine_accesses} image cardinalities,
     op counts from a loop-nest walk. Input is typically post-[optimize] code — the analysis charges
     whatever materialization the code actually performs, so virtual/inlined nodes never appear and
-    recomputation is charged as ops, not bytes. *)
+    recomputation is charged as ops, not bytes. Node byte sizes go through
+    {!Tnode.size_in_bytes_peek} (raising {!Utils.User_error} naming the node on overflow); aggregate
+    byte sums and per-access products saturate at [Int.max_value]. *)
 
 val total_bytes : summary -> int
 (** [read_bytes + write_bytes]: the "bytes moved" denominator of arithmetic intensity — an
     accumulation's cells are charged once in each direction. *)
 
 val footprint_approximate : summary -> bool
-(** [true] when any per-node footprint is an upper bound rather than exact ([fp_approx]) — the byte
-    counts over-approximate while the op count may still be exact. *)
+(** [true] when any per-node footprint is an upper bound rather than exact ([fp_approx]) or the
+    aggregate byte totals saturated [Int.max_value] — the byte counts are then not exact while the
+    op count may still be exact. *)
 
 type floor = { fr_flops : int; fr_bytes : int; fr_exact : bool } [@@deriving sexp_of]
 (** Lower bounds on arithmetic work and compulsory traffic — the dual extraction (gh-ocannl-514
@@ -273,7 +276,10 @@ type reuse = {
           one-block nest's serial re-reads (gh-ocannl-1633). *)
   ru_working_set_bytes : int;
       (** The largest over the kernel's launch nests of per-block global read bytes times resident
-          blocks. *)
+          blocks (saturating at [Int.max_value] when the product or nest sum overflows [int]). *)
+  ru_working_set_overflow : bool;
+      (** [true] when the working set exceeded [Int.max_value] so {!spills} reports a spill even at
+          [cache_capacity_bytes = Some Int.max_value]. *)
   ru_scratch : Tnode.t list;
       (** The nodes the kernel reads or writes that are not global ([is_global] false: workgroup
           tiles, thread-private scratch), in first-access order — the bytes the score keeps off the

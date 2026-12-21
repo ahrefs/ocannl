@@ -1,0 +1,82 @@
+=== Backends: size_in_bytes_of, plan_arena_offsets, plan_pool_segments ===
+Backends.score_footprint refuses byte-overflow node: refused with User_error: true
+Backends.score_footprint: zero-extent with max_int peer has 0 working bytes: true
+Backends.score_footprint refuses segmented sum overflow: refused with User_error: true
+precondition: (half_m + 16) + (half_m + 32) wraps negative in plain int: true
+plan_arena_offsets: conflicting items whose sum overflows int return None: true
+plan_arena_offsets: align_up overflow near max_int returns None: true
+plan_arena_offsets: negative item size returns None: true
+plan_arena_offsets: disjoint large peers share offset 0: true
+plan_pool_segments: sum overflow splits into two segments: true
+plan_pool_segments: align_up overflow near max_int splits into two segments: true
+plan_pool_segments: already-aligned max_int with 0-byte peer fits without spurious overflow: true
+plan_pool_segments refuses negative byte size: refused with User_error: true
+
+=== C_syntax: heap_locals and local_decl_bytes ===
+precondition: 16 + Int.max_value wraps below routine_stack_locals_bytes: true
+heap_locals: sum overflow spills huge_valid to heap and keeps small on stack: true
+heap_locals default bytes refuses byte-overflow node: refused with User_error: true
+heap_locals: zero-extent with max_int peer fits on stack (0 bytes): true
+heap_locals: disabled on backend without heap_local_arrays: true
+local_decl_bytes refuses pipelined shared tile byte overflow: refused with User_error: true
+local_decl_bytes refuses non-shared byte-overflow node: refused with User_error: true
+local_decl_bytes: zero-extent with max_int peer returns 0: true
+
+=== Cost_model: analyze, completion_floor, reuse_traffic ===
+Cost_model.analyze refuses byte-overflow node: refused with User_error: true
+Cost_model.completion_floor refuses byte-overflow node: refused with User_error: true
+Cost_model.reuse_traffic refuses byte-overflow node: refused with User_error: true
+precondition: (quarter_m + quarter_m) * 4 wraps negative in plain int: true
+Cost_model.analyze: union cell sum overflow saturates to exact node_bytes: true
+control: non-overflowing disjoint two-node fixture is exact in analyze and floor: true
+Cost_model.analyze: overflowing multi-node read_bytes saturates and flags approximate: true
+Cost_model.completion_floor: overflowing fr_bytes saturates to max_int and clears fr_exact: true
+Cost_model: dead loop (from_=2, to_=0) reports 0 bytes and does not spill: true
+Cost_model.reuse_traffic: overflowing one-block nest saturates working set and spills: true
+Cost_model.serial_reread_factors: overflowing loop footprint still triggers re-read factor: true
+Cost_model.reuse_traffic: overflowing one-block nest still spills at capacity=max_int: true
+Cost_model.serial_reread_factors: overflowing footprint still rereads at capacity=max_int: true
+Cost_model.reuse_traffic: exact max_int working set fits at capacity=max_int: true
+Cost_model.serial_reread_factors: per-node multi-read sum overflow caps at node_bytes: true
+Cost_model.reuse_traffic: cross-block traffic overflow saturates to max_int: true
+Cost_model.ranking_legs_of: saturated total does not under-charge global bytes beside scratch: true
+Cost_model.ranking_legs_of: overflowing scratch does not invent global DRAM traffic: true
+Cost_model.analyze: zero-extent with max_int peer has 0 bytes: true
+
+=== Schedule: workgroup_memory_bytes, kernel_workgroup_bytes, thread_private_bytes ===
+kernel_workgroup_bytes refuses sum overflow (align=1): refused with User_error: true
+kernel_workgroup_bytes refuses allocation alignment overflow: refused with User_error: true
+kernel_workgroup_bytes refuses start alignment sum overflow: refused with User_error: true
+kernel_workgroup_bytes refuses start alignment rounding overflow: refused with User_error: true
+kernel_workgroup_bytes refuses negative array bytes: refused with User_error: true
+precondition: 2 * (half_m + 1) wraps to min_int: true
+workgroup_memory_bytes refuses pipelined copies * bytes overflow: refused with User_error: true
+workgroup_memory_bytes refuses running sum overflow: refused with User_error: true
+check_hardware_limits refuses workgroup sum overflow (never fits): refused with User_error: true
+workgroup_memory_bytes names node on alloc-aligned sum overflow: refused with User_error: true
+workgroup_memory_bytes names node on alloc-alignment rounding overflow: refused with User_error: true
+workgroup_memory_bytes names node on start-aligned sum overflow: refused with User_error: true
+workgroup_memory_bytes names node on start-alignment rounding overflow: refused with User_error: true
+workgroup_memory_bytes: zero-extent with max_int peer returns 0: true
+thread_private_bytes refuses running sum overflow: refused with User_error naming node: true
+check_hardware_limits refuses thread_private sum overflow: refused with User_error naming node: true
+thread_private_bytes: zero-extent with max_int peer returns 0: true
+
+=== Ndarray: create_array and init_array ===
+Ndarray.create_array refuses element-count overflow: refused with User_error: true
+Ndarray.create_array refuses element-count overflow: used_memory unchanged: true
+Ndarray.init_array refuses element-count overflow: refused with User_error: true
+Ndarray.init_array refuses element-count overflow: used_memory unchanged: true
+Ndarray.create_array refuses byte-size overflow: refused with User_error: true
+Ndarray.create_array refuses byte-size overflow: used_memory unchanged: true
+Ndarray.init_array refuses byte-size overflow: refused with User_error: true
+Ndarray.init_array refuses byte-size overflow: used_memory unchanged: true
+Ndarray.create_array refuses negative extent with zero peer: refused with User_error: true
+Ndarray.create_array refuses negative extent with zero peer: used_memory unchanged: true
+Ndarray.init_array refuses negative extent with zero peer: refused with User_error: true
+Ndarray.init_array refuses negative extent with zero peer: used_memory unchanged: true
+Ndarray.create_array (trailing zero with max_int peer): accepted with 0 bytes accounted: true
+Ndarray.init_array (trailing zero with max_int peer): accepted with 0 bytes and 0 callback calls: true
+Ndarray.create_array (leading zero with max_int peer): accepted with 0 bytes accounted: true
+Ndarray.init_array (leading zero with max_int peer): accepted with 0 bytes and 0 callback calls: true
+Ndarray.init_array positive control: accounts exact 16 bytes and writes values: true

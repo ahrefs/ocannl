@@ -146,6 +146,10 @@ val copy_with_padding : source:t -> target:t -> padding:Ops.axis_padding array -
 
 val create_array :
   debug:string -> Ops.prec -> dims:int array -> padding:(Ops.axis_padding array * float) option -> t
+(** Allocates a host ndarray of precision [prec] and padded [dims] (filling padding margins if
+    provided), tracking its byte size in {!get_used_memory}. Raises {!Utils.User_error} naming
+    [debug] before allocating or updating {!get_used_memory} if any extent is negative or the
+    element count or byte size overflows [int]. *)
 
 val map_file_array :
   ?shared:bool -> Ops.prec -> dims:int array -> byte_offset:int -> Unix.file_descr -> t

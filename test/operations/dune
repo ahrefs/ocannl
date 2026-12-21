@@ -3830,6 +3830,23 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; gh-ocannl-2952: checked byte arithmetic outside Tnode (Backends, C_syntax, Cost_model, Schedule, Ndarray).
+
+(test
+ ; ocannl-backend: none -- links arrayjit.context for pure Backends.* planner checks; creates no Context and runs no backend.
+ (name byte_size_overflow)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules byte_size_overflow)
+ (libraries
+  base
+  stdio
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.verdict
+  arrayjit.ll_builders))
+
 ; gh-ocannl-2136: byte RNG expressions compare like unsigned storage.
 
 (test

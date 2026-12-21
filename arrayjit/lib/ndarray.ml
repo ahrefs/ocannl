@@ -689,10 +689,46 @@ let copy_with_padding ~source ~target ~padding =
 
 let used_memory = Atomic.make 0
 
-let%track7_sexp create_array ~debug:(_debug : string) (prec : Ops.prec) ~(dims : int array) ~padding
-    =
-  (* dims already includes padding if padding is specified *)
-  let size_in_bytes : int = Array.fold dims ~init:1 ~f:( * ) * Ops.prec_in_bytes prec in
+(* Exact element count of [dims] in [[0, Int.max_value]]. Every individual dimension must be
+   non-negative even when another dimension is 0, so a 0-extent axis never hides a negative peer;
+   once every axis is non-negative, any 0 axis makes the product 0 regardless of axis order. *)
+let checked_numel (dims : int array) : int option =
+  if Array.exists dims ~f:(fun d -> Option.is_none (Indexing.Checked.Int.in_range ~lo:0 d)) then
+    None
+  else if Array.exists dims ~f:(fun d -> d = 0) then Some 0
+  else Indexing.Checked.Int.product ~lo:0 (Array.to_list dims)
+
+let checked_array_sizes ~what ~debug (prec : Ops.prec) (dims : int array) : int * int =
+  let numel =
+    match checked_numel dims with
+    | Some n -> n
+    | None ->
+        if Array.exists dims ~f:(fun d -> d < 0) then
+          raise
+          @@ Utils.User_error
+               [%string
+                 "%{what} (%{debug}): negative extent in dims %{Indexing.dims_to_string dims}"]
+        else
+          raise
+          @@ Utils.User_error
+               [%string
+                 "%{what} (%{debug}): element count for dims %{Indexing.dims_to_string dims} \
+                  overflows int"]
+  in
+  let elem_bytes = Ops.prec_in_bytes prec in
+  match Indexing.Checked.Int.mul ~lo:0 numel elem_bytes with
+  | Some size_in_bytes -> (numel, size_in_bytes)
+  | None ->
+      raise
+      @@ Utils.User_error
+           [%string
+             "%{what} (%{debug}): byte size (%{numel#Int} elements * %{elem_bytes#Int} bytes at \
+              %{Ops.prec_string prec}) overflows int"]
+
+let create_array_with_numel ~what ~debug (prec : Ops.prec) ~(dims : int array) ~padding =
+  (* dims already includes padding if padding is specified. Validate element count and byte size
+     before calling [Bigarray.Genarray.create] and before touching [used_memory]. *)
+  let numel, size_in_bytes = checked_array_sizes ~what ~debug prec dims in
   (* [used_memory] is a live gauge, so collecting the array must give the bytes back. *)
   let%track7_sexp finalizer (_result : t) =
     let _ : int = Atomic.fetch_and_add used_memory ~-size_in_bytes in
@@ -702,7 +738,10 @@ let%track7_sexp create_array ~debug:(_debug : string) (prec : Ops.prec) ~(dims :
   let result = Ops.apply_prec { f } prec in
   Stdlib.Gc.finalise finalizer result;
   let _ : int = Atomic.fetch_and_add used_memory size_in_bytes in
-  result
+  (numel, result)
+
+let%track7_sexp create_array ~(debug : string) (prec : Ops.prec) ~(dims : int array) ~padding =
+  snd (create_array_with_numel ~what:"Ndarray.create_array" ~debug prec ~dims ~padding)
 
 (** Whether a [prec]-typed region of [nbytes] bytes at [byte_offset] of a file may be wrapped by
     {!map_file_array} rather than decoded (gh-ocannl-588). Three conditions, none of them about the
@@ -735,17 +774,17 @@ let reshape nd dims =
 
 let host_chunk_cells = 1024
 
-let%track7_sexp init_array ~debug:(_debug : string) (prec : Ops.prec) ~(dims : int array) ~padding
+let%track7_sexp init_array ~(debug : string) (prec : Ops.prec) ~(dims : int array) ~padding
     ~(f : int array -> float) =
-  (* No [used_memory] bookkeeping here: [create_array] already accounts for the allocation and
-     registers the finalizer that gives the bytes back. *)
-  let result = create_array ~debug:_debug prec ~dims ~padding in
+  (* No [used_memory] bookkeeping here: [create_array_with_numel] already accounts for the
+     allocation and registers the finalizer that gives the bytes back. *)
+  let numel, result =
+    create_array_with_numel ~what:"Ndarray.init_array" ~debug prec ~dims ~padding
+  in
   let padding_arr = match padding with None -> None | Some (padding_arr, _) -> Some padding_arr in
   let rank = Array.length dims in
   let inner = Array.init rank ~f:(fun axis -> compute_end_idx ?padding:padding_arr dims axis + 1) in
-  let buf =
-    Stdlib.Array.create_float (Int.min host_chunk_cells (Array.fold dims ~init:1 ~f:( * )))
-  in
+  let buf = Stdlib.Array.create_float (Int.min host_chunk_cells numel) in
   let write = flat_writer result buf in
   let idx = Array.create ~len:rank 0 in
   (* Steps [idx] to the next interior index in row-major order. *)

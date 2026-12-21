@@ -146,7 +146,12 @@ let working_set ?(m = 256) ?(n = 1024)
                   Autotune.ranking_ms ~capabilities:(Context.codegen_capabilities ctx) ~limits [ o ]
                 )
             | None ->
-                ( { Ir.Cost_model.ru_requested = []; ru_working_set_bytes = 0; ru_scratch = [] },
+                ( {
+                    Ir.Cost_model.ru_requested = [];
+                    ru_working_set_bytes = 0;
+                    ru_working_set_overflow = false;
+                    ru_scratch = [];
+                  },
                   0,
                   None )
           in

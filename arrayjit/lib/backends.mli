@@ -12,9 +12,10 @@ val plan_pool_segments :
 (** gh-ocannl-344 pool-allocator planner. Lays out [(size, alignment)] allocations (in order) into
     pools so no pool's bumped extent exceeds [cap] bytes (the uint32 4 GB per-pool ceiling when
     [large_models = false]). Returns each item's [(segment_index, byte_offset)] and the byte size of
-    each segment. Raises {!Ir.Utils.User_error} (naming [what] and [debug_name i]) when a single
-    item exceeds [cap]. Exposed for unit testing the segmenting/cap behavior with synthetic sizes.
-*)
+    each segment. Uses checked arithmetic for alignment and offset sums so an aligned bump that
+    would overflow [int] starts a new segment instead of wrapping. Raises {!Ir.Utils.User_error}
+    (naming [what] and [debug_name i]) when a single item is negative or exceeds [cap]. Exposed for
+    unit testing the segmenting/cap behavior with synthetic sizes. *)
 
 val plan_arena_offsets :
   cap:int -> (int * int * string * (int * int) option) list -> (int list * int) option
@@ -23,8 +24,9 @@ val plan_arena_offsets :
     may overlap iff both carry a live span, the spans are disjoint (closed intervals) and the
     precision classes are equal. A [None] span means always-live (conflicts with everything). Greedy
     by decreasing size, deterministic. Returns per-item byte offsets (in input order) and the pool's
-    total size, or [None] when the layout exceeds [cap] (callers fall back to
-    {!plan_pool_segments}). Exposed for unit testing the coloring with synthetic sizes. *)
+    total size, or [None] when any item is negative or the layout exceeds [cap] or overflows [int]
+    (callers fall back to {!plan_pool_segments}). Exposed for unit testing the coloring with
+    synthetic sizes. *)
 
 val score_footprint :
   facts:Ir.Backend_intf.backend_facts ->
