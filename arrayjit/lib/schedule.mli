@@ -203,15 +203,15 @@ type optop =
           requirement, neither of which implies the other — and in who can consume them
           (gh-ocannl-481 item 3):
 
-          - {!constructor-Low_level.Swizzle_elem} remaps [P*C + col] to
-            [P*C + (col lxor (P land (C-1)))], requiring a power-of-two minor tile dim [> 1].
-            Renderings that assume row-major storage decline it: [Tile_mma] intrinsic/register-tiled
-            paths fall back to the scalar micro-kernel (which reads elementwise and stays correct),
-            so do not combine it with {!constructor-Tensorize} when the intrinsics are the goal —
-            this flavor is for scalar/register-blocktiled staged kernels.
-          - {!constructor-Low_level.Swizzle_b128} permutes whole 16-byte units, requiring the minor
-            tile dim to span a power-of-two count [> 1] of 16-byte units. This is the layout the
-            CUDA inline-PTX [mma.sync] arms' [ldmatrix] loads consume, so it DOES combine with
+          - {!Low_level.Swizzle_elem} remaps [P*C + col] to [P*C + (col lxor (P land (C-1)))],
+            requiring a power-of-two minor tile dim [> 1]. Renderings that assume row-major storage
+            decline it: [Tile_mma] intrinsic/register-tiled paths fall back to the scalar
+            micro-kernel (which reads elementwise and stays correct), so do not combine it with
+            {!constructor-Tensorize} when the intrinsics are the goal — this flavor is for
+            scalar/register-blocktiled staged kernels.
+          - {!Low_level.Swizzle_b128} permutes whole 16-byte units, requiring the minor tile dim to
+            span a power-of-two count [> 1] of 16-byte units. This is the layout the CUDA inline-PTX
+            [mma.sync] arms' [ldmatrix] loads consume, so it DOES combine with
             {!constructor-Tensorize}: the tile is both bank-de-conflicted and fragment-loadable in
             one instruction. Backends without such loads still decline it to the scalar
             micro-kernel, which stays correct.
@@ -841,7 +841,7 @@ val apply :
 
 type refusal = Schedule_outcome.cause
 (** A deliberate schedule-transform or sketch-builder decline returned as a value (gh-ocannl-1463
-    Slice 3): carries the exact {!Schedule_outcome.cause} ([Illegal_schedule] or [Unsupported])
+    Slice 3): carries the exact {!Schedule_outcome.type-cause} ([Illegal_schedule] or [Unsupported])
     whose census key and detail {!Schedule_outcome.key_of_cause} and
     {!Schedule_outcome.detail_of_cause} read. *)
 
@@ -940,10 +940,10 @@ type fragment_scope_violation =
 
 val fragment_scope_violations : Low_level.optimized -> fragment_scope_violation list
 (** One violation per [Tile_mma] into a fragment of [opt.simdgroup_fragments] that no recognized
-    scope covers, in program order. A scope is {!Low_level.fragment_region} over a marked fragment —
-    the renderer's recognition — and coverage follows [C_syntax.pp_ll]'s own route to it (each [Seq]
-    tried whole, a recognized scope's trailing statements rendered one by one). [[]] when [opt]
-    marks no fragment. *)
+    scope covers, in program order. A scope is {!Low_level.type-fragment_region} over a marked
+    fragment — the renderer's recognition — and coverage follows [C_syntax.pp_ll]'s own route to it
+    (each [Seq] tried whole, a recognized scope's trailing statements rendered one by one). [[]]
+    when [opt] marks no fragment. *)
 
 val fragment_scope_violation_message : fragment_scope_violation -> string
 
@@ -1031,17 +1031,18 @@ val op_legality :
     preconditions remain in force.
 
     Before any of that, on code carrying pipelined tiles (gh-ocannl-1231): an op whose application
-    leaves a {!pipeline_violation} is a proven [Op_illegal] carrying {!pipeline_violation_message} —
-    the staging scope's invariant, stated once for every op shape, so that the beam's menu,
-    seeding's {!schedule_legality} and the renderer agree. Likewise, on code marking simdgroup
-    fragments (gh-ocannl-1342): an op whose application leaves more {!fragment_scope_violations}
-    than it found is [Op_illegal] with {!fragment_scope_violation_message} of the first it added.
-    First of all, on code where some [Local_scope] body holds a loop: an op whose application adds a
-    scope-grammar violation (gh-ocannl-1467, see {!apply}) is [Op_illegal] with the refusal {!apply}
-    would raise — the race queries alone call a [Grid] retype of a scope-nested loop legal.
-    Likewise, on code recording {!Low_level.optimized.privatized_tiles} (gh-ocannl-1463): an op
-    whose application leaves a {!privatize_tile_violation} is [Op_illegal] with the refusal {!apply}
-    would raise, for bare [op_legality] and multi-[apply] chains alike.
+    leaves a {!type-pipeline_violation} is a proven [Op_illegal] carrying
+    {!pipeline_violation_message} — the staging scope's invariant, stated once for every op shape,
+    so that the beam's menu, seeding's {!schedule_legality} and the renderer agree. Likewise, on
+    code marking simdgroup fragments (gh-ocannl-1342): an op whose application leaves more
+    {!fragment_scope_violations} than it found is [Op_illegal] with
+    {!fragment_scope_violation_message} of the first it added. First of all, on code where some
+    [Local_scope] body holds a loop: an op whose application adds a scope-grammar violation
+    (gh-ocannl-1467, see {!apply}) is [Op_illegal] with the refusal {!apply} would raise — the race
+    queries alone call a [Grid] retype of a scope-nested loop legal. Likewise, on code recording
+    {!Low_level.optimized.privatized_tiles} (gh-ocannl-1463): an op whose application leaves a
+    {!type-privatize_tile_violation} is [Op_illegal] with the refusal {!apply} would raise, for bare
+    [op_legality] and multi-[apply] chains alike.
 
     When [?facts] is supplied (gh-ocannl-1463) and binds the hardware axis kind introduced by a
     [Retype] or [Split], two move-local rules upgrade [Op_unknown] to [Op_illegal] without checking
@@ -1135,7 +1136,7 @@ val lane_all_reduce_simdgroups_for : Backend_intf.hardware_limits -> int
     of its lanes. [Lanes_admitted]: taken wherever a kernel admits it, but merges between nests with
     a lane path are judged on the plain plans, so such a merge costing a nest nothing but its lanes
     is taken; a neighbour with no lane path is still cut off rather than cost a nest its lanes
-    (gh-ocannl-1239, {!mapping_probe}). [Lanes_off]: never taken, so the preamble-reduction
+    (gh-ocannl-1239, {!val-mapping_probe}). [Lanes_off]: never taken, so the preamble-reduction
     treatment has nothing to apply to. Config [gpu_serial_lanes], whose [auto] default resolves per
     device ({!serial_lanes_for}). *)
 type serial_lanes = Lanes_cut | Lanes_admitted | Lanes_off [@@deriving sexp_of, equal]
@@ -1441,8 +1442,8 @@ val fission_scheduled :
     [keep_mapping] (gh-ocannl-1126): the default GPU schedule, as {!fission_keep_mapping} probes it
     -- the schedule each candidate kernel would actually receive, except that where lanes are
     [Lanes_admitted] a merge between nests with a lane path is judged without the lane geometry, so
-    no boundary is kept for lanes between them ({!mapping_probe}, gh-ocannl-1239). A merge the rules
-    above admit -- an aligned dependent merge, and a conflict-free one, which they admit
+    no boundary is kept for lanes between them ({!val-mapping_probe}, gh-ocannl-1239). A merge the
+    rules above admit -- an aligned dependent merge, and a conflict-free one, which they admit
     unconditionally -- is still refused when some statement of the merged kernel gets fewer [Grid]
     groups or fewer active threads of its OWN loops under [keep_mapping] than it gets in a kernel of
     its own: the kernel boundary is kept rather than a nest's mapping lost. Only the refused merges
@@ -1586,8 +1587,8 @@ type launch_geometry = {
     {!check_hardware_limits_classified} fills all five from the lowered code
     ({!launch_geometry_of_dims}); autotune's seeding pre-filter predicts what it can from the
     parameters it is about to commit to. A prediction is a {e lower bound} — it describes the site's
-    own nest, while {!Low_level.launch_dims} maxes over the kernel's zeroing and companion nests too
-    — so an under-prediction costs a compile the gate then declines, and only an over-prediction
+    own nest, while {!Low_level.val-launch_dims} maxes over the kernel's zeroing and companion nests
+    too — so an under-prediction costs a compile the gate then declines, and only an over-prediction
     could withhold a legal candidate. *)
 
 val unknown_launch_geometry : launch_geometry
@@ -1599,12 +1600,13 @@ val launch_geometry_of_dims : Low_level.launch_dims -> launch_geometry
 val launch_geometry_of_nests : (int list * int list) list -> launch_geometry option
 (** The geometry a kernel launches with when its nests' hardware loops have these extents — per
     nest, its [Grid] and its [Workgroup] loop extents in nest order, outermost first
-    (gh-ocannl-1133). The one encoding of the positional slot rule outside {!Low_level.launch_dims},
-    which reads the same rule off lowered code: among loops of one kind the innermost binds [.x],
-    the next [.y], the next [.z]; the maximum is taken per slot across nests, and [Grid] slots
-    [>= 2] fold the product of their per-slot maxima onto [.z]. Every field is [Some]; [None] when
-    that product overflows. The default annotators' lane plans and the sketch families' predictions
-    ({!Autotune.matmul_launch_geometry} / {!Autotune.conv_launch_geometry}) both read it. *)
+    (gh-ocannl-1133). The one encoding of the positional slot rule outside
+    {!Low_level.val-launch_dims}, which reads the same rule off lowered code: among loops of one
+    kind the innermost binds [.x], the next [.y], the next [.z]; the maximum is taken per slot
+    across nests, and [Grid] slots [>= 2] fold the product of their per-slot maxima onto [.z]. Every
+    field is [Some]; [None] when that product overflows. The default annotators' lane plans and the
+    sketch families' predictions ({!Autotune.matmul_launch_geometry} /
+    {!Autotune.conv_launch_geometry}) both read it. *)
 
 type launch_excess = {
   lx_resource : Schedule_outcome.resource;
@@ -1699,7 +1701,7 @@ val check_hardware_limits :
   Low_level.optimized ->
   unit
 (** Validates the scheduled kernel [name] against the device limits, raising [Utils.User_error] on
-    violation: the launch's workgroup size (the product of {!Low_level.launch_dims}' block
+    violation: the launch's workgroup size (the product of {!Low_level.val-launch_dims}' block
     dimensions) against {!field:Backend_intf.max_threads_per_workgroup}, the
     {!workgroup_memory_bytes} estimate against {!field:Backend_intf.max_workgroup_memory_bytes}, the
     {!thread_private_bytes} estimate against {!field:Backend_intf.max_thread_private_bytes}, and
@@ -1746,7 +1748,7 @@ type resolved_bindings = {
   rb_thread_axes : (Indexing.symbol * Low_level.thread_slot) list;
   rb_deferred_lanes : Indexing.symbol list;
 }
-(** Per-program hardware bindings derived from {!Backend_intf.legality_facts}, an optional cc
+(** Per-program hardware bindings derived from {!Backend_intf.type-legality_facts}, an optional cc
     pool-parallel [Grid] set, and a lowered kernel. Shared by finished-kernel legality
     ({!check_resolved}) and [C_syntax]'s render context so the two cannot disagree on which axes
     bind, which slots are active, or which [Workgroup_reduce] lanes are deferred to the warp
@@ -1829,7 +1831,8 @@ val decide_warp_reduce :
 (** One pure warp-reduce decision over explicit inputs, shared by {!check_resolved} and [C_syntax]'s
     [try_warp_reduce]. *)
 
-(** Structured reasons a finished kernel is illegal for a given {!Backend_intf.legality_facts}. *)
+(** Structured reasons a finished kernel is illegal for a given {!Backend_intf.type-legality_facts}.
+*)
 type legality_violation =
   | Parallel_violation of Low_level.parallel_violation
   | Pipeline_violation of pipeline_violation
@@ -1870,9 +1873,9 @@ val check_resolved :
     {!Tnode.Placements.is_materialized_peek} and leaves placements and traced records untouched. *)
 
 (** Opaque attestation that a kernel passed finished-kernel legality under a specific
-    {!Backend_intf.legality_facts}. Exposes no mutable IR, placement table, or traced store.
+    {!Backend_intf.type-legality_facts}. Exposes no mutable IR, placement table, or traced store.
 
-    What [t] attests: {!check} ran Stage A ({!check_entry}), applied
+    What [t] attests: {!Validated.check} ran Stage A ({!check_entry}), applied
     {!Low_level.guard_annotated_extents} for the backend's bound hardware kinds when not under
     serial workgroup staging, and ran Stage B ({!check_resolved}) with an empty [parallel_grid] set
     — all over [(facts, opt)] as given at the time of the call. On [cc], pool-parallel [Grid] loops
@@ -1880,7 +1883,7 @@ val check_resolved :
     {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
     pool-dispatch races. Because [Low_level.optimized] carries shared mutable handles
     ([Tn.Placements.t], store/get index arrays, [Tn.dims]), a caller mutating [opt] after calling
-    {!check} invalidates the attestation. *)
+    {!Validated.check} invalidates the attestation. *)
 module Validated : sig
   type t
 

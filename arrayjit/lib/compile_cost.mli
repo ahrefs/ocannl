@@ -1,10 +1,10 @@
 (** Where a compile's host wall time goes (gh-ocannl-1314).
 
-    A domain-local census of the phases of {!Backends}' compile and link, bracketed like the codegen
-    censuses ({!C_syntax.with_census}): each phase is timed where it runs and added to the innermost
-    enclosing {!with_census}, and a bracket's totals are added to the bracket around it when it
-    closes, so an outer bracket counts what an inner one saw exactly once. Outside any bracket the
-    recording functions do nothing but run their thunk.
+    A domain-local census of the phases of {!Context.Backends}' compile and link, bracketed like the
+    codegen censuses ({!C_syntax.with_census}): each phase is timed where it runs and added to the
+    innermost enclosing {!with_census}, and a bracket's totals are added to the bracket around it
+    when it closes, so an outer bracket counts what an inner one saw exactly once. Outside any
+    bracket the recording functions do nothing but run their thunk.
 
     What each field covers:
 

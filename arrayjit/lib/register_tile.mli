@@ -4,14 +4,15 @@
     vector registers holds the accumulator across the entire k-loop — per k step, [rn] B-row vector
     loads, [rm] A-element splats and [rm * rn] fused FMAs — and the rows and columns the full
     [rm x (rn * lanes)] passes do not cover are narrower register tiles of the same form
-    (gh-ocannl-620; {!coverage}), never scalar code. Until gh-ocannl-619 that geometry was picked
-    inside the renderer alone; it is now a value a schedule can carry ({!Schedule.optop.Tensorize}'s
-    [tile]), the renderer honours or declines ([C_syntax.try_register_tile]), and the sketch seeding
-    proposes alternatives of ({!alternatives}), so the tuner picks by timing. This module is a leaf
-    — below [Low_level], which stores the geometry on its [Tile_mma] statement — so the ranking
-    model and the fit rules live in one place both the emission and the seeding consult. Every entry
-    point that reads both the vector width and the register count takes them as one {!Vector_file.t}
-    (gh-ocannl-1399), so no caller can pass a width with a count of [0] by omission. *)
+    (gh-ocannl-620; {!val-coverage}), never scalar code. Until gh-ocannl-619 that geometry was
+    picked inside the renderer alone; it is now a value a schedule can carry
+    ({!Schedule.optop.Tensorize}'s [tile]), the renderer honours or declines
+    ([C_syntax.try_register_tile]), and the sketch seeding proposes alternatives of
+    ({!alternatives}), so the tuner picks by timing. This module is a leaf — below [Low_level],
+    which stores the geometry on its [Tile_mma] statement — so the ranking model and the fit rules
+    live in one place both the emission and the seeding consult. Every entry point that reads both
+    the vector width and the register count takes them as one {!Vector_file.t} (gh-ocannl-1399), so
+    no caller can pass a width with a count of [0] by omission. *)
 
 open Base
 

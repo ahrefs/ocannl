@@ -83,7 +83,7 @@ val is_tensorized_rendering : mma_rendering -> bool
     fallback. *)
 
 val tensorization_name : tensorization -> string
-(** The label a census line prints for a {!tensorization} state. *)
+(** The label a census line prints for a {!type-tensorization} state. *)
 
 val summarize_census :
   ?fragment_scopes:int ->
@@ -100,7 +100,7 @@ val merge_mma_summaries : mma_summary List.t -> mma_summary
 (** One summary of several compiles' census entries and fragment scopes together. *)
 
 val mma_summary_string : mma_summary -> string
-(** The one-line census a timing report prints: the {!tensorization} label, then per-rendering
+(** The one-line census a timing report prints: the {!type-tensorization} label, then per-rendering
     counts. *)
 
 val with_census : (unit -> 'a) -> 'a * mma_summary
@@ -408,9 +408,10 @@ end
 (** Result-type probes (gh-ocannl-2117): a test seam asserting, at compile time, the type of each
     scalar a kernel renders at a float precision. Scope collapse assumes that where
     {!Low_level.typed_at} holds, the rendered text already has the type a local of its precision is
-    declared with ([typ_of_prec]); under {!with_probes} every such node of every kernel, leaves
-    included, fails the backend's compile unless it does. Not probed: the explicit-SIMD lanes,
-    integer compute precisions (whose scopes never collapse), and MMA fragments. *)
+    declared with ([typ_of_prec]); under {!Result_type_probes.with_probes} every such node of every
+    kernel, leaves included, fails the backend's compile unless it does. Not probed: the
+    explicit-SIMD lanes, integer compute precisions (whose scopes never collapse), and MMA
+    fragments. *)
 module Result_type_probes : sig
   type claim = prec:Ops.prec -> Low_level.scalar_t -> bool
   (** Which nodes a probe asserts on: those rendered at [prec] it holds for. *)
@@ -607,5 +608,5 @@ module Compile_driver
     compile_source:(name:string -> string -> 'b) ->
     unit ->
     'b * ((string * Backend_intf.kparam_source) list * string * Low_level.launch_dims) array
-  (** {!compile} for a batch, rendered into one source named by the routines' common prefix. *)
+  (** {!val-compile} for a batch, rendered into one source named by the routines' common prefix. *)
 end

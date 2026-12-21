@@ -65,7 +65,7 @@ val fit :
 
     A deterministic planning pass, not a timed search: recompute-vs-store under a budget is
     decidable from the two cost sides — the recompute-cost bound each [`Inline] flip candidate
-    carries ({!Ir.Low_level.field-flip_candidates}) and the footprint relief scored against the
+    carries ({!Ir.Low_level.optimized.flip_candidates}) and the footprint relief scored against the
     actual arena layout. Nothing is compiled, linked or executed; given the same code, config and
     placements the pass always chooses the same flips.
 
@@ -101,7 +101,7 @@ val fit :
     lowerings per direction scored.
 
     The [`Inline] and [`Footprint] directions are considered — the opposite of the [`Materialize]
-    chain {!Ir.Low_level.field-flip_candidates} feeds in [Train.tune_placements]. A candidate
+    chain {!Ir.Low_level.optimized.flip_candidates} feeds in [Train.tune_placements]. A candidate
     offering both is scored in each (their reliefs differ: an inlined reading keeps the template's
     leaves live up to the late consumer, a footprint-scoped one only its scratch), both are then
     evaluated against the same incumbent, and the one with the larger marginal relief takes the
@@ -109,8 +109,8 @@ val fit :
     decisions record preferences, the virtualizer's [check_and_store_virtual] settles legality, and
     a rejected preference simply reproduces the materialized placement — which is why relief is
     scored from a real lowering rather than assumed. A direction the surface already shows refused
-    ({!Ir.Low_level.field-fa_refused}, gh-ocannl-1093) is not considered at all: it would relieve
-    nothing, and its proxy recompute cost would rank it among the cheapest.
+    ({!Ir.Low_level.flip_alternative.fa_refused}, gh-ocannl-1093) is not considered at all: it would
+    relieve nothing, and its proxy recompute cost would rank it among the cheapest.
 
-    Raises {!Ir.Utils.User_error} when config [buffer_aliasing] is off: without the liveness planner
+    Raises {!Utils.User_error} when config [buffer_aliasing] is off: without the liveness planner
     every node is always-live and the score has nothing to do with what the allocator would do. *)

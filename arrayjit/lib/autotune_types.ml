@@ -56,10 +56,10 @@ type sr_site = {
           before the [Split_reduce], each hoisting an accumulation-cell loop outside [sr_axis].
           Empty when the site is splittable as lowered. *)
   sr_coalesce : (Ir.Indexing.symbol * Ir.Indexing.symbol) option;
-      (** gh-ocannl-1414: the reduction pair [(outer, inner)] that a
-          {!Ir.Schedule.constructor-Coalesce}, applied after [sr_swaps] and before the split, merges
-          into the loop [sr_axis] names (see [Sketch_families.coalesce_reduction_pair]); [None] when
-          [sr_axis] is a loop of the lowering. *)
+      (** gh-ocannl-1414: the reduction pair [(outer, inner)] that a {!Ir.Schedule.optop.Coalesce},
+          applied after [sr_swaps] and before the split, merges into the loop [sr_axis] names (see
+          [Sketch_families.coalesce_reduction_pair]); [None] when [sr_axis] is a loop of the
+          lowering. *)
   sr_block_hoist : Ir.Indexing.symbol list;
       (** gh-ocannl-1412: the accumulation-cell loops enclosing [sr_axis] once [sr_swaps] and
           [sr_coalesce] are applied, outermost first. The prelude interchanges the split's block
@@ -68,8 +68,8 @@ type sr_site = {
           apart. Empty for a scatter site and where that interchange is not [Op_legal]. *)
 }
 [@@deriving sexp_of]
-(** A reduction-dominated accumulation site eligible for {!Ir.Schedule.constructor-Split_reduce}
-    seeding (gh-ocannl-484 task 3). Exposed for tests. *)
+(** A reduction-dominated accumulation site eligible for {!Ir.Schedule.optop.Split_reduce} seeding
+    (gh-ocannl-484 task 3). Exposed for tests. *)
 
 (** {1 What a search did: the report} *)
 
@@ -167,7 +167,7 @@ type outcome =
           before its lowering was captured, a fatal baseline link, a fatal cache replay, a baseline
           timing failure, or an untuned fallback compile of a search-less call — and raised. It
           still reports (gh-ocannl-550), carrying whatever census the call had reached, so a caller
-          attributing arms by arrival order (the positional [?report] of {!Train.tune_placements})
+          attributing arms by arrival order (the positional [?report] of [Train.tune_placements])
           gets a slot for it. *)
   | Abandoned of abandonment
       (** The caller's [?abandon] rule stopped the search once its first timed candidates trailed
@@ -712,8 +712,8 @@ type report = {
   staffed_finals_admitted : int;  (** Of [staffed_finals_timed], the admitted windows. *)
   seeded_single_candidates : int;
       (** The seeded singles proposed (gh-ocannl-1664, config [autotune_seeded_singles], default
-          on): where the search seeds a seeded plan ({!seeded_plan}) with a segmentation of its own,
-          its per-segment singles are timed inside that plan instead of over the search's own
+          on): where the search seeds a seeded plan ({!type-seeded_plan}) with a segmentation of its
+          own, its per-segment singles are timed inside that plan instead of over the search's own
           segmentation around presets: for each keyed segment of the plan's segmentation -- the
           running plan the seeded split sweep leaves ([seeded_split_candidates], gh-ocannl-1697) --
           ({!Autotune.seeded_single_seeds}), each seed the model pre-filter keeps, as the plan with
@@ -1003,10 +1003,10 @@ type report = {
       (** The best-so-far as a step function of the admitted timings (gh-ocannl-1110): [(n, ms)]
           says the search's best became [ms] at its [n]-th admitted timing (the dispatched baseline
           is the first), ascending in [n] and descending in [ms], so {!Autotune.best_after} reads
-          the best at any depth. What {!Train.tune_placements}' flip chain abandons a hopeless flip
+          the best at any depth. What [Train.tune_placements]' flip chain abandons a hopeless flip
           against. A {!Cache_replay} carries the storing search's steps, like its times, when that
-          search had this call's shape ({!Ir.Schedule_cache.trajectory}); empty when nothing was
-          timed, for an entry older than the field, and for one stored under another shape. *)
+          search had this call's shape ({!Ir.Schedule_cache.type-trajectory}); empty when nothing
+          was timed, for an entry older than the field, and for one stored under another shape. *)
   compile_cost : Ir.Compile_cost.t;
       (** The compiles this call made before delivering this report -- the baseline's, each
           candidate attempt's, a cache replay's, the winner's and any untuned fallback's -- summed
@@ -1024,7 +1024,7 @@ type report = {
 type mma_peak_source =
   | Mma_peak_config of string  (** Per-format config override key (e.g. ["model_peak_mma_f16"]). *)
   | Mma_peak_backend of Ir.Backend_intf.mma_peak_provenance
-      (** Backend advisory class constant with its {!Ir.Backend_intf.mma_peak_provenance}. *)
+      (** Backend advisory class constant with its {!Ir.Backend_intf.type-mma_peak_provenance}. *)
   | Mma_peak_scalar_alu of [ `Config | `Backend ]
       (** Stated shader-ALU rule ({!Ir.Backend_intf.hardware_limits.mma_uses_scalar_peak}, Apple
           Silicon Metal): tensorized kernels map to the scalar [peak_flops] ceiling, carrying
@@ -1241,7 +1241,7 @@ type seeded_start = {
     [autotune_staffed_singles]), which applies it to the search's own segments: the plan's recorded
     decisions are taken on the split routine under the untuned segmentation and match no search key.
     Carried in the plan so that the device readings the gate rests on reach {!Autotune.tune} only
-    through {!seeded_plan}. *)
+    through {!val-seeded_plan}. *)
 
 and seeded_plan = {
   sp_split : (sr_site * int) list;
@@ -1253,8 +1253,8 @@ and seeded_plan = {
       (** Default segments replaced by their finer [arity_cuts] pieces ({!Autotune.refine_segments}:
           a block takes its pieces where more of them seed). *)
   sp_start : seeded_start option;
-      (** The plan's decision rule, as {!seeded_plan} derives it; [None] in the plans the untuned
-          compile builds for itself. *)
+      (** The plan's decision rule, as {!val-seeded_plan} derives it; [None] in the plans the
+          untuned compile builds for itself. *)
   sp_admit_narrow : bool;
       (** Whether the plan was decided admitting narrow-storage sites to the reduction sink
           ({!Autotune.seeded_default}'s [seed_narrow], gh-ocannl-1405); its replay re-derives each
@@ -1286,8 +1286,8 @@ type explain_kernel = {
   ek_block_threads : int;
       (** The kernel's static workgroup-shared bytes and its launch block's threads. *)
   ek_occupancy : float;
-      (** Its occupancy as the compute leg divides by it ({!Ir.Cost_model.occupancy}; 1 where the
-          score reads none). *)
+      (** Its occupancy as the compute leg divides by it ({!Ir.Cost_model.val-occupancy}; 1 where
+          the score reads none). *)
   ek_staged_bytes : float;
       (** gh-ocannl-1821: its operand staging copies' bytes as the compute leg divides them by the
           staged-copy rate ({!Ir.Cost_model.filled}: over each context's fill), 0 where no rate
@@ -1296,7 +1296,7 @@ type explain_kernel = {
           tail stays on at both). *)
   ek_idle_bytes : float;
       (** gh-ocannl-2280: its partition-guarded workgroup idle bytes
-          ({!Ir.Cost_model.operand_census}'s [oc_idle]) as the compute leg divides them by the
+          ({!Ir.Cost_model.type-operand_census}'s [oc_idle]) as the compute leg divides them by the
           staged-idle rate ({!Ir.Cost_model.filled}), counted whether or not a rate prices them. A
           listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
           [idl * (1/R - 1/L) / occ] to [c]. *)
@@ -1307,10 +1307,11 @@ type explain_kernel = {
           scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding [shl * (1/R - 1/L) / occ]
           to [c]. *)
   ek_barriers : float;
-      (** gh-ocannl-2516: its explicit workgroup thread-barriers ({!Ir.Cost_model.operand_census}'s
-          [oc_barriers]) as the compute leg divides them by the barrier rate
-          ({!Ir.Cost_model.filled}), counted whether or not a rate prices them. A listing scored at
-          rate [L] (none: [1/L = 0]) re-scores at [R] by adding [bar * (1/R - 1/L) / occ] to [c]. *)
+      (** gh-ocannl-2516: its explicit workgroup thread-barriers
+          ({!Ir.Cost_model.type-operand_census}'s [oc_barriers]) as the compute leg divides them by
+          the barrier rate ({!Ir.Cost_model.filled}), counted whether or not a rate prices them. A
+          listing scored at rate [L] (none: [1/L = 0]) re-scores at [R] by adding
+          [bar * (1/R - 1/L) / occ] to [c]. *)
 }
 (** One kernel of an explained candidate: what [benchmarks/gh1442_agreement.py --fit-txn] re-scores
     offline, the candidate's score being the sum over its kernels of the larger leg. *)
@@ -1533,7 +1534,7 @@ type timed_window = {
           is not bypassed belongs on it rather than on the mean: {!Autotune.window_result} declares
           [contended] on a majority of the window exceeding twice its floor, and a median is unmoved
           by a stalled minority while one long batch moves a mean without limit. *)
-  spread : float;  (** The window's {!field-timing_result.spread}, from the same samples. *)
+  spread : float;  (** The window's {!timing_result.spread}, from the same samples. *)
 }
 (** A window of {!Autotune.time_routine}'s timed loop (gh-ocannl-994): the window a reading is a
     minimum over, and so the one a bound on that reading belongs against. The whole call's wall also
@@ -1635,8 +1636,8 @@ module type Driver = sig
   (** A linked routine of a [ctx] ({!Context.routine}). *)
 
   type program
-  (** What a compile compiles ({!Ir.Assignments.comp}). The autotuner never inspects one: it hands
-      it to the compiles and asks the two questions below. *)
+  (** What a compile compiles ({!Ir.Assignments.type-comp}). The autotuner never inspects one: it
+      hands it to the compiles and asks the two questions below. *)
 
   type lowering
   (** A program lowered for a [ctx], not yet compiled ({!Context.lowering}). A search lowers its

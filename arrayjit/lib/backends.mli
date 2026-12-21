@@ -13,7 +13,7 @@ val plan_pool_segments :
     pools so no pool's bumped extent exceeds [cap] bytes (the uint32 4 GB per-pool ceiling when
     [large_models = false]). Returns each item's [(segment_index, byte_offset)] and the byte size of
     each segment. Uses checked arithmetic for alignment and offset sums so an aligned bump that
-    would overflow [int] starts a new segment instead of wrapping. Raises {!Ir.Utils.User_error}
+    would overflow [int] starts a new segment instead of wrapping. Raises {!Utils.User_error}
     (naming [what] and [debug_name i]) when a single item is negative or exceeds [cap]. Exposed for
     unit testing the segmenting/cap behavior with synthetic sizes. *)
 
@@ -37,7 +37,7 @@ val score_footprint :
 (** gh-ocannl-498: score the peak footprint of a lowered routine under its own placements, with the
     same machinery the allocator uses — the default schedule and fission, the gh-ocannl-489 live
     spans, and {!plan_arena_offsets} over the working group. This is the cost side
-    {!Ir.Low_level.field-flip_candidates} does not carry: the recompute-cost bound says what
+    {!Ir.Low_level.optimized.flip_candidates} does not carry: the recompute-cost bound says what
     inlining a node costs, this says what it saves. Meaningful only with config [buffer_aliasing]
     on; without it every node is always-live and the score degenerates to bump packing.
 
@@ -52,9 +52,8 @@ val score_footprint :
 
 exception Prior_context_lacks of Ir.Tnode.t
 (** Raised by a backend's [link] for a node the code needs from a prior context that the linked
-    context does not hold. [Context] is [link]'s one caller and turns it into a
-    {!Ir.Utils.User_error} naming the node, with what its compilation lineage knows about it
-    (gh-ocannl-1724). *)
+    context does not hold. [Context] is [link]'s one caller and turns it into a {!Utils.User_error}
+    naming the node, with what its compilation lineage knows about it (gh-ocannl-1724). *)
 
 val with_segments_census : (unit -> 'a) -> 'a * Ir.Low_level.optimized list
 (** gh-ocannl-1006: runs [f] and returns, beside its result, the kernel segments the backend compile
@@ -93,10 +92,10 @@ val finalize :
     every location given up, as it is given up (so a cleanup that raises part way has reported
     exactly what it freed): each freed pool, the root constant pools this release was the last
     binder of, and each trimmed arena tenant. Release hooks (e.g. cached graph-exec teardown) run
-    after pool cleanup succeeds, serialized by {!Ir.Backend_intf.field-release_hooks.hooks_mutex} so
+    after pool cleanup succeeds, serialized by {!Ir.Backend_intf.release_hooks.hooks_mutex} so
     concurrent releases or upload-fork retries neither drop a failed hook nor return while a hook is
     in flight; only hooks that raise remain queued for subsequent retries. The routine releases a
-    link left on this release unit ({!Ir.Backend_intf.field-routine_releases}) join the group's
+    link left on this release unit ({!Ir.Backend_intf.context.routine_releases}) join the group's
     queue on its first release that reaches them, so each upload fork drops what it recaptured after
     a sibling's release. A repeated release of a released unit contributes no routine release of its
     own and drains the routine releases a failure of any unit left queued, which may drop a
@@ -236,8 +235,7 @@ val with_backend_probe : (backend -> unit) -> (unit -> 'a) -> 'a
     probe and cached answer on exit (even if [f] raises). A probe returns [()] when a candidate
     backend is available and raises {!Ir.Backend_intf.Backend_unavailable} to advance to the next
     candidate; any other exception propagates and is not cached. Process-wide, like
-    {!Ir.Utils.with_stated_config}: do not scope competing probes concurrently from several domains.
-*)
+    {!Utils.with_stated_config}: do not scope competing probes concurrently from several domains. *)
 
 val backend_name : backend -> string
 (** Inverse of {!get_backend}'s name parsing. *)

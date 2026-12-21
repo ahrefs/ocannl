@@ -1,7 +1,7 @@
 (** Test-only fault-injection points for resource-owning seams.
 
     Production code calls {!hit} at boundaries where an exception must leave resource ownership
-    honest, passing the concrete {!artifact} identity alongside the {!point} (whose
+    honest, passing the concrete {!type-artifact} identity alongside the {!type-point} (whose
     {!ownership_phase} is derived exhaustively by {!phase_of_point}). The default callback is a
     no-op and no configuration selects it. Tests install a callback with {!with_event_callback},
     {!with_callback}, or {!with_sticky_async_fault}.

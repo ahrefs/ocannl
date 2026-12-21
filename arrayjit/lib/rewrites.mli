@@ -31,7 +31,7 @@ type rewrite = {
   apply : target -> Low_level.t -> Low_level.t;
   reset : unit -> unit;
       (** Drops whatever the member retains across lowerings (memoized nodes, say): the
-          session-reset hook, run by [Tensor.unsafe_reinitialize] through {!reset}. *)
+          session-reset hook, run by [Tensor.unsafe_reinitialize] through {!val-reset}. *)
   retained : unit -> int;
       (** How many entries the member's tables hold now. Whatever a member keeps about a node is
           keyed by that node ({!Tnode.Weak_table}), so a session's rewrite state goes with the

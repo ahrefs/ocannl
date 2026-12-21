@@ -302,7 +302,7 @@ type op = Ternop of ternop | Binop of binop | Unop of unop [@@deriving sexp_of]
     operand is a fact three unrelated passes have to agree on:
 
     - the renderers ({!binop_c_syntax}, {!ternop_c_syntax} and every backend's shadowing
-      [binop_syntax] / [ternop_syntax], plus {!C_syntax.pp_scalar}, which emits a projection's
+      [binop_syntax] / [ternop_syntax], plus [C_syntax.pp_scalar], which emits a projection's
       selected operand alone) decide what a kernel actually evaluates;
     - {!Low_level.affine_accesses} enumerates the accesses an unevaluated operand does not make;
     - {!Cost_model}'s upper and floor walks charge, respectively, the most and the least an operand
@@ -336,7 +336,7 @@ type ternop_conditionality =
       (** The first operand (the condition) is always evaluated, then exactly one of the second and
           third: the renderings are short-circuiting [?:] on every backend, deliberately so — MSL's
           [select] would evaluate both arms and defeat the range guards that lower to [Where] (see
-          {!Metal_backend}'s [ternop_syntax]). *)
+          [Metal_backend]'s [ternop_syntax]). *)
 [@@deriving sexp_of]
 
 val binop_conditionality : binop -> binop_conditionality
@@ -550,7 +550,7 @@ val is_homogeneous_prec_ternop : ternop -> bool
       and its 0/1 result is an integer.
     - [Integer_only]: its integer spelling takes integers only ([Mod]'s [%]); a float-valued operand
       converts at the operand.
-    - [Projection]: the selected operand itself ({!binop_conditionality}).
+    - [Projection]: the selected operand itself ({!val-binop_conditionality}).
     - [Integer_table]: rendered by the integer table as it stands, never float-valued: the
       heterogeneous RNG operators, and the operators refused at an integer precision ([FMA],
       [ToPowOf]) -- an integer power is a meaning of its own, refused identically on every backend.
