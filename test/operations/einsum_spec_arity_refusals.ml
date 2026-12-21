@@ -120,4 +120,32 @@ let () =
       in
       p "product_space_shape refuses Block before forcing malformed spec parse"
         (Option.exists block_msg ~f:(fun msg ->
-             String.is_substring msg ~substring:"require an einsum-family operation")))
+             String.is_substring msg ~substring:"require an einsum-family operation")));
+  Verdict.case "shared einsum_spec across arities" (fun () ->
+      Tensor.unsafe_reinitialize ();
+      let s1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s1" ~id:40 () in
+      let s2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s2" ~id:41 () in
+      let res1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"res1" ~id:42 () in
+      let res2 = Shape.make ~output_dims:[ 2 ] ~debug_name:"res2" ~id:43 () in
+      let shared = Shape.einsum_spec "a; a => a" in
+      let bin_step =
+        Shape.make_update_step ~shape:res1
+          ~logic:(Broadcast (Einsum (shared, []), s1, s2))
+          ~neutral_elem:None ~result_prec:None
+      in
+      Shape.propagate_shapes bin_step;
+      let unary_step =
+        Shape.make_update_step ~shape:res2
+          ~logic:(Transpose (Permute (shared, []), s1))
+          ~neutral_elem:None ~result_prec:None
+      in
+      let mismatch_msg =
+        match Shape.propagate_shapes unary_step with
+        | () -> None
+        | exception Row.Shape_error (msg, _) -> Some msg
+      in
+      p "reusing a binary-cached einsum_spec in Permute still refuses with exact arity diagnostic"
+        (Option.equal String.equal mismatch_msg
+           (Some "Invalid permutation spec (expected one argument): a; a => a"));
+      p "reused-spec arity mismatch leaves session untainted"
+        (Option.is_none (Shape.taint_provenance ())))

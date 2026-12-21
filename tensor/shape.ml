@@ -621,12 +621,36 @@ let refuse_closed_unsolved_ref ?(as_row = false) ~operation (r : delayed_var_ref
               variable. Capture it afresh in an operation of the open work."],
            [] )
 
-type parsed_einsum = parsed_axis_labels list * parsed_axis_labels [@@deriving sexp_of]
+type 'a expected_arity =
+  | Expect_permute : (parsed_axis_labels * parsed_axis_labels) expected_arity
+  | Expect_einsum : (parsed_axis_labels * parsed_axis_labels * parsed_axis_labels) expected_arity
+  | Expect_einsum_tern :
+      (parsed_axis_labels * parsed_axis_labels * parsed_axis_labels * parsed_axis_labels)
+      expected_arity
+  | Expect_block : int -> (parsed_axis_labels list * parsed_axis_labels) expected_arity
+
+let same_expected_arity (type a b) (a : a expected_arity) (b : b expected_arity) :
+    (a, b) Stdlib.Type.eq option =
+  match (a, b) with
+  | Expect_permute, Expect_permute -> Some Stdlib.Type.Equal
+  | Expect_einsum, Expect_einsum -> Some Stdlib.Type.Equal
+  | Expect_einsum_tern, Expect_einsum_tern -> Some Stdlib.Type.Equal
+  | Expect_block n1, Expect_block n2 when n1 = n2 -> Some Stdlib.Type.Equal
+  | _ -> None
+
+type cached_arity = Cached_arity : 'a expected_arity * ('a, unit) Result.t -> cached_arity
+
+type parsed_einsum = {
+  raw : (parsed_axis_labels list * parsed_axis_labels) Lazy.t;
+  mutable checked : cached_arity option;
+}
+
+let sexp_of_parsed_einsum _ = Sexp.Atom "<parsed_einsum>"
 
 type einsum_spec = {
   exec : string;
   source : string option;
-  parsed : parsed_einsum Lazy.t; [@sexp_drop_if fun _ -> true] [@equal.ignore]
+  parsed : parsed_einsum; [@sexp_drop_if fun _ -> true] [@equal.ignore]
 }
 [@@deriving equal, sexp_of]
 
@@ -788,45 +812,34 @@ let operands_of_parsed = function
   | Parsed_einsum_tern { sh1; sh2; sh3; _ } -> [ sh1; sh2; sh3 ]
   | Parsed_block { rhs_slots; _ } -> List.map rhs_slots ~f:snd
 
-type arity_mismatch = {
-  spec : einsum_spec;
-  kind : [ `Permute | `Einsum | `Einsum_tern | `Block of int ];
-  error_shapes : t list;
-}
+(* Single arity-checking boundary for einsum-family specs: forces the spec's cached parse and caches
+   the shape-independent, arity-typed result on [es.parsed], so both [propagate_shapes] and
+   [product_space_shape] share one parse and one arity check regardless of which runs first. *)
+let compute_arity (type a) (es : einsum_spec) (expected : a expected_arity) : (a, unit) Result.t =
+  match (expected, Lazy.force es.parsed.raw) with
+  | Expect_permute, ([ ls_rhs ], ls_lhs) -> Ok (ls_rhs, ls_lhs)
+  | Expect_einsum, ([ ls_rhs1; ls_rhs2 ], ls_lhs) -> Ok (ls_rhs1, ls_rhs2, ls_lhs)
+  | Expect_einsum_tern, ([ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs) ->
+      Ok (ls_rhs1, ls_rhs2, ls_rhs3, ls_lhs)
+  | Expect_block n, (ls_rhses, ls_lhs) when List.length ls_rhses = n -> Ok (ls_rhses, ls_lhs)
+  | _ -> Error ()
 
-(* Single arity-checking boundary for einsum-family logics: forces the spec's cached parse and
-   returns an arity-typed [parsed_einsum_step], so no reader below the preflight matches on
-   arity. *)
-let check_einsum_arity ~(shape : t) (logic : logic) :
-    (parsed_einsum_step option, arity_mismatch) Result.t =
-  match logic with
-  | Transpose (Permute (spec, dim_refs), sh) -> (
-      match Lazy.force spec.parsed with
-      | [ ls_rhs ], ls_lhs -> Ok (Some (Parsed_permute { spec; dim_refs; ls_rhs; ls_lhs; sh }))
-      | _ -> Error { spec; kind = `Permute; error_shapes = [ shape; sh ] })
-  | Broadcast (Einsum (spec, dim_refs), sh1, sh2) -> (
-      match Lazy.force spec.parsed with
-      | [ ls_rhs1; ls_rhs2 ], ls_lhs ->
-          Ok (Some (Parsed_einsum { spec; dim_refs; ls_rhs1; ls_rhs2; ls_lhs; sh1; sh2 }))
-      | _ -> Error { spec; kind = `Einsum; error_shapes = [ shape; sh1; sh2 ] })
-  | Broadcast_tern (Einsum_tern (spec, dim_refs), sh1, sh2, sh3) -> (
-      match Lazy.force spec.parsed with
-      | [ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs ->
-          Ok
-            (Some
-               (Parsed_einsum_tern
-                  { spec; dim_refs; ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; sh1; sh2; sh3 }))
-      | _ -> Error { spec; kind = `Einsum_tern; error_shapes = [ shape; sh1; sh2; sh3 ] })
-  | Block { spec; delayed_vars; rhses } -> (
-      match Lazy.force spec.parsed with
-      | ls_rhses, ls_lhs when List.length ls_rhses = List.length rhses ->
-          Ok
-            (Some
-               (Parsed_block { spec; delayed_vars; rhs_slots = List.zip_exn ls_rhses rhses; ls_lhs }))
-      | _ -> Error { spec; kind = `Block (List.length rhses); error_shapes = shape :: rhses })
-  | Terminal _ | Broadcast _ | Transpose _ | Broadcast_tern _ -> Ok None
+let check_spec_arity (type a) (es : einsum_spec) (expected : a expected_arity) : (a, unit) Result.t
+    =
+  match es.parsed.checked with
+  | Some (Cached_arity (cached_expected, result)) -> (
+      match same_expected_arity cached_expected expected with
+      | Some Stdlib.Type.Equal -> result
+      | None ->
+          let result = compute_arity es expected in
+          es.parsed.checked <- Some (Cached_arity (expected, result));
+          result)
+  | None ->
+      let result = compute_arity es expected in
+      es.parsed.checked <- Some (Cached_arity (expected, result));
+      result
 
-let raise_arity_mismatch { spec; kind; error_shapes } =
+let raise_arity_mismatch ~spec ~kind ~error_shapes =
   let kind_str, count =
     match kind with
     | `Permute -> ("permutation", "one argument")
@@ -839,10 +852,34 @@ let raise_arity_mismatch { spec; kind; error_shapes } =
        ( Printf.sprintf "Invalid %s spec (expected %s): %s" kind_str count (spec_text spec),
          [ Shape_mismatch error_shapes ] )
 
-let parse_einsum_step ~shape logic =
-  match check_einsum_arity ~shape logic with
-  | Ok parsed -> parsed
-  | Error mismatch -> raise_arity_mismatch mismatch
+let parse_einsum_step ~(shape : t) (logic : logic) : parsed_einsum_step option =
+  match logic with
+  | Transpose (Permute (spec, dim_refs), sh) -> (
+      match check_spec_arity spec Expect_permute with
+      | Ok (ls_rhs, ls_lhs) -> Some (Parsed_permute { spec; dim_refs; ls_rhs; ls_lhs; sh })
+      | Error () -> raise_arity_mismatch ~spec ~kind:`Permute ~error_shapes:[ shape; sh ])
+  | Broadcast (Einsum (spec, dim_refs), sh1, sh2) -> (
+      match check_spec_arity spec Expect_einsum with
+      | Ok (ls_rhs1, ls_rhs2, ls_lhs) ->
+          Some (Parsed_einsum { spec; dim_refs; ls_rhs1; ls_rhs2; ls_lhs; sh1; sh2 })
+      | Error () -> raise_arity_mismatch ~spec ~kind:`Einsum ~error_shapes:[ shape; sh1; sh2 ])
+  | Broadcast_tern (Einsum_tern (spec, dim_refs), sh1, sh2, sh3) -> (
+      match check_spec_arity spec Expect_einsum_tern with
+      | Ok (ls_rhs1, ls_rhs2, ls_rhs3, ls_lhs) ->
+          Some
+            (Parsed_einsum_tern { spec; dim_refs; ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; sh1; sh2; sh3 })
+      | Error () ->
+          raise_arity_mismatch ~spec ~kind:`Einsum_tern ~error_shapes:[ shape; sh1; sh2; sh3 ])
+  | Block { spec; delayed_vars; rhses } -> (
+      match check_spec_arity spec (Expect_block (List.length rhses)) with
+      | Ok (ls_rhses, ls_lhs) ->
+          Some
+            (Parsed_block { spec; delayed_vars; rhs_slots = List.zip_exn ls_rhses rhses; ls_lhs })
+      | Error () ->
+          raise_arity_mismatch ~spec
+            ~kind:(`Block (List.length rhses))
+            ~error_shapes:(shape :: rhses))
+  | Terminal _ | Broadcast _ | Transpose _ | Broadcast_tern _ -> None
 
 (* Update operand shapes in an already arity-checked [parsed_einsum_step] when [dealias_operands]
    substitutes copied shapes into a step's [logic], without re-parsing or re-checking arity. *)
@@ -1147,7 +1184,7 @@ let einsum_spec ?source exec =
     match source with Some s when not (String.equal s exec) -> Some s | Some _ | None -> None
   in
   let text = Option.value source ~default:exec in
-  let parsed = lazy (einsum_of_spec ~text exec) in
+  let parsed = { raw = lazy (einsum_of_spec ~text exec); checked = None } in
   { exec; source; parsed }
 
 (** Converts an axes-keyed map into an array of values in the axis order of {!to_dims} (batch,
@@ -2429,14 +2466,14 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
 (* [projection_sizing]: given by {!derive_projections} only, the one way to ask for its constraints;
    the step's capture sizes are added there and are absent from the result
    ({!capture_constraints}). *)
-let%debug4_sexp get_inequalities ?projection_sizing ~(parsed_einsum : parsed_einsum_step option)
-    ({ shape = cur_sh; logic; result_prec; _ } as _upd : update_step) :
+let%debug4_sexp get_inequalities ?projection_sizing
+    ({ shape = cur_sh; logic; result_prec; parsed_einsum; _ } as _upd : update_step) :
     proj_axis_env * zero_permissions * Row.constraint_ list =
   let for_projections = Option.is_some projection_sizing in
   unmark_unused cur_sh.id;
   let _debug_cur_sh : t = cur_sh in
   let _debug_logic : logic = logic in
-  match parsed_einsum with
+  match Lazy.force parsed_einsum with
   | Some parsed -> einsum_step_inequalities ?projection_sizing ~cur_sh parsed
   | None -> non_einsum_inequalities ~for_projections ~cur_sh ~result_prec logic
 
@@ -3056,34 +3093,29 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
   let invalid msg error_shapes =
     raise @@ Row.Shape_error ("product_space_shape: " ^ msg, [ Shape_mismatch error_shapes ])
   in
-  let non_einsum_msg =
-    "product-space intermediates (*_pspace) require an einsum-family operation (an einsum or \
-     permutation spec)"
-  in
   let spec, dim_refs, ls_rhs_list, ls_lhs, rhs_shapes =
     match logic with
-    | Block _ -> invalid non_einsum_msg [ cur_sh ]
-    | _ -> (
-        match check_einsum_arity ~shape:cur_sh logic with
-        | Ok (Some (Parsed_einsum { spec = es; dim_refs; ls_rhs1; ls_rhs2; ls_lhs; sh1; sh2 })) ->
-            (spec_text es, dim_refs, [ ls_rhs1; ls_rhs2 ], ls_lhs, [ sh1; sh2 ])
-        | Ok (Some (Parsed_permute { spec = es; dim_refs; ls_rhs; ls_lhs; sh })) ->
-            (spec_text es, dim_refs, [ ls_rhs ], ls_lhs, [ sh ])
-        | Ok
-            (Some
-               (Parsed_einsum_tern
-                  { spec = es; dim_refs; ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; sh1; sh2; sh3 })) ->
-            (spec_text es, dim_refs, [ ls_rhs1; ls_rhs2; ls_rhs3 ], ls_lhs, [ sh1; sh2; sh3 ])
-        | Ok (Some (Parsed_block _)) | Ok None -> invalid non_einsum_msg [ cur_sh ]
-        | Error { spec = es; kind; error_shapes } ->
-            let kind_str =
-              match kind with
-              | `Einsum -> "binary einsum"
-              | `Permute -> "permutation"
-              | `Einsum_tern -> "ternary einsum"
-              | `Block _ -> assert false
-            in
-            invalid (Printf.sprintf "invalid %s spec: %s" kind_str (spec_text es)) error_shapes)
+    | Broadcast (Einsum (es, dim_refs), sh1, sh2) -> (
+        let spec = spec_text es in
+        match check_spec_arity es Expect_einsum with
+        | Ok (ls1, ls2, ls_lhs) -> (spec, dim_refs, [ ls1; ls2 ], ls_lhs, [ sh1; sh2 ])
+        | Error () -> invalid ("invalid binary einsum spec: " ^ spec) [ cur_sh; sh1; sh2 ])
+    | Transpose (Permute (es, dim_refs), sh1) -> (
+        let spec = spec_text es in
+        match check_spec_arity es Expect_permute with
+        | Ok (ls1, ls_lhs) -> (spec, dim_refs, [ ls1 ], ls_lhs, [ sh1 ])
+        | Error () -> invalid ("invalid permutation spec: " ^ spec) [ cur_sh; sh1 ])
+    | Broadcast_tern (Einsum_tern (es, dim_refs), sh1, sh2, sh3) -> (
+        let spec = spec_text es in
+        match check_spec_arity es Expect_einsum_tern with
+        | Ok (ls1, ls2, ls3, ls_lhs) ->
+            (spec, dim_refs, [ ls1; ls2; ls3 ], ls_lhs, [ sh1; sh2; sh3 ])
+        | Error () -> invalid ("invalid ternary einsum spec: " ^ spec) [ cur_sh; sh1; sh2; sh3 ])
+    | _ ->
+        invalid
+          "product-space intermediates (*_pspace) require an einsum-family operation (an einsum or \
+           permutation spec)"
+          [ cur_sh ]
   in
   let error_shapes = cur_sh :: rhs_shapes in
   let cannot msg =
@@ -4004,7 +4036,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   let _debug_update_step : update_step = update_step in
   let sizing = ref [] in
   let (proj_axis_env, zero_perms, ineqs) : proj_axis_env * zero_permissions * Row.constraint_ list =
-    get_inequalities ~projection_sizing:sizing ~parsed_einsum update_step
+    get_inequalities ~projection_sizing:sizing update_step
   in
   (* We need to solve the equations/inequalities one last time because of fresh row variables
      potentially generated by [get_inequalities]. Since the variables in the shapes must be
@@ -4399,8 +4431,7 @@ let refuse_discarded_operands update_step =
                  [] )))
 
 (* The registration proper: the step's own inequalities, derived and solved. *)
-let propagate_inline ~(parsed_einsum : parsed_einsum_step option) (update_step : update_step) : unit
-    =
+let propagate_inline (update_step : update_step) : unit =
   (* The step and its inequalities are registered before the solver runs: a solver failure leaves
      them registered against the old environment, so it taints the session (gh-ocannl-1301). *)
   with_taint_on_failure
@@ -4415,7 +4446,7 @@ let propagate_inline ~(parsed_einsum : parsed_einsum_step option) (update_step :
          does). *)
       iter_shapes update_step ~f:(apply_env_t (Session.get state));
       let _, { discardable_vars; emptiable_vars; non_zero_vars }, ineqs =
-        get_inequalities ~parsed_einsum update_step
+        get_inequalities update_step
       in
       Session.set active_update_steps (update_step :: Session.get active_update_steps);
       Session.set active_constraints (ineqs @ Session.get active_constraints);
@@ -4681,14 +4712,13 @@ let refuse_meaningless_concats ~cur_sh (parsed : parsed_einsum_step) =
 let%debug4_sexp propagate_shapes (update_step : update_step) : unit =
   check_untainted ();
   refuse_discarded_operands update_step;
-  let parsed_einsum = Lazy.force update_step.parsed_einsum in
-  Option.iter parsed_einsum ~f:(fun parsed ->
+  Option.iter (Lazy.force update_step.parsed_einsum) ~f:(fun parsed ->
       refuse_invalid_einsum_spec ~cur_sh:update_step.shape parsed;
       refuse_result_side_padded_windows ~cur_sh:update_step.shape parsed;
       refuse_unsized_kernels parsed;
       refuse_meaningless_concats ~cur_sh:update_step.shape parsed);
-  if tracing_in_progress () then propagate_inline ~parsed_einsum update_step
-  else timed `Inline_step (fun () -> propagate_inline ~parsed_einsum update_step)
+  if tracing_in_progress () then propagate_inline update_step
+  else timed `Inline_step (fun () -> propagate_inline update_step)
 
 let with_construction_window f =
   Int.incr construction_depth;

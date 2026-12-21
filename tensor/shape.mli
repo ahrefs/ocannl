@@ -163,17 +163,17 @@ val set_scale : factor:int -> delayed_var_ref -> delayed_var_ref -> unit
     either ref resolves to a row variable, this raises [Row.Shape_error]. *)
 
 type parsed_einsum
-(** Opaque parsed representation of an einsum specification, cached lazily on {!type-einsum_spec}.
-*)
+(** Opaque lazily-parsed and arity-cached representation of an einsum specification on
+    {!type-einsum_spec}. *)
 
 type einsum_spec = private {
   exec : string;
   source : string option;
-  parsed : parsed_einsum Lazy.t; [@sexp_drop_if fun _ -> true] [@equal.ignore]
-      (** Lazily parsed slots of [exec], forced by {!propagate_shapes}'s preflight (or by
-          {!product_space_shape} when forced inside an operation's assignments) so each spec is
-          parsed once while construction neither raises nor taints. Omitted from sexps and ignored
-          by [equal]. *)
+  parsed : parsed_einsum; [@sexp_drop_if fun _ -> true] [@equal.ignore]
+      (** Lazily parsed and arity-cached slots of [exec], forced by {!propagate_shapes}'s preflight
+          (or by {!product_space_shape} when forced inside an operation's assignments) so each spec
+          is parsed and arity-checked once while construction neither raises nor taints. Omitted
+          from sexps and ignored by [equal]. *)
 }
 [@@deriving equal, sexp_of]
 (** The spec of an einsum-family operation (gh-ocannl-2163). [exec] is the spec Shape parses, infers
