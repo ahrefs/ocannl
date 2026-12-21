@@ -229,6 +229,46 @@ gh2947_cancel_conjunction_no_revisit: solves x=2 and leaves w free: true
 gh2947_cancel_conjunction_no_revisit: keeps v open at Stage3: true
 gh2947_cancel_conjunction_no_revisit: replay v=[2; 3] leaves no pending: true
 gh2947_cancel_conjunction_no_revisit: replay keeps v=[2; 3]: true
+gh2947_exact_competing_stage3 (sv_then_exact): leaves no pending: true
+gh2947_exact_competing_stage3 (sv_then_exact): solves w=6: true
+gh2947_exact_competing_stage3 (sv_then_exact): closes v to [2; 3]: true
+gh2947_exact_competing_stage3 (exact_then_sv): leaves no pending: true
+gh2947_exact_competing_stage3 (exact_then_sv): solves w=6: true
+gh2947_exact_competing_stage3 (exact_then_sv): closes v to [2; 3]: true
+gh2947_composite_counter_stage3 affine_2a: leaves no pending at Stage3: true
+gh2947_composite_counter_stage3 affine_2a: solves composite part a: true
+gh2947_composite_counter_stage3 affine_2a: leaves v open at Stage3: true
+gh2947_composite_counter_stage3 affine_2a: replay v=[2; 3] leaves no pending: true
+gh2947_composite_counter_stage3 affine_2a: replay keeps v=[2; 3]: true
+gh2947_composite_counter_stage3 concat_a2: leaves no pending at Stage3: true
+gh2947_composite_counter_stage3 concat_a2: solves composite part a: true
+gh2947_composite_counter_stage3 concat_a2: leaves v open at Stage3: true
+gh2947_composite_counter_stage3 concat_a2: replay v=[2; 3] leaves no pending: true
+gh2947_composite_counter_stage3 concat_a2: replay keeps v=[2; 3]: true
+gh2947_composite_stage2_order (num_first): leaves no pending at Stage2: true
+gh2947_composite_stage2_order (num_first): solves a=3: true
+gh2947_composite_stage2_order (num_first): Stage7 Shape_row leaves no pending: true
+gh2947_composite_stage2_order (num_first): Stage7 Shape_row closes v to [6]: true
+gh2947_composite_stage2_order (num_first): Stage3 v=[2; 3] leaves no pending: true
+gh2947_composite_stage2_order (num_first): Stage3 v=[2; 3] accepts: true
+gh2947_composite_stage2_order (num_first): Stage3 v=[4] is refused: true
+gh2947_composite_stage2_order (sv_first): leaves no pending at Stage2: true
+gh2947_composite_stage2_order (sv_first): solves a=3: true
+gh2947_composite_stage2_order (sv_first): Stage7 Shape_row leaves no pending: true
+gh2947_composite_stage2_order (sv_first): Stage7 Shape_row closes v to [6]: true
+gh2947_composite_stage2_order (sv_first): Stage3 v=[2; 3] leaves no pending: true
+gh2947_composite_stage2_order (sv_first): Stage3 v=[2; 3] accepts: true
+gh2947_composite_stage2_order (sv_first): Stage3 v=[4] is refused: true
+gh2947_num_strided_glb (num_first): leaves no pending at Stage2: true
+gh2947_num_strided_glb (num_first): solves w=2: true
+gh2947_num_strided_glb (num_first): keeps v open at Stage2: true
+gh2947_num_strided_glb (num_first): later v=[4] leaves no pending: true
+gh2947_num_strided_glb (num_first): later v=[4] accepts: true
+gh2947_num_strided_glb (sv_first): leaves no pending at Stage2: true
+gh2947_num_strided_glb (sv_first): solves w=2: true
+gh2947_num_strided_glb (sv_first): keeps v open at Stage2: true
+gh2947_num_strided_glb (sv_first): later v=[4] leaves no pending: true
+gh2947_num_strided_glb (sv_first): later v=[4] accepts: true
 gh2947_glb_beg_dims_mixed: leaves v open at Stage2: true
 gh2947_glb_beg_dims_mixed: keeps whole-row constraint pending: true
 gh2947_glb_beg_dims_mixed: replay v=[4] leaves no pending: true

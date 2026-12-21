@@ -1592,6 +1592,177 @@ let () =
      leftover_r;
    p "gh2947_cancel_conjunction_no_revisit: replay keeps v=[2; 3]" v_ok);
 
+  (* Confirm checkpoint #7 / Alternative A: retaining [n1] preserves base's next-pass [Reapply]
+     timing for both competing [Exact [2; 3]] (in both arrival orders) and composite counters ([w =
+     2*a] and [w = a^2]), while suppressing eager GLB closure when [Strided_var] meets a stored
+     [Num_elems]. *)
+  List.iter
+    [ ("(sv_then_exact)", true); ("(exact_then_sv)", false) ]
+    ~f:(fun (order, sv_first) ->
+      let v = Row.get_row_var () and w = Row.get_var () in
+      let _, env1 =
+        Row.solve_inequalities ~stage:Stage1
+          [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+          Row.empty_env
+      in
+      let c_sv =
+        Row.Rows_constr
+          { r = One_row (open_row v); constr = strided_tie ~coeff:1 ~denom:1 w; origin }
+      and c_exact =
+        Row.Rows_constr
+          { r = One_row (open_row v); constr = Exact [ dim_default 2; dim_default 3 ]; origin }
+      in
+      let cs3 = if sv_first then [ c_sv; c_exact ] else [ c_exact; c_sv ] in
+      let label = "gh2947_exact_competing_stage3 " ^ order in
+      let leftover3, w_ok, v_ok =
+        match Row.solve_inequalities ~stage:Stage3 cs3 env1 with
+        | leftover, env3 ->
+            ( leftover,
+              Option.equal Int.equal (Row.get_dim_val env3 w) (Some 6),
+              String.equal (row_dims_str env3 v) "[2(default); 3(default)]" )
+        | exception Row.Shape_error _ -> (cs3, false, false)
+      in
+      p_empty (label ^ ": leaves no pending") ~over:cs3 leftover3;
+      p (label ^ ": solves w=6") w_ok;
+      p (label ^ ": closes v to [2; 3]") v_ok);
+
+  List.iter
+    [
+      ( "affine_2a",
+        (fun a -> Row.Affine { stride = 2; over = Row.Var a; conv = None; stride_offset = 0 }),
+        3 );
+      ("concat_a2", (fun a -> Row.Concat [ Row.Var a; dim_default 2 ]), 4);
+    ]
+    ~f:(fun (kind, make_rhs, expect_a) ->
+      let v = Row.get_row_var () and w = Row.get_var () and a = Row.get_var () in
+      let _, env1 =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
+            Row.Dim_eq { d1 = Row.Var w; d2 = make_rhs a; origin };
+          ]
+          Row.empty_env
+      in
+      let cs3 =
+        [
+          Row.Rows_constr
+            { r = One_row (open_row v); constr = strided_tie ~coeff:1 ~denom:1 w; origin };
+        ]
+      in
+      let leftover3, env3 = Row.solve_inequalities ~stage:Stage3 cs3 env1 in
+      let label = "gh2947_composite_counter_stage3 " ^ kind in
+      p_empty (label ^ ": leaves no pending at Stage3") ~over:cs3 leftover3;
+      p
+        (label ^ ": solves composite part a")
+        (Option.equal Int.equal (Row.get_dim_val env3 a) (Some expect_a));
+      p (label ^ ": leaves v open at Stage3") (String.equal (row_dims_str env3 v) "unsolved");
+      let cs_replay =
+        [
+          Row.Row_eq
+            { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 2; dim_default 3 ] (); origin };
+        ]
+      in
+      let leftover_r, v_ok =
+        match Row.solve_inequalities ~stage:Stage3 cs_replay env3 with
+        | leftover, env_r ->
+            (leftover, String.equal (row_dims_str env_r v) "[2(default); 3(default)]")
+        | exception Row.Shape_error _ -> (cs_replay, false)
+      in
+      p_empty (label ^ ": replay v=[2; 3] leaves no pending") ~over:cs_replay leftover_r;
+      p (label ^ ": replay keeps v=[2; 3]") v_ok);
+
+  (* Stage2 composite-counter arrival-order check (w = 2*a, Num_elems 6 vs 1*w): verify all
+     downstream verdicts (Stage7 Shape_row, v=[2; 3] accept, v=[4] refusal) agree in both orders. *)
+  List.iter
+    [ ("(num_first)", true); ("(sv_first)", false) ]
+    ~f:(fun (order, num_first) ->
+      let v = Row.get_row_var () and w = Row.get_var () and a = Row.get_var () in
+      let c_num = total_elems 6 and c_sv = strided_tie ~coeff:1 ~denom:1 w in
+      let c1, c2 = if num_first then (c_num, c_sv) else (c_sv, c_num) in
+      let _, env1 =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            Row.Dim_eq
+              {
+                d1 = Row.Var w;
+                d2 = Row.Affine { stride = 2; over = Row.Var a; conv = None; stride_offset = 0 };
+                origin;
+              };
+            Row.Rows_constr { r = One_row (open_row v); constr = c1; origin };
+          ]
+          Row.empty_env
+      in
+      let cs2 = [ Row.Rows_constr { r = One_row (open_row v); constr = c2; origin } ] in
+      let leftover2, env2 = Row.solve_inequalities ~stage:Stage2 cs2 env1 in
+      let label = "gh2947_composite_stage2_order " ^ order in
+      p_empty (label ^ ": leaves no pending at Stage2") ~over:cs2 leftover2;
+      p (label ^ ": solves a=3") (Option.equal Int.equal (Row.get_dim_val env2 a) (Some 3));
+      let cs7 = [ Row.Shape_row (open_row v, origin) ] in
+      let leftover7, env7 = Row.solve_inequalities ~stage:Stage7 cs7 env2 in
+      p_empty (label ^ ": Stage7 Shape_row leaves no pending") ~over:cs7 leftover7;
+      p
+        (label ^ ": Stage7 Shape_row closes v to [6]")
+        (String.equal (row_dims_str env7 v) "[6(default)]");
+      let cs_ok =
+        [
+          Row.Row_eq
+            { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 2; dim_default 3 ] (); origin };
+        ]
+      in
+      let leftover_ok, env_ok = Row.solve_inequalities ~stage:Stage3 cs_ok env2 in
+      p_empty (label ^ ": Stage3 v=[2; 3] leaves no pending") ~over:cs_ok leftover_ok;
+      p
+        (label ^ ": Stage3 v=[2; 3] accepts")
+        (String.equal (row_dims_str env_ok v) "[2(default); 3(default)]");
+      let refused_4 =
+        match
+          Row.solve_inequalities ~stage:Stage3
+            [ Row.Row_eq { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 4 ] (); origin } ]
+            env2
+        with
+        | exception Row.Shape_error _ -> true
+        | _ -> false
+      in
+      p (label ^ ": Stage3 v=[4] is refused") refused_4);
+
+  (* Retaining incoming exact Strided_var over stored Num_elems must not fire the eager GLB shortcut
+     in either arrival order (Broadcastable GLB [1; 4], Num_elems 4 vs 2*w/1). *)
+  List.iter
+    [ ("(num_first)", true); ("(sv_first)", false) ]
+    ~f:(fun (order, num_first) ->
+      let v = Row.get_row_var () and w = Row.get_var () in
+      let c_num = total_elems 4 and c_sv = strided_tie ~coeff:2 ~denom:1 w in
+      let c1, c2 = if num_first then (c_num, c_sv) else (c_sv, c_num) in
+      let _, env1 =
+        Row.solve_inequalities ~stage:Stage1
+          [
+            Row.Row_ineq
+              {
+                res = closed_row ~beg_dims:[ dim_default 1 ] ~dims:[ dim_default 4 ] ();
+                opnd = open_row v;
+                origin;
+              };
+            Row.Rows_constr { r = One_row (open_row v); constr = c1; origin };
+          ]
+          Row.empty_env
+      in
+      let cs2 = [ Row.Rows_constr { r = One_row (open_row v); constr = c2; origin } ] in
+      let leftover2, env2 = Row.solve_inequalities ~stage:Stage2 cs2 env1 in
+      let label = "gh2947_num_strided_glb " ^ order in
+      p_empty (label ^ ": leaves no pending at Stage2") ~over:cs2 leftover2;
+      p (label ^ ": solves w=2") (Option.equal Int.equal (Row.get_dim_val env2 w) (Some 2));
+      p (label ^ ": keeps v open at Stage2") (String.equal (row_dims_str env2 v) "unsolved");
+      let cs_close =
+        [ Row.Row_eq { r1 = open_row v; r2 = closed_row ~dims:[ dim_default 4 ] (); origin } ]
+      in
+      let leftover_c, v_ok =
+        match Row.solve_inequalities ~stage:Stage2 cs_close env2 with
+        | leftover, env_c -> (leftover, String.equal (row_dims_str env_c v) "[4(default)]")
+        | exception Row.Shape_error _ -> (cs_close, false)
+      in
+      p_empty (label ^ ": later v=[4] leaves no pending") ~over:cs_close leftover_c;
+      p (label ^ ": later v=[4] accepts") v_ok);
+
   (* 11c. apply_row_constraint Open_row/Strided_var Broadcastable GLB shortcut reads
      glb.beg_dims. *)
   let setup_glb_shortcut glb =
