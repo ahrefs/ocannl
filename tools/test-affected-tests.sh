@@ -766,7 +766,7 @@ if harness_leg 'deleted module'; then
   # a real deletion does (staging#2525: `ir` beside the optional backends): the old dune file
   # says who lost it. The fourth loses a module of such an uncompiled library itself.
   deleted_base=$(git_q rev-parse HEAD) || exit 2
-  mkdir -p "$repo/imp" "$repo/timp" "$repo/inc/sub" "$repo/tinc" "$repo/exp" "$repo/texp" "$repo/off" "$repo/ord" "$repo/tdel" "$repo/tdel_open" "$repo/tsub/cases" "$repo/tdel_off" || exit 2
+  mkdir -p "$repo/imp" "$repo/timp" "$repo/inc/sub" "$repo/tinc" "$repo/exp" "$repo/texp" "$repo/off" "$repo/ord" "$repo/tdel" "$repo/tdel_open" "$repo/tsub/cases" "$repo/tsub/deep/inner" "$repo/tdel_off" || exit 2
   printf '(library (name imp))\n' >"$repo/imp/dune"
   printf '(test (name t_imp) (modules t_imp) (libraries imp))\n' >"$repo/timp/dune"
   printf '(include_subdirs unqualified)\n(library (name inc))\n' >"$repo/inc/dune"
@@ -777,19 +777,18 @@ if harness_leg 'deleted module'; then
   printf '(library (name ord_a) (modules :standard \\ ord_b))\n(library (name ord_b) (modules ord_b \\ ord_gone))\n' >"$repo/ord/dune"
   printf '(test (name td_a) (modules td_a))\n(test (name td_b) (modules td_b))\n' >"$repo/tdel/dune"
   printf '(test (name td_lit) (modules td_lit))\n(test (name td_open) (modules :standard \\ td_lit))\n' >"$repo/tdel_open/dune"
-  printf '(subdir cases (test (name td_sub) (modules td_sub td_sub_h)))\n' >"$repo/tsub/dune"
-  printf '; no local declarations\n' >"$repo/tsub/cases/dune"
+  printf '(subdir cases (test (name td_sub) (modules td_sub td_sub_h)))\n(subdir deep (subdir inner (test (name td_deep) (modules td_deep))))\n' >"$repo/tsub/dune"
   printf '(test (name td_off_run) (modules :standard \\ td_off_lib))\n(library (name td_off_lib) (optional) (libraries not_installed_anywhere))\n' >"$repo/tdel_off/dune"
   for f in imp/imp_a.ml imp/imp_b.ml timp/t_imp.ml inc/inc_a.ml inc/sub/inc_b.ml tinc/t_inc.ml \
     exp/exp_a.ml exp/exp_gone.ml exp/exp_off.ml texp/t_exp.ml off/off_a.ml off/off_b.ml \
     ord/ord_main.ml ord/ord_b.ml ord/ord_gone.ml lib/stray.ml \
     tdel/td_a.ml tdel/td_b.ml tdel/stray.ml tdel_open/td_lit.ml tdel_open/td_open.ml tdel_open/td_helper.ml \
-    tsub/cases/td_sub.ml tsub/cases/td_sub_h.ml \
+    tsub/cases/td_sub.ml tsub/cases/td_sub_h.ml tsub/deep/inner/td_deep.ml \
     tdel_off/td_off_run.ml tdel_off/td_off_helper.ml tdel_off/td_off_lib.ml; do
     printf 'let () = ()\n' >"$repo/$f"
   done
   for f in tdel/td_a.mli tdel/td_a.expected tdel/td_b.expected tdel_open/td_lit.expected tdel_open/td_open.expected \
-    tsub/cases/td_sub_h.mli tsub/cases/td_sub.expected tdel_off/td_off_run.expected; do
+    tsub/cases/td_sub_h.mli tsub/cases/td_sub.expected tsub/deep/inner/td_deep.expected tdel_off/td_off_run.expected; do
     : >"$repo/$f"
   done
   git_q add imp timp inc tinc exp texp off ord lib/stray.ml tdel tdel_open tsub tdel_off && git_q commit -qm 'deleted-module fixture' || exit 2
@@ -911,6 +910,25 @@ if harness_leg 'deleted module'; then
     fi
   fi
   git_q reset -q -- tdel/stray.ml || exit 2
+  # A (subdir ...)-only directory (no local dune file) must still be queried by
+  # dune show aliases/targets so edits and deletions there map instead of exiting UNMAPPED.
+  printf 'let () = ignore 1\n' >"$repo/tsub/cases/td_sub.ml"
+  affected HEAD
+  expect 'an edit in a (subdir)-only directory with no local dune maps its test' 0 @tsub/cases/runtest-td_sub
+  subdir_dirs_label='negative control: parsing (subdir) targets into dirs is what keeps a (subdir)-only directory from UNMAPPED'
+  if run_affected_mutant "$subdir_dirs_label" '    $walk->($dir, $items);' '    1;' HEAD; then
+    if [ "$rc" = 3 ] && grep -qF 'UNMAPPED: tsub/cases/td_sub.ml' "$err" &&
+       ! grep -qxF '@tsub/cases/runtest-td_sub' "$out"; then
+      report_mutant 0 "$subdir_dirs_label"
+    else
+      report_mutant 1 "$subdir_dirs_label" "exit $rc; out: $(tr '\n' ' ' <"$out"); err: $(tr '\n' '|' <"$err")"
+    fi
+  fi
+  git_q checkout -q -- tsub || exit 2
+  printf 'let () = ignore 2\n' >"$repo/tsub/deep/inner/td_deep.ml"
+  affected HEAD
+  expect 'an edit in a nested (subdir)-only directory maps its test' 0 @tsub/deep/inner/runtest-td_deep
+  git_q checkout -q -- tsub || exit 2
   # A test stanza declared in an ancestor dune file's (subdir ...): deleting a helper .mli
   # must still resolve through the ancestor's old dune file.
   rm -f "$repo/tsub/cases/td_sub_h.mli" || exit 2
@@ -3922,6 +3940,9 @@ if harness_leg 'GPU-gated reach'; then
 (test (name skipped_gpu) (modules skipped_gpu) (libraries gpu_core))
 (test (name cpu_leg) (modules cpu_leg) (libraries gpu_core))
 (test (name leg) (modules leg) (libraries gpu_core))
+(test (name seeded_leg) (modules seeded_leg) (libraries gpu_core))
+(test (name seeded_gated) (modules seeded_gated) (libraries gpu_core))
+(test (name seeded_ungated) (modules seeded_ungated) (libraries gpu_core))
 (test (name marked) (modules marked)
  (libraries gpu_core
   ; ocannl-backend: cc, cuda, hip -- nested field and spaced backend list
@@ -3957,6 +3978,32 @@ ML
   printf 'module Verdict = struct let leg ~when_:_ ~on:_ () = () end\nlet on_cuda = true\nlet () = Verdict.leg ~when_:on_cuda ~on:"runtime" (); ignore Gpu_core.used\n' >"$repo/tests/cuda_leg.ml"
   printf 'module Verdict = struct let leg ~when_:_ ~on:_ () = () end\nlet on_cpu = true\nlet () = Verdict.leg ~when_:on_cpu ~on:"runtime" (); ignore Gpu_core.used\n' >"$repo/tests/cpu_leg.ml"
   printf 'module Verdict = struct let skipped ~backend:_ _ = () end\nlet backend = "cc"\nlet () = if backend <> "cuda" then Verdict.skipped ~backend "GPU claim" else ignore Gpu_core.used\n' >"$repo/tests/skipped_gpu.ml"
+  cat >"$repo/tests/seeded_leg.ml" <<'ML'
+module Autotune = struct let seeded_default_backend _ = true end
+module Verdict = struct
+  let leg ~when_:_ ~on:_ () = ()
+  let in_leg ~leg:_ _ f = f ""
+end
+let backend = "runtime"
+let seeds_here = Autotune.seeded_default_backend ()
+let seeded_leg = Verdict.leg ~when_:seeds_here ~on:backend ()
+let () = Verdict.in_leg ~leg:seeded_leg "seeded claim" (fun _ -> ignore Gpu_core.used)
+ML
+  cat >"$repo/tests/seeded_gated.ml" <<'ML'
+type facts = { seeds_untuned_default : bool }
+module Verdict = struct let gated ~when_:_ ~on:_ _ _ = () end
+let backend = "runtime"
+let facts = { seeds_untuned_default = true }
+let () = Verdict.gated ~when_:facts.seeds_untuned_default ~on:backend "seeded claim" (ignore Gpu_core.used; true)
+ML
+  cat >"$repo/tests/seeded_ungated.ml" <<'ML'
+type facts = { seeds_untuned_default : bool }
+module Autotune = struct let seeded_default_backend f = f.seeds_untuned_default end
+let facts = { seeds_untuned_default = true }
+let leg = Autotune.seeded_default_backend facts
+let gated = facts.seeds_untuned_default
+let () = ignore (leg && gated); ignore Gpu_core.used
+ML
   printf 'let () = ignore Gpu_core.used\n' >"$repo/tests/marked.ml"
   cp "$repo/tests/marked.ml" "$repo/tests/bad_marker.ml"
   cp "$repo/tests/marked.ml" "$repo/tests/contra_marker.ml"
@@ -3974,16 +4021,40 @@ ML
   }
   affected --gpu-gated --referenced-only HEAD
   gpu_evidence
-  expect 'a changed function lists its GPU-gated callers, not CPU or unrelated callers' 0 \
-    @tests/runtest-cuda_leg @tests/runtest-gpu @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-shared @tests/runtest-skipped_gpu
+  expect 'a changed function lists its GPU-gated callers, not CPU, ungated predicate, or unrelated callers' 0 \
+    @tests/runtest-cuda_leg @tests/runtest-gpu @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu
   affected HEAD --gpu-gated
   expect 'default GPU reach retains the link-only GPU consumer' 0 \
-    @tests/runtest-cuda_leg @tests/runtest-gpu @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-unrelated
+    @tests/runtest-cuda_leg @tests/runtest-gpu @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu @tests/runtest-unrelated
   # Remove the call, keeping the gate: reach must come from the changed function.
   printf 'let on_gpu = false\nlet () = if on_gpu then ignore Gpu_core.other\n' >"$repo/tests/gpu.ml"
   affected --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml
   expect 'removing the changed function call removes that gated test from the first tier' 0 \
-    @tests/runtest-cuda_leg @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-shared @tests/runtest-skipped_gpu
+    @tests/runtest-cuda_leg @tests/runtest-leg @tests/runtest-marked @tests/runtest-rule @tests/runtest-seeded_gated @tests/runtest-seeded_leg @tests/runtest-shared @tests/runtest-skipped_gpu
+  gpu_pred_label='negative control: matching GPU-only capability predicates is what lists predicate-gated owners'
+  if run_affected_mutant "$gpu_pred_label" \
+      '|| $ids =~ $gpu_capability_pred_re)' \
+      '|| 0)' \
+      --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
+    if [ "$rc" = 0 ] && ! grep -qxF '@tests/runtest-seeded_leg' "$out" &&
+       ! grep -qxF '@tests/runtest-seeded_gated' "$out"; then
+      report_mutant 0 "$gpu_pred_label"
+    else
+      report_mutant 1 "$gpu_pred_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
+    fi
+  fi
+  gpu_gated_comb_label='negative control: matching Verdict.gated* combinators with ~when_ is what lists gated-only GPU owners'
+  if run_affected_mutant "$gpu_gated_comb_label" \
+      'my $gpu_when_combinator_re = qr/\b(?:leg|sub_leg|gated|gated_all|gated_alli|gated_exists)\b/;' \
+      'my $gpu_when_combinator_re = qr/\b(?:leg)\b/;' \
+      --gpu-gated --referenced-only HEAD -- lib/gpu_core.ml; then
+    if [ "$rc" = 0 ] && grep -qxF '@tests/runtest-seeded_leg' "$out" &&
+       ! grep -qxF '@tests/runtest-seeded_gated' "$out"; then
+      report_mutant 0 "$gpu_gated_comb_label"
+    else
+      report_mutant 1 "$gpu_gated_comb_label" "exit $rc; out: $(tr '\n' ' ' <"$out")"
+    fi
+  fi
   gpu_label='negative control: disabling gate discovery loses the expected GPU aliases'
   # Keep the later reporting branch intact so the cut isolates discovery.
   gpu_discovery='
@@ -5771,6 +5842,76 @@ DUNE
     report 1 'CROSS-CUTTING + INCOMPLETE with no reached train- aliases directs resolving UNMAPPED before requesting a run' \
       "exit $rc verdict=$verdict; stderr: $(tail -n 15 "$err" | tr '\n' '|')"
   fi
+fi
+
+if harness_leg 'own_tokens flag audit'; then
+  # gh-ocannl-2966: own_tokens reuses stanza_open_flags so test/executable owners
+  # share the fail-closed compiler-flag audit (expanding checked-in (:include ...)
+  # flag files on stanza and enclosing env stanzas, and refusing enclosing dune
+  # includes).
+  saved_repo=$repo
+  repo=$TMP/own-tokens-flags-repo
+  mkdir -p "$repo/tools" "$repo/flaglib" "$repo/tenv_open" "$repo/tenv_safe" \
+    "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" || exit 2
+  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  printf '(lang dune 3.20)\n' >"$repo/dune-project"
+  printf '(library (name flaglib) (modules flaglib))\n' >"$repo/flaglib/dune"
+  printf 'let used = 1\nlet other = 2\n' >"$repo/flaglib/flaglib.ml"
+  cat >"$repo/tenv_open/dune" <<'DUNE'
+(env (_ (flags (:standard (:include flags.sexp)))))
+(test (name t_env_open) (modules t_env_open) (libraries flaglib))
+DUNE
+  printf '(-open Flaglib)\n' >"$repo/tenv_open/flags.sexp"
+  printf 'let () = ignore used\n' >"$repo/tenv_open/t_env_open.ml"
+  : >"$repo/tenv_open/t_env_open.expected"
+  cat >"$repo/tenv_safe/dune" <<'DUNE'
+(env (_ (flags (:standard (:include flags.sexp)))))
+(test (name t_env_safe) (modules t_env_safe) (libraries flaglib))
+DUNE
+  printf '(-w -a)\n' >"$repo/tenv_safe/flags.sexp"
+  printf 'let () = ()\n' >"$repo/tenv_safe/t_env_safe.ml"
+  : >"$repo/tenv_safe/t_env_safe.expected"
+  cat >"$repo/tstanza_open/dune" <<'DUNE'
+(test (name t_stanza_open) (modules t_stanza_open) (libraries flaglib) (flags (:standard (:include flags.sexp))))
+DUNE
+  printf '(-open Flaglib)\n' >"$repo/tstanza_open/flags.sexp"
+  printf 'let () = ignore used\n' >"$repo/tstanza_open/t_stanza_open.ml"
+  : >"$repo/tstanza_open/t_stanza_open.expected"
+  cat >"$repo/tstanza_safe/dune" <<'DUNE'
+(test (name t_stanza_safe) (modules t_stanza_safe) (libraries flaglib) (flags (:standard (:include flags.sexp))))
+DUNE
+  printf '(-w -a)\n' >"$repo/tstanza_safe/flags.sexp"
+  printf 'let () = ()\n' >"$repo/tstanza_safe/t_stanza_safe.ml"
+  : >"$repo/tstanza_safe/t_stanza_safe.expected"
+  cat >"$repo/tinc_open/dune" <<'DUNE'
+(include extra.inc)
+(test (name t_inc_open) (modules t_inc_open) (libraries flaglib))
+DUNE
+  printf '(env (_ (flags (:standard -open Flaglib))))\n' >"$repo/tinc_open/extra.inc"
+  printf 'let () = ignore used\n' >"$repo/tinc_open/t_inc_open.ml"
+  : >"$repo/tinc_open/t_inc_open.expected"
+  git_q init -q && mutant_ignored "$repo" && git_q add -A && git_q commit -qm fixture || exit 2
+
+  printf 'let used = 2\nlet other = 2\n' >"$repo/flaglib/flaglib.ml"
+  affected --referenced-only HEAD --why @tenv_open/runtest-t_env_open --why @tinc_open/runtest-t_inc_open --why @tenv_safe/runtest-t_env_safe
+  expect 'env/stanza (:include) with -open and enclosing (include) read as unknown while safe (:include) stays known' 0 \
+    @tenv_open/runtest-t_env_open @tinc_open/runtest-t_inc_open @tstanza_open/runtest-t_stanza_open
+  if grep -qF 'unlisted compiler flag -open in env above tests t_env_open (tenv_open)' "$err" &&
+     grep -qF 'enclosing dune include above tests t_inc_open (tinc_open)' "$err" &&
+     grep -qF 'affected: why @tenv_safe/runtest-t_env_safe: LINK-ONLY:' "$err"; then
+    report 0 '--why names stanza_open_flags reasons for unknown owners and keeps safe (:include) link-only'
+  else
+    report 1 '--why names stanza_open_flags reasons for unknown owners and keeps safe (:include) link-only' \
+      "$(grep '^affected: why ' "$err" | tr '\n' '|')"
+  fi
+  own_flags_label='negative control: auditing own_tokens through stanza_open_flags keeps env/stanza (:include -open) and enclosing (include) first-tier'
+  if run_affected_mutant "$own_flags_label" \
+      '    if (defined(my $flag_why = stanza_open_flags($i))) {' \
+      '    if (defined(my $flag_why = undef)) {' \
+      --referenced-only HEAD; then
+    expect_mutant "$own_flags_label" 0
+  fi
+  repo=$saved_repo
 fi
 
 if [ -n "$pending_mutant" ]; then
