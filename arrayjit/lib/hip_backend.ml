@@ -1780,16 +1780,9 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
      checks. *)
   let kernel_cache_capacity_bytes =
     lazy
-      (match Utils.registered_int ~arg_name:"hip_kernel_cache_mib" with
-      | m when m >= 0 -> m * 1024 * 1024
-      | m ->
-          raise
-            (Utils.Invalid_config_value
-               {
-                 key = "hip_kernel_cache_mib";
-                 value = Int.to_string m;
-                 expected = "a non-negative integer (MiB)";
-               }))
+      (Kernel_code_cache.check_capacity_mib ~key:"hip_kernel_cache_mib"
+         (Utils.registered_int ~arg_name:"hip_kernel_cache_mib")
+      * 1024 * 1024)
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
     Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)

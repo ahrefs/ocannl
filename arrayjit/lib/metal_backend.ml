@@ -2267,16 +2267,9 @@ module Impl = struct
   let kernel_cache_capacity_bytes =
     let suspended =
       lazy
-        (match Utils.registered_int ~arg_name:"metal_kernel_cache_mib" with
-        | m when m >= 0 -> m * 1024 * 1024
-        | m ->
-            raise
-              (Utils.Invalid_config_value
-                 {
-                   key = "metal_kernel_cache_mib";
-                   value = Int.to_string m;
-                   expected = "a non-negative integer (MiB)";
-                 }))
+        (Kernel_code_cache.check_capacity_mib ~key:"metal_kernel_cache_mib"
+           (Utils.registered_int ~arg_name:"metal_kernel_cache_mib")
+        * 1024 * 1024)
     in
     once (fun () -> Lazy.force suspended)
 

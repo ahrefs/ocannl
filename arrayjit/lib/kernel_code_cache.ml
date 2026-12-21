@@ -59,6 +59,13 @@ let register c =
       in
       registry := r :: List.filter !registry ~f:(fun r -> r.alive ()))
 
+let check_capacity_mib ~key mib =
+  if mib >= 0 then mib
+  else
+    raise
+      (Utils.Invalid_config_value
+         { key; value = Int.to_string mib; expected = "a non-negative integer (MiB)" })
+
 let create ~capacity_bytes =
   let c =
     {
