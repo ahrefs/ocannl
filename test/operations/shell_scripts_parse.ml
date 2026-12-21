@@ -1313,6 +1313,11 @@ module Shell_lexer = struct
         | Some false -> strip_redirections (List.drop rest 1)
         | None -> word :: strip_redirections rest)
 
+  let is_shell_identifier name =
+    (not (String.is_empty name))
+    && (Char.is_alpha name.[0] || Char.equal name.[0] '_')
+    && String.for_all name ~f:(fun c -> Char.is_alphanum c || Char.equal c '_')
+
   let shell_words ?(split_redirections = false) ?(preserve_arrays = false) command =
     let current = Buffer.create (String.length command) in
     let finish words =
@@ -1322,73 +1327,79 @@ module Shell_lexer = struct
         Buffer.clear current;
         word :: words
     in
-    let rec loop index quote escaped array_depth words =
+    let rec loop index quote escaped array_depth subscript_depth words =
       if index >= String.length command then List.rev (finish words)
       else
         let character = command.[index] in
         match quote with
         | `Single ->
             Buffer.add_char current character;
-            if Char.equal character '\'' then loop (index + 1) `None false array_depth words
-            else loop (index + 1) `Single false array_depth words
+            if Char.equal character '\'' then
+              loop (index + 1) `None false array_depth subscript_depth words
+            else loop (index + 1) `Single false array_depth subscript_depth words
         | `Ansi_c ->
             Buffer.add_char current character;
-            if escaped then loop (index + 1) `Ansi_c false array_depth words
-            else if Char.equal character '\\' then loop (index + 1) `Ansi_c true array_depth words
-            else if Char.equal character '\'' then loop (index + 1) `None false array_depth words
-            else loop (index + 1) `Ansi_c false array_depth words
+            if escaped then loop (index + 1) `Ansi_c false array_depth subscript_depth words
+            else if Char.equal character '\\' then
+              loop (index + 1) `Ansi_c true array_depth subscript_depth words
+            else if Char.equal character '\'' then
+              loop (index + 1) `None false array_depth subscript_depth words
+            else loop (index + 1) `Ansi_c false array_depth subscript_depth words
         | `Double ->
             Buffer.add_char current character;
-            if escaped then loop (index + 1) `Double false array_depth words
-            else if Char.equal character '\\' then loop (index + 1) `Double true array_depth words
+            if escaped then loop (index + 1) `Double false array_depth subscript_depth words
+            else if Char.equal character '\\' then
+              loop (index + 1) `Double true array_depth subscript_depth words
             else if starts_at command ~pos:index "$(" then (
               let finish = skip_command_substitution command (index + 2) in
               Buffer.add_substring current command ~pos:(index + 1) ~len:(finish - index - 1);
-              loop finish `Double false array_depth words)
+              loop finish `Double false array_depth subscript_depth words)
             else if starts_at command ~pos:index "${" then (
               let finish = skip_parameter_expansion ~in_double_quotes:true command (index + 2) in
               Buffer.add_substring current command ~pos:(index + 1) ~len:(finish - index - 1);
-              loop finish `Double false array_depth words)
+              loop finish `Double false array_depth subscript_depth words)
             else if Char.equal character '`' then
-              loop (index + 1) `Backtick_double false array_depth words
-            else if Char.equal character '"' then loop (index + 1) `None false array_depth words
-            else loop (index + 1) `Double false array_depth words
+              loop (index + 1) `Backtick_double false array_depth subscript_depth words
+            else if Char.equal character '"' then
+              loop (index + 1) `None false array_depth subscript_depth words
+            else loop (index + 1) `Double false array_depth subscript_depth words
         | (`Backtick_none | `Backtick_double) as backtick ->
             Buffer.add_char current character;
-            if escaped then loop (index + 1) backtick false array_depth words
-            else if Char.equal character '\\' then loop (index + 1) backtick true array_depth words
+            if escaped then loop (index + 1) backtick false array_depth subscript_depth words
+            else if Char.equal character '\\' then
+              loop (index + 1) backtick true array_depth subscript_depth words
             else if Char.equal character '`' then
               loop (index + 1)
                 (match backtick with `Backtick_double -> `Double | `Backtick_none -> `None)
-                false array_depth words
-            else loop (index + 1) backtick false array_depth words
+                false array_depth subscript_depth words
+            else loop (index + 1) backtick false array_depth subscript_depth words
         | `None ->
             if escaped then (
               Buffer.add_char current character;
-              loop (index + 1) `None false array_depth words)
+              loop (index + 1) `None false array_depth subscript_depth words)
             else if Char.equal character '\\' then (
               Buffer.add_char current character;
-              loop (index + 1) `None true array_depth words)
+              loop (index + 1) `None true array_depth subscript_depth words)
             else if starts_at command ~pos:index "$(" then (
               let finish = skip_command_substitution command (index + 2) in
               Buffer.add_substring current command ~pos:index ~len:(finish - index);
-              loop finish `None false array_depth words)
+              loop finish `None false array_depth subscript_depth words)
             else if starts_at command ~pos:index "${" then (
               let finish = skip_parameter_expansion command (index + 2) in
               Buffer.add_substring current command ~pos:index ~len:(finish - index);
-              loop finish `None false array_depth words)
+              loop finish `None false array_depth subscript_depth words)
             else if starts_at command ~pos:index "$'" then (
               Buffer.add_string current "$'";
-              loop (index + 2) `Ansi_c false array_depth words)
+              loop (index + 2) `Ansi_c false array_depth subscript_depth words)
             else if Char.equal character '\'' then (
               Buffer.add_char current character;
-              loop (index + 1) `Single false array_depth words)
+              loop (index + 1) `Single false array_depth subscript_depth words)
             else if Char.equal character '"' then (
               Buffer.add_char current character;
-              loop (index + 1) `Double false array_depth words)
+              loop (index + 1) `Double false array_depth subscript_depth words)
             else if Char.equal character '`' then (
               Buffer.add_char current character;
-              loop (index + 1) `Backtick_none false array_depth words)
+              loop (index + 1) `Backtick_none false array_depth subscript_depth words)
             else if array_depth > 0 then (
               Buffer.add_char current character;
               let next_depth =
@@ -1396,15 +1407,24 @@ module Shell_lexer = struct
                 else if Char.equal character ')' then array_depth - 1
                 else array_depth
               in
-              loop (index + 1) `None false next_depth words)
-            else if Char.is_whitespace character then loop (index + 1) `None false 0 (finish words)
+              loop (index + 1) `None false next_depth subscript_depth words)
+            else if subscript_depth > 0 then (
+              Buffer.add_char current character;
+              let next_sub =
+                if Char.equal character '[' then subscript_depth + 1
+                else if Char.equal character ']' then subscript_depth - 1
+                else subscript_depth
+              in
+              loop (index + 1) `None false array_depth next_sub words)
+            else if Char.is_whitespace character then
+              loop (index + 1) `None false 0 0 (finish words)
             else if
               split_redirections
               && (starts_at command ~pos:index "<(" || starts_at command ~pos:index ">(")
             then (
               let finish = skip_command_substitution command (index + 2) in
               Buffer.add_substring current command ~pos:index ~len:(finish - index);
-              loop finish `None false 0 words)
+              loop finish `None false 0 0 words)
             else if
               split_redirections
               && (Char.equal character '<' || Char.equal character '>'
@@ -1418,7 +1438,7 @@ module Shell_lexer = struct
               let words = if descriptor then words else finish words in
               let stop = Option.value_exn (redirection_operator_end command index) in
               Buffer.add_substring current command ~pos:index ~len:(stop - index);
-              loop stop `None false 0 (finish words))
+              loop stop `None false 0 0 (finish words))
             else if
               preserve_arrays && Char.equal character '('
               &&
@@ -1426,12 +1446,18 @@ module Shell_lexer = struct
               String.is_suffix previous ~suffix:"=" && syntactic_assignment previous
             then (
               Buffer.add_char current character;
-              loop (index + 1) `None false 1 words)
+              loop (index + 1) `None false 1 0 words)
+            else if
+              preserve_arrays && Char.equal character '['
+              && is_shell_identifier (Buffer.contents current)
+            then (
+              Buffer.add_char current character;
+              loop (index + 1) `None false 0 1 words)
             else (
               Buffer.add_char current character;
-              loop (index + 1) `None false 0 words)
+              loop (index + 1) `None false 0 0 words)
     in
-    loop 0 `None false 0 []
+    loop 0 `None false 0 0 []
 
   (** The errexit effect of one simple command (see {!options_errexit}), read through what can stand
       in front of the builtin: redirections, assignments, [!], [time] ([-p], [--]), and the
@@ -1794,9 +1820,32 @@ module Shell_lexer = struct
     then Some (Substitution (String.sub text ~pos:(index + 2) ~len:(finish - index - 3)))
     else None
 
-  let backtick text index finish =
+  let decode_backtick_escapes ~in_double_quotes raw =
+    let len = String.length raw in
+    let buf = Buffer.create len in
+    let rec loop i =
+      if i >= len then Buffer.contents buf
+      else if Char.equal raw.[i] '\\' && i + 1 < len then
+        let next = raw.[i + 1] in
+        if
+          Char.equal next '$' || Char.equal next '`' || Char.equal next '\\'
+          || (in_double_quotes && Char.equal next '"')
+        then (
+          Buffer.add_char buf next;
+          loop (i + 2))
+        else (
+          Buffer.add_char buf '\\';
+          loop (i + 1))
+      else (
+        Buffer.add_char buf raw.[i];
+        loop (i + 1))
+    in
+    loop 0
+
+  let backtick ?(in_double_quotes = false) text index finish =
     let stop = if Char.equal text.[finish - 1] '`' then finish - 1 else finish in
-    Backtick (String.sub text ~pos:(index + 1) ~len:(Int.max 0 (stop - index - 1)))
+    let raw = String.sub text ~pos:(index + 1) ~len:(Int.max 0 (stop - index - 1)) in
+    Backtick (decode_backtick_escapes ~in_double_quotes raw)
 
   (* Collect executable substitutions ([$(...)], backticks) across [text.[index..stop-1]], recursing
      through arithmetic expansions [$((...))] and parameter expansions [${...}]. *)
@@ -1827,7 +1876,7 @@ module Shell_lexer = struct
             let finish = emit_parameter ~in_double_quotes:true ~line_of ~emit text index in
             scan_substitutions ~line_of ~emit text finish stop `Double false
           else if Char.equal c '`' then
-            let finish = emit_backtick ~line_of ~emit text index in
+            let finish = emit_backtick ~in_double_quotes:true ~line_of ~emit text index in
             scan_substitutions ~line_of ~emit text finish stop `Double false
           else
             scan_substitutions ~line_of ~emit text (index + 1) stop
@@ -1863,9 +1912,9 @@ module Shell_lexer = struct
     else Option.iter (command_substitution text index finish) ~f:(emit (line_of index));
     finish
 
-  and emit_backtick ~line_of ~emit text index =
+  and emit_backtick ?(in_double_quotes = false) ~line_of ~emit text index =
     let finish = skip_backtick text (index + 1) in
-    emit (line_of index) (backtick text index finish);
+    emit (line_of index) (backtick ~in_double_quotes text index finish);
     finish
 
   and emit_parameter ?(in_double_quotes = false) ~line_of ~emit text index =
@@ -1876,7 +1925,8 @@ module Shell_lexer = struct
             (Int.max (start + 3) (finish - 2))
             `None false
         else Option.iter (command_substitution text start finish) ~f:(emit (line_of start)))
-      ~backtick:(fun start finish -> emit (line_of start) (backtick text start finish))
+      ~backtick:(fun start finish ->
+        emit (line_of start) (backtick ~in_double_quotes text start finish))
       text (index + 2)
 
   (* In unquoted heredoc data only escapes and expansions have shell syntax. Quote marks are
@@ -2256,7 +2306,9 @@ module Shell_context = struct
        so the character after it starts no word: [foo\ #bar] and [$(x)#y] hold no comment. *)
     let glued_at = ref (-1) in
     let finish_substitution index = L.emit_substitution ~line_of ~emit:note_expansion text index in
-    let finish_backtick index = L.emit_backtick ~line_of ~emit:note_expansion text index in
+    let finish_backtick ?(in_double_quotes = false) index =
+      L.emit_backtick ~in_double_quotes ~line_of ~emit:note_expansion text index
+    in
     let finish_parameter ?(in_double_quotes = false) index =
       L.emit_parameter ~in_double_quotes ~line_of ~emit:note_expansion text index
     in
@@ -2279,7 +2331,7 @@ module Shell_context = struct
             else if starts_at index "$(" then continue (finish_substitution index)
             else if starts_at index "${" then
               continue (finish_parameter ~in_double_quotes:true index)
-            else if Char.equal c '`' then continue (finish_backtick index)
+            else if Char.equal c '`' then continue (finish_backtick ~in_double_quotes:true index)
             else continue ?quote:(Option.some_if (Char.equal c '"') `None) (index + 1)
         | `None -> (
             let frame = top () in
@@ -2310,7 +2362,6 @@ module Shell_context = struct
               let is_process_substitution () =
                 (not arithmetic) && Char.equal c '(' && index > 0
                 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal
-                && (match frame.phase with Pattern _ -> false | Commands | Header _ -> true)
                 && (index < 2 || not (Char.equal text.[index - 2] text.[index - 1]))
               in
               if starts_at index "$'" then continue ~quote:`Ansi_c (index + 2)
@@ -6216,6 +6267,21 @@ module Locale_guard = struct
           "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
           "tools/bad-param-procsub-before-guard.sh: subshell precedes startup locale guard \
            (gh-ocannl-2484)" );
+        ( "locale assignment inside case pattern process substitution",
+          "tools/bad-case-pattern-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\ncase x in <(LC_ALL=C printf x)) :;; esac\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-case-pattern-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment in escaped substitution inside backticks",
+          "tools/bad-backtick-escaped-subst.sh",
+          "#!/usr/bin/env bash\nset -u\nvalue=`echo \\$(LC_ALL=C printf x)`\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-backtick-escaped-subst.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment after spaced array subscript prefix assignment",
+          "tools/bad-spaced-subscript-prefix.sh",
+          "#!/usr/bin/env bash\nset -u\nresult=$(arr[1 + 2]=x LC_ALL=C)\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-spaced-subscript-prefix.sh: missing startup locale guard (gh-ocannl-2484)" );
         ( "locale assignment inside double-bracket process substitution",
           "tools/bad-dbracket-procsub.sh",
           "#!/usr/bin/env bash\nset -u\n[[ -r <(LC_ALL=C printf x) ]]\n",
