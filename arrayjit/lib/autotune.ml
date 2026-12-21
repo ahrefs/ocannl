@@ -6564,12 +6564,12 @@ let model_seeding ~facts ~limits =
    gh-ocannl-2506). Its label, the action reproducing it, its segments, and the seeded plan's choice
    -- the anchors' source (gh-ocannl-1477). {!Make.model_explain} reads the incumbent through this
    too, so the explained incumbent is the selected one. *)
-let model_incumbent ~capabilities ~facts ~limits ~static_indices ~untuned opt =
+let model_incumbent_with ~validate ~capabilities ~facts ~limits ~static_indices ~untuned opt =
   match untuned with
   | Some seeding ->
       let choice = ref no_seeded_choice in
       Result.map
-        (seeded_apply_result
+        (seeded_apply_with ~validate
            ~on_choice:(fun c -> choice := c)
            ~capabilities ~facts ~limits ~accum_prec:capabilities.Ir.Backend_intf.accum_prec
            ~static_indices ~seeding (LL.hermetic_copy opt))
@@ -6581,6 +6581,11 @@ let model_incumbent ~capabilities ~facts ~limits ~static_indices ~untuned opt =
         (Sched.maybe_default_schedules_classified ~facts ~limits ~static_indices
            (LL.hermetic_copy opt))
         ~f:(fun segs -> ("default", `Default, segs, no_seeded_choice))
+
+let model_incumbent ~capabilities ~facts ~limits ~static_indices ~untuned opt =
+  model_incumbent_with
+    ~validate:(validate_segments_result ~limits)
+    ~capabilities ~facts ~limits ~static_indices ~untuned opt
 
 (* The program [model_default]'s candidates compete on: [untuned]'s split prelude applied (gated by
    [splits_untuned_reductions], gh-ocannl-1325, gh-ocannl-2506), or [opt] itself where there is no
@@ -8954,7 +8959,9 @@ let model_explain_of ~coalesced ~target ~static_indices ~selection_input =
     let untuned = model_untuned_plan ~facts ~limits in
     let incumbent_label, _, incumbent, record =
       Sched.or_raise_transform
-        (model_incumbent ~capabilities:caps ~facts ~limits ~static_indices ~untuned opt)
+        (model_incumbent_with
+           ~validate:(fun posts -> Ok (validate_segments_for_model ~limits posts))
+           ~capabilities:caps ~facts ~limits ~static_indices ~untuned opt)
     in
     let base = model_split_prelude ~facts ~static_indices ~untuned opt in
     (* The sketch leaves [model_default]'s family search visits on [prog] (a whole routine or one

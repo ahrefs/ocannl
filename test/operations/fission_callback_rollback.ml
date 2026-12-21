@@ -400,4 +400,45 @@ let () =
              _;
            }) ->
         true
-    | _ -> false)
+    | _ -> false);
+
+  (* --- 8. Interrupt sweep during Error-path rollback (gh-ocannl-1463 local review P2) --- *)
+  let in_any names frames =
+    List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
+  in
+  let cur = ref (copy ()) in
+  let before_sweep = ref (snapshot !cur) in
+  let rollback_sweep =
+    Interrupt_sweep.run
+      ~within:
+        (in_any
+           [
+             "Ir__Schedule.drain_promotions";
+             "Ir__Schedule.with_fission_state";
+             "Ir__Tnode.Placements.unsafe_restore";
+           ])
+      ~after:(fun ~fired_at:_ ->
+        Ll_test.known_local !cur mid && Ll_test.known_local !cur mid2
+        && same_placements !before_sweep !cur)
+      (fun () ->
+        let opt = copy () in
+        cur := opt;
+        before_sweep := snapshot opt;
+        ignore
+          (Sched.fission_replay ~promote_locals:true ~plan:three_normal
+             ~schedule:(fun i _ ->
+               if i = 1 then
+                 Error
+                   (Outcome.Illegal_schedule
+                      { check = "test.cb_interrupt"; detail = "refused before interrupt sweep" })
+               else Ok (Some []))
+             ~preset:(fun _ -> Ok [])
+             ~zero_sched:(fun _ -> [])
+             ~static_indices:[] opt
+            : (Sched.segmentation * Sched.fission_segment list, Sched.refusal) Result.t))
+  in
+  Interrupt_sweep.report "interrupt during Error-path rollback" rollback_sweep;
+  p "interrupt during Error-path rollback escapes cleanly and restores exact placement table"
+    (Interrupt_sweep.escapes rollback_sweep
+    && rollback_sweep.Interrupt_sweep.unclean = 0
+    && Result.is_ok rollback_sweep.Interrupt_sweep.uninterrupted)

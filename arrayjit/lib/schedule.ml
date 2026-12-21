@@ -11375,6 +11375,17 @@ let packetize_scatter (opt : Low_level.optimized) : Low_level.optimized =
 let undo_promotions plc which =
   List.iter which ~f:(fun (tn, prior) -> Tn.Placements.unsafe_restore plc tn prior)
 
+(* Preallocated, idempotent rollback helper for {!with_fission_state}: removes each restored entry
+   only after [unsafe_restore] returns so an asynchronous interrupt mid-restore re-runs safely
+   through {!Utils.finish_cleanup} without allocating a closure. *)
+let rec drain_promotions plc promoted =
+  match !promoted with
+  | [] -> ()
+  | (tn, prior) :: rest ->
+      Tn.Placements.unsafe_restore plc tn prior;
+      promoted := rest;
+      drain_promotions plc promoted
+
 (* Shared fission setup and failure cleanup: optional scatter packetization, statement-crossing
    local promotion inside the protected region, and restoration of every promotion registered so far
    on any [Error] refusal or raise (including asynchronous interrupts). *)
@@ -11384,19 +11395,22 @@ let with_fission_state ~scatter_packets ~promote_locals (opt : Low_level.optimiz
   let stmts = Low_level.flat_lines [ opt.Low_level.llc ] in
   (* Every promotion is registered before mutation inside the protected region so a refused
      segmentation, a failing schedule, an [Error] callback/transform refusal, or an async interrupt
-     restores the caller's placements. *)
+     restores the caller's placements. [rollback] is preallocated and idempotent and runs through
+     {!Utils.finish_cleanup} without allocating before the first restore so a [Sys.Break] during
+     cleanup cannot leave partial promotions behind. *)
   let promoted = ref [] in
+  let rollback () = drain_promotions plc promoted in
   match
     if promote_locals then promote_statement_crossing_locals ~promoted plc stmts;
     f ~opt ~plc ~stmts ~promoted
   with
   | Ok _ as ok -> ok
   | Error _ as err ->
-      undo_promotions plc !promoted;
+      Utils.finish_cleanup rollback;
       err
   | exception exn ->
+      Utils.finish_cleanup rollback;
       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-      undo_promotions plc !promoted;
       Stdlib.Printexc.raise_with_backtrace exn backtrace
 
 let schedule_by_kind ~preset ~zero_sched (seg : ('u, 's) segment option) pre =
@@ -11415,8 +11429,7 @@ let schedule_by_kind ~preset ~zero_sched (seg : ('u, 's) segment option) pre =
 let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr
     (opt : Low_level.optimized) seg_units =
   let open Result_syntax in
-  undo_promotions plc !promoted;
-  promoted := [];
+  drain_promotions plc promoted;
   let opt =
     if List.for_all seg_units ~f:(fun u -> phys_equal u units_arr.(u.f_index)) then opt
     else

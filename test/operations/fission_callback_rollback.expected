@@ -19,3 +19,4 @@ sketch_replay + tuner_fission_replay: ~sketch Error observes promotion and skips
 sketch_replay + tuner_fission_replay: ~sketch Error returns exact refusal and restores table: true
 untyped exception: propagates untyped, observes promotion, and restores exact placement table: true
 F3 (strict): untyped callback exception stays Fatal while callback Error is Classified: true
+interrupt during Error-path rollback escapes cleanly and restores exact placement table: true

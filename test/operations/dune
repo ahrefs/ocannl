@@ -8930,7 +8930,13 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules fission_callback_rollback)
- (libraries base ll_test arrayjit.autotune arrayjit.verdict arrayjit.ir))
+ (libraries
+  base
+  ll_test
+  interrupt_sweep
+  arrayjit.autotune
+  arrayjit.verdict
+  arrayjit.ir))
 
 (test
  (name fission_equivalence)
