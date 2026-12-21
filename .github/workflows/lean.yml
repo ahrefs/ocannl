@@ -5,6 +5,8 @@ name: Lean proofs
 # proving that no commit since that run touches these paths. Today that proof also gives up when
 # any commit in the range touches `.github/workflows/` (lukstafi/ludics#1951). While it
 # does, a commit that touches this file or `lean/` gives the gate a fresh verdict at that commit.
+# Each later merge that edits another workflow file (staging#2946 and #2958 edited `ci.yml`)
+# brings the stall back until ludics#1951 lands.
 on:
   pull_request:
     paths:
