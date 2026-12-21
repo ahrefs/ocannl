@@ -3790,7 +3790,10 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
   let concat_groups : Idx.symbol list list =
     List.filter_map product_indices ~f:(function Idx.Concat syms -> Some syms | _ -> None)
   in
-  (* Pass 3: include any concat-group symbols still absent from [with_solver_iterators]. *)
+  (* Pass 3: include any concat-group symbols still absent from [with_solver_iterators]. Because
+     [with_solver_iterators] already contains every symbol of [all_product_dim_entries] — the sole
+     source of [symbol_to_proj] — [missing_entries] is currently empty; kept verbatim as a distinct
+     step. *)
   let iterators =
     let seen =
       Set.of_list (module Idx.Symbol) (List.map with_solver_iterators ~f:(fun (_, _, s) -> s))
@@ -3812,8 +3815,9 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
     each component's first-occurrence order in [iterators].
 
     Symbols within the same [Concat] group are unioned into one product component so lowering
-    iterates them sequentially (via [unflat_lines]), not nested: for [(a, b) ++^ "a; b => a^b"],
-    [i2] and [i3] share a component so [RHS[0]] iterates first and [RHS[1]] second. *)
+    iterates them as sequential sibling loops (via [unflat_lines]) rather than nested loops.
+    First-occurrence order governs the component array only; within a component, entries are
+    prepended as [iterators] is scanned. *)
 let%debug4_sexp concat_components ~(concat_groups : Idx.symbol list list)
     ~(iterators : (Row.proj_id * int * Idx.symbol) list) : Idx.component array =
   let symbol_classes : (Idx.symbol, Idx.symbol) Hashtbl.t = Hashtbl.create (module Idx.Symbol) in
