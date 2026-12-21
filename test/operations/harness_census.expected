@@ -537,6 +537,7 @@ tools/test-test-run-devices.sh	tools/sweep.sh
 tools/test-test-run-devices.sh	tools/test-run.sh
 tools/test-test-run-devices.sh	tools/test-test-run-common.sh
 tools/test-test-run-devices.sh	tools/test-test-run-devices.sh
+tools/test-test-run-digest.sh	docs/agent-notes/build-and-test.md
 tools/test-test-run-digest.sh	scripts/harness-support.sh
 tools/test-test-run-digest.sh	scripts/process-group.sh
 tools/test-test-run-digest.sh	scripts/setup-ocaml-env.sh

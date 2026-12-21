@@ -16,7 +16,7 @@
 # were when it was one file, so a member's are not consecutive.
 # affected-reads: tools/replay-rules.py tools/action-durations.py tools/dune_trace_csexp.py tools/dune_sexp.py
 #
-# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 36e, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
+# Groups: #repeat (9-25, 38, 83, 85-85e, 84), #digest (35, 36, 36b, 36c, 36d, 36e, 36f, 87, 68, 69, 71, 72, 73, 80-80c, 92), #fresh (81), #hermetic (70).
 #
 # Legs:
 #   9. `repeat` forces and preserves three identical dune runs while holding the
@@ -70,6 +70,13 @@
 #      tripping the short-display boundary detector, keeps a passing action's
 #      `AssertionError` in batch context, and ignores indented traceback lines
 #      and prefix-colliding identifiers (`AssertionErrorHelper:`).
+#  36f. `failure_diagnostics()` keeps golden-diff paths (`.expected` sites and
+#      confirmed `--- `/`------ ` diff headers, including non-`.expected` goldens)
+#      and script-rule failure lines (`<name>: line <N> failed`, `<name>: FAIL`,
+#      and `FAIL  <label>`) while excluding benign `<name>:` lines, non-diff
+#      `--- ` banners and indented quotes; every kill matches the documented
+#      `RUN_AGAINST_BASE_RED` pattern in `docs/agent-notes/build-and-test.md`,
+#      while a compile error (`BUILD FAILED` / `Error:`) does not (gh-ocannl-2964).
 #  38. `repeat` stops after a refused first iteration and exits 2 under the
 #      same verdict, while a merely red iteration is still repeated in full.
 #  83. `repeat` has both bounds (gh-ocannl-1252): a test past the per-test cap
@@ -1087,6 +1094,249 @@ DUNE
   [ "$failed" = 1 ] || report 0 "$label"
 }
 harness_leg_run '36e: AssertionError lines are captured in the failure fingerprint #digest' leg_36_assertion_error
+
+# Leg 36f (gh-ocannl-2964): golden-diff-only kills and script-rule kills stay in
+# the failure fingerprint and match the documented RUN_AGAINST_BASE_RED pattern,
+# while compile errors (BUILD FAILED / Error:) do not match.
+leg_36_golden_and_script_kills() {
+  local label="golden-diff and script-rule kills stay in the fingerprint and match RUN_AGAINST_BASE_RED; compile errors do not"
+  local doc=$HERE/../docs/agent-notes/build-and-test.md
+  local doc_red
+  [ -r "$doc" ] || { harness_abandon "missing $doc"; return; }
+  doc_red=$(LC_ALL=C awk '
+    BEGIN { open = "`--red " sprintf("%c", 39); close_tok = sprintf("%c", 39) "`" }
+    index($0, open) {
+      i = index($0, open)
+      rest = substr($0, i + length(open))
+      j = index(rest, close_tok)
+      if (j > 1) {
+        count++
+        pat = substr(rest, 1, j - 1)
+      }
+    }
+    END { if (count == 1 && pat != "") print pat }
+  ' "$doc")
+  if [ -z "$doc_red" ]; then
+    harness_abandon "could not extract unique documented --red pattern from $doc"
+    return
+  fi
+  local kbin=$TMP/kill-bin kruns=$TMP/kill-runs mode kout krc actual expected red_hits failed=0
+  mkdir -p "$kbin" "$kruns"
+  cat >"$kbin/dune" <<'DUNE'
+#!/usr/bin/env bash
+case $1 in
+  --version) echo 3.24.0; exit 0 ;;
+  promotion) exit 0 ;;
+  show) exit 2 ;;
+esac
+case ${KILL_TEST_MODE:-} in
+  golden_expected)
+    printf 'File "fixture/golden/scheme_fixture.expected", line 1, characters 0-0:\n' >&2
+    printf '/usr/bin/git --no-pager diff --no-index -u _build/default/fixture/golden/scheme_fixture.expected _build/default/fixture/golden/scheme_fixture.exe.output\n' >&2
+    printf 'diff --git a/_build/default/fixture/golden/scheme_fixture.expected b/_build/default/fixture/golden/scheme_fixture.exe.output\n' >&2
+    printf -- '--- a/_build/default/fixture/golden/scheme_fixture.expected\n' >&2
+    printf '+++ b/_build/default/fixture/golden/scheme_fixture.exe.output\n' >&2
+    printf '@@ -1 +1 @@\n-old\n+new\n' >&2
+    exit 1 ;;
+  golden_ppx_ml)
+    printf 'File "fixture/ppx/ppx_fixture_expected.ml", line 1, characters 0-0:\n' >&2
+    printf -- '--- a/_build/default/fixture/ppx/ppx_fixture_expected.ml\n' >&2
+    printf '+++ b/_build/default/fixture/ppx/ppx_fixture_actual.ml\n' >&2
+    printf '@@ -1 +1 @@\n-let x = 1\n+let x = 2\n' >&2
+    exit 1 ;;
+  golden_nobuffer_ml)
+    printf 'diff --git a/_build/default/fixture/ppx/ppx_fixture_expected.ml b/_build/default/fixture/ppx/ppx_fixture_actual.ml\n' >&2
+    printf -- '--- a/_build/default/fixture/ppx/ppx_fixture_expected.ml\n' >&2
+    printf '+++ b/_build/default/fixture/ppx/ppx_fixture_actual.ml\n' >&2
+    printf '@@ -1 +1 @@\n-let x = 1\n+let x = 2\n' >&2
+    printf 'File "fixture/ppx/ppx_fixture_expected.ml", line 1, characters 0-0:\n' >&2
+    printf '/usr/bin/git --no-pager diff --no-index -u _build/default/fixture/ppx/ppx_fixture_expected.ml _build/default/fixture/ppx/ppx_fixture_actual.ml\n' >&2
+    printf 'Command exited with code 1.\n' >&2
+    exit 1 ;;
+  golden_patdiff)
+    printf 'File "fixture/golden/patdiff_fixture.expected", line 1, characters 0-0:\n' >&2
+    printf -- '------ _build/default/fixture/golden/patdiff_fixture.expected\n' >&2
+    printf '++++++ _build/default/fixture/golden/patdiff_fixture.exe.output\n' >&2
+    printf '@|-1,1 +1,1 ====\n-|old\n+|new\n' >&2
+    exit 1 ;;
+  golden_suppressed)
+    printf 'File "fixture/golden/suppressed_fixture.expected", line 1, characters 0-0:\n' >&2
+    printf 'Warning: concurrent warning line must not drop an .expected site\n' >&2
+    exit 1 ;;
+  script_rule)
+    printf 'File "fixture/script/dune", lines 10-14, characters 0-90:\n10 | (rule\n11 |  (alias runtest-sweep_leg_scripts))\n' >&2
+    printf '(cd _build/default/fixture/script && ./sweep_harness_driver.exe sweep_leg_scripts.sh)\n' >&2
+    printf 'info: starting fixture check\n' >&2
+    printf 'AssertionErrorHelper: not a bare AssertionError\n' >&2
+    printf -- '--- stage 2 ---\n' >&2
+    printf 'not a diff\n' >&2
+    printf '  sweep_leg_scripts: FAIL indented quoted child\n' >&2
+    printf 'sweep_leg_scripts: line 77 failed: [ "$leg_rc" -eq 64 ]\n' >&2
+    printf 'sweep_leg_scripts: FAIL vendor_idents exit code: got 2, want 64\n' >&2
+    printf 'sweep_harness: line 123 failed (exit 1): absent bad_pattern\n' >&2
+    printf 'FAIL  lab: an alias from another box is refused\n' >&2
+    printf '      got 0; wanted 2\n' >&2
+    printf '(cd _build/default/fixture/script && ./sweep_harness_driver.exe passing.sh)\n' >&2
+    printf 'sweep_leg_scripts: line 5 failed: negative control in passing action\n' >&2
+    exit 1 ;;
+  script_nobuffer)
+    printf 'sweep_leg_scripts: line 78 failed: [ "$leg_rc" -eq 64 ]\n' >&2
+    printf 'File "fixture/script/dune", lines 10-14, characters 0-90:\n10 | (rule\n11 |  (alias runtest-sweep_leg_scripts))\n' >&2
+    printf '(cd _build/default/fixture/script && ./sweep_harness_driver.exe sweep_leg_scripts.sh)\n' >&2
+    printf 'Command exited with code 1.\n' >&2
+    exit 1 ;;
+  error_then_diff)
+    printf 'File "fixture/script/dune", lines 20-23, characters 0-70:\n20 | (rule\n21 |  (alias runtest-snapshot_diff))\n' >&2
+    printf '(cd _build/default/fixture/script && ./check_snapshot.sh)\n' >&2
+    printf 'Error: snapshot mismatch\n' >&2
+    printf -- '--- a/_build/default/fixture/ppx/ppx_fixture_expected.ml\n' >&2
+    printf '+++ b/_build/default/fixture/ppx/ppx_fixture_actual.ml\n' >&2
+    printf '@@ -1 +1 @@\n-let x = 1\n+let x = 2\n' >&2
+    exit 1 ;;
+  compile_error)
+    printf 'File "fixture/compile/shape_fixture.ml", line 42, characters 4-10:\n' >&2
+    printf 'Error: Unbound value broken_ident\n' >&2
+    printf 'File "fixture/compile/shape_fixture.ml", line 45, characters 0-5:\n' >&2
+    printf 'Error: FAIL: fixture_name\n' >&2
+    printf 'File "fixture/compile/shape_fixture.ml", line 48, characters 0-5:\n' >&2
+    printf 'Error: line 3 failed: syntax\n' >&2
+    printf 'File "fixture/compile/shape_fixture.ml", line 50, characters 0-5:\n' >&2
+    printf 'Error (warning 32 [unused-value-declaration]): unused value x.\n' >&2
+    exit 1 ;;
+esac
+exit 0
+DUNE
+  chmod +x "$kbin/dune"
+  for mode in golden_expected golden_ppx_ml golden_nobuffer_ml golden_patdiff golden_suppressed script_rule script_nobuffer error_then_diff compile_error; do
+    mkdir -p "$kruns/$mode"
+    kout=$(KILL_TEST_MODE=$mode OCANNL_TOOL_TEST_RUNS=$kruns/$mode PATH=$kbin:$PATH \
+      "$repeat_root/tools/test-run.sh" run build @cheap 2>&1)
+    krc=$?
+    actual=$(sed -n '/^fingerprint:$/,$p' <<<"$kout")
+    red_hits=$(grep -a -E -e "$doc_red" <<<"$kout" || true)
+    case $mode in
+      golden_expected)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/golden/scheme_fixture.expected", line 1' \
+          '    --- a/_build/default/fixture/golden/scheme_fixture.expected')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'scheme_fixture.expected' <<<"$red_hits" ||
+           grep -q '^verdict:' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      golden_ppx_ml)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/ppx/ppx_fixture_expected.ml", line 1' \
+          '    --- a/_build/default/fixture/ppx/ppx_fixture_expected.ml')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'ppx_fixture_expected.ml' <<<"$red_hits" ||
+           grep -qF 'File "fixture/ppx/ppx_fixture_expected.ml"' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      golden_nobuffer_ml)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/ppx/ppx_fixture_expected.ml", line 1' \
+          'batch context (outside recognized failed actions):' \
+          '  --- a/_build/default/fixture/ppx/ppx_fixture_expected.ml')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'ppx_fixture_expected.ml' <<<"$red_hits" ||
+           grep -qF 'File "fixture/ppx/ppx_fixture_expected.ml"' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      golden_patdiff)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/golden/patdiff_fixture.expected", line 1' \
+          '    ------ _build/default/fixture/golden/patdiff_fixture.expected')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF -- '------ _build/default/fixture/golden/patdiff_fixture.expected' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      golden_suppressed)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/golden/suppressed_fixture.expected", line 1')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'suppressed_fixture.expected' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      script_rule)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/script/dune", lines 10-14' \
+          '    sweep_leg_scripts: line 77 failed: [ "$leg_rc" -eq 64 ]' \
+          '    sweep_leg_scripts: FAIL vendor_idents exit code: got 2, want 64' \
+          '    sweep_harness: line 123 failed (exit 1): absent bad_pattern' \
+          '    FAIL  lab: an alias from another box is refused' \
+          'batch context (outside recognized failed actions):' \
+          '  sweep_leg_scripts: line 5 failed: negative control in passing action')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'sweep_leg_scripts: line 77 failed:' <<<"$red_hits" ||
+           ! grep -qF 'sweep_leg_scripts: FAIL vendor_idents' <<<"$red_hits" ||
+           ! grep -qF 'sweep_harness: line 123 failed (exit 1):' <<<"$red_hits" ||
+           ! grep -qF 'FAIL  lab: an alias from another box is refused' <<<"$red_hits" ||
+           grep -q '^verdict:' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      script_nobuffer)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/script/dune", lines 10-14' \
+          'batch context (outside recognized failed actions):' \
+          '  sweep_leg_scripts: line 78 failed: [ "$leg_rc" -eq 64 ]')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'sweep_leg_scripts: line 78 failed:' <<<"$red_hits" ||
+           grep -q '^verdict:' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      error_then_diff)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/script/dune", lines 20-23' \
+          '    Error: snapshot mismatch' \
+          '    --- a/_build/default/fixture/ppx/ppx_fixture_expected.ml')
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] ||
+           ! grep -qF 'ppx_fixture_expected.ml' <<<"$red_hits" ||
+           grep -qF 'Error: snapshot mismatch' <<<"$red_hits"; then
+          report 1 "$label ($mode)" "exit $krc; actual=[$actual]; red=[$red_hits]"
+          failed=1
+        fi ;;
+      compile_error)
+        expected=$(printf '%s\n' \
+          'fingerprint:' \
+          '  File "fixture/compile/shape_fixture.ml", line 42' \
+          '    Error: Unbound value broken_ident' \
+          '  File "fixture/compile/shape_fixture.ml", line 45' \
+          '    Error: FAIL: fixture_name' \
+          '  File "fixture/compile/shape_fixture.ml", line 48' \
+          '    Error: line 3 failed: syntax' \
+          '  File "fixture/compile/shape_fixture.ml", line 50' \
+          '    Error (warning 32 [unused-value-declaration]): unused value x.')
+        local bf_sample bf_hits
+        bf_sample=$(printf '%s\n' \
+          'verdict: BUILD FAILED (a compile step failed: the tests needing it never ran, not judged) (exit 65)' \
+          'build steps that failed (this run'\''s dune trace: nonzero exits producing only compile artifacts):' \
+          '  ocamlopt.opt   t/.bad.eobjs/native/dune__exe__Bad.cmx')
+        bf_hits=$(grep -a -E -e "$doc_red" <<<"$bf_sample" || true)
+        if [ "$krc" != 1 ] || [ "$actual" != "$expected" ] || [ -n "$red_hits" ] || [ -n "$bf_hits" ]; then
+          report 1 "$label ($mode)" "compile error matched RUN_AGAINST_BASE_RED or lost fingerprint: exit $krc; actual=[$actual]; red=[$red_hits]; bf=[$bf_hits]"
+          failed=1
+        fi ;;
+    esac
+  done
+  [ "$failed" = 1 ] || report 0 "$label"
+}
+harness_leg_run '36f: golden-diff and script-rule kills match RUN_AGAINST_BASE_RED #digest' leg_36_golden_and_script_kills
 
 # Leg 87 (gh-ocannl-1281): a red run whose log carries, at a line's start, the
 # line a GPU backend's device-init deadline writes before its process dies by
