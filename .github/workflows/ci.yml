@@ -1322,15 +1322,18 @@ jobs:
         opam install dune "ocamlformat=$ocamlformat_version" "ppxlib<$ppxlib_below"
     # After the install: formatter cache controls need dune and ocamlformat,
     # the scan-case type check (tools/test-typecheck-scan-cases.sh) builds an
-    # engine linking ppxlib, and promotion fixtures need dune. The same
-    # manifest runs locally. Strict:
-    # this job installed the toolchain, so a leg the harness cannot decide is a
-    # defect, not a host capability -- a fixture that fails to find the
-    # installed dune would otherwise pass as a counted skip behind a green
-    # footer. Expected, and listed, are only the scan-case type check's
-    # project-syntax legs, which need the project's own libraries: the build
-    # matrix runs them (gh-ocannl-1587). The promotion step runs even when the
-    # formatter controls fail, but not when the toolchain it is strict about
+    # engine linking ppxlib, the ppx-output comparison
+    # (tools/test-ppx-output-diff.sh) builds a planted ppxlib rewriter, and
+    # the remaining toolchain comparison fixtures (draw-pins, codegen-corpus,
+    # tuner-trace) and promotion fixtures need dune. The same manifest runs
+    # locally. Strict: this job installed the toolchain, so a leg the harness
+    # cannot decide is a defect, not a host capability -- a fixture that fails
+    # to find the installed dune would otherwise pass as a counted skip behind
+    # a green footer. Expected, and listed, are only the scan-case type check's
+    # project-syntax legs (gh-ocannl-1587) and the comment-only check
+    # (tools/test-comment-only-check.sh), which need the project's own
+    # libraries: the build matrix runs both. The promotion step runs even when
+    # the toolchain step fails, but not when the toolchain it is strict about
     # was never installed.
     - name: Test toolchain harnesses
       env:
