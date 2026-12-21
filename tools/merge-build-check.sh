@@ -112,9 +112,9 @@
 #            literally named `origin/master`, even alongside `refs/remotes/origin/master`) stay
 #            literal, while foreign/unconfigured/non-GitHub remotes fail closed with `loop_why`
 #            naming the remote. For `--plan --base REV`, revision shorthand stays available via
-#            `rev-parse --symbolic-full-name` with an ambiguity fallback matching git's
-#            `$GIT_DIR/<rev>` > `refs/<rev>` > `refs/tags/<rev>` > `refs/heads/<rev>` commit-lookup
-#            order. When `$root` itself has no configured remotes and does not resolve the name
+#            `rev-parse --symbolic-full-name`, and any ambiguous refname fails closed (`base branch
+#            not identified`; callers may pass an unambiguous `refs/heads/...` or `refs/remotes/...`).
+#            When `$root` itself has no configured remotes and does not resolve the name
 #            as a ref (as in `ship-pr`'s `git init --template=` scratch checkout), it reads plain
 #            unquoted `<gdir>/objects` lines of an immediate regular non-symlink
 #            `objects/info/alternates` file (no recursive alternates). Boundary (deliberately not
@@ -1267,7 +1267,7 @@ is_graph_word() {
 resolve_exact_authoritative_ref() {
   local gdir=$1 raw=$2
   case $raw in
-    '' | -* | *$'\n'* | refs/*) return 1 ;;
+    '' | -* | *$'\n'*) return 1 ;;
   esac
   # Local branch wins over any remote-tracking ref of the same name (e.g. local `origin/master`).
   if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/heads/$raw" 2>/dev/null; then
@@ -1290,41 +1290,12 @@ resolve_symbolic_ref() {
   case $raw in
     '' | -* | *$'\n'*) return 1 ;;
   esac
-  case $raw in
-    refs/heads/* | refs/remotes/*)
-      sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
-      [ -n "$sym" ] || return 1
-      printf '%s\n' "$sym"
-      return 0 ;;
-  esac
+  # Any ambiguous revname makes `rev-parse --symbolic-full-name` print nothing, so `--plan --base`
+  # fails closed (`base branch not identified`; design decision on gh-ocannl-2963).
   sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
-  if [ -n "$sym" ]; then
-    printf '%s\n' "$sym"
-    return 0
-  fi
-  # When a short name is ambiguous (e.g. both `refs/remotes/upstream/master` and
-  # `refs/heads/remotes/upstream/master`, or both `refs/heads/origin/master` and
-  # `refs/remotes/origin/master`), `rev-parse --symbolic-full-name` prints nothing while git's
-  # commit lookup prefers `$GIT_DIR/<raw>` > `refs/<raw>` > `refs/tags/<raw>` > `refs/heads/<raw>`
-  # > `refs/remotes/<raw>`. Follow that exact order so the branch checked matches the commit.
-  case $raw in
-    refs/*) return 1 ;;
-  esac
-  [ ! -e "$gdir/$raw" ] || return 1
-  sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "refs/$raw" 2>/dev/null || true)
-  if [ -n "$sym" ]; then
-    printf '%s\n' "$sym"
-    return 0
-  fi
-  if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/tags/$raw" 2>/dev/null; then
-    printf 'refs/tags/%s\n' "$raw"
-    return 0
-  fi
-  if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/heads/$raw" 2>/dev/null; then
-    printf 'refs/heads/%s\n' "$raw"
-    return 0
-  fi
-  return 1
+  [ -n "$sym" ] || return 1
+  printf '%s\n' "$sym"
+  return 0
 }
 
 resolve_ref_in_gdir() {
