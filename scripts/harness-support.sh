@@ -863,37 +863,27 @@ harness_argv_contains() { # ARGV WORD
   done <<<"$argv"
   return 1
 }
-harness_has() { # LABEL ARGV WORD
-  local label=${1-} argv=${2-} word=${3-}
+harness_argv_assert() { # FN WANT LABEL ARGV WORD
+  local fn=$1 want=$2
+  shift 2
+  local label=${1-} argv=${2-} word=${3-} found=0
   if [ $# -ne 3 ]; then
-    report 1 "${label:-harness_has}" "harness_has expects 3 arguments (LABEL ARGV WORD), got $#"
+    report 1 "${label:-$fn}" "$fn expects 3 arguments (LABEL ARGV WORD), got $#"
     return 0
   fi
   case $word in
     '' | *' '* | *$'\t'* | *$'\n'* | *$'\r'* | *$'\v'* | *$'\f'*)
-      report 1 "$label" "harness_has requires one non-empty word without whitespace, got '$word'"
+      report 1 "$label" "$fn requires one non-empty word without whitespace, got '$word'"
       return 0 ;;
   esac
-  if harness_argv_contains "$argv" "$word"; then
+  ! harness_argv_contains "$argv" "$word" || found=1
+  if [ "$found" = "$want" ]; then
     report 0 "$label"
-  else
+  elif [ "$want" = 1 ]; then
     report 1 "$label" "expected word '$word' in argv: ${argv:-<empty>}"
-  fi
-}
-harness_lacks() { # LABEL ARGV WORD
-  local label=${1-} argv=${2-} word=${3-}
-  if [ $# -ne 3 ]; then
-    report 1 "${label:-harness_lacks}" "harness_lacks expects 3 arguments (LABEL ARGV WORD), got $#"
-    return 0
-  fi
-  case $word in
-    '' | *' '* | *$'\t'* | *$'\n'* | *$'\r'* | *$'\v'* | *$'\f'*)
-      report 1 "$label" "harness_lacks requires one non-empty word without whitespace, got '$word'"
-      return 0 ;;
-  esac
-  if ! harness_argv_contains "$argv" "$word"; then
-    report 0 "$label"
   else
     report 1 "$label" "unexpected word '$word' in argv: ${argv:-<empty>}"
   fi
 }
+harness_has() { harness_argv_assert harness_has 1 "$@"; }
+harness_lacks() { harness_argv_assert harness_lacks 0 "$@"; }
