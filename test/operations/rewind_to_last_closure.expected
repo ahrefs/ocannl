@@ -102,7 +102,6 @@ Train.update_once closes a host-backed literal: true
 host-backed literal closed by update_once survives rewind: true
 Train.forward_once closes a Keep_shape_no_padding tensor: true
 Train.to_routine closes a Keep_shape_no_padding tensor: true
-Train.init_params closes a Keep_shape_no_padding parameter: true
 Keep_shape_no_padding tensors closed by Train entry points survive rewind: true
 Train.forward_once on an already-closed Noop literal does not close unrelated open work: true
 Train.to_routine on an already-closed Noop literal does not close unrelated open work: true
@@ -111,3 +110,5 @@ raw Context.compile on a pure Noop comp does not close unrelated open work: true
 refused Train.forward_once on a dead context does not close a Noop literal: true
 failing shape closure on a Noop literal raises, taints, and leaves the literal open: true
 the caller's context stays live after a failing Noop shape closure: true
+refused Train.forward_once ~budget over a wrapped parameter leaves earlier checkpoint rewindable: true
+refused duplicate-fragment Train.run_once over a wrapped parameter leaves earlier checkpoint rewindable: true

@@ -561,7 +561,7 @@ let precision_writes () =
 
 (* gh-ocannl-2954: a host-backed literal lowers to [Noop] and never triggers a shape read during
    lowering. [Train] compilation entry points ([forward_once], [run_once], [update_once],
-   [to_routine], [init_params]) still close open shapes of the computation they compile -- under
+   [to_routine]) still close open shapes of the computation they compile -- under
    [limit_constant_fill_size=0] and for [Keep_shape_no_padding], whose [Tnode.dims] does not call
    [Shape.to_dims] -- without over-closing unrelated open work or closing on a refused compile. *)
 let noop_forward_closure () =
@@ -648,21 +648,10 @@ let noop_forward_closure () =
       in
       let ctx, _ = Train.to_routine ctx Train.IDX.empty (Train.forward kept_tr) in
       p "Train.to_routine closes a Keep_shape_no_padding tensor" kept_tr.Tensor.shape.Shape.closed;
-      let kept_param_init ?label ?node_label ?top_down_prec:_ ?batch_dims:_ ?batch_axes:_
-          ?input_dims:_ ?output_dims:_ ?input_axes:_ ?output_axes:_ ?deduced:_ () =
-        Tensor.term
-          ~init_data:(Keep_shape_no_padding (host [| 13.; 14. |]))
-          ?label ?node_label ~grad_spec:Tensor.Prohibit_grad ()
-      in
-      let kept_p = Tensor.param ~t:kept_param_init "rw_noop_kept_p" () in
-      let ctx = Train.init_params ctx Train.IDX.empty kept_p in
-      p "Train.init_params closes a Keep_shape_no_padding parameter"
-        kept_p.Tensor.shape.Shape.closed;
       Tensor.rewind_to_last_closure ~reason:"rw: noop kept" ();
       p "Keep_shape_no_padding tensors closed by Train entry points survive rewind"
         (Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid kept_fwd.Tensor.value))
-        && Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid kept_tr.Tensor.value))
-        && Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid kept_p.Tensor.value)));
+        && Result.is_ok (outcome (fun () -> Ir.Tnode.check_valid kept_tr.Tensor.value)));
       (* 6. Boundary: already-closed Noop literals, pure Noop comps and raw Context.compile do not
          close unrelated open work. *)
       let closed_fwd = leaf "rw_noop_closed_fwd" [| 1.; 2. |] in
@@ -712,7 +701,42 @@ let noop_forward_closure () =
         && refused_with (fun () -> NTDSL.O.relu live) ~substrings:[ tainted ]);
       Tensor.rewind_to_last_closure ();
       p "the caller's context stays live after a failing Noop shape closure"
-        (Array.equal Float.equal (Context.get_values ctx live.Tensor.value) [| 1.; 2. |]))
+        (Array.equal Float.equal (Context.get_values ctx live.Tensor.value) [| 1.; 2. |]);
+      (* 9. Boundary: init_params inside run_once does not close the session ahead of the main
+         compile, so a wrapped-parameter consumer refused by memory_budget or duplicate fragments
+         leaves an earlier checkpoint rewindable. *)
+      let ck_budget = Tensor.checkpoint ~label:"before_wrapped_budget_refusal" () in
+      let p_budget = TDSL.wrap_param ~l:"rw_wrap_budget" (host [| 1.; 2. |]) () in
+      let y_budget = TDSL.O.relu p_budget in
+      let budget_res =
+        Utils.with_stated_config
+          [ ("buffer_aliasing", "false"); ("memory_budget", "minimize") ]
+          (fun () -> outcome (fun () -> Train.forward_once ctx y_budget))
+      in
+      p
+        "refused Train.forward_once ~budget over a wrapped parameter leaves earlier checkpoint \
+         rewindable"
+        (Result.is_error budget_res
+        && (not y_budget.Tensor.shape.Shape.closed)
+        && (not p_budget.Tensor.shape.Shape.closed)
+        && Result.is_ok (outcome (fun () -> Tensor.rewind ck_budget)));
+      Tensor.rewind_to_last_closure ();
+      let dup_x = leaf "rw_wrap_dup_x" [| 1.; 2. |] in
+      let ctx_dup = Train.forward_once ctx dup_x in
+      let ck_dup = Tensor.checkpoint ~label:"before_wrapped_dup_refusal" () in
+      let p_dup = TDSL.wrap_param ~l:"rw_wrap_dup" (host [| 3.; 4. |]) () in
+      let y_dup = TDSL.O.relu p_dup in
+      let dup_res =
+        outcome (fun () -> Train.run_once ~f:(fun _ -> Train.forward dup_x) ctx_dup y_dup)
+      in
+      p
+        "refused duplicate-fragment Train.run_once over a wrapped parameter leaves earlier \
+         checkpoint rewindable"
+        (Result.is_error dup_res
+        && (not y_dup.Tensor.shape.Shape.closed)
+        && (not p_dup.Tensor.shape.Shape.closed)
+        && Result.is_ok (outcome (fun () -> Tensor.rewind ck_dup)));
+      Tensor.rewind_to_last_closure ())
 
 let () =
   match Sys.get_argv () with

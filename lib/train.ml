@@ -2254,7 +2254,6 @@ let init_params ?(reinit_all = false) ctx bindings t =
   release_on_raise ~caller:ctx ~what:"a failed initialization's context"
     (fun () -> !latest)
     (fun () ->
-      Tensor.close_if_open_comp comp;
       Set.iter host_params ~f:(fun tn ->
           if reinit_all || not (Context.is_initialized !latest tn) then
             latest :=
