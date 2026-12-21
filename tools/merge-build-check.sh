@@ -100,7 +100,27 @@
 #            Base branch MUST come authoritatively from the caller (`OCANNL_TOOL_LOOP_BRANCH`, else
 #            `SHIP_PR_MERGE_BASE_REF`, else in `--plan --base REV` the verified symbolic branch of
 #            `REV`) AND `SHIP_PR_MERGE_REFRESH` MUST be set to `0` (first build) or `1` (moved-base
-#            refresh), per the `ship-pr` contract (lukstafi/ludics#1854). When either variable is
+#            refresh), per the `ship-pr` contract (lukstafi/ludics#1854). Both
+#            `SHIP_PR_MERGE_BASE_REF` and `--plan --base REV` resolve through the shared helper
+#            `resolve_base_to_loop_branch`: a name resolving under `refs/heads/<branch>` (including
+#            a local branch literally named `origin/master`, even alongside
+#            `refs/remotes/origin/master`, matching git's `refs/tags/` > `refs/heads/` >
+#            `refs/remotes/` commit-lookup order) stays `<branch>`; a name resolving under
+#            `refs/remotes/<remote>/<branch>` (longest matching configured remote) strips
+#            `<remote>/` only when `<remote>`'s GitHub URL (`github_repo_of_url` allowlist:
+#            `https://github.com/`, `git@github.com:`, `ssh://git@github.com/`) matches the loop
+#            repository (case-insensitive), and otherwise fails closed with `loop_why` naming the
+#            remote. When `$root` itself has no configured remotes and does not resolve the name
+#            as a ref (as in `ship-pr`'s `git init --template=` scratch checkout), it reads at
+#            most 16 plain unquoted `<gdir>/objects` lines of an immediate regular non-symlink
+#            `objects/info/alternates` file (no recursive alternates, no pseudo-refs `HEAD`/`@`/
+#            `*_HEAD` in alternates). Boundary (deliberately not handled): raw text prefix
+#            stripping without a matching `refs/remotes/<remote>/` ref and configured remote,
+#            symlinked/quoted/chained `alternates`, SSH host-alias URLs, a GitHub branch literally
+#            named `<remote>/<branch>` with a colliding `refs/remotes/<remote>/<branch>` ref and
+#            no local `refs/heads/<remote>/<branch>` (ship-pr passes `SHIP_PR_MERGE_BASE_REF`
+#            identically for PR merges and dry runs; distinguishing them belongs in
+#            `lukstafi/ludics`), and other consumers of `SHIP_PR_MERGE_BASE_REF`. When either variable is
 #            absent or unreadable (including any older `ship-pr` checkout), loop admission fails
 #            closed to `tools/owed-run.sh check` (today's rule) rather than guessing `master` from
 #            commit ancestry. In `--plan-merge`, only `SHIP_PR_MERGE_REFRESH=0` prints `admitted`:
@@ -1240,6 +1260,167 @@ is_graph_word() {
   [ -n "$1" ] && env LC_ALL=C grep -qx '[[:graph:]][[:graph:]]*' <<<"$1"
 }
 
+resolve_symbolic_ref() {
+  local gdir=$1 raw=$2 allow_pseudo=$3 sym=
+  case $raw in
+    '' | -* | *$'\n'*) return 1 ;;
+  esac
+  if [ "$allow_pseudo" = 0 ]; then
+    case $raw in
+      @ | HEAD | FETCH_HEAD | ORIG_HEAD | MERGE_HEAD | CHERRY_PICK_HEAD) return 1 ;;
+    esac
+  fi
+  case $raw in
+    refs/heads/* | refs/remotes/*)
+      sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
+      [ -n "$sym" ] || return 1
+      printf '%s\n' "$sym"
+      return 0 ;;
+  esac
+  sym=$(git --git-dir="$gdir" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$raw" 2>/dev/null || true)
+  if [ -n "$sym" ]; then
+    printf '%s\n' "$sym"
+    return 0
+  fi
+  # When both refs/heads/<raw> and refs/remotes/<raw> exist, `rev-parse --symbolic-full-name`
+  # reports ambiguity and prints nothing, whereas git's commit lookup prefers refs/tags/<raw>,
+  # then refs/heads/<raw>, then refs/remotes/<raw>. Match that precedence so a local branch
+  # named e.g. `origin/master` is never stripped even when `refs/remotes/origin/master` exists.
+  if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/tags/$raw" 2>/dev/null; then
+    printf 'refs/tags/%s\n' "$raw"
+    return 0
+  fi
+  if git --git-dir="$gdir" show-ref --verify --quiet -- "refs/heads/$raw" 2>/dev/null; then
+    printf 'refs/heads/%s\n' "$raw"
+    return 0
+  fi
+  return 1
+}
+
+find_ref_git_dir() {
+  local raw=$1 own_gdir own_common alt_file alt alt_abs cand_gdir count=0
+  ref_git_dir=
+  ref_git_used_alt=0
+  own_gdir=$(git -C "$root" rev-parse --git-dir 2>/dev/null || true)
+  case $own_gdir in
+    '') return 1 ;;
+    /* | [A-Za-z]:/* | [A-Za-z]:\\*)
+      own_gdir=$(CDPATH= cd -- "$own_gdir" 2>/dev/null && pwd -P) || return 1 ;;
+    *) own_gdir=$(CDPATH= cd -- "$root/$own_gdir" 2>/dev/null && pwd -P) || return 1 ;;
+  esac
+  if [ -n "$(git --git-dir="$own_gdir" remote 2>/dev/null)" ] ||
+     resolve_symbolic_ref "$own_gdir" "$raw" 1 >/dev/null 2>&1; then
+    ref_git_dir=$own_gdir
+    return 0
+  fi
+  own_common=$(git -C "$root" rev-parse --git-common-dir 2>/dev/null || true)
+  case $own_common in
+    '') own_common=$own_gdir ;;
+    /* | [A-Za-z]:/* | [A-Za-z]:\\*)
+      own_common=$(CDPATH= cd -- "$own_common" 2>/dev/null && pwd -P) || own_common=$own_gdir ;;
+    *) own_common=$(CDPATH= cd -- "$root/$own_common" 2>/dev/null && pwd -P) || own_common=$own_gdir ;;
+  esac
+  # ship-pr's merge-build and --plan-only run in a `git init --template=` scratch repository
+  # with no remotes or refs of its own, borrowing the source clone's objects via
+  # `objects/info/alternates`. Read at most 16 plain unquoted `<gdir>/objects` lines from an
+  # immediate regular non-symlink alternates file (no recursive chaining).
+  alt_file=$own_common/objects/info/alternates
+  if [ ! -L "$alt_file" ] && [ -f "$alt_file" ] && [ -r "$alt_file" ]; then
+    while IFS= read -r alt || [ -n "$alt" ]; do
+      case $alt in
+        '' | '#'* | '"'*) continue ;;
+      esac
+      count=$((count + 1))
+      [ "$count" -le 16 ] || break
+      case $alt in
+        /* | [A-Za-z]:/* | [A-Za-z]:\\*)
+          alt_abs=$(CDPATH= cd -- "$alt" 2>/dev/null && pwd -P) || continue ;;
+        *) alt_abs=$(CDPATH= cd -- "$own_common/objects/$alt" 2>/dev/null && pwd -P) || continue ;;
+      esac
+      case $alt_abs in
+        */objects) cand_gdir=${alt_abs%/objects} ;;
+        *) continue ;;
+      esac
+      [ -n "$cand_gdir" ] && [ -d "$cand_gdir" ] || continue
+      [ "$(git -C "$cand_gdir" rev-parse --is-inside-git-dir 2>/dev/null || true)" = true ] || continue
+      if [ -n "$(git --git-dir="$cand_gdir" remote 2>/dev/null)" ] ||
+         resolve_symbolic_ref "$cand_gdir" "$raw" 0 >/dev/null 2>&1; then
+        ref_git_dir=$cand_gdir
+        ref_git_used_alt=1
+        return 0
+      fi
+    done <"$alt_file"
+  fi
+  ref_git_dir=$own_gdir
+  return 0
+}
+
+# Shared base-name resolver for `SHIP_PR_MERGE_BASE_REF` (require_symbolic=0) and
+# `--plan --base REV` (require_symbolic=1).
+resolve_base_to_loop_branch() {
+  local raw=$1 require_symbolic=$2 sym= best_remote= r cand rurl rrepo
+  local ref_git_dir= ref_git_used_alt=0 allow_pseudo=1
+  loop_branch=
+  if [ "$require_symbolic" = 0 ]; then
+    if ! valid_branch_name "$raw"; then
+      loop_why="invalid SHIP_PR_MERGE_BASE_REF '$raw'"
+      return 1
+    fi
+  fi
+  if find_ref_git_dir "$raw"; then
+    [ "$ref_git_used_alt" = 0 ] || allow_pseudo=0
+    sym=$(resolve_symbolic_ref "$ref_git_dir" "$raw" "$allow_pseudo" || true)
+  fi
+  case $sym in
+    refs/heads/*)
+      cand=${sym#refs/heads/}
+      if valid_branch_name "$cand"; then
+        loop_branch=$cand
+        return 0
+      fi
+      loop_why="base branch not identified or invalid ('$cand')"
+      return 1 ;;
+    refs/remotes/*)
+      while IFS= read -r r; do
+        [ -n "$r" ] || continue
+        case $sym in
+          "refs/remotes/$r/"*)
+            if [ "${#r}" -gt "${#best_remote}" ]; then best_remote=$r; fi ;;
+        esac
+      done < <(git --git-dir="$ref_git_dir" remote 2>/dev/null)
+      if [ -z "$best_remote" ]; then
+        loop_why="base branch not identified: remote-tracking ref '$sym' has no matching configured remote"
+        return 1
+      fi
+      cand=${sym#"refs/remotes/$best_remote/"}
+      if ! valid_branch_name "$cand"; then
+        loop_why="base branch not identified or invalid ('$cand')"
+        return 1
+      fi
+      if [ -z "${loop_repo:-}" ]; then
+        resolve_loop_repo || return 1
+      fi
+      rurl=$(git --git-dir="$ref_git_dir" remote get-url "$best_remote" 2>/dev/null || true)
+      if ! rrepo=$(github_repo_of_url "$rurl"); then
+        loop_why="base branch not identified: remote '$best_remote' URL is not a GitHub repository matching '$loop_repo'"
+        return 1
+      fi
+      if [ "$(printf '%s' "$rrepo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')" != "$(printf '%s' "$loop_repo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')" ]; then
+        loop_why="base branch not identified: remote '$best_remote' points to '$rrepo', expected '$loop_repo'"
+        return 1
+      fi
+      loop_branch=$cand
+      return 0 ;;
+    *)
+      if [ "$require_symbolic" = 1 ]; then
+        loop_why="base branch not identified or invalid ('$raw')"
+        return 1
+      fi
+      loop_branch=$raw
+      return 0 ;;
+  esac
+}
+
 resolve_loop_branch() {
   loop_branch=
   if [ -n "${OCANNL_TOOL_LOOP_BRANCH+x}" ]; then
@@ -1247,16 +1428,16 @@ resolve_loop_branch() {
       loop_branch=$OCANNL_TOOL_LOOP_BRANCH
       return 0
     fi
-    loop_why="base branch not identified or invalid ('$OCANNL_TOOL_LOOP_BRANCH')"
+    if [ -z "$OCANNL_TOOL_LOOP_BRANCH" ] && [ -n "${OCANNL_TOOL_LOOP_BRANCH_WHY:-}" ]; then
+      loop_why=$OCANNL_TOOL_LOOP_BRANCH_WHY
+    else
+      loop_why="base branch not identified or invalid ('$OCANNL_TOOL_LOOP_BRANCH')"
+    fi
     return 1
   fi
   if [ -n "${SHIP_PR_MERGE_BASE_REF+x}" ]; then
-    if valid_branch_name "$SHIP_PR_MERGE_BASE_REF"; then
-      loop_branch=$SHIP_PR_MERGE_BASE_REF
-      return 0
-    fi
-    loop_why="invalid SHIP_PR_MERGE_BASE_REF '$SHIP_PR_MERGE_BASE_REF'"
-    return 1
+    resolve_base_to_loop_branch "$SHIP_PR_MERGE_BASE_REF" 0
+    return $?
   fi
   if [ -z "${SHIP_PR_MERGE_REFRESH+x}" ]; then
     loop_why='SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run record or waiver)'
@@ -1574,34 +1755,16 @@ branch_plan() (
   head=$(git -C "$root" rev-parse --verify HEAD) || die_plan 'cannot resolve HEAD'
   [ "$base" != "$head" ] || die_plan 'base and HEAD are the same commit'
   echo "$me: plan: committed head $head against base $base ($plan_base)"
-  plan_loop_branch_set=0 plan_loop_branch=
+  plan_loop_branch_set=0 plan_loop_branch= plan_loop_branch_why=
   if [ -z "${OCANNL_TOOL_LOOP_BRANCH+x}" ] && [ -z "${SHIP_PR_MERGE_BASE_REF+x}" ]; then
     plan_loop_branch_set=1
-    plan_sym=$(git -C "$root" rev-parse --symbolic-full-name --verify --quiet --end-of-options "$plan_base" 2>/dev/null || true)
-    case $plan_sym in
-      refs/heads/*)
-        plan_loop_branch=${plan_sym#refs/heads/} ;;
-      refs/remotes/*)
-        best_remote=
-        while IFS= read -r r; do
-          [ -n "$r" ] || continue
-          case $plan_sym in
-            "refs/remotes/$r/"*)
-              if [ "${#r}" -gt "${#best_remote}" ]; then best_remote=$r; fi ;;
-          esac
-        done < <(git -C "$root" remote 2>/dev/null)
-        if [ -n "$best_remote" ]; then
-          cand_branch=${plan_sym#"refs/remotes/$best_remote/"}
-          rurl=$(git -C "$root" remote get-url "$best_remote" 2>/dev/null || true)
-          if [ -n "${OCANNL_TOOL_LOOP_REPO+x}" ] || [ -n "${SHIP_PR_MERGE_REPO+x}" ]; then
-            plan_loop_branch=$cand_branch
-          elif resolve_loop_repo && rrepo=$(github_repo_of_url "$rurl"); then
-            if [ "$(printf '%s' "$rrepo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')" = "$(printf '%s' "$loop_repo" | env LC_ALL=C tr '[:upper:]' '[:lower:]')" ]; then
-              plan_loop_branch=$cand_branch
-            fi
-          fi
-        fi ;;
-    esac
+    loop_repo=
+    if resolve_base_to_loop_branch "$plan_base" 1; then
+      plan_loop_branch=$loop_branch
+    else
+      plan_loop_branch=
+      plan_loop_branch_why=$loop_why
+    fi
   fi
   git_vars=$(git -C "$root" rev-parse --local-env-vars) || die_plan 'cannot read Git environment names'
   # The candidate repository must not inherit a caller's alternate index or gitdir.
@@ -1642,7 +1805,7 @@ branch_plan() (
   resolve_reach_cache_dir
   plan_env=()
   if [ "$plan_loop_branch_set" = 1 ]; then
-    plan_env+=(OCANNL_TOOL_LOOP_BRANCH="$plan_loop_branch")
+    plan_env+=(OCANNL_TOOL_LOOP_BRANCH="$plan_loop_branch" OCANNL_TOOL_LOOP_BRANCH_WHY="$plan_loop_branch_why")
   fi
   if [ -z "${SHIP_PR_MERGE_REFRESH+x}" ]; then
     plan_env+=(SHIP_PR_MERGE_REFRESH=0 OCANNL_TOOL_LOOP_PLAN_PREVIEW=1)
