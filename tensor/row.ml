@@ -3941,12 +3941,11 @@ type settling = {
   checkpoint : unit -> unit -> unit;
 }
 
-(* Alias-aware membership in a dimension-variable mark set: true when [v]'s equivalence class
-   contains a member of [set], whichever variable substitution presents as the representative
-   (gh-ocannl-2316, gh-ocannl-2368, gh-ocannl-2418). Uses [env.dims_mentioning] so unrelated axes
-   avoid scanning [set]: every variable [w] currently aliased to [repr] has [Solved_dim (Var repr)]
-   (or a form mentioning [repr]) in [env.dim_env] and is therefore indexed under [repr]. *)
-let marked env set v =
+(* Shared alias-class membership over [env.dims_mentioning]: true when [v]'s representative or a
+   variable [w] stored in [env.dim_env] referencing it (via [Var repr] or a [Concat] matched by
+   [match_concat]) belongs to [set] (gh-ocannl-2316, gh-ocannl-2368, gh-ocannl-2418,
+   gh-ocannl-2948). Uses [env.dims_mentioning] so unrelated axes avoid scanning [set]. *)
+let marked_with env set ~match_concat v =
   if Set.is_empty set then false
   else
     match subst_dim env (Var v) with
@@ -3962,41 +3961,24 @@ let marked env set v =
                 &&
                 match subst_dim env (Var w) with
                 | Var r -> equal_dim_var repr r
-                | Concat dims ->
-                    Option.exists (zero_padded_var_of_concat dims) ~f:(equal_dim_var repr)
+                | Concat dims -> match_concat repr dims
                 | _ -> false))
     | _ -> Set.mem set v
+
+let marked env set v =
+  marked_with env set v ~match_concat:(fun repr dims ->
+      Option.exists (zero_padded_var_of_concat dims) ~f:(equal_dim_var repr))
 
 (* Alias- and zero-padded-concat-aware [resolve_at_use_dim] reader (gh-ocannl-544, gh-ocannl-2271,
    gh-ocannl-2948): recognizes marks carried through stored [c := Concat [a; 0]] and [c := Concat
    [affine(a); 0]] solutions regardless of whether the zero arrived before or after binding [c]. *)
 let is_resolve_at_use_dim_in env v =
   is_resolve_at_use_dim v
-  ||
-  let set = Session.get resolve_at_use_dim in
-  if Set.is_empty set then false
-  else
-    match subst_dim env (Var v) with
-    | Var repr ->
-        Set.mem set repr
-        || Option.exists (Map.find env.dims_mentioning repr) ~f:(fun candidates ->
-            let small, large =
-              if Set.length candidates <= Set.length set then (candidates, set)
-              else (set, candidates)
-            in
-            Set.exists small ~f:(fun w ->
-                Set.mem large w
-                &&
-                match subst_dim env (Var w) with
-                | Var r -> equal_dim_var repr r
-                | Concat dims -> (
-                    match zero_padded_single_of_concat dims with
-                    | Some (Var r) -> equal_dim_var repr r
-                    | Some (Affine _ as aff) ->
-                        Set.mem (collect_dim_vars ~extent_only:true aff) repr
-                    | _ -> false)
-                | _ -> false))
-    | _ -> false
+  || marked_with env (Session.get resolve_at_use_dim) v ~match_concat:(fun repr dims ->
+      match zero_padded_single_of_concat dims with
+      | Some (Var r) -> equal_dim_var repr r
+      | Some (Affine _ as aff) -> Set.mem (collect_dim_vars ~extent_only:true aff) repr
+      | _ -> false)
 
 (* A variable appearing both as a concatenation component and as a required standalone or affine
    axis of an einsum-family or [Block] spec (or an alias of one): may never take size 0, overriding
@@ -4447,59 +4429,18 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       in
       let basis_x = basis_of solved_x and basis_y = basis_of solved_y in
       let exceed () = raise @@ mismatch concat_excess_msg in
-      let solve_one_sided ~rest ~rest_sum ~rest_basis ~target_sum ~target_basis ~rest_concat =
-        if target_sum < rest_sum then exceed ();
-        (* When an open component was cancelled on a zero residual (e.g. [[k; u; 2] = [k; 2]]),
-           dropping [k] would equate [u] to [0_default] and refuse [k = 4_rgb, u = 0_rgb]. Keep
-           [held] until [k] solves or the Stage 2+ fixpoint settles an emptiable [u]
-           (gh-ocannl-2948). A hand-built single [Affine] residual (e.g. [[x; 2*w] = [x; 0]]) still
-           reduces through the affine zero arms as before. *)
-        let is_single_affine = match rest with [ Affine _ ] -> true | _ -> false in
-        if cancelled_open && target_sum = rest_sum && not is_single_affine then (
-          if
-            (not (String.equal rest_basis default_basis))
-            && (not (String.equal target_basis default_basis))
-            && not (String.equal rest_basis target_basis)
-          then raise @@ mismatch "concat: conflicting dimension bases";
-          match (rest, settling) with
-          | [ Var v ], Some settling when may_be_empty env v && is_stage2_up stage ->
-              let sized =
-                match find_dim env.dim_env v with
-                | Some (Bounds_dim { glb = Some (Dim ({ d = 0; _ } as g)); _ })
-                  when Option.is_none (concat_claim g)
-                       || String.equal g.basis rest_basis || String.equal g.basis target_basis
-                       || String.equal rest_basis default_basis
-                          && String.equal target_basis default_basis ->
-                    Dim g
-                | _ -> get_default_dim ~d:0 ()
-              in
-              let constrs, env' = unify_dim ~stage origin (Var v, sized) env in
-              let more, env' = unify_dim ~stage origin (dim1, dim2) env' in
-              settling.settled <- true;
-              (constrs @ more, env')
-          | _ -> ([ held ], env))
-        else
-          unify_dim ?settling ~stage origin
-            (Concat rest_concat, get_dim ~d:target_sum ~basis:target_basis ())
-            env
-      in
       match (rest_x, rest_y) with
       | [], [] ->
-          (* When an open component was cancelled alongside a named basis (e.g. [[x; 0_rgb] = [x;
-             0_rgb]] or [[k; 0_rgb; 2] = [k; 2]]), the cancelled variable still participates in the
-             sum's basis check: reject incompatible named bases, and otherwise hold until the
-             variable solves (gh-ocannl-2948). *)
+          (* When an open component was cancelled alongside a matching named basis (e.g. [[x; 0_rgb]
+             = [x; 0_rgb]]), the cancelled variable still participates in the sum's basis check:
+             hold until it solves so a conflicting basis (e.g. [x = 4_hsv]) is caught. Differing
+             bases keep immediate comparison so Stage-4 [merge_by_equality] demotes incompatible
+             bounds cleanly (gh-ocannl-2948). *)
           if
             sum_x = sum_y && cancelled_open
-            && ((not (String.equal basis_x default_basis))
-               || not (String.equal basis_y default_basis))
-          then
-            if
-              (not (String.equal basis_x default_basis))
-              && (not (String.equal basis_y default_basis))
-              && not (String.equal basis_x basis_y)
-            then raise @@ mismatch "concat: conflicting dimension bases"
-            else ([ held ], env)
+            && (not (String.equal basis_x default_basis))
+            && String.equal basis_x basis_y
+          then ([ held ], env)
           else
             unify_dim ~stage origin
               (get_dim ~d:sum_x ~basis:basis_x (), get_dim ~d:sum_y ~basis:basis_y ())
@@ -4508,11 +4449,11 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
           (* A fully solved side is a solved size: the other side meets it whole, its own solved
              claims included, by the [Concat]/[Dim] arm (subtracting them here dropped their claims,
              gh-ocannl-2191). *)
-          solve_one_sided ~rest:rest_y ~rest_sum:sum_y ~rest_basis:basis_y ~target_sum:sum_x
-            ~target_basis:basis_x ~rest_concat:ys
+          if sum_x < sum_y then exceed ();
+          unify_dim ?settling ~stage origin (Concat ys, get_dim ~d:sum_x ~basis:basis_x ()) env
       | _, [] ->
-          solve_one_sided ~rest:rest_x ~rest_sum:sum_x ~rest_basis:basis_x ~target_sum:sum_y
-            ~target_basis:basis_y ~rest_concat:xs
+          if sum_y < sum_x then exceed ();
+          unify_dim ?settling ~stage origin (Concat xs, get_dim ~d:sum_y ~basis:basis_y ()) env
       | _, _
         when let is_var = function Var _ -> true | _ -> false in
              (* The pure-nested-stacking case (PR #64): both residuals variables-only, of equal
@@ -4686,13 +4627,15 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
              principled answer, an integer component taking a slice of its partner's basis, is
              gh-ocannl-2095. *)
           unify_dim ~stage origin (get_dim ~d:sum ~basis:solved_basis (), d) env
-      | [ c ] when sum = 0 && residual = 1 && String.equal (Lazy.force residual_basis) default_basis
-        ->
-          (* Under [sum_solved_components], both [1_default] and [1_(bcast_if_1)] are claim-free, so
-             either satisfies a zero-padded size-1 [default] target (e.g. [x = 1_(bcast_if_1)] with
-             [[y; 0] = [x; 0]] and [y = 1_(bcast_if_1)], or [2*Concat[i] = 2] with [4_default ⊑ i]).
-             Defer until [settle_window], then try [default] first and fall back to [bcast_if_1] via
-             [settle_open] (gh-ocannl-2948). Non-zero prefixes ([sum > 0]) keep eager binding. *)
+      | [ c ]
+        when Option.is_some settling && residual = 1
+             && String.equal (Lazy.force residual_basis) default_basis ->
+          (* Inside [settle_window] (e.g. [2*Concat[i] = 2] or [window ~kernel:2_rgb [1_default; x]
+             = 3_rgb] with [4_default ⊑ x]), both [1_default] and [1_(bcast_if_1)] are claim-free
+             and fold to [1_default] under [sum_solved_components]. Try [default] first and fall
+             back to [bcast_if_1] via [settle_open], keeping ordinary-pass residuals eager so
+             Stage-4 [merge_by_equality] and [test_plain_concat_bounds] stay unchanged
+             (gh-ocannl-2948). *)
           let solve_res basis = unify_dim ?settling ~stage origin (c, get_dim ~d:1 ~basis ()) env in
           settle_open [ default_basis; bcast_if_1 ] ~solve:solve_res
       | [ c ] ->

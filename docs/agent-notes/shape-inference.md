@@ -181,10 +181,9 @@ files.
   - Arithmetic: in `unify_dim`'s `Concat`/`Dim` arm a zero residual on a single non-emptiable `Var`
     waits once its basis is decided (a conflict still refuses, so a GLB merge of `4` and `[u; 4_a]`
     still demotes to the broadcast top), and closure then sizes the component (here, refused by the
-    sum); a single-component zero residual (`[k; u; 2] = [k; 2]`) holds its original equation too
-    (so cancellation of an open `k` does not discard `k`'s eventual basis when `k = 4_rgb,
-    u = 0_rgb`). When the variable may be empty, both zero-residual arms hold until the Stage 2+
-    fixpoint (`settling`) and then adopt a compatible `Dim 0` GLB basis or fall back to
+    sum); a single-component zero residual (`[k; u; 2] = [k; 2]`) flows into `Concat`/`Dim` after
+    cancellation too. When the variable may be empty, the zero-residual arm holds until the Stage
+    2+ fixpoint (`settling`) and then adopts a compatible `Dim 0` GLB basis or falls back to
     `0_default`, so `[4_rgb; u] = 4_rgb` accepts `u = 0_default` or `u = 0_rgb` while catching a
     conflicting `0_hsv` GLB in every order. A zero-residual named claim with no solved carrier is
     held while Stage-1 emptiability aliases can still register or while the variable may be empty
@@ -252,29 +251,32 @@ files.
     peeling, `Concat [ Var x ] = Concat dims` with `neutral_zero_padded_var_of_concat dims = Some y`
     discharges when `x = y` and equates `Var x = Var y` otherwise, preserving sum semantics
     without binding `x := [y; 0]` while keeping multi-component peeling (`[c] = [a; b]`) intact.
-    `Concat [ x ], Dim n` flows into `Concat xs, Dim n`. In
-    `Concat = Concat`, `cancel_common_dims` reports whether an open component was cancelled so
-    equations carrying a named basis (`[x; 0_rgb] = [x; 0_rgb]`, `[k; 0_rgb; 2] = [k; 2]`) or a
-    one-sided zero residual (`[k; u; 2] = [k; 2]`) hold until the cancelled variable solves or
-    Stage 2+ `settling` sizes an emptiable residual. `Concat xs, Dim n` rejects open
-    `Concat = 0/1_(bcast_if_1)` (unsatisfiable under `sum_solved_components`), defers zero-padded
-    size-1 `default` targets (`sum = 0, residual = 1`) until `settle_window` and settles via
+    `Concat [ x ], Dim n` flows into `Concat xs, Dim n`. In `Concat = Concat`, `cancel_common_dims`
+    reports whether an open component was cancelled so matching named-basis equations (`[x; 0_rgb]
+    = [x; 0_rgb]`) hold until the cancelled variable solves (catching `x = 4_hsv`). `Concat xs, Dim
+    n` rejects open `Concat = 0/1_(bcast_if_1)` (unsatisfiable under `sum_solved_components`),
+    settles a size-1 `default` residual during `settle_window` (`Option.is_some settling`) via
     `settle_open [ default_basis; bcast_if_1 ]` (both `1_default` and `1_(bcast_if_1)` fold to
-    `1_default`, preserving interleaved `1_(bcast_if_1)` arrivals and `2*Concat[i] = 2` with
-    `4_default ⊑ i` while keeping non-zero prefixes eager), defers multi-variable residuals instead
-    of normalizing a named claim into `0/1_(bcast_if_1)` or dropping a solved claim on a zero
-    residual, holds a zero-residual named claim while Stage-1 emptiability aliases can still
-    register or while `v` may be empty (unstated discardable segments still guess `0_default` and
-    fail at closure), and settles an emptiable zero residual at the Stage 2+ fixpoint (`settling`)
-    by adopting a compatible `Dim 0` GLB basis or falling back to `0_default` (catching conflicting
-    `0_hsv` GLBs). Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
+    `1_default`, preserving `2*Concat[i] = 2` and `window ~kernel:2_rgb [1_default; x] = 3_rgb`
+    with `4_default ⊑ x` without deferring ordinary-pass residuals), defers multi-variable
+    residuals instead of normalizing a named claim into `0/1_(bcast_if_1)` or dropping a solved
+    claim on a zero residual, holds a zero-residual named claim while Stage-1 emptiability aliases
+    can still register or while `v` may be empty (unstated discardable segments still guess
+    `0_default` and fail at closure), and settles an emptiable zero residual at the Stage 2+
+    fixpoint (`settling`) by adopting a compatible `Dim 0` GLB basis or falling back to `0_default`
+    (catching conflicting `0_hsv` GLBs). Closed boundary (gh-ocannl-2948 design decision, deferred
+    past ROW-5 gh-ocannl-2991): equal-arity pairing (`[x] = [y]`, `[x; 0] = [y; 0]`, `[x] = [y; 0]`)
+    equates `Var x = Var y` and refuses mixed claim-free pairs (`1_default`/`1_(bcast_if_1)`,
+    `0_default`/`0_(bcast_if_1)`) when the equation arrives first; ordinary-pass `Concat = 1_default`
+    binds `1_default` eagerly; and differing-basis or zero-residual open cancellations (`[k; 0_rgb]
+    = [k; 0_default]`, `[k; u; 2] = [k; 2]`) do not defer while `merge_by_equality` commits eagerly
+    at Stage 4. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
     `pending_minimum_size`) still exclude `is_zero_padded_var` self-bounds via `non_self_glb` so
-    closure cannot stall. Extent-only policy readers (`marked` over `dims_mentioning`,
-    `is_resolve_at_use_dim_in` over `dims_mentioning` including surviving `Affine` components
-    regardless of zero arrival order, `Dim_constr` for `At_least_dim`, `collect_dim_factors` for
-    `Total_elems`, and `subst_row_constraint_impl`'s `Strided_var` counter substitution) recognize a
-    zero-padded single-component `Concat` via `zero_padded_single_of_concat` /
-    `zero_padded_var_of_concat` / `flatten_concat`.
+    closure cannot stall. Extent-only policy readers (`marked` and `is_resolve_at_use_dim_in`
+    sharing `marked_with` over `dims_mentioning`, `Dim_constr` for `At_least_dim`,
+    `collect_dim_factors` for `Total_elems`, and `subst_row_constraint_impl`'s `Strided_var`
+    counter substitution) recognize a zero-padded single-component `Concat` via
+    `zero_padded_single_of_concat` / `zero_padded_var_of_concat` / `flatten_concat`.
   - Pins: `test_concat_at_least_dim_retained` and `test_concat_zero_padded_equality` in
     `test/einsum/test_concat_dim_solver.ml` (Row-level in both arrival orders, plus a tensor-level
     `Shape.For_testing.with_closure_publication_hook` pin proving refusal precedes closure

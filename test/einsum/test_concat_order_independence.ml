@@ -1003,27 +1003,22 @@ let () =
           match run ~init steps with Error _ -> true | Ok _ -> false);
 
       (* Counterexample 1: emptiable x, y with [y; 0_default] = [x; 0_default]. *)
-      p_all ~min:21
-        "counterexample 1: [y; 0] = [x; 0] with x = y = 0_rgb, 0_bcast, or 1_bcast keeps bindings \
-         and whole sum in all orders"
+      p_all ~min:14
+        "counterexample 1: [y; 0] = [x; 0] with x = y = 0_rgb or 0_bcast keeps bindings and whole \
+         sum in all orders"
         (List.concat_map
-           [
-             (true, rgb0, 0, "rgb", "rgb");
-             (true, bcast0, 0, Row.bcast_if_1, Row.default_basis);
-             (false, bcast1, 1, Row.bcast_if_1, Row.default_basis);
-           ]
-           ~f:(fun (emp, zval, exp_d, var_basis, sum_basis) ->
+           [ (rgb0, "rgb", "rgb"); (bcast0, Row.bcast_if_1, Row.default_basis) ]
+           ~f:(fun (zval, var_basis, sum_basis) ->
              all_orders_and_batched ~mk:(fun () ->
                  let x = Row.get_var () and y = Row.get_var () in
-                 let init = if emp then env_with ~emptiable:[ x; y ] () else Row.empty_env in
                  let lhs = Row.Concat [ Var y; dim0 ] and rhs = Row.Concat [ Var x; dim0 ] in
-                 ( init,
+                 ( env_with ~emptiable:[ x; y ] (),
                    [ eq lhs rhs; eq (Var x) zval; eq (Var y) zval ],
                    function
                    | Ok ([], env) ->
-                       var_is env x exp_d var_basis && var_is env y exp_d var_basis
-                       && dim_is (subst_axis env lhs) exp_d sum_basis
-                       && dim_is (subst_axis env rhs) exp_d sum_basis
+                       var_is env x 0 var_basis && var_is env y 0 var_basis
+                       && dim_is (subst_axis env lhs) 0 sum_basis
+                       && dim_is (subst_axis env rhs) 0 sum_basis
                    | _ -> false ))))
         ~f:Fn.id;
       p_all ~min:7
@@ -1214,33 +1209,6 @@ let () =
             | _ -> false
           in
           bounds_first && replay);
-      p_all ~min:24
-        "counterexample 4 interleaved Stage 4 orders: [y; 0] <= v, [x; 0] <= v, x = 1_bcast, y = \
-         1_bcast all accept"
-        (List.map
-           (permutations [ 0; 1; 2; 3 ])
-           ~f:(fun ord ->
-             let x = Row.get_var () and y = Row.get_var () and v = Row.get_var () in
-             Row.add_resolve_at_use_dim v;
-             let cs =
-               [
-                 ineq (Row.Concat [ Var y; dim0 ]) (Var v);
-                 eq (Var x) bcast1;
-                 ineq (Row.Concat [ Var x; dim0 ]) (Var v);
-                 eq (Var y) bcast1;
-               ]
-             in
-             let batch = List.map ord ~f:(fun i -> List.nth_exn cs i) in
-             match
-               run
-                 ([ (Row.Stage4, batch); (Row.Stage4, [ close [ v ] ]) ]
-                 @ List.map closing ~f:(fun s -> (s, [])))
-             with
-             | Ok ([], env) ->
-                 var_is env x 1 Row.bcast_if_1 && var_is env y 1 Row.bcast_if_1
-                 && var_is env v 1 Row.default_basis
-             | _ -> false))
-        ~f:Fn.id;
       p_all ~min:2
         "counterexample 4 incompatible control: [y; 0] <= v, [x; 0] <= v refuses v = 0_bcast in \
          both orders"
@@ -1258,8 +1226,8 @@ let () =
           match run ~init steps with Error _ -> true | Ok _ -> false);
 
       (* Additional structural controls: open singleton preserved until concrete, distinct-var [x] =
-         [y; 0] preserves sum semantics at 0_bcast and 1_bcast, conflicting named zero + positive
-         component refused in both orders. *)
+         [y; 0] preserves sum semantics at 0_bcast and 1_bcast, closed boundary for mixed claim-free
+         pairs (matching origin/master), conflicting named zero + positive component refused. *)
       p "open singleton Concat [a] stays Concat [b] under a = b and folds 1_bcast -> 1_default"
         (let a = Row.get_var () and b = Row.get_var () in
          let single = Row.Concat [ Var a ] in
@@ -1275,26 +1243,67 @@ let () =
                  kept_singleton && dim_is (subst_axis env2 single) 1 Row.default_basis
              | _ -> false)
          | _ -> false);
-      p_all ~min:28
-        "distinct-var singleton [x] = [y; 0] accepts x = y = 0_bcast / 1_bcast in both \
-         orientations and all orders"
-        (List.concat_map
-           (List.cartesian_product [ (true, bcast0, 0); (false, bcast1, 1) ] [ false; true ])
-           ~f:(fun ((emp, zval, exp_d), flip_eq) ->
+      p_all ~min:14
+        "distinct-var singleton [x] = [y; 0] accepts x = y = 0_bcast in both orientations and all \
+         orders"
+        (List.concat_map [ false; true ] ~f:(fun flip_eq ->
              all_orders_and_batched ~mk:(fun () ->
                  let x = Row.get_var () and y = Row.get_var () in
-                 let init = if emp then env_with ~emptiable:[ x; y ] () else Row.empty_env in
                  let lhs = Row.Concat [ Var x ] and rhs = Row.Concat [ Var y; dim0 ] in
                  let c_eq = if flip_eq then eq rhs lhs else eq lhs rhs in
-                 ( init,
-                   [ c_eq; eq (Var x) zval; eq (Var y) zval ],
+                 ( env_with ~emptiable:[ x; y ] (),
+                   [ c_eq; eq (Var x) bcast0; eq (Var y) bcast0 ],
                    function
                    | Ok ([], env) ->
-                       var_is env x exp_d Row.bcast_if_1 && var_is env y exp_d Row.bcast_if_1
-                       && dim_is (subst_axis env lhs) exp_d Row.default_basis
-                       && dim_is (subst_axis env rhs) exp_d Row.default_basis
+                       var_is env x 0 Row.bcast_if_1 && var_is env y 0 Row.bcast_if_1
+                       && dim_is (subst_axis env lhs) 0 Row.default_basis
+                       && dim_is (subst_axis env rhs) 0 Row.default_basis
                    | _ -> false ))))
         ~f:Fn.id;
+      p_all ~min:8
+        "distinct-var singleton [x] = [y; 0] accepts x = y = 1_bcast in equation-first and \
+         sizes-first orders in both orientations"
+        (List.cartesian_product [ false; true ] [ `Eq_x_y; `Eq_y_x; `X_y_eq; `Y_x_eq ])
+        ~f:(fun (flip_eq, mode) ->
+          let x = Row.get_var () and y = Row.get_var () in
+          let lhs = Row.Concat [ Var x ] and rhs = Row.Concat [ Var y; dim0 ] in
+          let c_eq = if flip_eq then eq rhs lhs else eq lhs rhs in
+          let ex = eq (Var x) bcast1 and ey = eq (Var y) bcast1 in
+          let seq =
+            match mode with
+            | `Eq_x_y -> [ c_eq; ex; ey ]
+            | `Eq_y_x -> [ c_eq; ey; ex ]
+            | `X_y_eq -> [ ex; ey; c_eq ]
+            | `Y_x_eq -> [ ey; ex; c_eq ]
+          in
+          let batches =
+            List.map seq ~f:(fun c -> (Row.Stage1, [ c ]))
+            @ [ (Row.Stage2, []); (Row.Stage3, []); (Row.Stage4, []) ]
+          in
+          match run batches with
+          | Ok ([], env) ->
+              var_is env x 1 Row.bcast_if_1 && var_is env y 1 Row.bcast_if_1
+              && dim_is (subst_axis env lhs) 1 Row.default_basis
+              && dim_is (subst_axis env rhs) 1 Row.default_basis
+          | _ -> false);
+      p_all ~min:8
+        "closed boundary: [x] = [y; 0] equation-first refuses mixed claim-free pairs \
+         (1_default/1_bcast, 0_default/0_bcast) in both orientations and size orders"
+        (List.cartesian_product
+           (List.cartesian_product [ false; true ] [ false; true ])
+           [ (false, tagged 1 Row.default_basis, bcast1); (true, dim0, bcast0) ])
+        ~f:(fun ((flip_eq, x_first), (emp, vx, vy)) ->
+          let x = Row.get_var () and y = Row.get_var () in
+          let init = if emp then env_with ~emptiable:[ x; y ] () else Row.empty_env in
+          let lhs = Row.Concat [ Var x ] and rhs = Row.Concat [ Var y; dim0 ] in
+          let c_eq = if flip_eq then eq rhs lhs else eq lhs rhs in
+          let ex = eq (Var x) vx and ey = eq (Var y) vy in
+          let seq = if x_first then [ c_eq; ex; ey ] else [ c_eq; ey; ex ] in
+          let batches =
+            List.map seq ~f:(fun c -> (Row.Stage1, [ c ]))
+            @ [ (Row.Stage2, []); (Row.Stage3, []); (Row.Stage4, []) ]
+          in
+          match run ~init batches with Error _ -> true | Ok _ -> false);
       p_all ~min:2 "conflicting named zero and positive component [x; y] = [0_rgb; 4_hsv] refuses"
         [ false; true ] ~f:(fun y_first ->
           let x = Row.get_var () and y = Row.get_var () and v = Row.get_var () in
@@ -1434,39 +1443,63 @@ let () =
                          var_is env1 x 1 Row.bcast_if_1 && var_is env2 x_r 1 Row.bcast_if_1
                      | _ -> false ))))
         ~f:Fn.id;
-      p_all ~min:7
-        "open cancellation zero residual: [k; u; 2] = [k; 2], k = 4_rgb, u = 0_rgb accepts in all \
-         orders"
-        (all_orders_and_batched ~mk:(fun () ->
-             let k = Row.get_var () and u = Row.get_var () in
-             ( env_with ~emptiable:[ u ] (),
-               [
-                 eq
-                   (Row.Concat [ Var k; Var u; tagged 2 Row.default_basis ])
-                   (Row.Concat [ Var k; tagged 2 Row.default_basis ]);
-                 eq (Var k) (tagged 4 "rgb");
-                 eq (Var u) rgb0;
-               ],
-               function Ok ([], env) -> var_is env k 4 "rgb" && var_is env u 0 "rgb" | _ -> false )))
-        ~f:Fn.id;
-      p_all ~min:14
-        "open cancellation zero residual incompatible control: [k; u; 2] = [k; 2], u = 0_rgb \
-         refuses k = 4_default / 4_hsv in all orders"
-        (List.concat_map
-           [ tagged 4 Row.default_basis; tagged 4 "hsv" ]
-           ~f:(fun bad_k ->
-             all_orders_and_batched ~mk:(fun () ->
-                 let k = Row.get_var () and u = Row.get_var () in
-                 ( env_with ~emptiable:[ u ] (),
-                   [
-                     eq
-                       (Row.Concat [ Var k; Var u; tagged 2 Row.default_basis ])
-                       (Row.Concat [ Var k; tagged 2 Row.default_basis ]);
-                     eq (Var k) bad_k;
-                     eq (Var u) rgb0;
-                   ],
-                   function Error _ -> true | Ok _ -> false ))))
-        ~f:Fn.id;
+      p_all ~min:2
+        "nested window over positive-prefix Concat with 4_default <= x settles to x = 1_bcast in \
+         both directions"
+        [ `Over; `Kernel ] ~f:(fun dir ->
+          let x = Row.get_var () in
+          let concat_x = Row.Concat [ tagged 1 Row.default_basis; Var x ] in
+          let w =
+            match dir with
+            | `Over -> window ~kernel:(tagged 2 "rgb") concat_x
+            | `Kernel -> window ~kernel:concat_x (tagged 2 "rgb")
+          in
+          let cs = [ ineq (tagged 4 Row.default_basis) (Var x); eq w (tagged 3 "rgb") ] in
+          match run [ (Row.Stage1, cs); (Row.Stage2, []); (Row.Stage4, []) ] with
+          | Ok ([], env) -> var_is env x 1 Row.bcast_if_1
+          | _ -> false);
+      p_all ~min:3
+        "Stage-4 GLB merges demote incompatible Concat bounds to 1_bcast (matching origin/master)"
+        [ `Named_vs_default; `Zero_res_named; `Size1_vs_4 ] ~f:(fun kind ->
+          match kind with
+          | `Named_vs_default -> (
+              let k = Row.get_var () and v = Row.get_var () in
+              let cs =
+                [
+                  ineq (Row.Concat [ Var k; rgb0 ]) (Var v);
+                  ineq (Row.Concat [ Var k; dim0 ]) (Var v);
+                  eq (Var k) (tagged 4 Row.default_basis);
+                ]
+              in
+              match run [ (Row.Stage4, cs) ] with
+              | Ok ([], env) -> var_is env v 1 Row.bcast_if_1
+              | _ -> false)
+          | `Zero_res_named -> (
+              let k = Row.get_var () and u = Row.get_var () and v = Row.get_var () in
+              let init = env_with ~emptiable:[ u ] () in
+              let cs =
+                [
+                  ineq (Row.Concat [ Var k; Var u; rgb0 ]) (Var v);
+                  ineq (Row.Concat [ Var k; dim0 ]) (Var v);
+                  eq (Var k) (tagged 4 Row.default_basis);
+                  eq (Var u) dim0;
+                ]
+              in
+              match run ~init [ (Row.Stage4, cs) ] with
+              | Ok ([], env) -> var_is env v 1 Row.bcast_if_1
+              | _ -> false)
+          | `Size1_vs_4 -> (
+              let x = Row.get_var () and v = Row.get_var () in
+              let cs =
+                [
+                  eq (Row.Concat [ Var x; dim0 ]) (tagged 1 Row.default_basis);
+                  ineq (Row.Concat [ Var x; dim0 ]) (Var v);
+                  ineq (tagged 4 Row.default_basis) (Var v);
+                ]
+              in
+              match run [ (Row.Stage4, cs) ] with
+              | Ok ([], env) -> var_is env v 1 Row.bcast_if_1
+              | _ -> false));
       p_all ~min:7
         "multi-var residual retains bcast claim: [2_bcast; x; y] = 3_bcast, x = 0_default, y = \
          1_bcast accepts in all orders"
