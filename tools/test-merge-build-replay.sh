@@ -347,9 +347,9 @@ if harness_leg 'built-in sets are read from where they are defined #definitions'
     if [ "$rc" = 2 ] && has "tools/merge-build-check.sh has 2 \`SHELL_GLOBS=(...)\` / \`SHELL_GLOB='...'\` assignment(s), not exactly one"; then
       report 0 'an ambiguous shell-tier definition is refused'
     else report 1 'an ambiguous shell-tier definition is refused' "exit $rc; $(cat "$out")"; fi
-    # Malformed SHELL_GLOBS assignments (empty or unquoted) fail closed (exit 2).
-    for bad_glob in 'SHELL_GLOBS=()' 'SHELL_GLOBS=(*.sh)'; do
-      sed "s/^SHELL_GLOBS=.*/$bad_glob/" "$TMP/def-orig.sh" >"$D/tools/merge-build-check.sh"
+    # Malformed SHELL_GLOBS assignments (empty, unquoted, or adjacent quotes without whitespace) fail closed (exit 2).
+    for bad_glob in 'SHELL_GLOBS=()' 'SHELL_GLOBS=(*.sh)' "SHELL_GLOBS=('*.sh''tools/*.pl')"; do
+      sed "s|^SHELL_GLOBS=.*|$bad_glob|" "$TMP/def-orig.sh" >"$D/tools/merge-build-check.sh"
       replay --repo "$D" --set shell-tier origin/main
       if [ "$rc" = 2 ] && has "tools/merge-build-check.sh has an unreadable shell-glob assignment: $bad_glob"; then
         report 0 "unreadable shell-tier definition refused: $bad_glob"

@@ -148,7 +148,7 @@ def shell_tier_definition(repo: str) -> list[str]:
     if m_scalar:
         return [m_scalar.group(1)]
     m_array = re.fullmatch(r"SHELL_GLOBS=\(([^()\n]*)\)", line)
-    if m_array and re.fullmatch(r"(?:\s*'[^'\s]+')+\s*", m_array.group(1)):
+    if m_array and re.fullmatch(r"\s*'[^'\s]+'(?:\s+'[^'\s]+')*\s*", m_array.group(1)):
         return re.findall(r"'([^'\s]+)'", m_array.group(1))
     raise Usage(f"{CHECK_PATH} has an unreadable shell-glob assignment: {line}")
 
