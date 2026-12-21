@@ -1034,67 +1034,105 @@ module Shell_lexer = struct
       backtick start finish;
       finish
     in
-    let rec loop index quote escaped depth =
+    (* Inside [${name[subscript]...}], [subscript] is an arithmetic context where [<]/[>] followed
+       by [(] are comparisons, not process substitutions. *)
+    let subscript_end =
+      let len = String.length line in
+      let i =
+        if index < len && (Char.equal line.[index] '!' || Char.equal line.[index] '#') then
+          index + 1
+        else index
+      in
+      let rec scan_name i =
+        if i < len && (Char.is_alphanum line.[i] || Char.equal line.[i] '_') then scan_name (i + 1)
+        else i
+      in
+      let name_end = scan_name i in
+      if name_end > i && name_end < len && Char.equal line.[name_end] '[' then Some name_end
+      else None
+    in
+    let rec loop index quote escaped depth subscript_depth =
       if index >= String.length line then index
       else
         let character = line.[index] in
         match quote with
         | `Single ->
-            if Char.equal character '\'' then loop (index + 1) `None false depth
+            if Char.equal character '\'' then loop (index + 1) `None false depth subscript_depth
             else if in_double_quotes then
               if
                 Char.equal character '\\'
                 && index + 1 < String.length line
                 && List.mem [ '$'; '`'; '"'; '\\'; '\n' ] line.[index + 1] ~equal:Char.equal
-              then loop (index + 2) `Single false depth
+              then loop (index + 2) `Single false depth subscript_depth
               else if starts_at line ~pos:index "$(" then
-                loop (skip_substitution index) `Single false depth
+                loop (skip_substitution index) `Single false depth subscript_depth
               else if starts_at line ~pos:index "${" then
                 loop
                   (skip_parameter_expansion ~in_double_quotes:true ~substitution ~backtick line
                      (index + 2))
-                  `Single false depth
-              else if Char.equal character '`' then loop (skip_backticks index) `Single false depth
-              else loop (index + 1) `Single false depth
-            else loop (index + 1) `Single false depth
+                  `Single false depth subscript_depth
+              else if Char.equal character '`' then
+                loop (skip_backticks index) `Single false depth subscript_depth
+              else loop (index + 1) `Single false depth subscript_depth
+            else loop (index + 1) `Single false depth subscript_depth
         | `Ansi_c ->
-            if escaped then loop (index + 1) `Ansi_c false depth
-            else if Char.equal character '\\' then loop (index + 1) `Ansi_c true depth
-            else if Char.equal character '\'' then loop (index + 1) `None false depth
-            else loop (index + 1) `Ansi_c false depth
+            if escaped then loop (index + 1) `Ansi_c false depth subscript_depth
+            else if Char.equal character '\\' then
+              loop (index + 1) `Ansi_c true depth subscript_depth
+            else if Char.equal character '\'' then
+              loop (index + 1) `None false depth subscript_depth
+            else loop (index + 1) `Ansi_c false depth subscript_depth
         | `Double ->
-            if escaped then loop (index + 1) `Double false depth
-            else if Char.equal character '\\' then loop (index + 1) `Double true depth
+            if escaped then loop (index + 1) `Double false depth subscript_depth
+            else if Char.equal character '\\' then
+              loop (index + 1) `Double true depth subscript_depth
             else if starts_at line ~pos:index "$(" then
-              loop (skip_substitution index) `Double false depth
+              loop (skip_substitution index) `Double false depth subscript_depth
             else if starts_at line ~pos:index "${" then
               loop
                 (skip_parameter_expansion ~in_double_quotes:true ~substitution ~backtick line
                    (index + 2))
-                `Double false depth
-            else if Char.equal character '`' then loop (skip_backticks index) `Double false depth
-            else if Char.equal character '"' then loop (index + 1) `None false depth
-            else loop (index + 1) `Double false depth
+                `Double false depth subscript_depth
+            else if Char.equal character '`' then
+              loop (skip_backticks index) `Double false depth subscript_depth
+            else if Char.equal character '"' then loop (index + 1) `None false depth subscript_depth
+            else loop (index + 1) `Double false depth subscript_depth
         | `None ->
-            if escaped then loop (index + 1) `None false depth
-            else if Char.equal character '\\' then loop (index + 1) `None true depth
+            if escaped then loop (index + 1) `None false depth subscript_depth
+            else if Char.equal character '\\' then loop (index + 1) `None true depth subscript_depth
             else if starts_at line ~pos:index "$(" then
-              loop (skip_substitution index) `None false depth
+              loop (skip_substitution index) `None false depth subscript_depth
             else if starts_at line ~pos:index "${" then
               loop
                 (skip_parameter_expansion ~in_double_quotes ~substitution ~backtick line (index + 2))
-                `None false depth
+                `None false depth subscript_depth
+            else if
+              (not in_double_quotes) && subscript_depth = 0
+              && (starts_at line ~pos:index "<(" || starts_at line ~pos:index ">(")
+              && (index = 0 || not (Char.equal line.[index - 1] line.[index]))
+            then loop (skip_substitution index) `None false depth 0
             else if (not in_double_quotes) && starts_at line ~pos:index "$'" then
-              loop (index + 2) `Ansi_c false depth
-            else if Char.equal character '\'' then loop (index + 1) `Single false depth
-            else if Char.equal character '"' then loop (index + 1) `Double false depth
-            else if Char.equal character '`' then loop (skip_backticks index) `None false depth
-            else if Char.equal character '{' then loop (index + 1) `None false (depth + 1)
+              loop (index + 2) `Ansi_c false depth subscript_depth
+            else if Char.equal character '\'' then
+              loop (index + 1) `Single false depth subscript_depth
+            else if Char.equal character '"' then
+              loop (index + 1) `Double false depth subscript_depth
+            else if Char.equal character '`' then
+              loop (skip_backticks index) `None false depth subscript_depth
+            else if
+              Char.equal character '['
+              && (subscript_depth > 0 || Option.equal Int.equal subscript_end (Some index))
+            then loop (index + 1) `None false depth (subscript_depth + 1)
+            else if Char.equal character ']' && subscript_depth > 0 then
+              loop (index + 1) `None false depth (subscript_depth - 1)
+            else if Char.equal character '{' then
+              loop (index + 1) `None false (depth + 1) subscript_depth
             else if Char.equal character '}' then
-              if depth = 1 then index + 1 else loop (index + 1) `None false (depth - 1)
-            else loop (index + 1) `None false depth
+              if depth = 1 then index + 1
+              else loop (index + 1) `None false (depth - 1) subscript_depth
+            else loop (index + 1) `None false depth subscript_depth
     in
-    loop index `None false 1
+    loop index `None false 1 0
 
   and skip_backtick text start =
     let length = String.length text in
@@ -6166,6 +6204,17 @@ module Locale_guard = struct
           "#!/usr/bin/env bash\nset -u\nvalue=\"${missing:-'$(printf x)'}\"\nexport LANG=C\n",
           "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
           "tools/bad-dquoted-param-squote-before-guard.sh: subshell precedes startup locale guard \
+           (gh-ocannl-2484)" );
+        ( "locale assignment in process substitution inside unquoted parameter default",
+          "tools/bad-param-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\nvalue=${missing:-<(LC_ALL=C printf x)}\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-param-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "process substitution inside unquoted parameter default before guard",
+          "tools/bad-param-procsub-before-guard.sh",
+          "#!/usr/bin/env bash\nset -u\nvalue=${missing:-<(printf x)}\nexport LANG=C\n",
+          "%s: subshell precedes startup locale guard (gh-ocannl-2484)",
+          "tools/bad-param-procsub-before-guard.sh: subshell precedes startup locale guard \
            (gh-ocannl-2484)" );
         ( "locale assignment inside double-bracket process substitution",
           "tools/bad-dbracket-procsub.sh",
