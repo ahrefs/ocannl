@@ -1,0 +1,21 @@
+premise: both statement-crossing intermediates start Local: true
+control: succeeding fission_replay with promote_locals:true promotes both crossing locals: true
+control: succeeding fission_replay with promote_locals:false promotes both crossing locals: true
+control: succeeding fission_segmented with promote_locals:true promotes both crossing locals: true
+fission_replay (promote_locals:true): callback Error observes promotion before rollback: true
+fission_replay (promote_locals:true): callback Error returns exact refusal and short-circuits: true
+fission_replay (promote_locals:true): callback Error restores exact placement table: true
+fission_replay (promote_locals:false): callback Error observes promotion before rollback: true
+fission_replay (promote_locals:false): callback Error returns exact refusal and short-circuits: true
+fission_replay (promote_locals:false): callback Error restores exact placement table: true
+fission_segmented: preset Error observes promotion before rollback: true
+fission_segmented: preset Error returns exact refusal: true
+fission_segmented: preset Error restores exact placement table: true
+finalize_segments: transform Error observes surviving promotion before rollback: true
+finalize_segments: transform Error returns exact refusal and short-circuits later segments: true
+finalize_segments: transform Error restores exact placement table: true
+misfit plan: returns Illegal_schedule under Schedule.fission_segmented and restores placements: true
+sketch_replay + tuner_fission_replay: ~sketch Error observes promotion and skips preset: true
+sketch_replay + tuner_fission_replay: ~sketch Error returns exact refusal and restores table: true
+untyped exception: propagates untyped, observes promotion, and restores exact placement table: true
+F3 (strict): untyped callback exception stays Fatal while callback Error is Classified: true

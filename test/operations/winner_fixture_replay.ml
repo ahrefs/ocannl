@@ -367,9 +367,11 @@ let () =
     | _ -> []
   in
   let segmentation, tuples =
-    Sched.fission_segmented ~promote_locals:false ~preset:sr_seg_preset
-      ~zero_sched:(fun _ -> [])
-      ~static_indices:[] post_prelude
+    Sched.or_raise_transform
+      (Sched.fission_segmented ~promote_locals:false
+         ~preset:(fun o -> Ok (sr_seg_preset o))
+         ~zero_sched:(fun _ -> [])
+         ~static_indices:[] post_prelude)
   in
   let saved_segs = List.map (SC.save_segments segmentation tuples) ~f:fst in
   let sr_entry =

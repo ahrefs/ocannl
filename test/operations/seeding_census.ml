@@ -201,11 +201,12 @@ let () =
   (* === The tuner's GPU fission segments (its [enum_fiss_entries] settings): the conv output's zero
      folds into a per-cell companion of the conv nest, so the site is no longer zeroed. === *)
   let segments =
-    Sched.fission_segmented ~promote_locals:true ~fold_zeros:true
-      ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits:gpu_limits)
-      ~preset:(fun seg -> Sched.default_gpu ~min_parallel:1 ~limits:gpu_limits seg)
-      ~zero_sched:(Sched.zero_expansion ~limits:gpu_limits)
-      ~static_indices:[] (scratch opt)
+    Sched.or_raise_transform
+      (Sched.fission_segmented ~promote_locals:true ~fold_zeros:true
+         ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits:gpu_limits)
+         ~preset:(fun seg -> Ok (Sched.default_gpu ~min_parallel:1 ~limits:gpu_limits seg))
+         ~zero_sched:(Sched.zero_expansion ~limits:gpu_limits)
+         ~static_indices:[] (scratch opt))
     |> snd
     |> List.map ~f:(fun (_, pre, _, _) -> pre)
   in
@@ -249,11 +250,12 @@ let () =
      the pipeline gives every companion the site's geometry; a channel reduction of the conv output
      cannot follow the site's full chain, and the leg names the coverage verdict. === *)
   let gpu_segments opt =
-    Sched.fission_segmented ~promote_locals:true ~fold_zeros:true
-      ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits:gpu_limits)
-      ~preset:(fun seg -> Sched.default_gpu ~min_parallel:1 ~limits:gpu_limits seg)
-      ~zero_sched:(Sched.zero_expansion ~limits:gpu_limits)
-      ~static_indices:[] (scratch opt)
+    Sched.or_raise_transform
+      (Sched.fission_segmented ~promote_locals:true ~fold_zeros:true
+         ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits:gpu_limits)
+         ~preset:(fun seg -> Ok (Sched.default_gpu ~min_parallel:1 ~limits:gpu_limits seg))
+         ~zero_sched:(Sched.zero_expansion ~limits:gpu_limits)
+         ~static_indices:[] (scratch opt))
     |> snd
     |> List.map ~f:(fun (_, pre, _, _) -> pre)
   in

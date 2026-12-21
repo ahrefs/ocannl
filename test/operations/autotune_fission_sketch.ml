@@ -194,7 +194,10 @@ let () =
         in
         let zero_sched tns = if is_gpu then Sched.zero_expansion ~limits tns else [] in
         let segmentation, tuples =
-          Sched.fission_segmented ~preset ~zero_sched ~static_indices:[] opt
+          Sched.or_raise_transform
+            (Sched.fission_segmented
+               ~preset:(fun o -> Ok (preset o))
+               ~zero_sched ~static_indices:[] opt)
         in
         (* The saved form keys each segment on its structural canon (see
            Schedule_cache.canonicalize's [with_placements]). *)

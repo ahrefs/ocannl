@@ -845,10 +845,10 @@ type refusal = Schedule_outcome.cause
     {!Schedule_outcome.detail_of_cause} read. *)
 
 val or_raise_transform : ('a, refusal) Result.t -> 'a
-(** Transport adapter for legacy/callback boundaries whose signature requires a value or a
-    classified exception (such as [?lowered_transform] and fission callbacks inside
-    {!Schedule_outcome.protect}): returns [v] on [Ok v], or raises {!Schedule_outcome.Cause_at}
-    [(Transform, cause)] on [Error cause]. *)
+(** Transport adapter for boundaries whose signature requires a value or a classified exception
+    (such as [?lowered_transform], {!maybe_default_schedules}, {!fission_scheduled}, CLI, and test
+    boundaries inside {!Schedule_outcome.protect}): returns [v] on [Ok v], or raises
+    {!Schedule_outcome.Cause_at} [(Transform, cause)] on [Error cause]. *)
 
 val apply_classified :
   ?static_indices:Indexing.static_symbol list ->
@@ -1480,6 +1480,9 @@ type segmentation = (segment_kind * int) list [@@deriving sexp, equal]
     cache persists it with a fissioned winner, so a replay cuts where the winner was cut instead of
     re-deriving the cuts under the current policy. *)
 
+type fission_segment = segment_class * Low_level.optimized * schedule * Low_level.optimized
+(** One scheduled segment tuple: [(kind, pre_schedule, schedule, post_schedule)]. *)
+
 val segment_class : segment_kind -> segment_class
 (** The kind a recorded segment is replayed as: [`Unfolded] is a [`Normal] segment. *)
 
@@ -1489,39 +1492,53 @@ val fission_segmented :
   ?arity_cuts:bool ->
   ?fold_zeros:bool ->
   ?keep_mapping:mapping_probe ->
-  preset:(Low_level.optimized -> schedule) ->
+  preset:(Low_level.optimized -> (schedule, refusal) Result.t) ->
   zero_sched:(Tnode.t list -> schedule) ->
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
-  segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list
-(** {!fission_scheduled}, also returning the segmentation of its result (one element per tuple).
+  (segmentation * fission_segment list, refusal) Result.t
+(** {!fission_scheduled}, also returning the segmentation of its result (one element per tuple) and
+    propagating callback or transform declines as [Error refusal] rather than raising.
     [scatter_packets] prepares row-owned scatter statements before deriving the segmentation.
-    Whatever raises, the promotions made so far are restored first. *)
+    Whenever [preset], zero expansion, or {!apply_classified} returns [Error], or any exception
+    (including asynchronous interrupts) escapes, every promotion registered so far is restored
+    before returning or re-raising. *)
 
 val fission_replay :
   ?scatter_packets:bool ->
   ?promote_locals:bool ->
   plan:segmentation ->
-  schedule:(int -> Low_level.optimized -> schedule option) ->
-  preset:(Low_level.optimized -> schedule) ->
+  schedule:(int -> Low_level.optimized -> (schedule option, refusal) Result.t) ->
+  preset:(Low_level.optimized -> (schedule, refusal) Result.t) ->
   zero_sched:(Tnode.t list -> schedule) ->
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
-  segmentation * (segment_class * Low_level.optimized * schedule * Low_level.optimized) list
+  (segmentation * fission_segment list, refusal) Result.t
 (** Apply a recorded {!segmentation} [plan] instead of deriving one. [scatter_packets] prepares the
     same row-owned scatter statements before replaying the segmentation. A recorded segmentation is
     neither re-grouped nor coalesced; the promotions and scope-local replicas are recomputed for its
     boundaries exactly as for derived ones, and the [i]th segment's (pre-schedule) slice gets
     [schedule i] whatever its kind — by position, because segments of one structure can differ in
-    placements, hence in kind and schedule. Where [schedule i] is [None] the segment gets its kind's
-    schedule as in a derived segmentation ([preset], [zero_sched], or none for a [`Solo]): a
-    per-segment substitution over a recorded segmentation (the autotuner's sketch candidates,
-    gh-ocannl-1243) names only the segments it schedules. A segmentation that does not fit the
-    routine — its lengths do not sum to the routine's units, a segment is empty, or a boundary
-    separates a scope-local definition from a use it cannot be replicated for — raises
-    {!Schedule_outcome.Cause_at} with an [Illegal_schedule] cause (check name
-    ["Schedule.fission_segmented"]), a candidate's ordinary decline; it is never repaired into
-    another segmentation. Whatever raises, the promotions made so far are restored first. *)
+    placements, hence in kind and schedule. Where [schedule i] returns [Ok None] the segment gets
+    its kind's schedule as in a derived segmentation ([preset], [zero_sched], or none for a
+    [`Solo]): a per-segment substitution over a recorded segmentation (the autotuner's sketch
+    candidates, gh-ocannl-1243) names only the segments it schedules. A segmentation that does not
+    fit the routine — its lengths do not sum to the routine's units, a segment is empty, or a
+    boundary separates a scope-local definition from a use it cannot be replicated for — returns
+    [Error] with an [Illegal_schedule] cause (check name ["Schedule.fission_segmented"]), a
+    candidate's ordinary decline; it is never repaired into another segmentation. Whenever
+    [schedule], [preset], zero expansion, or {!apply_classified} returns [Error], or any exception
+    (including asynchronous interrupts) escapes, every promotion registered so far is restored
+    before returning or re-raising. *)
+
+val maybe_default_schedules_classified :
+  facts:Backend_intf.backend_facts ->
+  ?limits:Backend_intf.hardware_limits ->
+  static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  (Low_level.optimized list, refusal) Result.t
+(** Candidate-facing [Result.t] counterpart of {!maybe_default_schedules}: returns transform and
+    fission declines as [Error refusal] rather than raising {!Schedule_outcome.Cause_at}. *)
 
 val maybe_default_schedules :
   facts:Backend_intf.backend_facts ->

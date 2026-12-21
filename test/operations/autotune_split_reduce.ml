@@ -262,7 +262,10 @@ let () =
         prelude_saved := fst (SC.to_saved (SC.base_registry (SC.canonicalize opt)) [ op ]);
         let opt' = Sched.apply [ op ] opt in
         let segmentation, tuples =
-          Sched.fission_segmented ~preset ~zero_sched ~static_indices:[] opt'
+          Sched.or_raise_transform
+            (Sched.fission_segmented
+               ~preset:(fun o -> Ok (preset o))
+               ~zero_sched ~static_indices:[] opt')
         in
         saved_segments := List.map (SC.save_segments segmentation tuples) ~f:fst;
         List.map tuples ~f:(fun (_, _, _, post) -> post))

@@ -254,10 +254,15 @@ in `arrayjit/lib/sketch_families.ml` replace `raise (refuse ...)` with
 locally scoped `Result_syntax` `let*`, and `Schedule.apply_classified` /
 `Sketch_families.sketch_schedule` return `Result.t` directly rather than catching exceptions for
 candidate declines. `Schedule.apply` preserves its public `Invalid_argument` contract via
-`Schedule_outcome.raise_cause`, and `Schedule.or_raise_transform` bridges only the remaining
-exception-transporting compilation, fission, and replay callbacks (`fission_segmented`,
-`maybe_default_schedule`, `candidate_transform`, `sketch_replay`, `apply_before_fission`,
-`pinned_sketch_transform`).
+`Schedule_outcome.raise_cause`. In the **callback follow-up slice (implemented)**,
+`Schedule.fission_segmented`, `Schedule.fission_replay`, `Autotune.tuner_fission`,
+`Autotune.tuner_fission_replay`, `Autotune.sketch_segmentation`, `Autotune.sketch_replay`, and
+their fallible callbacks (`~preset`, `~schedule`, `~sketch`) also return `Result.t`, with
+`with_fission_state` restoring registered placement promotions on `Error` as well as on raised
+exceptions (including asynchronous interrupts). `Schedule.or_raise_transform` now stays strictly at
+outer `?lowered_transform` / non-search library entry points (`fission_scheduled`,
+`maybe_default_schedules`, `compile_candidate_gated`'s `staged` handoff, `seeded_default_transform`,
+`pinned_sketch_transform`, `model_explain_of`), `bin/`, `benchmarks/`, and tests.
 
 `Result.t` types the declines a candidate makes on purpose and forces callers to handle them
 exhaustively. However, OCaml has no checked-exception or effect system: a transform returning
@@ -360,6 +365,13 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
      `Autotune.on_privatize_proposal` to return `(unit, refusal) Result.t`; add
      `Schedule.or_raise_transform` for exception-transporting compilation/fission/replay callbacks;
      keep `schedule_refusal_scan` active until a mechanism types the raise surface (§6.2–§6.3).
+   - **Callback slice (implemented):** migrate `Schedule.fission_segmented`, `fission_replay`,
+     `reduction_zero_fold`, `misfit_segmentation`, `Autotune.tuner_fission`,
+     `tuner_fission_replay`, `sketch_segmentation`, `sketch_replay`, `seeded_replay_fission`,
+     `saved_fission_replay`, `candidate_transform`, and `model_default`'s selection/application
+     to `Result.t`, with `with_fission_state` rolling back registered promotions on `Error` as well
+     as on exceptions; keep `or_raise_transform` strictly at outer `?lowered_transform` /
+     non-search / test / CLI boundaries.
 4. **Follow-up slices (deferred from Slices 2–3):**
    - Extract and publish the static capability subset of `C_syntax.decide_register_tile` on
      `Backend_intf.codegen_capabilities`, type scratch-frame overflow as `Resource_exceeded`, and

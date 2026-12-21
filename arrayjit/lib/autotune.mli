@@ -213,36 +213,27 @@ val tuner_fission :
   ?scatter_packets:bool ->
   is_gpu:bool ->
   limits:Ir.Backend_intf.hardware_limits ->
-  preset:(Ir.Low_level.optimized -> Ir.Schedule.schedule) ->
+  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
-  Ir.Schedule.segmentation
-  * ([ `Normal | `Zeros | `Solo ]
-    * Ir.Low_level.optimized
-    * Ir.Schedule.schedule
-    * Ir.Low_level.optimized)
-    list
+  (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
 (** The fission pipeline the tuner's call sites segment under (gh-ocannl-1483):
     {!Ir.Schedule.fission_segmented} {e in place} on the argument (its placements receive the
-    promotions), with the untuned default pipeline's placements ([promote_locals] on GPU), its
-    schedule-aware merge probes ({!Ir.Schedule.fission_keep_mapping}) and its zero policy
-    ({!Ir.Schedule.zero_expansion} on GPU, none otherwise). *)
+    promotions, restored on [Error] or raise), with the untuned default pipeline's placements
+    ([promote_locals] on GPU), its schedule-aware merge probes ({!Ir.Schedule.fission_keep_mapping})
+    and its zero policy ({!Ir.Schedule.zero_expansion} on GPU, none otherwise). *)
 
 val tuner_fission_replay :
   ?scatter_packets:bool ->
   is_gpu:bool ->
   limits:Ir.Backend_intf.hardware_limits ->
   plan:Ir.Schedule.segmentation ->
-  schedule:(int -> Ir.Low_level.optimized -> Ir.Schedule.schedule option) ->
-  preset:(Ir.Low_level.optimized -> Ir.Schedule.schedule) ->
+  schedule:
+    (int -> Ir.Low_level.optimized -> (Ir.Schedule.schedule option, Ir.Schedule.refusal) Result.t) ->
+  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
-  Ir.Schedule.segmentation
-  * ([ `Normal | `Zeros | `Solo ]
-    * Ir.Low_level.optimized
-    * Ir.Schedule.schedule
-    * Ir.Low_level.optimized)
-    list
+  (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
 (** The replay twin of {!tuner_fission}: {!Ir.Schedule.fission_replay} {e in place} on the argument
     with the same GPU local promotion and zero policy, applying [plan] and [schedule] without
     re-deriving cuts or coalescing. *)
@@ -256,12 +247,7 @@ val sketch_segmentation :
   limits:Ir.Backend_intf.hardware_limits ->
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
-  Ir.Schedule.segmentation
-  * ([ `Normal | `Zeros | `Solo ]
-    * Ir.Low_level.optimized
-    * Ir.Schedule.schedule
-    * Ir.Low_level.optimized)
-    list
+  (Ir.Schedule.segmentation * Ir.Schedule.fission_segment list, Ir.Schedule.refusal) Result.t
 (** The segmentation the per-segment sketch candidates are enumerated ({!tune}, [arity_cuts] for its
     finer pass), modeled ({!model_default}) and explained ({!model_explain}) under, all at [`Search]
     presets (gh-ocannl-1483, gh-ocannl-1512): the configured thresholds leave a below-threshold nest
@@ -270,7 +256,7 @@ val sketch_segmentation :
     ([fold_zeros], gh-ocannl-1175) and {!segment_preset}'s presets, derived on a hermetic copy of
     the argument, so its placements are left as they were. The tuples' segments carry the copy's
     placements, promotions included. A test that needs the tuner's per-segment view derives it here
-    rather than restating these settings. Raises {!Ir.Schedule_outcome.Cause_at} as
+    rather than restating these settings. Returns [Error refusal] as
     {!Ir.Schedule.fission_segmented} does. *)
 
 val search_seeding :
@@ -292,10 +278,14 @@ val search_seeding :
 
 val sketch_replay :
   static_indices:Ir.Indexing.static_symbol list ->
-  sketch:(sketch_params -> Ir.Low_level.optimized -> Ir.Schedule.schedule) ->
+  sketch:
+    (sketch_params ->
+    Ir.Low_level.optimized ->
+    (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
   Ir.Schedule.segmentation ->
   (seg_key * sketch_params) list ->
-  Ir.Schedule.segmentation * (int -> Ir.Low_level.optimized -> Ir.Schedule.schedule option)
+  Ir.Schedule.segmentation
+  * (int -> Ir.Low_level.optimized -> (Ir.Schedule.schedule option, Ir.Schedule.refusal) Result.t)
 (** The replay a per-segment sketch candidate compiles under ({!tuner_fission_replay}): the
     segmentation, with each segment a key names by position — and whose structural digest is the
     key's — scheduled by [sketch], every other one left to its preset. *)

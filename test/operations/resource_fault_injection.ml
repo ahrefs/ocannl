@@ -855,12 +855,13 @@ let () =
     let n = List.length stmts in
     let first = Int.max 1 (n / 2) in
     let _, tuples =
-      Ir.Schedule.fission_replay
-        ~plan:[ (`Solo, first); (`Solo, n - first) ]
-        ~schedule:(fun _ _ -> None)
-        ~preset:(fun _ -> [])
-        ~zero_sched:(fun _ -> [])
-        ~static_indices:[] o
+      Ir.Schedule.or_raise_transform
+        (Ir.Schedule.fission_replay
+           ~plan:[ (`Solo, first); (`Solo, n - first) ]
+           ~schedule:(fun _ _ -> Ok None)
+           ~preset:(fun _ -> Ok [])
+           ~zero_sched:(fun _ -> [])
+           ~static_indices:[] o)
     in
     List.map tuples ~f:(fun (_, _, _, post) -> post)
   in

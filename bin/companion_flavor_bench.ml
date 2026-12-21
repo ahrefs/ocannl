@@ -189,8 +189,9 @@ let () =
      of the first segment a family claims. *)
   let segmentation o =
     let plan, segs =
-      Autotune.sketch_segmentation ~presets:`Search ~is_gpu:false ~is_cpu:true ~limits
-        ~static_indices:[] (hermetic o)
+      Ir.Schedule.or_raise_transform
+        (Autotune.sketch_segmentation ~presets:`Search ~is_gpu:false ~is_cpu:true ~limits
+           ~static_indices:[] (hermetic o))
     in
     match List.findi segs ~f:(fun _ (_, pre, _, _) -> has_site pre) with
     | Some (i, (_, pre, _, _)) -> (plan, i, pre)
@@ -214,8 +215,7 @@ let () =
     let seed_schedule enum (o : LL.optimized) =
       let idx, (sp : Autotune.sketch_params) = Option.value_exn idx_sp in
       match List.nth (enum o) idx with
-      | Some sp' when Poly.equal sp' sp ->
-          Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp' o)
+      | Some sp' when Poly.equal sp' sp -> Autotune.sketch_schedule ~accum_prec ~p:sp' o
       | _ -> failwith (Printf.sprintf "seed %d is gone from the compile's lowering" idx)
     in
     let transform =
@@ -226,14 +226,19 @@ let () =
             let plan, ci, _ = segmentation o in
             List.map
               (snd
-                 (Autotune.tuner_fission_replay ~plan
-                    ~schedule:(fun i pre -> if i = ci then Some (seed_schedule enum pre) else None)
-                    ~is_gpu:false ~limits
-                    ~preset:
-                      (Autotune.segment_preset ~presets:`Search ~is_gpu:false ~is_cpu:true ~limits)
-                    ~static_indices:[] o))
+                 (Ir.Schedule.or_raise_transform
+                    (Autotune.tuner_fission_replay ~plan
+                       ~schedule:(fun i pre ->
+                         if i = ci then Result.map (seed_schedule enum pre) ~f:Option.some
+                         else Ok None)
+                       ~is_gpu:false ~limits
+                       ~preset:(fun seg ->
+                         Ok
+                           (Autotune.segment_preset ~presets:`Search ~is_gpu:false ~is_cpu:true
+                              ~limits seg))
+                       ~static_indices:[] o)))
               ~f:(fun (_, _, _, post) -> post)
-          else [ Sched.apply (seed_schedule enum o) o ])
+          else [ Sched.apply (Ir.Schedule.or_raise_transform (seed_schedule enum o)) o ])
     in
     match
       let ctx, routine =

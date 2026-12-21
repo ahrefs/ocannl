@@ -98,7 +98,12 @@ let run_split ?(prefix = []) comp tn ~sites =
       ~lowered_transform:(fun opt ->
         let opt = Sched.apply (prefix @ Autotune.split_reduce_prelude sites) opt in
         applied := reads_partials opt.LL.llc;
-        let _, tuples = Sched.fission_segmented ~preset ~zero_sched ~static_indices:[] opt in
+        let _, tuples =
+          Sched.or_raise_transform
+            (Sched.fission_segmented
+               ~preset:(fun o -> Ok (preset o))
+               ~zero_sched ~static_indices:[] opt)
+        in
         List.map tuples ~f:(fun (_, _, _, post) -> post))
       (Context.auto ()) comp Ir.Indexing.Empty
   in

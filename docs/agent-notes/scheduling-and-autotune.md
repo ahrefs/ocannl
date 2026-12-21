@@ -2268,8 +2268,12 @@ files.
   threaded via locally scoped `Result_syntax` `let*`, and the public `Schedule.apply` renders an
   `Error` as `Invalid_argument` via `Schedule_outcome.raise_cause`. Internal probes (`op_legality`,
   `schedule_legality`, `fuse_epilogue_witness`, `channel_vectors`, `split_reduce_hoist`) match
-  `Result.t` directly rather than catching exceptions, while exception-transporting compilation,
-  fission, and replay callbacks bridge explicitly through `Schedule.or_raise_transform`. Any
+  `Result.t` directly rather than catching exceptions; `Schedule.fission_segmented`,
+  `Schedule.fission_replay`, `Autotune.tuner_fission`, `Autotune.tuner_fission_replay`,
+  `Autotune.sketch_segmentation`, and `Autotune.sketch_replay` return `Result.t` with
+  `with_fission_state` rolling back registered promotions on `Error` as well as on exceptions
+  (`fission_callback_rollback`), leaving `Schedule.or_raise_transform` only at outer
+  `?lowered_transform` / non-search / test / CLI boundaries. Any
   exception escaping a transform or finalization is a transform bug and stays untyped (fatal under
   `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
   remains active and requires every untyped raise bound before `apply_classified` to carry its own
@@ -2292,8 +2296,9 @@ files.
   `Unsupported`) returns `Sketch_families.refuse` or `Error (Unsupported ...)` at its own site, and
   `schedule_refusal_scan` holds `sketch_families.ml` to the marker rule up to `sketch_schedule`.
   Speculative probes (`apply_seeded_candidate`, `model_seeded_anchors`, `explain_leaves`,
-  `model_prefilter_params`, `heaviest_first`) match `Result.t` directly (still catching `Cause_at`
-  around downstream `validate_segments_for_model` and `tuner_fission_replay`), while
+  `model_prefilter_params`, `heaviest_first`) and fission/replay callers (`tuner_fission_replay`,
+  `seeded_replay_fission`, `saved_fission_replay`, `model_default`'s `select`/`apply_fiss`/`apply_action`)
+  match `Result.t` directly without `Cause_at` round-trips, while
   `model_default`'s placement pick falls back to the default placements through
   `compile_advisory ~on_unrecovered`, which hands it the CLASSIFIED cause alone. The
   `keep_fraction < 1` model pre-filter matches `Error cause` directly to record the decline in the

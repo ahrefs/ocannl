@@ -112,9 +112,11 @@ let enumerate comp =
   in
   let zero_sched tns = if is_gpu then Sched.zero_expansion ~limits tns else [] in
   let _plan, tuples =
-    Sched.fission_segmented ~promote_locals:is_gpu ~fold_zeros:true
-      ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
-      ~preset ~zero_sched ~static_indices:[] (copy base)
+    Sched.or_raise_transform
+      (Sched.fission_segmented ~promote_locals:is_gpu ~fold_zeros:true
+         ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
+         ~preset:(fun o -> Ok (preset o))
+         ~zero_sched ~static_indices:[] (copy base))
   in
   List.map tuples ~f:(fun (kind, pre, _, _) ->
       let digest with_placements = SC.digest (SC.canonicalize ~with_placements pre) in

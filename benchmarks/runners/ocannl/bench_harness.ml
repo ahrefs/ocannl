@@ -2685,17 +2685,17 @@ let print_site_census ~limits ~static_indices opt =
         Option.map (nest stmt 0) ~f:(fun (tn, depth) -> (stmt, tn, depth)))
   in
   let one ~label ~arity_cuts ~fold_zeros ~min_parallel =
-    let preset seg = Sched.default_gpu ?min_parallel ~limits seg in
+    let preset seg = Ok (Sched.default_gpu ?min_parallel ~limits seg) in
     let zero_sched tns = Sched.zero_expansion ~limits tns in
     match
       Sched.fission_segmented ~promote_locals:true ~arity_cuts ~fold_zeros
         ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits)
         ~preset ~zero_sched ~static_indices (scratch opt)
     with
-    | exception Ir.Schedule_outcome.Cause_at (_, c) ->
+    | Error c ->
         Stdio.printf "site census [%s]: fission refused (%s)\n" label
           (Ir.Schedule_outcome.detail_of_cause c)
-    | plan, tuples ->
+    | Ok (plan, tuples) ->
         let at = ref 0 in
         let total = ref 0 and sites = ref 0 and alone = ref 0 and multi = ref 0 in
         let seedable = ref 0 in

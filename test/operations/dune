@@ -8921,6 +8921,17 @@
  (action
   (diff fast_math_libmvec.expected fast_math_libmvec.actual)))
 
+; gh-ocannl-1463 (row Y3): fission and replay callbacks return Result.t, rolling back promoted
+; placements on Error as well as on raised exceptions; untyped exceptions remain Fatal under F3.
+
+(test
+ ; ocannl-backend: none -- hand-built IR is fissioned and scheduled without compiling or executing.
+ (name fission_callback_rollback)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules fission_callback_rollback)
+ (libraries base ll_test arrayjit.autotune arrayjit.verdict arrayjit.ir))
+
 (test
  (name fission_equivalence)
  (package neural_nets_lib)

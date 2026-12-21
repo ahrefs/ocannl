@@ -132,10 +132,13 @@ let () =
           true,
           fun o ->
             snd
-              (Autotune.tuner_fission ~is_gpu:true ~limits
-                 ~preset:
-                   (Autotune.segment_preset ?block_size ~presets ~is_gpu:true ~is_cpu:false ~limits)
-                 ~static_indices:[] o)
+              (Ir.Schedule.or_raise_transform
+                 (Autotune.tuner_fission ~is_gpu:true ~limits
+                    ~preset:(fun seg ->
+                      Ok
+                        (Autotune.segment_preset ?block_size ~presets ~is_gpu:true ~is_cpu:false
+                           ~limits seg))
+                    ~static_indices:[] o))
             |> List.map ~f:(fun (_, _, _, scheduled) -> scheduled) ))
   in
   let best_tile = ref None and best_scalar = ref None and best_preset = ref None in
