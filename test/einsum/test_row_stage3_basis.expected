@@ -1,0 +1,55 @@
+direct Stage3 closed beg_dims=[6_rgb] closes v2 to [6(rgb)]: true
+direct Stage3 closed dims=[6_rgb] closes v2 to [6(rgb)]: true
+direct Stage3 closed dims=[6_(bcast_if_1)] preserves inert bcast_if_1 basis: true
+Case 9d with beg_dims=[6_rgb] preserves [6(rgb)] (retry-first): true
+Case 9d with beg_dims=[6_rgb] preserves [6(rgb)] (retry-last): true
+Case 9d with beg_dims=[6_rgb] preserves [6(rgb)] (end-to-end Row_eq): true
+unequal-rank closed bounds ([x], [x; 6_rgb]) keep stored [x] and hold [x; 6_rgb]: true
+Counterexample (a) (long [x; 6_rgb] on v, short [x] on v2) -> [6(rgb)], x=6(rgb) (retry-first): true
+Counterexample (a) (long [x; 6_rgb] on v, short [x] on v2) -> [6(rgb)], x=6(rgb) (retry-last): true
+Counterexample (a) (long [x; 6_rgb] on v, short [x] on v2) -> [6(rgb)], x=6(rgb) (end-to-end Row_eq): true
+Counterexample (a) (short [x] on v, long [x; 6_rgb] on v2) -> [6(rgb)], x=6(rgb) (retry-first): true
+Counterexample (a) (short [x] on v, long [x; 6_rgb] on v2) -> [6(rgb)], x=6(rgb) (retry-last): true
+Counterexample (a) (short [x] on v, long [x; 6_rgb] on v2) -> [6(rgb)], x=6(rgb) (end-to-end Row_eq): true
+direct site:55 unresolved-leading GLB [x; 6_rgb] preserves [6(rgb)]: true
+equal-rank mixed bound ([x; 6_rgb] vs [x; y]) -> [6(rgb)], y=6(rgb) (retry-first): true
+equal-rank mixed bound ([x; 6_rgb] vs [x; y]) -> [6(rgb)], y=6(rgb) (retry-last): true
+Counterexample (b) same-pass x=6_rgb -> [6(rgb)] (retry-first): true
+Counterexample (b) same-pass x=6_rgb -> [6(rgb)] (retry-last): true
+Counterexample (b) end-to-end (Dim_ineq before Row_eq) -> [6(rgb)], x=6(rgb): true
+Counterexample (b) end-to-end (Row_eq before Dim_ineq) -> [6(rgb)], x=6(rgb): true
+Counterexample (c) factorable Affine + 6_rgb in closed beg_dims -> [6(rgb)] (retry-first): true
+Counterexample (c) factorable Affine + 6_rgb in closed beg_dims -> [6(rgb)] (retry-last): true
+Counterexample (c) factorable Affine + 6_rgb in closed beg_dims -> [6(rgb)] (end-to-end): true
+gh-ocannl-2180 two-consumer transfer ([x]>=v, [y]>=v2) terminates -> [6(default)] (retry-first): true
+gh-ocannl-2180 two-consumer transfer ([x]>=v, [y]>=v2) terminates -> [6(default)] (retry-last): true
+held Dim_size (Fallback_default) solves [x] to 6_rgb before site:55 releases: true
+bare standalone Rows_constr Total_elems 6 closes at Stage3 to [6(default)]: true
+bare stored Terminal_row Total_elems 6 closes at Stage3 to [6(default)]: true
+Stage6a Shape_row with Total_elems 6 + pre-installed [6_rgb] GLB closes to [6(rgb)]: true
+Stage7 bare Shape_row with Total_elems 6 closes to [6(default)]: true
+open beg_dims=[6_rgb] GLB leaves v open at Stage3: true
+open beg_dims=[x; 6_rgb] GLB does not copy leading rgb across open middle: true
+conflicting held named caps ([x; 6_rgb] and [y; 6_xyz]) still refuse: true
+mixed-split closed bounds (beg=[6_default], dims=[6_default], total-first) -> [6(default)]: true
+mixed-split closed bounds (beg=[6_default], dims=[6_default], bounds-first) -> [6(default)]: true
+mixed-split closed bounds (beg=[6_rgb], dims=[6_rgb], total-first) -> [6(rgb)]: true
+mixed-split closed bounds (beg=[6_rgb], dims=[6_rgb], bounds-first) -> [6(rgb)]: true
+mixed-split unresolved closed bounds (beg=[x], dims=[x]) -> [6(default)], x=6(default): true
+genuine rank-0 closed GLB [] does not take mixed-split fallback at Stage3: true
+truncated prefix ([6_rgb; 6_default]<>[] & [6_rgb]<>[6_default], total-first) -> [6(default)]: true
+truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], total-first) -> [6(rgb)]: true
+truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], total-first) -> [6(rgb)]: true
+truncated prefix ([6_rgb; 6_default]<>[] & [6_rgb]<>[6_default], bounds-first) -> [6(default)]: true
+truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], bounds-first) -> [6(rgb)]: true
+truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], bounds-first) -> [6(rgb)]: true
+owner parity 1/6: Stage3 Terminal_row + queued [2; 6_default] -> [6(default)]: true
+owner parity 2/6: Stage3 Terminal_row + pre-installed [1; 6_rgb] + Row_eq -> [1(default); 6(rgb)]: true
+owner parity 3a/6: Stage3 Terminal_row + queued [x]<>[] & []<>[x] -> [6(default)], x=6(default): true
+owner parity 3b/6: Stage3 Terminal_row + pre-installed [x]<>[] & []<>[x] refuses: true
+owner parity 4a/6: Stage6a Shape_row + queued [6]<>[] & []<>[6] -> [6(default)]: true
+owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses: true
+owner parity 5a/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 1 (keep_axis) -> []: true
+owner parity 5b/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 6 / [x] -> [], x=6(default): true
+owner parity 5c/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Range_elems [1..4] -> []: true
+owner parity 6/6: Stage6a..Stage7 Shape_row + queued [x] -> [6(default)], x=6(default): true

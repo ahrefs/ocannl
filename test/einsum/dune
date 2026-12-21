@@ -461,6 +461,14 @@
  (libraries base ocannl stdio bounded_run arrayjit.verdict arrayjit.ir))
 
 (test
+ ; ocannl-backend: none -- solver-only Row constraints, no execution backend.
+ (name test_row_stage3_basis)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules test_row_stage3_basis)
+ (libraries base ocannl stdio bounded_run arrayjit.verdict))
+
+(test
  (name test_concat_order_independence)
  (package neural_nets_lib)
  ; ocannl-backend: none -- drives the row solver directly, nothing is compiled
