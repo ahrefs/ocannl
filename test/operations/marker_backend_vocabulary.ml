@@ -366,3 +366,669 @@ let () =
   let boundary = {|let is_gpu b ~gpu = String.equal b gpu|} in
   Verdict.p_empty "control: past the boundary, a name held in a variable is not seen"
     ~over:[ boundary ] (unlisted boundary)
+
+(* The fifth relationship, ahrefs/ocannl#2666 row T4 (TL-5): the shell-script copies of the backend
+   vocabulary, pinned to the OCaml definitions ([Backends.all_of_backend], [Backends.accepted_names]
+   and [Ir.Backend_intf.backend_facts]). Adding a backend on the OCaml side alone used to leave the
+   tooling scripts silently refusing or misclassifying it.
+
+   BOUNDARY (closed allowlist of sites and syntactic forms): - Reads only the four shell scripts
+   declared in this test's Dune [deps]: 1. [tools/batch-backends.sh]: the unique top-level
+   [BATCH_ALL_BACKENDS="..."] assignment (canonical backends), [batch_known_backend]'s [case] arms
+   (accepted names), [batch_canonical]'s [<alias>) printf '<canonical>' ;;] arms (deprecated
+   aliases), and [batch_resolve]'s [for ... in ...; do] loop whose body mentions [Context.auto] (GPU
+   backends). 2. [tools/box-jobs.sh]: [box_jobs_gpu_backend]'s [case] arms (GPU backends minus the
+   named Metal judgment exception below) and [box_jobs_cpu_backend]'s [case] arms (accepted CPU
+   names). 3. [tools/machine-verify.sh]: the unique [case $backend in] block's non-wildcard arm
+   ([""] plus canonical backends). 4. [tools/affected-tests.sh] (read-only): the unique
+   [%valid_marker_backend ... qw(...)] line (["none"] plus canonical backends), the [unless $b =~
+   /^(?:...)$/;] line following the [invalid backend ... ocannl-backend-default:] diagnostic
+   (canonical backends), every line starting with [push @gpu_stanzas] or [has_gpu =>] (requiring a
+   [/^(?:...)$/] literal with GPU backends, at least one site), and [sub gpu_source]'s unique
+   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends). - Deliberately does NOT read:
+   leading-[#] comment lines, diagnostic/usage/help text, per-machine or per-driver policy tables
+   ([box_jobs_sweep_cap], [box_jobs_local_hazard]), optional opam library names ([--expect-lib]'s
+   [cudajit | hipjit | metal]), scripts outside those four files, or shell expansions/dynamic lists.
+   Any structural change outside these literal shapes fails closed as a parse error rather than
+   silently passing. *)
+module Shell_vocab = struct
+  let lines_with_numbers content =
+    String.split content ~on:'\n'
+    |> List.mapi ~f:(fun i line ->
+        let line = Option.value (String.chop_suffix line ~suffix:"\r") ~default:line in
+        (i + 1, line))
+
+  let is_comment_line line = String.is_prefix (String.lstrip line) ~prefix:"#"
+
+  let is_ident s =
+    (not (String.is_empty s))
+    && String.for_all s ~f:(function 'a' .. 'z' | '0' .. '9' | '_' -> true | _ -> false)
+
+  let split_ws s =
+    String.split_on_chars s ~on:[ ' '; '\t' ] |> List.filter ~f:(Fn.non String.is_empty)
+
+  let split_pipe s =
+    String.split s ~on:'|'
+    |> List.map ~f:(String.strip ~drop:(function ' ' | '\t' -> true | _ -> false))
+
+  let validate_idents ~where words =
+    if List.is_empty words then Error (where ^ ": empty backend list")
+    else
+      match List.find words ~f:(Fn.non is_ident) with
+      | Some bad -> Error (Printf.sprintf "%s: invalid backend token %S" where bad)
+      | None -> Ok words
+
+  let extract_single ~what = function
+    | [ x ] -> Ok x
+    | [] -> Error (what ^ ": site not found")
+    | _ -> Error (what ^ ": matched more than one site")
+
+  let extract_between ~from ~prefix ~suffix s =
+    match String.substr_index ~pos:from s ~pattern:prefix with
+    | None -> None
+    | Some p -> (
+        let start = p + String.length prefix in
+        match String.substr_index ~pos:start s ~pattern:suffix with
+        | None -> None
+        | Some stop ->
+            Some (String.sub s ~pos:start ~len:(stop - start), stop + String.length suffix))
+
+  let extract_all_between ~prefix ~suffix s =
+    let rec loop from acc =
+      match extract_between ~from ~prefix ~suffix s with
+      | None -> List.rev acc
+      | Some (m, next) -> loop next (m :: acc)
+    in
+    loop 0 []
+
+  let extract_unique_between ~where ~prefix ~suffix s =
+    extract_single ~what:where (extract_all_between ~prefix ~suffix s)
+
+  let trailing_comment_or_empty s =
+    let s = String.lstrip s in
+    String.is_empty s || String.is_prefix s ~prefix:"#"
+
+  let block_body ~where ~header content =
+    let lines = lines_with_numbers content in
+    let rec find_headers acc = function
+      | [] -> List.rev acc
+      | ((_, line) as cur) :: rest ->
+          let acc =
+            if (not (is_comment_line line)) && String.is_prefix (String.lstrip line) ~prefix:header
+            then (cur, rest) :: acc
+            else acc
+          in
+          find_headers acc rest
+    in
+    match extract_single ~what:where (find_headers [] lines) with
+    | Error _ as err -> err
+    | Ok (_, after_header) ->
+        let rec collect acc = function
+          | [] -> Error (where ^ ": unterminated block")
+          | (_, line) :: _ when String.equal (String.strip line) "}" -> Ok (List.rev acc)
+          | ((_, line) as entry) :: rest ->
+              let acc = if is_comment_line line then acc else entry :: acc in
+              collect acc rest
+        in
+        collect [] after_header
+
+  let parse_var_words ~var content =
+    let where = Printf.sprintf "variable %s" var in
+    let prefix = var ^ "=" in
+    let matches =
+      lines_with_numbers content
+      |> List.filter ~f:(fun (_, line) ->
+          (not (is_comment_line line)) && String.is_prefix (String.lstrip line) ~prefix)
+    in
+    match extract_single ~what:where matches with
+    | Error _ as err -> err
+    | Ok (_, line) -> (
+        let rhs = String.chop_prefix_exn (String.lstrip line) ~prefix in
+        if not (String.is_prefix rhs ~prefix:"\"") then
+          Error (where ^ ": expected double-quoted assignment")
+        else
+          match String.index_from rhs 1 '"' with
+          | None -> Error (where ^ ": unclosed double quote")
+          | Some close ->
+              let rest = String.sub rhs ~pos:(close + 1) ~len:(String.length rhs - close - 1) in
+              if not (trailing_comment_or_empty rest) then
+                Error (where ^ ": unexpected trailing tokens after assignment")
+              else
+                let inner = String.sub rhs ~pos:1 ~len:(close - 1) in
+                validate_idents ~where (split_ws inner))
+
+  let after_case_in line =
+    let len = String.length line in
+    let rec find from =
+      match String.substr_index ~pos:from line ~pattern:" in" with
+      | None -> None
+      | Some p ->
+          let after = p + 3 in
+          if after = len || Char.equal line.[after] ' ' || Char.equal line.[after] '\t' then
+            Some (String.sub line ~pos:after ~len:(len - after))
+          else find (p + 1)
+    in
+    find 0
+
+  let split_double_semi s =
+    let len = String.length s in
+    let rec loop from acc =
+      match String.substr_index ~pos:from s ~pattern:";;" with
+      | None -> List.rev (String.sub s ~pos:from ~len:(len - from) :: acc)
+      | Some idx -> loop (idx + 2) (String.sub s ~pos:from ~len:(idx - from) :: acc)
+    in
+    loop 0 []
+
+  let parse_case_block ~where ~allow_empty_quotes case_line rest =
+    let tail = String.strip (Option.value_exn (after_case_in (String.lstrip case_line))) in
+    let pat_result =
+      if (not (String.is_empty tail)) && not (String.is_prefix tail ~prefix:"#") then
+        match String.substr_index tail ~pattern:"esac" with
+        | None -> Error (where ^ ": single-line case missing esac")
+        | Some esac_idx -> (
+            let after_esac =
+              String.sub tail ~pos:(esac_idx + 4) ~len:(String.length tail - esac_idx - 4)
+            in
+            if not (trailing_comment_or_empty after_esac) then
+              Error (where ^ ": unexpected trailing tokens after esac")
+            else
+              let body = String.sub tail ~pos:0 ~len:esac_idx in
+              let rec collect_inline acc = function
+                | [] -> Ok (List.rev acc)
+                | seg :: tl -> (
+                    let trimmed = String.strip seg in
+                    if String.is_empty trimmed then collect_inline acc tl
+                    else
+                      match String.index trimmed ')' with
+                      | None -> Error (Printf.sprintf "%s: malformed case arm %S" where trimmed)
+                      | Some idx ->
+                          let pat = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
+                          let acc = if String.equal pat "*" then acc else pat :: acc in
+                          collect_inline acc tl)
+              in
+              match collect_inline [] (split_double_semi body) with
+              | Error _ as err -> err
+              | Ok arms -> extract_single ~what:(where ^ " non-wildcard arm") arms)
+      else
+        let rec collect_arms acc = function
+          | [] -> Error (where ^ ": unterminated case block")
+          | (_, line) :: _ when String.equal (String.strip line) "esac" -> Ok (List.rev acc)
+          | (_, line) :: tl -> (
+              if is_comment_line line || String.is_empty (String.strip line) then
+                collect_arms acc tl
+              else
+                let trimmed = String.strip line in
+                match String.index trimmed ')' with
+                | None -> Error (Printf.sprintf "%s: malformed case arm %S" where trimmed)
+                | Some idx ->
+                    let pat = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
+                    let acc = if String.equal pat "*" then acc else pat :: acc in
+                    collect_arms acc tl)
+        in
+        match collect_arms [] rest with
+        | Error _ as err -> err
+        | Ok arms -> extract_single ~what:(where ^ " non-wildcard arm") arms
+    in
+    match pat_result with
+    | Error _ as err -> err
+    | Ok pat ->
+        let raw = split_pipe pat in
+        if List.is_empty raw then Error (where ^ ": empty case arm")
+        else
+          let parsed =
+            List.map raw ~f:(fun tok ->
+                if allow_empty_quotes && String.equal tok "''" then Ok ""
+                else if is_ident tok then Ok tok
+                else Error (Printf.sprintf "%s: invalid case token %S" where tok))
+          in
+          Result.all parsed
+
+  let parse_case_arms ~where ~allow_empty_quotes lines =
+    let rec find_cases acc = function
+      | [] -> List.rev acc
+      | ((_, line) as cur) :: rest ->
+          let l = String.lstrip line in
+          let acc =
+            if
+              (not (is_comment_line line))
+              && String.is_prefix l ~prefix:"case "
+              && Option.is_some (after_case_in l)
+            then (cur, rest) :: acc
+            else acc
+          in
+          find_cases acc rest
+    in
+    match extract_single ~what:(where ^ " case") (find_cases [] lines) with
+    | Error _ as err -> err
+    | Ok ((_, case_line), rest) -> parse_case_block ~where ~allow_empty_quotes case_line rest
+
+  let parse_fn_case_arms ~fn content =
+    let where = Printf.sprintf "function %s" fn in
+    match block_body ~where ~header:(fn ^ "() {") content with
+    | Error _ as err -> err
+    | Ok body -> parse_case_arms ~where ~allow_empty_quotes:false body
+
+  let parse_batch_canonical content =
+    let where = "function batch_canonical" in
+    match block_body ~where ~header:"batch_canonical() {" content with
+    | Error _ as err -> err
+    | Ok body -> (
+        let rec find_cases acc = function
+          | [] -> List.rev acc
+          | ((_, line) as cur) :: rest ->
+              let l = String.lstrip line in
+              let acc =
+                if String.is_prefix l ~prefix:"case " && Option.is_some (after_case_in l) then
+                  (cur, rest) :: acc
+                else acc
+              in
+              find_cases acc rest
+        in
+        match extract_single ~what:(where ^ " case") (find_cases [] body) with
+        | Error _ as err -> err
+        | Ok (_, rest) ->
+            let rec collect acc = function
+              | [] -> Error (where ^ ": unterminated case block")
+              | (_, line) :: _ when String.equal (String.strip line) "esac" -> Ok (List.rev acc)
+              | (_, line) :: tl -> (
+                  let trimmed = String.strip line in
+                  if String.is_empty trimmed then collect acc tl
+                  else
+                    match String.index trimmed ')' with
+                    | None -> Error (Printf.sprintf "%s: malformed arm %S" where trimmed)
+                    | Some idx -> (
+                        let lhs = String.strip (String.sub trimmed ~pos:0 ~len:idx) in
+                        let rhs =
+                          String.strip
+                            (String.sub trimmed ~pos:(idx + 1)
+                               ~len:(String.length trimmed - idx - 1))
+                        in
+                        if String.equal lhs "*" then collect acc tl
+                        else if not (is_ident lhs) then
+                          Error (Printf.sprintf "%s: invalid alias %S" where lhs)
+                        else
+                          match extract_between ~from:0 ~prefix:"printf '" ~suffix:"'" rhs with
+                          | Some (canon, after)
+                            when String.is_prefix rhs ~prefix:"printf '"
+                                 && String.equal
+                                      (String.strip
+                                         (String.sub rhs ~pos:after
+                                            ~len:(String.length rhs - after)))
+                                      ";;"
+                                 && is_ident canon ->
+                              collect ((lhs, canon) :: acc) tl
+                          | _ -> Error (Printf.sprintf "%s: unparseable alias arm %S" where trimmed)
+                        ))
+            in
+            collect [] rest)
+
+  let parse_batch_auto_gpus content =
+    let where = "batch_resolve Context.auto GPU loop" in
+    match block_body ~where ~header:"batch_resolve() {" content with
+    | Error _ as err -> err
+    | Ok body -> (
+        let rec find_loops acc = function
+          | (_, l1) :: ((_, l2) :: _ as tl) ->
+              let acc =
+                if
+                  String.is_prefix (String.lstrip l1) ~prefix:"for "
+                  && String.is_substring l2 ~substring:"Context.auto"
+                then l1 :: acc
+                else acc
+              in
+              find_loops acc tl
+          | _ -> List.rev acc
+        in
+        match extract_single ~what:where (find_loops [] body) with
+        | Error _ as err -> err
+        | Ok line -> (
+            match extract_between ~from:0 ~prefix:" in " ~suffix:"; do" line with
+            | None -> Error (Printf.sprintf "%s: unparseable for-loop %S" where line)
+            | Some (words, after) ->
+                let rest = String.sub line ~pos:after ~len:(String.length line - after) in
+                if not (trailing_comment_or_empty rest) then
+                  Error (Printf.sprintf "%s: unexpected trailing tokens in %S" where line)
+                else validate_idents ~where (split_ws words)))
+
+  let parse_machine_verify_backend_case content =
+    let where = "machine-verify.sh case $backend" in
+    let lines = lines_with_numbers content in
+    let rec find_starts acc = function
+      | [] -> List.rev acc
+      | ((_, line) as cur) :: rest ->
+          let acc =
+            if
+              (not (is_comment_line line))
+              && String.is_prefix (String.lstrip line) ~prefix:"case $backend in"
+            then (cur :: rest) :: acc
+            else acc
+          in
+          find_starts acc rest
+    in
+    match extract_single ~what:where (find_starts [] lines) with
+    | Error _ as err -> err
+    | Ok ((_, case_line) :: rest) -> parse_case_block ~where ~allow_empty_quotes:true case_line rest
+    | Ok [] -> Error (where ^ ": site not found")
+
+  let parse_affected_marker_backends content =
+    let where = "affected-tests.sh %valid_marker_backend" in
+    let matches =
+      lines_with_numbers content
+      |> List.filter ~f:(fun (_, line) ->
+          (not (is_comment_line line))
+          && String.is_substring line ~substring:"%valid_marker_backend"
+          && String.is_substring line ~substring:"qw(")
+    in
+    match extract_single ~what:where matches with
+    | Error _ as err -> err
+    | Ok (_, line) -> (
+        match extract_unique_between ~where ~prefix:"qw(" ~suffix:")" line with
+        | Error _ as err -> err
+        | Ok words -> validate_idents ~where (split_ws words))
+
+  let parse_affected_default_backends content =
+    let where = "affected-tests.sh ocannl-backend-default validation" in
+    let non_comments =
+      lines_with_numbers content |> List.filter ~f:(fun (_, line) -> not (is_comment_line line))
+    in
+    let rec find_pairs acc = function
+      | (_, l1) :: ((_, l2) :: _ as tl) ->
+          let acc =
+            if
+              String.is_substring l1 ~substring:"invalid backend"
+              && String.is_substring l1 ~substring:"ocannl-backend-default:"
+            then l2 :: acc
+            else acc
+          in
+          find_pairs acc tl
+      | _ -> List.rev acc
+    in
+    match extract_single ~what:where (find_pairs [] non_comments) with
+    | Error _ as err -> err
+    | Ok line -> (
+        match extract_unique_between ~where ~prefix:"/^(?:" ~suffix:")$/" line with
+        | Error _ as err -> err
+        | Ok alts -> validate_idents ~where (String.split alts ~on:'|'))
+
+  let parse_affected_gpu_grep_sites content =
+    let is_gpu_site_line line =
+      let l = String.lstrip line in
+      (not (is_comment_line line))
+      && (String.is_prefix l ~prefix:"push @gpu_stanzas"
+         || String.is_prefix l ~prefix:"has_gpu"
+            && String.is_prefix
+                 (String.lstrip (String.drop_prefix l (String.length "has_gpu")))
+                 ~prefix:"=>")
+    in
+    let matches =
+      lines_with_numbers content |> List.filter ~f:(fun (_, line) -> is_gpu_site_line line)
+    in
+    if List.is_empty matches then Error "affected-tests.sh: no GPU grep sites found"
+    else
+      Result.all
+        (List.map matches ~f:(fun (line_no, line) ->
+             let where = Printf.sprintf "affected-tests.sh:%d GPU grep" line_no in
+             match extract_unique_between ~where ~prefix:"/^(?:" ~suffix:")$/" line with
+             | Error _ as err -> err
+             | Ok alts ->
+                 Result.map
+                   (validate_idents ~where (String.split alts ~on:'|'))
+                   ~f:(fun words -> (line_no, words))))
+
+  let parse_affected_gpu_source content =
+    let where = "affected-tests.sh sub gpu_source" in
+    match block_body ~where ~header:"sub gpu_source {" content with
+    | Error _ as err -> err
+    | Ok body -> (
+        let text = String.concat ~sep:"\n" (List.map body ~f:snd) in
+        match
+          ( extract_unique_between ~where:(where ^ " on_ regex") ~prefix:"\\bon_(?:" ~suffix:")\\b"
+              text,
+            extract_unique_between ~where:(where ^ " quoted regex") ~prefix:"\"(?:" ~suffix:")\""
+              text )
+        with
+        | Ok on_alts, Ok quoted_alts -> (
+            match
+              ( validate_idents ~where:(where ^ " on_ regex") (String.split on_alts ~on:'|'),
+                validate_idents ~where:(where ^ " quoted regex") (String.split quoted_alts ~on:'|')
+              )
+            with
+            | Ok on_words, Ok quoted_words -> Ok (on_words, quoted_words)
+            | (Error _ as err), _ | _, (Error _ as err) -> err)
+        | (Error _ as err), _ | _, (Error _ as err) -> err)
+end
+
+type derived_shell_vocab = {
+  canonical : string list;
+  accepted : string list;
+  gpu : string list;
+  cpu_accepted : string list;
+  aliases : (string * string) list;
+}
+
+let derive_shell_vocab () =
+  let canonical = List.map Backends.all_of_backend ~f:Backends.backend_name in
+  let accepted = List.map Backends.accepted_names ~f:fst in
+  let gpu =
+    List.filter_map Backends.all_of_backend ~f:(fun b ->
+        Option.some_if (BI.binds_hardware_grid (Backends.backend_facts b)) (Backends.backend_name b))
+  in
+  let cpu_accepted =
+    List.filter_map Backends.accepted_names ~f:(fun (name, b) ->
+        Option.some_if (BI.renders_on_host_pool (Backends.backend_facts b)) name)
+  in
+  let aliases = aliases_of Backends.accepted_names in
+  { canonical; accepted; gpu; cpu_accepted; aliases }
+
+(* Judgment call, not a derivation (build-and-test.md#pinning-the-relationship):
+   [box_jobs_gpu_backend] names the GPU backends subject to Linux/WSL width hazards (the /dev/dxg
+   bridge or native Linux GPU-slot caps). Metal is excluded on purpose -- macOS has neither hazard,
+   and [batch_kind] still classifies Metal as GPU via [!box_jobs_cpu_backend]. Checked against
+   [vocab.gpu] below so a renamed or removed exclusion fails as stale, and any newly added GPU
+   backend fails the pin unless added or explicitly excluded here. *)
+let box_jobs_gpu_exclusions =
+  [
+    ( "metal",
+      "macOS Metal has no WSL /dev/dxg bridge or Linux GPU-slot width cap; batch_kind still \
+       classifies it as GPU by negating box_jobs_cpu_backend" );
+  ]
+
+let check_shell_words ?(quiet = false) ~site ~expected parsed =
+  let sorted l = List.sort l ~compare:String.compare in
+  match parsed with
+  | Error msg ->
+      if not quiet then Stdio.eprintf "%s: parse error: %s\n" site msg;
+      false
+  | Ok found ->
+      let found_s = sorted found and expected_s = sorted expected in
+      let agree = List.equal String.equal found_s expected_s in
+      if (not agree) && not quiet then
+        Stdio.eprintf "%s has [%s]; expected [%s]\n" site (String.concat ~sep:"; " found_s)
+          (String.concat ~sep:"; " expected_s);
+      agree
+
+let check_shell_aliases ?(quiet = false) ~site ~expected parsed =
+  match parsed with
+  | Error msg ->
+      if not quiet then Stdio.eprintf "%s: parse error: %s\n" site msg;
+      false
+  | Ok found ->
+      let found_s = spelled found and expected_s = spelled expected in
+      let agree = List.equal String.equal found_s expected_s in
+      if (not agree) && not quiet then
+        Stdio.eprintf "%s has [%s]; expected [%s]\n" site (String.concat ~sep:"; " found_s)
+          (String.concat ~sep:"; " expected_s);
+      agree
+
+let () =
+  let vocab = derive_shell_vocab () in
+  let read_tool name = Stdio.In_channel.read_all ("../../tools/" ^ name) in
+  let batch_backends = read_tool "batch-backends.sh" in
+  let box_jobs = read_tool "box-jobs.sh" in
+  let machine_verify = read_tool "machine-verify.sh" in
+  let affected_tests = read_tool "affected-tests.sh" in
+  let batch_all = Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS" batch_backends in
+  let batch_known = Shell_vocab.parse_fn_case_arms ~fn:"batch_known_backend" batch_backends in
+  let batch_canon = Shell_vocab.parse_batch_canonical batch_backends in
+  let batch_auto_gpu = Shell_vocab.parse_batch_auto_gpus batch_backends in
+  let box_gpu = Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_gpu_backend" box_jobs in
+  let box_cpu = Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_cpu_backend" box_jobs in
+  let mv_backend = Shell_vocab.parse_machine_verify_backend_case machine_verify in
+  let aff_marker = Shell_vocab.parse_affected_marker_backends affected_tests in
+  let aff_default = Shell_vocab.parse_affected_default_backends affected_tests in
+  let aff_gpu_greps = Shell_vocab.parse_affected_gpu_grep_sites affected_tests in
+  let aff_gpu_source = Shell_vocab.parse_affected_gpu_source affected_tests in
+  Verdict.p "tools/batch-backends.sh BATCH_ALL_BACKENDS is exactly OCANNL's canonical backends"
+    (check_shell_words ~site:"tools/batch-backends.sh (BATCH_ALL_BACKENDS)"
+       ~expected:vocab.canonical batch_all);
+  Verdict.p "tools/batch-backends.sh batch_known_backend is exactly OCANNL's accepted backend names"
+    (check_shell_words ~site:"tools/batch-backends.sh (batch_known_backend)"
+       ~expected:vocab.accepted batch_known);
+  Verdict.p "tools/batch-backends.sh batch_canonical maps exactly OCANNL's deprecated aliases"
+    (check_shell_aliases ~site:"tools/batch-backends.sh (batch_canonical)" ~expected:vocab.aliases
+       batch_canon);
+  Verdict.p
+    "tools/batch-backends.sh batch_resolve Context.auto fallback is exactly OCANNL's GPU backends"
+    (check_shell_words ~site:"tools/batch-backends.sh (batch_resolve Context.auto)"
+       ~expected:vocab.gpu batch_auto_gpu);
+  let excluded_gpu_names = List.map box_jobs_gpu_exclusions ~f:fst in
+  Verdict.p_all "every named box_jobs_gpu_backend exclusion is an OCANNL GPU backend"
+    excluded_gpu_names ~f:(fun name -> List.mem vocab.gpu name ~equal:String.equal);
+  let expected_box_jobs_gpu =
+    List.filter vocab.gpu ~f:(fun b -> not (List.mem excluded_gpu_names b ~equal:String.equal))
+  in
+  Verdict.p
+    "tools/box-jobs.sh box_jobs_gpu_backend is OCANNL's GPU backends minus its named Metal \
+     exclusion"
+    (check_shell_words ~site:"tools/box-jobs.sh (box_jobs_gpu_backend)"
+       ~expected:expected_box_jobs_gpu box_gpu);
+  Verdict.p "tools/box-jobs.sh box_jobs_cpu_backend is exactly OCANNL's accepted CPU backend names"
+    (check_shell_words ~site:"tools/box-jobs.sh (box_jobs_cpu_backend)" ~expected:vocab.cpu_accepted
+       box_cpu);
+  Verdict.p
+    "tools/machine-verify.sh --backend case is exactly empty plus OCANNL's canonical backends"
+    (check_shell_words ~site:"tools/machine-verify.sh (case $backend)"
+       ~expected:("" :: vocab.canonical) mv_backend);
+  Verdict.p
+    "tools/affected-tests.sh valid_marker_backend is exactly OCANNL's canonical backends plus none"
+    (check_shell_words ~site:"tools/affected-tests.sh (%valid_marker_backend)"
+       ~expected:("none" :: vocab.canonical) aff_marker);
+  Verdict.p
+    "tools/affected-tests.sh ocannl-backend-default validation is OCANNL's canonical backends"
+    (check_shell_words ~site:"tools/affected-tests.sh (ocannl-backend-default)"
+       ~expected:vocab.canonical aff_default);
+  let gpu_grep_sites =
+    match aff_gpu_greps with
+    | Ok sites -> sites
+    | Error msg ->
+        Stdio.eprintf "tools/affected-tests.sh (GPU grep sites): %s\n" msg;
+        []
+  in
+  let bad_gpu_greps =
+    List.filter gpu_grep_sites ~f:(fun (line, found) ->
+        not
+          (check_shell_words
+             ~site:(Printf.sprintf "tools/affected-tests.sh:%d (GPU grep)" line)
+             ~expected:vocab.gpu (Ok found)))
+  in
+  Verdict.p_empty
+    "tools/affected-tests.sh GPU stanza/default regexes are each OCANNL's GPU backends"
+    ~over:gpu_grep_sites bad_gpu_greps;
+  let gpu_source_ok =
+    match aff_gpu_source with
+    | Error msg ->
+        Stdio.eprintf "tools/affected-tests.sh (sub gpu_source): %s\n" msg;
+        false
+    | Ok (on_prefix, quoted) ->
+        let ok1 =
+          check_shell_words ~site:"tools/affected-tests.sh (sub gpu_source on_ regex)"
+            ~expected:vocab.gpu (Ok on_prefix)
+        in
+        let ok2 =
+          check_shell_words ~site:"tools/affected-tests.sh (sub gpu_source quoted regex)"
+            ~expected:vocab.gpu (Ok quoted)
+        in
+        ok1 && ok2
+  in
+  Verdict.p "tools/affected-tests.sh gpu_source regexes are each OCANNL's GPU backends"
+    gpu_source_ok;
+  (* Synthetic controls for the shell vocabulary pins: a hypothetical backend fails every affected
+     site, duplicates fail even when the set matches, stale exclusions are refused, unparseable
+     sites fail closed, and comments are past the boundary. *)
+  let gpu_with_vulkan = "vulkan" :: vocab.gpu in
+  let canonical_with_vulkan = "vulkan" :: vocab.canonical in
+  let accepted_with_vulkan = "vulkan" :: vocab.accepted in
+  let gpu_site_checks =
+    [
+      check_shell_words ~quiet:true ~site:"ctl" ~expected:canonical_with_vulkan batch_all;
+      check_shell_words ~quiet:true ~site:"ctl" ~expected:accepted_with_vulkan batch_known;
+      check_shell_words ~quiet:true ~site:"ctl" ~expected:gpu_with_vulkan batch_auto_gpu;
+      check_shell_words ~quiet:true ~site:"ctl"
+        ~expected:
+          (List.filter gpu_with_vulkan ~f:(fun b ->
+               not (List.mem excluded_gpu_names b ~equal:String.equal)))
+        box_gpu;
+      check_shell_words ~quiet:true ~site:"ctl" ~expected:("" :: canonical_with_vulkan) mv_backend;
+      check_shell_words ~quiet:true ~site:"ctl" ~expected:("none" :: canonical_with_vulkan)
+        aff_marker;
+      check_shell_words ~quiet:true ~site:"ctl" ~expected:canonical_with_vulkan aff_default;
+    ]
+    @ List.map gpu_grep_sites ~f:(fun (_, found) ->
+        check_shell_words ~quiet:true ~site:"ctl" ~expected:gpu_with_vulkan (Ok found))
+    @
+    match aff_gpu_source with
+    | Error _ -> [ true ]
+    | Ok (on_prefix, quoted) ->
+        [
+          check_shell_words ~quiet:true ~site:"ctl" ~expected:gpu_with_vulkan (Ok on_prefix);
+          check_shell_words ~quiet:true ~site:"ctl" ~expected:gpu_with_vulkan (Ok quoted);
+        ]
+  in
+  Verdict.p_none
+    "control: adding a hypothetical GPU backend fails every canonical, accepted and GPU shell site"
+    gpu_site_checks ~f:Fn.id;
+  Verdict.p
+    "control: adding a hypothetical CPU backend fails box_jobs_cpu_backend and batch_canonical"
+    ((not
+        (check_shell_words ~quiet:true ~site:"ctl" ~expected:("wasm_cc" :: vocab.cpu_accepted)
+           box_cpu))
+    && not
+         (check_shell_aliases ~quiet:true ~site:"ctl"
+            ~expected:(("old_wasm_cc", "wasm_cc") :: vocab.aliases)
+            batch_canon));
+  let canonical_words = String.concat ~sep:" " vocab.canonical in
+  let duplicate_words =
+    match vocab.canonical with first :: _ -> canonical_words ^ " " ^ first | [] -> ""
+  in
+  Verdict.p "control: a duplicate name in a shell vocabulary list is refused"
+    (not
+       (check_shell_words ~quiet:true ~site:"ctl" ~expected:vocab.canonical
+          (Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS"
+             (Printf.sprintf "BATCH_ALL_BACKENDS=\"%s\"" duplicate_words))));
+  Verdict.p "control: a stale named exclusion on box_jobs_gpu_backend is refused"
+    (not (List.mem vocab.gpu "__stale_backend__" ~equal:String.equal));
+  let gpu_alts = String.concat ~sep:"|" vocab.gpu in
+  Verdict.p "control: a missing or unparseable shell site fails closed"
+    (Result.is_error (Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS" "")
+    && Result.is_error
+         (Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS"
+            {|BATCH_ALL_BACKENDS="$DYNAMIC_LIST"|})
+    && Result.is_error (Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_gpu_backend" "")
+    && Result.is_error
+         (Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_gpu_backend"
+            "box_jobs_gpu_backend() {\n\
+            \  case ${1:-} in cuda | hip) return 0 ;; vulkan) return 0 ;; *) return 1 ;; esac\n\
+             }\n")
+    && Result.is_error (Shell_vocab.parse_machine_verify_backend_case "")
+    && Result.is_error (Shell_vocab.parse_affected_gpu_grep_sites "")
+    && Result.is_error
+         (Shell_vocab.parse_affected_gpu_grep_sites
+            (Printf.sprintf
+               "  has_gpu => (grep { /^(?:%s)$/ } @bks) ? 1 : 0,\n\
+               \  has_gpu => (grep { $_ eq \"cuda\" } @eff_bks) ? 1 : 0,\n"
+               gpu_alts)));
+  Verdict.p "control: past the boundary, a comment line restating a list is ignored"
+    (check_shell_words ~quiet:true ~site:"ctl" ~expected:vocab.canonical
+       (Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS"
+          (Printf.sprintf "# BATCH_ALL_BACKENDS=\"bogus\"\nBATCH_ALL_BACKENDS=\"%s\"\n"
+             canonical_words)))

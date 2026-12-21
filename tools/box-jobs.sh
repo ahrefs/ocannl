@@ -57,7 +57,11 @@ BOX_JOBS_SDMA_CAP=8
 # its 12 SDMA queues in use (2026-09-24) -- with the box to itself; its sweep
 # unit takes the per-slot width all the same (box_jobs_sweep_cap says why).
 
-# The backends that hold the device, i.e. the ones the bridge carries. A CPU
+# The GPU backends subject to a width hazard here (the WSL /dev/dxg bridge or
+# native Linux GPU-slot caps). Metal is excluded on purpose -- macOS has neither
+# hazard, and `batch_kind` still classifies Metal as GPU by negating
+# `box_jobs_cpu_backend` (`test/operations/marker_backend_vocabulary.ml` pins
+# this as a named exception against `Backends`'s hardware-grid backends). A CPU
 # backend on the same box runs at full width, except on rog-nv-linux (below).
 box_jobs_gpu_backend() { # <backend>; 0 iff it holds a GPU
   case ${1:-} in cuda | hip) return 0 ;; *) return 1 ;; esac

@@ -138,8 +138,9 @@
 ; rather than a repo-wide glob; it is a `(test)` listed here so edits to `Make_DSL.O`, `ppx_*`,
 ; `einsum_parser` or `ops.ml` trip `@scans`.
 ; `marker_backend_vocabulary` is a `(test)` with non-recursive `(glob_files ../../{arrayjit/lib,lib,tensor}/*.ml)`
-; rather than a `(rule)` with `glob_files_rec`, so `env_var_deps` does not derive it; it is listed
-; here so backend-name constant or vocabulary edits in library sources trip `@scans` before push.
+; and explicit `../../tools/*.sh` deps rather than a `(rule)` with `glob_files_rec`, so `env_var_deps`
+; does not derive it; it is listed here so backend-name constant or vocabulary edits in library or
+; shell sources trip `@scans` before push.
 
 (alias
  (name scans)
@@ -12152,12 +12153,17 @@
  ; constant: it opens no device, compiles nothing, and its output cannot vary with the backend.
  (name marker_backend_vocabulary)
  (package neural_nets_lib)
- ; The compiler's sources, for the backend-name constant ratchet (gh-ocannl-1723).
+ ; The compiler's sources, for the backend-name constant ratchet (gh-ocannl-1723), and the shell
+ ; scripts holding backend vocabularies (ahrefs/ocannl#2666 row T4, TL-5).
  (deps
   ocannl_config
   (glob_files ../../arrayjit/lib/*.ml)
   (glob_files ../../lib/*.ml)
-  (glob_files ../../tensor/*.ml))
+  (glob_files ../../tensor/*.ml)
+  ../../tools/affected-tests.sh
+  ../../tools/batch-backends.sh
+  ../../tools/box-jobs.sh
+  ../../tools/machine-verify.sh)
  (modules marker_backend_vocabulary)
  (libraries
   base
