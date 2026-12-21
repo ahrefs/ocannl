@@ -691,6 +691,11 @@ locale-guard negative control (locale assignment before guard) reaches its refus
 locale-guard negative control (guard inside conditional) reaches its refusal: true
 locale-guard negative control (conditional before top-level guard) reaches its refusal: true
 locale-guard negative control (unguarded env locale assignment) reaches its refusal: true
+locale-guard negative control (unguarded env with long --unset option) reaches its refusal: true
+locale-guard negative control (locale assignment after compound array prefix assignment) reaches its refusal: true
+locale-guard negative control (locale assignment inside arithmetic expansion) reaches its refusal: true
+locale-guard negative control (locale assignment inside for-loop header process substitution) reaches its refusal: true
+locale-guard negative control (unreadable nested command substitution fails closed) reaches its refusal: true
 locale-guard negative control (harness_args after conditional) reaches its refusal: true
 locale-guard negative control (harness without harness_args) reaches its refusal: true
 locale-guard negative control (harness_args after locale assignment) reaches its refusal: true

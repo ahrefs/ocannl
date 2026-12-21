@@ -2090,19 +2090,66 @@ module Shell_context = struct
     let note_backtick index finish =
       note_expansion (line_of index) (L.backtick text index finish)
     in
-    let finish_substitution index =
-      let finish = L.skip_command_substitution text (index + 2) in
-      note_substitution index finish;
-      finish
-    in
     let finish_backtick index =
       let finish = L.skip_backtick text (index + 1) in
       note_backtick index finish;
       finish
     in
-    let finish_parameter index =
-      L.skip_parameter_expansion ~substitution:note_substitution ~backtick:note_backtick text
-        (index + 2)
+    let rec finish_substitution index =
+      let finish = L.skip_command_substitution text (index + 2) in
+      if starts_at index "$((" then
+        scan_arithmetic_expansions (index + 3) (Int.max (index + 3) (finish - 2)) `None false
+      else note_substitution index finish;
+      finish
+    and finish_parameter index =
+      L.skip_parameter_expansion
+        ~substitution:(fun start finish ->
+          if starts_at start "$((" then
+            scan_arithmetic_expansions (start + 3) (Int.max (start + 3) (finish - 2)) `None false
+          else note_substitution start finish)
+        ~backtick:note_backtick text (index + 2)
+    and scan_arithmetic_expansions index stop quote escaped =
+      if index < stop then
+        let c = text.[index] in
+        match quote with
+        | `Single ->
+            scan_arithmetic_expansions (index + 1) stop
+              (if Char.equal c '\'' then `None else `Single)
+              false
+        | `Ansi_c ->
+            if escaped then scan_arithmetic_expansions (index + 1) stop `Ansi_c false
+            else if Char.equal c '\\' then scan_arithmetic_expansions (index + 1) stop `Ansi_c true
+            else
+              scan_arithmetic_expansions (index + 1) stop
+                (if Char.equal c '\'' then `None else `Ansi_c)
+                false
+        | `Double ->
+            if escaped then scan_arithmetic_expansions (index + 1) stop `Double false
+            else if Char.equal c '\\' then scan_arithmetic_expansions (index + 1) stop `Double true
+            else if starts_at index "$(" then
+              scan_arithmetic_expansions (finish_substitution index) stop `Double false
+            else if starts_at index "${" then
+              scan_arithmetic_expansions (finish_parameter index) stop `Double false
+            else if Char.equal c '`' then
+              scan_arithmetic_expansions (finish_backtick index) stop `Double false
+            else
+              scan_arithmetic_expansions (index + 1) stop
+                (if Char.equal c '"' then `None else `Double)
+                false
+        | `None ->
+            if escaped then scan_arithmetic_expansions (index + 1) stop `None false
+            else if Char.equal c '\\' then scan_arithmetic_expansions (index + 1) stop `None true
+            else if starts_at index "$'" then
+              scan_arithmetic_expansions (index + 2) stop `Ansi_c false
+            else if starts_at index "$(" then
+              scan_arithmetic_expansions (finish_substitution index) stop `None false
+            else if starts_at index "${" then
+              scan_arithmetic_expansions (finish_parameter index) stop `None false
+            else if Char.equal c '`' then
+              scan_arithmetic_expansions (finish_backtick index) stop `None false
+            else if Char.equal c '\'' then scan_arithmetic_expansions (index + 1) stop `Single false
+            else if Char.equal c '"' then scan_arithmetic_expansions (index + 1) stop `Double false
+            else scan_arithmetic_expansions (index + 1) stop `None false
     in
     let rec loop index quote escaped parens dbracket =
       if index < length then
@@ -2166,7 +2213,13 @@ module Shell_context = struct
                 else continue (index + 1)
               else
                 match frame.phase with
-                | Header _ | Pattern _ ->
+                | Header _ ->
+                    if Char.equal c '(' then
+                      if index > 0 && List.mem [ '<'; '>' ] text.[index - 1] ~equal:Char.equal then
+                        glued (finish_substitution (index - 1))
+                      else continue ~parens:1 (index + 1)
+                    else continue (index + 1)
+                | Pattern _ ->
                     if Char.equal c '(' then continue ~parens:1 (index + 1) else continue (index + 1)
                 | Commands -> command_step ()
             and command_step () =
@@ -5505,8 +5558,126 @@ module Locale_guard = struct
         | Some false -> strip_redirections (List.drop rest 1)
         | None -> word :: strip_redirections rest)
 
+  (* Like [Shell_lexer.shell_words ~split_redirections:true], but keeps compound array assignments
+     ([NAME=(...)] and [NAME+=(...)]) as a single word so internal whitespace does not terminate
+     prefix-assignment scanning before a following locale assignment. *)
+  let command_words_preserving_arrays command =
+    let length = String.length command in
+    let current = Buffer.create length in
+    let finish words =
+      if Buffer.length current = 0 then words
+      else
+        let word = Buffer.contents current in
+        Buffer.clear current;
+        word :: words
+    in
+    let rec loop index quote escaped array_depth words =
+      if index >= length then List.rev (finish words)
+      else
+        let c = command.[index] in
+        match quote with
+        | `Single ->
+            Buffer.add_char current c;
+            loop (index + 1) (if Char.equal c '\'' then `None else `Single) false array_depth words
+        | `Ansi_c ->
+            Buffer.add_char current c;
+            if escaped then loop (index + 1) `Ansi_c false array_depth words
+            else if Char.equal c '\\' then loop (index + 1) `Ansi_c true array_depth words
+            else
+              loop (index + 1)
+                (if Char.equal c '\'' then `None else `Ansi_c)
+                false array_depth words
+        | `Double ->
+            Buffer.add_char current c;
+            if escaped then loop (index + 1) `Double false array_depth words
+            else if Char.equal c '\\' then loop (index + 1) `Double true array_depth words
+            else if L.starts_at command ~pos:index "$(" then (
+              let stop = L.skip_command_substitution command (index + 2) in
+              Buffer.add_substring current command ~pos:(index + 1) ~len:(stop - index - 1);
+              loop stop `Double false array_depth words)
+            else if L.starts_at command ~pos:index "${" then (
+              let stop = L.skip_parameter_expansion command (index + 2) in
+              Buffer.add_substring current command ~pos:(index + 1) ~len:(stop - index - 1);
+              loop stop `Double false array_depth words)
+            else if Char.equal c '`' then loop (index + 1) `Backtick_double false array_depth words
+            else if Char.equal c '"' then loop (index + 1) `None false array_depth words
+            else loop (index + 1) `Double false array_depth words
+        | (`Backtick_none | `Backtick_double) as backtick ->
+            Buffer.add_char current c;
+            if escaped then loop (index + 1) backtick false array_depth words
+            else if Char.equal c '\\' then loop (index + 1) backtick true array_depth words
+            else if Char.equal c '`' then
+              loop (index + 1)
+                (match backtick with `Backtick_double -> `Double | `Backtick_none -> `None)
+                false array_depth words
+            else loop (index + 1) backtick false array_depth words
+        | `None ->
+            if escaped then (
+              Buffer.add_char current c;
+              loop (index + 1) `None false array_depth words)
+            else if Char.equal c '\\' then (
+              Buffer.add_char current c;
+              loop (index + 1) `None true array_depth words)
+            else if L.starts_at command ~pos:index "$(" then (
+              let stop = L.skip_command_substitution command (index + 2) in
+              Buffer.add_substring current command ~pos:index ~len:(stop - index);
+              loop stop `None false array_depth words)
+            else if L.starts_at command ~pos:index "${" then (
+              let stop = L.skip_parameter_expansion command (index + 2) in
+              Buffer.add_substring current command ~pos:index ~len:(stop - index);
+              loop stop `None false array_depth words)
+            else if L.starts_at command ~pos:index "$'" then (
+              Buffer.add_string current "$'";
+              loop (index + 2) `Ansi_c false array_depth words)
+            else if Char.equal c '\'' then (
+              Buffer.add_char current c;
+              loop (index + 1) `Single false array_depth words)
+            else if Char.equal c '"' then (
+              Buffer.add_char current c;
+              loop (index + 1) `Double false array_depth words)
+            else if Char.equal c '`' then (
+              Buffer.add_char current c;
+              loop (index + 1) `Backtick_none false array_depth words)
+            else if array_depth > 0 then (
+              Buffer.add_char current c;
+              let next_depth =
+                if Char.equal c '(' then array_depth + 1
+                else if Char.equal c ')' then array_depth - 1
+                else array_depth
+              in
+              loop (index + 1) `None false next_depth words)
+            else if Char.is_whitespace c then loop (index + 1) `None false 0 (finish words)
+            else if L.starts_at command ~pos:index "<(" || L.starts_at command ~pos:index ">(" then (
+              let stop = L.skip_command_substitution command (index + 2) in
+              Buffer.add_substring current command ~pos:index ~len:(stop - index);
+              loop stop `None false 0 words)
+            else if Char.equal c '<' || Char.equal c '>' || L.starts_at command ~pos:index "&>" then (
+              let previous = Buffer.contents current in
+              let descriptor =
+                String.for_all previous ~f:Char.is_digit
+                || Option.value_map (L.variable_descriptor previous) ~default:false
+                     ~f:String.is_empty
+              in
+              let words = if descriptor then words else finish words in
+              let stop = Option.value_exn (L.redirection_operator_end command index) in
+              Buffer.add_substring current command ~pos:index ~len:(stop - index);
+              loop stop `None false 0 (finish words))
+            else if
+              Char.equal c '('
+              &&
+              let previous = Buffer.contents current in
+              String.is_suffix previous ~suffix:"=" && is_raw_syntactic_assignment previous
+            then (
+              Buffer.add_char current c;
+              loop (index + 1) `None false 1 words)
+            else (
+              Buffer.add_char current c;
+              loop (index + 1) `None false 0 words)
+    in
+    loop 0 `None false 0 []
+
   let simple_command_has_locale_assignment text =
-    let words = strip_redirections (L.shell_words ~split_redirections:true text) in
+    let words = strip_redirections (command_words_preserving_arrays text) in
     let rec drop_pipeline_prefixes = function
       | "!" :: rest -> drop_pipeline_prefixes rest
       | "time" :: "-p" :: "--" :: rest | "time" :: ("-p" | "--") :: rest | "time" :: rest ->
@@ -5574,8 +5745,12 @@ module Locale_guard = struct
           let decoded = L.literal_shell_word word in
           if options && String.equal decoded "--" then env_args_have_locale ~options:false rest
           else if options && String.equal decoded "-" then env_args_have_locale ~options rest
-          else if options && List.mem [ "-u"; "-C"; "-S" ] decoded ~equal:String.equal then
-            env_args_have_locale ~options (List.drop rest 1)
+          else if
+            options
+            && List.mem
+                 [ "-u"; "-C"; "-S"; "-a"; "-P"; "--unset"; "--chdir"; "--split-string"; "--argv0" ]
+                 decoded ~equal:String.equal
+          then env_args_have_locale ~options (List.drop rest 1)
           else if options && String.is_prefix decoded ~prefix:"-" then
             env_args_have_locale ~options rest
           else if String.contains decoded '=' then
@@ -5584,27 +5759,44 @@ module Locale_guard = struct
     in
     scan_prefix_assignments (drop_pipeline_prefixes words)
 
-  let rec branch_has_locale_assignment (b : C.branch) =
-    List.exists b.statements ~f:statement_has_locale_assignment
+  let parse_nested ~nested_refusal ~first body =
+    let top, lexical, structural = C.parse ~quoted_heredocs:false body in
+    (match (!nested_refusal, lexical @ structural) with
+    | None, (line, (reason : Refusals.refusal)) :: _ ->
+        nested_refusal :=
+          Some (Unread_structure { line = first + line - 1; reason = reason.message })
+    | _ -> ());
+    top
 
-  and statement_has_locale_assignment (stmt : C.statement) =
-    List.exists stmt.operands ~f:operand_has_locale_assignment
+  let rec branch_has_locale_assignment ~nested_refusal (b : C.branch) =
+    List.fold b.statements ~init:false ~f:(fun found stmt ->
+        statement_has_locale_assignment ~nested_refusal stmt || found)
 
-  and operand_has_locale_assignment (operand : C.operand) =
-    List.exists operand.expansions ~f:(fun (line, exp) ->
-        expansion_has_locale_assignment ~first:line exp)
-    ||
-    match operand.compound with
-    | None -> simple_command_has_locale_assignment operand.text
-    | Some compound -> List.exists compound.branches ~f:branch_has_locale_assignment
+  and statement_has_locale_assignment ~nested_refusal (stmt : C.statement) =
+    List.fold stmt.operands ~init:false ~f:(fun found operand ->
+        operand_has_locale_assignment ~nested_refusal operand || found)
 
-  and expansion_has_locale_assignment ~first = function
+  and operand_has_locale_assignment ~nested_refusal (operand : C.operand) =
+    let in_expansions =
+      List.fold operand.expansions ~init:false ~f:(fun found (line, exp) ->
+          expansion_has_locale_assignment ~nested_refusal ~first:line exp || found)
+    in
+    let in_body =
+      match operand.compound with
+      | None -> simple_command_has_locale_assignment operand.text
+      | Some compound ->
+          List.fold compound.branches ~init:false ~f:(fun found b ->
+              branch_has_locale_assignment ~nested_refusal b || found)
+    in
+    in_expansions || in_body
+
+  and expansion_has_locale_assignment ~nested_refusal ~first = function
     | L.Substitution body | L.Backtick body ->
-        let top, _, _ = C.parse ~quoted_heredocs:false body in
-        branch_has_locale_assignment top
+        let top = parse_nested ~nested_refusal ~first body in
+        branch_has_locale_assignment ~nested_refusal top
     | L.Heredoc { quoted = false; body } ->
-        List.exists (L.heredoc_expansions ~first body) ~f:(fun (line, exp) ->
-            expansion_has_locale_assignment ~first:line exp)
+        List.fold (L.heredoc_expansions ~first body) ~init:false ~f:(fun found (line, exp) ->
+            expansion_has_locale_assignment ~nested_refusal ~first:line exp || found)
     | L.Heredoc { quoted = true; _ } -> false
 
   let is_guard_statement (stmt : C.statement) =
@@ -5624,16 +5816,16 @@ module Locale_guard = struct
         && List.equal String.equal (L.shell_words t3) [ "export"; "LANG=C" ]
     | _ -> false
 
-  let rec find_nested_guard_in_branch ~enclosing (b : C.branch) =
+  let rec find_nested_guard_in_branch ~nested_refusal ~enclosing (b : C.branch) =
     List.find_map b.statements ~f:(fun stmt ->
         if is_guard_statement stmt then Some enclosing
-        else find_nested_guard_in_statement ~enclosing:(Some enclosing) stmt)
+        else find_nested_guard_in_statement ~nested_refusal ~enclosing:(Some enclosing) stmt)
 
-  and find_nested_guard_in_statement ~enclosing (stmt : C.statement) =
+  and find_nested_guard_in_statement ~nested_refusal ~enclosing (stmt : C.statement) =
     List.find_map stmt.operands ~f:(fun operand ->
         match
           List.find_map operand.expansions ~f:(fun (line, exp) ->
-              find_nested_guard_in_expansion ~first:line exp)
+              find_nested_guard_in_expansion ~nested_refusal ~first:line exp)
         with
         | Some _ as hit -> hit
         | None -> (
@@ -5649,15 +5841,16 @@ module Locale_guard = struct
                       | C.Group `Paren -> Guard_in_subshell
                       | C.If | C.Loop | C.Case -> Guard_after_conditional)
                 in
-                List.find_map branches ~f:(find_nested_guard_in_branch ~enclosing:reason)))
+                List.find_map branches
+                  ~f:(find_nested_guard_in_branch ~nested_refusal ~enclosing:reason)))
 
-  and find_nested_guard_in_expansion ~first = function
+  and find_nested_guard_in_expansion ~nested_refusal ~first = function
     | L.Substitution body | L.Backtick body ->
-        let top, _, _ = C.parse ~quoted_heredocs:false body in
-        find_nested_guard_in_branch ~enclosing:Guard_in_subshell top
+        let top = parse_nested ~nested_refusal ~first body in
+        find_nested_guard_in_branch ~nested_refusal ~enclosing:Guard_in_subshell top
     | L.Heredoc { quoted = false; body } ->
         List.find_map (L.heredoc_expansions ~first body) ~f:(fun (line, exp) ->
-            find_nested_guard_in_expansion ~first:line exp)
+            find_nested_guard_in_expansion ~nested_refusal ~first:line exp)
     | L.Heredoc { quoted = true; _ } -> None
 
   let expansion_has_subshell ~first = function
@@ -5711,7 +5904,7 @@ module Locale_guard = struct
       match context.lexical @ context.structure_refusals with
       | (line, reason) :: _ ->
           Violation (Unread_structure { line; reason = reason.Refusals.message })
-      | [] ->
+      | [] -> (
           let sourced_hs = ref false
           and harness_init = ref false
           and has_locale = ref false
@@ -5719,7 +5912,8 @@ module Locale_guard = struct
           and guarded_ok = ref false
           and cond_seen = ref false
           and barrier = ref None
-          and guard_failure = ref None in
+          and guard_failure = ref None
+          and nested_refusal = ref None in
           List.iter context.top.statements ~f:(fun stmt ->
               if is_guard_statement stmt then (
                 if not !saw_guard then (
@@ -5733,7 +5927,7 @@ module Locale_guard = struct
                         | Some reason -> reason
                         | None -> Guard_after_conditional)))
               else
-                let has_loc = statement_has_locale_assignment stmt in
+                let has_loc = statement_has_locale_assignment ~nested_refusal stmt in
                 (if (not !cond_seen) && (not !has_locale) && not has_loc then
                    match top_level_harness_action stmt with
                    | Some `Common -> harness_init := true
@@ -5741,7 +5935,7 @@ module Locale_guard = struct
                    | Some `Harness_args when !sourced_hs -> harness_init := true
                    | Some `Harness_args | None -> ());
                 (if not !saw_guard then
-                   match find_nested_guard_in_statement ~enclosing:None stmt with
+                   match find_nested_guard_in_statement ~nested_refusal ~enclosing:None stmt with
                    | Some reason ->
                        saw_guard := true;
                        has_locale := true;
@@ -5755,10 +5949,13 @@ module Locale_guard = struct
                   if statement_has_conditional stmt then cond_seen := true;
                   if (not !saw_guard) && Option.is_none !barrier && statement_has_subshell stmt then
                     barrier := Some Guard_after_subshell));
-          if !harness_init then Harness
-          else if not !has_locale then No_locale
-          else if !guarded_ok then Guarded
-          else Violation (Option.value !guard_failure ~default:Missing_guard)
+          match !nested_refusal with
+          | Some v -> Violation v
+          | None ->
+              if !harness_init then Harness
+              else if not !has_locale then No_locale
+              else if !guarded_ok then Guarded
+              else Violation (Option.value !guard_failure ~default:Missing_guard))
 
   let report ~fail ~rel ~first_line context =
     match check ~rel ~first_line context with
@@ -5928,6 +6125,32 @@ module Locale_guard = struct
           "#!/usr/bin/env bash\nset -u\nenv -u LANG LC_ALL=C sort /dev/null\n",
           "%s: missing startup locale guard (gh-ocannl-2484)",
           "tools/bad-env.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "unguarded env with long --unset option",
+          "tools/bad-env-long-unset.sh",
+          "#!/usr/bin/env bash\nset -u\nenv --unset LANG LC_ALL=C sort /dev/null\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-env-long-unset.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment after compound array prefix assignment",
+          "tools/bad-array-prefix.sh",
+          "#!/usr/bin/env bash\nset -u\n( values=(a b) LC_ALL=C )\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-array-prefix.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment inside arithmetic expansion",
+          "tools/bad-arith-subst.sh",
+          "#!/usr/bin/env bash\nset -u\nn=$(( $(LC_ALL=C printf 1) + 1 ))\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-arith-subst.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "locale assignment inside for-loop header process substitution",
+          "tools/bad-for-procsub.sh",
+          "#!/usr/bin/env bash\nset -u\nfor f in <(LC_ALL=C sort /dev/null); do cat \"$f\"; done\n",
+          "%s: missing startup locale guard (gh-ocannl-2484)",
+          "tools/bad-for-procsub.sh: missing startup locale guard (gh-ocannl-2484)" );
+        ( "unreadable nested command substitution fails closed",
+          "tools/bad-nested-unread.sh",
+          "#!/usr/bin/env bash\nset -u\nx=$(cat <<$'EOF'\nEOF\nLC_ALL=C sort /dev/null)\n",
+          "%s:%d: the locale-guard check cannot read this script's structure (%s) (gh-ocannl-2484)",
+          "tools/bad-nested-unread.sh:3: the locale-guard check cannot read this script's \
+           structure (dollar-quoted heredoc delimiter) (gh-ocannl-2484)" );
         ( "harness_args after conditional",
           "tools/bad-harness-after-cond.sh",
           "#!/usr/bin/env bash\n\
