@@ -484,9 +484,17 @@ end = struct
                   }
                 in
                 if Utils.debug_log_from_routines () && not init_state.fifo_initialized then
-                  Int.of_string_opt
-                  @@ Utils.get_global_arg ~arg_name:"cuda_printf_fifo_size" ~default:""
-                  |> Option.iter ~f:Cu.Context.(set_limit PRINTF_FIFO_SIZE);
+                  Utils.registered_int_or_unset ~arg_name:"cuda_printf_fifo_size"
+                  |> Option.iter ~f:(fun size ->
+                      if size <= 0 then
+                        raise
+                          (Utils.Invalid_config_value
+                             {
+                               key = "cuda_printf_fifo_size";
+                               value = Int.to_string size;
+                               expected = "a positive integer (bytes), or nothing to leave it unset";
+                             });
+                      Cu.Context.(set_limit PRINTF_FIFO_SIZE) size);
                 init_state.fifo_initialized <- true;
                 (* With one compute stream per device, the runner (CUDA stream) is created with the
                    device. *)
@@ -525,13 +533,16 @@ end = struct
       | _ -> false
 
     let min_bytes () =
-      let raw = Utils.get_global_arg ~default:"4194304" ~arg_name:"cuda_host_register_min_bytes" in
-      match Int.of_string_opt (String.strip raw) with
-      | Some n when n >= 0 -> n
-      | _ ->
+      match Utils.registered_int ~arg_name:"cuda_host_register_min_bytes" with
+      | n when n >= 0 -> n
+      | n ->
           raise
-          @@ Utils.User_error
-               ("cuda_host_register_min_bytes must be a non-negative integer (bytes); found: " ^ raw)
+            (Utils.Invalid_config_value
+               {
+                 key = "cuda_host_register_min_bytes";
+                 value = Int.to_string n;
+                 expected = "a non-negative integer (bytes)";
+               })
 
     type token = { addr : nativeint; primary_context : Cu.Context.t }
 
@@ -1275,13 +1286,16 @@ end = struct
      from the current rendering. *)
   let kernel_cache_capacity_bytes =
     lazy
-      (let mib = Utils.get_global_arg ~default:"64" ~arg_name:"cuda_kernel_cache_mib" in
-       match Int.of_string_opt (String.strip mib) with
-       | Some m when m >= 0 -> m * 1024 * 1024
-       | _ ->
-           raise
-           @@ Utils.User_error
-                ("cuda_kernel_cache_mib must be a non-negative integer (MiB); found: " ^ mib))
+      (match Utils.registered_int ~arg_name:"cuda_kernel_cache_mib" with
+      | m when m >= 0 -> m * 1024 * 1024
+      | m ->
+          raise
+            (Utils.Invalid_config_value
+               {
+                 key = "cuda_kernel_cache_mib";
+                 value = Int.to_string m;
+                 expected = "a non-negative integer (MiB)";
+               }))
 
   let kernel_cache : (program * string) Kernel_code_cache.t =
     Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)

@@ -742,9 +742,13 @@ let vector_file_setting_with ?probed_simd ?probed_avx512 ?probed_native_vector_f
     | n when n > 256 ->
         (* No vector register file has more than 64 registers; a count past that is a typo, and the
            register-tile arithmetic over it would overflow. *)
-        invalid_arg
-          (Printf.sprintf "cc_vector_registers: expected -1 (auto) or a count from 0 to 256, got %d"
-             n)
+        raise
+          (Utils.Invalid_config_value
+             {
+               key = "cc_vector_registers";
+               value = Int.to_string n;
+               expected = "-1 (auto) or a count from 0 to 256";
+             })
     | n when n >= 0 -> n
     | _ ->
         if bytes <= 0 then 0
@@ -2412,13 +2416,16 @@ let compile_source ~name ~part sources =
    loaded while it does; under OpenMP a library is never unloaded anyway. *)
 let kernel_cache_capacity_bytes =
   lazy
-    (let mib = Utils.get_global_arg ~default:"256" ~arg_name:"cc_kernel_cache_mib" in
-     match Int.of_string_opt (String.strip mib) with
-     | Some m when m >= 0 -> m * 1024 * 1024
-     | _ ->
-         raise
-         @@ Utils.User_error
-              ("cc_kernel_cache_mib must be a non-negative integer (MiB); found: " ^ mib))
+    (match Utils.registered_int ~arg_name:"cc_kernel_cache_mib" with
+    | m when m >= 0 -> m * 1024 * 1024
+    | m ->
+        raise
+          (Utils.Invalid_config_value
+             {
+               key = "cc_kernel_cache_mib";
+               value = Int.to_string m;
+               expected = "a non-negative integer (MiB)";
+             }))
 
 let kernel_cache : (library * string) Kernel_code_cache.t =
   Kernel_code_cache.create ~capacity_bytes:(fun () -> Lazy.force kernel_cache_capacity_bytes)

@@ -728,8 +728,8 @@ let () =
   if reverse_payload_order && not output_placement then
     invalid_arg "--reverse-probe-payload-order requires --output-placement-probe";
   if elements % 256 <> 0 then invalid_arg "elements must be a multiple of 256";
-  if not (String.equal (Utils.get_global_arg ~arg_name:"cuda_kernel_cache_mib" ~default:"64") "0")
-  then invalid_arg "set OCANNL_CUDA_KERNEL_CACHE_MIB=0 to witness every PTX compile";
+  if Utils.registered_int ~arg_name:"cuda_kernel_cache_mib" <> 0 then
+    invalid_arg "set OCANNL_CUDA_KERNEL_CACHE_MIB=0 to witness every PTX compile";
   let root = Context.auto () in
   Exn.protect
     ~finally:(fun () -> Context.release root)

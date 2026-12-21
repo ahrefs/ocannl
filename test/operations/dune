@@ -317,6 +317,7 @@
   (alias runtest-env_spelling_gate)
   (alias runtest-fixed_name_temporaries-logged)
   (alias runtest-hardware_warp_shuffle)
+  (alias runtest-int_config_refusal)
   (alias runtest-integer_power_domain)
   (alias runtest-log_index_width_narrow)
   (alias runtest-log_index_width_wide)
@@ -11064,17 +11065,22 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-2920: every malformed integer setting (plus toc_entry_minimal_span and
-; tune_flip_profit_margin) fails with Utils.Invalid_config_value naming the key, virtualize_settings
-; is read on first use, and Sketch_families.cpu_grid_rendering_disabled propagates malformed values.
+; gh-ocannl-2920, gh-ocannl-2957: every malformed integer/keyword setting (including log_level,
+; cc_parallel_grid, cc_vector_registers > 256, *_kernel_cache_mib, *_printf_fifo_size,
+; cuda_host_register_min_bytes, toc_entry_minimal_span and tune_flip_profit_margin) fails with
+; Utils.Invalid_config_value naming the key, virtualize_settings is read on first use, and
+; Sketch_families.cpu_grid_rendering_disabled propagates malformed values.
 
 (test
  (name int_config_refusal)
- ; ocannl-backend: cc,multidev_cc -- Context.cpu () (cc) and Context.cpu ~threads:2 () (multidev_cc) plus Cc_backend/IR/Row/Autotune probes in fresh child processes.
  ; cc-vector-width: independent -- claims are on config refusal and lazy-first-use resolution.
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
  (modules int_config_refusal)
+ (action
+  (run %{test} %{dep:../../tools/routine_artifact.exe}))
  (libraries
   base
   ocannl
@@ -11082,6 +11088,7 @@
   unix
   fresh_process
   ll_test
+  arrayjit.context_test
   arrayjit.verdict
   arrayjit.utils
   arrayjit.ir

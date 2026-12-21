@@ -7592,6 +7592,7 @@ let leg_gate_allowed_paths =
       "Utils.get_global_arg";
       "Utils.get_global_flag";
       "Utils.registered_flag";
+      "Utils.registered_int";
       "Utils.settings";
       "Verdict.leg";
       "Verdict.sub_leg";

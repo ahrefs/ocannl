@@ -53,14 +53,14 @@ val parallel_grid_of_string : string -> [ `None | `Dispatch | `Openmp ] option
 
 val explicit_parallel_grid : unit -> [ `None | `Dispatch | `Openmp ] option
 (** Config [cc_parallel_grid] as set explicitly; [None] for [auto], which resolves through the cc
-    backend's compiler probe. Raises [Invalid_argument] on a setting outside
+    backend's compiler probe. Raises {!Utils.Invalid_config_value} on a setting outside
     [auto | dispatch | openmp | none | false]. Shared by the cc backend and the seeding's
     Grid-reachability check ([Sketch_families]). *)
 
 val explicit_parallel_chunks : unit -> int option
 (** Config [cc_parallel_chunks] as set explicitly to a positive count; [None] for auto (the default
-    [0], or any count below 1), which the cc backend sizes from its worker pool. Raises [Failure] on
-    a non-integer. Shared like {!explicit_parallel_grid}. *)
+    [0], or any count below 1), which the cc backend sizes from its worker pool. Raises
+    {!Utils.Invalid_config_value} on a non-integer. Shared like {!explicit_parallel_grid}. *)
 
 val scope_order_oracles_enabled : unit -> bool ref
 (** Off by default: whether [compile_proc] records {!scope_order_oracles} (gh-ocannl-2213). *)

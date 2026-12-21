@@ -150,15 +150,10 @@ let parallel_grid_of_string = function
   | _ -> None
 
 let explicit_parallel_grid () =
-  let setting =
-    String.lowercase (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_parallel_grid")
-  in
-  if String.equal setting "auto" then None
-  else
-    match parallel_grid_of_string setting with
-    | Some mode -> Some mode
-    | None ->
-        invalid_arg ("cc_parallel_grid: expected auto | dispatch | openmp | none, got " ^ setting)
+  Utils.registered_keyword ~arg_name:"cc_parallel_grid"
+    ~expected:"auto, dispatch, openmp, none or false" ~parse:(function
+    | "auto" -> Some None
+    | other -> Option.map (parallel_grid_of_string other) ~f:Option.some)
 
 let explicit_parallel_chunks () =
   match Utils.registered_int ~arg_name:"cc_parallel_chunks" with

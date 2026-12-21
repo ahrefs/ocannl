@@ -1,14 +1,34 @@
 every registered integer key refuses a malformed value with Invalid_config_value naming the key: true
-every integer key with a real-site probe (plus the five unset-allowed debug integer keys) is registered as an integer kind: true
+every integer key with a real-site probe (plus log_level, the GPU cache/host/printf keys and the five unset-allowed debug integer keys) is registered as an integer kind: true
+cc_parallel_grid is registered as Keyword with default auto: true
 linking arrayjit.ir without compiling exits 0 under malformed virtualize cap env vars and reads no virtualize keys: true
 first optimization under OCANNL_VIRTUALIZE_MAX_VISITS=x refuses with Invalid_config_value: true
 virtualize_settings resolves OCANNL_VIRTUALIZE_MAX_VISITS=3 on first call and preserves an in-process mutation to 1 across optimization: true
 malformed toc_entry_minimal_span is refused at startup naming the key: true
 valid toc_entry_minimal_span spellings (ns, us, ms, stripped/case, empty) succeed: true
 Autotune.matmul_sketch_tree propagates Invalid_config_value on malformed cc_parallel_chunks naming the key: true
-Autotune.matmul_sketch_tree propagates Invalid_argument on malformed cc_parallel_grid naming the key: true
+Autotune.matmul_sketch_tree propagates Invalid_config_value on malformed cc_parallel_grid naming the key: true
+C_syntax.explicit_parallel_grid refuses malformed cc_parallel_grid with Invalid_config_value: true
+C_syntax.explicit_parallel_grid accepts every valid cc_parallel_grid spelling: true
 Autotune.matmul_sketch_tree with cc_parallel_chunks=1 still refutes CPU Grid shapes: true
 Autotune.flip_abandon_ratio refuses malformed, <1.0, non-finite and empty tune_flip_profit_margin with Invalid_config_value: true
 Train.tune_placements propagates Invalid_config_value for malformed tune_flip_profit_margin: true
 Train.tune_placements accepts a valid tune_flip_profit_margin=1.5: true
+malformed log_level is refused at Utils startup with Invalid_config_value naming the key: true
+tools/routine_artifact.exe refuses malformed log_level cleanly with full printed message: true
+tools/routine_artifact.exe succeeds under valid OCANNL_LOG_LEVEL= 0 : true
+cc_vector_registers > 256 is refused with Invalid_config_value naming the key: true
+negative cc_kernel_cache_mib is refused with Invalid_config_value naming the key: true
 valid stripped integers and unset Integer_or_unset settings are accepted: true
+Metal compile refuses malformed and negative metal_kernel_cache_mib with Invalid_config_value: true
+Metal compile accepts valid metal_kernel_cache_mib values (0 and 64): true
+CUDA compile refuses malformed and negative cuda_kernel_cache_mib with Invalid_config_value: true
+CUDA compile accepts valid cuda_kernel_cache_mib values (0 and 64): true
+CUDA device open refuses malformed and non-positive cuda_printf_fifo_size with Invalid_config_value: true
+CUDA device open accepts unset and valid positive cuda_printf_fifo_size values: true
+CUDA host transfer refuses malformed and negative cuda_host_register_min_bytes with Invalid_config_value: true
+CUDA host transfer accepts valid cuda_host_register_min_bytes values (0 and 4194304): true
+HIP compile refuses malformed and negative hip_kernel_cache_mib with Invalid_config_value: true
+HIP compile accepts valid hip_kernel_cache_mib values (0 and 256): true
+HIP device open refuses malformed and non-positive hip_printf_fifo_size with Invalid_config_value: true
+HIP device open accepts unset and valid positive hip_printf_fifo_size values: true
