@@ -112,10 +112,12 @@
 #            literally named `origin/master`, even alongside `refs/remotes/origin/master`) stay
 #            literal, while foreign/unconfigured/non-GitHub remotes fail closed with `loop_why`
 #            naming the remote. For `--plan --base REV`, revision shorthand stays available via
-#            `rev-parse --symbolic-full-name`, and any ambiguous refname fails closed (`base branch
-#            not identified`; callers may pass an unambiguous `refs/heads/...` or `refs/remotes/...`).
-#            When `$root` itself has no configured remotes and does not resolve the name
-#            as a ref (as in `ship-pr`'s `git init --template=` scratch checkout), it reads plain
+#            `rev-parse --symbolic-full-name` exclusively in `$root`'s own git directory (never
+#            consulting `alternates`), and any ambiguous refname fails closed (`base branch not
+#            identified`; callers may pass an unambiguous `refs/heads/...` or `refs/remotes/...`).
+#            For `SHIP_PR_MERGE_BASE_REF`, when `$root` itself has no configured remotes and does
+#            not resolve the name as a ref (as in `ship-pr`'s `git init --template=` scratch
+#            checkout), it reads plain
 #            unquoted `<gdir>/objects` lines of an immediate regular non-symlink
 #            `objects/info/alternates` file (no recursive alternates). Boundary (deliberately not
 #            handled): raw text prefix
@@ -1317,7 +1319,8 @@ find_ref_git_dir() {
       own_gdir=$(CDPATH= cd -- "$own_gdir" 2>/dev/null && pwd -P) || return 1 ;;
     *) own_gdir=$(CDPATH= cd -- "$root/$own_gdir" 2>/dev/null && pwd -P) || return 1 ;;
   esac
-  if [ -n "$(git --git-dir="$own_gdir" remote 2>/dev/null)" ] ||
+  if [ "$require_symbolic" = 1 ] ||
+     [ -n "$(git --git-dir="$own_gdir" remote 2>/dev/null)" ] ||
      resolve_ref_in_gdir "$own_gdir" "$raw" "$require_symbolic" >/dev/null 2>&1; then
     ref_git_dir=$own_gdir
     return 0

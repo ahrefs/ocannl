@@ -4323,6 +4323,43 @@ FAKEOWED
     else report 1 "detached scratch repo preserves authoritative SHIP_PR_MERGE_BASE_REF=$lit_ref without shorthand expansion" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
   done
 
+  # Direct `--plan --base REV` in a checkout with no remotes (and an alternate object store)
+  # must never fall through to the alternate repo when a short refname is ambiguous locally:
+  # both local-vs-tracking (`origin/master`) and tag-vs-branch (`master`) fail closed without
+  # querying the reader.
+  LS_SCRATCH_PLAN=$TMP/ls-scratch-plan
+  git init --quiet --template= "$LS_SCRATCH_PLAN"
+  mkdir -p "$LS_SCRATCH_PLAN/.git/objects/info"
+  printf '%s\n' "$LS_RB/.git/objects" >"$LS_SCRATCH_PLAN/.git/objects/info/alternates"
+  git -C "$LS_SCRATCH_PLAN" checkout --quiet --detach "$ls_rb_side"
+  git -C "$LS_SCRATCH_PLAN" update-ref refs/heads/origin/master "$ls_rb_local"
+  git -C "$LS_SCRATCH_PLAN" update-ref refs/remotes/origin/master "$ls_rb_base"
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_SCRATCH_PLAN \
+    run "$TMP/dunebin" --plan --base origin/master
+  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'base branch not identified'; then
+    report 0 'ambiguous --plan --base origin/master in alternates-only checkout fails closed without reading alternate repo'
+  else report 1 'ambiguous --plan --base origin/master in alternates-only checkout fails closed without reading alternate repo' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  git -C "$LS_SCRATCH_PLAN" update-ref refs/tags/master "$ls_rb_local"
+  git -C "$LS_SCRATCH_PLAN" update-ref refs/heads/master "$ls_rb_base"
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_SCRATCH_PLAN \
+    run "$TMP/dunebin" --plan --base master
+  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'base branch not identified'; then
+    report 0 'ambiguous --plan --base master (tag vs branch) in alternates-only checkout fails closed without reading alternate repo'
+  else report 1 'ambiguous --plan --base master (tag vs branch) in alternates-only checkout fails closed without reading alternate repo' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
   # Symlinked `objects/info/alternates` is ignored (fail-closed boundary).
   LS_SYM_ALT=$TMP/ls-sym-alt-scratch
   git init --quiet --template= "$LS_SYM_ALT"
