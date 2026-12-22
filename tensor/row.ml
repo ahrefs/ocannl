@@ -4348,7 +4348,19 @@ let%track6_sexp solve_var_dim ~unify_dim ~stage origin env (v : dim_var) (dim2 :
 let defers_concat_tags ~stage = not (is_stage4_up stage)
 
 let neutral_concat_pair xs ys =
-  Option.both (neutral_zero_padded_var_of_concat xs) (neutral_zero_padded_var_of_concat ys)
+  (* A variable can become a rigid symbol while the pair waits. Its identity survives neutral
+     padding without requiring symbolic sum arithmetic. *)
+  let endpoint dims =
+    match neutral_zero_padded_var_of_concat dims with
+    | Some v -> Some (Var v)
+    | None -> (
+        match partition_solved_dims (flatten_concat dims) with
+        | solved, [ (Sym _ as sym) ]
+          when List.for_all solved ~f:(fun s -> s.d = 0 && Option.is_none (concat_claim s)) ->
+            Some sym
+        | _ -> None)
+  in
+  Option.both (endpoint xs) (endpoint ys)
 
 (* Equal sums need equal claims, but [default] and [bcast_if_1] fold alike at 0 and 1. Let each
    variable take its own tag before using strict pairing as a fallback. *)
@@ -4553,13 +4565,16 @@ let%track6_sexp unify_concat_dim ~unify_dim ~settle_open ?settling ~stage origin
     when residual = 0
          && Option.is_some (concat_claim n)
          && String.equal solved_basis default_basis
-         && (may_be_empty env v || not (is_stage2_up stage)) -> (
-      match settling with
-      | Some s when n.d = 0 && may_be_empty env v ->
-          let result = unify_dim ?settling:None ~stage origin (Var v, d) env in
-          s.settled <- true;
-          result
-      | _ -> ([ held ], env))
+         && (may_be_empty env v || not (is_stage2_up stage)) ->
+      if
+        (* This tag is forced, so supply it before settlement can choose an optional zero default
+           for the same component in another sum. *)
+        n.d = 0 && is_stage2_up stage && may_be_empty env v
+      then (
+        let result = unify_dim ?settling:None ~stage origin (Var v, d) env in
+        Option.iter settling ~f:(fun s -> s.settled <- true);
+        result)
+      else ([ held ], env)
   | [ _ ] when lost_claim () -> conflict ()
   | _ :: _ :: _ when lost_claim () -> ([ held ], env)
   | [ Var v ] when residual = 0 -> (
@@ -4902,7 +4917,8 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
       (* Keep neutral pairs together before singleton peeling: [x := [y; 0]] would give the
          component the folded sum's tag (gh-ocannl-2948, gh-ocannl-3000). *)
       match neutral_concat_pair xs ys with
-      | Some (x, y) -> claim_pair ~unify_dim ?settling ~stage origin ~held env x y
+      | Some (Var x, Var y) -> claim_pair ~unify_dim ?settling ~stage origin ~held env x y
+      | Some pair -> unify_dim ?settling ~stage origin pair env
       | None -> (
           match (xs, ys) with
           | [ x ], dims | dims, [ x ] -> unify_dim ?settling ~stage origin (x, Concat dims) env
@@ -9181,7 +9197,10 @@ let share_concat_emptiability ~stage ineqs env =
   else
     let pairs =
       List.filter_map ineqs ~f:(function
-        | Dim_eq { d1 = Concat xs; d2 = Concat ys; _ } -> neutral_concat_pair xs ys
+        | Dim_eq { d1 = Concat xs; d2 = Concat ys; _ } ->
+            Option.both
+              (neutral_zero_padded_var_of_concat xs)
+              (neutral_zero_padded_var_of_concat ys)
         | _ -> None)
     in
     let rec propagate env =

@@ -65,6 +65,8 @@ unit tags settle before pairing, with broadcast fallback only on the bounded sid
 empty permission crosses a chain before a stated zero consumes its middle: true
 a required middle component blocks empty permission through closing: true
 a named zero sum forces its sole empty component's tag: true
+a forced named zero precedes an optional zero default: true
+a rigid symbolic component links across neutral padding in either order: true
 a cancelled component supplies the missing named claim: true
 zero residual keeps the cancelled component's claim: true
 one-sided zero residual waits through settlement for the cancelled basis: true

@@ -1037,6 +1037,24 @@ let () =
             [ pair x y; eq (Var x) rgb0 ],
             function Ok ([], env) -> var_is env x 0 "rgb" && var_is env y 0 "rgb" | _ -> false ));
       let named k = Row.Concat [ Var k; rgb0 ] in
+      every ~min:3 "a forced named zero precedes an optional zero default" (fun () ->
+          let x = Row.get_var () in
+          ( env_with ~emptiable:[ x ] (),
+            [ eq (named x) rgb0; eq (pad x) rgb0 ],
+            function Ok ([], env) -> var_is env x 0 "rgb" | _ -> false ));
+      p_all ~min:6 "a rigid symbolic component links across neutral padding in either order"
+        (List.concat_map [ true; false ] ~f:(fun flip ->
+             all_orders_and_batched ~mk:(fun () ->
+                 let x = Row.get_var () and y = Row.get_var () in
+                 let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+                 let rigid = Row.get_sym_dim sym in
+                 let c = if flip then eq (pad y) (single x) else eq (single x) (pad y) in
+                 ( Row.empty_env,
+                   [ c; eq (Var x) rigid ],
+                   function
+                   | Ok ([], env) -> Row.equal_dim (subst_axis env (Var y)) rigid
+                   | _ -> false ))))
+        ~f:Fn.id;
       every ~min:3 "a cancelled component supplies the missing named claim" (fun () ->
           let k = Row.get_var () in
           ( Row.empty_env,
