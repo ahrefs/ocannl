@@ -290,6 +290,7 @@ The codebase is organized to separate user-facing recipes from framework interna
 
 - **`lib/`**: User-facing recipes and utilities
   - `train.ml` - Training utilities and optimizers
+  - `placement_tuning.ml` - Placement autotuning (used as `Train.tune_placements`)
   - `nn_blocks.ml` - Neural network building blocks (transformers, attention, convolution, etc.)
   - `ocannl.ml` - Re-exports for backward compatibility
   

@@ -135,6 +135,26 @@ non-discard use; `unimplemented` must therefore be visible to callers as an unde
   lib/persistence.ml:restore ?mmap -- implemented
   lib/persistence.ml:save ?alignment -- implemented
   lib/persistence.ml:save ?metadata -- implemented
+  lib/placement_tuning.ml:placement_outcome_digest ?name -- implemented
+  lib/placement_tuning.ml:placement_outcome_digest ?timing_ctx -- implemented
+  lib/placement_tuning.ml:placement_problem ?name -- implemented
+  lib/placement_tuning.ml:placement_problem ?timing_ctx -- implemented
+  lib/placement_tuning.ml:release_on_raise ?log -- implemented
+  lib/placement_tuning.ml:tune_placements ?beam_width -- implemented
+  lib/placement_tuning.ml:tune_placements ?cache_dir -- implemented
+  lib/placement_tuning.ml:tune_placements ?call_budget -- implemented
+  lib/placement_tuning.ml:tune_placements ?flip_report -- implemented
+  lib/placement_tuning.ml:tune_placements ?inline_flips -- implemented
+  lib/placement_tuning.ml:tune_placements ?log -- implemented
+  lib/placement_tuning.ml:tune_placements ?name -- implemented
+  lib/placement_tuning.ml:tune_placements ?on_ship -- implemented
+  lib/placement_tuning.ml:tune_placements ?placement_store -- implemented
+  lib/placement_tuning.ml:tune_placements ?progress -- implemented
+  lib/placement_tuning.ml:tune_placements ?repeats -- implemented
+  lib/placement_tuning.ml:tune_placements ?report -- implemented
+  lib/placement_tuning.ml:tune_placements ?rounds -- implemented
+  lib/placement_tuning.ml:tune_placements ?ship_arm -- implemented
+  lib/placement_tuning.ml:tune_placements ?timing_ctx -- implemented
   lib/precision_policy.ml:apply ?except -- implemented
   lib/safetensors.ml:to_ndarray ?prec -- implemented
   lib/train.ml:CDSL.enable_all_debugs ?debug_logs -- implemented
@@ -160,10 +180,6 @@ non-discard use; `unimplemented` must therefore be visible to callers as an unde
   lib/train.ml:grad_update ?setup_for_parallel -- implemented
   lib/train.ml:init_params ?reinit_all -- implemented
   lib/train.ml:loss_accumulator ?label -- implemented
-  lib/train.ml:placement_outcome_digest ?name -- implemented
-  lib/train.ml:placement_outcome_digest ?timing_ctx -- implemented
-  lib/train.ml:placement_problem ?name -- implemented
-  lib/train.ml:placement_problem ?timing_ctx -- implemented
   lib/train.ml:printf ?here -- implemented
   lib/train.ml:printf ?style -- implemented
   lib/train.ml:printf ?with_code -- implemented
@@ -199,21 +215,6 @@ non-discard use; `unimplemented` must therefore be visible to callers as an unde
   lib/train.ml:to_routine ?budget_report -- implemented
   lib/train.ml:to_routine ?max_candidates -- implemented
   lib/train.ml:to_routine ?output_cd_file -- implemented
-  lib/train.ml:tune_placements ?beam_width -- implemented
-  lib/train.ml:tune_placements ?cache_dir -- implemented
-  lib/train.ml:tune_placements ?call_budget -- implemented
-  lib/train.ml:tune_placements ?flip_report -- implemented
-  lib/train.ml:tune_placements ?inline_flips -- implemented
-  lib/train.ml:tune_placements ?log -- implemented
-  lib/train.ml:tune_placements ?name -- implemented
-  lib/train.ml:tune_placements ?on_ship -- implemented
-  lib/train.ml:tune_placements ?placement_store -- implemented
-  lib/train.ml:tune_placements ?progress -- implemented
-  lib/train.ml:tune_placements ?repeats -- implemented
-  lib/train.ml:tune_placements ?report -- implemented
-  lib/train.ml:tune_placements ?rounds -- implemented
-  lib/train.ml:tune_placements ?ship_arm -- implemented
-  lib/train.ml:tune_placements ?timing_ctx -- implemented
   lib/train.ml:update_once ?bindings -- implemented
   lib/train.ml:update_once ?budget -- implemented
   lib/train.ml:update_once ?budget_report -- implemented

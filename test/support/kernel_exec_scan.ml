@@ -52,6 +52,7 @@
       [Context.{compile, compile_outcome, run, dispatch, compile_lowered, compile_lowered_outcome,
        link, link_outcome}],
       [Train.{to_routine, run, run_once, forward_once, update_once, init_params, tune_placements}],
+      [Placement_tuning.tune_placements],
       [Autotune.Context_driver.{compile, compile_outcome, dispatch, compile_lowered_outcome,
        link_outcome}],
       [Autotune.{compile_advisory, model_default, seeded_default, untuned_compile, time_routine,
@@ -225,6 +226,7 @@ let entries : compile_entry list =
       entry Direct_execute [ "Train"; "update_once" ];
       entry Compile [ "Train"; "init_params" ];
       entry Compile [ "Train"; "tune_placements" ];
+      entry Compile [ "Placement_tuning"; "tune_placements" ];
       entry Compile [ "Mixed_prec"; "scaled_step" ];
       entry Compile [ "Mixed_prec"; "gated_step" ];
       entry Compile [ "Calibrate"; "stream" ];
@@ -256,7 +258,7 @@ let execute_entries : string list list =
     (for example [module Train = struct end; open Ocannl; Train.run_once]). *)
 let known_library_exports : (string * string list) list =
   [
-    ("Ocannl", [ "Train"; "Calibrate"; "Mixed_prec" ]);
+    ("Ocannl", [ "Train"; "Placement_tuning"; "Calibrate"; "Mixed_prec" ]);
     ("Context", [ "Backends"; "Cc_backend" ]);
     ("Backends", named_backend_modules);
     ("Autotune", [ "Make"; "Context_driver" ]);
@@ -282,6 +284,7 @@ let entry_root_aliases : (string * string list) list =
   [
     ("Backends", [ "Context"; "Backends" ]);
     ("Train", [ "Ocannl"; "Train" ]);
+    ("Placement_tuning", [ "Ocannl"; "Placement_tuning" ]);
     ("Calibrate", [ "Ocannl"; "Calibrate" ]);
     ("Mixed_prec", [ "Ocannl"; "Mixed_prec" ]);
   ]

@@ -38,6 +38,7 @@
   ocannl
   persistence
   checkpoint
+  placement_tuning
   precision_policy
   mixed_prec
   safetensors

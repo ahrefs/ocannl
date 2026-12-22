@@ -9,6 +9,7 @@ module PrintBox_utils = Ocannl_tensor.PrintBox_utils
 module Train = Train
 (** User-facing modules *)
 
+module Placement_tuning = Placement_tuning
 module Calibrate = Calibrate
 module Parallel = Parallel
 module Nn_blocks = Nn_blocks
