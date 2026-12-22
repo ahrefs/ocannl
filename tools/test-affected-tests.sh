@@ -1972,6 +1972,8 @@ if ($which eq "workspace") {
     $text =~ s/\(build_context\s+_build\/default\)/(build_context "bad\\256")/ or die "workspace rewrite failed\n";
   } elsif ($mode eq "unbalanced") {
     $text .= ")";
+  } elsif ($mode eq "unclosed") {
+    $text .= "(";
   } else {
     die "unknown mode: $mode\n";
   }
@@ -2023,6 +2025,15 @@ SHIM
     report 0 'shared sexp reader refuses unbalanced paren in dune describe workspace with byte offset'
   else
     report 1 'shared sexp reader refuses unbalanced paren in dune describe workspace with byte offset' "exit $rc; $(cat "$out" "$err")"
+  fi
+
+  rc=0
+  (cd "$TMP" && SHIM_SEXP_MODE=unclosed PATH="$TMP/sexp-shim:$PATH" "$repo/tools/affected-tests.sh" --files lib/helper.ml) \
+    >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 2 ] && [ ! -s "$out" ] && grep -qF 'unbalanced output from dune describe workspace (1 list(s) left open) at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 'shared sexp reader refuses unclosed list in dune describe workspace with byte offset'
+  else
+    report 1 'shared sexp reader refuses unclosed list in dune describe workspace with byte offset' "exit $rc; $(cat "$out" "$err")"
   fi
 fi
 

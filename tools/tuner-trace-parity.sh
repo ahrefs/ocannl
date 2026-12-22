@@ -59,7 +59,8 @@
 #   only where still present at HEAD): HEAD-only derived tests are not built, run, or diffed, but
 #   each is still listed on stderr as `ADDED    <name> (head only; not compared under --base-only)`
 #   and counted in the verdict, while DIFFERS and REMOVED tests still fail with exit 1. An empty
-#   BASE test set refuses with exit 2 (never reports vacuous parity over zero tests). Mutually
+#   BASE test set still lists any HEAD-only ADDED tests on stderr before refusing with exit 2
+#   (never reports vacuous parity over zero tests). Mutually
 #   exclusive with `--tests FILE` (exit 2); composable with `--merge-base`, `--allow-non-ancestor`,
 #   `--list`, and `--out`. Deliberately NOT checked for head-only tests under `--base-only`:
 #   compilation, execution, or non-empty tuner trace of head-only ADDED tests.
@@ -938,18 +939,22 @@ if [ -z "$tests_file" ]; then
 fi
 added_only_present=()
 if [ "$base_only" = 1 ]; then
-  [ -s "$tmp/base.tests" ] ||
-    die "--base-only: no scripted tuner test found in test/operations/dune at ${base:0:12}: nothing to compare"
-  cp "$tmp/base.tests" "$tmp/compared.tests" || die "cannot copy base test list"
   : >"$tmp/head.run.tests"
   while IFS= read -r name; do
     [ -n "$name" ] || continue
-    if grep -qxF -- "$name" "$tmp/base.tests"; then
+    if [ -s "$tmp/base.tests" ] && grep -qxF -- "$name" "$tmp/base.tests"; then
       printf '%s\n' "$name" >>"$tmp/head.run.tests"
     else
       added_only_present+=("$name")
     fi
   done <"$tmp/head.tests"
+  if [ ! -s "$tmp/base.tests" ]; then
+    for name in ${added_only_present[@]+"${added_only_present[@]}"}; do
+      echo "$me: ADDED    $name (head only; not compared under --base-only)" >&2
+    done
+    die "--base-only: no scripted tuner test found in test/operations/dune at ${base:0:12}: nothing to compare"
+  fi
+  cp "$tmp/base.tests" "$tmp/compared.tests" || die "cannot copy base test list"
   mv "$tmp/head.run.tests" "$tmp/head.tests" || die "cannot update head test list"
 else
   [ -s "$tmp/all.tests" ] ||
@@ -1321,18 +1326,16 @@ changed=$((differ + added + removed))
 n_added_skipped=${#added_only_present[@]}
 n_noise=${#noise_present[@]}
 n_helper=${#helper_only_present[@]}
+added_note=
+diff_counts="$differ DIFFERS, $added ADDED, $removed REMOVED"
 if [ "$base_only" = 1 ]; then
-  if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
-    echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_added_skipped ADDED head-only skipped; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
-  elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
-    echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $removed REMOVED; $n_added_skipped ADDED head-only skipped; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
-  else
-    die "diff (exit $rc) and the per-test comparison ($changed differing) disagree"
-  fi
-elif [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
-  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
+  added_note="; $n_added_skipped ADDED head-only skipped"
+  diff_counts="$differ DIFFERS, $removed REMOVED"
+fi
+if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
+  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend$added_note; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
 elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
-  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $added ADDED, $removed REMOVED; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
+  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $diff_counts$added_note; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
 else
   die "diff (exit $rc) and the per-test comparison ($changed differing) disagree"
 fi

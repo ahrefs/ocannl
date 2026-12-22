@@ -1431,10 +1431,24 @@ leg11() {
     'tuner-trace-parity: HELPER_ONLY'
   untouched
 
-  # 7. Refusals: empty BASE test set (no vacuous 0-test parity) and --base-only + --tests.
+  # 7. Refusals: empty BASE test set (lists HEAD-only ADDED before refusing; no vacuous 0-test
+  # parity) and --base-only + --tests.
   run --allow-non-ancestor --base-only empty_tests base
   expect_rc "--base-only refuses empty BASE test set" 2 \
     '--base-only: no scripted tuner test found'
+  has "--base-only empty BASE still lists tuner_alpha ADDED before refusing" "$err" \
+    'tuner-trace-parity: ADDED    tuner_alpha (head only; not compared under --base-only)'
+  has "--base-only empty BASE still lists tuner_beta ADDED before refusing" "$err" \
+    'tuner-trace-parity: ADDED    tuner_beta (head only; not compared under --base-only)'
+  untouched
+
+  run --allow-non-ancestor --base-only --list empty_tests base
+  expect_rc "--base-only --list refuses empty BASE test set" 2 \
+    '--base-only: no scripted tuner test found'
+  has "--base-only --list empty BASE still lists tuner_alpha ADDED before refusing" "$err" \
+    'tuner-trace-parity: ADDED    tuner_alpha (head only; not compared under --base-only)'
+  has "--base-only --list empty BASE still lists tuner_beta ADDED before refusing" "$err" \
+    'tuner-trace-parity: ADDED    tuner_beta (head only; not compared under --base-only)'
   untouched
 
   printf 'tuner_alpha\n' >"$TMP/base_only_tests"
@@ -1454,8 +1468,8 @@ leg11() {
   # to run instead of refusing before building.
   local m_empty
   m_empty=$(mutated baseonly_empty \
-    '  [ -s "$tmp/base.tests" ] ||' \
-    '  true ||') ||
+    '  if [ ! -s "$tmp/base.tests" ]; then' \
+    '  if false; then') ||
     { harness_abandon "cannot write baseonly_empty mutant"; return; }
   run_with "$m_empty" --allow-non-ancestor --base-only --list empty_tests base
   expect_rc "mutant without empty-base guard accepts empty BASE under --base-only --list (proves guard is load-bearing)" 0

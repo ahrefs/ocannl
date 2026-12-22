@@ -589,6 +589,15 @@ leg9() {
   else
     report 1 "closure reader refuses unbalanced paren with byte offset and context" "rc=$rc err=$(cat "$err" | tr '\n' '|')"
   fi
+
+  printf '(default (\n' >"$sdir/ext-unclosed"
+  rc=0
+  engine_missing_external_libs "$sdir/ext-unclosed" "$sdir/pkg" "$sdir/installed" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" != 0 ] && grep -qF 'unbalanced output from dune describe external-lib-deps (2 list(s) left open) at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 "closure reader refuses unclosed list with byte offset and context"
+  else
+    report 1 "closure reader refuses unclosed list with byte offset and context" "rc=$rc err=$(cat "$err" | tr '\n' '|')"
+  fi
 }
 harness_leg_run '9: shared Dune sexp reader decodes every escape form and keeps offset diagnostics' leg9
 

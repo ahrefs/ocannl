@@ -109,7 +109,8 @@ sub parse_sexp {
     if ($s =~ /\G([^\s()"]+)/gc) { push @{$stack[-1]}, $1; next }
     _fail("unreadable output from $what at byte " . pos($s) . ": ..." . around($s, pos($s)) . "...");
   }
-  @stack == 1 or _fail("unbalanced output from $what (" . (@stack - 1) . " list(s) left open)");
+  @stack == 1
+    or _fail("unbalanced output from $what (" . (@stack - 1) . " list(s) left open) at byte " . length($s) . ": ..." . around($s, length($s)) . "...");
   return $stack[0];
 }
 
