@@ -4177,6 +4177,8 @@ $targets_out //= "";
 $script_dir //= "tools";
 require "$tmp/dune-source.pl";
 require "$tmp/targets-out.pl";
+require "$script_dir/dune-sexp.pl";
+DuneSexp->import();
 # While a dune answer is being read, a refusal keeps a copy of it (see keep_raw).
 our ($raw_text, $raw_what);
 sub fail {
@@ -4184,42 +4186,16 @@ sub fail {
   $m .= " (the whole answer is kept in " . keep_raw($raw_text, $raw_what) . ")" if defined $raw_text;
   print STDERR "affected: $m\n"; exit 2;
 }
+DuneSexp::set_fail(\&fail);
 sub slurp { local $/; open my $fh, "<", $_[0] or fail("cannot read $_[0]"); my $s = <$fh>; $s }
 
-# A reader for the sexps dune prints: lists, atoms, quoted strings. $at, when
-# given, collects the byte offset of each top-level item; a failure names the
-# offset and the text around it.
-sub around { my ($s, $p) = @_; my $from = $p > 60 ? $p - 60 : 0; (substr($s, $from, 120) =~ s/\n/\\n/gr) }
-sub parse_sexp {
-  my ($s, $what, $at) = @_;
-  my @stack = ([]);
-  pos($s) = 0;
-  while (pos($s) < length $s) {
-    if ($s =~ /\G\s+/gc) { next }
-    push @$at, pos($s) if $at && @stack == 1;
-    if ($s =~ /\G\(/gc) { push @stack, []; next }
-    if ($s =~ /\G\)/gc) {
-      @stack > 1 or fail("unbalanced output from $what at byte " . (pos($s) - 1) . ": ..." . around($s, pos($s) - 1) . "...");
-      my $l = pop @stack; push @{$stack[-1]}, $l; next;
-    }
-    if ($s =~ /\G"((?:[^"\\]++|\\.)*+)"/gcs) {
-      my $a = $1; $a =~ s/\\(.)/$1 eq "n" ? "\n" : $1/ge;
-      push @{$stack[-1]}, $a; next;
-    }
-    if ($s =~ /\G([^\s()"]+)/gc) { push @{$stack[-1]}, $1; next }
-    fail("unreadable output from $what at byte " . pos($s) . ": ..." . around($s, pos($s)) . "...");
-  }
-  @stack == 1 or fail("unbalanced output from $what (" . (@stack - 1) . " list(s) left open)");
-  return $stack[0];
-}
+# `around`, `parse_sexp`, `atom`, and `pair` come from tools/dune-sexp.pl above.
 sub field { # a value from a list of (key value) pairs
   my ($fields, $key) = @_;
   for my $f (@$fields) { return $f->[1] if ref $f && @$f == 2 && !ref $f->[0] && $f->[0] eq $key }
   return undef;
 }
 sub items { my $v = $_[0]; defined $v && ref $v ? @$v : () }
-sub atom { my ($v, $what) = @_; defined $v && !ref $v or fail("expected an atom in $what"); $v }
-sub pair { my ($e, $what) = @_; ref $e && @$e == 2 && !ref $e->[0] or fail("unexpected entry in $what"); @$e }
 sub dir_of { $_[0] =~ m{^(.*)/([^/]+)$} ? ($1, $2) : (".", $_[0]) }
 sub nsort { sort { $a <=> $b } @_ }   # numeric; outside any lexical $a or $b
 

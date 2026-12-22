@@ -42,12 +42,18 @@ chmod +x "$leg_bin/dune"
 run_leg() { # script args... -- its output in leg_out, its status in leg_rc
   # Unset what the legs pin: an ambient one (the native-PTX leg reruns this very harness) would
   # otherwise read as the leg's own.
-  leg_rc=0
+  # Clear the inherited ERR trap inside the command substitution as well as guarding with `if`:
+  # under `set -E`, Bash 3.2 (macOS `/bin/bash`) fires ERR inside `$(...)` on expected non-zero
+  # probes even on the left of `||` or inside an `if` condition.
   # A Bash startup hook could also restore host tools to a fixture PATH.
-  leg_out=$(env -u BASH_ENV -u OCANNL_BACKEND -u OCANNL_CUDA_PTX_TARGET -u OCANNL_TF32_MATMULS -u BENCH_PARITY \
+  if leg_out=$(trap - ERR; env -u BASH_ENV -u OCANNL_BACKEND -u OCANNL_CUDA_PTX_TARGET -u OCANNL_TF32_MATMULS -u BENCH_PARITY \
     -u BENCH_MATERIALIZE -u BENCH_FIXTURE PATH="${leg_path:-$leg_bin:$PATH}" LEG_DUNE_CALLS="$leg_calls" \
     GH_TOKEN=fixture-not-a-token FOO_API_KEY=fixture-not-a-key \
-    bash "$leg_root/tools/$1" "${@:2}" 2>&1) || leg_rc=$?
+    bash "$leg_root/tools/$1" "${@:2}" 2>&1); then
+    leg_rc=0
+  else
+    leg_rc=$?
+  fi
 }
 leg_verdict() { printf '%s\n' "$leg_out" | tail -n 1; }
 
@@ -89,7 +95,11 @@ vendor_idents_exe=$leg_tools/vendor_idents.exe
 probe_vendor_idents_usage() { # expected_stderr args...
   local want=$1 rc=0 err
   shift
-  err=$("$vendor_idents_exe" "$@" 2>&1 >/dev/null) || rc=$?
+  if err=$(trap - ERR; "$vendor_idents_exe" "$@" 2>&1 >/dev/null); then
+    rc=0
+  else
+    rc=$?
+  fi
   [ "$rc" -eq 64 ]
   printf '%s\n' "$err" | grep -qF -- "$want"
 }

@@ -28,7 +28,7 @@
 # The harness legs (gh-ocannl-1900) are read on a dune-free fixture and on this
 # repository's own harnesses; the latter reads the scan-case stubs directory:
 # affected-reads: test/operations/scan_case_stubs/* --only '^harness legs of this repository$'
-# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
+# affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl tools/dune-sexp.pl
 #
 # The isolated-addition leg queries tracked test-suite stanza paths without
 # opening them; synthetic readers pin conservative handling of printed paths.
@@ -57,7 +57,7 @@ export OCANNL_TOOL_AFFECTED_PROBE=0
 repo=$TMP/proj
 mkdir -p "$repo/tools" "$repo/lib" "$repo/mid" "$repo/t1" "$repo/t2" "$repo/t3" "$repo/t4/sub" "$repo/t5" "$repo/t6" "$repo/t7" \
   "$repo/opt" "$repo/cfg" "$repo/docs" || exit 2
-cp "$HERE/affected-tests.sh" "$HERE/test-run.sh" "$repo/tools/" || exit 2
+cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$HERE/test-run.sh" "$repo/tools/" || exit 2
 # Whatever test-run.sh sources, derived from it rather than listed here.
 staged=0
 while IFS= read -r rel; do
@@ -1942,6 +1942,101 @@ if harness_leg 'reader refusal'; then
   done
 fi
 
+if harness_leg 'shared sexp reader escapes'; then
+  mkdir -p "$TMP/sexp-shim" || exit 2
+  cat >"$TMP/sexp-shim/rewrite.pl" <<'PERL'
+use strict;
+use warnings;
+local $/;
+my $text = <STDIN>;
+my ($which, $mode) = @ARGV;
+# Every supported escape form:
+# \\, \", \', \%, \n, \r, \t, \b, \065 (decimal 65 = A), \x42 (hex 0x42 = B), \\n (literal \ + n)
+my $esc_tag = q{u_\\\\_\\"_\\'_\\%_\\n_\\r_\\t_\\b_\\065_\\x42_\\\\n};
+# Equivalent string using literal bytes (', %, LF, CR, TAB, BS, A, B) and cross-checked numeric
+# forms (\092 = \, \x22 = ", \092n = \n).
+my $lit_tag = "u_\\092_\\x22_\x27_%_\n_\r_\t_\b_A_B_\\092n";
+if ($which eq "workspace") {
+  if ($mode eq "escapes") {
+    $text =~ /\(library\s+\(\s*\(name\s+core\)\s*\(uid\s+([^\s()"]+)\)/s
+      or die "cannot locate core library uid\n";
+    my $uid = $1;
+    my $n_name = ($text =~ s/\(name\s+core\)/(name "$esc_tag")/g);
+    my $n_uid  = ($text =~ s/\(uid\s+\Q$uid\E\)/(uid "$esc_tag")/g);
+    my $n_req  = ($text =~ s/(?<=[\s(])\Q$uid\E(?=[\s)])/"$lit_tag"/g);
+    die "workspace rewrite failed (name=$n_name uid=$n_uid req=$n_req)\n"
+      unless $n_name == 1 && $n_uid == 1 && $n_req >= 1;
+  } elsif ($mode eq "bad_escape") {
+    $text =~ s/\(build_context\s+_build\/default\)/(build_context "bad\\q")/ or die "workspace rewrite failed\n";
+  } elsif ($mode eq "bad_decimal") {
+    $text =~ s/\(build_context\s+_build\/default\)/(build_context "bad\\256")/ or die "workspace rewrite failed\n";
+  } elsif ($mode eq "unbalanced") {
+    $text .= ")";
+  } elsif ($mode eq "unclosed") {
+    $text .= "(";
+  } else {
+    die "unknown mode: $mode\n";
+  }
+} elsif ($which eq "external-lib-deps" && $mode eq "escapes") {
+  $text =~ s/\(names\s+\(core\)\)/(names ("$lit_tag"))/g;
+  my $n_dep = ($text =~ s/\(core\s+required\)/("$lit_tag" required)/g);
+  die "external-lib-deps rewrite failed (dep=$n_dep)\n" unless $n_dep >= 1;
+}
+print $text;
+PERL
+  cat >"$TMP/sexp-shim/dune" <<SHIM
+#!/usr/bin/env bash
+if [ "\${1:-}" = describe ] && { [ "\${2:-}" = workspace ] || [ "\${2:-}" = external-lib-deps ]; }; then
+  "$REAL_DUNE" "\$@" | perl "$TMP/sexp-shim/rewrite.pl" "\$2" "\${SHIM_SEXP_MODE:-escapes}"
+  exit "\${PIPESTATUS[0]}"
+fi
+exec "$REAL_DUNE" "\$@"
+SHIM
+  chmod +x "$TMP/sexp-shim/dune"
+
+  rc=0
+  (cd "$TMP" && SHIM_SEXP_MODE=escapes PATH="$TMP/sexp-shim:$PATH" "$repo/tools/affected-tests.sh" --files lib/helper.ml) \
+    >"$out" 2>"$err" || rc=$?
+  # shellcheck disable=SC2086
+  expect 'shared sexp reader decodes every Dune escape form in dune describe workspace' 0 $reached_by_core
+
+  rc=0
+  (cd "$TMP" && SHIM_SEXP_MODE=bad_escape PATH="$TMP/sexp-shim:$PATH" "$repo/tools/affected-tests.sh" --files lib/helper.ml) \
+    >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 2 ] && [ ! -s "$out" ] && grep -qF 'invalid escape sequence in dune describe workspace at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 'shared sexp reader refuses unknown escape in dune describe workspace with byte offset'
+  else
+    report 1 'shared sexp reader refuses unknown escape in dune describe workspace with byte offset' "exit $rc; $(cat "$out" "$err")"
+  fi
+
+  rc=0
+  (cd "$TMP" && SHIM_SEXP_MODE=bad_decimal PATH="$TMP/sexp-shim:$PATH" "$repo/tools/affected-tests.sh" --files lib/helper.ml) \
+    >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 2 ] && [ ! -s "$out" ] && grep -qF 'out-of-range decimal escape \256 in dune describe workspace at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 'shared sexp reader refuses out-of-range decimal escape in dune describe workspace with byte offset'
+  else
+    report 1 'shared sexp reader refuses out-of-range decimal escape in dune describe workspace with byte offset' "exit $rc; $(cat "$out" "$err")"
+  fi
+
+  rc=0
+  (cd "$TMP" && SHIM_SEXP_MODE=unbalanced PATH="$TMP/sexp-shim:$PATH" "$repo/tools/affected-tests.sh" --files lib/helper.ml) \
+    >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 2 ] && [ ! -s "$out" ] && grep -qF 'unbalanced output from dune describe workspace at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 'shared sexp reader refuses unbalanced paren in dune describe workspace with byte offset'
+  else
+    report 1 'shared sexp reader refuses unbalanced paren in dune describe workspace with byte offset' "exit $rc; $(cat "$out" "$err")"
+  fi
+
+  rc=0
+  (cd "$TMP" && SHIM_SEXP_MODE=unclosed PATH="$TMP/sexp-shim:$PATH" "$repo/tools/affected-tests.sh" --files lib/helper.ml) \
+    >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 2 ] && [ ! -s "$out" ] && grep -qF 'unbalanced output from dune describe workspace (1 list(s) left open) at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 'shared sexp reader refuses unclosed list in dune describe workspace with byte offset'
+  else
+    report 1 'shared sexp reader refuses unclosed list in dune describe workspace with byte offset' "exit $rc; $(cat "$out" "$err")"
+  fi
+fi
+
 if harness_leg 'runner entry'; then
   rc=0
   (cd "$TMP" && "$repo/tools/test-run.sh" affected --files lib/helper.ml) >"$out" 2>"$err" || rc=$?
@@ -2104,7 +2199,7 @@ fi
 # dune nothing.
 hrepo=$TMP/hproj
 mkdir -p "$hrepo/tools/pkg" "$hrepo/data" "$hrepo/a/one" "$hrepo/dir" "$TMP/nodune" || exit 2
-cp "$HERE/affected-tests.sh" "$hrepo/tools/" || exit 2
+cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$hrepo/tools/" || exit 2
 printf '#!/bin/sh\n: >"%s/dune-called"\nexit 97\n' "$TMP" >"$TMP/nodune/dune" && chmod +x "$TMP/nodune/dune" || exit 2
 cat >"$hrepo/tools/test-harnesses.sh" <<'STUB'
 #!/usr/bin/env bash
@@ -3544,7 +3639,7 @@ leg_probe_merged_tree_dune_edits() {
   }
 
   rm -rf "$mrepo" && mkdir -p "$mrepo/tools" "$mrepo/ops" "$mrepo/other" || { mfail 'mkdir merge fixture failed'; return; }
-  cp "$saved_repo/tools/affected-tests.sh" "$mrepo/tools/affected-tests.sh" || { mfail 'cp affected-tests.sh failed'; return; }
+  cp "$saved_repo/tools/affected-tests.sh" "$saved_repo/tools/dune-sexp.pl" "$mrepo/tools/" || { mfail 'cp affected-tests.sh failed'; return; }
   repo=$mrepo
   printf '(lang dune 3.20)\n(name mfx)\n' >"$mrepo/dune-project"
   printf 'init\n' >"$mrepo/mfx_note.txt"
@@ -4158,7 +4253,7 @@ if harness_leg 'GPU-gated reach'; then
   saved_repo=$repo
   repo=$TMP/gpu-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/tests"
-  cp "$HERE/affected-tests.sh" "$repo/tools/"
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/"
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   (cd "$repo/lib" && printf '(library (name gpu_core) (modules gpu_core))\n' >dune)
   printf 'let used = 1\nlet other = 2\n' >"$repo/lib/gpu_core.ml"
@@ -4316,7 +4411,7 @@ if harness_leg 'backend-default markers'; then
   saved_repo=$repo
   repo=$TMP/backend-default-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/other_lib" "$repo/tests" || exit 2
-  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   cat >"$repo/lib/dune" <<'DUNE'
 (library
@@ -4485,7 +4580,7 @@ if harness_leg 'sweep-driver rules emit reached-by-sweep-driver lines for litera
   saved_repo=$repo
   repo=$TMP/sweep-driver-repo
   mkdir -p "$repo/tools" "$repo/test/operations" || exit 2
-  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   cat >"$repo/test/operations/dune" <<'DUNE'
 (executable (name sweep_harness_driver) (modules sweep_harness_driver))
@@ -4544,7 +4639,7 @@ if harness_leg 'targets-out and slow- alias backends'; then
   saved_repo=$repo
   repo=$TMP/targets-slow-project
   mkdir -p "$repo/tools" "$repo/lib" "$repo/tests" || exit 2
-  cp "$HERE/affected-tests.sh" "$HERE/test-run.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$HERE/test-run.sh" "$repo/tools/" || exit 2
   while IFS= read -r rel; do
     mkdir -p "$repo/$(dirname "$rel")" && cp "$HERE/../$rel" "$repo/$rel" || exit 2
   done < <(sed -n 's/^\. \([A-Za-z0-9_./-]*\)$/\1/p' "$HERE/test-run.sh")
@@ -5100,7 +5195,7 @@ if harness_leg 'CROSS-CUTTING advice names ppx-output-diff for a changed ppx dri
   # Split the script filename so harness-census does not treat this leg as executing it.
   ppx_diff_cmd="tools/ppx-output-diff"".sh"
   mkdir -p "$repo/tools" "$repo/ppx" "$repo/lib" "$repo/tests" || exit 2
-  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   cat >"$repo/ppx/dune" <<'DUNE'
 (library
@@ -5185,7 +5280,7 @@ if harness_leg 'For_testing submodule descent and reach'; then
   saved_repo=$repo
   repo=$TMP/ft-repo
   mkdir -p "$repo/tools" "$repo/ftlib" "$repo/ftppx" "$repo/fttests" "$repo/fttrain" || exit 2
-  cp "$HERE/affected-tests.sh" "$HERE/test-run.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$HERE/test-run.sh" "$repo/tools/" || exit 2
   printf 'exit 0\n' >"$repo/tools/test-harnesses.sh"
   while IFS= read -r rel; do
     mkdir -p "$repo/$(dirname "$rel")" && cp "$HERE/../$rel" "$repo/$rel" || exit 2
@@ -5911,7 +6006,7 @@ if harness_leg 'CROSS-CUTTING advice names reached slow- and train- aliases incl
   saved_repo=$repo
   repo=$TMP/cc-slow-train-repo
   mkdir -p "$repo/tools" "$repo/lib" "$repo/other" "$repo/tests" "$repo/test/training" || exit 2
-  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   cat >"$repo/lib/dune" <<'DUNE'
 (library (name core_lib) (modules core helper))
@@ -6074,7 +6169,7 @@ if harness_leg 'own_tokens flag audit'; then
   repo=$TMP/own-tokens-flags-repo
   mkdir -p "$repo/tools" "$repo/flaglib" "$repo/tenv_open" "$repo/tenv_safe" \
     "$repo/tstanza_open" "$repo/tstanza_safe" "$repo/tinc_open" "$repo/tgen_flag" "$repo/tnonlit/cases" || exit 2
-  cp "$HERE/affected-tests.sh" "$repo/tools/" || exit 2
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$repo/tools/" || exit 2
   printf '(lang dune 3.20)\n' >"$repo/dune-project"
   printf '(library (name flaglib) (modules flaglib))\n' >"$repo/flaglib/dune"
   printf 'let used = 1\nlet other = 2\n' >"$repo/flaglib/flaglib.ml"
@@ -6189,7 +6284,7 @@ leg_mutant_anchor_static_checks() {
   local srepo=$TMP/static-anchor-repo live_rank mutant_path sa_rc sc_m
   rm -rf "$srepo"
   mkdir -p "$srepo/tools" || { harness_abandon 'could not create static-anchor fixture directory'; return; }
-  cp "$HERE/affected-tests.sh" "$srepo/tools/affected-tests.sh" || {
+  cp "$HERE/affected-tests.sh" "$HERE/dune-sexp.pl" "$srepo/tools/" || {
     harness_abandon 'could not copy affected-tests.sh into static-anchor fixture'; return
   }
   { git -C "$srepo" init -q &&
