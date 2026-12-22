@@ -165,7 +165,6 @@ let find_site (stmt : LL.t) : site option =
   in
   let* (a0, ai0), (b0, bi0), rebuild = match_rhs ~d ~di n.llsc in
   let loop_syms = List.map loops ~f:(fun l -> l.index) in
-  let is_loop s = List.mem loop_syms s ~equal:Idx.equal_symbol in
   let extent s = List.Assoc.find extents s ~equal:Idx.equal_symbol in
   (* The conv components of an index map: axes [o + k] with unit coefficients and offset 0. *)
   let conv_components idcs =
@@ -240,7 +239,8 @@ let find_site (stmt : LL.t) : site option =
        channel (in [a] and [b]) or a batch axis (in [d] and [a]); every symbol occurs at most once
        per map; and a symbol not bound by the nest (a static index) never enters [b]. *)
     let no_dups l = not (List.contains_dup l ~compare:Idx.compare_symbol) in
-    no_dups d_o && no_dups a_o && no_dups b_o && List.for_all b_o ~f:is_loop
+    no_dups d_o && no_dups a_o && no_dups b_o
+    && List.for_all b_o ~f:(is_loop n)
     && List.for_all loop_syms ~f:(fun s ->
         is_special s
         || (mem d_o s && mem b_o s && not (mem a_o s))
