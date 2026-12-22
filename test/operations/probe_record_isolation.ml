@@ -298,9 +298,10 @@ let () =
 (* Leg 5 (gh-ocannl-1463): fact-aware [op_legality] and finished-kernel [Validated.check] leave both
    [traced_store] and [optimize_ctx.placements] untouched, and never invoke a [Staged_compilation]
    callback embedded in the IR. *)
-let placements_snapshot (plc : Ir.Tnode.Placements.t) =
-  Hashtbl.to_alist plc.table
-  |> List.map ~f:(fun (tn, (mode, prov)) ->
+let placements_snapshot (plc : Ir.Tnode.Placements.open_) =
+  Set.to_list (Ir.Tnode.Placements.nodes plc)
+  |> List.map ~f:(fun tn ->
+      let mode, prov = Option.value_exn (Ir.Tnode.Placements.get plc tn) in
       ( tn.Ir.Tnode.uid,
         Sexp.to_string
           (Sexp.List [ Ir.Tnode.sexp_of_memory_mode mode; Ir.Tnode.sexp_of_provenance prov ]) ))
@@ -310,9 +311,9 @@ let () =
   let a = NTDSL.ndarray (values ~n:32 ~stride:17) ~label:[ "pri_v_a" ] ~output_dims:[ 32 ] () in
   let%op s = a ++ "i=>0" in
   let opt = capture (named "pri_validated" (Train.forward s)) in
-  (* Include a node whose placement is still undecided ([raw_entry = None] with [Never_virtual]
-     intent) written under a [Zero_out], so a forcing query inside [Validated.check] would settle it
-     into the caller's placements table. *)
+  (* Include a node whose placement is still undecided (no entry with [Never_virtual] intent)
+     written under a [Zero_out], so a forcing query inside [Validated.check] would settle it into
+     the caller's placements table. *)
   let unsettled =
     Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
       ~label:(Ir.Tnode.Label.of_string "pri_unsettled")
@@ -353,8 +354,8 @@ let () =
   let facts = Ll_test.cuda_like_legality_facts () in
   let plc = with_staged.LL.optimize_ctx.LL.placements in
   let vplc = validated_input.LL.optimize_ctx.LL.placements in
-  let raw_before = Ir.Tnode.Placements.raw_entry plc unsettled in
-  let vraw_before = Ir.Tnode.Placements.raw_entry vplc unsettled in
+  let raw_before = Ll_test.placement_entry plc unsettled in
+  let vraw_before = Ll_test.placement_entry vplc unsettled in
   let before_records = records with_staged.LL.traced_store in
   let before_placements = placements_snapshot plc in
   let vbefore_records = records validated_input.LL.traced_store in
@@ -369,8 +370,8 @@ let () =
     | Error (Sched.Parallel_violation (LL.Zero_out_in_parallel _)) -> true
     | _ -> false
   in
-  let raw_after = Ir.Tnode.Placements.raw_entry plc unsettled in
-  let vraw_after = Ir.Tnode.Placements.raw_entry vplc unsettled in
+  let raw_after = Ll_test.placement_entry plc unsettled in
+  let vraw_after = Ll_test.placement_entry vplc unsettled in
   let after_records = records with_staged.LL.traced_store in
   let after_placements = placements_snapshot plc in
   let vafter_records = records validated_input.LL.traced_store in

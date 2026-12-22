@@ -268,12 +268,10 @@ let () =
      original provenance. *)
   let p_imp_virt = mk ~dims:[| n |] "y1_imp_virt" in
   let p_imp_nv = mk ~dims:[| n |] "y1_imp_nv" in
-  let imp_tbl = Tn.Placements.create () in
-  Tn.Placements.update imp_tbl p_imp_virt Tn.Virtual prov_a;
-  Tn.Placements.update imp_tbl p_imp_nv Tn.Never_virtual prov_a;
+  let o_imp = Tn.Placements.update Tn.Placements.empty p_imp_virt Tn.Virtual prov_a in
+  let o_imp = Tn.Placements.update o_imp p_imp_nv Tn.Never_virtual prov_a in
   Tn.update_memory_mode p_imp_virt Tn.On_device prov_b;
   Tn.update_memory_mode p_imp_nv Tn.Virtual prov_b;
-  let o_imp = Tn.Placements.open_of_legacy imp_tbl in
   let o_imp_v = ok_exn (Tn.Placements.propose o_imp p_imp_virt Tn.Virtual prov_b) in
   let o_imp_vnv = ok_exn (Tn.Placements.propose_never_virtual o_imp_v p_imp_nv prov_b) in
   Utils.with_stated_config
@@ -299,6 +297,89 @@ let () =
     (match Tn.Placements.decided_exn s_parent p_extra with
     | _ -> false
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"y1_extra");
+
+  (* ahrefs/ocannl#1000 Slice 4 (Y1b): what a pass, a link, a pricing world and a segment join do to
+     a placement value. *)
+  let y1b label = mk ~dims:[| n |] ("y1b_" ^ label) in
+  let decided_as plc tn d = Option.equal Tn.equal_decision (Tn.Placements.peek plc tn) (Some d) in
+  let refused_naming tn f =
+    match f () with
+    | (_ : Tn.Placements.open_) -> false
+    | exception Invalid_argument msg ->
+        String.is_substring msg
+          ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
+  in
+  let b_loc = y1b "loc" and b_nv = y1b "nv" and b_other = y1b "other" in
+  let u0 = Tn.Placements.update Tn.Placements.empty b_loc Tn.Local prov_a in
+  let u1 = Tn.Placements.update u0 b_nv Tn.Never_virtual prov_a in
+  let u2 = Tn.Placements.update u1 b_other Tn.On_device prov_a in
+  p "Y1b: update returns the updated value and leaves its argument as it was"
+    (decided_as u2 b_other Tn.On_device
+    && Option.is_none (Tn.Placements.get u1 b_other)
+    && Option.is_none (Tn.Placements.get u0 b_nv)
+    && Set.is_empty (Tn.Placements.nodes Tn.Placements.empty));
+  let linked = Tn.Placements.commit u2 in
+  p "Y1b: a committed Local is refused a promotion naming who placed it, a proposed one is not"
+    ((match Tn.Placements.propose linked b_loc Tn.On_device prov_b with
+       | Error (Tn.Placements.Already_sealed { inherited = Local; inherited_by; _ }) ->
+           Tn.equal_provenance inherited_by prov_a
+       | _ -> false)
+    && decided_as (ok_exn (Tn.Placements.propose u2 b_loc Tn.On_device prov_b)) b_loc Tn.On_device
+    && decided_as u2 b_loc Tn.Local);
+  p "Y1b: commit leaves an unresolved Never_virtual open for a later compile to place"
+    (Tn.Placements.known_non_virtual linked b_nv
+    && Option.is_none (Tn.Placements.peek linked b_nv)
+    && Result.is_ok (Tn.Placements.propose linked b_nv Tn.On_device prov_b));
+  let world = Tn.Placements.withdraw u2 b_loc in
+  let refuses_world f = match f () with () -> false | exception Invalid_argument _ -> true in
+  p "Y1b: a world with a decision withdrawn cannot become a routine's placement"
+    (Option.is_none (Tn.Placements.get world b_loc)
+    && decided_as u2 b_loc Tn.Local
+    && refuses_world (fun () -> ignore (Tn.Placements.commit world : Tn.Placements.open_))
+    && refuses_world (fun () -> ignore (Tn.Placements.table world : Tn.Placements.table))
+    && refuses_world (fun () ->
+        ignore (Tn.Placements.join_segments ~into:u2 [ (world, dom_a) ] : Tn.Placements.open_))
+    && refuses_world (fun () ->
+        ignore
+          (Tn.Placements.seal world ~nodes:dom_a ~provenance:prov_a
+            : (Tn.Placements.sealed, Tn.Placements.refusal) Result.t)));
+  (* Segments of one routine: [into] is the routine as lowered, a store is what a segment's code
+     mentions. *)
+  let store = Set.of_list (module Tn) in
+  let tile = y1b "tile" in
+  let seg_minting =
+    Tn.Placements.update
+      (ok_exn (Tn.Placements.propose u2 b_loc Tn.On_device prov_b))
+      tile Tn.Local prov_b
+  in
+  let seg_deciding = ok_exn (Tn.Placements.propose u2 b_nv Tn.Local prov_b) in
+  let joined =
+    Tn.Placements.join_segments ~into:u2
+      [ (seg_minting, store [ b_loc; tile ]); (seg_deciding, store [ b_nv; b_other ]) ]
+  in
+  p "Y1b: joined segments keep what each decided of the nodes it holds"
+    (decided_as joined tile Tn.Local
+    && decided_as joined b_loc Tn.On_device
+    && decided_as joined b_nv Tn.Local
+    && decided_as joined b_other Tn.On_device);
+  p "Y1b: segments placing a node they both hold differently are refused by name"
+    (refused_naming b_loc (fun () ->
+         Tn.Placements.join_segments ~into:u2
+           [ (seg_minting, store [ b_loc; tile ]); (seg_deciding, store [ b_loc; b_nv ]) ]));
+  let inlined = y1b "inlined" in
+  let seg_virtual = Tn.Placements.update u2 inlined Tn.Virtual prov_b in
+  let seg_storing = Tn.Placements.update u2 inlined Tn.Never_virtual prov_b in
+  p_all "Y1b: a segment inlining a node another one requires stored is refused, in either order"
+    [ [ seg_virtual; seg_storing ]; [ seg_storing; seg_virtual ] ]
+    ~f:(fun segs ->
+      refused_naming inlined (fun () ->
+          Tn.Placements.join_segments ~into:u2
+            (List.map segs ~f:(fun seg -> (seg, store [ inlined ])))));
+  p "Y1b: a segment of another lineage is refused"
+    (refuses_world (fun () ->
+         ignore
+           (Tn.Placements.join_segments ~into:u2 [ (linked, store [ b_loc ]) ]
+             : Tn.Placements.open_)));
 
   (* ahrefs/ocannl#1000 Slice 3 (Y5b): persistent optimize_ctx.computations sibling isolation and
      O(1) sharing in copy_optimize_ctx. *)

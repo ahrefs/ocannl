@@ -137,7 +137,7 @@ let sections ?known
   (* Every other node in creation order, then each collection sorted by name. *)
   List.iter
     (List.sort ~compare:Tn.compare
-       (Map.keys traced_store @ Hashtbl.keys placements.Tn.Placements.table @ Map.keys computations))
+       (Map.keys traced_store @ Set.to_list (Tn.Placements.nodes placements) @ Map.keys computations))
     ~f:(fun tn -> ignore (name tn : string));
   let uids tns =
     String.concat ~sep:"," (List.sort ~compare:String.compare (List.map tns ~f:name))
@@ -151,8 +151,11 @@ let sections ?known
     ("source", source_digest);
     ("traced_store", entries (Map.to_alist traced_store) (traced ~uids));
     ( "placements",
-      entries (Hashtbl.to_alist placements.Tn.Placements.table) (fun d ->
-          Sexp.to_string ([%sexp_of: Tn.memory_mode * Tn.provenance] d)) );
+      entries
+        (List.map
+           (Set.to_list (Tn.Placements.nodes placements))
+           ~f:(fun tn -> (tn, Tn.Placements.get placements tn)))
+        (fun d -> Sexp.to_string ([%sexp_of: (Tn.memory_mode * Tn.provenance) option] d)) );
     ( "computations",
       entries (Map.to_alist computations) (fun ts ->
           "[" ^ String.concat ~sep:";" (List.map ts ~f:(template ~name)) ^ "]") );

@@ -909,10 +909,11 @@ let () =
      then swap in the post-partition shared-symbol [llc] and compile via [Ll_test.link]. *)
   let compile_multi_grid ~name ~locals ~materialized ~raw ~scoped =
     let opt = Ll_test.optimize ~materialized ~name raw in
-    List.iter locals ~f:(fun tn ->
-        Ir.Tnode.Placements.update opt.Ir.Low_level.optimize_ctx.placements tn Ir.Tnode.Local
-          (Site "99:test-setup"));
-    let opt = { opt with Ir.Low_level.llc = scoped } in
+    let optimize_ctx =
+      Ll_test.place_all ~provenance:(Site "99:test-setup") opt.Ir.Low_level.optimize_ctx locals
+        Ir.Tnode.Local
+    in
+    let opt = { opt with Ir.Low_level.llc = scoped; optimize_ctx } in
     without_launch_floor (fun () -> Ll_test.link ~name opt)
   in
   let nf = Ll_test.node_factory ~first_id:232400 ~dims:[| 4 |] () in

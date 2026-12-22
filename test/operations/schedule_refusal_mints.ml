@@ -43,7 +43,7 @@ let is_tile (tn : Tn.t) = String.equal tn.Tn.namespace "tile"
 
 (* What a refused op must leave alone. *)
 let snapshot (opt : LL.optimized) =
-  ( Sexp.to_string (Tn.Placements.sexp_of_t opt.LL.optimize_ctx.placements),
+  ( Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements),
     Map.keys opt.LL.traced_store
     |> List.map ~f:(fun (tn : Tn.t) -> tn.Tn.namespace ^ "/" ^ Int.to_string tn.Tn.id)
     |> List.sort ~compare:String.compare )

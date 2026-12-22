@@ -857,7 +857,7 @@ val placement_floor_withheld : Ir.Low_level.flip_candidate list -> bool
 
 val flip_twin_identity :
   static_indices:Ir.Indexing.static_symbol list ->
-  lineage:Ir.Tnode.Placements.t ->
+  lineage:Ir.Tnode.Placements.open_ ->
   inherited:(Ir.Tnode.t -> bool) ->
   enablement:Set.M(Ir.Tnode).t ->
   disablement:Set.M(Ir.Tnode).t ->

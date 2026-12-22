@@ -155,7 +155,7 @@ let () =
   let lf_opt = Ll_test.optimize ~materialized:[ lf_out ] ~name:"hcc_lf" lf_llc in
   let _, d_lf_ok =
     Context_test.census_delta (fun () ->
-        let ctx, _routine =
+        let (ctx, _routine), _ =
           Ll_test.link_finalized ~placements:[ lf_out ] ~name:"hcc_lf_ok" lf_opt
         in
         Context.release ctx)

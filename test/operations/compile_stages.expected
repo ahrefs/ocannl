@@ -1,16 +1,24 @@
 the composition runs the carried accumulator: true
 cst_staged (pre-forcing): node domain is non-empty: true
 cst_staged (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-cst_staged (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+cst_staged (pre-forcing): source placement entries and peek answers are untouched: true
 cst_staged (post-compile): node domain is non-empty: true
 cst_staged (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-cst_staged (post-compile): source legacy placements table and open_ peek answers are untouched: true
+cst_staged (post-compile): source placement entries and peek answers are untouched: true
 a second link of the same code compiles nothing: true
 and gives a routine of its own: true
 the stages called one by one compute what the composition computes: true
 the second link's routine ran on buffers of its own: true
 and left the first link's as they were: true
 discarded Placements.open_ candidate cannot perturb sealed lineage: true
+a candidate failing after it placed a node is reported: true
+(control) the failed candidate had placed it: true
+compiling candidates leaves the frontier's placements as they were: true
+the linked lineage holds the tile a segment minted, placed as the segment placed it: true
+sibling candidates' links hold their own tiles only: true
+every kernel is compiled with the routine's one placement: true
+a link makes the routine's placements final for the lineage: true
+both candidates compute the program's values: true
 a lowering is compiled on the compilation lineage it was lowered from: true
 lower refuses a program whose fragment the lineage already owns: true
 a hand-built lowering carrying that program is refused where it is compiled: true

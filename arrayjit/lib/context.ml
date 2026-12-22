@@ -1336,7 +1336,7 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
 let lineage_state ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) }
 
 let same_lineage_state (a : Ir.Low_level.optimize_ctx) (b : Ir.Low_level.optimize_ctx) =
-  phys_equal a.placements b.placements
+  (phys_equal a.placements b.placements || Tn.Placements.equal a.placements b.placements)
   && phys_equal a.computations b.computations
   && phys_equal a.inline_preferences b.inline_preferences
   && phys_equal a.footprint_preferences b.footprint_preferences
@@ -3491,6 +3491,12 @@ let merge_slab_state ctx =
           });
     }
 
+(* A decision made between compiles is the lineage's, final for the compiles that follow, so it is
+   committed ({!Tn.Placements.commit}). *)
+let decide_lineage_materialized (optimize_ctx : Ir.Low_level.optimize_ctx) tns =
+  let optimize_ctx = Ir.Low_level.decide_materialized optimize_ctx tns in
+  { optimize_ctx with placements = Tn.Placements.commit optimize_ctx.placements }
+
 (* gh-560: the analyze-only entry points — lowering and optimization without backend codegen or
    linking. [Backends.lower_assignments] forks the lineage state itself, so the result is read off a
    hermetic sibling: the argument context, its ledger and frontier are unaffected. With the analysis
@@ -3504,7 +3510,7 @@ let lowered_for_decisions ?name ?(materialized = []) ?(inline = []) ?(footprint 
   let optim_ctx = Ir.Low_level.copy_optimize_ctx optim_ctx in
   (* The same decision recording as [decide_materialized] / [decide_inline] / [decide_footprint]
      below, applied to the hermetic fork rather than a child context. *)
-  Ir.Low_level.decide_materialized optim_ctx materialized;
+  let optim_ctx = decide_lineage_materialized optim_ctx materialized in
   Ir.Low_level.prefer_inline optim_ctx inline;
   Ir.Low_level.prefer_footprint optim_ctx footprint;
   let _name, (lowered : Ir.Low_level.optimized) =
@@ -3533,15 +3539,14 @@ let decided ~fn ctx record =
         f =
           (fun (type d r e) ((module Backend) : (d, r, e) Backends.backend_module) bctx ->
             let optimize_ctx = Ir.Low_level.copy_optimize_ctx bctx.BI.optimize_ctx in
-            record optimize_ctx;
-            (Backend.make_child ~optimize_ctx bctx, ()));
+            (Backend.make_child ~optimize_ctx:(record optimize_ctx) bctx, ()));
       }
   in
   derive ctx wrapped
 
 let decide_materialized ctx tns =
   decided ~fn:"decide_materialized" ctx (fun optimize_ctx ->
-      Ir.Low_level.decide_materialized optimize_ctx tns)
+      decide_lineage_materialized optimize_ctx tns)
 
 (* The preference is recorded rather than a placement decided, because inlining legality is settled
    only during optimization ([check_and_store_virtual]) — a preferred node the virtualizer rejects
@@ -3552,13 +3557,16 @@ let decide_materialized ctx tns =
    yet decided. Callers wanting the exemption to take effect fork a pre-compile sibling, as
    [Train.tune_placements] does. *)
 let decide_inline ctx tns =
-  decided ~fn:"decide_inline" ctx (fun optimize_ctx -> Ir.Low_level.prefer_inline optimize_ctx tns)
+  decided ~fn:"decide_inline" ctx (fun optimize_ctx ->
+      Ir.Low_level.prefer_inline optimize_ctx tns;
+      optimize_ctx)
 
 (* A preference like [decide_inline], for the same reasons: the footprint form is served per read
    site by the virtualizer, which may still decline one. *)
 let decide_footprint ctx tns =
   decided ~fn:"decide_footprint" ctx (fun optimize_ctx ->
-      Ir.Low_level.prefer_footprint optimize_ctx tns)
+      Ir.Low_level.prefer_footprint optimize_ctx tns;
+      optimize_ctx)
 
 let decide_reading ctx (reading : Ir.Low_level.reading) tns =
   match reading with
@@ -3572,6 +3580,7 @@ let decide_readings ?(skip_empty = true) ctx (materialized, inline, footprint) =
   if skip_empty && List.for_all [ materialized; inline; footprint ] ~f:List.is_empty then ctx
   else
     decided ~fn:"decide_readings" ctx (fun optimize_ctx ->
-        Ir.Low_level.decide_materialized optimize_ctx materialized;
+        let optimize_ctx = decide_lineage_materialized optimize_ctx materialized in
         Ir.Low_level.prefer_inline optimize_ctx inline;
-        Ir.Low_level.prefer_footprint optimize_ctx footprint)
+        Ir.Low_level.prefer_footprint optimize_ctx footprint;
+        optimize_ctx)

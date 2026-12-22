@@ -101,7 +101,7 @@ let run ~name ~local ~first_id =
   let output =
     Ll_test.execute ~name optimized ~seed:[ (src, values); (indices, ids) ] ~read:[ dst ]
   in
-  (List.hd_exn output, known_local optimized scratch)
+  (List.hd_exn output, settles_local optimized scratch)
 
 let () =
   let ctx = Context.auto () in

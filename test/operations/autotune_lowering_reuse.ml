@@ -154,8 +154,7 @@ let () =
     let lowered = Context.lowered_for_decisions (lineage ()) comp IDX.empty in
     let set = Hash_set.create (module Ir.Tnode) in
     Map.iter_keys lowered.LL.traced_store ~f:(Hash_set.add set);
-    Hashtbl.iter_keys lowered.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table
-      ~f:(Hash_set.add set);
+    Set.iter (Ir.Tnode.Placements.nodes lowered.LL.optimize_ctx.LL.placements) ~f:(Hash_set.add set);
     Hash_set.mem set
   in
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" (Context.backend_name (Context.auto ()));
@@ -255,9 +254,10 @@ let () =
   p "audited: the search holds its lowering" (Option.is_some held);
   Option.iter held ~f:(fun held ->
       let snapshot = Context.lowered held in
-      let plc = snapshot.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table in
-      p "the fingerprint is non-vacuous: the lineage places a node virtual"
-        (Hashtbl.exists plc ~f:(fun (mode, _) -> Poly.equal mode Ir.Tnode.Virtual));
+      let plc = snapshot.LL.optimize_ctx.LL.placements in
+      let placed = Set.to_list (Ir.Tnode.Placements.nodes plc) in
+      p_exists "the fingerprint is non-vacuous: the lineage places a node virtual" placed
+        ~f:(Ir.Tnode.Placements.known_virtual plc);
       p "the fingerprint is non-vacuous: the lineage stores a computation"
         (Map.length snapshot.LL.optimize_ctx.LL.computations > 0);
       p "the fingerprint is non-vacuous: the lineage carries an inline preference"
@@ -273,15 +273,20 @@ let () =
             copy)
       in
       p "the fingerprint discriminates a flipped placement"
-        (perturbed "placements" (fun copy ->
-             let table = copy.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table in
-             match Hashtbl.to_alist table with
-             | [] -> ()
-             | (tn, (mode, prov)) :: _ ->
-                 let other =
-                   if Poly.equal mode Ir.Tnode.Virtual then Ir.Tnode.Local else Ir.Tnode.Virtual
-                 in
-                 Hashtbl.set table ~key:tn ~data:(other, prov)));
+        (perturbed_opt "placements" (fun copy ->
+             let ctx = copy.LL.optimize_ctx in
+             (* The lineage committed most entries, and a commit is final: rebuild the value with
+                one virtual node placed the other way. *)
+             let flipped =
+               List.find_exn placed ~f:(Ir.Tnode.Placements.known_virtual ctx.placements)
+             in
+             let placements =
+               List.fold placed ~init:Ir.Tnode.Placements.empty ~f:(fun plc tn ->
+                   let mode, prov = Option.value_exn (Ir.Tnode.Placements.get ctx.placements tn) in
+                   let mode = if Ir.Tnode.equal tn flipped then Ir.Tnode.On_device else mode in
+                   Ir.Tnode.Placements.update plc tn mode prov)
+             in
+             { copy with LL.optimize_ctx = { ctx with placements } }));
       p "the fingerprint discriminates a dropped inline preference"
         (perturbed "inline_preferences" (fun copy ->
              Hash_set.clear copy.LL.optimize_ctx.LL.inline_preferences));

@@ -2319,7 +2319,7 @@ let cost_of_self ~(self : Tn.t) (s : summary) : recompute =
     rc_opaque = s.opaque;
   }
 
-let instantiation_cost ?(static_indices = []) ?(placements = Tn.Placements.create ()) ~(self : Tn.t)
+let instantiation_cost ?(static_indices = []) ?(placements = Tn.Placements.empty) ~(self : Tn.t)
     (computations : (Idx.Index_vec.t option * Low_level.t) list) : recompute option =
   match Low_level.instantiate_at_synthetic_read ~placements ~static_indices self computations with
   | Error _ -> None
@@ -2327,8 +2327,8 @@ let instantiation_cost ?(static_indices = []) ?(placements = Tn.Placements.creat
 
 let modeled_recompute_flops ~static_indices
     (world :
-      Tn.t -> (Tn.Placements.t * (Idx.Index_vec.t option * Low_level.t) list, string) Result.t) :
-    Tn.t -> int option =
+      Tn.t -> (Tn.Placements.open_ * (Idx.Index_vec.t option * Low_level.t) list, string) Result.t)
+    : Tn.t -> int option =
  fun tn ->
   match world tn with
   | Error _ -> None

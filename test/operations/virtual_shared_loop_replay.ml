@@ -149,7 +149,7 @@ let case_local_shared_loop ~label ~tag ~in_loop_out ~observable_reader =
   p
     (label ^ ": materialized replay-time reference matches closed form")
     (exact mat_replay expected_replay);
-  p (label ^ ": loc settles Local") (L.known_local o loc);
+  p (label ^ ": loc settles Local") (L.settles_local o loc);
   p (label ^ ": v_loc stays Virtual") (L.known_virtual o v_loc);
   let direct_gets, captured_scopes =
     stored_reader_shape o.LL.optimize_ctx ~self:v_reader ~dep:v_loc
@@ -331,8 +331,9 @@ let case_shared_vs_split () =
                      ~dyn_value:(L.embed i5, L.iprec ()))));
         ])
   in
-  let o_sl_r1 =
-    with_pinned_virtualize_settings (fun () -> L.optimize ~name:"svs_shield_loc_r1" llc_sl_r1)
+  let o_sl_r1, o_sl_r1_next =
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_chain (LL.empty_optimize_ctx ()) ~name:"svs_shield_loc_r1" llc_sl_r1)
   in
   let gets_sl, scopes_sl = stored_reader_shape o_sl_r1.LL.optimize_ctx ~self:tap_sl ~dep:dep_sl in
   p
@@ -348,9 +349,7 @@ let case_shared_vs_split () =
   let llc_sl_r2 = L.loop_n i6 n (L.set_at out2_sl (L.iter i6) (at tap_sl i6)) in
   let o_sl_r2 =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in
-          (LL.copy_optimize_ctx o_sl_r1.LL.optimize_ctx)
-          ~name:"svs_shield_loc_r2" llc_sl_r2)
+        L.optimize_in (LL.copy_optimize_ctx o_sl_r1_next) ~name:"svs_shield_loc_r2" llc_sl_r2)
   in
   p
     "split (materialized shield, retracted producer local): R2 without tmp retracts dep scope to \
@@ -545,12 +544,11 @@ let case_inherited_updated_dep () =
       ]
   in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a =
-    with_pinned_virtualize_settings (fun () -> L.optimize_in ctx ~name:"vslr_iud_a" llc_a)
+  let o_a, o_a_next =
+    with_pinned_virtualize_settings (fun () -> L.optimize_chain ctx ~name:"vslr_iud_a" llc_a)
   in
   let o_b =
-    with_pinned_virtualize_settings (fun () ->
-        L.optimize_in o_a.LL.optimize_ctx ~name:"vslr_iud_b" llc_b)
+    with_pinned_virtualize_settings (fun () -> L.optimize_in o_a_next ~name:"vslr_iud_b" llc_b)
   in
   p "inherited updated dep: routine A defers both tap and dep"
     (L.known_virtual o_a tap && L.known_virtual o_a dep);
@@ -787,9 +785,9 @@ let case_disjoint_cell_replay () =
   let llc1_u, llc2_u, x_u, tap_u, out2_u =
     build_dcr_local ~tag:"dcrlu" ~declare_tap_virtual:false ~materialize_tap:false
   in
-  let o1_u =
+  let o1_u, o1_u_next =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlu_r1" llc1_u)
+        L.optimize_chain (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlu_r1" llc1_u)
   in
   p
     "disjoint cell replay (local): undecided observable tap commits On_device \
@@ -801,7 +799,7 @@ let case_disjoint_cell_replay () =
   let ctx1_u = L.run ~name:"vslr_dcrlu_r1" o1_u ~seed:[ (x_u, x_vals) ] in
   let o2_u =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.copy_optimize_ctx o1_u.LL.optimize_ctx) ~name:"vslr_dcrlu_r2" llc2_u)
+        L.optimize_in (LL.copy_optimize_ctx o1_u_next) ~name:"vslr_dcrlu_r2" llc2_u)
   in
   p "disjoint cell replay (local): R2 reads tap from buffer without tmp" (L.count_get o2_u tap_u = 1);
   let got_u =
@@ -813,14 +811,14 @@ let case_disjoint_cell_replay () =
   let llc1_m, llc2_m, x_m, _, out2_m =
     build_dcr_local ~tag:"dcrlm" ~declare_tap_virtual:false ~materialize_tap:true
   in
-  let o1_m =
+  let o1_m, o1_m_next =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlm_r1" llc1_m)
+        L.optimize_chain (LL.empty_optimize_ctx ()) ~name:"vslr_dcrlm_r1" llc1_m)
   in
   let ctx1_m = L.run ~name:"vslr_dcrlm_r1" o1_m ~seed:[ (x_m, x_vals) ] in
   let o2_m =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.copy_optimize_ctx o1_m.LL.optimize_ctx) ~name:"vslr_dcrlm_r2" llc2_m)
+        L.optimize_in (LL.copy_optimize_ctx o1_m_next) ~name:"vslr_dcrlm_r2" llc2_m)
   in
   let got_m =
     List.hd_exn
@@ -893,13 +891,13 @@ let case_observable_retraction_in_computations () =
     (exact mat_replay_w expected_replay_w);
 
   let loc, v_loc, v_reader, w, out_replay, llc_r1 = build_r1 ~tag:"orc" in
-  let o1 =
+  let o1, o1_next =
     with_pinned_virtualize_settings (fun () ->
-        L.optimize_in (LL.empty_optimize_ctx ()) ~name:"vslr_orc_r1" llc_r1)
+        L.optimize_chain (LL.empty_optimize_ctx ()) ~name:"vslr_orc_r1" llc_r1)
   in
   let ctx1 = L.run ~ctx:(Context.auto ()) ~name:"vslr_orc_r1" o1 ~seed:[] in
   p "observable retraction (computations): loc settles Local and v_loc stays Virtual"
-    (L.known_local o1 loc && L.known_virtual o1 v_loc);
+    (L.settles_local o1 loc && L.known_virtual o1 v_loc);
   p "observable retraction (computations): v_reader materializes On_device and w stays Virtual"
     ((match Context.observability ctx1 v_reader with Context.Stored -> true | _ -> false)
     && L.known_virtual o1 w);
@@ -947,9 +945,7 @@ let case_observable_retraction_in_computations () =
       in
       let o2_recomp =
         with_pinned_virtualize_settings (fun () ->
-            L.optimize_in
-              (LL.copy_optimize_ctx o1.LL.optimize_ctx)
-              ~name:"vslr_orc_r2_recomp" llc_r2_recomp)
+            L.optimize_in (LL.copy_optimize_ctx o1_next) ~name:"vslr_orc_r2_recomp" llc_r2_recomp)
       in
       let ctx2_recomp = L.run ~ctx:ctx1 ~name:"vslr_orc_r2_recomp" o2_recomp ~seed:[] in
       p
@@ -972,9 +968,7 @@ let case_observable_retraction_in_computations () =
       in
       let o2_direct =
         with_pinned_virtualize_settings (fun () ->
-            L.optimize_in
-              (LL.copy_optimize_ctx o1.LL.optimize_ctx)
-              ~name:"vslr_orc_r2_direct" llc_r2_direct)
+            L.optimize_in (LL.copy_optimize_ctx o1_next) ~name:"vslr_orc_r2_direct" llc_r2_direct)
       in
       let ctx2_direct = L.run ~ctx:ctx1 ~name:"vslr_orc_r2_direct" o2_direct ~seed:[] in
       p "observable retraction (computations): routine 2 (direct) replays w from v_reader buffer"

@@ -11,11 +11,11 @@
 
    Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
    [apply_classified] in schedule.ml or [sketch_schedule] in sketch_families.ml, plus that binding
-   itself and the named schedule bindings [with_fission_state], [fission_segmented],
-   [fission_replay]. All names are required. We use [Read.pattern_name] after the reader's top-level
-   functor inlining. Other later bindings (including [or_raise_transform]) are outside the scan. We
-   do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert], backtrace
-   rethrows) stay fatal during ordinary search.
+   itself and the named schedule bindings [fission_state], [fission_segmented], [fission_replay].
+   All names are required. We use [Read.pattern_name] after the reader's top-level functor inlining.
+   Other later bindings (including [or_raise_transform]) are outside the scan. We do not follow
+   callees or resolve aliases. Internal failures ([_exn], bounds, [assert], backtrace rethrows) stay
+   fatal during ordinary search.
 
    Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
    [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
@@ -52,10 +52,7 @@ type site = { line : int; what : string }
 type region = { bound : string; extra : string list }
 
 let schedule =
-  {
-    bound = "apply_classified";
-    extra = [ "with_fission_state"; "fission_segmented"; "fission_replay" ];
-  }
+  { bound = "apply_classified"; extra = [ "fission_state"; "fission_segmented"; "fission_replay" ] }
 
 let sketches = { bound = "sketch_schedule"; extra = [] }
 
@@ -214,7 +211,7 @@ let () =
     {|let refuse x = Error x
       let apply_classified x = x
       let or_raise_transform cause = Schedule_outcome.raise_cause cause
-      let with_fission_state x = x
+      let fission_state x = x
       let fission_segmented x = x
       let fission_replay x = x
       let unrelated () = invalid_arg "x"|};

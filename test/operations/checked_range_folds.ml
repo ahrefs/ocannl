@@ -315,7 +315,9 @@ let () =
    untouched. *)
 let optimize_quiet ?(materialized = []) ?(static_indices = []) ~name llc =
   let ctx = LL.empty_optimize_ctx () in
-  LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx materialized;
+  let ctx =
+    LL.decide_materialized ~provenance:(Ir.Tnode.Site "589:test-ll-materialize") ctx materialized
+  in
   LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name static_indices llc
 
 let interpret_read ?(launch = []) ~seed tn (o : LL.optimized) =
@@ -470,8 +472,7 @@ let () =
       loop ~from_:2 ~upto:2 ps
         (set a [| aff [ (1, ps) ] (-2) |] (add (c 1.) (embed_idx (aff [ (coeff, ps) ] 0))))
     in
-    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices:[]
-      a
+    LL.instantiate_at_synthetic_read ~placements:Ir.Tnode.Placements.empty ~static_indices:[] a
       [ (Some (Idx.Index_vec.singleton (aff [ (1, ps) ] (-2))), def) ]
   in
   p "instantiate_at_synthetic_read: body subst overflow refuses with 13:call-site-index-mismatch"
@@ -739,8 +740,7 @@ let () =
     let a = nodes ~dims:[| 2 |] name in
     let s = sym () in
     let def = loop ~from_:0 ~upto s (set a [| iter s |] (add (c 1.) (embed s))) in
-    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices:[]
-      a
+    LL.instantiate_at_synthetic_read ~placements:Ir.Tnode.Placements.empty ~static_indices:[] a
       [ (Some (Idx.Index_vec.singleton (iter s)), def); (None, zero a) ]
   in
   p "instantiate_at_synthetic_read [0, M]: refuses with 166:guard-bound-overflow"
@@ -862,7 +862,7 @@ let () =
       set_from_vec ~length:4 ~vec_unop:Ir.Ops.Uint4x32_to_prec_uniform a idcs
         (get ctr [| fixed 0 |], Ir.Ops.uint4x32)
     in
-    LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices a
+    LL.instantiate_at_synthetic_read ~placements:Ir.Tnode.Placements.empty ~static_indices a
       [ (Some (Idx.Index_vec.of_array idcs), def) ]
   in
   let t_le = sym () in

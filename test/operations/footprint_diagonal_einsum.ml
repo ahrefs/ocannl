@@ -6,11 +6,11 @@
 
    Unlike the hand-built rows, this goes through the whole default pipeline of the ambient backend —
    [Assignments] lowering, the schedule annotator (on a GPU the scratch crosses the statement
-   boundary between the prologue and the reader, so [promote_statement_crossing_locals] lifts it to
-   [On_device] and fission cuts a kernel there: the two-launch form the issue ships first), codegen
-   and linking. The structure is read off the hermetic [Context.lowered_for_decisions] record; the
-   values are compared with an OCaml oracle and with the same program compiled with the product
-   pre-decided materialized. *)
+   boundary between the prologue and the reader, so fission's statement-crossing promotion lifts it
+   to [On_device] and fission cuts a kernel there: the two-launch form the issue ships first),
+   codegen and linking. The structure is read off the hermetic [Context.lowered_for_decisions]
+   record; the values are compared with an OCaml oracle and with the same program compiled with the
+   product pre-decided materialized. *)
 
 open Base
 open Ocannl

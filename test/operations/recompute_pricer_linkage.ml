@@ -18,6 +18,6 @@ let () =
   let i = sym () in
   let cell = [| iter i |] in
   let producer = loop_n i 8 (set a cell (add (mul (get x cell) (c 2.)) (c 1.))) in
-  let world _ = Ok (Tn.Placements.create (), [ (Some (Idx.Index_vec.of_array cell), producer) ]) in
+  let world _ = Ok (Tn.Placements.empty, [ (Some (Idx.Index_vec.of_array cell), producer) ]) in
   p "one read of a multiply-and-add producer is priced at its two operations"
     (Option.equal Int.equal (!LL.recompute_pricer ~static_indices:[] world a) (Some 2))

@@ -95,7 +95,7 @@ let () =
   let sealed_staged =
     match
       Tn.Placements.seal
-        (Tn.Placements.open_of_legacy (Context.placements (fst first)))
+        (Context.placements (fst first))
         ~nodes:dom_staged_post ~provenance:(Tn.Site "99:test-setup")
     with
     | Ok s -> s
@@ -107,6 +107,81 @@ let () =
   p "discarded Placements.open_ candidate cannot perturb sealed lineage"
     (Tn.equal_decision (Tn.Placements.decided_exn sealed_staged acc) Tn.On_device
     && Option.equal Tn.equal_decision (Tn.Placements.peek sibling_open acc) (Some Tn.On_device));
+
+  (* ahrefs/ocannl#1000 Slice 4 (Y1b): candidates of one frontier place a node in different ways,
+     and one of them fails halfway. Only the link of one says what the lineage holds. *)
+  let module LL = Ir.Low_level in
+  Tensor.unsafe_reinitialize ();
+  let x = input () in
+  let%op mid = x + x in
+  let%op out = mid + x in
+  Ocannl.Train.set_materialized x.Tensor.value;
+  Ocannl.Train.set_materialized out.Tensor.value;
+  let forward = Ocannl.Train.forward out in
+  let site = Tn.Site "991:test-setup" in
+  let mid = mid.Tensor.value in
+  let nodes = Ll_test.node_factory ~first_id:1_000_400 ~dims:[| dims |] () in
+  let tile_a = nodes "cst_tile_a" and tile_b = nodes "cst_tile_b" in
+  let mint tile (seg : LL.optimized) =
+    {
+      seg with
+      LL.optimize_ctx = LL.place seg.LL.optimize_ctx tile Tn.Local site;
+      traced_store = Map.add_exn seg.traced_store ~key:tile ~data:(LL.default_traced_array tile);
+    }
+  in
+  let entry ctx tn = Ll_test.placement_entry (Context.placements ctx) tn in
+  let root = Context.decide_materialized (Context.auto ()) [ mid ] in
+  let root_nodes = Tn.Placements.nodes (Context.placements root) in
+  let lower name = Context.lower ~name root forward empty in
+  let candidate name ~f = Context.compile_lowered ~lowered_transform:f root (lower name) in
+  let failed = "injected transform failure" in
+  let held = ref None in
+  p "a candidate failing after it placed a node is reported"
+    (refused_as
+       ~f:(function Failure msg -> String.equal msg failed | _ -> false)
+       (fun () ->
+         candidate "cst_failed" ~f:(fun o ->
+             held := Some (mint tile_a o);
+             failwith failed)));
+  p "(control) the failed candidate had placed it"
+    (Option.exists !held ~f:(fun o -> Ll_test.known_local o tile_a));
+  (* One kernel per statement: the second one mints a tile the first never sees. *)
+  let fissioned =
+    candidate "cst_segments" ~f:(fun o ->
+        let statement = function LL.Comment _ -> false | _ -> true in
+        match List.filter (LL.flat_lines [ o.LL.llc ]) ~f:statement with
+        | first :: rest ->
+            [ { o with LL.llc = first }; mint tile_b { o with LL.llc = LL.unflat_lines rest } ]
+        | [] -> [ o ])
+  in
+  let whole = candidate "cst_whole" ~f:(fun o -> [ mint tile_a o ]) in
+  p "compiling candidates leaves the frontier's placements as they were"
+    (Set.equal root_nodes (Tn.Placements.nodes (Context.placements root)));
+  let ctx_seg, routine_seg = Context.link fissioned in
+  let ctx_whole, routine_whole = Context.link whole in
+  let placed_by_candidate = function
+    | Some (Tn.Local, by) -> Tn.equal_provenance by site
+    | _ -> false
+  in
+  p "the linked lineage holds the tile a segment minted, placed as the segment placed it"
+    (List.length routine_seg.Context.segments = 2 && placed_by_candidate (entry ctx_seg tile_b));
+  p "sibling candidates' links hold their own tiles only"
+    (placed_by_candidate (entry ctx_whole tile_a)
+    && Option.is_none (entry ctx_whole tile_b)
+    && Option.is_none (entry ctx_seg tile_a));
+  p_all "every kernel is compiled with the routine's one placement" routine_seg.Context.segments
+    ~f:(fun seg -> Ll_test.known_local seg tile_b);
+  p "a link makes the routine's placements final for the lineage"
+    (match Tn.Placements.propose (Context.placements ctx_seg) tile_b Tn.On_device site with
+    | Error (Tn.Placements.Already_sealed _) -> true
+    | _ -> false);
+  let expected_out = Array.init dims ~f:(fun i -> 3. *. Float.of_int (i + 1)) in
+  p_all "both candidates compute the program's values"
+    [ (ctx_seg, routine_seg); (ctx_whole, routine_whole) ]
+    ~f:(fun (ctx, routine) ->
+      Array.equal Float.equal
+        (Context.get_values (Context.run ctx routine) out.Tensor.value)
+        expected_out);
 
   let comp, _ = carry () in
   let lowering = Context.lower ~name:"cst_foreign" (Context.auto ()) comp empty in

@@ -6235,6 +6235,7 @@
   arrayjit.context
   arrayjit.utils
   test_utils
+  ll_test
   placement_policy_check)
  (preprocess
   (pps ppx_here ppx_ocannl)))
@@ -8981,16 +8982,18 @@
 ; placements on Error as well as on raised exceptions; untyped exceptions remain Fatal under F3.
 
 (test
- ; ocannl-backend: none -- hand-built IR is fissioned and scheduled without compiling or executing.
  (name fission_callback_rollback)
  (package neural_nets_lib)
- (deps ocannl_config)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
  (modules fission_callback_rollback)
  (libraries
   base
   ll_test
   interrupt_sweep
   arrayjit.autotune
+  arrayjit.context
   arrayjit.verdict
   arrayjit.ir))
 
@@ -14581,7 +14584,7 @@
   (pps ppx_here ppx_ocannl)))
 
 ; ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy equivalence between
-; Tnode.Placements.seal_node / seal (through open_of_legacy and the pre-Slice-7 intent adapter)
+; Tnode.Placements.seal_node / seal (through the pre-Slice-7 intent adapter)
 ; and legacy forcing / default_to_most_local over compiled programs and an exhaustive matrix.
 
 (test

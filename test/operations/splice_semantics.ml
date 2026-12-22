@@ -263,11 +263,11 @@ let phase1 () =
   p "cap-selected accumulator: accumulates over the incoming values"
     (same got_cap [ [| 481.; 72.; 683.; 74. |] ]);
   (* Inherited-Local rejection (gh-631): an earlier routine of the lineage commits tmp as
-     routine-local scratch. [link_finalized] takes that producer through real backend finalization,
-     and [known_local] excludes the Virtual arm that [known_not_materialized] would also accept. A
-     later routine's in-place update then consumes entry values a scratch buffer does not carry, so
-     the guard is executed and rejects it with the materialize-before-first-use User_error -- not an
-     internal placement-transition failure. *)
+     routine-local scratch. [link_finalized] takes that producer through real backend finalization
+     and returns the record as linked, and [known_local] excludes the Virtual arm that
+     [known_not_materialized] would also accept. A later routine's in-place update then consumes
+     entry values a scratch buffer does not carry, so the guard is executed and rejects it with the
+     materialize-before-first-use User_error -- not an internal placement-transition failure. *)
   let ctx4 = LL.empty_optimize_ctx () in
   let tmp = mk "tmp" in
   let a4 = mk "a4" in
@@ -286,7 +286,7 @@ let phase1 () =
   let o_a4 = optimize_in ctx4 ~name:"ssem_scratch_a" llc_a4 in
   let a4_vals = Array.init dim ~f:(fun i -> 81. +. Float.of_int i) in
   let cctx4 = Context.auto () in
-  let linked_a4 = link_finalized ~ctx:cctx4 ~placements:[ tmp ] ~name:"ssem_scratch_a" o_a4 in
+  let linked_a4, o_a4 = link_finalized ~ctx:cctx4 ~placements:[ tmp ] ~name:"ssem_scratch_a" o_a4 in
   let _cctx4 = run_linked linked_a4 ~seed:[ (a4, a4_vals) ] in
   p "scratch producer: tmp resolved to routine-local scratch" (known_local o_a4 tmp);
   let b4 = mk "b4" in
@@ -324,7 +324,7 @@ let phase2 () =
     let s = sym () in
     loop_n s dim (set v [| iter s |] (add (get ell [| iter s |]) (c 100.)))
   in
-  let o_a = optimize_in ctx ~name:"ssem_rar_a" llc_a in
+  let o_a, o_a_next = optimize_chain ctx ~name:"ssem_rar_a" llc_a in
   p "recompute-at-read: routine A defers v" (known_virtual o_a v);
   let llc_b =
     let s = sym () and s2 = sym () in
@@ -332,7 +332,7 @@ let phase2 () =
       (loop_n s dim (set ell [| iter s |] (ramp 2000. s)))
       (loop_n s2 dim (set out [| iter s2 |] (get v [| iter s2 |])))
   in
-  let o_b = optimize_in o_a.LL.optimize_ctx ~name:"ssem_rar_b" llc_b in
+  let o_b = optimize_in o_a_next ~name:"ssem_rar_b" llc_b in
   p "overwrite-then-consume: the full overwrite covers the spliced reads -- ell is not an input"
     ((not (read_before_write o_b ell)) && not (Set.mem (inputs o_b) ell));
   let ell_old = Array.init dim ~f:(fun i -> 41. +. Float.of_int i) in
@@ -359,18 +359,18 @@ let phase2 () =
     let s = sym () in
     loop_n s dim (set v2 [| iter s |] (add (get ell3 [| iter s |]) (c 100.)))
   in
-  let o_a2 = optimize_in ctx2 ~name:"ssem_inter_a" llc_a2 in
+  let o_a2, o_a2_next = optimize_chain ctx2 ~name:"ssem_inter_a" llc_a2 in
   p "intervening write: routine A defers v2" (known_virtual o_a2 v2);
   let llc_c =
     let s = sym () in
     loop_n s dim (set ell3 [| iter s |] (ramp 3000. s))
   in
-  let o_c = optimize_in o_a2.LL.optimize_ctx ~name:"ssem_inter_c" llc_c in
+  let o_c, o_c_next = optimize_chain o_a2_next ~name:"ssem_inter_c" llc_c in
   let llc_b2 =
     let s = sym () in
     loop_n s dim (set out2 [| iter s |] (get v2 [| iter s |]))
   in
-  let o_b2 = optimize_in o_c.LL.optimize_ctx ~name:"ssem_inter_b" llc_b2 in
+  let o_b2 = optimize_in o_c_next ~name:"ssem_inter_b" llc_b2 in
   p "intervening write: ell3 is an input of the consuming routine" (Set.mem (inputs o_b2) ell3);
   let ell3_old = Array.init dim ~f:(fun i -> 51. +. Float.of_int i) in
   let cctx = Context.auto () in
@@ -395,7 +395,7 @@ let phase2 () =
     let s = sym () in
     loop_n s dim (set v3 [| iter s |] (add (get ell4 [| iter s |]) (c 100.)))
   in
-  let o_a3 = optimize_in ctx3 ~name:"ssem_snap_a" llc_a3 in
+  let o_a3, o_a3_next = optimize_chain ctx3 ~name:"ssem_snap_a" llc_a3 in
   p "materialized twin: v3 stays non-virtual" (known_non_virtual o_a3 v3);
   let llc_b3 =
     let s = sym () and s2 = sym () in
@@ -403,7 +403,7 @@ let phase2 () =
       (loop_n s dim (set ell4 [| iter s |] (ramp 4000. s)))
       (loop_n s2 dim (set out3 [| iter s2 |] (get v3 [| iter s2 |])))
   in
-  let o_b3 = optimize_in o_a3.LL.optimize_ctx ~name:"ssem_snap_b" llc_b3 in
+  let o_b3 = optimize_in o_a3_next ~name:"ssem_snap_b" llc_b3 in
   let ell4_old = Array.init dim ~f:(fun i -> 61. +. Float.of_int i) in
   let cctx3 = Context.auto () in
   let cctx3 = run ~ctx:cctx3 ~name:"ssem_snap_a" o_a3 ~seed:[ (ell4, ell4_old) ] in

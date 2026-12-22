@@ -2740,15 +2740,14 @@ let seeded_sunk_schedule ~limits ~accum_prec ~static_indices seg =
 
 (* The seeded plan's fission/replay step on [opt], the routine its split (if any) has been applied
    to: the segmentation and [Sched.fission_segmented]'s tuples, and whether the plan's segments
-   applied. Where the plan has none, or its segmentation/replay returns [Error] (after
-   [with_fission_state] has restored placements), falls back to the default pipeline's own segments
-   ([maybe_default_schedules]'s, derived the same way). A plan segment is matched by position, as a
-   replayed segmentation is; a slice whose code is not the decided one's keeps its preset. With
-   [~fallback:false] (a seeded single, gh-ocannl-1664) a plan that does not apply returns its
-   refusal instead of compiling the default segments: the single is then a decline, not a second
-   timing of the default pipeline under the single's label. Post-replay parallel validation stays
-   outside this fallback, matching the original [match ... | exception] boundary: a validation
-   failure on applied segments is not caught as a replay fallback. *)
+   applied. Where the plan has none, or its segmentation/replay returns [Error], falls back to the
+   default pipeline's own segments ([maybe_default_schedules]'s, derived the same way). A plan
+   segment is matched by position, as a replayed segmentation is; a slice whose code is not the
+   decided one's keeps its preset. With [~fallback:false] (a seeded single, gh-ocannl-1664) a plan
+   that does not apply returns its refusal instead of compiling the default segments: the single is
+   then a decline, not a second timing of the default pipeline under the single's label. Post-replay
+   parallel validation stays outside this fallback, matching the original [match ... | exception]
+   boundary: a validation failure on applied segments is not caught as a replay fallback. *)
 let seeded_replay_fission ?(fallback = true) ~scatter_packets ~limits ~accum_prec ~static_indices
     segments (opt : LL.optimized) :
     ((Sched.segmentation * Sched.fission_segment list) * bool, Sched.refusal) Result.t =
@@ -7531,12 +7530,12 @@ module Make (D : Driver) = struct
      survives only in spirit via the disk cache's [source_digest] guard (cross-process
      compatibility).
 
-     The rebased code keeps the fresh compile's OWN [optimize_ctx] (the per-compile fork of the
-     context's lineage): link-time buffer allocation consults that fork, so placement mutations by
-     schedule ops — fission's Local promotions above all — must land there or the allocator would
-     miss buffers the kernels reference. Candidate hermeticity is unchanged: each compile forks the
-     lineage table anew. The persistent [traced_store] is shared in O(1) from the base (schedule ops
-     return updated maps adding only freshly minted tiles, and existing records are immutable).
+     The rebased code keeps the fresh compile's OWN [optimize_ctx]: link-time buffer allocation
+     reads the placements the transform returns, so they must extend this compile's — fission's
+     Local promotions above all — or the allocator would miss buffers the kernels reference.
+     Candidate hermeticity is unchanged: placements are persistent, and only a link commits them.
+     The persistent [traced_store] is shared in O(1) from the base (schedule ops return updated maps
+     adding only freshly minted tiles, and existing records are immutable).
 
      gh-ocannl-1526: that "fresh" lowering is no longer one. The search lowers its program once
      ([D.lower_outcome]) and holds the lowering; every compile from [search_ctx] compiles a private

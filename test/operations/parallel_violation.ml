@@ -35,7 +35,7 @@ let kernel ~from_ =
 
 let _, legal = kernel ~from_:0
 let mis_i, misannotated = kernel ~from_:1
-let placements = Tn.Placements.create ()
+let placements = Tn.Placements.empty
 let honest_calls = ref 0
 
 let honest tn =

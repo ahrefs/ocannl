@@ -1245,7 +1245,7 @@ val add_release_hook : t -> (unit -> unit) -> unit
     {!add_release_hook} on any context of that lineage (including a surviving upload fork). Refuses
     a {!release}d or finalizing [ctx] like {!adopt_ancestor}. *)
 
-val placements : t -> Ir.Tnode.Placements.t
+val placements : t -> Ir.Tnode.Placements.open_
 (** The context's compilation lineage's memory-mode resolution
     (docs/design/context-scoped-memory-modes.md): which nodes this lineage decided to inline
     ([Virtual]), keep as routine-scoped scratch ([Local]), or give a device buffer ([On_device]).

@@ -26,6 +26,8 @@ Site -- arrayjit/lib/backends.ml, partition_layout_groups:
   43:layout-group
 Site -- arrayjit/lib/backends.ml, raw:
   34:context-nodes
+Site -- arrayjit/lib/backends.ml, settle_routine:
+  1000:routine-settlement
 Site -- arrayjit/lib/backends.ml, verify_prior_context:
   42:prior-context-check
 Site -- arrayjit/lib/c_syntax.ml, async_copy_doc:
@@ -58,15 +60,8 @@ Site -- arrayjit/lib/low_level.ml, close_replay_read:
   162:cyclic-virtual-replay
 Site -- arrayjit/lib/low_level.ml, decide_materialized:
   31:decide-materialized
-Site -- arrayjit/lib/low_level.ml, decide_per_node_caps:
-  35:read-only-shared
-  37:read-only-input
 Site -- arrayjit/lib/low_level.ml, footprint_prologue:
   153:footprint-scratch
-Site -- arrayjit/lib/low_level.ml, guard_transitive_fanin:
-  159:footprint-observed-reader
-Site -- arrayjit/lib/low_level.ml, instantiate_at_synthetic_read:
-  1011:synthetic-read
 Site -- arrayjit/lib/low_level.ml, loop_proc:
   151:cleanup-dropped-zero-out
   152:cleanup-dropped-set
@@ -74,16 +69,22 @@ Site -- arrayjit/lib/low_level.ml, loop_read:
   18:inlined-scope
 Site -- arrayjit/lib/low_level.ml, materialized:
   50:routine-interface
+Site -- arrayjit/lib/low_level.ml, optim_ctx:
+  40:scalar-constexpr
 Site -- arrayjit/lib/low_level.ml, pin_lane_extract_counter:
   146:lane-extract-counter
+Site -- arrayjit/lib/low_level.ml, plc:
+  1011:synthetic-read
 Site -- arrayjit/lib/low_level.ml, refuse_mid_write:
   163:shared-loop-mid-write-read
 Site -- arrayjit/lib/low_level.ml, scatter_accum_node:
   2444:scatter-accum
 Site -- arrayjit/lib/low_level.ml, scatter_index_carrier:
   2816:scatter-index-carrier
-Site -- arrayjit/lib/low_level.ml, specialize_proc:
-  40:scalar-constexpr
+Site -- arrayjit/lib/low_level.ml, traced_store:
+  35:read-only-shared
+  37:read-only-input
+  159:footprint-observed-reader
 Site -- arrayjit/lib/online_softmax_backward.ml, backward_provenance:
   1002:fused-backward-row-dot
 Site -- arrayjit/lib/online_softmax_core.ml, provenance:
@@ -92,8 +93,6 @@ Site -- arrayjit/lib/prefix_scan.ml, provenance:
   1758:prefix-scan-state
 Site -- arrayjit/lib/schedule.ml, apply_fold_mma:
   1003:fold-mma-shared-tile
-Site -- arrayjit/lib/schedule.ml, apply_fuse_epilogue:
-  486:epilogue-workgroup-shared
 Site -- arrayjit/lib/schedule.ml, apply_privatize:
   185:privatize-acc-tile
   2546:privatize-acc-touched
@@ -102,23 +101,19 @@ Site -- arrayjit/lib/schedule.ml, apply_split_reduce:
 Site -- arrayjit/lib/schedule.ml, apply_stage:
   175:stage-shared-tile
   176:stage-packed-tile
+Site -- arrayjit/lib/schedule.ml, crossing_promotions:
+  177:fission-multi-segment
 Site -- arrayjit/lib/schedule.ml, fragment:
   178:mma-fragment
-Site -- arrayjit/lib/schedule.ml, promote_crossing:
-  177:fission-multi-segment
-Site -- arrayjit/lib/schedule.ml, promote_statement_crossing_locals:
+Site -- arrayjit/lib/schedule.ml, optimize_ctx:
+  486:epilogue-workgroup-shared
+Site -- arrayjit/lib/schedule.ml, pr:
   178:fission-live-range-crossing
 Site -- arrayjit/lib/schedule.ml, scatter_packet_nests:
   2443:scatter-mask
 Site -- arrayjit/lib/schedule.ml, scratch:
   1736:mma-pad-scratch
-Site -- arrayjit/lib/serial_workgroup.ml, is_private_local:
-  678:serial-wg-lowering
-Site -- arrayjit/lib/serial_workgroup.ml, promote_scope_id:
-  678:serial-wg-lowering
-Site -- arrayjit/lib/serial_workgroup.ml, replicate_per_thread:
-  678:serial-wg-lowering
-Site -- arrayjit/lib/serial_workgroup.ml, rounding_temp_for:
+Site -- arrayjit/lib/serial_workgroup.ml, place_local:
   678:serial-wg-lowering
 Site -- arrayjit/lib/tnode.ml, tn:
   49:ndarray-backed
@@ -194,7 +189,7 @@ The phase table in test/operations/virtual_rejection_boundary.ml is held to thos
 Files citing a library tag -- as the tag, `Non_virtual N`, `provenance N` -- the checklist for a change to one:
 CHANGES.md -- 9 19
 arrayjit/lib/assignments.ml -- 27
-arrayjit/lib/backends.ml -- 34 42 43 45
+arrayjit/lib/backends.ml -- 34 42 43 45 1000
 arrayjit/lib/c_syntax.ml -- 46 333 334 335 336 337 431 432 433 487 820 959
 arrayjit/lib/context.ml -- 777
 arrayjit/lib/low_level.ml -- 4 5 7 8 9 10 11 12 13 14 17 18 19 31 35 37 40 41 50 51 52 140 141 142 143 144 145 146 147 148 149 151 152 153 154 155 156 157 158 159 160 162 163 164 165 166 1011 2444 2816
@@ -224,7 +219,7 @@ test/operations/cost_model_template.ml -- 13
 test/operations/footprint_materialization.ml -- 13
 test/operations/gather_table_placement.ml -- 17 152
 test/operations/local_host_access.ml -- 39
-test/operations/observability_query.expected -- 39 432
+test/operations/observability_query.expected -- 39 1000
 test/operations/observability_query.ml -- 39
 test/operations/persistent_state.ml -- 29
 test/operations/provenance_tag_inventory.ml -- 178

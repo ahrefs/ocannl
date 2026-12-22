@@ -1,10 +1,9 @@
-(* gh-ocannl-1463 (row Y3): fission and replay callbacks return [Result.t], and [with_fission_state]
-   rolls back every registered placement promotion on [Error] as well as on raised exceptions.
-
-   Negative control: restricting [with_fission_state]'s rollback to its [exception] arm leaves the
-   caller's placement table mutated (with [mid]/[mid2] promoted to [On_device]) on every [Error]
-   path below, failing all [Error]-rollback claims. Untyped exceptions still restore placements and
-   stay [Fatal] under [strict_failure_classification] (F3). *)
+(* gh-ocannl-1463 (row Y3): fission and replay callbacks return [Result.t], and a refused or failing
+   fission leaves the caller's placements as they were. Since ahrefs/ocannl#1000 Slice 4 (row Y1b)
+   the promotions are a returned value, so there is no rollback to run: the claims below that say
+   "restores" hold because nothing was written, and section 8b covers what the value could still get
+   wrong, a promotion that outlives its need. Untyped exceptions stay [Fatal] under
+   [strict_failure_classification] (F3). *)
 
 open Base
 open Verdict.Claims
@@ -15,14 +14,23 @@ module SC = Ir.Schedule_cache
 module Tn = Ir.Tnode
 
 let is_on_device (opt : LL.optimized) tn =
-  match Tn.Placements.raw_entry opt.LL.optimize_ctx.placements tn with
+  match Ll_test.placement_entry opt.LL.optimize_ctx.placements tn with
   | Some (Tn.On_device, _) -> true
   | _ -> false
 
-let snapshot (opt : LL.optimized) = Hashtbl.copy opt.LL.optimize_ctx.placements.table
+(* Every segment of a fission's result, before and after its schedule, has [tn] on the device. *)
+let on_device_in_segments result tn =
+  match result with
+  | Ok (_, segments) ->
+      (not (List.is_empty segments))
+      && List.for_all segments ~f:(fun (_kind, pre, _sched, post) ->
+          is_on_device pre tn && is_on_device post tn)
+  | Error _ -> false
 
-let same_placements before (opt : LL.optimized) =
-  Hashtbl.equal Poly.equal before opt.LL.optimize_ctx.placements.table
+let snapshot (opt : LL.optimized) =
+  Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)
+
+let same_placements before (opt : LL.optimized) = String.equal before (snapshot opt)
 
 let build_fixture () =
   let n = 4 in
@@ -56,9 +64,7 @@ let build_fixture () =
                (Ll_test.get mid [| Ll_test.iter j3; Ll_test.iter i3 |])
                (Ll_test.get mid2 [| Ll_test.iter j3; Ll_test.iter i3 |]))))
   in
-  let ctx = LL.empty_optimize_ctx () in
-  Tn.Placements.update ctx.LL.placements mid Tn.Local (Tn.Site "49:test-setup");
-  Tn.Placements.update ctx.LL.placements mid2 Tn.Local (Tn.Site "49:test-setup");
+  let ctx = Ll_test.place_all (LL.empty_optimize_ctx ()) [ mid; mid2 ] Tn.Local in
   let base_opt =
     Ll_test.optimize_in ~materialized:[ src; dst ] ~dump:false ctx ~name:"fission_cb_rollback"
       (Ll_test.seq s1 (Ll_test.seq s2 s3))
@@ -84,7 +90,7 @@ let () =
       ~static_indices:[] ok_pre
   in
   p "control: succeeding fission_replay with promote_locals:true promotes both crossing locals"
-    (Result.is_ok ok_pre_res && is_on_device ok_pre mid && is_on_device ok_pre mid2);
+    (on_device_in_segments ok_pre_res mid && on_device_in_segments ok_pre_res mid2);
 
   let ok_cross = copy () in
   let ok_cross_res =
@@ -95,7 +101,7 @@ let () =
       ~static_indices:[] ok_cross
   in
   p "control: succeeding fission_replay with promote_locals:false promotes both crossing locals"
-    (Result.is_ok ok_cross_res && is_on_device ok_cross mid && is_on_device ok_cross mid2);
+    (on_device_in_segments ok_cross_res mid && on_device_in_segments ok_cross_res mid2);
 
   let ok_seg = copy () in
   let ok_seg_res =
@@ -106,19 +112,19 @@ let () =
       ~static_indices:[] ok_seg
   in
   p "control: succeeding fission_segmented with promote_locals:true promotes both crossing locals"
-    (Result.is_ok ok_seg_res && is_on_device ok_seg mid && is_on_device ok_seg mid2);
+    (on_device_in_segments ok_seg_res mid && on_device_in_segments ok_seg_res mid2);
 
-  (* --- 1. fission_replay callback Error after promote_statement_crossing_locals --- *)
+  (* --- 1. fission_replay callback Error after the statement-crossing promotions --- *)
   let opt = copy () in
   let before = snapshot opt in
   let saw_promoted = ref false and visited_seg2 = ref false and preset_called = ref false in
   let err_pre =
     Sched.fission_replay ~promote_locals:true ~plan:three_normal
-      ~schedule:(fun i _ ->
+      ~schedule:(fun i pre ->
         match i with
         | 0 -> Ok (Some [])
         | 1 ->
-            saw_promoted := is_on_device opt mid && is_on_device opt mid2;
+            saw_promoted := is_on_device pre mid && is_on_device pre mid2;
             Error
               (Outcome.Illegal_schedule
                  { check = "test.cb_pre"; detail = "refused after pre-promotion" })
@@ -144,17 +150,17 @@ let () =
   p "fission_replay (promote_locals:true): callback Error restores exact placement table"
     (Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
 
-  (* --- 2. fission_replay callback Error after promote_crossing --- *)
+  (* --- 2. fission_replay callback Error after the crossing promotions --- *)
   let opt = copy () in
   let before = snapshot opt in
   let saw_promoted = ref false and visited_seg2 = ref false and preset_called = ref false in
   let err_cross =
     Sched.fission_replay ~promote_locals:false ~plan:three_normal
-      ~schedule:(fun i _ ->
+      ~schedule:(fun i pre ->
         match i with
         | 0 -> Ok (Some [])
         | 1 ->
-            saw_promoted := is_on_device opt mid && is_on_device opt mid2;
+            saw_promoted := is_on_device pre mid && is_on_device pre mid2;
             Error
               (Outcome.Illegal_schedule
                  { check = "test.cb_cross"; detail = "refused after crossing promotion" })
@@ -189,7 +195,7 @@ let () =
       ~preset:(fun o ->
         Int.incr calls;
         if !calls = 2 then (
-          saw_promoted := is_on_device opt mid && is_on_device opt mid2;
+          saw_promoted := is_on_device o mid && is_on_device o mid2;
           Error (Outcome.Illegal_schedule { check = "test.preset_err"; detail = "preset declined" }))
         else
           match Ll_test.nest_paths o.LL.llc with
@@ -210,20 +216,23 @@ let () =
   (* --- 4. finalize_segments apply_classified Error after surviving promotions --- *)
   let opt = copy () in
   let before = snapshot opt in
-  let applied_ops = ref 0 and saw_promoted = ref false in
+  (* The fault hook sees an op, not the code, so the promotions are read where the segments are
+     scheduled, before any op is applied. *)
+  let applied_ops = ref 0 and saw_promoted = ref false and scheduled_promoted = ref false in
   let err_finalize =
     Sched.with_transform_fault
       (fun _op ->
         Int.incr applied_ops;
         if !applied_ops = 2 then (
-          saw_promoted := is_on_device opt mid && is_on_device opt mid2;
+          saw_promoted := !scheduled_promoted;
           Error
             (Outcome.Illegal_schedule
                { check = "test.finalize_fault"; detail = "fault during finalize_segments" }))
         else Ok ())
       (fun () ->
         Sched.fission_replay ~promote_locals:true ~plan:three_normal
-          ~schedule:(fun i _ ->
+          ~schedule:(fun i pre ->
+            scheduled_promoted := is_on_device pre mid && is_on_device pre mid2;
             match i with
             | 0 -> Ok (Some (unroll i1))
             | 1 -> Ok (Some (unroll i2))
@@ -244,7 +253,7 @@ let () =
   p "finalize_segments: transform Error restores exact placement table"
     (Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
 
-  (* --- 5. Misfit plan Error after promote_statement_crossing_locals --- *)
+  (* --- 5. Misfit plan Error after the statement-crossing promotions --- *)
   let opt = copy () in
   let before = snapshot opt in
   let err_misfit =
@@ -302,8 +311,8 @@ let () =
   let saw_promoted = ref false and preset_on_seg1 = ref false in
   let plan, schedule =
     Autotune.sketch_replay ~static_indices:[]
-      ~sketch:(fun _p _seg ->
-        saw_promoted := is_on_device opt mid && is_on_device opt mid2;
+      ~sketch:(fun _p seg ->
+        saw_promoted := is_on_device seg mid && is_on_device seg mid2;
         Error
           (Outcome.Illegal_schedule
              { check = "Autotune.sketch"; detail = "injected sketch refusal" }))
@@ -338,9 +347,9 @@ let () =
   let exn_propagated =
     match
       Sched.fission_replay ~promote_locals:true ~plan:three_normal
-        ~schedule:(fun i _ ->
+        ~schedule:(fun i pre ->
           if i = 1 then (
-            saw_promoted := is_on_device opt mid && is_on_device opt mid2;
+            saw_promoted := is_on_device pre mid && is_on_device pre mid2;
             invalid_arg injected)
           else Ok (Some []))
         ~preset:(fun _ -> Ok [])
@@ -402,12 +411,17 @@ let () =
         true
     | _ -> false);
 
-  (* --- 8. Interrupt sweep during Error-path rollback (gh-ocannl-1463 local review P2) --- *)
+  (* --- 8. Interrupt sweep over the promotion steps of an Error path (gh-ocannl-1463) --- *)
   let in_any names frames =
     List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
   in
   let rollback_frames =
-    [ "Ir__Schedule.drain_promotions"; "Ir__Tnode.Placements.unsafe_restore" ]
+    [
+      "Ir__Schedule.promote";
+      "Ir__Schedule.promoted_placements";
+      "Ir__Schedule.fission_state";
+      "Ir__Schedule.promote_and_schedule";
+    ]
   in
   let cur = ref (copy ()) in
   let before_sweep = ref (snapshot !cur) in
@@ -446,6 +460,99 @@ let () =
               { check = "test.cb_interrupt"; detail = "refused before interrupt sweep" })) ->
         true
     | _ -> false);
+
+  (* --- 8b. Only what a surviving boundary needs is promoted (ahrefs/ocannl#1000 Slice 4, Y1b) ---
+
+     Controls: deriving the segments' placements, or the single kernel's, from the state with every
+     tentative promotion instead of from the routine as given fails the first two claims. *)
+  let keeps_local (o : LL.optimized) tn = Ll_test.known_local o tn in
+  let partial_seen = ref false in
+  let partial =
+    Sched.fission_replay ~promote_locals:true
+      ~plan:[ (`Normal, 1); (`Normal, 2) ]
+      ~schedule:(fun _ pre ->
+        partial_seen := is_on_device pre mid && is_on_device pre mid2;
+        Ok (Some []))
+      ~preset:(fun _ -> Ok [])
+      ~zero_sched:(fun _ -> [])
+      ~static_indices:[] (copy ())
+  in
+  p "a local whose accesses one segment holds is scheduled as promoted but stays Local"
+    (!partial_seen && on_device_in_segments partial mid
+    &&
+    match partial with
+    | Ok (_, segments) ->
+        (not (List.is_empty segments))
+        && List.for_all segments ~f:(fun (_, pre, _, post) ->
+            keeps_local pre mid2 && keeps_local post mid2)
+    | Error _ -> false);
+  let coalesced_seen = ref false in
+  let coalesced =
+    Sched.fission_segmented ~promote_locals:true
+      ~preset:(fun pre ->
+        if is_on_device pre mid then coalesced_seen := true;
+        Ok [])
+      ~zero_sched:(fun _ -> [])
+      ~static_indices:[] base_opt
+  in
+  p "segments that merge back to one kernel compile with the placements the routine was given"
+    (!coalesced_seen
+    &&
+    match coalesced with
+    | Ok (_, [ (_, pre, _, post) ]) ->
+        same_placements (snapshot base_opt) pre && same_placements (snapshot base_opt) post
+    | _ -> false);
+
+  (* --- 8c. A Local an earlier routine's link committed cannot be promoted --- *)
+  let linked_ctx, linked_opt =
+    let (ctx, _), linked =
+      Ll_test.link_finalized ~placements:[ mid; mid2 ] ~name:"fission_cb_linked" base_opt
+    in
+    (ctx, linked)
+  in
+  let inheriting =
+    { (copy ()) with LL.optimize_ctx = LL.copy_optimize_ctx linked_opt.LL.optimize_ctx }
+  in
+  p "premise: the producer's link committed both locals"
+    (keeps_local inheriting mid
+    && Result.is_error
+         (Tn.Placements.propose inheriting.LL.optimize_ctx.placements mid On_device
+            (Tn.Site "49:test-setup")));
+  let scheduled = ref false in
+  let refused ~promote_locals =
+    match
+      Sched.fission_replay ~promote_locals ~plan:three_normal
+        ~schedule:(fun _ _ ->
+          scheduled := true;
+          Ok (Some []))
+        ~preset:(fun _ -> Ok [])
+        ~zero_sched:(fun _ -> [])
+        ~static_indices:[] inheriting
+    with
+    | Error (Outcome.Illegal_schedule { check = "Schedule.fission_promotion"; detail }) ->
+        String.is_substring detail ~substring:"fcb_mid"
+        && String.is_substring detail ~substring:"49:test-setup"
+    | Ok _ | Error _ -> false
+  in
+  p_all "a replayed plan splitting an inherited Local is refused, naming the node and who placed it"
+    [ true; false ] ~f:(fun promote_locals -> refused ~promote_locals);
+  p "and no segment is scheduled first" (not !scheduled);
+  p_all "a derived fission keeps an inherited Local's accesses in one kernel" [ mid; mid2 ]
+    ~f:(fun tn ->
+      match
+        Sched.fission_segmented ~promote_locals:true
+          ~preset:(fun o ->
+            match Ll_test.nest_paths o.LL.llc with
+            | (outer :: _) :: _ -> Ok (unroll outer)
+            | _ -> Ok [])
+          ~zero_sched:(fun _ -> [])
+          ~static_indices:[] inheriting
+      with
+      | Ok (_, segments) ->
+          List.count segments ~f:(fun (_, pre, _, _) -> Map.mem pre.LL.traced_store tn) = 1
+          && List.for_all segments ~f:(fun (_, pre, _, _) -> keeps_local pre tn)
+      | Error _ -> false);
+  Context.release linked_ctx;
 
   (* --- 9. Zero-fold symbol minting order (gh-ocannl-1463 review checkpoint #1) --- *)
   (* Two independently foldable zero+reduction pairs separated by a cross-workgroup dependency

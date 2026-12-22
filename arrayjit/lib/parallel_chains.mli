@@ -17,7 +17,7 @@ type access
 (** A read or write of a tensor node's cells, as {!scan_accesses} collects it. *)
 
 val scan_accesses :
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   local_syms:(int, Indexing.symbol list) Hashtbl.t ->
   Low_level.t ->
   access list
@@ -32,7 +32,7 @@ type nest_info = {
 val is_nest : Low_level.t -> bool
 (** A [For_loop], possibly under [If]s. *)
 
-val split_nests : Tnode.Placements.t -> Low_level.t -> nest_info list * access list
+val split_nests : Tnode.Placements.open_ -> Low_level.t -> nest_info list * access list
 (** The kernel's top-level loop nests, and the accesses of its other top-level statements. Raises
     {!Bail} as {!scan_accesses} does. *)
 
@@ -53,7 +53,7 @@ type chain_loop = { cl_index : Indexing.symbol; cl_extent : int; cl_stmt : Low_l
 val chain_loops : chain_loop list -> (Indexing.symbol * int) list
 
 val nest_chain :
-  plc:Tnode.Placements.t ->
+  plc:Tnode.Placements.open_ ->
   lanes:bool ->
   preamble_reductions:bool ->
   shared_locals:bool ->
@@ -65,7 +65,7 @@ val nest_chain :
     nest writes a materialized node. [shared_locals] also lets a nest writing only scratch have a
     chain (the CPU reading, gh-ocannl-1343). *)
 
-val nest_hazards : plc:Tnode.Placements.t -> nest_info -> Indexing.symbol list -> unit
+val nest_hazards : plc:Tnode.Placements.open_ -> nest_info -> Indexing.symbol list -> unit
 (** Raises {!Bail} unless the nest's concurrent iterations over the symbols are provably free of
     conflicts on every written node. *)
 

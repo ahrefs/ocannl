@@ -324,7 +324,7 @@ let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.opti
   let node_tag tn = if with_placements then placement_class plc tn else "" in
   canonical_of ~static_indices ~node_tag ~companions:(companions opt) opt.LL.llc
 
-let lineage_tag (plc : Tn.Placements.t) (octx : LL.optimize_ctx) tn =
+let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
   (match Tn.Placements.get plc tn with
     | None -> ";u"
     | Some (m, p) ->
@@ -338,7 +338,7 @@ let lineage_tag (plc : Tn.Placements.t) (octx : LL.optimize_ctx) tn =
    [lineage] is the CONTEXT's placements table, not [opt]'s post-decision one, and the inline /
    footprint preferences are inputs the optimizer reads and never writes. *)
 let canonicalize_source ?(static_indices = []) ?(node_tag = fun _ -> "")
-    ~(lineage : Tn.Placements.t) (opt : LL.optimized) : canonical =
+    ~(lineage : Tn.Placements.open_) (opt : LL.optimized) : canonical =
   let node_tag tn = lineage_tag lineage opt.LL.optimize_ctx tn ^ node_tag tn in
   canonical_of ~static_indices ~node_tag
     ~companions:(fun ~add:_ ~emit_tn:_ ~rank:_ -> ())

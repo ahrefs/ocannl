@@ -785,7 +785,7 @@ val hoistable_constant : Tnode.t -> bool
     by the autotune sketch and by [Schedule_cache.canonicalize], which renders it per tensor node so
     that same-shape programs differing in hoisting eligibility do not share cached schedules. *)
 
-val may_replace_by_packed_tile : Tnode.Placements.t -> Tnode.t -> bool
+val may_replace_by_packed_tile : Tnode.Placements.open_ -> Tnode.t -> bool
 (** gh-ocannl-1554: whether some schedule can take every read of the node off it — a [hoisted]
     {!constructor-Stage} reads a host-packed tile instead and emits no load nest, so a candidate
     whose store is filtered to its code footprint holds the tile, sized by the staged accesses, and
@@ -793,7 +793,7 @@ val may_replace_by_packed_tile : Tnode.Placements.t -> Tnode.t -> bool
     (unpadded, registered host-init data, and a known constant: [Tnode.known_host_constant], or a
     [known_constant] placement in the lineage). *)
 
-val settled_on_device : Tnode.Placements.t -> Tnode.t -> bool
+val settled_on_device : Tnode.Placements.open_ -> Tnode.t -> bool
 (** Whether the node's placement is settled [On_device] in this lineage: the one placement the
     shared epilogue placement of {!constructor-Fuse_epilogue} leaves alone. *)
 
@@ -973,7 +973,7 @@ val written_nodes : Low_level.t -> Set.M(Tnode).t
 (** The nodes the code writes: [Set]-family and [Zero_out] statements, [Tile_mma] accumulators, and
     the statements inside [Local_scope] bodies and scan-loop inits. *)
 
-val loop_iterations_independent : plc:Tnode.Placements.t -> Low_level.t -> op_verdict
+val loop_iterations_independent : plc:Tnode.Placements.open_ -> Low_level.t -> op_verdict
 (** Whether the iterations of one [For_loop] may run as concurrent SIMD lanes: {!op_legality}'s
     [Vectorized]-retype query over that loop alone, without the reduction-reassociation license, so
     every write-involving access pair of every node the loop writes must be [Disjoint] or
@@ -1266,7 +1266,7 @@ val may_keep_off_device :
   ?shared_target:(Tnode.t -> bool) ->
   facts:Backend_intf.backend_facts ->
   limits:Backend_intf.hardware_limits ->
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   Tnode.t ->
   Low_level.traced_array ->
   bool
@@ -1695,9 +1695,10 @@ val check_resolved :
     are selected during rendering by [C_syntax.collect_parallel_grid] and passed to
     {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
     pool-dispatch races. Because [Low_level.optimized] still carries shared mutable handles
-    ([Tn.Placements.t], [Tn.dims]), a caller mutating those handles after calling {!Validated.check}
-    invalidates the attestation; [Low_level.t] index vectors ({!Indexing.Index_vec.t}) and store
-    [debug] fields are immutable by type (ahrefs/ocannl#2923). *)
+    ([Tn.Placements.open_], [Tn.dims]), a caller mutating those handles after calling
+    {!Validated.check} invalidates the attestation; [Low_level.t] index vectors
+    ({!Indexing.Index_vec.t}) and store [debug] fields are immutable by type (ahrefs/ocannl#2923).
+*)
 module Validated : sig
   type t
 

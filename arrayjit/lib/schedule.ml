@@ -1593,12 +1593,18 @@ let new_tile prec ~label ~owner dims =
     ~padding:(lazy None)
     ()
 
-(* Place a minted [tile] [Local] in [opt]'s placement table at [site], and return the updated traced
-   store with its fresh entry (enforcing the add-only invariant via [Map.add_exn]). The caller
-   spells [site]: a provenance tag's minter is the binding the tag is written in. *)
-let place_local_tile (opt : Low_level.optimized) traced_store tile site =
-  Tn.Placements.update opt.optimize_ctx.placements tile Tn.Local site;
-  Map.add_exn traced_store ~key:tile ~data:(Low_level.default_traced_array tile)
+(* The routine with a minted [tile] placed at [site] and registered in the traced store ([data],
+   enforcing the add-only invariant via [Map.add_exn]). The caller spells [site]: a provenance tag's
+   minter is the binding the tag is written in. *)
+let place_tile ?data (opt : Low_level.optimized) tile mode site : Low_level.optimized =
+  let data = Option.value_or_thunk data ~default:(fun () -> Low_level.default_traced_array tile) in
+  {
+    opt with
+    optimize_ctx = Low_level.place opt.optimize_ctx tile mode site;
+    traced_store = Map.add_exn opt.traced_store ~key:tile ~data;
+  }
+
+let place_local_tile opt tile site = place_tile opt tile Tn.Local site
 
 (* The factor a [Stage] tile axis is compacted by (gh-ocannl-502, generalized by gh-ocannl-1148):
    the gcd of its tile part's coefficients, so [1] when the part is empty or any term is
@@ -2672,10 +2678,10 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
      [allocate_delta] routes it (read-only, host-init-backed) into the per-device constant pool, and
      [Host_inits.mem] keeps it out of the routine's required inputs. *)
   Tn.update_memory_mode tile Effectively_constant site;
-  Tn.Placements.update opt.Low_level.optimize_ctx.placements tile Tn.On_device site;
-  let traced_store =
-    Map.add_exn opt.traced_store ~key:tile
+  let opt =
+    place_tile
       ~data:{ (default_traced_array tile) with read_only = true }
+      opt tile Tn.On_device site
   in
   (* The packing program: odometer enumeration of every tile and outer symbol, evaluated through
      positional [(coefficient, symbol slot)] compiles of the affine maps. Captured eagerly — the
@@ -2732,7 +2738,7 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
   in
   (* [pack_constant_tile] zero-fills pad slots of edge tiles, so the packed buffer satisfies the
      [zero_fringe] contract over its whole index space. *)
-  { opt with llc; traced_store; zero_fringe = Set.add opt.zero_fringe tile }
+  { opt with llc; zero_fringe = Set.add opt.zero_fringe tile }
 
 (* In-kernel [Stage]'s rewrite: mint the tile, build its load nest and splice it where {!stage_plan}
    chose. Refuses nothing: the plan judged the op. *)
@@ -2768,7 +2774,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   in
   let extent = stage_extent access and tile_terms = stage_tile_terms decomp in
   let tile = new_tile (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims in
-  let traced_store = place_local_tile opt opt.traced_store tile site in
+  let opt = place_local_tile opt tile site in
   let copy_loops, load_src_idcs, tile_store_idcs, copy_reused =
     if dense_copy then (
       let axes = Array.map tile_axes ~f:(fun (a, e) -> (a, Indexing.get_symbol (), e)) in
@@ -3112,7 +3118,6 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   {
     opt with
     llc;
-    traced_store;
     workgroup_shared = (if shared then Set.add opt.workgroup_shared tile else opt.workgroup_shared);
     swizzled =
       (match swizzle with
@@ -3917,7 +3922,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
   let iprec = Ops.index_prec () in
   let pending = ref plan.pp_copies in
   let privatized_tiles = ref opt.Low_level.privatized_tiles in
-  let traced_store = ref opt.Low_level.traced_store in
+  let placed = ref opt in
   let+ llc =
     rewrite_loop ~what:"Schedule.Privatize" ~sym:over plan.pp_program ~f:(fun fc ->
         let pc =
@@ -3954,7 +3959,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
             (if wide then Tn.Default tile_prec else Tn.Specified tile_prec)
             ~label:"acc" ~owner:target tile_dims
         in
-        traced_store := place_local_tile opt !traced_store tile acc_site;
+        placed := place_local_tile !placed tile acc_site;
         if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
         privatized_tiles := (target, tile) :: !privatized_tiles;
         let touched =
@@ -3963,7 +3968,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
             let flag =
               new_tile (Tn.Specified Ops.byte) ~label:"acc_touched" ~owner:target tile_dims
             in
-            traced_store := place_local_tile opt !traced_store flag touched_site;
+            placed := place_local_tile !placed flag touched_site;
             Some flag
         in
         let tile_read_idcs =
@@ -4084,7 +4089,7 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
                transfer ~into_tile:false;
              ]))
   in
-  { opt with llc; traced_store = !traced_store; privatized_tiles = !privatized_tiles }
+  { !placed with llc; privatized_tiles = !privatized_tiles }
 
 let apply_privatize ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
     (Low_level.optimized, refusal) Result.t =
@@ -4527,7 +4532,7 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
     new_tile (Tn.Specified prec) ~label:"partials" ~owner:target
       (Array.append [| num_blocks |] plan.srp_tgt_dims)
   in
-  Tn.Placements.update opt.Low_level.optimize_ctx.placements partials Tn.On_device partials_site;
+  let placed ~data = place_tile ~data opt partials Tn.On_device partials_site in
   let block_it = Indexing.Iterator block_index in
   let n = plan.srp_n in
   let chunk = (n + num_blocks - 1) / num_blocks in
@@ -4585,12 +4590,10 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
     List.fold_right loops ~init:set ~f:(fun (s, lo, hi) body ->
         For_loop { index = s; from_ = lo; to_ = hi; body; axis = Serial })
   in
-  let sr_init, sr_body, sr_combine, sr_zero, traced_store =
+  let sr_init, sr_body, sr_combine, sr_zero, opt =
     match plan.srp_kind with
     | Split_reduce_static { sr_op; sr_identity; sr_idcs; sr_combine_loops; sr_combine_idcs } ->
-        let traced_store =
-          Map.add_exn opt.traced_store ~key:partials ~data:(default_traced_array partials)
-        in
+        let opt = placed ~data:(default_traced_array partials) in
         let p_idcs = Indexing.Index_vec.append (Indexing.Index_vec.singleton block_it) sr_idcs in
         let body =
           remap_reads ~writes:true ~source:target ~from_idcs:sr_idcs ~tile:partials
@@ -4601,12 +4604,9 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
           body,
           build_combine ~op:sr_op ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
           None,
-          traced_store )
+          opt )
     | Split_reduce_scatter { sr_combine_loops; sr_combine_idcs } ->
-        let traced_store =
-          Map.add_exn opt.traced_store ~key:partials
-            ~data:{ (default_traced_array partials) with zeroed_out = true }
-        in
+        let opt = placed ~data:{ (default_traced_array partials) with zeroed_out = true } in
         (* A dynamic access of [target] moves to its block's row of [partials]. *)
         let to_partials idcs dyn_axis =
           ( partials,
@@ -4641,7 +4641,7 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
           body,
           build_combine ~op:Ops.Add ~c_idcs:sr_combine_idcs ~loops:sr_combine_loops,
           Some (Zero_out partials),
-          traced_store )
+          opt )
   in
   let open Result_syntax in
   let replacement = pass1 ~init:sr_init (guard sr_body) in
@@ -4653,7 +4653,7 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
         if idx = plan.srp_stmt_idx then Option.to_list sr_zero @ [ rewritten; sr_combine ]
         else [ s ])
   in
-  { opt with llc = unflat_lines new_stmts; traced_store }
+  { opt with llc = unflat_lines new_stmts }
 
 let apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
     (opt : Low_level.optimized) : (Low_level.optimized, split_reduce_error) Result.t =
@@ -4680,7 +4680,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
      single-shot to avoid conflating independent accumulator lifetimes if multi-site tensorization
      is introduced; that extension should promote and mark each site explicitly. *)
   let promoted = ref None in
-  let traced_store = ref opt.traced_store in
+  let placed = ref opt in
   (* Pad masks (gh-ocannl-485) force the contraction: with the accumulator retargeted to a padded
      tile, only the valid region round-trips through the target — the transfers below carry the
      masks. The guarded transfers are not a fragment's plain copies ([Low_level.fragment_transfer]),
@@ -4816,7 +4816,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         let prec = Lazy.force target.Tn.storage_prec in
         let mint ~label ~site =
           let tn = new_tile (Tn.Specified prec) ~label ~owner:target [| m; n |] in
-          traced_store := place_local_tile opt !traced_store tn site;
+          placed := place_local_tile !placed tn site;
           tn
         in
         let fragment = mint ~label:"fragment" ~site:(Site "178:mma-fragment") in
@@ -5148,8 +5148,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
          site qualified (an outer term of a pad guard may be bound inside the reduction loop)"
     else Ok ()
   in
+  let opt = !placed in
   match !promoted with
-  | None -> { opt with llc; traced_store = !traced_store }
+  | None -> { opt with llc }
   | Some (fragment, Some scratch) ->
       (* gh-ocannl-1736: the staged masked form. The scratch tile is the pad-masked accumulator tile
          (workgroup-shared, the store-back [Fuse_epilogue] fuses at), the fragment an ordinary
@@ -5157,7 +5158,6 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
       {
         opt with
         llc;
-        traced_store = !traced_store;
         workgroup_shared = Set.add opt.workgroup_shared scratch;
         masked_fragments = Set.add opt.masked_fragments scratch;
         simdgroup_fragments = Set.add opt.simdgroup_fragments fragment;
@@ -5167,18 +5167,11 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         {
           opt with
           llc;
-          traced_store = !traced_store;
           workgroup_shared =
             (if shared_frag then Set.add opt.workgroup_shared fragment else opt.workgroup_shared);
           masked_fragments = Set.add opt.masked_fragments fragment;
         }
-      else
-        {
-          opt with
-          llc;
-          traced_store = !traced_store;
-          simdgroup_fragments = Set.add opt.simdgroup_fragments fragment;
-        }
+      else { opt with llc; simdgroup_fragments = Set.add opt.simdgroup_fragments fragment }
 
 let apply_tensorize ~i ~j ~k ~lane ~simd_width ~tile (opt : Low_level.optimized) :
     (Low_level.optimized, refusal) Result.t =
@@ -6124,10 +6117,11 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) :
        schedules must not set [shared]. *)
     settled_on_device opt.optimize_ctx.placements target
   then Ok opt
-  else (
-    Tn.Placements.update opt.optimize_ctx.placements target Tn.Local
-      (Site "486:epilogue-workgroup-shared");
-    Ok { opt with workgroup_shared = Set.add opt.workgroup_shared target })
+  else
+    let optimize_ctx =
+      Low_level.place opt.optimize_ctx target Tn.Local (Site "486:epilogue-workgroup-shared")
+    in
+    Ok { opt with optimize_ctx; workgroup_shared = Set.add opt.workgroup_shared target }
 
 let fuse_epilogue_result ~target opt =
   Result.map_error
@@ -6594,10 +6588,10 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
   let open Low_level in
   let open Result_syntax in
   let site = plan.fmp_site in
-  let traced_store = ref opt.traced_store in
+  let placed = ref opt in
   let mint ~label ~like d =
     let tile = new_tile (Tn.Specified (Lazy.force like.Tn.storage_prec)) ~label ~owner:like d in
-    traced_store := place_local_tile opt !traced_store tile tile_site;
+    placed := place_local_tile !placed tile tile_site;
     tile
   in
   let s2 = mint ~label:"shared" ~like:site.fs_s [| width; plan.fmp_bk |] in
@@ -6750,13 +6744,7 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
   in
   let outer = (List.hd_exn site.fs_rows).index in
   let* llc = rewrite_loop ~what:"Schedule.Fold_mma" ~sym:outer opt.llc ~f:(fun _ -> Ok nest) in
-  Ok
-    {
-      opt with
-      llc;
-      traced_store = !traced_store;
-      workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2;
-    }
+  Ok { !placed with llc; workgroup_shared = Set.add (Set.add opt.workgroup_shared s2) u2 }
 
 let apply_fold_mma ~query ~lane ~block ~width (opt : Low_level.optimized) :
     (Low_level.optimized, refusal) Result.t =
@@ -8061,7 +8049,7 @@ let facts_bind_axis (facts : Backend_intf.legality_facts) = function
   | Low_level.Workgroup | Low_level.Workgroup_reduce -> facts.binds_workgroup
   | Low_level.Serial | Low_level.Vectorized | Low_level.Unrolled -> false
 
-let thread_storage_peek ~(workgroup_shared : Set.M(Tn).t) (plc : Tn.Placements.t) (tn : Tn.t) :
+let thread_storage_peek ~(workgroup_shared : Set.M(Tn).t) (plc : Tn.Placements.open_) (tn : Tn.t) :
     Low_level.thread_storage =
   if Set.mem workgroup_shared tn then `Shared
   else if Tn.Placements.is_materialized_peek plc tn then `Device
@@ -9225,9 +9213,11 @@ let cpu_preset ?min_work (opt : Low_level.optimized) : schedule =
       replica then computes the same value); otherwise the offending segments are merged back and
       run serially.
     - [Local]-placed scratch tensor nodes whose accesses end up split across segments are promoted
-      to [On_device] ({!Tnode.Placements.promote_local_to_device}): [Local] is always a compiler
+      to [On_device] (a revised proposal, {!Tnode.Placements.propose}): [Local] is always a compiler
       decision premised on single-kernel lifetime, and fission runs before any consumer of the
-      decision (codegen parameter lists, context allocation) has read it.
+      decision (codegen parameter lists, context allocation) has read it. A [Local] the lineage
+      already committed is not revisable: derived fission keeps such a node's accesses in one
+      segment, a replayed plan that splits them is refused.
 
     A whole-node [Zero_out] of scratch (a non-materialized node) conflicts with nothing, so the
     grouping would take it into whatever segment precedes it; it joins that segment only when the
@@ -10072,30 +10062,65 @@ let crosses_segments segs_with_replicas tn =
   List.count (seg_footprints segs_with_replicas) ~f:(fun (r, w) -> Set.mem r tn || Set.mem w tn)
   >= 2
 
-(* Record [tn]'s prior placement entry BEFORE mutating [plc] so an asynchronous raise (e.g.
-   [Sys.Break] at any allocation in the promotion loop) still restores [tn] in
-   {!with_fission_state}'s handler. *)
-let record_and_promote ~promoted plc tn provenance =
-  let prior = Tn.Placements.raw_entry plc tn in
-  promoted := (tn, prior) :: !promoted;
-  Tn.Placements.promote_local_to_device plc tn provenance
+(* A placement a launch boundary needs: [pr_node] outlives the kernel that writes it. Fission
+   carries its promotions as a list and applies them to the placement it was given, so a promotion
+   no surviving boundary needs is left out rather than undone, and a refused or failing fission has
+   nothing to restore. *)
+type promotion = { pr_node : Tn.t; pr_by : Tn.provenance }
 
-(* Settle written nodes whose accesses (including replicas') span segments: kernel-local arrays do
-   not survive a launch boundary. A [Never_virtual] node can look materialized to the size heuristic
-   while remaining eligible for [Fuse_epilogue]'s shared placement (gh-ocannl-2347). Resolve the
-   crossing before per-segment schedules are computed so geometry and fusion both see the persistent
-   allocation. Records every prior entry in [promoted] before mutating [plc] so coalescing or any
-   raise restores unneeded or failed promotions. *)
-let promote_crossing ~promoted plc (segs_with_replicas : (('u, 's) segment * 'u funit list) list) :
-    unit =
+let promoted_placements plc { pr_node; pr_by } =
+  match Tn.Placements.get plc pr_node with
+  | Some (Tn.On_device, _) -> Ok plc
+  | None | Some ((Local | Never_virtual), _) -> Tn.Placements.propose plc pr_node On_device pr_by
+  | Some ((Virtual | Effectively_constant), _) ->
+      invalid_arg
+        (Stdlib.Format.asprintf
+           "Schedule.fission: %a is virtual or constant, not routine-scoped scratch"
+           Tn.Debug_name.pp (Tn.debug_name pr_node))
+
+(* Whether [pr] is refused: the lineage committed the node as routine-scoped scratch. *)
+let is_pinned plc pr = Result.is_error (promoted_placements plc pr)
+
+let promote (opt : Low_level.optimized) promotions : (Low_level.optimized, refusal) Result.t =
+  Result_syntax.(
+    let+ placements =
+      List.fold_result promotions ~init:opt.optimize_ctx.placements ~f:(fun plc pr ->
+          Result.map_error (promoted_placements plc pr) ~f:(fun refused ->
+              let why =
+                match refused with
+                | Tn.Placements.Already_sealed { inherited_by; _ } ->
+                    "the lineage already placed it Local ("
+                    ^ Tn.provenance_to_string inherited_by
+                    ^ ")"
+                | refused -> Sexp.to_string_hum (Tn.Placements.sexp_of_refusal refused)
+              in
+              Schedule_outcome.Illegal_schedule
+                {
+                  check = "Schedule.fission_promotion";
+                  detail =
+                    Stdlib.Format.asprintf
+                      "%a crosses a kernel boundary but cannot be promoted to On_device: %s"
+                      Tn.Debug_name.pp (Tn.debug_name pr.pr_node) why;
+                }))
+    in
+    { opt with optimize_ctx = { opt.optimize_ctx with placements } })
+
+(* The written nodes whose accesses (including replicas') span segments: kernel-local arrays do not
+   survive a launch boundary. A [Never_virtual] node can look materialized to the size heuristic
+   while remaining eligible for [Fuse_epilogue]'s shared placement (gh-ocannl-2347). They are
+   promoted before per-segment schedules are computed so geometry and fusion both see the persistent
+   allocation. *)
+let crossing_promotions plc (segs_with_replicas : (('u, 's) segment * 'u funit list) list) :
+    promotion list =
   let footprints = seg_footprints segs_with_replicas in
   let written =
     List.fold footprints ~init:(Set.empty (module Tn)) ~f:(fun acc (_, w) -> Set.union acc w)
   in
   let touched = List.map footprints ~f:(fun (r, w) -> Set.union r w) in
-  Set.iter written ~f:(fun tn ->
-      if (not (settled_on_device plc tn)) && List.count touched ~f:(fun t -> Set.mem t tn) >= 2 then
-        record_and_promote ~promoted plc tn (Site "177:fission-multi-segment"))
+  Set.to_list written
+  |> List.filter ~f:(fun tn ->
+      (not (settled_on_device plc tn)) && List.count touched ~f:(fun t -> Set.mem t tn) >= 2)
+  |> List.map ~f:(fun tn -> { pr_node = tn; pr_by = Site "177:fission-multi-segment" })
 
 (* Expand-and-annotate schedule for a segment of materialized whole-node [Zero_out]s (GPU): the
    expanded nests get the same geometry policy as {!default_gpu}'s chains. Below [min_parallel]
@@ -10156,26 +10181,28 @@ let seg_llc replicas seg =
    threshold [Local]. Promoting the statement-crossing ones to [On_device] up front lets the
    ordinary materialized machinery apply — chains qualify, [mat_conflict] cuts, aligned merges keep
    single kernels — with the fission boundary supplying the synchronization. Within-statement
-   scratch is untouched. Records every prior entry in [promoted] before mutating [plc]; the caller
-   restores promotions that fission did not end up needing or on any raise (see the undo filter and
-   the fallback paths — restoring is sound because schedules computed under the stricter
-   materialized view remain valid for a [Local] node, cf. {!Tn.Placements.raw_entry}). *)
-let promote_statement_crossing_locals ~promoted plc (stmts : Low_level.t list) : unit =
+   scratch is untouched, and so is a [Local] the lineage committed. The segments are placed with the
+   promotions a boundary turned out to need ({!finalize_segments}) — leaving the others out is sound
+   because schedules computed under the stricter materialized view remain valid for a [Local]
+   node. *)
+let statement_crossing_promotions plc (stmts : Low_level.t list) : promotion list =
   let summaries = List.map stmts ~f:(summarize_stmt plc) in
   let footprints = List.map stmts ~f:(fun s -> fst (code_footprint s)) in
   let crossing tn i = List.existsi footprints ~f:(fun j fp -> j <> i && Set.mem fp tn) in
-  List.iteri summaries ~f:(fun i -> function
-    | None -> ()
+  List.concat_mapi summaries ~f:(fun i -> function
+    | None -> []
     | Some s ->
-        Set.iter s.s_writes ~f:(fun tn ->
+        Set.to_list s.s_writes
+        |> List.filter_map ~f:(fun tn ->
+            let pr = { pr_node = tn; pr_by = Site "178:fission-live-range-crossing" } in
             let eligible =
               match Tn.Placements.get plc tn with
               | Some ((Virtual | Effectively_constant | On_device), _) -> false
               | Some ((Local | Never_virtual), _) | None ->
                   not (Tn.Placements.is_materialized_peek plc tn)
             in
-            if eligible && crossing tn i then
-              record_and_promote ~promoted plc tn (Site "178:fission-live-range-crossing")))
+            Option.some_if (eligible && crossing tn i && not (is_pinned plc pr)) pr))
+  |> List.dedup_and_sort ~compare:(fun a b -> Tn.compare a.pr_node b.pr_node)
 
 (* Where lanes are only [Lanes_admitted] (gh-ocannl-1167), a merge between nests the lanes can reach
    is judged on the plain plans: a merge that costs a nest nothing but its lanes is taken, and the
@@ -10578,46 +10605,27 @@ let packetize_scatter (opt : Low_level.optimized) : Low_level.optimized =
   if matched then { opt with llc = Low_level.unflat_lines (List.rev lines_rev); traced_store }
   else opt
 
-let undo_promotions plc which =
-  List.iter which ~f:(fun (tn, prior) -> Tn.Placements.unsafe_restore plc tn prior)
+(* What fission starts from. [fs_base] is the routine as given, after the optional scatter
+   packetization: the single-kernel outcome compiles it, and the segments' placements are derived
+   from it. [fs_opt] additionally has every statement-crossing local promoted ([fs_promoted]): the
+   segmentation is decided on that view. *)
+type fission_state = {
+  fs_base : Low_level.optimized;
+  fs_promoted : promotion list;
+  fs_opt : Low_level.optimized;
+  fs_stmts : Low_level.t list;
+}
 
-(* Preallocated, idempotent rollback helper for {!with_fission_state}: removes each restored entry
-   only after [unsafe_restore] returns so an asynchronous interrupt mid-restore re-runs safely
-   through {!Utils.finish_cleanup} without allocating a closure. *)
-let rec drain_promotions plc promoted =
-  match !promoted with
-  | [] -> ()
-  | (tn, prior) :: rest ->
-      Tn.Placements.unsafe_restore plc tn prior;
-      promoted := rest;
-      drain_promotions plc promoted
-
-(* Shared fission setup and failure cleanup: optional scatter packetization, statement-crossing
-   local promotion inside the protected region, and restoration of every promotion registered so far
-   on any [Error] refusal or raise (including asynchronous interrupts). *)
-let with_fission_state ~scatter_packets ~promote_locals (opt : Low_level.optimized) f =
-  let opt = if scatter_packets then packetize_scatter opt else opt in
-  let plc = opt.Low_level.optimize_ctx.placements in
-  let stmts = Low_level.flat_lines [ opt.Low_level.llc ] in
-  (* Every promotion is registered before mutation inside the protected region so a refused
-     segmentation, a failing schedule, an [Error] callback/transform refusal, or an async interrupt
-     restores the caller's placements. [rollback] is preallocated and idempotent and runs through
-     {!Utils.finish_cleanup} without allocating before the first restore so a [Sys.Break] during
-     cleanup cannot leave partial promotions behind. *)
-  let promoted = ref [] in
-  let rollback () = drain_promotions plc promoted in
-  match
-    if promote_locals then promote_statement_crossing_locals ~promoted plc stmts;
-    f ~opt ~plc ~stmts ~promoted
-  with
-  | Ok _ as ok -> ok
-  | Error _ as err ->
-      Utils.finish_cleanup rollback;
-      err
-  | exception exn ->
-      Utils.finish_cleanup rollback;
-      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-      Stdlib.Printexc.raise_with_backtrace exn backtrace
+let fission_state ~scatter_packets ~promote_locals (opt : Low_level.optimized) =
+  let open Result_syntax in
+  let fs_base = if scatter_packets then packetize_scatter opt else opt in
+  let fs_stmts = Low_level.flat_lines [ fs_base.llc ] in
+  let fs_promoted =
+    if promote_locals then statement_crossing_promotions fs_base.optimize_ctx.placements fs_stmts
+    else []
+  in
+  let+ fs_opt = promote fs_base fs_promoted in
+  { fs_base; fs_promoted; fs_opt; fs_stmts }
 
 let schedule_by_kind ~preset ~zero_sched (seg : ('u, 's) segment option) pre =
   match seg with
@@ -10632,10 +10640,8 @@ let schedule_by_kind ~preset ~zero_sched (seg : ('u, 's) segment option) pre =
    changes must not leak out of an unfissioned routine. [seg_units] are the single segment's units:
    a zero the fold put at its head (a lone projection folding into one kernel) stays expanded,
    exactly as {!segments_of_plan} rebuilds a replayed [`Normal] segment's head. *)
-let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr
-    (opt : Low_level.optimized) seg_units =
+let fallback_single ~schedule_of ~static_indices ~units ~units_arr { fs_base = opt; _ } seg_units =
   let open Result_syntax in
-  drain_promotions plc promoted;
   let opt =
     if List.for_all seg_units ~f:(fun u -> phys_equal u units_arr.(u.f_index)) then opt
     else
@@ -10657,12 +10663,18 @@ let fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_ar
   let+ post = apply_classified ~static_indices sched opt in
   ([ (kind, List.length units) ], [ (`Normal, opt, sched, post) ])
 
-let promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas =
-  promote_crossing ~promoted plc segs_with_replicas;
-  result_list_mapi segs_with_replicas ~f:(fun i (seg, replicas) ->
-      Result.map
-        (schedule_of i (Some seg) (segment_optimized opt (seg_llc replicas seg)))
-        ~f:(fun sched -> (seg, replicas, sched)))
+(* The segments' schedules, computed with every crossing promoted, and all the promotions. *)
+let promote_and_schedule ~schedule_of { fs_opt; fs_promoted; _ } segs_with_replicas =
+  let open Result_syntax in
+  let crossing = crossing_promotions fs_opt.Low_level.optimize_ctx.placements segs_with_replicas in
+  let* opt = promote fs_opt crossing in
+  let+ scheduled =
+    result_list_mapi segs_with_replicas ~f:(fun i (seg, replicas) ->
+        Result.map
+          (schedule_of i (Some seg) (segment_optimized opt (seg_llc replicas seg)))
+          ~f:(fun sched -> (seg, replicas, sched)))
+  in
+  (fs_promoted @ crossing, scheduled)
 
 (* Coalesce adjacent unannotated segments: consecutive serial kernels gain nothing from a launch
    boundary. Merged segments are rebuilt from original units and their replicas recomputed for the
@@ -10684,17 +10696,16 @@ let coalesce_unscheduled units_arr scheduled =
       | _ -> (seg, replicas, sched) :: acc)
   |> List.rev
 
-let finalize_segments ~plc ~promoted ~static_indices opt scheduled =
-  (* Restore promotions without a surviving crossing (pre-promoted locals staying inside one
-     segment, or crossings absorbed by coalescing). Sound in this direction — the segments'
-     schedules were computed under the stricter materialized view (see [promote_crossing]). *)
+let finalize_segments ~static_indices { fs_base; _ } promotions scheduled =
+  (* Only the promotions a surviving boundary needs: not a pre-promoted local that stayed inside one
+     segment, nor a crossing absorbed by coalescing. Sound in this direction — the segments'
+     schedules were computed under the stricter materialized view (see [crossing_promotions]). *)
   let final_swr = List.map scheduled ~f:(fun (seg, replicas, _) -> (seg, replicas)) in
-  let surviving, unneeded =
-    List.partition_tf !promoted ~f:(fun (tn, _) -> crosses_segments final_swr tn)
-  in
-  undo_promotions plc unneeded;
-  promoted := surviving;
   let open Result_syntax in
+  let* opt =
+    promote fs_base
+      (List.filter promotions ~f:(fun { pr_node; _ } -> crosses_segments final_swr pr_node))
+  in
   let+ tuples =
     result_list_map scheduled ~f:(fun (seg, replicas, sched) ->
         let pre = segment_optimized opt (seg_llc replicas seg) in
@@ -10709,6 +10720,25 @@ type ('u, 's) resolved_segments =
   | Single_segment of 'u funit list
   | Multi_segment of (('u, 's) segment * 'u funit list) list
 
+(* {!resolve_scope_crossings}, and one segment around all the accesses of each node a boundary would
+   have to promote but the lineage committed as scratch ({!is_pinned}). Restarts after each merge
+   like the former: a merge can make another scope or node cross. *)
+let rec resolve_crossings plc units_arr segs =
+  let segs, replicas = resolve_scope_crossings units_arr segs in
+  let segs_with_replicas = List.zip_exn segs replicas in
+  match List.find (crossing_promotions plc segs_with_replicas) ~f:(is_pinned plc) with
+  | None -> segs_with_replicas
+  | Some { pr_node; _ } ->
+      let touching =
+        List.filter_mapi (seg_footprints segs_with_replicas) ~f:(fun i (r, w) ->
+            Option.some_if (Set.mem r pr_node || Set.mem w pr_node) i)
+      in
+      let first = List.hd_exn touching and last = List.last_exn touching in
+      let before, rest = List.split_n segs first in
+      let range, after = List.split_n rest (last - first + 1) in
+      resolve_crossings plc units_arr
+        (before @ (List.reduce_exn range ~f:(merge_segs ~kind:`Solo) :: after))
+
 let resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~zero_sched opt units
     units_arr =
   let open Result_syntax in
@@ -10719,10 +10749,10 @@ let resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~z
   let single segs = Ok (Single_segment (List.concat_map segs ~f:(fun g -> g.g_units))) in
   if List.length segs <= 1 then single segs
   else
-    match resolve_scope_crossings units_arr segs with
+    match resolve_crossings opt.Low_level.optimize_ctx.placements units_arr segs with
     | exception Unfissionable -> single segs
-    | segs', _ when List.length segs' <= 1 -> single segs'
-    | segs', replicas -> Ok (Multi_segment (List.zip_exn segs' replicas))
+    | ([] | [ _ ]) as segs' -> single (List.map segs' ~f:fst)
+    | segs' -> Ok (Multi_segment segs')
 
 let resolve_replayed_segments units units_arr plan =
   let open Result_syntax in
@@ -10767,76 +10797,72 @@ let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(ari
     ~(preset : Low_level.optimized -> (schedule, refusal) Result.t)
     ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
     (segmentation * fission_segment list, refusal) Result.t =
-  with_fission_state ~scatter_packets ~promote_locals opt (fun ~opt ~plc ~stmts ~promoted ->
-      let open Result_syntax in
-      (* The [arity_cuts] mode analyzes chains uncapped: the no-loss guard (and the uniform-shape
-         rule) must see each nest's full arity, not the default presets' Grid+Workgroup prefix —
-         under the cap, a merge that trims a rank-3 site's minor axis reads as lossless
-         (gh-ocannl-574). *)
-      let max_chain = if arity_cuts then Some Int.max_value else None in
-      let units =
-        collect_units
-          ~analyze:(analyze_derived_unit ?max_chain opt)
-          ~fold:(reduction_zero_fold ~zero_sched opt)
-          plc stmts
-      in
-      let units_arr = Array.of_list units in
-      let schedule_of _ seg pre = schedule_by_kind ~preset ~zero_sched seg pre in
-      let* resolved =
-        resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~zero_sched opt
-          units units_arr
-      in
-      match resolved with
-      | Single_segment seg_units ->
-          fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr opt
-            seg_units
-      | Multi_segment segs_with_replicas ->
-          let* scheduled =
-            promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas
-          in
-          let coalesced = coalesce_unscheduled units_arr scheduled in
-          if List.length coalesced <= 1 then
-            (* Everything merged back: single kernel, exactly as before fission — including
-               placements, so undo every promotion (an all-serial small routine must not leak
-               observable placement changes; zero2hero's virtual-neuron printouts pinned this). *)
-            fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr opt
-              (List.concat_map coalesced ~f:(fun (seg, _, _) -> seg.g_units))
-          else finalize_segments ~plc ~promoted ~static_indices opt coalesced)
+  let open Result_syntax in
+  let* state = fission_state ~scatter_packets ~promote_locals opt in
+  let opt = state.fs_opt in
+  (* The [arity_cuts] mode analyzes chains uncapped: the no-loss guard (and the uniform-shape rule)
+     must see each nest's full arity, not the default presets' Grid+Workgroup prefix — under the
+     cap, a merge that trims a rank-3 site's minor axis reads as lossless (gh-ocannl-574). *)
+  let max_chain = if arity_cuts then Some Int.max_value else None in
+  let units =
+    collect_units
+      ~analyze:(analyze_derived_unit ?max_chain opt)
+      ~fold:(reduction_zero_fold ~zero_sched opt)
+      opt.optimize_ctx.placements state.fs_stmts
+  in
+  let units_arr = Array.of_list units in
+  let schedule_of _ seg pre = schedule_by_kind ~preset ~zero_sched seg pre in
+  let* resolved =
+    resolve_derived_segments ?max_chain ~arity_cuts ~fold_zeros ?keep_mapping ~zero_sched opt units
+      units_arr
+  in
+  match resolved with
+  | Single_segment seg_units ->
+      fallback_single ~schedule_of ~static_indices ~units ~units_arr state seg_units
+  | Multi_segment segs_with_replicas ->
+      let* promotions, scheduled = promote_and_schedule ~schedule_of state segs_with_replicas in
+      let coalesced = coalesce_unscheduled units_arr scheduled in
+      if List.length coalesced <= 1 then
+        (* Everything merged back: single kernel, exactly as before fission — including placements,
+           so without any promotion (an all-serial small routine must not leak observable placement
+           changes; zero2hero's virtual-neuron printouts pinned this). *)
+        fallback_single ~schedule_of ~static_indices ~units ~units_arr state
+          (List.concat_map coalesced ~f:(fun (seg, _, _) -> seg.g_units))
+      else finalize_segments ~static_indices state promotions coalesced
 
 let fission_replay ?(scatter_packets = false) ?(promote_locals = false) ~(plan : segmentation)
     ~(schedule : int -> Low_level.optimized -> (schedule option, refusal) Result.t)
     ~(preset : Low_level.optimized -> (schedule, refusal) Result.t)
     ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
     (segmentation * fission_segment list, refusal) Result.t =
-  with_fission_state ~scatter_packets ~promote_locals opt (fun ~opt ~plc ~stmts ~promoted ->
-      let open Result_syntax in
-      (* Replay reads only statement summaries, zero runs, and proven fold expansions; passing
-         [unit] skips [analyze_parallel_chains] and makes the type system reject any replay read of
-         the derived chain analysis. *)
-      let units =
-        collect_units ~analyze:(fun _ _ -> ()) ~fold:(reduction_zero_fold opt) plc stmts
-      in
-      let units_arr = Array.of_list units in
-      (* The schedule of the [i]th segment: the replay's own, by position (segments sharing a
-         structural digest can differ in placements, hence in kind and schedule), falling back to
-         the caller's per-kind ones where the replay leaves the segment to them ([Ok None],
-         gh-ocannl-1243). *)
-      let schedule_of i seg pre =
-        let* chosen = schedule i pre in
-        match chosen with Some s -> Ok s | None -> schedule_by_kind ~preset ~zero_sched seg pre
-      in
-      let* resolved = resolve_replayed_segments units units_arr plan in
-      match resolved with
-      | Single_segment seg_units ->
-          fallback_single ~plc ~promoted ~schedule_of ~static_indices ~units ~units_arr opt
-            seg_units
-      | Multi_segment segs_with_replicas ->
-          (* A recorded plan was coalesced when it was derived, so replay applies its segments as
-             recorded without coalescing. *)
-          let* scheduled =
-            promote_and_schedule ~plc ~promoted ~schedule_of opt segs_with_replicas
-          in
-          finalize_segments ~plc ~promoted ~static_indices opt scheduled)
+  let open Result_syntax in
+  let* state = fission_state ~scatter_packets ~promote_locals opt in
+  let opt = state.fs_opt in
+  (* Replay reads only statement summaries, zero runs, and proven fold expansions; passing [unit]
+     skips [analyze_parallel_chains] and makes the type system reject any replay read of the derived
+     chain analysis. *)
+  let units =
+    collect_units
+      ~analyze:(fun _ _ -> ())
+      ~fold:(reduction_zero_fold opt) opt.optimize_ctx.placements state.fs_stmts
+  in
+  let units_arr = Array.of_list units in
+  (* The schedule of the [i]th segment: the replay's own, by position (segments sharing a structural
+     digest can differ in placements, hence in kind and schedule), falling back to the caller's
+     per-kind ones where the replay leaves the segment to them ([Ok None], gh-ocannl-1243). *)
+  let schedule_of i seg pre =
+    let* chosen = schedule i pre in
+    match chosen with Some s -> Ok s | None -> schedule_by_kind ~preset ~zero_sched seg pre
+  in
+  let* resolved = resolve_replayed_segments units units_arr plan in
+  match resolved with
+  | Single_segment seg_units ->
+      fallback_single ~schedule_of ~static_indices ~units ~units_arr state seg_units
+  | Multi_segment segs_with_replicas ->
+      (* A recorded plan was coalesced when it was derived, so replay applies its segments as
+         recorded without coalescing. *)
+      let* promotions, scheduled = promote_and_schedule ~schedule_of state segs_with_replicas in
+      finalize_segments ~static_indices state promotions scheduled
 
 let fission_scheduled ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset ~zero_sched
     ~static_indices opt =
@@ -11371,13 +11397,10 @@ let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimize
        || Low_level.contains_explicit_barrier opt.Low_level.llc)
   in
   let fork_join = facts.fork_join_default && not serial_workgroup_staging in
-  (* Copy the placements table before handing it to [parallel_violation], whose uncovered-write and
-     zero-out checks call [Tn.Placements.is_materialized_force]: keeping [check_entry] side-effect
-     free preserves caller-owned undecided placements even when validation declines. *)
-  let placements_copy = Tn.Placements.copy opt.Low_level.optimize_ctx.placements in
   match
     Low_level.parallel_violation ~warp_size:facts.warp_size
-      ~reassociable:Online_softmax.reassociable_local ~fork_join placements_copy opt.Low_level.llc
+      ~reassociable:Online_softmax.reassociable_local ~fork_join
+      opt.Low_level.optimize_ctx.placements opt.Low_level.llc
   with
   | Some pv -> Error (Parallel_violation pv)
   | None -> (

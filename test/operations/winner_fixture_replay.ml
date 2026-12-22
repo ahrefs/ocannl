@@ -609,12 +609,12 @@ let () =
   (* 4k. Hermeticity: a refused replay after a mutating prelude (Split_reduce mints a partials node
      into traced_store before segment 1 fails on a stale anchor) and a refused live precondition
      after segment 0 both leave the caller's lowering traced_store and placements untouched. *)
-  let placement_before = Tn.Placements.raw_entry base_opt.optimize_ctx.placements prod in
+  let placement_before = Ll_test.placement_entry base_opt.optimize_ctx.placements prod in
   let traced_before_base = Map.length base_opt.traced_store in
   let replay_refused_live =
     WF.replay ~is_gpu:gpu.is_gpu ~limits:gpu.limits stale_no_zero_out base_opt
   in
-  let placement_after = Tn.Placements.raw_entry base_opt.optimize_ctx.placements prod in
+  let placement_after = Ll_test.placement_entry base_opt.optimize_ctx.placements prod in
   let traced_after_base = Map.length base_opt.traced_store in
   p "refused replay after segment 0 live precondition leaves placements and traced_store untouched"
     (Result.is_error replay_refused_live

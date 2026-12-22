@@ -563,109 +563,15 @@ type t_set = (t, comparator_witness) Set.t [@@deriving sexp_of]
     {!field-memory_mode_intent} on the tnode is *declared intent* -- requests made at
     graph-construction time (user [set_materialized], parameter/constant marking, op-support
     [Never_virtual]) -- while the *decisions* (resolving to [Virtual] / [Local] / [On_device]) are
-    recorded here, per compilation lineage. A [Placements] table rides [Low_level.optimize_ctx]: it
-    is copied at the start of each backend [compile], so sibling compiles from the same context are
-    hermetic (a candidate compile cannot poison another's placement resolution), while child
-    contexts inherit the lineage's decisions.
+    recorded here, per compilation lineage. A persistent {!Placements.open_} rides
+    [Low_level.optimize_ctx]: a pass takes it and returns the updated one, so sibling compiles from
+    the same context are hermetic (a candidate compile cannot poison another's placement
+    resolution), while child contexts inherit the lineage's decisions ({!Placements.commit}).
 
     Lookups fall back to the tnode's intent when the lineage has not yet decided; updates apply the
     same lattice as {!update_memory_mode} but never write the tnode. Intent strengthened after a
     lineage compiled does not invalidate that lineage. *)
 module Placements : sig
-  type node
-  type t = { table : (node, memory_mode * provenance) Hashtbl.t } [@@deriving sexp_of]
-
-  val create : unit -> t
-  val copy : t -> t
-
-  val get : t -> node -> (memory_mode * provenance) option
-  (** The effective placement state: the lineage's decision if any, otherwise the tnode's declared
-      intent. Side-effect free. *)
-
-  val update : t -> node -> memory_mode -> provenance -> unit
-
-  val promote_local_to_device : t -> node -> provenance -> unit
-  (** Kernel-fission escape hatch: strengthen a routine-scoped [Local] decision to [On_device].
-      [Local] is only ever a compiler decision (never declared intent), premised on the node's
-      lifetime being confined to one kernel launch; when the schedule layer splits a routine into
-      multiple kernels at a point where the node's live range crosses, that premise is withdrawn and
-      the node must own a context buffer. The {!update} lattice deliberately rejects [Local] ->
-      [On_device] (decisions are final within a lineage); this is the one sanctioned override, sound
-      exactly because fission runs between optimization and code generation — before any consumer of
-      the decision (codegen parameter lists, context allocation) has read it. *)
-
-  val raw_entry : t -> node -> (memory_mode * provenance) option
-  (** Fission bookkeeping around {!promote_local_to_device}: the raw lineage entry (no intent
-      fallback), captured before a promotion so {!unsafe_restore} can undo it when segment
-      coalescing removes the crossing that motivated it. Undoing is sound in that direction only:
-      schedules computed under the (stricter) materialized view remain valid for a [Local] node,
-      while the converse would miss coverage requirements. *)
-
-  val unsafe_restore : t -> node -> (memory_mode * provenance) option -> unit
-  val debug : t -> node -> string
-
-  val default_to_most_local : t -> node -> provenance -> unit
-  (** Mirrors the retired tnode-level [default_to_most_local], resolving into the placements table,
-      with two observation guards (docs/design/context-scoped-memory-modes.md):
-
-      - An observable node never defaults to [Local]: [Local] is the unobservable class, and unlike
-        [Virtual] it cannot be served by recomputation.
-      - An observable node still undecided ([None]) at a forcing point materializes instead of
-        defaulting to [Virtual]: a node that stayed undecided through optimization has no tracked
-        computation (the virtualizer commits every stored candidate at cleanup), so a [Virtual]
-        resolution would be unobservable in practice -- there would be nothing to recompute from.
-        [Effectively_constant] keeps folding to [Virtual]: observation of constants is served by
-        their registered host-init data. *)
-
-  val is_virtual_force : t -> node -> provenance -> bool
-  (** The forcing family -- {!is_virtual_force}, {!is_materialized_force} and {!is_in_context_force}
-      -- answers a placement question and, where the placement is still open, resolves the node on
-      the spot.
-
-      A [provenance] is recorded exactly where the query WRITES the table, and each query writes on
-      its own set of open states:
-
-      - {!is_virtual_force} records on [None] and [Effectively_constant]. [Never_virtual] reaches
-        its catch-all [false] arm instead, and the tag is discarded.
-      - {!is_materialized_force} records on [Never_virtual] and [Effectively_constant]. [None] is an
-        assertion failure, not a defaulting point.
-      - {!is_in_context_force} records on [None], [Never_virtual] and [Effectively_constant] --
-        unless the node is a slice alias, which answers [false] ahead of the match and records
-        nothing whatever its state.
-
-      The settled placements -- [Virtual], [Local], [On_device] -- answer and record nothing, in
-      every query. And {!get} answers from the {e effective} state, so a settled placement is either
-      this lineage's table decision or the tnode's declared {!field-memory_mode_intent}: a node
-      minted [On_device] at construction, set [Virtual] by [Train.set_virtual], or declared [Local]
-      outright, silences every later query without ever acquiring a table entry.
-
-      So a query site's tag is the reason the node got defaulted {e at that query}, not a claim that
-      the query is load-bearing: most call sites never mint their literal.
-
-      The goldens bear this out. [c_syntax.ml] alone carries twelve query sites, each with its own
-      tag; a repository-wide search of the committed [.expected] files finds fourteen distinct tags
-      in printed placements, every one minted at graph construction ([tensor.ml], [train.ml]) or by
-      the virtualizer in [low_level.ml] -- not one from a codegen query. *)
-
-  val is_materialized_force : t -> node -> provenance -> bool
-  val is_in_context_force : t -> node -> provenance -> bool
-
-  val is_materialized_peek : t -> node -> bool
-  (** Pure counterpart of {!is_materialized_force}: predicts its answer without writing the table.
-  *)
-
-  val is_local_peek : t -> node -> bool
-  (** Pure: whether the forcing family settles [tn] as [Local] — routine-scoped scratch, which
-      codegen declares as a function-scope array (the nodes neither {!is_virtual_force} nor
-      {!is_materialized_force} claims). An undecided node settles [Virtual] or, observable,
-      [On_device]; [Never_virtual] goes the way {!default_to_most_local} sends it. *)
-
-  val known_not_materialized : t -> node -> bool
-  val known_constant : t -> node -> bool
-  val known_non_virtual : t -> node -> bool
-  val known_virtual : t -> node -> bool
-  val mode_is_unspecified : t -> node -> bool
-
   (** {3 Two-phase persistent placements (docs/design/gh-ocannl-1000.md §2.1)}
 
       {!sealed} holds the immutable decisions a lineage's compiled routines depend on; {!open_}
@@ -674,6 +580,7 @@ module Placements : sig
       default-policy resolver; until Slice 7 adds [Tnode.kind], the resolver reads
       {!field-memory_mode_intent} and {!field-observable} through an internal adapter. *)
 
+  type node
   type sealed [@@deriving sexp_of]
   type open_ [@@deriving sexp_of]
 
@@ -698,10 +605,13 @@ module Placements : sig
   val empty_sealed : sealed
   val start : sealed -> open_
 
+  val empty : open_
+  (** [start empty_sealed]: a root lineage, with nothing decided. *)
+
   val peek : open_ -> node -> decision option
   (** Concrete decision already present in {!open_} (inherited or proposed). Returns [None] for
       unresolved [Never_virtual] constraints and undecided nodes; never defaults and never reads
-      legacy {!field-memory_mode_intent}. *)
+      {!field-memory_mode_intent}. *)
 
   val propose : open_ -> node -> decision -> provenance -> (open_, refusal) Result.t
   (** Proposes a concrete placement for [node] in the current compile. Idempotent on an equal
@@ -732,11 +642,125 @@ module Placements : sig
   val decided_exn : sealed -> node -> decision
   (** Raises [Invalid_argument] naming the node when [node] has no entry in {!sealed}. *)
 
-  val open_of_legacy : t -> open_
-  (** Compatibility adapter importing a legacy {!t} table's entries into a fresh {!open_} candidate
-      without retaining a reference to the mutable table. Rejects unexpected [Effectively_constant]
-      table entries with [Invalid_argument] (constancy enters through {!field-memory_mode_intent}).
+  (** {3 Reading and updating an open placement} *)
+
+  val get : open_ -> node -> (memory_mode * provenance) option
+  (** The effective placement state: the lineage's decision or this compile's own entry if any,
+      otherwise the tnode's declared intent. *)
+
+  val debug : open_ -> node -> string
+
+  val nodes : open_ -> t_set
+  (** The nodes this value holds an entry for (inherited, proposed, or constrained), leaving out
+      those that only declare an intent. *)
+
+  val equal : open_ -> open_ -> bool
+  (** The same entries with the same provenances. *)
+
+  val update : open_ -> node -> memory_mode -> provenance -> open_
+  (** The passes' operation: the strict lattice of {!update_memory_mode} applied to {!get}, with its
+      exceptions, messages and provenances, so a concrete placement is never revised. {!propose}
+      reports what this raises, and does revise ([Local -> On_device]). A [Never_virtual] entry
+      stays a constraint on {!propose} after a concrete placement. Raises [Invalid_argument] where
+      the state would become [Effectively_constant], which is declared intent only. *)
+
+  val commit : open_ -> open_
+  (** Makes every concrete proposal an inherited decision, final for whatever compiles next in the
+      lineage. A [Never_virtual] entry with no concrete placement stays open. Called where the
+      lineage gains the decisions: linking a compiled routine, and the [decide_*] functions of
+      [Context]. Code that was compiled but not linked keeps its proposals, so they stay revisable.
   *)
+
+  val join_segments : into:open_ -> (open_ * t_set) list -> open_
+  (** The one placement of a routine cut into kernels, from the placements its segments were
+      scheduled to and the nodes each segment's store holds. Every segment starts from [into]'s
+      inherited decisions. A segment may place a node it minted, and settle one that [into] leaves
+      undecided, [Never_virtual] or [Local]. The segments whose stores hold a node decide it; one
+      that only carries the entry it was given has no say. Raises [Invalid_argument] naming the node
+      where two such segments, or a segment and [into], place it differently. Provenances are not
+      compared: the first in segment order is kept. *)
+
+  val withdraw : open_ -> node -> open_
+  (** For pricing: the world in which this compile had not decided [node] yet. Drops its proposal
+      and its [Never_virtual] entry, never an inherited decision or a declared intent. The result
+      and everything derived from it is hypothetical: {!commit}, {!join_segments}, {!seal} and
+      {!val-table} refuse it with [Invalid_argument], so it cannot reach a compiled routine. *)
+
+  val is_materialized_peek : open_ -> node -> bool
+  (** Pure counterpart of {!is_materialized_force}: predicts its answer without writing the table.
+  *)
+
+  val is_local_peek : open_ -> node -> bool
+  (** Pure: whether the forcing family settles [tn] as [Local] — routine-scoped scratch, which
+      codegen declares as a function-scope array (the nodes neither {!is_virtual_force} nor
+      {!is_materialized_force} claims). An undecided node settles [Virtual] or, observable,
+      [On_device]; [Never_virtual] goes the way {!default_to_most_local} sends it. *)
+
+  val known_not_materialized : open_ -> node -> bool
+  val known_constant : open_ -> node -> bool
+  val known_non_virtual : open_ -> node -> bool
+  val known_virtual : open_ -> node -> bool
+  val mode_is_unspecified : open_ -> node -> bool
+
+  (** {3 The forcing table}
+
+      Code generation and layout still ask forcing questions: a query of an undecided node settles
+      it. They share one {!type-table} per compiled routine, a cell holding an {!open_}, made after
+      the schedule's last placement update. {!settled} reads the outcome back. No other mutable
+      placement exists; Slice 6 of ahrefs/ocannl#1000 retires this one. *)
+
+  type table
+
+  val table : open_ -> table
+  (** A fresh cell; the argument is unaffected by what the cell settles. *)
+
+  val settled : table -> open_
+
+  val default_to_most_local : table -> node -> provenance -> unit
+  (** Mirrors the retired tnode-level [default_to_most_local], resolving into the placements table,
+      with two observation guards (docs/design/context-scoped-memory-modes.md):
+
+      - An observable node never defaults to [Local]: [Local] is the unobservable class, and unlike
+        [Virtual] it cannot be served by recomputation.
+      - An observable node still undecided ([None]) at a forcing point materializes instead of
+        defaulting to [Virtual]: a node that stayed undecided through optimization has no tracked
+        computation (the virtualizer commits every stored candidate at cleanup), so a [Virtual]
+        resolution would be unobservable in practice -- there would be nothing to recompute from.
+        [Effectively_constant] keeps folding to [Virtual]: observation of constants is served by
+        their registered host-init data. *)
+
+  val is_virtual_force : table -> node -> provenance -> bool
+  (** The forcing family -- {!is_virtual_force}, {!is_materialized_force} and {!is_in_context_force}
+      -- answers a placement question and, where the placement is still open, resolves the node on
+      the spot.
+
+      A [provenance] is recorded exactly where the query WRITES the table, and each query writes on
+      its own set of open states:
+
+      - {!is_virtual_force} records on [None] and [Effectively_constant]. [Never_virtual] reaches
+        its catch-all [false] arm instead, and the tag is discarded.
+      - {!is_materialized_force} records on [Never_virtual] and [Effectively_constant]. [None] is an
+        assertion failure, not a defaulting point.
+      - {!is_in_context_force} records on [None], [Never_virtual] and [Effectively_constant] --
+        unless the node is a slice alias, which answers [false] ahead of the match and records
+        nothing whatever its state.
+
+      The settled placements -- [Virtual], [Local], [On_device] -- answer and record nothing, in
+      every query. And {!get} answers from the {e effective} state, so a settled placement is either
+      this lineage's table decision or the tnode's declared {!field-memory_mode_intent}: a node
+      minted [On_device] at construction, set [Virtual] by [Train.set_virtual], or declared [Local]
+      outright, silences every later query without ever acquiring a table entry.
+
+      So a query site's tag is the reason the node got defaulted {e at that query}, not a claim that
+      the query is load-bearing: most call sites never mint their literal.
+
+      The goldens bear this out. [c_syntax.ml] alone carries twelve query sites, each with its own
+      tag; a repository-wide search of the committed [.expected] files finds fourteen distinct tags
+      in printed placements, every one minted at graph construction ([tensor.ml], [train.ml]) or by
+      the virtualizer in [low_level.ml] -- not one from a codegen query. *)
+
+  val is_materialized_force : table -> node -> provenance -> bool
+  val is_in_context_force : table -> node -> provenance -> bool
 end
 with type node := t
 

@@ -7,7 +7,7 @@ h itself is unobservable: true
 the stored output and an input are stored: true
 the reason names h's placement provenance: true
 u: <unobservable: reads Local h>
-  node u is virtual, and recomputing it reads h, which this lineage placed Local (provenance 39:inline-reduction-cap -> 432:is-local-materialized-query): routine-scoped scratch, kept by no routine, so u cannot be observed (dependency path u -> h). Materialize h -- e.g. Train.set_materialized or Context.decide_materialized -- before the first routine using it is compiled, or materialize u itself.
+  node u is virtual, and recomputing it reads h, which this lineage placed Local (provenance 39:inline-reduction-cap -> 1000:routine-settlement): routine-scoped scratch, kept by no routine, so u cannot be observed (dependency path u -> h). Materialize h -- e.g. Train.set_materialized or Context.decide_materialized -- before the first routine using it is compiled, or materialize u itself.
 an ndarray literal outside every routine is host-initialized: true
 a tensor no routine of the lineage computes is not computed: true
 v read from a context not descending from its compile is not computed: true

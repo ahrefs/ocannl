@@ -110,8 +110,8 @@ let consume ctx ~name llc =
 let materialized_reading ~name ~v ~llc_a ~llc_b ~seed_a ~seed_b ~read =
   materialize v;
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:(name ^ "_ma") llc_a in
-  let o_b = optimize_in o_a.LL.optimize_ctx ~name:(name ^ "_mb") llc_b in
+  let o_a, o_a_next = optimize_chain ctx ~name:(name ^ "_ma") llc_a in
+  let o_b = optimize_in o_a_next ~name:(name ^ "_mb") llc_b in
   let after_a = run ~name:(name ^ "_ma") o_a ~seed:seed_a in
   execute ~ctx:after_a ~name:(name ^ "_mb") o_b ~seed:seed_b ~read
 
@@ -138,8 +138,7 @@ let case_merge () =
   let expected = Array.map ell_vals ~f:(fun x -> x +. 100.) in
   let msrc, ell, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"sts_merge_a" llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:"sts_merge_a" llc_a in
   p "merge: routine A defers v" (known_virtual o_a v);
   p "merge: the stored template no longer reads the merge buffer"
     (Option.equal Int.equal (template_count ctx v ~f:(merge_read_of msrc)) (Some 0));
@@ -184,8 +183,7 @@ let case_gate () =
   let gx_vals = Array.init dim ~f:(fun i -> 50. +. Float.of_int i) in
   let gx, ell, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"sts_gate_a" llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:"sts_gate_a" llc_a in
   p "gate: routine A defers v" (known_virtual o_a v);
   p "gate: the stored template no longer reads behind the shut gate"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0));
@@ -260,8 +258,7 @@ let case_second_pass_elision () =
   let z_vals = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let gx, z, ell, v, out, llc_a, llc_b = build_gx () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"sts_sp_gx_a" llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:"sts_sp_gx_a" llc_a in
   p "second-pass gate: routine A defers v" (known_virtual o_a v);
   p "second-pass gate: the stored template elides gx after the dead sin arm is cleared"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0)
@@ -304,8 +301,7 @@ let case_second_pass_elision () =
     loop_n s dim (set outm [| iter s |] (get vm [| iter s |]))
   in
   let ctx_m = LL.empty_optimize_ctx () in
-  let o_ma = optimize_in ctx_m ~name:"sts_sp_merge_a" llc_ma in
-  let ctx_m = o_ma.LL.optimize_ctx in
+  let o_ma, ctx_m = optimize_chain ctx_m ~name:"sts_sp_merge_a" llc_ma in
   p "second-pass merge gate: routine A defers v" (known_virtual o_ma vm);
   p "second-pass merge gate: the stored template no longer reads the merge buffer"
     (Option.equal Int.equal (template_count ctx_m vm ~f:(merge_read_of msrc)) (Some 0));
@@ -342,8 +338,7 @@ let case_second_pass_elision () =
            Ir.Ops.uint4x32 ))
   in
   let ctx_v = LL.empty_optimize_ctx () in
-  let o_va = optimize_in ctx_v ~name:"sts_sp_vec_a" llc_va in
-  let ctx_v = o_va.LL.optimize_ctx in
+  let o_va, ctx_v = optimize_chain ctx_v ~name:"sts_sp_vec_a" llc_va in
   p "second-pass raw Set_from_vec: routine A defers v" (known_virtual o_va vv);
   p "second-pass raw Set_from_vec: the stored template elides the dead merge arm and keeps ctr"
     (Option.equal Int.equal (template_count ctx_v vv ~f:(merge_read_of msrc_v)) (Some 0)
@@ -406,8 +401,7 @@ let case_provenance () =
   let ell_vals = Array.init dim ~f:(fun i -> 33. +. Float.of_int i) in
   let gflag, extra, ell, v, ew_out, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"sts_prov_a" llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:"sts_prov_a" llc_a in
   p "provenance: routine A defers v" (known_virtual o_a v);
   p "provenance: the stored template no longer reads the dead arm"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of extra)) (Some 0));
@@ -477,8 +471,7 @@ let case_kept_loop () =
   in
   let msrc, a, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"sts_kept_a" llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:"sts_kept_a" llc_a in
   p "kept loop: routine A defers v" (known_virtual o_a v);
   p "kept loop: the reduction extent folded the guard at store time"
     (Option.equal Int.equal (template_count ctx v ~f:(merge_read_of msrc)) (Some 0));
@@ -538,8 +531,7 @@ let tainted_lineage ~label ~tag =
          [| iter s |]
          (add (get ell [| iter s |]) (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s)))))
   in
-  let o_a = optimize_in ctx ~name:("sts_" ^ tag ^ "_a") llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:("sts_" ^ tag ^ "_a") llc_a in
   p
     (label ^ ": routine A defers v, its template reading the merge buffer")
     (known_virtual o_a v
@@ -617,8 +609,7 @@ let case_nested_consumer_decided () =
             (set_at dep (iter i) (add (provider i) (tick i)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"sts_nested_producer" llc_a in
-  let ctx = o_a.LL.optimize_ctx in
+  let o_a, ctx = optimize_chain ctx ~name:"sts_nested_producer" llc_a in
   p "nested replay: the tap retains the separately stored merge dependency"
     (known_virtual o_a tap && known_virtual o_a dep
     && Option.value (template_count ctx tap ~f:(read_of dep)) ~default:0 > 0
@@ -787,8 +778,8 @@ let local_scratch ?(stored = true) ~label ~tag () =
   in
   let name = "sts_" ^ tag ^ "_a" in
   let o_a = optimize_in ctx ~name llc_a in
+  let linked, o_a = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
   let ctx = o_a.LL.optimize_ctx in
-  let linked = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
   let _ctx = run_linked linked ~seed:[ (a, Array.init dim ~f:(fun i -> 60. +. Float.of_int i)) ] in
   p
     (label ^ ": routine A placed v as routine-local scratch, "
@@ -1264,9 +1255,9 @@ let carried_scratch ?(v_code = cells_v) ~label ~tag ~w_code ~read_w () =
   in
   let name = "sts_" ^ tag ^ "_a" in
   let o_a = optimize_in ctx ~name llc_a in
-  let ctx = o_a.LL.optimize_ctx in
   let seed_a = [ (a, Array.init dim ~f:(fun i -> 60. +. Float.of_int i)); (x, x_vals) ] in
-  let linked = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
+  let linked, o_a = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
+  let ctx = o_a.LL.optimize_ctx in
   let _ctx = run_linked linked ~seed:seed_a in
   p
     (label

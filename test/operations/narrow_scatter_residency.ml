@@ -615,7 +615,7 @@ let () =
   case "widen_narrow_scatters allowlist and decline negative controls" (fun () ->
       let open Ll_test in
       let widen_all p = if Ops.is_narrow_float p then Ops.single else p in
-      let mk_store () = (Tn.Placements.create (), Map.empty (module Tn)) in
+      let mk_store () = (Tn.Placements.empty, Map.empty (module Tn)) in
       let tbl_bf = node_factory ~prec:bf16 ~first_id:24440 ~dims:[| 4; 8 |] () "nsr_tbl_bf" in
       let tbl_f32 =
         node_factory ~prec:Ops.single ~first_id:24441 ~dims:[| 4; 8 |] () "nsr_tbl_f32"
@@ -812,14 +812,14 @@ let () =
       in
       let partial_prog = LL.Seq (partial_init, slice_sc) in
       let plc_part, store_part = mk_store () in
-      Tn.Placements.update plc_part tbl_loc_part Tn.Local Tn.Visit_cap;
+      let plc_part = Tn.Placements.update plc_part tbl_loc_part Tn.Local Tn.Visit_cap in
       p "partially-initialized Local scatter target declines widening"
         (phys_equal
            (fst (LL.widen_narrow_scatters ~accum_prec:widen_all plc_part store_part partial_prog))
            partial_prog);
       let full_prog = LL.Seq (LL.Zero_out tbl_loc_part, slice_sc) in
       let plc_full, store_full = mk_store () in
-      Tn.Placements.update plc_full tbl_loc_part Tn.Local Tn.Visit_cap;
+      let plc_full = Tn.Placements.update plc_full tbl_loc_part Tn.Local Tn.Visit_cap in
       p "fully-zeroed Local scatter target widens cleanly"
         (List.length
            (LL.flat_lines
@@ -1118,8 +1118,9 @@ let () =
           in
           let original = original_scatter_schedule ctx in
           let check_retired_mask_placement opt =
-            let placements = opt.LL.optimize_ctx.placements in
-            let before = Hashtbl.copy placements.Tn.Placements.table in
+            let before =
+              Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)
+            in
             let refused =
               match
                 Sched.fission_replay ~scatter_packets:true ~plan:[]
@@ -1132,7 +1133,9 @@ let () =
               | Ok _ | Error _ -> false
             in
             p "a refused packetized replay leaves the placement table unchanged"
-              (refused && Hashtbl.equal Poly.equal before placements.table);
+              (refused
+              && String.equal before
+                   (Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)));
             original opt
           in
           let baseline, baseline_routine =

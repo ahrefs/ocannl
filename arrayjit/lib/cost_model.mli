@@ -703,7 +703,7 @@ type recompute = {
 
 val instantiation_cost :
   ?static_indices:Indexing.static_symbol list ->
-  ?placements:Tnode.Placements.t ->
+  ?placements:Tnode.Placements.open_ ->
   self:Tnode.t ->
   (Indexing.Index_vec.t option * Low_level.t) list ->
   recompute option

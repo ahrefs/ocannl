@@ -973,6 +973,7 @@ test/operations/dominant_kernel_mma_ceiling.ml [through Bench_harness.dominant_k
 test/operations/dynamic_axis_coverage.ml [through Ll_test.execute; run by @test/operations/runtest-dynamic_axis_coverage]
 test/operations/epilogue_fusion_diagonal.ml [through Ll_test.execute; run by @test/operations/runtest-epilogue_fusion_diagonal]
 test/operations/epilogue_fusion_guard_read.ml [through Ll_test.execute; run by @test/operations/runtest-epilogue_fusion_guard_read]
+test/operations/fission_callback_rollback.ml [through Ll_test.link_finalized; run by @test/operations/runtest-fission_callback_rollback]
 test/operations/fixed_name_temporaries.ml [through Ll_test.execute; through Ll_test.execute_with_census; through Ll_test.run_routine; run by @test/operations/runtest-fixed_name_temporaries-logged, @test/operations/runtest-fixed_name_temporaries-plain]
 test/operations/flip_order_minting.ml [through Ll_test.execute; run by @test/operations/runtest-flip_order_minting]
 test/operations/float_literal_forms.ml [through Ll_test.execute; run by @test/operations/runtest-float_literal_forms]
@@ -1074,7 +1075,7 @@ test/operations/stored_template_elision.ml [through Ll_test.execute; through Ll_
 test/operations/sub_reduction_localization.ml [as-written lowering; run by @test/operations/runtest-sub_reduction_localization]
 test/operations/symbolic_extent_backward.ml [through Ll_test.execute; run by @test/operations/runtest-symbolic_extent_backward]
 test/operations/symbolic_extent_contract.ml [through Ll_test.link; run by @test/operations/runtest-symbolic_extent_contract]
-test/operations/thread_private_gate.ml [through Ll_test.link; run by @test/operations/runtest-thread_private_gate, @test/operations/runtest-thread_private_gate-outlined]
+test/operations/thread_private_gate.ml [through Ll_test.link_finalized; run by @test/operations/runtest-thread_private_gate, @test/operations/runtest-thread_private_gate-outlined]
 test/operations/tile_bf16_row_groups.ml [through Ll_test.execute; run by @test/operations/runtest-tile_bf16_row_groups]
 test/operations/unary_math_special_values.ml [through Ll_test.execute; run by @test/operations/runtest-unary_math_special_values, @test/operations/runtest-unary_math_special_values-reproducible]
 test/operations/virtual_affine.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-virtual_affine]
@@ -1158,6 +1159,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-dynamic_axis_coverage
 @test/operations/runtest-epilogue_fusion_diagonal
 @test/operations/runtest-epilogue_fusion_guard_read
+@test/operations/runtest-fission_callback_rollback
 @test/operations/runtest-fixed_name_temporaries-logged
 @test/operations/runtest-fixed_name_temporaries-plain
 @test/operations/runtest-flip_order_minting
