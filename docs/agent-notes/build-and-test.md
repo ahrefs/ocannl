@@ -5408,6 +5408,19 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   verdict outside this repository (ship-pr's base checker, the fleet's launch gate, the CI-red
   triage routine's prompt) have no `ci` push run to read: they read ci-env's runs, the schedule's,
   and the execution registry's integration records.
+- **Per-PR-only dispatch** (gh-ocannl-2708): to exercise only the two per-PR jobs
+  (`Promotion harnesses (Dune floor)` and `Benchmark tests (CPU torch)`) on a branch without
+  running the build matrix, formatting, harnesses, `Shape substitution cross-check`,
+  `Check Ubuntu main shard balance`, or `notify-triage-routine`, dispatch
+  `gh workflow run ci.yml --repo lukstafi/ocannl-staging --ref <branch> -f per_pr_only=true [-f expected_sha=<full head SHA>]`.
+  `per_pr_only` is mutually exclusive with `windows_only` and with any non-default
+  `ocaml_compiler` (`5.3.x`): combining it with either leaves `run` enabled so its
+  `Verify dispatch commit` step refuses the combination before dependency setup instead of
+  skipping every job into a silent green. Unlike `windows_only` and `ocaml_compiler: 5.3.x`
+  (both of which require `expected_sha`), `expected_sha` is optional on a `per_pr_only`
+  dispatch; when supplied, each per-PR job runs `Verify dispatch expected_sha` immediately after
+  checkout under the same head/master-ancestor rules as `run` (that per-PR step runs only on
+  `per_pr_only` dispatches, while ordinary pinned dispatches keep relying on `run`'s guard).
 - `dune build @bin-smoke` runs every `bin/` executable sequentially on deliberately tiny workloads
   with the `cc` backend pinned (gh-ocannl-858), plus one macOS-only contribution outside `bin/`:
   `benchmarks/runners/ocannl/metal_queue_probe.exe --iterations=1024`, the exact-loop-count mode
