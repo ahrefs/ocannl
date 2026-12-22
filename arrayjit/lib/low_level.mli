@@ -2950,6 +2950,11 @@ val store_source_printer : ?reserved:(string -> bool) -> t array -> t -> string
     {!serialize_workgroup_barriers}. Registers no code name, forces no precision, calls no
     [Staged_compilation] callback, and writes no [debug] field. *)
 
+val is_lane0_guard : Indexing.symbol -> scalar_t -> bool
+(** Whether a scalar condition is [Schedule.lane0_loop]'s lane-0 guard ([lane == 0] or [0 == lane])
+    for [lane]. Shared by {!fragment_transfer}, {!lane_selected_writes}, [Schedule]'s fragment
+    store-back matcher, and [C_syntax]'s privatization write-dominance check. *)
+
 val fragment_transfer :
   into_fragment:bool ->
   t ->

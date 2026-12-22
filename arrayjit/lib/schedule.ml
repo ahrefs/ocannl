@@ -5536,12 +5536,6 @@ let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
   in
   go [] encl
 
-let is_lane0_guard lane = function
-  | Low_level.Binop (Ops.Cmpeq, (Embed_index (Indexing.Iterator s), _), (Constant z, _))
-  | Binop (Ops.Cmpeq, (Constant z, _), (Embed_index (Indexing.Iterator s), _)) ->
-      Indexing.equal_symbol lane s && Float.equal z 0.
-  | _ -> false
-
 (* Which axis of a store-back a range guard trims: the pad masks compare the site's own index term
    for one axis against that axis's unpadded dimension ([mask_cond] in
    [contract_tensorized_accumulator] builds exactly this form). Guards in any other shape are not
@@ -5591,7 +5585,7 @@ let match_fragment_storeback ~target (opt : Low_level.optimized) :
          simplifier folds the vacuous [if lane == 0], leaving the bare transfer nest. *)
       let guarded =
         match body with
-        | If { cond = cond, _; body } when is_lane0_guard lane cond -> Some body
+        | If { cond = cond, _; body } when Low_level.is_lane0_guard lane cond -> Some body
         | body when to_ = 0 -> Some body
         | _ -> None
       in
