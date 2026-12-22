@@ -560,11 +560,12 @@ files.
 - **CUDA leaves `max_thread_private_bytes` unset** (gh-ocannl-1341). On rog-nv's RTX 5070 Ti Laptop
   (NVRTC 13.5, driver API 13050), two one-thread blocks each filled a private float array forward
   and drained it in reverse. NVRTC and the driver JIT accepted the sweep from 64 KiB through
-  1 MiB, including both sides of the documented 512 KiB. The first refusal was OCANNL's at link.
-  With 12406751232 B over 70656 resident threads the limit was 175593 B. A 175592 B array
-  linked, while one more float took the driver's frame to 175600 B and drew `Thread_scratch`.
-  The ratio varies by device. Even below it a launch needs enough free memory, and the sweep
-  establishes no launch guarantee on larger cards. `test/operations/thread_private_gate.ml`
+  1 MiB, including both sides of the documented 512 KiB. OCANNL's link limit was 175593 B
+  (12406751232 B over 70656 resident threads). A 175592 B array passed that check, while one
+  more float took the driver's frame to 175600 B and drew `Thread_scratch`. Launch ran out of
+  memory sooner. In the exclusive run a 170560 B frame launched and returned the expected values,
+  while 170568 B drew `CUDA_ERROR_OUT_OF_MEMORY` through all retries. The link limit varies by
+  device and launch also depends on available memory. `test/operations/thread_private_gate.ml`
   checks admission to codegen and `test/operations/cuda_launch_reservation.ml` checks refusal at link.
 - **A refused graph LAUNCH is never retried on its exec** (gh-ocannl-1872). Measured on rog-nv
   under a neighbour's hold: after `cuGraphLaunch` of a cached exec answered
