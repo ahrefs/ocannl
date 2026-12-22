@@ -4326,8 +4326,9 @@ let%track6_sexp solve_var_dim ~unify_dim ~stage origin env (v : dim_var) (dim2 :
 (* Arithmetic equality of two concatenated axes in [unify_dim]. Cancel structurally-equal
    components, then reconcile the residual sums: a fully-solved side reduces to a [Dim] comparison;
    mixed solved/unsolved subtracts the solved part; an all-unsolved equal-length residual (the pure
-   nested-stacking case, where corresponding fresh stack axes match positionally) pairs
-   element-wise; anything still ambiguous is deferred until substitution resolves more. *)
+   nested-stacking case) pairs the oldest (lowest-id) residual variable from each side, discharging
+   a sole residual pair directly and otherwise recursing on the residual lists; anything still
+   ambiguous is deferred until substitution resolves more. *)
 let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mismatch env
     (xs : dim list) (ys : dim list) : constraint_ list * _ =
   let xs = flatten_concat xs and ys = flatten_concat ys in
@@ -4393,14 +4394,14 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
          List.for_all rest_x ~f:is_var && List.for_all rest_y ~f:is_var && List.is_empty solved_x
          && List.is_empty solved_y
          && List.length rest_x = List.length rest_y ->
-      (* Link the two concat axes by equating their oldest (lowest-id) residual variables and
-         re-running the unification on the two original concats under the resulting env.
-         [cancel_common_dims] then sees the freshly-equated components as common, so further
-         progress falls out of the re-run. This takes precedence over the arithmetic- cancellation
-         arm below. Both residuals are non-empty here (the empty cases are handled by the earlier
-         arms), so each side has an oldest variable. Termination: post-cancellation no variable
-         appears on both sides, so the two oldest variables are distinct, and each re-entry equates
-         one more pair — strictly shrinking the free-variable count. *)
+      (* Link the two concat axes by equating their oldest (lowest-id) residual variables,
+         discharging a sole residual pair directly and otherwise recursing on the residual lists
+         under the resulting env so [cancel_common_dims] drops the freshly-equated pair on the next
+         entry. This takes precedence over the arithmetic-cancellation arm below. Both residuals are
+         non-empty here (the empty cases are handled by the earlier arms), so each side has an
+         oldest variable. Termination: post-cancellation no variable appears on both sides, so the
+         two oldest variables are distinct, and each re-entry equates one more pair — strictly
+         shrinking the free-variable count. *)
       let oldest rest =
         List.filter_map rest ~f:(function Var v -> Some v | _ -> None)
         |> List.min_elt ~compare:compare_dim_var
