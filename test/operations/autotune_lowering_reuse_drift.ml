@@ -257,24 +257,31 @@ let () =
   let seeded () =
     Context.set_values (Context.auto ()) bias.Tensor.value (Array.init embed ~f:bias_value)
   in
+  (* The output of a routine's run, its context released. *)
+  let output_of (ctx, routine) =
+    Scripted_search.owning
+      (fun () -> ctx)
+      (fun () -> Context.get_values (Context.run ctx routine) result.Tensor.value)
+  in
   Scripted_search.with_settings [ ("buffer_aliasing", "true") ] @@ fun () ->
   let cross_cache_dir = "autotune_cache_lowering_reuse_cross" in
   Scripted_search.clear_cache_dir cross_cache_dir;
-  let caller = seeded () and timing_ctx = seeded () in
+  let caller = seeded () in
+  Scripted_search.owning (fun () -> caller) @@ fun () ->
   let o = { lowerings = []; handed = []; received = []; linked = [] } and report = ref None in
   observing := Some o;
   let output, _ =
+    let timing_ctx = seeded () in
+    Scripted_search.owning (fun () -> timing_ctx) @@ fun () ->
     Exn.protect
       ~finally:(fun () -> observing := None)
       ~f:(fun () ->
         Scripted_search.scripted ~measure (fun () ->
-            let ctx, routine =
-              Search.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:cross_cache_dir
-                ~timing_ctx
-                ~report:(fun r -> report := Some r)
-                caller comp Ir.Indexing.Empty
-            in
-            Context.get_values (Context.run ctx routine) result.Tensor.value))
+            output_of
+              (Search.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1
+                 ~cache_dir:cross_cache_dir ~timing_ctx
+                 ~report:(fun r -> report := Some r)
+                 caller comp Ir.Indexing.Empty)))
   in
   let crowned = Option.value_map !report ~default:"" ~f:(fun r -> r.Autotune.best_label) in
   let own_lowering = Context.lowered (List.hd_exn o.lowerings) in
@@ -348,13 +355,13 @@ let () =
     (Array.equal Float.equal output expected);
   let warm = ref None in
   let output, _ =
+    let warm_caller = seeded () in
+    Scripted_search.owning (fun () -> warm_caller) @@ fun () ->
     Scripted_search.scripted ~measure (fun () ->
-        let ctx, routine =
-          Search.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:cross_cache_dir
-            ~report:(fun r -> warm := Some r)
-            (seeded ()) comp Ir.Indexing.Empty
-        in
-        Context.get_values (Context.run ctx routine) result.Tensor.value)
+        output_of
+          (Search.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:cross_cache_dir
+             ~report:(fun r -> warm := Some r)
+             warm_caller comp Ir.Indexing.Empty))
   in
   p "cross-lineage: a warm call after the drift replays the winner stored for the sunk blind base"
     (match !warm with

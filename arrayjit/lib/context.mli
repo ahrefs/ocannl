@@ -230,11 +230,15 @@ val compile :
     so a whole-routine transform returns a singleton ([fun o -> [ f o ]]) and a transform that
     splits the routine into several kernels (fission) returns one element per segment; the segments
     run back-to-back on the routine's stream with device-side events at the boundaries, like
-    {!Ir.Schedule.maybe_default_schedules}' segments. It must return a non-empty list. On a GPU
-    backend the kernel list -- the transform's, or the default schedules' without one -- then goes
-    through zero elision ([gpu_elide_covered_zeros], gh-ocannl-1257): a covering zero whose node an
-    accumulation next covers is dropped, and the accumulation opens from zero itself, with values
-    unchanged.
+    {!Ir.Schedule.maybe_default_schedules}' segments. It must return a non-empty list. The traced
+    stores of several segments fold back into the one the transform was given, so a segment may
+    leave nodes out of its [traced_store] and add nodes it created, but a node that store, or an
+    earlier segment's, already holds keeps the very same record ([phys_equal]): a segment with
+    another record for it is refused with [Invalid_argument], whatever its [source]
+    (gh-ocannl-3012). On a GPU backend the kernel list -- the transform's, or the default schedules'
+    without one -- then goes through zero elision ([gpu_elide_covered_zeros], gh-ocannl-1257): a
+    covering zero whose node an accumulation next covers is dropped, and the accumulation opens from
+    zero itself, with values unchanged.
 
     Refuses a {!release}d context with {!Utils.User_error}, raised rather than returned as an
     outcome by {!compile_outcome} as well. Likewise refuses, before lowering anything, a [comp]
