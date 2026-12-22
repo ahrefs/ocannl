@@ -194,3 +194,82 @@ let () =
   run "stripe_left" left 0.;
   run "stripe_middle" middle 1.;
   run "stripe_right" right 0.
+
+(* Reduce and broadcast back. Distinct extents catch reversals at inference, equal extents catch the
+   silent case where the same shape admits different reads. *)
+let () =
+  Tensor.unsafe_reinitialize ();
+  let x = TDSL.range_of_shape ~batch_dims:[ 2; 3 ] ~output_dims:[ 4; 5 ] () in
+  let%op y = x ++ "bt|hc => b|c" in
+  let%op z = x - y in
+  let expected k =
+    let base = (k / 60 * 60) + (k mod 5) in
+    float_of_int (k - (12 * base) - (5 * 66))
+  in
+  p_all2 "batch prefix and output suffix survive reduction" (read "both" z)
+    (Array.init 120 expected) ~f:Float.equal;
+  let run label make index =
+    Tensor.unsafe_reinitialize ();
+    let x = TDSL.range_of_shape ~batch_dims:[ 3; 3 ] ~output_dims:[ 2 ] () in
+    let a = make () in
+    let%op z = x + a in
+    p_all2
+      (label ^ " selects the expected batch")
+      (read label z)
+      (Array.init 18 (fun k -> float_of_int (k + (2 * index k) + (k mod 2))))
+      ~f:Float.equal
+  in
+  let literal () = TDSL.range_of_shape ~batch_dims:[ 3 ] ~output_dims:[ 2 ] () in
+  let outer k = k / 6 and inner k = k / 2 mod 3 in
+  run "literal_batch" literal outer;
+  run "tagged_batch"
+    (fun () -> TDSL.range_of_shape ~batch_axes:[ (Row.default_basis, 3) ] ~output_dims:[ 2 ] ())
+    outer;
+  run "plain_batch"
+    (fun () ->
+      let a = literal () in
+      let%op b = a ++ "b|c => b|c" in
+      b)
+    outer;
+  run "inherited_batch"
+    (fun () ->
+      let a = literal () in
+      let%op b = a ++ "c => c" in
+      b)
+    outer;
+  run "suffix_batch"
+    (fun () ->
+      let a = literal () in
+      let%op b = a ++ "b|c => ~b|c" in
+      b)
+    inner;
+  run "stride_batch"
+    (fun () ->
+      let open Base in
+      let a = literal () and stride = 1 in
+      let%op b = a ++ "b|stride*c => ~,b|c" in
+      b)
+    inner;
+  run "open_batch"
+    (fun () ->
+      let a = literal () in
+      let%op b = a ++ "...b|c => ...b|c" in
+      b)
+    inner
+
+let () =
+  Tensor.unsafe_reinitialize ();
+  let x = TDSL.range_of_shape ~batch_dims:[ 2; 3; 4 ] ~output_dims:[ 5 ] () in
+  let%op y = x ++ "bth|c => b~h|c" in
+  let%op z = x - y in
+  p_all2 "closed middle marker restores the reduced time axis" (read "reduce_middle" z)
+    (Array.init 120 (fun k -> float_of_int (k - (3 * ((k / 60 * 60) + (k mod 20))) - 60)))
+    ~f:Float.equal;
+  Tensor.unsafe_reinitialize ();
+  let x = TDSL.range_of_shape ~batch_dims:[ 2; 3; 4 ] ~output_dims:[ 5 ] () in
+  let wrong () =
+    let%op y = x ++ "b~h|c => bh|c" in
+    Shape.to_dims y.Tensor.shape
+  in
+  p "a closed marker cannot absorb an axis in an einsum slot"
+    (match wrong () with exception Row.Shape_error _ -> true | _ -> false)

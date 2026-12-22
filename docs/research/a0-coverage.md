@@ -1,5 +1,11 @@
 # A0 · What the attention graph actually requires
 
+This comparison fixes the earlier all-leading convention for literal rows.
+[Production replay](a0-evaluation.md) passes `prefix_batch=True` to the
+same graph builder to anchor literal batches on the left. The two stores
+can differ when ranks grow.
+
+
 The [workshop manuscript](../ocannl_workshop_article_human.md) gives two
 attention contractions. Between them, softmax rewrites scores without
 changing their conventional shape. Does adding those operations preserve

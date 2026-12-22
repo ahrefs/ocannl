@@ -189,7 +189,8 @@ val einsum_spec : ?source:string -> string -> einsum_spec
 
 type compose_type =
   | Pointwise_bin
-      (** NumPy-style broadcast matching batch, input and output axes, e.g. as in [s1 + s2]. *)
+      (** Marker-directed broadcasting as in [s1 + s2]. By default batch axes align from the left
+          and input and output axes from the right. *)
   | Compose
       (** Compose the outputs of the second shape with the inputs of the first shape, i.e. the shape
           of [fun x -> s1(s2(x))], or [s1 * s2] where [*] is the inner product (e.g. matrix

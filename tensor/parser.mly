@@ -31,7 +31,16 @@ let merge_maps m1 m2 =
   Map.merge_skewed m1 m2 ~combine:(fun ~key:_ _v1 _v2 ->
     failwith "Duplicate axis key")
 
-let make_row_spec ~kind in_axes (beg_axes, row_var_spec, end_axes) =
+let make_row_spec ~kind in_axes row =
+  (* A closed batch grows after its outer context. Inputs and outputs grow
+     before their inner axes. An explicit split always wins. *)
+  let beg_axes, row_var_spec, end_axes =
+    match row with
+    | `Default axes ->
+        let beg_axes, end_axes = AxisKey.default_flanks in_axes axes in
+        (beg_axes, None, end_axes)
+    | `Marked parts -> parts
+  in
   let from_beg = make_axes_map ~in_axes ~from_end:false beg_axes in
   let from_end = make_axes_map ~in_axes ~from_end:true end_axes in
   (* The context ellipsis translates to a reserved per-kind row variable name. The "..." prefix
@@ -49,7 +58,7 @@ let make_row_spec ~kind in_axes (beg_axes, row_var_spec, end_axes) =
    closed to an empty row when nothing else constrains it. *)
 let row_spec_or_implicit ~kind in_axes = function
   | Some row -> (make_row_spec ~kind in_axes row, false)
-  | None -> (make_row_spec ~kind in_axes ([], Some "...", []), true)
+  | None -> (make_row_spec ~kind in_axes (`Marked ([], Some "...", [])), true)
 
 let make_parsed_labels (batch, implicit_batch) (input, implicit_input) output =
   let (bcast_batch, given_batch, given_beg_batch, batch_labels) = batch in
@@ -85,6 +94,7 @@ let make_parsed_labels (batch, implicit_batch) (input, implicit_input) output =
 %token STAR
 %token CARET        /* ^ */
 %token UNDERSCORE   /* _ */
+%token MARKER       /* ~ */
 %token ELLIPSIS     /* ... */
 %token DOT_DOT      /* .. */
 %token EQUALS       /* = - use_padding=true */
@@ -240,10 +250,12 @@ ellipsis_spec:
 row_spec:
   /* beg_axes ellipsis end_axes (either side may be empty) */
   | beg = axes_before; ell = ellipsis_spec; end_ = axes_after
-    { (beg, Some ell, end_) }
+    { `Marked (beg, Some ell, end_) }
+  | beg = axes_before; MARKER; end_ = axes_after
+    { `Marked (beg, None, end_) }
   /* just axes (no ellipsis) */
   | specs = axes_before
-    { ([], None, specs) }
+    { `Default specs }
 
 /* Shape specification: [batch|][input->]output */
 shape_spec:

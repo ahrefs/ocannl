@@ -4,7 +4,7 @@
     Mode selection:
     - Multichar mode: triggered by presence of ',', '*', '+', '^', '&', '<', or a '=' that does
       not begin "=>"; axes are then separated by commas, never by whitespace
-    - Single-char mode: only alphanumeric, whitespace, '.', '|', '->', '=>', ';', '_'
+    - Single-char mode: only alphanumeric, whitespace, '.', '~', '|', '->', '=>', ';', '_'
 
     In single-char mode, COMMA is automatically inserted after each single-char identifier.
 *)
@@ -26,6 +26,7 @@ let identifier = alpha alphanum*
 rule multichar_token = parse
   | white+           { multichar_token lexbuf }
   | ','              { COMMA }
+  | '~'              { MARKER }
   | '|'              { PIPE }
   | "->"             { ARROW }
   | "=>"             { DOUBLE_ARROW }
@@ -48,6 +49,7 @@ rule multichar_token = parse
 (* Single-character mode reads one identifier or a whole fixed index at a time. *)
 and single_char_token = parse
   | white+           { single_char_token lexbuf }
+  | '~'              { MARKER }
   | '|'              { PIPE }
   | "->"             { ARROW }
   | "=>"             { DOUBLE_ARROW }

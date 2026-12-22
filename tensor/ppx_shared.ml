@@ -292,7 +292,12 @@ let rebuild_einsum_spec ~loc str_input =
   let row_to_segments ~kind bcast given_beg given =
     let bcast_segment =
       match bcast with
-      | None -> []
+      | None ->
+          (* Preserve a closed non-default split when substituting runtime strides. *)
+          let default =
+            if String.equal kind "batch" then List.is_empty given else List.is_empty given_beg
+          in
+          if default then [] else [ estring ~loc "~" ]
       | Some s ->
           if String.equal s ("..." ^ kind) then [ estring ~loc "..." ]
           else [ estring ~loc ".."; estring ~loc s; estring ~loc ".." ]

@@ -71,7 +71,7 @@ let input batch =
 
 (* Every declared width in this experiment exceeds one. The four singleton occurrences below must be
    broadcast tops, including both reduction results. *)
-let matches row dims =
+let matches ?(marker = 0) row dims =
   let size = function
     | Row.Dim { d; basis; _ }
       when String.equal basis (if d = 1 then Row.bcast_if_1 else Row.default_basis) ->
@@ -79,8 +79,10 @@ let matches row dims =
     | _ -> None
   in
   Row.equal_bcast row.Row.bcast Row.Broadcastable
-  && List.is_empty row.beg_dims
-  && List.equal (Option.equal Int.equal) (List.map row.dims ~f:size) (List.map dims ~f:Option.some)
+  && List.length row.beg_dims = marker
+  && List.equal (Option.equal Int.equal)
+       (List.map (row.beg_dims @ row.dims) ~f:size)
+       (List.map dims ~f:Option.some)
 
 let shape_ok batch (name, tensor) =
   let b, i, o =
@@ -97,7 +99,14 @@ let shape_ok batch (name, tensor) =
     | _ -> failwith name
   in
   let s = tensor.Tensor.shape in
-  let ok = s.closed && matches s.batch b && matches s.input i && matches s.output o in
+  (* The input, projections from it and residual carry the full outer batch. The explicit [... s] of
+     scores and context leaves the sequence axis on the right. *)
+  let marker =
+    match name with
+    | "x" | "q" | "k" | "v" | "residual" -> List.length b
+    | _ -> max 0 (List.length b - 1)
+  in
+  let ok = s.closed && matches ~marker s.batch b && matches s.input i && matches s.output o in
   if not ok then Stdio.eprintf "Unexpected shape at %s: %s\n" name (Shape.to_string_hum s);
   ok
 
@@ -205,4 +214,4 @@ let () =
       control ~full [ 2; 3 ] None;
       control ~full [ 2; 4 ] (Some (3, 4));
       control ~full [ 7; 3 ] (Some (2, 7));
-      control ~full [ 2; 5; 3 ] (Some (2, 5)))
+      control ~full [ 2; 5; 3 ] (Some (3, 5)))

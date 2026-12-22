@@ -99,15 +99,14 @@ Test 6: Parsed 'i, j -> 2*i+j' successfully
 
 Test 7: Parsed 'batch|input->3*output+1*kernel,' successfully
   Structure: ((bcast_batch ()) (bcast_input ()) (bcast_output ()) (implicit_batch false)
- (implicit_input false) (given_batch ((Label batch)))
- (given_input ((Label input)))
+ (implicit_input false) (given_batch ()) (given_input ((Label input)))
  (given_output
   ((Affine_spec (stride 3) (over_label output)
     (conv (((dilation 1) (kernel_label kernel) (use_padding Unspecified))))
     (stride_offset 0))))
- (given_beg_batch ()) (given_beg_input ()) (given_beg_output ())
+ (given_beg_batch ((Label batch))) (given_beg_input ()) (given_beg_output ())
  (labels
-  ((((in_axes Batch) (pos 1) (from_end true)) (Label batch))
+  ((((in_axes Batch) (pos 1) (from_end false)) (Label batch))
    (((in_axes Output) (pos 1) (from_end true))
     (Affine_spec (stride 3) (over_label output)
      (conv (((dilation 1) (kernel_label kernel) (use_padding Unspecified))))

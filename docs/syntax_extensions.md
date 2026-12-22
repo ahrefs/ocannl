@@ -505,11 +505,36 @@ Recall that a tensor _shape_ is composed of three _rows_, i.e. sequences of axes
 
 A row whose kind separator is omitted altogether reads as the context ellipsis: `x` is equivalent to `...|...->x`, so batch and input axes broadcast through terse specs by default. To require an empty row, write the separator with an empty row spec: `| ->x` means no batch and no input axes, `|x` no batch axes, `->x` no input axes.
 
-The notation for a row is composed of sequences of row specs, and an optional _row variable_ spec. A row variable tracks broadcasting. The syntax of a row:
+A row has a **marker** where a later pointwise operation or composition can insert axes.
+The default applies separately to each explicitly written row, even if another row contains an ellipsis.
 
-- a sequence of axis specs: specifies the rightmost axes, with untracked broadcasting "to the left",
-- a row variable spec followed a sequence of axis specs for the rightmost axes,
-- leftmost axes specs, followed by a row variable, followed by rightmost axes specs.
+| Written row | Closed interpretation | Alignment when broadcasting |
+|---|---|---|
+| Batch `bt` | `bt~` | Match the first two batch axes |
+| Input or output `ij` | `~ij` | Match the last two axes of that kind |
+| Any kind `i~j` | `i~j` | Match the first and last axes |
+
+Write one `~` anywhere in a row to fix a **closed** split. In multichar mode
+write e.g. `batch, ~, head | channel`. The marker takes no axis and binds no variable.
+An einsum slot still matches exactly as many axes as it lists. A row variable
+(`...` or `..name..`) instead matches a sequence of unknown length and carries
+its own split. Use at most one marker or row variable per row.
+
+For example, these reductions of `x` with shape `bth|c` each give a value that
+can be subtracted from `x` directly.
+
+| Expression | Varies with | Broadcasts over |
+|---|---|---|
+| `x ++ "bth|c => bt|c"` | batch and time | heads |
+| `x ++ "bth|c => ~th|c"` | time and head | examples |
+| `x ++ "bth|c => b~h|c"` | example and head | time |
+
+**Migration.** Earlier versions matched plain batch rows from the right.
+When extents coincide the same program can still typecheck and read different cells.
+Write `~b|c` on the result to keep suffix alignment. For an existing one-batch-axis
+tensor use `x ++ "b|c => ~b|c"`. The operand slot alone cannot change the
+marker's position on an already closed tensor. Omitting the batch row still
+passes the implicit row through.
 
 The syntax of a row variable:
 

@@ -113,9 +113,10 @@ beg_dims = axes anchored at the leading flank
 dims     = axes anchored at the trailing flank
 ```
 
-For the common no-ellipsis form, all axes are trailing. Axes written before an
-ellipsis become leading axes. This is the concrete source of the formal marker:
-the marker sits between `beg_dims` and `dims`.
+On a plain closed row, `AxisKey.default_flanks` puts batch axes in `beg_dims`
+and input and output axes in `dims`. An explicit `~` separates those flanks
+at any position while keeping the row closed. An ellipsis or named row
+variable at the split opens the row instead. Written axis order is unchanged.
 
 ### 2.2 Dimension Syntax
 
@@ -417,8 +418,8 @@ not force inference.
 
 `Shape.make` creates the initial rows for a tensor:
 
-- provided dimensions become closed rows with `beg_dims = []`,
-  `dims = provided axes`, and `bcast = Broadcastable`;
+- provided dimensions or tagged axes become closed rows with `bcast = Broadcastable`
+  and the same default flanks as a plain spec row,
 - omitted kinds become open rows with empty flanks and a fresh row variable.
 
 The default user dimension constructor uses the `default` basis even for size
@@ -466,7 +467,8 @@ The core notes that flat row equality leaves marker placement underdetermined.
 `shape.ml` supplies the missing provenance story. Marker placements are created
 only by declared sources:
 
-- external/literal shapes are left-marked: `beg_dims = []`, all axes in `dims`;
+- external/literal and plain spec batch rows have a trailing marker, input and output rows a leading one,
+- explicit `~` fixes the split of a closed spec row,
 - spec ellipses put the marker exactly where the user wrote `...` or `..name..`;
 - `Batch_slice` prepends an outer-left axis, requiring a leading flank;
 - row equality inherits a closed side's split as a policy choice when binding an

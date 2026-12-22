@@ -36,3 +36,13 @@ a second consumer cannot choose another split of the shared binding: true
 stripe_left gives the predicted scalar: true
 stripe_middle gives the predicted scalar: true
 stripe_right gives the predicted scalar: true
+batch prefix and output suffix survive reduction: true
+literal_batch selects the expected batch: true
+tagged_batch selects the expected batch: true
+plain_batch selects the expected batch: true
+inherited_batch selects the expected batch: true
+suffix_batch selects the expected batch: true
+stride_batch selects the expected batch: true
+open_batch selects the expected batch: true
+closed middle marker restores the reduced time axis: true
+a closed marker cannot absorb an axis in an einsum slot: true

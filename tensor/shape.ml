@@ -5220,22 +5220,13 @@ let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_ax
        default path. *)
     get_default_dim ~d ()
   in
-  let make_dims kind ds =
-    {
-      beg_dims = [];
-      dims = List.map ~f:(f kind) ds;
-      bcast = Broadcastable;
-      prov = provenance ~sh_id:id ~kind;
-    }
+  (* Same closed-row convention as Parser.make_row_spec. *)
+  let closed kind axes =
+    let beg_dims, dims = AxisKey.default_flanks kind axes in
+    { beg_dims; dims; bcast = Broadcastable; prov = provenance ~sh_id:id ~kind }
   in
-  let make_axes kind ds =
-    {
-      beg_dims = [];
-      dims = List.map ~f:(fun (basis, d) -> get_dim ~d ~basis ()) ds;
-      bcast = Broadcastable;
-      prov = provenance ~sh_id:id ~kind;
-    }
-  in
+  let make_dims kind ds = closed kind (List.map ~f:(f kind) ds) in
+  let make_axes kind ds = closed kind (List.map ~f:(fun (basis, d) -> get_dim ~d ~basis ()) ds) in
   let make_unknown kind =
     {
       dims = [];

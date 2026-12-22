@@ -6,6 +6,25 @@
 inference algorithm retain so that a solution for one use is still a
 solution for the entire program?
 
+## Motivation from reduction
+
+Start with `x` of shape `bth|c` and subtract a statistic that reduces one
+batch axis. In `x ++ "bth|c => bt|c"` the default batch marker restores
+the missing head axis when the statistic is subtracted from x. Reducing
+examples instead calls for `~th|c`. Reducing time needs `b~h|c`.
+The [executed examples](../../test/einsum/test_marker_composition.ml)
+check actual reads, including the silent failure mode of confusing equal
+extents.
+
+Hold the batch role, axis order and direct pointwise use fixed. With
+distinct exact extents, a single missing axis must occur at the shorter
+row's marker. Even allowing either endpoint per operand, only two of
+the three statistics can broadcast back in any one common ordering.
+For n axes, n−2 of the n single-axis reductions need interior positions.
+This is a claim about implicit alignment under shared layout. An explicit
+einsum can always name the desired coordinates. Use the shared consumer
+example below to turn this local observation into an inference question.
+
 ## Opening page
 
 Start with the [workshop manuscript](../ocannl_workshop_article_human.md)'s

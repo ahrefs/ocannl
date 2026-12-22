@@ -50,6 +50,26 @@ type shape = Shape.t = {
 
 The actual implementation is split into the `Row` module, which handles multi-row inference, and the `Shape` module which deals with the specific axis kinds (batch, input, output), _einsum_ specifications, and the shape-relevant semantics of operations expressed via the `Shape.logic` variant type. Substitution splices a solved row into the marker. If `L ..r.. R` receives a row with split `P | Q` for `r`, the new leading axes are `L @ P` and the trailing axes are `Q @ R`.
 
+### Reducing and broadcasting back
+
+Closed batch rows align from the left by default. Closed input and output rows align
+from the right. This applies both to literal dimensions or tagged axes and to a
+[written row](syntax_extensions.md) without an explicit marker or row variable.
+For example, with `x` of shape `bt|hc`,
+
+```ocaml
+let%op y = x ++ "bt|hc => b|c" in
+let%op z = x - y in
+```
+
+computes `z[b,t,h,c] = x[b,t,h,c] - sum(t',h') x[b,t',h',c]`.
+The batch row of `y` is `b~` and the output row is `~c`. Writing `~b|c`
+instead recovers the former batch convention and reads `y[t,c]` if the two
+batch sizes coincide. An explicit `~` also works between axes. In
+`bth|c => b~h|c`, it leaves room for time when the result is broadcast back.
+The result itself has exactly two batch axes. See the
+[coordinate checks](../test/einsum/test_marker_composition.ml).
+
 ### Observing a marker with composition
 
 Suppose `x` has output dimensions `[3;5]` and `w` has input dimensions `[3;9;5]`, all with ordinary default bases.
@@ -345,7 +365,7 @@ type deduce_within_shape = Not_constrained | Input_equals_output
 
 type compose_type =
   | Pointwise_bin
-      (** NumPy-style broadcast matching batch, input and output axes, e.g. as in [s1 + s2]. *)
+      (** Marker-directed broadcasting as in [s1 + s2]. By default batch axes align from the left and input and output axes from the right. *)
   | Compose
       (** Compose the outputs of the second shape with the inputs of the first shape, i.e. the shape
           of [fun x -> s1(s2(x))], or [s1 * s2] where [*] is the inner product (e.g. matrix
