@@ -3078,6 +3078,17 @@ files.
   0.861x/0.848x on 16 rows), consistent with rocWMMA's whole-fragment loads avoiding LDS staging
   overhead (not isolated from the tile-shape, K-depth, and layout differences).
 ## Timing objectives and calibration
+- **Keep the 10 ms rescue threshold** (gh-ocannl-2579). On exclusive `rog-nv-linux` CUDA at
+  `8c2c5be79`, three fresh-cache runs each of LeNet, GPT-2 mini and approximate wide MLP
+  (`BENCH_TUNE=1 BENCH_TIMING_TRACE=1`, `autotune_staffed_singles=false`, call budgets
+  45/60/45 s) admitted all 176/244/88 returned calls. None needed rescue. Another 205
+  windows ended unranked, outside those counts. Second processes replayed all 24 searches
+  with matching shipped digests and zero timing calls. These workloads had 11 of the 30
+  shared-box unbatched refusals in gh-ocannl-2548. Contention is the likely cause.
+  The 10.01243 ms LeNet rescue followed two stalled confirmations at depth 4, so the
+  12 µs miss alone gives no basis for a tolerance. A depth-2 probe over target can already
+  succeed on a supported fit (18.04–18.17 ms on quiet LeNet). Without that support, keep
+  refusing the isolated fallback. `autotune_timing_modes` exercises both kinds of miss.
 - CUDA value-select segment comparisons use byte-identical repeats for each rendering and a common
   device output (gh-ocannl-2385). Independent output allocations can split same-source readings
   even when the readings visit both orders. The row requires balanced admitted rounds and all

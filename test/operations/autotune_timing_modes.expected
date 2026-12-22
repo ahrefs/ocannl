@@ -83,6 +83,12 @@ a refused reused depth-one window retries with fresh singles: true
 an admitted Metal window gets no retry or extra dispatches: true
 a degenerate clock is refused without a contention retry: true
 
+== CUDA depth-2 rescue and admission ==
+a depth-2 rescue 12 microseconds over target still refuses the isolated fallback: true
+at the target the same rescue admits the queued per-launch reading: true
+a successful rescue cannot admit a contended queued window: true
+unresolved 15 to 26 ms depth-2 probes leave no shallower batch to rescue: true
+
 == the no-verdict fallback is wall-bounded ==
 an unresolved calibration never settles on a batch whose launch work exceeds the target: true
 a slow candidate whose fits never resolve is timed at depth 1, as isolated times it: true
