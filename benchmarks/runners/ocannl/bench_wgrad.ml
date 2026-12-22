@@ -128,8 +128,7 @@ let () =
   in
   let predict plan transform =
     match
-      Context.compile_outcome
-        ~lowered_transform:(fun opt -> Ok (transform opt))
+      Context.compile_outcome ~lowered_transform:transform
         ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
     with
     | Error _ -> Stdio.printf "wgrad-model: plan=%s did not compile\n" plan
@@ -153,10 +152,11 @@ let () =
                   plan (written o) rank bound (leg compute) (leg memory)
             | None -> Stdio.printf "wgrad-model: plan=%s kernel=[%s] no coverage\n" plan (written o))
   in
-  predict "default"
-    (Ir.Schedule.maybe_default_schedules
-       ~facts:(Context.backend_facts_of_name backend)
-       ~limits ~static_indices:[]);
+  predict "default" (fun opt ->
+      Ok
+        (Ir.Schedule.maybe_default_schedules
+           ~facts:(Context.backend_facts_of_name backend)
+           ~limits ~static_indices:[] opt));
   Option.iter (Autotune.seeded_transform ctx Ir.Indexing.Empty) ~f:(predict "seeded");
   let report = ref None in
   let t0 = Unix.gettimeofday () in

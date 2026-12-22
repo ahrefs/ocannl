@@ -572,10 +572,8 @@ let () =
      classification internally, so the tuned arm keeps the raising form. *)
   let compiled ~fatal_seen ?lowered_transform ~name ctx fwd =
     match
-      Context.compile_outcome
-        ?lowered_transform:
-          (Option.map lowered_transform ~f:(fun transform opt -> Ok (transform opt)))
-        ~name ~provenance:Outcome.Candidate ~candidate:name ctx fwd Ir.Indexing.Empty
+      Context.compile_outcome ?lowered_transform ~name ~provenance:Outcome.Candidate ~candidate:name
+        ctx fwd Ir.Indexing.Empty
     with
     | Ok v -> v
     | Error (Outcome.Classified c) ->
@@ -927,9 +925,8 @@ let () =
       ~compile:(fun ~name ~fatal_seen fwd ->
         compiled ~fatal_seen
           ~lowered_transform:(fun o ->
-            [
-              Sched.apply (Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q o)) o;
-            ])
+            Result.map (Autotune.sketch_schedule ~accum_prec ~p:q o) ~f:(fun sched ->
+                [ Sched.apply sched o ]))
           ~name (Context.auto ()) fwd)
   in
   (* One round per geometry, over the sites whose seed list offers it: that is the comparison the

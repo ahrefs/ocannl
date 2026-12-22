@@ -6526,11 +6526,12 @@ let seeded_apply_result ?on_choice ~capabilities ~facts ~limits ~accum_prec ~sta
     ~validate:(validate_segments_result ~limits)
     ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt
 
+(* Its validation still raises: that refusal is codegen's, at phase [Backend_codegen], which a
+   returned cause does not say. *)
 let seeded_apply ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt =
-  Sched.or_raise_transform
-    (seeded_apply_with
-       ~validate:(fun posts -> Ok (validate_segments_for_model ~limits posts))
-       ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt)
+  seeded_apply_with
+    ~validate:(fun posts -> Ok (validate_segments_for_model ~limits posts))
+    ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt
 
 let ranking_multiprocessors ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
@@ -9447,9 +9448,7 @@ module Make (D : Driver) = struct
   let compile_advisory ?name ?on_fallback ?fallback_if ?on_unrecovered lowered_transform ctx comp
       bindings =
     match
-      D.compile_outcome ?name
-        ~lowered_transform:(fun opt -> Ok (lowered_transform opt))
-        ~provenance:Outcome.Advisory ctx comp bindings
+      D.compile_outcome ?name ~lowered_transform ~provenance:Outcome.Advisory ctx comp bindings
     with
     | Ok result -> result
     | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
@@ -9607,7 +9606,8 @@ module Make (D : Driver) = struct
         let compile_from ?on_unrecovered base_ctx =
           compile_advisory ?name ~on_fallback ?on_unrecovered
             ~fallback_if:(fun () -> !applied_pick)
-            transforms base_ctx comp bindings
+            (fun opt -> Ok (transforms opt))
+            base_ctx comp bindings
         in
         let result =
           match placement_pick with
@@ -13514,9 +13514,8 @@ module Make (D : Driver) = struct
       | Some lowered_transform -> (
           match
             costed inst ~attempt:"seeded untuned default" ~verdict_of:outcome_verdict (fun () ->
-                D.compile_outcome ?name
-                  ~lowered_transform:(fun opt -> Ok (lowered_transform opt))
-                  ~provenance:Outcome.Advisory ctx comp bindings)
+                D.compile_outcome ?name ~lowered_transform ~provenance:Outcome.Advisory ctx comp
+                  bindings)
           with
           | Ok result -> result
           | Error (Outcome.Classified classified) when seeded_choice_changed !choice ->

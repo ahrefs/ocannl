@@ -1177,7 +1177,10 @@ let () =
           let original_bf16, _ =
             run_bf16 ~name:"nsr_packets_bf16_base" ~lowered_transform:original ()
           in
-          let seeded = Autotune.seeded_transform ctx Idx.Empty in
+          let seeded =
+            Option.map (Autotune.seeded_transform ctx Idx.Empty) ~f:(fun transform opt ->
+                Ir.Schedule.or_raise_transform (transform opt))
+          in
           let packed_bf16, routine =
             run_bf16 ~name:"nsr_packets_bf16_seeded" ?lowered_transform:seeded ()
           in

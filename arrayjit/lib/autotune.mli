@@ -1945,7 +1945,7 @@ module Make (D : Driver) : sig
     ?on_fallback:(exn -> unit) ->
     ?fallback_if:(unit -> bool) ->
     ?on_unrecovered:(Ir.Schedule_outcome.classified_cause -> D.ctx * D.routine) ->
-    (Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+    Ir.Backend_intf.lowered_transform ->
     D.ctx ->
     D.program ->
     Ir.Indexing.unit_bindings ->
@@ -2022,7 +2022,7 @@ module Make (D : Driver) : sig
     ?on_choice:(seeded_choice -> unit) ->
     D.ctx ->
     Ir.Indexing.unit_bindings ->
-    (Ir.Low_level.optimized -> Ir.Low_level.optimized list) option
+    Ir.Backend_intf.lowered_transform option
   (** The [lowered_transform] {!seeded_default} compiles through, for a caller that drives
       {!Context.compile_outcome} itself (a benchmark keeping its own failure classification): [None]
       where {!seeded_default} would compile the plain default (another backend, automatic scheduling

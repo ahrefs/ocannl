@@ -2272,8 +2272,14 @@ files.
   `Schedule.fission_replay`, `Autotune.tuner_fission`, `Autotune.tuner_fission_replay`,
   `Autotune.sketch_segmentation`, and `Autotune.sketch_replay` return `Result.t` with
   `with_fission_state` rolling back registered promotions on `Error` as well as on exceptions
-  (`fission_callback_rollback`), leaving `Schedule.or_raise_transform` only at outer
-  `?lowered_transform` / non-search / test / CLI boundaries. Any
+  (`fission_callback_rollback`). A refused candidate reaches its `Outcome.failure` as a value too
+  (gh-ocannl-3027): `Context.compile_outcome`, `compile_lowered_outcome` and
+  `Autotune.compile_advisory` take a `Backend_intf.lowered_transform`, which returns its refusal,
+  and `Schedule_outcome.protect_result` gives it the failure the raised cause would have had. Only
+  the raising `Context.compile` and `compile_lowered` take a plain transform, and only raising
+  wrappers use `Schedule.or_raise_transform`. What still raises between a transform and its
+  boundary: the default schedules of a compile given no transform, `model_default`'s fallback to
+  them, and `validate_segments_for_model`, whose phase is `Backend_codegen`. Any
   exception escaping a transform or finalization is a transform bug and stays untyped (fatal under
   `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
   remains active and requires every untyped raise bound before `apply_classified` to carry its own
@@ -2328,9 +2334,9 @@ files.
   default compile rather than the serial incumbent (gh-ocannl-2310). That default can itself be the
   one-work-item form: a single-output reduction gives the seeds no hardware dimension to bind, and
   on Metal its untuned compile binds none either (`test/operations/autotune_nothing_timed` pins
-  both). To force the same all-refused census on cc, wrap `Autotune.Context_driver` and raise
-  `Cause_at (Transform, Not_dispatched _)` from every candidate compile's `lowered_transform`
-  after the inner one returns, as that test does. On CPU backends the serial form runs at full
+  both). To force the same all-refused census on cc, wrap `Autotune.Context_driver` and return
+  `Error (Not_dispatched _)` from every candidate compile's `lowered_transform`
+  after the inner one returns `Ok`, as that test does. On CPU backends the serial form runs at full
   single-core speed and is still timed. When timing anything else through this seam, price the
   serial form before dispatching it.
 - **What a search refuses or dedups costs no codegen** (gh-ocannl-1340): `compile_candidate_gated`
