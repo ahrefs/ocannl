@@ -214,15 +214,21 @@ end
 ```
 
 - **No mutable handle escapes:** `Low_level.optimized` carries a mutable `optimize_ctx.placements`
-  table (`Tn.Placements.t`, mutated in place by passes such as `Schedule.with_fission_state` at
-  `schedule.ml:10561`) and `Tnode.t` lazy dimensions (`Tn.dims`), both shared by
-  `Low_level.hermetic_copy`. (Lowered IR index vectors — `Set.idcs`, `Set_dynamic.idcs`,
+  table (`Tn.Placements.t`, mutated in place by passes such as `Schedule.with_fission_state`) and
+  lazy `Tnode.t` dimensions (`Tn.dims`). By default `Low_level.hermetic_copy` forks `optimize_ctx`
+  via `copy_optimize_ctx` (copying the placement table while sharing the persistent `traced_store`
+  in O(1) and the underlying `Tnode.t` values including `Tn.dims`); only an explicitly supplied
+  `~optimize_ctx` bypasses that fork and shares placements (`arrayjit/lib/low_level.mli:2229-2236`;
+  `docs/agent-notes/scheduling-and-autotune.md#cache-regimes-and-placement-replay`). Even without
+  `hermetic_copy`, the validated `opt` itself holds its mutable `optimize_ctx.placements` and
+  shared `Tn.dims`. (Lowered IR index vectors — `Set.idcs`, `Set_dynamic.idcs`,
   `Set_from_vec.idcs`, `Tile_mma` operand indices, `Local_scope.orig_indices`, `Get`/`Get_dynamic`/
   `Get_merge_buffer`, and `Read_*` — are now immutable abstract `Indexing.Index_vec.t` values and
   store `debug` fields are immutable as of `ahrefs/ocannl#2923` stage a, so index vectors are no
   longer a post-validation mutation hazard.) Exposing `Validated.proc` or
-  `Validated.llc : t -> Low_level.t` would still let a caller mutate placements or node dimensions
-  through an alias after validation while retaining a stale `Validated.t`.
+  `Validated.llc : t -> Low_level.t` would still let a caller mutate the validated `opt`'s
+  placements or shared node dimensions through an alias after validation while retaining a stale
+  `Validated.t`.
 - Therefore `Validated.t` exposes **no** accessor returning a mutable `Low_level.t` or
   `Tn.Placements.t`. To guarantee zero shared mutable state between validation and emission, Slice
   2 must either:

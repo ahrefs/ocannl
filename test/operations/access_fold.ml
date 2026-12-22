@@ -848,20 +848,15 @@ let () =
     | Idx.Iterator s when Idx.equal_symbol s i || Idx.equal_symbol s lane -> Idx.Iterator j
     | idx -> idx
   in
+  let at_j = Idx.Index_vec.singleton (iter j) in
   let mapped_tile = LL.map_indices ~fidx:rename_i_and_lane_to_j tile in
   p "map_indices rewrites Tile_mma d/a/b indices and fallback while preserving lane"
-    (let single_sym v =
-       match Idx.Index_vec.to_list v with [ Idx.Iterator s ] -> Some s | _ -> None
-     in
-     match mapped_tile with
-     | LL.Tile_mma
-         { d = _, vd; a = _, va; b = _, vb; lane = l'; fallback = LL.Set { idcs = vf; _ }; _ } -> (
-         match (single_sym vd, single_sym va, single_sym vb, single_sym vf) with
-         | Some sd, Some sa, Some sb, Some sf ->
-             Idx.equal_symbol sd j && Idx.equal_symbol sa j && Idx.equal_symbol sb j
-             && Idx.equal_symbol sf j && Idx.equal_symbol l' lane
-         | _ -> false)
-     | _ -> false);
+    (match mapped_tile with
+    | LL.Tile_mma
+        { d = _, vd; a = _, va; b = _, vb; lane = l'; fallback = LL.Set { idcs = vf; _ }; _ } ->
+        Idx.Index_vec.equal vd at_j && Idx.Index_vec.equal va at_j && Idx.Index_vec.equal vb at_j
+        && Idx.Index_vec.equal vf at_j && Idx.equal_symbol l' lane
+    | _ -> false);
   let merge_and_scope =
     LL.Binop
       ( Ops.Add,
@@ -869,21 +864,15 @@ let () =
         (scope_of ~orig_indices:[| iter i |] scope_id (LL.Set_local (scope_id, embed i)), single) )
   in
   p "map_scalar_indices rewrites Get_merge_buffer, Local_scope orig_indices, body, and Embed_index"
-    (let single_sym v =
-       match Idx.Index_vec.to_list v with [ Idx.Iterator s ] -> Some s | _ -> None
-     in
-     match LL.map_scalar_indices ~fidx:rename_i_and_lane_to_j merge_and_scope with
-     | LL.Binop
-         ( Ops.Add,
-           (LL.Get_merge_buffer (_, vm), _),
-           ( LL.Local_scope
-               { body = LL.Set_local (_, LL.Embed_index (Idx.Iterator sb)); orig_indices = vo; _ },
-             _ ) ) -> (
-         match (single_sym vm, single_sym vo) with
-         | Some sm, Some so ->
-             Idx.equal_symbol sm j && Idx.equal_symbol sb j && Idx.equal_symbol so j
-         | _ -> false)
-     | _ -> false);
+    (match LL.map_scalar_indices ~fidx:rename_i_and_lane_to_j merge_and_scope with
+    | LL.Binop
+        ( Ops.Add,
+          (LL.Get_merge_buffer (_, vm), _),
+          ( LL.Local_scope
+              { body = LL.Set_local (_, LL.Embed_index (Idx.Iterator sb)); orig_indices = vo; _ },
+            _ ) ) ->
+        Idx.Index_vec.equal vm at_j && Idx.equal_symbol sb j && Idx.Index_vec.equal vo at_j
+    | _ -> false);
   (* Focused witness for [serialize_workgroup_barriers]' loop-variant conditional-sync branch
      ([expand_loop_cond_sync] -> [subst_symbol_const]): unrolls [k = 0..2], substitutes [k] into
      buffer indices and folds [Embed_index (Iterator k)] into [Constant], while respecting a

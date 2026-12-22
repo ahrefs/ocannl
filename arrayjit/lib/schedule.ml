@@ -2769,13 +2769,15 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   let tile = new_tile (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims in
   let traced_store = place_local_tile opt opt.traced_store tile site in
   let copy_loops, load_src_idcs, tile_store_idcs, copy_reused =
-    if dense_copy then
+    if dense_copy then (
       let axes = Array.map tile_axes ~f:(fun (a, e) -> (a, Indexing.get_symbol (), e)) in
+      let tiled_sym = Array.create ~len:(Indexing.Index_vec.length idcs0) None in
+      Array.iter axes ~f:(fun (a, q, _) -> tiled_sym.(a) <- Some q);
       let source_idcs =
         Indexing.Index_vec.mapi idcs0 ~f:(fun a idx ->
-            match Array.find axes ~f:(fun (a', _, _) -> a' = a) with
+            match tiled_sym.(a) with
             | None -> idx
-            | Some (_, q, _) ->
+            | Some q ->
                 let tp, outer, offset = decomp.(a) in
                 normalize_affine ~terms:((stage_compaction_factor tp, q) :: outer) ~offset)
       in
@@ -2784,7 +2786,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
         |> List.map ~f:(fun (_, q, e) -> (q, e)),
         source_idcs,
         Indexing.Index_vec.of_array_map axes ~f:(fun (_, q, _) -> Indexing.Iterator q),
-        [] )
+        [] ))
     else
       let fresh = List.map iterated ~f:(fun s -> (s, Indexing.get_symbol ())) in
       let load_sym s =
