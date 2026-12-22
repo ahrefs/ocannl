@@ -95,7 +95,7 @@ let inputs (o : LL.optimized) =
 (* How many scalars satisfying [f] the computations the lineage stored for [self] carry; [None] when
    nothing is stored for it. *)
 let template_count (ctx : LL.optimize_ctx) self ~f =
-  Option.map (Hashtbl.find ctx.LL.computations self) ~f:(fun comps ->
+  Option.map (Map.find ctx.LL.computations self) ~f:(fun comps ->
       List.sum (module Int) comps ~f:(fun (_, body) -> count_scalar ~f body))
 
 let merge_read_of src = function LL.Get_merge_buffer (tn, _) -> Tn.equal tn src | _ -> false
@@ -111,7 +111,7 @@ let materialized_reading ~name ~v ~llc_a ~llc_b ~seed_a ~seed_b ~read =
   materialize v;
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:(name ^ "_ma") llc_a in
-  let o_b = optimize_in ctx ~name:(name ^ "_mb") llc_b in
+  let o_b = optimize_in o_a.LL.optimize_ctx ~name:(name ^ "_mb") llc_b in
   let after_a = run ~name:(name ^ "_ma") o_a ~seed:seed_a in
   execute ~ctx:after_a ~name:(name ^ "_mb") o_b ~seed:seed_b ~read
 
@@ -139,6 +139,7 @@ let case_merge () =
   let msrc, ell, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:"sts_merge_a" llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p "merge: routine A defers v" (known_virtual o_a v);
   p "merge: the stored template no longer reads the merge buffer"
     (Option.equal Int.equal (template_count ctx v ~f:(merge_read_of msrc)) (Some 0));
@@ -184,6 +185,7 @@ let case_gate () =
   let gx, ell, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:"sts_gate_a" llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p "gate: routine A defers v" (known_virtual o_a v);
   p "gate: the stored template no longer reads behind the shut gate"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0));
@@ -223,7 +225,7 @@ let case_precision_dependent_gate () =
   let o = optimize_in ctx ~name:"sts_pgate_a" llc in
   p "precision-dependent gate: routine A defers v" (known_virtual o v);
   p "precision-dependent gate: the operand behind it is kept"
-    (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 1))
+    (Option.equal Int.equal (template_count o.LL.optimize_ctx v ~f:(read_of gx)) (Some 1))
 
 (* Nested shut gates over decided [Where] arms and raw-captured [Set_from_vec] templates: (1) A shut
    gate on a float slot whose second operand holds a float-valued expression in a dead [Where] arm
@@ -259,6 +261,7 @@ let case_second_pass_elision () =
   let gx, z, ell, v, out, llc_a, llc_b = build_gx () in
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:"sts_sp_gx_a" llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p "second-pass gate: routine A defers v" (known_virtual o_a v);
   p "second-pass gate: the stored template elides gx after the dead sin arm is cleared"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0)
@@ -302,6 +305,7 @@ let case_second_pass_elision () =
   in
   let ctx_m = LL.empty_optimize_ctx () in
   let o_ma = optimize_in ctx_m ~name:"sts_sp_merge_a" llc_ma in
+  let ctx_m = o_ma.LL.optimize_ctx in
   p "second-pass merge gate: routine A defers v" (known_virtual o_ma vm);
   p "second-pass merge gate: the stored template no longer reads the merge buffer"
     (Option.equal Int.equal (template_count ctx_m vm ~f:(merge_read_of msrc)) (Some 0));
@@ -337,6 +341,7 @@ let case_second_pass_elision () =
   in
   let ctx_v = LL.empty_optimize_ctx () in
   let o_va = optimize_in ctx_v ~name:"sts_sp_vec_a" llc_va in
+  let ctx_v = o_va.LL.optimize_ctx in
   p "second-pass raw Set_from_vec: routine A defers v" (known_virtual o_va vv);
   p "second-pass raw Set_from_vec: the stored template elides the dead merge arm and keeps ctr"
     (Option.equal Int.equal (template_count ctx_v vv ~f:(merge_read_of msrc_v)) (Some 0)
@@ -400,6 +405,7 @@ let case_provenance () =
   let gflag, extra, ell, v, ew_out, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:"sts_prov_a" llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p "provenance: routine A defers v" (known_virtual o_a v);
   p "provenance: the stored template no longer reads the dead arm"
     (Option.equal Int.equal (template_count ctx v ~f:(read_of extra)) (Some 0));
@@ -470,6 +476,7 @@ let case_kept_loop () =
   let msrc, a, v, out, llc_a, llc_b = build () in
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:"sts_kept_a" llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p "kept loop: routine A defers v" (known_virtual o_a v);
   p "kept loop: the reduction extent folded the guard at store time"
     (Option.equal Int.equal (template_count ctx v ~f:(merge_read_of msrc)) (Some 0));
@@ -502,7 +509,7 @@ let case_live_code () =
       optimize_in ctx ~name:("sts_live_" ^ label) (set v [| fixed 0 |] (embed_idx (fixed 0)))
     in
     p ("live code: routine A defers " ^ label) (known_virtual o v);
-    template_count ctx v ~f:fixed_embed
+    template_count o.LL.optimize_ctx v ~f:fixed_embed
   in
   p "live code: a uint4x32 template keeps its embedded index"
     (Option.equal Int.equal (stored_embeds Ir.Ops.uint4x32 "pctr") (Some 1));
@@ -528,6 +535,7 @@ let tainted_lineage ~label ~tag =
       (set v [| iter s |] (add (get ell [| iter s |]) (LL.Get_merge_buffer (msrc, [| iter s |]))))
   in
   let o_a = optimize_in ctx ~name:("sts_" ^ tag ^ "_a") llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p
     (label ^ ": routine A defers v, its template reading the merge buffer")
     (known_virtual o_a v
@@ -606,6 +614,7 @@ let case_nested_consumer_decided () =
   in
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:"sts_nested_producer" llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   p "nested replay: the tap retains the separately stored merge dependency"
     (known_virtual o_a tap && known_virtual o_a dep
     && Option.value (template_count ctx tap ~f:(read_of dep)) ~default:0 > 0
@@ -708,7 +717,7 @@ let case_consumer_write_index_opaque () =
   let o = optimize_in ctx ~name:"sts_wo" llc in
   p "write index: w is deferred" (known_virtual o w);
   p "write index: its loop decides nothing in the stored template"
-    (Option.equal Int.equal (template_count ctx w ~f:(read_of y)) (Some 1))
+    (Option.equal Int.equal (template_count o.LL.optimize_ctx w ~f:(read_of y)) (Some 1))
 
 (* gh-ocannl-1514: the capture refusal. Each case builds routine B twice from [build ~sfx ~v]: on
    the tainted lineage, and in a fresh one where [v] is a materialized node holding junk the live
@@ -774,12 +783,13 @@ let local_scratch ?(stored = true) ~label ~tag () =
   in
   let name = "sts_" ^ tag ^ "_a" in
   let o_a = optimize_in ctx ~name llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   let linked = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
   let _ctx = run_linked linked ~seed:[ (a, Array.init dim ~f:(fun i -> 60. +. Float.of_int i)) ] in
   p
     (label ^ ": routine A placed v as routine-local scratch, "
     ^ if stored then "its computation in the table" else "with no computation in the table")
-    (known_local o_a v && Bool.equal stored (Hashtbl.mem ctx.LL.computations v));
+    (known_local o_a v && Bool.equal stored (Map.mem ctx.LL.computations v));
   (ctx, v)
 
 let local_lineage =
@@ -805,7 +815,7 @@ let uninlinable_lineage =
         (set v [| fixed 0 |] (add (get ell [| fixed 0 |]) (c 100.)))
     in
     p (label ^ ": routine A defers the fixed-cell v") (known_virtual o_a v);
-    (ctx, v)
+    (o_a.LL.optimize_ctx, v)
   in
   {
     lineage;
@@ -1180,7 +1190,7 @@ let case_local_reads () =
        p (label ^ ": the producer is refused by its capture and materializes") (refused_local o_b w);
        p
          (label ^ ": no template of it reads v")
-         (Option.value (template_count ctx w ~f:(read_of v)) ~default:0 = 0));
+         (Option.value (template_count o_b.LL.optimize_ctx w ~f:(read_of v)) ~default:0 = 0));
   (* gh-ocannl-1646: no materialization fallback, so B stores [w]'s first template reading the
      scratch; [case_new_dependency] replays it in later routines. *)
   case_local_accepted ~label:"local, covered: a declared-virtual consumer" ~tag:"lc5"
@@ -1250,6 +1260,7 @@ let carried_scratch ?(v_code = cells_v) ~label ~tag ~w_code ~read_w () =
   in
   let name = "sts_" ^ tag ^ "_a" in
   let o_a = optimize_in ctx ~name llc_a in
+  let ctx = o_a.LL.optimize_ctx in
   let seed_a = [ (a, Array.init dim ~f:(fun i -> 60. +. Float.of_int i)); (x, x_vals) ] in
   let linked = link_finalized ~ctx:(Context.auto ()) ~placements:[ v ] ~name o_a in
   let _ctx = run_linked linked ~seed:seed_a in
@@ -1295,8 +1306,8 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
   (* Which component B stores is read off the template's head: a re-store of the same setter
      supersedes A's twin rather than adding a second copy (gh-ocannl-1653), so the count of reads of
      [v] need not grow. *)
-  let head () = Option.bind (Hashtbl.find ctx.LL.computations w) ~f:List.hd in
-  let head_a = head () in
+  let head (c : LL.optimize_ctx) = Option.bind (Map.find c.LL.computations w) ~f:List.hd in
+  let head_a = head ctx in
   let seed_b = [ (x, x_vals); (out, blank dim) ] in
   match consume_local ctx ~name:("sts_" ^ tag ^ "_b") llc_b with
   | Refused msg | Crashed msg ->
@@ -1307,7 +1318,7 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
         (known_virtual o_b w && known_local o_b v && not (Set.mem (inputs o_b) v));
       p
         (label ^ ": B stored w's template again, reading v")
-        (match (head (), head_a) with
+        (match (head o_b.LL.optimize_ctx, head_a) with
         | Some ((_, body) as b), Some a ->
             (not (phys_equal b a)) && count_scalar ~f:(read_of v) body > 0
         | _ -> false);
@@ -1321,7 +1332,7 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
       p_all2
         (label ^ ": the reading agrees with the materialized one")
         (List.hd_exn got) (List.hd_exn got_m) ~f:Float.equal;
-      if then_uncovered then later_uncovered_replay ~label ~tag ctx ~w
+      if then_uncovered then later_uncovered_replay ~label ~tag o_b.LL.optimize_ctx ~w
 
 let case_carried_refused ?(w_code = loop_w) ~label ~tag ~b_code () =
   let ctx, _, _, v, w, x = carried_scratch ~label ~tag ~w_code ~read_w:loop_read_w () in
@@ -1498,6 +1509,7 @@ let case_new_dependency () =
   match consume_local ctx ~name:("sts_" ^ tag ^ "_b") llc_b with
   | Refused msg | Crashed msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Compiled o_b -> (
+      let ctx = o_b.LL.optimize_ctx in
       p
         (label ^ ": B keeps w virtual and stored its template, reading v")
         (known_virtual o_b w && Option.value (template_count ctx w ~f:(read_of v)) ~default:0 > 0);
@@ -1540,7 +1552,7 @@ let case_new_dependency () =
             (List.hd_exn got)
             (Array.init dim ~f:(fun i -> 700. +. Float.of_int i +. x_vals.(i)))
             ~f:Float.equal;
-          later_uncovered_replay ~label ~tag ctx ~w)
+          later_uncovered_replay ~label ~tag o_c.LL.optimize_ctx ~w)
 
 let () =
   case_merge ();

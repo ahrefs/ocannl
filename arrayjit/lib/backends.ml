@@ -148,7 +148,7 @@ let observable_replay_buffers (ctx : Low_level.optimize_ctx) =
         (* Match the observation walk's in-progress mark. Stored replays are acyclic. *)
         Hashtbl.set reads ~key:tn ~data:(Some []);
         let result =
-          List.fold_until (Hashtbl.find_multi computations tn) ~init:[] ~finish:Option.some
+          List.fold_until (Map.find_multi computations tn) ~init:[] ~finish:Option.some
             ~f:(fun reads (_, code) ->
               let facts = Low_level.replay_facts ~placements ~self:tn code in
               if
@@ -175,7 +175,7 @@ let observable_replay_buffers (ctx : Low_level.optimize_ctx) =
       if Tn.Placements.known_non_virtual placements tn then Hash_set.add buffers tn
       else Option.iter (replay_reads tn) ~f:(List.iter ~f:(Set.iter ~f:visit)))
   in
-  Hashtbl.iter_keys computations ~f:(fun tn ->
+  Map.iter_keys computations ~f:(fun tn ->
       if Tn.is_observable tn && not (Tn.Placements.known_non_virtual placements tn) then visit tn);
   buffers
 
@@ -234,7 +234,6 @@ let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Lo
         Hashtbl.filter_keys_inplace spans ~f:(alias_eligible ~lowered);
         if Hashtbl.is_empty spans then None
         else (
-          Hashtbl.iter_keys spans ~f:(Hash_set.add lowered.Low_level.optimize_ctx.alias_candidates);
           if log_buffer_aliasing () then
             List.iter
               (Hashtbl.to_alist spans
@@ -243,6 +242,44 @@ let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Lo
                 Stdlib.Printf.eprintf "buffer aliasing: %s: candidate %a live [%d, %d]\n%!" name
                   Tn.Debug_name.output (Tn.debug_name tn) lo hi);
           Some spans)
+
+(* Functionally register accepted liveness-aliasing candidates into [optimize_ctx.alias_candidates]
+   (fixing CTX-D1: [plan_alias_spans] stays pure for [score_footprint] and [link_delta], while
+   [compile_lowered] enriches [lowered] and every segment handed to codegen). Returns the original
+   [optimize_ctx] physically when all span keys are already present. *)
+let with_alias_candidates_ctx (added : Tn.t_set) (ctx : Low_level.optimize_ctx) :
+    Low_level.optimize_ctx =
+  if Set.is_subset added ~of_:ctx.Low_level.alias_candidates then ctx
+  else { ctx with alias_candidates = Set.union ctx.Low_level.alias_candidates added }
+
+let register_alias_candidates ~(spans : (Tn.t, int * int) Base.Hashtbl.t option)
+    ~(lowered : Low_level.optimized) ~(segments : Low_level.optimized list) :
+    Low_level.optimized * Low_level.optimized list =
+  match spans with
+  | None -> (lowered, segments)
+  | Some spans ->
+      let added =
+        Hashtbl.fold spans
+          ~init:(Set.empty (module Tn))
+          ~f:(fun ~key ~data:_ acc -> Set.add acc key)
+      in
+      let orig_ctx = lowered.Low_level.optimize_ctx in
+      let enriched_ctx = with_alias_candidates_ctx added orig_ctx in
+      let lowered =
+        if phys_equal enriched_ctx orig_ctx then lowered
+        else { lowered with Low_level.optimize_ctx = enriched_ctx }
+      in
+      let segments =
+        List.map segments ~f:(fun seg ->
+            let seg_ctx = seg.Low_level.optimize_ctx in
+            let next_ctx =
+              if phys_equal seg_ctx orig_ctx then enriched_ctx
+              else with_alias_candidates_ctx added seg_ctx
+            in
+            if phys_equal next_ctx seg_ctx then seg
+            else { seg with Low_level.optimize_ctx = next_ctx })
+      in
+      (lowered, segments)
 
 (* {2 The shared layout head (gh-ocannl-767)}
 
@@ -1531,6 +1568,16 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let lowereds =
       if as_written then lowereds else maybe_elide_zeros ~facts:(device_facts ()) lowereds
     in
+    (* gh-ocannl-489 liveness-based buffer aliasing: the per-compile planning half runs BEFORE
+       [Device.compile] below, because the candidates registered functionally on
+       [optimize_ctx.alias_candidates] make codegen drop the [restrict] qualifier on their kernel
+       parameters (an actually-aliased [restrict] pair is a miscompile). *)
+    let alias_spans : (Tn.t, int * int) Base.Hashtbl.t option =
+      plan_alias_spans ~name ~limits ~lowered ~segments:lowereds
+    in
+    let lowered, lowereds =
+      register_alias_candidates ~spans:alias_spans ~lowered ~segments:lowereds
+    in
     record_segments lowereds;
     (* Per-compile launch-geometry trace (config [schedule_log_launches]): one line per segment with
        its grid/block dims — for diffing what two compiles of nominally identical code actually emit
@@ -1543,13 +1590,6 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
              "schedule: %s seg %d/%d grid=[%d;%d;%d] block=[%d;%d;%d] stmts=%d\n%!" name i n_segs
              d.grid.(0) d.grid.(1) d.grid.(2) d.block.(0) d.block.(1) d.block.(2)
              (List.length (Low_level.flat_lines [ seg.Low_level.llc ]))));
-    (* gh-ocannl-489 liveness-based buffer aliasing: the per-compile planning half runs BEFORE
-       [Device.compile] below, because the candidates it registers on
-       [optimize_ctx.alias_candidates] make codegen drop the [restrict] qualifier on their kernel
-       parameters (an actually-aliased [restrict] pair is a miscompile). *)
-    let alias_spans : (Tn.t, int * int) Base.Hashtbl.t option =
-      plan_alias_spans ~name ~limits ~lowered ~segments:lowereds
-    in
     (* gh-ocannl-2412: static twin of [debug_check_lane_bounds] -- refuse any fixed [Mod (_, K)]
        lane operand wider than the rendered precision's lanes before rendering, on every backend and
        with no config key. *)

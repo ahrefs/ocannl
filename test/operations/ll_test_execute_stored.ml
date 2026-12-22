@@ -232,22 +232,36 @@ let () =
     (user_error_with ~substrings:[ "les_v_loc ->"; "les_loc"; "placed Local" ] (fun () ->
          L.execute ~ctx:(Context.auto ()) ~name:"les_v_local_exec" o_loc ~seed:[] ~read:[ v_loc ]));
 
-  (* Model the ordinary [Get] that a shared-loop capture can retain (gh-ocannl-2493). Install the
-     reader after the run to hold the replay shape fixed for the query. *)
+  (* Model the ordinary [Get] that a shared-loop capture can retain (gh-ocannl-2493). Build a
+     derived optimized record with the synthetic stored computation and run it to hold the replay
+     shape fixed for the query. *)
   let v_reader = node "les_v_reader" in
   L.virtualize v_reader;
   let i = L.sym () in
   let component =
     L.loop ~upto:(n - 1) i (L.set_at v_reader (L.iter i) (L.get v_loc [| L.iter i |]))
   in
-  Hashtbl.set o_loc.Ir.Low_level.optimize_ctx.computations ~key:v_reader ~data:[ (None, component) ];
+  let o_loc_reader =
+    let octx = o_loc.Ir.Low_level.optimize_ctx in
+    {
+      o_loc with
+      Ir.Low_level.optimize_ctx =
+        {
+          octx with
+          computations = Map.set octx.computations ~key:v_reader ~data:[ (None, component) ];
+        };
+    }
+  in
+  let loc_reader_ctx =
+    L.run ~ctx:(Context.auto ()) ~name:"les_local_reader" o_loc_reader ~seed:[]
+  in
   let has_local_path ctx =
     match Context.observability ctx v_reader with
     | Context.Unobservable_local path -> List.equal Tn.equal path [ v_reader; v_loc; loc ]
     | _ -> false
   in
-  p "the reader retains a virtual dependency that reads Local" (has_local_path loc_ctx);
-  let loc_seeded = Context.set_values loc_ctx v_loc (L.blank n) in
+  p "the reader retains a virtual dependency that reads Local" (has_local_path loc_reader_ctx);
+  let loc_seeded = Context.set_values loc_reader_ctx v_loc (L.blank n) in
   p "a seeded virtual dependency keeps the path to Local"
     (Context.mem loc_seeded v_loc && has_local_path loc_seeded);
 

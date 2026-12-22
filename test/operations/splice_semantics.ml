@@ -297,7 +297,7 @@ let phase1 () =
   in
   let rejected_scratch =
     try
-      ignore (optimize_in ctx4 ~name:"ssem_scratch_b" llc_b4 : LL.optimized);
+      ignore (optimize_in o_a4.LL.optimize_ctx ~name:"ssem_scratch_b" llc_b4 : LL.optimized);
       false
     with Utils.User_error msg ->
       String.is_substring msg ~substring:"routine-local scratch"
@@ -332,7 +332,7 @@ let phase2 () =
       (loop_n s dim (set ell [| iter s |] (ramp 2000. s)))
       (loop_n s2 dim (set out [| iter s2 |] (get v [| iter s2 |])))
   in
-  let o_b = optimize_in ctx ~name:"ssem_rar_b" llc_b in
+  let o_b = optimize_in o_a.LL.optimize_ctx ~name:"ssem_rar_b" llc_b in
   p "overwrite-then-consume: the full overwrite covers the spliced reads -- ell is not an input"
     ((not (read_before_write o_b ell)) && not (Set.mem (inputs o_b) ell));
   let ell_old = Array.init dim ~f:(fun i -> 41. +. Float.of_int i) in
@@ -365,12 +365,12 @@ let phase2 () =
     let s = sym () in
     loop_n s dim (set ell3 [| iter s |] (ramp 3000. s))
   in
-  let o_c = optimize_in ctx2 ~name:"ssem_inter_c" llc_c in
+  let o_c = optimize_in o_a2.LL.optimize_ctx ~name:"ssem_inter_c" llc_c in
   let llc_b2 =
     let s = sym () in
     loop_n s dim (set out2 [| iter s |] (get v2 [| iter s |]))
   in
-  let o_b2 = optimize_in ctx2 ~name:"ssem_inter_b" llc_b2 in
+  let o_b2 = optimize_in o_c.LL.optimize_ctx ~name:"ssem_inter_b" llc_b2 in
   p "intervening write: ell3 is an input of the consuming routine" (Set.mem (inputs o_b2) ell3);
   let ell3_old = Array.init dim ~f:(fun i -> 51. +. Float.of_int i) in
   let cctx = Context.auto () in
@@ -403,7 +403,7 @@ let phase2 () =
       (loop_n s dim (set ell4 [| iter s |] (ramp 4000. s)))
       (loop_n s2 dim (set out3 [| iter s2 |] (get v3 [| iter s2 |])))
   in
-  let o_b3 = optimize_in ctx3 ~name:"ssem_snap_b" llc_b3 in
+  let o_b3 = optimize_in o_a3.LL.optimize_ctx ~name:"ssem_snap_b" llc_b3 in
   let ell4_old = Array.init dim ~f:(fun i -> 61. +. Float.of_int i) in
   let cctx3 = Context.auto () in
   let cctx3 = run ~ctx:cctx3 ~name:"ssem_snap_a" o_a3 ~seed:[ (ell4, ell4_old) ] in

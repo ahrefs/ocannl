@@ -85,5 +85,5 @@ let recompute_cost ?(static_indices = []) (ctx : LL.optimize_ctx) : Tn.t -> CM.r
   let memo = Hashtbl.create (module Tn) in
   fun tn ->
     Hashtbl.find_or_add memo tn ~default:(fun () ->
-        Option.bind (Hashtbl.find ctx.LL.computations tn) ~f:(fun computations ->
+        Option.bind (Map.find ctx.LL.computations tn) ~f:(fun computations ->
             CM.instantiation_cost ~static_indices ~placements:ctx.placements ~self:tn computations))

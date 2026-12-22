@@ -532,9 +532,12 @@ let with_virtualize_settings settings f =
 
 (** [optimize_in ctx ~name llc] runs the backends' own pipeline ([analyze_proc] ->
     [specialize_proc]: structural facts -> placements -> [virtual_llc] -> cleanup -> simplify -> CSE
-    -> hoist) over hand-built code, retaining its decisions and stored computations in [ctx] for a
-    follow-on routine. This is the cross-routine counterpart of {!optimize}: use it when the case
-    under test is a lineage transition rather than one isolated routine.
+    -> hoist) over hand-built code. Updated stored computations are returned functionally on the
+    resulting [o.LL.optimize_ctx] (ahrefs/ocannl#1000 Slice 3: [computations] is persistent, while
+    [placements] still mutates in place until Slice 4), so a follow-on routine in the same lineage
+    must pass [o.LL.optimize_ctx] rather than the stale input [ctx]. This is the cross-routine
+    counterpart of {!optimize}: use it when the case under test is a lineage transition rather than
+    one isolated routine.
 
     [~materialized] pre-decides those nodes' placement in the lineage state the optimization reads,
     which is what {!Context.decide_materialized} does for the [Assignments] pipeline — and the only

@@ -72,7 +72,7 @@ let inputs (o : LL.optimized) =
   ins
 
 let template_count (ctx : LL.optimize_ctx) self ~f =
-  Option.map (Hashtbl.find ctx.LL.computations self) ~f:(fun comps ->
+  Option.map (Map.find ctx.LL.computations self) ~f:(fun comps ->
       List.sum (module Int) comps ~f:(fun (_, body) -> count_scalar ~f body))
 
 let read_of tn = function LL.Get (t, _) -> Tn.equal t tn | _ -> false
@@ -251,8 +251,8 @@ let case_int32_where () =
   let o_a = optimize_in ctx ~name:"wet_i32_def_a" llc_a in
   p "int32 deferred where: routine A defers v" (known_virtual o_a v);
   p "int32 deferred where: stored template keeps sin z"
-    (Option.value (template_count ctx v ~f:is_sin) ~default:0 > 0);
-  let o_b = optimize_in ctx ~name:"wet_i32_def_b" llc_b in
+    (Option.value (template_count o_a.LL.optimize_ctx v ~f:is_sin) ~default:0 > 0);
+  let o_b = optimize_in o_a.LL.optimize_ctx ~name:"wet_i32_def_b" llc_b in
   let got =
     execute ~name:"wet_i32_def_b" o_b
       ~seed:[ (x, sx); (y, sy); (z, sz); (out, blank dim) ]
@@ -263,7 +263,7 @@ let case_int32_where () =
   materialize vm;
   let ctx_m = LL.empty_optimize_ctx () in
   let o_am = optimize_in ctx_m ~name:"wet_i32_defm_a" llc_am in
-  let o_bm = optimize_in ctx_m ~name:"wet_i32_defm_b" llc_bm in
+  let o_bm = optimize_in o_am.LL.optimize_ctx ~name:"wet_i32_defm_b" llc_bm in
   let after_am = run ~name:"wet_i32_defm_a" o_am ~seed:[ (xm, sx); (ym, sy); (zm, sz) ] in
   let got_m =
     execute ~ctx:after_am ~name:"wet_i32_defm_b" o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
@@ -290,9 +290,9 @@ let case_int32_where () =
   let o_ca = optimize_in ctx_c ~name:"wet_i32_ctrl_a" llc_ca in
   p "int32 float-kept control: routine A defers v" (known_virtual o_ca vc);
   p "int32 float-kept control: dead sin z is elided from template"
-    (Option.equal Int.equal (template_count ctx_c vc ~f:(read_of zc)) (Some 0)
-    && Option.equal Int.equal (template_count ctx_c vc ~f:is_sin) (Some 0));
-  let o_cb = optimize_in ctx_c ~name:"wet_i32_ctrl_b" llc_cb in
+    (Option.equal Int.equal (template_count o_ca.LL.optimize_ctx vc ~f:(read_of zc)) (Some 0)
+    && Option.equal Int.equal (template_count o_ca.LL.optimize_ctx vc ~f:is_sin) (Some 0));
+  let o_cb = optimize_in o_ca.LL.optimize_ctx ~name:"wet_i32_ctrl_b" llc_cb in
   p "int32 float-kept control: z is not an input of routine B" (not (Set.mem (inputs o_cb) zc))
 
 let case_half_where () =
@@ -792,7 +792,8 @@ let case_one_pass_nested_gates () =
       in
       let llc_b = loop_n s2 dim (set out at (add_own (get ell at) gated)) in
       match
-        try Ok (optimize_in ctx ~name:(tag ^ "_b") llc_b) with Utils.User_error msg -> Error msg
+        try Ok (optimize_in o_a.LL.optimize_ctx ~name:(tag ^ "_b") llc_b)
+        with Utils.User_error msg -> Error msg
       with
       | Error msg -> p (label ^ ": routine B compiles legally (refused: " ^ msg ^ ")") false
       | Ok o_b ->
@@ -839,9 +840,9 @@ let case_one_pass_nested_gates () =
       p (label ^ ": routine A defers v") (known_virtual o_a v);
       p
         (label ^ ": stored template elides gx and z")
-        (Option.equal Int.equal (template_count ctx v ~f:(read_of gx)) (Some 0)
-        && Option.equal Int.equal (template_count ctx v ~f:(read_of z)) (Some 0));
-      let o_b = optimize_in ctx ~name:(tag ^ "_b") llc_b in
+        (Option.equal Int.equal (template_count o_a.LL.optimize_ctx v ~f:(read_of gx)) (Some 0)
+        && Option.equal Int.equal (template_count o_a.LL.optimize_ctx v ~f:(read_of z)) (Some 0));
+      let o_b = optimize_in o_a.LL.optimize_ctx ~name:(tag ^ "_b") llc_b in
       let ins_b = inputs o_b in
       let no_dead_inputs = (not (Set.mem ins_b gx)) && not (Set.mem ins_b z) in
       p (label ^ ": neither gx nor z is an input of routine B") no_dead_inputs;
@@ -856,7 +857,7 @@ let case_one_pass_nested_gates () =
           materialize vm;
           let ctx_m = LL.empty_optimize_ctx () in
           let o_am = optimize_in ctx_m ~name:(tag ^ "_ma") llc_am in
-          let o_bm = optimize_in ctx_m ~name:(tag ^ "_mb") llc_bm in
+          let o_bm = optimize_in o_am.LL.optimize_ctx ~name:(tag ^ "_mb") llc_bm in
           let after_am =
             run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
           in

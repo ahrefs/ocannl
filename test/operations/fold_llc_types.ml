@@ -77,7 +77,7 @@ let inputs (o : LL.optimized) =
   ins
 
 let template_count (ctx : LL.optimize_ctx) self ~f =
-  Option.map (Hashtbl.find ctx.LL.computations self) ~f:(fun comps ->
+  Option.map (Map.find ctx.LL.computations self) ~f:(fun comps ->
       List.sum (module Int) comps ~f:(fun (_, body) -> count_scalar ~f body))
 
 let is_sin = function LL.Unop (Ops.Sin, _) -> true | _ -> false
@@ -924,8 +924,11 @@ let case_arg1_arg2_projections () =
         p (label ^ ": routine A defers v") (known_virtual o_a v);
         p
           (label ^ ": stored template retains mentions_rng_conversion")
-          (Option.value (template_count ctx v ~f:LL.mentions_rng_conversion) ~default:0 > 0);
-        let o_b = optimize_in ctx ~name:(tag ^ "_b") llc_b in
+          (Option.value
+             (template_count o_a.LL.optimize_ctx v ~f:LL.mentions_rng_conversion)
+             ~default:0
+          > 0);
+        let o_b = optimize_in o_a.LL.optimize_ctx ~name:(tag ^ "_b") llc_b in
         check_half_pin label ~target:out o_b;
         let got =
           execute ~name:(tag ^ "_b") o_b ~seed:[ (x, sx); (y, sy); (out, blank dim) ] ~read:[ out ]
@@ -935,7 +938,7 @@ let case_arg1_arg2_projections () =
         materialize vm;
         let ctx_m = LL.empty_optimize_ctx () in
         let o_am = optimize_in ctx_m ~name:(tag ^ "m_a") llc_am in
-        let o_bm = optimize_in ctx_m ~name:(tag ^ "m_b") llc_bm in
+        let o_bm = optimize_in o_am.LL.optimize_ctx ~name:(tag ^ "m_b") llc_bm in
         let after_am = run ~name:(tag ^ "m_a") o_am ~seed:[ (xm, sx); (ym, sy) ] in
         let got_m =
           execute ~ctx:after_am ~name:(tag ^ "m_b") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]

@@ -609,9 +609,8 @@ let () =
    it stores in the world that re-run leaves. The oracle is the read the optimizer emits once the
    node is preferred inline: the modeled flip cost must be that read's op count times the node's
    read multiplicity. *)
-let inline_flip_vs_emitted ~name ~self ~reader ~materialized ~mult ?(prior = fun _ -> ()) llc =
-  let ctx = LL.empty_optimize_ctx () in
-  prior ctx;
+let inline_flip_vs_emitted ~name ~self ~reader ~materialized ~mult ?(prior = Fn.id) llc =
+  let ctx = prior (LL.empty_optimize_ctx ()) in
   let o = optimize_in ctx ~materialized ~name llc in
   p (name ^ ": a heuristic cap materialized the node") (known_non_virtual o self);
   let inline_flip =
@@ -625,8 +624,7 @@ let inline_flip_vs_emitted ~name ~self ~reader ~materialized ~mult ?(prior = fun
       Stdio.printf "  %-46s cost %d %s\n" (name ^ ", Inline flip") fa.LL.fa_recompute_cost
         (if fa.LL.fa_modeled then "(modeled)" else "(proxy)")
   | None -> Stdio.printf "  %-46s no Inline flip\n" name);
-  let ctx_pref = LL.empty_optimize_ctx () in
-  prior ctx_pref;
+  let ctx_pref = prior (LL.empty_optimize_ctx ()) in
   LL.prefer_inline ctx_pref [ self ];
   let o_pref = optimize_in ctx_pref ~materialized ~name:(name ^ "_pref") llc in
   p (name ^ ": preferred inline, the node is inlined at the reader") (known_virtual o_pref self);
@@ -726,7 +724,8 @@ let () =
   in
   let prior ctx =
     let o = optimize_in ctx ~name:"cmt_inherited_producer" producer in
-    p "footprint: the producer routine leaves the node virtual" (known_virtual o ai)
+    p "footprint: the producer routine leaves the node virtual" (known_virtual o ai);
+    o.LL.optimize_ctx
   in
   let i = sym () and x = sym () and y = sym () in
   let llc =

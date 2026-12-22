@@ -306,7 +306,7 @@ let () =
   let ctx = LL.empty_optimize_ctx () in
   let o_a = Ll_test.optimize_in ctx ~name:(name ^ "_a") (store_u ()) in
   pf "%s: routine A defers the uniform" name (Ll_test.known_virtual o_a u);
-  let o = Ll_test.optimize_in ctx ~name (Ll_test.seq (write_ctr ()) (read_u ())) in
+  let o = Ll_test.optimize_in o_a.LL.optimize_ctx ~name (Ll_test.seq (write_ctr ()) (read_u ())) in
   let gathers_ctr =
     Ll_test.count_scalar o.LL.llc ~f:(function
       | LL.Get_dynamic { tn; _ } -> Tn.equal tn ctr

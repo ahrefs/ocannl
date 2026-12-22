@@ -1101,7 +1101,7 @@ let inherited_guard_fallback () =
       materialize xm;
       let ctx = Ir.Low_level.empty_optimize_ctx () in
       let o_a = optimize_in ctx ~name:(label ^ "_ma") llc_a in
-      let o_b = optimize_in ctx ~name:(label ^ "_mb") llc_b in
+      let o_b = optimize_in o_a.LL.optimize_ctx ~name:(label ^ "_mb") llc_b in
       let after_a =
         run ~name:(label ^ "_ma") o_a ~seed:[ (xm, Array.init 9 ~f:(fun i -> 101. +. fl i)) ]
       in
@@ -1116,7 +1116,7 @@ let inherited_guard_fallback () =
       let after_a = run ~name:(label ^ "_a") o_a ~seed:[] in
       execute ~ctx:after_a ~name:(label ^ "_b") o_b ~seed:[ (out, blank_out) ] ~read:[ out ]
     in
-    match optimize_in ctx ~name:(label ^ "_b") llc_b with
+    match optimize_in o_a.LL.optimize_ctx ~name:(label ^ "_b") llc_b with
     | o_b when zeroed ->
         p (label ^ ": routine B inlines the template") (count_get o_b x = 0);
         p (label ^ ": executed values are the materialized twin's") (same (run_b o_b) reference)

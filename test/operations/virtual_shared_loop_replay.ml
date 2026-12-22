@@ -44,7 +44,7 @@ let exact = Array.equal Float.equal
 (* Count [Get]s of [dep] and [Local_scope]s for [dep] inside [self]'s own setters across all stored
    components of [self]. *)
 let stored_reader_shape (ctx : LL.optimize_ctx) ~self ~dep =
-  let comps = Hashtbl.find_multi ctx.LL.computations self in
+  let comps = Map.find_multi ctx.LL.computations self in
   let direct_gets = ref 0 and captured_scopes = ref 0 in
   let inspect_rhs llsc =
     let stub = L.set_at self (L.fixed 0) llsc in
@@ -549,7 +549,8 @@ let case_inherited_updated_dep () =
     with_pinned_virtualize_settings (fun () -> L.optimize_in ctx ~name:"vslr_iud_a" llc_a)
   in
   let o_b =
-    with_pinned_virtualize_settings (fun () -> L.optimize_in ctx ~name:"vslr_iud_b" llc_b)
+    with_pinned_virtualize_settings (fun () ->
+        L.optimize_in o_a.LL.optimize_ctx ~name:"vslr_iud_b" llc_b)
   in
   p "inherited updated dep: routine A defers both tap and dep"
     (L.known_virtual o_a tap && L.known_virtual o_a dep);

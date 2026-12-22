@@ -298,10 +298,9 @@ val compile :
 type lowering
 (** A lowering: the optimized code of one routine, its name and bindings, and what its program asks
     of the context the routine is linked on. {!compile_lowered} consumes it -- codegen settles
-    placements in its lineage state and alias planning writes [alias_candidates] in its
-    [optimize_ctx] (its {!Ir.Low_level.type-traced_store} is persistent and shared) -- so each
-    lowering is compiled once; compiling one program's lowering several times means compiling
-    {!copy_lowering}s of it. *)
+    placements in its lineage state while its {!Ir.Low_level.type-traced_store} and [optimize_ctx]'s
+    [computations] and [alias_candidates] are persistent -- so each lowering is compiled once;
+    compiling one program's lowering several times means compiling {!copy_lowering}s of it. *)
 
 type code
 (** Compiled code, not yet linked: the backend's code and the rendering censuses its codegen

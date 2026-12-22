@@ -256,7 +256,7 @@ let () =
       p "the fingerprint is non-vacuous: the lineage places a node virtual"
         (Hashtbl.exists plc ~f:(fun (mode, _) -> Poly.equal mode Ir.Tnode.Virtual));
       p "the fingerprint is non-vacuous: the lineage stores a computation"
-        (Hashtbl.length snapshot.LL.optimize_ctx.LL.computations > 0);
+        (Map.length snapshot.LL.optimize_ctx.LL.computations > 0);
       p "the fingerprint is non-vacuous: the lineage carries an inline preference"
         (Hash_set.length snapshot.LL.optimize_ctx.LL.inline_preferences > 0);
       let base = FP.sections snapshot in

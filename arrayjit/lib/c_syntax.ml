@@ -9700,7 +9700,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                [restrict] -- whether a candidate pair actually shares bytes is unknowable at codegen
                time. A node one lane writes for its workgroup does not either ([lane_restrict]). *)
             let restrict_ =
-              if Hash_set.mem alias_candidates tn then "" else lane_restrict ~lane_selected tn
+              if Set.mem alias_candidates tn then "" else lane_restrict ~lane_selected tn
             in
             Some
               (B.typ_of_prec (Lazy.force tn.Tn.storage_prec) ^ " *" ^ restrict_ ^ get_ident tn, tn)))

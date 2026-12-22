@@ -632,7 +632,7 @@ type lowering = {
   lw_program : Asgns.comp;
       (** The program: lowered into [lw_stage] by [lower], or the one a hand-built lowering carries
           for its demand and lineage metadata ([Asgns.empty_comp] when it carries none). *)
-  lw_admitted : (Ir.Low_level.optimize_ctx * compile_frontier) option;
+  lw_admitted : (Ir.Tnode.Placements.t * compile_frontier) option;
       (** Where [lower] admitted the program: the lineage state it forked, and the compilation
           frontier the lineage rules were decided against. [compile_lowered] takes the lowering on
           that lineage only, and admits the program again where the frontier is another one (a
@@ -1347,7 +1347,8 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
    raises raw, for the composition to classify once; the public forms admit, classify and gate on
    their own. *)
 
-let lineage_state ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) }
+let lineage_state ctx =
+  Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx.Ir.Low_level.placements) }
 
 let backend_classifier ctx =
   Backends.query ctx.wrapped
@@ -1377,7 +1378,7 @@ let lower_admitted ?name ctx comp bindings =
       let lineage = bctx.BI.optimize_ctx in
       {
         lw_program = comp;
-        lw_admitted = Some (lineage, ctx.frontier);
+        lw_admitted = Some (lineage.Ir.Low_level.placements, ctx.frontier);
         lw_stage = Backends.lower (module Backend) lineage ?name bindings comp;
       }
 
@@ -2143,7 +2144,7 @@ let placements ctx =
 
 let inherits_computation ctx tn =
   Backends.query ctx.wrapped
-    { q = (fun _ c -> Hashtbl.mem c.BI.optimize_ctx.Ir.Low_level.computations tn) }
+    { q = (fun _ c -> Map.mem c.BI.optimize_ctx.Ir.Low_level.computations tn) }
 
 let stored_components ctx tn =
   Backends.query ctx.wrapped
@@ -2151,7 +2152,7 @@ let stored_components ctx tn =
       q =
         (fun _ c ->
           Option.value_map ~default:0 ~f:List.length
-            (Hashtbl.find c.BI.optimize_ctx.Ir.Low_level.computations tn));
+            (Map.find c.BI.optimize_ctx.Ir.Low_level.computations tn));
     }
 
 let buffer_written ctx tn =
@@ -2193,8 +2194,8 @@ let stored_component_total ctx =
     {
       q =
         (fun _ c ->
-          Hashtbl.fold c.BI.optimize_ctx.Ir.Low_level.computations ~init:0
-            ~f:(fun ~key:_ ~data acc -> acc + List.length data));
+          Map.fold c.BI.optimize_ctx.Ir.Low_level.computations ~init:0 ~f:(fun ~key:_ ~data acc ->
+              acc + List.length data));
     }
 
 (* gh-ocannl-599: [Local] is the unobservable placement class -- routine-scoped scratch the backend
@@ -2326,7 +2327,7 @@ let walk_virtual ctx (root : Tn.t) : walk_verdict =
            keeps the walk finite. *)
         Hashtbl.set memo ~key:v ~data:W_ok;
         let components =
-          match Hashtbl.find comps v with
+          match Map.find comps v with
           | Some (_ :: _ as cs) -> cs
           | Some [] | None -> observability_internal_error v "is virtual with no stored computation"
         in
@@ -2352,7 +2353,7 @@ let walk_virtual ctx (root : Tn.t) : walk_verdict =
     | Some (Tn.Virtual, _) -> if has_authoritative_host_init r then W_ok else prefix v (walk r)
     | _ when aliased ctx r -> W_aliased [ v; r ]
     | _ when present r -> W_ok
-    | Some (Tn.Effectively_constant, _) when Hashtbl.mem comps r -> prefix v (walk r)
+    | Some (Tn.Effectively_constant, _) when Map.mem comps r -> prefix v (walk r)
     | Some (Tn.On_device, _) -> W_missing (Set.singleton (module Tn) r)
     | Some ((Tn.Effectively_constant | Tn.Never_virtual), _) | None ->
         observability_internal_error r
