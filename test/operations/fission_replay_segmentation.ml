@@ -937,7 +937,9 @@ let () =
   let fold_opt =
     make_opt ~name:"replay_no_chains_fold" (LL.unflat_lines [ LL.Zero_out acc; red_stmt ])
   in
-  let in_chain_analysis = Interrupt_sweep.in_function "Ir__Schedule.analyze_parallel_chains" in
+  let in_chain_analysis =
+    Interrupt_sweep.in_function "Ir__Parallel_chains.analyze_parallel_chains"
+  in
   (* Positive control: on a single statement no merge runs, so [analyze_parallel_chains] is only
      called inside [collect_units] when deriving. *)
   let derive_allocs, derive_outcome =
