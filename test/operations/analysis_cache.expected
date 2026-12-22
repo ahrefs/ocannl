@@ -1,6 +1,7 @@
 first compile misses: true
 alpha-variant sibling lowering hits: true
 hit reproduces the first result exactly: true
+miss/hit pair has distinct source roots: true
 same structure over different tensor nodes misses: true
 static-indexed first compile misses: true
 same static symbol hits: true
