@@ -57,12 +57,21 @@ let backward_scans llc = scans_where llc ~f:(function LL.Backward -> true | LL.F
 let scan_steps llc = Ll_test.count_stmt llc ~f:(function LL.Set_local _ -> true | _ -> false)
 
 (* Scan steps folding in their payload through one rounding to [prec], directly over a read of an
-   f32 node, and nothing else around it (gh-ocannl-2730): a doubled rounding does not count. *)
+   f32 node (or inside an exclusive step's [Where] guard), and nothing else around it
+   (gh-ocannl-2730, gh-ocannl-2959): a doubled rounding does not count. *)
+let is_rounded_read ~prec = function
+  | LL.Round_read (LL.Read_get (src, _), t) ->
+      Ir.Ops.equal_prec t prec && Ir.Ops.equal_prec (Lazy.force src.Tn.storage_prec) Ir.Ops.single
+  | _ -> false
+
 let rounded_steps ~prec llc =
   Ll_test.count_stmt llc ~f:(function
-    | LL.Set_local
-        (_, LL.Binop (_, (LL.Get_local _, _), (LL.Round_read (LL.Read_get (src, _), t), _))) ->
-        Ir.Ops.equal_prec t prec && Ir.Ops.equal_prec (Lazy.force src.Tn.storage_prec) Ir.Ops.single
+    | LL.Set_local (_, LL.Binop (_, (LL.Get_local _, _), (rhs, _))) -> (
+        is_rounded_read ~prec rhs
+        ||
+        match rhs with
+        | LL.Ternop (Ir.Ops.Where, _, (arm, _), _) -> is_rounded_read ~prec arm
+        | _ -> false)
     | _ -> false)
 
 (* Scan steps folding in a computed narrow payload wrapped in a minted [Read_local_scope] at [prec]
@@ -611,18 +620,23 @@ let () =
           a.a_tn)
     |> List.dedup_and_sort ~compare:Tn.compare
   in
-  let alternating_wholes ~rws =
-    Array.init (rws * n) ~f:(fun cell ->
-        let k = cell % n in
-        let odd = Ll_test.cycle_flat ~dims:[| n |] ~modulus:2 ~offset:0. ~stride:1. k in
-        Float.of_int (1 + (cell / n)) *. if k = 0 then 1. else (4. *. odd) -. 2.)
+  let alternating_wholes ~rws ~payload_shift =
+    let width = n + payload_shift in
+    Array.init (rws * width) ~f:(fun cell ->
+        let row = cell / width and col = cell % width in
+        if col < payload_shift then Float.of_int (5 * (1 + row))
+        else
+          let k = col - payload_shift in
+          let odd = Ll_test.cycle_flat ~dims:[| n |] ~modulus:2 ~offset:0. ~stride:1. k in
+          Float.of_int (1 + row) *. if k = 0 then 1. else (4. *. odd) -. 2.)
   in
-  let run_narrow_parity ~name ~prec ~rws ~delta_shift ~scale ~inclusive ?copies ?doubled_source
-      ?(materialize_stored = true) ?(raise_max_visits = false) ?(prelude = []) ~operand
-      ~check_rewritten ?(check_optimized = fun _ _ -> ()) () =
+  let run_narrow_parity ~name ~prec ~rws ~delta_shift ~scale ~inclusive ?(payload_shift = 0) ?copies
+      ?doubled_source ?(materialize_stored = true) ?(raise_max_visits = false) ?(prelude = [])
+      ~operand ~check_rewritten ?(check_optimized = fun _ _ -> ()) () =
     let sig_bits = Ir.Ops.significand_bits prec in
     let delta = Float.ldexp 1. (-(sig_bits + delta_shift)) in
-    let wholes = alternating_wholes ~rws in
+    let width = n + payload_shift in
+    let wholes = alternating_wholes ~rws ~payload_shift in
     let pay = Array.map wholes ~f:(fun x -> x +. delta) in
     (* A doubled source reads [v + v]: exact in f32, so it computes [pay] itself. *)
     let v_seed =
@@ -630,8 +644,8 @@ let () =
     in
     let mask = if inclusive then le else fun ~row:_ a b -> B.binop_own Ir.Ops.Cmplt a b in
     let llc, v, y =
-      build ~rws ~y_prec:prec ~stored_at:prec ?copies ?doubled_source ~materialize_stored ~prelude
-        ~mask ~op:Ir.Ops.Add ~fill:0. ~operand ()
+      build ~rws ~y_prec:prec ~payload_shift ~stored_at:prec ?copies ?doubled_source
+        ~materialize_stored ~prelude ~mask ~op:Ir.Ops.Add ~fill:0. ~operand ()
     in
     let rewritten = Prefix_scan.rewrite llc in
     let seed = [ (v, v_seed); (y, B.blank (rws * n)) ] in
@@ -654,8 +668,10 @@ let () =
     in
     let o, scanned =
       if raise_max_visits then
-        (* The unread [P] nest still sits in raw code at [analyze_proc], contributing [n] visits to
-           [u]; lift [max_visits] so the undecided [u] actually inlines into the minted scope. *)
+        (* The unread [P] nest stays in raw code so split routines and inherited computations can
+           still observe or replay it; excluding its dead reads from [Low_level] visit counting is
+           deferred to a follow-up sequenced after #1000 Slice 2 (ahrefs/ocannl#2959). Lift
+           [max_visits] here so the undecided [u] inlines into the minted scope. *)
         Ll_test.with_virtualize_settings
           { (Ll_test.virtualize_settings_snapshot ()) with max_visits = n + 2 }
           run_scan
@@ -664,7 +680,9 @@ let () =
     let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
     let by_rows xs =
       Array.concat
-        (List.init rws ~f:(fun row -> cumsum ~inclusive (Array.sub xs ~pos:(row * n) ~len:n)))
+        (List.init rws ~f:(fun row ->
+             let shifted = Array.init n ~f:(fun r -> xs.((row * width) + r + payload_shift)) in
+             cumsum ~inclusive shifted))
     in
     let want = by_rows (Array.map wholes ~f:(fun x -> x *. scale)) in
     let unrounded = by_rows (Array.map pay ~f:(fun x -> x *. scale)) in
@@ -689,19 +707,30 @@ let () =
      reduced into a target of that precision. The store rounds each payload [c (1 + row) + delta],
      [delta] a quarter of the narrow ulp at 1, to the integer [c (1 + row)], so the composed sums
      are exact; the unrounded payloads' sums would round elsewhere. *)
-  let narrow_unfolded ~name ~prec ?copies ?doubled_source ?(materialize_stored = true) () =
-    run_narrow_parity ~name ~prec ~rws:2 ~delta_shift:1 ~scale:1. ~inclusive:true ?copies
+  let narrow_unfolded ~name ~prec ?(rws = 2) ?(inclusive = true) ?(payload_shift = 0) ?copies
+      ?doubled_source ?(materialize_stored = true) () =
+    run_narrow_parity ~name ~prec ~rws ~delta_shift:1 ~scale:1. ~inclusive ~payload_shift ?copies
       ?doubled_source ~materialize_stored
       ~operand:(fun mask v -> B.where_own mask v (B.c 0.))
       ~check_rewritten:(fun rewritten ->
         pf "%s: the scan reads the payload rounded to %s, once" name (Ir.Ops.prec_string prec)
-          (scan_steps rewritten = 1 && rounded_steps ~prec rewritten = 1))
+          (scan_steps rewritten = 1 && rounded_steps ~prec rewritten = 1);
+        if not inclusive then
+          pf "%s: the exclusive step is guarded at the scan's end" name (guarded_steps rewritten = 1))
+      ~check_optimized:(fun o _ ->
+        if (not materialize_stored) && rws = 1 then
+          pf "%s: the rewritten routine writes no n x n node" name
+            (Set.is_empty (square_writes o.LL.llc)))
       ()
   in
   narrow_unfolded ~name:"ps_narrow_f16" ~prec:Ir.Ops.half ();
   narrow_unfolded ~name:"ps_narrow_bf16" ~prec:Ir.Ops.bfloat16 ();
   narrow_unfolded ~name:"ps_narrow_f16_copy (through a same-precision copy)" ~prec:Ir.Ops.half
     ~copies:1 ();
+  (* gh-ocannl-2959: [where(r < q, v[r + 1], 0)] stored into a narrow intermediate rewrites through
+     affine substitution in [operand], matching the direct [ps_exclusive_shifted] form. *)
+  narrow_unfolded ~name:"ps_narrow_f16_exclusive_shifted (stored narrow where(r < q, v[r + 1], 0))"
+    ~prec:Ir.Ops.half ~rws:1 ~inclusive:false ~payload_shift:1 ~materialize_stored:false ();
   (* The stored operand left to the optimizer, which drops it once the scan replaces its reader: the
      scan's rounded read of the computed source is that source's only reader. *)
   narrow_unfolded ~name:"ps_narrow_f16_computed (a computed, materialized f32 source)"
@@ -748,9 +777,9 @@ let () =
      ulp of [3 * whole], so both native-narrow and f32-then-narrow round to [3 * whole], while the
      unrounded f32 sum accumulates [n * 3 * delta], several ulps off. *)
   let narrow_computed ~name ~prec ?(rws = 2) ?doubled_source ?(inclusive = true)
-      ?(materialize_stored = true) ?(raise_max_visits = false) () =
-    run_narrow_parity ~name ~prec ~rws ~delta_shift:2 ~scale:3. ~inclusive ?doubled_source
-      ~materialize_stored ~raise_max_visits
+      ?(payload_shift = 0) ?(materialize_stored = true) ?(raise_max_visits = false) () =
+    run_narrow_parity ~name ~prec ~rws ~delta_shift:2 ~scale:3. ~inclusive ~payload_shift
+      ?doubled_source ~materialize_stored ~raise_max_visits
       ~operand:(fun mask v -> B.where_own mask (B.mul_own v (B.c 3.)) (B.c 0.))
       ~check_rewritten:(fun rewritten ->
         pf "%s: the scan wraps its computed payload in a narrow %s scope" name
@@ -780,6 +809,75 @@ let () =
     ~raise_max_visits:true ();
   narrow_computed ~name:"ps_narrow_f16_computed_exclusive (exclusive computed f16 payload)"
     ~prec:Ir.Ops.half ~rws:1 ~inclusive:false ~materialize_stored:false ();
+  narrow_computed
+    ~name:"ps_narrow_f16_computed_exclusive_shifted (stored narrow where(r < q, v[r + 1] * 3, 0))"
+    ~prec:Ir.Ops.half ~rws:1 ~inclusive:false ~payload_shift:1 ~materialize_stored:false ();
+  (* gh-ocannl-2959: affine subscript in the reduction's read of [P] itself ([P[row + 1, r, q]]). *)
+  (let rws = 2 and p_rows = 3 in
+   let mk = B.node_factory ~first_id:179700 ~dims:[| 1 |] () in
+   let mk_h = B.node_factory ~prec:Ir.Ops.half ~first_id:179710 ~dims:[| 1 |] () in
+   let ri = mk ~dims:[| n |] "sri" and rq = mk ~dims:[| n |] "srq" in
+   let m = mk ~dims:[| n; n |] "sm" in
+   let v = mk ~dims:[| p_rows; n |] "sv" in
+   let p_tn = mk_h ~dims:[| p_rows; n; n |] "sp" in
+   let y = mk_h ~dims:[| rws; n |] "sy" in
+   List.iter [ v; y ] ~f:B.materialize;
+   let k = B.sym () and k' = B.sym () and a = B.sym () and b = B.sym () in
+   let sw = B.sym () and sr = B.sym () and sq = B.sym () in
+   let fy = B.sym () and fq = B.sym () in
+   let row = B.sym () and q = B.sym () and r = B.sym () in
+   let llc =
+     LL.unflat_lines
+       [
+         B.loop_n k n (B.set_at ri (B.iter k) (B.embed k));
+         B.loop_n k' n (B.set_at rq (B.iter k') (B.embed k'));
+         B.loop_n a n
+           (B.loop_n b n
+              (B.set m
+                 [| B.iter a; B.iter b |]
+                 (B.binop_own Ir.Ops.Cmple (B.get ri [| B.iter a |]) (B.get rq [| B.iter b |]))));
+         B.loop_n sw p_rows
+           (B.loop_n sr n
+              (B.loop_n sq n
+                 (B.set p_tn
+                    [| B.iter sw; B.iter sr; B.iter sq |]
+                    (B.where_own
+                       (B.get m [| B.iter sr; B.iter sq |])
+                       (B.get v [| B.iter sw; B.iter sr |])
+                       (B.c 0.)))));
+         B.loop_n fy rws (B.loop_n fq n (B.set y [| B.iter fy; B.iter fq |] (B.c 0.)));
+         B.loop_n row rws
+           (B.loop_n q n
+              (B.loop_n r n
+                 (B.set y
+                    [| B.iter row; B.iter q |]
+                    (B.add_own
+                       (B.get y [| B.iter row; B.iter q |])
+                       (B.get p_tn [| B.aff [ (1, row) ] 1; B.iter r; B.iter q |])))));
+       ]
+   in
+   let delta = Float.ldexp 1. (-(Ir.Ops.significand_bits Ir.Ops.half + 1)) in
+   let wholes = alternating_wholes ~rws:p_rows ~payload_shift:0 in
+   let pay = Array.map wholes ~f:(fun x -> x +. delta) in
+   let seed = [ (v, pay); (y, B.blank (rws * n)) ] in
+   let rewritten = Prefix_scan.rewrite llc in
+   let _, composed =
+     B.optimize_and_execute ~materialized:[ p_tn ] ~name:"ps_affine_read_p_comp" llc ~seed
+       ~read:[ y ]
+   in
+   let o, scanned =
+     B.optimize_and_execute ~name:"ps_affine_read_p_scan" rewritten ~seed ~read:[ y ]
+   in
+   let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
+   let want =
+     Array.concat
+       (List.init rws ~f:(fun row -> cumsum (Array.sub wholes ~pos:((row + 1) * n) ~len:n)))
+   in
+   report "ps_affine_read_p, rewritten" scanned;
+   p "ps_affine_read_p: the rewrite emits one scan" (scans rewritten = 1);
+   p "ps_affine_read_p: the scan survives optimization" (scans o.LL.llc = 1);
+   p_all2 "ps_affine_read_p: rewritten equals composed bitwise" scanned composed ~f:Float.equal;
+   p_all2 "ps_affine_read_p: rewritten equals host oracle" scanned want ~f:Float.equal);
   (* gh-ocannl-2810, native-f16 negative control: [x = 1 + 2^-11] is an f16 midpoint that rounds to
      even (1.0), so native f16 [x * 3.] gives 3.0 while f32-first-then-f16 gives [3 + 3*2^-11 -> 3 +
      2^-9 = 3.001953125]. On native-f16 backends (CUDA/HIP/Metal), a deliberately f32-first-then-f16
@@ -1501,8 +1599,9 @@ let () =
      (build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:true
         ~p_operand:(fun v -> B.mul_own v (B.c 3.))
         ());
-   (* Unforced [P] over one row: both forward and gate become scans and no n x n buffer is
-      written. *)
+   (* Unforced [P] over one row: both forward and gate become scans and no n x n buffer is written
+      ([rws = 2] waits for the deferred visit-count exclusion follow-up after #1000 Slice 2,
+      ahrefs/ocannl#2959). *)
    let llc_unforced, v_u, g_u, t_u =
      build_gate ~rws:1 ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:false
        ~p_operand:(fun v -> B.mul_own v (B.c 3.))
@@ -1618,3 +1717,235 @@ let () =
     ~f:Float.equal;
   p_all2 "the init triangle, rewritten by the host: the same routine computes the suffix sums" after
     (suffix ( +. ) 0. ints) ~f:Float.equal
+
+(* {1 Leg 9: split-routine replay and inherited computations (gh-ocannl-2959)}
+
+   Deleting unfolded [P] inside [Prefix_scan.rewrite] is unsound across routine boundaries because
+   [Prefix_scan] has no [optimize_ctx]: (a) a split [Train.forward_once] followed by
+   [Train.update_once] on [cummax_of] needs [P]'s deferred virtual definition for [einmax1]'s
+   backward equality gate; (b) an inherited computation reading [P] (placed [On_device] or [Local]
+   by an earlier routine while [P.memory_mode_intent = None]) needs [P]'s write to survive in the
+   rewritten routine. *)
+
+let () =
+  printf "--- leg 9: split-routine replay and inherited computations ---\n";
+  (* 9a: split forward_once + update_once on cummax_of. *)
+  let run_split_cummax ~on xs =
+    Tensor.unsafe_reinitialize ();
+    Prefix_scan.set_enabled (Some on);
+    let x = input ~grad_spec:Tensor.Require_grad "x" xs in
+    let w = input "w" weights and w2 = input "w2" weights2 in
+    let y = cummax_of lower_triangle x in
+    Train.set_materialized y.Tensor.value;
+    let fwd_opt = inspect y in
+    let ctx = Train.forward_once (Context.auto ()) y in
+    let%op loss = (y *. w) ++ "... | ... => 0" + ((x *. w2) ++ "... | ... => 0") in
+    let x_grad = (Option.value_exn x.Tensor.diff).Tensor.grad in
+    Train.set_materialized x_grad;
+    let ctx = Train.update_once ctx loss in
+    let y_vals = Context.get_values ctx y.Tensor.value
+    and x_grad_vals = Context.get_values ctx x_grad in
+    Prefix_scan.set_enabled None;
+    (fwd_opt, y_vals, x_grad_vals)
+  in
+  let _, comp_y, comp_g = run_split_cummax ~on:false separated in
+  let scan_fwd, scan_y, scan_g = run_split_cummax ~on:true separated in
+  let sel i o = i <= o in
+  let ys_oracle = selected_extremum ~op:Float.max ~fill:neg_inf ~sel separated in
+  let want_g =
+    Array.map2_exn (gate_oracle ~ys:ys_oracle ~sel ~g:weights separated) weights2 ~f:( +. )
+  in
+  report "split_cummax_fwd_bwd, rewritten x.grad" scan_g;
+  p "split_cummax_fwd_bwd: forward emits one scan and writes no n x n node"
+    (forward_scans scan_fwd.LL.llc = 1 && Set.is_empty (square_writes scan_fwd.LL.llc));
+  p_all2 "split_cummax_fwd_bwd: rewritten y and x.grad equal composed split run bitwise"
+    (Array.append scan_y scan_g) (Array.append comp_y comp_g) ~f:Float.equal;
+  p_all2 "split_cummax_fwd_bwd: rewritten x.grad equals tie-rule oracle" scan_g want_g
+    ~f:Float.equal;
+  (* Shared builder for 9b / 9c: routine writing masked [p], reducing [p] into [y], and copying an
+     inherited virtual [v_def] into [out]. *)
+  let len = 6 in
+  let pay = payload ~rws:1 ~len in
+  let want_y = cumsum pay in
+  let want_out =
+    Array.init (len * len) ~f:(fun c ->
+        let a = c / len and b = c % len in
+        (if a <= b then pay.(a) else 0.) +. 100.)
+  in
+  let p_old = Array.init (len * len) ~f:(fun k -> 41. +. Float.of_int k) in
+  let stale_out = Array.map p_old ~f:(fun x -> x +. 100.) in
+  let build_consumer_routine ~first_id ~p_tn ~v_def ~v_in ~y ~out =
+    let mk = B.node_factory ~first_id ~dims:[| 1 |] () in
+    let ri = mk ~dims:[| len |] "sri" and rq = mk ~dims:[| len |] "srq" in
+    let m = mk ~dims:[| len; len |] "sm" in
+    let k = B.sym () and k' = B.sym () and a = B.sym () and b = B.sym () in
+    let sw = B.sym () and sr = B.sym () and sq = B.sym () in
+    let fy = B.sym () and fq = B.sym () in
+    let row = B.sym () and q = B.sym () and r = B.sym () in
+    let ow = B.sym () and oa = B.sym () and ob = B.sym () in
+    LL.unflat_lines
+      [
+        B.loop_n k len (B.set_at ri (B.iter k) (B.embed k));
+        B.loop_n k' len (B.set_at rq (B.iter k') (B.embed k'));
+        B.loop_n a len
+          (B.loop_n b len
+             (B.set m
+                [| B.iter a; B.iter b |]
+                (B.binop_own Ir.Ops.Cmple (B.get ri [| B.iter a |]) (B.get rq [| B.iter b |]))));
+        B.loop_n sw 1
+          (B.loop_n sr len
+             (B.loop_n sq len
+                (B.set p_tn
+                   [| B.iter sw; B.iter sr; B.iter sq |]
+                   (B.where_own
+                      (B.get m [| B.iter sr; B.iter sq |])
+                      (B.get v_in [| B.iter sw; B.iter sr |])
+                      (B.c 0.)))));
+        B.loop_n fy 1 (B.loop_n fq len (B.set y [| B.iter fy; B.iter fq |] (B.c 0.)));
+        B.loop_n row 1
+          (B.loop_n q len
+             (B.loop_n r len
+                (B.set y
+                   [| B.iter row; B.iter q |]
+                   (B.add_own
+                      (B.get y [| B.iter row; B.iter q |])
+                      (B.get p_tn [| B.iter row; B.iter r; B.iter q |])))));
+        B.loop_n ow 1
+          (B.loop_n oa len
+             (B.loop_n ob len
+                (B.set out
+                   [| B.iter ow; B.iter oa; B.iter ob |]
+                   (B.get v_def [| B.iter ow; B.iter oa; B.iter ob |]))));
+      ]
+  in
+  (* 9b: inherited computation reading undeclared [P] placed [On_device] by routine A. *)
+  (let mk = B.node_factory ~first_id:179800 ~dims:[| 1 |] () in
+   let p_tn = mk ~dims:[| 1; len; len |] "sp_od" in
+   let v_def = mk ~dims:[| 1; len; len |] "sv_od" in
+   let v_in = mk ~dims:[| 1; len |] "svin_od" in
+   let y = mk ~dims:[| 1; len |] "sy_od" in
+   let out = mk ~dims:[| 1; len; len |] "sout_od" in
+   List.iter [ v_in; y; out ] ~f:B.materialize;
+   let ctx = LL.empty_optimize_ctx () in
+   let llc_a =
+     let sw = B.sym () and sa = B.sym () and sb = B.sym () in
+     B.loop_n sw 1
+       (B.loop_n sa len
+          (B.loop_n sb len
+             (B.set v_def
+                [| B.iter sw; B.iter sa; B.iter sb |]
+                (B.add_own (B.get p_tn [| B.iter sw; B.iter sa; B.iter sb |]) (B.c 100.)))))
+   in
+   let o_a = B.optimize_in ctx ~name:"ps_split_od_a" llc_a in
+   p "split_inherited_on_device_p: routine A defers v_def and places undeclared P On_device"
+     (B.known_virtual o_a v_def && B.known_non_virtual o_a p_tn
+     && Option.is_none p_tn.Tn.memory_mode_intent);
+   let llc_b = build_consumer_routine ~first_id:179810 ~p_tn ~v_def ~v_in ~y ~out in
+   let rewritten_b = Prefix_scan.rewrite llc_b in
+   let o_comp = B.optimize_in (LL.copy_optimize_ctx ctx) ~name:"ps_split_od_comp" llc_b in
+   let o_scan = B.optimize_in ctx ~name:"ps_split_od_scan" rewritten_b in
+   let seed = [ (p_tn, p_old); (v_in, pay); (y, B.blank len); (out, B.blank (len * len)) ] in
+   let comp_res = B.execute ~name:"ps_split_od_comp" o_comp ~seed ~read:[ y; out ] in
+   let scan_res = B.execute ~name:"ps_split_od_scan" o_scan ~seed ~read:[ y; out ] in
+   let comp_y, comp_out = (List.nth_exn comp_res 0, List.nth_exn comp_res 1) in
+   let scan_y, scan_out = (List.nth_exn scan_res 0, List.nth_exn scan_res 1) in
+   p "split_inherited_on_device_p: rewrite emits one scan and scan survives optimization"
+     (scans rewritten_b = 1 && scans o_scan.LL.llc = 1);
+   p_all2 "split_inherited_on_device_p: rewritten y equals composed bitwise" scan_y comp_y
+     ~f:Float.equal;
+   p_all2 "split_inherited_on_device_p: rewritten out equals composed bitwise" scan_out comp_out
+     ~f:Float.equal;
+   p_all2 "split_inherited_on_device_p: rewritten y equals host cumsum" scan_y want_y ~f:Float.equal;
+   p_all2 "split_inherited_on_device_p: rewritten out observes B's new P" scan_out want_out
+     ~f:Float.equal;
+   p_exists "split_inherited_on_device_p: out differs from stale pre-write P"
+     (List.zip_exn (Array.to_list scan_out) (Array.to_list stale_out))
+     ~f:(fun (a, b) -> not (Float.equal a b)));
+  (* 9c: inherited computation reading undeclared [P] finalized [Local] by routine A. *)
+  let mk = B.node_factory ~first_id:179850 ~dims:[| 1 |] () in
+  let seed_a = mk ~dims:[| 1; len; len |] "ssa_loc" in
+  let out_a = mk ~dims:[| 1; len; len |] "souta_loc" in
+  let out_b = mk ~dims:[| 1; len; len |] "soutb_loc" in
+  let p_tn = mk ~dims:[| 1; len; len |] "sp_loc" in
+  let v_def = mk ~dims:[| 1; len; len |] "sv_loc" in
+  let v_in = mk ~dims:[| 1; len |] "svin_loc" in
+  let y = mk ~dims:[| 1; len |] "sy_loc" in
+  let out_c = mk ~dims:[| 1; len; len |] "soutc_loc" in
+  List.iter [ seed_a; out_a; out_b; v_in; y; out_c ] ~f:B.materialize;
+  B.virtualize v_def;
+  let ctx = LL.empty_optimize_ctx () in
+  let iprec = Ir.Ops.index_prec () in
+  let llc_a =
+    let sw = B.sym () and sa = B.sym () and sb = B.sym () in
+    let ow = B.sym () and oa = B.sym () and ob = B.sym () in
+    LL.unflat_lines
+      [
+        B.loop_n sw 1
+          (B.loop_n sa len
+             (B.loop_n sb len
+                (B.if_at iprec
+                   (LL.Binop (Ir.Ops.Cmplt, (B.embed sa, iprec), (B.c (Float.of_int len), iprec)))
+                   (B.set p_tn
+                      [| B.iter sw; B.iter sa; B.iter sb |]
+                      (B.add_own (B.get seed_a [| B.iter sw; B.iter sa; B.iter sb |]) (B.c 10.))))));
+        B.loop_n ow 1
+          (B.loop_n oa len
+             (B.loop_n ob len
+                (B.set out_a
+                   [| B.iter ow; B.iter oa; B.iter ob |]
+                   (B.get p_tn [| B.iter ow; B.iter oa; B.iter ob |]))));
+      ]
+  in
+  let o_a = B.optimize_in ctx ~name:"ps_split_loc_a" llc_a in
+  let linked_a =
+    B.link_finalized ~ctx:(Context.auto ()) ~placements:[ p_tn ] ~name:"ps_split_loc_a" o_a
+  in
+  ignore (B.run_linked linked_a ~seed:[ (seed_a, p_old) ] : Context.t);
+  p "split_inherited_local_p: routine A finalizes undeclared P as Local"
+    (B.known_local o_a p_tn && Option.is_none p_tn.Tn.memory_mode_intent);
+  let llc_b =
+    let sw = B.sym () and sa = B.sym () and sb = B.sym () in
+    let vw = B.sym () and va = B.sym () and vb = B.sym () in
+    let ow = B.sym () and oa = B.sym () and ob = B.sym () in
+    LL.unflat_lines
+      [
+        B.loop_n sw 1
+          (B.loop_n sa len
+             (B.loop_n sb len
+                (B.set p_tn
+                   [| B.iter sw; B.iter sa; B.iter sb |]
+                   (B.add_own (B.get seed_a [| B.iter sw; B.iter sa; B.iter sb |]) (B.c 10.)))));
+        B.loop_n vw 1
+          (B.loop_n va len
+             (B.loop_n vb len
+                (B.set v_def
+                   [| B.iter vw; B.iter va; B.iter vb |]
+                   (B.add_own (B.get p_tn [| B.iter vw; B.iter va; B.iter vb |]) (B.c 100.)))));
+        B.loop_n ow 1
+          (B.loop_n oa len
+             (B.loop_n ob len
+                (B.set out_b
+                   [| B.iter ow; B.iter oa; B.iter ob |]
+                   (B.get v_def [| B.iter ow; B.iter oa; B.iter ob |]))));
+      ]
+  in
+  let o_b = B.optimize_in ctx ~name:"ps_split_loc_b" llc_b in
+  p "split_inherited_local_p: routine B stores v_def template reading Local P"
+    (B.known_virtual o_b v_def);
+  let llc_c = build_consumer_routine ~first_id:179870 ~p_tn ~v_def ~v_in ~y ~out:out_c in
+  let rewritten_c = Prefix_scan.rewrite llc_c in
+  let o_comp = B.optimize_in (LL.copy_optimize_ctx ctx) ~name:"ps_split_loc_comp" llc_c in
+  let o_scan = B.optimize_in ctx ~name:"ps_split_loc_scan" rewritten_c in
+  let seed = [ (v_in, pay); (y, B.blank len); (out_c, B.blank (len * len)) ] in
+  let comp_res = B.execute ~name:"ps_split_loc_comp" o_comp ~seed ~read:[ y; out_c ] in
+  let scan_res = B.execute ~name:"ps_split_loc_scan" o_scan ~seed ~read:[ y; out_c ] in
+  let comp_y, comp_out = (List.nth_exn comp_res 0, List.nth_exn comp_res 1) in
+  let scan_y, scan_out = (List.nth_exn scan_res 0, List.nth_exn scan_res 1) in
+  p "split_inherited_local_p: rewrite emits one scan and C compiles with P Local"
+    (scans rewritten_c = 1 && scans o_scan.LL.llc = 1 && B.known_local o_scan p_tn);
+  p_all2 "split_inherited_local_p: rewritten y equals composed bitwise" scan_y comp_y ~f:Float.equal;
+  p_all2 "split_inherited_local_p: rewritten out equals composed bitwise" scan_out comp_out
+    ~f:Float.equal;
+  p_all2 "split_inherited_local_p: rewritten y equals host cumsum" scan_y want_y ~f:Float.equal;
+  p_all2 "split_inherited_local_p: rewritten out observes C's covered Local P" scan_out want_out
+    ~f:Float.equal

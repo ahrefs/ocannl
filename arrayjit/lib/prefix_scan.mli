@@ -46,24 +46,26 @@
     - [v] does not depend on [q] and does not read [y]. When [rhs] is a single read of a node at
       [y]'s precision, that node's elementwise definition stands in for it (the masked operand of a
       max is stored before it is reduced), provided nothing the definition reads is written between
-      it and the reduction. For a target narrower than its state (f16, bf16, fp8) the scan keeps the
-      rounding that definition's store performed (gh-ocannl-2730, gh-ocannl-2809, gh-ocannl-2810): a
-      payload exact at [y]'s precision stays as it is; a read (including a virtual or undecided
-      source, which the optimizer inlines as a [Read_local_scope]) or f32-exact literal widening
-      into f32 is read rounded to [y]'s precision ({!Low_level.Round_read}); an already-rounded
-      {!Low_level.Round_read} at [y]'s precision over such a read stays as it is (gh-ocannl-2811);
-      and for f16/bf16 targets an intact computed payload whose read leaves all widen into f32 is
-      emitted inside a minted virtual {!Low_level.Read_local_scope} at [y]'s precision wrapped in
-      {!Low_level.Round_read} so native-narrow backends compute at [y]'s precision and wide-compute
-      cc rounds once at the store boundary. f64 sources, fp8 computed payloads, [Constant_bits],
-      wide integer leaves, mismatched rounding targets, and reassociated multi-factor products
-      decline.
+      it and the reduction; affine subscripts in the read and definition body are substituted via
+      {!Indexing.subst_affine} (gh-ocannl-2959). For a target narrower than its state (f16, bf16,
+      fp8) the scan keeps the rounding that definition's store performed (gh-ocannl-2730,
+      gh-ocannl-2809, gh-ocannl-2810): a payload exact at [y]'s precision stays as it is; a read
+      (including a virtual or undecided source, which the optimizer inlines as a [Read_local_scope])
+      or f32-exact literal widening into f32 is read rounded to [y]'s precision
+      ({!Low_level.Round_read}); an already-rounded {!Low_level.Round_read} at [y]'s precision over
+      such a read stays as it is (gh-ocannl-2811); and for f16/bf16 targets an intact computed
+      payload whose read leaves all widen into f32 is emitted inside a minted virtual
+      {!Low_level.Read_local_scope} at [y]'s precision wrapped in {!Low_level.Round_read} so
+      native-narrow backends compute at [y]'s precision and wide-compute cc rounds once at the store
+      boundary. f64 sources, fp8 computed payloads, [Constant_bits], wide integer leaves, mismatched
+      rounding targets, and reassociated multi-factor products decline.
 
     Everything else -- a band, a shifted or anti-diagonal triangle, a mask varying with a row, two
     reduced loops, ranges that differ, a guard or clamp, a mask in mutable host data or computed by
     an earlier routine -- is left alone. The mask's and the masked operand's definitions are not
-    removed: they stay as their nodes' definitions, and the optimizer drops them when nothing else
-    reads them.
+    removed: they stay as their nodes' definitions so split routines (e.g. a later backward routine)
+    and inherited computations can still observe or replay them, and the optimizer drops them from
+    the emitted kernel when nothing in the lineage needs them.
 
     {b Numerics.} The carried state is at the target's precision widened to f32 (f64 stays f64). A
     forward cumsum adds in the composed form's order, so it agrees bitwise on finite inputs; cummax

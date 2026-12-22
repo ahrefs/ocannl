@@ -498,13 +498,36 @@ let rec read_nodes (s : LL.scalar_t) =
   | LL.Ternop (_, (a, _), (b, _), (c, _)) -> read_nodes a @ read_nodes b @ read_nodes c
   | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> []
 
+(* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
+   indices a read of its node uses (iterators, fixed indices, or affine expressions; [Sub_axis] and
+   [Concat] decline). *)
+let unify (target : Idx.axis_index array) (read : Idx.axis_index array) =
+  if Array.length target <> Array.length read then None
+  else
+    let* pairs =
+      Array.to_list (Array.zip_exn target read)
+      |> List.map ~f:(function
+        | Idx.Iterator s, ((Idx.Iterator _ | Idx.Fixed_idx _ | Idx.Affine _) as i) ->
+            Some (Some (s, i))
+        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some None
+        | _ -> None)
+      |> Option.all
+    in
+    let pairs = List.filter_opt pairs in
+    Some (fun s -> List.Assoc.find pairs ~equal:Idx.equal_symbol s)
+
+let instantiate (n : nest) read =
+  Option.bind (unify n.idcs read) ~f:(fun sub -> subst_scalar sub n.llsc)
+
 (* The reduction's operand, with a read of a materialized node replaced by the node's definition
    while the operand is one read: the masked operand of a max ([where tri a (-inf)] stored, then
    reduced) is only visible through its definition. Only through nodes at the target's precision --
    so the copies between are exact, and the one store the unfolding skips, the last definition's,
    rounds to that precision, which [restore_store_rounding] puts back -- each definition ahead of
    the read it stands for ([dpos < first], so [go] terminates without a depth cap), and only while
-   the nodes the last one reads have no writer between it and the reduction. *)
+   the nodes the last one reads have no writer between it and the reduction. Accepts [Idx.Affine]
+   subscripts in both the read and the definition body through {!instantiate} / {!Idx.subst_affine},
+   matching the direct path (gh-ocannl-2959). *)
 let operand rt ~(y : Tn.t) ~pos rhs =
   let prec = Lazy.force y.Tn.storage_prec in
   let rec go first s =
@@ -514,28 +537,8 @@ let operand rt ~(y : Tn.t) ~pos rhs =
         | Some (dpos, n)
           when dpos < first (* ahead of the read it replaces, not only of the reduction *)
                && covers_whole n
-               && Option.is_none (Lazy.force tn.Tn.padding)
-               && Array.length n.idcs = Array.length idcs -> (
-            let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
-            let plain =
-              List.for_all pairs ~f:(function
-                | Idx.Iterator _, (Idx.Iterator _ | Idx.Fixed_idx _) -> true
-                | Idx.Fixed_idx k, Idx.Fixed_idx k' -> k = k'
-                | _ -> false)
-            in
-            let sub =
-              List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
-            in
-            let idx = function
-              | Idx.Iterator s -> List.Assoc.find sub ~equal:Idx.equal_symbol s
-              | Idx.Fixed_idx _ as i -> Some i
-              | _ -> None
-            in
-            if not plain then (s, first)
-            else
-              match map_scalar ~idx ~get:(fun _ _ -> None) n.llsc with
-              | Some (body, _) -> go dpos body
-              | None -> (s, first))
+               && Option.is_none (Lazy.force tn.Tn.padding) -> (
+            match instantiate n idcs with Some body -> go dpos body | None -> (s, first))
         | _ -> (s, first))
     | _ -> (s, first)
   in
@@ -786,25 +789,6 @@ type gate = {
 }
 
 let flip = function LL.Forward -> LL.Backward | LL.Backward -> LL.Forward
-
-(* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
-   indices a read of its node uses. *)
-let unify (target : Idx.axis_index array) (read : Idx.axis_index array) =
-  if Array.length target <> Array.length read then None
-  else
-    let* pairs =
-      Array.to_list (Array.zip_exn target read)
-      |> List.map ~f:(function
-        | Idx.Iterator s, i -> Some (Some (s, i))
-        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some None
-        | _ -> None)
-      |> Option.all
-    in
-    let pairs = List.filter_opt pairs in
-    Some (fun s -> List.Assoc.find pairs ~equal:Idx.equal_symbol s)
-
-let instantiate (n : nest) read =
-  Option.bind (unify n.idcs read) ~f:(fun sub -> subst_scalar sub n.llsc)
 
 let fill_of rt pos ~(tn : Tn.t) =
   match rt.stmts.(pos) with
