@@ -82,6 +82,7 @@ let full =
           mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 102400;
           mp_workgroup_memory_reserve_bytes = 1024;
+          mp_integrated = false;
         };
       ];
     max_thread_private_bytes = Some 4096;
@@ -167,6 +168,7 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
                 mp_warp_size = Some 32;
                 mp_workgroup_memory_bytes = 131072;
                 mp_workgroup_memory_reserve_bytes = 0;
+                mp_integrated = false;
               };
             ];
         } );
@@ -349,6 +351,7 @@ let presets =
               mp_warp_size = Some 32;
               mp_workgroup_memory_bytes = 102400;
               mp_workgroup_memory_reserve_bytes = 1024;
+              mp_integrated = false;
             };
           ];
         max_workgroup_dims = Some (1024, 1024, 64);

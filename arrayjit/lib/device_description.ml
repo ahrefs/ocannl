@@ -42,6 +42,7 @@ let hip_device_workgroup_residency (q : hip_device_residency_query) : mp_residen
         mp_warp_size = Some 32;
         mp_workgroup_memory_bytes = 131072;
         mp_workgroup_memory_reserve_bytes = 0;
+        mp_integrated = q.hip_integrated;
       }
   else if String.is_prefix q.hip_gcn_arch_name ~prefix:"gfx9" && q.hip_warp_size = 64 then
     (* CDNA / GCN wave64: HIP reports CUs consistently across count, resident threads and
@@ -54,6 +55,7 @@ let hip_device_workgroup_residency (q : hip_device_residency_query) : mp_residen
         mp_warp_size = Some 64;
         mp_workgroup_memory_bytes = q.hip_shared_mem_per_multiprocessor;
         mp_workgroup_memory_reserve_bytes = 0;
+        mp_integrated = q.hip_integrated;
       }
   else
     (* Unverified or unknown LDS accounting unit (including RDNA1/2 [gfx10*], whose WGP vs CU

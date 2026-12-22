@@ -1297,6 +1297,13 @@ files.
   `64x64x32`/`64x64x64` (CUDA's saturated `outproj b8` deep-K `32x32x128`/`16x16x256` emit and win
   with `nopad`, `0.841x`/`0.961x`) and thread-bound shallow-K tiles padded (`stage_copy_partition`
   Section 5, `model_coalesced_admission`).
+  gh-ocannl-2576 additionally requires **40% more resident workgroups per MP** for discrete
+  tiles narrower than 64 columns. At fixed workgroup size this is the relative occupancy gain.
+  On `outproj` the narrow losers gain at most 33⅓% (3 to 4), the CUDA deep-K winners 50%
+  (2 to 3). The discrete HIP 64-wide winner gains only 14.3% (7 to 8), tied with narrow losers,
+  so wide tiles retain the original rule. Use the same device's keyed `mp_integrated` and
+  residency tuple throughout: integrated devices keep every saturated drop. An exact fit that
+  needs padding disabled to fit the workgroup limit still bypasses sibling selection.
 ## Renderer failures and fault injection
 - A schedule can pass `Schedule.apply`'s validation and still be one the RENDERER cannot express:
   the pipelined-tile checks in `c_syntax.ml` (a read reached outside its rotor loop; a rotor loop no

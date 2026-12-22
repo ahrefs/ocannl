@@ -47,6 +47,7 @@ let minix_like =
           mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 131072;
           mp_workgroup_memory_reserve_bytes = 0;
+          mp_integrated = true;
         };
       ];
     max_workgroup_dims = Some (1024, 1024, 1024);
@@ -82,6 +83,7 @@ let rog_like =
           mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 102400;
           mp_workgroup_memory_reserve_bytes = 1024;
+          mp_integrated = false;
         };
       ];
     max_workgroup_dims = Some (1024, 1024, 64);
@@ -118,6 +120,7 @@ let tuf_like =
           mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 131072;
           mp_workgroup_memory_reserve_bytes = 0;
+          mp_integrated = false;
         };
       ];
     max_workgroup_dims = Some (1024, 1024, 1024);

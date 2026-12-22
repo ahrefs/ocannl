@@ -83,8 +83,13 @@ residency: tuf outproj b256 64x64x32 emits padded then nopad sibling: true
 residency: rog outproj b256 32x32x128 emits padded then nopad sibling: true
 residency: rog outproj b256 16x16x256 emits padded then nopad sibling: true
 residency: rog alone on outproj b256 32x32x64 emits only the padded leaf: true
-residency: A100 alone on outproj b256 32x32x64 emits padded then nopad sibling: true
-residency: mixed RTX+A100 on outproj b256 32x32x64 emits padded then nopad sibling: true
+residency: A100 32x32x64 gains only 1/8, alone or alongside RTX: true
+residency: rog b8 retains both deep-K winners: true
+residency: rog b256 prunes narrow low-gain siblings: true
+residency: tuf b256 prunes all narrow siblings including the 1/3 gains: true
+residency: integrated HIP b256 retains all narrow siblings: true
+residency: a mixed host cannot borrow saturation from a discrete device: true
+residency: tuf b256 keeps both wide twins and the forced exact fit: true
 residency: rog qkv b256 64x64x8 emits only the padded leaf: true
 residency: 64x64x32 padded sibling uses 17920 B and nopad sibling uses 16384 B: true
 residency: parity reference has a nonzero cell: true

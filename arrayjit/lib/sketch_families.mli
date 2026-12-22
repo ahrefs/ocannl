@@ -780,10 +780,12 @@ val bank_pad_drops_residency_tier :
   wg_threads:int ->
   unpadded_bytes:int ->
   padded_bytes:int ->
+  min_gain:float ->
   bool
 (** Whether +16 B bank padding drops an integer workgroups-per-MP residency tier on a launch whose
     [grid_blocks] exceeds the padded residency across the device's multiprocessors (gh-ocannl-2518).
-    Exposed for unit tests. *)
+    On discrete devices dropping the padding must raise residency by a fraction of at least
+    [min_gain] relative to the padded tier (gh-ocannl-2576). Exposed for unit tests. *)
 
 val coalesced_seed_params :
   ?site:matmul_site ->

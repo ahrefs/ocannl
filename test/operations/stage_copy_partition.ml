@@ -485,9 +485,10 @@ let () =
 
 (* Section 5 (gh-ocannl-2518): occupancy-aware residency-floor sibling ([sk_no_bank_pad = true]
    beside the padded leaf) when +16 B bank padding drops an integer workgroups-per-MP tier on a
-   saturated launch. Pins [bank_pad_drops_residency_tier] on boundary and thread-bound cases, seed
-   enumeration on outproj b8 (unsaturated -> padded only) vs b256 (saturated -> padded + nopad
-   sibling) under tuf-like HIP and rog-like CUDA limits, and GPU execution parity of both twins. *)
+   saturated launch, subject to the narrow-tile gain floor (gh-ocannl-2576). Pins
+   [bank_pad_drops_residency_tier] on boundary and thread-bound cases, seed enumeration on outproj
+   b8 (unsaturated -> padded only) vs b256 (saturated -> padded + nopad sibling) under tuf-like HIP
+   and rog-like CUDA limits, and GPU execution parity of both twins. *)
 let () =
   let module BI = Ir.Backend_intf in
   let tuf_mp =
@@ -498,6 +499,7 @@ let () =
       mp_warp_size = Some 32;
       mp_workgroup_memory_bytes = 131072;
       mp_workgroup_memory_reserve_bytes = 0;
+      mp_integrated = false;
     }
   in
   let rog_mp =
@@ -508,6 +510,7 @@ let () =
       mp_warp_size = Some 32;
       mp_workgroup_memory_bytes = 102400;
       mp_workgroup_memory_reserve_bytes = 1024;
+      mp_integrated = false;
     }
   in
   let a100_mp =
@@ -518,6 +521,7 @@ let () =
       mp_warp_size = Some 32;
       mp_workgroup_memory_bytes = 167936;
       mp_workgroup_memory_reserve_bytes = 1024;
+      mp_integrated = false;
     }
   in
   let tuf_limits =
@@ -544,7 +548,7 @@ let () =
   in
   let a100_limits = { rog_limits with workgroup_residency = [ a100_mp ] } in
   let mixed_cuda_limits = { rog_limits with workgroup_residency = [ rog_mp; a100_mp ] } in
-  let drops = Autotune.bank_pad_drops_residency_tier in
+  let drops = Autotune.bank_pad_drops_residency_tier ~min_gain:0. in
   (* tuf 64x64x32 (16384 -> 17920 B, wg=256): 8 -> 7 WGs/WGP; 16 * 7 = 112 blocks saturation. *)
   p "residency: tuf 64x64x32 unsaturated at b8 (64 blocks <= 112)"
     (not
@@ -606,6 +610,7 @@ let () =
       mp_warp_size = None;
       mp_workgroup_memory_bytes = 65536;
       mp_workgroup_memory_reserve_bytes = 0;
+      mp_integrated = false;
     }
   in
   let warp_rounded_limits =
@@ -655,6 +660,7 @@ let () =
       hip_multiprocessor_count = 16;
       hip_max_threads_per_multiprocessor = 2048;
       hip_shared_mem_per_multiprocessor = 65536;
+      hip_integrated = false;
     }
   in
   let hip_gfx90a =
@@ -664,6 +670,7 @@ let () =
       hip_multiprocessor_count = 104;
       hip_max_threads_per_multiprocessor = 2048;
       hip_shared_mem_per_multiprocessor = 65536;
+      hip_integrated = false;
     }
   in
   let hip_gfx1030 =
@@ -673,6 +680,7 @@ let () =
       hip_multiprocessor_count = 36;
       hip_max_threads_per_multiprocessor = 2048;
       hip_shared_mem_per_multiprocessor = 65536;
+      hip_integrated = false;
     }
   in
   let hip_unknown = { hip_gfx90a with hip_gcn_arch_name = "gfx803" } in
@@ -904,14 +912,40 @@ let () =
        [ false; true ]);
   p "residency: rog alone on outproj b256 32x32x64 emits only the padded leaf"
     (List.equal Bool.equal (List.map b256_rog_32x64 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]);
-  p "residency: A100 alone on outproj b256 32x32x64 emits padded then nopad sibling"
-    (List.equal Bool.equal
-       (List.map b256_a100_32x64 ~f:(fun q -> q.sk_no_bank_pad))
-       [ false; true ]);
-  p "residency: mixed RTX+A100 on outproj b256 32x32x64 emits padded then nopad sibling"
-    (List.equal Bool.equal
-       (List.map b256_mixed_cuda_32x64 ~f:(fun q -> q.sk_no_bank_pad))
-       [ false; true ]);
+  p "residency: A100 32x32x64 gains only 1/8, alone or alongside RTX"
+    (List.equal Bool.equal (List.map b256_a100_32x64 ~f:(fun q -> q.sk_no_bank_pad)) [ false ]
+    && List.equal Bool.equal
+         (List.map b256_mixed_cuda_32x64 ~f:(fun q -> q.sk_no_bank_pad))
+         [ false ]);
+  (* Compare both sides of the choice so dropping a whole geometry cannot count as pruning its
+     sibling. 64x64x128 on HIP is a forced fit, outside the twin decision. *)
+  let twins ~limits opt (width, bk) =
+    let t = if width = 16 then 2 else 4 in
+    coal_matching ~limits ~bm:width ~bn:width ~bk ~tm:t ~tn:t opt
+    |> List.map ~f:(fun (q : Autotune.sketch_params) -> q.sk_no_bank_pad)
+  in
+  let deep = [ (32, 128); (16, 256) ] in
+  let narrow = [ (16, 32); (16, 64); (32, 32) ] in
+  let hip_narrow = deep @ narrow @ [ (16, 128); (32, 64) ] in
+  p_all "residency: rog b8 retains both deep-K winners" deep ~f:(fun tile ->
+      List.equal Bool.equal (twins ~limits:rog_limits opt_b8 tile) [ false; true ]);
+  p_all "residency: rog b256 prunes narrow low-gain siblings" narrow ~f:(fun tile ->
+      List.equal Bool.equal (twins ~limits:rog_limits opt_b256 tile) [ false ]);
+  p_all "residency: tuf b256 prunes all narrow siblings including the 1/3 gains" hip_narrow
+    ~f:(fun tile -> List.equal Bool.equal (twins ~limits:tuf_limits opt_b256 tile) [ false ]);
+  let integrated = { hip_gfx1102 with hip_integrated = true } in
+  let unified_limits = hip_limits_of [ integrated ] in
+  p_all "residency: integrated HIP b256 retains all narrow siblings" hip_narrow ~f:(fun tile ->
+      List.equal Bool.equal (twins ~limits:unified_limits opt_b256 tile) [ false; true ]);
+  p "residency: a mixed host cannot borrow saturation from a discrete device"
+    (let mixed =
+       hip_limits_of [ hip_gfx1102; { integrated with hip_multiprocessor_count = 100 } ]
+     in
+     List.equal Bool.equal (twins ~limits:mixed opt_b8 (32, 64)) [ false ]
+     && List.equal Bool.equal (twins ~limits:mixed opt_b256 (32, 64)) [ false; true ]);
+  p "residency: tuf b256 keeps both wide twins and the forced exact fit"
+    (List.equal Bool.equal (twins ~limits:tuf_limits opt_b256 (64, 64)) [ false; true ]
+    && List.equal Bool.equal (twins ~limits:tuf_limits opt_b256 (64, 128)) [ true ]);
   let w_qkv = NTDSL.init ~l:"scp_res_wqkv" ~prec:Ir.Ops.single ~o:[ 8; 32 ] ~i:[ 256 ] ~f:cell () in
   let x_qkv =
     NTDSL.init ~l:"scp_res_xqkv" ~prec:Ir.Ops.single ~b:[ 256; 128 ] ~o:[ 256 ] ~f:cell ()

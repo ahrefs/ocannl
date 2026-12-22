@@ -2356,6 +2356,7 @@ end = struct
                    Some
                      {
                        Backend_intf.mp_count = a.multiprocessor_count;
+                       mp_integrated = a.integrated;
                        mp_max_threads = a.max_threads_per_multiprocessor;
                        mp_max_blocks =
                          (if a.max_blocks_per_multiprocessor > 0 then
