@@ -39,15 +39,12 @@ val split_nests : Tnode.Placements.t -> Low_level.t -> nest_info list * access l
 val path_loops : ?lanes:bool -> ?preamble_reductions:bool -> Low_level.t -> Low_level.t list
 (** The single-child chain of [For_loop]s from the top of a nest, outermost first. [~lanes:true]
     also descends past a loop-free scalar preamble ahead of exactly one loop, and
-    [~preamble_reductions:true] admits {!preamble_reduction} statements into that preamble. *)
-
-val preamble_reduction : Low_level.t -> (Indexing.symbol * int) option
-(** The symbol and extent of a serial loop that only accumulates into the fused attention backward's
-    scope local (gh-ocannl-1124). *)
+    [~preamble_reductions:true] admits preamble reductions into that preamble: serial loops that
+    only accumulate into the fused attention backward's scope local (gh-ocannl-1124). *)
 
 val lane_preamble_reductions : lane:Indexing.symbol -> Low_level.t -> (Indexing.symbol * int) list
-(** The {!preamble_reduction}s directly ahead of the loop [lane] on the nest's lane path, in program
-    order. *)
+(** The symbols and extents of the preamble reductions ({!path_loops}) directly ahead of the loop
+    [lane] on the nest's lane path, in program order. *)
 
 type chain_loop = { cl_index : Indexing.symbol; cl_extent : int; cl_stmt : Low_level.t }
 (** A loop of a nest's parallel chain ({!nest_chain}): its symbol and extent, and the [For_loop]

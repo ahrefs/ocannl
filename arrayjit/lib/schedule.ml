@@ -8516,7 +8516,7 @@ let plan_chains ~block_size ~fill ~limits (chains : (Indexing.symbol * int) list
   in
   Some (zip chains plans)
 
-(* How the lane geometry treats a preamble reduction ({!preamble_reduction}) -- config
+(* How the lane geometry treats a preamble reduction ({!path_loops}) -- config
    [gpu_lane_preamble_reduction] (gh-ocannl-1124): refused, the nest keeps its plain plan (the
    stage-1 rule); duplicated, every lane recomputes it serially (summation order unchanged);
    cooperative, the lanes compute it together where it spans their workgroup. *)
