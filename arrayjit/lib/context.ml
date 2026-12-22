@@ -939,29 +939,15 @@ let payload_of (r : _ BI.routine) =
 let frontend_gate ?as_written comp =
   Tn.run_session_gate ();
   Option.iter (Tn.get_validity_check ()) ~f:(fun check ->
-      let mentioned = Ir.Assignments.collect_mentioned comp.Ir.Assignments.asgns in
-      (* The fragment metadata's nodes too (gh-ocannl-1724): optimization may have removed the code
-         that mentions them, and a stale handle must not get past the gate as metadata. *)
-      let fragment_nodes fragments =
-        Set.map (module Tn) fragments ~f:(fun ((tn, _) : Asgns.Fragment.t) -> tn)
-      in
-      Set.iter
-        (Set.union_list
-           (module Tn)
-           [
-             mentioned;
-             comp.Ir.Assignments.embedded_nodes;
-             fragment_nodes comp.Asgns.owned;
-             fragment_nodes comp.Asgns.requires;
-             comp.Asgns.zeroes;
-             comp.Asgns.accumulates;
-           ])
-        ~f:check;
+      let primary, policy_only = Asgns.comp_nodes comp in
+      Set.iter primary ~f:check;
       (* A hand-built lowering stands in for the comp's: its nodes are the ones that run. *)
       Option.iter as_written ~f:(fun (p : Ir.Low_level.optimized) ->
           Map.keys p.traced_store
           |> List.sort ~compare:(Ir.Low_level.layout_order p)
-          |> List.iter ~f:check))
+          |> List.iter ~f:check);
+      (* Preserve the first refusal even when an older node occurs only in metadata. *)
+      Set.iter policy_only ~f:check)
 
 (* gh-ocannl-2027: a computation that re-establishes, without reading it, a node it means a write to
    last ({!Asgns.persists_undone}) undoes that write on every run -- its own forward recomputing the

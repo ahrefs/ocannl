@@ -365,6 +365,30 @@ let collect_written (asgns : t) : Tn.t_set =
 (** Every mentioned node, including slice parents and views, but excluding merge buffers. *)
 let collect_mentioned asgns = Set.union (collect_value_reads asgns) (collect_written asgns)
 
+(* Keep the pattern exhaustive so every new comp field gets a validity decision. *)
+let comp_nodes
+    { asgns; embedded_nodes; owned; requires; zeroes; accumulates; accumulation_runs; persists } =
+  let fragment_nodes fragments =
+    Set.map (module Tn) fragments ~f:(fun ((tn, _) : Fragment.t) -> tn)
+  in
+  let primary =
+    Set.union_list
+      (module Tn)
+      [
+        collect_mentioned asgns;
+        embedded_nodes;
+        fragment_nodes owned;
+        fragment_nodes requires;
+        zeroes;
+        accumulates;
+      ]
+  in
+  let policies =
+    Map.fold accumulation_runs ~init:persists ~f:(fun ~key ~data:_ nodes -> Set.add nodes key)
+  in
+  (primary, Set.diff policies primary)
+[@@warning "@9"]
+
 (* Documented in the interface. *)
 let accumulates_from_zero (comp : comp) =
   let nodes buffers =

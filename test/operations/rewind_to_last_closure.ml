@@ -155,6 +155,21 @@ let scenario () =
     (refused_with
        (fun () -> Context.compile ctx out_code Ir.Indexing.Empty)
        ~substrings:[ discarded ]);
+  let module Asgns = Ir.Assignments in
+  let live = bz.Tensor.forward in
+  let refused_comp comp =
+    refused_with
+      (fun () -> Context.compile ctx comp Ir.Indexing.Empty)
+      ~substrings:[ discarded; msg ]
+  in
+  p "a discarded node only in persists is refused, naming the rewind and the failure"
+    (refused_comp (Asgns.persisting [ out.value ] live));
+  p "a discarded accumulation_runs key alone is refused, naming the rewind and the failure"
+    (refused_comp { live with accumulation_runs = Map.singleton (module Ir.Tnode) out.value 2 });
+  p "a discarded write is still reported before an older persists-only node"
+    (refused_with
+       (fun () -> Context.compile ctx (Asgns.persisting [ acc.value ] out_code) Ir.Indexing.Empty)
+       ~substrings:[ discarded; msg; "rw_out" ]);
   p "a [%cd] assignment into a discarded tensor is refused at construction"
     (refused_with (fun () -> [%cd out =: bz]) ~substrings:[ discarded; "%cd assignment" ]);
   p "discarded [%cd] program: compiled, refused"
