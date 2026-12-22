@@ -67,6 +67,7 @@ let phase1 () =
   p "alpha-variant sibling lowering hits" (Poly.equal (h2, m2) (`Hits 1, `Misses 0));
   p "hit reproduces the first result exactly"
     (Sexp.equal (LL.sexp_of_t o1.LL.llc) (LL.sexp_of_t o2.LL.llc));
+  p "miss/hit pair has distinct source roots" (not (phys_equal o1.LL.source o2.LL.source));
   let _o3, h3, m3 = delta (fun () -> optimize (build_llc (mk_tns ())) ~static_indices:[]) in
   p "same structure over different tensor nodes misses" (Poly.equal (h3, m3) (`Hits 0, `Misses 1));
   (* Static symbols key by identity and by their (mutable) range facts. *)

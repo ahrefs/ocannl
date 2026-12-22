@@ -4037,14 +4037,6 @@ type grid_local_info = {
   mutable gl_count : int;
 }
 
-(* Matches [Schedule.lane0_loop]'s guard condition ([lane == 0] or [0 == lane]), agreeing with
-   [Low_level.is_lane0_guard]. *)
-let is_lane0_guard lane = function
-  | Low_level.Binop (Ops.Cmpeq, (Embed_index (Indexing.Iterator guard_lane), _), (Constant zero, _))
-  | Binop (Ops.Cmpeq, (Constant zero, _), (Embed_index (Indexing.Iterator guard_lane), _)) ->
-      Indexing.equal_symbol lane guard_lane && Float.equal zero 0.
-  | _ -> false
-
 (* The privatization rule's write-dominance check: whether [tn]'s FIRST access (program order) under
    [body] is a standalone covering write — a [Zero_out], or an unguarded [Set] nest that rewrites
    the whole array and COMPLETES before any other access to [tn] executes. The completion
@@ -4103,7 +4095,7 @@ let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
     | Low_level.Seq _ -> level (Low_level.flat_lines [ llc ]) ~loops ~fixed_zero
     | For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } when to_ >= 0 -> (
         match Low_level.nonempty_stmts body with
-        | [ If { cond = cond, _; body = inner } ] when is_lane0_guard lane cond ->
+        | [ If { cond = cond, _; body = inner } ] when Low_level.is_lane0_guard lane cond ->
             level (Low_level.flat_lines [ inner ]) ~loops ~fixed_zero:(lane :: fixed_zero)
         | _ -> level (Low_level.flat_lines [ body ]) ~loops:((lane, 0, to_) :: loops) ~fixed_zero)
     | For_loop { index; from_; to_; body; _ } ->
