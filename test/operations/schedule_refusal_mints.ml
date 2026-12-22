@@ -245,7 +245,8 @@ let fold_attention ~query_indexed_v ~name =
       let q = leaf (name ^ "_q") 0.1 ~b:[ seq ] ~o:[ heads; d_k ] in
       let k = leaf (name ^ "_k") 0.2 ~b:[ seq ] ~o:[ heads; d_k ] in
       let mask =
-        NTDSL.init ~l:(name ^ "_mask") ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+        NTDSL.init ~batch_alignment:`Suffix ~l:(name ^ "_mask") ~prec:Ir.Ops.single ~b:[ seq ]
+          ~i:[ seq ] ~o:[]
           ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
           ()
       in

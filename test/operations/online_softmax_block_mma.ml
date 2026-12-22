@@ -54,7 +54,7 @@ let width =
        ~f:(fun m -> m.Ir.Backend_intf.mma_simd_width))
 
 let mask ~seq =
-  NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
     ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
     ()
 

@@ -98,7 +98,7 @@ let build_graph ~leg ~training st : graph =
     else TDSL.wrap ~l:name ?prec:mp_prec ~b:[] ~i ~o nd ()
   in
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
       ()
   in
@@ -133,8 +133,8 @@ let build_graph ~leg ~training st : graph =
               (TDSL.wrap_param ~l:"wpe" ~o:[ seq; d_model ] (St.to_ndarray st "wpe") ())
       else
         (wte * onehot_x)
-        + TDSL.wrap ~l:"wpe" ?prec:mp_prec ~b:[ seq ] ~i:[] ~o:[ d_model ] (St.to_ndarray st "wpe")
-            ()
+        + TDSL.wrap ~batch_alignment:`Suffix ~l:"wpe" ?prec:mp_prec ~b:[ seq ] ~i:[] ~o:[ d_model ]
+            (St.to_ndarray st "wpe") ()
     in
     let layers =
       List.init n_layer ~f:(fun i ->

@@ -46,8 +46,8 @@ def read(lines):
 def check(variant, rank, ports):
     full = variant == "softmax"
     batch = BATCHES[rank]
-    store = attention(batch, 1, full)
-    fixed = {"x": (vector(*batch), Row(), vector(8))}
+    store = attention(batch, 1, full, prefix_batch=True)
+    fixed = {"x": (Row(left=tuple(map(Atom, batch))), Row(), vector(8))}
     if full:
         fixed["width"] = (Row(), Row(), word(TOP))
     else:

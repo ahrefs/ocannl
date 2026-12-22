@@ -762,7 +762,7 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules test_marker_composition)
- (libraries ocannl arrayjit.context arrayjit.verdict)
+ (libraries base ocannl arrayjit.context arrayjit.verdict)
  (preprocess
   (pps ppx_ocannl ppx_here)))
 

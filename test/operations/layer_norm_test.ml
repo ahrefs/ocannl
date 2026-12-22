@@ -42,7 +42,8 @@ let () =
   (* Mask should be 0 for positions to mask out, 1 for positions to keep *)
   (* This creates an upper triangular matrix where future positions are masked *)
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ tgt_seq_len ] ~i:[ tgt_seq_len ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ tgt_seq_len ]
+      ~i:[ tgt_seq_len ] ~o:[]
       ~f:(function
         | [| s; t |] -> if s >= t then 1. else 0.
         | idcs ->

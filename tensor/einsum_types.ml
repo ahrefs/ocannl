@@ -38,8 +38,7 @@ and concat_component =
           [a => a^3] it is left to the result's initialization (gh-ocannl-1656). *)
 
 (** An index pointing to any of a shape's axes, including the kind of the axis
-    ([Batch, Input, Output]) and the position (which is counted from the end to facilitate
-    broadcasting).
+    ([Batch, Input, Output]) and the position counted from the anchoring end.
 
     Note the following inconsistency due to differing conventions in function notation and matrix
     notation: for label specifications and einsum notation, we write "batch|inputs->outputs", but
@@ -55,14 +54,19 @@ module AxisKey = struct
           (** Indices start at [1] (note this is axis index, dimension indices are always 0-based),
               counted from the end if [from_end] is true. *)
       from_end : bool;
-          (** Axes are indexed from the front (rarely) or from the end (typically), to avoid
-              reindexing when broadcasting. *)
+          (** Axes are indexed from the front or from the end, to avoid reindexing when
+              broadcasting. *)
     }
     [@@deriving equal, compare, sexp]
   end
 
   include T
   include Comparator.Make (T)
+
+  (** The default marker on a closed row follows batch axes and precedes input and output axes. Both
+      the parser and literal shapes use these flanks in written order. *)
+  let default_flanks (kind : kind) axes =
+    match kind with `Batch -> (axes, []) | `Input | `Output -> ([], axes)
 end
 
 type 'a axis_map = 'a Map.M(AxisKey).t [@@deriving sexp_of]
@@ -83,11 +87,12 @@ type parsed_axis_labels = {
 }
 [@@deriving sexp_of]
 (** The labels are strings assigned to [AxisKey] axes. Moreover the [bcast_] fields represent
-    whether additional leading/middle axes are allowed (corresponding to the dot-ellipsis syntax for
+    whether additional axes at the split are allowed (corresponding to the dot-ellipsis syntax for
     broadcasting). The string can be used to identify a row variable; parsing ["..."] yields the
     reserved per-kind names ["...batch"], ["...input"], ["...output"], which cannot collide with
     user-written identifiers. The [implicit_] fields record that the row was omitted together with
     its kind separator, in which case it reads as the context ellipsis but its row variable may be
     silently closed to an empty row (even on parameters) when nothing else constrains it — unlike an
     explicitly written ellipsis. The [given_] fields are lists of axis specs of the corresponding
-    kind in [labels] where [from_end=true], [given_beg_] where [from_end=false]. *)
+    kind in [labels] where [from_end=true], [given_beg_] where [from_end=false]. [~] sets this split
+    without opening a row variable. *)

@@ -50,6 +50,9 @@ type deduce_within_shape = Not_constrained | Input_equals_output [@@deriving com
 
 val infer_equal : t -> t -> unit
 
+val infer_equal_batch : t -> t -> unit
+(** Require the same batch axes in order, leaving the input and output rows independent. *)
+
 type delayed_var_ref = private {
   var_ref : Ir.Indexing.variable_ref;
   mutable var : [ `Row of Row.row_var | `Dim of Row.dim_var | `Not_set_yet ];
@@ -59,6 +62,8 @@ type delayed_var_ref = private {
           closure it stands in for that row. A concatenated axis of concrete components is its sum
           (gh-ocannl-1969). [None] when the binding at the closure was a dimension, or the row held
           a concatenated or affine axis over a symbolic extent. Omitted from sexps when [None]. *)
+  mutable carried_marker : int;
+      (** Number of leading axes in [carried_row]. Zero when no row is carried. *)
   mutable solved_basis : string option;
       (** [Some basis] carries a published dimension's tag, including [default] and the broadcast
           top. [None] is a size-only value from {!set_dim} or a row product. A later dimension
@@ -189,7 +194,8 @@ val einsum_spec : ?source:string -> string -> einsum_spec
 
 type compose_type =
   | Pointwise_bin
-      (** NumPy-style broadcast matching batch, input and output axes, e.g. as in [s1 + s2]. *)
+      (** Marker-directed broadcasting as in [s1 + s2]. By default batch axes align from the left
+          and input and output axes from the right. *)
   | Compose
       (** Compose the outputs of the second shape with the inputs of the first shape, i.e. the shape
           of [fun x -> s1(s2(x))], or [s1 * s2] where [*] is the inner product (e.g. matrix
@@ -267,6 +273,7 @@ type terminal_type = Data of Ir.Assignments.init_data | Fetch of terminal_fetch_
 [@@deriving equal, sexp_of]
 
 val make :
+  ?batch_alignment:[ `Prefix | `Suffix ] ->
   ?batch_dims:int list ->
   ?input_dims:int list ->
   ?output_dims:int list ->
@@ -278,7 +285,9 @@ val make :
   id:int ->
   unit ->
   t
-(** Creates a shape. [id] should be the id the associated tensor (if any). At most one of the pairs
+(** Creates a shape. Declared batch axes align from the left by default. [~batch_alignment:`Suffix]
+    anchors them at the right, for example on a causal mask. Input and output axes align from the
+    right. [id] should be the id the associated tensor (if any). At most one of the pairs
     [batch_dims], [batch_axes] etc. should be given: if none, the corresponding row will be
     inferred. [batch_axes] etc. provide bases (semantic annotations) for the dimensions of the
     corresponding axes. Note that these are dimension bases and not axis labels: they need not be

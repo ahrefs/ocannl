@@ -31,7 +31,13 @@ softmax computation so that every intermediate can be inspected.
 | Row maximum and sum | B | [⊤] | [2] |
 
 The test checks all three rows, including marker positions and bases,
-at each block. All markers are leading. Every ⊤ is a broadcast singleton
+at each block. On x, queries, keys, values and residual, the batch
+marker follows B. On the scores, the softmax path through the weights,
+the context and the projected context it precedes the sequence axis.
+For example, `...s` leaves [2,5]◇[3] on the scores when x has
+[2,5,3]◇. This is an interior marker in a real graph. Equal batch
+ranks here mean that these positive cases alone do not require it.
+Input and output markers are leading. Every ⊤ is a broadcast singleton
 and all other axes have the default basis. Both versions closed at
 depths 1, 2, 4 and 8 for all three batch shapes. At depth one, the
 independent replay of all 99 named observations (297 ports) succeeded.
@@ -50,15 +56,17 @@ value projection. The two versions agree on all four compiler outcomes.
 | [2,3] | Closes to the original result | Sharing the input object is unnecessary. |
 | [2,4] | 3 conflicts with 4 | The sequence lengths disagree in either graph. |
 | [7,3] | 2 conflicts with 7 | Can the prefix grow between the two contractions? |
-| [2,5,3] | 2 conflicts with 5 | Can the marker move to allow an insertion? |
+| [2,5,3] | 3 conflicts with 5 | Can the marker move to allow an insertion? |
 
-The refusals are checked against the actual conflicting sizes. The last
-two cases separate policy from impossibility. The raw graph cannot
-reconcile the two batch demands. In the full graph the intervening
-pointwise operations can admit wider results under different marker
-choices. For example, the coverage study in `a0-coverage.md` gives a
-declarative witness ending at batch [2,5,2,3] for the last case. The
-compiler does not choose that expansion.
+The refusals are checked against the actual conflicting sizes. The
+[coverage study](a0-coverage.md) separately considers the old all-leading
+literal convention. Its larger softmax witnesses rely on that convention.
+For example its residual [2,5,2,3] admits ◇[2,3] but conflicts with
+[2,3]◇ on axis two. Those witnesses do not establish satisfiability
+for today's literals. A [new family of witnesses](a0-coverage.md#how-much-rank-does-an-interior-marker-save)
+does establish it for both of the last two cases in the full graph.
+For [2,5,3] the minimum weight batch rank is three with interior markers
+and five when every inferred row must use one of its two endpoints.
 
 ## What the compiler carries into closure
 
@@ -71,23 +79,23 @@ the complete inference, including closure.
 
 | Variant | Depth | Store | Edges | Rank potential updates | Row inequalities emitted by solution visits | Substitution visits |
 |---|---:|---:|---:|---:|---:|---:|
-| Raw | 1 | 229 | 108 | 3 | 3 | 788 |
-| Raw | 2 | 452 | 236 | 3 | 9 | 1,651 |
-| Raw | 4 | 898 | 492 | 3 | 28 | 3,374 |
-| Raw | 8 | 1,790 | 1,004 | 3 | 72 | 6,822 |
-| Full | 1 | 297 | 179 | 7 | 5 | 1,259 |
-| Full | 2 | 588 | 378 | 9 | 16 | 2,588 |
-| Full | 4 | 1,170 | 776 | 13 | 43 | 5,247 |
-| Full | 8 | 2,334 | 1,572 | 21 | 103 | 10,567 |
+| Raw | 1 | 229 | 114 | 3 | 3 | 798 |
+| Raw | 2 | 452 | 248 | 3 | 9 | 1,672 |
+| Raw | 4 | 898 | 516 | 3 | 34 | 3,416 |
+| Raw | 8 | 1,790 | 1,052 | 3 | 94 | 6,912 |
+| Full | 1 | 297 | 184 | 9 | 6 | 1,407 |
+| Full | 2 | 588 | 388 | 12 | 15 | 2,895 |
+| Full | 4 | 1,170 | 796 | 18 | 46 | 5,871 |
+| Full | 8 | 2,334 | 1,612 | 30 | 118 | 11,831 |
 
 At each measured depth n the store had 6 + 223n entries for raw
 attention and 6 + 291n for the full version. Changing the prefix rank preserved those counts. For example,
-eight full blocks took 10,239, 10,567 and 10,895 substitution visits as
+eight full blocks took 11,343, 11,831 and 12,160 substitution visits as
 the batch rank grew from one to three. The 24 checked graphs needed no closing
 trial replays. These examples exercise shared inference with
 many retained constraints and give no stress test of backtracking.
 
-## Cost before compilation
+## Historical cost before compilation (all-leading literals)
 
 The measurements used the combined solver changes through `d44a88adc`,
 `797b04abb` and `464fd99b1` on Minix (AMD Ryzen AI Max+ 395, Linux,

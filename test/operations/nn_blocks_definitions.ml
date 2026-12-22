@@ -134,8 +134,8 @@ let () =
           ~output_dims:[ 8 ] ()
       in
       let mask len =
-        Tensor.term ~grad_spec:Prohibit_grad ~label:[ "mask" ] ~batch_dims:[ len ]
-          ~input_dims:[ len ] ~output_dims:[] ()
+        Tensor.term_with_batch_alignment ~grad_spec:Prohibit_grad ~label:[ "mask" ]
+          ~batch_alignment:`Suffix ~batch_dims:[ len ] ~input_dims:[ len ] ~output_dims:[] ()
       in
       (* A fresh session and its own model. *)
       let model () =
@@ -149,6 +149,10 @@ let () =
           | Tensor.Scheme.Checked s -> checked := Tensor.Scheme.label s :: !checked
           | _ -> ())
       in
+      let m = model () in
+      let y = m ~train_step:None (input 6) ~mask:(mask 6) in
+      p "a suffix mask preserves the query batch and sequence axes"
+        (Array.equal Int.equal (Shape.to_dims y.Tensor.shape) [| 2; 6; 8 |]);
       let m = model () in
       let (_ : Tensor.t) = observed (fun () -> m ~train_step:None (input 6) ~mask:(mask 6)) in
       p "the stack's scheme is the one checked"

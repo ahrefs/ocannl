@@ -1834,9 +1834,9 @@ let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~gra
        ())
     [ t1 ]
 
-let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?node_label
-    ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
-    ?output_axes ?deduced () : t =
+let%track7_sexp term_with_batch_alignment ~batch_alignment ?init_data ?fetch_op ?grad_spec
+    ?(label = []) ?node_label ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims
+    ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let terminal_op =
     match (init_data, fetch_op) with
     | Some _, Some _ -> invalid_arg "Tensor.term: both init_data and fetch_op are provided"
@@ -1855,7 +1855,8 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?node_label
   in
   let grad_asn ~t:_ ~g:_ ~projections:_ = Asgns.empty_comp in
   let make_shape =
-    Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced ()
+    Shape.make ~batch_alignment ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes
+      ?output_axes ?deduced ()
   in
   let grad_spec = Option.value grad_spec ~default:If_needed in
   let shape_logic =
@@ -1872,6 +1873,7 @@ let%track7_sexp term ?init_data ?fetch_op ?grad_spec ?(label = []) ?node_label
     ~shape_logic ?terminal_op ~terminal_backprop:true ~op_asn ~grad_asn ~grad_spec ~top_down_prec
     make_shape []
 
+let term = term_with_batch_alignment ~batch_alignment:`Prefix
 let float_to_label v = Float.to_string v |> String.chop_suffix_if_exists ~suffix:"."
 
 (* A scalar literal: an effectively constant term with one output axis. Its basis is broadcastable
@@ -1918,8 +1920,9 @@ let constant_fill ?prec ~debug values =
     Nd.set_flat_values nd values;
     (Some (Asgns.Reshape nd), None)
 
-let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?node_label ?top_down_prec
-    ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () =
+let ndarray ?(batch_alignment = `Prefix) ?prec ?(grad_spec = Prohibit_grad) values ?(label = [])
+    ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims ?input_axes
+    ?output_axes ?deduced () =
   let num_label =
     String.concat ~sep:"," @@ List.map ~f:float_to_label @@ Fn.flip List.take 5
     @@ Array.to_list values
@@ -1934,8 +1937,9 @@ let ndarray ?prec ?(grad_spec = Prohibit_grad) values ?(label = []) ?node_label 
   let init_data, fetch_op = constant_fill ?prec ~debug:"Tensor.ndarray" values in
   (* Ideally, while the shape is known, the deduced argument will be used for verification. *)
   let t =
-    term ?init_data ?fetch_op ~grad_spec ?batch_dims ?batch_axes ~node_label ?top_down_prec
-      ?input_dims ?output_dims ?input_axes ?output_axes ?deduced ()
+    term_with_batch_alignment ~batch_alignment ?init_data ?fetch_op ~grad_spec ?batch_dims
+      ?batch_axes ~node_label ?top_down_prec ?input_dims ?output_dims ?input_axes ?output_axes
+      ?deduced ()
   in
   Option.iter prec ~f:(Tn.update_prec t.value);
   Tn.update_memory_mode t.value Effectively_constant (Site "24:literal-constant");

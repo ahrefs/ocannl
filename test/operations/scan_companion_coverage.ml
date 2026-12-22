@@ -230,7 +230,7 @@ let attention () =
   in
   let%op x = x /. 8192. in
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
       ()
   in

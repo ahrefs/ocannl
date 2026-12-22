@@ -100,6 +100,9 @@ module Row = Ocannl.Row
 
 (* {2 Programs} *)
 
+(* Keep all oracle words right-aligned. The language under test has only whole-row batch
+   passthroughs, so reflection at both boundaries implements prefix matching without changing the
+   oracle, generator, seeds or the direction of any other row. *)
 type rows = { b : int list; i : int list; o : int list }
 
 let equal_row = List.equal Int.equal
@@ -113,7 +116,10 @@ let strip r = List.drop_while r ~f:(fun d -> d = 1)
 let show_row r = String.concat ~sep:"," (List.map r ~f:Int.to_string)
 
 let show_rows r =
-  show_row r.b ^ "|" ^ (if List.is_empty r.i then "" else show_row r.i ^ "->") ^ show_row r.o
+  show_row (List.rev r.b)
+  ^ "|"
+  ^ (if List.is_empty r.i then "" else show_row r.i ^ "->")
+  ^ show_row r.o
 
 type draw = Uniform | Uniform1 | Normal
 type spec = Reduce | Transpose | Fixed_index
@@ -518,7 +524,9 @@ let build (prog : program) : Tensor.t array =
         Some
           (match node with
           | Const r ->
-              NTDSL.reshape ~l:(Printf.sprintf "c%d" k) ~b:r.b ~i:r.i ~o:r.o (values (cells r)) ()
+              NTDSL.reshape ~l:(Printf.sprintf "c%d" k) ~b:(List.rev r.b) ~i:r.i ~o:r.o
+                (values (cells r))
+                ()
           | Lit -> TDSL.number 2.
           | Draw Uniform -> TDSL.uniform () ()
           | Draw Uniform1 -> TDSL.uniform1 () ()
@@ -542,7 +550,7 @@ let observe_rows (t : Tensor.t) =
   let b = List.take dims lb and rest = List.drop dims lb in
   let o = List.take rest lo and i = List.drop rest lo in
   assert (List.length i = li);
-  { b; i; o }
+  { b = List.rev b; i; o }
 
 type outcome = Accepted of rows array | Refused of string | Crashed of string
 
@@ -1316,7 +1324,7 @@ let () =
     [
       ( 45,
         "%0 = uniform; %1 = uniform1; %2 = %0 *. %1; %3 = neg %2; %4 = %3 ++ \"...|3 => ...|0\"; \
-         %5 = const[2,5|3->]; %6 = %5 + %4" );
+         %5 = const[5,2|3->]; %6 = %5 + %4" );
       ( 411,
         "%0 = uniform1; %1 = 2.; %2 = %0 * %1; %3 = stretch %2; %4 = %3 ++ \"...|3 => ...|0\"; %5 \
          = const[|3]; %6 = %4 *. %5" );
@@ -1327,7 +1335,7 @@ let () =
       (747, "%0 = uniform1; %1 = neg %0; %2 = const[|]; %3 = %1 * %2; %4 = %3 ++ \"...|3 => ...|0\"");
       ( 762,
         "%0 = uniform1; %1 = %0 ++ \"...|3 => ...|0\"; %2 = uniform1; %3 = stretch %2; %4 = %1 *. \
-         %3; %5 = const[3,2|5->7]; %6 = %4 * %5; %7 = const[3,2|5->]; %8 = %6 *. %7" );
+         %3; %5 = const[2,3|5->7]; %6 = %4 * %5; %7 = const[2,3|5->]; %8 = %6 *. %7" );
       ( 823,
         "%0 = const[|]; %1 = uniform1; %2 = %1 *. %1; %3 = %0 + %2; %4 = %3 ++ \"...|3 => ...|0\""
       );
@@ -1341,7 +1349,7 @@ let () =
       ( 1402,
         "%0 = uniform; %1 = 2.; %2 = %0 * %1; %3 = uniform1; %4 = neg %3; %5 = %2 *. %4; %6 = \
          stretch %5; %7 = uniform; %8 = stretch %7; %9 = %8 ++ \"...|3 => ...|0\"; %10 = %9 + %9; \
-         %11 = %6 *. %10; %12 = const[2,5|3->]; %13 = %12 + %11" );
+         %11 = %6 *. %10; %12 = const[5,2|3->]; %13 = %12 + %11" );
       ( 1615,
         "%0 = uniform; %1 = %0 ++ \"...|3 => ...|0\"; %2 = uniform; %3 = stretch %2; %4 = %1 *. \
          %3; %5 = 2.; %6 = const[5|]; %7 = %5 * %6; %8 = %4 *. %7; %9 = const[5|]; %10 = %8 *. %9"

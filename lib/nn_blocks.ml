@@ -286,7 +286,7 @@ let rope_frequencies ~half_d ?(base = 10000.0) () =
 
 (** Position indices [0, 1, ..., seq_len-1] as a non-learned batch-dim tensor. *)
 let position_indices ~seq_len () =
-  NTDSL.init ~l:"pos_idx" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"pos_idx" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[] ~o:[]
     ~f:(function [| pos |] -> Float.of_int pos | _ -> assert false)
     ()
 
@@ -294,7 +294,8 @@ let position_indices ~seq_len () =
     output_dims=[d_model]. Matches model width at the transformer input level, NOT per-head width.
 *)
 let sinusoidal_position_encoding ~d_model ~max_len () =
-  NTDSL.init ~l:"sinusoidal_pe" ~prec:Ir.Ops.single ~b:[ max_len ] ~i:[] ~o:[ d_model ]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"sinusoidal_pe" ~prec:Ir.Ops.single ~b:[ max_len ] ~i:[]
+    ~o:[ d_model ]
     ~f:(function
       | [| pos; i |] ->
           let i_even = i - (i % 2) in
@@ -379,7 +380,11 @@ let%op multi_head_attention ~label ~num_heads ~d_k ~d_v ?temperature ?(dropout_r
       ~dropout_rate ~mask_fill ~pos_embed ()
   in
   fun ~(train_step : Tensor.t option) ?(mask : Tensor.t option) x ->
-    attention ~train_step ?mask x ~kv:x
+    let result = attention ~train_step ?mask x ~kv:x in
+    (* Self-attention returns one vector per query. A suffix mask of the wrong length must not
+       append a new axis after a prefix-aligned query sequence. *)
+    Shape.infer_equal_batch x.Tensor.shape result.Tensor.shape;
+    result
 
 let%op layer_norm ~label ?(epsilon = 1e-5) () x =
   let mean = (x ++ " ... | ..d..  => ... | 0 " [ "d" ]) /. dim d in

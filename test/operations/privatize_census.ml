@@ -196,7 +196,8 @@ let decoder_loss () =
   let seq = 4 in
   let x = init_input ~label:"pc_dec_x" ~b:[ 2; seq ] ~o:[ 16 ] in
   let mask =
-    NTDSL.init ~l:"pc_dec_mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"pc_dec_mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ]
+      ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> 0.)
       ()
   in

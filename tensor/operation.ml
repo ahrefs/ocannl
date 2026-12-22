@@ -932,29 +932,29 @@ let uniform_at1 ?grad_spec counter = uniform_at_with uint4x32_to_prec_uniform1 ?
 (** The input [i] dimensions default to empty. The batch and output dimensions will be inferred if
     omitted. Note: the data should have no padding and if padding is inferred, the data will be
     copied; otherwise, the resulting tensor value shares host memory with the ndarray. *)
-let reshape ~l ?b ?(i = []) ?o ndarray =
-  Tensor.term ~init_data:(Asgns.Reshape ndarray) ?batch_dims:b ~label:[ l ] ~input_dims:i
-    ?output_dims:o
+let reshape ?(batch_alignment = `Prefix) ~l ?b ?(i = []) ?o ndarray =
+  Tensor.term_with_batch_alignment ~batch_alignment ~init_data:(Asgns.Reshape ndarray) ?batch_dims:b
+    ~label:[ l ] ~input_dims:i ?output_dims:o
 
 (** The dimensions are taken from the provided ndarray, but the split into axis kinds still needs to
     be inferred (or provided). Input axes are not inferred (empty if omitted). The tensor keeps the
     array as its layout, committed unpadded at creation: a consumer demanding margins is refused,
     and {!reshape} (which copies when padding is inferred) or {!wrap_padded} serves it instead. See
     also: {!TDSL.wrap_param}. *)
-let wrap ~l ?prec ?b ?(i = []) ?o ndarray =
+let wrap ?(batch_alignment = `Prefix) ~l ?prec ?b ?(i = []) ?o ndarray =
   (* [prec] converts the ndarray at ingestion (gh-ocannl-492): the tensor's storage is natively
      [prec], values converted through float, the original ndarray unchanged. This is the
      inference-side reduced-precision path — data-backed tensors are precision-[Specified] at
      creation, so a storage policy cannot re-assign them, and with no optimizer there is no master
      copy for a cast twin to preserve: re-precision at load, like torch's [model.half ()]. *)
   let ndarray = match prec with Some prec -> Ir.Ndarray.convert prec ndarray | None -> ndarray in
-  Tensor.term ~init_data:(Asgns.Keep_shape_no_padding ndarray) ?batch_dims:b ~label:[ l ]
-    ~input_dims:i ?output_dims:o
+  Tensor.term_with_batch_alignment ~batch_alignment ~init_data:(Asgns.Keep_shape_no_padding ndarray)
+    ?batch_dims:b ~label:[ l ] ~input_dims:i ?output_dims:o
 
 (** Assumes the ndarray is padded as given. This means the dimensions of the ndarray will differ
     from the dimensions of the tensor by the padding. See also: {!TDSL.wrap}. *)
-let wrap_padded ~l ?b ?(i = []) ?o ~padding ~padded_value ndarray =
-  Tensor.term
+let wrap_padded ?(batch_alignment = `Prefix) ~l ?b ?(i = []) ?o ~padding ~padded_value ndarray =
+  Tensor.term_with_batch_alignment ~batch_alignment
     ~init_data:(Padded { data = ndarray; padding; padded_value })
     ?batch_dims:b ~label:[ l ] ~input_dims:i ?output_dims:o
 
@@ -972,16 +972,20 @@ let rebatch ~l ndarray =
     rightmost. The padding is inferred, as for a {!range_of_shape} leaf: nothing else holds the
     array, so a padded consumer gets its margins, the values copied into a padded buffer.
 
-    The initialized value, including any inferred padding, is constant by default. Pass
-    [~mutable_:true] if a host write or routine will update the value. Differentiation can still
-    accumulate into the separate gradient, and {!Make_DSL.param} makes its initializer writable. *)
-let init ?(mutable_ = false) ~l ~prec ?(b = []) ?(i = []) ?(o = []) ~f =
+    Pass [~batch_alignment:`Suffix] for a table indexed by the innermost batch axes, such as
+    sequence positions. The initialized value, including any inferred padding, is constant by
+    default. Pass [~mutable_:true] if a host write or routine will update the value. Differentiation
+    can still accumulate into the separate gradient, and {!Make_DSL.param} makes its initializer
+    writable. *)
+let init ?(batch_alignment = `Prefix) ?(mutable_ = false) ~l ~prec ?(b = []) ?(i = []) ?(o = []) ~f
+    =
   let all_dims = Array.of_list (b @ o @ i) in
   let ndarray = Ir.Ndarray.init_array ~debug:l prec ~dims:all_dims ~padding:None ~f in
   fun ?grad_spec ?top_down_prec ?batch_axes ?input_axes ?output_axes ?deduced () ->
     let t =
-      Tensor.term ~init_data:(Asgns.Reshape ndarray) ?grad_spec ~label:[ l ] ?top_down_prec
-        ~batch_dims:b ?batch_axes ~input_dims:i ~output_dims:o ?input_axes ?output_axes ?deduced ()
+      Tensor.term_with_batch_alignment ~batch_alignment ~init_data:(Asgns.Reshape ndarray)
+        ?grad_spec ~label:[ l ] ?top_down_prec ~batch_dims:b ?batch_axes ~input_dims:i
+        ~output_dims:o ?input_axes ?output_axes ?deduced ()
     in
     if Stdlib.not mutable_ then Tn.set_host_constant t.Tensor.value;
     t

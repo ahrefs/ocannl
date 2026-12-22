@@ -24,7 +24,8 @@ let () =
   in
 
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[ seq_len ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[ seq_len ]
+      ~o:[]
       ~f:(function
         | [| s; t |] -> if s >= t then 1. else 0. | _ -> failwith "unexpected mask indices")
       ()

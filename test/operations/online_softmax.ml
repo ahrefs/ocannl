@@ -64,7 +64,7 @@ let heads = 2
    for every query at or past [prefix] (so no row is fully masked, and rows from [prefix] on start
    with masked scores). *)
 let mask ~prefix =
-  NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
     ~f:(function
       | [| s; t |] -> if s >= t && (t >= prefix || s < prefix) then 1. else 0. | _ -> assert false)
     ()
@@ -991,7 +991,8 @@ let leaf ?(prec = Ir.Ops.single) ?(fill = Float.neg_infinity) ?(tied = false)
   in
   let v = leaf_tensor "v" 0.3 ~o:[ leaf_heads; leaf_e ] in
   let mask =
-    NTDSL.init ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~i:[ leaf_seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ]
+      ~i:[ leaf_seq ] ~o:[]
       ~f:(function [| s; t |] -> if live s t then 1. else 0. | _ -> assert false)
       ()
   in

@@ -12,7 +12,8 @@ let test_single_char () =
   (* Test 2: With batch and input *)
   let spec2 = "b|i->o" in
   let labels2 = Einsum_parser.axis_labels_of_spec spec2 in
-  printf "  'b|i->o' -> batch:%d input:%d output:%d\n" (List.length labels2.given_batch)
+  printf "  'b|i->o' -> batch:%d input:%d output:%d\n"
+    (List.length labels2.given_beg_batch)
     (List.length labels2.given_input)
     (List.length labels2.given_output);
 

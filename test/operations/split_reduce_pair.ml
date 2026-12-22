@@ -141,7 +141,9 @@ let bias_grad ~label ~table =
   in
   let w_values = Array.map (dyadic ~n:(ns * no) ~stride:3) ~f:(fun v -> v +. 1.) in
   let w =
-    NTDSL.ndarray w_values ~label:[ label ^ "_w" ] ~batch_dims:[ ns ] ~output_dims:[ no ] ()
+    NTDSL.ndarray ~batch_alignment:`Suffix w_values
+      ~label:[ label ^ "_w" ]
+      ~batch_dims:[ ns ] ~output_dims:[ no ] ()
   in
   let%op y = x + b in
   let%op prod = y *. dy in
@@ -239,7 +241,10 @@ let () =
   let cb = 2 and cs = 4 and cj = 8 and ch = 8 and ce = 32 in
   let w_values = dyadic ~n:(cj * ch * ce) ~stride:3 in
   let a_values = dyadic ~n:(cb * cs * ch * ce) ~stride:11 in
-  let w = NTDSL.ndarray w_values ~label:[ "srp_w_o" ] ~output_dims:[ cj; ch; ce ] () in
+  let w =
+    NTDSL.ndarray ~batch_alignment:`Suffix w_values ~label:[ "srp_w_o" ] ~output_dims:[ cj; ch; ce ]
+      ()
+  in
   let a = NTDSL.ndarray a_values ~label:[ "srp_attn" ] ~output_dims:[ cb; cs; ch; ce ] () in
   let%op d = w +* "jhe;bshe=>bsj" a in
   Train.set_materialized d.Tensor.value;
