@@ -31,6 +31,14 @@ let normalize scores d =
    constraints in the same clock. *)
 let pin variable size = Shape.timed `Inline_step (fun () -> Shape.set_dim variable size)
 
+(* Snapshot the two batch rows before registration. A failed step taints the session and the solver
+   may already have updated its operands by the time a handler runs. *)
+type site = Context of Row.t * Row.t | Residual of Row.t * Row.t | Closing
+
+exception Rejected of site * string * Row.error_trace list
+
+let at site f = try f () with Row.Shape_error (msg, trace) -> raise (Rejected (site, msg, trace))
+
 let block ~full x source =
   let w_q = TDSL.param "w_q" () in
   let w_k = TDSL.param "w_k" () in
@@ -43,10 +51,22 @@ let block ~full x source =
   pin h 2;
   pin d 4;
   let attn, extra = if full then normalize scores d else (scores, []) in
-  let%op context = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+  let context, e =
+    at
+      (Context (attn.Tensor.shape.batch, v.Tensor.shape.batch))
+      (fun () ->
+        let%op context = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+        (context, e))
+  in
   pin e 3;
   let%op projected = w_o * context in
-  let%op residual = x + projected in
+  let residual =
+    at
+      (Residual (x.Tensor.shape.batch, projected.Tensor.shape.batch))
+      (fun () ->
+        let%op residual = x + projected in
+        residual)
+  in
   ( residual,
     [
       ("x", x);
@@ -178,10 +198,34 @@ let model ~full ~depth batch =
             depth rep (1000. *. registration) (1000. *. publication) (1000. *. closure)
         done)
 
-(* Use a separate source for V. Pair each change with an independent source of the original shape.
-   The rejection claims describe the implementation's commitments. Some wider choices in the
-   declarative fragment have a different verdict. *)
-let control ~full batch mismatch =
+let open_batch prefix suffix_length (r : Row.t) =
+  (match r.bcast with Row.Row_var _ -> true | Row.Broadcastable -> false)
+  && List.length r.dims = suffix_length
+  && List.equal (Option.equal Int.equal)
+       (List.map r.beg_dims ~f:(function Row.Dim a -> Some a.d | _ -> None))
+       (List.map prefix ~f:Option.some)
+
+let rejection label a b ~where ~check f =
+  Row.reset_trial_replays ();
+  match f () with
+  | exception Rejected (site, msg, trace) ->
+      let phase =
+        match site with Context _ -> "context" | Residual _ -> "residual" | Closing -> "closure"
+      in
+      Stdio.eprintf "A0_REFUSAL %s at %s, replays %d (not part of the golden)\n%s\n" label phase
+        (Row.trial_replays ())
+        (Shape.error_to_string_hum msg trace);
+      p (label ^ " " ^ where) (check site);
+      p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
+        | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] -> (x.d = a && y.d = b) || (x.d = b && y.d = a)
+        | _ -> false)
+  | _ -> p (label ^ " expected refusal") false
+
+let closing = function Closing -> true | _ -> false
+
+(* Use a separate source for V. The rejection claims describe the implementation's commitments. Some
+   wider choices in the declarative fragment have a different verdict. *)
+let control ~full batch =
   let label =
     Printf.sprintf "%s V batch [%s]" (variant full)
       (String.concat ~sep:"," (List.map batch ~f:Int.to_string))
@@ -192,18 +236,27 @@ let control ~full batch mismatch =
       let source = input batch in
       let close () =
         let y, _ = block ~full x source in
-        Shape.to_dims y.Tensor.shape
+        at Closing (fun () -> Shape.to_dims y.Tensor.shape)
       in
-      match mismatch with
-      | None -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
-      | Some (a, b) ->
-          let trace =
-            match close () with exception Row.Shape_error (_, trace) -> trace | _ -> []
-          in
-          p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
-            | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] ->
-                (x.d = a && y.d = b) || (x.d = b && y.d = a)
-            | _ -> false))
+      match batch with
+      | [ 2; 3 ] -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
+      | [ 2; 4 ] ->
+          rejection label 3 4 ~where:"registration succeeds, closing retries"
+            ~check:(fun site -> closing site && Row.trial_replays () > 0)
+            close
+      | [ 7; 3 ] ->
+          rejection label 2 7 ~where:"context sees incompatible first axes at registration"
+            ~check:(function
+              | Context (a, v) -> open_batch [ 2 ] 1 a && open_batch batch 0 v | _ -> false)
+            close
+      | [ 2; 5; 3 ] ->
+          rejection label 3 5 ~where:"residual sees incompatible prefixes at registration"
+            ~check:(function
+              | Residual (x, projection) ->
+                  matches ~marker:2 x [ 2; 3 ] && open_batch [ 2; 5 ] 1 projection
+              | _ -> false)
+            close
+      | _ -> assert false)
 
 let () =
   Tensor.For_testing.set_op_shape_schemes (Some `Off);
@@ -211,7 +264,4 @@ let () =
       List.iter
         [ [ 3 ]; [ 2; 3 ]; [ 2; 5; 3 ] ]
         ~f:(fun b -> List.iter [ 1; 2; 4; 8 ] ~f:(fun depth -> model ~full ~depth b));
-      control ~full [ 2; 3 ] None;
-      control ~full [ 2; 4 ] (Some (3, 4));
-      control ~full [ 7; 3 ] (Some (2, 7));
-      control ~full [ 2; 5; 3 ] (Some (3, 5)))
+      List.iter [ [ 2; 3 ]; [ 2; 4 ]; [ 7; 3 ]; [ 2; 5; 3 ] ] ~f:(control ~full))
