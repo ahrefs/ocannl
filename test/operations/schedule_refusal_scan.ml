@@ -11,23 +11,41 @@
    that schedule application can reach in [arrayjit/lib/schedule.ml] carries its own [(* invariant:
    ... *)] comment, saying why reaching it is a bug rather than a property of the candidate.
 
-   What "can reach" means here: everything bound before [apply_classified], the body of both
-   [apply_classified] and [apply], which calls it. OCaml's definition order makes that the whole of
-   what application calls inside this file; what it calls in other modules ([Low_level.simplify_llc]
-   and the like) is out of scope and stays fatal, which is the intent. An untyped raise is a
-   [Pexp_ident] whose last component is [invalid_arg], [invalid_argf], [failwith], [failwithf] or
-   [failwiths], however qualified, or a [Pexp_construct] of [Invalid_argument] or [Failure] -- read
-   on the parse tree, so a comment or string naming them is not a site. The marker is the one
-   textual part: a comment opening with the [marker] text on the site's line or within the
-   [marker_window] lines above it, and each marker answers for one site only, so one comment cannot
-   vouch for a neighbour it was not written about.
+   What "can reach" means here: every binding strictly before the named bound ([s.line < limit] in
+   [classify] — strictly before [apply_classified] in [arrayjit/lib/schedule.ml], and strictly
+   before [sketch_schedule] in [arrayjit/lib/sketch_families.ml]). The bound function's own body and
+   bindings after it (such as [apply] and [fission_segmented] in [schedule.ml]) are outside the
+   scanned region; calls into other modules ([Low_level.simplify_llc] and the like) and category-3
+   internal-invariant failures ([_exn] helpers, array/index bounds, [assert]) are intentionally out
+   of scope and stay fatal during ordinary candidate search under [strict_failure_classification]
+   (with [Schedule_outcome.classify_raw]'s narrow [Cache_replay] exception containing an unwrapped
+   [Assert_failure] or [Stack_overflow] to evict a stale entry). An untyped raise is a [Pexp_ident]
+   whose last component is in [untyped_idents] ([invalid_arg], [invalid_argf], [failwith],
+   [failwithf], [failwiths]), however qualified, or a [Pexp_construct] whose last component is in
+   [untyped_constructors] ([Invalid_argument], [Failure]) -- read on the parse tree, so a comment or
+   string naming them is not a site. Other raise spellings ([raise_s], cross-module laundered raises
+   such as [Schedule_outcome.raise_cause], and non-[Invalid_argument]/[Failure] constructors) are
+   not matched by this list. The marker is the one textual part: a comment opening with the [marker]
+   text on the site's line or within the [marker_window] lines above it, and each marker answers for
+   one site only, so one comment cannot vouch for a neighbour it was not written about.
 
    gh-ocannl-1390 and gh-ocannl-1463 lift the same rule one level up, to the sketch builder:
    [Sketch_families]' applicability preconditions return [Error] through its own [refuse] (an
    [Illegal_schedule] at check ["Autotune.sketch"]) or [Unsupported] instead of raising, so every
-   untyped raise bound before [sketch_schedule] in [arrayjit/lib/sketch_families.ml] carries the
-   same marker. Each scanned source is named on the command line with its bound and its typed
-   alternative. *)
+   untyped raise bound strictly before [sketch_schedule] in [arrayjit/lib/sketch_families.ml]
+   carries the same marker. Each scanned source is named on the command line with its bound and its
+   typed alternative.
+
+   Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §§6.2–6.3):
+   OCaml has no checked exceptions or typed effects; [-nopervasives -open] leaves qualified and
+   compilation-unit raises reachable (and shadowing [Stdlib]/[Base] breaks PPX expansions), a
+   monad/effect surface cannot stop raises inside continuations, and [-nostdlib] + [-H] requires
+   splitting both [arrayjit.ir] and [arrayjit.autotune_core], maintaining a curated facade over
+   [Base], [Stdlib], and lower [Ir] (plus either dropping PPXs from transform modules or
+   re-exporting their generated-code dependencies), while still leaving [external "%raise"] and
+   unwrapped [Ir] helpers reachable. Reopen retirement only if OCaml gains checked exceptions/typed
+   effects or a future refactoring isolates transform libraries with a minimal dependency
+   surface. *)
 
 open Base
 open Stdio

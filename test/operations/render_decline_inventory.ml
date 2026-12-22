@@ -56,7 +56,19 @@
    over the rule's clean sandbox (so no build output joins it), each parse classified through
    [Test_scan.Scan_attempt]; the note is read from the same inventory. Its refusal boundary is the
    typed [problem] list, which the controls compare by kind, together with the aggregate claims. The
-   diagnostic rendering of those constructors stays outside per-format extraction. *)
+   diagnostic rendering of those constructors stays outside per-format extraction.
+
+   Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §6.1): all
+   three retirement conditions remain unmet. Lowered IR index vectors ([Indexing.Index_vec.t]),
+   store [debug] fields, [traced_store], and [optimize_ctx.computations]/[alias_candidates] are
+   immutable, and [ahrefs/ocannl#1000] Slice 6 discharges the placement-table half via
+   [Tnode.Placements.sealed] at [Backends.compile_lowered] (types landed in Slice 3;
+   [inline_preferences] and [footprint_preferences] remain mutable until Slice 9); however,
+   [Tn.dims] still exposes a mutable [int array] after forcing and stays outside [#1000] (whereas
+   [Tn.storage_prec] settles via [Prec_cell] once forced), [C_syntax] does not consume an isolated
+   [Schedule.Validated.t] carrying [cc]'s [collect_parallel_grid] decision, and ten
+   [Backend_codegen] [Illegal_schedule | Unsupported] sites remain across [arrayjit/lib/] (nine in
+   [C_syntax.raise_legality_violation] plus [Low_level.validate_parallel_classified]). *)
 
 open Base
 open Stdio

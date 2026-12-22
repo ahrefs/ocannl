@@ -6,17 +6,22 @@ Issues: [ahrefs/ocannl#1463](https://github.com/ahrefs/ocannl/issues/1463),
 [ahrefs/ocannl#2666](https://github.com/ahrefs/ocannl/issues/2666) (row Y3).
 Waiting issues addressed below: #963, #2642, #2646, #2656, #2661, #2662.
 
-**Date**: 2026-12-18
-**Base checked**: `d5237a4c6cea32214cb625399069604b0fedb822`
-**Status**: **Slices 1, 2, and 3 implemented** (Slice 1–2: typed `Low_level.parallel_violation`,
-shared outer-local rule, #2662 `?static_indices` parity, `Backend_intf.legality_facts` + `?facts` on
-`Schedule.op_legality`/`schedule_legality`, persisted `Low_level.optimized.privatized_tiles`,
-shared `Schedule.resolve_bindings`/`decide_warp_reduce`, opaque `Schedule.Validated` + Stage A/B
-compilation gates, and retirement of `Compile_driver.binding_race`; Slice 3: `Result.t`-returning
-schedule transforms in `schedule.ml`, sketch builders in `sketch_families.ml`, `Schedule.apply_classified`,
-`Sketch_families.sketch_schedule`, and `Result.t`-returning refusal fault seams, with
-`schedule_refusal_scan` retained); `decide_register_tile` capability publication, scratch-frame
-overflow typing, §4 probe consolidation, and scan retirement remain for follow-up slices.
+**Date**: 2026-12-22
+**Base checked**: `3830f009b7ea3312a5a32014de190d3a9e1f336c`
+**Status**: **Slices 1–3, callback slice (`#2930`), and `#2923` stages a–b implemented** (Slice 1–2:
+typed `Low_level.parallel_violation`, shared outer-local rule, #2662 `?static_indices` parity,
+`Backend_intf.legality_facts` + `?facts` on `Schedule.op_legality`/`schedule_legality`, persisted
+`Low_level.optimized.privatized_tiles`, shared `Schedule.resolve_bindings`/`decide_warp_reduce`,
+opaque `Schedule.Validated` + Stage A/B compilation gates, and retirement of
+`Compile_driver.binding_race`; Slice 3 + callback slice `#2930`: `Result.t`-returning schedule
+transforms in `schedule.ml`, sketch builders in `sketch_families.ml`, `Schedule.apply_classified`,
+`Sketch_families.sketch_schedule`, fission/replay callbacks with interrupt-safe `Error` rollback,
+and `Result.t`-returning refusal fault seams; `#2923` stage a `#2972`: read-only
+`Indexing.Index_vec.t` and immutable store `debug` fields; `#2923` stage b: empirical prelude
+evaluation and `#1000` placement-discharge record settling that both `render_decline_inventory` and
+`schedule_refusal_scan` remain active under explicit retirement/reopen conditions);
+`decide_register_tile` capability publication, scratch-frame overflow typing, §4 probe
+consolidation, and `#1000` Slice 6 placement sealing remain for follow-up slices.
 
 ## 1. Problem and current inventory
 
@@ -213,28 +218,38 @@ module Validated : sig
 end
 ```
 
-- **No mutable handle escapes:** `Low_level.optimized` carries a mutable `optimize_ctx.placements`
-  table (`Tn.Placements.t`, mutated in place by passes such as `Schedule.with_fission_state`) and
-  lazy `Tnode.t` dimensions (`Tn.dims`). By default `Low_level.hermetic_copy` forks `optimize_ctx`
-  via `copy_optimize_ctx` (copying the placement table while sharing the persistent `traced_store`
-  in O(1) and the underlying `Tnode.t` values including `Tn.dims`); only an explicitly supplied
-  `~optimize_ctx` bypasses that fork and shares placements (`arrayjit/lib/low_level.mli`
-  `hermetic_copy`; `docs/agent-notes/scheduling-and-autotune.md#cache-regimes-and-placement-replay`). Even without
-  `hermetic_copy`, the validated `opt` itself holds its mutable `optimize_ctx.placements` and
-  shared `Tn.dims`. (Lowered IR index vectors — `Set.idcs`, `Set_dynamic.idcs`,
-  `Set_from_vec.idcs`, `Tile_mma` operand indices, `Local_scope.orig_indices`, `Get`/`Get_dynamic`/
-  `Get_merge_buffer`, and `Read_*` — are now immutable abstract `Indexing.Index_vec.t` values and
-  store `debug` fields are immutable as of `ahrefs/ocannl#2923` stage a, so index vectors are no
-  longer a post-validation mutation hazard.) Exposing `Validated.proc` or
-  `Validated.llc : t -> Low_level.t` would still let a caller mutate the validated `opt`'s
-  placements or shared node dimensions through an alias after validation while retaining a stale
-  `Validated.t`.
+- **No mutable handle escapes:** `Low_level.optimized` still carries a mutable
+  `optimize_ctx.placements` table (`Tn.Placements.t`, mutated in place by passes such as
+  `Schedule.with_fission_state`) and references `Tnode.t` nodes whose lazy shape/precision fields
+  (`Tn.dims`, `Tn.storage_prec`, etc.) and remaining mutable fields are inventoried in
+  [gh-ocannl-1000.md](gh-ocannl-1000.md) §6. By contrast, lowered IR index vectors (`Set.idcs`,
+  `Set_dynamic.idcs`, `Set_from_vec.idcs`, `Tile_mma` operand indices, `Local_scope.orig_indices`,
+  `Get`/`Get_dynamic`/`Get_merge_buffer`, and `Read_*`) and store `debug` fields are immutable as
+  of `ahrefs/ocannl#2923` stage a (`lukstafi/ocannl-staging#2972`, merge `48ec43954`),
+  `Low_level.traced_store` / `traced_array` are immutable persistent structures as of
+  `ahrefs/ocannl#1000` Slice 2 (`lukstafi/ocannl-staging#2967`), and `optimize_ctx.computations`
+  plus `alias_candidates` are persistent as of `#1000` Slice 3 (`lukstafi/ocannl-staging#2973`,
+  merge `c854533a3`). By default `Low_level.hermetic_copy` forks `optimize_ctx` via
+  `copy_optimize_ctx` (copying the remaining mutable tables while sharing persistent
+  `traced_store`, `computations`, and `alias_candidates` in O(1) and sharing the underlying
+  `Tnode.t` values); only an explicitly supplied `~optimize_ctx` bypasses that fork and shares
+  placements (`arrayjit/lib/low_level.mli` `hermetic_copy`;
+  `docs/agent-notes/scheduling-and-autotune.md#cache-regimes-and-placement-replay`). Even without
+  `hermetic_copy`, `Schedule.Validated.t` currently stores only `{ facts :
+  Backend_intf.legality_facts }` — not a snapshot of `opt`. Inside validation,
+  `Schedule.check_entry` copies `opt.optimize_ctx.placements` via `Tn.Placements.copy` solely to
+  keep `Low_level.parallel_violation`'s forcing queries side-effect-free, while
+  `Schedule.check_resolved` reads the live table via `thread_storage_peek`, and
+  `Low_level.serialize_workgroup_barriers` still mutates `placements` for minted
+  `serial_wg_namespace` replicas. Exposing any mutable IR or placement accessor on `Validated.t`
+  would let a caller invalidate an attestation post-check.
 - Therefore `Validated.t` exposes **no** accessor returning a mutable `Low_level.t` or
-  `Tn.Placements.t`. To guarantee zero shared mutable state between validation and emission, Slice
-  2 must either:
-  1. freeze/deep-copy the remaining mutable handles read by validation and emission
-     (`Tn.Placements.t`, `Tn.dims`) into an internal immutable representation owned exclusively by
-     `Validated.t`, consumed directly by `C_syntax`, or
+  `Tn.Placements.t`. To guarantee zero shared mutable state between validation and emission, a
+  future retirement path must either:
+  1. freeze/deep-copy every remaining mutable handle read by both validation and emission
+     (`Tn.Placements.t` — discharged by `#1000` Slice 6 — plus the lazy `Tnode.t` handles below)
+     into an internal immutable representation owned exclusively by `Validated.t`, consumed
+     directly by `C_syntax`, or
   2. run `Validated.check` immediately inside the emission boundary with no escaped `Validated.t`
      handle that outlives emission.
 - **Slice 2 compilation boundary (current):** `Schedule.Validated.check` exposes the standalone
@@ -246,13 +261,31 @@ end
   `raise_legality_violation` transport into `Cause_at (Backend_codegen, ...)`. Downstream
   render-time checks (`check_rotors`, `pp_pipelined_rotation`, `try_warp_reduce`) stay as
   internal-invariant `invalid_arg` assertions guarding against compiler drift.
-- **Future scan retirement target (not yet met in Slice 2):** `render_decline_inventory` is retired
-  only once (1) validation and emission share zero mutable state across `Validated.t` (no aliased
-  `Tn.Placements.t`, `Tn.dims`, or `traced_store`), (2) emission reads only that isolated evidence
-  (including `cc`'s pool-parallel `Grid` decision), and (3) `C_syntax` constructs **zero**
-  `Cause_at (Backend_codegen, Illegal_schedule | Unsupported)` declines (leaving only external
-  compiler failures as `Backend_rejected` in the post-render compile stage). Until those three
-  conditions hold, `render_decline_inventory` remains active.
+- **Retirement conditions status (checked at `3830f009b`, after `#2923` stage a and `#1000`
+  Slice 3):** `render_decline_inventory` scans every `arrayjit/lib/**.ml` and retires only once
+  all three conditions hold simultaneously. Placement-table freezing is **not** built separately
+  under `#2923` (per tier-2 recommendation `ahrefs/ocannl#2923#issuecomment-7899809872`); it is
+  owned by `ahrefs/ocannl#1000` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §§2.1–2.2, 8), whose
+  immutable `Tnode.Placements.open_` / `sealed` types, `seal`, `seal_node`, `decided`, and
+  `decided_exn` landed in Slice 3 (`lukstafi/ocannl-staging#2973`, merge `c854533a3`), whose
+  `open_` threading and `hermetic_copy` removal land in Slices 4–5, and whose **Slice 6** seals
+  candidates at `Backends.compile_lowered` (before `plan_alias_spans`, validation, and rendering,
+  plus private seals in `Autotune.validate_segments_for_model` and `Schedule_cache.canonicalize`),
+  deletes forcing readers/peeks, and gives `Low_level.serialize_workgroup_barriers` replicas
+  `Minted Minted_local` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §2.2).
+
+| Retirement condition | At `3830f009b` | After `#1000` Slice 6 as designed |
+| --- | --- | --- |
+| (1) Validation and emission share zero mutable state affecting the judgment across `Validated.t` | **Unmet (partially discharged).** Lowered IR index vectors (`Indexing.Index_vec.t`) and store `debug` fields are immutable (`#2923` stage a, `#2972`); `traced_store` / `traced_array` are immutable (`#1000` Slice 2, `#2967`); `optimize_ctx.computations` and `alias_candidates` are persistent (`#1000` Slice 3, `#2973`). Still shared and mutable: `optimize_ctx.placements` (`Tn.Placements.t`), `Tn.backend_info` (written by `C_syntax` via `Tn.add_backend_info`, retired in `#1000` Slice 7 per [gh-ocannl-1000.md](gh-ocannl-1000.md) §6), and `Tn.dims : int array Utils.Lazy.t` (read by both `Low_level.unseparated_thread_write` and `C_syntax`, returning a mutable `int array` even once forced, matching `Schedule.Validated`'s caveat in `arrayjit/lib/schedule.mli`). By contrast, `Tn.storage_prec : Ops.prec Utils.Lazy.t` (forced by `Schedule.decide_warp_reduce` and `C_syntax`) is backed by `Prec_cell`, which rejects post-forcing mutations (`arrayjit/lib/tnode.mli`), so once forced during validation it is not a post-validation mutation hazard. All 10 mutable `Tnode.t` fields and the 4 out-of-scope lazy fields (`dims`, `padding`, `storage_prec`, `delayed_prec_unsafe`) are accounted for in [gh-ocannl-1000.md](gh-ocannl-1000.md) §6. | Placement-table half **discharged** (`Tn.Placements.t` → `Tnode.Placements.sealed` at `Backends.compile_lowered`; forcing readers/peeks deleted; `serialize_workgroup_barriers` replicas `Minted Minted_local`). Overall condition remains **unmet**: `Tn.dims` (and the other lazy `Tnode.t` fields) have no owning slice in `#1000` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §6), so `#1000` alone cannot eliminate the post-validation mutable-`dims` hazard without either freezing/copying `Tn.dims` or validating inside the emission boundary. |
+| (2) Emission reads only that isolated evidence, including `cc`'s pool-parallel `Grid` decision | **Unmet.** `Schedule.Validated.t` stores only `{ facts }`; standalone `Validated.check` passes an empty `parallel_grid` set, while `C_syntax.compile_proc_units` does not consume `Validated.t` and instead runs `Schedule.check_entry` in `validate_and_collapse` and `Schedule.check_resolved` in `prepare_render` with `collect_parallel_grid`'s host-pool `Grid` decision. | Unchanged by `#1000` Slice 6 (**unmet**). |
+| (3) Zero `Cause_at (Backend_codegen, Illegal_schedule \| Unsupported)` constructions across the scanned corpus (`arrayjit/lib/**.ml`) | **Unmet.** 10 sites remain across `arrayjit/lib/`: 9 arms in `C_syntax.raise_legality_violation` (3 oracle-paired: `Rotor_not_serial`, `Read_outside_rotor`, `Privatize_tile_split`; 6 render-only: `Low_level.validate_parallel`, `dynamic_access_of_swizzled_or_pipelined_tile`, `hardware_binding_race`, `warp_shuffle_nested_accumulation`, `warp_shuffle_launch_geometry`, `warp_shuffle_unsupported`) plus `Low_level.validate_parallel_classified` (called by `Autotune.validate_segments_for_model`). | Unchanged by `#1000` Slice 6 (**unmet**). |
+
+  **Verdict (`render_decline_inventory`):** **stays active.** Reopen retirement only after `#1000`
+  Slice 6 has landed, mutable `Tn.dims` arrays are isolated (frozen/copied) or validated inside
+  emission (whereas `Tn.storage_prec` is already immutable once forced via `Prec_cell`), `cc`'s
+  `collect_parallel_grid` decision feeds into the evidence consumed by `C_syntax`, and all 10
+  `Backend_codegen` `Illegal_schedule | Unsupported` constructions across `arrayjit/lib/**.ml` are
+  retired (leaving only post-render external compiler failures as `Backend_rejected`).
 
 ### 6.2 `schedule_refusal_scan` and `Result.t`-returning transforms
 
@@ -262,52 +295,177 @@ in `arrayjit/lib/sketch_families.ml` replace `raise (refuse ...)` with
 locally scoped `Result_syntax` `let*`, and `Schedule.apply_classified` /
 `Sketch_families.sketch_schedule` return `Result.t` directly rather than catching exceptions for
 candidate declines. `Schedule.apply` preserves its public `Invalid_argument` contract via
-`Schedule_outcome.raise_cause`. In the **callback follow-up slice (implemented)**,
-`Schedule.fission_segmented`, `Schedule.fission_replay`, `Autotune.tuner_fission`,
-`Autotune.tuner_fission_replay`, `Autotune.sketch_segmentation`, `Autotune.sketch_replay`, and
-their fallible callbacks (`~preset`, `~schedule`, `~sketch`) also return `Result.t`, with
-`with_fission_state` restoring registered placement promotions on `Error` as well as on raised
-exceptions (including asynchronous interrupts). `Schedule.or_raise_transform` now stays strictly at
-outer `?lowered_transform` / non-search library entry points (`fission_scheduled`,
-`maybe_default_schedules`, `compile_candidate_gated`'s `staged` handoff, `seeded_default_transform`,
+`Schedule_outcome.raise_cause`. In the **callback follow-up slice (implemented,
+`lukstafi/ocannl-staging#2930`, merge `7cc191769`)**, `Schedule.fission_segmented`,
+`Schedule.fission_replay`, `Autotune.tuner_fission`, `Autotune.tuner_fission_replay`,
+`Autotune.sketch_segmentation`, `Autotune.sketch_replay`, and their fallible callbacks (`~preset`,
+`~schedule`, `~sketch`) also return `Result.t`, with `with_fission_state` restoring registered
+placement promotions on `Error` as well as on raised exceptions (including asynchronous
+interrupts). `Schedule.or_raise_transform` now stays strictly at outer `?lowered_transform` /
+non-search library entry points (`fission_scheduled`, `maybe_default_schedules`,
+`compile_candidate_gated`'s `staged` handoff, `seeded_default_transform`,
 `pinned_sketch_transform`, `model_explain_of`), `bin/`, `benchmarks/`, and tests.
 
 `Result.t` types the declines a candidate makes on purpose and forces callers to handle them
-exhaustively. However, OCaml has no checked-exception or effect system: a transform returning
-`(Low_level.optimized, refusal) Result.t` still compiles if any branch raises on a
+exhaustively. However, OCaml has no checked-exception or typed-effect system: a transform
+returning `(Low_level.optimized, refusal) Result.t` still compiles if any branch raises on a
 candidate-dependent precondition — and shadowing a few unqualified names leaves qualified and
-formatted paths (`Stdlib.invalid_arg`, `Base.invalid_argf`, `failwithf`, `failwiths`, qualified
-exception constructors — all explicitly covered by `schedule_refusal_scan.ml:17-20,118-123`)
-reachable.
+formatted paths (`Stdlib.invalid_arg`, `Base.Printf.invalid_argf`, `Base.Printf.failwithf`,
+`Base.Error.raise_s`, compilation-unit paths such as `Base__Printf.failwithf` and
+`Stdlib__Printexc.raise_with_backtrace`, `Invalid_argument`/`Failure` constructors, and
+cross-module laundered raises such as `Schedule_outcome.raise_cause`) reachable. In
+`test/operations/schedule_refusal_scan.ml`, `untyped_idents` (`invalid_arg`, `invalid_argf`,
+`failwith`, `failwithf`, `failwiths`, however qualified) and `untyped_constructors`
+(`Invalid_argument`, `Failure`, however qualified) — exercised by `control_cases` — cover the
+`invalid_arg`/`failwith` family and those two exception constructors strictly before the bound
+(`apply_classified` in `schedule.ml`, `sketch_schedule` in `sketch_families.ml`), not arbitrary
+qualified exception constructors or `raise_s`.
 
-- **Scan retirement condition:** `schedule_refusal_scan` **remains active until a mechanism types
-  the raise surface** (covering qualified and formatted raises, not merely unqualified shadows).
-  Slice 3 keeps the scan active and unloosened, with both `refuse` bindings retained as its typed
-  alternatives.
+- **Scan verdict (settled by §6.3 below):** `schedule_refusal_scan` **stays active** with both
+  `refuse` bindings retained as its typed alternatives, under the explicit reopen conditions in
+  §6.3.
 
-### 6.3 Longer-term path to retiring both checks (Option B, tracked by `ahrefs/ocannl#2923` / row Y3)
+### 6.3 Evaluation of a raise-free transform prelude and `#2923` closure (row Y3)
 
-Retiring both scans structurally without defensive copies at the `Validated.t` boundary requires
-two compiler-wide investments:
+Stage a of `ahrefs/ocannl#2923` (`lukstafi/ocannl-staging#2972`, merge `48ec43954`) froze lowered
+IR index vectors (`Indexing.Index_vec.t`, OCaml >= 5.3.0 compatible; `Stdlib.Iarray` requires
+5.4) and removed `mutable` from the three store `debug` fields, while placement-table freezing
+belongs to `#1000` Slices 3/6 (§6.1). Stage b evaluates whether any OCaml compiler mechanism can
+retire `schedule_refusal_scan` on the post-`#2930` / post-`#2972` / post-`#2973` surface.
 
-1. **Immutable `Low_level.t` and `Tnode.t` facts across the compiler:**
-   - **Stage a (implemented, `ahrefs/ocannl#2923`):** replaced mutable lowered IR index arrays
-     (`Set`, `Set_dynamic`, `Set_from_vec`, `Tile_mma`, `Local_scope.orig_indices`, `Get`,
-     `Get_dynamic`, `Get_merge_buffer`, `Read_*`) with the abstract read-only `Indexing.Index_vec.t`
-     (OCaml >= 5.3.0 compatible; `Stdlib.Iarray` requires 5.4) and removed `mutable` from the three
-     store `debug` fields. `Indexing.projections` (`project_lhs`, `project_rhs`) stay arrays and are
-     never shared by reference with lowered IR.
-   - **Remaining:** freeze placement tables at phase boundaries (depends on `ahrefs/ocannl#1000`
-     Slices 3/6 `Placements.sealed`, tracked in stage b of `#2923`); `Tn.dims` remains a lazy shape
-     field owned by `tnode.ml` (`docs/design/gh-ocannl-1000.md` §6 keeps lazy shape fields out of
-     Y1).
-2. **Typed raise surface for transform modules (deferred to `#2923` stage b):** compile transform
-   modules inside a restricted prelude / `-no-open` library boundary (or effect-typed transform
-   monad / AST-enforced boundary) where all unqualified, qualified, and formatted raise paths are
-   unreachable except through an explicit internal-invariant escape hatch.
+#### Evaluation yardstick and prototype setup
 
-Until both remaining pieces land and `C_syntax` emits zero `Illegal_schedule | Unsupported`
-declines, both `render_decline_inventory` and `schedule_refusal_scan` stay active.
+The scan does **not** aim for total exception freedom: per §7 (category 3), `schedule.ml`'s doc
+on `refuse`, and `schedule_refusal_scan.ml`'s header, internal-invariant failures (`_exn` helpers
+such as `List.zip_exn` and `Option.value_exn`, `Array.get` / `Indexing.Index_vec.get` bounds
+checks, `assert false`, `Match_failure`, `1 / 0`, and exceptions from lower modules) are
+**intentionally fatal** during ordinary candidate search under `strict_failure_classification` so
+a search catches transform bugs rather than counting them as declines (with `Schedule_outcome.classify_raw`'s
+narrow `Cache_replay` exception containing an unwrapped `Assert_failure` or `Stack_overflow` to
+evict a stale cache entry). Blanket exception conversion is unsuitable for the same reason:
+`Schedule_outcome.protect` distinguishes classified causes from raw exceptions, and
+`Schedule.with_fission_state` rolls back placements on both `Error` and exceptions. Note also
+that `Schedule_outcome.protect` turns a containable raised `Schedule_outcome.Cause_at (Transform,
+...)` into `Classified`, so a direct `raise (Cause_at ...)` before the bound bypasses `Result.t`
+typing without aborting search, whereas an unmarked `invalid_arg` is fatal.
+
+Each option is therefore scored on two questions: (1) does it turn unmarked direct raises
+(unqualified, module-qualified, compilation-unit-qualified, formatted, explicit `Invalid_argument`
+/ `Failure` constructors, and laundered `Schedule_outcome.raise_cause`) into a build error, and
+(2) does it provide a per-site escape hatch (`invariant : string -> 'a`) for the legitimate
+internal-invariant raises §7 requires (7 real marked sites before `apply_classified` in
+`schedule.ml` and 3 before `sketch_schedule` in `sketch_families.ml`)?
+
+**Prototypes run (OCaml 5.5.1, Dune 3.24.2, base `3830f009b7ea3312a5a32014de190d3a9e1f336c`):**
+
+1. **Focused transform probe (`Schedule.coalesce_body`):** extracted `arrayjit/lib/schedule.ml`'s
+   151-line `coalesce_body` (inside the scanned region; uses `Result_syntax`, `refuse`,
+   `Indexing.Index_vec.get`, `Tn.dims`, `dims.(a)`, `Printf.sprintf`, `Stdlib.Format.asprintf`,
+   and mutually recursive `code`/`scalar`/`read` traversals), paired with an escape-hatch positive
+   control (rewriting `fold_mma_rewrite`'s marked invariant to `invariant : string -> 'a`). First
+   compiled an ordinary-environment baseline to separate unavailable API spellings in OCANNL's
+   dependencies (`Stdlib.Printf.failwithf` and `Base.Error.failwiths` both fail `Unbound value` on
+   baseline) from compiler-enforced rejections.
+2. **Whole-module cost probe (`schedule.pp.ml`):** re-ran Dune's exact `ocamlopt.opt` invocation
+   for preprocessed `arrayjit/lib/schedule.pp.ml` (13,893 lines via `-dsource`, containing 284
+   total `Stdlib.*` references — 93 handwritten in `arrayjit/lib/schedule.ml` and 191
+   PPX-generated — plus 83 `Ppx_string_runtime` and 20 `Variantslib` references) under
+   `-nopervasives -open Transform_prelude` and `-nostdlib`.
+
+#### Comparison matrix
+
+| Mechanism | Unqualified (`invalid_arg`, `failwith`, `raise`) | Module-qualified (`Stdlib.invalid_arg`, `Base.failwith`) | Compilation-unit (`Stdlib__Printexc`, `Base__Printf`, `Base__Error`, `Base__Exn`) | Formatted (`Base.Printf.failwithf`, `invalid_argf`, `Base.Error.raise_s`, `Stdlib.Printf.ksprintf failwith`) | Laundered (`Schedule_outcome.raise_cause`) | Escape hatch (`invariant`) | Category 3 (`_exn`, `Array.get`, `Index_vec.get`, `assert`, `Match_failure`, `1 / 0`) | Cost to `schedule.ml` / `sketch_families.ml` | Defensible claim |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| **1. `-nopervasives -open Transform_prelude`** | Blocked **only** if `open Base` is removed; with `schedule.ml`'s `open Base`, **reachable** (`schedule.pp.ml` compiles `rc=0`) | Reachable without shadowing; blocked if prelude shadows `Stdlib`/`Base` | **Reachable** even when `Stdlib` and `Base` are shadowed (`Stdlib__Printexc`, `Base__Printf`, `Base__Error`, `Base__Exn` all compile `rc=0`) | Reachable without shadowing; `Base__Printf.failwithf` / `Base__Error.raise_s` stay reachable even with shadowing | **Reachable** (`rc=0`) | Yes | Intentionally reachable (§7 category 3) under every option | Low without shadowing (but blocks nothing with `open Base`); shadowing `Stdlib`/`Base` immediately breaks `schedule.pp.ml` on PPX-generated `Stdlib.List` (`Error: Unbound module Stdlib.List`) | At most an unqualified-name convention when `open Base` is forbidden; cannot replace the scan |
+| **2. `-nostdlib -nopervasives -open Curated_prelude` (`Stdlib` & `Base` on `-H` only)** | **Blocked** (`Unbound value`) | **Blocked** (`Unbound value` / `Unbound module Base`) | **Blocked** (`Unbound module Stdlib__*` / `Base__*`) | **Blocked** (`Unbound module Base` / `Stdlib.Printf`) | **Reachable** (`rc=0`) unless all imported `Ir` modules are also wrapped | Yes (`coalesce_body` + `invariant` compile `rc=0`) | Intentionally reachable (§7 category 3): `Array.get` (needed by `dims.(a)`; omitting it breaks `coalesce_body` with `Unbound value Array.get`), `Index_vec.get`, `assert`, `Match_failure`, `1 / 0`; also `Predef` `Invalid_argument`/`Failure` and `external "%raise"` stay reachable | **Prohibitive.** `schedule.pp.ml` fails immediately (`Unbound module Stdlib` / `Unbound module Base` at `open Base`); format strings require re-exporting `CamlinternalFormatBasics`; PPXs emit `Stdlib.List.t`, `Stdlib.Option.*`, `Ppx_string_runtime`, `Variantslib` (requiring either dropping PPXs from transform modules or maintaining an additional curated PPX-dependency facade); Dune flags are per-library, forcing splits of **both** `arrayjit.ir` (`schedule` sits between `schedule_space` and `schedule_cache`/`assignments`/`c_syntax`) and `arrayjit.autotune_core` (`sketch_families` sits alongside `autotune`), plus a curated facade over `Base`, `Stdlib`, and lower `Ir` | Load-path exclusion of direct `Stdlib`/`Base` raises (with explicit `invariant`), still leaving `external "%raise"` and unwrapped `Ir` helpers reachable |
+| **3. Effect- or monad-typed transform surface** | **Reachable** (silently compiles, escapes `run` at runtime) | **Reachable** | **Reachable** | **Reachable** | **Reachable** | Yes | Intentionally reachable (§7 category 3); `a.(5)` and `List.zip_exn` escape `Transform_m.run` | Low (`Result_syntax` already supplies monadic sequencing in `schedule.ml` and `sketch_families.ml`); OCaml 5 effects are strictly weaker (`Effect.perform (Refuse ...)` is untyped: unhandled callers compile with zero warnings and abort with `Fatal error: exception Effect.Unhandled`) | Types deliberate declines and sequencing only (`Result.t` already does this); zero enforcement of the raise surface |
+| **4. `schedule_refusal_scan` as it stands** | **Caught** (`invalid_arg`, `failwith`, `Invalid_argument`, `Failure` before bound) | **Caught** (`Stdlib.invalid_arg`, `Base.failwith`, `Stdlib.Invalid_argument`) | Partially caught: `Base__Printf.failwithf` and `Stdlib__Printf.ksprintf failwith` caught by final identifier; `Stdlib__Printexc`, `Base__Error.raise_s`, `Base__Exn` **not** caught | `failwithf`, `invalid_argf`, `failwiths`, `ksprintf failwith` **caught**; `raise_s` **not** caught | **Not** caught (nor `raise (Cause_at ...)`, nor bindings at/after bound) | Yes (one-site `(* invariant:` within 4 lines) | Intentionally reachable (§7 category 3; `_exn`, `Array.get`, `Index_vec.get`, `assert`, `Match_failure`, `1 / 0` ignored by design) | **Negligible** (~180 LoC in `@test/operations/scans`, 7 marked sites in `schedule.ml`, 3 in `sketch_families.ml`, zero library splits or PPX impact) | Every unmarked `invalid_arg`/`failwith` family call or `Invalid_argument`/`Failure` construction strictly before `apply_classified` / `sketch_schedule` fails `@scans` |
+
+#### Findings by mechanism
+
+1. **`-nopervasives -open Transform_prelude`:** Because OCaml's standard library directory and
+   `Base` remain on the `-I` load path, `-nopervasives` alone changes only the initially opened
+   module. Keeping `schedule.ml`'s `open Base` reintroduces every unqualified raising binding
+   (`schedule.pp.ml` compiles with `rc=0` and every baseline raise compiles). Removing `open Base`
+   blocks unqualified `invalid_arg`/`failwith`/`raise` while leaving `Stdlib.*`, `Base.*`,
+   `Stdlib__*`, `Base__*`, formatted raises, and `Schedule_outcome.raise_cause` reachable. Even
+   shadowing `module Stdlib` and `module Base` inside `Transform_prelude` still leaves
+   compilation-unit names (`Stdlib__Printexc.raise_with_backtrace`, `Base__Printf.failwithf`,
+   `Base__Error.raise_s`, `Base__Exn.raise_without_backtrace`) and `Schedule_outcome.raise_cause`
+   reachable, while breaking `schedule.pp.ml` on PPX-emitted `Stdlib.List` (`Error: Unbound module
+   Stdlib.List`).
+2. **`-nostdlib` with a curated prelude:** Pairing `-nostdlib -nopervasives -open Curated_prelude`
+   with OCaml 5.2+ `-H` hidden transitive includes (the mechanism Dune already uses under
+   `dune-project`'s `(implicit_transitive_deps false)`) genuinely blocks every unexported
+   `Stdlib.*` reference and every `Base.*`, `Stdlib__*`, and `Base__*` unit — including
+   `Stdlib.invalid_arg`, `Stdlib.raise`, `Base.Printf.failwithf`, `Base.Error.raise_s`,
+   `Base__Exn`, and `Stdlib__Printexc` — while `coalesce_body` and its `invariant` escape hatch
+   compile cleanly (`rc=0`) and unify with `Ir` types (`Low_level.t`, `Indexing.Index_vec.t`,
+   `Tnode.t`). Because `coalesce_body` itself calls `Stdlib.Format.asprintf`, the prototype kept
+   the function verbatim by exposing a restricted `Format`-only `Stdlib` stub (`module Stdlib =
+   struct module Format = Format end`, containing only `asprintf` and no raising functions);
+   omitting that stub requires rewriting `Stdlib.Format.asprintf` calls to `Format.asprintf`.
+   Three concrete facts make `-nostdlib` prohibitive for OCANNL:
+   - *Compiler-internal and array-indexing requirements:* OCaml's format-string typechecker requires
+     `CamlinternalFormatBasics` to be visible (without re-exporting it from `Curated_prelude`,
+     every `Printf.sprintf` / `Format.asprintf` in `coalesce_body` fails with `Error: Unbound
+     module CamlinternalFormatBasics`), and OCaml's `dims.(a)` syntax desugars to `Array.get`
+     (omitting `Array.get` breaks `coalesce_body` with `Error: Unbound value Array.get`, while
+     exposing it keeps the category-3 bounds raise, alongside `Indexing.Index_vec.get`).
+   - *Remaining holes:* `Predef` exception constructors (`Invalid_argument`, `Failure`), compiler
+     primitive `external "%raise"`, and any raising function exported by imported `Ir` modules
+     (notably `Schedule_outcome.raise_cause`, which compiled `rc=0`) remain reachable unless every
+     imported `Ir` module is also wrapped behind a curated facade.
+   - *Structural and PPX cost:* `schedule.pp.ml` fails immediately under `-nostdlib` (`Unbound
+     module Stdlib` / `Unbound module Base`). Preprocessed `schedule.pp.ml` contains **284 total
+     `Stdlib.*` references**: **93 handwritten** in `arrayjit/lib/schedule.ml` (76
+     `Stdlib.Format.asprintf`, 13 `Stdlib.Domain.DLS.*`, 2 `Stdlib.Printexc.*`, and 2
+     `Stdlib.Bigarray.Genarray.*`, all requiring either call-site rewrites or curated
+     re-exports) and **191 PPX-generated** (138 `Stdlib.List.t`, 20 `Stdlib.Option.Some`, 19
+     `Stdlib.Option.None`, 5 `Stdlib.(==)`, 5 `Stdlib.(&&)`, and 4 `Stdlib.(=)`), alongside 83
+     `Ppx_string_runtime` and 20 `Variantslib` references. A `-nostdlib` library must therefore
+     either drop `[@@deriving ...]` and `[%string ...]` from transform modules or maintain an
+     additional curated PPX-dependency facade re-exporting those generated-code references without
+     exposing `Stdlib.invalid_arg`, tracked across PPX upgrades. Because Dune sets compiler flags
+     per library, isolating transforms also requires splitting **both** `arrayjit.ir` (`schedule`
+     sits between `schedule_space` and `schedule_cache`/`assignments`/`c_syntax` in
+     `arrayjit/lib/dune`) and `arrayjit.autotune_core` (`sketch_families` sits alongside
+     `autotune`), and maintaining a curated facade over `Base`, `Stdlib`, and lower `Ir`.
+3. **Effect- or monad-typed transform surface:** OCaml 5 algebraic effects (`Stdlib.Effect`) are
+   untyped: an effectful `Refuse` does not appear in function types, an unhandled caller compiles
+   with zero warnings, and an unhandled `Refuse` aborts at runtime as `Fatal error: exception
+   Effect.Unhandled` — strictly weaker than `Result.t`. An abstract monad (`type 'a t` over
+   `Result.t` with `let*`, `refuse`, `invariant`) short-circuits normal declines cleanly (which
+   `Result_syntax` in `schedule.ml` and `sketch_families.ml` already provides), but cannot forbid
+   raises either before constructing `'a t` or inside a `let*` continuation: `Stdlib.invalid_arg`,
+   `Base.Printf.failwithf`, `a.(5)`, and `List.zip_exn` all compile silently with zero warnings
+   and escape `Transform_m.run` at runtime.
+4. **The scan as it stands (`test/operations/schedule_refusal_scan.ml`):** Enforces the exact
+   pragmatic rule at near-zero cost: every unmarked `invalid_arg`, `invalid_argf`, `failwith`,
+   `failwithf`, `failwiths` (unqualified, module-qualified, or compilation-unit-qualified,
+   including `Printf.ksprintf failwith`) and every `Invalid_argument`/`Failure` construction
+   strictly before `apply_classified` (`schedule.ml`) or `sketch_schedule` (`sketch_families.ml`)
+   fails `@test/operations/scans` unless paired with its own `(* invariant:` marker within 4
+   lines, while keeping category-3 `_exn`/bounds/`assert` raises fatal by design. Its known
+   syntactic gaps (`raise_s`, `Schedule_outcome.raise_cause`, and post-bound `Result.t` search
+   paths such as `fission_segmented` / `fission_replay`) are cheap, local follow-ups to the scan
+   rather than reasons to split two libraries.
+
+#### Verdict and reopen conditions (`ahrefs/ocannl#2923` settled)
+
+- **Decision:** Keep **`schedule_refusal_scan`** active (and keep **`render_decline_inventory`**
+  active per §6.1). No OCaml 5.5 mechanism matches or improves on `schedule_refusal_scan`'s
+  coverage of qualified and formatted direct raises at an acceptable cost to `schedule.ml`,
+  `sketch_families.ml`, `arrayjit.ir`, and `arrayjit.autotune_core`. This settles both halves of
+  `ahrefs/ocannl#2923` (stage a `#2972`, `#1000` Slices 3/6 placement ownership, and stage b
+  evaluation).
+- **When to reopen `schedule_refusal_scan` retirement:** (1) OCaml gains checked exceptions or a
+  typed effect system that statically distinguishes deliberate `Refuse` declines from unmarked
+  direct raises while admitting an explicit per-site invariant escape hatch, **or** (2) a future
+  refactoring (such as G11/SCH-2 splitting `schedule.ml` and AT-10 splitting `sketch_families.ml`)
+  already isolates pure transform passes into leaf libraries with a minimal PPX/dependency surface
+  (or a first-order transform DSL) where a `-nostdlib` + `-H` curated prelude becomes incremental
+  rather than a cross-library rewrite.
 
 ## 7. Failure taxonomy and waiting issues
 
@@ -367,10 +525,14 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
      `invalid_arg` internal-invariant backstops; delete `refuse_unseparated_thread_write` and
      `Compile_driver.binding_race`; reimplement `Ll_test.cuda_like_binding_race` via
      `Schedule.Validated.check`.
-   - Keep `render_decline_inventory` active (Option A): `Tn.Placements.t`, `Set.idcs`,
-     `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`, and `traced_store` remain shared mutable
-     handles across validation and emission, and `cc` `collect_parallel_grid` decides pool-parallel
-     `Grid` bindings at render time.
+   - Keep `render_decline_inventory` active (Option A): at Slice 2, `Tn.Placements.t`, index
+     arrays, `Tn.dims`, and `traced_store` remained shared mutable handles across validation and
+     emission, and `cc` `collect_parallel_grid` decided pool-parallel `Grid` bindings at render
+     time (subsequently, `traced_store` became immutable in `#1000` Slice 2 `#2967`, index vectors
+     and store `debug` fields became immutable in `#2923` stage a `#2972`, and
+     `optimize_ctx.computations` and `alias_candidates` became persistent in `#1000` Slice 3
+     `#2973`, while `placements`, `inline_preferences`, and `footprint_preferences` remain mutable;
+     see §6.1 for the current status table).
 3. **Slice 3 (implemented):**
    - Migrate `schedule.ml` transforms, `apply_classified`, `sketch_families.ml` builders, and
      `sketch_schedule` to return `('a, Schedule.refusal) Result.t` (`type refusal =
@@ -381,15 +543,23 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
      `Schedule.with_transform_fault`, `Sketch_families.with_sketch_builder_fault`, and
      `Autotune.on_privatize_proposal` to return `(unit, refusal) Result.t`; add
      `Schedule.or_raise_transform` for exception-transporting compilation/fission/replay callbacks;
-     keep `schedule_refusal_scan` active until a mechanism types the raise surface (§6.2–§6.3).
-   - **Callback slice (implemented):** migrate `Schedule.fission_segmented`, `fission_replay`,
-     `reduction_zero_fold`, `misfit_segmentation`, `Autotune.tuner_fission`,
-     `tuner_fission_replay`, `sketch_segmentation`, `sketch_replay`, `seeded_replay_fission`,
-     `saved_fission_replay`, `candidate_transform`, and `model_default`'s selection/application
-     to `Result.t`, with `with_fission_state` rolling back registered promotions on `Error` as well
-     as on exceptions; keep `or_raise_transform` strictly at outer `?lowered_transform` /
-     non-search / test / CLI boundaries.
-4. **Follow-up slices (deferred from Slices 2–3):**
+     keep `schedule_refusal_scan` active (§6.2–§6.3).
+   - **Callback slice (implemented, `lukstafi/ocannl-staging#2930`):** migrate
+     `Schedule.fission_segmented`, `fission_replay`, `reduction_zero_fold`, `misfit_segmentation`,
+     `Autotune.tuner_fission`, `tuner_fission_replay`, `sketch_segmentation`, `sketch_replay`,
+     `seeded_replay_fission`, `saved_fission_replay`, `candidate_transform`, and `model_default`'s
+     selection/application to `Result.t`, with `with_fission_state` rolling back registered
+     promotions on `Error` as well as on exceptions; keep `or_raise_transform` strictly at outer
+     `?lowered_transform` / non-search / test / CLI boundaries.
+4. **`#2923` Option B resolution (implemented, row Y3):**
+   - **Stage a (`lukstafi/ocannl-staging#2972`, merge `48ec43954`):** made lowered IR index vectors
+     abstract read-only `Indexing.Index_vec.t` and store `debug` fields immutable.
+   - **Stage b (this PR):** evaluated all four raise-control mechanisms empirically on OCaml 5.5.1
+     and reconciled `render_decline_inventory`'s three §6.1 retirement conditions against `#2972`
+     and `#1000` Slices 2–3 (`#2967`, `#2973`), recording that `#1000` Slice 6 discharges the
+     placement-table half of Condition (1) while both scans remain active under explicit
+     retirement/reopen criteria (§6.1–§6.3).
+5. **Follow-up slices (deferred from Slices 2–3, independent of scan retirement):**
    - Extract and publish the static capability subset of `C_syntax.decide_register_tile` on
      `Backend_intf.codegen_capabilities`, type scratch-frame overflow as `Resource_exceeded`, and
      consolidate §4 `split_reduce_plan` / `stage_plan` probes (verified separately against emitted
