@@ -32,3 +32,4 @@ import Shape.SymbolicTree
 import Shape.Fork
 import Shape.Production
 import Shape.Contiguous
+import Shape.Attention
