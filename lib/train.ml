@@ -710,20 +710,20 @@ type shipped = {
 (* The process-level failures no containment here absorbs. *)
 let must_propagate = Ir.Schedule_outcome.must_propagate
 
-(* gh-ocannl-1859: giving back a context no caller will receive. A failed release is reported and
-   never replaces the failure the caller has to act on. *)
-let release_quietly ~what ctx =
+(* gh-ocannl-1859: giving back a context no caller will receive. A failed release is reported -- as
+   "[what] failed", to [log] when given, else on stderr -- and never replaces the failure the caller
+   has to act on. *)
+let release_quietly ?(log = fun line -> Stdio.eprintf "Train: %s\n%!" line) ~what ctx =
   try Context.release ctx
-  with exn when not (must_propagate exn) ->
-    Stdio.eprintf "Train: releasing %s failed: %s\n%!" what (Exn.to_string exn)
+  with exn when not (must_propagate exn) -> log (what ^ " failed: " ^ Exn.to_string exn)
 
 (* [f], and if it raises, the release of the context [held] then reads -- unless that is [caller]'s
    own unit, which the caller holds. *)
-let release_on_raise ~caller ~what held f =
+let release_on_raise ?log ~caller ~what held f =
   try f ()
   with exn ->
     let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-    if not (Context.same_release_unit (held ()) caller) then release_quietly ~what (held ());
+    if not (Context.same_release_unit (held ()) caller) then release_quietly ?log ~what (held ());
     Stdlib.Printexc.raise_with_backtrace exn backtrace
 
 (* gh-ocannl-1859: what a search over placements decided along the way, in the caller's lineage and
@@ -733,7 +733,7 @@ let release_on_raise ~caller ~what held f =
    so all of them go. *)
 let settle_decided ~minted ship =
   let release_all contexts =
-    List.iter contexts ~f:(release_quietly ~what:"a placement decision's context")
+    List.iter contexts ~f:(release_quietly ~what:"releasing a placement decision's context")
   in
   match ship () with
   | exception exn ->
@@ -748,6 +748,14 @@ let settle_decided ~minted ship =
       release_all others;
       List.iter ancestors ~f:(fun ancestor -> Context.adopt_ancestor compiled ~ancestor);
       shipped
+
+(* What a call that consults the placement-decision store holds of it: the decision problem, the key
+   its entry lives under, and the cache regime both the key and the entry were resolved in. *)
+type placement_store = {
+  problem : Ir.Schedule_cache.canonical;
+  key : string;
+  regime : Ir.Schedule_cache.regime;
+}
 
 let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?report ?flip_report
     ?inline_flips ?ship_arm ?placement_store ?call_budget ?log ?progress ?on_ship ctx loss comp
@@ -769,6 +777,9 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
       (fun s -> if Autotune.log_enabled () then Stdio.eprintf "tune_placements: %s\n%!" s)
       fmt
   in
+  (* The releases below report on that trace too. *)
+  let release_quietly ~what c = release_quietly ~log:(logf "%s") ~what c in
+  let release_on_raise ~what held f = release_on_raise ~log:(logf "%s") ~caller:ctx ~what held f in
   (* gh-ocannl-638. Resolved before the first search, and announced there rather than only at the
      decision it changes: a search is minutes to hours, and a measurement that set this on the wrong
      cell should learn it from the head of the log, not from the summary of a run it has finished
@@ -1105,7 +1116,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
           let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
           Option.map
             (SC.placement_key ~timing_identity:(Lazy.force timing_identity) ~regime problem)
-            ~f:(fun key -> (problem, key, regime))
+            ~f:(fun key -> { problem; key; regime })
         else None
       with
       | store -> store
@@ -1126,7 +1137,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   let refined_decision accepted =
     match store with
     | None -> Some (SC.Refined [])
-    | Some (problem, _, _) ->
+    | Some { problem; _ } ->
         let registry = SC.base_registry problem in
         Option.map
           (List.map accepted ~f:(fun (tn, flip) ->
@@ -1160,7 +1171,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   let persist ~decision ~(shipped : Autotune.report option) ~shipped_ms ~a_ms ~b_ms =
     match store with
     | None -> ()
-    | Some (problem, key, regime) ->
+    | Some { problem; key; regime } ->
         let unclean =
           if pinning then not (List.for_all !observed ~f:placement_evidence_measured)
           else
@@ -1236,7 +1247,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   let replay =
     match store with
     | None -> None
-    | Some (problem, key, regime) -> (
+    | Some { problem; key; regime } -> (
         match SC.lookup_placements ~dir:cache_dir ~key:(Some key) with
         | None ->
             logf "placement store: no decision recorded for this problem";
@@ -1281,56 +1292,34 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                       (Exn.to_string exn);
                     None)))
   in
-  (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships. *)
+  (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships. The caller
+     has no handle on [compiled] until this returns, so whatever raises here releases it first:
+     dropping the OCaml value frees nothing (the backend's pool table roots the slabs), and a
+     repeatedly-tuning process with a flaky callback would accumulate one routine footprint per
+     call. *)
   let deliver ?(replayed = false) ?(substituted = false) ~what ~report ~commit compiled =
+    let or_release ~what f = release_on_raise ~what (fun () -> fst compiled) f in
     (* gh-ocannl-2919: universal publication gate right before [on_ship] and [commit ()] — every
        cold decision, replayed decision, forced arm and fallback converges here. [on_ship] sits
        after this gate so a post-compilation mutation inside [on_ship] does not abort the
        already-shipped routine and [commit ()] records the frozen initial [regime]. *)
-    (try SC.check_settings_guard settings_guard
-     with exn ->
-       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-       (try Context.release (fst compiled)
-        with exn2 when not (must_propagate exn2) ->
-          logf "release after a settings-changed refusal failed: %s" (Exn.to_string exn2));
-       Stdlib.Printexc.raise_with_backtrace exn backtrace);
-    (* gh-ocannl-638: the one place that knows what shipped, on the one path that ships.
-
-       A raising callback is the caller's failure and propagates, like [report]'s — but it
-       propagates INSTEAD of returning [compiled]. Dropping the OCaml value frees nothing (the
-       backend's pool table roots the slabs), and the caller never received a handle, so the routine
-       would be permanently unreachable and unreleasable: a repeatedly-tuning process with a flaky
-       callback accumulates one routine footprint per call. Release it here, then re-raise the
-       caller's own exception with its original backtrace. *)
-    (match on_ship with
-    | None -> ()
-    | Some f -> (
-        try
-          f
-            {
-              ship_arm = what;
-              ship_replayed = replayed;
-              ship_routine = (snd compiled).Context.name;
-              ship_report = report;
-              ship_compiles = !shipping_compiles;
-              ship_substituted = substituted;
-            }
-        with exn ->
-          let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-          (try Context.release (fst compiled)
-           with exn2 when not (must_propagate exn2) ->
-             logf "release after a failing on_ship callback failed: %s" (Exn.to_string exn2));
-          Stdlib.Printexc.raise_with_backtrace exn backtrace));
+    or_release ~what:"release after a settings-changed refusal" (fun () ->
+        SC.check_settings_guard settings_guard);
+    (* A raising callback is the caller's failure and propagates, like [report]'s. *)
+    or_release ~what:"release after a failing on_ship callback" (fun () ->
+        Option.iter on_ship ~f:(fun f ->
+            f
+              {
+                ship_arm = what;
+                ship_replayed = replayed;
+                ship_routine = (snd compiled).Context.name;
+                ship_report = report;
+                ship_compiles = !shipping_compiles;
+                ship_substituted = substituted;
+              }));
     (* gh-ocannl-786: recorded once the artifact has actually shipped -- after the callback, whose
-       failure means nothing shipped -- and protected like it: a process-level failure while the
-       entry is written would otherwise leave the shipped routine unreachable. *)
-    (try commit ()
-     with exn ->
-       let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-       (try Context.release (fst compiled)
-        with exn2 when not (must_propagate exn2) ->
-          logf "release after a failing placement recording failed: %s" (Exn.to_string exn2));
-       Stdlib.Printexc.raise_with_backtrace exn backtrace);
+       failure means nothing shipped. *)
+    or_release ~what:"release after a failing placement recording" commit;
     compiled
   in
   (* The unwrap is the type-level statement of an invariant established on every path that reaches
@@ -1386,9 +1375,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                 (* The compile shipped the untuned default in place of the schedule the search
                    reported, so this placement won the ranking on a time nothing it ships was
                    measured at: the next completed result ships instead, as for a failed compile. *)
-                (try Context.release (fst compiled)
-                 with exn when not (must_propagate exn) ->
-                   logf "release of a substituted compile failed: %s" (Exn.to_string exn));
+                release_quietly ~what:"release of a substituted compile" (fst compiled);
                 let fallback_what, fallback, fallback_report = List.hd_exn fallbacks in
                 logf
                   "%s's compile shipped the untuned default in place of its measured schedule: \
@@ -1991,9 +1978,7 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
           (* The replay validated, but its compile shipped the untuned default in place of the
              schedule the decision was recorded for: under a pin directory that is a strict failure
              (gh-ocannl-2874); otherwise treat it as stale and search the arms. *)
-          (try Context.release (fst (compile_deferred compiled))
-           with exn when not (must_propagate exn) ->
-             logf "release of a substituted replay failed: %s" (Exn.to_string exn));
+          release_quietly ~what:"release of a substituted replay" (fst (compile_deferred compiled));
           if pinning then (
             Stdio.eprintf
               "Train.tune_placements: pinned placement decision %s in %s shipped a substitute in \
@@ -2019,14 +2004,10 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
           (* The caller's callback, with the caller's exception: it propagates, and nothing ships
              (gh-ocannl-550), so the routine compiled for it is released first. *)
           (match (report, !deferred) with
-          | Some f, Some rep -> (
-              try f rep
-              with exn ->
-                let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-                (try Context.release (fst (compile_deferred compiled))
-                 with exn2 when not (must_propagate exn2) ->
-                   logf "release after a failing report callback failed: %s" (Exn.to_string exn2));
-                Stdlib.Printexc.raise_with_backtrace exn backtrace)
+          | Some f, Some rep ->
+              release_on_raise ~what:"release after a failing report callback"
+                (fun () -> fst (compile_deferred compiled))
+                (fun () -> f rep)
           | _ -> ());
           ship ~replayed:true ~what ~report:replay_report ~commit:(fun () -> ()) r
       | Error (exn, backtrace) when pinning ->
@@ -2181,12 +2162,13 @@ let compile_within_budget ?extra_nodes ?budget ?max_candidates ?budget_report ct
   let planned, budget_plan = fit_memory_budget ?budget ?max_candidates ctx comp bindings in
   let budgeted = Option.is_some budget_plan in
   let compiled, routine =
-    release_on_raise ~caller:ctx ~what:"a memory budget's decision context"
+    release_on_raise ~caller:ctx ~what:"releasing a memory budget's decision context"
       (fun () -> planned)
       (fun () -> compile_with_model_gate ~budgeted planned comp bindings)
   in
   adopt_minted ~caller:ctx ~minted:planned compiled;
-  release_on_raise ~caller:ctx ~what:"a compile whose shape closure or budget report failed"
+  release_on_raise ~caller:ctx
+    ~what:"releasing a compile whose shape closure or budget report failed"
     (fun () -> compiled)
     (fun () ->
       (* gh-ocannl-2954: lowering closes shapes when it reads them; a [Noop] routine over an open
@@ -2256,7 +2238,7 @@ let init_params ?(reinit_all = false) ctx bindings t =
   (* gh-ocannl-1859: a failure leaves the caller nothing to release this through, and an upload's
      value is the one holding what it allocated. *)
   let latest = ref compiled in
-  release_on_raise ~caller:ctx ~what:"a failed initialization's context"
+  release_on_raise ~caller:ctx ~what:"releasing a failed initialization's context"
     (fun () -> !latest)
     (fun () ->
       Set.iter host_params ~f:(fun tn ->
@@ -2289,7 +2271,7 @@ let%track3_sexp run_once ?(output_cd_file = false) ?(skip_init = false) ?reinit_
     if skip_init || Set.is_empty t.params then ctx else init_params ?reinit_all ctx bindings t
   in
   let compiled, routine =
-    release_on_raise ~caller:ctx ~what:"an initialization context"
+    release_on_raise ~caller:ctx ~what:"releasing an initialization context"
       (fun () -> initialized)
       (fun () ->
         compile_within_budget
@@ -2300,7 +2282,7 @@ let%track3_sexp run_once ?(output_cd_file = false) ?(skip_init = false) ?reinit_
      returned context releases it (and the parameter pools it owns) with its own. *)
   adopt_minted ~caller:ctx ~minted:initialized compiled;
   (* gh-ocannl-1859: and when the run fails, nobody receives that context. *)
-  release_on_raise ~caller:ctx ~what:"a failed run's context"
+  release_on_raise ~caller:ctx ~what:"releasing a failed run's context"
     (fun () -> compiled)
     (fun () ->
       Idx.copy_launch_values ~from:launch routine.Context.bindings;
