@@ -1275,17 +1275,89 @@ batch and input axes broadcast through terse specs by default. To
 require an empty row, write the separator with an empty row spec:
 <code>| -&gt;x</code> means no batch and no input axes, <code>|x</code>
 no batch axes, <code>-&gt;x</code> no input axes.</p>
-<p>The notation for a row is composed of sequences of row specs, and an
-optional <em>row variable</em> spec. A row variable tracks broadcasting.
-The syntax of a row:</p>
-<ul>
-<li>a sequence of axis specs: specifies the rightmost axes, with
-untracked broadcasting “to the left”,</li>
-<li>a row variable spec followed a sequence of axis specs for the
-rightmost axes,</li>
-<li>leftmost axes specs, followed by a row variable, followed by
-rightmost axes specs.</li>
-</ul>
+<p>A row has a <strong>marker</strong> where a later pointwise operation
+or composition can insert axes. The default applies separately to each
+explicitly written row, even if another row contains an ellipsis.</p>
+<table>
+<thead>
+<tr>
+<th>Written row</th>
+<th>Closed interpretation</th>
+<th>Alignment when broadcasting</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Batch <code>bt</code></td>
+<td><code>bt~</code></td>
+<td>Match the first two batch axes</td>
+</tr>
+<tr>
+<td>Input or output <code>ij</code></td>
+<td><code>~ij</code></td>
+<td>Match the last two axes of that kind</td>
+</tr>
+<tr>
+<td>Any kind <code>i~j</code></td>
+<td><code>i~j</code></td>
+<td>Match the first and last axes</td>
+</tr>
+</tbody>
+</table>
+<p>Write one <code>~</code> anywhere in a row to fix a
+<strong>closed</strong> split. In multichar mode write
+e.g. <code>batch, ~, head | channel</code>. The marker takes no axis and
+binds no variable. An einsum slot still matches exactly as many axes as
+it lists. A row variable (<code>...</code> or <code>..name..</code>)
+instead matches a sequence of unknown length and carries its own split.
+Use at most one marker or row variable per row.</p>
+<p>For example, these reductions of <code>x</code> with shape
+<code>bth|c</code> each give a value that can be subtracted from
+<code>x</code> directly.</p>
+<table>
+<thead>
+<tr>
+<th>Expression</th>
+<th>Varies with</th>
+<th>Broadcasts over</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x ++ &quot;bth|c =&gt; bt|c&quot;</code></td>
+<td>batch and time</td>
+<td>heads</td>
+</tr>
+<tr>
+<td><code>x ++ &quot;bth|c =&gt; ~th|c&quot;</code></td>
+<td>time and head</td>
+<td>examples</td>
+</tr>
+<tr>
+<td><code>x ++ &quot;bth|c =&gt; b~h|c&quot;</code></td>
+<td>example and head</td>
+<td>time</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Migration.</strong> Earlier versions matched plain batch rows
+from the right. When extents coincide the same program can still
+typecheck and read different cells. Write <code>~b|c</code> on the
+result to keep suffix alignment. For an existing one-batch-axis tensor
+use <code>x ++ &quot;b|c =&gt; ~b|c&quot;</code>. The operand slot alone cannot
+change the marker’s position on an already closed tensor. Omitting the
+batch row still passes the implicit row through.</p>
+<p>For a literal causal mask use the constructor option
+<code>NTDSL.init ~batch_alignment:`Suffix ~b:[ seq ] ~i:[ seq ] ...</code>.
+The mask row then selects the query position even when the scores have
+batch axes <code>[examples; seq]</code>. The same option works on
+<code>ndarray</code>, <code>wrap</code>, <code>wrap_padded</code> and
+<code>reshape</code> with a declared batch. For a bare terminal use
+<code>Tensor.term_with_batch_alignment ~batch_alignment:`Suffix</code>.
+A per-example weight uses the default prefix alignment. The library’s
+<code>multi_head_attention</code> preserves the query’s batch axes,
+including sequence length. A mask cannot add a batch axis to the
+self-attention result.</p>
 <p>The syntax of a row variable:</p>
 <ul>
 <li><code>..</code>variable_id<code>..</code>: variable_id stands for
