@@ -31,3 +31,4 @@ import Shape.Compact
 import Shape.SymbolicTree
 import Shape.Fork
 import Shape.Production
+import Shape.Contiguous
