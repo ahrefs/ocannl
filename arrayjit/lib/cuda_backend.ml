@@ -2368,9 +2368,10 @@ end = struct
                      }
                  else None)
              |> List.dedup_and_sort ~compare:Backend_intf.compare_mp_residency_limits;
-           (* Unmeasured (gh-ocannl-1313): CUDA documents a 512 KiB local-memory ceiling per thread,
-              but none of our kernels has been checked against it, so the gate stays off rather than
-              encode an untested figure. *)
+           (* gh-ocannl-1341: on the RTX 5070 Ti Laptop, NVRTC 13.5 and the driver JIT accepted
+              two-block kernels through 1 MiB per thread, past the documented 512 KiB. No compiler
+              refusal to predict here. [check_linked_kernel] compares the actual frame, spills
+              included, with total memory / resident threads (175593 B there). *)
            max_thread_private_bytes = None;
            (* Per-dimension workgroup caps (gh-ocannl-679). Queried rather than asserted from the
               Compute Capability tables (where they are (1024, 1024, 64) from cc 2.0 up) because the

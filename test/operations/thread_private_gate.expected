@@ -13,4 +13,5 @@ gate: a cap one below refuses at Hardware_limits as a typed Thread_scratch exces
 codegen: the declared arrays add up to the estimate: true
 codegen: one array per counted node: true
 codegen: the forcing family settled the peek's two as Local and the other two On_device: true
+CUDA: a 1 MiB private array reaches codegen without a compiler cap: true
 thread_private_gate: done

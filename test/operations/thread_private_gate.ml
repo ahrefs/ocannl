@@ -9,9 +9,9 @@
    [pre-search-failure]. With the gate, the base and every whole-routine candidate are declined in
    about a second each and the arm searches what fits.
 
-   The decision is pre-compile, so this test needs no GPU: it judges a hand-built kernel against
-   MOCKED [hardware_limits] records, refusing and accepting cap side by side (a gate that refuses
-   everything must not read as a pass). Two relationships are pinned rather than restated:
+   The decision is pre-compile, so the common checks need no GPU. They judge a hand-built kernel
+   against MOCKED [hardware_limits] records, refusing and accepting cap side by side (a gate that
+   refuses everything must not read as a pass). Two relationships are pinned rather than restated:
 
    - The estimate is the PURE peek of what codegen does: every scratch node's placement is still
    open when it is computed, and after a real link the arrays codegen declared add up to exactly the
@@ -98,6 +98,24 @@ let kernel () =
       ~init:drain ~f:seq
   in
   (optimize ~materialized:[ out ] ~name:"tpg_kernel" llc, declared, small, big, observed)
+
+(* gh-ocannl-1341: the sweep's two one-thread blocks keep the array private even above the serial
+   scratch cutoff. Disjoint values and output slices distinguish the two reverse drains. *)
+let cuda_frame ~name n =
+  let frame = mk ~dims:[| n |] "tpg_frame" in
+  Tn.update_memory_mode frame Tn.Local (Site "99:test-setup");
+  let out = mk ~dims:[| 2 * n |] "tpg_values" in
+  materialize out;
+  let x = sym () and y = sym () and block = sym () in
+  let value = add (tick x) (mul (c (Float.of_int n)) (embed block)) in
+  let llc =
+    loop_n ~axis:Grid block 2
+      (seq
+         (loop_n x n (set frame [| iter x |] value))
+         (loop_n y n
+            (set out [| aff [ (n, block); (1, y) ] 0 |] (get frame [| aff [ (-1, y) ] (n - 1) |]))))
+  in
+  (optimize ~materialized:[ out ] ~name llc, out)
 
 let refusal ~limits opt =
   match
@@ -190,4 +208,14 @@ let () =
     (known_local opt small
     && Tn.Placements.is_materialized_peek plc big
     && Tn.Placements.is_materialized_peek plc observed);
+  (* Only check admission here. A launch near the device's backing limit needs an idle GPU. *)
+  let label = "CUDA: a 1 MiB private array reaches codegen without a compiler cap" in
+  if String.equal backend_name "cuda" then
+    let limits = (host_target ()).limits in
+    let frame, _ = cuda_frame ~name:"tpg_frame_gate" (1 lsl 18) in
+    p label
+      (Sched.thread_private_bytes frame = 1 lsl 20
+      && Option.is_none limits.max_thread_private_bytes
+      && accepts ~limits frame)
+  else Verdict.skipped ~backend:backend_name label;
   Stdio.print_endline "thread_private_gate: done"
