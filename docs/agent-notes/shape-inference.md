@@ -254,28 +254,28 @@ files.
     is held until `v` is solved so `sum_solved_components` decides basis compatibility (accepting
     `4_default` / `0_rgb`, refusing `0_(bcast_if_1)` / `1_(bcast_if_1)`). Before singleton
     peeling, `Concat [ Var x ] = Concat dims` with `neutral_zero_padded_var_of_concat dims = Some y`
-    discharges when `x = y` and equates `Var x = Var y` otherwise, preserving sum semantics
-    without binding `x := [y; 0]` while keeping multi-component peeling (`[c] = [a; b]`) intact.
-    `Concat [ x ], Dim n` flows into `Concat xs, Dim n`. In `Concat = Concat`, `cancel_common_dims`
-    reports whether an open component was cancelled so matching named-basis equations (`[x; 0_rgb]
-    = [x; 0_rgb]`) hold until the cancelled variable solves (catching `x = 4_hsv`). `Concat xs, Dim
-    n` rejects open `Concat = 0/1_(bcast_if_1)` (unsatisfiable under `sum_solved_components`),
-    settles a size-1 `default` residual during `settle_window` (`Option.is_some settling`) via
-    `settle_open [ default_basis; bcast_if_1 ]` (both `1_default` and `1_(bcast_if_1)` fold to
-    `1_default`, preserving `2*Concat[i] = 2` and `window ~kernel:2_rgb [1_default; x] = 3_rgb`
-    with `4_default ⊑ x` without deferring ordinary-pass residuals), defers multi-variable
-    residuals instead of normalizing a named claim into `0/1_(bcast_if_1)` or dropping a solved
-    claim on a zero residual, holds a zero-residual named claim while Stage-1 emptiability aliases
-    can still register or while `v` may be empty (unstated discardable segments still guess
-    `0_default` and fail at closure), and settles an emptiable zero residual at the Stage 2+
-    fixpoint (`settling`) by adopting a compatible `Dim 0` GLB basis or falling back to `0_default`
-    (catching conflicting `0_hsv` GLBs). Closed boundary (gh-ocannl-2948 design decision, deferred
-    past ROW-5 gh-ocannl-2991): equal-arity pairing (`[x] = [y]`, `[x; 0] = [y; 0]`, `[x] = [y; 0]`)
-    equates `Var x = Var y` and refuses mixed claim-free pairs (`1_default`/`1_(bcast_if_1)`,
-    `0_default`/`0_(bcast_if_1)`) when the equation arrives first; ordinary-pass `Concat = 1_default`
-    binds `1_default` eagerly; and differing-basis or zero-residual open cancellations (`[k; 0_rgb]
-    = [k; 0_default]`, `[k; u; 2] = [k; 2]`) do not defer while `merge_by_equality` commits eagerly
-    at Stage 4. Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
+    discharges when `x = y` and otherwise keeps both components under sum semantics
+    without binding `x := [y; 0]`. Multi-component peeling (`[c] = [a; b]`) stays intact.
+    `Concat [ x ], Dim n` flows into `Concat xs, Dim n`, which rejects a whole sum tagged
+    `0/1_(bcast_if_1)` and retains claims that normalizing multi-variable residuals would lose.
+    An emptiable zero residual settles at the Stage 2+ fixpoint with a compatible zero GLB or
+    `0_default`. At total extent zero a sole remaining component must supply a missing named
+    claim. At a positive total an unstated discardable segment still guesses `0_default`.
+  - Concatenation tag choices (gh-ocannl-3000, `test_concat_order_independence`): a neutral
+    single-variable sum folds both `default` and `bcast_if_1` to `default` at sizes 0 and 1.
+    Hold pairs of these sums through registration. Before each pass `share_concat_emptiability`
+    propagates structural permission across pending pairs until no endpoint gains it, before a
+    stated zero can consume the middle of a chain. Required nonzero variables block propagation.
+    Stage 2/3 fixpoints settle individual tags first (a unit residual tries `default`, then
+    `bcast_if_1`), then link still-open pairs. Each successful choice binds a variable.
+    The new holds end at the Stage 4 GLB commit threshold. Inspecting a trial's returned
+    constraints would miss `[x; 0] = 1_default` elsewhere on the worklist when the trial
+    unifying `[x; 0]` with 4 binds `x` outright.
+    An open component cancelled at equal solved sizes can supply a missing claim on either
+    side. Hold the equation while that choice is open. After sizing an empty segment, recheck
+    the original sum so `[k; u; 0_rgb] = [k; 0_rgb]` still refuses `k = 4_hsv`. The existing
+    matching-name hold waits for substitution at every stage.
+    Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
     `pending_minimum_size`) still exclude `is_zero_padded_var` self-bounds via `non_self_glb` so
     closure cannot stall. Extent-only policy readers (`marked` and `is_resolve_at_use_dim_in`
     sharing `marked_with` over `dims_mentioning`, `Dim_constr` for `At_least_dim`,
