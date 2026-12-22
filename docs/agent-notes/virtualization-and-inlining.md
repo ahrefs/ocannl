@@ -905,8 +905,11 @@ files.
   refusing a later writer, for a template that may never be consumed), and a test is decided only
   if it comes out the same at every precision it may be evaluated at — its slot's precision as the
   renderer reads it (a homogeneous operator's result precision, a `Where` condition's own
-  annotation) through a `compute_prec` unknown at store time, so every float precision for a float
-  slot (review round 1: `2049 = 2048` is false in single and true in half). The float `0 * x` the issue
+  annotation) through `compute_prec`/`accum_prec` unknown at store time, so `[ prec; Ops.single ]`
+  for narrow floats (`half`, `bfloat16`, `fp8`) and `double` (Metal renders `double`-annotated
+  scalar `Where` conditions as `float`) and `[ prec ]` for `single` (gh-ocannl-2958; shared with
+  nested `Where` guards inside `interval_of`, and `Mul3` checks its left-associated intermediate
+  product; review round 1: `2049 = 2048` is false in single and true in half). The float `0 * x` the issue
   also named is not dead under exact IEEE (`0 * inf` is NaN); under `fp_finite_math`, `Fp_algebra`
   folds it on the raw lowering, ahead of storage. This store-time pass remains load-bearing
   alongside `virtual_llc`'s `walk_scalar_operands` for raw-captured `Set_from_vec` templates and
