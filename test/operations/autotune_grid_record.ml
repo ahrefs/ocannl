@@ -1942,7 +1942,7 @@ let () =
   let probe n =
     let name = Printf.sprintf "agr_whole_cap_%d" n in
     let comp = multi_k_fused_comp ~m:(2 * bm) ~ko:4 ~k:8 ~n in
-    let lowering = Ll_test.captured_lowering ~name (snd (comp name)) in
+    let lowering = Ll_test.captured_lowering ~name:(name ^ "_probe") (snd (comp name)) in
     let limits = Context.hardware_limits (Context.auto ()) in
     let seeds =
       Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits lowering
