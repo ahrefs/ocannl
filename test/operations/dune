@@ -1128,6 +1128,14 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; ocannl-backend: none -- replays marked shapes through inference and projection derivation.
+ (name attention_replay)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules attention_replay)
+ (libraries base ocannl arrayjit.verdict))
+
+(test
  (name attention_test)
  (package neural_nets_lib)
  (deps

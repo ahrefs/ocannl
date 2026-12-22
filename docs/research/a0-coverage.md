@@ -162,6 +162,23 @@ the residual. Both witnesses replay all three ports. Neither makes a
 length-four sequence interchangeable with a length-three one. In both
 solutions 4 has become an outer batch axis.
 
+### Replaying both rank witnesses in OCaml
+
+[Direct replay](../../test/operations/attention_replay.ml) supplies
+the marked tensor rows of both [rank witnesses](#how-much-rank-does-an-interior-marker-save)
+at n = 2. It registers the original 14 forward operations with
+`Shape.propagate_shapes`, sharing the same shape objects across uses.
+Only the fixed-index reduction widths are left for closure. Both become
+broadcast singletons. OCaml accepts weight batches [2,5,3] and
+[2,5,3,2,3], and derives projections for every step. Moving just the
+exponential or sum marker to the front forces 2 against 5. Moving just
+the projection marker to the front forces 2 against 3.
+
+This isolates checking a supplied solution from [inferring the open
+ports](a0-evaluation.md). The test adds no identity views and executes
+no kernels. Run it with
+`tools/test-run.sh run build @test/operations/runtest-attention_replay`.
+
 ## Recovering a witness from a closing
 
 For a generated store and a table of concrete tensor rows, `recover`
