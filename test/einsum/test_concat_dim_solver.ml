@@ -391,8 +391,7 @@ let test_concat_at_least_dim_retained () =
   in
   let refused_naming ~d_min = function
     | `Refused msg ->
-        String.is_substring msg ~substring:"At_least_dim"
-        && String.is_substring msg ~substring:(Int.to_string d_min)
+        String.equal msg ("At_least_dim constraint failed, expected " ^ Int.to_string d_min)
     | `Ok _ -> false
   in
   (* Direct equality [v = [x; y]] + [At_least_dim(v, 5)]: staged solves in both arrival orders and
@@ -586,37 +585,33 @@ let test_concat_at_least_dim_retained () =
      match run_closing cs with
      | `Ok ([], env) -> has_dim env u "3(default)" && has_dim env k "5(default)"
      | _ -> false);
-  (* Zero erasure exposing an open affine component in both orders: (a) affine inside concat before
-     [y = 0], and (b) [At_least_dim([x; y], 5)] + [y = 0] attaching to [x], followed by [x = 2*z].
-     Both retain the whole minimum 5 and refuse [z = 2] (extent 4) while accepting [z = 3] (extent
-     6). *)
+  (* With the affine already in the concat, [2*z; 0] checks the whole minimum. Erasing [y = 0] first
+     attaches the minimum to [x], so [x = 2*z] also derives [z >= 3] (gh-ocannl-3003). Binding [z]
+     then checks that bound first. In both orders the whole minimum must still be pending before [z]
+     is bound (gh-ocannl-3035). *)
   p_all ~min:2
     "zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2, accepts z \
      = 3"
     [ false; true ] ~f:(fun bind_after_erasure ->
-      let run_case z_size =
-        let y = Row.get_var () and z = Row.get_var () in
-        let emptiable_vars = Set.add Row.dim_var_set_empty y in
-        let aff = Row.Affine { stride = 2; over = Row.Var z; conv = None; stride_offset = 0 } in
-        let steps =
-          if bind_after_erasure then
-            let x = Row.get_var () in
-            [
-              [ at_least (Row.Concat [ Row.Var x; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ];
-              [ eq (Row.Var x) aff ];
-              [ eq (Row.Var z) (dim z_size) ];
-            ]
-          else
-            [
-              [ at_least (Row.Concat [ aff; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ];
-              [ eq (Row.Var z) (dim z_size) ];
-            ]
-        in
-        solve_steps ~emptiable_vars ~stage:Stage4 steps
+      let y = Row.get_var () and z = Row.get_var () in
+      let emptiable_vars = Set.add Row.dim_var_set_empty y in
+      let aff = Row.Affine { stride = 2; over = Row.Var z; conv = None; stride_offset = 0 } in
+      let erase d = [ at_least (Row.Concat [ d; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ] in
+      let steps, whole, refused_min =
+        if bind_after_erasure then
+          let x = Row.get_var () in
+          ([ erase (Row.Var x); [ eq (Row.Var x) aff ] ], aff, 3)
+        else ([ erase aff ], Row.Concat [ aff; dim 0 ], 5)
       in
-      let ref_2 = refused_naming ~d_min:5 (run_case 2) in
-      let ok_3 = match run_case 3 with `Ok ([], _) -> true | _ -> false in
-      ref_2 && ok_3);
+      match solve_steps ~emptiable_vars ~stage:Stage4 steps with
+      | `Ok (pending, env) when List.equal Row.equal_constraint_ pending [ at_least whole 5 ] ->
+          let run_case z_size =
+            solve_env ~emptiable_vars ~stage:Stage4 (pending @ [ eq (Row.Var z) (dim z_size) ]) env
+          in
+          let ref_2 = refused_naming ~d_min:refused_min (run_case 2) in
+          let ok_3 = match run_case 3 with `Ok ([], _) -> true | _ -> false in
+          ref_2 && ok_3
+      | _ -> false);
   (* Zero erasure exposing an unpadded window with an unsolved kernel: must defer until [k] solves
      rather than applying a plain-stride fallback against [over = Dim 1]. *)
   p
