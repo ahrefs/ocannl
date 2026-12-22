@@ -501,8 +501,8 @@ val update_once :
 
     Implemented and documented by topic in {!Placement_tuning}. *)
 
-(** Which placement arm {!tune_placements} ships: the measured winner, or, for a measurement only, a
-    chosen one whatever the timings say. *)
+(** Which result {!tune_placements} tries to ship first: the one ranked first by its timings, or,
+    for a measurement only, a chosen arm. *)
 type placement_arm = Placement_tuning.placement_arm = Measured_winner | Force_arm_a | Force_arm_b
 
 val placement_arm_of_string : source:string -> string -> placement_arm
@@ -541,9 +541,9 @@ val tune_placements :
   Ir.Indexing.unit_bindings ->
   Context.t * Context.routine
 (** Tunes [comp] ({!Autotune.tune}) under the default placements, again with every embedded node of
-    [loss] materialized, then under up to [inline_flips] single-node refinements, and ships one of
-    them, by default the measured winner. {!Placement_tuning.tune_placements} says exactly what
-    ships and when, and describes the arguments. *)
+    [loss] materialized, then under up to [inline_flips] single-node refinements, ranks the results
+    by time, and compiles from [ctx] what it returns. {!Placement_tuning.tune_placements},
+    {e What ships}, says which result that is, and describes the arguments. *)
 
 val embedded_nodes : Tensor.t -> Ir.Tnode.t list
 (** The embedded nodes of [loss]: what the materialize-all arm materializes. *)

@@ -4,19 +4,18 @@
 
 open Ocannl_tensor
 
-(** Which placement arm {!tune_placements} ships (gh-ocannl-638).
+(** Which result {!tune_placements} tries to ship first (gh-ocannl-638); what then ships is said at
+    {!tune_placements}, {e What ships}.
 
-    [Measured_winner] is the default and the only setting a normal run should use: both arms are
-    timed and the faster one ships. The two forcing settings are {e measurement-only}. They ship a
-    chosen arm whatever the timings said, which is how a measurement gets {e executed} values out of
-    the artifact it profiles rather than out of whichever artifact happened to win — the gap
-    benchmarks/report-gh612-hip.md had to state in its verdict, where three of four cells shipped
-    arm B while every ratio was computed on arm A's never-executed routines.
+    [Measured_winner] is the default and the only setting a normal run should use: the result ranked
+    first by its timings. The two forcing settings are {e measurement-only}: the named arm, whatever
+    the timings said, and nothing after it. That is how a measurement gets {e executed} values out
+    of the artifact it profiles — the gap benchmarks/report-gh612-hip.md had to state in its
+    verdict, where three of four cells shipped arm B while every ratio was computed on arm A's
+    never-executed routines.
 
-    Forcing changes what ships, not what is measured: both arms are still searched, so the A-vs-B
-    comparison a report quotes stays available and the positional [?report] contract is untouched. A
-    forced arm that {e failed} has no fallback — its failure propagates rather than the other arm
-    shipping in its place, since the caller asked for that artifact and there is none. *)
+    Forcing does not change what is measured: both arms are still searched, so the A-vs-B comparison
+    a report quotes stays available and the positional [?report] contract is untouched. *)
 type placement_arm = Measured_winner | Force_arm_a | Force_arm_b
 
 val placement_arm_of_string : source:string -> string -> placement_arm
@@ -36,15 +35,11 @@ type shipped = {
       (** The returned routine's own name ([Context.routine]'s [name]), read off the routine
           delivered. *)
   ship_report : Autotune.report option;
-      (** The report of the search whose compile shipped -- the same value [report] or [flip_report]
+      (** The report of the search whose result shipped -- the same value [report] or [flip_report]
           received: its [source_digest] is the base lowering that search tuned and the digest its
-          schedule-cache entry is stored under, its [best_label] the crown it compiled. On a
-          fallback (the winner did not compile, or compiled the untuned default in its place) it is
-          the fallback's. [None] only for the last resort, the caller's own untuned compile shipping
-          as arm A after every completed result failed to compile. One case ships other code than
-          the report's crown under it: a compile that substituted the untuned default
-          ({!Autotune.shipped_substitute}) with nothing left to fall back to (a forced arm, or the
-          last completed result). *)
+          schedule-cache entry is stored under, its [best_label] the crown it reports, which is what
+          the routine compiles unless [ship_substituted]. [None] when no search's result shipped
+          (the last case of {!tune_placements}, {e What ships}). *)
   ship_compiles : int;
       (** The backend compiles ({!Context.backend_compiles}) the call performed outside its
           searches, whose own each search's report counts ([Autotune.report.compiles]) -- that is,
@@ -55,10 +50,8 @@ type shipped = {
           saved form in the caller's lineage (1, or 2 on Metal, whose device compile is counted at
           link). *)
   ship_substituted : bool;
-      (** No measured schedule shipped: the shipping compile substituted the untuned default for the
-          crown [ship_report] names ({!Autotune.shipped_substitute}) with nothing left to fall back
-          to, or the last resort shipped the caller's own untuned compile (gh-ocannl-1480). [false]
-          whenever the routine is the compile of a schedule some search measured. *)
+      (** The routine is an untuned default, not the compile of a schedule some search measured
+          (gh-ocannl-1480): the last two cases of {!tune_placements}, {e What ships}. *)
 }
 (** What {!tune_placements} shipped, as its [on_ship] callback receives it (gh-ocannl-1438): the
     identity of the returned artifact, which the arm reports alone do not determine (see
@@ -87,33 +80,45 @@ val tune_placements :
   Context.t * Context.routine
 (** Placement A/B autotuning: {!Autotune.tune} on [comp] under the default placements (arm A:
     virtual intermediates plus the compiler's promotions) and again with every embedded node of
-    [loss] materialized (arm B), then optionally a refinement of the decision one node at a time;
-    the placement measured fastest is compiled from [ctx] and ships. Inlining is thus decided first,
-    and scheduling within each placement by the nested {!Autotune.tune} (gh-ocannl-555).
+    [loss] materialized (arm B), then optionally a refinement of the decision one node at a time.
+    Inlining is thus decided first, and scheduling within each placement by the nested
+    {!Autotune.tune} (gh-ocannl-555). The completed searches are ranked by [best_ms], min-of-N
+    timings on the same device, and the ranking decides which result is tried first.
 
-    {b What ships.} Under the default [ship_arm = Measured_winner] the completed searches are ranked
-    by [best_ms], min-of-N timings on the same device, and the fastest is compiled. When that
-    compile delivers the schedule its search measured, the result is as fast, as measured, as the
-    better of the default and materialize-all placements; a fallback (below) or a forced arm (see
-    {e Forcing}) may be slower. The ranking is about time, not values: where a backend computes a
-    narrow float wider than it stores it, a materialized node rounds where a virtual one does not,
-    so the timing also picks what the model computes (gh-ocannl-1965; docs/precision_inference.md).
-    With [autotune_search=false] neither arm is timed, and arm A ships unless the schedule cache
+    {b What ships.} After every search, results are compiled from [ctx] one at a time until one
+    ships (gh-ocannl-1408). The attempts, in order:
+    - under [ship_arm = Measured_winner], the result ranked first, then the other completed results:
+      after a refined result the A/B winner, then the other arm; after an A/B winner the other arm.
+      A refined result ranks first only when it is strictly faster than the A/B winner, and arm A
+      ranks before an equally fast arm B;
+    - under a forced arm, that arm alone. When its search failed there is no attempt, and that
+      failure propagates;
+    - on a placement-store replay, the recorded decision alone. When it does not ship, see
+      {e The placement-decision store}.
+
+    What an attempt comes to:
+    - it compiles to the schedule its search reported: it ships;
+    - its compile fails, or substitutes the untuned default for that schedule
+      ({!Autotune.shipped_substitute}), and a result is left: the next one is tried;
+    - the last one substitutes the untuned default: that substitute ships;
+    - the last one's compile fails: if an earlier attempt was passed over as a substitute, the
+      caller's own untuned compile ships, as arm A; otherwise the failure propagates.
+
+    Without a [timing_ctx] the arms search in the caller's own lineage: once that is poisoned
+    ({!Context.poisoned_failure}) no attempt is made, and the poisoning failure propagates.
+
+    The ranking is about time, not values: where a backend computes a narrow float wider than it
+    stores it, a materialized node rounds where a virtual one does not, so the timing also picks
+    what the model computes (gh-ocannl-1965; docs/precision_inference.md). With
+    [autotune_search=false] neither arm is timed, and arm A ranks first unless the schedule cache
     replays an entry for arm B alone.
 
     Placement {e decisions} are context-level, while a node's [memory_mode] is declared intent
     (docs/design/context-scoped-memory-modes.md): arm B tunes from {!Context.decide_materialized}
     siblings of [ctx] and [timing_ctx], so nothing is left on the graph or on the caller's contexts
-    beyond the returned winner. See test/operations/materialize_after_compile.ml.
-
-    Every arm and flip searches through {!Autotune.tune_deferred}, so a search leaves nothing it
-    compiled on the device, and no routine is compiled from [ctx] for a result that lost the ranking
-    (gh-ocannl-1408). When the winner's compile fails, or substitutes the untuned default for the
-    reported schedule ({!Autotune.shipped_substitute}), the next completed result is compiled
-    instead -- after a flip refinement the A/B winner, then the other arm -- and ships unrecorded.
-    With no result left, a substitute ships as it is, and when the last compile fails after an
-    earlier one was passed over as a substitute, the caller's own untuned compile ships as arm A;
-    the record's [ship_substituted] marks both. Otherwise the last compile's failure propagates.
+    beyond what is returned. See test/operations/materialize_after_compile.ml. Every arm and flip
+    searches through {!Autotune.tune_deferred}, so a search leaves nothing it compiled on the
+    device.
 
     The arms differ in which candidates {e exist}, not only in how they rank: a tensorized candidate
     is seeded only when the matmul site's operand and destination storage precisions resolve to a
@@ -128,9 +133,8 @@ val tune_placements :
     {b The callbacks.} [on_ship] is the identity of the returned artifact: it is called once, with
     the {!shipped} record of the compiled routine about to be returned, and not at all when there is
     none. The call can still raise after it, should [on_ship] itself or the recording of the
-    decision fail. The reports are measurements of the searches and do not determine what shipped --
-    a flip-refined result is neither arm, a forced arm overrides the comparison, and a fallback may
-    replace the winner -- so do not derive the shipped arm from their [best_ms].
+    decision fail. The reports are measurements of the searches and do not determine what shipped,
+    so do not derive the shipped arm from their [best_ms].
 
     [report] is positional: it observes arm A's report first, then arm B's. An arm that failed still
     reports in its position, by {!Autotune.tune}'s reporting contract and with its one carve-out: an
@@ -149,11 +153,11 @@ val tune_placements :
     callback's is only printed on stderr, unless it is of a kind that always propagates (below).
 
     {b Failure containment.} An arm that fails is a {e losing} arm, not a failed run
-    (gh-ocannl-550): it ranks at [infinity], the other arm's completed winner ships and stays
-    cached, and the failure is on record in the failed arm's report ([Autotune.Search_died]). Its
-    [best_ms] is neither shippable nor compared, since its search raised and left nothing to
-    compile. When every arm fails, the first failure propagates with its original backtrace (the
-    forced arm's, under a forced arm).
+    (gh-ocannl-550): it ranks below every completed search, one that timed nothing included; the
+    other arm's completed result is kept and stays cached; and the failure is on record in the
+    failed arm's report ([Autotune.Search_died]). Its [best_ms] is neither shippable nor compared,
+    since its search raised and left nothing to compile. When every arm fails, the first failure
+    propagates with its original backtrace (the forced arm's, under a forced arm).
 
     These are not an arm's to absorb, and propagate at once:
     - process-level failures ([Out_of_memory], [Sys.Break]) and compiler invariant violations
@@ -194,7 +198,7 @@ val tune_placements :
     decision dimensions arm A's compile reports ({!Ir.Low_level.field-flip_candidates}), tried one
     node at a time from arm A's context by {!Context.decide_materialized} (a step toward arm B),
     {!Context.decide_inline} or {!Context.decide_footprint}. An accepted flip becomes the base for
-    the next, and the refined result ships only if it beats the A/B winner.
+    the next, and the refined result is ranked against the A/B winner.
     - {e Order} (gh-ocannl-514): {!Autotune.placement_surface}'s ranking, which config
       [tune_flip_ordering] selects. [cost] orders by recompute cost. Family-unlocking (enablement)
       [Materialize] flips come before cost otherwise, except that the default [profitable]
@@ -217,8 +221,9 @@ val tune_placements :
       is a function of what the chain measured, so a warm chain whose anchors replay skips the same
       twins.
 
-    {b The placement-decision store} (gh-ocannl-786). What shipped -- the arm, or the accepted flips
-    -- is recorded beside the schedule entries in [cache_dir]
+    {b The placement-decision store} (gh-ocannl-786). The decision -- the arm, or the accepted flips
+    -- is recorded only when the first attempt ships as its search reported it, and then only on the
+    evidence described below. It goes beside the schedule entries in [cache_dir]
     ({!Ir.Schedule_cache.store_placements}), keyed by {!placement_problem} under the schedule
     cache's own key regime and guarded by the digest of the lowering the decision produces
     ({!placement_outcome_digest}). A later process whose problem hits applies the decision and runs
@@ -246,11 +251,10 @@ val tune_placements :
     comparison a store hit short-circuits into one search.
 
     {b Forcing} (gh-ocannl-638). [ship_arm] (config [tune_ship_arm], default [Measured_winner])
-    ships a chosen {!placement_arm} instead of the measured winner, for measurements that must
-    execute the artifact they profile. It announces itself on stderr whatever [autotune_log] says,
-    both when it is resolved and at the decision it changes. It skips the flip refinement, whose
-    result is neither arm, and neither consults nor records a placement decision. A forced arm has
-    no fallback: its failure propagates, and a substituted compile ships unrecorded.
+    names the arm to attempt instead of the result ranked first, for measurements that must execute
+    the artifact they profile. It announces itself on stderr whatever [autotune_log] says, both when
+    it is resolved and at the decision it changes. It skips the flip refinement, whose result is
+    neither arm, and neither consults nor records a placement decision.
 
     {b Other arguments} are forwarded to {!Autotune.tune}, with the same caveats, notably on
     [timing_ctx] and non-idempotent routines. Both arms share [timing_ctx]'s device and buffers, and
@@ -287,9 +291,9 @@ val placement_problem :
     is in [loss]'s embedded set, the set arm B materializes (the same computation tuned against two
     losses poses two problems, since their materialize-all arms differ), and, with a [timing_ctx],
     what THAT lineage brings to the node ({!Ir.Schedule_cache.lineage_tag}): the arms are measured
-    in the timing lineage and only the winner is compiled from [ctx], so a timing context inheriting
-    other decisions or preferences measures other programs. What the placement-decision store keys
-    on; exposed so a test can reason about the key. *)
+    in the timing lineage while the shipped routine is compiled from [ctx], so a timing context
+    inheriting other decisions or preferences measures other programs. What the placement-decision
+    store keys on; exposed so a test can reason about the key. *)
 
 val placement_outcome_digest :
   ?name:string ->
