@@ -1934,6 +1934,61 @@ let () =
             ->
               f_def = default_floor
           | _ -> false));
+  (* Derive the Grid twin from the unsplit seed so the renderer still judges it when seeding refuses
+     it. Disable the launch floor to isolate the fragment cap (gh-ocannl-3013). *)
+  let bm = 16 in
+  let column_bytes = bm * Ir.Ops.prec_in_bytes Ir.Ops.single in
+  let last = Lazy.force Cs.per_chunk_private_bytes_cap / column_bytes in
+  let probe n =
+    let name = Printf.sprintf "agr_whole_cap_%d" n in
+    let comp = multi_k_fused_comp ~m:(2 * bm) ~ko:4 ~k:8 ~n in
+    let lowering = Ll_test.captured_lowering ~name (snd (comp name)) in
+    let limits = Context.hardware_limits (Context.auto ()) in
+    let seeds =
+      Autotune.sketch_seed_params ~is_gpu:false ~is_cpu:true ~limits lowering
+      |> List.filter ~f:(fun p -> p.Autotune.sk_mma && p.sk_bk = 0)
+    in
+    let serial =
+      List.find_exn seeds ~f:(fun p -> p.sk_epilogue && p.sk_bm = 0 && Option.is_none p.sk_tile)
+    in
+    let p = { serial with sk_bm = bm } in
+    let scheduled =
+      Ir.Schedule.apply
+        (Ir.Schedule.or_raise_transform
+           (Autotune.sketch_schedule ~accum_prec:Ll_test.backend_accum_prec ~p lowering))
+        lowering
+    in
+    let _, stmt = Option.value_exn (matmul_grid_loop_stmt scheduled.llc) in
+    let updates = Cs.grid_update_count ~cap:Int.max_value stmt in
+    let proposed = List.count seeds ~f:(fun sp -> sp.sk_bm > 0) in
+    let site, _, _ =
+      compile_site_raw ~execute:false ~name ~comp ~census_order:Fn.id
+        ~note:(Printf.sprintf "grid_seeds=%d updates=%d" proposed updates)
+        p
+    in
+    (p, seeds, updates, site)
+  in
+  in_leg ~leg "agr-repeated-k: whole-triple Grid stays pooled through the last fitting column"
+    (fun label ->
+      let fits n =
+        match without_launch_floor (fun () -> probe n) with
+        | p, seeds, updates, Some (Cs.Grid_pool { private_bytes })
+          when private_bytes = n * column_bytes && List.mem seeds p ~equal:equal_params ->
+            updates
+        | _ -> 0
+      in
+      let below = fits (last - 1) and at = fits last in
+      p label (below > 0 && at > below));
+  in_leg ~leg
+    "agr-repeated-k: one more column exceeds the cap and removes every whole-triple Grid seed"
+    (fun label ->
+      let n = last + 1 in
+      let _, seeds, _, site = without_launch_floor (fun () -> probe n) in
+      match site with
+      | Some (Cs.Grid_serial (Grid_private_over_cap { private_bytes; cap }))
+        when private_bytes = n * column_bytes && cap = forced_cap ->
+          p_none label seeds ~f:(fun sp -> sp.sk_bm > 0)
+      | _ -> p label false);
   (* 7. Outer-guard contrast (gh-ocannl-2352 review): unfused 32x16x16 whole-triple Grid enclosed by
      a batch guard [for b = 0..1 { if (b < 1) { for i ... } }] outside [m_i]. [Tensorize] only skims
      guards inside [m_i], so this guard stays outside the Grid launch and mints no fragment:
