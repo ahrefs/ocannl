@@ -3877,12 +3877,11 @@ type product_inventory = {
     associations for a step's shapes (result first, then operands) from a solved projection
     environment.
 
-    Iterator order is preserved across three passes:
+    Iterator order is preserved across two passes:
     - Top-level shape dimensions deduplicated by [proj_id], then by iterator symbol (the ordering
       affects performance of naive backends).
     - Solver-recorded compound-projection constituents (notably unary convolution kernels and concat
-      components) whose iterator symbols are not yet present.
-    - Any remaining symbols named in [Idx.Concat] groups, resolved via [symbol_to_proj]. *)
+      components) whose iterator symbols are not yet present. *)
 let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : product_inventory =
   let all_dims : Row.dim list = List.concat_map ~f:dims_of_shape shapes in
   (* Pass 1: shape-derived product projections. Note: the ordering affects performance of naive
@@ -3930,7 +3929,8 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
   (* Pass 2: most product projections occur as top-level dimensions of the result or operands.
      Constituents that occur only inside a compound projection do not: notably a unary convolution's
      kernel, and concat components. Include those solver-recorded iterators after the shape-derived
-     axes. *)
+     axes. This covers every symbol of [concat_groups] below: the solver builds an [Idx.Concat] only
+     from the iterators of components it has recorded as product dimensions. *)
   let all_product_dim_entries =
     Row.product_dim_iterators proj_env
     |> Utils.unique_keep_first ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
@@ -3938,11 +3938,6 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
   let with_solver_iterators =
     let seen = Set.of_list (module Idx.Symbol) (List.map shape_iterators ~f:(fun (_, _, s) -> s)) in
     shape_iterators @ List.filter all_product_dim_entries ~f:(fun (_, _, s) -> not (Set.mem seen s))
-  in
-  let symbol_to_proj =
-    Map.of_alist_exn
-      (module Idx.Symbol)
-      (List.map all_product_dim_entries ~f:(fun (p, d, s) -> (s, (p, d))))
   in
   (* Collect Concat groups from product dimensions and Concat dimensions. Concat can appear either
      as Row.Concat dim or as a regular Dim whose proj_id maps to Idx.Concat. *)
@@ -3968,26 +3963,7 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
   let concat_groups : Idx.symbol list list =
     List.filter_map product_indices ~f:(function Idx.Concat syms -> Some syms | _ -> None)
   in
-  (* Pass 3: include any concat-group symbols still absent from [with_solver_iterators]. Because
-     [with_solver_iterators] already contains every symbol of [all_product_dim_entries] — the sole
-     source of [symbol_to_proj] — [missing_entries] is currently empty; kept verbatim as a distinct
-     step. *)
-  let iterators =
-    let seen =
-      Set.of_list (module Idx.Symbol) (List.map with_solver_iterators ~f:(fun (_, _, s) -> s))
-    in
-    let missing_symbols =
-      concat_groups |> List.concat
-      |> Utils.unique_keep_first ~equal:Idx.equal_symbol
-      |> List.filter ~f:(fun s -> not (Set.mem seen s))
-    in
-    let missing_entries =
-      List.filter_map missing_symbols ~f:(fun s ->
-          Map.find symbol_to_proj s |> Option.map ~f:(fun (p, d) -> (p, d, s)))
-    in
-    with_solver_iterators @ missing_entries
-  in
-  { iterators; concat_groups; extent_syms }
+  { iterators = with_solver_iterators; concat_groups; extent_syms }
 
 (** Groups product iterators into connected components by concatenation co-occurrence, preserving
     each component's first-occurrence order in [iterators].
