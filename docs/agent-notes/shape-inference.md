@@ -5,6 +5,8 @@ The solver, einsum notation, row and dim variables, padding-mode windows.
 Part of the agent notes; the [index](../agent-notes.md) carries the scope discipline and the other
 files.
 
+## Operators, lexing and solver deferral
+
 - Operator gotchas: unary sum-reduction is `++` (einsum1, e.g. `a ++ "i => 0"`); `+++` is the
   BINARY `outer_sum`, not a reduction. `m ++ "ii => i"` extracts diagonals. The `%op` `O` scope
   has the full comparison set `<`, `<=`, `>`, `>=`, `=`, `<>` (plus `not`, `where`) since the
@@ -81,6 +83,9 @@ files.
   guard and open-result/closed-operand arm each require an open row. The stage-6 close
   and rank-expansion template also re-emit the inequality, alongside an equation that
   makes progress, and each requires an open row. No closing policy or error timing changed.
+
+## Concatenation arithmetic in the solver
+
 - `Row.Concat` dimensions (block tensors, `^` in specs) are solved as ARITHMETIC SUMS, not
   structural lists: equality lives in `unify_dim` (single-component unwrap, `Concat=Dim`
   subtraction, cancel-common residuals, nested-`Concat` flattening), and the equal-arity
@@ -284,6 +289,9 @@ files.
     `test/einsum/test_concat_order_independence.ml` (latent `[y; z] <= v`, all four gh-ocannl-2948
     counterexamples in all arrival orders / batched / replay, and `marked`/`resolve_at_use_dim`
     controls).
+
+## Row closing and parameter closure
+
 - A nonidentity plain or padded stride derives `default` from a claim-free extent
   (gh-ocannl-2245), through `stride_input_basis` in substitution and unification. Copying
   `1_(bcast_if_1)`'s tag onto size 2 created a concatenation claim from a filler: 20 of
@@ -544,6 +552,9 @@ files.
   but equating two plain symbolic axes first goes through dimension solving, which requires the
   same static symbol. The check only compares axes with actual iterators. Extent-one axes can
   share the absence of an iterator without identifying their symbols.
+
+## Captures and shape equality
+
 - `einsum_n_constraints` (the shared constraint-generation helper for binary Einsum, Block/concat
   and ternary Einsum) takes `?lhs_constraints_first` because the branches need OPPOSITE orders and
   no global choice works: binary Einsum passes `true` (the LHS constraint must precede RHS Affine
@@ -750,6 +761,9 @@ files.
   rank, size, basis and `Sym` rules stay the solver's, the closed-rows arm of `unify_row` writes
   nothing, and a refusal leaves no constraint behind, so it taints nothing and needs no rewind.
   Pinned under both registration and argument orders by `test/operations/set_equal_rows.ml`.
+
+## Padding margins and padded windows
+
 - Which leaves take margins (gh-ocannl-1982): `Keep_shape_no_padding` commits an unpadded layout at
   birth (`Tnode.create_from_padded` forces `padding`, and `Shape.fresh_proj_ids` then registers
   zeros as resolved), so `wrap`, `wrap_param` and a loaded node refuse a margin demand. Everything
@@ -786,6 +800,9 @@ files.
   used to surface as `different bases` at strides above 1 and pass silently at stride 1, by
   `s_dim_one`'s padded arm merging two reserved tags. A broadcast consumer does not size such an
   axis, an einsum consumer does (`scheme_unsized_kernel`).
+
+## Operand preflight and concatenation projections
+
 - Operand-count, dimension/row name-clash and missing-capture errors precede registration
   (gh-ocannl-2162):
   `refuse_invalid_einsum_spec` checks operand count, dimension/row name clashes and every capture
@@ -859,6 +876,9 @@ files.
   with an operand-arity shortfall, pointing at operand 1 in operand 2's second segment instead
   of the incompatible result axes. Construction-only binary and transitive ternary refusals,
   plus an executed `a^b; a^c => a` control, live in `concat_axis_consumers`.
+
+## Affine axes and window extents
+
 - An affine axis's constant offset is sized for by nothing: the dim formulas omit it, so an offset
   at or past the stride, or on an unpadded window, indexes past the extent. On the result side
   those writes were silently dropped (stride 1 died in `projection_of_solved_dims`); on an
@@ -894,6 +914,9 @@ files.
   or symbolic one as `get_proj_equations` does (`unsized_kernel_error`); no `Shape` route is known
   to hand it a variable kernel, so `test/operations/affine_dim_index_kernel` builds the environment
   by hand.
+
+## Use-site resolution and row totals
+
 - Use-site row resolution is opt-in (gh-ocannl-544): an operation result's open row variables
   close DOWN to its arguments' shapes; a use site broadcasts the result in but cannot widen it.
   The resolve-at-use mark (`Row.add_resolve_at_use`, propagated through unification) grants the
@@ -1028,6 +1051,9 @@ files.
   bounds a draw or parameter beside it. A fixed total closing a sibling cannot fail silently, only
   refuse or pick another valid split; the one false refusal found, an output row bounded by a closed
   use site short of the total, takes that bound and leaves the rest to its one sibling.
+
+## Finalization stages and trial solves
+
 - A `Row_ineq` that reaches stage 6 unsolved closes its row variable to empty
   (`solve_row_ineq`'s first arm): the operand broadcasts in. So a size that arrives at stage 6
   through a chain does not widen a draw; only one arriving by stage 5 does.
@@ -1125,6 +1151,9 @@ files.
   any dimension `get_proj_equations` reads or substitutes, before the split). `Proj_id.t` is
   private: only `Proj_id.fresh` mints one, and `Row.For_testing.default_dim_with_proj_id` gives
   tests that hand-build projection equations a literal id.
+
+## Projection ids, closed shapes and checkpoints
+
 - Projection ids live on the `Dim`s of a shape's rows, and `fresh_proj_ids` freshens a shape IN
   PLACE, so one tensor that is several operands of one step (`(w, w) ++^ ...`, `m +* "a, b; b, c
   => a, c" m`, `m * m`) used to give every occurrence the same ids: the solver equated the axes the
@@ -1248,6 +1277,9 @@ files.
   set once: the provenance reported is the rewind that discarded the object, not a later enclosing
   one. `test/operations/rewind_registries_bounded.ml` pins the counts flat over 1400 rewinds and
   traces, with held stale handles as the control.
+
+## Shape schemes
+
 - Shape schemes (gh-ocannl-404, `Shape.Scheme`): replaying a trace's constraints with renamed
   variables is unsound alone. The solver mints variables mid-solve (row flank splits, the template
   rule's `more_dims`), `apply_env_step` writes them into shapes, and LATER constraints mention them,
@@ -1316,6 +1348,9 @@ files.
   dropped tensor's presence would depend on the GC. A `{ t with forward = ... }` copy
   (`Nn_blocks`' batch norm in training) is matched by holding `t`'s node in the same field.
   `Scheme.check` passes `~results:None` to `instantiate_core`: results only print and instantiate.
+
+## Shape errors and their origins
+
 - Printing a shape error (gh-ocannl-1799, `Shape.error_to_string_hum`): `Printexc.to_string`
   (the toplevel) and `Exn.to_string` render a `Row.Shape_error` readably by default, naming
   variables and reserved-range tensors (`n'1`) by first appearance, also inside the message text
@@ -1362,6 +1397,9 @@ files.
   misroutes the sizes, gh-ocannl-2043). The `-origins_cap_0` aliases (`concat_extraction`, `transformer_test`, `resnet_block`)
   rerun at cap 0 against the default run's golden; what cap 0 may move is error text
   (`test_param_shape_error` loses its spec, by design) and allocation (`scheme_payoff`'s ratio).
+
+## Scheme cost and nested applications
+
 - Scheme cost (gh-ocannl-1752, `test/operations/scheme_payoff.ml`, `Shape.registration_times`):
   a scheme only checks; it cannot stand in for the body's registration. An instantiation carries
   about as many constraints as the body's inline registration produces (C' + E' vs the steps'
@@ -1380,6 +1418,9 @@ files.
   of check's time, and those eager per-layer traces are most of it.
   `Tensor.For_testing.with_nested_rechecks` is the control, and `scheme_payoff --bench`'s `recheck`
   row its A/B in one process.
+
+## Rank cycles
+
 - A rank-cycle error is usually a consequence: find the commitment that made it (gh-ocannl-1955).
   Two sit in the closing path. An equation left with `beg_handled = false` solves neither variable,
   and `value` there is the rest of the other side, so `visit_rows_for_row_solution` (which reads
@@ -1402,6 +1443,9 @@ files.
   the two splits differ. Waiting for a retry can lose the fact when the operand grows, and
   a shifted pair can defer without reaching the aligned arm. Keep the dimension comparison
   separate. The cycle and its satisfiable neighbour are in `test/einsum/test_row_rank_cycle.ml`.
+
+## Inference time and substitution indexing
+
 - Where inference time goes: profile before blaming a term, per trace kind. `scheme_payoff`'s
   `tracing` column is per-block traces; a trace of a whole body is `--stacks`, a window of its own
   (gh-ocannl-1891). The rank-cycle check is `Row.add_rank_edge` over `global_rank_potentials`,
@@ -1467,6 +1511,9 @@ files.
   depth, so the check loses nothing but the deepest doubling. The eager, resolved representation
   stays quadratic on an alias chain solved oldest-first (`x1:=x2, x2:=x3, ...`); no model workload
   showed one.
+
+## Symbolic traces and valid-window bases
+
 - A trace solves symbolically what inline construction solves numerically (gh-ocannl-1820): a
   scheme's tracer widths are unsolved variables, so an `Affine` the `Dim` arms would collapse to a
   number stays a term, and each symbolic arm of `unify_dim` must agree with the concrete

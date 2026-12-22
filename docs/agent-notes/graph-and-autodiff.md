@@ -5,6 +5,8 @@ Forward/backward code ownership, fragment order, product-space gradients.
 Part of the agent notes; the [index](../agent-notes.md) carries the scope discipline and the other
 files.
 
+## Forward and gradient ownership
+
 - A shared subtensor's forward code is embedded in its first-CONSTRUCTED consumer, and
   `Tensor.consume_forward_code` rejects consuming a root whose non-embedded reads are embedded
   in another unconsumed root, held or dropped (owner cells, below). Consequences: construct (and
@@ -149,6 +151,8 @@ files.
   returning a `Weak` observer, and reads it with `Weak.check` after `Gc.full_major`
   (`dropped_graph_reclaimed.ml`).
 
+## Projections, rewinds and product spaces
+
 - The `projections` handle an `op_asn` receives is a promise: `Tensor.op` creates the operation's
   shape update step only after `op_asn` returns, because the step's `neutral_elem` is immutable and
   is read off the assignments (`Shape.derive_projections` consumes it for the gh-504 clamped-window
@@ -208,6 +212,8 @@ files.
   probe stage-by-stage (`Train.set_materialized` intermediates BEFORE `forward_once`, then
   `Context.get_values`), shrink to a tiny `NTDSL.init` repro, and read `build_files/*.cd` —
   use-before-def is visible at the .cd level.
+
+## Precision links and parameter initialization
 
 - A settled precision cell forces its stated-by-operands lazy too, releasing its captured
   ancestor precision cells (gh-ocannl-2028). `precision_cell_retention` keeps a settled result node,
@@ -278,6 +284,8 @@ files.
   The dependency edges come from `Assignments.collect_value_reads` (below).
   A hand-built tensor record must keep its declared parameters reachable through `children`;
   initialization refuses an incomplete walk rather than silently omitting an initializer.
+
+## Assignment queries and tensor constructors
 
 - Three queries over assignments (gh-ocannl-2205). `collect_value_reads` is the
   source-value dependencies: operand `Node`s, `Rev_sides`' `lhs`, and every `Fetch.Slice`'s parent,

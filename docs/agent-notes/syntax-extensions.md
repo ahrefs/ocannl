@@ -5,6 +5,8 @@ What the two quotations mean, and where their scoping surprises.
 Part of the agent notes; the [index](../agent-notes.md) carries the scope discipline and the other
 files.
 
+## Recognizers, delimiters and operator specs
+
 - Each surface form has one recognizer (gh-ocannl-2844): `Ppx_cd.recognize_assignment` reads the
   `%cd` assignment forms into an `assignment_form` that `process_assignment` dispatches, and
   `Ppx_shared.recognize_einsum` / `recognize_numeric_literal` read the einsum-operator and
@@ -43,6 +45,9 @@ files.
   operators and inline declarations, in the enclosing scope; computed arrays stay ordinary OCaml.
   Direct and piped calls share this rule. Existing `[%oc ...]` escapes still work, including nested
   capture escapes. Other arguments get the ordinary `%op` translation.
+
+## Inline initializers
+
 - `%op` inline-record init expressions (`{ w = kaiming normal1 () }`) are bound under the
   generated `open TDSL.O`, including when there is no unit parameter (gh-511). The no-unit-param
   form is not generative: `let%op f x = ...` closes over ONE shared param created at definition
@@ -111,6 +116,9 @@ files.
   keeps `TDSL.O.( !. )` as an operand. Since a value can name a variable, `make_p` passes it
   through `guard_late` like `param_init` and the extra fields (`late_number` in
   `test_param_errors`). Pinned by `test_initializer_heads` and `op_initializer_heads` (cc values).
+
+## Labels, refusals and primitive names
+
 - Label sources: only a toplevel `%op` function WITHOUT `()` reads its tensor parameters' labels
   into the result's (the no-unit arm of `translate`); with `()`, no tensor parameter is one.
   Without `()`, an unlabelled parameter is read as `p.Tensor.value.Ir.Tnode.label`, so an unlabelled non-tensor is
@@ -200,6 +208,8 @@ files.
   Driver-only expansion fixtures such as `test/ppx/test_param_errors_expected.ml` are outside
   `ppx-output-diff.sh`'s registered preprocessing corpus; rerun their `runtest-*-ppx` aliases too.
 
+## Evaluation order, application sites and constraints
+
 - Evaluation order (gh-ocannl-1869): where `%op` gives a literal a meaning of its own -- a block
   tensor's components, a concat's operand tuple or array, an einsum's capture list -- the expansion runs
   the members in source order (`Ppx_shared.in_source_order` let-binds each one that is not a
@@ -264,6 +274,9 @@ files.
   trace/check events. The negative control restored `3ac86187`'s `ppx_op.ml` (the original control
   revision, before later rebases) and made the new expansion golden fail in all three regions:
   missing scheme, extra site wrappers, untranslated tuple elements and uncurried calls.
+
+## Assignment composition and operand wrappers
+
 - `%cd` composition seams verified by ppx expansion (gh-465, `Train.sgd_one`/`grad_update`): an
   OCaml variable of `Asgns.comp` type in statement position splices verbatim (so a
   programmatically built fragment can sit inside a `%cd` body); an inline declaration `{ x }`
@@ -304,6 +317,8 @@ files.
   so component temporaries do not capture result-label parameters (gh-ocannl-2956; pinned by
   `test/ppx/test_ppx_hygiene.ml`).
 
+## Automatic shape schemes
+
 - Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op` marks the function a
   `()` stage returns (or a unit body's tail `fun`) with an internal `ocannl.scheme` attribute
   before translating, and the non-toplevel function arm wraps it; the no-unit toplevel arm wraps
@@ -323,6 +338,9 @@ files.
   one check (gh-ocannl-1814, shape-inference.md).
   A caller's `Some !@step_n` that nothing reads (dropout rate 0, batch norm) is an unconsumed forward
   root and shifts later printed ids by one.
+
+## Literal specs and captures
+
 - A dimension capture needs a literal spec containing `=>`; this example captures the reduced axis.
   Doc-check `note_dimension_capture`: `let sum_last x = let open Ocannl.Nn_blocks.DSL_modules in [%op x ++ "ab => a" ["b"]]`.
 

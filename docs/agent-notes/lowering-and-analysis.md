@@ -6,6 +6,8 @@ honest, and the lowering-time seams: traced store, affine paths, index precision
 Part of the agent notes; the [index](../agent-notes.md) carries the scope discipline and the other
 files.
 
+## Operand evaluation and literals
+
 - **Which operands of an op actually evaluate is `Ops.binop_conditionality` /
   `Ops.ternop_conditionality`, and nowhere else** (gh-ocannl-582). Both matches are exhaustive, so
   adding an op forces the decision; the consumers are `Low_level.affine_accesses` (a discarded
@@ -128,6 +130,9 @@ files.
   `test/operations/routine_write_literal` and `test/operations/literal_write_kinds`.
   `schedule_cpu_pack_matmul` runs one linked packed contraction before and after a host upload to
   a mutable init-backed operand and compares both runs with a host oracle.
+
+## Digests, caches and the traced store
+
 - Both digests over lowered code — the analysis cache's key (`Low_level.analysis_digest`) and the
   schedule cache's canonical identity (`Schedule_cache.canonicalize`) — share ONE walk,
   `Low_level.Canonical_render.emit` (gh-ocannl-563). Render a newly added `Low_level.t` /
@@ -314,6 +319,9 @@ files.
   `autotune.ml` alone — `test/operations/limits_field_classes` holds the toggles, the byte
   identity and a call-graph reach from `tune` (a `tune`-reachable read would let an `auto` the
   cache key cannot see resolve differently between two processes sharing a key).
+
+## Affine paths and pair queries
+
 - `Affine.access.a_path` components are TYPED (`Affine.path_comp`, gh-ocannl-561): `Stmt` indices
   interleaved with `Cond`/`Body` (`If`) and `Rhs`/`Write` (`Set` family), constructor order =
   execution order, so lexicographic comparison is program order within a statement too. Every
@@ -451,6 +459,9 @@ files.
   no exemption. A walker over a `Get_dynamic` that only recurses into `dyn_value` drops the table
   silently: here a later constant `Set` became the table's first touch, and the table was then
   committed a scalar constexpr and refused at its own gather (legs 13-14 of that test).
+
+## Peel decisions and codegen census
+
 - **The peel's DECISION is carried, not re-derived from the emitted kernel** (gh-ocannl-733). Two
   nests differing only in whether the accumulated cell mentions the enclosing index peel a different
   number of levels under a different guard verdict and emit the SAME localized kernel — one scope,
@@ -506,6 +517,9 @@ files.
   `Render_simd_reduce`), lets `reduction_forms` check codegen's report directly instead of parsing
   emitted source text, and pins `C_syntax.loop_rendering` exhaustively beside `Schedule.optop` and
   `Low_level.axis_type`.
+
+## Loop nests, blocks and guards
+
 - `Ir.Ops.index_prec ()` is SIGNED (int32; int64 under `large_models`): negative index
   intermediates are well-defined; emit guards in natural signed form. Guard shapes are
   canonicalized to ONE shape per role: upper bounds are strict `Cmplt` (`idx < bound`, the natural
@@ -626,6 +640,9 @@ files.
   survives the initializing record and every target of an initializing `Rev_sides` (hand-flipped:
   the front end emits the scatter only as a non-initializing backprop), and an explicit `Fetch`
   ahead of the non-initializing record still overwrites it.
+
+## Shape readers, slice aliases and precision promotion
+
 - A lowering-time reader of `Indexing.variable_ref` must force a dims lazy (or otherwise finish
   inference) FIRST: forcing dims is what runs `Shape.finish_inference` and fills row-var-bound refs
   (`..d..` captures such as layer norm's `/. dim d`). "Inference is already forced by now" is not an
@@ -664,6 +681,9 @@ files.
   `Concat` that DOES arrive is refused loudly, never approximated — `Indexing.reflect_projection` and
   `Assignments.apply_padding_offset` both raise, because neither a single affine stride nor a
   single-index shift can express a partition into disjoint sub-ranges (gh-ocannl-773).
+
+## IR constructors and ordered traversal
+
 - **Adding a `Low_level.t` constructor: let the compiler enumerate the exhaustive sites, and audit
   the catch-alls with warning 4** (gh-ocannl-696). Most walkers list every constructor, so the
   build fails at each (82 sites for `Scan_loop`); the ones it cannot flag are the `| _ ->` matches.
@@ -748,6 +768,8 @@ files.
   interpreter does not hoist definitions. `--only <descriptor> [--brief]` dumps a program,
   `--plant-swap` shows the order check failing, `--widen` is `slow-where_scope_generator-widen`.
 
+## Index algebra ownership
+
 - `Indexing` owns the index algebra the optimizer and the rewrite tier share (row D4 of
   ahrefs/ocannl#2666): the symbols an index mentions (`symbols_of_index`, `mentions_nonstatic`,
   `statics_set`), its affine decomposition (`terms_of_index`, `affine_terms`), renaming and
@@ -786,6 +808,9 @@ files.
   mixed slice/whole concat coordinates and proof-arithmetic overflow decline.
   `test/operations/affine_surjectivity.ml` checks finite images and executed scatters against
   explicit neutral initialization.
+
+## Margins and reader reachability
+
 - **`Rev_sides` resets the margins of the targets it writes, never of the node it reads**
   (gh-ocannl-1474). A padded target is ordinary: a gradient shares its value's shape, so a
   concatenation operand a padded convolution also reads has a padded gradient. The scatter's
@@ -813,6 +838,8 @@ files.
   nothing reads a gradient through a window; the previous bullet records the user `%cd` reader it
   missed. Before calling a shape unreachable, ask what a `%cd` program (an optimizer, a
   regularizer) may legally read or write on the same nodes, gradients included.
+
+## The algebraic-rewrite tier
 
 - **The algebraic-rewrite tier over raw lowered code is `Rewrites`, applied by `Assignments.lower`
   between `to_low_level` and `Low_level.optimize`** (gh-ocannl-483; members `Online_softmax`, then
@@ -943,6 +970,8 @@ files.
   a padded window's read is in its buffer or under `clamp_conds`' index guard (shape-inference.md),
   which never blends, and `^` slices and valid windows shrink the range. So a stored mask cc blends
   licenses no read (probed on cc; Metal's short-circuiting `?:` gave value parity only).
+
+## Local scopes and routine logging
 
 - The local-binder exit gate checks lexical visibility for `Declare_local` and scan-carried
   locals (gh-ocannl-2050), with whole scope-id identity. A binder serves an access when three

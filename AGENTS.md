@@ -155,7 +155,7 @@ The mechanics, traps and authoring recipes behind every rule here are in `docs/a
 ### Configuration
 
 - See `ocannl_config.reference` for all settings. It ships with every setting COMMENTED OUT (`#key=…`, no space; prose comments use `# `), so copying it verbatim states nothing
-- **Adding a config key**: document it in `ocannl_config.reference`, register it in `Utils.config_key_registry` under its cache-class group (`test_config_consistency`; `digest_completeness`), and spell `~arg_name:"the_key"` as a string literal at the call site (a key read only from a test is out of scope). Register a new post-lowering module (a new backend, or anything reading configuration after lowering) in `test/support/codegen_stage_modules.ml` (lowering-and-analysis.md#lowering-analysis-digests-and-caches)
+- **Adding a config key**: document it in `ocannl_config.reference`, register it in `Utils.config_key_registry` under its cache-class group (`test_config_consistency`; `digest_completeness`), and spell `~arg_name:"the_key"` as a string literal at the call site (a key read only from a test is out of scope). Register a new post-lowering module (a new backend, or anything reading configuration after lowering) in `test/support/codegen_stage_modules.ml` (lowering-and-analysis.md#digests-caches-and-the-traced-store)
 
 **Configuration Methods** (in order of precedence):
 1. Command-line flags: `--ocannl_<option>=<value>`
