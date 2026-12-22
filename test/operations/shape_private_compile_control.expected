@@ -99,3 +99,15 @@ passing debug_name as a string component of Label.cons is a type error: true
 Ir.Tnode.Debug_name exports no equal: true
 Ir.Tnode.Debug_name exports no compare: true
 Ir.Tnode.Debug_name exports no to_string: true
+two-phase Placements.open_ / sealed and Tnode.decision API compiles: true
+passing Placements.open_ to Placements.decided is a type error: true
+passing Placements.open_ to Placements.decided_exn is a type error: true
+passing Placements.open_ to Placements.start is a type error: true
+passing Placements.sealed to Placements.propose is a type error: true
+passing Placements.sealed to Placements.propose_never_virtual is a type error: true
+passing Placements.sealed to Placements.peek is a type error: true
+passing Placements.sealed to Placements.seal is a type error: true
+passing Placements.sealed to Placements.seal_node is a type error: true
+Never_virtual cannot inhabit Tnode.decision: true
+Placements.sealed is abstract and has no accessible decisions field: true
+Placements.open_ is abstract and has no accessible proposals field: true

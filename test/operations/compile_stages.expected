@@ -1,14 +1,25 @@
 the composition runs the carried accumulator: true
+cst_staged (pre-forcing): node domain is non-empty: true
+cst_staged (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+cst_staged (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+cst_staged (post-compile): node domain is non-empty: true
+cst_staged (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+cst_staged (post-compile): source legacy placements table and open_ peek answers are untouched: true
 a second link of the same code compiles nothing: true
 and gives a routine of its own: true
 the stages called one by one compute what the composition computes: true
 the second link's routine ran on buffers of its own: true
 and left the first link's as they were: true
+discarded Placements.open_ candidate cannot perturb sealed lineage: true
 a lowering is compiled on the compilation lineage it was lowered from: true
 lower refuses a program whose fragment the lineage already owns: true
 a hand-built lowering carrying that program is refused where it is compiled: true
 the sibling lowering of it, made before the owner linked, still compiles and runs: true
 a lowering is admitted again where its lineage state has since linked the program: true
+as_written under buffer_aliasing leaves input record alias_candidates empty: true
+as_written under buffer_aliasing registers candidates on shipped segments: true
+as_written under buffer_aliasing preserves shared lineage for frontier re-admission: true
+descendant of an aliased as_written link inherits alias_candidates: true
 code rendered with routine logging links once the setting is off again: true
 a lowering that fails is reported at the lowering phase by its stage: true
 ... and by the composition: true

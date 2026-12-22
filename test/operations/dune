@@ -6217,7 +6217,8 @@
   arrayjit.verdict
   arrayjit.context
   arrayjit.utils
-  test_utils)
+  test_utils
+  placement_policy_check)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
@@ -14551,6 +14552,30 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy equivalence between
+; Tnode.Placements.seal_node / seal (through open_of_legacy and the pre-Slice-7 intent adapter)
+; and legacy forcing / default_to_most_local over compiled programs and an exhaustive matrix.
+
+(test
+ (name placement_policy_equivalence)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules placement_policy_equivalence)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  ll_test
+  placement_policy_check)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 ; gh-ocannl-1878: the placement pre-search ranks the lowering the compile prepares, under both
 ; buffer_aliasing settings (the test flips the gate). The envelope is one where kernel boundaries
 ; show in the rank, so the zeros' position does.
@@ -18605,7 +18630,14 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules sibling_placements)
- (libraries base ocannl stdio arrayjit.verdict arrayjit.ir arrayjit.context)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.ir
+  arrayjit.context
+  placement_policy_check)
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
