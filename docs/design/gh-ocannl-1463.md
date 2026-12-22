@@ -339,9 +339,11 @@ The scan does **not** aim for total exception freedom: per §7 (category 3), `sc
 on `refuse`, and `schedule_refusal_scan.ml`'s header, internal-invariant failures (`_exn` helpers
 such as `List.zip_exn` and `Option.value_exn`, `Array.get` / `Indexing.Index_vec.get` bounds
 checks, `assert false`, `Match_failure`, `1 / 0`, and exceptions from lower modules) are
-**intentionally fatal** under `strict_failure_classification` so a search catches transform bugs
-rather than counting them as declines. Blanket exception conversion is unsuitable for the same
-reason: `Schedule_outcome.protect` distinguishes classified causes from raw exceptions, and
+**intentionally fatal** during ordinary candidate search under `strict_failure_classification` so
+a search catches transform bugs rather than counting them as declines (with `Schedule_outcome.classify_raw`'s
+narrow `Cache_replay` exception containing an unwrapped `Assert_failure` or `Stack_overflow` to
+evict a stale cache entry). Blanket exception conversion is unsuitable for the same reason:
+`Schedule_outcome.protect` distinguishes classified causes from raw exceptions, and
 `Schedule.with_fission_state` rolls back placements on both `Error` and exceptions. Note also
 that `Schedule_outcome.protect` turns a containable raised `Schedule_outcome.Cause_at (Transform,
 ...)` into `Classified`, so a direct `raise (Cause_at ...)` before the bound bypasses `Result.t`
@@ -375,7 +377,7 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
 | Mechanism | Unqualified (`invalid_arg`, `failwith`, `raise`) | Module-qualified (`Stdlib.invalid_arg`, `Base.failwith`) | Compilation-unit (`Stdlib__Printexc`, `Base__Printf`, `Base__Error`, `Base__Exn`) | Formatted (`Base.Printf.failwithf`, `invalid_argf`, `Base.Error.raise_s`, `Stdlib.Printf.ksprintf failwith`) | Laundered (`Schedule_outcome.raise_cause`) | Escape hatch (`invariant`) | Category 3 (`_exn`, `Array.get`, `Index_vec.get`, `assert`, `Match_failure`, `1 / 0`) | Cost to `schedule.ml` / `sketch_families.ml` | Defensible claim |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | **1. `-nopervasives -open Transform_prelude`** | Blocked **only** if `open Base` is removed; with `schedule.ml`'s `open Base`, **reachable** (`schedule.pp.ml` compiles `rc=0`) | Reachable without shadowing; blocked if prelude shadows `Stdlib`/`Base` | **Reachable** even when `Stdlib` and `Base` are shadowed (`Stdlib__Printexc`, `Base__Printf`, `Base__Error`, `Base__Exn` all compile `rc=0`) | Reachable without shadowing; `Base__Printf.failwithf` / `Base__Error.raise_s` stay reachable even with shadowing | **Reachable** (`rc=0`) | Yes | Intentionally reachable (§7 category 3) under every option | Low without shadowing (but blocks nothing with `open Base`); shadowing `Stdlib`/`Base` immediately breaks `schedule.pp.ml` on PPX-generated `Stdlib.List` (`Error: Unbound module Stdlib.List`) | At most an unqualified-name convention when `open Base` is forbidden; cannot replace the scan |
-| **2. `-nostdlib -nopervasives -open Curated_prelude` (`Stdlib` & `Base` on `-H` only)** | **Blocked** (`Unbound value`) | **Blocked** (`Unbound value` / `Unbound module Base`) | **Blocked** (`Unbound module Stdlib__*` / `Base__*`) | **Blocked** (`Unbound module Base` / `Stdlib.Printf`) | **Reachable** (`rc=0`) unless all imported `Ir` modules are also wrapped | Yes (`coalesce_body` + `invariant` compile `rc=0`) | Intentionally reachable (§7 category 3): `Array.get` (needed by `dims.(a)`; omitting it breaks `coalesce_body` with `Unbound value Array.get`), `Index_vec.get`, `assert`, `Match_failure`, `1 / 0`; also `Predef` `Invalid_argument`/`Failure` and `external "%raise"` stay reachable | **Prohibitive.** `schedule.pp.ml` fails immediately (`Unbound module Stdlib` / `Unbound module Base` at `open Base`); format strings require re-exporting `CamlinternalFormatBasics`; PPXs emit `Stdlib.List.t`, `Stdlib.Option.*`, `Ppx_string_runtime`, `Variantslib`; Dune flags are per-library, forcing splits of **both** `arrayjit.ir` (`schedule` sits between `schedule_space` and `schedule_cache`/`assignments`/`c_syntax`) and `arrayjit.autotune_core` (`sketch_families` sits alongside `autotune`), plus a curated facade over `Base`, `Stdlib`, and lower `Ir` | Load-path exclusion of direct `Stdlib`/`Base` raises (with explicit `invariant`), still leaving `external "%raise"` and unwrapped `Ir` helpers reachable |
+| **2. `-nostdlib -nopervasives -open Curated_prelude` (`Stdlib` & `Base` on `-H` only)** | **Blocked** (`Unbound value`) | **Blocked** (`Unbound value` / `Unbound module Base`) | **Blocked** (`Unbound module Stdlib__*` / `Base__*`) | **Blocked** (`Unbound module Base` / `Stdlib.Printf`) | **Reachable** (`rc=0`) unless all imported `Ir` modules are also wrapped | Yes (`coalesce_body` + `invariant` compile `rc=0`) | Intentionally reachable (§7 category 3): `Array.get` (needed by `dims.(a)`; omitting it breaks `coalesce_body` with `Unbound value Array.get`), `Index_vec.get`, `assert`, `Match_failure`, `1 / 0`; also `Predef` `Invalid_argument`/`Failure` and `external "%raise"` stay reachable | **Prohibitive.** `schedule.pp.ml` fails immediately (`Unbound module Stdlib` / `Unbound module Base` at `open Base`); format strings require re-exporting `CamlinternalFormatBasics`; PPXs emit `Stdlib.List.t`, `Stdlib.Option.*`, `Ppx_string_runtime`, `Variantslib` (requiring either dropping PPXs from transform modules or maintaining an additional curated PPX-dependency facade); Dune flags are per-library, forcing splits of **both** `arrayjit.ir` (`schedule` sits between `schedule_space` and `schedule_cache`/`assignments`/`c_syntax`) and `arrayjit.autotune_core` (`sketch_families` sits alongside `autotune`), plus a curated facade over `Base`, `Stdlib`, and lower `Ir` | Load-path exclusion of direct `Stdlib`/`Base` raises (with explicit `invariant`), still leaving `external "%raise"` and unwrapped `Ir` helpers reachable |
 | **3. Effect- or monad-typed transform surface** | **Reachable** (silently compiles, escapes `run` at runtime) | **Reachable** | **Reachable** | **Reachable** | **Reachable** | Yes | Intentionally reachable (§7 category 3); `a.(5)` and `List.zip_exn` escape `Transform_m.run` | Low (`Result_syntax` already supplies monadic sequencing in `schedule.ml` and `sketch_families.ml`); OCaml 5 effects are strictly weaker (`Effect.perform (Refuse ...)` is untyped: unhandled callers compile with zero warnings and abort with `Fatal error: exception Effect.Unhandled`) | Types deliberate declines and sequencing only (`Result.t` already does this); zero enforcement of the raise surface |
 | **4. `schedule_refusal_scan` as it stands** | **Caught** (`invalid_arg`, `failwith`, `Invalid_argument`, `Failure` before bound) | **Caught** (`Stdlib.invalid_arg`, `Base.failwith`, `Stdlib.Invalid_argument`) | Partially caught: `Base__Printf.failwithf` and `Stdlib__Printf.ksprintf failwith` caught by final identifier; `Stdlib__Printexc`, `Base__Error.raise_s`, `Base__Exn` **not** caught | `failwithf`, `invalid_argf`, `failwiths`, `ksprintf failwith` **caught**; `raise_s` **not** caught | **Not** caught (nor `raise (Cause_at ...)`, nor bindings at/after bound) | Yes (one-site `(* invariant:` within 4 lines) | Intentionally reachable (§7 category 3; `_exn`, `Array.get`, `Index_vec.get`, `assert`, `Match_failure`, `1 / 0` ignored by design) | **Negligible** (~180 LoC in `@test/operations/scans`, 7 marked sites in `schedule.ml`, 3 in `sketch_families.ml`, zero library splits or PPX impact) | Every unmarked `invalid_arg`/`failwith` family call or `Invalid_argument`/`Failure` construction strictly before `apply_classified` / `sketch_schedule` fails `@scans` |
 
@@ -414,9 +416,12 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
      module Stdlib` / `Unbound module Base`) and expands PPXs into 284 `Stdlib.*` references
      (138 `Stdlib.List.t`, 20 `Stdlib.Option.Some`, 19 `Stdlib.Option.None`, plus `Format`,
      `Domain.DLS`, `Printexc`, `Bigarray`), 83 `Ppx_string_runtime`, and 20 `Variantslib`
-     references; a `-nostdlib` library would have to drop `[@@deriving ...]` and `[%string ...]`
-     from transform modules. Because Dune sets compiler flags per library, isolating transforms
-     requires splitting **both** `arrayjit.ir` (`schedule` sits between `schedule_space` and
+     references; a `-nostdlib` library must either drop `[@@deriving ...]` and `[%string ...]`
+     from transform modules or maintain an additional curated PPX-dependency facade re-exporting
+     those generated-code references (`Stdlib.List.t`, `Stdlib.Option.*`, `Ppx_string_runtime`,
+     `Variantslib`, etc.) without exposing `Stdlib.invalid_arg`, tracked across PPX upgrades.
+     Because Dune sets compiler flags per library, isolating transforms also requires splitting
+     **both** `arrayjit.ir` (`schedule` sits between `schedule_space` and
      `schedule_cache`/`assignments`/`c_syntax` in `arrayjit/lib/dune`) and `arrayjit.autotune_core`
      (`sketch_families` sits alongside `autotune`), and maintaining a curated facade over `Base`,
      `Stdlib`, and lower `Ir`.
@@ -452,9 +457,9 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
   typed effect system that statically distinguishes deliberate `Refuse` declines from unmarked
   direct raises while admitting an explicit per-site invariant escape hatch, **or** (2) a future
   refactoring (such as G11/SCH-2 splitting `schedule.ml` and AT-10 splitting `sketch_families.ml`)
-  already isolates pure transform passes into PPX-free leaf libraries (or a first-order transform
-  DSL) where a `-nostdlib` + `-H` curated prelude becomes incremental rather than a cross-library
-  rewrite.
+  already isolates pure transform passes into leaf libraries with a minimal PPX/dependency surface
+  (or a first-order transform DSL) where a `-nostdlib` + `-H` curated prelude becomes incremental
+  rather than a cross-library rewrite.
 
 ## 7. Failure taxonomy and waiting issues
 
@@ -518,9 +523,10 @@ To unblock the six waiting issues consistently, compiler failures follow one thr
      arrays, `Tn.dims`, and `traced_store` remained shared mutable handles across validation and
      emission, and `cc` `collect_parallel_grid` decided pool-parallel `Grid` bindings at render
      time (subsequently, `traced_store` became immutable in `#1000` Slice 2 `#2967`, index vectors
-     and store `debug` fields became immutable in `#2923` stage a `#2972`, and `optimize_ctx`
-     collections became persistent in `#1000` Slice 3 `#2973`; see §6.1 for the current status
-     table).
+     and store `debug` fields became immutable in `#2923` stage a `#2972`, and
+     `optimize_ctx.computations` and `alias_candidates` became persistent in `#1000` Slice 3
+     `#2973`, while `placements`, `inline_preferences`, and `footprint_preferences` remain mutable;
+     see §6.1 for the current status table).
 3. **Slice 3 (implemented):**
    - Migrate `schedule.ml` transforms, `apply_classified`, `sketch_families.ml` builders, and
      `sketch_schedule` to return `('a, Schedule.refusal) Result.t` (`type refusal =

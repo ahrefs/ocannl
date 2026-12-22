@@ -17,7 +17,9 @@
    bindings after it (such as [apply] and [fission_segmented] in [schedule.ml]) are outside the
    scanned region; calls into other modules ([Low_level.simplify_llc] and the like) and category-3
    internal-invariant failures ([_exn] helpers, array/index bounds, [assert]) are intentionally out
-   of scope and stay fatal under [strict_failure_classification]. An untyped raise is a [Pexp_ident]
+   of scope and stay fatal during ordinary candidate search under [strict_failure_classification]
+   (with [Schedule_outcome.classify_raw]'s narrow [Cache_replay] exception containing an unwrapped
+   [Assert_failure] or [Stack_overflow] to evict a stale entry). An untyped raise is a [Pexp_ident]
    whose last component is in [untyped_idents] ([invalid_arg], [invalid_argf], [failwith],
    [failwithf], [failwiths]), however qualified, or a [Pexp_construct] whose last component is in
    [untyped_constructors] ([Invalid_argument], [Failure]) -- read on the parse tree, so a comment or
@@ -38,11 +40,12 @@
    OCaml has no checked exceptions or typed effects; [-nopervasives -open] leaves qualified and
    compilation-unit raises reachable (and shadowing [Stdlib]/[Base] breaks PPX expansions), a
    monad/effect surface cannot stop raises inside continuations, and [-nostdlib] + [-H] requires
-   splitting both [arrayjit.ir] and [arrayjit.autotune_core], dropping PPXs from transform modules,
-   and maintaining a curated facade over [Base], [Stdlib], and lower [Ir] while still leaving
-   [external "%raise"] and unwrapped [Ir] helpers reachable. Reopen retirement only if OCaml gains
-   checked exceptions/typed effects or a future refactoring isolates PPX-free transform
-   libraries. *)
+   splitting both [arrayjit.ir] and [arrayjit.autotune_core], maintaining a curated facade over
+   [Base], [Stdlib], and lower [Ir] (plus either dropping PPXs from transform modules or
+   re-exporting their generated-code dependencies), while still leaving [external "%raise"] and
+   unwrapped [Ir] helpers reachable. Reopen retirement only if OCaml gains checked exceptions/typed
+   effects or a future refactoring isolates transform libraries with a minimal dependency
+   surface. *)
 
 open Base
 open Stdio
