@@ -407,10 +407,12 @@ def check_prefix_batches():
                 key = f"0.{name}.b"
                 axes = ports[key].flat
                 ports[key] = Row(axes[:1], None, axes[1:])
-        else:
-            assert all(not r.left or not r.right for r in ports.values())
         answer = recover(store, ports)
         assert answer is not None and replay(store, *answer)
+        if not interior:
+            # Even the local labels can use leading markers. The declared
+            # literals are terms of the store, outside this substitution.
+            assert all(not r.left for r in answer[0].values())
         if interior:
             # Neither endpoint suffices for these particular alignments.
             for name in ("exp_vals", "sum", "projected"):
@@ -424,6 +426,7 @@ def check_prefix_batches():
     # axes, K and V cannot grow and their last axes clash. The fresh labels
     # impose no width restriction on those two positions.
     changed = attention((2, 3), 1, True, (2, 4), prefix_batch=True)
+    assert bounds(changed)[0]["0.attn.b"] == 2
     capped = changed + [Constraint(word("cap0", "cap1"), Row(hole="0.attn.b"))]
     assert suffix_conflict(capped, *bounds(capped))
     witness((2, 3), (2, 4), (2, 4, 3), (2, 3, 4, 3), interior=True)

@@ -256,15 +256,23 @@ decision for those graphs with unrestricted markers needs more work.
 
 ## A complete decision when every marker leads
 
-The attention translation has a property shared by all the variants
-above. Every explicit axis is **after** the hole, and closed terms also
-have empty left flanks. Restricting the assignments to leading markers
-now gives a complete decision even for the components with cycles.
-All 24 positive graphs have a solution in this fragment. The expanded
-solutions to the two batch controls show the cost of the restriction.
+In the historical all-leading translation, every explicit axis is
+**after** the hole and closed terms also have empty left flanks.
+Restricting assignments to leading markers then gives a complete
+decision even for components with cycles. All 24 historical positive
+graphs have a solution in this fragment. The expanded solutions to the
+two historical batch controls show the cost of the restriction.
 
-[Shape.Leading](../../lean/shape/Shape/Leading.lean) proves this for
-arbitrary finite stores of the shape calculus. Dimension names and row
+Today's prefix declarations violate the closed-term hypothesis.
+The [sequence control](#why-the-sequence-control-changes-with-prefix-batches)
+gives a counterexample to dropping it. For the full graph with source
+[2,4], the least feasible ranks put the weights at rank two, which
+forces a conflict. The rank-four witness has **leading markers on
+every inferred row**, including the local labels. Restricting only the
+inferred markers therefore does not justify checking only the least ranks.
+
+[Shape.Leading](../../lean/shape/Shape/Leading.lean) proves completeness
+for finite stores with empty left flanks throughout. Dimension names and row
 names may repeat without restriction. Scalar constraints, flat equality,
 marked equality and directional comparison all remain available.
 
