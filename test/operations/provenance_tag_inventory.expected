@@ -82,6 +82,8 @@ Site -- arrayjit/lib/low_level.ml, promote_scope_id:
   678:serial-wg-lowering
 Site -- arrayjit/lib/low_level.ml, refuse_mid_write:
   163:shared-loop-mid-write-read
+Site -- arrayjit/lib/low_level.ml, replicate_per_thread:
+  678:serial-wg-lowering
 Site -- arrayjit/lib/low_level.ml, rounding_temp_for:
   678:serial-wg-lowering
 Site -- arrayjit/lib/low_level.ml, scatter_accum_node:
@@ -90,8 +92,6 @@ Site -- arrayjit/lib/low_level.ml, scatter_index_carrier:
   2816:scatter-index-carrier
 Site -- arrayjit/lib/low_level.ml, specialize_proc:
   40:scalar-constexpr
-Site -- arrayjit/lib/low_level.ml, wg_body:
-  678:serial-wg-lowering
 Site -- arrayjit/lib/online_softmax.ml, backward_provenance:
   1002:fused-backward-row-dot
 Site -- arrayjit/lib/online_softmax.ml, provenance:
