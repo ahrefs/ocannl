@@ -293,6 +293,10 @@ let () = Scripted_search.scripted (fun () ->
   prerr_endline "autotune-crown: routine=\"r_g\" outcome=searched crowned=\"baseline\" best_ms=5.0000")
 EOF
   commit added_test 'add a third scripted test'; } || fixture_ok=0
+{ git -C "$R" checkout -q added_test &&
+  perl -0777 -pe 's|(Printf\.eprintf "autotune: candidate_one:[^\n]+\n)(  Printf\.eprintf "autotune: candidate_two:[^\n]+\n)|$2$1|' \
+    "$ops/tuner_alpha.ml" >"$TMP/v" && mv "$TMP/v" "$ops/tuner_alpha.ml" &&
+  commit added_reordered 'add third scripted test and reorder alpha'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   cat >"$ops/dune" <<EOF
 (copy_files (files ../config/ocannl_config))
@@ -1357,5 +1361,106 @@ leg10() {
   untouched
 }
 harness_leg_run '10: unlinked on_batch_wall pool, link-gate negative control, and Dune-generated sources' leg10
+
+leg11() {
+  fixture || return
+  # 1. --base-only obtains exit 0 when HEAD only adds a scripted test, while keeping ADDED visible.
+  run --base-only base added_test
+  expect_rc "--base-only on base vs added_test" 0
+  no_diff "--base-only produces no diff when only a new test was added"
+  has_sub "--base-only reports tuner_alpha SAME" "$err" 'tuner-trace-parity: SAME     tuner_alpha (exit 0,'
+  has_sub "--base-only reports tuner_beta SAME" "$err" 'tuner-trace-parity: SAME     tuner_beta (exit 0,'
+  has "--base-only keeps ADDED test visible on stderr" "$err" \
+    'tuner-trace-parity: ADDED    tuner_gamma (head only; not compared under --base-only)'
+  has "--base-only verdict reports 1 ADDED head-only skipped" "$err" \
+    "tuner-trace-parity: no difference between $(short base) and $(short added_test) over 2 test(s) (backend cc; 1 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  # 2. --base-only with --list prints only BASE tests on stdout and lists ADDED on stderr.
+  run --base-only --list base added_test
+  expect_rc "--base-only --list" 0
+  has "--base-only --list includes tuner_alpha" "$out" 'tuner_alpha'
+  has "--base-only --list includes tuner_beta" "$out" 'tuner_beta'
+  lacks "--base-only --list omits head-only tuner_gamma from stdout" "$out" 'tuner_gamma'
+  has "--base-only --list keeps ADDED visible on stderr" "$err" \
+    'tuner-trace-parity: ADDED    tuner_gamma (head only; not compared under --base-only)'
+  untouched
+
+  # 3. --base-only composes with --merge-base (diverged BASE resolves to merge-base first).
+  run --merge-base --base-only reordered added_test
+  expect_rc "--merge-base --base-only on diverged reordered vs added_test" 0
+  no_diff "--merge-base --base-only produces no diff"
+  has "--merge-base --base-only lists tuner_gamma ADDED" "$err" \
+    'tuner-trace-parity: ADDED    tuner_gamma (head only; not compared under --base-only)'
+  untouched
+
+  # 4. --base-only still fails (exit 1) when a base test DIFFERS alongside an ADDED test.
+  run --base-only base added_reordered
+  expect_rc "--base-only fails when a base test differs alongside an added test" 1
+  has_sub "--base-only flags tuner_alpha DIFFERS" "$err" \
+    'tuner-trace-parity: DIFFERS  tuner_alpha (exit 0 at base, 0 at head; stderr)'
+  has "--base-only still lists tuner_gamma ADDED when a base test differs" "$err" \
+    'tuner-trace-parity: ADDED    tuner_gamma (head only; not compared under --base-only)'
+  has "--base-only diff verdict counts DIFFERS and ADDED head-only skipped" "$err" \
+    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short added_reordered) (backend cc; 1 DIFFERS, 0 REMOVED; 1 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  # 5. --base-only still fails (exit 1) on REMOVED tests (both partial and total removal).
+  run --allow-non-ancestor --base-only added_test base
+  expect_rc "--base-only still fails on REMOVED test" 1
+  has "--base-only reports tuner_gamma REMOVED" "$err" \
+    'tuner-trace-parity: REMOVED  tuner_gamma (exit 0 at base only)'
+  has "--base-only REMOVED verdict counts 1 REMOVED" "$err" \
+    "tuner-trace-parity: 1 of 3 test(s) differ between $(short added_test) and $(short base) (backend cc; 0 DIFFERS, 1 REMOVED; 0 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped)"
+  untouched
+
+  run --base-only base empty_tests
+  expect_rc "--base-only still fails when HEAD removes all base tests" 1
+  has "--base-only reports tuner_alpha REMOVED" "$err" \
+    'tuner-trace-parity: REMOVED  tuner_alpha (exit 0 at base only)'
+  has "--base-only reports tuner_beta REMOVED" "$err" \
+    'tuner-trace-parity: REMOVED  tuner_beta (exit 0 at base only)'
+  untouched
+
+  # 6. Helper-only transitioning to scripted on HEAD is listed as ADDED, not HELPER_ONLY.
+  run --base-only base helper_to_scripted
+  expect_rc "--base-only on helper_to_scripted" 0
+  has "--base-only lists helper_only as ADDED" "$err" \
+    'tuner-trace-parity: ADDED    helper_only (head only; not compared under --base-only)'
+  lacks "--base-only does not report transitioned helper_only as HELPER_ONLY" "$err" \
+    'tuner-trace-parity: HELPER_ONLY'
+  untouched
+
+  # 7. Refusals: empty BASE test set (no vacuous 0-test parity) and --base-only + --tests.
+  run --allow-non-ancestor --base-only empty_tests base
+  expect_rc "--base-only refuses empty BASE test set" 2 \
+    '--base-only: no scripted tuner test found'
+  untouched
+
+  printf 'tuner_alpha\n' >"$TMP/base_only_tests"
+  run --base-only --tests "$TMP/base_only_tests" base added_test
+  expect_rc "--base-only and --tests together refused" 2 \
+    '--base-only and --tests are mutually exclusive'
+  untouched
+
+  # 8. Negative control: without --base-only, base vs added_test still exits 1.
+  run base added_test
+  expect_rc "without --base-only, added test still fails" 1
+  has "without --base-only, reports tuner_gamma ADDED at head only" "$err" \
+    'tuner-trace-parity: ADDED    tuner_gamma (exit 0 at head only)'
+  untouched
+
+  # Negative control: dropping the empty-base refusal under --base-only would allow empty BASE
+  # to run instead of refusing before building.
+  local m_empty
+  m_empty=$(mutated baseonly_empty \
+    '  [ -s "$tmp/base.tests" ] ||' \
+    '  true ||') ||
+    { harness_abandon "cannot write baseonly_empty mutant"; return; }
+  run_with "$m_empty" --allow-non-ancestor --base-only --list empty_tests base
+  expect_rc "mutant without empty-base guard accepts empty BASE under --base-only --list (proves guard is load-bearing)" 0
+  untouched
+}
+harness_leg_run '11: --base-only skips head-only ADDED tests while keeping them visible, still fails REMOVED/DIFFERS, and refuses empty BASE' leg11
 
 finish

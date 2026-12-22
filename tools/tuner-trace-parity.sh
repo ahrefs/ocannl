@@ -2,8 +2,8 @@
 # Compare the autotuner's diagnostic traces across the scripted tuner tests between two revisions:
 # the behaviour-parity evidence tuner refactors (such as rows G12 and G13 of ahrefs/ocannl#2666)
 # owe when goldens only sample the search (gh-ocannl-2881).
-# Usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list]
-#                                    [--merge-base | --allow-non-ancestor] BASE [HEAD]
+# Usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--base-only]
+#                                    [--list] [--merge-base | --allow-non-ancestor] BASE [HEAD]
 #
 # Each revision is checked out in ONE throwaway `git worktree add --detach` (no checkout of REPO
 # moves, and no hook runs): BASE first, then HEAD checked out over it, so HEAD's build is
@@ -55,8 +55,16 @@
 #   `--tests FILE` replaces derivation with the test stems in FILE (blank and `#` lines skipped;
 #   stems must match `[A-Za-z0-9_]+`), built on both sides without expected-noise or helper-only
 #   filtering.
-#   `--list` prints the derived tests on stdout and expected-noise/helper-only entries on stderr,
-#   and builds nothing.
+#   `--base-only` restricts the compared set to tests derived from BASE (built and run on HEAD
+#   only where still present at HEAD): HEAD-only derived tests are not built, run, or diffed, but
+#   each is still listed on stderr as `ADDED    <name> (head only; not compared under --base-only)`
+#   and counted in the verdict, while DIFFERS and REMOVED tests still fail with exit 1. An empty
+#   BASE test set refuses with exit 2 (never reports vacuous parity over zero tests). Mutually
+#   exclusive with `--tests FILE` (exit 2); composable with `--merge-base`, `--allow-non-ancestor`,
+#   `--list`, and `--out`. Deliberately NOT checked for head-only tests under `--base-only`:
+#   compilation, execution, or non-empty tuner trace of head-only ADDED tests.
+#   `--list` prints the compared tests on stdout and expected-noise/helper-only (and, under
+#   `--base-only`, head-only ADDED) entries on stderr, and builds nothing.
 #
 # Expected noise (closed, single-owner in `expected_noise_reason`; read by both this script and
 # `test/operations/tuner_silenced_stream_scan.ml`; reported on stderr whenever the stanza exists
@@ -150,18 +158,19 @@
 # `scripted_search` link was skipped), per-side build summaries, one SAME / DIFFERS / ADDED /
 # REMOVED line per test, and a closing `tuner-trace-parity:` verdict line.
 #
-# Exit status: 0 every compared test matches identically; 1 some test differs, is ADDED or REMOVED;
-# 2 a usage error, an unresolvable revision, a dirty checkout without explicit HEAD, a failed
-# worktree/parse/build/config check, a killed test (exit >= 126), an empty tuner trace on both
-# sides, or an internal comparison failure.
+# Exit status: 0 every compared test matches identically (under `--base-only`, head-only ADDED
+# tests are listed and skipped); 1 some compared test differs, is REMOVED, or (without
+# `--base-only`) is ADDED; 2 a usage error, an unresolvable revision, a dirty checkout without
+# explicit HEAD, a failed worktree/parse/build/config check, a killed test (exit >= 126), an empty
+# tuner trace on both sides, or an internal comparison failure.
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=tuner-trace-parity
 die() { echo "$me: $*" >&2; exit 2; }
-usage="usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--list] [--merge-base | --allow-non-ancestor] BASE [HEAD]"
+usage="usage: tools/tuner-trace-parity.sh [-C REPO] [-j N] [--out DIR] [--tests FILE] [--base-only] [--list] [--merge-base | --allow-non-ancestor] BASE [HEAD]"
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= tests_file= list=0 merge_base=0 allow_non_ancestor=0 revs=()
+jobs= out= tests_file= base_only=0 list=0 merge_base=0 allow_non_ancestor=0 revs=()
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -170,6 +179,7 @@ while [ $# -gt 0 ]; do
         jobs=$2; shift ;;
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
     --tests) [ $# -ge 2 ] && [ -n "$2" ] || die "--tests needs a file"; tests_file=$2; shift ;;
+    --base-only) base_only=1 ;;
     --list) list=1 ;;
     --merge-base) merge_base=1 ;;
     --allow-non-ancestor) allow_non_ancestor=1 ;;
@@ -182,6 +192,9 @@ done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] || die "$usage"
 if [ "$merge_base" = 1 ] && [ "$allow_non_ancestor" = 1 ]; then
   die "--merge-base and --allow-non-ancestor are mutually exclusive"
+fi
+if [ "$base_only" = 1 ] && [ -n "$tests_file" ]; then
+  die "--base-only and --tests are mutually exclusive"
 fi
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 command -v dune >/dev/null 2>&1 || . "$here/opam-env.sh" 2>/dev/null
@@ -923,8 +936,26 @@ if [ -z "$tests_file" ]; then
     fi
   done <"$tmp/all.helper_only"
 fi
-[ -s "$tmp/all.tests" ] ||
-  die "no scripted tuner test found in test/operations/dune at ${base:0:12} or ${head:0:12}: nothing to compare"
+added_only_present=()
+if [ "$base_only" = 1 ]; then
+  [ -s "$tmp/base.tests" ] ||
+    die "--base-only: no scripted tuner test found in test/operations/dune at ${base:0:12}: nothing to compare"
+  cp "$tmp/base.tests" "$tmp/compared.tests" || die "cannot copy base test list"
+  : >"$tmp/head.run.tests"
+  while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    if grep -qxF -- "$name" "$tmp/base.tests"; then
+      printf '%s\n' "$name" >>"$tmp/head.run.tests"
+    else
+      added_only_present+=("$name")
+    fi
+  done <"$tmp/head.tests"
+  mv "$tmp/head.run.tests" "$tmp/head.tests" || die "cannot update head test list"
+else
+  [ -s "$tmp/all.tests" ] ||
+    die "no scripted tuner test found in test/operations/dune at ${base:0:12} or ${head:0:12}: nothing to compare"
+  cp "$tmp/all.tests" "$tmp/compared.tests" || die "cannot copy test list"
+fi
 
 report_skipped() {
   local name
@@ -937,8 +968,11 @@ report_skipped() {
 }
 
 if [ "$list" = 1 ]; then
-  cat "$tmp/all.tests"
+  cat "$tmp/compared.tests"
   report_skipped
+  for name in ${added_only_present[@]+"${added_only_present[@]}"}; do
+    echo "$me: ADDED    $name (head only; not compared under --base-only)" >&2
+  done
   exit 0
 fi
 
@@ -1237,7 +1271,7 @@ while IFS= read -r t; do
   elif [ "$in_b" = 0 ] && [ "$in_h" = 1 ] && [ "$hc" = 0 ]; then
     empty_tests+=("$t (head only)")
   fi
-done <"$tmp/all.tests"
+done <"$tmp/compared.tests"
 if [ "${#empty_tests[@]}" -gt 0 ]; then
   die "empty tuner trace (no autotune-progress or autotune-crown line): ${empty_tests[*]}"
 fi
@@ -1278,12 +1312,24 @@ while IFS= read -r t; do
       differ=$((differ + 1))
     fi
   fi
-done <"$tmp/all.tests"
+done <"$tmp/compared.tests"
+for t in ${added_only_present[@]+"${added_only_present[@]}"}; do
+  echo "$me: ADDED    $t (head only; not compared under --base-only)" >&2
+done
 
 changed=$((differ + added + removed))
+n_added_skipped=${#added_only_present[@]}
 n_noise=${#noise_present[@]}
 n_helper=${#helper_only_present[@]}
-if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
+if [ "$base_only" = 1 ]; then
+  if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
+    echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_added_skipped ADDED head-only skipped; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
+  elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
+    echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $removed REMOVED; $n_added_skipped ADDED head-only skipped; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
+  else
+    die "diff (exit $rc) and the per-test comparison ($changed differing) disagree"
+  fi
+elif [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
   echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
 elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
   echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $differ DIFFERS, $added ADDED, $removed REMOVED; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
