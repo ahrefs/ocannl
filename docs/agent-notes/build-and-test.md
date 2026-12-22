@@ -417,18 +417,21 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   item's bound was sized with. Those pre-record tier totals are about 1060 s and 950 s;
   `.github/ship-pr-merge-build` owns the current estimate including record reads and training-reach
   queries. By 2026-12-21 the manifest had grown to 50 members: under normal wave slot load on
-  `mac-studio` (M4 Max, load 8.0->13.0), `tools/test-harnesses.sh --jobs 4 --timings` took 1170 s
-  alone (dominated by `tools/test-affected-tests.sh` at 559 s), beside 11 s format and 140 s
-  compile+scans, leaving no real headroom under the 1800 s bound (staging#2486 took 1713 s on
+  `mac-studio` (M4 Max), a representative `scripts/harness-support.sh` edit in a fresh scratch
+  clone took 14 s format, 140 s compile+scans, and 570 s for its 26 reached tests-tier aliases
+  (40 s `prepush --list` + 530 s `dune build -j 4`, before record reads), beside 1170 s for
+  `tools/test-harnesses.sh --jobs 4 --timings` (load 8.0->13.0; `tools/test-affected-tests.sh`
+  559 s) — 1894 s combined, exceeding the 1800 s bound by 94 s (and staging#2486 took 1713 s on
   `tuf-amd-linux`). Accordingly, a two-parent merge whose changed paths reach EVERY member of
   `tools/test-harnesses.sh --list` (such as `scripts/harness-support.sh` or `tools/opam-env.sh`),
-  with any unreached scripts covered and the base side having neither modified
-  `tools/test-harnesses.sh` nor added a manifest member absent from `HEAD^2`,
+  with any unreached scripts covered, the base side not having modified `tools/test-harnesses.sh`,
+  and Git confirming every manifest member exists in both `HEAD` and `HEAD^2`,
   now moves the full harness tier out of the merge build on every host OS unless `--all` is passed
   (gh-ocannl-2587): it owes `linux:harnesses` (checked via `tools/owed-run.sh check`, never
   admitted by the live `cc` integration loop, satisfied by `tools/linux-shell-leg.sh
   --all-harnesses` or a waiver) and skips running the local harness tier once admitted; scoped
-  (`--affected`) subsets, base-changed manifests, and fail-closed fallbacks stay in-build. That run found one member the merge build could not have passed on
+  (`--affected`) subsets, base-changed manifests or failed Git member lookups, and fail-closed
+  fallbacks stay in-build. That run found one member the merge build could not have passed on
   macOS: `tools/typecheck-scan-cases.sh` named its root by the logical path, and under `$TMPDIR`,
   where ship-pr builds a merge, that is `/var/...` while dune's workspace is `/private/var/...`,
   so dune refused every owning module ("is not in dune workspace"). It resolves the root with
@@ -6782,8 +6785,9 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `linux:harnesses` on EVERY host OS (Linux and non-Linux alike, never admitted by the live `cc`
   integration loop) and skips running the local harness tier once admitted, upgrading any partial
   `linux:member:*` / `--harness` targets to `linux:harnesses` / `--all-harnesses` while keeping
-  any `--dune` sweep-driver targets; bare `--plan`, `--plan --base`, and `--plan-merge` all print
-  the need and its `tools/linux-shell-leg.sh --all-harnesses` command. A merge build running on
+  any `--dune` sweep-driver targets; bare `--plan` (including the `PENDING` whole-manifest case),
+  `--plan --base`, and `--plan-merge` all print the need and its
+  `tools/linux-shell-leg.sh --all-harnesses` command. A merge build running on
   Linux still satisfies a scoped harness tier and scheduled sweep-driver aliases by itself, owing
   `linux:@ALIAS` only if a reached sweep-driver alias is absent from the effective list; non-Linux
   hosts still owe `linux:member:<MEMBER>` (collapsed to `linux:harnesses` when the entire manifest

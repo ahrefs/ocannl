@@ -2958,6 +2958,11 @@ full_harness_owed_leg() {
   local linux_bin=$TMP/linuxbin:$TMP/dunebin darwin_bin=$TMP/darwinbin:$TMP/dunebin
   local fh_manifest fh_head fh_tree fh_repo fh_ns_head fh_ns_repo fh_mix_head fh_mix_repo
   local fh_cache fh_fw fh_stmt fh_tier fh_list fh_named fh_mut_bak
+  seed_fh_members() {
+    local m
+    for m do printf '#!/bin/sh\n:\n' >"$R/$m"; done
+    commit_on base && git -C "$R" branch -f side HEAD
+  }
   fh_manifest=$TMP/fh-manifest
   printf '%s\n' tools/test-one.sh tools/test-two.sh >"$fh_manifest"
   fh_list=$TMP/fh-list
@@ -2965,6 +2970,7 @@ full_harness_owed_leg() {
 
   # 1. Script edit reaching every manifest member (e.g. scripts/harness-support.sh shape).
   fixture full-harness-owed
+  seed_fh_members tools/test-one.sh tools/test-two.sh
   first x.ml && commit_on base
   git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
   fh_head=$(git -C "$R" rev-parse 'HEAD^2')
@@ -3062,6 +3068,7 @@ shell --jobs 4 --affected --files tools/sub/a.sh" ]; then
 
   # 3. Non-script whole-manifest change owes linux:harnesses on both Linux and Darwin.
   fixture full-harness-nonscript
+  seed_fh_members tools/test-one.sh tools/test-two.sh
   first x.ml && commit_on base
   git -C "$R" checkout -q side && last x.ml && commit_on side && merge_side
   fh_ns_head=$(git -C "$R" rev-parse 'HEAD^2')
@@ -3085,6 +3092,7 @@ owed-run: v2 linux-shell head=$fh_ns_head writer=record exit=0 clean=yes os=Linu
   #    other member -> upgrades linux:member:* / --harness to single linux:harnesses / --all-harnesses
   #    while preserving --dune without combining --all-harnesses and --harness.
   fixture full-harness-mixed-union
+  seed_fh_members tools/test-one.sh tools/test-two.sh
   first x.ml && commit_on base
   git -C "$R" checkout -q side && last tools/sub/a.sh && last x.ml && commit_on side && merge_side
   fh_mix_head=$(git -C "$R" rev-parse 'HEAD^2')
@@ -3176,11 +3184,13 @@ shell --jobs 4" ]; then
   else report 1 '--all on Linux after a cached whole-manifest plan still runs the full harness tier locally' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   # 7. Unreached unmarked script alongside a whole-manifest script stays PENDING for cover_tier
-  #    (local review P1): uncovered keeps the local whole-tier fallback; covered defers to linux:harnesses.
-  local fh_unr_head fh_unr_repo fh_unr_named fh_ba_head fh_ba_manifest fh_ba_repo
+  #    (local review P1, checkpoint #3): bare --plan keeps PENDING while naming the conditional
+  #    linux:harnesses need and command; uncovered keeps the local whole-tier fallback; covered
+  #    defers to linux:harnesses.
+  local fh_unr_head fh_unr_repo fh_unr_named fh_ba_head fh_ba_manifest fh_ba_repo fh_miss_head fh_miss_repo
   fixture full-harness-unreached
   printf '1\n2\n3\n4\n5\n6\n' >"$R/tools/sub/unreached.sh"
-  commit_on base && git -C "$R" branch -f side HEAD
+  seed_fh_members tools/test-one.sh tools/test-two.sh
   first x.ml && commit_on base
   git -C "$R" checkout -q side && last tools/sub/a.sh && last tools/sub/unreached.sh && commit_on side && merge_side
   fh_unr_head=$(git -C "$R" rev-parse 'HEAD^2')
@@ -3190,6 +3200,12 @@ shell --jobs 4" ]; then
 
 owed-run: v2 linux-shell head=$fh_unr_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/unr1 targets=harnesses"
   printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  FAKE_MANIFEST=$fh_manifest run "$linux_bin" --plan
+  if [ "$rc" = 0 ] &&
+     has 'harness tier: PENDING -- no harness reaches tools/sub/unreached.sh: whole unless an alias the tests tier runs names each as a dependency, in which case the full harness tier is OWED (linux:harnesses) instead of running here' &&
+     has "linux-shell leg: fleet-worker.sh execution leg --request <id> --rev $fh_unr_head --checkout <linux-clone> --worktree <linux-worktree> --cpu --wait-window -- tools/linux-shell-leg.sh --all-harnesses"; then
+    report 0 'bare --plan on a pending whole-manifest change preserves PENDING and prints conditional linux:harnesses and command'
+  else report 1 'bare --plan on a pending whole-manifest change preserves PENDING and prints conditional linux:harnesses and command' "exit $rc; $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$fh_unr_repo FAKE_MANIFEST=$fh_manifest FAKE_LIST=$fh_list run "$linux_bin"
   if [ "$rc" = 0 ] &&
      has 'harness tier: SELECTED -- whole -- no harness reaches tools/sub/unreached.sh' &&
@@ -3210,9 +3226,11 @@ owed-run: v2 linux-shell head=$fh_unr_head writer=record exit=0 clean=yes os=Lin
     report 0 'covered unreached script plus admitted linux:harnesses skips the in-build full harness run'
   else report 1 'covered unreached script plus admitted linux:harnesses skips the in-build full harness run' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
-  # 8. Base-added harness member absent from $head (or base edit to tools/test-harnesses.sh) keeps
-  #    the merged-tree harness tier in-build rather than deferring to a $head receipt (local review P2).
+  # 8. Base-added harness member absent from $head, base edit to tools/test-harnesses.sh, or a
+  #    failed merged-tree Git lookup for a listed manifest member each keep the merged-tree
+  #    harness tier in-build rather than deferring to a $head receipt (local review P2, checkpoint #2).
   fixture full-harness-base-added
+  seed_fh_members tools/test-one.sh
   fh_ba_manifest=$TMP/fh-ba-manifest
   printf '%s\n' tools/test-one.sh tools/test-base-new.sh >"$fh_ba_manifest"
   git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side
@@ -3231,6 +3249,7 @@ owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linu
   else report 1 'a base-added harness member absent from head keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   fixture full-harness-base-edited-manifest
+  seed_fh_members tools/test-one.sh tools/test-two.sh
   git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side
   git -C "$R" checkout -q base && printf '\n# base changed manifest\n' >>"$R/tools/test-harnesses.sh" && commit_on base && merge_side
   printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
@@ -3239,6 +3258,25 @@ owed-run: v2 linux-shell head=$fh_ba_head writer=record exit=0 clean=yes os=Linu
      grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
     report 0 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build'
   else report 1 'a base-side edit to tools/test-harnesses.sh keeps the merged-tree harness tier in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
+
+  # Control for failed merged-tree Git lookup: tools/test-two.sh is listed by the census and
+  # manifest but absent from Git in HEAD (so `git cat-file -e HEAD:tools/test-two.sh` fails).
+  fixture full-harness-missing-head-obj
+  seed_fh_members tools/test-one.sh
+  first x.ml && commit_on base
+  git -C "$R" checkout -q side && last tools/sub/a.sh && commit_on side && merge_side
+  fh_miss_head=$(git -C "$R" rev-parse 'HEAD^2')
+  fh_miss_repo=$TMP/owed-full-harness-miss.git
+  git init -q --bare "$fh_miss_repo"
+  plant "$fh_miss_repo" "$fh_miss_head" "$fh_miss_head^{tree}" "$fh_miss_head" "owed-run record
+
+owed-run: v2 linux-shell head=$fh_miss_head writer=record exit=0 clean=yes os=Linux source=tuf:/r/m1 targets=harnesses"
+  printf '%s\ttools/test-one.sh\n%s\ttools/test-two.sh\n' tools/sub/a.sh tools/sub/a.sh >"$TMP/reach"
+  OCANNL_TOOL_OWED_RUN_URL=$fh_miss_repo FAKE_MANIFEST=$fh_manifest run "$linux_bin"
+  if [ "$rc" = 0 ] && has 'manifest differs from head, so the full harness tier runs here' &&
+     grep -qxF 'shell --jobs 4 --affected --files tools/sub/a.sh' "$TMP/record"; then
+    report 0 'a failed merged-tree Git lookup for a manifest member fails closed and runs harnesses in-build'
+  else report 1 'a failed merged-tree Git lookup for a manifest member fails closed and runs harnesses in-build' "exit $rc; record=$(cat "$TMP/record"); $(cat "$TMP/out")"; fi
 
   # 9. Negative control: removing the whole-manifest outlet causes Linux to owe nothing and run
   #    every manifest member in-build.

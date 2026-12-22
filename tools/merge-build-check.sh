@@ -168,13 +168,17 @@
 #            manifest outlet (closed): applies only on a two-parent merge without `--all` when
 #            `ask_reach` succeeds, every unreached script (if any) is covered by the tests tier,
 #            its distinct member set equals the non-empty manifest from `tools/test-harnesses.sh
-#            --list`, and the base side neither modified `tools/test-harnesses.sh` since the merge
-#            base nor added a manifest member absent from `HEAD^2`; deliberately NOT moved out of
-#            the build: scoped (`--affected`) subsets (which keep running in-build), explicit
-#            `--all`, merges where the base changed `tools/test-harnesses.sh` or added a manifest
-#            member absent from `HEAD^2`, and fail-closed fallbacks (one-parent HEAD, failed git
-#            read, quoted path, failed `ask_reach`, unreadable or empty `--list`, unmarked
-#            unreached script with no covering alias, or scoped exit 2).
+#            --list`, the base side did not modify `tools/test-harnesses.sh` since the merge
+#            base, and Git confirms every manifest member exists in both `HEAD` and `HEAD^2`
+#            (any failed Git lookup fails closed); deliberately NOT moved out of the build:
+#            scoped (`--affected`) subsets (which keep running in-build), explicit `--all`,
+#            merges where the base changed `tools/test-harnesses.sh` or where Git cannot confirm
+#            every manifest member in both `HEAD` and `HEAD^2`, and fail-closed fallbacks
+#            (one-parent HEAD, failed git read, quoted path, failed `ask_reach`, unreadable or
+#            empty `--list`, unmarked unreached script with no covering alias, or scoped exit 2).
+#            When an unreached script leaves a whole-manifest merge `PENDING`, bare `--plan`
+#            keeps the Dune-free `PENDING` status and notes the conditional `linux:harnesses`
+#            need and `--all-harnesses` command.
 #            An exact `affected: SCRIPT: verified hand-run harness marker` line from the
 #            successful single-path ask covers a script with empty harness reach. The checker in
 #            affected-tests.sh owns the marker grammar and conflicts. Any other changed script no
@@ -438,22 +442,30 @@ reaches_whole_manifest() {
 
 # head_manifest_covers_merged REACH_TEXT: true when `$head`'s manifest covers every member in
 # REACH_TEXT — specifically, the base side did not modify `tools/test-harnesses.sh` since `$mb`
-# and no manifest member present in `HEAD` is absent from `$head` (gh-ocannl-2587). Fails closed
-# when base changed the harness manifest so base-added members still run on the merged tree.
+# and Git confirms every manifest member exists in both `HEAD` and `$head` (gh-ocannl-2587). Any
+# failed Git lookup fails closed and keeps the merged-tree harness tier in-build.
 head_manifest_covers_merged() {
   local reach_text=$1 m
   [ -n "$mb" ] && [ -n "$base" ] && [ -n "$head" ] || return 1
   git -C "$root" diff --quiet "$mb" "$base" -- tools/test-harnesses.sh || return 1
   while IFS= read -r m; do
     [ -n "$m" ] || continue
-    if git -C "$root" cat-file -e "HEAD:$m" 2>/dev/null &&
-       ! git -C "$root" cat-file -e "$head:$m" 2>/dev/null; then
-      return 1
-    fi
+    git -C "$root" cat-file -e "HEAD:$m" 2>/dev/null || return 1
+    git -C "$root" cat-file -e "$head:$m" 2>/dev/null || return 1
   done <<EOF
 $(printf '%s\n' "$reach_text" | awk 'NF { print $1 }' | env LC_ALL=C sort -u)
 EOF
   return 0
+}
+
+# owe_whole_manifest [SUFFIX]: transitions the harness tier to OWED (linux:harnesses) when
+# `all=0`, `reach` covers every member of `tools/test-harnesses.sh --list`, and
+# `head_manifest_covers_merged` holds. Returns 0 on transition, 1 otherwise.
+owe_whole_manifest() {
+  [ "$all" = 0 ] && reaches_whole_manifest "$reach" && head_manifest_covers_merged "$reach" || return 1
+  harness=0 scoped=0 pending=0 harness_owed=1
+  why="the $n_paths path(s) the head side changed reach every member of the harness manifest${1:-}, so it does not run here"
+  harness_owed_why="the change reaches every member of the harness manifest, so the full harness tier does not run in this build"
 }
 
 # scope_tier narrows the tier to what `asked` reaches (`scoped` 1, `reach` its commands, empty
@@ -536,10 +548,7 @@ cover_tier() {
     fi
     covered+=$s$'\t'$found$'\n'
   done
-  if [ "$all" = 0 ] && reaches_whole_manifest "$reach" && head_manifest_covers_merged "$reach"; then
-    harness=0 scoped=0 harness_owed=1
-    why="the $n_paths path(s) the head side changed reach every member of the harness manifest beyond the aliases the tests tier runs, so it does not run here"
-    harness_owed_why="the change reaches every member of the harness manifest, so the full harness tier does not run in this build"
+  if owe_whole_manifest ' beyond the aliases the tests tier runs'; then
     return
   fi
   scoped=1
@@ -551,7 +560,7 @@ cover_tier() {
 # (whether the head side changed a script, which tools/merge-build-replay.py's shell-tier set
 # replays) and, for a tier it could narrow, `scoped`, `reach` and `asked` (or `scope_why`).
 select_tiers() {
-  harness=1 scoped=0 pending=0 whole_manifest_reached=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
+  harness=1 scoped=0 pending=0 whole_manifest_reached=0 pending_whole_manifest=0 harness_owed=0 harness_owed_why= scope_why= reach= asked=() scripts=() renamed_scripts=() unreached=() script_line= n_paths=0
   linux_harness_members=() linux_harness_all=0 linux_scope_err=
   local head_names base_pairs p old new other n=0 rc=0 hit= matched_glob=
   if [ -z "$base" ]; then
@@ -625,17 +634,20 @@ EOF
     harness=1 scoped=0 pending=0 harness_owed=0 harness_owed_why= why='--all'
     return
   fi
-  if [ "$whole_manifest_reached" = 1 ] && head_manifest_covers_merged "$reach"; then
-    harness=0 scoped=0 pending=0 harness_owed=1
-    why="the $n_paths path(s) the head side changed reach every member of the harness manifest, so it does not run here"
-    harness_owed_why="the change reaches every member of the harness manifest, so the full harness tier does not run in this build"
-  elif [ "$whole_manifest_reached" = 1 ]; then
-    scoped=1
-    narrowed ' (manifest differs from head, so the full harness tier runs here)'
+  if [ "$whole_manifest_reached" = 1 ]; then
+    if ! owe_whole_manifest; then
+      scoped=1
+      narrowed ' (manifest differs from head, so the full harness tier runs here)'
+    fi
   elif [ "$scoped" = 1 ]; then
     narrowed
   elif [ "$pending" = 1 ]; then
-    why="no harness reaches ${unreached[*]}: whole unless an alias the tests tier runs names each as a dependency, read with that tier's list (--plan --base REV asks it)"
+    if reaches_whole_manifest "$reach" && head_manifest_covers_merged "$reach"; then
+      pending_whole_manifest=1
+      why="no harness reaches ${unreached[*]}: whole unless an alias the tests tier runs names each as a dependency, in which case the full harness tier is OWED (linux:harnesses) instead of running here, read with that tier's list (--plan --base REV asks it)"
+    else
+      why="no harness reaches ${unreached[*]}: whole unless an alias the tests tier runs names each as a dependency, read with that tier's list (--plan --base REV asks it)"
+    fi
   else
     why="whole -- $scope_why"
   fi
@@ -2084,7 +2096,7 @@ read_parents
 select_tiers
 show_tiers
 if [ "$plan" = 1 ]; then
-  if [ "$harness_owed" = 1 ] && [ -n "$head" ]; then
+  if { [ "$harness_owed" = 1 ] || [ "$pending_whole_manifest" = 1 ]; } && [ -n "$head" ]; then
     linux_leg_args=--all-harnesses
     show_linux_leg
   fi
