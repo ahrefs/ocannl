@@ -1068,6 +1068,15 @@ val model_ranks_coalesced : limits:Ir.Backend_intf.hardware_limits -> bool
     resolve). Its numerics-preserving set then also admits a coalesced scalar blocktile. Exposed for
     tests. *)
 
+val seeded_candidates_judged :
+  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  min_reduction:int ->
+  rank_coalesced:bool ->
+  Ir.Low_level.optimized ->
+  (sketch_params list, string) Result.t
+(** Untuned GPU candidates in fallback order, before schedule validation. Exposed for tests. *)
+
 val seeded_params :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   limits:Ir.Backend_intf.hardware_limits ->

@@ -667,7 +667,20 @@ let matmul_site_equal (x : matmul_site) (y : matmul_site) =
   && Bool.equal x.m_fma y.m_fma
   && Bool.equal x.m_guarded y.m_guarded
 
+let matmul_detection_count = Stdlib.Domain.DLS.new_key (fun () -> None)
+
+let count_matmul_detections f =
+  let previous = Stdlib.Domain.DLS.get matmul_detection_count in
+  let count = ref 0 in
+  Stdlib.Domain.DLS.set matmul_detection_count (Some count);
+  Exn.protect
+    ~finally:(fun () -> Stdlib.Domain.DLS.set matmul_detection_count previous)
+    ~f:(fun () ->
+      let result = f () in
+      (result, !count))
+
 let detect_matmul (llc : LL.t) : matmul_site option =
+  Option.iter (Stdlib.Domain.DLS.get matmul_detection_count) ~f:Int.incr;
   let site = detect_matmul_affine llc in
   (if Lazy.force A.crosscheck_enabled then
      let procedural = detect_matmul_procedural llc in
@@ -3441,9 +3454,10 @@ let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~
       | Ok coalesced -> Some (merged, coalesced)
       | Error _ -> None)
 
-let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
-    (Sched.schedule * LL.optimized) option =
-  match detect_matmul opt.LL.llc with
+(* Only enter preparation for a pair the raw site actually has. Contraction preparation validates
+   the merged role by re-detection, so keep that match for seeding. *)
+let coalesced_at_site ~layout (site : matmul_site option) (opt : LL.optimized) =
+  match site with
   | None -> None
   | Some site -> (
       match layout with
@@ -3465,7 +3479,10 @@ let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
                          && Idx.equal_symbol re.m_i site.m_i && Idx.equal_symbol re.m_j site.m_j
                          && batch_equal re.m_bo site.m_bo && batch_equal re.m_bi site.m_bi
                          && phys_equal re.m_d site.m_d ->
-                      Some ([ Sched.Coalesce { outer = h; inner = site.m_k; merged } ], prepared)
+                      Some
+                        ( [ Sched.Coalesce { outer = h; inner = site.m_k; merged } ],
+                          prepared,
+                          Some re )
                   | _ -> None)))
       | Coalesce_columns -> (
           match List.last site.m_bi with
@@ -3496,7 +3513,12 @@ let coalesced ~(layout : coalesce_layout) (opt : LL.optimized) :
               let hermetic = LL.hermetic_copy opt in
               match Sched.apply_classified prefix hermetic with
               | Error _ -> None
-              | Ok prepared -> Some (prefix, prepared))))
+              | Ok prepared -> Some (prefix, prepared, None))))
+
+let coalesced ~layout (opt : LL.optimized) =
+  Option.map
+    (coalesced_at_site ~layout (detect_matmul opt.LL.llc) opt)
+    ~f:(fun (prefix, prepared, _) -> (prefix, prepared))
 
 let coalesce_prefix ~layout (opt : LL.optimized) : Sched.schedule option =
   Option.map (coalesced ~layout opt) ~f:fst
@@ -5642,11 +5664,12 @@ type coalesced_verdict = {
 
 (* [coalesced_seed_params] per layout, columns then contraction, refusals named; empty off GPU.
    Hermetic like it. *)
-let coalesced_seeding ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
-    (opt : LL.optimized) : coalesced_verdict list =
+let coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu
+    ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) : coalesced_verdict list =
   if not is_gpu then []
   else
     Idx.discarding_symbols (fun () ->
+        let site = match site with Some _ -> site | None -> detect_matmul opt.LL.llc in
         List.map [ Coalesce_columns; Coalesce_contraction ] ~f:(fun layout ->
             let refused why = { cv_layout = layout; cv_seeds = []; cv_refusal = Some why } in
             let admitted, admits =
@@ -5659,10 +5682,13 @@ let coalesced_seeding ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.h
                      boundary so a menu change cannot cross it silently. *)
                   ((fun p -> p.sk_gpu && ((not p.sk_mma) || p.sk_bk > 0)), "staged GPU leaf")
             in
-            match coalesced ~layout opt with
+            match coalesced_at_site ~layout site opt with
             | None -> refused "no such loop pair at a matmul site, or the Coalesce op declines it"
-            | Some (_, prepared) -> (
-                match detect_matmul prepared.LL.llc with
+            | Some (_, prepared, checked) -> (
+                let detected =
+                  match checked with Some _ -> checked | None -> detect_matmul prepared.LL.llc
+                in
+                match detected with
                 | None -> refused "the coalesced code re-detects no matmul site"
                 | Some site -> (
                     let seeds =
@@ -5675,9 +5701,9 @@ let coalesced_seeding ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.h
                     | [] -> refused ("the coalesced site's family has no " ^ admits)
                     | _ -> { cv_layout = layout; cv_seeds = seeds; cv_refusal = None }))))
 
-let coalesced_seed_params ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
-    (opt : LL.optimized) : sketch_params list =
-  List.concat_map (coalesced_seeding ?capabilities ~is_gpu ~is_cpu ~limits opt) ~f:(fun v ->
+let coalesced_seed_params ?site ?capabilities ~is_gpu ~is_cpu
+    ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) : sketch_params list =
+  List.concat_map (coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu ~limits opt) ~f:(fun v ->
       v.cv_seeds)
 
 (* gh-ocannl-1736: a seed's pads, judged on the site of the family that seeded it: [None] for a seed
@@ -5875,10 +5901,13 @@ let seeding_census_lines ~where (c : seeding_census) : string list =
 
 (* The exported tree view of the matmul family alone (site detection included);
    {!sketch_family_tree} is the view of whichever family claims the lowering. *)
+let matmul_sketch_tree_of_canonical ?capabilities ~is_gpu ~is_cpu ~limits (site, _, opt) =
+  matmul_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site
+
 let matmul_sketch_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
     (opt : LL.optimized) : family_tree option =
-  Option.map (detect_matmul_canonical opt) ~f:(fun (site, _, opt) ->
-      matmul_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site)
+  Option.map (detect_matmul_canonical opt)
+    ~f:(matmul_sketch_tree_of_canonical ?capabilities ~is_gpu ~is_cpu ~limits)
 
 (* gh-ocannl-514 phase 5 / gh-ocannl-740 / gh-ocannl-1609: selective policy lifts via
    {!Sspace.lift_where}, matching each exclusion's typed policy tag rather than witness prose.

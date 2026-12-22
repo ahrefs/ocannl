@@ -1,0 +1,6 @@
+plain matches each lowering once: true
+plain seeds the original and every available layout in order: true
+columns matches each lowering once: true
+columns seeds the original and every available layout in order: true
+both matches each lowering once: true
+both seeds the original and every available layout in order: true

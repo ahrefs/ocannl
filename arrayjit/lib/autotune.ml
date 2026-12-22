@@ -5695,111 +5695,110 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
         (Stdlib.Format.asprintf "site %a: reduction extent %d is under the seeding threshold %d"
            Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (site_reduction_extent site)
            min_reduction)
-  | Some (site, prefix, _) -> (
-      match matmul_sketch_tree ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg with
-      | None -> Error "no matmul site"
-      | Some tree ->
-          (* The tree's own leaves, so every refutation the search applies (launch caps,
-             workgroup-memory and thread floors, companion coverage) applies here too; of those, the
-             unfused scalar blocktile pipeline with no twin flavor: tensorized forms change
-             numerics, and the twins are the search's to time. *)
-          let leaves = List.filter (Sspace.leaves tree) ~f:scalar_blocktile in
-          let batch = List.map (site.m_bo @ site.m_bi) ~f:snd in
-          let prefer_batch_grid xs =
-            match List.filter xs ~f:(fun p -> p.sk_batch_grid) with
-            | [] -> xs
-            | grid when not (List.is_empty batch) -> grid
-            | _ -> xs
+  | Some ((site, prefix, _) as canonical) ->
+      let tree =
+        matmul_sketch_tree_of_canonical ?capabilities ~is_gpu:true ~is_cpu:false ~limits canonical
+      in
+      (* The tree's own leaves, so every refutation the search applies (launch caps,
+         workgroup-memory and thread floors, companion coverage) applies here too; of those, the
+         unfused scalar blocktile pipeline with no twin flavor: tensorized forms change numerics,
+         and the twins are the search's to time. *)
+      let leaves = List.filter (Sspace.leaves tree) ~f:scalar_blocktile in
+      let batch = List.map (site.m_bo @ site.m_bi) ~f:snd in
+      let prefer_batch_grid xs =
+        match List.filter xs ~f:(fun p -> p.sk_batch_grid) with
+        | [] -> xs
+        | grid when not (List.is_empty batch) -> grid
+        | _ -> xs
+      in
+      (* A batched site's batch loops launch as grid blocks where the device's [.z] cap admits them
+         (the tree refutes the flavor otherwise); serial inside each block otherwise. *)
+      let leaves = prefer_batch_grid leaves in
+      let blocks p =
+        (site.m_ni + p.sk_bm - 1)
+        / p.sk_bm
+        * ((site.m_nj + p.sk_bn - 1) / p.sk_bn)
+        * if p.sk_batch_grid then List.fold batch ~init:1 ~f:( * ) else 1
+      in
+      let threads p = blocks p * (p.sk_bm / p.sk_tm) * (p.sk_bn / p.sk_tn) in
+      let ranked =
+        List.filter_map seeded_geometries ~f:(fun (bm, bn, bk, tm, tn) ->
+            List.find leaves ~f:(fun p ->
+                p.sk_bm = bm && p.sk_bn = bn && p.sk_bk = bk && p.sk_tm = tm && p.sk_tn = tn))
+      in
+      (* A block tile wider than the output pads it with cells every thread computes and discards —
+         attention's value product (a 32-column output) under a 64-column tile wastes half its
+         threads. Geometries padding the output by at most an eighth go first. *)
+      let padded_dims ~ni ~nj p =
+        8 * ((ni + p.sk_bm - 1) / p.sk_bm * p.sk_bm) * ((nj + p.sk_bn - 1) / p.sk_bn * p.sk_bn)
+        > 9 * ni * nj
+      in
+      let padded p = padded_dims ~ni:site.m_ni ~nj:site.m_nj p in
+      let ranked =
+        match List.filter ranked ~f:(fun p -> not (padded p)) with [] -> ranked | snug -> snug
+      in
+      let enough_blocks, under_blocks =
+        List.partition_tf ranked ~f:(fun p -> blocks p >= seeded_min_blocks)
+      in
+      let under_blocks_sorted =
+        List.stable_sort under_blocks ~compare:(fun a b -> Int.compare (threads b) (threads a))
+      in
+      let uncoalesced = enough_blocks @ under_blocks_sorted in
+      (* gh-ocannl-2516: when non-padded >= 32x32 tiles already saturate [seeded_min_blocks], 16x16
+         tiles only add redundant probe cost during untuned seeding without winning against
+         32x32/64x64 tiles. Retain 16x16 on tiny or narrow shapes where no >= 32x32 non-padded tile
+         meets the block floor. *)
+      let drop_small_tiles =
+        List.exists enough_blocks ~f:(fun p -> p.sk_bm >= 32 && p.sk_bn >= 32 && not (padded p))
+      in
+      let keep_tile p = (not drop_small_tiles) || (p.sk_bm >= 32 && p.sk_bn >= 32) in
+      let uncoalesced =
+        match List.filter uncoalesced ~f:keep_tile with [] -> uncoalesced | xs -> xs
+      in
+      (* gh-ocannl-2516: when the ranking model admits coalesced layouts, include the
+         numerics-preserving coalesced scalar blocktile leaves (preserving summation order bitwise
+         per test/operations/coalesce_numerics) so untuned seeding can pick deep-K [coal-k] and
+         merged-column [coal-n] schedules directly without hard-coding geometries. *)
+      let coalesced =
+        if
+          (not rank_coalesced)
+          || (not (List.is_empty prefix))
+          || (List.is_empty site.m_bi && List.is_empty site.m_ko)
+        then []
+        else
+          (* gh-ocannl-2516: judge coalesced padding on the prepared coalesced site's output width
+             (Coalesce_columns merges [last site.m_bi] into [m_j], e.g. 8 heads of 32 columns ->
+             width 256 where a 64-column tile fits with zero padding), never against the uncoalesced
+             [site.m_nj]. *)
+          let coalesced_padded p =
+            let nj =
+              match (p.sk_coalesce, List.last site.m_bi) with
+              | Some Coalesce_columns, Some (_, nh) -> nh * site.m_nj
+              | _ -> site.m_nj
+            in
+            padded_dims ~ni:site.m_ni ~nj p
           in
-          (* A batched site's batch loops launch as grid blocks where the device's [.z] cap admits
-             them (the tree refutes the flavor otherwise); serial inside each block otherwise. *)
-          let leaves = prefer_batch_grid leaves in
-          let blocks p =
-            (site.m_ni + p.sk_bm - 1)
-            / p.sk_bm
-            * ((site.m_nj + p.sk_bn - 1) / p.sk_bn)
-            * if p.sk_batch_grid then List.fold batch ~init:1 ~f:( * ) else 1
+          let raw =
+            coalesced_seed_params ~site ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
+            |> List.filter ~f:(fun p ->
+                Option.is_some p.sk_coalesce
+                && scalar_blocktile { p with sk_coalesce = None }
+                && is_seeded_tile_shape p && keep_tile p)
+            |> prefer_batch_grid
           in
-          let threads p = blocks p * (p.sk_bm / p.sk_tm) * (p.sk_bn / p.sk_tn) in
-          let ranked =
-            List.filter_map seeded_geometries ~f:(fun (bm, bn, bk, tm, tn) ->
-                List.find leaves ~f:(fun p ->
-                    p.sk_bm = bm && p.sk_bn = bn && p.sk_bk = bk && p.sk_tm = tm && p.sk_tn = tn))
-          in
-          (* A block tile wider than the output pads it with cells every thread computes and
-             discards — attention's value product (a 32-column output) under a 64-column tile wastes
-             half its threads. Geometries padding the output by at most an eighth go first. *)
-          let padded_dims ~ni ~nj p =
-            8 * ((ni + p.sk_bm - 1) / p.sk_bm * p.sk_bm) * ((nj + p.sk_bn - 1) / p.sk_bn * p.sk_bn)
-            > 9 * ni * nj
-          in
-          let padded p = padded_dims ~ni:site.m_ni ~nj:site.m_nj p in
-          let ranked =
-            match List.filter ranked ~f:(fun p -> not (padded p)) with [] -> ranked | snug -> snug
-          in
-          let enough_blocks, under_blocks =
-            List.partition_tf ranked ~f:(fun p -> blocks p >= seeded_min_blocks)
-          in
-          let under_blocks_sorted =
-            List.stable_sort under_blocks ~compare:(fun a b -> Int.compare (threads b) (threads a))
-          in
-          let uncoalesced = enough_blocks @ under_blocks_sorted in
-          (* gh-ocannl-2516: when non-padded >= 32x32 tiles already saturate [seeded_min_blocks],
-             16x16 tiles only add redundant probe cost during untuned seeding without winning
-             against 32x32/64x64 tiles. Retain 16x16 on tiny or narrow shapes where no >= 32x32
-             non-padded tile meets the block floor. *)
-          let drop_small_tiles =
-            List.exists enough_blocks ~f:(fun p -> p.sk_bm >= 32 && p.sk_bn >= 32 && not (padded p))
-          in
-          let keep_tile p = (not drop_small_tiles) || (p.sk_bm >= 32 && p.sk_bn >= 32) in
-          let uncoalesced =
-            match List.filter uncoalesced ~f:keep_tile with [] -> uncoalesced | xs -> xs
-          in
-          (* gh-ocannl-2516: when the ranking model admits coalesced layouts, include the
-             numerics-preserving coalesced scalar blocktile leaves (preserving summation order
-             bitwise per test/operations/coalesce_numerics) so untuned seeding can pick deep-K
-             [coal-k] and merged-column [coal-n] schedules directly without hard-coding
-             geometries. *)
-          let coalesced =
-            if
-              (not rank_coalesced)
-              || (not (List.is_empty prefix))
-              || (List.is_empty site.m_bi && List.is_empty site.m_ko)
-            then []
-            else
-              (* gh-ocannl-2516: judge coalesced padding on the prepared coalesced site's output
-                 width (Coalesce_columns merges [last site.m_bi] into [m_j], e.g. 8 heads of 32
-                 columns -> width 256 where a 64-column tile fits with zero padding), never against
-                 the uncoalesced [site.m_nj]. *)
-              let coalesced_padded p =
-                let nj =
-                  match (p.sk_coalesce, List.last site.m_bi) with
-                  | Some Coalesce_columns, Some (_, nh) -> nh * site.m_nj
-                  | _ -> site.m_nj
-                in
-                padded_dims ~ni:site.m_ni ~nj p
-              in
-              let raw =
-                coalesced_seed_params ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
-                |> List.filter ~f:(fun p ->
-                    Option.is_some p.sk_coalesce
-                    && scalar_blocktile { p with sk_coalesce = None }
-                    && is_seeded_tile_shape p && keep_tile p)
-                |> prefer_batch_grid
-              in
-              match List.filter raw ~f:(fun p -> not (coalesced_padded p)) with
-              | [] -> raw
-              | snug -> snug
-          in
-          let candidates = uncoalesced @ coalesced in
-          if List.is_empty candidates then
-            Error
-              (Stdlib.Format.asprintf
-                 "site %a: no seeded geometry is a scalar blocktile leaf of its family tree (%d \
-                  such leaves, %d refutations)"
-                 Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (List.length leaves)
-                 (List.length (Sspace.refutations tree)))
-          else Ok candidates)
+          match List.filter raw ~f:(fun p -> not (coalesced_padded p)) with
+          | [] -> raw
+          | snug -> snug
+      in
+      let candidates = uncoalesced @ coalesced in
+      if List.is_empty candidates then
+        Error
+          (Stdlib.Format.asprintf
+             "site %a: no seeded geometry is a scalar blocktile leaf of its family tree (%d such \
+              leaves, %d refutations)"
+             Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (List.length leaves)
+             (List.length (Sspace.refutations tree)))
+      else Ok candidates
 
 (* gh-ocannl-2516: the two ways a seeding gate picks among its eligible [candidates], each probing
    under [Ir.Indexing.discarding_symbols], applying via [Sched.apply_classified] and validating via

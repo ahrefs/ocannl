@@ -250,6 +250,9 @@ val detect_matmul : Ir.Low_level.t -> matmul_site option
     cannot supply distinct row, column and contraction roles. Reads off the extracted access
     relations like {!detect_conv}, with the same [legality_crosscheck] soak. Exposed for tests. *)
 
+val count_matmul_detections : (unit -> 'a) -> 'a * int
+(** Count calls to {!detect_matmul} in this domain during the callback. For tests. *)
+
 val detect_matmul_canonical :
   Ir.Low_level.optimized -> (matmul_site * Ir.Schedule.schedule * Ir.Low_level.optimized) option
 (** The matmul site every seeding and schedule-construction entry point uses (gh-ocannl-1183): the
@@ -557,6 +560,16 @@ type exclusion_policy =
 
 val equal_exclusion_policy : exclusion_policy -> exclusion_policy -> bool
 
+val matmul_sketch_tree_of_canonical :
+  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  is_gpu:bool ->
+  is_cpu:bool ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  matmul_site * Ir.Schedule.schedule * Ir.Low_level.optimized ->
+  (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree
+(** Build the tree on the lowering returned with the site by {!detect_matmul_canonical}, which may
+    have interchanged the original loops. *)
+
 val matmul_sketch_tree :
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   is_gpu:bool ->
@@ -779,6 +792,7 @@ val bank_pad_drops_residency_tier :
     Exposed for unit tests. *)
 
 val coalesced_seed_params :
+  ?site:matmul_site ->
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
@@ -794,8 +808,9 @@ val coalesced_seed_params :
     every pipeline it seeds stages first, so it admits the scalar and the STAGED tensorized leaves
     and both their [Fuse_epilogue] twins (gh-ocannl-1459; its mma menu has no unstaged geometry,
     whose in-place flattened reads [Tensorize] declines). Empty off GPU and where no prefix applies.
-    Its winners persist as ordinary saved schedules whose leading {!Ir.Schedule.optop.Coalesce} ops
-    name their loops structurally. *)
+    [site], if supplied, must be the match on the argument itself (no interchange prefix). Its
+    winners persist as ordinary saved schedules whose leading {!Ir.Schedule.optop.Coalesce} ops name
+    their loops structurally. *)
 
 val geometry_lattice_witness : string
 (** The exclusion witness marking the tile-size lattice branches beyond the curated geometry menus

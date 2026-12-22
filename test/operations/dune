@@ -18007,6 +18007,22 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ ; ocannl-backend: cc -- Context.cpu () lowers the fixtures for a synthetic GPU.
+ (name seeded_candidates)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules seeded_candidates)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_ocannl)))
+
 ; gh-ocannl-1324: the seeded untuned default seeds a backprop weight gradient on CUDA/HIP -- cutting
 ; the bias gradient's companion away first -- and nothing elsewhere, and the seeded routine's
 ; gradients are bitwise the default pipeline's on non-dyadic inputs. The threshold is passed
