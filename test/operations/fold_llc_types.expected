@@ -162,3 +162,21 @@ simplify_llc ordinary Arg1 (y, z) strips: expected shape: true
 simplify_llc ordinary Arg1 (y, z) strips: simplify_llc is idempotent: true
 simplify_llc already-pinned Arg1 (draw, draw) strips: expected shape: true
 simplify_llc already-pinned Arg1 (draw, draw) strips: simplify_llc is idempotent: true
+single Where with double difference: selection survives: true
+single Where with double difference: optimized matches unelided: true
+single Where with double difference: optimized matches worked values: true
+single Where with double comparison: selection survives: true
+single Where with double comparison: optimized matches unelided: true
+single Where with double comparison: optimized matches worked values: true
+single cannot prove the double comparison: bounds remain proposed: true
+unanimous double Or folds and settles both proofs: true
+uint32 -(Not 0) / two truths: optimized matches unelided: true
+uint32 -(Not 0) / two truths: optimized matches worked values: true
+double Tanh_approx constant plus truth: optimized matches unelided: true
+double Tanh_approx constant plus truth: cc matches worked values: true
+double Tanh_approx constant plus truth: GPU matches worked values: true
+double Tanh_approx constant underflows at tanhf input: optimized matches unelided: true
+double Tanh_approx constant underflows at tanhf input: cc matches worked values: true
+double Tanh_approx constant underflows at tanhf input: GPU matches worked values: true
+truth-only If (Not 0) folds to its body: true
+simplification keeps the constant RNG conversion: true

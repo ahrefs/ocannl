@@ -2581,7 +2581,7 @@ let strip_or_pin_projection ~op ~kept_arg ~discarded =
    arithmetic promotion width ({!c_int_typed} and {!renders_no_wider_at_slot}, requiring both to
    satisfy {!renders_no_wider_at_slot} because that predicate is conservative under binary operators
    such as [Tanh_approx x * 1.0] at [double]). Shared by {!try_interval_fold}, {!fp_algebra_step},
-   [fold_llc]'s two-constant [Binop] and exact-identity arms, and [preserve_where_arm]. *)
+   [fold_llc]'s constant [Binop] and [Unop] and exact-identity arms, and [preserve_where_arm]. *)
 let preserves_scalar_replacement ~eval ~preserve_c_type ~orig ~replacement =
   ((not (mentions_rng_conversion orig)) || mentions_rng_conversion replacement)
   && ((not (Ops.is_integer eval)) || Bool.equal (float_valued orig) (float_valued replacement))
@@ -2595,9 +2595,25 @@ let preserves_scalar_replacement ~eval ~preserve_c_type ~orig ~replacement =
         && renders_no_wider_at_slot ~prec:eval orig
         && renders_no_wider_at_slot ~prec:eval replacement)
 
-(* Interval-driven comparison folding for [simplify_llc]: when the interval of a comparison /
-   logical connective is decided, replace it by the constant and settle the consumed bounds. Only
-   these [0,1]-valued operations are folded -- their decided intervals are exact points by
+(* A truth can have different proofs at different precisions: [Or] can be true by its left operand
+   at double but only by its right at single. A fold consumes both proofs, and only after the caller
+   accepts the replacement. Capture only needs the verdict. *)
+let unanimous_truth ~ienv ~prec c =
+  let candidate q = interval_of ~ienv ~prec:q c in
+  let results = List.map (eval_prec_candidates prec) ~f:candidate in
+  let decided truth =
+    let srcs = List.fold results ~init:no_srcs ~f:(fun acc r -> Set.union acc r.srcs) in
+    Some { ival = (if truth then Interval.true_ else Interval.false_); srcs }
+  in
+  match results with
+  | [] -> None
+  | _ when List.for_all results ~f:(fun r -> Interval.definitely_true r.ival) -> decided true
+  | _ when List.for_all results ~f:(fun r -> Interval.definitely_false r.ival) -> decided false
+  | _ -> None
+
+(* Interval-driven comparison folding for [simplify_llc]: when every evaluation precision agrees on
+   a comparison or logical connective, replace it by the constant and settle the consumed bounds.
+   Only these [0,1]-valued operations are folded -- their decided intervals are exact points by
    construction. [prec] is the precision the expression is evaluated at, not its annotation: at a
    homogeneous slot the operands render at the slot's precision (gh-ocannl-1957). Declines before
    [interval_of]/[settle_srcs] when folding would drop an RNG pin or an observable C-[int] truth
@@ -2607,15 +2623,13 @@ let try_interval_fold ~ienv ~prec ?(preserve_c_type = false) (llsc : scalar_t) :
   | Binop ((Ops.Cmplt | Ops.Cmple | Ops.Cmpeq | Ops.Cmpne | Ops.And | Ops.Or), _, _)
     when (not (mentions_rng_conversion llsc))
          && not (preserve_c_type && c_int_typed ~strict:false ~prec llsc) ->
-      let r = interval_of ~ienv ~prec llsc in
-      if Interval.is_singleton r.ival then
-        let folded = Constant r.ival.Interval.lo in
-        if preserves_scalar_replacement ~eval:prec ~preserve_c_type ~orig:llsc ~replacement:folded
-        then (
-          settle_srcs r;
-          Some folded)
-        else None
-      else None
+      Option.bind (unanimous_truth ~ienv ~prec llsc) ~f:(fun r ->
+          let folded = Constant r.ival.Interval.lo in
+          if preserves_scalar_replacement ~eval:prec ~preserve_c_type ~orig:llsc ~replacement:folded
+          then (
+            settle_srcs r;
+            Some folded)
+          else None)
   | _ -> None
 
 (* gh-ocannl-625: a stored template with its UNEVALUATED operands elided -- the arm of a [Where]
@@ -2642,16 +2656,7 @@ let try_interval_fold ~ienv ~prec ?(preserve_c_type = false) (llsc : scalar_t) :
    double where Metal's float guard sees false), while [single] and integer slots ask only
    [[ prec ]]. *)
 let decided_at_every_precision ~ienv ~prec (c : scalar_t) : bool option =
-  let candidates = eval_prec_candidates prec in
-  let verdict q =
-    let r = interval_of ~ienv ~prec:q c in
-    if Interval.definitely_true r.ival then Some true
-    else if Interval.definitely_false r.ival then Some false
-    else None
-  in
-  match List.map candidates ~f:verdict with
-  | Some v :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some v)) -> Some v
-  | _ -> None
+  Option.map (unanimous_truth ~ienv ~prec c) ~f:(fun r -> Interval.definitely_true r.ival)
 
 (* gh-ocannl-1469: the decision [virtual_llc] uses to skip the arm of a [Where] its condition never
    selects, in the routine's own code. The environment is the static indices plus the loops
@@ -8887,29 +8892,27 @@ let fold_llc static_indices llc =
         let result = (Ternop (op, v1, v2, v3), prec) in
         if equal_scalar_arg llv1 v1 && equal_scalar_arg llv2 v2 && equal_scalar_arg llv3 v3 then
           match op with
-          | Ops.Where ->
+          | Ops.Where -> (
               (* Interval-decided condition: fold to the taken branch, settling any tensor-node
                  bounds the decision consumed (binding constraint 2), provided dropping the dead arm
                  and the condition preserves integer-slot typing, C-type promotion, and store-width
                  RNG pinning. Keep the replaced [Where]'s annotation [prec] for heterogeneous
                  consumers. *)
-              let c = interval_of ~ienv ~prec:(snd v1) (fst v1) in
-              if
-                Interval.definitely_true c.ival
-                && preserves_where_fold ~cond:v1 ~kept:v2 ~dropped:v3
-              then (
-                settle_srcs c;
-                (fst v2, prec))
-              else if
-                Interval.definitely_false c.ival
-                && preserves_where_fold ~cond:v1 ~kept:v3 ~dropped:v2
-              then (
-                settle_srcs c;
-                (fst v3, prec))
-              else result
+              match unanimous_truth ~ienv ~prec:(snd v1) (fst v1) with
+              | None -> result
+              | Some c ->
+                  let kept, dropped =
+                    if Interval.definitely_true c.ival then (v2, v3) else (v3, v2)
+                  in
+                  if preserves_where_fold ~cond:v1 ~kept ~dropped then (
+                    settle_srcs c;
+                    (fst kept, prec))
+                  else result)
           | _ -> result
         else loop_scalar result
     | Unop (Identity, llsc) -> (fst (loop_scalar (at_slot llsc)), prec)
+    (* Packed random bits have no float interpretation, even for a literal seed. *)
+    | Unop (Uint4x32_to_prec_uniform1, (Constant _, _)) -> (llsc, prec)
     (* gh-ocannl-1785: at an integer evaluation precision a real-valued operator yields a float the
        renderer carries in float to its conversion point, where a folded [Constant] would be
        converted wherever it is read -- [2 * sin(1)] would fold its sine to 0.84 and render [2 *
@@ -8922,7 +8925,15 @@ let fold_llc static_indices llc =
               || (not (Float.is_integer c))
               || not (Ops.integer_leaf_holds eval (Ops.interpret_unop op c))) ->
         (llsc, prec)
-    | Unop (op, (Constant c, _)) -> (Constant (Ops.interpret_unop op c), prec)
+    (* cc computes double Tanh_approx through tanhf. Even a truth-only consumer observes underflow
+       of its argument to float, so this width matters outside arithmetic too. *)
+    | Unop (Tanh_approx, (Constant _, _)) when not (renders_no_wider_at_slot ~prec:eval llsc) ->
+        (llsc, prec)
+    | Unop (op, (Constant c, _)) ->
+        let folded = Constant (Ops.interpret_unop op c) in
+        if preserves_scalar_replacement ~eval ~preserve_c_type ~orig:llsc ~replacement:folded then
+          (folded, prec)
+        else (llsc, prec)
     | Unop (op, llsc) ->
         let ps = operand_eval_precisions ~eval (Ops.Unop op) [| snd llsc |] in
         let child_preserve = match op with Ops.Not -> not (Ops.is_float eval) | _ -> true in

@@ -1,7 +1,8 @@
-(* gh-ocannl-2946: [Low_level.fold_llc]'s algebraic ([fp_algebra_step]), constant-Binop, interval
-   ([try_interval_fold]), pure-index-conjunction, and [Arg1]/[Arg2] projection-stripping rewrites
-   preserve C arithmetic promotion width ([float_valued], [c_int_typed], [renders_no_wider_at_slot])
-   and store-width RNG pinning ([mentions_rng_conversion]).
+(* gh-ocannl-2946, gh-ocannl-2999: [Low_level.fold_llc]'s algebraic ([fp_algebra_step]), constant
+   unary and binary, interval ([try_interval_fold]), pure-index-conjunction, and [Arg1]/[Arg2]
+   projection-stripping rewrites preserve C arithmetic promotion width ([float_valued],
+   [c_int_typed], [renders_no_wider_at_slot]) and store-width RNG pinning
+   ([mentions_rng_conversion]).
 
    1. [fp_algebra_step] [* 0] / [0 /] at [int32] keeps [float_valued]: [((x + (sin z * 0)) / 2) *
    2], mirrored [0 * sin z], and [0 / (sin z + 2)] stay odd [x] instead of integer-dividing to [x -
@@ -790,6 +791,93 @@ let case_binop_const_and_interval_c_type () =
   p "positive control: typed operand identity (x * 1.) + x strips * 1."
     (count_scalar ~f:is_mul typed_ident = 0 && typed_ident_ok)
 
+let case_constant_unop () =
+  let sx = [| 1.; 2.; 3.; 4. |] and sy = [| 5.; 6.; 7.; 8. |] and sz = [| 9.; 10.; 11.; 12. |] in
+  let seed_vals = (sx, sy, sz) in
+  let not_zero = LL.Unop (Ops.Not, (c 0., Ops.uint32)) in
+  (* The two true comparisons sum to signed 2. Negating a truth gives -1, whereas negating a uint32
+     literal wraps before the division. *)
+  check_differential ~label:"uint32 -(Not 0) / two truths" ~name:"flt_u32_not_div" ~prec:Ops.uint32
+    ~seed_vals ~expected:sx ~c_int_worked:true
+    ~make_rhs:(fun _ x y z ->
+      let denom = add_own (binop_own Ops.Cmplt x z) (binop_own Ops.Cmplt y z) in
+      let neg = LL.Unop (Ops.Neg, (not_zero, Ops.uint32)) in
+      add_own x (binop_own Ops.Div neg denom))
+    ();
+  let tiny = 0x1p-30 in
+  let tanh v = LL.Unop (Ops.Tanh_approx, (c v, Ops.double)) in
+  (* On cc the sum with a C truth rounds in float before adding x. *)
+  check_differential ~label:"double Tanh_approx constant plus truth" ~name:"flt_f64_tanh_const"
+    ~prec:Ops.double ~seed_vals
+    ~expected:(Array.map sx ~f:(fun x -> x +. 1.))
+    ~expected_gpu_f64:(Array.map sx ~f:(fun x -> x +. 1. +. tiny))
+    ~make_rhs:(fun _ x y z -> add_own x (add_own (tanh tiny) (binop_own Ops.Cmplt y z)))
+    ();
+  (* Even a truth-only consumer observes the conversion to tanhf's argument type. *)
+  check_differential ~label:"double Tanh_approx constant underflows at tanhf input"
+    ~name:"flt_f64_tanh_truth" ~prec:Ops.double ~seed_vals ~expected:sy ~expected_gpu_f64:sx
+    ~make_rhs:(fun _ x y _ -> where_own (tanh 0x1p-170) x y)
+    ();
+  let i = sym () in
+  let at = [| iter i |] in
+  let out = fresh_node ~prec:Ops.uint32 "flt_not_out" in
+  let body = set out at (embed i) in
+  let folded = LL.simplify_llc [] (loop_n i dim (if_at Ops.uint32 not_zero body)) in
+  p "truth-only If (Not 0) folds to its body" (LL.equal folded (loop_n i dim body));
+  let h_out = fresh_node ~prec:Ops.half "flt_draw_out" in
+  let draw = LL.Unop (Ops.Uint4x32_to_prec_uniform1, (c 1., Ops.uint4x32)) in
+  let code = loop_n i dim (set h_out at draw) in
+  p "simplification keeps the constant RNG conversion" (LL.equal (LL.simplify_llc [] code) code)
+
+let case_precision_agreement () =
+  let sx = [| 1.; 2.; 3.; 4. |] and sy = [| 5.; 6.; 7.; 8. |] in
+  let expected =
+    Array.mapi sx ~f:(fun i x -> if i = 0 && String.equal backend_name "metal" then sy.(i) else x)
+  in
+  (* Plain reads let the outer Where fold. A subtraction tests it directly, while a comparison can
+     already disappear in try_interval_fold before Where sees it. *)
+  let check name label guard =
+    check_differential ~label ~name ~prec:Ops.single ~seed_vals:(sx, sy, sx) ~expected
+      ~check_opt:(fun ~target o ->
+        p (label ^ ": selection survives")
+          (match find_set_rhs ~target o.LL.llc with
+          | Some (LL.Ternop (Ops.Where, (_, prec), _, _)) -> Ops.equal_prec prec Ops.double
+          | _ -> false))
+      ~make_rhs:(fun i x y _ ->
+        let e = (embed_idx (aff [ (1, i) ] 16777217), Ops.double) in
+        let limit = (c 16777216., Ops.double) in
+        LL.Ternop (Ops.Where, (guard e limit, Ops.double), (x, Ops.single), (y, Ops.single)))
+      ()
+  in
+  check "flt_f32_where_sub" "single Where with double difference" (fun e limit ->
+      LL.Binop (Ops.Sub, e, limit));
+  check "flt_f32_where_lt" "single Where with double comparison" (fun e limit ->
+      LL.Binop (Ops.Cmplt, limit, e));
+  let i = sym () in
+  let at = [| iter i |] in
+  let out = fresh_node ~prec:Ops.double "flt_agree_out" in
+  let bounded label lo hi =
+    let tn = fresh_node ~prec:Ops.int32 label in
+    Tn.propose_bounds ~what:"fold_llc_types" tn (Ir.Interval.of_int_range lo hi);
+    tn
+  in
+  let a = bounded "flt_large" 16777217 16777221 in
+  let b = bounded "flt_small" 1 3 in
+  let simplify rhs = LL.simplify_llc [] (loop_n i dim (set out at rhs)) in
+  let declined = simplify (binop_own Ops.Cmplt (c 5.) (get a at)) in
+  p "single cannot prove the double comparison: bounds remain proposed"
+    (count_scalar ~f:is_cmplt declined = 1
+    && LL.equal declined (LL.simplify_llc [] declined)
+    && match a.Tn.bounds with Tn.Bounds_proposed _ -> true | _ -> false);
+  (* Or is proved by a alone in double. At single a is outside the exact integer range, so only b
+     proves it. Both become dependencies of the folded literal. *)
+  let folded = simplify (binop_own Ops.Or (get a at) (get b at)) in
+  p "unanimous double Or folds and settles both proofs"
+    (match (find_set_rhs ~target:out folded, a.Tn.bounds, b.Tn.bounds) with
+    | Some (LL.Constant 1.), Tn.Bounds_settled _, Tn.Bounds_settled _ ->
+        LL.equal folded (LL.simplify_llc [] folded)
+    | _ -> false)
+
 let case_try_interval_fold_rng_and_bounds () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
   let sy = Array.init dim ~f:(fun i -> Float.of_int (i + 1) *. 0x1p-13) in
@@ -1012,4 +1100,6 @@ let () =
   case_fp_algebra_half_rng_and_eval ();
   case_binop_const_and_interval_c_type ();
   case_try_interval_fold_rng_and_bounds ();
-  case_arg1_arg2_projections ()
+  case_arg1_arg2_projections ();
+  case_precision_agreement ();
+  case_constant_unop ()
