@@ -85,17 +85,16 @@ let incomplete_reason c = c.incomplete_reason
    drifted fission replay (gh-ocannl-1164): a cache replay declines and the tuner re-searches, where
    the untyped [Invalid_argument] it used to be was fatal under the default strict classification
    and ended [Autotune.tune] instead. *)
-let stale_reference ~check detail =
-  raise
-    (Schedule_outcome.Cause_at
-       (Schedule_outcome.Transform, Schedule_outcome.Illegal_schedule { check; detail }))
+let stale_reference ~check detail = Error (Schedule_outcome.Illegal_schedule { check; detail })
 
-let tn_of_ref c i =
+let find_tn c i : (Tn.t, Schedule.refusal) Result.t =
   if i < 0 || i >= Array.length c.ref_tns then
     stale_reference ~check:"Schedule_cache.tn_of_ref"
       (Printf.sprintf "Schedule_cache.tn_of_ref: index %d out of range (%d tensor nodes)" i
          (Array.length c.ref_tns))
-  else c.ref_tns.(i)
+  else Ok c.ref_tns.(i)
+
+let tn_of_ref c i = Schedule.or_raise_transform (find_tn c i)
 
 (* The canonical identity of an optimized routine, for schedule replay: the code walk is
    [LL.Canonical_render.emit], with the identity policy below (everything alpha-renamed, so a
@@ -392,9 +391,9 @@ let resolve_tn_exn r tn =
             code)"
            Tn.Debug_name.pp (Tn.debug_name tn))
 
-let unresolve_exn r sref =
+let unresolve r sref : (Idx.symbol, Schedule.refusal) Result.t =
   match Map.find r.bwd sref with
-  | Some s -> s
+  | Some s -> Ok s
   | None ->
       stale_reference ~check:"Schedule_cache.of_saved"
         (Printf.sprintf "Schedule_cache.of_saved: dangling reference %s"
@@ -505,32 +504,58 @@ let to_saved r (sched : Schedule.schedule) : saved_schedule * registry =
   in
   (List.rev rev_saved, r)
 
-let of_saved canonical (saved : saved_schedule) : Schedule.schedule * registry =
-  let r, rev_sched =
-    List.fold saved
+(* gh-ocannl-3027: test seam in {!of_saved}, as [Schedule.transform_fault]: no input makes the
+   decoder raise. *)
+let decode_fault : (saved_optop -> unit) Stdlib.Domain.DLS.key =
+  Stdlib.Domain.DLS.new_key (fun () _op -> ())
+
+let with_decode_fault fault body =
+  let previous = Stdlib.Domain.DLS.get decode_fault in
+  Stdlib.Domain.DLS.set decode_fault fault;
+  Exn.protect ~f:body ~finally:(fun () -> Stdlib.Domain.DLS.set decode_fault previous)
+
+(* Only the two lookups refuse, so an [Error] is always the entry's fault; anything raised here is a
+   bug and escapes. An op's references are resolved before its builder mints a symbol, the last
+   operand first: with several stale, that one is reported. *)
+let of_saved canonical (saved : saved_schedule) :
+    (Schedule.schedule * registry, Schedule.refusal) Result.t =
+  let ( let* ) r f = Result.bind r ~f in
+  let ( let+ ) r f = Result.map r ~f in
+  let tn_of i = find_tn canonical i in
+  let fault = Stdlib.Domain.DLS.get decode_fault in
+  let+ r, rev_sched =
+    List.fold_result saved
       ~init:(base_registry canonical, [])
       ~f:(fun (r, acc) saved_op ->
+        fault saved_op;
         let idx = r.n_ops in
-        let op =
+        let sym = unresolve r in
+        let+ op =
           match saved_op with
           | Split { axis; factor; outer; inner } ->
-              let op, _, _ = Schedule.split ~axis:(unresolve_exn r axis) ~factor ~outer ~inner in
+              let+ axis = sym axis in
+              let op, _, _ = Schedule.split ~axis ~factor ~outer ~inner in
               op
           | Swap { outer; inner } ->
-              Schedule.Swap { outer = unresolve_exn r outer; inner = unresolve_exn r inner }
-          | Retype { axis; ty } -> Schedule.Retype { axis = unresolve_exn r axis; ty }
+              let* inner = sym inner in
+              let+ outer = sym outer in
+              Schedule.Swap { outer; inner }
+          | Retype { axis; ty } ->
+              let+ axis = sym axis in
+              Schedule.Retype { axis; ty }
           | Unroll { axis; materialize } ->
-              Schedule.Unroll { axis = unresolve_exn r axis; materialize }
+              let+ axis = sym axis in
+              Schedule.Unroll { axis; materialize }
           | Partition { axis; breakpoints } ->
-              let op, _ = Schedule.partition ~axis:(unresolve_exn r axis) ~breakpoints in
-              op
+              let+ axis = sym axis in
+              fst (Schedule.partition ~axis ~breakpoints)
           | Pad { axis; to_multiple_of } ->
-              Schedule.Pad { axis = unresolve_exn r axis; to_multiple_of }
+              let+ axis = sym axis in
+              Schedule.Pad { axis; to_multiple_of }
           | Coalesce { outer; inner } ->
-              let op, _ =
-                Schedule.coalesce ~outer:(unresolve_exn r outer) ~inner:(unresolve_exn r inner)
-              in
-              op
+              let* inner = sym inner in
+              let+ outer = sym outer in
+              fst (Schedule.coalesce ~outer ~inner)
           | Stage
               {
                 source;
@@ -543,10 +568,12 @@ let of_saved canonical (saved : saved_schedule) : Schedule.schedule * registry =
                 pipeline_depth;
                 tile_prec;
               } ->
+              let* tile_loops = Result.all (List.map tile_loops ~f:sym) in
+              let+ source = tn_of source in
               Schedule.Stage
                 {
-                  source = tn_of_ref canonical source;
-                  tile_loops = List.map tile_loops ~f:(unresolve_exn r);
+                  source;
+                  tile_loops;
                   shared;
                   cooperative;
                   hoisted;
@@ -556,27 +583,28 @@ let of_saved canonical (saved : saved_schedule) : Schedule.schedule * registry =
                   tile_prec;
                 }
           | Privatize { target; over; acc_prec } ->
-              Schedule.Privatize
-                { target = tn_of_ref canonical target; over = unresolve_exn r over; acc_prec }
+              let* over = sym over in
+              let+ target = tn_of target in
+              Schedule.Privatize { target; over; acc_prec }
           | Expand_zero { tn } ->
-              let op, _ = Schedule.expand_zero ~tn:(tn_of_ref canonical tn) in
-              op
+              let+ tn = tn_of tn in
+              fst (Schedule.expand_zero ~tn)
           | Tensorize { i; j; k; simd_width; tile } ->
-              let op, _ =
-                Schedule.tensorize ?tile ~i:(unresolve_exn r i) ~j:(unresolve_exn r j)
-                  ~k:(unresolve_exn r k) ~simd_width ()
-              in
-              op
+              let* k = sym k in
+              let* j = sym j in
+              let+ i = sym i in
+              fst (Schedule.tensorize ?tile ~i ~j ~k ~simd_width ())
           | Fuse_epilogue { target; shared } ->
-              Schedule.Fuse_epilogue { target = tn_of_ref canonical target; shared }
+              let+ target = tn_of target in
+              Schedule.Fuse_epilogue { target; shared }
           | Fold_mma { query; width } ->
-              let op, _, _ = Schedule.fold_mma ~query:(unresolve_exn r query) ~width in
+              let+ query = sym query in
+              let op, _, _ = Schedule.fold_mma ~query ~width in
               op
           | Split_reduce { axis; target; num_blocks } ->
-              let op, _, _, _ =
-                Schedule.split_reduce ~axis:(unresolve_exn r axis)
-                  ~target:(tn_of_ref canonical target) ~num_blocks
-              in
+              let* target = tn_of target in
+              let+ axis = sym axis in
+              let op, _, _, _ = Schedule.split_reduce ~axis ~target ~num_blocks in
               op
         in
         let roles = minted_roles_of_op canonical saved_op in

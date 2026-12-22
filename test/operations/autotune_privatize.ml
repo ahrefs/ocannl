@@ -148,7 +148,9 @@ let () =
     (List.equal Ir.Ops.equal_prec !minted [ accum_prec bf16 ]);
   let canon, saved = Option.value_exn !saved_forms in
   let sexp = SC.sexp_of_saved_schedule saved in
-  let replayed, _ = SC.of_saved canon (SC.saved_schedule_of_sexp sexp) in
+  let replayed, _ =
+    Ir.Schedule.or_raise_transform (SC.of_saved canon (SC.saved_schedule_of_sexp sexp))
+  in
   p "a saved Privatize replays with the precision it was minted at"
     (List.equal Ir.Ops.equal_prec
        (List.filter_map replayed ~f:(function

@@ -343,16 +343,17 @@ let validate_and_resolve_ops ~location ~static_indices (opt : LL.optimized)
   validate_ops ~location census ops;
   (* Delegate live op construction to [Schedule_cache.of_saved] so fixtures and production cache
      replay share one decoder (defaults, minted symbols, and builder behavior stay aligned). *)
-  try fst (SC.of_saved census.canon ops)
-  with SO.Cause_at (_, cause) ->
-    refuse_anchor
-      {
-        location;
-        op_index = None;
-        op_name = None;
-        anchor = "Schedule_cache.of_saved";
-        detail = SO.detail_of_cause cause;
-      }
+  match SC.of_saved census.canon ops with
+  | Ok (sched, _) -> sched
+  | Error cause ->
+      refuse_anchor
+        {
+          location;
+          op_index = None;
+          op_name = None;
+          anchor = "Schedule_cache.of_saved";
+          detail = SO.detail_of_cause cause;
+        }
 
 let apply_tracked ~queue ~last_exec f =
   Sched.with_transform_fault

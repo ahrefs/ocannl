@@ -3646,10 +3646,12 @@ files.
   replay, third replay over a fissioned crown, and a relu variant over the same ids that must
   search: drift present in both, keys apart.
 - **What a cache entry says is input, so its refusals are typed** (gh-ocannl-1242). The rule above
-  holds for every raise a replay can reach: `SC.of_saved`'s dangling symbol reference and
-  `SC.tn_of_ref`'s out-of-range node index raise `Cause_at (Transform, Illegal_schedule
-  { check = "Schedule_cache.of_saved" | "Schedule_cache.tn_of_ref" })`, so a stale or corrupt
-  `W_saved` entry or split-reduce prelude declines into a re-search instead of ending `tune`. The
+  holds for everything a replay reads: `SC.of_saved` returns `Error (Illegal_schedule
+  { check = "Schedule_cache.of_saved" | "Schedule_cache.tn_of_ref" })` on a dangling symbol
+  reference or an out-of-range node index, so a stale or corrupt
+  `W_saved` entry or split-reduce prelude declines into a re-search instead of ending `tune`. No
+  handler surrounds the decoder (gh-ocannl-3027), so an exception raised in it is never read as the
+  entry's refusal (`SC.with_decode_fault` injects one). The
   report names the cause in `cache_replay_refusal` (outside `declines`, which counts candidates);
   `autotune_replay_refusal` plants both entries. The line between converting and keeping: a raise
   whose trigger is the entry (or the program) is a refusal; one that only a bug of the search's own

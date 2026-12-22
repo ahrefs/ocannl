@@ -18,4 +18,5 @@ the refusal carries the device-memory decline: true
 no candidate is compiled after the refused floor: true
 a refused baseline window is recorded as the baseline's refusal, by a degenerate clock reading: true
 a refused baseline window leaves the baseline untimed: true
+a decoder bug under a cache replay propagates as the search's failure: true
 not every planted entry's store was refused: true

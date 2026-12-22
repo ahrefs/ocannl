@@ -837,7 +837,7 @@ let () =
   p_all "projection: every coalesced schedule survives the cache's structural round trip" schedules
     ~f:(fun (_, sched) ->
       let saved, _ = SC.to_saved (SC.base_registry canon) sched in
-      let replayed, _ = SC.of_saved canon saved in
+      let replayed, _ = Sched.or_raise_transform (SC.of_saved canon saved) in
       List.exists saved ~f:(function SC.Coalesce _ -> true | _ -> false)
       && String.equal
            (SC.digest (SC.canonicalize (Sched.apply sched opt)))
@@ -1127,7 +1127,7 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
   p_all (tag ^ ": every contraction schedule survives the cache's structural round trip") schedules
     ~f:(fun (_, sched) ->
       let saved, _ = SC.to_saved (SC.base_registry canon) sched in
-      let replayed, _ = SC.of_saved canon saved in
+      let replayed, _ = Sched.or_raise_transform (SC.of_saved canon saved) in
       List.exists saved ~f:(function SC.Coalesce _ -> true | _ -> false)
       && String.equal
            (SC.digest (SC.canonicalize (Sched.apply sched opt)))

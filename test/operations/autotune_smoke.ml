@@ -182,7 +182,7 @@ let () =
       ~lowered_transform:(fun opt ->
         let canon = SC.canonicalize opt in
         assert (String.equal (SC.digest canon) (SC.digest mm_canon));
-        let sched, _reg = SC.of_saved canon priv_saved in
+        let sched, _reg = Sched.or_raise_transform (SC.of_saved canon priv_saved) in
         let opt' = Sched.apply sched opt in
         priv_replay_digest := SC.digest (SC.canonicalize opt');
         [ opt' ])
@@ -215,7 +215,7 @@ let () =
       ~lowered_transform:(fun opt ->
         let canon = SC.canonicalize opt in
         assert (String.equal (SC.digest canon) (SC.digest canon1));
-        let sched, _reg = SC.of_saved canon saved in
+        let sched, _reg = Sched.or_raise_transform (SC.of_saved canon saved) in
         let opt' = Sched.apply sched opt in
         replay_digest := SC.digest (SC.canonicalize opt');
         [ opt' ])

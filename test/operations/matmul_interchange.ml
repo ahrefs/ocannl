@@ -332,8 +332,9 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
             let s = sched q in
             let saved, _ = SC.to_saved (SC.base_registry (SC.canonicalize o)) s in
             let replayed, _ =
-              SC.of_saved (SC.canonicalize fresh)
-                (SC.saved_schedule_of_sexp (SC.sexp_of_saved_schedule saved))
+              Sched.or_raise_transform
+                (SC.of_saved (SC.canonicalize fresh)
+                   (SC.saved_schedule_of_sexp (SC.sexp_of_saved_schedule saved)))
             in
             (digest (Sched.apply s (hermetic o)), digest (Sched.apply replayed (hermetic fresh)))
           with

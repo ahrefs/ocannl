@@ -21,14 +21,6 @@ module Result_syntax = struct
   let ( let+ ) r f = Result.map r ~f
 end
 
-(* Narrow bridge for {!SC.of_saved}, which still raises typed [Transform] refusals on stale
-   references ({!Schedule_cache.of_saved}); untyped exceptions stay unintercepted and fatal under
-   [strict_failure_classification]. *)
-let of_saved_result canon saved : (Sched.schedule * SC.registry, Sched.refusal) Result.t =
-  match SC.of_saved canon saved with
-  | result -> Ok result
-  | exception Outcome.Cause_at (Outcome.Transform, cause) -> Error cause
-
 (* In-place sketch build + apply shared by [model_default]'s whole-routine action and
    [pinned_sketch_transform] (unlike {!apply_seeded_candidate}, which works on a hermetic copy). *)
 let apply_sketch_in_place ~accum_prec ~static_indices p opt =
@@ -4531,7 +4523,7 @@ let saved_fission_replay ~static_indices (saved : SC.saved_segment list) =
                   segmentation no longer applies"
                  i;
            })
-    else Result.map (of_saved_result seg_canon s.SC.seg_saved) ~f:(fun (sched, _) -> Some sched)
+    else Result.map (SC.of_saved seg_canon s.SC.seg_saved) ~f:(fun (sched, _) -> Some sched)
   in
   (SC.segmentation_of saved, schedule)
 
@@ -4561,7 +4553,7 @@ let strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gp
         let* opt =
           match form with
           | Split_saved (psaved, _) ->
-              let* prelude, _ = of_saved_result canon psaved in
+              let* prelude, _ = SC.of_saved canon psaved in
               apply_before_fission ~static_indices prelude pristine
           | Whole_saved _ | Fiss_saved _ -> Ok pristine
         in
@@ -8221,7 +8213,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           let* sched, saved, registry =
             match flavor with
             | W_saved (saved, _) ->
-                let+ sched, registry = of_saved_result canon saved in
+                let+ sched, registry = SC.of_saved canon saved in
                 (sched, saved, registry)
             | W_preset { block_size } ->
                 let sched = preset_sched ?block_size opt in
@@ -8261,7 +8253,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
                 Ok (split_prelude plan.sp_split)
             | F_split_saved (psaved, _, _) ->
-                let+ sched, _ = of_saved_result canon psaved in
+                let+ sched, _ = SC.of_saved canon psaved in
                 (sched, psaved)
           in
           let* opt = apply_before_fission ~static_indices prelude opt in

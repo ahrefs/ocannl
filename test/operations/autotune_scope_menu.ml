@@ -166,7 +166,7 @@ let () =
                   ~lowered_transform:(fun o ->
                     [
                       (let canon = SC.canonicalize ~static_indices:[] ~with_placements:false o in
-                       let sched, _reg = SC.of_saved canon saved in
+                       let sched, _reg = Sched.or_raise_transform (SC.of_saved canon saved) in
                        Sched.apply sched o);
                     ])
                   cctx comp Idx.Empty

@@ -6,7 +6,7 @@
    tensor-node index past the routine's nodes -- used to raise a bare [Invalid_argument], and under
    the default [strict_failure_classification] an untyped exception inside a candidate compile is
    FATAL, cache-replay provenance included: one bad file ended the call instead of re-searching. It
-   now raises a typed [Illegal_schedule] cause, the shape gh-ocannl-1164 gave a drifted fission
+   now returns a typed [Illegal_schedule] refusal, the shape gh-ocannl-1164 gave a drifted fission
    replay.
 
    The test plants two corrupt entries under the key the routine's own lowering derives, decodable
@@ -143,7 +143,7 @@ let tune ~search =
 
 let approx_tol _ = 1e-4
 
-(* The report names the refusal, and it is the typed one [of_saved] raises for [check]. *)
+(* The report names the refusal, and it is the typed one [of_saved] returns for [check]. *)
 let refused_by ~check (r : Autotune.report) =
   match r.Autotune.cache_replay_refusal with
   | Some { Outcome.phase = Outcome.Transform; cause = Outcome.Illegal_schedule c; _ } ->
@@ -180,6 +180,93 @@ let baseline_claim (r : Autotune.report) ios label b =
   | Some cause ->
       Verdict.skipped ~aggregation:`Environment ~backend:(baseline_refused_on cause) label
   | None -> replay_claim ios label b
+
+(* What a stale entry's refusal says, op by op. An op with several stale references reports the one
+   named here: the census and [cache_replay_refusal] key on its [check], so the choice is part of
+   the decoder's behaviour. *)
+let () =
+  let sym i = SC.Minted (50 + i, SC.Split_outer) in
+  let dangling i =
+    ( "Schedule_cache.of_saved",
+      "Schedule_cache.of_saved: dangling reference " ^ Sexp.to_string (SC.sexp_of_sym_ref (sym i))
+    )
+  in
+  let no_node i =
+    ( "Schedule_cache.tn_of_ref",
+      Printf.sprintf "Schedule_cache.tn_of_ref: index %d out of range (3 tensor nodes)" i )
+  in
+  let stage ~source ~tile_loops =
+    SC.Stage
+      {
+        source;
+        tile_loops;
+        shared = false;
+        cooperative = None;
+        hoisted = false;
+        swizzle = None;
+        pad_stride = None;
+        pipeline_depth = None;
+        tile_prec = None;
+      }
+  in
+  let good = SC.Base 0 in
+  List.iter
+    [
+      ( "split",
+        SC.Split { axis = sym 0; factor = 2; outer = LL.Serial; inner = LL.Serial },
+        dangling 0 );
+      ("swap", SC.Swap { outer = sym 0; inner = sym 1 }, dangling 1);
+      ("retype", SC.Retype { axis = sym 0; ty = LL.Serial }, dangling 0);
+      ("unroll", SC.Unroll { axis = sym 0; materialize = false }, dangling 0);
+      ("partition", SC.Partition { axis = sym 0; breakpoints = [ 1 ] }, dangling 0);
+      ("pad", SC.Pad { axis = sym 0; to_multiple_of = 2 }, dangling 0);
+      ("coalesce", SC.Coalesce { outer = sym 0; inner = sym 1 }, dangling 1);
+      ("stage source", stage ~source:99 ~tile_loops:[ good ], no_node 99);
+      ("stage loops", stage ~source:99 ~tile_loops:[ good; sym 0; sym 1 ], dangling 0);
+      ("privatize", SC.Privatize { target = 99; over = sym 0; acc_prec = Ir.Ops.single }, dangling 0);
+      ( "privatize target",
+        SC.Privatize { target = 99; over = good; acc_prec = Ir.Ops.single },
+        no_node 99 );
+      ("expand_zero", SC.Expand_zero { tn = -1 }, no_node (-1));
+      ( "tensorize",
+        SC.Tensorize { i = sym 0; j = sym 1; k = sym 2; simd_width = 8; tile = None },
+        dangling 2 );
+      ("fuse_epilogue", SC.Fuse_epilogue { target = 3; shared = false }, no_node 3);
+      ("fold_mma", SC.Fold_mma { query = sym 0; width = 8 }, dangling 0);
+      ("split_reduce", SC.Split_reduce { axis = sym 0; target = 99; num_blocks = 2 }, no_node 99);
+      ("split_reduce axis", SC.Split_reduce { axis = sym 0; target = 0; num_blocks = 2 }, dangling 0);
+    ]
+    ~f:(fun (label, op, (check, detail)) ->
+      let got = SC.of_saved canon [ op ] in
+      (match got with
+      | Error cause ->
+          Stdio.eprintf "%s: %s (not part of the golden)\n%!" label (Outcome.detail_of_cause cause)
+      | Ok _ -> ());
+      claimf "a stale %s op is refused as an illegal schedule naming the reference" label
+        (match got with
+        | Error (Outcome.Illegal_schedule c) ->
+            String.equal c.check check && String.equal c.detail detail
+        | Error _ | Ok _ -> false))
+
+(* gh-ocannl-3027: only a reference the form cannot resolve is a refusal. What else is raised while
+   decoding escapes [of_saved] as raised -- also a typed [Transform] cause, which a [try] around the
+   decoder would have read as the entry's refusal. *)
+let () =
+  let valid = [ SC.Retype { axis = SC.Base 0; ty = LL.Serial } ] in
+  let decodes () = match SC.of_saved canon valid with Ok ([ _ ], _) -> true | _ -> false in
+  List.iter
+    [
+      ("an untyped exception", Invalid_argument "injected decoder bug");
+      ( "a typed cause",
+        Outcome.Cause_at
+          (Outcome.Transform, Outcome.Unsupported { feature = "injected"; detail = "injected" }) );
+    ]
+    ~f:(fun (label, injected) ->
+      claimf "%s raised inside the decoder escapes it" label
+        (match SC.with_decode_fault (fun _ -> raise injected) decodes with
+        | (_ : bool) -> false
+        | exception exn -> phys_equal exn injected);
+      claimf "the decoder is itself again after %s" label (decodes ()))
 
 let () =
   (* --- 1. A whole-routine winner with a dangling minted-symbol reference. --- *)
@@ -327,6 +414,31 @@ let () =
     (Option.equal Poly.equal r.Autotune.baseline_refusal (Some Autotune.Refused_unreadable));
   replay_claim producers "a refused baseline window leaves the baseline untimed"
     (not (baseline_timed r));
+  (* --- 5. gh-ocannl-3027: a decoder bug met while replaying a sound entry ends the call; it is
+     neither the entry's refusal nor a miss. --- *)
+  let planted_p = plant ~saved:[ SC.Retype { axis = SC.Base 0; ty = LL.Serial } ] ~segments:None in
+  let report = ref None in
+  let (raised, observed), ios =
+    SC.recording_cache_io (fun () ->
+        Scripted_search.with_observed_identity (fun () ->
+            match
+              SC.with_decode_fault
+                (fun _ -> invalid_arg "injected decoder bug")
+                (fun () ->
+                  Observing.tune ~search:true ~name:"replay_refusal" ~beam_width:1 ~rounds:0
+                    ~repeats:1 ~cache_dir ~log:false ~progress:false
+                    ~report:(fun r -> report := Some r)
+                    (Context.cpu ()) comp Ir.Indexing.Empty)
+            with
+            | _ -> false
+            | exception Invalid_argument msg -> String.equal msg "injected decoder bug"))
+  in
+  replay_claim
+    [ planted_p; { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } ]
+    "a decoder bug under a cache replay propagates as the search's failure"
+    (raised
+    && Option.exists !report ~f:(fun (r : Autotune.report) ->
+        outcome_is "pre-search-failure" r && Option.is_none r.cache_replay_refusal));
   (* A keyed plant always attempts its store. *)
   Cache_plant.not_every_store_refused ~expected:cache_available
     "not every planted entry's store was refused" !planted
