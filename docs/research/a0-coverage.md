@@ -1,4 +1,4 @@
-# A0 · What the attention graph actually requires
+# What the A0 attention graph actually requires
 
 This comparison fixes the earlier all-leading convention for literal rows.
 [Production replay](a0-evaluation.md) passes the `prefix_batch` flag to the
@@ -270,8 +270,10 @@ Keep the existing three axis roles, operand order, graph and two
 declared batches fixed. Allow each inferred tensor row its own marker.
 Compare the minimum batch rank of the attention weights to the minimum
 when each inferred marker must sit at either endpoint. All other ranks
-are unbounded. This is the hand-translated forward model. In particular
-the current compiler rejects the changed source in the first example.
+are unbounded. This is the hand-translated forward model with a separate
+value source. The library's self-attention wrapper instead uses the same
+source for Q, K and V and equates the result batch with the query batch.
+The current compiler rejects the changed source in the first example.
 
 Let X = [2] U with U a nonempty word of threes, and let the value
 source have batch S = [2,5] U. Write n for the length of X. Then

@@ -129,12 +129,9 @@ let () =
           List.iter own ~f:(fun s -> Stdio.printf "\n%s\n" (Tensor.Scheme.to_string s))));
   Verdict.case "a transformer stack is checked once, for its layers (gh-ocannl-1814)" (fun () ->
       let num_layers = 3 in
-      (* This test needs the last axis to remain the sequence axis even under rank growth. A prefix
-         could admit more axes after [len] and fails to force a clash with a suffix mask at scheme
-         instantiation. *)
       let input len =
-        Tensor.term_with_batch_alignment ~batch_alignment:`Suffix ~grad_spec:Prohibit_grad
-          ~label:[ "x" ] ~batch_dims:[ 2; len ] ~output_dims:[ 8 ] ()
+        Tensor.term ~grad_spec:Prohibit_grad ~label:[ "x" ] ~batch_dims:[ 2; len ]
+          ~output_dims:[ 8 ] ()
       in
       let mask len =
         Tensor.term_with_batch_alignment ~grad_spec:Prohibit_grad ~label:[ "mask" ]
@@ -152,6 +149,10 @@ let () =
           | Tensor.Scheme.Checked s -> checked := Tensor.Scheme.label s :: !checked
           | _ -> ())
       in
+      let m = model () in
+      let y = m ~train_step:None (input 6) ~mask:(mask 6) in
+      p "a suffix mask preserves the query batch and sequence axes"
+        (Array.equal Int.equal (Shape.to_dims y.Tensor.shape) [| 2; 6; 8 |]);
       let m = model () in
       let (_ : Tensor.t) = observed (fun () -> m ~train_step:None (input 6) ~mask:(mask 6)) in
       p "the stack's scheme is the one checked"

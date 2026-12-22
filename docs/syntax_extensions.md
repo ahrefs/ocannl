@@ -542,7 +542,9 @@ The mask row then selects the query position even when the scores have
 batch axes `[examples; seq]`. The same option works on `ndarray`, `wrap`, `wrap_padded`
 and `reshape` with a declared batch. For a bare terminal use
 ``Tensor.term_with_batch_alignment ~batch_alignment:`Suffix``.
-A per-example weight uses the default prefix alignment.
+A per-example weight uses the default prefix alignment. The library's
+`multi_head_attention` preserves the query's batch axes, including sequence
+length. A mask cannot add a batch axis to the self-attention result.
 
 The syntax of a row variable:
 

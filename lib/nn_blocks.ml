@@ -380,7 +380,11 @@ let%op multi_head_attention ~label ~num_heads ~d_k ~d_v ?temperature ?(dropout_r
       ~dropout_rate ~mask_fill ~pos_embed ()
   in
   fun ~(train_step : Tensor.t option) ?(mask : Tensor.t option) x ->
-    attention ~train_step ?mask x ~kv:x
+    let result = attention ~train_step ?mask x ~kv:x in
+    (* Self-attention returns one vector per query. A suffix mask of the wrong length must not
+       append a new axis after a prefix-aligned query sequence. *)
+    Shape.infer_equal_batch x.Tensor.shape result.Tensor.shape;
+    result
 
 let%op layer_norm ~label ?(epsilon = 1e-5) () x =
   let mean = (x ++ " ... | ..d..  => ... | 0 " [ "d" ]) /. dim d in

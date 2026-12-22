@@ -50,6 +50,9 @@ type deduce_within_shape = Not_constrained | Input_equals_output [@@deriving com
 
 val infer_equal : t -> t -> unit
 
+val infer_equal_batch : t -> t -> unit
+(** Require the same batch axes in order, leaving the input and output rows independent. *)
+
 type delayed_var_ref = private {
   var_ref : Ir.Indexing.variable_ref;
   mutable var : [ `Row of Row.row_var | `Dim of Row.dim_var | `Not_set_yet ];

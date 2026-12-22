@@ -241,9 +241,8 @@ C_I \approx A_I
 C_O \approx A_O
 ```
 
-This is the canonical source of nonempty leading flanks outside explicit
-ellipsis syntax. It is also the reason the row algebra needs a leading flank:
-the sliced axis is outer-anchored.
+Slicing prepends an outer-anchored axis even when the batch row is open
+or has an explicit suffix alignment. The existing flanks stay in order.
 
 Permute parses a unary einsum spec and emits exact equations between spec
 templates and actual rows:
@@ -420,7 +419,7 @@ not force inference.
 
 - provided dimensions or tagged axes become closed rows with `bcast = Broadcastable`
   and the same default flanks as a plain spec row. An explicit
-  ``~batch_alignment:`Suffix`` puts declared batch axes in `dims` instead,
+  ``~batch_alignment:`Suffix`` puts declared batch axes in `dims` instead.
 - omitted kinds become open rows with empty flanks and a fresh row variable.
 
 The default user dimension constructor uses the `default` basis even for size

@@ -2932,7 +2932,7 @@ let discarded_registry_sizes () =
     ("discarded update steps", Update_step_record.count_discarded ());
   ]
 
-let infer_equal (sh1 : t) (sh2 : t) =
+let infer_equal_rows ~batch_only (sh1 : t) (sh2 : t) =
   unmark_unused sh1.id;
   unmark_unused sh2.id;
   let get_origin kind =
@@ -2949,9 +2949,15 @@ let infer_equal (sh1 : t) (sh2 : t) =
   in
   Session.set active_constraints
   @@ Row.Row_eq { r1 = sh1.batch; r2 = sh2.batch; origin = get_origin `Batch }
-     :: Row.Row_eq { r1 = sh1.input; r2 = sh2.input; origin = get_origin `Input }
-     :: Row.Row_eq { r1 = sh1.output; r2 = sh2.output; origin = get_origin `Output }
-     :: Session.get active_constraints
+     ::
+     (if batch_only then Session.get active_constraints
+      else
+        Row.Row_eq { r1 = sh1.input; r2 = sh2.input; origin = get_origin `Input }
+        :: Row.Row_eq { r1 = sh1.output; r2 = sh2.output; origin = get_origin `Output }
+        :: Session.get active_constraints)
+
+let infer_equal = infer_equal_rows ~batch_only:false
+let infer_equal_batch = infer_equal_rows ~batch_only:true
 
 (** The ties of [product_space_shape]'s fresh re-elaboration to the operation's captures
     (gh-ocannl-1691). The operand equalities tie every label an operand row carries to the
