@@ -1048,78 +1048,79 @@ module Placements = struct
                    proposed_by = prov;
                  }))
     | None -> (
-        match proposed with
-        | `Decision (Local : decision) when is_observable tn ->
-            Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
-        | _ -> (
-            let intent_violation =
-              match (legacy_intent_of_node tn, proposed) with
-              | Intent_fixed ((On_device : decision), p), `Decision ((Virtual : decision) | Local)
-                ->
-                  Some (`Fixed_intent (On_device : decision), p)
-              | Intent_fixed ((Local : decision), p), `Decision (Virtual : decision) ->
-                  Some (`Fixed_intent (Local : decision), p)
-              | ( Intent_fixed ((Virtual : decision), p),
-                  (`Decision ((Local : decision) | On_device) | `Never_virtual) ) ->
-                  Some (`Fixed_intent (Virtual : decision), p)
-              | Intent_never_virtual p, `Decision (Virtual : decision) -> Some (`Never_virtual, p)
-              | ( Intent_fixed ((On_device : decision), _),
-                  (`Decision (On_device : decision) | `Never_virtual) )
-              | ( Intent_fixed ((Local : decision), _),
-                  (`Decision ((Local : decision) | On_device) | `Never_virtual) )
-              | Intent_fixed ((Virtual : decision), _), `Decision (Virtual : decision)
-              | Intent_never_virtual _, (`Decision ((Local : decision) | On_device) | `Never_virtual)
-              | (Intent_constant _ | Intent_none), _ ->
-                  None
-            in
-            match intent_violation with
-            | Some (prior, prior_by) ->
-                Error
-                  (Incompatible_constraint
-                     { node = tn; prior; prior_by; proposed; proposed_by = prov })
-            | None -> (
-                match proposed with
-                | `Decision (Virtual : decision) -> (
-                    match Map.find o.never_virtual tn with
-                    | Some (p_nv, _) ->
-                        Error
-                          (Incompatible_constraint
-                             {
-                               node = tn;
-                               prior = `Never_virtual;
-                               prior_by = p_nv;
-                               proposed;
-                               proposed_by = prov;
-                             })
-                    | None -> (
-                        match Map.find o.proposals tn with
-                        | Some ((Virtual : decision), _) -> Ok o
-                        | None | Some (((Local : decision) | On_device), _) ->
-                            Ok
-                              {
-                                o with
-                                proposals = Map.set o.proposals ~key:tn ~data:(Virtual, prov);
-                              }))
-                | `Decision (((Local : decision) | On_device) as d) -> (
-                    match Map.find o.proposals tn with
-                    | Some (d_cur, _) when equal_decision d_cur d -> Ok o
-                    | None | Some _ ->
-                        Ok { o with proposals = Map.set o.proposals ~key:tn ~data:(d, prov) })
-                | `Never_virtual -> (
-                    match Map.find o.proposals tn with
-                    | Some ((Virtual : decision), p_cur) ->
-                        Error
-                          (Incompatible_constraint
-                             {
-                               node = tn;
-                               prior = `Current_virtual;
-                               prior_by = p_cur;
-                               proposed;
-                               proposed_by = prov;
-                             })
-                    | None | Some (((Local : decision) | On_device), _) ->
-                        if Map.mem o.never_virtual tn then Ok o
-                        else
+        let already_satisfied =
+          match proposed with
+          | `Decision d -> (
+              match Map.find o.proposals tn with
+              | Some (d_cur, _) -> equal_decision d_cur d
+              | None -> false)
+          | `Never_virtual -> Map.mem o.never_virtual tn
+        in
+        if already_satisfied then Ok o
+        else
+          match proposed with
+          | `Decision (Local : decision) when is_observable tn ->
+              Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
+          | _ -> (
+              let intent_violation =
+                match (legacy_intent_of_node tn, proposed) with
+                | Intent_fixed ((On_device : decision), p), `Decision ((Virtual : decision) | Local)
+                  ->
+                    Some (`Fixed_intent (On_device : decision), p)
+                | Intent_fixed ((Local : decision), p), `Decision (Virtual : decision) ->
+                    Some (`Fixed_intent (Local : decision), p)
+                | ( Intent_fixed ((Virtual : decision), p),
+                    (`Decision ((Local : decision) | On_device) | `Never_virtual) ) ->
+                    Some (`Fixed_intent (Virtual : decision), p)
+                | Intent_never_virtual p, `Decision (Virtual : decision) -> Some (`Never_virtual, p)
+                | ( Intent_fixed ((On_device : decision), _),
+                    (`Decision (On_device : decision) | `Never_virtual) )
+                | ( Intent_fixed ((Local : decision), _),
+                    (`Decision ((Local : decision) | On_device) | `Never_virtual) )
+                | Intent_fixed ((Virtual : decision), _), `Decision (Virtual : decision)
+                | ( Intent_never_virtual _,
+                    (`Decision ((Local : decision) | On_device) | `Never_virtual) )
+                | (Intent_constant _ | Intent_none), _ ->
+                    None
+              in
+              match intent_violation with
+              | Some (prior, prior_by) ->
+                  Error
+                    (Incompatible_constraint
+                       { node = tn; prior; prior_by; proposed; proposed_by = prov })
+              | None -> (
+                  match proposed with
+                  | `Decision (Virtual : decision) -> (
+                      match Map.find o.never_virtual tn with
+                      | Some (p_nv, _) ->
+                          Error
+                            (Incompatible_constraint
+                               {
+                                 node = tn;
+                                 prior = `Never_virtual;
+                                 prior_by = p_nv;
+                                 proposed;
+                                 proposed_by = prov;
+                               })
+                      | None ->
+                          Ok
+                            { o with proposals = Map.set o.proposals ~key:tn ~data:(Virtual, prov) }
+                      )
+                  | `Decision (((Local : decision) | On_device) as d) ->
+                      Ok { o with proposals = Map.set o.proposals ~key:tn ~data:(d, prov) }
+                  | `Never_virtual -> (
+                      match Map.find o.proposals tn with
+                      | Some ((Virtual : decision), p_cur) ->
+                          Error
+                            (Incompatible_constraint
+                               {
+                                 node = tn;
+                                 prior = `Current_virtual;
+                                 prior_by = p_cur;
+                                 proposed;
+                                 proposed_by = prov;
+                               })
+                      | None | Some (((Local : decision) | On_device), _) ->
                           Ok
                             {
                               o with

@@ -263,6 +263,38 @@ let () =
     && is_incompat_nv (Tn.Placements.propose o_ord2 p_nv_order2 Tn.Virtual prov_b));
   p "Y1a: proposing Local for an observable node returns Observable_cannot_be_local"
     (is_obs_local (Tn.Placements.propose sib_a p_obs_loc Tn.Local prov_a));
+  (* Idempotence of imported proposals/constraints after legacy intent strengthening
+     (tnode.mli:568): repeating the already-recorded proposal/constraint succeeds and preserves
+     original provenance. *)
+  let p_imp_virt = mk ~dims:[| n |] "y1_imp_virt" in
+  let p_imp_nv = mk ~dims:[| n |] "y1_imp_nv" in
+  let imp_tbl = Tn.Placements.create () in
+  Tn.Placements.update imp_tbl p_imp_virt Tn.Virtual prov_a;
+  Tn.Placements.update imp_tbl p_imp_nv Tn.Never_virtual prov_a;
+  Tn.update_memory_mode p_imp_virt Tn.On_device prov_b;
+  Tn.update_memory_mode p_imp_nv Tn.Virtual prov_b;
+  let o_imp = Tn.Placements.open_of_legacy imp_tbl in
+  let o_imp_v = ok_exn (Tn.Placements.propose o_imp p_imp_virt Tn.Virtual prov_b) in
+  let o_imp_vnv = ok_exn (Tn.Placements.propose_never_virtual o_imp_v p_imp_nv prov_b) in
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      let s_imp =
+        ok_exn
+          (Tn.Placements.seal o_imp_vnv
+             ~nodes:(Set.of_list (module Tn) [ p_imp_virt; p_imp_nv ])
+             ~provenance:prov_b)
+      in
+      p
+        "Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent \
+         and preserves original provenance"
+        ((match Tn.Placements.decided s_imp p_imp_virt with
+           | Some (Tn.Virtual, got) -> Tn.equal_provenance got prov_a
+           | _ -> false)
+        &&
+        match Tn.Placements.decided s_imp p_imp_nv with
+        | Some (Tn.Local, got) -> Tn.equal_provenance got (Tn.Refined (prov_a, prov_b))
+        | _ -> false));
   p "Y1a: decided_exn raises Invalid_argument on absent node"
     (match Tn.Placements.decided_exn s_parent p_extra with
     | _ -> false

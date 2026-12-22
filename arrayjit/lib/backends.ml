@@ -244,9 +244,11 @@ let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Lo
           Some spans)
 
 (* Functionally register accepted liveness-aliasing candidates into [optimize_ctx.alias_candidates]
-   (fixing CTX-D1: [plan_alias_spans] stays pure for [score_footprint] and [link_delta], while
-   [compile_lowered] enriches [lowered] and every segment handed to codegen). Returns the original
-   [optimize_ctx] physically when all span keys are already present. *)
+   (fixing the [alias_candidates] mutation half of CTX-D1: [plan_alias_spans] no longer mutates
+   [alias_candidates] during [score_footprint] or [link_delta], while [compile_lowered] enriches
+   [lowered] and every segment handed to codegen; note [alias_eligible] still calls legacy
+   [Tn.Placements.is_in_context_force] on [placements] until Slice 6 retires forcing readers).
+   Returns the original [optimize_ctx] physically when all span keys are already present. *)
 let with_alias_candidates_ctx (added : Tn.t_set) (ctx : Low_level.optimize_ctx) :
     Low_level.optimize_ctx =
   if Set.is_subset added ~of_:ctx.Low_level.alias_candidates then ctx

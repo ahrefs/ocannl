@@ -632,11 +632,7 @@ type lowering = {
   lw_program : Asgns.comp;
       (** The program: lowered into [lw_stage] by [lower], or the one a hand-built lowering carries
           for its demand and lineage metadata ([Asgns.empty_comp] when it carries none). *)
-  lw_admitted :
-    ((Ir.Tnode.Placements.t
-     * (Ir.Indexing.axis_index array option * Ir.Low_level.t) list Map.M(Ir.Tnode).t)
-    * compile_frontier)
-    option;
+  lw_admitted : (Ir.Low_level.optimize_ctx * compile_frontier) option;
       (** Where [lower] admitted the program: the lineage state it forked, and the compilation
           frontier the lineage rules were decided against. [compile_lowered] takes the lowering on
           that lineage only, and admits the program again where the frontier is another one (a
@@ -1351,15 +1347,13 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
    raises raw, for the composition to classify once; the public forms admit, classify and gate on
    their own. *)
 
-let lineage_state ctx =
-  Backends.query ctx.wrapped
-    {
-      q =
-        (fun _ c ->
-          (c.BI.optimize_ctx.Ir.Low_level.placements, c.BI.optimize_ctx.Ir.Low_level.computations));
-    }
+let lineage_state ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) }
 
-let same_lineage_state (p1, c1) (p2, c2) = phys_equal p1 p2 && phys_equal c1 c2
+let same_lineage_state (a : Ir.Low_level.optimize_ctx) (b : Ir.Low_level.optimize_ctx) =
+  phys_equal a.placements b.placements
+  && phys_equal a.computations b.computations
+  && phys_equal a.inline_preferences b.inline_preferences
+  && phys_equal a.footprint_preferences b.footprint_preferences
 
 let backend_classifier ctx =
   Backends.query ctx.wrapped
@@ -1389,8 +1383,7 @@ let lower_admitted ?name ctx comp bindings =
       let lineage = bctx.BI.optimize_ctx in
       {
         lw_program = comp;
-        lw_admitted =
-          Some ((lineage.Ir.Low_level.placements, lineage.Ir.Low_level.computations), ctx.frontier);
+        lw_admitted = Some (lineage, ctx.frontier);
         lw_stage = Backends.lower (module Backend) lineage ?name bindings comp;
       }
 

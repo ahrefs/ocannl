@@ -25,14 +25,7 @@ module PPC = Placement_policy_check
 
 let prov_a = Tn.Site "99:test-setup"
 let prov_b = Tn.Site "991:test-setup"
-let next_id = ref 80000
-
-let mk ?(prec = Ops.single) ~dims label =
-  Int.incr next_id;
-  Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
-    ~unpadded_dims:(lazy dims)
-    ~padding:(lazy None)
-    ()
+let mk = Ll_test.node_factory ~first_id:80000 ~dims:[| 4 |] ()
 
 (* 1. Multi-pattern compiled corpus covering parameters, ndarray inputs, literal constants,
    cap-materialized small and large [Never_virtual] nodes, virtualized intermediates, explicit
@@ -148,8 +141,8 @@ let () =
 let () =
   let cases = ref [] in
   let plc = Tn.Placements.create () in
-  let add_node ~label ~dims ?(obs = false) ?intent ?table () =
-    let tn = mk ~dims label in
+  let add_node ~label ?dims ?(obs = false) ?intent ?table () =
+    let tn = mk ?dims label in
     if obs then Tn.set_observable tn;
     Option.iter intent ~f:(fun m -> Tn.update_memory_mode tn m prov_a);
     Option.iter table ~f:(fun m -> Tn.Placements.update plc tn m prov_b);

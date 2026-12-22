@@ -29,6 +29,7 @@ Y1a: failed propose leaves its open_ argument usable for follow-on proposals and
 Y1a: Never_virtual -> Virtual, Current_virtual -> Never_virtual, and fixed-intent violations return Incompatible_constraint: true
 Y1a: Never_virtual constraint persists across concrete revisions in both orderings (propose_never_virtual -> Local -> Virtual and Local -> propose_never_virtual -> Virtual): true
 Y1a: proposing Local for an observable node returns Observable_cannot_be_local: true
+Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent and preserves original provenance: true
 Y1a: decided_exn raises Invalid_argument on absent node: true
 Y5b: copy_optimize_ctx shares persistent computations and alias_candidates in O(1): true
 Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map: true
