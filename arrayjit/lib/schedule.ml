@@ -4778,8 +4778,6 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
     | Some original_d_idcs, Some (i, j) ->
         (* The accumulator's indices at the fresh fragment symbols, judged before the mints below so
            a refused contraction leaves no fragment behind (gh-ocannl-2663). *)
-        let fi = Indexing.get_symbol () in
-        let fj = Indexing.get_symbol () in
         let rank = Indexing.Index_vec.length d_base in
         let* () =
           if rank < 2 then refuse "Schedule.Tensorize: accumulator rank must be at least 2"
@@ -4795,12 +4793,23 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
           in
           match hits with [ p ] -> p | _ -> rank - 2
         in
-        (* Update sequentially so that even if [row_axis = rank - 1], [col_idx] reads the
-           post-row-update minor axis (preserving pre-immutability behavior). *)
+        let* () =
+          if row_axis >= rank - 1 then
+            refuse "Schedule.Tensorize: accumulator row axis must precede the minor column axis"
+          else Ok ()
+        in
+        (* [row_axis < rank - 1] is enforced above (and guaranteed for every [Tile_mma]
+           [tensorize_llc] builds by [resolve_mma_operands]'s [pr < pc = rank - 1]), so the row and
+           minor column axes are disjoint. *)
+        let fi = Indexing.get_symbol () in
+        let fj = Indexing.get_symbol () in
         let* row_idx = add_symbol (Indexing.Index_vec.get d_base row_axis) fi in
-        let target_idcs = Indexing.Index_vec.with_axis d_base row_axis row_idx in
-        let* col_idx = add_symbol (Indexing.Index_vec.get target_idcs (rank - 1)) fj in
-        let target_idcs = Indexing.Index_vec.with_axis target_idcs (rank - 1) col_idx in
+        let* col_idx = add_symbol (Indexing.Index_vec.get d_base (rank - 1)) fj in
+        let target_idcs =
+          Indexing.Index_vec.with_axis
+            (Indexing.Index_vec.with_axis d_base row_axis row_idx)
+            (rank - 1) col_idx
+        in
         let prec = Lazy.force target.Tn.storage_prec in
         let mint ~label ~site =
           let tn = new_tile (Tn.Specified prec) ~label ~owner:target [| m; n |] in

@@ -77,3 +77,13 @@ split_reduce, inner cell loop: the placements table is unchanged: true
 split_reduce, inner cell loop: the traced store is unchanged: true
 split_reduce, inner cell loop: no tile id was consumed: true
 split_reduce, inner cell loop: no symbol id was consumed: true
+tensorize, transposed accumulator: refused with the expected refusal: true
+tensorize, transposed accumulator: the placements table is unchanged: true
+tensorize, transposed accumulator: the traced store is unchanged: true
+tensorize, transposed accumulator: no tile id was consumed: true
+tensorize, transposed accumulator: no symbol id was consumed: true
+tensorize, contraction row_axis = rank - 1: refused with the expected refusal: true
+tensorize, contraction row_axis = rank - 1: the placements table is unchanged: true
+tensorize, contraction row_axis = rank - 1: the traced store is unchanged: true
+tensorize, contraction row_axis = rank - 1: no tile id was consumed: true
+tensorize, contraction row_axis = rank - 1: no symbol id was consumed: true

@@ -25,7 +25,10 @@
    formerly refused after minting the two workgroup-shared tiles. [Split_reduce] (gh-ocannl-2852):
    non-[Serial] reduction loop, nonzero start, non-RMW static write, unsupported accumulation
    operator, non-Add scatter write, and an inner-loop accumulation cell — all refused in
-   [split_reduce_plan] before [partials] is minted. *)
+   [split_reduce_plan] before [partials] is minted. [Tensorize]: a transposed accumulator is refused
+   at [resolve_mma_operands] before contraction runs, and [contract_tensorized_accumulator] itself
+   refuses a pre-existing colliding-lane [Tile_mma] with [row_axis = rank - 1] before minting its
+   fragment or symbols. *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -448,4 +451,68 @@ let () =
   in
   let op, _, _, _ = Sched.split_reduce ~axis:k ~target ~num_blocks:2 in
   refuses_cleanly ~what:"split_reduce, inner cell loop"
-    ~prefix:"Schedule.Split_reduce: the accumulation cell mentions " opt op
+    ~prefix:"Schedule.Split_reduce: the accumulation cell mentions " opt op;
+  (* [Tensorize]: a transposed accumulator [d[j, i]] is refused at [resolve_mma_operands] before
+     [contract_tensorized_accumulator] runs, and [contract_tensorized_accumulator] itself refuses a
+     pre-existing colliding-lane [Tile_mma] whose fallback puts the row symbol on axis [rank -
+     1]. *)
+  let a = node ~dims:[| 2; 2 |] "g9_tz_tr_a"
+  and b = node ~dims:[| 2; 2 |] "g9_tz_tr_b"
+  and d = node ~dims:[| 2; 2 |] "g9_tz_tr_d" in
+  let i = sym () and j = sym () and k = sym () and lane = sym () in
+  let opt =
+    optimize ~materialized:[ a; b; d ] ~name:"g9_tz_transposed"
+      (loop_n i 2
+         (loop_n j 2
+            (loop_n k 2
+               (accumulate d
+                  [| iter j; iter i |]
+                  (mul (get a [| iter i; iter k |]) (get b [| iter k; iter j |]))))))
+  in
+  let op = Sched.Tensorize { i; j; k; lane; simd_width = 8; tile = None } in
+  refuses_cleanly ~what:"tensorize, transposed accumulator"
+    ~prefix:"Schedule.Tensorize: accumulator "
+    ~substring:"must be indexed [..., i, ..., j] with [j] on its last axis" opt op;
+  let a1 = node ~dims:[| 2; 2 |] "g9_tz_row_a1"
+  and b1 = node ~dims:[| 2; 2 |] "g9_tz_row_b1"
+  and d1 = node ~dims:[| 2; 2 |] "g9_tz_row_d1"
+  and a2 = node ~dims:[| 2; 2 |] "g9_tz_row_a2"
+  and b2 = node ~dims:[| 2; 2 |] "g9_tz_row_b2"
+  and d2 = node ~dims:[| 2; 2 |] "g9_tz_row_d2" in
+  let r = sym () and lane = sym () in
+  let i1 = sym () and j1 = sym () and k1 = sym () in
+  let i2 = sym () and j2 = sym () and k2 = sym () in
+  let transposed_fallback =
+    loop_n i1 2
+      (loop_n j1 2
+         (loop_n k1 2
+            (accumulate d1
+               [| iter j1; iter i1 |]
+               (mul (get a1 [| iter i1; iter k1 |]) (get b1 [| iter k1; iter j1 |])))))
+  in
+  let preexisting_mma =
+    loop_n r 2
+      (loop_n ~axis:LL.Workgroup lane 8
+         (tile_mma ~m:2 ~n:2 ~k:2 ~lane
+            ~d:(d1, [| fixed 0; fixed 0 |])
+            ~a:(a1, [| fixed 0; fixed 0 |])
+            ~b:(b1, [| fixed 0; fixed 0 |])
+            transposed_fallback))
+  in
+  let valid_matmul =
+    loop_n i2 2
+      (loop_n j2 2
+         (loop_n k2 2
+            (accumulate d2
+               [| iter i2; iter j2 |]
+               (mul (get a2 [| iter i2; iter k2 |]) (get b2 [| iter k2; iter j2 |])))))
+  in
+  let opt =
+    optimize_scoped ~materialized:[ a1; b1; d1; a2; b2; d2 ] ~name:"g9_tz_row_axis"
+      ~raw:(seq transposed_fallback valid_matmul)
+      (seq preexisting_mma valid_matmul)
+  in
+  let op = Sched.Tensorize { i = i2; j = j2; k = k2; lane; simd_width = 8; tile = None } in
+  refuses_cleanly ~what:"tensorize, contraction row_axis = rank - 1"
+    ~prefix:"Schedule.Tensorize: accumulator row axis must precede the minor column axis"
+    opt op
