@@ -6276,19 +6276,21 @@ leg_mutant_anchor_static_checks() {
   fi
 
   # 5. Negative control: an unanchored edit of affected-tests.sh leaves the anchor matching once
-  #    and triggers no refusal or extra run.
-  git -C "$srepo" show HEAD:tools/affected-tests.sh >"$srepo/tools/affected-tests.sh" || {
-    harness_abandon 'could not restore affected-tests.sh for unanchored negative control'; return
+  #    and triggers exactly one reader invocation (no refusal and no extra run).
+  local inv_log=$TMP/sa-invocations inv_count
+  : >"$inv_log" || { harness_abandon 'could not create invocation marker log'; return; }
+  { printf '#!/usr/bin/env bash\n[ -z "${SA_INVOCATIONS:-}" ] || printf "invoked\\n" >>"$SA_INVOCATIONS"\n'
+    git -C "$srepo" show HEAD:tools/affected-tests.sh | sed 1d; } >"$srepo/tools/affected-tests.sh" || {
+    harness_abandon 'could not write unanchored invocation-marker edit'; return
   }
-  printf '\n# unanchored comment edit\n' >>"$srepo/tools/affected-tests.sh" || {
-    harness_abandon 'could not append unanchored comment edit'; return
-  }
-  sa_call 0 "negative control: unanchored edit keeps rank anchor valid" "$live_rank" 'my %rank = ();' OCANNL_TOOL_AFFECTED_NEEDS_DUNE=1
-  if [ "$sa_rc" = 0 ] && [ ! -e "$mutant_path" ] && [ ! -s "$TMP/sa-report" ]; then
-    report 0 'run_affected_mutant (negative control): unanchored affected-tests.sh edit triggers no refusal'
+  sa_call 0 "negative control: unanchored edit keeps rank anchor valid" "$live_rank" 'my %rank = ();' \
+    OCANNL_TOOL_AFFECTED_NEEDS_DUNE=1 SA_INVOCATIONS="$inv_log"
+  inv_count=$(wc -l <"$inv_log" | tr -d ' ')
+  if [ "$sa_rc" = 0 ] && [ ! -e "$mutant_path" ] && [ ! -s "$TMP/sa-report" ] && [ "$inv_count" = 1 ]; then
+    report 0 'run_affected_mutant (negative control): unanchored affected-tests.sh edit triggers no refusal and exactly one reader run'
   else
-    report 1 'run_affected_mutant (negative control): unanchored affected-tests.sh edit triggers no refusal' \
-      "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
+    report 1 'run_affected_mutant (negative control): unanchored affected-tests.sh edit triggers no refusal and exactly one reader run' \
+      "exit $sa_rc; invocations=$inv_count; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
   fi
 }
 harness_leg_run 'mutant anchor static checks' leg_mutant_anchor_static_checks
