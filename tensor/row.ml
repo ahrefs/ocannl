@@ -4252,6 +4252,323 @@ let stated_zero env d1 d2 =
 let zero_waits ~stage held env v =
   if is_stage5_up stage then refuse_zero_dim v (get_default_dim ~d:0 ()) else ([ held ], env)
 
+(* Bind [v := dim2] in [unify_dim]: occurs check, non-zero check, use-site mark transfer, dim/row
+   substitution visits, bound re-emission and immediate unification of any newly produced [Dim_eq]s.
+   Recursion into [unify_dim] stays explicit so this arm body lives above [unify_dim]. *)
+let%track6_sexp solve_var_dim ~unify_dim ~stage origin env (v : dim_var) (dim2 : dim) :
+    constraint_ list * _ =
+  if dim_var_occurs_in_dim v dim2 then
+    raise
+    @@ Shape_error
+         ( "occurs check failed: dimension variable occurs in its own definition",
+           [ Dim_mismatch [ Var v; dim2 ] ] );
+  (match dim2 with Dim { d = 0; _ } when is_non_zero env v -> refuse_zero_dim v dim2 | _ -> ());
+  (* Unification merges the axes, so use-site resolvability is shared (gh-ocannl-544). A marked axis
+     equated to a window passes the mark to the variables that determine its extent
+     (gh-ocannl-2271). A padded kernel needs its own sizing use because the padded extent depends
+     only on the output axis and stride. *)
+  (match dim2 with
+  | Var v2 ->
+      if is_resolve_at_use_dim v then add_resolve_at_use_dim v2;
+      if is_resolve_at_use_dim v2 then add_resolve_at_use_dim v
+  | (Affine _ | Window_pair_offset _) when is_resolve_at_use_dim v ->
+      Set.iter (collect_dim_vars ~extent_only:true dim2) ~f:add_resolve_at_use_dim
+  | _ -> ());
+  let ineqs = ref [] in
+  (* The dim entries' visit, then the row entries': the order the whole maps ran in. *)
+  let visit_dims env =
+    let env, more = visit_dims_for_dim_solution env v ~value:dim2 in
+    ineqs := more @ !ineqs;
+    env
+  in
+  let visit_rows env =
+    let env, more = visit_rows_for_dim_solution ~stage env v ~value:dim2 in
+    (* Last of the emissions, so the row entries' re-emissions lead. *)
+    ineqs := more @ !ineqs;
+    env
+  in
+  let env =
+    match find_dim env.dim_env v with
+    | None -> record_dim_solution (visit_rows (visit_dims env)) v ~value:dim2
+    | Some (Solved_dim _) -> assert false
+    | Some (Bounds_dim { is_in_param; res; opnd; glb; constr; origin = origin1; _ } as in_) ->
+        let origin = merge_origins origin origin1 in
+        if is_in_param then ineqs := Terminal_dim (true, dim2, origin) :: !ineqs;
+        let from_ = [%sexp_of: dim_var * dim_entry] (v, drop_origin in_) in
+        (* The row visit takes the dim visit's environment; the constraint below reads the
+           environment before both. *)
+        let visited = visit_dims env in
+        List.iter res ~f:(fun res ->
+            ineqs := Dim_ineq { res = Var res; opnd = dim2; from_; origin } :: !ineqs);
+        List.iter opnd ~f:(fun opnd ->
+            ineqs := Dim_ineq { res = dim2; opnd = Var opnd; from_; origin } :: !ineqs);
+        Option.iter glb ~f:(fun glb ->
+            ineqs := Dim_ineq { res = glb; opnd = dim2; from_; origin } :: !ineqs);
+        let extras, constr = apply_dim_constraint ~source:Equation ~stage dim2 constr env in
+        let extras =
+          if is_unconstrained_dim constr then extras
+          else Dim_constr { d = dim2; constr; origin } :: extras
+        in
+        ineqs := extras @ !ineqs;
+        record_dim_solution (visit_rows visited) v ~value:dim2
+  in
+  let dim_eqs, ineqs =
+    List.partition_map !ineqs ~f:(function
+      | Dim_eq { d1; d2; origin } -> Either.First ((d1, d2), origin)
+      | ineq -> Either.Second ineq)
+  in
+  let f (ineqs, env) (ds, origin) =
+    let more_ineqs, env = unify_dim ?settling:None ~stage origin ds env in
+    (more_ineqs @ ineqs, env)
+  in
+  List.fold ~init:(ineqs, env) dim_eqs ~f
+
+(* Arithmetic equality of two concatenated axes in [unify_dim]. Cancel structurally-equal
+   components, then reconcile the residual sums: a fully-solved side reduces to a [Dim] comparison;
+   mixed solved/unsolved subtracts the solved part; an all-unsolved equal-length residual (the pure
+   nested-stacking case) pairs the oldest (lowest-id) residual variable from each side, discharging
+   a sole residual pair directly and otherwise recursing on the residual lists; anything still
+   ambiguous is deferred until substitution resolves more. *)
+let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mismatch env
+    (xs : dim list) (ys : dim list) : constraint_ list * _ =
+  let xs = flatten_concat xs and ys = flatten_concat ys in
+  let xs, ys, cancelled_open = cancel_common_dims xs ys in
+  let solved_x, rest_x = partition_solved_dims xs in
+  let solved_y, rest_y = partition_solved_dims ys in
+  let sum_x = List.sum (module Int) solved_x ~f:(fun s -> s.d) in
+  let sum_y = List.sum (module Int) solved_y ~f:(fun s -> s.d) in
+  let basis_of solved =
+    match reduce_solved_basis solved with
+    | Some b -> b
+    | None -> raise @@ mismatch "concat: conflicting dimension bases"
+  in
+  let basis_x = basis_of solved_x and basis_y = basis_of solved_y in
+  let exceed () = raise @@ mismatch concat_excess_msg in
+  match (rest_x, rest_y) with
+  | [], [] ->
+      (* When an open component was cancelled alongside a matching named basis (e.g. [[x; 0_rgb] =
+         [x; 0_rgb]]), the cancelled variable still participates in the sum's basis check: hold
+         until it solves so a conflicting basis (e.g. [x = 4_hsv]) is caught. Differing bases keep
+         immediate comparison so Stage-4 [merge_by_equality] demotes incompatible bounds cleanly
+         (gh-ocannl-2948). *)
+      if
+        sum_x = sum_y && cancelled_open
+        && (not (String.equal basis_x default_basis))
+        && String.equal basis_x basis_y
+      then ([ held ], env)
+      else
+        unify_dim ?settling:None ~stage origin
+          (get_dim ~d:sum_x ~basis:basis_x (), get_dim ~d:sum_y ~basis:basis_y ())
+          env
+  | [], _ ->
+      (* A fully solved side is a solved size: the other side meets it whole, its own solved claims
+         included, by the [Concat]/[Dim] arm (subtracting them here dropped their claims,
+         gh-ocannl-2191). *)
+      if sum_x < sum_y then exceed ();
+      unify_dim ?settling ~stage origin (Concat ys, get_dim ~d:sum_x ~basis:basis_x ()) env
+  | _, [] ->
+      if sum_y < sum_x then exceed ();
+      unify_dim ?settling ~stage origin (Concat xs, get_dim ~d:sum_y ~basis:basis_y ()) env
+  | _, _
+    when let is_var = function Var _ -> true | _ -> false in
+         (* The pure-nested-stacking case (PR #64): both residuals variables-only, of equal arity,
+            with no solved component on either side. It fires at ANY stage: the nested-stacking
+            concat components are linked ONLY through this equation, and the incremental Stage1
+            solver (propagate_shapes / derive_projections) relies on it resolving early; gating it
+            to stage 4 makes inference loop (Test 5 [[x1;x2];[x1;x2]]). Pairing discharges such an
+            equation whole: no component is left for arithmetic to size, and no solved claim is
+            asked of the variables (pairing across one dropped it: [[u; 2] = [k; 2_rgb]] paired [u =
+            k] and refused [[2] = [2_rgb]], though [k = 3] arriving first gives [u = 3_rgb],
+            gh-ocannl-2191).
+
+            Everything else waits in the arithmetic arm below (gh-ocannl-2368). A residual holding a
+            non-variable component (an unresolved [Affine] from a strided axis) is genuinely
+            underdetermined (Codex P2). So is unequal arity or a solved size on a side: a stage-4+
+            generalization once paired those too, and the leftover took whatever the arithmetic then
+            gave it. [[a; b; c] = [d; e]] sized [c] to 0, which only a discardable component may
+            take; [[a; b] = [4; e]] chose the split [b = 4]; [[a; b; 2] = [d; e]] refused a
+            satisfiable equation. The constraints decide none of these. Equal solved sums need no
+            pairing: the arithmetic arm cancels them and leaves the variables-only residuals, which
+            this arm or the single-component unwrap discharges ([[s; a; b] = [s; c]] gives [c = a +
+            b]). *)
+         List.for_all rest_x ~f:is_var && List.for_all rest_y ~f:is_var && List.is_empty solved_x
+         && List.is_empty solved_y
+         && List.length rest_x = List.length rest_y ->
+      (* Link the two concat axes by equating their oldest (lowest-id) residual variables,
+         discharging a sole residual pair directly and otherwise recursing on the residual lists
+         under the resulting env so [cancel_common_dims] drops the freshly-equated pair on the next
+         entry. This takes precedence over the arithmetic-cancellation arm below. Both residuals are
+         non-empty here (the empty cases are handled by the earlier arms), so each side has an
+         oldest variable. Termination: post-cancellation no variable appears on both sides, so the
+         two oldest variables are distinct, and each re-entry equates one more pair — strictly
+         shrinking the free-variable count. *)
+      let oldest rest =
+        List.filter_map rest ~f:(function Var v -> Some v | _ -> None)
+        |> List.min_elt ~compare:compare_dim_var
+      in
+      let vx = Option.value_exn ~here:[%here] (oldest rest_x) in
+      let vy = Option.value_exn ~here:[%here] (oldest rest_y) in
+      let eq_constr, env = unify_dim ?settling:None ~stage origin (Var vx, Var vy) env in
+      (* Every cancelled component is claim-free and structurally identical on both sides, so when
+         this was the sole residual pair the equation is already discharged without re-running on
+         [(dim1, dim2)] (gh-ocannl-2916, gh-ocannl-2948). For longer residuals, recurse on the
+         residual lists only. *)
+      if List.length rest_x = 1 then (eq_constr, env)
+      else
+        let more, env = unify_dim ?settling:None ~stage origin (Concat rest_x, Concat rest_y) env in
+        (eq_constr @ more, env)
+  | _, _ -> (
+      (* Both sides still have unsolved residuals (and at least one side carries a solved size or a
+         non-variable residual). Normalize the solved [Dim] components by cancelling the common
+         solved size from both sides, so at most one side carries the remaining solved size
+         (proposal: "normalize solved Dim components so that only one side carries the remaining
+         solved size"). Distinct claims conflict. Each side keeps its own claim on its own residual,
+         so the normalized equation demands what the original does. A side whose claim would be
+         dropped (a zero residual, or a size-1 [bcast_if_1] one, which is the claim-free top) defers
+         the equation unchanged: moving the claim across, or dropping it, decides a basis by
+         whichever equation arrived first (gh-ocannl-2191). No negative size can arise here since
+         the cancelled amount is the smaller of the two sums. *)
+      let common = Int.min sum_x sum_y in
+      if
+        (not (String.equal basis_x default_basis))
+        && (not (String.equal basis_y default_basis))
+        && not (String.equal basis_x basis_y)
+      then raise @@ mismatch "concat: conflicting dimension bases";
+      let with_residual rest sum basis =
+        let r = sum - common in
+        let claims = not (String.equal basis default_basis) in
+        let res = { d = r; basis; proj_id = None; site = None } in
+        if claims && (r = 0 || Option.is_none (concat_claim res)) then None
+        else if r = 0 then Some (Concat rest)
+        else Some (Concat (rest @ [ Dim res ]))
+      in
+      match (with_residual rest_x sum_x basis_x, with_residual rest_y sum_y basis_y) with
+      | Some d1, Some d2 -> ([ Dim_eq { d1; d2; origin } ], env)
+      | _ -> ([ held ], env))
+
+(* A concatenated axis equals a solved size in [unify_dim]: subtract the solved components and bind,
+   settle or defer the residual. [held] and [mismatch] preserve the caller's original [(dim1, dim2)]
+   orientation across both sides of the mirrored or-pattern. *)
+let%track6_sexp unify_concat_dim ~unify_dim ~settle_open ?settling ~stage origin ~held ~mismatch env
+    (xs : dim list) (n : solved_dim) : constraint_ list * _ =
+  let d = Dim n in
+  let xs = flatten_concat xs in
+  let solved, rest = partition_solved_dims xs in
+  let sum = List.sum (module Int) solved ~f:(fun s -> s.d) in
+  let solved_basis =
+    match reduce_solved_basis solved with
+    | Some b -> b
+    | None -> raise @@ mismatch "concat: conflicting dimension bases"
+  in
+  let residual = n.d - sum in
+  if residual < 0 then raise @@ mismatch concat_excess_msg;
+  let conflict () = raise @@ mismatch "concat: conflicting dimension bases" in
+  (* The residual takes [n]'s own tag, the only basis the whole sum can meet [n] under once solved:
+     a solved claim other than [n]'s is refused now, as the fully solved arm below refuses it later,
+     [n]'s [default] included (gh-ocannl-2191; merging the claim into the residual accepted [[1_a;
+     u] = 4_default] while [[1_a; 3_a] = 4_default] is refused). Lazy: a fully solved sum keeps the
+     solved arm's own refusal ([different bases]). *)
+  let top = String.equal n.basis bcast_if_1 && n.d <= 1 in
+  (* Under [sum_solved_components], a concrete [Concat] never folds to [0_(bcast_if_1)] or
+     [1_(bcast_if_1)]: [concat_claim] is [None] for [bcast_if_1] at size <= 1, so the sum takes
+     [default_basis] (or a named claim). Reject open [Concat = 0/1_(bcast_if_1)] immediately so
+     residual inference cannot produce a binding that answer-first replay refuses
+     (gh-ocannl-2948). *)
+  if top && not (List.is_empty rest) then
+    raise @@ mismatch "solved dimensions for axis: different bases";
+  let residual_basis =
+    lazy
+      (if String.equal solved_basis default_basis || String.equal solved_basis n.basis then n.basis
+       else conflict ())
+  in
+  (* [n]'s claim must land on an unsolved component when no solved one carries it. A size-1
+     [bcast_if_1] residual is the claim-free top: one unknown component cannot carry the claim, and
+     several defer unchanged until one is solved. A zero residual carries no claim unless an
+     explicit named zero is stated on an emptiable variable (handled below). *)
+  let lost_claim () =
+    Option.is_some (concat_claim n)
+    && String.equal solved_basis default_basis
+    && (residual = 0
+       || Option.is_none
+            (concat_claim
+               { d = residual; basis = Lazy.force residual_basis; proj_id = None; site = None }))
+  in
+  match rest with
+  (* An explicitly stated named zero (e.g. [0_rgb]) on an emptiable variable can satisfy a
+     zero-residual claim under [sum_solved_components]; hold while emptiability aliases can still
+     register (Stage 1) or while [v] may be empty, rather than speculating the claim or conflicting
+     prematurely (gh-ocannl-2948). Unstated discardable variables still guess [0_default] at closure
+     and fail the basis check. *)
+  | [ Var v ]
+    when residual = 0
+         && Option.is_some (concat_claim n)
+         && String.equal solved_basis default_basis
+         && (may_be_empty env v || not (is_stage2_up stage)) ->
+      ([ held ], env)
+  | [ _ ] when lost_claim () -> conflict ()
+  | _ :: _ :: _ when lost_claim () -> ([ held ], env)
+  | [ Var v ] when residual = 0 -> (
+      (* Concatenation arithmetic never sizes a non-emptiable component to 0, which is not a size an
+         axis may have (gh-ocannl-2316, gh-ocannl-2418): only a component whose spec lets it be
+         empty may take 0, also under an alias it was equated with ([may_be_empty]). The basis is
+         decided first, so a conflicting claim still refuses (and a GLB merge still demotes to the
+         broadcast top). Hold as [Dim_eq] until the Stage 2+ fixpoint ([settling]) so explicit zero
+         equations and bounds register first and any conflicting zero basis (e.g. [0_hsv] against
+         [4_rgb]) is caught rather than accepted by a basis-free [Dim_size 0]; at fixpoint, adopt a
+         compatible [Dim 0] GLB basis or fall back to [0_default] (gh-ocannl-2948). When [v] may not
+         be empty, wait so a stated [0] meets the same verdict in every order. *)
+      ignore (Lazy.force residual_basis : string);
+      match settling with
+      | Some settling when may_be_empty env v && is_stage2_up stage ->
+          let sized =
+            match find_dim env.dim_env v with
+            | Some (Bounds_dim { glb = Some (Dim ({ d = 0; _ } as g)); _ })
+              when Option.is_none (concat_claim g) || String.equal g.basis solved_basis ->
+                Dim g
+            | _ -> get_default_dim ~d:0 ()
+          in
+          let constrs, env' = unify_dim ?settling:None ~stage origin (Var v, sized) env in
+          settling.settled <- true;
+          (constrs, env')
+      | _ -> ([ held ], env))
+  | [] ->
+      (* Fully solved: the sum meets [d] under [solved_basis], not [residual_basis]. A residual
+         component is a variable, and binding it records the merged tag, so a named size claims it
+         once and for all. A solved sum records nothing: were its [default] claim-free here, an
+         all-integer [2^3] would take [rgb 5] and later [hsv 5] alike, merging the two named bases
+         silently. So [2^3] keeps [default] and is refused against a named size, while [2^a] is
+         accepted with [a] taking the claim (gh-ocannl-2093). [subst_dim] usually sums such an axis
+         before it gets here, by the same rule ([sum_solved_components]). The principled answer, an
+         integer component taking a slice of its partner's basis, is gh-ocannl-2095. *)
+      unify_dim ?settling:None ~stage origin (get_dim ~d:sum ~basis:solved_basis (), d) env
+  | [ c ]
+    when Option.is_some settling && residual = 1
+         && String.equal (Lazy.force residual_basis) default_basis ->
+      (* Inside [settle_window] (e.g. [2*Concat[i] = 2] or [window ~kernel:2_rgb [1_default; x] =
+         3_rgb] with [4_default ⊑ x]), both [1_default] and [1_(bcast_if_1)] are claim-free and fold
+         to [1_default] under [sum_solved_components]. Try [default] first and fall back to
+         [bcast_if_1] via [settle_open], keeping ordinary-pass residuals eager so Stage-4
+         [merge_by_equality] and [test_plain_concat_bounds] stay unchanged (gh-ocannl-2948). *)
+      let solve_res basis = unify_dim ?settling ~stage origin (c, get_dim ~d:1 ~basis ()) env in
+      settle_open [ default_basis; bcast_if_1 ] ~solve:solve_res
+  | [ c ] ->
+      (* Subtracting solved components leaves an equivalent equation: a window in the residual still
+         needs to settle as part of the original equation. *)
+      unify_dim ?settling ~stage origin
+        (c, get_dim ~d:residual ~basis:(Lazy.force residual_basis) ())
+        env
+  | _ ->
+      (* Multiple unsolved components remain: defer the NORMALIZED residual (solved components
+         subtracted) unless subtracting solved components would turn a named claim into the
+         claim-free broadcast top ([0/1_(bcast_if_1)]) or lose the solved claim on a zero residual
+         (gh-ocannl-2191, gh-ocannl-2948). *)
+      let basis = Lazy.force residual_basis in
+      if
+        (String.equal basis bcast_if_1 && residual <= 1)
+        || (residual = 0 && not (String.equal solved_basis default_basis))
+      then ([ held ], env)
+      else ([ Dim_eq { d1 = Concat rest; d2 = get_dim ~d:residual ~basis (); origin } ], env)
+
 let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : constraint_ list * _ =
   let dim1 : dim = subst_dim env @@ fst eq and dim2 : dim = subst_dim env @@ snd eq in
   let held = Dim_eq { d1 = dim1; d2 = dim2; origin } in
@@ -4521,74 +4838,7 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
      [0_(bcast_if_1)] and [1_(bcast_if_1)]). *)
   | Var v, Concat dims when is_zero_padded_var v dims -> ([ held ], env)
   | Concat dims, Var v when is_zero_padded_var v dims -> ([ held ], env)
-  | Var v, dim2 | dim2, Var v ->
-      if dim_var_occurs_in_dim v dim2 then
-        raise
-        @@ Shape_error
-             ( "occurs check failed: dimension variable occurs in its own definition",
-               [ Dim_mismatch [ Var v; dim2 ] ] );
-      (match dim2 with
-      | Dim { d = 0; _ } when is_non_zero env v -> refuse_zero_dim v dim2
-      | _ -> ());
-      (* Unification merges the axes, so use-site resolvability is shared (gh-ocannl-544). A marked
-         axis equated to a window passes the mark to the variables that determine its extent
-         (gh-ocannl-2271). A padded kernel needs its own sizing use because the padded extent
-         depends only on the output axis and stride. *)
-      (match dim2 with
-      | Var v2 ->
-          if is_resolve_at_use_dim v then add_resolve_at_use_dim v2;
-          if is_resolve_at_use_dim v2 then add_resolve_at_use_dim v
-      | (Affine _ | Window_pair_offset _) when is_resolve_at_use_dim v ->
-          Set.iter (collect_dim_vars ~extent_only:true dim2) ~f:add_resolve_at_use_dim
-      | _ -> ());
-      let ineqs = ref [] in
-      (* The dim entries' visit, then the row entries': the order the whole maps ran in. *)
-      let visit_dims env =
-        let env, more = visit_dims_for_dim_solution env v ~value:dim2 in
-        ineqs := more @ !ineqs;
-        env
-      in
-      let visit_rows env =
-        let env, more = visit_rows_for_dim_solution ~stage env v ~value:dim2 in
-        (* Last of the emissions, so the row entries' re-emissions lead. *)
-        ineqs := more @ !ineqs;
-        env
-      in
-      let env =
-        match find_dim env.dim_env v with
-        | None -> record_dim_solution (visit_rows (visit_dims env)) v ~value:dim2
-        | Some (Solved_dim _) -> assert false
-        | Some (Bounds_dim { is_in_param; res; opnd; glb; constr; origin = origin1; _ } as in_) ->
-            let origin = merge_origins origin origin1 in
-            if is_in_param then ineqs := Terminal_dim (true, dim2, origin) :: !ineqs;
-            let from_ = [%sexp_of: dim_var * dim_entry] (v, drop_origin in_) in
-            (* The row visit takes the dim visit's environment; the constraint below reads the
-               environment before both. *)
-            let visited = visit_dims env in
-            List.iter res ~f:(fun res ->
-                ineqs := Dim_ineq { res = Var res; opnd = dim2; from_; origin } :: !ineqs);
-            List.iter opnd ~f:(fun opnd ->
-                ineqs := Dim_ineq { res = dim2; opnd = Var opnd; from_; origin } :: !ineqs);
-            Option.iter glb ~f:(fun glb ->
-                ineqs := Dim_ineq { res = glb; opnd = dim2; from_; origin } :: !ineqs);
-            let extras, constr = apply_dim_constraint ~source:Equation ~stage dim2 constr env in
-            let extras =
-              if is_unconstrained_dim constr then extras
-              else Dim_constr { d = dim2; constr; origin } :: extras
-            in
-            ineqs := extras @ !ineqs;
-            record_dim_solution (visit_rows visited) v ~value:dim2
-      in
-      let dim_eqs, ineqs =
-        List.partition_map !ineqs ~f:(function
-          | Dim_eq { d1; d2; origin } -> Either.First ((d1, d2), origin)
-          | ineq -> Either.Second ineq)
-      in
-      let f (ineqs, env) (ds, origin) =
-        let more_ineqs, env = unify_dim ~stage origin ds env in
-        (more_ineqs @ ineqs, env)
-      in
-      List.fold ~init:(ineqs, env) dim_eqs ~f
+  | Var v, dim2 | dim2, Var v -> solve_var_dim ~unify_dim ~stage origin env v dim2
   | Concat [], d | d, Concat [] ->
       (* An empty concat is the size-0 axis. *)
       unify_dim ?settling ~stage origin (get_default_dim ~d:0 (), d) env
@@ -4609,252 +4859,10 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
   | Concat [ x ], ((Sym _ | Affine _ | Window_pair_offset _ | Concat _) as d)
   | ((Sym _ | Affine _ | Window_pair_offset _ | Concat _) as d), Concat [ x ] ->
       unify_dim ?settling ~stage origin (x, d) env
-  | Concat xs, Concat ys -> (
-      (* Arithmetic equality of two concatenated axes. Cancel structurally-equal components, then
-         reconcile the residual sums: a fully-solved side reduces to a [Dim] comparison; mixed
-         solved/unsolved subtracts the solved part; an all-unsolved equal-length residual (the pure
-         nested-stacking case, where corresponding fresh stack axes match positionally) pairs
-         element-wise; anything still ambiguous is deferred until substitution resolves more. *)
-      let xs = flatten_concat xs
-      and ys = flatten_concat ys in
-      let xs, ys, cancelled_open = cancel_common_dims xs ys in
-      let solved_x, rest_x = partition_solved_dims xs in
-      let solved_y, rest_y = partition_solved_dims ys in
-      let sum_x = List.sum (module Int) solved_x ~f:(fun s -> s.d) in
-      let sum_y = List.sum (module Int) solved_y ~f:(fun s -> s.d) in
-      let basis_of solved =
-        match reduce_solved_basis solved with
-        | Some b -> b
-        | None -> raise @@ mismatch "concat: conflicting dimension bases"
-      in
-      let basis_x = basis_of solved_x and basis_y = basis_of solved_y in
-      let exceed () = raise @@ mismatch concat_excess_msg in
-      match (rest_x, rest_y) with
-      | [], [] ->
-          (* When an open component was cancelled alongside a matching named basis (e.g. [[x; 0_rgb]
-             = [x; 0_rgb]]), the cancelled variable still participates in the sum's basis check:
-             hold until it solves so a conflicting basis (e.g. [x = 4_hsv]) is caught. Differing
-             bases keep immediate comparison so Stage-4 [merge_by_equality] demotes incompatible
-             bounds cleanly (gh-ocannl-2948). *)
-          if
-            sum_x = sum_y && cancelled_open
-            && (not (String.equal basis_x default_basis))
-            && String.equal basis_x basis_y
-          then ([ held ], env)
-          else
-            unify_dim ~stage origin
-              (get_dim ~d:sum_x ~basis:basis_x (), get_dim ~d:sum_y ~basis:basis_y ())
-              env
-      | [], _ ->
-          (* A fully solved side is a solved size: the other side meets it whole, its own solved
-             claims included, by the [Concat]/[Dim] arm (subtracting them here dropped their claims,
-             gh-ocannl-2191). *)
-          if sum_x < sum_y then exceed ();
-          unify_dim ?settling ~stage origin (Concat ys, get_dim ~d:sum_x ~basis:basis_x ()) env
-      | _, [] ->
-          if sum_y < sum_x then exceed ();
-          unify_dim ?settling ~stage origin (Concat xs, get_dim ~d:sum_y ~basis:basis_y ()) env
-      | _, _
-        when let is_var = function Var _ -> true | _ -> false in
-             (* The pure-nested-stacking case (PR #64): both residuals variables-only, of equal
-                arity, with no solved component on either side. It fires at ANY stage: the
-                nested-stacking concat components are linked ONLY through this equation, and the
-                incremental Stage1 solver (propagate_shapes / derive_projections) relies on it
-                resolving early; gating it to stage 4 makes inference loop (Test 5
-                [[x1;x2];[x1;x2]]). Pairing discharges such an equation whole: no component is left
-                for arithmetic to size, and no solved claim is asked of the variables (pairing
-                across one dropped it: [[u; 2] = [k; 2_rgb]] paired [u = k] and refused [[2] =
-                [2_rgb]], though [k = 3] arriving first gives [u = 3_rgb], gh-ocannl-2191).
-
-                Everything else waits in the arithmetic arm below (gh-ocannl-2368). A residual
-                holding a non-variable component (an unresolved [Affine] from a strided axis) is
-                genuinely underdetermined (Codex P2). So is unequal arity or a solved size on a
-                side: a stage-4+ generalization once paired those too, and the leftover took
-                whatever the arithmetic then gave it. [[a; b; c] = [d; e]] sized [c] to 0, which
-                only a discardable component may take; [[a; b] = [4; e]] chose the split [b = 4];
-                [[a; b; 2] = [d; e]] refused a satisfiable equation. The constraints decide none of
-                these. Equal solved sums need no pairing: the arithmetic arm cancels them and leaves
-                the variables-only residuals, which this arm or the single-component unwrap
-                discharges ([[s; a; b] = [s; c]] gives [c = a + b]). *)
-             List.for_all rest_x ~f:is_var && List.for_all rest_y ~f:is_var
-             && List.is_empty solved_x && List.is_empty solved_y
-             && List.length rest_x = List.length rest_y ->
-          (* Link the two concat axes by equating their oldest (lowest-id) residual variables and
-             re-running the unification on the two original concats under the resulting env.
-             [cancel_common_dims] then sees the freshly-equated components as common, so further
-             progress falls out of the re-run. This takes precedence over the arithmetic-
-             cancellation arm below. Both residuals are non-empty here (the empty cases are handled
-             by the earlier arms), so each side has an oldest variable. Termination:
-             post-cancellation no variable appears on both sides, so the two oldest variables are
-             distinct, and each re-entry equates one more pair — strictly shrinking the
-             free-variable count. *)
-          let oldest rest =
-            List.filter_map rest ~f:(function Var v -> Some v | _ -> None)
-            |> List.min_elt ~compare:compare_dim_var
-          in
-          let vx = Option.value_exn ~here:[%here] (oldest rest_x) in
-          let vy = Option.value_exn ~here:[%here] (oldest rest_y) in
-          let eq_constr, env = unify_dim ~stage origin (Var vx, Var vy) env in
-          (* Every cancelled component is claim-free and structurally identical on both sides, so
-             when this was the sole residual pair the equation is already discharged without
-             re-running on [(dim1, dim2)] (gh-ocannl-2916, gh-ocannl-2948). For longer residuals,
-             recurse on the residual lists only. *)
-          if List.length rest_x = 1 then (eq_constr, env)
-          else
-            let more, env = unify_dim ~stage origin (Concat rest_x, Concat rest_y) env in
-            (eq_constr @ more, env)
-      | _, _ -> (
-          (* Both sides still have unsolved residuals (and at least one side carries a solved size
-             or a non-variable residual). Normalize the solved [Dim] components by cancelling the
-             common solved size from both sides, so at most one side carries the remaining solved
-             size (proposal: "normalize solved Dim components so that only one side carries the
-             remaining solved size"). Distinct claims conflict. Each side keeps its own claim on its
-             own residual, so the normalized equation demands what the original does. A side whose
-             claim would be dropped (a zero residual, or a size-1 [bcast_if_1] one, which is the
-             claim-free top) defers the equation unchanged: moving the claim across, or dropping it,
-             decides a basis by whichever equation arrived first (gh-ocannl-2191). No negative size
-             can arise here since the cancelled amount is the smaller of the two sums. *)
-          let common = Int.min sum_x sum_y in
-          if
-            (not (String.equal basis_x default_basis))
-            && (not (String.equal basis_y default_basis))
-            && not (String.equal basis_x basis_y)
-          then raise @@ mismatch "concat: conflicting dimension bases";
-          let with_residual rest sum basis =
-            let r = sum - common in
-            let claims = not (String.equal basis default_basis) in
-            let res = { d = r; basis; proj_id = None; site = None } in
-            if claims && (r = 0 || Option.is_none (concat_claim res)) then None
-            else if r = 0 then Some (Concat rest)
-            else Some (Concat (rest @ [ Dim res ]))
-          in
-          match (with_residual rest_x sum_x basis_x, with_residual rest_y sum_y basis_y) with
-          | Some d1, Some d2 -> ([ Dim_eq { d1; d2; origin } ], env)
-          | _ -> ([ Dim_eq { d1 = dim1; d2 = dim2; origin } ], env)))
-  | Concat xs, (Dim n as d) | (Dim n as d), Concat xs -> (
-      (* A concatenated axis equals a solved size: subtract the solved components and bind/defer the
-         residual. *)
-      let xs = flatten_concat xs in
-      let solved, rest = partition_solved_dims xs in
-      let sum = List.sum (module Int) solved ~f:(fun s -> s.d) in
-      let solved_basis =
-        match reduce_solved_basis solved with
-        | Some b -> b
-        | None -> raise @@ mismatch "concat: conflicting dimension bases"
-      in
-      let residual = n.d - sum in
-      if residual < 0 then raise @@ mismatch concat_excess_msg;
-      let conflict () = raise @@ mismatch "concat: conflicting dimension bases" in
-      (* The residual takes [n]'s own tag, the only basis the whole sum can meet [n] under once
-         solved: a solved claim other than [n]'s is refused now, as the fully solved arm below
-         refuses it later, [n]'s [default] included (gh-ocannl-2191; merging the claim into the
-         residual accepted [[1_a; u] = 4_default] while [[1_a; 3_a] = 4_default] is refused). Lazy:
-         a fully solved sum keeps the solved arm's own refusal ([different bases]). *)
-      let top = String.equal n.basis bcast_if_1 && n.d <= 1 in
-      (* Under [sum_solved_components], a concrete [Concat] never folds to [0_(bcast_if_1)] or
-         [1_(bcast_if_1)]: [concat_claim] is [None] for [bcast_if_1] at size <= 1, so the sum takes
-         [default_basis] (or a named claim). Reject open [Concat = 0/1_(bcast_if_1)] immediately so
-         residual inference cannot produce a binding that answer-first replay refuses
-         (gh-ocannl-2948). *)
-      if top && not (List.is_empty rest) then
-        raise @@ mismatch "solved dimensions for axis: different bases";
-      let residual_basis =
-        lazy
-          (if String.equal solved_basis default_basis || String.equal solved_basis n.basis then
-             n.basis
-           else conflict ())
-      in
-      (* [n]'s claim must land on an unsolved component when no solved one carries it. A size-1
-         [bcast_if_1] residual is the claim-free top: one unknown component cannot carry the claim,
-         and several defer unchanged until one is solved. A zero residual carries no claim unless an
-         explicit named zero is stated on an emptiable variable (handled below). *)
-      let lost_claim () =
-        Option.is_some (concat_claim n)
-        && String.equal solved_basis default_basis
-        && (residual = 0
-           || Option.is_none
-                (concat_claim
-                   { d = residual; basis = Lazy.force residual_basis; proj_id = None; site = None })
-           )
-      in
-      match rest with
-      (* An explicitly stated named zero (e.g. [0_rgb]) on an emptiable variable can satisfy a
-         zero-residual claim under [sum_solved_components]; hold while emptiability aliases can
-         still register (Stage 1) or while [v] may be empty, rather than speculating the claim or
-         conflicting prematurely (gh-ocannl-2948). Unstated discardable variables still guess
-         [0_default] at closure and fail the basis check. *)
-      | [ Var v ]
-        when residual = 0
-             && Option.is_some (concat_claim n)
-             && String.equal solved_basis default_basis
-             && (may_be_empty env v || not (is_stage2_up stage)) ->
-          ([ Dim_eq { d1 = dim1; d2 = dim2; origin } ], env)
-      | [ _ ] when lost_claim () -> conflict ()
-      | _ :: _ :: _ when lost_claim () -> ([ Dim_eq { d1 = dim1; d2 = dim2; origin } ], env)
-      | [ Var v ] when residual = 0 -> (
-          (* Concatenation arithmetic never sizes a non-emptiable component to 0, which is not a
-             size an axis may have (gh-ocannl-2316, gh-ocannl-2418): only a component whose spec
-             lets it be empty may take 0, also under an alias it was equated with ([may_be_empty]).
-             The basis is decided first, so a conflicting claim still refuses (and a GLB merge still
-             demotes to the broadcast top). Hold as [Dim_eq] until the Stage 2+ fixpoint
-             ([settling]) so explicit zero equations and bounds register first and any conflicting
-             zero basis (e.g. [0_hsv] against [4_rgb]) is caught rather than accepted by a
-             basis-free [Dim_size 0]; at fixpoint, adopt a compatible [Dim 0] GLB basis or fall back
-             to [0_default] (gh-ocannl-2948). When [v] may not be empty, wait so a stated [0] meets
-             the same verdict in every order. *)
-          ignore (Lazy.force residual_basis : string);
-          match settling with
-          | Some settling when may_be_empty env v && is_stage2_up stage ->
-              let sized =
-                match find_dim env.dim_env v with
-                | Some (Bounds_dim { glb = Some (Dim ({ d = 0; _ } as g)); _ })
-                  when Option.is_none (concat_claim g) || String.equal g.basis solved_basis ->
-                    Dim g
-                | _ -> get_default_dim ~d:0 ()
-              in
-              let constrs, env' = unify_dim ~stage origin (Var v, sized) env in
-              settling.settled <- true;
-              (constrs, env')
-          | _ -> ([ Dim_eq { d1 = dim1; d2 = dim2; origin } ], env))
-      | [] ->
-          (* Fully solved: the sum meets [d] under [solved_basis], not [residual_basis]. A residual
-             component is a variable, and binding it records the merged tag, so a named size claims
-             it once and for all. A solved sum records nothing: were its [default] claim-free here,
-             an all-integer [2^3] would take [rgb 5] and later [hsv 5] alike, merging the two named
-             bases silently. So [2^3] keeps [default] and is refused against a named size, while
-             [2^a] is accepted with [a] taking the claim (gh-ocannl-2093). [subst_dim] usually sums
-             such an axis before it gets here, by the same rule ([sum_solved_components]). The
-             principled answer, an integer component taking a slice of its partner's basis, is
-             gh-ocannl-2095. *)
-          unify_dim ~stage origin (get_dim ~d:sum ~basis:solved_basis (), d) env
-      | [ c ]
-        when Option.is_some settling && residual = 1
-             && String.equal (Lazy.force residual_basis) default_basis ->
-          (* Inside [settle_window] (e.g. [2*Concat[i] = 2] or [window ~kernel:2_rgb [1_default; x]
-             = 3_rgb] with [4_default ⊑ x]), both [1_default] and [1_(bcast_if_1)] are claim-free
-             and fold to [1_default] under [sum_solved_components]. Try [default] first and fall
-             back to [bcast_if_1] via [settle_open], keeping ordinary-pass residuals eager so
-             Stage-4 [merge_by_equality] and [test_plain_concat_bounds] stay unchanged
-             (gh-ocannl-2948). *)
-          let solve_res basis = unify_dim ?settling ~stage origin (c, get_dim ~d:1 ~basis ()) env in
-          settle_open [ default_basis; bcast_if_1 ] ~solve:solve_res
-      | [ c ] ->
-          (* Subtracting solved components leaves an equivalent equation: a window in the residual
-             still needs to settle as part of the original equation. *)
-          unify_dim ?settling ~stage origin
-            (c, get_dim ~d:residual ~basis:(Lazy.force residual_basis) ())
-            env
-      | _ ->
-          (* Multiple unsolved components remain: defer the NORMALIZED residual (solved components
-             subtracted) unless subtracting solved components would turn a named claim into the
-             claim-free broadcast top ([0/1_(bcast_if_1)]) or lose the solved claim on a zero
-             residual (gh-ocannl-2191, gh-ocannl-2948). *)
-          let basis = Lazy.force residual_basis in
-          if
-            (String.equal basis bcast_if_1 && residual <= 1)
-            || (residual = 0 && not (String.equal solved_basis default_basis))
-          then ([ held ], env)
-          else ([ Dim_eq { d1 = Concat rest; d2 = get_dim ~d:residual ~basis (); origin } ], env))
+  | Concat xs, Concat ys ->
+      unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mismatch env xs ys
+  | Concat xs, Dim n | Dim n, Concat xs ->
+      unify_concat_dim ~unify_dim ~settle_open ?settling ~stage origin ~held ~mismatch env xs n
   | Concat _, Sym _ | Sym _, Concat _ ->
       (* gh-490 v1: reconciling a concatenation's component sum with a symbolic extent requires
          symbolic arithmetic; fail fast rather than defer forever. (A concat whose components cancel

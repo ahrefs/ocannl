@@ -16716,6 +16716,17 @@
  (modules row_total_pending)
  (libraries base ocannl stdio arrayjit.verdict))
 
+; gh-ocannl-2991: unify_dim's lifted Concat/Dim arm preserves operand order in Dim_mismatch
+; payloads and deferred Dim_eqs across both orientations.
+
+(test
+ (name row_unify_concat_dim_orientation)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ ; ocannl-backend: none -- solver-only constraints, no execution backend.
+ (modules row_unify_concat_dim_orientation)
+ (libraries base ocannl arrayjit.verdict))
+
 ; gh-ocannl-2634: a Var/Var dimension bound passes the parameter flag to its result whatever the
 ; arrival order, and keeps the Total_elems mark of every entry it rebuilds.
 
