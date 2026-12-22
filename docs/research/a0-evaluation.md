@@ -122,6 +122,57 @@ per-trial account above comes from tracing `unify_row`'s balanced
 commits and the driver's failing constraints at the tested revision.
 The verdict does not depend on that trial order.
 
+### Changing one commitment at a time
+
+For [2,5,3], stop after the output projection and supply its otherwise
+unconstrained feature width 8. The full graph closes. The weights and
+projection both have [2,5]◇[3]. Keep the residual and vary two choices
+instead. An identity einsum `but|... => b~ut|...` puts the projection's
+marker after b, preserving axes and order. The second choice is whether
+to give the sum `x + projected` an explicit batch [2,3,5,3].
+
+| Projection at the addition | Inferred residual | Declared [2,3,5,3] |
+|---|---|---|
+| Original | Conflict at registration | Conflict at registration |
+| Identity with `b~ut` | Conflict at closure | Closes |
+| Identity with `bu~t` | — | Conflict at registration |
+
+The last row controls for fixing the projection rank with an identity
+while keeping the original split. With `b~ut` alone the first closing
+attempt instead reaches `Stage6b`. The template supplies one extra suffix
+axis to the two-axis residual prefix. Closing the remaining middle empty
+leaves [2,3,3]. The projection's right flank [5,3] cannot match its
+last two positions. Replaying the query overlap does not help. Giving
+the result room for one more axis permits the intended insertion. Raw
+attention with both changes still fails at closure.
+
+The full experiment records three successful variants. Only the final
+addition takes a declared batch. V and the weights are inferred in all
+three. The views are identity einsums on the indicated tensors.
+
+| Case | Source | Exponential view before sum and division | Projection view | Inferred V and weight batch | Declared residual batch |
+|---|---|---|---|---|---|
+| insert | [2,5,3] | unchanged | `b~ut` | [2,5,3] | [2,3,5,3] |
+| extend | [2,4] | unchanged | `b~ut` | [2,4,3] | [2,3,4,3] |
+| prepend | [7,3] | `~bt` | `~butr` | [7,3,2,3] | [2,3,7,3,2,3] |
+
+For **extend** the solver uses two replays and the 4 becomes a batch
+axis before the sequence axis.
+For **prepend** the exponential and sum now admit insertion before the
+whole [2,3]. These are shape experiments. The extra axes change what a
+network computes. A repair to the compiler would need to justify when
+such growth is intended.
+
+The [independent replay](a0_observed.py) checks 201 additional ports,
+including the sources and both sides of each identity. It verifies
+that only the batch split changes across a view, then gives the view's
+rows to the original producer. Each resulting assignment satisfies the
+original 83 forward constraints with the separate source, **without**
+the additional nodes or the annotation on the residual. Restoring any
+one producer's previous split, with all other ports fixed, makes recovery
+fail. This establishes the gap between existence and the inference
+policy for these graphs. It makes no claim of numerical equivalence.
+
 ## What the compiler carries into closure
 
 For B = [2,3], the following counts come from the running OCaml solver.
@@ -194,8 +245,10 @@ python3 -B docs/research/a0_observed.py /path/to/harness/log
 ```
 
 * `A0_PORT` gives the variant, batch rank, tensor name and the three
-  observed rows in table order. A row starts with its marker offset,
+  observed rows in table order. The rank is that of x, including in
+  the insert, extend and prepend cases. A row starts with its marker offset,
   followed by the list of widths with basis tags.
+* `A0_WITNESS` gives the successful control and its closing replay count.
 * `A0_REFUSAL` reports the first failing registration or closure, the
   replay count and the compiler diagnostic.
 * `A0_COST` gives variant, batch rank, depth, inline registrations,
