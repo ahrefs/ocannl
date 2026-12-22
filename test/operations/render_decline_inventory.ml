@@ -30,7 +30,7 @@
    decline has to be written in one of the readable forms, which is what makes it countable. So does
    a [Cause_at] anywhere in the corpus whose phase is not spelled out as a constant constructor (a
    variable, a constraint): such a site may be a render-time decline the scan cannot see. And in
-   [renderer_file] every [Cause_at] is constructed at [Backend_codegen], so a render-time decline
+   [renderer_files] every [Cause_at] is constructed at [Backend_codegen], so a render-time decline
    cannot leave the inventory by naming another phase.
 
    An oracle site is read by the NAME [Schedule], which denotes [arrayjit/lib/schedule.ml] only
@@ -77,7 +77,10 @@ module Read = Test_scan.Config_key_scan
 module Ast_traverse = Ppxlib.Ast_traverse
 
 let render_phase = "Backend_codegen"
-let renderer_file = "c_syntax.ml"
+
+(* [c_syntax.ml] and the modules it includes, which run while a kernel is rendered or its compile's
+   failure is read. *)
+let renderer_files = [ "c_syntax.ml"; "c_identifiers.ml"; "codegen_probes.ml"; "source_tokens.ml" ]
 let section_title = "Render-time typed declines"
 let section_heading = "## " ^ section_title
 let oracle_file = "schedule.ml"
@@ -229,7 +232,7 @@ let identity (cause : Ppxlib.expression) : (string * origin) option =
 
 let scan_source ~file content : site list * problem list =
   let sites = ref [] and problems = ref [] in
-  let in_renderer = String.equal (Stdlib.Filename.basename file) renderer_file in
+  let in_renderer = List.mem renderer_files (Stdlib.Filename.basename file) ~equal:String.equal in
   let binds ({ txt; loc } : string option Ppxlib.loc) =
     if Option.equal String.equal txt (Some oracle_module) then
       problems := Shadows_oracle { file; line = loc.loc_start.pos_lnum } :: !problems
@@ -618,6 +621,14 @@ let control_cases =
     ( "another phase in the renderer",
       [
         ( "c_syntax.ml",
+          "let f () = raise (Cause_at (Backend_compile, Illegal_schedule { check = \"t\"; detail = \
+           \"\" }))" );
+      ],
+      note "",
+      [ "off-phase" ] );
+    ( "another phase in a module the renderer includes",
+      [
+        ( "codegen_probes.ml",
           "let f () = raise (Cause_at (Backend_compile, Illegal_schedule { check = \"t\"; detail = \
            \"\" }))" );
       ],
