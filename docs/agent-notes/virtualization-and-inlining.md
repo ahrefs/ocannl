@@ -6,6 +6,8 @@ value-rewriting pass on hand-built IR.
 Part of the agent notes; the [index](../agent-notes.md) carries the scope discipline and the other
 files.
 
+## Testing value-rewriting passes
+
 - Value-rewriting passes need executed parity tests, not just structural pins (see AGENTS.md).
   To exercise a virtualized affine-LHS producer end-to-end, hand-build an `Assignments.comp`
   (einsum result-side scatter specs don't parse; gradients accumulate → stay materialized): pass
@@ -52,6 +54,9 @@ files.
   assignment under a too-wide range guard, a value omitting a symbol is constant along that axis
   under a wrong substitution, and a value colliding with the zero-init hides a dropped first
   iteration.
+
+## Local scope contracts and collapse
+
 - A `Local_scope` body's ONLY effect is on the locals it owns — its own scope id plus ids
   `Declare_local`d lexically within it (gh-ocannl-584). Not a tensor node, not a sibling's or
   enclosing scope's local, no `Workgroup_barrier`, no `Staged_compilation`. The reason is that a body
@@ -341,6 +346,9 @@ files.
   hand-built IR label its way back into the silent collapse. When building this shape by hand, spell
   the honest mint anyway — the canonical digest distinguishes the two, so an inlined scope wearing
   the schedule's label would key a different cache entry.
+
+## Zero initialization and forwarding
+
 - A node-level "what happened at first touch" flag (`zero_initialized_by_code` and friends) cannot
   soundly drive a PER-OCCURRENCE codegen decision, because nothing clears it across the traversal: a
   guard keyed on it alone collapses `Zero_out; Set; Zero_out` to one zero and drops a `Zero_out`
@@ -380,6 +388,9 @@ files.
   `-ffast-math`) may fold the literal, as it may any other addition of a zero. Trap for its tests: a fresh buffer is usually zero,
   so a dropped seed passes a routine's first run. Run the routine twice and compare the second run
   too. In `zero_elision.ml`, an unseeded guard failed only there.
+
+## Candidate capture and index guards
+
 - **A virtualization candidate under an `If` is rejected, and the guard's position decides which
   arm rejects it** (gh-ocannl-651). `check_and_store_virtual`'s walk sees only the subtree it is
   handed, so a guard INTERIOR to that subtree hits its own `If` arm while a guard ENCLOSING it is
@@ -627,6 +638,9 @@ files.
   reads offset -6 of the 32-cell input. Codegen now renders those scopes under the guard, which
   `where_arm_scopes` pins on hand-built IR; `--only` selects descriptors for inspection without
   changing the grammar.
+
+## Placement provenance and decisions
+
 - **Where a virtualization candidate is refused is readable off its placement PROVENANCE, and four
   phases write into the same table** (gh-ocannl-658, pinned row by row in
   `test/operations/virtual_rejection_boundary.ml`): `decide_placements` applies the heuristic caps
@@ -744,6 +758,9 @@ files.
   assertion copied into each read arm: forgetting a future arm fails at the pass boundary, before
   cleanup can make the result depend on whether it walks the undecided node's setter (`Virtual
   151/152`) or reader (`Never_virtual 17`) first.
+
+## Recompute cost and footprint-scoped placement
+
 - **A flip alternative's `fa_recompute_cost` is the cost model's count, not the traced proxy**
   (gh-ocannl-637 Part 2, gh-ocannl-1011): `Low_level.specialize_proc` prices each candidate through
   `Low_level.recompute_pricer`, a seam `Cost_model` registers at initialization (it sits above
@@ -883,6 +900,9 @@ files.
   `test/operations/footprint_materialization.ml`; end to end through the default GPU schedule (the
   scratch crosses the prologue/reader statement boundary, so fission lifts it `On_device`, the
   two-launch form the issue ships first) by `test/operations/footprint_diagonal_einsum.ml`.
+
+## Stored templates and capture walks
+
 - **A stored template carries only the operands that evaluate** (gh-ocannl-625,
   `Low_level.elide_unevaluated_operands`, applied by `check_and_store_virtual` after its legality
   walk, so acceptance is unchanged): the arm of a `Where` whose condition is decided, and the
@@ -1075,6 +1095,9 @@ files.
   two-routine top-level-local, and reused-inner-symbol cases, and `virtual_shared_loop_replay.ml`'s
   `dead-arm-mid-write-read` control for `165:capture-mid-write-read`. Shared loops are hand-built
   IR (`Ll_test`); `Assignments` lowering gives each assignment its own nest.
+
+## Reduction and fan-in caps
+
 - Big-reduction producers are forced `Never_virtual` by `virtualize_max_inline_reduction`
   (default 16) — remember it when a structural expectation assumes inlining.
 - Wide-fanin producers are forced `Never_virtual 41` by `virtualize_max_inline_fanin` (default 8,
@@ -1245,6 +1268,9 @@ files.
   fallback, and host readback at the default cap, over it, with it disabled, under `Inline` and
   for an observable one-hot selector (a permutation matrix over the footprint), with execution
   against a materialized reference in each case.
+
+## Replay scratch, ordering checks and host reads
+
 - **An observable candidate materializes if its replay needs routine scratch** (gh-ocannl-2415).
   At the end of `virtual_llc`, `materialize_observable_readers` uses the same placement-aware
   replay walk as `Context.observability`. Retracted scopes contribute only their buffer target.

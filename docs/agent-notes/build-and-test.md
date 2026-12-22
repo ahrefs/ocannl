@@ -174,12 +174,14 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   gh-ocannl-1321 the trigger is explanation rather than gate: `tools/fmt-check.sh`, the format
   rule's last step before every push, builds `@test/operations/scans` after the formatter, whatever
   the edit was.
-- `AGENTS.md` stays under 32 KiB, and `test/operations/agents_md_size` holds it there. Claude Code
-  truncates an imported instructions file at that size -- silently, from the end, which is where
-  the PR, configuration and syntax sections sit -- and the guide crossed the line one review-fix
-  bullet at a time, each rule carrying its mechanism and failure story with it. The September 2026
-  trim moved the mechanisms into these notes and left the rules as one sentence plus a pointer,
-  which is the shape to keep: a new rule in `AGENTS.md` is a line, and what it rests on goes here.
+- `AGENTS.md` stays under 32 KiB, and `test/operations/agents_md_size` holds it there. Codex
+  reads at most that much project instruction text by default (`project_doc_max_bytes`) and drops
+  the end, which is where the PR, configuration and syntax sections sit; Claude Code documents only
+  a warning, from 40,000 characters on a 200K context window. The guide crossed the line one
+  review-fix bullet at a time, each rule carrying its mechanism and failure story with it. The
+  September 2026 trim moved the mechanisms into these notes and left the rules as one sentence plus
+  a pointer, which is the shape to keep: a new rule in `AGENTS.md` is a line, and what it rests on
+  goes here.
 - When `agents_md_size` prints its stderr `WARNING:` (the band from 31 KiB to the cap; the golden
   does not move), trim before the next rule lands rather than after it crosses. How to trim: find
   the bullets that carry their mechanism or failure story (a "because", a gh-number history, a

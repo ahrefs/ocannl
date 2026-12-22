@@ -2,8 +2,8 @@
 
 This file guides coding agents working in this repository. It is a rulebook with pointers:
 the mechanism, the failure story and the enforcement behind each rule live in `docs/agent-notes/`
-(index: `docs/agent-notes.md`). Keep it under 32 KiB — Claude Code truncates larger imports —
-which `test/operations/agents_md_size` enforces; grow the notes, not this file.
+(index: `docs/agent-notes.md`). Keep it under 32 KiB — Codex by default drops what lies past
+that — which `test/operations/agents_md_size` enforces; grow the notes, not this file.
 
 ## Project Overview
 
@@ -38,11 +38,11 @@ dune build @check
 dune build -p neural_nets_lib
 dune build -p arrayjit
 
-# Run tests
-dune runtest
+# Run the test suite: through the script, not bare dune (see Testing)
+tools/test-run.sh run runtest
 
-# Run tests on a specific backend (bash syntax)
-OCANNL_BACKEND=cuda dune runtest
+# Run it on a specific backend (bash syntax)
+OCANNL_BACKEND=cuda tools/test-run.sh run --expect-backend cuda runtest
 
 # Install dependencies (OCaml >= 5.3); --with-dev-setup adds the pinned ocamlformat and ocaml-lsp-server
 opam install . --deps-only --with-test --with-dev-setup
@@ -58,15 +58,17 @@ opam install hipjit   # for AMD HIP backend
 
 **Windows shells**: use **Git Bash** (MSYS), never a Cygwin bash, and source `tools/opam-env.sh` before building (`opam env`'s cygwin-style paths break linking). Route dune through `tools/dune-quiet.sh`, which filters benign binutils link warnings and keeps dune's exit status (gh-ocannl-662; build-and-test.md#windows-ci tells the two bashes apart).
 
-**Windows verification placement.** When a change needs native Windows evidence, a wave worker uses `WINDOWS_WITNESS_REQUEST` and leaves the reboot to the coordinator; coordinators and standalone agents follow the unattended-witness, user-boot, and `ci.yml` `windows_only` fallback order in build-and-test.md#windows-ci (scheduled Windows CI runs independently of PR merges; an explicit dispatch gates the head).
+**Windows verification placement.** When a change needs native Windows evidence, a wave worker files a `WINDOWS_WITNESS_REQUEST` (the issue-wave skill's request form) and leaves the reboot to the coordinator; coordinators and standalone agents follow the unattended-witness, user-boot, and `ci.yml` `windows_only` fallback order in build-and-test.md#windows-ci (scheduled Windows CI runs independently of PR merges; an explicit dispatch gates the head).
 
 **Format before the first push** (gh-ocannl-938): the merge build's format tier runs `tools/fmt-check.sh` (`@fmt` + invalid odoc). Order: `dune fmt` (its own step, finished before the test batch and outside its command), tests, promote (reformatting shifts `~here` goldens' `file:line`), last `tools/fmt-check.sh` (read its exit status or final `fmt-check:` verdict line, never a status piped through `tail`). New ppx-expectation files (`test/ppx/*_expected.ml`) stay unformatted — list them in `.ocamlformat-ignore` (`ocamlformat_ignore_scan` enforces it).
 
 ## Architecture Overview
 
-**Before working on a subsystem, read the matching file under `docs/agent-notes/`** (index
+**Before working on a subsystem, look it up in the matching file under `docs/agent-notes/`** (index
 `docs/agent-notes.md`) — traps, known bugs with workarounds, debug recipes and design history the
-code alone does not show.
+code alone does not show. Most of these files are too long to read whole: list the sections with
+`grep -n '^##' <file>`, search the file for the modules, functions and config keys you are about to
+change, and read the section on your topic plus the bullets the search finds.
 
 ### Key Concepts
 
@@ -90,13 +92,13 @@ code alone does not show.
 
 ### Testing
 
-The mechanics, traps and authoring recipes behind every rule here are in `docs/agent-notes/build-and-test.md`; read its matching `##` section before authoring a new scan, alias family, slow test or golden format.
+The mechanics, traps and authoring recipes behind every rule here are in `docs/agent-notes/build-and-test.md`; look up the matching section there the same way before authoring a new scan, alias family, slow test or golden format.
 
 - Tests are either inline `%expect` expectations (`ppx_expect`) or standalone executables whose stdout is compared against an `.expected` golden via Dune's `test` stanza; the two are exclusive within one test
 - `.expected` tests are easier to debug — use them for new features. Tutorial `%expect` files in `test/` double as documentation and integration tests; use them only when the outputs are illustrative
 
 **Running tests**:
-- `dune runtest` runs everything except the training integrations (`@train`) and the slow runs (`@slow`); `dune runtest test/operations/` scopes to one directory
+- `tools/test-run.sh run runtest` runs everything except the training integrations (`@train`) and the slow runs (`@slow`); `run build @test/operations/runtest` scopes to one directory
 - Avoid `dune exec test/.../test_name.exe` for standalone tests: it finds no config or `Context.auto` silently picks a GPU (build-and-test.md#dune-mechanics). Run one test, or one inline `%expect` module (gh-ocannl-1037), by its alias — `dune build @test/operations/runtest-<name>` (or its `-<variant>`/`slow-` family: `tools/test-run.sh aliases PATH`) — which applies the `.expected` diff (promotable; a misspelled name exits 1) and leaves `_build/default/<dir>/<name>.exe.output` to inspect. For `bin/` executables pin `OCANNL_BACKEND=...` explicitly
 - A test written as an `(executable)` plus a golden-diff `(rule)` carries a hand-written `(alias runtest-<name>)` of its own (gh-ocannl-726), aggregated back into the directory's `runtest`; `env_var_deps` enforces the naming, aggregation and the ambient gate
 - Repo-wide scans share `dune build @test/operations/scans` (`tools/fmt-check.sh` runs it after `@fmt`); run it mid-change after touching a config key, dune stanza, printed claim, agent note, new script or source file, emitted-text pin, or reference to a library value or type, test-only edits included (focused aggregates: `@metal-codegen`, `@lifecycle`, `@routine-logging`; build-and-test.md#repository-scans). For shell changes also run `tools/test-harnesses.sh --affected --since BASE` (build-and-test.md#the-harness-shells-and-processes)
@@ -104,15 +106,15 @@ The mechanics, traps and authoring recipes behind every rule here are in `docs/a
 - Config startup chatter goes to stderr, never into stdout or `.expected` goldens; `--ocannl_log_config_sourcing=true` traces where each setting came from. A backend-uniform golden cannot confirm which backend a probe ran on — read stderr, or have the test print the backend (gh-ocannl-622)
 - Every `(test)`/`(tests)` stanza, every `(library)` with `(inline_tests)`, and every `(rule)` that runs a test executable lists `ocannl_config` in its `(deps ...)` — nothing is sandboxed, so a missing one makes the run order-dependent (gh-ocannl-586); `config_dep_completeness` enforces it, except for its named exemption list of rules whose program reads no configuration — extend that list rather than adding a meaningless dep
 - A `(test)` stanza automatically diffs the `<name>.expected` beside it; the explicit rule-plus-diff pattern is only for tests no `(test)` stanza runs, such as the `@slow` rules
-- Run suites through `tools/test-run.sh`, never hand-rolled shell around dune (build-and-test.md#the-harness-shells-and-processes; GPU per-test caps and device-health refusals: build-and-test.md#gpu-boxes-job-caps-and-runtime-refusals). Never write a sleep/`pgrep` waiter loop: launch through the harness's background execution and act on the notification; use `start` then `wait last` only for a run that must outlive the session (`wait last` is only for a run launched without `--bg`). Other verbs: `repeat --direct`, `fresh`, `bisect GOOD BAD` (build-and-test.md#dune-mechanics, build-and-test.md#bisecting-a-regression)
+- Run suites through `tools/test-run.sh`, never hand-rolled shell around dune (build-and-test.md#the-harness-shells-and-processes; GPU per-test caps and device-health refusals: build-and-test.md#gpu-boxes-job-caps-and-runtime-refusals). Never write a sleep/`pgrep` waiter loop: launch `run` through your agent harness's background execution and act on its completion notification; use `start` then `wait last` only for a run that must outlive the session (a wave worker waits on an `execution slot --bg` run as its brief says, not with `wait last`). Other verbs: `repeat --direct`, `fresh`, `bisect GOOD BAD` (build-and-test.md#dune-mechanics, build-and-test.md#bisecting-a-regression)
 - **A GPU suite runs width-capped**, per box, boot and backend, cc too: wider, it comes back red where a real regression would (the widths: build-and-test.md#gpu-boxes-job-caps-and-runtime-refusals). `tools/test-run.sh run` injects the tightest cap of any backend the batch can hold, not just `OCANNL_BACKEND`'s (`plan <args>` shows it). On a fleet box `run`/`start` takes the fleet's run-time slot itself, `--cpu` only when none of those backends holds a GPU; `SLOT REFUSED` (exit 75) is the slot's verdict, not the suite's
 - From PowerShell, QUOTE dune alias targets (`dune build "@runtest" "@slow"`): an unquoted `@word` splats to nothing and the command degrades to a false-green plain build
-- Scope test runs with `tools/test-run.sh affected --since <base-branch>` (build-and-test.md#aliases-and-goldens): before pushing, run `tools/test-run.sh prepush --since <base-branch> [build -j 4]`, any exercised `slow-`/`train-` aliases (no per-PR job runs them), and `dune build @check`. On CROSS-CUTTING, run `prepush --referenced-only` (if narrow), applicable `slow-` aliases and exercising tests, and check `tools/merge-build-check.sh --plan --base <base>` (build-and-test.md#the-owed-run-record). Before broad testing of a config-gated path, grep whether any test or test config enables the gate; the full regular/slow suites are for cross-cutting changes
+- Scope test runs with `tools/test-run.sh affected --since <base-branch>` (build-and-test.md#aliases-and-goldens), which lists the tests a change reaches and ends stderr with a verdict. Before pushing, run `tools/test-run.sh prepush --since <base-branch> [build -j 4]`, any `slow-`/`train-` aliases the change exercises (no per-PR job runs them), and `dune build @check`. When the verdict is `cross-cutting` (the change reaches over half the suite), plain `prepush` refuses: run `prepush --referenced-only --since <base-branch>` instead, which runs the directly affected tests unless those too span over half the suite, plus the applicable `slow-` aliases and the tests that exercise the change; then see which full run is owed before the merge with `tools/merge-build-check.sh --plan --base <base>` (build-and-test.md#the-owed-run-record). Before broad testing of a config-gated path, grep whether any test or test config enables the gate; the full regular/slow suites are for cross-cutting changes
 - Keep library sources unchanged while Dune is running; edits invalidate in-flight rules
 
-**Training integration runs (the `train` alias)**: the toy integrations (`bigram`, `mlp_names`, `circles_conv`, `fsm_transformer`, ...) serialize on the training lock, so they live off the `runtest` path: `dune build @train`, one at a time via `@test/training/train-<name>`. Nightly CI runs them as two ubuntu shards and the daily sweep on every backend, nothing per PR (build-and-test.md#what-ci-actually-covers): after touching training dynamics, `Train.*` plumbing or the autotuner's fission path, run the affected members on the final head, recorded by `tools/owed-run.sh` (unless a live cc loop admits a cross-cutting narrow first tier's tail), or the merge build refuses (build-and-test.md#the-owed-run-record)
+**Training integration runs (the `train` alias)**: the toy integrations (`bigram`, `mlp_names`, `circles_conv`, `fsm_transformer`, ...) serialize on the training lock, so they live off the `runtest` path: `OCANNL_BACKEND=cc tools/test-run.sh run --expect-backend cc build @train`, one at a time via `@test/training/train-<name>`. Nightly CI runs them as two ubuntu shards and the daily sweep on every backend, nothing per PR (build-and-test.md#what-ci-actually-covers): after touching training dynamics, `Train.*` plumbing or the autotuner's fission path, run the affected members on the final head and record that run with `tools/owed-run.sh`, which takes only runs launched with `--expect-backend cc`; without the record the merge build refuses. One exception: when the verdict is `cross-cutting` but the directly affected tests are few enough for the merge build to run itself, a wave's `cc` integration loop that is live and passing on the base branch stands in for the record (build-and-test.md#the-owed-run-record)
 
-**Slow training tests (the `slow` alias)**: excluded from `dune runtest`; `dune build @slow`, one at a time via `@test/training/slow-<name>`. `dune build @check` compiles them. Regular and `@slow` training actions share the global `/ocannl_training_test` Dune lock so their OpenMP pools never overlap — keep it on new ones. Gating recipe: build-and-test.md#aliases-and-goldens; `test/training/dune` is the pattern
+**Slow training tests (the `slow` alias)**: excluded from `runtest`; `tools/test-run.sh run build @slow`, one at a time via `@test/training/slow-<name>`. `dune build @check` compiles them. Regular and `@slow` training actions share the global `/ocannl_training_test` Dune lock so their OpenMP pools never overlap — keep it on new ones. Gating recipe: build-and-test.md#aliases-and-goldens; `test/training/dune` is the pattern
 
 **Test types and authoring**:
 - `dune promote` accepts golden changes. On Windows, and on EVERY platform during a merge, promote through `tools/promote.sh`, which stages what it promoted and on Windows strips CRLF (build-and-test.md#promotion-and-formatting)
@@ -155,7 +157,7 @@ The mechanics, traps and authoring recipes behind every rule here are in `docs/a
 ### Configuration
 
 - See `ocannl_config.reference` for all settings. It ships with every setting COMMENTED OUT (`#key=…`, no space; prose comments use `# `), so copying it verbatim states nothing
-- **Adding a config key**: document it in `ocannl_config.reference`, register it in `Utils.config_key_registry` under its cache-class group (`test_config_consistency`; `digest_completeness`), and spell `~arg_name:"the_key"` as a string literal at the call site (a key read only from a test is out of scope). Register a new post-lowering module (a new backend, or anything reading configuration after lowering) in `test/support/codegen_stage_modules.ml` (lowering-and-analysis.md#lowering-analysis-digests-and-caches)
+- **Adding a config key**: document it in `ocannl_config.reference`, register it in `Utils.config_key_registry` under its cache-class group (`test_config_consistency`; `digest_completeness`), and spell `~arg_name:"the_key"` as a string literal at the call site (a key read only from a test is out of scope). Register a new post-lowering module (a new backend, or anything reading configuration after lowering) in `test/support/codegen_stage_modules.ml` (lowering-and-analysis.md#digests-caches-and-the-traced-store)
 
 **Configuration Methods** (in order of precedence):
 1. Command-line flags: `--ocannl_<option>=<value>`

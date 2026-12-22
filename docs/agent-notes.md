@@ -14,8 +14,11 @@ timed, shipped or released, never from the transform or branch that intended to 
 
 **This file is an index.** The notes live in `docs/agent-notes/`, one file per subsystem, so that
 looking one trap up costs one file rather than all of them. Read the line below that matches what
-you are about to touch, then open that file. When promoting new knowledge, add it to the matching
-file (2–6 lines, with file pointers) rather than here — the index only needs a new line if a file
+you are about to touch, then look your topic up in that file rather than reading it whole, since
+most are too long for that: `grep -n '^##'` lists its sections, and a search for the modules,
+functions and config keys you are about to change finds the bullets outside the obvious section.
+When promoting new knowledge, add it to the matching file (2–6 lines, with file pointers) rather
+than here — the index only needs a new line if a file
 grows a topic its hooks do not already name. Place it by topic: extend the bullet that already owns
 the subject, or put a new bullet directly after the one it is closest to, under the heading it
 belongs to. Never add it as the last bullet of a file or a section merely because that is the end:

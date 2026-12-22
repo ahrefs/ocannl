@@ -1,4 +1,4 @@
-Size of AGENTS.md against the cap Claude Code applies to an imported instructions file. The
+Size of AGENTS.md against the default cap Codex applies to project instructions. The
 byte count goes to stderr, since a tally in a golden moves on every edit (gh-ocannl-665).
 
 the scan was handed the agent guide, not an empty or misrouted file: true

@@ -1,10 +1,12 @@
 ## OCANNL: what this project asks its second reviewer to look for
 
 The rulebook is `AGENTS.md` at the root of the tree, and the subsystem notes it points to under
-`docs/agent-notes/` (index: `docs/agent-notes.md`). Read the note that matches what the PR touches
-before judging it, at the base:
-`git -C @@CHECKOUT@@ show origin/@@MAIN@@:docs/agent-notes/<file>.md`. Hold the PR to those rules
-as written there; when a rule and the code disagree, say which one the PR followed.
+`docs/agent-notes/` (index: `docs/agent-notes.md`). Before judging the PR, look up what it
+touches in the matching note, at the base:
+`git -C @@CHECKOUT@@ show origin/@@MAIN@@:docs/agent-notes/<file>.md`. Most notes are too long to
+read whole: list the `##` headings, search for the names the PR changes, and read those parts.
+Hold the PR to those rules as written there; when a rule and the code disagree, say which one the
+PR followed.
 
 Look especially for:
 

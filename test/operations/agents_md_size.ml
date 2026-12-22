@@ -1,13 +1,14 @@
 (** The agent guide stays within the size the harness will actually load.
 
-    [AGENTS.md] is imported into every coding session through [CLAUDE.md], and Claude Code truncates
-    an imported instructions file at 32 KiB -- silently, from the end, which is where the Pull
-    Requests, Configuration and Syntax sections sit. The file crossed that line one review-fix
-    bullet at a time, each one a rule with its whole mechanism and failure story attached, and
-    nothing said so until a session was found working from a guide whose tail it had never seen. The
-    trim that brought it back (lukstafi/ocannl-staging, September 2026) moved the mechanisms into
-    [docs/agent-notes/] and left the rules with pointers; this scan is what keeps the next bullet
-    from undoing it.
+    [AGENTS.md] is loaded into every coding session, and Codex reads at most 32 KiB of project
+    instructions by default ([project_doc_max_bytes]), dropping the end, which is where the Pull
+    Requests, Configuration and Syntax sections sit. (Claude Code loads the file through [CLAUDE.md]
+    and documents only a warning, from 40,000 characters on a 200K context window, so Codex's is the
+    binding limit.) The file crossed that line one review-fix bullet at a time, each one a rule with
+    its whole mechanism and failure story attached, and nothing said so until a session was found
+    working from a guide whose tail it had never seen. The trim that brought it back
+    (lukstafi/ocannl-staging, September 2026) moved the mechanisms into [docs/agent-notes/] and left
+    the rules with pointers; this scan is what keeps the next bullet from undoing it.
 
     The decision is the byte count of the file dune hands over, against the cap. Nothing about the
     content is read, so the scan cannot go stale on a rewrite, and the count itself goes to stderr:
@@ -20,7 +21,7 @@ open Base
 open Stdio
 open Verdict.Claims
 
-(** Claude Code's cap on one imported instructions file, in bytes. *)
+(** Codex's default cap on project instructions ([project_doc_max_bytes]), in bytes. *)
 let cap = 32 * 1024
 
 (** A guide this small has lost most of its sections: the trimmed file is around 29 KiB, and the
@@ -81,7 +82,7 @@ let () =
     && String.is_prefix content ~prefix:"# OCANNL Agent Guide\n"
   in
   printf
-    "Size of AGENTS.md against the cap Claude Code applies to an imported instructions file. The\n\
+    "Size of AGENTS.md against the default cap Codex applies to project instructions. The\n\
      byte count goes to stderr, since a tally in a golden moves on every edit (gh-ocannl-665).\n\n";
   p "the scan was handed the agent guide, not an empty or misrouted file"
     (is_the_guide && bytes >= floor);

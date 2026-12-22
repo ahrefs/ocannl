@@ -5,6 +5,8 @@ Parameter sets, training-loop utilities, calibration, and benchmark methodology.
 Part of the agent notes; the [index](../agent-notes.md) carries the scope discipline and the other
 files.
 
+## Parameters and host writes
+
 - `t.params` contains only `Tensor.param`-registered tensors (`{ w }` in `%op`, `TDSL.param`,
   `reshape_param`/`wrap_param`) — a leaf built with `Operation.init ~grad_spec:Require_grad` (the
   deterministic-values test idiom) gets a gradient but does NOT join it; for deterministic real
@@ -87,6 +89,9 @@ files.
   (`Host_mark`, no routine id, so a rollback never matches it) under the same run refusal, cleared
   like a run's by any non-persisting outside write, a checkpoint restore included. An unmarked hand-written
   step is not refused. Executed, with negative controls: `sgd_computed_node.ml`.
+
+## Training loops, optimizer state and checkpoints
+
 - Training-loop utilities (gh-465, `lib/train.ml`): `Lr_schedule` (host floats; feed via
   `scheduled_learning_rate`'s data-backed `host_scalar` — `set_values` refuses a fetch-defined
   constant, re-fetched each step), `grad_l2_norm`/`clip_by_global_norm` +
@@ -152,6 +157,9 @@ files.
   scratch lineage is MANDATORY for training comps fed via `set_values` — timing on all-zero
   inputs poisons params through log(0)→NaN, and reinit-after-tune is not airtight (ledger trips,
   Metal device-side races).
+
+## Calibration records and cost-model rates
+
 - `Autotune.report.candidates_timed` is NOT comparable across a CPU and a GPU backend, so an
   assertion on it recorded from `cc` is a portability trap (gh-ocannl-543 —
   `autotune_fission_sketch` timed 19 candidates on cc and 1 on HIP for the same chain). The GPU
@@ -359,6 +367,9 @@ files.
   2.3x faster than unstaged and the fastest was the plain 32x32x32 twin, not a swizzled one. The
   operand-load count orders that top pair wrongly, so pricing all of it is not the staging term
   either; pricing its device-gather part is (gh-ocannl-1495, above).
+
+## Launch, layout and occupancy terms
+
 - **The score prices how a scalar blocktile's work is LAUNCHED, not how it is laid out**
   (gh-ocannl-1278, gh-ocannl-1479). Before the launch fill every scalar leaf of a site scored the
   same compute leg: a plain leaf (batch loops serial in the kernel) tied its `bgrid` twin and
@@ -606,6 +617,9 @@ files.
   under seeding the fill reorders the leaves the anchor already beats. Counting blocks against
   `seeded_min_blocks` instead would mis-order outproj b8 (its fastest leaf launches 64 blocks).
   `test/operations/model_seeded_anchor` pins the anchor on CUDA and HIP.
+
+## The benchmark suite and its parity policy
+
 - benchmarks/ is the cross-framework parity+timing suite (self-describing safetensors fixtures,
   one-JSON-line runners, loss-trajectory parity gate ~1e-7 fp32 vs pytorch/cpu). The gate
   doubles as a gradient oracle. tinygrad: realize the loss BEFORE `opt.step()` or it recomputes
@@ -650,6 +664,9 @@ files.
   and failed/partial cells from the report. A census inventories both compiled host-gated routines
   before any execution; the benchmark-window filter is only for the dominant-kernel column.
   `BENCH_PROMOTE=0` is still a forward-only reconstructed census experiment.
+
+## Attributing step time to kernels
+
 - **An isolated per-kernel time is repeatable but is no attribution of step time** (gh-ocannl-1347).
   At a fixed revision a kernel's isolated min-of-20 repeated within about 1% across processes on
   rog (the protocol before gh-ocannl-1694's medians). What
@@ -809,6 +826,9 @@ files.
   fresh checkout (`benchmarks/fixtures/*.safetensors` is gitignored and generated), and they are
   only valid while `gen_fixtures.py`, `benchmarks/workloads/` **and the generating numpy** are
   unchanged.
+
+## Measurement sessions and fixtures
+
 - **Take a GPU schedule verdict at the workload's size, never at a test model's.** A probe of
   the `online_softmax` test's seq-7 model saw the whole fused attention backward in one all-serial
   Metal kernel (gh-ocannl-1124 point 1), but that is `gpu_schedule_min_parallel` (64) declining
@@ -874,6 +894,9 @@ files.
   backend -- the alternative first signal is a wrong number in a report from a GPU box, days later.
   It sidesteps the fixture contract rather than weakening it: `selftest-tiny` is not a workload,
   its numbers compare to nothing, and the emitted record's `workload`/`variant` say so.
+
+## Benchmark cells and reports
+
 - The `kernel %peak` column scores GPU tensor-core kernels against per-format advisory matrix-unit
   peaks (`hardware_limits.mma_peak_f16`/`_bf16`/`_tf32`/`_fp8`, each with `mma_peak_provenance`,
   overridable via `model_peak_mma_*`; gh-ocannl-1092). Apple Silicon Metal sets
@@ -965,6 +988,8 @@ files.
   regime in `regime_knob_leaks`' words, a declared `--cell-flag` excepted (gh-ocannl-1297).
   Do not give the line a `{` prefix or move it to stdout: drivers take a cell's result from the
   last `{`-line of its combined output, and the checkpoint must never be one.
+
+## Wedged cells and process groups
 
 - A benchmark cell can WEDGE, and a wedged cell is a failure rather than a slow one
   (gh-ocannl-760). tinygrad's parallel beam search deadlocks intermittently — its candidate-compile
@@ -1069,6 +1094,8 @@ files.
   must suppress its console with `DETACHED_PROCESS`, as `test_orchestrate.py` does; changing the
   production observer or adding a settling sleep would change the cleanup policy to fit a fixture.
 
+## Correctness guards for kernel benches
+
 - A `bin/` bench's correctness guard is a position-weighted checksum of the WHOLE output, and its
   position dependence is the whole of it: a residue of the FLATTENED offset `t = i*n + j` loses its
   row dependence exactly when the modulus divides the row stride, so `1 + (t mod 251)` gives every
@@ -1134,6 +1161,8 @@ files.
   is injective in each index, and every later step (xor-shift, multiply by an odd constant) is a
   bijection on that width, so distinct indices below the width differ at every column. Check a hash
   meant to separate indices for this before trusting a sweep of it.
+
+## A/B protocol and selection bias
 
 - A benchmark leg belongs to a WORKLOAD, not to a runner (gh-ocannl-551). `BENCH_STATIC_SCALE` /
   `BENCH_GATE_INTERVAL` lived in `bench_mlp` alone, so the gate-cost contract silently had no
@@ -1227,6 +1256,9 @@ files.
   (`bench_gpt`'s `BENCH_SPLICE_*` mode, `benchmarks/runners/ocannl/bench_splice.ml`, gh-ocannl-1277;
   the benchmarks README has the recipe). Pick the targets from its `BENCH_SPLICE_LIST=1` digest
   groups, and run both arms on the treatment's build.
+
+## Hermetic benchmark drivers
+
 - Benchmark drivers should START hermetic rather than be hardened into it: unset ambient
   `OCANNL_*`/`BENCH_*` wholesale, pin every treatment on argv (the command line outranks every other
   config source), content-stamp the fixtures, fail loudly per cell — and name the DRIVER, not a
@@ -1309,6 +1341,9 @@ files.
   the runtime refuses the second default (conventions.md, gh-ocannl-1861). A
   driver that measures revisions older than the stream (gh-ocannl-1566) cannot use it at all
   (`gh1051_boundary_split.sh`, README).
+
+## HIP timing phases and interleaving
+
 - **HIP timing on discrete gfx1102: per-hardware-queue WGP/SIMD-pair phase toggle**
   (gh-ocannl-2384, OCANNL probe on `gemini/w1126o-2384-probe` at `465910cc` extending
   `claude/w1118o-2308-probe` `9b9ce2ef`, paired with
@@ -1365,6 +1400,9 @@ files.
   histogram below `n` batches, so read the bench's design line before trusting a small nonlinear
   position effect. A seeded random order is unbiased only in expectation and balances nothing
   exactly; it was not taken.
+
+## Acceptance of cleanup paths and golden waves
+
 - Cleanup, release and decline paths are acceptance-tested by fault INJECTION, not by the happy path:
   of the review findings on the gh-ocannl-550 release work, 14 of 14 lived on error paths
   (decline / raise / abort / cache-hit / callback-failure), where a flattened memory curve over three
