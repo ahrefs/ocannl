@@ -53,6 +53,9 @@ abbrev context : Vertex := 18
 abbrev projected : Vertex := 19
 abbrev residual : Vertex := 20
 
+attribute [match_pattern] x source scalar wq wk wv wo query key value scores scale scaled
+  maxima centered exponential total weights context projected residual
+
 /- Slots use axes 0,1,2,3 for s,t,h,d (or s,t,h,e) and row labels
 0,1 for batch and the implicit input. The reduction instead uses two
 distinct input labels t and zero and passes batch and output through. -/
