@@ -2521,7 +2521,7 @@ struct
   (* Plain C backends bind no hardware axes: annotated loops fall back to serial [for] loops, and
      with no barrier statement and no shared declarations, [compile_proc] lowers explicit barriers
      and workgroup-shared staging to serial barrier-fission
-     ({!Low_level.serialize_workgroup_barriers}) instead of emitting them. *)
+     ({!Serial_workgroup.serialize_workgroup_barriers}) instead of emitting them. *)
   let hardware_index ~kind:_ ~slot:_ = None
   let barrier_syntax = None
   let async_copy = None
@@ -3239,10 +3239,10 @@ type render_ctx = {
   store_source : (Low_level.t -> string) Lazy.t;
       (** gh-ocannl-2855: render-time [%cd] printer for every logged store whose [debug] is blank
           (both pre-schedule stores left unannotated by {!Low_level.optimize} and stores synthesized
-          by a schedule or {!Low_level.serialize_workgroup_barriers}). Mints display identifiers
-          once over the batch's [B.procs] with trailing ["__"] reserved for emitter temporaries so
-          every segment and store shares one mapping; never forced when routine logging is off or
-          every store already carries an explicit [debug] text. *)
+          by a schedule or {!Serial_workgroup.serialize_workgroup_barriers}). Mints display
+          identifiers once over the batch's [B.procs] with trailing ["__"] reserved for emitter
+          temporaries so every segment and store shares one mapping; never forced when routine
+          logging is off or every store already carries an explicit [debug] text. *)
 }
 
 let wrap_conversion (pre, post) doc =
@@ -9145,7 +9145,7 @@ module C_syntax (Raw : C_syntax_config) = struct
         | None ->
             invalid_arg
               "C_syntax.pp_ll: unexpected Workgroup_barrier on a backend without barrier_syntax \
-               (Low_level.serialize_workgroup_barriers must eliminate every barrier before \
+               (Serial_workgroup.serialize_workgroup_barriers must eliminate every barrier before \
                rendering)")
     | Tile_mma { d; a; b; ta; tb; m; n; k; ldd; lda; ldb; lane; tile; fallback } ->
         render_tile_mma ctx
@@ -9893,8 +9893,8 @@ module C_syntax (Raw : C_syntax_config) = struct
     if serial_workgroup_staging then
       let lp_launch = Low_level.launch_dims llc in
       let scope_prec = scope_prec_in ~accum_scope_ids:census.accum in
-      let { Low_level.sw_proc; sw_grid_loops; sw_minted_tns } =
-        Low_level.serialize_workgroup_barriers ~scope_prec
+      let { Serial_workgroup.sw_proc; sw_grid_loops; sw_minted_tns } =
+        Serial_workgroup.serialize_workgroup_barriers ~scope_prec
           ~set_local_value_prec:(fun id value ->
             set_local_value_prec ~scope_prec:(scope_prec id) id value)
           ~reassociable:Online_softmax.reassociable_local { proc with llc }

@@ -15,9 +15,9 @@
 
    On GPU backends (Metal locally, CUDA in CI) the kernel executes with a 4x4 grid of 8x8 workgroups
    and must match the serial twin. On C backends (gh-ocannl-678),
-   [Low_level.serialize_workgroup_barriers] lowers workgroup-shared staging into barrier-fissioned
-   serial C loops, so the execution parity legs run there too; only the GPU-dialect source checks
-   remain gated on [has_shared]. *)
+   [Serial_workgroup.serialize_workgroup_barriers] lowers workgroup-shared staging into
+   barrier-fissioned serial C loops, so the execution parity legs run there too; only the
+   GPU-dialect source checks remain gated on [has_shared]. *)
 
 open Base
 open Ocannl

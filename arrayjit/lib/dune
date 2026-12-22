@@ -133,6 +133,7 @@
   hardware_gate
   schedule
   schedule_cache
+  serial_workgroup
   assignments
   task
   backend_intf

@@ -273,8 +273,8 @@ files.
   In training the step is backward-bound
   (gh-ocannl-1124): the fold moves it by 1-2%.
 - **Backends without hardware workgroups render workgroup-shared staging serially by barrier
-  fission** (gh-ocannl-678, `Low_level.serialize_workgroup_barriers`): when `C_syntax.compile_proc`
-  sees `workgroup_shared` or `Workgroup_barrier` on a backend with `shared_decl_prefix = None` or
+  fission** (gh-ocannl-678, `Serial_workgroup.serialize_workgroup_barriers`): when
+  `C_syntax.compile_proc` sees `workgroup_shared` or `Workgroup_barrier` on a backend with `shared_decl_prefix = None` or
   `barrier_syntax = None` (`cc`), it runs full GPU `validate_parallel ~fork_join:false` first,
   hoists canonical `Grid` slot loops to the kernel root, eliminates `Grid`/`Workgroup` loops into
   slot coordinates (with extent guards), replicates thread-private `Local` arrays and

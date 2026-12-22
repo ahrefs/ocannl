@@ -892,36 +892,35 @@ let () =
               loop ~axis:LL.Serial ~upto:1 k (set shadow_cv [| iter k |] (embed k));
             ]))
   in
-  let traced_store =
-    List.fold [ out_cv; shadow_cv; tile_cv ]
-      ~init:(Map.empty (module Tn))
-      ~f:(fun acc tn -> Map.set acc ~key:tn ~data:(LL.default_traced_array tn))
-  in
-  let proc : LL.optimized =
-    {
-      traced_store;
-      optimize_ctx = LL.empty_optimize_ctx ();
-      llc = cv_llc;
-      merge_node = None;
-      workgroup_shared = Set.singleton (module Tn) tile_cv;
-      simdgroup_fragments = Set.empty (module Tn);
-      masked_fragments = Set.empty (module Tn);
-      swizzled = Map.empty (module Tn);
-      pipelined = Map.empty (module Tn);
-      privatized_tiles = [];
-      zero_fringe = Set.empty (module Tn);
-      flip_candidates = [];
-      spliced_rbw = Set.empty (module Tn);
-      source = cv_llc;
-    }
-  in
-  let sw =
-    LL.serialize_workgroup_barriers
+  let serialize ~nodes llc =
+    let proc : LL.optimized =
+      {
+        traced_store =
+          List.fold nodes
+            ~init:(Map.empty (module Tn))
+            ~f:(fun acc tn -> Map.set acc ~key:tn ~data:(LL.default_traced_array tn));
+        optimize_ctx = LL.empty_optimize_ctx ();
+        llc;
+        merge_node = None;
+        workgroup_shared = Set.singleton (module Tn) tile_cv;
+        simdgroup_fragments = Set.empty (module Tn);
+        masked_fragments = Set.empty (module Tn);
+        swizzled = Map.empty (module Tn);
+        pipelined = Map.empty (module Tn);
+        privatized_tiles = [];
+        zero_fringe = Set.empty (module Tn);
+        flip_candidates = [];
+        spliced_rbw = Set.empty (module Tn);
+        source = llc;
+      }
+    in
+    Ir.Serial_workgroup.serialize_workgroup_barriers
       ~scope_prec:(fun _ -> single)
       ~set_local_value_prec:(fun _ _ -> single)
       ~reassociable:(fun _ -> true)
       proc
   in
+  let sw = serialize ~nodes:[ out_cv; shadow_cv; tile_cv ] cv_llc in
   let out_writes = ref [] in
   let shadow_writes = ref [] in
   let has_barrier = ref false in
@@ -967,7 +966,36 @@ let () =
       match (idx0, rhs) with
       | Idx.Iterator s1, LL.Embed_index (Idx.Iterator s2) ->
           Idx.equal_symbol s1 k && Idx.equal_symbol s2 k
-      | _ -> false)
+      | _ -> false);
+  (* gh-ocannl-2659: a guard reading the loop index only inside a scope body, or only through a
+     merge-buffer index, is loop-variant. Hoisting it out of [k]'s loop would leave [k] unbound in
+     its condition. Fission refuses a synchronization under either guard, since a buffer or scope
+     read is not provably workgroup-uniform. *)
+  let guarded_sync operand =
+    loop ~axis:LL.Workgroup ~upto:3 w
+      (loop ~axis:LL.Serial ~upto:2 k
+         (LL.unflat_lines
+            [
+              set tile_cv [| iter w |] (embed w);
+              if_idx (lt operand (ic 2)) LL.Workgroup_barrier;
+              set out_cv [| iter k; iter w |] (get tile_cv [| iter w |]);
+            ]))
+  in
+  let hidden_reads_of_k =
+    [
+      scope (LL.Set_local (scope_id, embed k));
+      LL.Get_merge_buffer (a, Idx.Index_vec.singleton (iter k));
+    ]
+  in
+  p_all "scalar_mentions_symbol sees k in a scope body or a merge-buffer index, and no other symbol"
+    hidden_reads_of_k ~f:(fun operand ->
+      LL.scalar_mentions_symbol k operand && not (LL.scalar_mentions_symbol w operand));
+  p_all "a sync guard reading the loop index in a scope body or a merge-buffer index is refused"
+    hidden_reads_of_k ~f:(fun operand ->
+      match serialize ~nodes:[ out_cv; tile_cv ] (guarded_sync operand) with
+      | (_ : Ir.Serial_workgroup.serialized_workgroup) -> false
+      | exception Invalid_argument msg ->
+          String.is_substring msg ~substring:"synchronization under non-uniform If guard")
 
 (* Row D1 of gh-ocannl-2666: the child maps ([map_stmt_children] / [map_scalar_children]) evaluate
    their children left to right, and the read-only fold twins visit exactly what the maps map, in

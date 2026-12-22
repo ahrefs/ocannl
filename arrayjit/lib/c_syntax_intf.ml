@@ -714,8 +714,8 @@ module type C_syntax_config = sig
 
     val barrier_syntax : string option
     (** Workgroup barrier statement ([__syncthreads();] / [threadgroup_barrier(...);]); [None]
-        selects serial barrier-fission lowering ({!Low_level.serialize_workgroup_barriers}) in
-        [compile_proc] instead of emitting a hardware barrier statement. *)
+        selects serial barrier-fission lowering ({!Serial_workgroup.serialize_workgroup_barriers})
+        in [compile_proc] instead of emitting a hardware barrier statement. *)
 
     val barrier_loop_nounroll_pragma : string option
     (** Pragma line emitted verbatim before a multi-iteration serial [for] loop (or
@@ -757,7 +757,8 @@ module type C_syntax_config = sig
     val shared_decl_prefix : string option
     (** Declaration prefix for workgroup-shared placements ([__shared__ ] / [threadgroup ]); [None]
         declares workgroup-shared tiles as plain block-scope (or heap-spilled) arrays under serial
-        barrier-fission lowering ({!Low_level.serialize_workgroup_barriers}, gh-ocannl-678). *)
+        barrier-fission lowering ({!Serial_workgroup.serialize_workgroup_barriers}, gh-ocannl-678).
+    *)
 
     val warp_size : int
     (** SIMD-group (warp) width for the warp-shuffle rendering of [Workgroup_reduce] accumulation

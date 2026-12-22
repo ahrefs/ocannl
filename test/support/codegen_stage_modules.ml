@@ -23,4 +23,5 @@ let modules =
     "hip_backend.ml";
     "metal_backend.ml";
     "schedule_cache.ml";
+    "serial_workgroup.ml";
   ]
