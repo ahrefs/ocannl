@@ -218,8 +218,8 @@ end
   lazy `Tnode.t` dimensions (`Tn.dims`). By default `Low_level.hermetic_copy` forks `optimize_ctx`
   via `copy_optimize_ctx` (copying the placement table while sharing the persistent `traced_store`
   in O(1) and the underlying `Tnode.t` values including `Tn.dims`); only an explicitly supplied
-  `~optimize_ctx` bypasses that fork and shares placements (`arrayjit/lib/low_level.mli:2229-2236`;
-  `docs/agent-notes/scheduling-and-autotune.md#cache-regimes-and-placement-replay`). Even without
+  `~optimize_ctx` bypasses that fork and shares placements (`arrayjit/lib/low_level.mli`
+  `hermetic_copy`; `docs/agent-notes/scheduling-and-autotune.md#cache-regimes-and-placement-replay`). Even without
   `hermetic_copy`, the validated `opt` itself holds its mutable `optimize_ctx.placements` and
   shared `Tn.dims`. (Lowered IR index vectors — `Set.idcs`, `Set_dynamic.idcs`,
   `Set_from_vec.idcs`, `Tile_mma` operand indices, `Local_scope.orig_indices`, `Get`/`Get_dynamic`/
