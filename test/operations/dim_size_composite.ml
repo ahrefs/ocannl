@@ -17,9 +17,9 @@ let valid_window ?(stride = 1) ?(dilation = 1) ~kernel over =
   Row.Affine
     { stride; over; conv = Some { dilation; kernel; use_padding = false }; stride_offset = 0 }
 
-let run_incremental batches =
+let run_incremental ?(env = Row.empty_env) batches =
   let pending, env =
-    List.fold batches ~init:([], Row.empty_env) ~f:(fun (pending, env) batch ->
+    List.fold batches ~init:([], env) ~f:(fun (pending, env) batch ->
         Row.solve_inequalities ~stage:Row.Stage1 (pending @ batch) env)
   in
   let pending, env =
@@ -1566,10 +1566,10 @@ let () =
           ( { Row.beg_dims = []; dims = ds; bcast = Row.Broadcastable; prov = Row.empty_provenance },
             origin )
       in
-      let check_pair_solved label ineqs check =
+      let check_pair_solved ?env label ineqs check =
         let ok =
           try
-            let pending, env = run_stages ineqs in
+            let pending, env = run_incremental ?env [ ineqs ] in
             no_pending pending && check env
           with Row.Shape_error (msg, trace) ->
             Stdio.eprintf "(not part of the golden) %s unexpectedly raised: %s\n%!" label
@@ -1851,6 +1851,74 @@ let () =
                      shape_row_of_dims [ Row.Var x; Row.Var y ];
                    ]
                   : _ * _)));
+      (* A fixed index on the dependent extent must size the open output before closing
+         (gh-ocannl-3003). Check the least feasible pair, including a skipped stride residue. *)
+      let check_minimum ?(discardable = false) label w1 w2 d_min expected_x expected_y =
+        List.iter [ false; true ] ~f:(fun rev_eq ->
+            List.iter [ false; true ] ~f:(fun rev_row ->
+                let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+                let lhs = w1 (Row.Var x) and rhs = w2 (Row.Var y) in
+                let dims = [ Row.Var x; Row.Var y ] in
+                let env =
+                  if discardable then
+                    Row.add_zero_permissions ~discardable_vars:(Set.add Row.dim_var_set_empty x)
+                      Row.empty_env
+                  else Row.empty_env
+                in
+                check_pair_solved ~env
+                  (Printf.sprintf "%s, y >= %d (%s, %s) gives x=%s, y=%s" label d_min
+                     (if rev_eq then "rhs first" else "lhs first")
+                     (if rev_row then "y first" else "x first")
+                     expected_x expected_y)
+                  [
+                    (if rev_eq then eq rhs lhs else eq lhs rhs);
+                    Row.Dim_constr
+                      { d = Row.Var y; constr = Row.At_least_dim { d_min; sites = [] }; origin };
+                    shape_row_of_dims (if rev_row then List.rev dims else dims);
+                  ]
+                  (fun env -> has_dim env x expected_x && has_dim env y expected_y)))
+      in
+      let window stride span over = valid_window ~stride ~kernel:(plain span) over in
+      check_minimum "y = x - 2" (stride_dim 2) (window 2 6) 3 "5_default" "3_default";
+      check_minimum "y = 2*(x-1)" (window 4 2) (window 2 4) 3 "3_default" "4_default";
+      check_minimum ~discardable:true "y = 2*(x-1)+5, discardable x" (window 4 10) (window 2 2) 2
+        "1_default" "5_default";
+      check_minimum "y = 3*x" (stride_dim 3) Fn.id 4 "2_default" "6_default";
+      check_minimum "y = padded 3*x"
+        (padded_window ~stride:3 ~kernel:(plain 2))
+        Fn.id 4 "2_default" "6_default";
+      let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+      Row.add_resolve_at_use_dim x;
+      check_pair_solved "a clamped minimum preserves use-site sizing of x in y = 3*x"
+        [
+          eq (stride_dim 3 (Row.Var x)) (Row.Var y);
+          Row.Dim_constr
+            { d = Row.Var y; constr = Row.At_least_dim { d_min = 2; sites = [] }; origin };
+          bound (plain 4) x;
+          shape_row_of_dims [ Row.Var x; Row.Var y ];
+        ]
+        (fun env -> has_dim env x "4_default" && has_dim env y "12_default");
+      check_refused_msg "a dependent fixed index adds its spec to an equal parameter bound"
+        ~needles:[ "einsum spec \"i => 2\""; "einsum spec \"j => 4\""; "at least 5" ] (fun () ->
+          let x = Row.Var (Row.get_var ~name:"x" ()) and y = Row.Var (Row.get_var ~name:"y" ()) in
+          let sites : Row.fixed_index_site list = [ { spec = "i => 2"; kind = `Output } ] in
+          ignore
+            (run_stages
+               [
+                 eq (stride_dim 2 x) (window 2 6 y);
+                 Row.Dim_constr
+                   {
+                     d = x;
+                     constr =
+                       Row.At_least_dim
+                         { d_min = 5; sites = [ { spec = "j => 4"; kind = `Output } ] };
+                     origin;
+                   };
+                 Row.Dim_constr { d = y; constr = Row.At_least_dim { d_min = 3; sites }; origin };
+                 Row.Terminal_dim (true, x, origin);
+                 shape_row_of_dims [ x; y ];
+               ]
+              : _ * _));
       (* Fixed-index minimum preserved across equal-stride span < 1 pair 2*o1 = 2*(o2-1)+6:
          At_least_dim 5 on o1 closes to (5, 3) in both row orders. *)
       List.iter
