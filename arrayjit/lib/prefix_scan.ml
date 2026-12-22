@@ -5,47 +5,34 @@ module LL = Low_level
 module Tn = Tnode
 module Idx = Indexing
 open Lowered_nests
+open Rewrite_kit
 
-let override : bool option ref = ref None
-let set_enabled b = override := b
-
-let enabled () =
-  match !override with
-  | Some b -> b
-  | None -> Utils.get_global_flag ~default:false ~arg_name:"prefix_scan"
+let gate = Gate.make (fun () -> Utils.get_global_flag ~default:false ~arg_name:"prefix_scan")
+let set_enabled b = Gate.set gate b
+let enabled () = Gate.enabled gate
 
 (* {1 Minted state}
 
-   One carried scalar per rewritten nest, in a namespace of its own (the online softmax's [rewrite]
-   namespace numbers its nodes from its own counter). Sibling lowerings of one program must mint the
-   SAME nodes, or the analysis cache misses on every one of them, so a state node is memoized by the
-   matched site: the target node, the match's ordinal among the scans into that target, and the
-   precision -- never by the target alone, which would make two scans accumulating into one gradient
-   share a carried local. *)
+   One carried scalar per rewritten nest, memoized by the matched site: the target node, the match's
+   ordinal among the scans into that target, and the precision -- never by the target alone, which
+   would make two scans accumulating into one gradient share a carried local. *)
 
-let namespace = "prefix_scan"
 let provenance = Tn.Site "1758:prefix-scan-state"
 
-let fresh_id =
-  let c = ref (-1) in
-  fun () ->
-    Int.incr c;
-    !c
+module Minted = Minted.Make (struct
+  let own_namespace = "prefix_scan"
 
-module Site_key = struct
-  type t = int * int * string [@@deriving compare, hash, sexp_of]
-end
-
-let minted : (Site_key.t, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create 16
+  module Key = struct
+    type t = int * string [@@deriving compare, hash, sexp_of]
+  end
+end)
 
 (* State node uid to the uid of the target it accumulates into: the census of scans already in a
    routine, so that a later fixpoint round numbers new sites after them. Keyed by the state node, so
    it lasts as long as the node: the reset must not orphan a state already in some lowered code, and
    a dropped state's goes with it (gh-ocannl-1859). *)
 let owners : int Tn.Weak_table.t = Tn.Weak_table.create 16
-let reset () = Tn.Weak_table.reset minted
-let retained () = Tn.live_entries minted + Tn.live_entries owners
-let () = Tn.register_before_accessibility_snapshot reset
+let retained () = Minted.retained () + Tn.live_entries owners
 let state_owner (tn : Tn.t) = Tn.Weak_table.find_opt owners tn
 
 (* The carried state's precision: the target's widened to f32, f64 kept. A target that is not a
@@ -62,23 +49,15 @@ let state_prec (tn : Tn.t) = state_prec_of_prec (Lazy.force tn.Tn.storage_prec)
    scope node (not registered in [owners], so [state_owner] and [existing_scans] count carried scan
    states only). *)
 let minted_node ~register_owner ?(role = "") ~(y : Tn.t) ~ordinal prec =
-  Hashtbl.find_or_add
-    (Tn.memo_bucket minted y ~create:(fun () -> Hashtbl.create (module Site_key)))
-    (y.Tn.uid, ordinal, role ^ Ops.prec_string prec)
-    ~default:(fun () ->
-      let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:
-            (Tn.Label.cons
-               (if String.is_empty role then "prefix_state" else "prefix_" ^ role)
-               y.Tn.label)
-          ~unpadded_dims:(lazy [| 1 |])
-          ~padding:(lazy None)
-          ()
-      in
-      Tn.update_memory_mode tn Tn.Virtual provenance;
-      if register_owner then Tn.Weak_table.replace owners tn y.Tn.uid;
-      tn)
+  let tn =
+    Minted.mint ~memory_mode:(Tn.Virtual, provenance) ~like:y
+      ~key:(ordinal, role ^ Ops.prec_string prec)
+      ~label:(if String.is_empty role then "prefix_state" else "prefix_" ^ role)
+      ~dims:(lazy [| 1 |])
+      prec
+  in
+  if register_owner then Tn.Weak_table.replace owners tn y.Tn.uid;
+  tn
 
 let state_node ?role ~(y : Tn.t) ~ordinal prec =
   minted_node ~register_owner:true ?role ~y ~ordinal prec
@@ -1059,7 +1038,7 @@ let emit ~ordinal (s : site) : LL.t =
   let prec = Option.value_exn (state_prec s.y) in
   let st = state_node ~y:s.y ~ordinal prec in
   let fill = Option.value_exn (neutral s.op) in
-  let c = { prev = get_scope st; next = get_scope st; init = Constant fill } in
+  let c = carried st (Constant fill) in
   let combine a b = apply_op (Ops.Binop s.op) [| a; b |] in
   let raw_payload =
     match s.payload_scope_prec with
@@ -1107,8 +1086,8 @@ let emit_gate ~ordinal (g : gate) : LL.t =
   let yprec = Option.value_exn (state_prec_of_prec g.g_y_prec) in
   let sum_tn = state_node ~y:g.g_t ~ordinal sprec in
   let ext_tn = state_node ~role:"extremum" ~y:g.g_t ~ordinal yprec in
-  let s = { prev = get_scope sum_tn; next = get_scope sum_tn; init = Constant 0. } in
-  let e = { prev = get_scope ext_tn; next = get_scope ext_tn; init = Constant 0. } in
+  let s = carried sum_tn (Constant 0.) in
+  let e = carried ext_tn (Constant 0.) in
   let where_ c a b = apply_op (Ops.Ternop Ops.Where) [| c; a; b |] in
   (* The run continues while the extremum holds; the first step's [prev] is [init], under a zero
      sum, so it never matters. *)

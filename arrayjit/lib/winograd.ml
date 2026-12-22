@@ -6,14 +6,11 @@ module LL = Low_level
 module Tn = Tnode
 module Idx = Indexing
 open Lowered_nests
+open Rewrite_kit
 
-let override : bool option ref = ref None
-let set_enabled b = override := b
-
-let enabled () =
-  match !override with
-  | Some b -> b
-  | None -> Utils.get_global_flag ~default:false ~arg_name:"winograd_conv"
+let gate = Gate.make (fun () -> Utils.get_global_flag ~default:false ~arg_name:"winograd_conv")
+let set_enabled b = Gate.set gate b
+let enabled () = Gate.enabled gate
 
 (* {1 The transform matrices}
 
@@ -34,53 +31,39 @@ let a_t = [| [| 1.; 1.; 1.; 0. |]; [| 0.; 1.; -1.; -1. |] |]
    [Never_virtual]: inlined, [V] would be re-transformed once per output channel and [M] once per
    inverse-transform term. Whether a node is routine scratch or a buffer is the placements' call. *)
 
-(* Its own namespace, apart from [Online_softmax]'s ["rewrite"]: each module numbers its nodes from
-   0, and [Tnode.find_namespaced] and the name-only identifiers key on the (namespace, id) pair. *)
-let namespace = "winograd"
 let provenance = Tn.Site "505:winograd-transform"
 
-let fresh_id =
-  let c = ref (-1) in
-  fun () ->
-    Int.incr c;
-    !c
+(* The key is the whole site -- the matched statement's nodes and index maps, its loop domains --
+   plus the role, so two statements that differ in any of those never share a buffer; the nest's
+   loop symbols, which every lowering mints afresh, enter it by their position in the nest
+   (alpha-normalized). *)
+module Minted = Minted.Make (struct
+  let own_namespace = "winograd"
 
-(* Sibling lowerings of one program (placement arms, autotune candidates) must mint the SAME nodes,
-   or the analysis cache, which keys nodes by identity, misses on every one of them. The key is the
-   whole site -- the matched statement's nodes and index maps, its loop domains -- plus the role, so
-   two statements that differ in any of those never share a buffer; the nest's loop symbols, which
-   every lowering mints afresh, enter it by their position in the nest (alpha-normalized). The
-   entries of a site go with the source node they were minted [like] (gh-ocannl-1859), and are
-   cleared with the other node-retaining caches: ahead of an accessibility snapshot, and at a
-   session reset through the tier's [Rewrites.reset]. *)
-let minted : (string, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create 16
-let reset () = Tn.Weak_table.reset minted
-let () = Tn.register_before_accessibility_snapshot reset
+  module Key = String
+end)
+
+let reset = Minted.reset
 
 (* The identities this module minted, by role: the membership is the marker, which no public field
    of a node can forge. Keyed by the node, so it lasts as long as the node. *)
 let roles : [ `Kernel | `Input | `Product ] Tn.Weak_table.t = Tn.Weak_table.create 16
 let minted_role (tn : Tn.t) = Tn.Weak_table.find_opt roles tn
-let retained () = Tn.live_entries minted + Tn.live_entries roles
+let retained () = Minted.retained () + Tn.live_entries roles
 
 let mint ~site_key ~role ~(like : Tn.t) prec dims =
   let role_label =
     match role with `Kernel -> "wino_u" | `Input -> "wino_v" | `Product -> "wino_m"
   in
-  Hashtbl.find_or_add
-    (Tn.memo_bucket minted like ~create:(fun () -> Hashtbl.create (module String)))
-    (role_label ^ "|" ^ site_key)
-    ~default:(fun () ->
-      let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:(Tn.Label.cons role_label like.Tn.label)
-          ~unpadded_dims:(lazy dims)
-          ~padding:(lazy None)
-          ()
-      in
-      Tn.update_memory_mode tn Tn.Never_virtual provenance;
-      Tn.Weak_table.replace roles tn role;
-      tn)
+  let tn =
+    Minted.mint ~memory_mode:(Tn.Never_virtual, provenance) ~like
+      ~key:(role_label ^ "|" ^ site_key)
+      ~label:role_label
+      ~dims:(lazy dims)
+      prec
+  in
+  Tn.Weak_table.replace roles tn role;
+  tn
 
 (* {1 Recognition}
 
@@ -533,7 +516,7 @@ let rewrite_site (s : site) : LL.t option =
       else [])
   in
   (* Mint transformed buffers only after every substitution has succeeded, so a declined site leaves
-     no entries in [minted] or [roles]. *)
+     no entries in the memo or [roles]. *)
   let u = mint ~site_key:s.key ~role:`Kernel ~like:s.b p (dims u_axes) in
   let v = mint ~site_key:s.key ~role:`Input ~like:s.a p (dims v_axes) in
   let m = mint ~site_key:s.key ~role:`Product ~like:s.d p (dims m_axes) in

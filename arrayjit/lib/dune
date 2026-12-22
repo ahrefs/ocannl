@@ -122,6 +122,7 @@
   register_tile
   low_level
   lowered_nests
+  rewrite_kit
   online_softmax
   winograd
   prefix_scan

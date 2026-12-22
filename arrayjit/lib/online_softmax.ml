@@ -5,14 +5,11 @@ module LL = Low_level
 module Tn = Tnode
 module Idx = Indexing
 open Lowered_nests
+open Rewrite_kit
 
-let override : bool option ref = ref None
-let set_enabled b = override := b
-
-let enabled () =
-  match !override with
-  | Some b -> b
-  | None -> Utils.get_global_flag ~default:false ~arg_name:"online_softmax"
+let gate = Gate.make (fun () -> Utils.get_global_flag ~default:false ~arg_name:"online_softmax")
+let set_enabled b = Gate.set gate b
+let enabled () = Gate.enabled gate
 
 type root = Declared of Tn.provenance | Observable | Reader of int
 
@@ -55,51 +52,26 @@ let allow_unobserved ~rewrite nodes =
 (* {1 Minted nodes}
 
    The rewrite mints scalar nodes for its scope locals -- the carried state of the scan, the score
-   it reads once per step, the hoisted probability -- in a namespace of its own, like the schedule's
-   tile nodes, so their session ids are independent of tensor-land ids. Each is declared [Virtual]
-   at creation: a scope local's node names and types the local and is never a buffer. *)
+   it reads once per step, the hoisted probability. Each is declared [Virtual] at creation: a scope
+   local's node names and types the local and is never a buffer. *)
 
-let namespace = "rewrite"
 let provenance = Tn.Site "483:online-softmax-state"
 
-let fresh_id =
-  let c = ref (-1) in
-  fun () ->
-    Int.incr c;
-    !c
+(* A node is keyed by its role, with whatever else its shape and precision vary by. *)
+module Minted = Minted.Make (struct
+  let own_namespace = "rewrite"
 
-(* Sibling lowerings of one program -- placement arms, autotune candidates -- must mint the SAME
-   nodes, or the analysis cache, which keys nodes by identity, misses on every one of them: a local
-   is memoized by the node it stands for and its role, in a bucket that goes with that node
-   (gh-ocannl-1859), and the memo is cleared with the other node-retaining caches: ahead of an
-   accessibility snapshot, and at a session reset through the tier's [Rewrites.reset]. *)
-module Minted_key = struct
-  type t = int * string [@@deriving compare, hash, sexp_of]
-end
-
-let minted : (Minted_key.t, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create 16
-let reset () = Tn.Weak_table.reset minted
-
-let minted_for (like : Tn.t) =
-  Tn.memo_bucket minted like ~create:(fun () -> Hashtbl.create (module Minted_key))
-
-let () = Tn.register_before_accessibility_snapshot reset
+  module Key = String
+end)
 
 (* Memoized per [like], label AND precision: one scalar per role and width, so a request at another
    precision is a node of its own rather than the first request's node at the wrong width. *)
 let scalar_node ~label ~(like : Tn.t) prec =
-  Hashtbl.find_or_add (minted_for like)
-    (like.Tn.uid, label ^ "@" ^ Ops.prec_string prec)
-    ~default:(fun () ->
-      let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:(Tn.Label.cons label like.Tn.label)
-          ~unpadded_dims:(lazy [| 1 |])
-          ~padding:(lazy None)
-          ()
-      in
-      Tn.update_memory_mode tn Tn.Virtual provenance;
-      tn)
+  Minted.mint ~memory_mode:(Tn.Virtual, provenance) ~like
+    ~key:(label ^ "@" ^ Ops.prec_string prec)
+    ~label
+    ~dims:(lazy [| 1 |])
+    prec
 
 (* The fused backward's per-pair [dp] local (gh-ocannl-1124): its value-width accumulation is the
    one a lane geometry may reassociate, licensed by [online_softmax_backward] -- an approximate-tier
@@ -436,13 +408,6 @@ let emit_normalizer (nz : normalizer) : LL.t =
   let m_st = scalar_node ~label:"online_max" ~like:nz.m (state_prec nz.m) in
   let l_st = scalar_node ~label:"online_sum" ~like:nz.l (state_prec nz.l) in
   let x_st = scalar_node ~label:"online_score" ~like:nz.x (state_prec nz.x) in
-  (* gh-ocannl-1974: [next] is minted before [prev], spelled (record fields evaluate in an
-     unspecified order; this is the one they have in practice). *)
-  let carried st init =
-    let next = get_scope st in
-    let prev = get_scope st in
-    { prev; next; init }
-  in
   let m = carried m_st (Constant Float.neg_infinity) in
   let l = carried l_st (Constant 0.) in
   let x = get_scope x_st in
@@ -598,13 +563,11 @@ let hoist r ~ls (n : nest) : LL.t option =
    loop after its scalars (the shape the default GPU annotator gives lanes); the per-cell summation
    orders of the three gradients are the composed ones. *)
 
-let backward_override : bool option ref = ref None
-let set_backward_enabled b = backward_override := b
+let backward_gate =
+  Gate.make (fun () -> Utils.get_global_flag ~default:false ~arg_name:"online_softmax_backward")
 
-let backward_enabled () =
-  match !backward_override with
-  | Some b -> b
-  | None -> Utils.get_global_flag ~default:false ~arg_name:"online_softmax_backward"
+let set_backward_enabled b = Gate.set backward_gate b
+let backward_enabled () = Gate.enabled backward_gate
 
 (* Minting the marker IS the license, so the only public way to it runs under the gate: the rewrite
    below mints it only there too. *)
@@ -621,46 +584,14 @@ let backward_provenance = Tn.Site "1002:fused-backward-row-dot"
    virtual, which would replay its reduction at every pair; whether it is routine scratch or a
    buffer is the placements' call. *)
 let row_node ~label ~(like : Tn.t) prec =
-  Hashtbl.find_or_add (minted_for like) (like.Tn.uid, label) ~default:(fun () ->
-      let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:(Tn.Label.cons label like.Tn.label)
-          ~unpadded_dims:(lazy (Lazy.force like.Tn.dims))
-          ~padding:(lazy None)
-          ()
-      in
-      Tn.update_memory_mode tn Tn.Never_virtual backward_provenance;
-      tn)
+  Minted.mint
+    ~memory_mode:(Tn.Never_virtual, backward_provenance)
+    ~like ~key:label ~label
+    ~dims:(lazy (Lazy.force like.Tn.dims))
+    prec
 
 let one = function [ x ] -> Some x | _ -> None
 let pos_of (pos, _, _) = pos
-
-let readers r tn =
-  List.filter (List.range 0 (Array.length r.stmts)) ~f:(fun pos -> Set.mem r.reads.(pos) tn)
-
-(* The positions reading [tn] other than the statements writing it (an accumulation reads its own
-   target). *)
-let outside_readers r tn =
-  let ws = writers r tn in
-  List.filter (readers r tn) ~f:(fun pos -> not (List.mem ws pos ~equal:Int.equal))
-
-let target_of r pos =
-  match (r.stmts.(pos), r.nests.(pos)) with
-  | LL.Zero_out tn, _ -> Some tn
-  | _, Some n -> Some n.tn
-  | _ -> None
-
-(* [tn]'s writers are a zeroing followed by accumulating nests: its value is the sum of their
-   contributions, [(zeroing, [(position, nest, contribution)])]. *)
-let accumulated r tn =
-  match writers r tn with
-  | z :: accs when match r.stmts.(z) with LL.Zero_out tn' -> Tn.equal tn tn' | _ -> false ->
-      List.map accs ~f:(fun pos ->
-          let* n = r.nests.(pos) in
-          match reduction n with Some (Ops.Add, rhs) -> Some (pos, n, rhs) | _ -> None)
-      |> Option.all
-      |> Option.map ~f:(fun accs -> (z, accs))
-  | _ -> None
 
 (* The two plain reads of a product, in its operand order. *)
 let product = function
@@ -1456,21 +1387,14 @@ let block ?(auto_block = 0) () =
    in some lowered code. *)
 let tile_roles : [ `Scores | `Numerator ] Tn.Weak_table.t = Tn.Weak_table.create 16
 let fold_tile_role (tn : Tn.t) = Tn.Weak_table.find_opt tile_roles tn
-let retained () = Tn.live_entries minted + Tn.live_entries reassociable + Tn.live_entries tile_roles
+let retained () = Minted.retained () + Tn.live_entries reassociable + Tn.live_entries tile_roles
 
 let tile_node ~role ~(like : Tn.t) ~dims prec =
   let label = match role with `Scores -> "block_scores" | `Numerator -> "block_numerator" in
   let key = label ^ ":" ^ String.concat_array ~sep:"x" (Array.map dims ~f:Int.to_string) in
-  Hashtbl.find_or_add (minted_for like) (like.Tn.uid, key) ~default:(fun () ->
-      let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:(Tn.Label.cons label like.Tn.label)
-          ~unpadded_dims:(lazy dims)
-          ~padding:(lazy None)
-          ()
-      in
-      Tn.Weak_table.replace tile_roles tn role;
-      tn)
+  let tn = Minted.mint ~like ~key ~label ~dims:(lazy dims) prec in
+  Tn.Weak_table.replace tile_roles tn role;
+  tn
 
 (* Whether a reduction nest writes every cell of its node: each target axis a distinct plain
    iterator of a live loop over the axis's whole extent (or the fixed index of a unit axis), the
@@ -1725,13 +1649,6 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let m_st = scalar_node ~label:"block_max" ~like:nz.m mp in
   let l_st = scalar_node ~label:"block_sum" ~like:nz.l mp in
   let local label like = get_scope (scalar_node ~label ~like mp) in
-  (* gh-ocannl-1974: [next] is minted before [prev], spelled (record fields evaluate in an
-     unspecified order; this is the one they have in practice). *)
-  let carried st init =
-    let next = get_scope st in
-    let prev = get_scope st in
-    { prev; next; init }
-  in
   let m = carried m_st (Constant Float.neg_infinity) in
   let l = carried l_st (Constant 0.) in
   let row_syms = List.map rows_roles ~f:(fun r -> (r, Idx.get_symbol ())) in

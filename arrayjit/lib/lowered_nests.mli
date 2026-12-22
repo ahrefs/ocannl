@@ -66,6 +66,19 @@ val writers : routine -> Tnode.t -> int list
 
 val reads_at : routine -> int -> Base.Set.M(Tnode).t
 
+val readers : routine -> Tnode.t -> int list
+(** The positions of the statements reading the node, ascending. *)
+
+val outside_readers : routine -> Tnode.t -> int list
+(** {!readers} without the node's writers: an accumulation reads its own target. *)
+
+val target_of : routine -> int -> Tnode.t option
+(** The node the statement at a position zeroes, or its nest writes. *)
+
+val accumulated : routine -> Tnode.t -> (int * (int * nest * Low_level.scalar_t) list) option
+(** When the node's writers are a zeroing followed by accumulating nests, so that its value is the
+    sum of their contributions: [(zeroing, [(position, nest, contribution)])]. *)
+
 val definition : routine -> Tnode.t -> (int * nest) option
 (** The one pointwise nest defining the node, if it is defined exactly once and elementwise. *)
 

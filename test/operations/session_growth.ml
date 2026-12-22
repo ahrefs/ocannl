@@ -298,8 +298,12 @@ let () =
       Option.iter minted ~f:(fun (role, nodes) ->
           p
             (m.name ^ ": a held graph keeps its minted nodes' identity")
-            (List.equal Tn.equal (minted_in m role holding.graph) nodes);
-          Ir.Rewrites.reset ();
+            (List.equal Tn.equal (minted_in m role holding.graph) nodes));
+      settle ();
+      let before_reset = retained m in
+      Ir.Rewrites.reset ();
+      p (m.name ^ ": the tier's reset reaches its memo") (retained m < before_reset);
+      Option.iter minted ~f:(fun (role, nodes) ->
           settle ();
           p_all
             (m.name ^ ": a held graph's nodes keep their markers through a memo reset")
