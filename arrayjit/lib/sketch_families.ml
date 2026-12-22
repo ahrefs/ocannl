@@ -2629,18 +2629,21 @@ let matmul_pad_scratch_certain (opt : LL.optimized) (p : sketch_params) =
     | None -> false
     | Some (site, _, _) -> gpu_mma_pad_scratch site ~bm:p.sk_bm ~bn:p.sk_bn ~bk:p.sk_bk
 
-(* The bytes of the [bm x bn] accumulator fragment a packed geometry's contraction mints, at the
-   output's storage precision ([Sched.contract_tensorized_accumulator] mints it at its target's), or
-   0 where [cpu_pack_fragment] does not imply one (gh-ocannl-1706: the loop order or the pad masks).
-   [bn = 0] is the full column extent. One spelling for its two readers: the traffic floor charges
-   its init-load and store-back, and the seeding pre-filter weighs it against the per-chunk
-   privatization cap, since under a grid-outermost shape it lives inside the row-block [Grid] loop's
-   body and the renderer privatizes it per chunk (gh-ocannl-1793). *)
+(* [Sched.contract_tensorized_accumulator] mints the fragment at its accumulator target's precision,
+   even when the register tile computes at a wider precision. *)
+let matmul_fragment_bytes (site : matmul_site) ~bm ~bn =
+  bm * bn * Ir.Ops.prec_in_bytes (Lazy.force site.m_d.Ir.Tnode.storage_prec)
+
+(* A packed geometry's fragment costs 0 where [cpu_pack_fragment] does not imply one
+   (gh-ocannl-1706: the loop order or the pad masks). [bn = 0] is the full column extent. One
+   spelling for its two readers: the traffic floor charges its init-load and store-back, and the
+   seeding pre-filter weighs it against the per-chunk privatization cap, since under a
+   grid-outermost shape it lives inside the row-block [Grid] loop's body and the renderer privatizes
+   it per chunk (gh-ocannl-1793). *)
 let cpu_pack_fragment_bytes (site : matmul_site) ~shape ~bm ~bn ~bk =
   let sk_hoist, sk_grid, sk_pack_rest = packing_shape_flags shape in
   if cpu_pack_fragment site ~sk_hoist ~sk_grid ~sk_pack_rest ~bm ~bn ~bk then
-    let bn_eff = if bn = 0 then site.m_nj else bn in
-    bm * bn_eff * Ir.Ops.prec_in_bytes (Lazy.force site.m_d.Ir.Tnode.storage_prec)
+    matmul_fragment_bytes site ~bm ~bn:(if bn = 0 then site.m_nj else bn)
   else 0
 
 (* gh-ocannl-1856: the in-kernel packed tiles a packing [shape] places inside its row-block [Grid]
@@ -4494,7 +4497,21 @@ let matmul_cpu_mma_whole_child (ctx : matmul_tree_ctx) ~lanes ~lanes_fit ~tb_in_
                match (bm > 0, Lazy.force cpu_grid_rendering_disabled) with
                | true, Some w -> [ (false, w) ]
                | _ -> [])
-               (fun () -> leaf { ctx.mt_base_params with sk_mma = true; sk_bm = bm }) )))
+               (fun () ->
+                 (* Only the row split places the contracted fragment inside a Grid chunk. *)
+                 let bytes =
+                   if bm > 0 && whole_triple_fragment site then
+                     matmul_fragment_bytes site ~bm ~bn:site.m_nj
+                   else 0
+                 in
+                 let cap = Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap in
+                 if bytes > cap then
+                   Sspace.Refuted
+                     (Printf.sprintf
+                        "the contracted %dx%d accumulator fragment (%d bytes) exceeds the \
+                         per-chunk privatization cap (%d, config cc_grid_private_bytes_cap)"
+                        bm site.m_nj bytes cap)
+                 else leaf { ctx.mt_base_params with sk_mma = true; sk_bm = bm }) )))
   in
   refute_unless
     [
