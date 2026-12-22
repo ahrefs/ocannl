@@ -701,11 +701,17 @@ files.
   a proper subset. All of these solve the same in every pinned order, which the bounded candidate
   list before it (arrival-ordered, vetted by a probe holding the other claims open) did not. Over
   `test/operations` the search goes past its first branch only in `solved_capture_basis` and
-  `product_tie_cancellation`, and the shape-program sweep never reaches it. Boundary: a system
-  needing tops committed together across two deductions (`[r]`, `[o]`, `r^o = 2_default` under
-  `1_rgb` bounds) is refused in every order, pinned. The search never undoes a decision after a
-  later one, so a system needing that is refused too; no pinned system needs it. Keeping a unit
-  size's basis open while strict equations decide it would lift both. Thus
+  `product_tie_cancellation`, and the shape-program sweep never reaches it.
+  The split unit totals `[r]`, `[o]` with `r^o = 2_default` under `1_rgb` bounds now give
+  `r = o = 1_bcast_if_1` in either order (gh-ocannl-3000). Once one top commits, the plain
+  unit residual waits for the other total. This removes the need for a joint choice in that
+  system. Each branch still covers one deduction. A short check of split totals with plain
+  and named sums found no remaining example requiring two simultaneous commitments.
+  The search still cannot undo a decision after a later one. With three singleton unit totals
+  `[r]`, `[o]`, `[t]` (r allocated first), `r^o^t = 3_rgb` and `2_default` bounding o and t,
+  r's default leaves o and t to supply the claim. Both need the top, so the later decision
+  fails. Giving o its top first yields `r = 1_rgb` and both tops. Both outcomes are pinned in
+  `solved_capture_basis`.
   `set_dim n 1` alone closes a free axis to `default`, but two open axes with total 1 both take the broadcast
   top, and a bound `r ⊑ o` carries it to a setter-sized `o` (all pinned in
   `solved_capture_basis.ml`). A quotient above 1 still binds an eager `default`, an intended

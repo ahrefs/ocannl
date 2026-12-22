@@ -9443,9 +9443,9 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
          open factors at the top, larger first, split over the factors something pending mentions
          (the rest join every subset). The order reads only what the fixpoint left open, never
          when a total or an equation arrived: ties go to the sorted targets, then the bases.
-         Boundary: a system needing tops committed together across two deductions is refused in
-         every order (pinned in [solved_capture_basis]), and so is one needing a decision undone
-         after a later one. *)
+         A plain unit concat residual waits, so two singleton deductions can choose tops
+         in turn (gh-ocannl-3000). A branch still covers only one deduction. The three
+         singleton totals in [solved_capture_basis] pin the lack of backtracking across decisions. *)
       let fold_claims env claims =
         let out, env = List.fold claims ~init:([], env) ~f in
         (List.rev out, env)
