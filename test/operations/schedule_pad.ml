@@ -623,3 +623,57 @@ let () =
     with Invalid_argument msg -> String.is_substring msg ~substring:"zero-fringe"
   in
   p "pad guard over an unstaged operand is rejected" rejected
+
+(* Pad normally guards the leaf. Put the row guard between i and j instead, where contraction has to
+   look through it to recover j from the fallback (gh-ocannl-3029). Keep a full physical target so a
+   store from a zero-filled fringe slot overwrites an observable prefill. *)
+let () =
+  let open Ll_test in
+  (* The batch loop anchors both shared copies outside i. Otherwise B's copy wraps j. *)
+  let batches = 2 and n = 4 and rows = 3 and cols = 2 in
+  let node = node_factory ~first_id:3029000 ~dims:[| batches; n; n |] () in
+  let a = node ~dims:[| batches; rows; n |] "guard_a" in
+  let b = node ~dims:[| batches; n; cols |] "guard_b" in
+  let d = node "guard_d" in
+  List.iter [ a; b; d ] ~f:materialize;
+  let batch = sym () and i = sym () and j = sym () and k = sym () in
+  let at x y = [| iter batch; iter x; iter y |] in
+  let update = set d (at i j) (add (get d (at i j)) (mul (get a (at i k)) (get b (at k j)))) in
+  let nest body =
+    loop_n batch batches
+      (loop_n i n
+         (if_idx
+            (lt (embed i) (ic rows))
+            (loop_n j n (if_idx (lt (embed j) (ic cols)) (loop_n k n body)))))
+  in
+  let width = if on_gpu then simd_width else 1 in
+  let stage source tile_loops =
+    Sched.stage ~source ~tile_loops ~shared:on_gpu ?cooperative:(Option.some_if on_gpu width) ()
+  in
+  let stages = [ stage a [ i; k ]; stage b [ k; j ] ] in
+  let tz, _ = Sched.tensorize ~i ~j ~k ~simd_width:width () in
+  let base = optimize ~name:"pad_between" (nest update) in
+  (* Every input varies along both axes and every valid update increases its destination. *)
+  let values tn start = Array.init (Tn.num_elems tn) ~f:(fun l -> Float.of_int (start + l)) in
+  let prefill = values d 100 in
+  let seed = [ (a, values a 1); (b, values b 20); (d, prefill) ] in
+  let run name opt = List.hd_exn (execute ~name opt ~seed ~read:[ d ]) in
+  let want = run "pad_between_serial" base in
+  p_alli "only valid rows and columns change from prefill" (Array.to_list want) ~f:(fun l x ->
+      Bool.equal Float.(x <> prefill.(l)) (l / n % n < rows && l % n < cols));
+  let staged = Sched.apply stages base in
+  let post = Sched.apply [ tz ] staged in
+  (* An unguarded load followed by an unguarded store could round-trip the prefill unchanged. *)
+  p "a guard between i and j contracts with both fragment load masks"
+    (Set.length post.LL.masked_fragments = 1 && count_where post = count_where staged + 2);
+  let got = run "pad_between_contracted" post in
+  p_all2 "guarded row and column transfers match the materialized nest bitwise" got want
+    ~f:(fun x y -> Int64.equal (Int64.bits_of_float x) (Int64.bits_of_float y));
+  (* A pure k pad can be discharged against zero-fringe tiles. A mixed guard cannot. *)
+  let mixed = if_idx (lt (embed_idx (aff [ (1, i); (1, k) ] 0)) (ic n)) update in
+  let bad = optimize ~name:"pad_between_mixed" (nest mixed) in
+  p "a guard mixing the row and reduction indices is still refused"
+    (match Sched.apply_classified (stages @ [ tz ]) bad with
+    | Error (Ir.Schedule_outcome.Illegal_schedule { detail; _ }) ->
+        String.is_substring detail ~substring:"unrecognized guard around the micro-kernel"
+    | _ -> false)

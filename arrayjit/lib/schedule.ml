@@ -780,6 +780,15 @@ let tile_mma_of_resolved ~i ~j ~k ~m ~n ~k_ext ~tile ~lane ~(d : Tn.t mma_operan
       fallback;
     }
 
+(* The fallback retains pad/remainder guards. Recover its axes through exactly the wrappers
+   Tensorize parsed for the transfer masks. *)
+let rec skim_mma_guards ~on_guard body =
+  match Low_level.nonempty_stmts body with
+  | [ If { cond = c, _; body } ] ->
+      on_guard c;
+      skim_mma_guards ~on_guard body
+  | stmts -> stmts
+
 let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile (llc : Low_level.t)
     : (Low_level.t * pad_mask list, refusal) Result.t =
   let open Low_level in
@@ -792,16 +801,8 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           if simd_width <= 0 then refuse "Schedule.Tensorize: simd_width must be positive"
           else Ok ()
         in
-        (* Pad/remainder guards may wrap the inner loops or the accumulation itself; skim them off,
-           collecting the conditions for mask parsing below. *)
         let guard_conds = ref [] in
-        let rec skim body =
-          match nonempty_stmts body with
-          | [ If { cond = c, _; body } ] ->
-              guard_conds := c :: !guard_conds;
-              skim body
-          | stmts -> stmts
-        in
+        let skim = skim_mma_guards ~on_guard:(fun c -> guard_conds := c :: !guard_conds) in
         (* What the body actually is, one line per statement — without it a decline says only "not
            perfectly nested", which does not distinguish an intervening loop from a sibling
            statement (a staged tile copy, an inlined cast twin) that landed inside the nest. *)
@@ -4756,7 +4757,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   let fallback_axes fallback =
     match fallback with
     | For_loop { index = i; body; _ } -> (
-        match nonempty_stmts body with [ For_loop { index = j; _ } ] -> Some (i, j) | _ -> None)
+        match skim_mma_guards ~on_guard:ignore body with
+        | [ For_loop { index = j; _ } ] -> Some (i, j)
+        | _ -> None)
     | _ -> None
   in
   let add_symbol idx s =
