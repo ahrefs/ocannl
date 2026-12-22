@@ -684,8 +684,7 @@ let () =
       in
       pf "truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], %s) -> [6(rgb)]" order_desc ok3);
 
-  (* 7f. Owner-parity controls (Rows_constr-only gate boundary, identical behaviour to origin/master
-     across all six Terminal_row and Shape_row instances from gh-ocannl-2949's design decision): 1.
+  (* 7f. Owner-parity controls from gh-ocannl-2949, with 4a and 4b agreeing (gh-ocannl-3002). 1.
      close_row_terminal + wider concrete GLB [2; 6_default] queued after Terminal_row. 2.
      close_row_terminal + pre-installed compatible full GLB [1; 6_rgb] + Row_eq(v, [1; 6_rgb]). 3.
      close_row_terminal + truncated unresolved mixed-split [x]<>[] & []<>[x] (both queued and
@@ -822,27 +821,41 @@ let () =
        ]
        Row.empty_env
    in
-   let refused_pre =
+   let ok_pre =
      match Row.solve_inequalities ~stage:Stage6a [ Row.Shape_row (open_row v2, origin) ] env2 with
-     | exception Row.Shape_error _ -> true
-     | _ -> false
+     | [], env -> is_singleton_with_basis env v2 ~d:6 ~basis:Row.default_basis
+     | _ | (exception Row.Shape_error _) -> false
    in
-   p "owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses" refused_pre);
+   p "owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] -> [6(default)]" ok_pre);
 
-  (let run_mixed_empty_shortcut constr =
+  (let run_mixed_empty_shortcut ?(axis = dim_default 6) constr =
      let v = Row.get_row_var () in
      let _, env =
        Row.solve_inequalities ~stage:Stage1
          [
            Row.Rows_constr { r = One_row (open_row v); constr; origin };
-           Row.Row_ineq
-             { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v; origin };
-           Row.Row_ineq { res = closed_row ~dims:[ dim_default 6 ] (); opnd = open_row v; origin };
+           Row.Row_ineq { res = closed_row ~beg_dims:[ axis ] (); opnd = open_row v; origin };
+           Row.Row_ineq { res = closed_row ~dims:[ axis ] (); opnd = open_row v; origin };
          ]
          Row.empty_env
      in
      (v, Row.solve_inequalities ~stage:Stage6a [ Row.Shape_row (open_row v, origin) ] env)
    in
+   let x = Row.get_var () in
+   let solved =
+     match run_mixed_empty_shortcut ~axis:(Row.Var x) (total_elems 6) with
+     | v, ([], env) ->
+         is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
+         && String.equal (dim_str env x) "6(default)"
+     | _ | (exception Row.Shape_error _) -> false
+   in
+   p "Stage6a Shape_row + pre-installed [x]<>[] & []<>[x] -> [6(default)], x=6(default)" solved;
+   let refused =
+     match run_mixed_empty_shortcut (total_elems 5) with
+     | exception Row.Shape_error _ -> true
+     | _ -> false
+   in
+   p "Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5" refused;
    let ok_5a =
      match
        run_mixed_empty_shortcut
