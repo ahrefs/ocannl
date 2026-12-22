@@ -257,6 +257,30 @@ let decide name ~shows solve =
         (String.concat ~sep:" " (List.map shows ~f:(fun r -> "[" ^ show_axes env r ^ "]")))
   | exception Row.Shape_error (msg, _) -> Stdio.printf "%s: Shape_error: %s\n" name msg
 
+(* Unequal flanks: the axes the longer one has beyond the shorter are bound at once, next to the far
+   flank of the row they join: the last axes of [v], or the first ones of [v2]. The least solution
+   reads the same with them on the wrong side of [v]'s remainder; one that arrives later, with axes
+   in that remainder, does not. *)
+let () =
+  let late_solution name ~lead ~trail ~v2_is =
+    let v = fresh_rows () and v2 = fresh_rows () in
+    decide name ~shows:[ v; v2 ] (fun () ->
+        let waiting, env =
+          Row.solve_inequalities ~stage:Stage1
+            [
+              eq
+                (flanked v ~beg:(List.map lead ~f:dim) ~dims:[])
+                (flanked v2 ~beg:[] ~dims:(List.map trail ~f:dim));
+            ]
+            Row.empty_env
+        in
+        snd (through_stages (eq v2 (closed v2_is) :: waiting) env))
+  in
+  late_solution "longer trailing flank aligned, then v2 = [5; 4] (satisfiable)" ~lead:[ 5 ]
+    ~trail:[ 5; 3 ] ~v2_is:[ 5; 4 ];
+  late_solution "longer leading flank aligned, then v2 = [5; 3; 4] (satisfiable)" ~lead:[ 5; 3 ]
+    ~trail:[ 3 ] ~v2_is:[ 5; 3; 4 ]
+
 (* Solving nothing keeps every bound on the variable, so the equation's eventual solution still
    answers to them: [..] <= rho1, then [5].<rho1> = <rho2>.[5] waits, and rho2 = [5; 6] gives rho1 =
    [6; 5], which [7; 7] does not refine. *)
