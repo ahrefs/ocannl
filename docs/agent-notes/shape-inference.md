@@ -1021,9 +1021,13 @@ files.
   unequal-rank held caps while demoting conflicting caps to top so ordinary comparison still
   refuses) and falls back to `default_basis` when none matches `d`. Whenever `closing_target`
   drops the flat suffix of a non-empty closed stored GLB (empty `closing_flanks = (0, 0)` or a
-  nonempty retained prefix `closing_flanks = (l, 0)`), `eliminate_row_constraint` recovers the
-  untruncated flat trailing evidence joined with settled `held_caps` before inspecting the
-  truncated candidate (leaving a genuine rank-0 cap `[]` untouched). Pinned under both `unify_row`
+  nonempty retained prefix `closing_flanks = (l, 0)`), `Truncated` carries the original closed
+  bound so elimination can join its last axis with settled `held_caps`. Inherited hints can
+  shorten the candidate further, but only the direct bound supplies dropped axes. For an
+  undivided non-unit `Num_elems`, `process_shape_row` sends a truncated empty candidate to
+  elimination only when the joined last axis matches the total (gh-ocannl-3002, owner parity
+  4a/4b). A mismatch still refuses. A genuine rank-0 cap `[]` and the unit, divisor and range
+  cases keep the shortcut. Pinned under both `unify_row`
   retry orders (alongside all six `Terminal_row`/`Shape_row` owner-parity controls) in
   `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,

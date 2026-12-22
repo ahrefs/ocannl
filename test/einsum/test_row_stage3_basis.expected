@@ -48,7 +48,8 @@ owner parity 2/6: Stage3 Terminal_row + pre-installed [1; 6_rgb] + Row_eq -> [1(
 owner parity 3a/6: Stage3 Terminal_row + queued [x]<>[] & []<>[x] -> [6(default)], x=6(default): true
 owner parity 3b/6: Stage3 Terminal_row + pre-installed [x]<>[] & []<>[x] refuses: true
 owner parity 4a/6: Stage6a Shape_row + queued [6]<>[] & []<>[6] -> [6(default)]: true
-owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses: true
+owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] -> [6(default)]: true
+Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5: true
 owner parity 5a/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 1 (keep_axis) -> []: true
 owner parity 5b/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 6 / [x] -> [], x=6(default): true
 owner parity 5c/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Range_elems [1..4] -> []: true
