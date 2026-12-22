@@ -39,7 +39,7 @@ let placement_problem ?name ?timing_ctx ctx loss comp bindings =
              recorded beside such a search should apply only where they agree. Per node, so the
              canonicalizer numbers the nodes and the key is process-independent; accesses rather
              than code, since this key is taken before any compile has settled value bounds and the
-             code drifts with them (review round 6). *)
+             code drifts with them. *)
           Autotune.lineage_accesses tlowered,
           Autotune.lineage_accesses lowered ))
   in
@@ -260,54 +260,26 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
   (* Every report this call observes, arms and flips alike: the evidence a recorded placement
      decision rests on (gh-ocannl-786). *)
   let observed = ref [] in
-  (* The public [?report] contract is positional — arm A's report then arm B's, which consumers
-     (e.g. the benchmark harness) attribute by arrival order — so flip-refinement searches report
-     through the separate [?flip_report] instead ([~to_report] selects the callback).
+  (* The containment the interface promises: catching per arm is the whole of it. A failed search
+     returns [Error] and ranks at [infinity], which is not the same as a completed search that timed
+     nothing (it returns the untuned default compile and also ranks at [infinity] -- hence [Result.t]
+     rather than a sentinel time). Per-candidate containment is {!Autotune.tune}'s job; what reaches
+     here is its aftermath, such as a device so exhausted that neither an arm's winner nor its
+     untuned default compiles.
 
-     gh-ocannl-550: the arms are independent experiments, so one arm's terminal failure is no
-     evidence about another arm's completed result — and must not destroy it. Per-candidate
-     containment inside a search is {!Autotune.tune}'s job (gh-ocannl-533/536) and it holds: on the
-     reproduction that motivated this (benchmarks/report-gh528-gpt2-cuda.md §3, five of five tf32
-     gpt2_mini runs) the OOMing candidates were absorbed as ordinary [Backend_link] declines and the
-     search ran to its end. What escaped is the aftermath: with the device exhausted, the arm's
-     winner replay could not compile and neither could its untuned-default fallback, so
-     [Autotune.tune] raised — and with no handler here, arm B's failure took arm A's already
-     finished, already cached winner (106.389 ms, the best arm-A result of that whole leg) out of
-     the process with it. Catching per arm is the whole fix: a failed search returns [Error] and
-     ranks at [infinity], which is not the same as a completed search that timed nothing (which
-     returns the untuned default compile and also ranks at [infinity] — hence [Result.t] rather than
-     a sentinel time). *)
-  (* The arms are contained; two classes of failure are not the arm's to absorb, and they are the
-     same two {!Ir.Schedule_outcome.classify_raw} refuses to classify one level down — containing
-     them here would re-absorb exactly what that policy exists to refuse.
-
-     - Process-level ([Out_of_memory] on the host heap, [Sys.Break]): no evidence about this arm and
-       nothing to fall back to. Swallowing an interrupt to go run the other arm would make Ctrl-C
-       during a half-hour search do nothing.
-     - Compiler invariant violations ([Assert_failure], [Stack_overflow]): a tuner bug, not a
-       schedule that lost. Demoting one to "that arm lost" would let a process exit 0 with a shipped
-       winner and the bug unmentioned outside the report. (A stale cache entry tripping an assert is
-       already turned into a classified decline inside {!Autotune.tune} under [Cache_replay]
-       provenance, so it never reaches here as an exception.)
-
-     The device OOM this containment exists for stays contained: a typed device-memory refusal
+     [must_propagate] names what is re-raised, as the interface lists it. A swallowed interrupt would
+     make Ctrl-C during a half-hour search do nothing, and a swallowed invariant violation would let a
+     process exit 0 with a tuner bug unmentioned outside the report. (A stale cache entry tripping an assert never reaches here as an exception: {!Autotune.tune}
+     classifies it under [Cache_replay] provenance.) A device OOM stays contained: a typed refusal
      surfaces as the [Utils.User_error] its [Resource_exceeded] cause renders to (gh-ocannl-1326),
-     and any other driver failure as an ordinary [Invalid_argument]. *)
-  (* A [report] callback exception is the caller's failure, not the search's — {!Autotune.tune}
-     propagates it deliberately on the completion path — so it is re-raised rather than reclassified
-     as an arm failure (which would hide it, and could ship the other arm even though this search
-     completed). It is marked by WRAPPING it at the raise site: a nullary exception ([Exit],
-     [End_of_file]) is a singleton value, so physical identity cannot tell a callback's [Exit] from
-     an arm failure's, and the tuner's fatal path deliberately swallows the callback's exception and
-     raises the arm's — the very case a same-value collision would misread as "the callback failed".
-     A wrapper the tuner never constructs cannot collide: whatever comes out unwrapped is the
-     search's. The rendered message is carried alongside because the tuner prints the wrapper with
-     the default exception printer when it swallows it, and that printer shows string fields
-     only. *)
+     any other driver failure as an ordinary [Invalid_argument]. *)
+  (* A [report] callback's exception is marked by WRAPPING it at the raise site: a nullary exception
+     ([Exit], [End_of_file]) is a singleton value, so physical identity cannot tell a callback's
+     [Exit] from an arm failure's, and the tuner's fatal path deliberately swallows the callback's
+     exception and raises the arm's. Whatever comes out unwrapped is the search's. The rendered
+     message is carried alongside because the tuner prints the wrapper with the default exception
+     printer when it swallows it, and that printer shows string fields only. *)
   let exception Report_callback_failed of string * exn * Stdlib.Printexc.raw_backtrace in
-  (* gh-ocannl-1408: a search's result is its DEFERRED compile ({!Autotune.tune_deferred}): nothing
-     an arm or a flip compiled stays resident while the next one searches, and only the placement
-     that ships is compiled ([ship]). *)
   let contain f =
     match f () with
     | v -> Ok v
@@ -458,13 +430,8 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                  | n -> Printf.sprintf ", %d ranked Grid-asking candidate(s) rendered serially" n))));
     (result, best_ms, r)
   in
-  (* gh-ocannl-550 asked what becomes of every arm and flip result that does not ship: dropping the
-     OCaml value frees nothing (the backend's pool table roots the slabs, see {!Context.release}).
-     Since gh-ocannl-1408 there is nothing to drop: a result is a deferred compile, holding no device
-     resources, and only the one that ships is compiled. So arm A's routine is not resident while
-     arm B searches -- on a step over half the device, that residency refused arm B's base compile
-     and made every placement A/B single-arm -- and no routine is compiled for a losing arm or
-     flip. *)
+  (* A result that does not ship needs no release: it is a deferred compile, holding no device
+     resources (gh-ocannl-1408). *)
   (* The arms are independent experiments but they are not independent lineages: the B arm searches
      in a {!Context.decide_materialized} sibling, which shares the execution ledger. A failure whose
      damage the backend could not bound ([Writes_may_have_occurred], or an unattributed launch/sync
@@ -966,8 +933,8 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
     in
     if inline_flips <= 0 then ship_winner ()
     else if call_budget_spent () then (
-      (* gh-ocannl-1440 review round 1: no flip can start, so the decision surface -- a lowering and
-         its analyses, which can block for long on a large step -- is not read either. *)
+      (* gh-ocannl-1440: no flip can start, so the decision surface -- a lowering and its analyses,
+         which can block for long on a large step -- is not read either. *)
       call_budget_stopped_flips := true;
       logf "flip refinement skipped: the call budget of %g s is spent after the arms"
         (Option.value call_budget ~default:0.);
@@ -976,39 +943,19 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
         (call_clock ());
       ship_winner ())
     else
-      let (* gh-555: greedy per-node refinement over the inlining decision vector. The vector lives
-             on the default-policy arm (arm B's placements are caller-seeded wholesale, so its
-             compile reports no policy decisions to flip), so the chain refines from arm A's context
-             — a Materialize chain walks from A toward B one node at a time — and the refined result
-             ships only if it beats the A/B winner. The decision surface is read analyze-only
-             (gh-560; the arms' compiles already populated the analysis cache, so this costs
-             specialization replays).
-
-             gh-514, the placement-space search over this chain: the surface arrives ranked
-             enablement-first ({!Autotune.placement_surface} — the gh-558 ordering lesson: a flip's
-             value includes which sketch families become expressible under it, so family-unlocking
-             Materialize flips outrank cost), and under config [autotune_bound_pruning] a
-             [`Materialize] flip whose partial-vector roofline floor
-             ({!Ir.Cost_model.completion_floor}, monotone in the chain's accumulated commitments)
-             already meets the chain's best measured time is fathomed without spending budget — the
-             admissible direction, exactly phase 4b's rule one level up. The budget counts {e
-             measured} flips, so a fathomed candidate lets the next one in. *)
+      let (* The vector lives on the default-policy arm: arm B's placements are caller-seeded
+             wholesale, so its compile reports no policy decisions to flip, and the chain starts
+             from arm A's context. The surface is read analyze-only (gh-560; the arms' compiles
+             already populated the analysis cache, so this costs specialization replays). *)
         module
         LL =
         Ir.Low_level
       in
       let
-          (* gh-514 follow-up gh-ocannl-579: the enablement prior prices which sketch families a
-             flip makes EXPRESSIBLE, and nothing about whether they pay. The arms just searched
-             settle that, for free: arm B is the all-materialized specialization the prior derives
-             its enablement set from, so its report's best tensorized time against its best time
-             says what the promoted flips' family is worth on this device, on this computation, in
-             this session. Under [tune_flip_ordering=profitable] (the default) a family measured to
-             lose here voids the prior and the surface ranks by cost — on gh-514's metal/f16 cell
-             the promotion displaced the winning cheap inline flip out of a budget-5 chain. Both
-             arms' reports are handed over, including a failing arm's: its timings are measurements
-             of the family even though its [best_ms] is not shippable. The surface derives the
-             verdict, and only when the ordering in force consults one. *)
+          (* Both arms' reports are handed over, including a failing arm's: its timings are
+             measurements of the family even though its [best_ms] is not shippable. The surface
+             derives the profitability verdict, and only when the ordering in force consults one
+             (gh-ocannl-579). *)
           evidence =
         List.filter_opt [ a_report; b_report ]
       in
@@ -1131,11 +1078,10 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
           in
           (* gh-ocannl-1440: the flip searches the call budget's split still plans -- the flip
              budget left, or the alternatives not yet considered if fewer (a pruned or twinned
-             alternative is considered without a search; review round 1) -- and the stop once the
-             call's budget is spent, checked before every alternative, a group's included: each
-             alternative measured is compared against the same incumbent, and a group whose
-             alternatives were not all measured leaves its node open, as a pruned alternative
-             does. *)
+             alternative is considered without a search) -- and the stop once the call's budget is
+             spent, checked before every alternative, a group's included: each alternative measured
+             is compared against the same incumbent, and a group whose alternatives were not all
+             measured leaves its node open, as a pruned alternative does. *)
           let unconsidered =
             ref (List.sum (module Int) candidates ~f:(fun fc -> List.length fc.LL.fc_alternatives))
           in
@@ -1226,8 +1172,8 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                           | Ok _ | Error _ -> ());
                           Some (`Measured (fa, r, ms, ctx', timing', rep, (arm, identity))))
                 in
-                (* The alternative leaves [unconsidered] once its own share is taken (review round
-                   3): its search is among those still planned when it starts. *)
+                (* The alternative leaves [unconsidered] once its own share is taken: its search is
+                   among those still planned when it starts. *)
                 let try_alternative fa =
                   Exn.protect ~f:(fun () -> consider fa) ~finally:(fun () -> Int.decr unconsidered)
                 in
@@ -1237,9 +1183,9 @@ let tune_placements ?name ?beam_width ?rounds ?repeats ?cache_dir ?timing_ctx ?r
                     | `Measured m -> Some m
                     | `Twin | `Cut -> None)
                 in
-                (* gh-ocannl-1440 review round 2: a group the call's budget cut is a comparison not
-                   made -- its unmeasured alternatives might have beaten the measured ones -- so
-                   nothing of it is committed, and its node stays open. *)
+                (* gh-ocannl-1440: a group the call's budget cut is a comparison not made -- its
+                   unmeasured alternatives might have beaten the measured ones -- so nothing of it
+                   is committed, and its node stays open. *)
                 let group_cut = List.exists outcomes ~f:(function `Cut -> true | _ -> false) in
                 let best =
                   List.min_elt results ~compare:(fun (_, _, a, _, _, _, _) (_, _, b, _, _, _, _) ->
