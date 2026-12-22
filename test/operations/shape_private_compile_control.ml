@@ -55,22 +55,74 @@ let prelude =
 let private_write field = [ "Cannot"; "assign"; "field"; field; "of"; "the"; "private"; "type" ]
 let private_construction = [ "Cannot"; "create"; "values"; "of"; "the"; "private"; "type" ]
 
-let constructor_error kind =
-  [
-    "This";
-    kind;
-    "should";
-    "not";
-    "be";
-    "a";
-    "constructor";
-    "the";
-    "expected";
-    "type";
-    "is";
-    "Base";
-    "float";
-  ]
+(* gh-ocannl-2993: OCaml 5.4+ reports a constructor at a non-variant type as "This
+   pattern/expression should not be a constructor, the expected type is Base.float", whereas OCaml
+   5.3 reports the older type-mismatch wording. Each arm requires exit status 2, an [Error]
+   diagnostic, and a [Base.float] type error of the matching syntactic kind. *)
+let constructor_error_alternatives = function
+  | `Pattern ->
+      [
+        ( false,
+          [
+            "This";
+            "pattern";
+            "should";
+            "not";
+            "be";
+            "a";
+            "constructor";
+            "the";
+            "expected";
+            "type";
+            "is";
+            "Base";
+            "float";
+          ] );
+        ( true,
+          [
+            "but";
+            "a";
+            "pattern";
+            "was";
+            "expected";
+            "which";
+            "matches";
+            "values";
+            "of";
+            "type";
+            "Base";
+            "float";
+          ] );
+      ]
+  | `Expression ->
+      [
+        ( false,
+          [
+            "This";
+            "expression";
+            "should";
+            "not";
+            "be";
+            "a";
+            "constructor";
+            "the";
+            "expected";
+            "type";
+            "is";
+            "Base";
+            "float";
+          ] );
+        (true, [ "but"; "an"; "expression"; "was"; "expected"; "of"; "type"; "Base"; "float" ]);
+      ]
+
+let assert_constructor_rejected ~name kind result =
+  let alternatives = constructor_error_alternatives kind in
+  let anywhere, expected =
+    List.find alternatives ~f:(fun (anywhere, expected) ->
+        Compile_control.is_rejected ~anywhere ~expected result)
+    |> Option.value ~default:(List.hd_exn alternatives)
+  in
+  Compile_control.assert_rejected ~anywhere ~name ~expected result
 
 let () =
   let compiler = Stdlib.Sys.argv.(1) in
@@ -352,12 +404,15 @@ let () =
        (prelude
       ^ "let read_pad (sh : shape) : float option = sh.padding_elem\n\
          let match_pad (sh : shape) = match sh.padding_elem with None -> 0. | Some v -> v\n"));
-  rejected "matching padding_elem against Some None is rejected as a type error"
-    "let bad (sh : shape) = match sh.padding_elem with Some None -> true | _ -> false\n"
-    (constructor_error "pattern");
-  in_file_rejected "an in-file set_padding_elem with Some None is rejected as a type error"
-    shape_target "let _bad (sh : t) = set_padding_elem sh (Some None)\n"
-    (constructor_error "expression");
+  assert_constructor_rejected
+    ~name:"matching padding_elem against Some None is rejected as a type error" `Pattern
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let bad (sh : shape) = match sh.padding_elem with Some None -> true | _ -> false\n"));
+  assert_constructor_rejected
+    ~name:"an in-file set_padding_elem with Some None is rejected as a type error" `Expression
+    (compile_in_file ~flags:frontend ~compiler shape_target
+       "let _bad (sh : t) = set_padding_elem sh (Some None)\n");
   let tensor_target = load_in_file_target ~include_dirs ~pp_file:tensor_pp ~cmt_file:tensor_cmt in
   in_file_ok "in-file waived references to Tensor's internal boundaries compile" tensor_target
     "let _w1 = (Boundary.record_checkpoint [@alert \"-session_boundary\"])\n\
