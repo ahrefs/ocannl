@@ -635,12 +635,26 @@ files.
   `4_rgb<+k = 6` solves without sizing `k` first). Workaround: state the open component's size
   directly (e.g. `~output_dims:[ 4 ]`, which lets `subst_dim` fold the composite axis before
   `Dim_size` runs), or capture and `Shape.set_dim` the open component instead of the composite axis.
-  Before retrying basis-free composite `Dim_size` in the solver, cover both paths and settle one
-  rule for zero and negative valid-window kernels across both forward evaluation (`s_dim_one` /
-  `unify_dim` solved arms) and inverse solving (`kernel_size_of_span` / `unify_dim`
-  kernel-inference arm): staging#2813 (gh-ocannl-2914) refuses kernels below 1 only at projection
-  derivation, so `unify_dim` can still infer a non-positive kernel if an additive fallback releases
-  a candidate variable into another window relation. A total's unit quotient (the arms that once bound a factor to
+  Before retrying basis-free composite `Dim_size` in the solver, cover both paths (direct composite
+  `Dim_size` and deferred open-kernel capture equations); the valid-window kernel positivity
+  prerequisite is now settled by one solver rule (`check_valid_window_kernel_size`, gh-ocannl-2950)
+  enforced through one recursive validator (`validate_valid_windows`, checking
+  `solved_extent_of_dim ~check_valid_window:true`) at two canonical boundaries — constraint entry
+  (after `subst_dim`/`subst_row` and before any `equal_row`/`equal_dim`, broadcast-top, or
+  closed-row discharge) and stored-binding substitution (`visit_dims_for_dim_solution` /
+  `visit_rows_for_dim_solution`, `record_dim_solution`, post-flank `unify_row`, and two-phase
+  `s_dim_one_raw` + `simplify_dim` validating concrete nested kernels before a padded fold discards
+  `conv`) — plus inverse solving (`kernel_size_of_span` before `window_kernel_bases`) and the
+  retained projection-time backstops (`to_proj`, `dim_to_proj`), with `is_identity_window` checking
+  `k.d = 1` directly (avoiding 63-bit dilation overflow) and `window_pair_equation` encoding
+  `span < 1` algebraic offsets as the solver-internal `Row.Window_pair_offset` constructor (never
+  reaching projections) so `record_dim_solution` preserves `origin/master`'s closing, use-site
+  transfer, and uncapped `param_dims` provenance without fabricating a non-positive helper kernel.
+  Raw-AST boundary: an unresolved valid window nested directly inside a padded window's
+  `conv.kernel` in a hand-built `Row` AST is not retained across padded extent folds
+  (`Shape.affine_dim_of_spec` always places a `Row.Var` in `conv.kernel`, so a producer-reachable
+  `v = 2<+p` + `j=+v` remains in its pending `Dim_eq` or in `Solved_dim` and is refused by Boundary
+  1 or Boundary 2a when `p` resolves). A total's unit quotient (the arms that once bound a factor to
   `1_(bcast_if_1)`, and a single remaining factor at 1, also when substitution left it alone) is a
   `Dim_size` too, whose `fallback` is the broadcast top (`unit_quotient` in `tensor/row.ml`,
   gh-ocannl-2677): an ordinary equation that solves the axis first, such as a data flank's strict
@@ -1468,11 +1482,15 @@ files.
   Stage5 `solve_inequalities`' handler rewords a size failure of a pair stored with both outputs
   open (`unsized_window_pair_message`) to name both windows, the sizes closing chose, and the
   widths that fit both (gh-ocannl-2040). It rewords only what closing's sizes broke, so a width
-  that arrives and does not fit keeps its own `incompatible stride`. The
-  helper's span can be below 1 (`o2 = o1 - 2`), and `s_dim_one` refuses a helper output below 1,
-  which is the window not fitting; without that, a width arriving after the pair gave `o2 = 0`
-  or a negative extent where solving concretely refuses. Reorienting the helper would not do:
-  at unequal strides no orientation has a positive span.
+  that arrives and does not fit keeps its own `incompatible stride`. When the reduced helper span
+  is below 1 (`o2 = o1 - 2` or `o2 = 2 * (o1 - 1)`), `window_pair_equation` encodes the signed
+  algebraic offset as the solver-internal `Row.Window_pair_offset` rather than an unpadded
+  `Affine` convolution window (gh-ocannl-2950), so real valid windows enforce `kernel_size >= 1`
+  unconditionally while `record_dim_solution` handles closing, `resolve_at_use_dim`, uncapped
+  `param_dims`, and termination identically to `origin/master`; `Window_pair_offset` never reaches
+  projection derivation (the original window pair stays in the constraint list). Reorienting the
+  helper would not do: at unequal strides no orientation has a positive span, and swapping equal
+  strides moves fixed-index minima off the open variable.
   A stride-1 valid window of span 1 over an unsolved extent is the identity and collapses in
   `unify_dim`'s stride-1 arm and in `s_dim_one` (`is_identity_window`); kept, a residual add
   equating its `over` with it reads as an occurs-check cycle. Collapsed, nothing constrains the

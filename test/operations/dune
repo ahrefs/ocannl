@@ -8136,7 +8136,7 @@
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules dim_size_composite)
- (libraries base ocannl stdio arrayjit.verdict))
+ (libraries base ocannl stdio bounded_run arrayjit.verdict))
 
 (test
  ; ocannl-backend: none -- Executes lowering and simplification over hand-built IR only; no backend is loaded.

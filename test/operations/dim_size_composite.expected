@@ -106,3 +106,141 @@ workaround (set_dim open component, set_dim after capture): 4_rgb<+k solves to [
 set_dim on a^i with conflicting xyz partner stated elsewhere: true
 set_dim on a^i with conflicting xyz component equated directly: true
 set_dim on a^i with disagreeing size 2+5 vs 6: true
+Stage1 inverse 4_default<+k = 3_default (win = target): true
+staged inverse 4_default<+k = 3_default (win = target): true
+Stage1 inverse 5_default<+k = 3_default (win = target): true
+staged inverse 5_default<+k = 3_default (win = target): true
+Stage1 inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (win = target): true
+staged inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (win = target): true
+Stage1 inverse 4_rgb<+k = 3_rgb (same basis) (win = target): true
+staged inverse 4_rgb<+k = 3_rgb (same basis) (win = target): true
+Stage1 inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (win = target): true
+staged inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (win = target): true
+Stage1 inverse 4_rgb<+2*k = 2_default (dilated k=0) (win = target): true
+staged inverse 4_rgb<+2*k = 2_default (dilated k=0) (win = target): true
+Stage1 inverse 4_default<+2*k = 2_default (dilated k=0) (win = target): true
+staged inverse 4_default<+2*k = 2_default (dilated k=0) (win = target): true
+Stage1 inverse 4_default<+k = 3_default (target = win): true
+staged inverse 4_default<+k = 3_default (target = win): true
+Stage1 inverse 5_default<+k = 3_default (target = win): true
+staged inverse 5_default<+k = 3_default (target = win): true
+Stage1 inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (target = win): true
+staged inverse 4_rgb<+k = 3_default (kernel rule precedes basis conflict) (target = win): true
+Stage1 inverse 4_rgb<+k = 3_rgb (same basis) (target = win): true
+staged inverse 4_rgb<+k = 3_rgb (same basis) (target = win): true
+Stage1 inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (target = win): true
+staged inverse 4_rgb<+k = 2_rgb (same basis, k=-1) (target = win): true
+Stage1 inverse 4_rgb<+2*k = 2_default (dilated k=0) (target = win): true
+staged inverse 4_rgb<+2*k = 2_default (dilated k=0) (target = win): true
+Stage1 inverse 4_default<+2*k = 2_default (dilated k=0) (target = win): true
+staged inverse 4_default<+2*k = 2_default (dilated k=0) (target = win): true
+Dim_size 4_default<+k = 3 refused by kernel rule: true
+Dim_size 4_rgb<+2*k = 2 refused by kernel rule: true
+Stage1 forward 4_default<+0_default = 3_default (win = target): true
+Stage1 forward 5_default<+(-1)_default = 3_default (win = target): true
+Stage1 forward 4_rgb<+0_rgb = 3_rgb (win = target): true
+Stage1 forward 4_rgb<+0_default = 3_rgb (win = target): true
+Stage1 forward 4_default<+0_default = 3_default (target = win): true
+Stage1 forward 5_default<+(-1)_default = 3_default (target = win): true
+Stage1 forward 4_rgb<+0_rgb = 3_rgb (target = win): true
+Stage1 forward 4_rgb<+0_default = 3_rgb (target = win): true
+reverse-for-output i<+0 = 3 (win = input): true
+reverse-for-output i<+(-1) = 7 (win = input): true
+reverse-for-output i<+0_rgb = 3_rgb (win = input): true
+reverse-for-output i<+0 = 3 (input = win): true
+reverse-for-output i<+(-1) = 7 (input = win): true
+reverse-for-output i<+0_rgb = 3_rgb (input = win): true
+s_dim_one default (i first then k=0) refuses stored window before folding: true
+s_dim_one default (k=0 first then i) refuses stored window before folding: true
+s_dim_one rgb (i first then k=0) refuses stored window before folding: true
+s_dim_one rgb (k=0 first then i) refuses stored window before folding: true
+Stage1 open window x = i<+0 refuses before binding: true
+Stage1 open window i<+0 = x refuses before binding: true
+Stage1 valid/valid pair o1<+0 = o2<+3 refuses: true
+Stage1 padded/valid pair 2*o1 = o2<+0 refuses: true
+Row_ineq join_dim refuses [4<+0] against matching [3]: true
+Row_ineq join_dim refuses [4<+0] against differing [5]: true
+Row_ineq join_dim refuses [4<+0] against [5<+3]: true
+Dim_constr At_least_dim 3 on concrete 4<+0 refuses: true
+Dim_eq x = 4<+(0^0) refuses nested concrete zero Concat kernel: true
+Dim_eq x = i<+(0^0) refuses nested concrete zero Concat kernel over open i: true
+Row_eq bare row var = [4<+0] refuses before binding Solved_row: true
+Row_eq bare row var = [4<+(0^0)] refuses before binding Solved_row: true
+Dim_ineq 4<+0 ⊑ 1_(bcast_if_1) refuses before broadcast-top discharge: true
+Dim_ineq 4<+0 ⊑ 4<+0 refuses before reflexive discharge: true
+closed Row_ineq [4<+0] ⊑ [1_(bcast_if_1)] refuses: true
+single open Row_ineq [4<+0] ⊑ r refuses before recording GLB: true
+Dim_eq (x = win) refuses concrete Affine zero kernel 4<+(2*0): true
+Dim_eq (win = x) refuses concrete Affine zero kernel 4<+(2*0): true
+Row_eq ([4<+0], [4<+0]) refuses before equal_row discharge: true
+Row_ineq ([4<+0], [4<+0]) refuses before equal_row discharge: true
+closed Row_ineq [4<+0] ⊑ [] refuses before closed-row alignment drops axis: true
+closed Row_ineq [] ⊑ [4<+0] refuses before closed-row alignment drops axis: true
+late substitution into Solved_row [i<+k] with open i (Row_eq first then k=-1) refuses: true
+late substitution into Solved_row [i<+k] with open i (k=-1 first then Row_eq) refuses: true
+Dim_eq x = (i<+k)^1 stores Concat in env.dim_env with no pending equation: true
+late substitution into Solved_dim (i<+k)^1 with open i (Dim_eq first then k=-1) refuses: true
+late substitution into Solved_dim (i<+k)^1 with open i (k=-1 first then Dim_eq) refuses: true
+padded stride-1 fold validates nested valid window i<+k after k=-1 in subst_dim: true
+producer-reachable v = 2<+p with P_1(4, kernel=v) folds x to 4: true
+producer-reachable v = 2<+p with P_1(4, kernel=v) in Dim_eq refuses late p=-1: true
+producer-reachable v = (2<+p)^1 with P_1(4, kernel=v) folds x to 4 with no pending eq: true
+producer-reachable v = (2<+p)^1 with P_1(4, kernel=v) in Solved_dim refuses late p=-1: true
+producer-reachable v = 2<+p with P_1(4, kernel=v) in Solved_row refuses late p=-1: true
+padded stride-2 fold validates nested valid window i<+k after k=-1 in subst_dim: true
+producer-reachable v = 2<+p with P_2(4, kernel=v) folds x to 8: true
+producer-reachable v = 2<+p with P_2(4, kernel=v) in Dim_eq refuses late p=-1: true
+producer-reachable v = (2<+p)^1 with P_2(4, kernel=v) folds x to 8 with no pending eq: true
+producer-reachable v = (2<+p)^1 with P_2(4, kernel=v) in Solved_dim refuses late p=-1: true
+producer-reachable v = 2<+p with P_2(4, kernel=v) in Solved_row refuses late p=-1: true
+padded window own zero-kernel exemption preserved (padded stride-1 4<+0 = 4): true
+subst_dim multi-var padded stride-1 (i allocated before k, i=4 & k=-1) refuses before folding: true
+subst_dim multi-var padded stride-1 (k allocated before i, i=4 & k=-1) refuses before folding: true
+subst_dim multi-var padded stride-2 (i allocated before k, i=4 & k=-1) refuses before folding: true
+subst_dim multi-var padded stride-2 (k allocated before i, i=4 & k=-1) refuses before folding: true
+post-flank Row_eq (leading flank r1=r2) refuses before solve_row stores [i<+(-1)]: true
+post-flank Row_eq (leading flank r2=r1) refuses before solve_row stores [i<+(-1)]: true
+post-flank Row_eq (trailing flank r1=r2) refuses before solve_row stores [i<+(-1)]: true
+post-flank Row_eq (trailing flank r2=r1) refuses before solve_row stores [i<+(-1)]: true
+identity check does not erase k=-3 with overflowing dilation (1 lsl (num_bits - 2)): true
+s_dim_one identity check does not erase substituted k=-3 with overflowing dilation: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, x then y): x=1_bcast_if_1, y=2_default: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w1 = w2, y then x): x=1_bcast_if_1, y=2_default: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w2 = w1, x then y): x=1_bcast_if_1, y=2_default: true
+nested unequal-stride pair 4*(2*x-1)+2 = 2*(y-1)+4 (w2 = w1, y then x): x=1_bcast_if_1, y=2_default: true
+use-site transfer across pair (2*x = 2*(y-1)+6) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
+use-site transfer across pair (2*(y-1)+6 = 2*x) with 4⊑x, Terminal_dim y: x=4_default, y=2_default: true
+unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w1 = w2): x=1_bcast_if_1, y=4_default: true
+unattainable exact minimum 4*(3*x-1)+2 = 2*(y-1)+4 with At_least_dim 3 on y (w2 = w1): x=1_bcast_if_1, y=4_default: true
+padded forward with nested 2<+k (x = P_1(4)): x=4_default, k=1_bcast_if_1: true
+padded forward with nested 2<+k (P_1(4) = x): x=4_default, k=1_bcast_if_1: true
+padded reverse with nested 2<+k (P_2(x) = 8): x=4_default, k=1_bcast_if_1: true
+padded reverse with nested 2<+k (8 = P_2(x)): x=4_default, k=1_bcast_if_1: true
+padded pair with nested 2<+k (P_4(x) = 2*y): x=1_bcast_if_1, y=2_default, k=1_bcast_if_1: true
+padded pair with nested 2<+k (2*y = P_4(x)): x=1_bcast_if_1, y=2_default, k=1_bcast_if_1: true
+padded identity closing (P_1(x) = 4<+k): x=4_default, k=1_bcast_if_1, p=1_bcast_if_1: true
+padded identity closing (4<+k = P_1(x)): x=4_default, k=1_bcast_if_1, p=1_bcast_if_1: true
+padded forward closing (P_2(4) = i<+k): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded forward closing (i<+k = P_2(4)): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded reverse closing (P_2(i<+k) = 16): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded reverse closing (16 = P_2(i<+k)): i=1_bcast_if_1, k=8_default, p=1_bcast_if_1: true
+padded shared-claim concat closing (P_1(x^4_rgb) = y^2_rgb): x=1_bcast_if_1, y=3_rgb, p=1_bcast_if_1: true
+padded shared-claim concat closing (y^2_rgb = P_1(x^4_rgb)): x=1_bcast_if_1, y=3_rgb, p=1_bcast_if_1: true
+nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w1 = w2): x=2_default, y=1_bcast_if_1: true
+nested pair with plain stride 4*(x-1)+2 = 2*(2*y-1)+4 (w2 = w1): x=2_default, y=1_bcast_if_1: true
+nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (w1 = w2): x=3_default, y=1_bcast_if_1: true
+nested pair with valid window 4*(x-1)+2 = 2*(2*(y-1)+4-1)+4 (w2 = w1): x=3_default, y=1_bcast_if_1: true
+nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w1 = w2): terminates cleanly with x=1_bcast_if_1, y=4_default: true
+nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w2 = w1): terminates cleanly with x=1_bcast_if_1, y=4_default: true
+named parameter provenance across pair (2*x = 2*(y-1)+6) names pair_param in refusal: true
+named parameter provenance across pair (2*(y-1)+6 = 2*x) names pair_param in refusal: true
+equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
+equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true
+equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true
+equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o2 terminal first): o1=3_default, o2=1_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o1 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o2 (o2 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o1 (o1 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with 2⊑o1 (o2 terminal first): o1=2_default, o2=2_default: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with o2=2 solves o1=2: true
+unequal-stride deferral 4*(o1-1)+2 = 2*(o2-1)+4 with o1=1 refuses: true

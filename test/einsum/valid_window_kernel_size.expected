@@ -48,14 +48,38 @@ i, k, i<+2*k => i on [4;3;8]: exact discriminating sums: true
 i, i<+2*k, k => i on [4;4;1] (k=1): exact discriminating sums: true
 i, i<+k => i on [4;3], set_dim k=0 (before registration): refused naming window, axis and extents: true
 i<+k => i on [7], set_dim k=0 (before registration): refused by stated-zero check: true
-i<+k => i on [7], set_dim k=-1 (before registration): refused naming window, axis and extents: true
+i<+k => i on [7], set_dim k=-1 (before registration): refused naming window, axis and input extent: true
 i<+k => i on [7], set_dim k=1 (before registration): exact sums: true
 i<+k => i on [7], set_dim k=3 (before registration): exact sums: true
 i, i<+k => i on [4;3], set_dim k=0 (after registration): refused naming window, axis and extents: true
 i<+k => i on [7], set_dim k=0 (after registration): refused by stated-zero check: true
-i<+k => i on [7], set_dim k=-1 (after registration): refused naming window, axis and extents: true
+i<+k => i on [7], set_dim k=-1 (after registration): refused naming window, axis and input extent: true
 i<+k => i on [7], set_dim k=1 (after registration): exact sums: true
 i<+k => i on [7], set_dim k=3 (after registration): exact sums: true
+shape-only default i, i<+k => i on [5;4] (k=0): refused before lowering: true
+shape-only default i, i<+k => i on [5;3] (k=-1): refused before lowering: true
+shape-only default i<+k, i => i on [4;5] (k=0): refused before lowering: true
+shape-only default i<+k, i => i on [3;5] (k=-1): refused before lowering: true
+shape-only default i, i<+k, k => i: refused before lowering: true
+shape-only default i, k, i<+k => i: refused before lowering: true
+shape-only default k, i, i<+k => i: refused before lowering: true
+shape-only default i, i<+2*k, k => i: refused before lowering: true
+shape-only default k, i, i<+2*k => i: refused before lowering: true
+shape-only default binary i, i<+k; k => i with w:[0]: refused before lowering: true
+shape-only default binary k; i, i<+k => i with w:[0]: refused before lowering: true
+shape-only rgb i, i<+k => i on [5;4] (k=0): refused before lowering: true
+shape-only rgb i, i<+k => i on [5;3] (k=-1): refused before lowering: true
+shape-only rgb i<+k, i => i on [4;5] (k=0): refused before lowering: true
+shape-only rgb i<+k, i => i on [3;5] (k=-1): refused before lowering: true
+shape-only rgb i, i<+k, k => i: refused before lowering: true
+shape-only rgb i, k, i<+k => i: refused before lowering: true
+shape-only rgb k, i, i<+k => i: refused before lowering: true
+shape-only rgb i, i<+2*k, k => i: refused before lowering: true
+shape-only rgb k, i, i<+2*k => i: refused before lowering: true
+shape-only rgb binary i, i<+k; k => i with w:[0]: refused before lowering: true
+shape-only rgb binary k; i, i<+k => i with w:[0]: refused before lowering: true
+shape-only overflowing dilation k=-3 (before registration): refused before lowering: true
+shape-only overflowing dilation k=-3 (after registration): refused before lowering: true
 get_dim_index on 5<+0 refused naming extents: true
 get_dim_index on 5<+-1 refused naming extents: true
 get_proj_equations on (2*5)<+0 reports output extent 10 and input extent 9: true

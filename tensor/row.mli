@@ -59,11 +59,24 @@ and dim =
       (** An affine transformation of a dimension. When [conv] is [None], this is a simple strided
           dimension. When [conv] is [Some], this includes convolution parameters. Invariants:
           [stride > 0], [dilation > 0] (when present), [0 <= stride_offset],
-          [stride_offset < stride] on an axis without a window, and [stride_offset = 0] on an
-          unpadded window; a padded window takes any offset, a tap moved past its margins reading
-          the padding value. [Shape] refuses an einsum spec that breaks them (gh-ocannl-1618,
+          [stride_offset < stride] on an axis without a window, [stride_offset = 0] on an unpadded
+          window, and [kernel >= 1] on an unpadded valid window ([use_padding = false], enforced by
+          one solver rule in both forward evaluation and kernel inversion as well as at projection
+          derivation, gh-ocannl-2914, gh-ocannl-2950); a padded window takes any offset, a tap moved
+          past its margins reading the padding value. Solver validation runs at constraint entry, on
+          stored bindings and substitutions, in kernel inversion, and on concrete nested kernels
+          before a padded fold discards [conv]; an unresolved valid window nested directly inside a
+          padded window's [conv.kernel] in a hand-built [Row] AST (not emitted by [Shape], which
+          always places a [Var] in [conv.kernel]) is not retained across padded extent folds.
+          [Shape] refuses an einsum spec that breaks the syntax invariants (gh-ocannl-1618,
           gh-ocannl-1657). *)
   | Concat of dim list  (** Concatenation of multiple dimensions into a single axis. *)
+  | Window_pair_offset of { stride : int; over : dim; span : int }
+      (** Solver-internal signed-offset relation [stride * (over - 1) + span] with [stride > 0] and
+          [span <= 0], minted only by [window_pair_equation] when reducing two strided windows whose
+          span difference is non-positive (gh-ocannl-2950). Never reaches projections: the original
+          window pair stays in the constraint list, and projection derivation reads the real windows
+          directly. *)
 
 and sym_dim = { sym : Ir.Indexing.static_symbol; sym_basis : string; sym_proj_id : proj_id option }
 [@@deriving equal, hash, compare, sexp]
@@ -298,13 +311,14 @@ type eager_choice = Eager_top | Eager_closed_row [@@deriving compare, equal, sex
 (** The basis a {!constraint_.Dim_size} claim takes when an ordinary equation has not solved its
     dimension first: for a setter's number, a use-site GLB's basis of its size on a [Var], else
     [default] -- including on a composite [Concat] or valid-window [Affine] target still open at
-    Stage 2, so an arithmetically compatible held size that falls back to [default] on a named
-    [Concat] or valid-window [Affine] (either directly on the composite target, or on a deferred
-    open-kernel valid-window capture variable with no matching use-site GLB) is refused for
-    conflicting bases unless the open component is sized first (gh-ocannl-2847); for a total's unit
-    quotient, a size fact only, the claim-free broadcast top [1_(bcast_if_1)] it has always
-    produced, which every size-1 bound admits (gh-ocannl-2677). [Fallback_broadcast_top]'s site is
-    trace provenance. *)
+    Stage 2, so an arithmetically compatible held size (with a valid-window kernel of at least 1;
+    non-positive valid-window kernels are refused first by the solver rule, gh-ocannl-2950) that
+    falls back to [default] on a named [Concat] or valid-window [Affine] (either directly on the
+    composite target, or on a deferred open-kernel valid-window capture variable with no matching
+    use-site GLB) is refused for conflicting bases unless the open component is sized first
+    (gh-ocannl-2847); for a total's unit quotient, a size fact only, the claim-free broadcast top
+    [1_(bcast_if_1)] it has always produced, which every size-1 bound admits (gh-ocannl-2677).
+    [Fallback_broadcast_top]'s site is trace provenance. *)
 type size_fallback =
   | Fallback_default
   | Fallback_broadcast_top of { site : site_tag; deduction : int; eager : eager_choice }
