@@ -381,22 +381,14 @@ let with_segments_census f =
 (* Schedule ops applied per segment can CREATE tnodes the pre-fission store has never seen -- a
    hoisted [Stage] registers its packed-constant tile in the segment's projected store (its
    placement lands in the shared lineage fork, but the allocator enumerates the traced store) -- so
-   fold segment-added entries back into [into.traced_store]. Segment transforms may only ADD freshly
-   minted nodes (gh-ocannl-2625): when a segment shares [into]'s pre-transform lowering ([phys_equal
-   seg.source into.source]), pre-existing keys must remain physically identical ([phys_equal a b])
-   and any modification fails loudly rather than being dropped silently. When [not (phys_equal
-   seg.source into.source)] -- e.g. [Autotune.rebase] folding segments projected from [base_opt]
-   back into a separately lowered [fresh], or hand-built [Context.lowering_as_written] seams
-   stitching independently-optimized segments -- [into]'s entry is kept and freshly minted keys are
-   added; [Autotune.ct_transform] validates its rebased segments against [base_opt.traced_store]
-   directly. Limit: a custom [?lowered_transform] outside [Autotune] that replaces [source] bypasses
-   this [phys_equal] check. *)
+   fold segment-added entries back into [into.traced_store]. A segment may only ADD freshly minted
+   nodes (gh-ocannl-2625): an entry [into], or an earlier segment, already holds must be the very
+   same record ([phys_equal]), and any other fails loudly rather than being dropped silently. *)
 let fold_segment_stores ~(into : Low_level.optimized) (segments : Low_level.optimized list) :
     Low_level.traced_store =
   List.fold segments ~init:into.Low_level.traced_store ~f:(fun acc seg ->
-      let check_phys = phys_equal seg.Low_level.source into.Low_level.source in
       Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
-          if (not check_phys) || phys_equal a b then a
+          if phys_equal a b then a
           else
             invalid_arg
               (Stdlib.Format.asprintf

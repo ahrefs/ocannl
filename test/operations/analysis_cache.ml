@@ -376,12 +376,10 @@ let phase2 () =
   p "decision_surface matches the capture compile's flip candidates"
     (Poly.equal (List.map surface ~f:render) (List.map !captured ~f:render));
   p "decision_surface reports a nonempty surface here" (not (List.is_empty surface));
-  (* Fissioned fold-back controls ([Backends.fold_segment_stores]): 1. When segments share
-     [lowered.source], modifying an existing key's [traced_array] record fails loudly with
-     [Invalid_argument] rather than being silently dropped. 2. When segments come from an
-     independent lowering after [LL.clear_analysis_cache ()] (distinct [source], modeling
-     [Autotune.rebase] after cache eviction), fold-back keeps the target lowering's existing records
-     and executes cleanly. *)
+  (* Fissioned fold-back ([Backends.fold_segment_stores]): a segment may add nodes to the store of
+     the lowering being compiled and may not change an entry, whatever [source] it carries
+     (gh-ocannl-3012). [fb_l1] and [fb_l2] are two lowerings of one program with no analysis shared
+     between them, so their stores hold distinct records. *)
   let fb_x = NTDSL.init ~l:"ac_fb_x" ~prec:Ir.Ops.single ~o:[ 4 ] ~f:(fun _ -> 1.) () in
   let%op fb_h = fb_x + 1. in
   let%op fb_y = fb_h + 2. in
@@ -389,43 +387,58 @@ let phase2 () =
   Train.set_materialized fb_y.Tensor.value;
   let fb_comp = Train.forward fb_y in
   let fb_root = Context.auto () in
-  LL.clear_analysis_cache ();
-  let fb_l1 = Context.lower ~name:"ac_fb_1" fb_root fb_comp Idx.Empty in
-  LL.clear_analysis_cache ();
-  let fb_l2 = Context.lower ~name:"ac_fb_2" fb_root fb_comp Idx.Empty in
+  let fb_lower name =
+    LL.clear_analysis_cache ();
+    Context.lower ~name fb_root fb_comp Idx.Empty
+  in
+  let fb_l1 = fb_lower "ac_fb_1" and fb_l2 = fb_lower "ac_fb_2" in
   let fb_o1 = Context.lowered fb_l1 and fb_o2 = Context.lowered fb_l2 in
-  let fb_segs1 = LL.flat_lines [ fb_o1.LL.llc ] in
-  let same_source_mut_rejected =
-    match
-      Context.compile_lowered
-        ~lowered_transform:(fun o ->
-          let y_rec = Map.find_exn o.LL.traced_store fb_y.Tensor.value in
-          let bad_store =
-            Map.set o.LL.traced_store ~key:fb_y.Tensor.value
-              ~data:{ y_rec with LL.read_only = not y_rec.LL.read_only }
-          in
-          List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun stmt ->
-              { o with LL.llc = stmt; traced_store = bad_store }))
-        fb_root (Context.copy_lowering fb_l1)
-    with
+  let held () = Context.copy_lowering fb_l1 and independent () = Context.copy_lowering fb_l2 in
+  let rebased () = Context.rebase_lowering ~base:fb_o1 (independent ()) in
+  let slices (o : LL.optimized) =
+    List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun stmt -> { o with LL.llc = stmt })
+  in
+  let with_changed_entry o =
+    let tn = fb_y.Tensor.value in
+    let entry = Map.find_exn o.LL.traced_store tn in
+    let changed = { entry with LL.read_only = not entry.LL.read_only } in
+    slices { o with LL.traced_store = Map.set o.LL.traced_store ~key:tn ~data:changed }
+  in
+  let refused lowering lowered_transform =
+    match Context.compile_lowered ~lowered_transform fb_root lowering with
     | _ -> false
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"fold_segment_stores"
   in
-  p "same-source fold_segment_stores rejects a segment modifying an existing traced_array record"
-    same_source_mut_rejected;
-  let fb_code =
-    Context.compile_lowered
-      ~lowered_transform:(fun o ->
-        List.map fb_segs1 ~f:(fun stmt ->
-            { fb_o1 with LL.llc = stmt; optimize_ctx = o.LL.optimize_ctx }))
-      fb_root fb_l2
+  p "the fold-back fixture has several segments and two lowerings that share no source"
+    (List.length (slices fb_o1) >= 2 && not (phys_equal fb_o1.LL.source fb_o2.LL.source));
+  p "a segment that changes an entry is refused on a copy of the lowering"
+    (refused (held ()) with_changed_entry);
+  p "a segment that changes an entry is refused on a rebased lowering"
+    (refused (rebased ()) with_changed_entry);
+  p "a segment that changes an entry is refused when its transform replaced the source"
+    (refused (held ()) (fun o ->
+         List.map (with_changed_entry o) ~f:(fun seg -> { seg with LL.source = fb_o2.LL.source })));
+  let minted = mk "ac_fb_minted" in
+  materialize minted;
+  p "two segments that add a node under two records are refused"
+    (refused (held ()) (fun o ->
+         List.map (slices o) ~f:(fun seg ->
+             {
+               seg with
+               LL.traced_store =
+                 Map.set seg.LL.traced_store ~key:minted ~data:(LL.default_traced_array minted);
+             })));
+  let base_segments (o : LL.optimized) =
+    slices { fb_o1 with LL.optimize_ctx = o.LL.optimize_ctx }
   in
-  let fb_ctx, fb_routine = Context.link fb_code in
-  let fb_vals = Context.get_values (Context.run fb_ctx fb_routine) fb_y.Tensor.value in
-  p "distinct-source fold_segment_stores accepts rebased independent lowerings after cache eviction"
-    (List.length fb_segs1 >= 2
-    && (not (phys_equal fb_o1.LL.source fb_o2.LL.source))
-    && Array.equal Float.equal fb_vals [| 4.; 4.; 4.; 4. |])
+  p "the base's segments are refused on an independent lowering"
+    (refused (independent ()) base_segments);
+  let fb_ctx, fb_routine =
+    Context.link (Context.compile_lowered ~lowered_transform:base_segments fb_root (rebased ()))
+  in
+  p_all2 "the base's segments compile and compute on a lowering rebased on it"
+    (Context.get_values (Context.run fb_ctx fb_routine) fb_y.Tensor.value)
+    [| 4.; 4.; 4.; 4. |] ~f:Float.equal
 
 let () =
   phase1 ();

@@ -459,7 +459,7 @@ let () =
               [ ("ll_ident_style", "heuristic") ]
               (fun () ->
                 Context.compile_lowered
-                  ~lowered_transform:(fun _ -> [ seg_both; seg_only_b ])
+                  ~lowered_transform:(fun _ -> Ll_test.stitch_segments [ seg_both; seg_only_b ])
                   root
                   (Context.lowering_as_written ~name:routine_name seg_both))
           in
@@ -519,7 +519,7 @@ let () =
             [ ("ll_ident_style", "heuristic") ]
             (fun () ->
               Context.compile_lowered
-                ~lowered_transform:(fun _ -> [ seg_split_a; seg_split_b ])
+                ~lowered_transform:(fun _ -> Ll_test.stitch_segments [ seg_split_a; seg_split_b ])
                 root
                 (Context.lowering_as_written ~name:"rlsl_seg_split" seg_split_a))
         in
@@ -620,7 +620,7 @@ let () =
                  [ ("ll_ident_style", "heuristic") ]
                  (fun () ->
                    Context.compile_lowered
-                     ~lowered_transform:(fun _ -> [ seg0; seg1 ])
+                     ~lowered_transform:(fun _ -> Ll_test.stitch_segments [ seg0; seg1 ])
                      root
                      (Context.lowering_as_written ~name:"rlsl_wg_collision" seg0))
              in

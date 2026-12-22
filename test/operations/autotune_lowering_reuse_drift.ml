@@ -19,9 +19,19 @@
    and the routine it ships computes the host reference. A second, warm search then lowers its base
    AFTER the drift; a winner is stored for the blind lowering, so the call rebases on that
    (gh-ocannl-1614) and must hold the blind lowering from then on: what the warm replay's compile is
-   handed is the blind lowering too, and the replayed routine computes the reference. Every value is
-   a multiple of 1/4 small enough that any summation order computes it exactly, so outputs are
-   compared bit for bit. *)
+   handed is the blind lowering too, and the replayed routine computes the reference.
+
+   A last search times on a scratch lineage and ships into the caller's (gh-ocannl-3012). The
+   winner's lineage state then comes from a lowering taken after the drift, but what its compile is
+   handed is still the base's code ([Context.rebase_lowering]), which every reader of the lowering
+   consults: that compile and the same candidate's in the search lineage agree on their inputs,
+   alias candidates, live spans, planned allocation and output. It runs under [buffer_aliasing], on
+   a routine whose zeros a second sinking would reorder: a compile sinks what it is handed, so the
+   base must be handed over unsunk. A warm call then finds the winner under the blind lowering's
+   key, which names the sunk form the cold call stored it under.
+
+   Every value is a multiple of 1/4 small enough that any summation order computes it exactly, so
+   outputs are compared bit for bit. *)
 
 open Base
 open Ocannl
@@ -34,6 +44,10 @@ module FP = Lowering_fingerprint
 type observed = {
   mutable lowerings : Context.lowering list;
   mutable handed : (string * string) list list;  (** [FP.sections] of each, newest first. *)
+  mutable received : Ir.Low_level.optimized list;  (** What their transforms got, newest first. *)
+  mutable linked : (string option * (Ir.Low_level.optimized * Context.routine)) list;
+      (** The routines linked, by candidate label, newest first, each beside what its transform got.
+      *)
 }
 
 let observing : observed option ref = ref None
@@ -58,8 +72,21 @@ module Observed : module type of Autotune.Context_driver = struct
     let handed = Context.lowered lowering in
     Option.iter !observing ~f:(fun o -> o.handed <- FP.sections handed :: o.handed);
     Option.iter !audit_hook ~f:(fun audit -> audit ctx handed);
+    let lowered_transform =
+      Option.map lowered_transform ~f:(fun transform opt ->
+          Option.iter !observing ~f:(fun o -> o.received <- opt :: o.received);
+          transform opt)
+    in
     Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
       lowering
+
+  let link_outcome ~provenance ?candidate code =
+    let outcome = Autotune.Context_driver.link_outcome ~provenance ?candidate code in
+    (match (outcome, !observing) with
+    | Ok (_, routine), Some o ->
+        o.linked <- (candidate, (List.hd_exn o.received, routine)) :: o.linked
+    | _ -> ());
+    outcome
 end
 
 module Search = Autotune.Make (Observed)
@@ -101,7 +128,9 @@ type searched = { report : Autotune.report; output : float array }
 (* One search, observing its lowerings and what each compile is handed; with [~audit], each handed
    copy beside the lowering that compile would have made then and there. *)
 let search ?(audit = false) tag =
-  let o = { lowerings = []; handed = [] } and audits = ref [] and report = ref None in
+  let o = { lowerings = []; handed = []; received = []; linked = [] }
+  and audits = ref []
+  and report = ref None in
   observing := Some o;
   if audit then
     audit_hook :=
@@ -189,3 +218,147 @@ let () =
     observed.handed ~f:(fun s -> List.is_empty (FP.differing s blind));
   p "warm: the shipped routine computes the host reference bit for bit"
     (Array.equal Float.equal warm.output reference)
+
+(* The cross-lineage search, on a gather of ids of its own that nothing has uploaded. [zero_a] and
+   [zero_b] are zeroed together ahead of the one statement that reads both. *)
+let ids = Nn_blocks.class_ids_of_int_list ~label:"lrd_cross_ids" (List.init tokens ~f:id_of)
+let node_name tn = Stdlib.Format.asprintf "%a" Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name tn)
+let vector label = NTDSL.term ~label:[ label ] ~input_dims:[] ~output_dims:[ embed ] ()
+let bias = vector "lrd_bias"
+let zero_a = vector "lrd_zero_a"
+let zero_b = vector "lrd_zero_b"
+let step_0 = vector "lrd_step_0"
+let step_1 = vector "lrd_step_1"
+let step_2 = vector "lrd_step_2"
+let result = vector "lrd_result"
+let%op cross_emb = table * Nn_blocks.one_hot_of_ids ~num_classes:vocab ids
+let%op cross_out = cross_emb ++ "b|o => o"
+
+let () =
+  List.iter [ bias; zero_a; zero_b; step_0; step_1; step_2; result; cross_out ] ~f:(fun t ->
+      Train.set_materialized t.Tensor.value);
+  Ir.Tnode.set_observable result.Tensor.value;
+  let forward = Train.forward cross_out in
+  let zero (t : Tensor.t) =
+    Ir.Assignments.(
+      to_comp
+        (Leaf (Fetch { array = t.value; fetch_op = Constant 0.; dims = t.value.Ir.Tnode.dims })))
+  in
+  let tail =
+    [%cd
+      step_0 =: zero_a + zero_b;
+      step_1 =: step_0 + cross_out + bias;
+      step_2 =: step_1 + 1;
+      result =: step_2 + bias]
+  in
+  let comp = Ir.Assignments.sequence [ forward; zero zero_a; zero zero_b; tail ] in
+  let bias_value i = Float.of_int (i % 5) /. 4. in
+  let expected = Array.mapi reference ~f:(fun i v -> v +. (2. *. bias_value i) +. 1.) in
+  let seeded () =
+    Context.set_values (Context.auto ()) bias.Tensor.value (Array.init embed ~f:bias_value)
+  in
+  Scripted_search.with_settings [ ("buffer_aliasing", "true") ] @@ fun () ->
+  let cross_cache_dir = "autotune_cache_lowering_reuse_cross" in
+  Scripted_search.clear_cache_dir cross_cache_dir;
+  let caller = seeded () and timing_ctx = seeded () in
+  let o = { lowerings = []; handed = []; received = []; linked = [] } and report = ref None in
+  observing := Some o;
+  let output, _ =
+    Exn.protect
+      ~finally:(fun () -> observing := None)
+      ~f:(fun () ->
+        Scripted_search.scripted ~measure (fun () ->
+            let ctx, routine =
+              Search.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:cross_cache_dir
+                ~timing_ctx
+                ~report:(fun r -> report := Some r)
+                caller comp Ir.Indexing.Empty
+            in
+            Context.get_values (Context.run ctx routine) result.Tensor.value))
+  in
+  let crowned = Option.value_map !report ~default:"" ~f:(fun r -> r.Autotune.best_label) in
+  let own_lowering = Context.lowered (List.hd_exn o.lowerings) in
+  let base = Context.lowered (List.last_exn o.lowerings) in
+  let sink = Context.lowered_transform_input in
+  let section name sections = List.Assoc.find_exn sections name ~equal:String.equal in
+  let llc opt = section "llc" (FP.sections opt) in
+  let base_sections = FP.sections base in
+  let is_base sections =
+    List.for_all [ "llc"; "source"; "traced_store" ] ~f:(fun name ->
+        String.equal (section name sections) (section name base_sections))
+  in
+  p "cross-lineage: the winner's own lowering was taken after the drift, and is another program"
+    (not (String.equal (llc own_lowering) (llc base)));
+  p_all
+    "cross-lineage: every compile, the winner's included, was handed the base's code and records"
+    o.handed ~f:is_base;
+  p "cross-lineage: sinking the base's zeros a second time would give other code"
+    (not (String.equal (llc (sink base)) (llc (sink (sink base)))));
+  p_all "cross-lineage: every transform received the base's code with its zeros sunk once"
+    o.received ~f:(fun opt -> String.equal (llc opt) (llc (sink base)));
+  (* The same candidate twice: compiled in the search lineage from a copy of the held lowering, and
+     shipped into the caller's. *)
+  let shipped_from, shipped = snd (List.hd_exn o.linked) in
+  let searched =
+    List.find_map (List.tl_exn o.linked) ~f:(fun (label, compiled) ->
+        Option.some_if (Option.equal String.equal label (Some crowned)) compiled)
+  in
+  let stmt_serial =
+    Option.is_none (Context.hardware_limits caller).Ir.Backend_intf.max_threads_per_workgroup
+  in
+  let codes (r : Context.routine) = List.map r.segments ~f:(fun seg -> seg.Ir.Low_level.llc) in
+  let spans (r : Context.routine) =
+    let candidates =
+      Set.union_list
+        (module Ir.Tnode)
+        (List.map r.segments ~f:(fun seg ->
+             seg.Ir.Low_level.optimize_ctx.Ir.Low_level.alias_candidates))
+    in
+    Ir.Low_level.buffer_access_spans ~stmt_serial (codes r)
+    |> Option.value_map ~default:[] ~f:Hashtbl.to_alist
+    |> List.filter ~f:(fun (tn, _) -> Set.mem candidates tn)
+    |> List.sort ~compare:(fun (a, _) (b, _) -> Ir.Tnode.compare a b)
+  in
+  let show (r : Context.routine) =
+    Printf.sprintf "%d segment(s), inputs [%s], live [%s]" (List.length r.segments)
+      (String.concat ~sep:" " (List.map (Set.to_list r.inputs) ~f:node_name))
+      (String.concat ~sep:" "
+         (List.map (spans r) ~f:(fun (tn, (lo, hi)) ->
+              Printf.sprintf "%s:%d-%d" (node_name tn) lo hi)))
+  in
+  Stdio.eprintf "cross-lineage: crowned %S; shipped %s; searched %s (not part of the golden)\n%!"
+    crowned (show shipped)
+    (Option.value_map searched ~default:"-" ~f:(fun (_, routine) -> show routine));
+  p "cross-lineage: the winner is fissioned, reads the seeded input and has nodes that may alias"
+    (List.length shipped.segments >= 2
+    && Set.mem shipped.inputs bias.Tensor.value
+    && not (List.is_empty (spans shipped)));
+  p "cross-lineage: the search lineage compiled the winner too" (Option.is_some searched);
+  Option.iter searched ~f:(fun (searched_from, searched) ->
+      p "cross-lineage: both compiles have the same inputs"
+        (Set.equal shipped.inputs searched.inputs);
+      p "cross-lineage: both compiles have the same alias candidates and live spans"
+        (List.equal
+           (fun (a, (lo, hi)) (b, (lo', hi')) -> Ir.Tnode.equal a b && lo = lo' && hi = hi')
+           (spans shipped) (spans searched));
+      let delta from (r : Context.routine) = Context.link_delta caller from r.segments in
+      p "cross-lineage: both compiles plan the same allocation"
+        (Context.equal_link_delta (delta shipped_from shipped) (delta searched_from searched)));
+  p "cross-lineage: the shipped routine computes the host reference bit for bit"
+    (Array.equal Float.equal output expected);
+  let warm = ref None in
+  let output, _ =
+    Scripted_search.scripted ~measure (fun () ->
+        let ctx, routine =
+          Search.tune ~search:true ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:cross_cache_dir
+            ~report:(fun r -> warm := Some r)
+            (seeded ()) comp Ir.Indexing.Empty
+        in
+        Context.get_values (Context.run ctx routine) result.Tensor.value)
+  in
+  p "cross-lineage: a warm call after the drift replays the winner stored for the sunk blind base"
+    (match !warm with
+    | Some { Autotune.outcome = Autotune.Cache_replay; _ } -> true
+    | Some _ | None -> false);
+  p "cross-lineage: the replayed routine computes the host reference bit for bit"
+    (Array.equal Float.equal output expected)

@@ -7,7 +7,10 @@
    ([Context.lower_outcome]) and holds the lowering: every compile from the search's context
    compiles a private copy of it ([Context.copy_lowering]). The searches here run over a driver that
    observes those calls ([Observed]: what the search lowered, how often it copied, what each compile
-   was handed). What this test holds that to:
+   was handed). What a compile is handed is the search's base code ([Context.rebase_lowering]),
+   whichever lowering its lineage state comes from (gh-ocannl-3012): of a copy that is the copy's
+   own code, of the control's fresh lowerings and of a winner's in another lineage it is not. What
+   this test holds that to:
 
    1. Equivalence: audited, every copy a compile is handed is compared with a fresh lowering of the
    routine, and the two agree in every section of [Lowering_fingerprint] -- the code, the traced

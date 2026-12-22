@@ -1641,7 +1641,8 @@ module type Driver = sig
 
   type lowering
   (** A program lowered for a [ctx], not yet compiled ({!Context.lowering}). A search lowers its
-      program once and holds the result; every candidate compiles a {!copy_lowering} of it. *)
+      program once and holds the result; every candidate compiles a {!copy_lowering} of it, put on
+      the search base's code by {!rebase_lowering}. *)
 
   type code
   (** Compiled code, not yet linked ({!Context.code}). It holds no device memory; a link allocates
@@ -1698,6 +1699,7 @@ module type Driver = sig
     lowering Ir.Schedule_outcome.outcome
 
   val copy_lowering : lowering -> lowering
+  val rebase_lowering : base:Ir.Low_level.optimized -> lowering -> lowering
 
   val lowered : lowering -> Ir.Low_level.optimized
   (** The lowering's code, shared with it: what a search derives its base from goes through a
@@ -1717,8 +1719,8 @@ module type Driver = sig
     code ->
     (ctx * routine) Ir.Schedule_outcome.outcome
   (** The compile stages, with {!Context}'s own signatures: {!Context.lower_outcome},
-      {!Context.copy_lowering}, {!Context.lowered}, {!Context.compile_lowered_outcome} and
-      {!Context.link_outcome}. *)
+      {!Context.copy_lowering}, {!Context.rebase_lowering}, {!Context.lowered},
+      {!Context.compile_lowered_outcome} and {!Context.link_outcome}. *)
 
   val backend_compiles : unit -> int
 

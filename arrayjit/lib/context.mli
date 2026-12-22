@@ -413,6 +413,17 @@ val copy_lowering : lowering -> lowering
     lowering for every candidate (gh-ocannl-1526); the copy is timed as lowering cost
     ({!Ir.Compile_cost.time_lower}). *)
 
+val rebase_lowering : base:Ir.Low_level.optimized -> lowering -> lowering
+(** [rebase_lowering ~base lowering] compiles [base]'s code where [lowering] would have compiled its
+    own (gh-ocannl-3012): the result has every part of [base] but its lineage state, and the
+    program, admission, name, bindings, prior-context demand and lineage state of [lowering], which
+    it replaces (the state is moved, not copied). [base] is code as {!lowered} returns it, not as a
+    transform receives it: {!compile_lowered} sinks its zeros, and sinking twice can reorder them.
+
+    The caller vouches that both lower the same program, up to what drifts between two lowerings of
+    it (node value bounds); nothing here compares them. How a search compiles its base's code into
+    another lineage. *)
+
 val compile_outcome :
   ?name:string ->
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->

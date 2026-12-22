@@ -740,6 +740,22 @@ let link ?ctx ?program ?bindings ?default_schedule ~name o =
   | Ok linked -> linked
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
+(** Segments optimized one by one, made the segments of one routine: a kernel list folds back into
+    one traced store, where a node has one record (gh-ocannl-3012), so a node several [segments]
+    share gets the first one's record in all of them. Each segment keeps its own code, node set,
+    placements and companions. For a hand-built [lowered_transform] over
+    [Context.lowering_as_written] of the first segment. *)
+let stitch_segments (segments : LL.optimized list) : LL.optimized list =
+  let stitch known (seg : LL.optimized) =
+    let traced_store =
+      Map.mapi seg.traced_store ~f:(fun ~key ~data ->
+          Option.value (Map.find known key) ~default:data)
+    in
+    ( Map.merge_skewed known traced_store ~combine:(fun ~key:_ first _ -> first),
+      { seg with traced_store } )
+  in
+  snd (List.fold_map segments ~init:(Map.empty (module Tn)) ~f:stitch)
+
 (** [link_finalized ~placements ~name o] links through the real backend, then checks that every
     requested node has left the undecided placement classes. Backend code generation is the
     supported finalization step: it resolves a retained [Never_virtual] computation to [Local] (or

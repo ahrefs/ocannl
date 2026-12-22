@@ -23,5 +23,10 @@ sibling Context.compile shares the analysis: true
 decision_surface shares the analysis too: true
 decision_surface matches the capture compile's flip candidates: true
 decision_surface reports a nonempty surface here: true
-same-source fold_segment_stores rejects a segment modifying an existing traced_array record: true
-distinct-source fold_segment_stores accepts rebased independent lowerings after cache eviction: true
+the fold-back fixture has several segments and two lowerings that share no source: true
+a segment that changes an entry is refused on a copy of the lowering: true
+a segment that changes an entry is refused on a rebased lowering: true
+a segment that changes an entry is refused when its transform replaced the source: true
+two segments that add a node under two records are refused: true
+the base's segments are refused on an independent lowering: true
+the base's segments compile and compute on a lowering rebased on it: true
