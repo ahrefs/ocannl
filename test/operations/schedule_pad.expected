@@ -18,3 +18,7 @@ every k-split packed composition matches its unsplit composition bitwise: true
 every k-split packed composition's edge k segment keeps the unsplit k-block loop's Wheres, its full segment no more: true
 every in-kernel-packing composition's full k segment sheds k edge guards: true
 pad guard over an unstaged operand is rejected: true
+only valid rows and columns change from prefill: true
+a guard between i and j contracts with both fragment load masks: true
+guarded row and column transfers match the materialized nest bitwise: true
+a guard mixing the row and reduction indices is still refused: true
