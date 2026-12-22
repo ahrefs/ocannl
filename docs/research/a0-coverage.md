@@ -88,7 +88,7 @@ about the intended trainable parameters.
 ## Three changes to the value source
 
 Hold x at batch [2,3]. Use a separate value source with the same feature
-row [8].
+row [8]. First use the historical all-leading declarations.
 
 * **[2,4]** changes the sequence length. The score contraction requires its
   key label to equal 3. The context contraction requires its key label
@@ -135,6 +135,49 @@ along its whole suffix. Running the stronger check rejects both expanded
 examples at **all ranks** under that restriction. In the normalized graph
 at least one nonleading marker is therefore necessary. An increase in the
 available rank alone cannot explain the change.
+
+### Why the sequence control changes with prefix batches
+
+With today's declarations, [2,4]◇ fixes the first two value axes.
+The context contraction reads the **last** axis of the projected value V.
+Those positions need not coincide. In the raw graph K and V have equal
+batch words. They share the prefix through the scores and their final
+labels coincide through the scores' input row. The two declared prefixes
+[2,3] and [2,4] therefore conflict at every rank.
+
+In the full graph, if the weight batch has rank two, both K and V must
+still have rank two. The same input-row conflict between 3 and 4 applies.
+The script checks this by bounding the weight batch with two fresh labels
+and running `suffix_conflict`. At rank three the following assignment works.
+
+* Extend V to [2,4,3]. Give the exponential and sum [2]◇[3] so that the
+  weights can insert 4. Both key labels are now 3.
+* Give the context [2,4,3] and the projection [2]◇[4,3]. The residual
+  [2,3,4,3] preserves the prefix of x and inserts 3 into the projection.
+
+With endpoint markers, rank three cannot fit the contiguous [2,3] from
+the scores into a weight batch starting with [2,4]. At rank four use
+[2,4,2,3] on V, weights, context and projection and [2,3,2,4,2,3] on
+the residual. Both witnesses replay all three ports. Neither makes a
+length-four sequence interchangeable with a length-three one. In both
+solutions 4 has become an outer batch axis.
+
+### Replaying both rank witnesses in OCaml
+
+[Direct replay](../../test/operations/attention_replay.ml) supplies
+the marked tensor rows of both [rank witnesses](#how-much-rank-does-an-interior-marker-save)
+at n = 2. It registers the original 14 forward operations with
+`Shape.propagate_shapes`, sharing the same shape objects across uses.
+Only the fixed-index reduction widths are left for closure. Both become
+broadcast singletons. OCaml accepts weight batches [2,5,3] and
+[2,5,3,2,3], and derives projections for every step. Moving just the
+exponential or sum marker to the front forces 2 against 5. Moving just
+the projection marker to the front forces 2 against 3.
+
+This isolates checking a supplied solution from [inferring the open
+ports](a0-evaluation.md). The test adds no identity views and executes
+no kernels. Run it with
+`tools/test-run.sh run build @test/operations/runtest-attention_replay`.
 
 ## Recovering a witness from a closing
 
@@ -213,15 +256,23 @@ decision for those graphs with unrestricted markers needs more work.
 
 ## A complete decision when every marker leads
 
-The attention translation has a property shared by all the variants
-above. Every explicit axis is **after** the hole, and closed terms also
-have empty left flanks. Restricting the assignments to leading markers
-now gives a complete decision even for the components with cycles.
-All 24 positive graphs have a solution in this fragment. The expanded
-solutions to the two batch controls show the cost of the restriction.
+In the historical all-leading translation, every explicit axis is
+**after** the hole and closed terms also have empty left flanks.
+Restricting assignments to leading markers then gives a complete
+decision even for components with cycles. All 24 historical positive
+graphs have a solution in this fragment. The expanded solutions to the
+two historical batch controls show the cost of the restriction.
 
-[Shape.Leading](../../lean/shape/Shape/Leading.lean) proves this for
-arbitrary finite stores of the shape calculus. Dimension names and row
+Today's prefix declarations violate the closed-term hypothesis.
+The [sequence control](#why-the-sequence-control-changes-with-prefix-batches)
+gives a counterexample to dropping it. For the full graph with source
+[2,4], the least feasible ranks put the weights at rank two, which
+forces a conflict. The rank-four witness has **leading markers on
+every inferred row**, including the local labels. Restricting only the
+inferred markers therefore does not justify checking only the least ranks.
+
+[Shape.Leading](../../lean/shape/Shape/Leading.lean) proves completeness
+for finite stores with empty left flanks throughout. Dimension names and row
 names may repeat without restriction. Scalar constraints, flat equality,
 marked equality and directional comparison all remain available.
 

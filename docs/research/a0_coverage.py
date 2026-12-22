@@ -407,10 +407,12 @@ def check_prefix_batches():
                 key = f"0.{name}.b"
                 axes = ports[key].flat
                 ports[key] = Row(axes[:1], None, axes[1:])
-        else:
-            assert all(not r.left or not r.right for r in ports.values())
         answer = recover(store, ports)
         assert answer is not None and replay(store, *answer)
+        if not interior:
+            # Even the local labels can use leading markers. The declared
+            # literals are terms of the store, outside this substitution.
+            assert all(not r.left for r in answer[0].values())
         if interior:
             # Neither endpoint suffices for these particular alignments.
             for name in ("exp_vals", "sum", "projected"):
@@ -418,6 +420,18 @@ def check_prefix_batches():
                 axes = ports[key].flat
                 for end in (Row(left=axes), Row(right=axes)):
                     assert recover(store, {**ports, key: end}) is None
+
+    # A prefix declaration fixes the first two axes, even when the second
+    # was written as a sequence length. If the weights have at most two
+    # axes, K and V cannot grow and their last axes clash. The fresh labels
+    # impose no width restriction on those two positions.
+    changed = attention((2, 3), 1, True, (2, 4), prefix_batch=True)
+    assert bounds(changed)[0]["0.attn.b"] == 2
+    capped = changed + [Constraint(word("cap0", "cap1"), Row(hole="0.attn.b"))]
+    assert suffix_conflict(capped, *bounds(capped))
+    witness((2, 3), (2, 4), (2, 4, 3), (2, 3, 4, 3), interior=True)
+    witness((2, 3), (2, 4), (2, 4, 2, 3), (2, 3, 2, 4, 2, 3))
+    print("prefix [2,4]: rank two refuted, full witnesses at ranks three and four")
 
     witness((2, 3), (7, 3), (7, 3, 2, 3), (2, 3, 7, 3, 2, 3))
 
@@ -438,7 +452,7 @@ def check_prefix_batches():
         for rank in range(n + 1, 2*n + 1):
             assert not offsets(batch, source, rank)
         assert offsets(batch, source, 2*n + 1) == [n + 1]
-    print("prefix batches: 17 full witnesses, weight rank n+1 vs 2n+1 for n=2..9")
+    print("prefix [7,3] and separation family: 17 full witnesses, weight rank n+1 vs 2n+1 for n=2..9")
 
 
 def check():
@@ -461,7 +475,7 @@ def check():
                 assert bounds(bad) == (lo, hi)
                 assert suffix_conflict(bad, lo, hi)
                 assert not attempt(bad, lo)
-    print("24 successful least-rank and reference replays, 24 incompatible value sequences")
+    print("all-leading literals: 24 successful least-rank and reference replays, 24 incompatible value sequences")
 
     for source in ((7, 3), (2, 5, 3)):
         for full in (False, True):

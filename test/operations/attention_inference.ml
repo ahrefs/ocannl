@@ -5,8 +5,15 @@ open Ocannl.Nn_blocks.DSL_modules
 open Verdict.Claims
 module Row = Ocannl.Row
 
+(* A view changes the batch marker with an order-preserving identity einsum. Export both sides, so
+   the independent replay can check their flat axes and remove the extra node. *)
+let view name spec t =
+  match spec with
+  | None -> (t, [])
+  | Some spec -> (TDSL.einsum1 spec t (), [ (name ^ "_before", t) ])
+
 (* Keep the intermediates of Nn_blocks.softmax for inspection. *)
-let normalize scores d =
+let normalize ~exp_view scores d =
   let%op width = dim d in
   let%op scale = sqrt width in
   let%op scaled = scores /. scale in
@@ -14,6 +21,7 @@ let normalize scores d =
   let max_vals = NTDSL.einmax1 spec scaled () in
   let%op centered = scaled - max_vals in
   let%op exp_vals = exp centered in
+  let exp_vals, original = view "exp_vals" exp_view exp_vals in
   let%op sum = exp_vals ++ spec in
   let%op weights = exp_vals /. sum in
   ( weights,
@@ -25,13 +33,24 @@ let normalize scores d =
       ("centered", centered);
       ("exp_vals", exp_vals);
       ("sum", sum);
-    ] )
+    ]
+    @ original )
 
 (* Inline registration already measures each operation. Include the three explicit dimension
    constraints in the same clock. *)
 let pin variable size = Shape.timed `Inline_step (fun () -> Shape.set_dim variable size)
 
-let block ~full x source =
+(* Snapshot the two batch rows before registration. A failed step taints the session and the solver
+   may already have updated its operands by the time a handler runs. *)
+type site = Context of Row.t * Row.t | Residual of Row.t * Row.t | Closing
+
+exception Rejected of site * string * Row.error_trace list
+
+let at site f = try f () with Row.Shape_error (msg, trace) -> raise (Rejected (site, msg, trace))
+
+type finish = Through_projection | Add of int list option
+
+let block ?exp_view ?output_view ?(finish = Add None) ~full x source =
   let w_q = TDSL.param "w_q" () in
   let w_k = TDSL.param "w_k" () in
   let w_v = TDSL.param "w_v" () in
@@ -42,11 +61,27 @@ let block ~full x source =
   let%op scores = q +* k " ... s | h d; ... t | h d => ... s | t -> h" [ "h"; "d" ] in
   pin h 2;
   pin d 4;
-  let attn, extra = if full then normalize scores d else (scores, []) in
-  let%op context = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+  let attn, extra = if full then normalize ~exp_view scores d else (scores, []) in
+  let context, e =
+    at
+      (Context (attn.Tensor.shape.batch, v.Tensor.shape.batch))
+      (fun () ->
+        let%op context = attn +* v " ... s | t -> h; ... t | h e => ... s | h e" [ "e" ] in
+        (context, e))
+  in
   pin e 3;
-  let%op projected = w_o * context in
-  let%op residual = x + projected in
+  (* Without the residual, nothing else sizes the output matrix. *)
+  let output_dims = match finish with Through_projection -> Some [ 8 ] | Add _ -> None in
+  let projection = TDSL.matmul ~label:[ "projected" ] ?output_dims w_o context () in
+  let projected, original = view "projected" output_view projection in
+  let residual =
+    match finish with
+    | Through_projection -> projected
+    | Add batch_dims ->
+        at
+          (Residual (x.Tensor.shape.batch, projected.Tensor.shape.batch))
+          (fun () -> TDSL.add ~label:[ "residual" ] ?batch_dims x projected ())
+  in
   ( residual,
     [
       ("x", x);
@@ -63,7 +98,7 @@ let block ~full x source =
       ("projected", projected);
       ("residual", residual);
     ]
-    @ extra )
+    @ extra @ original )
 
 let input batch =
   Tensor.term ~grad_spec:Prohibit_grad ~label:[ "x" ] ~batch_dims:batch ~input_dims:[]
@@ -71,7 +106,7 @@ let input batch =
 
 (* Every declared width in this experiment exceeds one. The four singleton occurrences below must be
    broadcast tops, including both reduction results. *)
-let matches ?(marker = 0) row dims =
+let same_axes row dims =
   let size = function
     | Row.Dim { d; basis; _ }
       when String.equal basis (if d = 1 then Row.bcast_if_1 else Row.default_basis) ->
@@ -79,10 +114,11 @@ let matches ?(marker = 0) row dims =
     | _ -> None
   in
   Row.equal_bcast row.Row.bcast Row.Broadcastable
-  && List.length row.beg_dims = marker
   && List.equal (Option.equal Int.equal)
        (List.map (row.beg_dims @ row.dims) ~f:size)
        (List.map dims ~f:Option.some)
+
+let matches ?(marker = 0) row dims = List.length row.Row.beg_dims = marker && same_axes row dims
 
 let shape_ok batch (name, tensor) =
   let b, i, o =
@@ -114,7 +150,7 @@ let variant full = if full then "softmax" else "raw"
 
 (* Let an independent reconstruction read actual closed shapes, including the gap position and basis
    of each axis. The reference table above does not feed this export. *)
-let export full rank (name, tensor) =
+let export case rank (name, tensor) =
   let row (r : Row.t) =
     let axis = function
       | Row.Dim { d; basis; _ } -> Printf.sprintf "%d@%s" d basis
@@ -124,8 +160,8 @@ let export full rank (name, tensor) =
       (String.concat ~sep:"," (List.map (r.beg_dims @ r.dims) ~f:axis))
   in
   let s = tensor.Tensor.shape in
-  Stdio.eprintf "A0_PORT\t%s\t%d\t%s\t%s\t%s\t%s\n" (variant full) rank name (row s.batch)
-    (row s.input) (row s.output)
+  Stdio.eprintf "A0_PORT\t%s\t%d\t%s\t%s\t%s\t%s\n" case rank name (row s.batch) (row s.input)
+    (row s.output)
 
 let run ~full ~depth batch =
   Tensor.unsafe_reinitialize ();
@@ -166,7 +202,7 @@ let model ~full ~depth batch =
         (c.closures = 1 && Set.length y.params = 4 * depth);
       let ports = List.concat layers in
       p_all (label ^ " closed shapes and markers") ports ~f:(shape_ok batch);
-      if depth = 1 then List.iter ports ~f:(export full (List.length batch));
+      if depth = 1 then List.iter ports ~f:(export (variant full) (List.length batch));
       Stdio.eprintf "A0_COST %s %d %d %d %d %d %d %d %d %d %d (not part of the golden)\n"
         (variant full) (List.length batch) depth c.inline_registrations c.inline_constraints
         c.closure_constraints edges c.rank_search_visits c.row_visit_emissions c.subst_visits trials;
@@ -178,10 +214,34 @@ let model ~full ~depth batch =
             depth rep (1000. *. registration) (1000. *. publication) (1000. *. closure)
         done)
 
-(* Use a separate source for V. Pair each change with an independent source of the original shape.
-   The rejection claims describe the implementation's commitments. Some wider choices in the
-   declarative fragment have a different verdict. *)
-let control ~full batch mismatch =
+let open_batch prefix suffix_length (r : Row.t) =
+  (match r.bcast with Row.Row_var _ -> true | Row.Broadcastable -> false)
+  && List.length r.dims = suffix_length
+  && List.equal (Option.equal Int.equal)
+       (List.map r.beg_dims ~f:(function Row.Dim a -> Some a.d | _ -> None))
+       (List.map prefix ~f:Option.some)
+
+let rejection label a b ~where ~check f =
+  Row.reset_trial_replays ();
+  match f () with
+  | exception Rejected (site, msg, trace) ->
+      let phase =
+        match site with Context _ -> "context" | Residual _ -> "residual" | Closing -> "closure"
+      in
+      Stdio.eprintf "A0_REFUSAL %s at %s, replays %d (not part of the golden)\n%s\n" label phase
+        (Row.trial_replays ())
+        (Shape.error_to_string_hum msg trace);
+      p (label ^ " " ^ where) (check site);
+      p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
+        | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] -> (x.d = a && y.d = b) || (x.d = b && y.d = a)
+        | _ -> false)
+  | _ -> p (label ^ " expected refusal") false
+
+let closing = function Closing -> true | _ -> false
+
+(* Use a separate source for V. The rejection claims describe the implementation's commitments. Some
+   wider choices in the declarative fragment have a different verdict. *)
+let control ~full batch =
   let label =
     Printf.sprintf "%s V batch [%s]" (variant full)
       (String.concat ~sep:"," (List.map batch ~f:Int.to_string))
@@ -192,18 +252,27 @@ let control ~full batch mismatch =
       let source = input batch in
       let close () =
         let y, _ = block ~full x source in
-        Shape.to_dims y.Tensor.shape
+        at Closing (fun () -> Shape.to_dims y.Tensor.shape)
       in
-      match mismatch with
-      | None -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
-      | Some (a, b) ->
-          let trace =
-            match close () with exception Row.Shape_error (_, trace) -> trace | _ -> []
-          in
-          p_exists (Printf.sprintf "%s conflict between %d and %d" label a b) trace ~f:(function
-            | Row.Dim_mismatch [ Row.Dim x; Row.Dim y ] ->
-                (x.d = a && y.d = b) || (x.d = b && y.d = a)
-            | _ -> false))
+      match batch with
+      | [ 2; 3 ] -> p (label ^ " still closes") (Array.equal Int.equal (close ()) [| 2; 3; 8 |])
+      | [ 2; 4 ] ->
+          rejection label 3 4 ~where:"registration succeeds, closing retries"
+            ~check:(fun site -> closing site && Row.trial_replays () > 0)
+            close
+      | [ 7; 3 ] ->
+          rejection label 2 7 ~where:"context sees incompatible first axes at registration"
+            ~check:(function
+              | Context (a, v) -> open_batch [ 2 ] 1 a && open_batch batch 0 v | _ -> false)
+            close
+      | [ 2; 5; 3 ] ->
+          rejection label 3 5 ~where:"residual sees incompatible prefixes at registration"
+            ~check:(function
+              | Residual (x, projection) ->
+                  matches ~marker:2 x [ 2; 3 ] && open_batch [ 2; 5 ] 1 projection
+              | _ -> false)
+            close
+      | _ -> assert false)
 
 let () =
   Tensor.For_testing.set_op_shape_schemes (Some `Off);
@@ -211,7 +280,61 @@ let () =
       List.iter
         [ [ 3 ]; [ 2; 3 ]; [ 2; 5; 3 ] ]
         ~f:(fun b -> List.iter [ 1; 2; 4; 8 ] ~f:(fun depth -> model ~full ~depth b));
-      control ~full [ 2; 3 ] None;
-      control ~full [ 2; 4 ] (Some (3, 4));
-      control ~full [ 7; 3 ] (Some (2, 7));
-      control ~full [ 2; 5; 3 ] (Some (3, 5)))
+      List.iter [ [ 2; 3 ]; [ 2; 4 ]; [ 7; 3 ]; [ 2; 5; 3 ] ] ~f:(control ~full))
+
+(* The controls keep both contractions and the projection parameters. *)
+let modified ?(full = true) ?exp_view ?output_view ?finish batch () =
+  Tensor.unsafe_reinitialize ();
+  let x = input [ 2; 3 ] in
+  let source = input batch in
+  let y, ports = block ~full ?exp_view ?output_view ?finish x source in
+  let dims = at Closing (fun () -> Shape.to_dims y.Tensor.shape) in
+  (dims, ("source", source) :: ports)
+
+let batch_of ports name = (List.Assoc.find_exn ports name ~equal:String.equal).Tensor.shape.batch
+
+let witness name ~weights ~result ~marker f =
+  Row.reset_trial_replays ();
+  let shape, ports = f () in
+  Stdio.eprintf "A0_WITNESS %s replays %d (not part of the golden)\n" name (Row.trial_replays ());
+  p
+    (name ^ " closes to the specified residual")
+    (Array.equal Int.equal shape (Array.of_list (result @ [ 8 ])));
+  p_all (name ^ " V, weights and context agree on the batch") [ "v"; "attn"; "context" ]
+    ~f:(fun key -> same_axes (batch_of ports key) weights);
+  p
+    (name ^ " projection view has the chosen split")
+    (matches ~marker (batch_of ports "projected") weights);
+  List.iter ports ~f:(export name 2)
+
+let () =
+  Verdict.case "A0 full attention controls with separate value source" (fun () ->
+      let inserted = [ 2; 5; 3 ] in
+      let four = [ 2; 3; 5; 3 ] in
+      let split = "but|... => b~ut|..." in
+      let dims, before = modified ~finish:Through_projection inserted () in
+      p "without the residual the projection closes with 5 before its marker"
+        (Array.equal Int.equal dims [| 2; 5; 3; 8 |]
+        && matches ~marker:2 (batch_of before "projected") inserted);
+      rejection "a larger residual alone" 3 5 ~where:"fails at registration"
+        ~check:(function Residual _ -> true | _ -> false)
+        (modified ~finish:(Add (Some four)) inserted);
+      rejection "the b~ut view alone" 3 5 ~where:"survives registration but fails at closure"
+        ~check:closing
+        (modified ~output_view:split inserted);
+      rejection "the bu~t view with a larger residual" 3 5 ~where:"fails at registration"
+        ~check:(function Residual _ -> true | _ -> false)
+        (modified ~output_view:"but|... => bu~t|..." ~finish:(Add (Some four)) inserted);
+      rejection "raw attention with b~ut and a larger residual" 3 5 ~where:"fails at closure"
+        ~check:closing
+        (modified ~full:false ~output_view:split ~finish:(Add (Some four)) inserted);
+      witness "insert" ~weights:inserted ~result:four ~marker:1
+        (modified ~output_view:split ~finish:(Add (Some four)) inserted);
+      let result = [ 2; 3; 4; 3 ] in
+      let weights = [ 2; 4; 3 ] in
+      witness "extend" ~weights ~result ~marker:1
+        (modified ~output_view:split ~finish:(Add (Some result)) [ 2; 4 ]);
+      let result = [ 2; 3; 7; 3; 2; 3 ] in
+      witness "prepend" ~weights:[ 7; 3; 2; 3 ] ~result ~marker:0
+        (modified ~exp_view:"bt|... -> ... => ~bt|... -> ..." ~output_view:"butr|... => ~butr|..."
+           ~finish:(Add (Some result)) [ 7; 3 ]))

@@ -23,8 +23,11 @@ raw batch rank 3 depth 4 closed shapes and markers: true
 raw batch rank 3 depth 8 one closure, four fresh weights per block: true
 raw batch rank 3 depth 8 closed shapes and markers: true
 raw V batch [2,3] still closes: true
+raw V batch [2,4] registration succeeds, closing retries: true
 raw V batch [2,4] conflict between 3 and 4: true
+raw V batch [7,3] context sees incompatible first axes at registration: true
 raw V batch [7,3] conflict between 2 and 7: true
+raw V batch [2,5,3] residual sees incompatible prefixes at registration: true
 raw V batch [2,5,3] conflict between 3 and 5: true
 softmax batch rank 1 depth 1 one closure, four fresh weights per block: true
 softmax batch rank 1 depth 1 closed shapes and markers: true
@@ -51,6 +54,27 @@ softmax batch rank 3 depth 4 closed shapes and markers: true
 softmax batch rank 3 depth 8 one closure, four fresh weights per block: true
 softmax batch rank 3 depth 8 closed shapes and markers: true
 softmax V batch [2,3] still closes: true
+softmax V batch [2,4] registration succeeds, closing retries: true
 softmax V batch [2,4] conflict between 3 and 4: true
+softmax V batch [7,3] context sees incompatible first axes at registration: true
 softmax V batch [7,3] conflict between 2 and 7: true
+softmax V batch [2,5,3] residual sees incompatible prefixes at registration: true
 softmax V batch [2,5,3] conflict between 3 and 5: true
+without the residual the projection closes with 5 before its marker: true
+a larger residual alone fails at registration: true
+a larger residual alone conflict between 3 and 5: true
+the b~ut view alone survives registration but fails at closure: true
+the b~ut view alone conflict between 3 and 5: true
+the bu~t view with a larger residual fails at registration: true
+the bu~t view with a larger residual conflict between 3 and 5: true
+raw attention with b~ut and a larger residual fails at closure: true
+raw attention with b~ut and a larger residual conflict between 3 and 5: true
+insert closes to the specified residual: true
+insert V, weights and context agree on the batch: true
+insert projection view has the chosen split: true
+extend closes to the specified residual: true
+extend V, weights and context agree on the batch: true
+extend projection view has the chosen split: true
+prepend closes to the specified residual: true
+prepend V, weights and context agree on the batch: true
+prepend projection view has the chosen split: true

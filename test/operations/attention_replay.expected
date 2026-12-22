@@ -1,0 +1,5 @@
+interior markers admit rank three on the original forward graph: true
+endpoint markers admit rank five on the original forward graph: true
+moving only the exponential marker to the front conflicts with extent 2: true
+moving only the sum marker to the front conflicts with extent 2: true
+moving only the projection marker to the front conflicts with extent 2: true
