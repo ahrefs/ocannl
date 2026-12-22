@@ -397,9 +397,10 @@ val make_update_step :
   neutral_elem:float option ->
   result_prec:Ir.Ops.prec Lazy.t option ->
   update_step
-(** A fresh update step with a new id and no projections yet. It is not registered: see
-    {!propagate_shapes}. Raises [Invalid_argument] for a [Transpose (Uint4x32_to_prec, _)] logic
-    without [result_prec]: refused here, the step never reaches a solver it could mutate. *)
+(** A fresh update step with a new id and no projections yet. It is not registered, and
+    {!get_projections} refuses it, until {!propagate_shapes} runs on it. Raises [Invalid_argument]
+    for a [Transpose (Uint4x32_to_prec, _)] logic without [result_prec]: refused here, the step
+    never reaches a solver it could mutate. *)
 
 val to_dims : t -> int array
 (** Uses the matrix convention of putting the input axes last. *)
@@ -627,11 +628,12 @@ val with_memoized_draw_coefficient : (unit -> 'a) -> 'a
 *)
 
 val get_projections : update_step -> Ir.Indexing.projections
-(** Returns the projections for this update step, computing them if not already done. This triggers
-    [finish_inference] and then retrieves the projections from [unsafe_projections]. Use this
-    instead of [derive_projections] directly. Raises [Row.Shape_error] when the dims they iterate
-    disagree with what the step's result or operands closed to, rather than let stale projections
-    reach a kernel (gh-ocannl-1970). *)
+(** The projections of a step registered by {!propagate_shapes}. For a step no closure has committed
+    yet this triggers [finish_inference], which derives them. Raises [Row.Shape_error] for a step
+    that is not registered in the current session and has no projections, before closing or writing
+    anything (gh-ocannl-3010); and when the dims the projections iterate disagree with what the
+    step's result or operands closed to, rather than let stale projections reach a kernel
+    (gh-ocannl-1970). *)
 
 val of_spec : ?deduced:deduce_within_shape -> debug_name:string -> id:int -> string -> t
 val default_display_indices : t -> int array
