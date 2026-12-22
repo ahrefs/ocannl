@@ -1518,6 +1518,12 @@ let copy_lowering (lowering : lowering) =
   let lw_lowered = Ir.Compile_cost.time_lower (fun () -> Ir.Low_level.hermetic_copy o) in
   { lowering with lw_stage = { lowering.lw_stage with BI.lw_lowered } }
 
+(* The fork is [lowering]'s own, moved rather than copied: the result replaces [lowering]. *)
+let rebase_lowering ~base (lowering : lowering) =
+  let optimize_ctx = lowering.lw_stage.BI.lw_lowered.Ir.Low_level.optimize_ctx in
+  let lw_lowered = Ir.Low_level.hermetic_copy ~optimize_ctx base in
+  { lowering with lw_stage = { lowering.lw_stage with BI.lw_lowered } }
+
 let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Empty) lowered =
   {
     lw_program = program;

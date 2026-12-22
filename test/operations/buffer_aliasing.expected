@@ -6,6 +6,7 @@ planner: greedy-by-size packs small pair into one gap: true
 planner: over-cap layout falls back: true
 sink: zeros sink to their first access: true
 sink: barrier blocks sinking: true
+sink: a second application reorders two zeros that share a reader: true
 sink: barrier nested in a For_loop blocks sinking: true
 sink: barrier nested in an If blocks sinking: true
 sink: top-level Tile_mma blocks sinking: true

@@ -9,3 +9,15 @@ cold: the shipped routine computes the host reference bit for bit: true
 warm: the call replayed the cold winner: true
 warm: every compile was handed the blind lowering, not the base lowered after the drift: true
 warm: the shipped routine computes the host reference bit for bit: true
+cross-lineage: the winner's own lowering was taken after the drift, and is another program: true
+cross-lineage: every compile, the winner's included, was handed the base's code and records: true
+cross-lineage: sinking the base's zeros a second time would give other code: true
+cross-lineage: every transform received the base's code with its zeros sunk once: true
+cross-lineage: the winner is fissioned, reads the seeded input and has nodes that may alias: true
+cross-lineage: the search lineage compiled the winner too: true
+cross-lineage: both compiles have the same inputs: true
+cross-lineage: both compiles have the same alias candidates and live spans: true
+cross-lineage: both compiles plan the same allocation: true
+cross-lineage: the shipped routine computes the host reference bit for bit: true
+cross-lineage: a warm call after the drift replays the winner stored for the sunk blind base: true
+cross-lineage: the replayed routine computes the host reference bit for bit: true

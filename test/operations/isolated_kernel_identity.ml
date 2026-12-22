@@ -189,11 +189,11 @@ let () =
   Context.release probe;
   Stdio.eprintf "isolated_kernel_identity: backend=%s is_gpu=%b (not part of the golden)\n%!"
     backend is_gpu;
-  let segs_a = arm_a_segments ~is_gpu in
-  let segs_b = arm_b_segments () in
+  let segs_a = Ll_test.stitch_segments (arm_a_segments ~is_gpu) in
+  let segs_b = Ll_test.stitch_segments (arm_b_segments ()) in
   let ok_a, dk_a = compile_and_measure ~name:"iki_arm_a" segs_a in
   let ok_b, dk_b = compile_and_measure ~name:"iki_arm_b" segs_b in
-  let dk_amb = measure_ambiguous (ambiguous_segments ()) in
+  let dk_amb = measure_ambiguous (Ll_test.stitch_segments (ambiguous_segments ())) in
   Stdio.eprintf "isolated_kernel_identity arm A (not part of the golden): %s\n%!"
     (Yojson.Safe.to_string dk_a);
   Stdio.eprintf "isolated_kernel_identity arm B (not part of the golden): %s\n%!"

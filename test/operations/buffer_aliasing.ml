@@ -107,6 +107,13 @@ let () =
      (match result with
      | [ LL.Set _; LL.Zero_out a1; LL.Workgroup_barrier; LL.Set _ ] -> Tn.equal a1 a
      | _ -> false));
+  (* Why a compile must sink what it is handed exactly once (gh-ocannl-3012): of two zeros with one
+     next reader, each application moves the one that is not already beside it. *)
+  (let once = sunk [ LL.Zero_out a; LL.Zero_out b; set c (Ll_test.add (get a) (get b)) ] in
+   let zeros lines = List.filter_map lines ~f:(function LL.Zero_out tn -> Some tn | _ -> None) in
+   p "sink: a second application reorders two zeros that share a reader"
+     (List.equal Ir.Tnode.equal (zeros once) [ b; a ]
+     && List.equal Ir.Tnode.equal (zeros (sunk once)) [ a; b ]));
   (let i = Ll_test.sym () in
    let loop_barrier = Ll_test.loop_n i 2 LL.Workgroup_barrier in
    let result = sunk [ LL.Zero_out a; set c (LL.Constant 1.); loop_barrier; set a (get c) ] in

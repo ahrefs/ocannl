@@ -874,7 +874,7 @@ files.
   demand it from a prior context — and that placement is the node's declared INTENT
   (`Tn.update_memory_mode`), not a lineage-table entry (gh-ocannl-1481): every autotune candidate
   compiles the base lowering's code over its own compile's fresh `optimize_ctx`
-  (`Autotune.compile_candidate_gated`'s `rebase`), whose lowering minted a different scratch, so a
+  (`Context.rebase_lowering`), whose lowering minted a different scratch, so a
   table entry left the base's scratch with no placement there and `is_materialized_peek` asserted.
   Any node a lowering mints for its own code takes its placement as intent for the same reason
   (`Online_softmax` does); (d) `flip_candidates` is ONE record per node (gh-ocannl-1017):

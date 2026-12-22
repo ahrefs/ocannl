@@ -947,7 +947,7 @@ files.
   parameter gradients reduce over `b, s` with `b = 8` outermost; the next bullet is how they became
   sites (`bench_gpt_diag` `BENCH_SR_SITES=1` lists the sites and the verdicts). Two traps. The prelude must run
   on a copy of the traced store only, with the compile's own placement table (as the search's
-  `rebase` does); on a fully hermetic copy the partials nodes never reach the placements the
+  `Context.rebase_lowering` does); on a fully hermetic copy the partials nodes never reach the placements the
   link reads, and the compile dies in `Tnode.Placements.is_materialized_force`. And unlike the
   seeded sketches the split changes results: it reassociates those sums into a fixed balanced tree
   over blocks chosen from the routine alone, as gh-ocannl-1124's cooperative all-reduces do in the
@@ -3729,8 +3729,8 @@ files.
   evidence; a stricter test-side copy (requiring every report `Searched`/`Cache_replay`) disagrees
   with the recorder exactly when a flip is abandoned.
 - **A timing lineage's schedule compiles into the caller only where the caller lowers the same
-  program** (gh-ocannl-1421, found as gh-ocannl-1386's flake). `compile_candidate`'s `rebase`
-  applies the base lowering under the compiling lineage's placements, which is drift-immune within
+  program** (gh-ocannl-1421, found as gh-ocannl-1386's flake). `compile_candidate`'s
+  `rebase_lowering` applies the base lowering under the compiling lineage's placements, which is drift-immune within
   one lineage but wrong across two: with `?timing_ctx` materializing a node the caller leaves
   virtual, a whole-routine winner emitted code reading an undeclared buffer (a classified decline
   on cc, an unclassified `Failure` on Metal) and a fissioned one raised
@@ -3766,8 +3766,16 @@ files.
   - Never hand the held lowering to a compile uncopied: codegen forces placements into the fork it
     gets and `plan_alias_spans` adds `alias_candidates`.
     `autotune_lowering_reuse` pins that the held lowering fingerprints the same at the end of a
-    search as after the base stage; `rebase` shares the persistent `traced_store` with the fresh
-    compile's `optimize_ctx`.
+    search as after the base stage.
+  - The base's code replaces the lowering's own (`D.rebase_lowering`) BEFORE `compile_lowered`, not
+    inside the transform (gh-ocannl-3012), so the link floor, `plan_alias_spans`,
+    `from_prior_context` and `fold_segment_stores` read the code that ships. That is what lets the
+    fold have one rule, whatever a segment's `source`: add nodes, never change an entry. Rebase on
+    `base_unsunk`, not `base_opt`: `compile_lowered` sinks zeros, and `sink_zero_outs` is not
+    idempotent (two zeros with one next reader swap at each application), so a sunk base compiles
+    other code than the search canonicalized under `buffer_aliasing`. A hand-built
+    `lowered_transform` over segments optimized one by one takes them through
+    `Ll_test.stitch_segments`, which gives a shared node one record.
   - A lowering belongs to the context that admitted it: `Context.compile_lowered` refuses another
     compilation lineage, and admits the program again under another frontier of the same lineage
     state (a hand-built lowering's link keeps its record's table). A winner compiled into another

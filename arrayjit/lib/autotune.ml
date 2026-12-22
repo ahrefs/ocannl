@@ -4552,19 +4552,18 @@ let strict_replay_enabled () =
    encoding asymmetry between what a candidate records and what a replay reads back
    (gh-ocannl-1480's single-kernel head zero), not state a later, unrelated link changes. *)
 let strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gpu
-    ~(base_opt : LL.optimized) ~pristine form =
+    ~(pristine : LL.optimized) form =
   match form with
   | Whole_saved _ -> None
   | Fiss_saved segs | Split_saved (_, segs) -> (
-      let opt = LL.hermetic_copy ~optimize_ctx:pristine base_opt in
       let open Result_syntax in
       match
         let* opt =
           match form with
           | Split_saved (psaved, _) ->
               let* prelude, _ = of_saved_result canon psaved in
-              apply_before_fission ~static_indices prelude opt
-          | Whole_saved _ | Fiss_saved _ -> Ok opt
+              apply_before_fission ~static_indices prelude pristine
+          | Whole_saved _ | Fiss_saved _ -> Ok pristine
         in
         let plan, schedule = saved_fission_replay ~static_indices segs in
         tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
@@ -8180,12 +8179,12 @@ type candidate_transform_plan = {
   ct_transform : LL.optimized -> (LL.optimized list, Sched.refusal) Result.t;
   ct_duplicate : string option ref;
   ct_captured : (form * unit_gen list * LL.optimized list * string) option ref;
-  ct_pristine : LL.optimize_ctx option ref;
+  ct_pristine : LL.optimized option ref;
 }
 
-let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~base_opt ~canon
-    ~limits ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
-    : candidate_transform_plan =
+let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~canon ~limits
+    ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec :
+    candidate_transform_plan =
   let duplicate = ref None in
   let gate ~digest_after opts : (LL.optimized list, Sched.refusal) Result.t =
     if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
@@ -8207,11 +8206,6 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
            }))
     else Ok opts
   in
-  let rebase (fresh : LL.optimized) =
-    (* [traced_store] is persistent and shared in O(1); [fresh.optimize_ctx] carries this
-       candidate's private lineage fork (gh-ocannl-1526, ahrefs/ocannl#1000 Slice 2). *)
-    { base_opt with LL.optimize_ctx = fresh.LL.optimize_ctx }
-  in
   let preset_sched ?block_size ?(config_thresholds = false) opt =
     segment_preset ?block_size
       ~presets:(if config_thresholds then `Config else `Search)
@@ -8223,8 +8217,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
     let open Result_syntax in
     match spec with
     | Whole flavor ->
-        fun fresh ->
-          let opt = rebase fresh in
+        fun opt ->
           let* sched, saved, registry =
             match flavor with
             | W_saved (saved, _) ->
@@ -8249,9 +8242,8 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                 digest_after );
           gate ~digest_after [ opt' ]
     | Fiss flavor ->
-        fun fresh ->
-          if strict_replay then pristine := Some (LL.copy_optimize_ctx fresh.LL.optimize_ctx);
-          let opt = rebase fresh in
+        fun opt ->
+          if strict_replay then pristine := Some (LL.hermetic_copy opt);
           (* The split-reduce prelude (gh-ocannl-484 task 3) applies whole-routine BEFORE fission:
              the partials edge it mints is what fission cuts at, giving the two passes separate
              kernels and the event-chain synchronization the combine needs. *)
@@ -8350,23 +8342,6 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           in
           let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
           let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
-          (* Segment transforms may only add freshly minted nodes (gh-ocannl-2625). When [fresh]
-             came from a distinct lowering (cross-lineage compile or disabled lowering reuse),
-             [rebase] substituted [base_opt], so [Backends.fold_segment_stores] sees a distinct
-             [source] and skips its [phys_equal] check; validate rebased segments here against the
-             consumed [base_opt.traced_store] (and [opt.traced_store] when a split-reduce prelude
-             minted partials before fission). *)
-          let (_ : LL.traced_store) =
-            List.fold (opt :: posts) ~init:base_opt.LL.traced_store ~f:(fun acc seg ->
-                Map.merge_skewed acc seg.LL.traced_store ~combine:(fun ~key a b ->
-                    if phys_equal a b then a
-                    else
-                      invalid_arg
-                        (Stdlib.Format.asprintf
-                           "Autotune.ct_transform: rebased segment modified existing traced_array \
-                            record for %a (segments may only add freshly minted nodes)"
-                           Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name key))))
-          in
           let units =
             List.filter_mapi (List.zip_exn saved_with_registries posts)
               ~f:(fun i ((s, registry), post) ->
@@ -9251,16 +9226,17 @@ module Make (D : Driver) = struct
     digest_after : string;
   }
 
-  (* Every candidate derives its CODE from the ONE base lowering ([base_opt] with [canon] its
-     canonical form, captured together in [tune]) rather than from the compile's own fresh lowering,
-     whose llc the transform ignores. Re-lowering per candidate was subtly unsound: timing runs
-     settle tensor-node value bounds, so later fresh lowerings can fold guards (and even re-segment
-     fission) differently from the base — failing digest checks at best (the CUDA rounds on PR #140:
-     whole arms degenerating to their serial baselines) and silently replaying the winner with empty
-     per-segment schedules at worst (a 296 ms winner returning as a 2614 ms routine). Deriving from
-     the base makes candidates and the winner replay drift-immune and byte-comparable by
-     construction; the fresh-lowering digest check survives only in spirit via the disk cache's
-     [source_digest] guard (cross-process compatibility).
+  (* Every candidate derives its CODE from the ONE base lowering ([base_unsunk], with [canon] the
+     canonical form of what a transform receives of it, captured together in [tune]) rather than
+     from the compile's own fresh lowering, whose code [D.rebase_lowering] replaces. Re-lowering per
+     candidate was subtly unsound: timing runs settle tensor-node value bounds, so later fresh
+     lowerings can fold guards (and even re-segment fission) differently from the base — failing
+     digest checks at best (the CUDA rounds on PR #140: whole arms degenerating to their serial
+     baselines) and silently replaying the winner with empty per-segment schedules at worst (a 296
+     ms winner returning as a 2614 ms routine). Deriving from the base makes candidates and the
+     winner replay drift-immune and byte-comparable by construction; the fresh-lowering digest check
+     survives only in spirit via the disk cache's [source_digest] guard (cross-process
+     compatibility).
 
      The rebased code keeps the fresh compile's OWN [optimize_ctx] (the per-compile fork of the
      context's lineage): link-time buffer allocation consults that fork, so placement mutations by
@@ -9297,12 +9273,12 @@ module Make (D : Driver) = struct
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
 
   let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
-      ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_opt ~canon ~limits
+      ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_unsunk ~canon ~limits
       ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : gated_compile =
     let scatter_packets = Sched.scatter_packets_enabled ~facts:(D.backend_facts ctx) in
     let candidate = match label with Some l -> l | None -> spec_label spec in
     let accum_prec = (D.codegen_capabilities ctx).Ir.Backend_intf.accum_prec in
-    (* gh-ocannl-1560: under [autotune_strict_replay], a searched candidate's compile-fork
+    (* gh-ocannl-1560: under [autotune_strict_replay], a searched candidate's code and compile-fork
        placements as its transform received them, for {!strict_replay_refusal}. *)
     let strict_replay =
       match provenance with
@@ -9310,13 +9286,15 @@ module Make (D : Driver) = struct
       | Outcome.Cache_replay | Outcome.Advisory | Outcome.User_schedule -> false
     in
     let { ct_transform; ct_duplicate; ct_captured; ct_pristine } =
-      candidate_transform ?seen ~on_privatize_drops ~static_indices ~base_opt ~canon ~limits
-        ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+      candidate_transform ?seen ~on_privatize_drops ~static_indices ~canon ~limits ~scatter_packets
+        ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
     in
-    (* The candidate's three stages. Its lowering is a private copy of the search's one ([lowering],
-       gh-ocannl-1526), or a lowering of its own for a compile into a lineage the search did not
-       lower for. [keep_code] sees the code before its link: a caller that links it again later
-       (gh-ocannl-1440) keeps it. *)
+    (* The candidate's three stages. Its lineage state comes from a private copy of the search's one
+       lowering ([lowering], gh-ocannl-1526), or from a lowering of its own for a compile into a
+       lineage the search did not lower for; its code is the base's either way. Rebased before
+       [compile_lowered], so that the transform, the link floor, the alias plan, the segment fold
+       and the prior-context demand all read the code that ships (gh-ocannl-3012). [keep_code] sees
+       the code before its link: a caller that links it again later (gh-ocannl-1440) keeps it. *)
     let staged lowered_transform =
       let lowering =
         match lowering with
@@ -9326,6 +9304,7 @@ module Make (D : Driver) = struct
       match lowering with
       | Error failure -> Error failure
       | Ok lowering -> (
+          let lowering = D.rebase_lowering ~base:base_unsunk lowering in
           match
             D.compile_lowered_outcome ~lowered_transform ~provenance ~candidate ctx lowering
           with
@@ -9348,7 +9327,7 @@ module Make (D : Driver) = struct
               match !ct_pristine with
               | Some pristine when strict_replay ->
                   strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gpu
-                    ~base_opt ~pristine form
+                    ~pristine form
               | Some _ | None -> None
             in
             match refusal with
@@ -9383,11 +9362,11 @@ module Make (D : Driver) = struct
   (* The callers that do not deduplicate: a refused form arrives as the typed [Not_dispatched]
      failure, which each of them already handles as a failed or degenerate compile. *)
   let compile_candidate ?name ?label ?on_privatize_drops ?keep_code ?lowering ~static_indices
-      ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec :
+      ~base_unsunk ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec :
       compiled Outcome.outcome =
     match
       compile_candidate_gated ?name ?label ?on_privatize_drops ?keep_code ?lowering ~static_indices
-        ~base_opt ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec
+        ~base_unsunk ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec
     with
     | Compiled c -> Ok c
     | Failed failure -> Error failure
@@ -9829,6 +9808,7 @@ module Make (D : Driver) = struct
     lb_search_ctx : D.ctx;
     lb_search_shape_settings : string;
     lb_held : D.lowering;
+    lb_unsunk : LL.optimized;
     lb_opt : LL.optimized;
     lb_canon : SC.canonical;
     lb_digest : string;
@@ -9848,6 +9828,10 @@ module Make (D : Driver) = struct
     capabilities : Ir.Backend_intf.codegen_capabilities;
     accum_prec : Ir.Ops.prec -> Ir.Ops.prec;
     held : D.lowering;
+    base_unsunk : LL.optimized;
+        (** The base's code as a candidate compile is handed it; [base_opt] is the same code as its
+            transform receives it ([D.lowered_transform_input], which must run once per compile:
+            sinking a zero twice can move it again). *)
     base_opt : LL.optimized;
     base_pristine : LL.optimized option;
     base_undispatched : bool;
@@ -9872,7 +9856,7 @@ module Make (D : Driver) = struct
      [base_pristine], [seeded_memo_v], or the timing snapshot. *)
   type compile_real_target = {
     crt_lowering : D.lowering option;
-    crt_base_opt : LL.optimized;
+    crt_base_unsunk : LL.optimized;
     crt_canon : SC.canonical;
     crt_limits : Ir.Backend_intf.hardware_limits;
     crt_is_gpu : bool;
@@ -9884,7 +9868,7 @@ module Make (D : Driver) = struct
       (* The search's lowering serves a compile into [search_ctx] itself; another lineage (the
          caller's, after a search on a [timing_ctx]) lowers afresh, behind [Lineage_refused]. *)
       crt_lowering = Option.some_if (phys_equal ctx base.search_ctx) base.held;
-      crt_base_opt = base.base_opt;
+      crt_base_unsunk = base.base_unsunk;
       crt_canon = base.canon;
       crt_limits = base.limits;
       crt_is_gpu = base.is_gpu;
@@ -10400,14 +10384,14 @@ module Make (D : Driver) = struct
   let compile_spec ?name ~inst ~static_indices (base : base) comp bindings spec =
     costed inst ~attempt:(spec_label spec) ~verdict_of:outcome_verdict (fun () ->
         compile_candidate ?name ~on_privatize_drops:(on_privatize_drops base) ~lowering:base.held
-          ~static_indices ~base_opt:base.base_opt ~canon:base.canon ~limits:base.limits
+          ~static_indices ~base_unsunk:base.base_unsunk ~canon:base.canon ~limits:base.limits
           ~is_gpu:base.is_gpu ~is_cpu:base.is_cpu ~provenance:Outcome.Candidate base.search_ctx comp
           bindings spec)
 
   (* The search's own candidate compiles, deduplicated against [seen] before codegen. *)
   let compile_spec_deduped ?name ~static_indices (base : base) ~seen comp bindings =
     compile_candidate_gated ?name ~seen ~on_privatize_drops:(on_privatize_drops base)
-      ~lowering:base.held ~static_indices ~base_opt:base.base_opt ~canon:base.canon
+      ~lowering:base.held ~static_indices ~base_unsunk:base.base_unsunk ~canon:base.canon
       ~limits:base.limits ~is_gpu:base.is_gpu ~is_cpu:base.is_cpu ~provenance:Outcome.Candidate
       base.search_ctx comp bindings
 
@@ -10421,7 +10405,7 @@ module Make (D : Driver) = struct
       ~verdict_of:outcome_verdict
       (fun () ->
         compile_candidate ?name ?label ?keep_code ?lowering:target.crt_lowering ~static_indices
-          ~base_opt:target.crt_base_opt ~canon:target.crt_canon ~limits:target.crt_limits
+          ~base_unsunk:target.crt_base_unsunk ~canon:target.crt_canon ~limits:target.crt_limits
           ~is_gpu:target.crt_is_gpu ~is_cpu:target.crt_is_cpu ~provenance ctx comp bindings spec)
 
   (* Stage 1 of the prologue: validate [timing_ctx], read hardware limits and capabilities, derive
@@ -10555,7 +10539,8 @@ module Make (D : Driver) = struct
               (* The copy is lowering cost and times itself as such. The rest is the work the base
                  compile's transform did, and stays in the transform bucket of the stage's cost and
                  of [report.compile_cost]. *)
-              let opt = D.lowered_transform_input (D.lowered (D.copy_lowering held)) in
+              let unsunk = D.lowered (D.copy_lowering held) in
+              let opt = D.lowered_transform_input unsunk in
               Ir.Compile_cost.time_transform (fun () ->
                   Seam.get on_candidate_attempt "baseline";
                   if Option.is_some cfg.budget && Option.is_none !base_compile_from then
@@ -10563,7 +10548,7 @@ module Make (D : Driver) = struct
                   let canon = SC.canonicalize ~static_indices opt in
                   if is_gpu then base_pristine := Some (LL.hermetic_copy opt);
                   if not (dispatchable ~is_gpu [ opt ]) then base_undispatched := true;
-                  (held, opt, canon)))
+                  (held, unsunk, opt, canon)))
     in
     (* gh-ocannl-1604: the base stage's cost on [budget_clock], from after the baseline's attempt
        hook (as a candidate's span starts after its own hook) to its return: the search's first
@@ -10577,7 +10562,7 @@ module Make (D : Driver) = struct
         record_compile_evidence inst
           ~span_s:(Float.max 0. (budget_clock inst -. c0))
           Ir.Compile_cost.empty);
-    let held, base_opt, canon =
+    let held, base_unsunk, base_opt, canon =
       match base_lowered with
       | Ok lowered -> lowered
       (* No base lowering, hence no search. *)
@@ -10592,6 +10577,7 @@ module Make (D : Driver) = struct
       lb_search_ctx = search_ctx;
       lb_search_shape_settings = search_shape_settings;
       lb_held = held;
+      lb_unsunk = base_unsunk;
       lb_opt = base_opt;
       lb_canon = canon;
       lb_digest = SC.digest canon;
@@ -10708,14 +10694,15 @@ module Make (D : Driver) = struct
       | Error (Outcome.Fatal { exn; _ }) -> failed (Exn.to_string exn)
       | Error (Outcome.Classified classified) -> failed (Outcome.detail_of_cause classified.cause)
       | Ok blind ->
-          (* The lowering itself, not what a transform receives: the key a cold call stored its
-             winner under names this form. *)
-          let blind_opt = D.lowered (D.copy_lowering blind) in
+          (* Prepared as [lower_base] prepares its own: what a transform receives, which is the form
+             the key a cold call stored its winner under names. *)
+          let blind_unsunk = D.lowered (D.copy_lowering blind) in
+          let blind_opt = D.lowered_transform_input blind_unsunk in
           let blind_canon = SC.canonicalize ~static_indices blind_opt in
           let blind_digest = SC.digest blind_canon in
           if String.equal blind_digest lowered.lb_digest || not (SC.complete blind_canon) then None
           else if stored ~digest:blind_digest blind_canon then
-            Some (blind, blind_opt, blind_canon, blind_digest)
+            Some (blind, blind_unsunk, blind_opt, blind_canon, blind_digest)
           else None
 
   let read_timing_identity ctx = Seam.get on_timing_identity (D.timing_identity ctx)
@@ -10745,18 +10732,19 @@ module Make (D : Driver) = struct
       | None -> lazy (read_timing_identity lowered.lb_search_ctx)
     in
     let key_of canon = SC.cache_key ~timing_identity:(Lazy.force timing_identity) ~regime canon in
-    let held, base_opt, canon, base_digest, base_pristine, base_report =
+    let held, base_unsunk, base_opt, canon, base_digest, base_pristine, base_report =
       match
         blind_rebase ?name ~cfg ~cache_dir ~static_indices ~regime ~key_of lowered comp bindings
       with
       | None ->
           ( lowered.lb_held,
+            lowered.lb_unsunk,
             lowered.lb_opt,
             lowered.lb_canon,
             lowered.lb_digest,
             lowered.lb_pristine,
             base_report )
-      | Some (blind, blind_opt, blind_canon, blind_digest) ->
+      | Some (blind, blind_unsunk, blind_opt, blind_canon, blind_digest) ->
           logf
             "base lowered after a link (digest %s); a winner is stored for its bounds-blind \
              lowering (digest %s), which this call rebases on (gh-ocannl-1614)"
@@ -10767,6 +10755,7 @@ module Make (D : Driver) = struct
           (* The candidates' lineage state comes from the code they are rebased on: the blind
              lowering's, not the bounded one's (gh-ocannl-1526). *)
           ( blind,
+            blind_unsunk,
             blind_opt,
             blind_canon,
             blind_digest,
@@ -10854,6 +10843,7 @@ module Make (D : Driver) = struct
       capabilities = lowered.lb_capabilities;
       accum_prec = lowered.lb_accum_prec;
       held;
+      base_unsunk;
       base_opt;
       base_pristine;
       base_undispatched = lowered.lb_undispatched;
@@ -11281,9 +11271,10 @@ module Make (D : Driver) = struct
           costed env.inst ~attempt:"baseline" ~verdict_of:outcome_verdict (fun () ->
               compile_candidate ?name:env.name ~label:"baseline"
                 ~on_privatize_drops:(on_privatize_drops env.base) ~lowering:env.base.held
-                ~static_indices:env.static_indices ~base_opt:env.base.base_opt ~canon:env.base.canon
-                ~limits:env.base.limits ~is_gpu:env.base.is_gpu ~is_cpu:env.base.is_cpu
-                ~provenance:Outcome.Candidate env.base.search_ctx env.comp env.bindings
+                ~static_indices:env.static_indices ~base_unsunk:env.base.base_unsunk
+                ~canon:env.base.canon ~limits:env.base.limits ~is_gpu:env.base.is_gpu
+                ~is_cpu:env.base.is_cpu ~provenance:Outcome.Candidate env.base.search_ctx env.comp
+                env.bindings
                 (Whole (W_saved ([], None))))
         in
         match compiled with
