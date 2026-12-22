@@ -1041,6 +1041,42 @@ let () =
       c.retries_started = 0 && List.is_empty c.retry_windows
       && Option.is_none (Autotune.admitted_timing_ms c.reading))
 
+(* gh-ocannl-2579: LeNet's shared-box probe reached 10.543 ms at depth 3, then both confirmations
+   stalled. The trace did not record the single minimum. Use a single that selects the same probe,
+   and vary only the depth-2 wall around the rescue threshold. *)
+let () =
+  Stdio.printf "\n== CUDA depth-2 rescue and admission ==\n";
+  let cap = Autotune.queue_depth_cap_for_backend Ir.Backend_intf.cuda_facts in
+  let call single walls =
+    synthetic_call ~timing:Autotune.Queued ~cap ~fixed_ms:0. ~launch_ms:single
+      ~walls:(fun nth d -> if d = 1 then single else walls nth d)
+      ()
+  in
+  let rescue pair = call 4. (fun nth -> function 2 -> pair nth | 3 -> 10.543 | _ -> 24.6622) in
+  let refused reason c =
+    Poly.equal (List.map c.decisions ~f:(fun d -> d.admission)) [ reason ]
+    && Option.is_none (Autotune.admitted_timing_ms c.reading)
+  in
+  let miss = rescue (fun _ -> 10.01243) and hit = rescue (fun _ -> 10.) in
+  p "a depth-2 rescue 12 microseconds over target still refuses the isolated fallback"
+    (match List.last miss.probes with
+    | Some { role = Rescue_probe; depth = 2; _ } ->
+        miss.settled_depth = 1 && refused Autotune.Refused_unbatched miss
+    | _ -> false);
+  p "at the target the same rescue admits the queued per-launch reading"
+    (hit.settled_depth = 2
+    && Option.equal Float.equal (Autotune.admitted_timing_ms hit.reading) (Some 5.));
+  let stalled = rescue (fun nth -> if nth % 4 = 0 then 10. else 30.) in
+  p "a successful rescue cannot admit a contended queued window"
+    (stalled.settled_depth = 2 && refused Autotune.Refused_contended stalled);
+  p_all "unresolved 15 to 26 ms depth-2 probes leave no shallower batch to rescue" [ 15.; 26. ]
+    ~f:(fun pair ->
+      let c = call 6. (fun _ _ -> pair) in
+      match (c.probes, c.decisions) with
+      | { role = Provisional_probe; depth = 2; _ } :: _, [ { rescue = None; _ } ] ->
+          c.settled_depth = 1 && refused Autotune.Refused_unbatched c
+      | _ -> false)
+
 (* {1 The no-verdict fallback is wall-bounded (gh-ocannl-1096)} *)
 
 (* When the CUDA/HIP calibration's affine fits never resolve, it falls back to a depth the fits did
