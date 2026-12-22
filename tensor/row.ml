@@ -2644,6 +2644,58 @@ let rec row_conjunction ~prov ~origin stage constr1 constr2 =
   | Exact dims, Total_elems { numerator; divided_by; _ } ->
       conjoin_total_exact ~origin ~late ~numerator ~divided_by dims
 
+let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
+    (constr : dim_constraint) env : constraint_ list * dim_constraint =
+  let (_ : stage) = stage in
+  let extras, constr =
+    match (dim, constr) with
+    | Dim { d; _ }, At_least_dim { d_min; _ } ->
+        if d < d_min then
+          raise
+          @@ Shape_error
+               ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
+                 [ Dim_mismatch [ dim ] ] )
+        else ([], constr)
+    | Var v, _ -> (
+        match find_dim env.dim_env v with
+        | None -> ([], constr)
+        | Some (Solved_dim _) -> assert false
+        | Some (Bounds_dim bounds) -> (
+            match (source, constr) with
+            (* If source is [Res], then [constr] (target) is [Opnd]. *)
+            | Res, (Unconstrained_dim | At_least_dim { d_min = 1; _ }) -> ([], constr)
+            | _ -> ([], dim_conjunction constr bounds.constr)))
+    | Sym s, At_least_dim { d_min; _ } ->
+        (* The materialized extent of a symbolic dimension is its declared range. *)
+        if sym_dim_extent_exn s < d_min then
+          raise
+          @@ Shape_error
+               ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
+                 [ Dim_mismatch [ dim ] ] )
+        else ([], constr)
+    | (Concat _ | Affine _ | Window_pair_offset _), At_least_dim { d_min; _ } -> (
+        if
+          (* For composite axes ([Concat] and [Affine]), the minimum applies to the whole extent:
+             check immediately once [solved_extent_of_dim] knows the extent (including rigid
+             symbolic components), and otherwise retain [constr] unchanged so [unify_dim] and
+             [Dim_constr] in [solve_inequalities] keep the original whole-extent minimum pending
+             until all components and window kernels solve (gh-ocannl-2916). *)
+          d_min <= 0
+        then ([], Unconstrained_dim)
+        else
+          match solved_extent_of_dim ~check_valid_window:true dim with
+          | Some d ->
+              if d < d_min then
+                raise
+                @@ Shape_error
+                     ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
+                       [ Dim_mismatch [ dim ] ] )
+              else ([], constr)
+          | None -> ([], constr))
+    | _, Unconstrained_dim -> ([], constr)
+  in
+  (extras, constr)
+
 exception Given_up
 
 (* Mark variables in Total_elems constraints to prevent premature guessing. When a Total_elems has
@@ -3844,30 +3896,24 @@ let pair_window = function
   | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
   | _ -> None
 
-(* A fixed index bounds the whole window. Also bound its open output before closing guesses it
-   (gh-ocannl-3003). Clamp a non-positive difference before division; otherwise use ceil(n / stride)
-   = 1 + (n - 1) / stride. A signed span can make the difference exceed an int. *)
-let window_minimum ~closure_guesses_empty env dim ~d_min ~sites =
+(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
+   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
+   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
+   windows on the worklist. *)
+let rec window_minimum dim ~d_min =
   match pair_window dim with
-  | Some (stride, span, Var v) when stride > 0 -> (
+  | Some (stride, span, over) when stride > 0 -> (
       let minimum =
-        if d_min <= span then Some 1
-        else Int64.(((of_int d_min - 1L - of_int span) / of_int stride) + 2L |> to_int)
+        let open Int64 in
+        let delta = of_int d_min - of_int span and stride = of_int stride in
+        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
+        to_int (steps + 1L)
       in
-      match (minimum, find_dim_entry env v) with
-      | None, _ | _, Some (Solved_dim _) -> []
-      | Some n, Some (Bounds_dim { constr = At_least_dim { d_min; sites = known }; _ })
-        when n <= d_min
-             && List.for_all sites ~f:(List.mem known ~equal:[%compare.equal: fixed_index_site]) ->
-          []
-      (* Ordinary closure already guarantees 1. Installing [At_least_dim 1] would treat the output
-         as directly indexed at zero and override use-site resolution. *)
-      | Some 1, (None | Some (Bounds_dim { constr = Unconstrained_dim; _ }))
-        when not (closure_guesses_empty env v) ->
-          []
-      | Some d_min, _ ->
-          [ Dim_constr { d = Var v; constr = At_least_dim { d_min; sites }; origin = [] } ])
-  | _ -> []
+      match (minimum, over) with
+      | Some n, Var v -> Some (v, n)
+      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
+      | _ -> None)
+  | _ -> None
 
 (* gh-ocannl-2040: a pair [window_pair_equation] defers, with both outputs open, that fails once the
    closing stages run. Nothing sized the extent or either output, so closing sized the outputs on
@@ -4171,66 +4217,6 @@ let add_zero_permissions ?(discardable_vars = dim_var_set_empty)
    gh-ocannl-2418). [solve_dim_ineq]'s discardable count, which keeps a broadcast inequality rather
    than an equation, is not a zero rule and reads plain membership. *)
 let closure_guesses_empty env v = marked env env.discardable_vars v && not (is_non_zero env v)
-
-let%track5_sexp apply_dim_constraint ~(source : source) ~(stage : stage) (dim : dim)
-    (constr : dim_constraint) env : constraint_ list * dim_constraint =
-  let (_ : stage) = stage in
-  let extras, constr =
-    match (dim, constr) with
-    | Dim { d; _ }, At_least_dim { d_min; _ } ->
-        if d < d_min then
-          raise
-          @@ Shape_error
-               ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                 [ Dim_mismatch [ dim ] ] )
-        else ([], constr)
-    | Var v, _ -> (
-        match find_dim env.dim_env v with
-        | None -> ([], constr)
-        | Some (Solved_dim _) -> assert false
-        | Some (Bounds_dim bounds) -> (
-            match (source, constr) with
-            (* If source is [Res], then [constr] (target) is [Opnd]. *)
-            | Res, (Unconstrained_dim | At_least_dim { d_min = 1; _ }) -> ([], constr)
-            | _ -> ([], dim_conjunction constr bounds.constr)))
-    | Sym s, At_least_dim { d_min; _ } ->
-        (* The materialized extent of a symbolic dimension is its declared range. *)
-        if sym_dim_extent_exn s < d_min then
-          raise
-          @@ Shape_error
-               ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                 [ Dim_mismatch [ dim ] ] )
-        else ([], constr)
-    | (Concat _ | Affine _ | Window_pair_offset _), At_least_dim { d_min; sites } -> (
-        if
-          (* For composite axes ([Concat] and [Affine]), the minimum applies to the whole extent:
-             check immediately once [solved_extent_of_dim] knows the extent (including rigid
-             symbolic components), and otherwise retain [constr] unchanged so [unify_dim] and
-             [Dim_constr] in [solve_inequalities] keep the original whole-extent minimum pending
-             until all components and window kernels solve (gh-ocannl-2916). *)
-          d_min <= 0
-        then ([], Unconstrained_dim)
-        else
-          match solved_extent_of_dim ~check_valid_window:true dim with
-          | Some d ->
-              if d < d_min then
-                raise
-                @@ Shape_error
-                     ( "At_least_dim constraint failed, expected " ^ Int.to_string d_min,
-                       [ Dim_mismatch [ dim ] ] )
-              else ([], constr)
-          | None ->
-              (* Equations re-emit the whole [Dim_constr]; invert it there, once substituted. A
-                 broadcast result is not an equality with its operand. *)
-              let extras =
-                match source with
-                | Equation | Res | Opnd -> []
-                | Direct -> window_minimum ~closure_guesses_empty env dim ~d_min ~sites
-              in
-              (extras, constr))
-    | _, Unconstrained_dim -> ([], constr)
-  in
-  (extras, constr)
 
 (* Structural permission to take size 0: a component whose spec allows it to be empty
    ([env.emptiable_vars], which holds [env.discardable_vars] as a subset by construction), or an
@@ -8859,9 +8845,33 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~h
       let extras, env =
         match (constr, d) with
         | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
-        | At_least_dim _, (Concat _ | Affine _ | Window_pair_offset _) ->
+        | At_least_dim { d_min; sites }, (Concat _ | Affine _ | Window_pair_offset _) ->
             if Option.is_some (solved_extent_of_dim ~check_valid_window:true d) then (extras, env)
-            else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
+            else
+              let whole = Dim_constr { d; constr = orig_constr; origin } in
+              let extras, env =
+                match window_minimum d ~d_min with
+                | None -> (extras, env)
+                | Some (_, n) when n <= 0 -> (extras, env)
+                | Some (v, 1) ->
+                    (* An explicit [At_least_dim 1] means a direct index at zero and overrides
+                       use-site sizing. Only rule out an empty guess here. *)
+                    if closure_guesses_empty env v then
+                      (extras, add_zero_permissions ~non_zero_vars:(Set.add dim_var_set_empty v) env)
+                    else (extras, env)
+                | Some (v, n) -> (
+                    match find_dim_entry env v with
+                    | Some (Solved_dim _) -> (extras, env)
+                    | Some (Bounds_dim { constr = At_least_dim { d_min; sites = known }; _ })
+                      when n <= d_min
+                           && List.for_all sites
+                                ~f:(List.mem known ~equal:[%compare.equal: fixed_index_site]) ->
+                        (extras, env)
+                    | _ ->
+                        let constr = At_least_dim { d_min = n; sites } in
+                        (Dim_constr { d = Var v; constr; origin } :: extras, env))
+              in
+              (whole :: extras, env)
         | _, Var v -> (
             match find_dim env.dim_env v with
             | Some (Solved_dim _) -> assert false

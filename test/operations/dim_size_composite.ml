@@ -1566,10 +1566,10 @@ let () =
           ( { Row.beg_dims = []; dims = ds; bcast = Row.Broadcastable; prov = Row.empty_provenance },
             origin )
       in
-      let check_pair_solved ?env label ineqs check =
+      let check_pair_solved ?env ?(before = []) label ineqs check =
         let ok =
           try
-            let pending, env = run_incremental ?env [ ineqs ] in
+            let pending, env = run_incremental ?env (before @ [ ineqs ]) in
             no_pending pending && check env
           with Row.Shape_error (msg, trace) ->
             Stdio.eprintf "(not part of the golden) %s unexpectedly raised: %s\n%!" label
@@ -1853,18 +1853,19 @@ let () =
                   : _ * _)));
       (* A fixed index on the dependent extent must size the open output before closing
          (gh-ocannl-3003). Check the least feasible pair, including a skipped stride residue. *)
+      let minimum d d_min =
+        Row.Dim_constr { d; constr = Row.At_least_dim { d_min; sites = [] }; origin }
+      in
+      let discardable_env x =
+        Row.add_zero_permissions ~discardable_vars:(Set.add Row.dim_var_set_empty x) Row.empty_env
+      in
       let check_minimum ?(discardable = false) label w1 w2 d_min expected_x expected_y =
         List.iter [ false; true ] ~f:(fun rev_eq ->
             List.iter [ false; true ] ~f:(fun rev_row ->
                 let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
                 let lhs = w1 (Row.Var x) and rhs = w2 (Row.Var y) in
                 let dims = [ Row.Var x; Row.Var y ] in
-                let env =
-                  if discardable then
-                    Row.add_zero_permissions ~discardable_vars:(Set.add Row.dim_var_set_empty x)
-                      Row.empty_env
-                  else Row.empty_env
-                in
+                let env = if discardable then discardable_env x else Row.empty_env in
                 check_pair_solved ~env
                   (Printf.sprintf "%s, y >= %d (%s, %s) gives x=%s, y=%s" label d_min
                      (if rev_eq then "rhs first" else "lhs first")
@@ -1872,32 +1873,133 @@ let () =
                      expected_x expected_y)
                   [
                     (if rev_eq then eq rhs lhs else eq lhs rhs);
-                    Row.Dim_constr
-                      { d = Row.Var y; constr = Row.At_least_dim { d_min; sites = [] }; origin };
+                    minimum (Row.Var y) d_min;
                     shape_row_of_dims (if rev_row then List.rev dims else dims);
                   ]
                   (fun env -> has_dim env x expected_x && has_dim env y expected_y)))
       in
       let window stride span over = valid_window ~stride ~kernel:(plain span) over in
+      (* At a stated zero the whole extent is 3. Only the higher minimum rules it out. *)
+      List.iter [ `Zero_first; `Minimum_first; `Later_zero ] ~f:(fun order ->
+          let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+          let zero = eq (Row.Var x) (plain 0) in
+          let batches d_min =
+            let whole = [ eq (Row.Var y) (window 2 5 (Row.Var x)); minimum (Row.Var y) d_min ] in
+            match order with
+            | `Zero_first -> [ zero :: whole ]
+            | `Minimum_first -> [ whole @ [ zero ] ]
+            | `Later_zero -> [ whole; [ zero ] ]
+          in
+          let label, refusal =
+            match order with
+            | `Zero_first -> ("zero first", "At_least_dim constraint failed, expected 4")
+            | `Minimum_first -> ("minimum first", "is sized 0")
+            | `Later_zero -> ("later zero", "is sized 0")
+          in
+          let env = discardable_env x in
+          let row = shape_row_of_dims [ Row.Var x; Row.Var y ] in
+          check_pair_solved ~env ~before:(batches 2)
+            (Printf.sprintf "stated discardable x=0 gives y=3 >= 2 (%s)" label) [ row ] (fun env ->
+              has_dim env x "0_default" && has_dim env y "3_default");
+          check_refused_msg (Printf.sprintf "stated discardable x=0 cannot give y >= 4 (%s)" label)
+            ~needles:[ refusal ] (fun () ->
+              ignore (run_incremental ~env (batches 4 @ [ [ row ] ]) : _ * _)));
       check_minimum "y = x - 2" (stride_dim 2) (window 2 6) 3 "5_default" "3_default";
       check_minimum "y = 2*(x-1)" (window 4 2) (window 2 4) 3 "3_default" "4_default";
-      check_minimum ~discardable:true "y = 2*(x-1)+5, discardable x" (window 4 10) (window 2 2) 2
-        "1_default" "5_default";
+      check_minimum ~discardable:true "y = 2*(x-1)+5, discardable x" (window 4 10) (window 2 2) 4
+        "1_bcast_if_1" "5_default";
       check_minimum "y = 3*x" (stride_dim 3) Fn.id 4 "2_default" "6_default";
       check_minimum "y = padded 3*x"
         (padded_window ~stride:3 ~kernel:(plain 2))
         Fn.id 4 "2_default" "6_default";
-      let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
-      Row.add_resolve_at_use_dim x;
-      check_pair_solved "a clamped minimum preserves use-site sizing of x in y = 3*x"
-        [
-          eq (stride_dim 3 (Row.Var x)) (Row.Var y);
-          Row.Dim_constr
-            { d = Row.Var y; constr = Row.At_least_dim { d_min = 2; sites = [] }; origin };
-          bound (plain 4) x;
-          shape_row_of_dims [ Row.Var x; Row.Var y ];
-        ]
-        (fun env -> has_dim env x "4_default" && has_dim env y "12_default");
+      check_minimum "y = 6*x-2"
+        (fun x -> window 4 2 (stride_dim 3 x))
+        (window 2 4) 5 "2_default" "10_default";
+      check_minimum "y = 2*(x-1)+3"
+        (valid_window ~stride:2 ~dilation:2 ~kernel:(plain 2))
+        Fn.id 4 "2_default" "5_default";
+      check_minimum "y = 2*((x-2)-1)+3"
+        (fun x -> window 2 3 (Row.Window_pair_offset { stride = 1; span = -1; over = x }))
+        Fn.id 2 "3_default" "3_default";
+      (* The outer window needs at least 0 for minimum 4, or -1 for minimum 2. At x=0 the inner
+         windows of span 3 and 2 give 0 and -1 respectively. *)
+      List.iter
+        [ (4, 3, false); (4, 2, true); (2, 2, false) ]
+        ~f:(fun (d_min, span, required) ->
+          let x = Row.get_var ~name:"x" () in
+          let nested = window 2 7 (window 3 span (Row.Var x)) in
+          let _, env = run_stage1 ~env:(discardable_env x) [ minimum nested d_min ] in
+          pf "minimum %d reaches inner span %d and %s" d_min span
+            (if required then "requires a positive output" else "allows zero")
+            (Bool.equal (Set.mem (Row.non_zero_vars env) x) required));
+      List.iter [ false; true ] ~f:(fun outer_first ->
+          let x = Row.get_var ~name:"x" ()
+          and y = Row.get_var ~name:"y" ()
+          and z = Row.get_var ~name:"z" () in
+          let outer = [ eq (Row.Var y) (stride_dim 3 (Row.Var x)); minimum (Row.Var y) 7 ]
+          and inner = [ eq (Row.Var x) (stride_dim 2 (Row.Var z)) ] in
+          let before = if outer_first then [ outer; inner ] else [ inner; outer ] in
+          check_pair_solved ~before
+            (Printf.sprintf "y = 3*x, x = 2*z, y >= 7 (%s first) gives z=2, x=4, y=12"
+               (if outer_first then "outer" else "inner"))
+            [ shape_row_of_dims [ Row.Var z; Row.Var x; Row.Var y ] ]
+            (fun env ->
+              has_dim env z "2_default" && has_dim env x "4_default" && has_dim env y "12_default"));
+      List.iter [ false; true ] ~f:(fun discardable ->
+          List.iter [ `Before; `After; `Later ] ~f:(fun order ->
+              let x = Row.get_var ~name:"x" () and y = Row.get_var ~name:"y" () in
+              let env = if discardable then discardable_env x else Row.empty_env in
+              let whole = [ eq (stride_dim 3 (Row.Var x)) (Row.Var y); minimum (Row.Var y) 2 ]
+              and use = [ bound (plain 4) x; Row.Terminal_dim (false, Row.Var y, origin) ] in
+              let label, before =
+                match order with
+                | `Before -> ("GLB first", [ use @ whole ])
+                | `After -> ("minimum first", [ whole @ use ])
+                | `Later -> ("later GLB", [ whole; use ])
+              in
+              check_pair_solved ~env ~before
+                (Printf.sprintf "a minimum of one preserves use-site sizing of %s x in y = 3*x (%s)"
+                   (if discardable then "discardable" else "ordinary")
+                   label)
+                [ shape_row_of_dims [ Row.Var x; Row.Var y ] ]
+                (fun env -> has_dim env x "4_default" && has_dim env y "12_default")));
+      (* Only the permission changes on this pass. The row seen first must use the mark when the
+         next stage closes it, even without another binding to force a retry. *)
+      let x = Row.get_var ~name:"x" () in
+      let held, env =
+        Row.solve_inequalities ~stage:Stage6b
+          [ shape_row_of_dims [ Row.Var x ]; minimum (stride_dim 3 (Row.Var x)) 2 ]
+          (discardable_env x)
+      in
+      let pending, closed = Row.solve_inequalities ~stage:Stage7 held env in
+      p "the last constraint of stage 6b protects the first row from an empty guess"
+        (Set.mem (Row.non_zero_vars env) x && no_pending pending && has_dim closed x "1_bcast_if_1");
+      let x = Row.get_var ~name:"x" () in
+      let source : Row.constraint_origin =
+        {
+          lhs_name = "i => 6";
+          lhs_kind = `Output;
+          rhs_name = "einsum_slot_spec_to_dims_bio";
+          rhs_kind = `Output;
+          operation = Some "At_least_dim";
+        }
+      in
+      let _, env =
+        run_stage1
+          [
+            Row.Dim_constr
+              {
+                d = stride_dim 3 (Row.Var x);
+                constr = Row.At_least_dim { d_min = 7; sites = [] };
+                origin = [ source ];
+              };
+          ]
+      in
+      p "a derived minimum retains the whole constraint's origin"
+        (match Row.find_dim_entry env x with
+        | Some (Row.Bounds_dim { origin = [ o ]; constr = At_least_dim { d_min = 3; _ }; _ }) ->
+            String.equal o.lhs_name source.lhs_name
+        | _ -> false);
       check_refused_msg "a dependent fixed index adds its spec to an equal parameter bound"
         ~needles:[ "einsum spec \"i => 2\""; "einsum spec \"j => 4\""; "at least 5" ] (fun () ->
           let x = Row.Var (Row.get_var ~name:"x" ()) and y = Row.Var (Row.get_var ~name:"y" ()) in
