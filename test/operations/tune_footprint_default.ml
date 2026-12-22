@@ -11,8 +11,8 @@
    scratch of its own. The scratch's [Never_virtual] used to live only in the lowering's lineage
    table, so the base's scratch had no placement in the candidate's fork, and arm A's first
    candidate tripped [Tnode.Placements.is_materialized_peek]'s [None] assertion in
-   [Schedule.analyze_parallel_chains]. Now the scratch's placement is its declared intent, which
-   travels with the node.
+   [Parallel_chains.analyze_parallel_chains]. Now the scratch's placement is its declared intent,
+   which travels with the node.
 
    Leg 1 (the issue): the call completes, arm A timed a rebased candidate with none failing, and the
    shipped routine computes the untuned output bit for bit (integer inputs, every sum exact in

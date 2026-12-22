@@ -1071,33 +1071,7 @@ val aligned_chains :
   ?expanded_zeros:Tnode.t list ->
   Low_level.optimized ->
   (Low_level.t * (Indexing.symbol * int) list) list option
-(** The cross-nest analysis behind {!default_gpu} (the CPU preset proves nests separately), as data:
-    per top-level loop nest (paired with the nest statement itself), the outermost loops that may
-    carry hardware geometry — already trimmed to the common aligned prefix each dependency component
-    admits, so chain position [k] of two linked nests denotes the same hardware thread coordinate
-    and the two extents at position [k] are equal. [None] when the analysis bails, i.e. when the
-    kernel is not safely parallelizable at all.
-
-    [max_chain] caps each nest's chain length; the default 2 mirrors the presets' one-Grid +
-    one-Workgroup shape. A caller supplying its own geometry per chain position passes the arity it
-    needs — a batched matmul site's chain is its batch loops plus row plus column, and capping at 2
-    made every rank-3+ site's companion coverage decline (gh-ocannl-569). The alignment rule itself
-    is arity-independent.
-
-    The presets consume this to emit their own Grid/Workgroup-per-nest geometry. A sketch pipeline
-    (autotune) consumes it to cover the nests it does {e not} build — a tensorized accumulation nest
-    binds two [Grid] slots and a [Workgroup] lane, geometry no preset emits, and its companion nests
-    must be annotated with the matching slot structure or [Low_level.validate_parallel] rejects
-    their writes (gh-ocannl-521). Callers supplying their own geometry must keep the positional
-    pairing: the alignment argument is exactly that thread [(c0, c1, ...)] covers the same index
-    slice in every linked nest.
-
-    [expanded_zeros] names nodes whose whole-node [Zero_out] the caller's schedule will turn into a
-    per-element nest ({!Expand_zero}) carrying the caller's geometry. Materialized [Zero_out]
-    statements for those nodes are skipped for the query instead of bailing it as a bare
-    materialized write — the write they stand for is not bare by the time the code is validated.
-    Non-materialized [Zero_out] statements are kept in place so per-thread scratch retains its
-    initializing write (gh-ocannl-2917). *)
+(** {!Parallel_chains.aligned_chains}: the cross-nest analysis behind {!default_gpu}, as data. *)
 
 (** How the default GPU schedule's lane geometry treats a preamble reduction — a serial loop
     accumulating into the fused attention backward's [dp] scope local ahead of the lane loop,

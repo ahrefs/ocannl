@@ -358,7 +358,7 @@ files.
   `Schedule.aligned_chains` — the default annotators' cross-nest analysis exposed as data (which
   loops may carry geometry, already trimmed so that chain position *k* denotes the same thread
   coordinate in every linked nest), which lets a pipeline supply its own per-position geometry while
-  alignment stays `schedule.ml`'s rule. A pipeline that instead leaves companions bare and counts on
+  alignment stays `parallel_chains.ml`'s rule. A pipeline that instead leaves companions bare and counts on
   `Fuse_epilogue` absorbing them has NO surviving form when the fusion declines; that cascade
   (gh-ocannl-521) had every GPU backend seeding tensorized candidates in bulk and timing none of
   them. Residual, shared with the shipped zeroing geometry: a tensorized nest's workgroup slot is the

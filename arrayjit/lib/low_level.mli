@@ -2756,8 +2756,8 @@ val scope_value_syms : t -> (int, Indexing.symbol list) Base.Hashtbl.t
     symbols, so a global union would import foreign statements' symbols into unrelated setters;
     scope-internal flow is covered lexically by {!scalar_value_syms} (over-approximating a
     [Local_scope]'s value by the union of symbols in its body's scalar expressions). Consumed by the
-    setter value scans ({!affine_relations} and [Schedule.scan_accesses]) so a value routed through
-    a scope-local is not laundered of its symbols (gh-494 per-thread value-variance). *)
+    setter value scans ({!affine_relations} and [Parallel_chains.scan_accesses]) so a value routed
+    through a scope-local is not laundered of its symbols (gh-494 per-thread value-variance). *)
 
 val scalar_value_syms :
   locals:(int, Indexing.symbol list) Base.Hashtbl.t -> scalar_t -> Indexing.symbol list
@@ -2820,7 +2820,7 @@ val outer_local_write_in_hardware_loop :
 val has_set_local : t -> bool
 (** Fast check whether [t] contains any [Set_local] statement (including inside [Local_scope]
     bodies), used to gate {!affine_relations} extraction in {!val-parallel_violation} and
-    [Schedule.nest_hazards]. *)
+    [Parallel_chains.nest_hazards]. *)
 
 val lane_all_reduce_local :
   reassociable:(Tnode.t -> bool) -> index:Indexing.symbol -> extent:int -> t -> scope_id option

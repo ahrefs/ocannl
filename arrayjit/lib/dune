@@ -129,6 +129,7 @@
   rewrites
   cost_model
   schedule_space
+  parallel_chains
   schedule
   schedule_cache
   assignments
