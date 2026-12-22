@@ -362,8 +362,14 @@ let () =
                       (LL.Set_local
                          ( acc,
                            L.add (LL.Get_local acc)
-                             (L.get k_tn [| idcs.(0); idcs.(3); idcs.(2); L.iter d |]) )) );
-              orig_indices = [| L.fixed 0 |];
+                             (L.get k_tn
+                                [|
+                                  L.Idx.Index_vec.get idcs 0;
+                                  L.Idx.Index_vec.get idcs 3;
+                                  L.Idx.Index_vec.get idcs 2;
+                                  L.iter d;
+                                |]) )) );
+              orig_indices = L.Idx.Index_vec.singleton (L.fixed 0);
               mint = LL.Schedule_minted;
             }
         in

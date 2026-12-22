@@ -88,7 +88,7 @@ let () =
          (cmp_at Ops.single Ops.Cmplt (c 20.) (get acc [| iter g |]))
          (set other [| iter g |] (c 1.)))
   in
-  let merge_leaf = LL.Get_merge_buffer (acc, [| iter g |]) in
+  let merge_leaf = LL.Get_merge_buffer (acc, Idx.Index_vec.singleton (iter g)) in
   let merge_read = loop_n g 2 (set other [| iter g |] merge_leaf) in
   let merge_scalar = add (c 1.) merge_leaf in
   p "code_mentions_tn ~merge_buffer:true sees a read in a guard's condition only"
@@ -116,7 +116,10 @@ let merge_program ~name ~read_acc ~materialized =
   let opt, acc, out, observed =
     epilogue_program ~name ~prefix:"m" ~materialized ~consumer:(fun ~acc ~out:_ ~observed ->
         let merge_src = if read_acc then acc else other_src in
-        loop_n g 2 (set observed [| iter g |] (LL.Get_merge_buffer (merge_src, [| iter g |]))))
+        loop_n g 2
+          (set observed
+             [| iter g |]
+             (LL.Get_merge_buffer (merge_src, Idx.Index_vec.singleton (iter g)))))
   in
   let merge_src = if read_acc then acc else other_src in
   (opt, acc, merge_src, out, observed)

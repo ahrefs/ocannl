@@ -24,7 +24,8 @@ let put sc = set_at out (fixed 0) sc
 let scope_id = LL.get_scope st
 
 let scope ?(id = scope_id) body : LL.scalar_t =
-  Local_scope { id; body; orig_indices = [| fixed 0 |]; mint = Inlined_computation }
+  Local_scope
+    { id; body; orig_indices = Idx.Index_vec.singleton (fixed 0); mint = Inlined_computation }
 
 let reads policy code =
   let hooks =
@@ -370,7 +371,7 @@ let () =
   p "the capped alternatives do not depend on how the selects are spelled"
     (List.equal Set.equal plain inverted);
   p "the setter's own reads and merge-buffer reads are no contributors"
-    (set_eq (ev (add (at out) (LL.Get_merge_buffer (a, [| fixed 0 |])))) []);
+    (set_eq (ev (add (at out) (LL.Get_merge_buffer (a, Idx.Index_vec.singleton (fixed 0))))) []);
   p "a gather charges its index and its table"
     (set_eq (ev (gather ~tn:b ~idcs:[| fixed 0 |] ~dyn_axis:0 ~dyn_value:(at a, single))) [ a; b ]);
   p "a projection charges only its rendered operand"
@@ -407,7 +408,9 @@ let () =
   p "the setter's own reads and merge-buffer reads record no site"
     (Map.is_empty
        (LL.read_charge ~self:out
-          (add (add (at out) (at1 out)) (LL.Get_merge_buffer (a, [| fixed 1 |]))))
+          (add
+             (add (at out) (at1 out))
+             (LL.Get_merge_buffer (a, Idx.Index_vec.singleton (fixed 1)))))
          .sites);
   p "reads in different arms of a select are never a pair: one site in each arm"
     (let c = LL.read_charge ~self:out (where_ (at b) (at a) (at1 a)) in
@@ -719,7 +722,10 @@ let () =
   let g = gather ~tn:b ~idcs:[| fixed 0 |] ~dyn_axis:0 ~dyn_value:(at a, single) in
   p "buffer spans touch both a gather's table and its index node" (has_keys (put g) [ out; b; a ]);
   p "buffer spans ignore Get_merge_buffer and scope locals"
-    (has_keys (put (add (LL.Get_merge_buffer (a, [| fixed 0 |])) (LL.Get_local scope_id))) [ out ]);
+    (has_keys
+       (put
+          (add (LL.Get_merge_buffer (a, Idx.Index_vec.singleton (fixed 0))) (LL.Get_local scope_id)))
+       [ out ]);
   let tile =
     tile_mma
       ~d:(d_, [| fixed 0 |])
@@ -754,7 +760,7 @@ let () =
       binop Ops.Arg2 (at a) (at b);
       g;
       where_ (at c_) (scope (LL.Set_local (scope_id, g))) (add (at d_) (at e_));
-      add (at out) (LL.Get_merge_buffer (f_, [| fixed 0 |]));
+      add (at out) (LL.Get_merge_buffer (f_, Idx.Index_vec.singleton (fixed 0)));
     ]
   in
   p_all "every node read_charge collects at any level appears in buffer_access_spans" corpus
@@ -817,7 +823,7 @@ let () =
       | C_staged_compilation, LL.Opaque_effect -> true
       | C_zero_out, LL.Zero_write tn -> Tn.equal tn out
       | (C_set | C_set_from_vec), LL.Indexed_write (tn, idcs) ->
-          Tn.equal tn out && Array.equal Idx.equal_axis_index idcs idcs_i
+          Tn.equal tn out && Idx.Index_vec.equal idcs (Idx.Index_vec.of_array idcs_i)
       | C_set_dynamic, LL.Dynamic_write tn -> Tn.equal tn out
       | C_tile_mma, LL.Cooperative_write { d; a = a'; b = b' } ->
           Tn.equal d d_ && Tn.equal a' a && Tn.equal b' b
@@ -842,40 +848,30 @@ let () =
     | Idx.Iterator s when Idx.equal_symbol s i || Idx.equal_symbol s lane -> Idx.Iterator j
     | idx -> idx
   in
+  let at_j = Idx.Index_vec.singleton (iter j) in
   let mapped_tile = LL.map_indices ~fidx:rename_i_and_lane_to_j tile in
   p "map_indices rewrites Tile_mma d/a/b indices and fallback while preserving lane"
     (match mapped_tile with
     | LL.Tile_mma
-        {
-          d = _, [| Idx.Iterator sd |];
-          a = _, [| Idx.Iterator sa |];
-          b = _, [| Idx.Iterator sb |];
-          lane = l';
-          fallback = LL.Set { idcs = [| Idx.Iterator sf |]; _ };
-          _;
-        } ->
-        Idx.equal_symbol sd j && Idx.equal_symbol sa j && Idx.equal_symbol sb j
-        && Idx.equal_symbol sf j && Idx.equal_symbol l' lane
+        { d = _, vd; a = _, va; b = _, vb; lane = l'; fallback = LL.Set { idcs = vf; _ }; _ } ->
+        Idx.Index_vec.equal vd at_j && Idx.Index_vec.equal va at_j && Idx.Index_vec.equal vb at_j
+        && Idx.Index_vec.equal vf at_j && Idx.equal_symbol l' lane
     | _ -> false);
   let merge_and_scope =
     LL.Binop
       ( Ops.Add,
-        (LL.Get_merge_buffer (a, [| iter i |]), single),
+        (LL.Get_merge_buffer (a, Idx.Index_vec.singleton (iter i)), single),
         (scope_of ~orig_indices:[| iter i |] scope_id (LL.Set_local (scope_id, embed i)), single) )
   in
   p "map_scalar_indices rewrites Get_merge_buffer, Local_scope orig_indices, body, and Embed_index"
     (match LL.map_scalar_indices ~fidx:rename_i_and_lane_to_j merge_and_scope with
     | LL.Binop
         ( Ops.Add,
-          (LL.Get_merge_buffer (_, [| Idx.Iterator sm |]), _),
+          (LL.Get_merge_buffer (_, vm), _),
           ( LL.Local_scope
-              {
-                body = LL.Set_local (_, LL.Embed_index (Idx.Iterator sb));
-                orig_indices = [| Idx.Iterator so |];
-                _;
-              },
+              { body = LL.Set_local (_, LL.Embed_index (Idx.Iterator sb)); orig_indices = vo; _ },
             _ ) ) ->
-        Idx.equal_symbol sm j && Idx.equal_symbol sb j && Idx.equal_symbol so j
+        Idx.Index_vec.equal vm at_j && Idx.equal_symbol sb j && Idx.Index_vec.equal vo at_j
     | _ -> false);
   (* Focused witness for [serialize_workgroup_barriers]' loop-variant conditional-sync branch
      ([expand_loop_cond_sync] -> [subst_symbol_const]): unrolls [k = 0..2], substitutes [k] into
@@ -937,9 +933,9 @@ let () =
           (match stmt with
           | LL.Workgroup_barrier -> has_barrier := true
           | LL.Set { tn; idcs; llsc; _ } when Tn.equal tn out_cv ->
-              out_writes := (idcs.(0), llsc) :: !out_writes
+              out_writes := (Idx.Index_vec.get idcs 0, llsc) :: !out_writes
           | LL.Set { tn; idcs; llsc; _ } when Tn.equal tn shadow_cv ->
-              shadow_writes := (ctx.F.loops, idcs.(0), llsc) :: !shadow_writes
+              shadow_writes := (ctx.F.loops, Idx.Index_vec.get idcs 0, llsc) :: !shadow_writes
           | _ -> ());
           F.Continue ());
     }
@@ -1037,9 +1033,10 @@ let () =
     | C_constant_bits -> LL.Constant_bits 1L
     | C_get_local -> LL.Get_local sc_id
     | C_embed_index -> embed i
-    | C_get_merge_buffer -> LL.Get_merge_buffer (w2, [| iter i; iter j |])
+    | C_get_merge_buffer -> LL.Get_merge_buffer (w2, Idx.Index_vec.of_list [ iter i; iter j ])
     | C_unop -> LL.Unop (Ops.Neg, (rd n_a, single))
-    | C_round_read -> LL.Round_read (LL.Read_get (w2, [| iter i; iter j |]), Ops.half)
+    | C_round_read ->
+        LL.Round_read (LL.Read_get (w2, Idx.Index_vec.of_list [ iter i; iter j ]), Ops.half)
   in
   let multi_child_stmts =
     List.map ~f:stmt_sample
@@ -1366,7 +1363,7 @@ let () =
           {
             id = sc_id;
             body = LL.Set_local (sc_id, rd n_b);
-            orig_indices = [| iter i |];
+            orig_indices = Idx.Index_vec.singleton (iter i);
             mint = LL.Inlined_computation;
           },
         Ops.half )
@@ -1375,7 +1372,12 @@ let () =
     LL.Round_read
       ( LL.Read_round
           ( LL.Read_get_dynamic
-              { tn = w2; idcs = [| iter i; iter j |]; dyn_axis = 0; dyn_value = (rd n_a, single) },
+              {
+                tn = w2;
+                idcs = Idx.Index_vec.of_list [ iter i; iter j ];
+                dyn_axis = 0;
+                dyn_value = (rd n_a, single);
+              },
             Ops.half ),
         Ops.bfloat16 )
   in
@@ -1412,14 +1414,17 @@ let () =
   in
   p "map_scalar_indices rewrites orig_indices inside Read_local_scope under Round_read"
     (match renamed_scope with
-    | LL.Round_read (LL.Read_local_scope { orig_indices = [| Idx.Iterator s |]; _ }, _) ->
-        Idx.equal_symbol s k
+    | LL.Round_read (LL.Read_local_scope { orig_indices; _ }, _) -> (
+        match Idx.Index_vec.to_list orig_indices with
+        | [ Idx.Iterator s ] -> Idx.equal_symbol s k
+        | _ -> false)
     | _ -> false);
   p "map_scalar_indices rewrites indices inside a nested Read_round / Read_get_dynamic"
     (match renamed_nested with
-    | LL.Round_read (LL.Read_round (LL.Read_get_dynamic { idcs = [| Idx.Iterator s; _ |]; _ }, _), _)
-      ->
-        Idx.equal_symbol s k
+    | LL.Round_read (LL.Read_round (LL.Read_get_dynamic { idcs; _ }, _), _) -> (
+        match Idx.Index_vec.to_list idcs with
+        | [ Idx.Iterator s; _ ] -> Idx.equal_symbol s k
+        | _ -> false)
     | _ -> false);
   let read_stmt_count = ref 0 in
   let read_dyn_count = ref 0 in
@@ -1434,7 +1439,7 @@ let () =
           {
             id = sc_id;
             body = LL.Set_local (sc_id, rd n_b);
-            orig_indices = [| iter i |];
+            orig_indices = Idx.Index_vec.singleton (iter i);
             mint = LL.Inlined_computation;
           })
       : LL.read);
@@ -1445,14 +1450,19 @@ let () =
          s)
        ~read:Fn.id
        (LL.Read_get_dynamic
-          { tn = w2; idcs = [| iter i; iter j |]; dyn_axis = 0; dyn_value = (rd n_a, single) })
+          {
+            tn = w2;
+            idcs = Idx.Index_vec.of_list [ iter i; iter j ];
+            dyn_axis = 0;
+            dyn_value = (rd n_a, single);
+          })
       : LL.read);
   ignore
     (LL.map_read_children ~stmt:Fn.id ~scalar:Fn.id
        ~read:(fun r ->
          Int.incr read_nested_count;
          r)
-       (LL.Read_round (LL.Read_get (w2, [| iter i; iter j |]), Ops.half))
+       (LL.Read_round (LL.Read_get (w2, Idx.Index_vec.of_list [ iter i; iter j ]), Ops.half))
       : LL.read);
   p "map_read_children visits Read_local_scope body, Read_get_dynamic index, and Read_round child"
     (!read_stmt_count = 1 && !read_dyn_count = 1 && !read_nested_count = 1)

@@ -527,7 +527,7 @@ let row_statement llc out r =
   let found = ref None in
   walk llc ~on_stmt:(function
     | LL.Set { tn; idcs; llsc; _ } as s
-      when Tn.equal tn out && Poly.equal idcs.(0) (Ir.Indexing.Fixed_idx r) ->
+      when Tn.equal tn out && Poly.equal (Idx.Index_vec.get idcs 0) (Ir.Indexing.Fixed_idx r) ->
         found := Some (s, llsc)
     | _ -> ());
   !found

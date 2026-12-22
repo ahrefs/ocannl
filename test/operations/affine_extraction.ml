@@ -29,7 +29,7 @@ let sp = Ops.single
 let for_over ?(extent = 4) sym body =
   LL.For_loop { index = sym; from_ = 0; to_ = extent - 1; body; axis = LL.Serial }
 
-let get tn idcs = LL.Get (tn, idcs)
+let get tn idcs = LL.Get (tn, Idx.Index_vec.of_array idcs)
 let it s = Idx.Iterator s
 
 let show_idx = function
@@ -76,7 +76,8 @@ let show (a : Tn.t Aff.access) =
   Stdio.printf "%-2s %-3s %-14s loops=[%s] path=[%s] %s\n"
     (if a.a_write then "wr" else "rd")
     (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name a.a_tn))
-    (Printf.sprintf "[%s]" (String.concat_array ~sep:";" (Array.map a.a_map ~f:show_idx)))
+    (Printf.sprintf "[%s]"
+       (String.concat ~sep:";" (List.map (Idx.Index_vec.to_list a.a_map) ~f:show_idx)))
     (show_loops a.a_loops) (show_path a.a_path) flags
 
 let () =
@@ -97,7 +98,7 @@ let () =
          (LL.Set
             {
               tn = c;
-              idcs = [| it i; it j |];
+              idcs = Idx.Index_vec.of_list [ it i; it j ];
               llsc = LL.Binop (Ops.Add, (get a [| it i; it j |], sp), (get b [| it j |], sp));
               debug = "";
             }))
@@ -109,7 +110,7 @@ let () =
          (LL.Set
             {
               tn = s;
-              idcs = [| it i2 |];
+              idcs = Idx.Index_vec.singleton (it i2);
               llsc = LL.Binop (Ops.Add, (get s [| it i2 |], sp), (get a [| it i2; it k |], sp));
               debug = "";
             }))
@@ -119,7 +120,14 @@ let () =
     LL.If
       {
         cond = (get g [| Idx.Fixed_idx 0 |], sp);
-        body = LL.Set { tn = d; idcs = [| Idx.Fixed_idx 0 |]; llsc = LL.Constant 1.; debug = "" };
+        body =
+          LL.Set
+            {
+              tn = d;
+              idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
+              llsc = LL.Constant 1.;
+              debug = "";
+            };
       }
   in
   let gather =
@@ -128,12 +136,12 @@ let () =
       (LL.Set
          {
            tn = e;
-           idcs = [| it i3 |];
+           idcs = Idx.Index_vec.singleton (it i3);
            llsc =
              LL.Get_dynamic
                {
                  tn = a;
-                 idcs = [| Idx.Fixed_idx 0; Idx.Fixed_idx 0 |];
+                 idcs = Idx.Index_vec.of_list [ Idx.Fixed_idx 0; Idx.Fixed_idx 0 ];
                  dyn_axis = 0;
                  dyn_value = (get ids [| it i3 |], sp);
                };
@@ -153,7 +161,7 @@ let () =
              LL.Set
                {
                  tn = e;
-                 idcs = [| it i6 |];
+                 idcs = Idx.Index_vec.singleton (it i6);
                  llsc = LL.Binop (Ops.Add, (get e [| it i6 |], sp), (LL.Constant 1., sp));
                  debug = "";
                };
@@ -234,7 +242,7 @@ let () =
       {
         id = la;
         body = LL.Set_local (la, get x [| it i7 |]);
-        orig_indices = [| it i7 |];
+        orig_indices = Idx.Index_vec.singleton (it i7);
         mint = LL.Inlined_computation;
       }
   in
@@ -244,9 +252,15 @@ let () =
         id = lb;
         body =
           LL.Seq
-            ( LL.Set { tn = x; idcs = [| it i7 |]; llsc = LL.Constant 5.; debug = "" },
+            ( LL.Set
+                {
+                  tn = x;
+                  idcs = Idx.Index_vec.singleton (it i7);
+                  llsc = LL.Constant 5.;
+                  debug = "";
+                },
               LL.Set_local (lb, LL.Constant 1.) );
-        orig_indices = [| it i7 |];
+        orig_indices = Idx.Index_vec.singleton (it i7);
         mint = LL.Inlined_computation;
       }
   in
@@ -255,7 +269,7 @@ let () =
       (LL.Set
          {
            tn = y2;
-           idcs = [| it i7 |];
+           idcs = Idx.Index_vec.singleton (it i7);
            llsc = LL.Binop (Ops.Add, (scope_a, sp), (scope_b, sp));
            debug = "";
          })
@@ -279,7 +293,7 @@ let () =
       (LL.Set
          {
            tn = y2;
-           idcs = [| it i7 |];
+           idcs = Idx.Index_vec.singleton (it i7);
            llsc = LL.Binop (Ops.Add, (scope_b, sp), (scope_a, sp));
            debug = "";
          })
@@ -359,10 +373,10 @@ let () =
                    {
                      id = ls;
                      body = LL.Set_local (ls, B.get p_ [| B.iter i9 |]);
-                     orig_indices = [| B.iter i9 |];
+                     orig_indices = Idx.Index_vec.singleton (B.iter i9);
                      mint = LL.Inlined_computation;
                    })
-                (LL.Get_merge_buffer (m_, [| B.iter i9 |]))));
+                (LL.Get_merge_buffer (m_, Idx.Index_vec.singleton (B.iter i9)))));
         (* 3: a gated second operand *)
         B.loop_n i10 4
           (B.set r_

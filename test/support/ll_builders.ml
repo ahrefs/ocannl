@@ -51,8 +51,10 @@ let fixed n : Idx.axis_index = Idx.Fixed_idx n
 (** [aff terms offset] is the affine index [sum (coeff * symbol) + offset]. *)
 let aff terms offset : Idx.axis_index = Idx.affine ~symbols:terms ~offset
 
-let set ?(debug = "") tn idcs llsc : LL.t = LL.Set { tn; idcs; llsc; debug }
-let get tn idcs : LL.scalar_t = LL.Get (tn, idcs)
+let set ?(debug = "") tn idcs llsc : LL.t =
+  LL.Set { tn; idcs = Idx.Index_vec.of_array idcs; llsc; debug }
+
+let get tn idcs : LL.scalar_t = LL.Get (tn, Idx.Index_vec.of_array idcs)
 let zero tn : LL.t = LL.Zero_out tn
 let seq a b : LL.t = LL.Seq (a, b)
 
@@ -99,7 +101,7 @@ let declare_local ?(needs_init = false) id : LL.t = LL.Declare_local { id; needs
     {!Ir.Ops.vec_unop_lanes} (a peeled tail store), and [arg] carries its OWN precision, typically
     [uint4x32] for a counter block. *)
 let set_from_vec ?(debug = "") ~length ~vec_unop tn idcs (arg : LL.scalar_arg) : LL.t =
-  LL.Set_from_vec { tn; idcs; length; vec_unop; arg; debug }
+  LL.Set_from_vec { tn; idcs = Idx.Index_vec.of_array idcs; length; vec_unop; arg; debug }
 
 (** {2 Scan loops}
 
@@ -153,12 +155,18 @@ let define_local id v : LL.t list =
     [Ll_test.optimize_scoped]. *)
 let scope ?(orig_indices = [||]) ?id tn v : LL.scalar_t =
   let id = match id with Some id -> id | None -> LL.get_scope tn in
-  LL.Local_scope { id; body = LL.Set_local (id, v); orig_indices; mint = LL.Inlined_computation }
+  LL.Local_scope
+    {
+      id;
+      body = LL.Set_local (id, v);
+      orig_indices = Idx.Index_vec.of_array orig_indices;
+      mint = LL.Inlined_computation;
+    }
 
 (** [scope_of id body] is the inlined computation over [id] (see {!scope}) with its body spelled
     out, for a body that is not a single assignment. *)
 let scope_of ?(orig_indices = [||]) ?(mint = LL.Inlined_computation) id body : LL.scalar_t =
-  LL.Local_scope { id; body; orig_indices; mint }
+  LL.Local_scope { id; body; orig_indices = Idx.Index_vec.of_array orig_indices; mint }
 
 (** {2 Dynamic indexing}
 
@@ -184,7 +192,7 @@ let dyn_idcs ~idcs ~dyn_axis =
       ("Ll_test: dyn_axis " ^ Int.to_string dyn_axis ^ " is outside the "
       ^ Int.to_string (Array.length idcs)
       ^ " index slots of the node");
-  Array.mapi idcs ~f:(fun i idx -> if i = dyn_axis then fixed 0 else idx)
+  Idx.Index_vec.init (Array.length idcs) ~f:(fun i -> if i = dyn_axis then fixed 0 else idcs.(i))
 
 (** [gather ~tn ~idcs ~dyn_axis ~dyn_value] reads [tn] at [idcs] with the [dyn_axis] row taken from
     the runtime value [dyn_value] (an index-valued scalar paired with the precision it is read at —
@@ -232,11 +240,12 @@ let scatter_add ~tn ~idcs ~dyn_axis ~(dyn_value : LL.scalar_arg) (addend : LL.sc
 let tile_mma ?(ta = false) ?(tb = false) ?(m = 2) ?(n = 2) ?(k = 2) ?ldd ?lda ?ldb ?tile ?lane
     ~(d : Tn.t * Idx.axis_index array) ~(a : Tn.t * Idx.axis_index array)
     ~(b : Tn.t * Idx.axis_index array) (fallback : LL.t) : LL.t =
+  let freeze (tn, idcs) = (tn, Idx.Index_vec.of_array idcs) in
   LL.Tile_mma
     {
-      d;
-      a;
-      b;
+      d = freeze d;
+      a = freeze a;
+      b = freeze b;
       ta;
       tb;
       m;

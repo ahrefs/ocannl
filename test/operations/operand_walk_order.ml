@@ -191,7 +191,7 @@ let freshening_row name ~arity ~rhs =
   in
   let body =
     LL.instantiate_at_synthetic_read ~placements ~static_indices:[] self
-      [ (Some cell, set self cell (rhs args)) ]
+      [ (Some (Idx.Index_vec.of_array cell), set self cell (rhs args)) ]
     |> Result.ok_or_failwith
   in
   let bindings = ref [] in

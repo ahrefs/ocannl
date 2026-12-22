@@ -472,7 +472,7 @@ let () =
     in
     LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices:[]
       a
-      [ (Some [| aff [ (1, ps) ] (-2) |], def) ]
+      [ (Some (Idx.Index_vec.singleton (aff [ (1, ps) ] (-2))), def) ]
   in
   p "instantiate_at_synthetic_read: body subst overflow refuses with 13:call-site-index-mismatch"
     (match synth_subst ~name:"crf_synth_subst_ovf" ~coeff:m with
@@ -487,24 +487,31 @@ let () =
   let m = Int.max_value in
   let s = sym () and t = sym () and f = sym () and i = sym () and j = sym () in
   let dims22 = [| 2; 2 |] in
-  let flat = [| Idx.Sub_axis; iter t |] in
+  let flat = Idx.Index_vec.of_list [ Idx.Sub_axis; iter t ] in
+  let iv = Idx.Index_vec.of_array in
+  let af_view ?range ?vec ~dims a = Af.view ?range ?vec ~dims (iv a) in
   p "merge: co * k.size overflow declines common_layout"
-    (Option.is_none (Af.common_layout ~dims:dims22 [| aff [ (m, s) ] 0; fixed 0 |] flat));
+    (Option.is_none (Af.common_layout ~dims:dims22 (iv [| aff [ (m, s) ] 0; fixed 0 |]) flat));
   p "merge: offset * k.size overflow declines common_layout"
-    (Option.is_none (Af.common_layout ~dims:dims22 [| fixed m; fixed 0 |] flat));
+    (Option.is_none (Af.common_layout ~dims:dims22 (iv [| fixed m; fixed 0 |]) flat));
   p "merge: (offset * k.size) + k.offset overflow declines common_layout"
-    (Option.is_none (Af.common_layout ~dims:dims22 [| fixed (m / 2); fixed 2 |] flat));
+    (Option.is_none (Af.common_layout ~dims:dims22 (iv [| fixed (m / 2); fixed 2 |]) flat));
   p "control: merge (max/2) * 2 + 1 = max succeeds"
-    (match Af.common_layout ~dims:dims22 [| fixed (m / 2); fixed 1 |] flat with
-    | Some ([| Idx.Sub_axis; got |], [| Idx.Sub_axis; _ |]) -> Idx.equal_axis_index got (fixed m)
+    (match Af.common_layout ~dims:dims22 (iv [| fixed (m / 2); fixed 1 |]) flat with
+    | Some (l, r) -> (
+        match (Idx.Index_vec.to_list l, Idx.Index_vec.to_list r) with
+        | [ Idx.Sub_axis; got ], [ Idx.Sub_axis; _ ] -> Idx.equal_axis_index got (fixed m)
+        | _ -> false)
     | _ -> false);
   p "merge: coalescing overflow ((max/2)*2 + 2) declines common_layout"
     (Option.is_none
-       (Af.common_layout ~dims:dims22 [| aff [ (m / 2, s) ] 0; aff [ (2, s) ] 0 |] flat));
+       (Af.common_layout ~dims:dims22 (iv [| aff [ (m / 2, s) ] 0; aff [ (2, s) ] 0 |]) flat));
   p "control: merge coalescing ((max/2)*2 + 1 = max) succeeds"
-    (match Af.common_layout ~dims:dims22 [| aff [ (m / 2, s) ] 0; iter s |] flat with
-    | Some ([| Idx.Sub_axis; got |], [| Idx.Sub_axis; _ |]) ->
-        Idx.equal_axis_index got (aff [ (m, s) ] 0)
+    (match Af.common_layout ~dims:dims22 (iv [| aff [ (m / 2, s) ] 0; iter s |]) flat with
+    | Some (l, r) -> (
+        match (Idx.Index_vec.to_list l, Idx.Index_vec.to_list r) with
+        | [ Idx.Sub_axis; got ], [ Idx.Sub_axis; _ ] -> Idx.equal_axis_index got (aff [ (m, s) ] 0)
+        | _ -> false)
     | _ -> false);
   (* Program-level reach of [Affine.common_layout] in the inliner: flat producer over [[2; 4]] read
      per-axis at [(2^60 * s - 2^61, 0)] for [s = 2] (row 0, col 0 -> cell 0, value 1). At base,
@@ -539,9 +546,9 @@ let () =
      letting [union_covers_box] see an empty target and return true. *)
   p "view size overflow: [|M; M|] flattened Fixed_idx 0 does not cover box"
     (not
-       (Af.covers_box ~range:(fun _ -> None) (Af.view ~dims:[| m; m |] [| Idx.Sub_axis; fixed 0 |])));
+       (Af.covers_box ~range:(fun _ -> None) (af_view ~dims:[| m; m |] [| Idx.Sub_axis; fixed 0 |])));
   p "control: [|1; 1|] flattened Fixed_idx 0 covers box"
-    (Af.covers_box ~range:(fun _ -> None) (Af.view ~dims:[| 1; 1 |] [| Idx.Sub_axis; fixed 0 |]));
+    (Af.covers_box ~range:(fun _ -> None) (af_view ~dims:[| 1; 1 |] [| Idx.Sub_axis; fixed 0 |]));
   (* Size product overflow in [merge] alone (both views' own flattened extents fit: [2^42] and
      [2^21], so [view] succeeds with boundaries [{2, 3}] and [{1, 3}], leaving [{3}] as the only
      common boundary; [merge] multiplies [2^42 * 2^21 = 2^63], which wrapped to 0 and made
@@ -553,8 +560,8 @@ let () =
     (not
        (Af.union_covers_box
           [
-            (no_range, Af.view ~dims:dims_merge_wrap0 [| Idx.Sub_axis; fixed 0; fixed 0 |]);
-            (no_range, Af.view ~dims:dims_merge_wrap0 [| fixed 0; Idx.Sub_axis; fixed 0 |]);
+            (no_range, af_view ~dims:dims_merge_wrap0 [| Idx.Sub_axis; fixed 0; fixed 0 |]);
+            (no_range, af_view ~dims:dims_merge_wrap0 [| fixed 0; Idx.Sub_axis; fixed 0 |]);
           ]));
   let k3 = sym () in
   let rg_ijk x =
@@ -566,8 +573,8 @@ let () =
   p "control: [|2; 2; 2|] 3-axis regrouped union_covers_box succeeds"
     (Af.union_covers_box
        [
-         (rg_ijk, Af.view ~dims:[| 2; 2; 2 |] [| Idx.Sub_axis; iter i; iter j |]);
-         (rg_ijk, Af.view ~dims:[| 2; 2; 2 |] [| fixed 0; Idx.Sub_axis; fixed 0 |]);
+         (rg_ijk, af_view ~dims:[| 2; 2; 2 |] [| Idx.Sub_axis; iter i; iter j |]);
+         (rg_ijk, af_view ~dims:[| 2; 2; 2 |] [| fixed 0; Idx.Sub_axis; fixed 0 |]);
        ]);
   let dims_wrap0 = [| 1 lsl 32; 1 lsl 31 |] in
   let rg_ij x =
@@ -577,25 +584,28 @@ let () =
     (not
        (Af.union_covers_box
           [
-            (rg_ij, Af.view ~dims:dims_wrap0 [| iter i; iter j |]);
-            (rg_ij, Af.view ~dims:dims_wrap0 [| Idx.Sub_axis; iter f |]);
+            (rg_ij, af_view ~dims:dims_wrap0 [| iter i; iter j |]);
+            (rg_ij, af_view ~dims:dims_wrap0 [| Idx.Sub_axis; iter f |]);
           ]));
   p "control: [|2; 4|] union_covers_box succeeds"
-    (Af.union_covers_box [ (rg_ij, Af.view ~dims:[| 2; 4 |] [| iter i; iter j |]) ]);
+    (Af.union_covers_box [ (rg_ij, af_view ~dims:[| 2; 4 |] [| iter i; iter j |]) ]);
   p "axis_extents: flattened [|M; M|] extent overflow refuses loudly"
     (raises_invalid_arg_naming ~substr:"overflow" (fun () ->
-         Af.axis_extents ~dims:[| m; m |] [| Idx.Sub_axis; iter f |]));
+         Af.axis_extents ~dims:[| m; m |] (iv [| Idx.Sub_axis; iter f |])));
   p "control: axis_extents [|M; 1|] retains exact size M"
-    (Array.equal Int.equal (Af.axis_extents ~dims:[| m; 1 |] [| Idx.Sub_axis; iter f |]) [| m; m |]);
+    (Array.equal Int.equal
+       (Af.axis_extents ~dims:[| m; 1 |] (iv [| Idx.Sub_axis; iter f |]))
+       [| m; m |]);
   (* [apply_vec] with [Blocks 4] on size [M]: [(M + 3) / 4] wrapped negative at base. *)
   let rg_s0 x = Option.some_if (Idx.equal_symbol x s) (0, 0) in
   p "apply_vec Blocks: size M does not wrap ceil_div"
     (Af.within_box ~range:rg_s0
-       (Af.view ~range:rg_s0 ~vec:(Af.Blocks 4) ~dims:[| m |] [| aff [ (4, s) ] 0 |]))
+       (af_view ~range:rg_s0 ~vec:(Af.Blocks 4) ~dims:[| m |] [| aff [ (4, s) ] 0 |]))
 
 let () =
   Stdio.printf "\n=== Affine.equation_of and terms_of ===\n";
   let module Af = Ir.Affine in
+  let af_view ~dims a = Af.view ~dims (Idx.Index_vec.of_array a) in
   let is_cross = function Af.Cross_thread _ -> true | _ -> false in
   let is_disjoint = function Af.Disjoint -> true | _ -> false in
   let is_same = function Af.Same_thread -> true | _ -> false in
@@ -613,14 +623,14 @@ let () =
     (is_cross
        (Af.pair_conflict ~left_range:(rg_01 [ x ]) ~right_range:(rg_01 [ y ])
           ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (a, x) ] (-a) |])
-          ~right:(Af.view ~dims [| aff [ (-a, y) ] a |])));
+          ~left:(af_view ~dims [| aff [ (a, x) ] (-a) |])
+          ~right:(af_view ~dims [| aff [ (-a, y) ] a |])));
   p "control: equation_of in-range gcd obstruction proves Disjoint"
     (is_disjoint
        (Af.pair_conflict ~left_range:(rg_01 [ x ]) ~right_range:(rg_01 [ y ])
           ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (3, x) ] (-3) |])
-          ~right:(Af.view ~dims [| aff [ (-3, y) ] 4 |])));
+          ~left:(af_view ~dims [| aff [ (3, x) ] (-3) |])
+          ~right:(af_view ~dims [| aff [ (-3, y) ] 4 |])));
   (* [c0 + c] overflow on shared [s]: [c = 2^61 + 2], [c_u = 2^61 + 1] (multiple of 3). Both hit
      cell 1 at [s = 1, u = 1, v = 1]; base wrapped [c + c] to a multiple of 3 and falsely proved
      Disjoint against rhs = 2. *)
@@ -631,16 +641,16 @@ let () =
           ~left_range:(rg_01 [ s; u ])
           ~right_range:(rg_01 [ s; v ])
           ~dup_left:(dup_in [ u ]) ~dup_right:(dup_in [ v ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (c, s); (-c_u, u) ] 0 |])
-          ~right:(Af.view ~dims [| aff [ (-c, s); (c_u, v) ] 2 |])));
+          ~left:(af_view ~dims [| aff [ (c, s); (-c_u, u) ] 0 |])
+          ~right:(af_view ~dims [| aff [ (-c, s); (c_u, v) ] 2 |])));
   p "control: equation_of in-range shared coeff gcd obstruction proves Disjoint"
     (is_disjoint
        (Af.pair_conflict
           ~left_range:(rg_01 [ s; u ])
           ~right_range:(rg_01 [ s; v ])
           ~dup_left:(dup_in [ u ]) ~dup_right:(dup_in [ v ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (3, s); (-3, u) ] 0 |])
-          ~right:(Af.view ~dims [| aff [ (-3, s); (3, v) ] 2 |])));
+          ~left:(af_view ~dims [| aff [ (3, s); (-3, u) ] 0 |])
+          ~right:(af_view ~dims [| aff [ (-3, s); (3, v) ] 2 |])));
   (* [terms_of] width-1 constant folding overflow: [w = 2], [a * w - a * u] vs [a * v] collide at [u
      = 2, v = 0] (cell 0); base wrapped [a * 2] and falsely proved Disjoint. *)
   let rg_w2 q =
@@ -653,8 +663,8 @@ let () =
     (is_cross
        (Af.pair_conflict ~left_range:rg_w2 ~right_range:rg_w2 ~dup_left:(dup_in [ u ])
           ~dup_right:(dup_in [ v ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (a, w); (-a, u) ] 0 |])
-          ~right:(Af.view ~dims [| aff [ (a, v) ] 0 |])));
+          ~left:(af_view ~dims [| aff [ (a, w); (-a, u) ] 0 |])
+          ~right:(af_view ~dims [| aff [ (a, v) ] 0 |])));
   let rg_w1 q =
     if Idx.equal_symbol q w then Some (1, 1)
     else if Idx.equal_symbol q u then Some (0, 2)
@@ -665,14 +675,14 @@ let () =
     (is_cross
        (Af.pair_conflict ~left_range:rg_w1 ~right_range:rg_w1 ~dup_left:(dup_in [ u ])
           ~dup_right:(dup_in [ v ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (a, w); (-a, u) ] a |])
-          ~right:(Af.view ~dims [| aff [ (a, v) ] 0 |])));
+          ~left:(af_view ~dims [| aff [ (a, w); (-a, u) ] a |])
+          ~right:(af_view ~dims [| aff [ (a, v) ] 0 |])));
   p "control: terms_of width-1 in-range gcd obstruction proves Disjoint"
     (is_disjoint
        (Af.pair_conflict ~left_range:rg_w1 ~right_range:rg_w1 ~dup_left:(dup_in [ u ])
           ~dup_right:(dup_in [ v ]) ~pairs:[]
-          ~left:(Af.view ~dims [| aff [ (3, w); (-3, u) ] 0 |])
-          ~right:(Af.view ~dims [| aff [ (3, v) ] 1 |])));
+          ~left:(af_view ~dims [| aff [ (3, w); (-3, u) ] 0 |])
+          ~right:(af_view ~dims [| aff [ (3, v) ] 1 |])));
   (* [Int.min_value] handling: direct subtraction cancels equal shared [min_int] coefficients while
      a lone right-side [min_int] still declines. *)
   let min_i = Int.min_value in
@@ -683,8 +693,8 @@ let () =
           ~right_range:(rg_01 [ s; y ])
           ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ])
           ~pairs:[ (x, y) ]
-          ~left:(Af.view ~dims [| aff [ (min_i, s); (1, x) ] 0 |])
-          ~right:(Af.view ~dims [| aff [ (min_i, s); (1, y) ] 0 |])));
+          ~left:(af_view ~dims [| aff [ (min_i, s); (1, x) ] 0 |])
+          ~right:(af_view ~dims [| aff [ (min_i, s); (1, y) ] 0 |])));
   p "equation_of: lone right-side min_int declines (Cross_thread)"
     (is_cross
        (Af.pair_conflict
@@ -692,8 +702,8 @@ let () =
           ~right_range:(rg_01 [ s; y ])
           ~dup_left:(dup_in [ x ]) ~dup_right:(dup_in [ y ])
           ~pairs:[ (x, y) ]
-          ~left:(Af.view ~dims [| iter x |])
-          ~right:(Af.view ~dims [| aff [ (min_i, s); (1, y) ] 0 |])))
+          ~left:(af_view ~dims [| iter x |])
+          ~right:(af_view ~dims [| aff [ (min_i, s); (1, y) ] 0 |])))
 
 let () =
   Stdio.printf "\n=== def_loop_ranges inclusive bounds ===\n";
@@ -731,7 +741,7 @@ let () =
     let def = loop ~from_:0 ~upto s (set a [| iter s |] (add (c 1.) (embed s))) in
     LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices:[]
       a
-      [ (Some [| iter s |], def); (None, zero a) ]
+      [ (Some (Idx.Index_vec.singleton (iter s)), def); (None, zero a) ]
   in
   p "instantiate_at_synthetic_read [0, M]: refuses with 166:guard-bound-overflow"
     (match synth_range ~name:"crf_synth_range_max" ~upto:m with
@@ -853,7 +863,7 @@ let () =
         (get ctr [| fixed 0 |], Ir.Ops.uint4x32)
     in
     LL.instantiate_at_synthetic_read ~placements:(Ir.Tnode.Placements.create ()) ~static_indices a
-      [ (Some idcs, def) ]
+      [ (Some (Idx.Index_vec.of_array idcs), def) ]
   in
   let t_le = sym () in
   let st_le = Idx.make_static_symbol ~static_range:1 t_le in

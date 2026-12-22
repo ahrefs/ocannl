@@ -65,7 +65,7 @@ let write_index_symbols (llc : LL.t) : (int * Idx.symbol) list =
   in
   Ll_test.walk llc ~on_stmt:(function
     | LL.Set { tn; idcs; _ } ->
-        Array.iter idcs ~f:(fun idx ->
+        Idx.Index_vec.iter idcs ~f:(fun idx ->
             List.iter (of_idx idx) ~f:(fun s -> acc := (tn.Ir.Tnode.id, s) :: !acc))
     | _ -> ());
   !acc

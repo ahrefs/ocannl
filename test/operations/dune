@@ -11090,6 +11090,17 @@
  (modules index_totality_and_bounds)
  (libraries base sexplib arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
 
+; ahrefs/ocannl#2923 (row Y3): runtime copy-isolation, functional-update, and wire-format tests
+; for [Ir.Indexing.Index_vec].
+
+(test
+ ; ocannl-backend: none -- links no backend: pure Indexing/IR index-vector isolation checks.
+ (name index_vec_isolation)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules index_vec_isolation)
+ (libraries base arrayjit.ir arrayjit.ll_builders arrayjit.verdict))
+
 ; gh-ocannl-1624: the shape writer the Indexing setters take, claimed in a process that links no
 ; Shape (capture_per_call holds the refusal where Shape holds it), and Tnode's sealed precision.
 

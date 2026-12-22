@@ -340,7 +340,7 @@ type accum_width =
       (** {!Low_level.peel_accum_nest} reached no accumulation base under the level. *)
   | Accum_base of {
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
       base : [ `Update of Low_level.scalar_t | `Scope of Low_level.scope_id * Low_level.t list ];
       debug : string;
       rebuild : Low_level.t -> Low_level.t;
@@ -354,7 +354,7 @@ type accum_width =
 
 type statement_accum = {
   sa_tn : Tnode.t;
-  sa_idcs : Indexing.axis_index array;
+  sa_idcs : Indexing.Index_vec.t;
   sa_op : Ops.binop;
   sa_contrib : Low_level.scalar_t;
   sa_verdict : peel_verdict;
@@ -3080,7 +3080,7 @@ type active_mma_accumulator =
 
 type localized_zero_seed = {
   lzs_tn : Tn.t;
-  lzs_idcs : Indexing.axis_index array;
+  lzs_idcs : Indexing.Index_vec.t;
   lzs_repeated : Indexing.symbol list;
   mutable lzs_consumed : bool;
 }
@@ -3421,14 +3421,17 @@ let pp_offset_by ~axis_doc dims n =
   end
 
 let pp_array_offset (idcs, dims) =
-  pp_offset_by ~axis_doc:(fun i -> pp_axis_index idcs.(i)) dims (Array.length idcs)
+  pp_offset_by
+    ~axis_doc:(fun i -> pp_axis_index (Indexing.Index_vec.get idcs i))
+    dims (Indexing.Index_vec.length idcs)
 
 (* gh-343: like [pp_array_offset] but at [dyn_axis] splices [dyn_idx_doc] (an integer expression
    derived from a runtime value) instead of the static [axis_index]. Used for [Get_dynamic]. *)
 let pp_array_offset_dyn (idcs, dims) ~dyn_axis ~dyn_idx_doc =
   pp_offset_by
-    ~axis_doc:(fun i -> if i = dyn_axis then dyn_idx_doc else pp_axis_index idcs.(i))
-    dims (Array.length idcs)
+    ~axis_doc:(fun i ->
+      if i = dyn_axis then dyn_idx_doc else pp_axis_index (Indexing.Index_vec.get idcs i))
+    dims (Indexing.Index_vec.length idcs)
 
 let doc_to_string doc =
   let buf = Buffer.create 128 in
@@ -3906,16 +3909,17 @@ let b128_units ~prec ~c =
    The prefix expression is emitted twice; downstream C compilers CSE it. *)
 let pp_tn_offset ctx tn (idcs, dims) =
   let open PPrint in
-  let n = Array.length idcs in
+  let n = Indexing.Index_vec.length idcs in
   match (swizzle_of ctx) tn with
   | None -> pp_array_offset (idcs, dims)
   | Some _ when n < 2 -> pp_array_offset (idcs, dims)
   | Some kind -> (
       let c = dims.(n - 1) in
       let prefix_doc =
-        pp_array_offset (Array.sub idcs ~pos:0 ~len:(n - 1), Array.sub dims ~pos:0 ~len:(n - 1))
+        pp_array_offset
+          (Indexing.Index_vec.sub idcs ~pos:0 ~len:(n - 1), Array.sub dims ~pos:0 ~len:(n - 1))
       in
-      let col_doc = pp_axis_index idcs.(n - 1) in
+      let col_doc = pp_axis_index (Indexing.Index_vec.get idcs (n - 1)) in
       let col_doc = if PPrint.is_empty col_doc then string "0" else col_doc in
       if PPrint.is_empty prefix_doc then col_doc
       else
@@ -3994,13 +3998,13 @@ let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
             on_stmt (`Declare_local c.Low_level.next);
             go_sc () c.Low_level.init);
         go () body
-    | Zero_out tn -> access ~write:true ~kind:`Whole tn [||]
+    | Zero_out tn -> access ~write:true ~kind:`Whole tn Indexing.Index_vec.empty
     | Set { tn; idcs; _ } ->
         descend llc;
         access ~write:true ~kind:`Exact tn idcs
     | Set_dynamic { tn; _ } ->
         descend llc;
-        access ~write:true ~kind:`Whole tn [||]
+        access ~write:true ~kind:`Whole tn Indexing.Index_vec.empty
     | Set_from_vec { tn; idcs; length; _ } ->
         descend llc;
         access ~write:true ~kind:(`Vec length) tn idcs
@@ -4015,7 +4019,7 @@ let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
     (match llsc with
     | Local_scope { id; _ } -> on_stmt (`Declare_local id)
     | Get (tn, idcs) -> access ~write:false ~kind:`Exact tn idcs
-    | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn [||]
+    | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn Indexing.Index_vec.empty
     (* Exhaustive on scalar buffer reads so a new read form cannot slip past
        [parallel_grid_safe]. *)
     | Get_local _ | Get_merge_buffer _ | Round_read _ | Constant _ | Constant_bits _ | Embed_index _
@@ -4029,7 +4033,7 @@ let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
 type grid_local_info = {
   gl_tn : Tn.t;
   mutable gl_written : bool;
-  mutable gl_accs : (bool * [ `Exact | `Whole | `Vec of int ] * Indexing.axis_index array) list;
+  mutable gl_accs : (bool * [ `Exact | `Whole | `Vec of int ] * Indexing.Index_vec.t) list;
   mutable gl_count : int;
 }
 
@@ -4079,12 +4083,12 @@ let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
      interleaves other accesses to [tn] must not count (see the completion requirement above).
      [fixed_zero] holds lane symbols fixed at [0] by a recognised [Schedule.lane0_loop] guard; they
      are substituted to [Fixed_idx 0] rather than added to [loops]. *)
-  let covering ~loops ~fixed_zero (idcs : Indexing.axis_index array) =
+  let covering ~loops ~fixed_zero (idcs : Indexing.Index_vec.t) =
     let idcs =
       match fixed_zero with
       | [] -> idcs
       | syms ->
-          Array.map idcs ~f:(fun idx ->
+          Indexing.Index_vec.map idcs ~f:(fun idx ->
               List.fold syms ~init:idx ~f:(fun acc s ->
                   Indexing.subst_symbol s ~by:(Indexing.Fixed_idx 0) acc))
     in
@@ -5232,7 +5236,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     B.volatile_serial_accumulation
     && List.exists !(ctx.serial_loop_stack) ~f:(fun s ->
         not
-          (Array.existsi idcs ~f:(fun ax idx ->
+          (Indexing.Index_vec.existsi idcs ~f:(fun ax idx ->
                match dyn_axis with
                | Some d when ax = d -> dyn_selector_injective_in s
                | _ -> Indexing.axis_index_mentions_symbol s idx)))
@@ -5959,14 +5963,17 @@ module C_syntax (Raw : C_syntax_config) = struct
               (not info.gl_written)
               ||
               let maps = List.map info.gl_accs ~f:(fun (_, _, m) -> m) in
-              List.for_all maps ~f:(fun idcs -> Array.exists idcs ~f:mentions_comp)
+              List.for_all maps ~f:(fun idcs -> Indexing.Index_vec.exists idcs ~f:mentions_comp)
               &&
-              let rank = List.fold maps ~init:0 ~f:(fun m a -> max m (Array.length a)) in
+              let rank =
+                List.fold maps ~init:0 ~f:(fun m a -> max m (Indexing.Index_vec.length a))
+              in
               let agree = ref true in
               for p = 0 to rank - 1 do
                 let comps =
                   List.map maps ~f:(fun a ->
-                      if p < Array.length a then a.(p) else Indexing.Fixed_idx 0)
+                      if p < Indexing.Index_vec.length a then Indexing.Index_vec.get a p
+                      else Indexing.Fixed_idx 0)
                 in
                 if List.exists comps ~f:mentions_comp then
                   match comps with
@@ -5993,7 +6000,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                    | `Whole -> None
                    | `Exact -> Some (Affine.view ~dims idcs)
                    | `Vec length ->
-                       if Array.is_empty idcs then None
+                       if Indexing.Index_vec.is_empty idcs then None
                        else Some (Affine.view ~range ~vec:(Affine.Run length) ~dims idcs)
                  in
                  let witness = ref "" in
@@ -7172,11 +7179,12 @@ module C_syntax (Raw : C_syntax_config) = struct
           ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
 
   let contiguous ({ i; _ } as loop) idcs =
-    let n = Array.length idcs in
+    let n = Indexing.Index_vec.length idcs in
     n > 0
-    && Array.for_alli idcs ~f:(fun p idx -> p = n - 1 || not ((mentions_comp loop) idx))
+    && Indexing.Index_vec.for_alli idcs ~f:(fun p idx ->
+        p = n - 1 || not ((mentions_comp loop) idx))
     &&
-    match idcs.(n - 1) with
+    match Indexing.Index_vec.get idcs (n - 1) with
     | Indexing.Iterator s -> Indexing.equal_symbol s i
     | Indexing.Affine { symbols; _ } ->
         List.for_all symbols ~f:(fun (c, s) -> (not (Indexing.equal_symbol s i)) || c = 1)
@@ -7185,8 +7193,7 @@ module C_syntax (Raw : C_syntax_config) = struct
 
   let check_read ~written tn idcs =
     match Hashtbl.find written tn.Tn.uid with
-    | Some w_idcs ->
-        if not (Array.equal Indexing.equal_axis_index w_idcs idcs) then raise Vectorization_declined
+    | Some w_idcs -> if not (Indexing.Index_vec.equal w_idcs idcs) then raise Vectorization_declined
     | None -> ()
 
   let rec no_written_reads ~written (llsc : Low_level.scalar_t) =
@@ -7573,11 +7580,11 @@ module C_syntax (Raw : C_syntax_config) = struct
        >= 16] aligned, so lane-multiple element offsets are 16-byte-aligned addresses. *)
     let lane_aligned tn idcs =
       let dims = Lazy.force tn.Tn.dims in
-      let n = Array.length idcs in
+      let n = Indexing.Index_vec.length idcs in
       n > 0
       && (n = 1 || dims.(n - 1) % lanes = 0)
       &&
-      match idcs.(n - 1) with
+      match Indexing.Index_vec.get idcs (n - 1) with
       | Indexing.Iterator _ -> true
       | Indexing.Affine { symbols; offset } ->
           offset % lanes = 0
@@ -7902,9 +7909,10 @@ module C_syntax (Raw : C_syntax_config) = struct
             if by = 0 then llsc
             else
               match llsc with
-              | Low_level.Get (tn, idcs) -> Low_level.Get (tn, Array.map idcs ~f:(shift_idx ~by))
+              | Low_level.Get (tn, idcs) ->
+                  Low_level.Get (tn, Indexing.Index_vec.map idcs ~f:(shift_idx ~by))
               | Round_read (Read_get (tn, idcs), t) ->
-                  Round_read (Read_get (tn, Array.map idcs ~f:(shift_idx ~by)), t)
+                  Round_read (Read_get (tn, Indexing.Index_vec.map idcs ~f:(shift_idx ~by)), t)
               | Binop (op, (a, pa), (b, pb)) -> Binop (op, (shift ~by a, pa), (shift ~by b, pb))
               | Ternop (op, (a, pa), (b, pb), (c, pc)) ->
                   Ternop (op, (shift ~by a, pa), (shift ~by b, pb), (shift ~by c, pc))
@@ -8430,8 +8438,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                 let opening =
                   match !(ctx.current_localized_zero_seed) with
                   | Some seed
-                    when Tn.equal seed.lzs_tn tn
-                         && Array.equal Indexing.equal_axis_index seed.lzs_idcs idcs ->
+                    when Tn.equal seed.lzs_tn tn && Indexing.Index_vec.equal seed.lzs_idcs idcs ->
                       if
                         List.for_all seed.lzs_repeated ~f:(fun repeated ->
                             List.mem localized_symbols repeated ~equal:Indexing.equal_symbol)
@@ -8901,13 +8908,13 @@ module C_syntax (Raw : C_syntax_config) = struct
     (* A rank-zero tensor has one cell: consume lane zero of the packed block at offset zero, just
        as a singleton tail store does. Share offsets with routine logging. *)
     let element_offset i =
-      if Array.is_empty idcs then string (Int.to_string i)
+      if Indexing.Index_vec.is_empty idcs then string (Int.to_string i)
       else
-        match Array.last idcs with
+        match Indexing.Index_vec.last idcs with
         | Indexing.Fixed_idx idx ->
-            let elem_idcs = Array.copy idcs in
-            elem_idcs.(Array.length elem_idcs - 1) <- Fixed_idx (idx + i);
-            pp_array_offset (elem_idcs, dims)
+            pp_array_offset_dyn (idcs, dims)
+              ~dyn_axis:(Indexing.Index_vec.length idcs - 1)
+              ~dyn_idx_doc:(pp_axis_index (Fixed_idx (idx + i)))
         | _ -> pp_array_offset (idcs, dims) ^^ string (" + " ^ Int.to_string i)
     in
     let assignments =

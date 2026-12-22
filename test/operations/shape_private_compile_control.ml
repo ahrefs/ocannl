@@ -545,4 +545,64 @@ let () =
     [ "Unbound"; "record"; "field"; "decisions" ];
   rejected ~anywhere:true "Placements.open_ is abstract and has no accessible proposals field"
     "let bad (o : Ir.Tnode.Placements.open_) = o.proposals\n"
-    [ "Unbound"; "record"; "field"; "proposals" ]
+    [ "Unbound"; "record"; "field"; "proposals" ];
+  (* ahrefs/ocannl#2923 (row Y3, stage a): lowered IR index vectors are abstract read-only
+     [Ir.Indexing.Index_vec.t] and store [debug] fields are immutable. Reading and functional
+     updates compile; in-place array writes on [Set]/[Read_get] indices, coercion to [axis_index
+     array] (catching a regression to a private alias), and [debug <-] assignments on
+     [Set]/[Set_dynamic]/[Set_from_vec] are rejected at compile time. *)
+  Compile_control.assert_compiles
+    ~name:"reading lowered IR Index_vec.t and store debug fields compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let read_stmt (stmt : Ir.Low_level.t) =\n\
+        \  match stmt with\n\
+        \  | Ir.Low_level.Set { idcs; debug; _ }\n\
+        \  | Ir.Low_level.Set_dynamic { idcs; debug; _ }\n\
+        \  | Ir.Low_level.Set_from_vec { idcs; debug; _ } ->\n\
+        \      let _len = Ir.Indexing.Index_vec.length idcs in\n\
+        \      let _v2 = Ir.Indexing.Index_vec.with_axis idcs 0 (Ir.Indexing.Fixed_idx 0) in\n\
+        \      Stdlib.String.length debug\n\
+        \  | _ -> 0\n\
+         let read_r (r : Ir.Low_level.read) =\n\
+        \  match r with\n\
+        \  | Ir.Low_level.Read_get (_, idcs) -> Ir.Indexing.Index_vec.length idcs\n\
+        \  | _ -> 0\n"));
+  rejected ~anywhere:true "in-place array write on Low_level.Set.idcs is rejected as a type error"
+    "let bad (stmt : Ir.Low_level.t) =\n\
+    \  match stmt with\n\
+    \  | Ir.Low_level.Set { idcs; _ } -> idcs.(0) <- Ir.Indexing.Fixed_idx 0\n\
+    \  | _ -> ()\n"
+    [
+      "Ir"; "Indexing"; "Index_vec"; "t"; "but"; "an"; "expression"; "was"; "expected"; "of"; "type";
+    ];
+  rejected ~anywhere:true
+    "in-place array write on Low_level.Read_get indices is rejected as a type error"
+    "let bad (r : Ir.Low_level.read) =\n\
+    \  match r with\n\
+    \  | Ir.Low_level.Read_get (_, idcs) -> idcs.(0) <- Ir.Indexing.Fixed_idx 0\n\
+    \  | _ -> ()\n"
+    [
+      "Ir"; "Indexing"; "Index_vec"; "t"; "but"; "an"; "expression"; "was"; "expected"; "of"; "type";
+    ];
+  rejected ~anywhere:true "coercing Index_vec.t to axis_index array is rejected as a type error"
+    "let bad (v : Ir.Indexing.Index_vec.t) = (v :> Ir.Indexing.axis_index array)\n"
+    [ "Type"; "Ir"; "Indexing"; "Index_vec"; "t"; "is"; "not"; "a"; "subtype"; "of" ];
+  rejected "mutating Low_level.Set.debug is rejected as a non-mutable field write"
+    "let bad (stmt : Ir.Low_level.t) =\n\
+    \  match stmt with\n\
+    \  | Ir.Low_level.Set r -> r.debug <- \"x\"\n\
+    \  | _ -> ()\n"
+    [ "The"; "record"; "field"; "debug"; "is"; "not"; "mutable" ];
+  rejected "mutating Low_level.Set_dynamic.debug is rejected as a non-mutable field write"
+    "let bad (stmt : Ir.Low_level.t) =\n\
+    \  match stmt with\n\
+    \  | Ir.Low_level.Set_dynamic r -> r.debug <- \"x\"\n\
+    \  | _ -> ()\n"
+    [ "The"; "record"; "field"; "debug"; "is"; "not"; "mutable" ];
+  rejected "mutating Low_level.Set_from_vec.debug is rejected as a non-mutable field write"
+    "let bad (stmt : Ir.Low_level.t) =\n\
+    \  match stmt with\n\
+    \  | Ir.Low_level.Set_from_vec r -> r.debug <- \"x\"\n\
+    \  | _ -> ()\n"
+    [ "The"; "record"; "field"; "debug"; "is"; "not"; "mutable" ]

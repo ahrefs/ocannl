@@ -87,13 +87,13 @@ let build_rich (table, ids, out, acc) =
             LL.Set
               {
                 tn = out;
-                idcs = [| Idx.affine ~symbols:[ (2, i); (1, j) ] ~offset:5 |];
+                idcs = Idx.Index_vec.singleton (Idx.affine ~symbols:[ (2, i); (1, j) ] ~offset:5);
                 llsc =
                   LL.Local_scope
                     {
                       id = LL.get_scope acc;
                       body = LL.Noop;
-                      orig_indices = [| Idx.Iterator i |];
+                      orig_indices = Idx.Index_vec.singleton (Idx.Iterator i);
                       mint = LL.Inlined_computation;
                     };
                 debug = "";
@@ -119,7 +119,7 @@ let build_rich (table, ids, out, acc) =
                         axis = LL.Unrolled;
                         body =
                           LL.If
-                            { cond = arg (LL.Get (table, [| Idx.Fixed_idx 0 |])); body = guarded };
+                            { cond = arg (Ll_test.get table [| Idx.Fixed_idx 0 |]); body = guarded };
                       };
                 },
               LL.Seq
@@ -128,22 +128,25 @@ let build_rich (table, ids, out, acc) =
                     ( LL.Set_dynamic
                         {
                           tn = out;
-                          idcs = [| Idx.Fixed_idx 0 |];
+                          idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
                           dyn_axis = 0;
-                          dyn_value = arg (LL.Get (ids, [| Idx.Sub_axis |]));
+                          dyn_value = arg (Ll_test.get ids [| Idx.Sub_axis |]);
                           llsc =
                             LL.Get_dynamic
                               {
                                 tn = table;
-                                idcs = [| Idx.Concat [ c1; c2 ] |];
+                                idcs = Idx.Index_vec.singleton (Idx.Concat [ c1; c2 ]);
                                 dyn_axis = 0;
-                                dyn_value = arg (LL.Get_merge_buffer (ids, [| Idx.Fixed_idx 1 |]));
+                                dyn_value =
+                                  arg
+                                    (LL.Get_merge_buffer
+                                       (ids, Idx.Index_vec.singleton (Idx.Fixed_idx 1)));
                               };
                           debug = "";
                         },
                       Ll_test.set_from_vec ~length:4 ~vec_unop:Ops.Uint4x32_to_prec_uniform out
                         [| Idx.Fixed_idx 2 |]
-                        (arg (LL.Get (table, [| Idx.Fixed_idx 3 |]))) ) ) ) ) )
+                        (arg (Ll_test.get table [| Idx.Fixed_idx 3 |])) ) ) ) ) )
 
 let part1 () =
   let tns = (mk "cr_table", mk "cr_ids", mk "cr_out", mk "cr_acc") in
@@ -217,7 +220,13 @@ let part2 () =
      unresolvable, the analysis cache renders it by ident. *)
   let free = sym () in
   let use_free =
-    LL.Set { tn = d; idcs = [| Idx.Iterator free |]; llsc = LL.Constant 0.; debug = "" }
+    LL.Set
+      {
+        tn = d;
+        idcs = Idx.Index_vec.singleton (Idx.Iterator free);
+        llsc = LL.Constant 0.;
+        debug = "";
+      }
   in
   let text, log = render use_free in
   p "an unbound symbol reaches the free-symbol hook"
@@ -236,8 +245,10 @@ let part2 () =
     LL.Set
       {
         tn = d;
-        idcs = [| Idx.Fixed_idx 0 |];
-        llsc = LL.Local_scope { id = LL.get_scope a; body = LL.Noop; orig_indices = [||]; mint };
+        idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
+        llsc =
+          LL.Local_scope
+            { id = LL.get_scope a; body = LL.Noop; orig_indices = Idx.Index_vec.empty; mint };
         debug = "";
       }
   in
@@ -262,12 +273,13 @@ let part2 () =
     (String.equal text "mma;" && List.mem log "incomplete" ~equal:String.equal);
   (* gh-ocannl-2871: [Round_read] retains the legacy [Round_prec(...)] wire token so canonical cache
      digests stay compatible, and nested roundings distinguish every intermediate target. *)
-  let rr_single = Ll_test.set d origin (LL.Round_read (LL.Read_get (a, origin), Ops.half)) in
+  let origin_v = Idx.Index_vec.of_array origin in
+  let rr_single = Ll_test.set d origin (LL.Round_read (LL.Read_get (a, origin_v), Ops.half)) in
   let rr_nested =
     Ll_test.set d origin
-      (LL.Round_read (LL.Read_round (LL.Read_get (a, origin), Ops.half), Ops.bfloat16))
+      (LL.Round_read (LL.Read_round (LL.Read_get (a, origin_v), Ops.half), Ops.bfloat16))
   in
-  let rr_direct = Ll_test.set d origin (LL.Round_read (LL.Read_get (a, origin), Ops.bfloat16)) in
+  let rr_direct = Ll_test.set d origin (LL.Round_read (LL.Read_get (a, origin_v), Ops.bfloat16)) in
   let rr_single_text, _ = render rr_single in
   let rr_nested_text, _ = render rr_nested in
   let rr_direct_text, _ = render rr_direct in

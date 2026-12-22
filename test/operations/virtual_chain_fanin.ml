@@ -185,7 +185,13 @@ let phase1b () =
     loop_n i dim
       (set y
          [| iter i |]
-         (LL.Local_scope { id; body; orig_indices = [| iter i |]; mint = LL.Inlined_computation }))
+         (LL.Local_scope
+            {
+              id;
+              body;
+              orig_indices = Idx.Index_vec.singleton (iter i);
+              mint = LL.Inlined_computation;
+            }))
   in
   let consumer = loop_n j dim (set out [| iter j |] (get y [| iter j |])) in
   let o = optimize ~name:"vcf_scope" (seq producer consumer) in
@@ -222,7 +228,7 @@ let phase1b () =
                {
                  id = id2;
                  body = body2;
-                 orig_indices = [| iter i2 |];
+                 orig_indices = Idx.Index_vec.singleton (iter i2);
                  mint = LL.Inlined_computation;
                })))
   in
@@ -300,7 +306,7 @@ let phase1b () =
             ( sid,
               Array.fold (Array.sub ws ~pos ~len:4) ~init:(Ll_test.c 0.) ~f:(fun acc w ->
                   add acc (get w [| iter i5 |])) );
-        orig_indices = [| iter i5 |];
+        orig_indices = Idx.Index_vec.singleton (iter i5);
         mint = LL.Inlined_computation;
       }
   in
@@ -972,7 +978,8 @@ let phase5 () =
   let ctx2 = LL.empty_optimize_ctx () in
   let llc_ma =
     let s = sym () in
-    loop_n s dim (set mv [| iter s |] (LL.Get_merge_buffer (msrc, [| iter s |])))
+    loop_n s dim
+      (set mv [| iter s |] (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s))))
   in
   let o_ma = optimize_in ctx2 ~name:"vcf_merge_a" llc_ma in
   let ctx2 = o_ma.LL.optimize_ctx in
@@ -1002,7 +1009,7 @@ let phase5 () =
     loop_n s dim
       (set mout2
          [| iter s |]
-         (add (get mv [| iter s |]) (LL.Get_merge_buffer (msrc, [| iter s |]))))
+         (add (get mv [| iter s |]) (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s)))))
   in
   let rejected2 =
     try
@@ -1021,7 +1028,8 @@ let phase5 () =
   let ctx7 = LL.empty_optimize_ctx () in
   let llc_m3 =
     let s = sym () in
-    loop_n s dim (set mtar [| iter s |] (LL.Get_merge_buffer (msrc3, [| iter s |])))
+    loop_n s dim
+      (set mtar [| iter s |] (LL.Get_merge_buffer (msrc3, Idx.Index_vec.singleton (iter s))))
   in
   let o_m3 = optimize_in ctx7 ~name:"vcf_merge_self" llc_m3 in
   p "same-routine merge read: source is the merge param, not an ordinary entry"
@@ -1138,7 +1146,9 @@ let phase5 () =
       (set v5
          [| iter s |]
          (binop Ir.Ops.Arg2
-            (add (LL.Get_merge_buffer (msrc, [| iter s |])) (get extra [| iter s |]))
+            (add
+               (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s)))
+               (get extra [| iter s |]))
             (get ell5 [| iter s |])))
   in
   let o_a5 = optimize_in ctx5 ~name:"vcf_proj_a" llc_a5 in
@@ -1256,7 +1266,7 @@ let phase5 () =
     let s = sym () in
     loop_n s dim
       (seq
-         (set sib [| iter s |] (LL.Get_merge_buffer (msrc4, [| iter s |])))
+         (set sib [| iter s |] (LL.Get_merge_buffer (msrc4, Idx.Index_vec.singleton (iter s))))
          (set v10 [| iter s |] (add (get ell10 [| iter s |]) (c 100.))))
   in
   let o_a9 = optimize_in ctx9 ~name:"vcf_shared_a" llc_a9 in
@@ -1500,8 +1510,10 @@ let phase5 () =
   let llc_m5 =
     let s = sym () and sd = sym () in
     seq
-      (loop_n s dim (set mtar2 [| iter s |] (LL.Get_merge_buffer (msrc5, [| iter s |]))))
-      (loop ~upto:(-1) sd (set mtar3 [| iter sd |] (LL.Get_merge_buffer (msrc6, [| iter sd |]))))
+      (loop_n s dim
+         (set mtar2 [| iter s |] (LL.Get_merge_buffer (msrc5, Idx.Index_vec.singleton (iter s)))))
+      (loop ~upto:(-1) sd
+         (set mtar3 [| iter sd |] (LL.Get_merge_buffer (msrc6, Idx.Index_vec.singleton (iter sd)))))
   in
   let o_m5 = optimize_in ctx14 ~name:"vcf_merge_dead" llc_m5 in
   p "dead merge read: ignored, the live declaration stands"
@@ -1531,9 +1543,10 @@ let phase5 () =
               body =
                 seq
                   (loop ~upto:(-1) sd
-                     (LL.Set_local (id16, LL.Get_merge_buffer (msrc7, [| iter sd |]))))
+                     (LL.Set_local
+                        (id16, LL.Get_merge_buffer (msrc7, Idx.Index_vec.singleton (iter sd)))))
                   (LL.Set_local (id16, add (get ell17 [| iter s |]) (c 100.)));
-              orig_indices = [| iter s |];
+              orig_indices = Idx.Index_vec.singleton (iter s);
               mint = LL.Inlined_computation;
             }))
   in
@@ -1655,7 +1668,7 @@ let phase5 () =
          (LL.Get_dynamic
             {
               tn = v18;
-              idcs = [| fixed 0 |];
+              idcs = Idx.Index_vec.singleton (fixed 0);
               dyn_axis = 0;
               dyn_value = (get sel [| fixed 0 |], single);
             }))
@@ -2888,7 +2901,12 @@ let phase12 () =
       (set dst
          [| iter j |]
          (LL.Get_dynamic
-            { tn = a; idcs = [| fixed 0 |]; dyn_axis = 0; dyn_value = (get m [| iter j |], single) }))
+            {
+              tn = a;
+              idcs = Idx.Index_vec.singleton (fixed 0);
+              dyn_axis = 0;
+              dyn_value = (get m [| iter j |], single);
+            }))
   in
   (* The gather forces [a] to a buffer after [c_] has captured its computation. Retaining the last
      value of [c_] for observation must also preserve the earlier value [early] captured. *)

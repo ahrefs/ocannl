@@ -16,7 +16,7 @@ type loop = { index : Indexing.symbol; from_ : int; to_ : int }
 type nest = {
   loops : loop list;  (** Outermost first. *)
   tn : Tnode.t;
-  idcs : Indexing.axis_index array;
+  idcs : Indexing.Index_vec.t;
   llsc : Low_level.scalar_t;
 }
 
@@ -25,7 +25,7 @@ val nest_of : Low_level.t -> nest option
 val wrap : loop list -> Low_level.t -> Low_level.t
 (** Serial loops around a body, the first loop outermost. *)
 
-val mentions : Indexing.symbol -> Indexing.axis_index array -> bool
+val mentions : Indexing.symbol -> Indexing.Index_vec.t -> bool
 (** Whether a plain iterator of the symbol is among the indices. *)
 
 val is_loop : nest -> Indexing.symbol -> bool
@@ -40,7 +40,7 @@ val pointwise : nest -> bool
 val map_scalar :
   ?local:(Low_level.scope_id -> Low_level.scalar_t option) ->
   idx:(Indexing.axis_index -> Indexing.axis_index option) ->
-  get:(Tnode.t -> Indexing.axis_index array -> Low_level.scalar_t option) ->
+  get:(Tnode.t -> Indexing.Index_vec.t -> Low_level.scalar_t option) ->
   Low_level.scalar_t ->
   (Low_level.scalar_t * bool) option
 (** The expression with every index rewritten by [idx], every read [get] answers replaced, and (when
@@ -102,7 +102,7 @@ val unfold : routine -> stop:Tnode.t list -> before:int -> Low_level.scalar_t ->
 
 val subst_scalar :
   ?local:(Low_level.scope_id -> Low_level.scalar_t option) ->
-  ?get:(Tnode.t -> Indexing.axis_index array -> Low_level.scalar_t option) ->
+  ?get:(Tnode.t -> Indexing.Index_vec.t -> Low_level.scalar_t option) ->
   (Indexing.symbol -> Indexing.axis_index option) ->
   Low_level.scalar_t ->
   Low_level.scalar_t option

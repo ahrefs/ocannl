@@ -365,7 +365,12 @@ let () =
   Ll_test.virtualize lv;
   let hoisted body =
     LL.Local_scope
-      { id = LL.get_scope lv; body; orig_indices = [| it i |]; mint = LL.Inlined_computation }
+      {
+        id = LL.get_scope lv;
+        body;
+        orig_indices = Idx.Index_vec.singleton (it i);
+        mint = LL.Inlined_computation;
+      }
   in
   let scoped_mul idx k =
     hoisted

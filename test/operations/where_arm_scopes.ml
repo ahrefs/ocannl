@@ -62,7 +62,7 @@ let sum_scope ?(prec = single) ?(v = local_node ~prec ()) x ~at =
   let id = LL.get_scope v in
   let k = sym () in
   let step =
-    LL.Set_local (id, LL.Binop (Ops.Add, (LL.Get_local id, prec), (LL.Get (x, [| at k |]), prec)))
+    LL.Set_local (id, LL.Binop (Ops.Add, (LL.Get_local id, prec), (get x [| at k |], prec)))
   in
   (id, scope_of id (seq (LL.Set_local (id, LL.Constant 0.)) (loop_n k 2 step)))
 

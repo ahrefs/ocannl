@@ -98,7 +98,7 @@ let () =
         LL.Ternop
           ( Ops.Where,
             (range_cond, index_prec),
-            (LL.Get (producer, [| Idx.Iterator t |]), Ops.single),
+            (B.get producer [| Idx.Iterator t |], Ops.single),
             (LL.Get_local id, Ops.single) )
       in
       let body = B.set ~debug:"unit-solve guard" out [| Idx.Iterator t |] guarded in
@@ -126,8 +126,8 @@ let () =
         LL.Ternop
           ( Ops.Where,
             (lt (Idx.Iterator t) (Idx.Fixed_idx 2), index_prec),
-            (LL.Get (athen, [| Idx.Iterator t |]), Ops.single),
-            (LL.Get (belse, [| Idx.Iterator t |]), Ops.single) )
+            (B.get athen [| Idx.Iterator t |], Ops.single),
+            (B.get belse [| Idx.Iterator t |], Ops.single) )
       in
       let body = B.set ~debug:"symmetric" out [| Idx.Iterator t |] where in
       let llc = B.loop ~upto:3 t body in
@@ -154,15 +154,13 @@ let () =
       (* Inner condition is a value comparison containing an array read [condrd3[t]]. *)
       let inner_cond =
         LL.Binop
-          ( Ops.Cmplt,
-            (LL.Get (condrd, [| Idx.Iterator t |]), Ops.single),
-            (LL.Constant 1., Ops.single) )
+          (Ops.Cmplt, (B.get condrd [| Idx.Iterator t |], Ops.single), (LL.Constant 1., Ops.single))
       in
       let inner_where =
         LL.Ternop
           ( Ops.Where,
             (inner_cond, Ops.single),
-            (LL.Get (athen, [| Idx.Iterator t |]), Ops.single),
+            (B.get athen [| Idx.Iterator t |], Ops.single),
             (LL.Get_local id2, Ops.single) )
       in
       let outer_where =

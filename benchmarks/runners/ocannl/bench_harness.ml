@@ -1212,11 +1212,13 @@ let print_split_reduce_verdicts opt =
           (* gh-ocannl-1414: the detector's fallback merges the two outermost reduction loops (the
              loops the cell does not mention); the coalescing's own verdict on them, as lowered. *)
           let idcs =
-            match stmt with LL.Set { idcs; _ } | LL.Set_dynamic { idcs; _ } -> idcs | _ -> [||]
+            match stmt with
+            | LL.Set { idcs; _ } | LL.Set_dynamic { idcs; _ } -> idcs
+            | _ -> Idx.Index_vec.empty
           in
           match
             List.filter enclosing ~f:(fun (s, _, _) ->
-                not (Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s)))
+                not (Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s)))
           with
           | (o, p, _) :: (i, q, _) :: _ ->
               let verdict =
@@ -2662,7 +2664,7 @@ let print_site_census ~limits ~static_indices opt =
         in
         if !has_dynamic then None
         else
-          let self (t, i) = phys_equal t tn && Array.equal Ir.Indexing.equal_axis_index i idcs in
+          let self (t, i) = phys_equal t tn && Ir.Indexing.Index_vec.equal i idcs in
           match List.partition_tf gets ~f:self with
           | _ :: _, [ _; _ ] -> Some (tn, depth)
           | _ -> None)

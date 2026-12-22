@@ -70,7 +70,12 @@ let run ~name ~local ~first_id =
           (set dst
              [| fixed 0; iter j |]
              (LL.Get_dynamic
-                { tn = scratch; idcs = [| fixed 0 |]; dyn_axis = 0; dyn_value = which j }));
+                {
+                  tn = scratch;
+                  idcs = Idx.Index_vec.singleton (fixed 0);
+                  dyn_axis = 0;
+                  dyn_value = which j;
+                }));
         zero scratch;
         set_from_vec ~length:packed_lanes ~vec_unop:Ops.Uint4x32_to_prec_uniform scratch
           [| fixed 0 |]
@@ -85,7 +90,7 @@ let run ~name ~local ~first_id =
     LL.Set_dynamic
       {
         tn = scratch;
-        idcs = [| fixed 0 |];
+        idcs = Idx.Index_vec.singleton (fixed 0);
         dyn_axis = 0;
         dyn_value = which i;
         llsc = value;

@@ -285,7 +285,10 @@ let zeroed_cases () =
     let x = mk ~dims "synth_x" in
     let s = sym () in
     let computations =
-      [ (Some (write s), loop_n s 4 (set x (write s) (tick s))); (None, zero x) ]
+      [
+        (Some (Idx.Index_vec.of_array (write s)), loop_n s 4 (set x (write s) (tick s)));
+        (None, zero x);
+      ]
     in
     match
       LL.instantiate_at_synthetic_read ~placements:(LL.empty_optimize_ctx ()).LL.placements

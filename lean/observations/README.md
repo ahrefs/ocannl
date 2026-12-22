@@ -209,10 +209,12 @@ separate memory interpreter, `Ll_test.interpret`, on the examples.
 * Moving a tail past a whole-buffer zero changes one result, while narrowing
   the zero to the current cell makes the same motion safe. An uncovered
   cell matters only if read.
-* Changing a read index from 0 to 1 after `Schedule.Validated.check`
-  changes the result from 11 to 22. The reference and changed schedules
-  each satisfy the individual legality checks. Extracting the events
-  again exposes the change in their relationship.
+* Mutating the caller's index array after building a candidate leaves the
+  validated candidate unchanged (its `Index_vec.t` is immutable,
+  gh-ocannl-2923), still reading 11. A second candidate built with read
+  index 1 instead of 0 still satisfies `Schedule.Validated.check`
+  individually while changing the result from 11 to 22; extracting its
+  events exposes the change in their relationship.
 * In the two-lane case, removing trailing device coverage admits six
   interleavings. All six give the expected final shared cell and only
   four give both expected reads.

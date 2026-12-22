@@ -235,12 +235,15 @@ let () =
       LL.Set
         {
           tn = cacc.Tensor.value;
-          idcs = [| Ir.Indexing.Fixed_idx 0 |];
+          idcs = Ir.Indexing.Index_vec.singleton (Ir.Indexing.Fixed_idx 0);
           llsc =
             LL.Binop
               ( Ir.Ops.Add,
-                (LL.Get (cacc.Tensor.value, [| Ir.Indexing.Fixed_idx 0 |]), single),
-                (LL.Get (va.Tensor.value, [| Ir.Indexing.Iterator k |]), single) );
+                ( LL.Get
+                    (cacc.Tensor.value, Ir.Indexing.Index_vec.singleton (Ir.Indexing.Fixed_idx 0)),
+                  single ),
+                ( LL.Get (va.Tensor.value, Ir.Indexing.Index_vec.singleton (Ir.Indexing.Iterator k)),
+                  single ) );
           debug = "";
         }
     in

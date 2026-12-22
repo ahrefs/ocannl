@@ -45,7 +45,8 @@ let () =
   let scoped mint =
     Ll_test.set acc
       [| Ll_test.fixed 0 |]
-      (LL.Local_scope { id; body; orig_indices = [| Ll_test.fixed 0 |]; mint })
+      (LL.Local_scope
+         { id; body; orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0); mint })
   in
   let rejection_of mint =
     match Ll_test.optimize ~materialized:[ acc; xs ] ~name:"som_reject" (scoped mint) with
@@ -112,7 +113,7 @@ let () =
             {
               id = vid;
               body = vbody;
-              orig_indices = [| Ll_test.fixed 0 |];
+              orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
               mint = LL.Inlined_computation;
             }))
   in
@@ -299,7 +300,7 @@ let () =
                   {
                     id = hid;
                     body = hbody;
-                    orig_indices = [| Ll_test.iter k |];
+                    orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.iter k);
                     mint = LL.Inlined_computation;
                   })))
          overwrite)

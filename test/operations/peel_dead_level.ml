@@ -52,12 +52,12 @@ let nest ~upto =
         LL.Set
           {
             tn = acc;
-            idcs = [| Idx.Fixed_idx 0 |];
+            idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
             llsc =
               LL.Binop
                 ( Ops.Add,
-                  (LL.Get (acc, [| Idx.Fixed_idx 0 |]), single),
-                  (LL.Get (src, [| Idx.Iterator k |]), single) );
+                  (LL.Get (acc, Idx.Index_vec.singleton (Idx.Fixed_idx 0)), single),
+                  (LL.Get (src, Idx.Index_vec.singleton (Idx.Iterator k)), single) );
             debug = "";
           };
     }
@@ -116,13 +116,13 @@ let guarded_nest ~guard_sym ~cell =
   in
   let tn, idcs =
     match cell with
-    | `Shared -> (acc, [| Idx.Fixed_idx 0 |])
-    | `Per_lane s -> (lanes, [| Idx.Iterator s |])
-    | `Per_lane_narrow s -> (narrow, [| Idx.Iterator s |])
+    | `Shared -> (acc, Idx.Index_vec.singleton (Idx.Fixed_idx 0))
+    | `Per_lane s -> (lanes, Idx.Index_vec.singleton (Idx.Iterator s))
+    | `Per_lane_narrow s -> (narrow, Idx.Index_vec.singleton (Idx.Iterator s))
     | `Lane_sum (s1, s2) ->
         (* Two enclosing lanes collapsing onto one cell: [(0,1)] and [(1,0)] address [lanes[1]], so
            the cell tells neither of them apart even though it mentions both. *)
-        (lanes, [| Idx.affine ~symbols:[ (1, s1); (1, s2) ] ~offset:0 |])
+        (lanes, Idx.Index_vec.singleton (Idx.affine ~symbols:[ (1, s1); (1, s2) ] ~offset:0))
   in
   LL.For_loop
     {
@@ -144,7 +144,7 @@ let guarded_nest ~guard_sym ~cell =
                     LL.Binop
                       ( Ops.Add,
                         (LL.Get (tn, idcs), single),
-                        (LL.Get (src, [| Idx.Iterator k |]), single) );
+                        (LL.Get (src, Idx.Index_vec.singleton (Idx.Iterator k)), single) );
                   debug = "";
                 };
           };
@@ -225,12 +225,12 @@ let () =
                 LL.Set
                   {
                     tn = acc;
-                    idcs = [| Idx.Fixed_idx 0 |];
+                    idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
                     llsc =
                       LL.Binop
                         ( Ops.Add,
-                          (LL.Get (acc, [| Idx.Fixed_idx 0 |]), single),
-                          (LL.Get (src, [| Idx.Iterator k |]), single) );
+                          (LL.Get (acc, Idx.Index_vec.singleton (Idx.Fixed_idx 0)), single),
+                          (LL.Get (src, Idx.Index_vec.singleton (Idx.Iterator k)), single) );
                     debug = "";
                   };
             };

@@ -103,7 +103,10 @@ let check_slots () =
    in
    let dst = Ll_test.node_factory ~prec:Ops.half ~first_id:2130851 ~dims:[| 1 |] () "oep_rr_dst" in
    let at0 = [| Ll_test.fixed 0 |] in
-   let raw = Ll_test.set dst at0 (LL.Round_read (LL.Read_get (src, at0), Ops.bfloat16)) in
+   let raw =
+     Ll_test.set dst at0
+       (LL.Round_read (LL.Read_get (src, Ir.Indexing.Index_vec.of_array at0), Ops.bfloat16))
+   in
    let described = LL.describe_operand_precisions raw in
    let simplified = LL.simplify_llc [] described in
    let has_bf16 code =

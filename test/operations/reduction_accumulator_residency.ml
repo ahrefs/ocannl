@@ -500,7 +500,13 @@ let () =
             (LL.Set_local (id, Ll_test.add (LL.Get_local id) (Ll_test.get src [| Ll_test.iter i |])))
         )
     in
-    LL.Local_scope { id; body; orig_indices = [| Ll_test.fixed 0 |]; mint = LL.Inlined_computation }
+    LL.Local_scope
+      {
+        id;
+        body;
+        orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
+        mint = LL.Inlined_computation;
+      }
   in
   let program =
     LL.Seq
@@ -566,7 +572,12 @@ let () =
     Ll_test.set out
       [| Ll_test.fixed 0 |]
       (LL.Local_scope
-         { id; body; orig_indices = [| Ll_test.fixed 0 |]; mint = LL.Inlined_computation })
+         {
+           id;
+           body;
+           orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
+           mint = LL.Inlined_computation;
+         })
   in
   let optimized = Ll_test.optimize ~materialized:[ mask; out ] ~name:"res_guarded" program in
   Verdict.p "conditional reduction retains its scope-local accumulator"

@@ -393,7 +393,7 @@ let () =
             (LL.Local_scope
                {
                  id;
-                 orig_indices = [||];
+                 orig_indices = Ir.Indexing.Index_vec.empty;
                  mint = LL.Inlined_computation;
                  body = LL.Set_local (id, B.c 7.);
                })
@@ -404,7 +404,7 @@ let () =
             (LL.Local_scope
                {
                  id;
-                 orig_indices = [||];
+                 orig_indices = Ir.Indexing.Index_vec.empty;
                  mint = LL.Inlined_computation;
                  body = LL.Set_local (id, cell l);
                })
@@ -415,7 +415,7 @@ let () =
             (LL.Local_scope
                {
                  id = LL.get_scope v;
-                 orig_indices = [||];
+                 orig_indices = Ir.Indexing.Index_vec.empty;
                  mint = LL.Inlined_computation;
                  body = B.set_at x (B.fixed 0) (B.c 5.);
                })
@@ -425,7 +425,7 @@ let () =
             LL.Local_scope
               {
                 id = LL.get_scope v;
-                orig_indices = [||];
+                orig_indices = Ir.Indexing.Index_vec.empty;
                 mint = LL.Inlined_computation;
                 body = LL.Staged_compilation (fun () -> PPrint.empty);
               }
@@ -1170,8 +1170,12 @@ let () =
     LL.Set
       {
         tn = probe;
-        idcs = [| Ir.Indexing.Fixed_idx 0 |];
-        llsc = LL.Get (dp, Array.map (Lazy.force dp.Tn.dims) ~f:(fun _ -> Ir.Indexing.Fixed_idx 0));
+        idcs = Ir.Indexing.Index_vec.singleton (Ir.Indexing.Fixed_idx 0);
+        llsc =
+          LL.Get
+            ( dp,
+              Ir.Indexing.Index_vec.of_array_map (Lazy.force dp.Tn.dims) ~f:(fun _ ->
+                  Ir.Indexing.Fixed_idx 0) );
         debug = "";
       }
   in

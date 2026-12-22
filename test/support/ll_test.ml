@@ -1230,11 +1230,11 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
   let label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn in
   let offset env tn idcs =
     let dims = Lazy.force tn.Tn.dims in
-    if Array.length idcs <> Array.length dims then
-      interp_fault "%d indices of the %d-axis node %s" (Array.length idcs) (Array.length dims)
-        (label_name tn);
+    if Idx.Index_vec.length idcs <> Array.length dims then
+      interp_fault "%d indices of the %d-axis node %s" (Idx.Index_vec.length idcs)
+        (Array.length dims) (label_name tn);
     let off, _ =
-      Array.foldi idcs
+      Idx.Index_vec.foldi idcs
         ~init:(0, Tn.num_elems tn)
         ~f:(fun ax (off, stride) idx ->
           let stride = stride / dims.(ax) in
@@ -1330,8 +1330,7 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
         (* Codegen casts the value to the index type, truncating, and uses it as the [dyn_axis]
            row. *)
         let row = Float.to_int (scalar env v) in
-        read env tn
-          (Array.mapi idcs ~f:(fun a idx -> if a = dyn_axis then Idx.Fixed_idx row else idx))
+        read env tn (Idx.Index_vec.with_axis idcs dyn_axis (Idx.Fixed_idx row))
     | LL.Get_local id -> local id
     | LL.Local_scope { id; body; orig_indices = _; mint = _ } ->
         Hashtbl.set locals ~key:id ~data:None;
@@ -2045,7 +2044,8 @@ let tile_store_partitions ~tiles llc =
                         | _ -> None)
                   in
                   Continue
-                    ((List.length wg, List.for_all wg ~f:(fun s -> Array.exists idcs ~f:(names s)))
+                    (( List.length wg,
+                       List.for_all wg ~f:(fun s -> Idx.Index_vec.exists idcs ~f:(names s)) )
                     :: stores)
               | _ -> Continue stores);
         }

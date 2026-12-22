@@ -55,7 +55,7 @@ let access_cells ?(fixed = fun (_ : Idx.symbol) -> false) (a : Tn.t Affine.acces
       | Affine.Unknown _ -> true
       | Affine.Known _ -> false)
   in
-  let concat = Array.exists a.a_map ~f:(function Idx.Concat _ -> true | _ -> false) in
+  let concat = Idx.Index_vec.exists a.a_map ~f:(function Idx.Concat _ -> true | _ -> false) in
   if a.a_whole then (node_cells, a.a_guarded)
   else if concat then (node_cells, true)
   else if not (Affine.loops_live a.a_loops) then (0, true)
@@ -387,12 +387,11 @@ type chain_frame =
   | Chain_loop of { index : Idx.symbol; extent : int; hardware : bool; body : Low_level.t }
   | Chain_stop  (** A guard or a [Scan_loop]: no chain crosses it. *)
 
-type chain_target = Chain_cell of Tn.t * Idx.axis_index array | Chain_local of Low_level.scope_id
+type chain_target = Chain_cell of Tn.t * Idx.Index_vec.t | Chain_local of Low_level.scope_id
 
 let equal_chain_target a b =
   match (a, b) with
-  | Chain_cell (t1, i1), Chain_cell (t2, i2) ->
-      Tn.equal t1 t2 && Array.equal Idx.equal_axis_index i1 i2
+  | Chain_cell (t1, i1), Chain_cell (t2, i2) -> Tn.equal t1 t2 && Idx.Index_vec.equal i1 i2
   | Chain_local a, Chain_local b -> Low_level.equal_scope_id a b
   | _ -> false
 
@@ -400,7 +399,7 @@ let equal_chain_target a b =
 let chain_target ~is_private (c : Low_level.t) =
   let rec reads_cell tn idcs (sc : Low_level.scalar_t) =
     match sc with
-    | Low_level.Get (tn', idcs') -> Tn.equal tn tn' && Array.equal Idx.equal_axis_index idcs idcs'
+    | Low_level.Get (tn', idcs') -> Tn.equal tn tn' && Idx.Index_vec.equal idcs idcs'
     | Ternop (_, (a, _), (b, _), (c, _)) ->
         reads_cell tn idcs a || reads_cell tn idcs b || reads_cell tn idcs c
     | Binop (_, (a, _), (b, _)) -> reads_cell tn idcs a || reads_cell tn idcs b
@@ -425,7 +424,7 @@ let chain_target ~is_private (c : Low_level.t) =
 
 let target_mentions target s =
   match target with
-  | Chain_cell (_, idcs) -> Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s)
+  | Chain_cell (_, idcs) -> Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s)
   | Chain_local _ -> false
 
 (* Whether a passed loop's iterations write distinct cells of [target]: its index is exactly one
@@ -435,8 +434,10 @@ let passes_injectively target s =
   match target with
   | Chain_local _ -> false
   | Chain_cell (_, idcs) ->
-      Array.count idcs ~f:(Idx.axis_index_mentions_symbol s) = 1
-      && Array.exists idcs ~f:(function Idx.Iterator s' -> Idx.equal_symbol s s' | _ -> false)
+      Idx.Index_vec.count idcs ~f:(Idx.axis_index_mentions_symbol s) = 1
+      && Idx.Index_vec.exists idcs ~f:(function
+        | Idx.Iterator s' -> Idx.equal_symbol s s'
+        | _ -> false)
 
 (* The carrier of a member with [target] under [frames] (innermost first): its index and body, and
    the product of the passed loops' extents; [None] when the walk meets a stop first, or a passed
@@ -554,9 +555,11 @@ let carrier_chains ~is_private ~carrier (body : Low_level.t) =
      j]] and [acc[1, j]]: the unrolled register tile); any other pair ([a[i]] beside [a[0]], with
      [i] an enclosing loop's) may name one cell. *)
   let disjoint i1 i2 =
-    Array.length i1 = Array.length i2
-    && Array.exists2_exn i1 i2 ~f:(fun a b ->
-        match (a, b) with Idx.Fixed_idx x, Idx.Fixed_idx y -> x <> y | _ -> false)
+    Idx.Index_vec.length i1 = Idx.Index_vec.length i2
+    && Idx.Index_vec.existsi i1 ~f:(fun k a ->
+        match (a, Idx.Index_vec.get i2 k) with
+        | Idx.Fixed_idx x, Idx.Fixed_idx y -> x <> y
+        | _ -> false)
   in
   let aliasing =
     List.exists !members ~f:(fun (t, _, _) ->
@@ -911,7 +914,7 @@ let completion_floor ?(open_placement = fun _ -> false) (code : Low_level.t) : f
         let self_read (a : Tn.t Affine.access) =
           match a.a_stmt_write with
           | Some w_map ->
-              Array.equal Idx.equal_axis_index w_map a.a_map
+              Idx.Index_vec.equal w_map a.a_map
               && List.exists writes ~f:(fun (w : Tn.t Affine.access) ->
                   w.a_rmw && Affine.same_statement w.a_path a.a_path)
           | None -> false
@@ -1099,7 +1102,7 @@ let serial_reread_factors ~is_serial ~is_global ~capacity ~(nest_bytes : int opt
     let view = Affine.view ~dims a.a_map in
     let described =
       (not a.a_whole) && Option.is_none a.a_dyn_axis
-      && (not (Array.exists a.a_map ~f:(function Idx.Concat _ -> true | _ -> false)))
+      && (not (Idx.Index_vec.exists a.a_map ~f:(function Idx.Concat _ -> true | _ -> false)))
       && not (Array.exists view ~f:(function Affine.Unknown _ -> true | Affine.Known _ -> false))
     in
     if not described then 1
@@ -2526,15 +2529,15 @@ let cost_of_self ~(self : Tn.t) (s : summary) : recompute =
   }
 
 let instantiation_cost ?(static_indices = []) ?(placements = Tn.Placements.create ()) ~(self : Tn.t)
-    (computations : (Idx.axis_index array option * Low_level.t) list) : recompute option =
+    (computations : (Idx.Index_vec.t option * Low_level.t) list) : recompute option =
   match Low_level.instantiate_at_synthetic_read ~placements ~static_indices self computations with
   | Error _ -> None
   | Ok code -> Some (cost_of_self ~self (analyze code))
 
 let modeled_recompute_flops ~static_indices
     (world :
-      Tn.t -> (Tn.Placements.t * (Idx.axis_index array option * Low_level.t) list, string) Result.t)
-    : Tn.t -> int option =
+      Tn.t -> (Tn.Placements.t * (Idx.Index_vec.t option * Low_level.t) list, string) Result.t) :
+    Tn.t -> int option =
  fun tn ->
   match world tn with
   | Error _ -> None

@@ -304,7 +304,7 @@ let () =
                  (LL.Get_dynamic
                     {
                       tn = tile;
-                      idcs = [| L.fixed 0 |];
+                      idcs = L.Idx.Index_vec.singleton (L.fixed 0);
                       dyn_axis = 0;
                       dyn_value = (shifted, Ir.Ops.index_prec ());
                     }));
@@ -346,7 +346,7 @@ let () =
                      (LL.Get_dynamic
                         {
                           tn = tile;
-                          idcs = [| L.fixed 0 |];
+                          idcs = L.Idx.Index_vec.singleton (L.fixed 0);
                           dyn_axis = 0;
                           dyn_value = (next_w, Ir.Ops.index_prec ());
                         }));
@@ -406,7 +406,7 @@ let () =
                 (LL.Get_dynamic
                    {
                      tn = tile;
-                     idcs = [| L.fixed 0 |];
+                     idcs = L.Idx.Index_vec.singleton (L.fixed 0);
                      dyn_axis = 0;
                      dyn_value = (shifted, Ir.Ops.index_prec ());
                    }));
@@ -728,7 +728,7 @@ let () =
                  (LL.Get_dynamic
                     {
                       tn = tile;
-                      idcs = [| L.fixed 0 |];
+                      idcs = L.Idx.Index_vec.singleton (L.fixed 0);
                       dyn_axis = 0;
                       dyn_value = (shifted, Ir.Ops.index_prec ());
                     })));
@@ -850,7 +850,8 @@ let () =
     L.loop_n ~axis:LL.Workgroup w n
       (LL.unflat_lines
          [
-           L.set_at tile (L.iter w) (LL.Get_merge_buffer (msrc, [| L.iter w |]));
+           L.set_at tile (L.iter w)
+             (LL.Get_merge_buffer (msrc, L.Idx.Index_vec.singleton (L.iter w)));
            LL.Workgroup_barrier;
            L.set_at out (L.iter w)
              (L.gather ~tn:tile

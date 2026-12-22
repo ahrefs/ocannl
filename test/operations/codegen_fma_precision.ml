@@ -16,7 +16,7 @@ let direct_fma_case ~prec ~first_id label =
   and c = mk (label ^ "_c")
   and output = mk (label ^ "_output") in
   List.iter [ a; b; c; output ] ~f:Ll_test.materialize;
-  let at_zero tn = (LL.Get (tn, [| Idx.Fixed_idx 0 |]), prec) in
+  let at_zero tn = (Ll_test.get tn [| Idx.Fixed_idx 0 |], prec) in
   let rhs = LL.Ternop (Ops.FMA, at_zero a, at_zero b, at_zero c) in
   (Ll_test.set_at output (Idx.Fixed_idx 0) rhs, a, b, c, output)
 

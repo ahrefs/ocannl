@@ -142,7 +142,7 @@ let () =
       (loop_n k 5 (set s [| iter i |] (add (get s [| iter i |]) (get a [| iter i; iter k |]))))
   in
   let kernel = CM.analyze reduction in
-  let one = price ~self:s [ (Some [| iter i |], reduction) ] in
+  let one = price ~self:s [ (Some (Idx.Index_vec.singleton (iter i)), reduction) ] in
   show_opt "reduction, one read" one;
   p "reduction: kernel flops = read flops x projected extent, 20 bytes, exact"
     (match one with
@@ -157,7 +157,8 @@ let () =
   let w = mk "W" and kk = mk "K" and a4 = mk "A4" and lv = mk ~dims:[||] "lv" in
   virtualize lv;
   let scope_with ?(id = LL.get_scope lv) body =
-    LL.Local_scope { id; body; orig_indices = [| iter i |]; mint = LL.Inlined_computation }
+    LL.Local_scope
+      { id; body; orig_indices = Idx.Index_vec.singleton (iter i); mint = LL.Inlined_computation }
   in
   let row_sum id =
     seq
@@ -171,7 +172,7 @@ let () =
   let where_body =
     loop_n i 4 (set w [| iter i |] (where_ (get kk [| iter i |]) (reduction_scope ()) (c 0.)))
   in
-  let where_one = price ~self:w [ (Some [| iter i |], where_body) ] in
+  let where_one = price ~self:w [ (Some (Idx.Index_vec.singleton (iter i)), where_body) ] in
   show_opt "where, hoisted reduction arm" where_one;
   p "where: a guards-taken bound of 6 ops and 24 bytes per read"
     (match where_one with
@@ -189,7 +190,7 @@ let () =
             (scope_with ~id (LL.Set_local (id, mul (get a4 [| iter i |]) (c 2.))))
             (c 0.)))
   in
-  let collapsed = price ~self:w [ (Some [| iter i |], where_collapsed) ] in
+  let collapsed = price ~self:w [ (Some (Idx.Index_vec.singleton (iter i)), where_collapsed) ] in
   show_opt "where, arm the simplifier collapses" collapsed;
   p "where: a collapsible arm prices as the simplified, conditional form"
     (match collapsed with Some r -> r.CM.rc_flops_approx | None -> false);
@@ -206,7 +207,7 @@ let () =
                (add (get a [| iter i; fixed 1 |]) (get a [| iter i; fixed 2 |]))
                (get a [| iter i; fixed 3 |]))))
   in
-  let s_only = price ~self:s [ (Some [| iter i |], shared) ] in
+  let s_only = price ~self:s [ (Some (Idx.Index_vec.singleton (iter i)), shared) ] in
   show_opt "shared loop read as S (sibling filtered)" s_only;
   p "shared loop: the sibling's ops and reads do not price"
     (match s_only with Some r -> r.CM.rc_flops = 1 && r.CM.rc_bytes = 4 | None -> false);
@@ -215,7 +216,7 @@ let () =
      once. *)
   let y = mk "Y" in
   let twice = loop_n i 4 (set y [| iter i |] (add (reduction_scope ()) (reduction_scope ()))) in
-  let cse = price ~self:y [ (Some [| iter i |], twice) ] in
+  let cse = price ~self:y [ (Some (Idx.Index_vec.singleton (iter i)), twice) ] in
   show_opt "two alpha-equivalent scopes (CSE'd)" cse;
   p "alpha-equivalent scope bodies price once"
     (flops_exact cse && match cse with Some r -> r.CM.rc_flops = 6 | None -> false);
@@ -225,7 +226,7 @@ let () =
   let broadcast =
     loop_n i 4 (set b [| iter i |] (add (get pp [| fixed 0 |]) (get q [| fixed 0 |])))
   in
-  let bc = price ~self:b [ (Some [| iter i |], broadcast) ] in
+  let bc = price ~self:b [ (Some (Idx.Index_vec.singleton (iter i)), broadcast) ] in
   show_opt "broadcast operands, per read" bc;
   p "broadcast operands: one add and both cells per read, exact"
     (match bc with
@@ -242,7 +243,7 @@ let () =
          [| aff [ (4, i) ] 0 |]
          (get u [| iter i |], single))
   in
-  let vec = price ~self:v [ (Some [| aff [ (4, i) ] 0 |], vec_body) ] in
+  let vec = price ~self:v [ (Some (Idx.Index_vec.singleton (aff [ (4, i) ] 0)), vec_body) ] in
   show_opt "packed-uniform producer (lane extract)" vec;
   p "packed-uniform producer: the lane-extract form, exact ops, dynamic-read bytes a bound"
     (match vec with

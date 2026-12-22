@@ -146,7 +146,7 @@ let () =
   let sc_r = Ll_test.sym () in
   let sc_body =
     LL.Seq
-      ( LL.Set_local (sc_id, LL.Get (sc_acc, [| fx 0 |])),
+      ( LL.Set_local (sc_id, Ll_test.get sc_acc [| fx 0 |]),
         LL.Set_local
           ( sc_id,
             LL.Binop

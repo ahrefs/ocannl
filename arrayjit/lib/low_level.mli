@@ -145,22 +145,17 @@ type t =
           affine loop symbol for footprint purposes ({!loop_ranges}, {!affine_accesses}, interval
           analysis) -- a scan's accesses stay affine and dense even though its values are serial. *)
   | Zero_out of Tnode.t
-  | Set of {
-      tn : Tnode.t;
-      idcs : Indexing.axis_index array;
-      llsc : scalar_t;
-      mutable debug : string;
-    }
+  | Set of { tn : Tnode.t; idcs : Indexing.Index_vec.t; llsc : scalar_t; debug : string }
   | Set_dynamic of {
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
           (** Static everywhere except [dyn_axis] (a [Fixed_idx 0] placeholder there). *)
       dyn_axis : int;  (** Which [idcs] slot is replaced by [dyn_value] at codegen time. *)
       dyn_value : scalar_arg;
           (** Integer-valued index spliced into the row-major offset at [dyn_axis]. A nested scalar:
               all recursive scalar traversals must descend into it. *)
       llsc : scalar_t;
-      mutable debug : string;
+      debug : string;
     }
       (** A scatter: like [Set] but the write lands at a runtime row of axis [dyn_axis] — the write
           counterpart of {!scalar_t.Get_dynamic}. gh-466: produced only by
@@ -172,11 +167,11 @@ type t =
           deterministic no-atomics invariant). *)
   | Set_from_vec of {
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
       length : int;
       vec_unop : Ops.vec_unop;
       arg : scalar_arg;
-      mutable debug : string;
+      debug : string;
     }
   | Set_local of scope_id * scalar_t
   | Declare_local of { id : scope_id; needs_init : bool }
@@ -193,9 +188,9 @@ type t =
           implies. A conditional write is never a definite write; virtualization treats guarded
           computations as non-inlineable in v1. *)
   | Tile_mma of {
-      d : Tnode.t * Indexing.axis_index array;  (** Accumulator block base. *)
-      a : Tnode.t * Indexing.axis_index array;
-      b : Tnode.t * Indexing.axis_index array;
+      d : Tnode.t * Indexing.Index_vec.t;  (** Accumulator block base. *)
+      a : Tnode.t * Indexing.Index_vec.t;
+      b : Tnode.t * Indexing.Index_vec.t;
       ta : bool;
           (** [a] is stored transposed: its tile axes are [k, i]-major rather than [i, k]. *)
       tb : bool;
@@ -238,7 +233,7 @@ and scalar_t =
   | Local_scope of {
       id : scope_id;
       body : t;
-      orig_indices : Indexing.axis_index array;
+      orig_indices : Indexing.Index_vec.t;
       mint : scope_mint;  (** Which pass built this scope; see {!scope_mint}. *)
     }
       (** An inlined sub-computation whose value is [body]'s final [Set_local] of [id].
@@ -273,17 +268,17 @@ and scalar_t =
           (gh-ocannl-704): the virtualization walk is in source order, so a statement reached after
           a read that already minted can materialize the node under the scope. *)
   | Get_local of scope_id
-  | Get of Tnode.t * Indexing.axis_index array
+  | Get of Tnode.t * Indexing.Index_vec.t
   | Get_dynamic of {
       tn : Tnode.t;  (** The gathered table; treated as a read of [tn], like [Get]. *)
-      idcs : Indexing.axis_index array;  (** Static everywhere except [dyn_axis]. *)
+      idcs : Indexing.Index_vec.t;  (** Static everywhere except [dyn_axis]. *)
       dyn_axis : int;  (** Which [idcs] slot is replaced by [dyn_value] at codegen time. *)
       dyn_value : scalar_arg;
           (** Integer-valued index spliced into the row-major offset at [dyn_axis]. A nested scalar:
               all recursive scalar traversals must descend into it. gh-343: produced only by
               {!rewrite_one_hot_reductions}; never escapes low-level / backend codegen. *)
     }
-  | Get_merge_buffer of Tnode.t * Indexing.axis_index array
+  | Get_merge_buffer of Tnode.t * Indexing.Index_vec.t
   | Round_read of read * Ops.prec
       (** [Round_read (r, t)]: the stored value [r] rounded to precision [t], in one step from where
           [r] stands, whatever precision the slot reading it computes at (gh-ocannl-1975,
@@ -304,18 +299,18 @@ and read =
   | Read_local_scope of {
       id : scope_id;
       body : t;
-      orig_indices : Indexing.axis_index array;
+      orig_indices : Indexing.Index_vec.t;
       mint : scope_mint;
     }
   | Read_local of scope_id
-  | Read_get of Tnode.t * Indexing.axis_index array
+  | Read_get of Tnode.t * Indexing.Index_vec.t
   | Read_get_dynamic of {
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
       dyn_axis : int;
       dyn_value : scalar_arg;
     }
-  | Read_merge_buffer of Tnode.t * Indexing.axis_index array
+  | Read_merge_buffer of Tnode.t * Indexing.Index_vec.t
   | Read_constant of float
   | Read_constant_bits of int64
   | Read_round of read * Ops.prec
@@ -449,7 +444,7 @@ end
     (test/operations/access_fold.ml pins the classification). *)
 type statement_class =
   | Zero_write of Tnode.t  (** Whole-node zeroing ([Zero_out]). *)
-  | Indexed_write of Tnode.t * Indexing.axis_index array
+  | Indexed_write of Tnode.t * Indexing.Index_vec.t
       (** Statically-indexed buffer write ([Set], [Set_from_vec]). *)
   | Dynamic_write of Tnode.t  (** Dynamically-indexed scatter ([Set_dynamic]). *)
   | Cooperative_write of { d : Tnode.t; a : Tnode.t; b : Tnode.t }
@@ -617,8 +612,8 @@ module Read_site : sig
   (** Where a [Get] or a gather reads, as {!direct_read} returns it: [Direct] in {!t} unless one
       evaluation iterates the site's index. *)
   type direct =
-    | Static of Indexing.axis_index array
-    | Gather of { idcs : Indexing.axis_index array; dyn_axis : int; dyn_value : scalar_arg }
+    | Static of Indexing.Index_vec.t
+    | Gather of { idcs : Indexing.Index_vec.t; dyn_axis : int; dyn_value : scalar_arg }
   [@@deriving compare, sexp_of]
 
   type t =
@@ -632,7 +627,7 @@ module Read_site : sig
   include Comparator.S with type t := t
 end
 
-val direct_read : scalar_t -> (Tnode.t * Indexing.axis_index array * Read_site.direct) option
+val direct_read : scalar_t -> (Tnode.t * Indexing.Index_vec.t * Read_site.direct) option
 (** The tensor node a scalar expression reads itself (not through a sub-expression), with its static
     indices and {!Read_site.direct}, or [None] (gh-ocannl-1628). Exhaustive on {!scalar_t}, the
     scalar twin of {!direct_write}, and shared by the read collector ({!val-read_charge}) and the
@@ -817,8 +812,7 @@ val unflat_lines : t list -> t
 val nonempty_stmts : t -> t list
 (** Flattens [llc] along {!Seq} and drops [Noop] and [Comment _] statements. *)
 
-val guarded_accum_scope :
-  tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar_t -> scope_id option
+val guarded_accum_scope : tn:Tnode.t -> idcs:Indexing.Index_vec.t -> scalar_t -> scope_id option
 (** gh-ocannl-2500: [Some id] when the value of [Set { tn; idcs; llsc }] is a [Schedule_minted]
     [Local_scope] [id] whose body opens by loading [tn[idcs]] into [id] and whose remaining updates
     to [id] are not guaranteed to run (e.g. under a peeled [If] guard, or a dead loop). Writing such
@@ -827,11 +821,11 @@ val guarded_accum_scope :
     [C_syntax] guards the store with a per-scope touched flag; [Schedule.Privatize] refuses a wide
     tile that would absorb such a scope (gh-ocannl-2546). *)
 
-val loop_over_dims : int array -> body:(Indexing.axis_index array -> t) -> t
-val unroll_dims : int array -> body:(Indexing.axis_index array -> offset:int -> t) -> t
+val loop_over_dims : int array -> body:(Indexing.Index_vec.t -> t) -> t
+val unroll_dims : int array -> body:(Indexing.Index_vec.t -> offset:int -> t) -> t
 
 val loop_over_padding_region :
-  dims:int array -> padding:Ops.axis_padding array -> body:(Indexing.axis_index array -> t) -> t
+  dims:int array -> padding:Ops.axis_padding array -> body:(Indexing.Index_vec.t -> t) -> t
 (** Generate loops that iterate only over the padding margins of a tensor. For dimensions with
     padding, generates separate loops for left margin, middle (recursing), and right margin, each
     binding its own fresh symbol (gh-ocannl-1384). The middle region continues recursing to find
@@ -871,7 +865,7 @@ val has_staged_compilation : t -> bool
     whose emitted code no analysis can inspect, so it may access any node. *)
 
 val accum_update_parts :
-  tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar_t -> (Ops.binop * scalar_t) option
+  tn:Tnode.t -> idcs:Indexing.Index_vec.t -> scalar_t -> (Ops.binop * scalar_t) option
 (** The accumulation-update statement shape [tn[idcs] = op(tn[idcs], contrib)] (or its FMA form)
     over an associative-commutative [op], with [contrib] free of [tn]; returns [(op, contrib)]. The
     single source of truth shared by [C_syntax]'s widened renderings and
@@ -879,7 +873,7 @@ val accum_update_parts :
     an accumulation" cannot drift between the schedule transform and the emission. *)
 
 val subst_accum_read :
-  tn:Tnode.t -> idcs:Indexing.axis_index array -> id:scope_id -> scalar_t -> scalar_t
+  tn:Tnode.t -> idcs:Indexing.Index_vec.t -> id:scope_id -> scalar_t -> scalar_t
 (** Retarget an {!accum_update_parts}-shaped update's read of [tn[idcs]] to the scope local [id].
     Raises on any other shape. *)
 
@@ -991,7 +985,7 @@ val narrowing_read : scope_prec:Ops.prec -> scalar_t -> bool
     from it is keyed by where it renders. Narrow arithmetic is not covered: it computes at the
     compute precision on purpose (gh-ocannl-517). *)
 
-val accum_update_widens : tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar_t -> bool
+val accum_update_widens : tn:Tnode.t -> idcs:Indexing.Index_vec.t -> scalar_t -> bool
 (** Whether code generation holds this update's accumulator at the backend's accumulator residency:
     an {!accum_update_parts} accumulation, free of RNG conversions ({!mentions_rng_conversion}),
     with routine logging off. Any other update — a non-reduction recurrence, a mixed-operator
@@ -1000,7 +994,7 @@ val accum_update_widens : tn:Tnode.t -> idcs:Indexing.axis_index array -> scalar
 
 val accum_base_widens :
   tn:Tnode.t ->
-  idcs:Indexing.axis_index array ->
+  idcs:Indexing.Index_vec.t ->
   [ `Update of scalar_t | `Scope of scope_id * t list ] ->
   bool
 (** For a base {!peel_accum_nest} reached: whether code generation holds it at the accumulator
@@ -1030,7 +1024,7 @@ val unseparated_thread_write :
   deferred:(Indexing.symbol -> bool) ->
   storage:(Tnode.t -> thread_storage) ->
   t ->
-  (Tnode.t * Indexing.axis_index array * string) option
+  (Tnode.t * Indexing.Index_vec.t * string) option
 (** The legality of a hardware binding, as a query on the written cell (gh-ocannl-959). [active] is
     the launch's thread identity, one coordinate per slot some register-bound loop of extent above
     one occupies; [thread] names every bound loop and its slot — the register-bound ones and cc's
@@ -1125,7 +1119,7 @@ val peel_accum_nest :
   free_of:Indexing.symbol list ->
   t ->
   (Tnode.t
-  * Indexing.axis_index array
+  * Indexing.Index_vec.t
   * [ `Update of scalar_t | `Scope of scope_id * t list ]
   * string
   * (t -> t))
@@ -1183,7 +1177,7 @@ val peel_accum_nest_reported :
   free_of:Indexing.symbol list ->
   t ->
   (Tnode.t
-  * Indexing.axis_index array
+  * Indexing.Index_vec.t
   * [ `Update of scalar_t | `Scope of scope_id * t list ]
   * string
   * (t -> t))
@@ -1214,7 +1208,7 @@ type accum_decision =
       (** {!peel_accum_nest} reached no accumulation base under the level. *)
   | Accum_base of {
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
       base : [ `Update of scalar_t | `Scope of scope_id * t list ];
       debug : string;
       rebuild : t -> t;  (** {!peel_accum_nest}'s rebuild of the peeled levels. *)
@@ -1272,7 +1266,7 @@ val serial_accum_widths :
     [Schedule.Privatize] reads its tile width off this, asked of the program its schedule was
     applied to (gh-ocannl-1151). *)
 
-val fused_accumulation : d:Tnode.t -> di:Indexing.axis_index array -> scalar_t -> scalar_t option
+val fused_accumulation : d:Tnode.t -> di:Indexing.Index_vec.t -> scalar_t -> scalar_t option
 (** gh-ocannl-998: the accumulation into [d[di]] in the fused form a tile multiply-accumulate
     computes. An [FMA] accumulating into [d[di]] is returned as is and a floating plain add of a
     product is returned as the [FMA]; [None] for an integer accumulation (gh-ocannl-824) or no
@@ -1895,7 +1889,7 @@ val optimize_integer_pow : bool ref
 type traced_store = traced_array Map.M(Tnode).t [@@deriving sexp_of]
 
 type optimize_ctx = {
-  computations : (Indexing.axis_index array option * t) list Map.M(Tnode).t;
+  computations : (Indexing.Index_vec.t option * t) list Map.M(Tnode).t;
       (** The computations (of the tensor node) are retrieved for optimization just as they are
           populated, so that the inlined code corresponds precisely to the changes to the arrays
           that would happen up till that point. Within the code blocks paired with an index tuple,
@@ -2084,7 +2078,7 @@ type flip_candidate = {
 
 val recompute_pricer :
   (static_indices:Indexing.static_symbol list ->
-  (Tnode.t -> (Tnode.Placements.t * (Indexing.axis_index array option * t) list, string) Result.t) ->
+  (Tnode.t -> (Tnode.Placements.t * (Indexing.Index_vec.t option * t) list, string) Result.t) ->
   Tnode.t ->
   int option)
   ref
@@ -2132,7 +2126,7 @@ val instantiate_at_synthetic_read :
   placements:Tnode.Placements.t ->
   static_indices:Indexing.static_symbol list ->
   Tnode.t ->
-  (Indexing.axis_index array option * t) list ->
+  (Indexing.Index_vec.t option * t) list ->
   (t, string) Result.t
 (** gh-ocannl-1011: the code ONE read of the node executes — the given computations (a stored
     template list, newest first) instantiated by [inline_computation]'s own core at a synthetic read
@@ -2959,8 +2953,7 @@ val store_source_printer : ?reserved:(string -> bool) -> t array -> t -> string
 val fragment_transfer :
   into_fragment:bool ->
   t ->
-  (Indexing.symbol * int * Tnode.t * Tnode.t * Indexing.axis_index array * Indexing.symbol list)
-  option
+  (Indexing.symbol * int * Tnode.t * Tnode.t * Indexing.Index_vec.t * Indexing.symbol list) option
 (** One of the accumulator transfers [Schedule.contract_tensorized_accumulator] synthesizes around a
     persistent fragment's reduction —
     [lane { if lane == 0 { serial copy loops { fragment <- target } } }] for [into_fragment], the
@@ -2991,7 +2984,7 @@ type fragment_region = {
   fr_rest : t list;  (** Statements following the region in the same body. *)
   fr_fragment : Tnode.t;
   fr_target : Tnode.t;  (** The backing target the transfers read and write. *)
-  fr_target_base : Indexing.axis_index array;  (** The target's base indices at the tile origin. *)
+  fr_target_base : Indexing.Index_vec.t;  (** The target's base indices at the tile origin. *)
   fr_target_ld : int;  (** [fragment_target_ld] of the target. *)
   fr_tile : t;  (** The one [Tile_mma] accumulating into the fragment in the reduction. *)
 }
@@ -3007,7 +3000,7 @@ val fragment_region : t -> fragment_region option
 val mma_operand_layout :
   swizzle_kind option ->
   ld:int ->
-  idcs:Indexing.axis_index array ->
+  idcs:Indexing.Index_vec.t ->
   dims:int array ->
   [ `Plain | `Swizzled_b128 | `Decline of string ]
 (** A tile-MMA operand's layout as the emission hooks receive it: [`Plain] unswizzled,

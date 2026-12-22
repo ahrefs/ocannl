@@ -29,11 +29,12 @@ let index env = function
   | Idx.Fixed_idx i -> i
   | _ -> raise Unsupported
 
-let address env tn = function [| idx |] -> cell tn (index env idx) | _ -> raise Unsupported
+let address env tn idcs =
+  if Idx.Index_vec.length idcs = 1 then cell tn (index env (Idx.Index_vec.get idcs 0))
+  else raise Unsupported
 
 (* Repeat the body, rather than repeating each access separately. Re-enter Access_fold at each trip
-   with a fresh iterator binding. Snapshot integer coordinates, never the mutable arrays of a Set or
-   Get. *)
+   with a fresh iterator binding. Snapshot integer coordinates from each Set or Get. *)
 let extract code =
   let counts = Hashtbl.Poly.create () in
   let next site =
@@ -220,9 +221,10 @@ let holes () =
   p "unsupported guards and out-of-range reads cannot certify a trace"
     (Option.is_none (extract (if_ (c 1.) covered)) && Option.is_none (extract (sample 2)))
 
-(* Two programs can be legal individually while their correspondence goes stale. Deliberately keep
-   the mutable Get array reachable from the caller of Schedule.Validated.check, as in
-   gh-ocannl-2923. *)
+(* Two programs can be legal individually while their correspondence differs. After gh-ocannl-2923
+   stage a, Get holds an immutable Index_vec.t so mutating the caller's array no longer alters the
+   validated candidate; a fresh candidate built from the mutated array is still individually legal
+   while failing the correspondence check against the original reference. *)
 let mutation () =
   let d = node "source" and out = node ~dims:[| 1 |] "result" in
   List.iter [ d; out ] ~f:materialize;
@@ -233,21 +235,24 @@ let mutation () =
   in
   let raw = sample [| fixed 0 |] and idx = [| fixed 0 |] in
   let candidate = optimize_scoped ~name:"obs_mutation" ~raw (sample idx) in
-  let legal () =
-    Result.is_ok (Ir.Schedule.Validated.check ~facts:(cc_legality_facts ()) candidate)
-  in
+  let legal cand = Result.is_ok (Ir.Schedule.Validated.check ~facts:(cc_legality_facts ()) cand) in
   let reference = trace raw in
   let snapshot = trace candidate.llc in
   p "the original legal candidate reads the first cell"
-    (legal ()
+    (legal candidate
     && Poly.equal (serial ~reference snapshot) Accept
     && equal (run out candidate.llc) [| 11. |]);
   idx.(0) <- fixed 1;
-  p "a legal change to the Get array leaves the old snapshot stale"
-    (legal ()
+  p "mutating the caller's Get array leaves the validated candidate unchanged"
+    (legal candidate
+    && Poly.equal (serial ~reference (trace candidate.llc)) Accept
+    && equal (run out candidate.llc) [| 11. |]);
+  let changed = optimize_scoped ~name:"obs_changed" ~raw (sample idx) in
+  p "a second legal candidate reading the other cell fails the correspondence check"
+    (legal changed
     && Poly.equal (serial ~reference snapshot) Accept
-    && Poly.equal (serial ~reference (trace candidate.llc)) Changed_events
-    && equal (run out candidate.llc) [| 22. |])
+    && Poly.equal (serial ~reference (trace changed.llc)) Changed_events
+    && equal (run out changed.llc) [| 22. |])
 
 let final_read () =
   let d = node ~dims:[| 1 |] "last" in

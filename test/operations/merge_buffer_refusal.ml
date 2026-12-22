@@ -19,7 +19,7 @@ let () =
       (set out
          [| iter i |]
          (List.fold srcs ~init:(c 0.) ~f:(fun acc src ->
-              add acc (LL.Get_merge_buffer (src, [| iter i |])))))
+              add acc (LL.Get_merge_buffer (src, Idx.Index_vec.singleton (iter i))))))
   in
   let refusal srcs =
     match LL.analyze_proc [] (reading_merge_of srcs) with

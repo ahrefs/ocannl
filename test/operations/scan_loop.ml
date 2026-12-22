@@ -321,7 +321,7 @@ let () =
     LL.Local_scope
       {
         id;
-        orig_indices = [| iter i |];
+        orig_indices = Idx.Index_vec.singleton (iter i);
         mint = LL.Inlined_computation;
         body =
           seq
@@ -453,7 +453,7 @@ let () =
              {
                id = s.LL.next;
                body = LL.Set_local (s.LL.next, get x [| iter i |]);
-               orig_indices = [| iter i |];
+               orig_indices = Idx.Index_vec.singleton (iter i);
                mint = LL.Inlined_computation;
              }
          in

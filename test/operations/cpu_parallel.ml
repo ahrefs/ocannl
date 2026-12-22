@@ -214,15 +214,20 @@ let () =
         ( LL.Set
             {
               tn = scratch;
-              idcs = [| Ir.Indexing.Iterator x |];
-              llsc = LL.Get (ma.Tensor.value, [| Ir.Indexing.Iterator i; Ir.Indexing.Iterator x |]);
+              idcs = Ir.Indexing.Index_vec.singleton (Ir.Indexing.Iterator x);
+              llsc =
+                LL.Get
+                  ( ma.Tensor.value,
+                    Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Iterator i; Ir.Indexing.Iterator x ]
+                  );
               debug = "";
             },
           LL.Set
             {
               tn = out_tn;
-              idcs = [| Ir.Indexing.Iterator i; Ir.Indexing.Iterator x |];
-              llsc = LL.Get (scratch, [| Ir.Indexing.Fixed_idx 0 |]);
+              idcs =
+                Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Iterator i; Ir.Indexing.Iterator x ];
+              llsc = LL.Get (scratch, Ir.Indexing.Index_vec.singleton (Ir.Indexing.Fixed_idx 0));
               debug = "";
             } )
     in
@@ -265,7 +270,9 @@ let () =
         ~lowered_transform:(fun opt ->
           let i = Ir.Indexing.get_symbol () and j = Ir.Indexing.get_symbol () in
           let g = Ir.Indexing.get_symbol () and w = Ir.Indexing.get_symbol () in
-          let idcs = Array.map [| i; j; g; w |] ~f:(fun s -> Ir.Indexing.Iterator s) in
+          let idcs =
+            Ir.Indexing.Index_vec.of_array_map [| i; j; g; w |] ~f:(fun s -> Ir.Indexing.Iterator s)
+          in
           let read = (LL.Get (input.Tensor.value, idcs), Ir.Ops.single) in
           let body =
             LL.Set
@@ -328,7 +335,7 @@ let () =
     LL.Set
       {
         tn = hz.Tensor.value;
-        idcs = [| Ir.Indexing.Fixed_idx 0; Ir.Indexing.Fixed_idx 0 |];
+        idcs = Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Fixed_idx 0; Ir.Indexing.Fixed_idx 0 ];
         llsc = LL.Constant 1.;
         debug = "";
       }

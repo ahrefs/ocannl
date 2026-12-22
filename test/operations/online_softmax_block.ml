@@ -601,7 +601,7 @@ let () =
     B.node_factory ~first_id:100600 ~dims:(Array.append (Lazy.force o.Tn.dims) [| 2 |]) () "o_wide"
   in
   B.materialize wide;
-  let slot idcs = Array.append idcs [| B.fixed 0 |] in
+  let slot idcs = B.Idx.Index_vec.concat [ idcs; B.Idx.Index_vec.singleton (B.fixed 0) ] in
   let rec widen (llc : LL.t) : LL.t =
     match llc with
     | LL.Seq (a, b) -> LL.Seq (widen a, widen b)

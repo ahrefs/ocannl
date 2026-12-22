@@ -61,7 +61,10 @@ let half = Ops.half
 
 (* A quarter of the f16 ulp at 1: below half an ulp at every magnitude >= 1. *)
 let delta = Float.ldexp 1. (-(Ops.significand_bits half + 1))
-let round_to prec tn idcs = LL.Round_read (LL.Read_get (tn, idcs), prec)
+
+let round_to prec tn idcs =
+  LL.Round_read (LL.Read_get (tn, Ir.Indexing.Index_vec.of_array idcs), prec)
+
 let round_read = round_to half
 
 (* Fresh nodes, each from its own factory so that a test can mix precisions; ids from [first_id]. *)
@@ -309,7 +312,8 @@ let () =
     let llc =
       Ll_test.seq
         (Ll_test.loop_n k n
-           (Ll_test.set_at u (Ll_test.iter k) (LL.Get_merge_buffer (src, [| Ll_test.iter k |]))))
+           (Ll_test.set_at u (Ll_test.iter k)
+              (LL.Get_merge_buffer (src, Ir.Indexing.Index_vec.singleton (Ll_test.iter k)))))
         (Ll_test.loop_n i n (Ll_test.set_at out (Ll_test.iter i) (rounded u i)))
     in
     (u, [], out, llc)
@@ -684,7 +688,10 @@ let () =
   let llc_nested =
     Ll_test.loop_n i1 n
       (Ll_test.set_at out1 (Ll_test.iter i1)
-         (LL.Round_read (LL.Read_round (LL.Read_get (v1, [| Ll_test.iter i1 |]), half), Ops.bfloat16)))
+         (LL.Round_read
+            ( LL.Read_round
+                (LL.Read_get (v1, Ir.Indexing.Index_vec.singleton (Ll_test.iter i1)), half),
+              Ops.bfloat16 )))
   in
   let opt_nested, got_nested =
     with_pinned_virtualize_settings (fun () ->
@@ -1023,7 +1030,7 @@ let () =
                    {
                      id = sib_id;
                      body = sib_scope_body;
-                     orig_indices = [| Ll_test.iter si |];
+                     orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.iter si);
                      mint = LL.Inlined_computation;
                    },
                  Ops.bfloat16 ))

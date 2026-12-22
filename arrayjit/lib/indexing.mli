@@ -292,9 +292,64 @@ val mixed_radix_injective : (int * int) list -> bool
     The one criterion {!affine_injective} and [Affine]'s pairwise forced equalities share. *)
 
 val affine_injective : symbol_range:(symbol -> int) -> axis_index array -> bool
+
+(** Read-only index vector held by lowered IR nodes (ahrefs/ocannl#2923, row Y3). Abstract so no
+    caller can mutate or coerce the backing array: {!Index_vec.of_array} copies in,
+    {!Index_vec.to_array} copies out, and every constructor allocates fresh storage. Serialization
+    matches [sexp_of_array sexp_of_axis_index] (preserving the inline-record [Affine] wire format).
+*)
+module Index_vec : sig
+  type t
+
+  val sexp_of_t : t -> Sexp.t
+  val equal : t -> t -> bool
+  val compare : t -> t -> int
+
+  val equal_by : (axis_index -> axis_index -> bool) -> t -> t -> bool
+  (** Elementwise equality with a custom predicate, e.g. alpha-equivalence renaming. *)
+
+  val empty : t
+  val singleton : axis_index -> t
+  val of_array : axis_index array -> t
+  val to_array : t -> axis_index array
+  val of_list : axis_index list -> t
+  val of_list_rev : axis_index list -> t
+  val of_list_map : 'a list -> f:('a -> axis_index) -> t
+  val of_array_map : 'a array -> f:('a -> axis_index) -> t
+  val init : int -> f:(int -> axis_index) -> t
+  val create : len:int -> axis_index -> t
+  val get : t -> int -> axis_index
+  val length : t -> int
+  val is_empty : t -> bool
+  val last : t -> axis_index
+
+  val with_axis : t -> int -> axis_index -> t
+  (** Functional single-slot replacement returning a fresh vector. Raises [Invalid_argument] if the
+      index is out of bounds. *)
+
+  val map : t -> f:(axis_index -> axis_index) -> t
+  val mapi : t -> f:(int -> axis_index -> axis_index) -> t
+  val append : t -> t -> t
+  val concat : t list -> t
+  val sub : t -> pos:int -> len:int -> t
+  val to_list : t -> axis_index list
+  val iter : t -> f:(axis_index -> unit) -> unit
+  val iteri : t -> f:(int -> axis_index -> unit) -> unit
+  val fold : t -> init:'acc -> f:('acc -> axis_index -> 'acc) -> 'acc
+  val foldi : t -> init:'acc -> f:(int -> 'acc -> axis_index -> 'acc) -> 'acc
+  val exists : t -> f:(axis_index -> bool) -> bool
+  val existsi : t -> f:(int -> axis_index -> bool) -> bool
+  val for_all : t -> f:(axis_index -> bool) -> bool
+  val for_alli : t -> f:(int -> axis_index -> bool) -> bool
+  val findi : t -> f:(int -> axis_index -> bool) -> (int * axis_index) option
+  val find_mapi : t -> f:(int -> axis_index -> 'a option) -> 'a option
+  val count : t -> f:(axis_index -> bool) -> int
+  val affine_injective : symbol_range:(symbol -> int) -> t -> bool
+end
+
 val prod_project_for : projections -> dims:int array -> axis_index array
 
-val reflect_projection : dims:int array -> projection:axis_index array -> axis_index
+val reflect_projection : dims:int array -> projection:Index_vec.t -> axis_index
 (** The row-major flat offset of [projection] into an array of [dims], as one affine index. Raises
     [Utils.User_error] on a [Concat] axis and [Invalid_argument] when any stride product, scaled
     coefficient/offset, offset sum or coalesced coefficient overflows [int]. *)
@@ -359,5 +414,5 @@ module Doc_helpers : sig
   val pp_symbol : symbol -> PPrint.document
   val pp_static_symbol : static_symbol -> PPrint.document
   val pp_axis_index : axis_index -> PPrint.document
-  val pp_indices : axis_index array -> PPrint.document
+  val pp_indices : Index_vec.t -> PPrint.document
 end

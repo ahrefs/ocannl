@@ -145,12 +145,12 @@ let role_of (env : env) s = List.Assoc.find env ~equal:Idx.equal_symbol s
 (* [bind env sg idcs] extends [env] with what a read at [idcs] of a node signed [sg] imposes: a role
    slot wants a loop symbol carrying that role (fresh, or already bound to it) and a fixed slot
    wants that fixed index. Roles are injective over symbols. *)
-let bind (env : env) (sg : signature) (idcs : Idx.axis_index array) : env option =
-  if Array.length sg <> Array.length idcs then None
+let bind (env : env) (sg : signature) (idcs : Idx.Index_vec.t) : env option =
+  if Array.length sg <> Idx.Index_vec.length idcs then None
   else
-    Array.fold2_exn sg idcs ~init:(Some env) ~f:(fun env slot idx ->
+    Idx.Index_vec.foldi idcs ~init:(Some env) ~f:(fun i env idx ->
         Option.bind env ~f:(fun env ->
-            match (slot, idx) with
+            match (sg.(i), idx) with
             | Fixed k, Idx.Fixed_idx k' when k = k' -> Some env
             | Role r, Idx.Iterator s -> (
                 match role_of env s with
@@ -163,9 +163,9 @@ let bind (env : env) (sg : signature) (idcs : Idx.axis_index array) : env option
 
 (* [sign env idcs] is the signature a write at [idcs] gives its node under [env]: every iterator
    bound, no symbol indexing two axes, nothing but iterators and fixed indices. *)
-let sign (env : env) (idcs : Idx.axis_index array) : signature option =
+let sign (env : env) (idcs : Idx.Index_vec.t) : signature option =
   let seen = ref [] in
-  Array.to_list idcs
+  Idx.Index_vec.to_list idcs
   |> List.map ~f:(function
     | Idx.Fixed_idx k -> Some (Fixed k)
     | Idx.Iterator s when not (List.mem !seen s ~equal:Idx.equal_symbol) ->
@@ -193,7 +193,7 @@ let consistent (voc : vocabulary) (env : env) (loops : loop list) =
           && Option.equal Int.equal (List.Assoc.find voc.extents ~equal:equal_role r) (Some lp.to_))
 
 (* The reads of signed nodes in a fresh nest: the bindings they impose together, if consistent. *)
-let reads_in voc (n : nest) (reads : (signature * Idx.axis_index array) list) =
+let reads_in voc (n : nest) (reads : (signature * Idx.Index_vec.t) list) =
   List.fold reads ~init:(Some []) ~f:(fun env (sg, idcs) ->
       let* env = env in
       bind env sg idcs)
@@ -218,11 +218,11 @@ type normalizer = {
   m : Tn.t;
   l : Tn.t;
   x : Tn.t;
-  x_idcs : Idx.axis_index array;
+  x_idcs : Idx.Index_vec.t;
   rows : loop list;  (** The max-reduction's loops other than [t], in their order. *)
   t : loop;
-  m_idcs : Idx.axis_index array;
-  l_idcs : Idx.axis_index array;  (** [l]'s cell in the max-reduction's symbols. *)
+  m_idcs : Idx.Index_vec.t;
+  l_idcs : Idx.Index_vec.t;  (** [l]'s cell in the max-reduction's symbols. *)
   voc : vocabulary;  (** The max-reduction's roles and their extents. *)
   sig_x : signature;
   sig_m : signature;
@@ -238,7 +238,7 @@ let max_reduce (n : nest) =
   match reduction n with
   | Some (Ops.Max, LL.Get (x, x_idcs)) -> (
       let rows_env =
-        Array.to_list n.idcs
+        Idx.Index_vec.to_list n.idcs
         |> List.filter_mapi ~f:(fun a -> function Idx.Iterator s -> Some (s, Row a) | _ -> None)
       in
       let reduced = List.filter n.loops ~f:(fun lp -> Option.is_none (role_of rows_env lp.index)) in
@@ -384,7 +384,7 @@ let find_normalizer r (a : int) : normalizer option =
       List.find_map_exn voc.env ~f:(fun (s, r) -> Option.some_if (equal_role r role) s)
     in
     let l_idcs =
-      Array.map l_sig ~f:(function
+      Idx.Index_vec.of_array_map l_sig ~f:(function
         | Fixed k -> Idx.Fixed_idx k
         | Role r -> Idx.Iterator (symbol_of r))
     in
@@ -538,7 +538,7 @@ let hoist r ~ls (n : nest) : LL.t option =
   in
   let outer, inner = List.partition_tf n.loops ~f:(fun lp -> mentions lp.index wi) in
   let plain_loops idcs =
-    Array.for_all idcs ~f:(function
+    Idx.Index_vec.for_all idcs ~f:(function
       | Idx.Iterator s -> is_loop n s
       | Idx.Fixed_idx _ -> true
       | _ -> false)
@@ -711,9 +711,10 @@ let transplant env sym ?(get = fun _ _ -> None) s =
   Option.map (map_scalar ~idx:(transplanting env sym) ~get s) ~f:fst
 
 let transplant_idcs env sym idcs =
-  Array.to_list idcs
+  Idx.Index_vec.to_list idcs
   |> List.map ~f:(transplanting env sym)
-  |> Option.all |> Option.map ~f:Array.of_list
+  |> Option.all
+  |> Option.map ~f:Idx.Index_vec.of_list
 
 type backward = {
   consumed : int list;  (** The statements the fused nests replace, zeroings included. *)
@@ -1183,7 +1184,9 @@ let find_backward r (nz : normalizer) : backward option =
   let symbols () = fresh (rows_roles @ [ Reduced; Chan 0; Chan 1 ]) in
   let sym_of syms r = List.Assoc.find_exn syms ~equal:equal_role r in
   let idcs_of sym sg =
-    Array.map sg ~f:(function Fixed k -> Idx.Fixed_idx k | Role r -> Idx.Iterator (sym r))
+    Idx.Index_vec.of_array_map sg ~f:(function
+      | Fixed k -> Idx.Fixed_idx k
+      | Role r -> Idx.Iterator (sym r))
   in
   let loop sym to_ body = For_loop { index = sym; from_ = 0; to_; body; axis = Serial } in
   let row_role (lp : loop) = Option.value_exn (role_of nz.voc.env lp.index) in
@@ -1475,11 +1478,12 @@ let tile_node ~role ~(like : Tn.t) ~dims prec =
 let reduction_covers (n : nest) =
   let dims = Lazy.force n.tn.Tn.dims in
   let targets =
-    Array.to_list n.idcs |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+    Idx.Index_vec.to_list n.idcs
+    |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
   in
-  Array.length dims = Array.length n.idcs
+  Array.length dims = Idx.Index_vec.length n.idcs
   && (not (List.contains_dup ~compare:Idx.compare_symbol targets))
-  && Array.for_alli n.idcs ~f:(fun a -> function
+  && Idx.Index_vec.for_alli n.idcs ~f:(fun a -> function
     | Idx.Fixed_idx k -> k = 0 && dims.(a) = 1
     | Idx.Iterator s -> (
         match List.find n.loops ~f:(fun lp -> Idx.equal_symbol lp.index s) with
@@ -1503,7 +1507,7 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let f_at = vp.v_pos in
   let rows_roles = roles_of nz.sig_m in
   let idcs_at (sym : role -> Idx.axis_index) sg =
-    Array.map sg ~f:(function Fixed k -> Idx.Fixed_idx k | Role r -> sym r)
+    Idx.Index_vec.of_array_map sg ~f:(function Fixed k -> Idx.Fixed_idx k | Role r -> sym r)
   in
   (* The scores' definition, instantiated at one canonical symbol per role, unfolded through the
      elementwise chain (the mask's [where], the scale) down to the score reduction. *)
@@ -1537,8 +1541,7 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let* sr, sr_idcs =
     match score_reads with
     | (sr, idcs) :: rest
-      when List.for_all rest ~f:(fun (tn, i) ->
-               Tn.equal tn sr && [%equal: Idx.axis_index array] i idcs) ->
+      when List.for_all rest ~f:(fun (tn, i) -> Tn.equal tn sr && Idx.Index_vec.equal i idcs) ->
         Some (sr, idcs)
     | _ -> None
   in
@@ -1551,8 +1554,8 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let red_loops = List.filter sr_nest.loops ~f:(fun lp -> not (mentions lp.index sr_nest.idcs)) in
   let sr_sub red s =
     match
-      Array.find_mapi sr_nest.idcs ~f:(fun a -> function
-        | Idx.Iterator s' when Idx.equal_symbol s s' -> Some sr_idcs.(a)
+      Idx.Index_vec.find_mapi sr_nest.idcs ~f:(fun a -> function
+        | Idx.Iterator s' when Idx.equal_symbol s s' -> Some (Idx.Index_vec.get sr_idcs a)
         | _ -> None)
     with
     | Some i -> Some i
@@ -1760,7 +1763,7 @@ let find_fold r (nz : normalizer) ~block : (fold, Tn.t * root) Result.t option =
   let key_guard ~j body =
     if sk % bk = 0 then body else guard_if (lt (role_idx ~j ~e:none Reduced) sk) body
   in
-  let tile j = [| Idx.Iterator j |] in
+  let tile j = Idx.Index_vec.singleton (Idx.Iterator j) in
   (* One row's scan. *)
   let row_scan () =
     let* score_code =

@@ -111,3 +111,10 @@ passing Placements.sealed to Placements.seal_node is a type error: true
 Never_virtual cannot inhabit Tnode.decision: true
 Placements.sealed is abstract and has no accessible decisions field: true
 Placements.open_ is abstract and has no accessible proposals field: true
+reading lowered IR Index_vec.t and store debug fields compiles: true
+in-place array write on Low_level.Set.idcs is rejected as a type error: true
+in-place array write on Low_level.Read_get indices is rejected as a type error: true
+coercing Index_vec.t to axis_index array is rejected as a type error: true
+mutating Low_level.Set.debug is rejected as a non-mutable field write: true
+mutating Low_level.Set_dynamic.debug is rejected as a non-mutable field write: true
+mutating Low_level.Set_from_vec.debug is rejected as a non-mutable field write: true

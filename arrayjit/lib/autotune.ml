@@ -2294,10 +2294,10 @@ let privatize_proposals (post : LL.optimized) : (Ir.Tnode.t * Idx.symbol) list =
     | LL.Set { tn; idcs; llsc; _ }
       when Ir.Tnode.Placements.is_materialized_peek plc tn
            && List.exists (collect_gets llsc) ~f:(fun (t, i) ->
-               phys_equal t tn && Array.equal Idx.equal_axis_index i idcs) ->
+               phys_equal t tn && Idx.Index_vec.equal i idcs) ->
         List.find (List.rev stack) ~f:(fun (index, from_, axis, body) ->
             LL.equal_axis_type axis LL.Serial && from_ = 0
-            && (not (Array.exists idcs ~f:(Idx.axis_index_mentions_symbol index)))
+            && (not (Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol index)))
             && not (subtree_has_hardware_loop body))
         |> Option.iter ~f:(fun (index, _, _, _) ->
             if
@@ -2551,7 +2551,7 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
       let candidates =
         List.filter enclosing ~f:(fun (s, n, ty) ->
             LL.equal_axis_type ty LL.Serial && n >= sr_red_min
-            && not (Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s)))
+            && not (Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s)))
         (* Largest extent first: the probe stops at the first legal candidate, and loops enclosing
            an inner reduction loop fail the pinning discipline anyway (an enclosing reduction loop
            pins no component), so outer/larger candidates dominate. *)
@@ -2581,7 +2581,7 @@ let split_reduce_sites ?(static_indices = []) (opt : LL.optimized) : sr_site lis
          and the outer one runs inside its split. Each step is settled on the code it acts on: the
          interchange and the coalescing by their own probes, the split on the loop it splits. *)
       let pair () =
-        let mentioned s = Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
+        let mentioned s = Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
         match List.filter enclosing ~f:(fun (s, _, _) -> not (mentioned s)) with
         | (outer, p, ty) :: (inner, q, ty') :: _
           when LL.equal_axis_type ty LL.Serial && LL.equal_axis_type ty' LL.Serial -> (

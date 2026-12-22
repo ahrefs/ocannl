@@ -151,7 +151,7 @@ let wg_unit_on_src_minor_reads ?slot ~(source : Ir.Tnode.t) (post : LL.optimized
   LL.affine_accesses post.LL.llc
   |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
       if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
-        let minor = a.a_map.(Array.length a.a_map - 1) in
+        let minor = Ir.Indexing.Index_vec.get a.a_map (Ir.Indexing.Index_vec.length a.a_map - 1) in
         Some (List.exists wg_syms ~f:(fun s -> unit_coeff_on s minor))
       else None)
 

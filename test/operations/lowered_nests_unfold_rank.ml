@@ -28,15 +28,16 @@ let scan_binders (llc : LL.t) =
 let is_written tn (llc : LL.t) = List.mem (LL.write_demand llc).written tn ~equal:Tn.equal
 
 let has_write_with_idcs tn expected_idcs (llc : LL.t) =
+  let expected = Idx.Index_vec.of_array expected_idcs in
   List.exists (LL.flat_lines [ llc ]) ~f:(fun stmt ->
       match LN.nest_of stmt with
-      | Some n -> Tn.equal n.tn tn && Array.equal Idx.equal_axis_index n.idcs expected_idcs
+      | Some n -> Tn.equal n.tn tn && Idx.Index_vec.equal n.idcs expected
       | None -> false)
 
 let has_read_with_idcs tn expected_idcs (llc : LL.t) =
+  let expected = Idx.Index_vec.of_array expected_idcs in
   List.exists (LL.affine_accesses llc) ~f:(fun (a : Tn.t Ir.Affine.access) ->
-      (not a.a_write) && Tn.equal a.a_tn tn
-      && Array.equal Idx.equal_axis_index a.a_map expected_idcs)
+      (not a.a_write) && Tn.equal a.a_tn tn && Idx.Index_vec.equal a.a_map expected)
 
 let uses_unfolded_scale raw_scale llc =
   let input = get raw_scale [||] in
@@ -137,7 +138,7 @@ let () =
   and shared_c = mk "lnur_rr_c"
   and x_meta = mk "lnur_rr_x"
   and x_shared = mk "lnur_rr_x_shared" in
-  let rr_b = LL.Round_read (LL.Read_get (b, [||]), Ops.half) in
+  let rr_b = LL.Round_read (LL.Read_get (b, Idx.Index_vec.empty), Ops.half) in
   let llc_meta =
     LL.unflat_lines
       [
@@ -172,7 +173,8 @@ let () =
         set
           xs.(k + 1)
           [||]
-          (add (add prev prev) (LL.Round_read (LL.Read_get (b_diam, [||]), Ops.half))))
+          (add (add prev prev)
+             (LL.Round_read (LL.Read_get (b_diam, Idx.Index_vec.empty), Ops.half))))
   in
   let rt_diam = LN.routine_of (LL.unflat_lines diam_stmts) in
   p "blocked Round_read on a depth-30 shared diamond aborts cleanly in linear time"
@@ -201,7 +203,7 @@ let () =
     (has_write_with_idcs singleton [| fixed 0 |] raw
     && has_read_with_idcs singleton [| fixed 0 |] raw);
   p_all "every lowered copy access has the rank of its buffer" (LL.affine_accesses raw) ~f:(fun a ->
-      Array.length a.a_map = Array.length (Lazy.force a.a_tn.dims));
+      Idx.Index_vec.length a.a_map = Array.length (Lazy.force a.a_tn.dims));
   p "a nonzero subscript on a rank-0 node still raises the indexing mismatch"
     (match Asgns.to_low_level (copy singleton scalar [||] [| fixed 1 |]) with
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"indexing mismatch for"
@@ -227,16 +229,20 @@ let () =
   in
   p "rank-0 packed store and merge-buffer read both use []"
     (match packed scalar [| fixed 0 |] with
-    | LL.Set_from_vec { tn; idcs = [||]; length = 1; arg = Get_merge_buffer (src, [||]), _; _ } ->
-        Tn.equal tn scalar && Tn.equal src bits
+    | LL.Set_from_vec { tn; idcs; length = 1; arg = Get_merge_buffer (src, src_idcs), _; _ } ->
+        Tn.equal tn scalar && Tn.equal src bits && Idx.Index_vec.is_empty idcs
+        && Idx.Index_vec.is_empty src_idcs
     | _ -> false);
   let parent = mk ~dims:[| 3; 1 |] "lnur_parent" in
   let batch_idx, _ = Idx.get_static_symbol ~static_range:3 Idx.Empty in
   Tn.set_alias_of singleton ~parent ~batch_idx;
   p "empty packed projection on a singleton slice writes parent[batch, 0]"
     (match packed singleton [||] with
-    | LL.Set_from_vec { tn; idcs = [| Iterator i; Fixed_idx 0 |]; length = 1; _ } ->
-        Tn.equal tn parent && Idx.equal_symbol i batch_idx.static_symbol
+    | LL.Set_from_vec { tn; idcs; length = 1; _ } -> (
+        match Idx.Index_vec.to_list idcs with
+        | [ Idx.Iterator i; Idx.Fixed_idx 0 ] ->
+            Tn.equal tn parent && Idx.equal_symbol i batch_idx.static_symbol
+        | _ -> false)
     | _ -> false);
   (* gh-ocannl-2768: scalar [set] and [get] conform at the view too, for both spellings: the empty
      projection on the [1] view, and [0] on a rank-0 view of a [3] parent. *)

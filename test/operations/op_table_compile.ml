@@ -680,13 +680,13 @@ let () =
     Ll_test.materialize t;
     let i = Ll_test.sym () in
     let at_i = [| Idx.Iterator i |] in
-    let reads = List.map ins ~f:(fun (tn, prec, _) -> (LL.Get (tn, at_i), prec)) in
+    let reads = List.map ins ~f:(fun (tn, prec, _) -> (Ll_test.get tn at_i, prec)) in
     let llc =
       Ll_test.loop_n i n
         (LL.Seq
            ( Ll_test.set s at_i (producer reads),
              Ll_test.set t at_i
-               (LL.Binop (Ops.Mul, (LL.Get (s, at_i), producer_prec), read kn byte)) ))
+               (LL.Binop (Ops.Mul, (Ll_test.get s at_i, producer_prec), read kn byte)) ))
     in
     let seed = (kn, [| k |]) :: List.map ins ~f:(fun (tn, _, values) -> (tn, values)) in
     let materialized = t :: kn :: List.map ins ~f:(fun (tn, _, _) -> tn) in

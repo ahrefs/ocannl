@@ -119,7 +119,8 @@ let () =
   let k = Ll_test.sym () in
   let mllc =
     Ll_test.loop_n k 4
-      (Ll_test.set_at mout (Ll_test.iter k) (LL.Get_merge_buffer (msrc, [| Ll_test.iter k |])))
+      (Ll_test.set_at mout (Ll_test.iter k)
+         (LL.Get_merge_buffer (msrc, Ir.Indexing.Index_vec.singleton (Ll_test.iter k))))
   in
   let mopt = Ll_test.optimize ~materialized:[ mout ] ~name:"hcc_merge" mllc in
   let _, d_merge_ok =

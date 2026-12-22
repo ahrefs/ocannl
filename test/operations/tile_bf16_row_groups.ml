@@ -69,13 +69,13 @@ let leg ~store_prec ~a_values ~name ~first_id ~tiled =
     @@ LL.Set
          {
            tn = d;
-           idcs = [| it i; it j |];
+           idcs = Idx.Index_vec.of_list [ it i; it j ];
            llsc =
              LL.Ternop
                ( Ir.Ops.FMA,
-                 (LL.Get (a, [| it i; it l |]), Ir.Ops.single),
-                 (LL.Get (b, [| it l; it j |]), Ir.Ops.single),
-                 (LL.Get (d, [| it i; it j |]), Ir.Ops.single) );
+                 (Ll_test.get a [| it i; it l |], Ir.Ops.single),
+                 (Ll_test.get b [| it l; it j |], Ir.Ops.single),
+                 (Ll_test.get d [| it i; it j |], Ir.Ops.single) );
            debug = "";
          }
   in

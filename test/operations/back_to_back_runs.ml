@@ -57,7 +57,7 @@ let () =
   Tn.update_memory_mode acc Tn.Local (Site "99:test-setup")
 
 let f0 = Idx.Fixed_idx 0
-let get tn idcs : LL.scalar_t = LL.Get (tn, idcs)
+let get tn idcs : LL.scalar_t = Ll_test.get tn idcs
 
 let llc =
   let j = Ll_test.sym () and i = Ll_test.sym () in
@@ -65,7 +65,7 @@ let llc =
     LL.Set
       {
         tn = acc;
-        idcs = [| f0 |];
+        idcs = Idx.Index_vec.singleton f0;
         llsc =
           LL.Ternop
             ( Ir.Ops.FMA,
@@ -76,7 +76,7 @@ let llc =
       }
   in
   LL.Seq
-    ( LL.Set { tn = acc; idcs = [| f0 |]; llsc = get counter [| f0 |]; debug = "" },
+    ( LL.Set { tn = acc; idcs = Idx.Index_vec.singleton f0; llsc = get counter [| f0 |]; debug = "" },
       LL.Seq
         ( LL.For_loop
             {
@@ -88,7 +88,9 @@ let llc =
                 LL.For_loop
                   { index = i; from_ = 0; to_ = m - 1; axis = LL.Serial; body = spin_step };
             },
-          LL.Set { tn = counter; idcs = [| f0 |]; llsc = get acc [| f0 |]; debug = "" } ) )
+          LL.Set
+            { tn = counter; idcs = Idx.Index_vec.singleton f0; llsc = get acc [| f0 |]; debug = "" }
+        ) )
 
 let compile ~name =
   let o = Ll_test.optimize ~materialized:[ counter; ones; steps ] ~name llc in

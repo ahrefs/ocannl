@@ -91,7 +91,8 @@ let test_tail_self_read () =
                [| iter tx; iter ty |]
                (add
                   (get d_rr [| iter tx; iter ty |])
-                  (LL.Round_read (LL.Read_get (out_rr, [| iter ty; iter tx |]), Ops.single))))))
+                  (LL.Round_read
+                     (LL.Read_get (out_rr, Idx.Index_vec.of_list [ iter ty; iter tx ]), Ops.single))))))
   in
   let rr_opt = make_opt ~name:"ep2915_h1_round_read" [ d_rr; out_rr ] rr_llc in
   p "hazard 1 Round_read transposed self-read: Fuse_epilogue refuses"

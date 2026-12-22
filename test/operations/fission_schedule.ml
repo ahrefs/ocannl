@@ -179,7 +179,7 @@ let () =
   let m2 = fresh_tn "hm2" [| 4096 |] in
   let vtn = fresh_tn "hv" [| 1 |] in
   let v = LL.get_scope vtn in
-  let get tn idx = LL.Get (tn, [| idx |]) in
+  let get tn idx = LL.Get (tn, Idx.Index_vec.singleton idx) in
   let def_stmts = [ Ll_test.declare_local v; LL.Set_local (v, get a (Idx.Fixed_idx 0)) ] in
   let i = Idx.get_symbol () and j = Idx.get_symbol () in
   let nest1 =
@@ -187,7 +187,7 @@ let () =
       (LL.Set
          {
            tn = m1;
-           idcs = [| Idx.Iterator i |];
+           idcs = Idx.Index_vec.singleton (Idx.Iterator i);
            llsc = LL.Binop (Ir.Ops.Mul, (get a (Idx.Iterator i), sp), (LL.Get_local v, sp));
            debug = "";
          })
@@ -202,7 +202,8 @@ let () =
             (LL.Get_local v, sp) )
       else LL.Binop (Ir.Ops.Add, (get m1 (Idx.Fixed_idx 0), sp), (LL.Get_local v, sp))
     in
-    for_over j (LL.Set { tn = m2; idcs = [| Idx.Iterator j |]; llsc = rhs; debug = "" })
+    for_over j
+      (LL.Set { tn = m2; idcs = Idx.Index_vec.singleton (Idx.Iterator j); llsc = rhs; debug = "" })
   in
   let opt =
     hand_built ~stmts:(def_stmts @ [ nest1; nest2 () ]) ~tns_on_device:[ a; m1; m2 ] ~tns_local:[]
@@ -220,7 +221,14 @@ let () =
      carrying a valid replica computed before the offending write. *)
   let k = Idx.get_symbol () in
   let a_writer =
-    for_over k (LL.Set { tn = a; idcs = [| Idx.Iterator k |]; llsc = LL.Constant 1.; debug = "" })
+    for_over k
+      (LL.Set
+         {
+           tn = a;
+           idcs = Idx.Index_vec.singleton (Idx.Iterator k);
+           llsc = LL.Constant 1.;
+           debug = "";
+         })
   in
   let opt =
     hand_built
@@ -249,14 +257,20 @@ let () =
   let s1 = Idx.get_symbol () and s2 = Idx.get_symbol () and s3 = Idx.get_symbol () in
   let w1 =
     for_over s1
-      (LL.Set { tn = d; idcs = [| Idx.Iterator s1 |]; llsc = get a (Idx.Iterator s1); debug = "" })
+      (LL.Set
+         {
+           tn = d;
+           idcs = Idx.Index_vec.singleton (Idx.Iterator s1);
+           llsc = get a (Idx.Iterator s1);
+           debug = "";
+         })
   in
   let w2 =
     for_over s2
       (LL.Set
          {
            tn = m;
-           idcs = [| Idx.Iterator s2 |];
+           idcs = Idx.Index_vec.singleton (Idx.Iterator s2);
            llsc = LL.Binop (Ir.Ops.Mul, (get a (Idx.Iterator s2), sp), (LL.Constant 2., sp));
            debug = "";
          })
@@ -266,7 +280,7 @@ let () =
       (LL.Set
          {
            tn = m3;
-           idcs = [| Idx.Iterator s3 |];
+           idcs = Idx.Index_vec.singleton (Idx.Iterator s3);
            llsc = LL.Binop (Ir.Ops.Add, (get d (Idx.Iterator s3), sp), (get m (Idx.Fixed_idx 0), sp));
            debug = "";
          })
@@ -285,8 +299,8 @@ let () =
 (* --- 5. Structural, hand-built: the aligned cross-nest rule. Analysis for the metal backend;
    [annotated]/[grid_axes] inspect the emitted hardware loops. --- *)
 let () =
-  let get tn idcs = LL.Get (tn, idcs) in
-  let set tn idcs llsc = LL.Set { tn; idcs; llsc; debug = "" } in
+  let get tn idcs = LL.Get (tn, Idx.Index_vec.of_array idcs) in
+  let set tn idcs llsc = LL.Set { tn; idcs = Idx.Index_vec.of_array idcs; llsc; debug = "" } in
   let segs_of ~stmts ~tns_on_device ~tns_local =
     let opt = hand_built ~stmts ~tns_on_device ~tns_local in
     (opt, Sched.maybe_default_schedules ~facts:Ir.Backend_intf.metal_facts ~static_indices:[] opt)

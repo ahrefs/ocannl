@@ -47,7 +47,7 @@ let child ~lanes =
     LL.Binop
       (Ops.Threefry4x32_light, (LL.Constant_bits 7L, u4), (LL.Embed_index (Idx.Fixed_idx 3), u4))
   in
-  let lane = LL.Get (lane_idx, [| Ll_test.iter i |]) in
+  let lane = Ll_test.get lane_idx [| Ll_test.iter i |] in
   let llc =
     Ll_test.loop_n i n
       (Ll_test.set_at out (Ll_test.iter i)
