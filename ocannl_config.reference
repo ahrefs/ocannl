@@ -939,8 +939,10 @@
 # the one timed in the quietest window rather than the fastest schedule. The finals recompile the
 # near-tie contenders -- at most `autotune_beam_width` of them, drawn from the final beam and the
 # entries the rounds set aside -- re-time them together, each twice in adjacent windows (the
-# contenders, then the same in reverse), and crown by those readings alone; the default beam costs
-# at most four extra windows, and a beam of one holds no finals. The composite playoff
+# contenders, then the same in reverse), and crown by those readings alone. An existing finals
+# also includes the final composite if a playoff finals chose it, even past the width or margin
+# (gh-ocannl-1698). This adds at most two windows to the default beam's four. A beam of one
+# still holds no finals. The composite playoff
 # (`autotune_composite_playoff_width`) decides its near ties the same way (gh-ocannl-1665): an
 # alternate composite reading within this margin of the incumbent it challenges is re-timed with it
 # in four adjacent windows, and replaces it only by winning those -- one segment's swap almost

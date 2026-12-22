@@ -1930,7 +1930,7 @@ files.
   did: `projection_shape_bench`'s winner's curse (gh-ocannl-1531). The round decision has the same
   shape (the round's best against the incumbent's earlier reading). `Autotune.finals_contenders`
   takes the near-ties (within `autotune_finals_margin`, default 0.1, of the fastest; at most
-  `beam_width`, so every beam-ranked entry outside the finals read no faster than every contender)
+  `beam_width`, plus the playoff exception below in `run_beam_finals`)
   from the final beam plus the entries the rounds set aside (the beam an
   accepted round replaced, the round a rejected one discarded), recompiles each from its saved form
   (one resident at a time, gh-1326), times them in `finals_order` (c1..cn cn..c1, so a drift
@@ -1940,11 +1940,13 @@ files.
   `finals_*` fields, not in `candidates_timed` or `timings_contended`: a refused finals window
   leaves the search cacheable, and a contender with no reading makes the finals `inconclusive`
   (crown = first readings' head). `best_ms` stays the crown's SEARCH reading, so it can exceed
-  another entry's (the untuned default's `default_ms`) exactly when that entry lost the finals:
+  another entry's (the untuned default's `default_ms`) when that entry lost the finals or missed
+  the ranked cutoff below an extra playoff winner:
   a claim that `best_ms <= default_ms` "by construction" now reads `|| Autotune.finals_outranked
   r ~search_ms:d` (the report's `finals` list holds each contender's two readings), and so does a
   claim that `mma_best_ms` undercuts `best_ms` only inside a rejected round's `Autotune.min_progress`
-  band: a swap widens that gap to the finals' margin (gh-1716, `autotune_smoke`'s ubuntu flake, 4.2%).
+  band: an ordinary swap widens that gap to the finals' margin (gh-1716, `autotune_smoke`'s ubuntu
+  flake, 4.2%). An extra winner can exceed it.
   The finals added no cache bump (an old crown is a correctly timed schedule chosen with more
   noise), but the entry now stores the finals record (gh-1725, `entry_version` 22), which a replay
   reports beside the times it explains, so these claims hold on a replay too; that one bumped, so
@@ -2555,13 +2557,14 @@ files.
   inconclusive finals, the readings decide as before. One segment's swap almost always reads within
   10%, so at the default margin nearly every alternate costs four more compiles and windows
   (`report.fiss_sketch_playoff_finals{,_timed,_admitted}`, apart from `fiss_sketch_playoff_timed`,
-  in the `playoff` phase). The boundary: the playoff's final incumbent is not itself the crown --
-  the beam still ranks every composite by its search reading, so a playoff winner with a contended
-  first window enters the beam finals only while it stays among the `beam_width` fastest readings.
-  So a playoff swap needs no record of its own for the crown claim: a fissioned crown whose search
-  reading sits above one the playoff ranked lost or won that through the beam finals, whose record
-  explains it (gh-1725, `autotune_composite_playoff`'s `lucky` search). A change giving a playoff
-  winner another route to the crown (gh-1698) must record it where `finals_outranked` reads.
+  in the `playoff` phase). A conclusive playoff finals qualifies its winner for the beam
+  finals until replaced (gh-1698). A readings-only replacement starts unqualified. After rounds,
+  an existing beam finals appends that winner if absent by digest, even past the margin. A
+  singleton still runs no finals, so at most two windows are added. The stored finals record
+  marks the extra place (`report.finals_playoff_extra`). If it wins, an evicted entry can also
+  undercut the crown in the search. `finals_outranked` checks that every ordinary contender read
+  at least as fast as that entry and strictly lost to the extra winner. The `kept` and `lucky`
+  searches in `autotune_composite_playoff` exercise both outcomes and replay the evidence.
   A test scripting near-tie composites with the beam finals on now sees playoff finals too: pin
   `autotune_composite_playoff_width=0` (as `autotune_beam_finals` does) or expect them;
   `autotune_composite_playoff`'s `contended` searches are the mechanism's own test.

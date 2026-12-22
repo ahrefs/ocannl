@@ -435,20 +435,30 @@ let () =
    as with the finals off; those refusals count neither as candidate refusals nor as playoff
    windows. *)
 let () =
-  let search ?(refuse_r_finals = false) ?(lucky_r = false) ?cache_dir ~finals_margin ~tag () =
+  let search ?(refuse_r_finals = false) ?(lucky_r = false) ?kept ?beam_width ?cache_dir
+      ~finals_margin ~tag () =
     let r = ref None and window_index = Scripted_search.window_index () and calls = ref [] in
     let composite (w : Scripted_search.window) =
       let k = window_index w in
       if Option.is_none !r then r := Some w.label;
       let r = Option.value_exn !r in
       if String.equal w.label r then
-        if k = 0 then if lucky_r then 9.5 else 10.5 else if refuse_r_finals then Float.nan else 10.
+        if k = 0 then if lucky_r then 9.5 else 10.5
+        else if refuse_r_finals then Float.nan
+        else match kept with Some beam_ms when k > 8 -> beam_ms | _ -> 10.
       else
         let r = entries r and e = entries w.label in
         if List.length r <> List.length e then 1000.
         else
           List.foldi (List.zip_exn r e) ~init:10. ~f:(fun i acc (x, y) ->
-              if String.equal x y then acc else acc +. match i with 0 -> 0.2 | 1 -> -0.3 | _ -> 3.)
+              if String.equal x y then acc
+              else
+                acc
+                +.
+                match i with
+                | 0 -> 0.2
+                | 1 -> if Option.is_some kept then 0.3 else -0.3
+                | _ -> 3.)
     in
     let settings =
       Option.value_map finals_margin ~default:[] ~f:(fun m -> [ ("autotune_finals_margin", m) ])
@@ -457,7 +467,7 @@ let () =
       Autotune.with_timing_call_observer
         (fun c -> calls := c :: !calls)
         (fun () ->
-          Scripted_search.search ~settings ?cache_dir ~log:false ~tag
+          Scripted_search.search ~settings ?beam_width ?cache_dir ~log:false ~tag
             ~measure:(fun w ->
               if is_single w.label then 100.
               else if is_composite w.label then composite w
@@ -479,6 +489,54 @@ let () =
   in
   (* The true best's shape: R's choice at the first segment, another at the second. *)
   let true_best ~r label = is_composite label && List.equal Int.equal (changed r label) [ 1 ] in
+  (* R loses both ordinary places to the first segment's 10.2 alternates. The second segment's 10.3
+     alternates also undercut R's first reading, outside the beam. *)
+  let kept_dir = "autotune_cache_playoff_kept" in
+  Scripted_search.clear_cache_dir kept_dir;
+  let kept, r_kept, _ = search ~kept:10. ~cache_dir:kept_dir ~finals_margin:None ~tag:"kept" () in
+  let k = kept.report in
+  p "kept: four playoff finals keep R and the beam finals crown it at its search reading"
+    (k.Autotune.fiss_sketch_playoff_finals = 4
+    && k.fiss_sketch_playoff_swaps = 0 && String.equal k.best_label r_kept
+    && Float.equal k.best_ms 10.5
+    && Poly.equal k.finals_outcome Autotune.Finals_swapped);
+  p "kept: the two ordinary places remain and R adds exactly two windows"
+    (k.finals_playoff_extra && k.finals_timed = 6 && k.finals_admitted = 6
+    &&
+    match k.finals with
+    | [ x; y; r ] ->
+        Float.equal x.contender_search_ms 10.2
+        && Float.equal y.contender_search_ms 10.2
+        && (not (String.equal x.contender_label y.contender_label))
+        && String.equal r.contender_label r_kept
+        && Option.equal Float.equal r.contender_finals_ms (Some 10.)
+        && List.equal String.equal
+             (List.rev kept.measured |> Fn.flip List.take 6)
+             [
+               x.contender_label;
+               y.contender_label;
+               r_kept;
+               r_kept;
+               y.contender_label;
+               x.contender_label;
+             ]
+    | _ -> false);
+  (* R's first eight re-timings are the four playoff palindromes. A lucky run there earns a place,
+     but a slower reading in the shared beam windows loses it. *)
+  let slower, _, _ = search ~kept:10.4 ~finals_margin:None ~tag:"kept slower" () in
+  let slow = slower.report in
+  p "kept slower: R earns the extra place but loses to the ordinary head"
+    (slow.Autotune.fiss_sketch_playoff_finals = 4
+    && slow.fiss_sketch_playoff_swaps = 0
+    && slow.finals_playoff_extra && Float.equal slow.best_ms 10.2
+    && Poly.equal slow.finals_outcome Autotune.Finals_kept
+    && Option.exists (List.last slow.finals) ~f:(fun c ->
+        Option.equal Float.equal c.contender_finals_ms (Some 10.4)));
+  let one, _, _ = search ~kept:10. ~beam_width:1 ~finals_margin:None ~tag:"kept singleton" () in
+  p "kept singleton: the playoff cannot start a new four-window beam finals"
+    (one.report.Autotune.fiss_sketch_playoff_finals = 4
+    && one.report.finals_timed = 0
+    && not one.report.finals_playoff_extra);
   let off, r_off, _ = search ~finals_margin:(Some "0") ~tag:"contended off" () in
   let on, r_on, phases_on = search ~finals_margin:None ~tag:"contended on" () in
   let refused, r_refused, _ =
@@ -514,6 +572,8 @@ let () =
       p "on: the first finals is the palindrome of the alternate and R, faster first reading first"
         false);
   p "on: only the true best replaced R" (on.report.Autotune.fiss_sketch_playoff_swaps = 1);
+  p "on: the playoff winner already in the beam takes no extra place"
+    ((not on.report.Autotune.finals_playoff_extra) && on.report.finals_timed = 4);
   p "on: the true best is crowned" (true_best ~r:r_on (crown on));
   p "on: the playoff's finals windows are not candidate timings or playoff windows"
     (on.report.Autotune.candidates_timed = off.report.Autotune.candidates_timed
@@ -537,15 +597,15 @@ let () =
      explained by the record the report carries -- on the search, and on its replay. R's first
      window reads 9.5 ms, lucky, below the true best's 9.7 ms; its later windows read its true 10
      ms. The playoff's finals keep R against the first segment's alternates and swap the true best
-     in at the second, but the playoff only chooses which composites are built next: every playoff
-     window enters the beam by its search reading, so the beam's head is still R. The beam finals
-     then re-time R against the true best and crown the true best at its search reading, 9.7 ms,
-     above R's 9.5 -- which the finals record explains ([Autotune.finals_outranked]), so the claim
-     "every candidate's search reading is no faster than the crown's, or was outranked" holds for a
-     fissioned crown the playoff swapped in, with no record of the playoff's own. The search stores
-     its entry; a replay of it carries the same record and explains its own times, and the same
-     entry stripped of the record -- the shape of an entry written before the record existed --
-     replays as finals that did not run, leaving R's reading unexplained. *)
+     in at the second, and later keep it on a tie. Every playoff window enters the beam by its
+     search reading, so the beam's head is still R. The beam finals then re-time R against the true
+     best and crown the true best at its search reading, 9.7 ms, above R's 9.5 -- which the finals
+     record explains ([Autotune.finals_outranked]), so the claim "every candidate's search reading
+     is no faster than the crown's, or was outranked" holds for a fissioned crown the playoff
+     swapped in, with no record of the playoff's own. The search stores its entry; a replay of it
+     carries the same record and explains its own times, and the same entry stripped of the record
+     -- the shape of an entry written before the record existed -- replays as finals that did not
+     run, leaving R's reading unexplained. *)
   let cache_dir = "autotune_cache_playoff_lucky" in
   Scripted_search.clear_cache_dir cache_dir;
   let lucky, r_lucky, _ =
@@ -565,8 +625,35 @@ let () =
     Float.(r.Autotune.best_ms <= ms) || Autotune.finals_outranked r ~search_ms:ms
   in
   let unrecorded (r : Autotune.report) =
-    { r with Autotune.finals_outcome = Autotune.Finals_not_run; finals = [] }
+    {
+      r with
+      Autotune.finals_outcome = Autotune.Finals_not_run;
+      finals = [];
+      finals_playoff_extra = false;
+    }
   in
+  p_all "kept: the record explains every undercut, including both evicted alternates"
+    (search_readings kept) ~f:(fun (_, ms) -> explained k ms);
+  let unmarked = { k with finals_playoff_extra = false } in
+  p "kept: only an extra winner explains an evicted 10.3 reading"
+    (Autotune.finals_outranked k ~search_ms:10.3
+    && (not (Autotune.finals_outranked unmarked ~search_ms:10.3))
+    && Autotune.finals_outranked unmarked ~search_ms:10.2
+    && (not (Autotune.finals_outranked k ~search_ms:10.1))
+    && not (Autotune.finals_outranked k ~search_ms:10.6));
+  p "kept: a tied ordinary finalist or a cleared crown invalidates the indirect explanation"
+    (match k.finals with
+    | first :: rest ->
+        let tied = { k with finals = { first with contender_finals_ms = Some 10. } :: rest } in
+        (not (Autotune.finals_outranked tied ~search_ms:10.3))
+        && not (Autotune.finals_outranked { k with best_ms = Float.infinity } ~search_ms:10.3)
+    | [] -> false);
+  let old =
+    Ir.Schedule_cache.finals_record_of_sexp
+      (Sexp.List
+         [ List [ Atom "outcome"; Atom "Finals_kept" ]; List [ Atom "contenders"; List [] ] ])
+  in
+  p "legacy finals record: no playoff place before the marker" (not old.playoff_extra);
   p "lucky: R's first window is the fastest search reading"
     (Option.exists r_ms ~f:(fun r_ms ->
          Float.equal r_ms 9.5 && List.for_all readings ~f:(fun (_, ms) -> Float.(ms >= r_ms))));
@@ -581,7 +668,16 @@ let () =
     readings ~f:(fun (_, ms) -> explained lucky.report ms);
   p "lucky control: without the finals record, R's reading under the crown's is unexplained"
     (Option.exists r_ms ~f:(fun r_ms -> not (explained (unrecorded lucky.report) r_ms)));
-  let replay ~tag =
+  p "lucky: the ranked 9.7 beats the extra 9.7 on the finals tie"
+    (lucky.report.Autotune.finals_playoff_extra && lucky.report.finals_timed = 6
+    &&
+    match lucky.report.finals with
+    | [ _; ranked; extra ] ->
+        String.equal ranked.contender_label (crown lucky)
+        && (not (String.equal extra.contender_label (crown lucky)))
+        && Option.equal Float.equal extra.contender_finals_ms ranked.contender_finals_ms
+    | _ -> false);
+  let replay ?(cache_dir = cache_dir) ~tag () =
     Scripted_search.search ~cache_dir ~log:false ~tag
       ~measure:(fun _ -> 1000.)
       (Fissioned_chain.chain ())
@@ -589,10 +685,21 @@ let () =
   let replayed (o : Scripted_search.observed) =
     match o.report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
   in
-  let warm = replay ~tag:"contended lucky replay" in
+  let warm_kept = replay ~cache_dir:kept_dir ~tag:"kept replay" () in
+  Cache_plant.unless_unkeyed_or_refused ~identity:warm_kept.identity (kept.ios @ warm_kept.ios)
+    "kept replay: the stored extra winner explains both ranked and evicted readings"
+    (replayed warm_kept && warm_kept.report.Autotune.finals_playoff_extra
+   && warm_kept.report.finals_timed = 0
+    && Float.equal warm_kept.report.best_ms k.best_ms
+    && List.equal Ir.Schedule_cache.equal_finals_contender warm_kept.report.finals k.finals
+    && Autotune.finals_outranked warm_kept.report ~search_ms:10.2
+    && Autotune.finals_outranked warm_kept.report ~search_ms:10.3);
+  let warm = replay ~tag:"contended lucky replay" () in
   Cache_plant.unless_unkeyed_or_refused ~identity:warm.identity (lucky.ios @ warm.ios)
     "lucky replay: the replay carries the storing search's finals and times, and explains them"
     (replayed warm
+    && Bool.equal warm.report.Autotune.finals_playoff_extra
+         lucky.report.Autotune.finals_playoff_extra
     && Poly.equal warm.report.Autotune.finals_outcome lucky.report.Autotune.finals_outcome
     && List.equal Ir.Schedule_cache.equal_finals_contender warm.report.Autotune.finals
          lucky.report.Autotune.finals
@@ -613,7 +720,7 @@ let () =
                 Ir.Schedule_cache.store ~dir:cache_dir ~key:(Some key) { entry with finals = None };
                 Option.is_some entry.Ir.Schedule_cache.finals)))
   in
-  let legacy = replay ~tag:"contended lucky legacy replay" in
+  let legacy = replay ~tag:"contended lucky legacy replay" () in
   Cache_plant.unless_unkeyed_or_refused ~identity:legacy.identity
     (lucky.ios @ strip_ios @ legacy.ios)
     "lucky legacy: an entry without the record replays as finals that did not run, leaving R's \
@@ -623,3 +730,37 @@ let () =
     && Poly.equal legacy.report.Autotune.finals_outcome Autotune.Finals_not_run
     && List.is_empty legacy.report.Autotune.finals
     && Option.exists r_ms ~f:(fun r_ms -> not (explained legacy.report r_ms)))
+
+(* With an empty start, the first key's bare singles tie. The second key's first staffed single is
+   R. The first key challenges it twice under the new backdrop. *)
+let () =
+  let original = ref None and labels = ref [] in
+  let measure (w : Scripted_search.window) =
+    match !original with
+    | Some r when String.equal r.Scripted_search.digest w.digest ->
+        labels := w.label :: !labels;
+        10.
+    | _ when Fissioned_chain.is_staffed w.label ->
+        if Option.is_none !original then original := Some w;
+        10.5
+    | _ when is_composite w.label -> 10.2
+    | _ when is_single w.label -> 100.
+    | _ -> 1000.
+  in
+  let o =
+    Autotune.Seam.with_value Autotune.on_staffed_start (fun ~menu:_ _ -> []) @@ fun () ->
+    Scripted_search.search
+      ~settings:[ ("autotune_staffed_singles", "true") ]
+      ~log:false ~tag:"kept staffed" ~measure (Fissioned_chain.chain ())
+  in
+  let r = o.report in
+  p "staffed: the evicted incumbent is crowned under its original single label"
+    (r.Autotune.finals_playoff_extra && r.fiss_sketch_playoff_finals = 2
+   && r.fiss_sketch_playoff_swaps = 0 && Float.equal r.best_ms 10.5
+    && Option.exists !original ~f:(fun w -> String.equal r.best_label w.label));
+  p "staffed: both playoff contests use the composite label and only beam finals use the single"
+    (match !labels with
+    | [ b; a; x; y; z; t ] ->
+        String.equal b r.best_label && String.equal a b && is_composite x && String.equal x y
+        && String.equal y z && String.equal z t
+    | _ -> false)

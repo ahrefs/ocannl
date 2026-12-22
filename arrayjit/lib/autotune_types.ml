@@ -367,7 +367,8 @@ type finals_contender = Ir.Schedule_cache.finals_contender = {
   contender_finals_ms : float option;
       (** The least of its admitted finals readings; [None] when none was admitted. *)
 }
-(** One beam-finals contender (gh-ocannl-1635), in {!Autotune.finals_contenders}' order. *)
+(** One beam-finals contender (gh-ocannl-1635). The ranked contenders follow
+    {!Autotune.finals_contenders}' order, followed by any extra playoff contender. *)
 
 type grid_serial_candidate = {
   grid_label : string;  (** The label the candidate was timed and ranked under. *)
@@ -564,6 +565,9 @@ type report = {
           the storing search's, replayed from its entry ([finals] of {!Ir.Schedule_cache.entry},
           gh-ocannl-1725) beside [best_ms]: like the times, a fact about the crown, so a replayed
           report explains its own times ({!Autotune.finals_outranked}) as the searched one did. *)
+  finals_playoff_extra : bool;
+      (** The last contender in [finals] earned an extra place in the playoff (gh-ocannl-1698).
+          Replayed with the storing search's contenders, independently of this call's beam width. *)
   finals_timed : int;
       (** The finals' windows that ran, admitted or not: twice the contenders unless a recompile
           failed or the budget stopped one. Counted here and NOT in [candidates_timed], nor among
@@ -932,11 +936,12 @@ type report = {
           one among them can have lowered [mma_best_ms] below [best_ms] by up to that band. And when
           the beam finals swapped the crown, a tensorized contender they ranked behind it can sit
           below [best_ms] by up to the finals' margin, [best_ms] being the crown's SEARCH reading
-          ({!Autotune.finals_outranked}, gh-ocannl-1716). Callers reading the margin as a
-          profitability ratio ({!Autotune.family_profit_of_reports}) are unaffected — a ratio just
-          under 1.0 means the family tied the winner inside the beam's own tolerance — but a caller
-          asserting the strict inequality is asserting a coin toss, which is how it reached a CI
-          failure.
+          ({!Autotune.finals_outranked}, gh-ocannl-1716). A winner admitted by
+          [finals_playoff_extra] can exceed that gap and can also trail entries outside the ranked
+          places in the search. Callers reading the margin as a profitability ratio
+          ({!Autotune.family_profit_of_reports}) are unaffected — a ratio just under 1.0 means the
+          family tied the winner inside the beam's own tolerance — but a caller asserting the strict
+          inequality is asserting a coin toss, which is how it reached a CI failure.
 
           Its population is {e structural} — timed candidates whose schedule contains a
           [Schedule.Tensorize] — and therefore differs from [mma_timed]'s label-promised one, in

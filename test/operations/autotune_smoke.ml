@@ -410,7 +410,14 @@ let () =
      scripted, so each control exercises the same predicate the live claim reads. *)
   let t = 0.001741 and w = 0.001818 in
   let scripted ?(finals = []) finals_outcome =
-    { r1 with Autotune.best_ms = w; mma_best_ms = t; finals_outcome; finals }
+    {
+      r1 with
+      Autotune.best_ms = w;
+      mma_best_ms = t;
+      finals_outcome;
+      finals;
+      finals_playoff_extra = false;
+    }
   in
   let contender label search finals_ms =
     {

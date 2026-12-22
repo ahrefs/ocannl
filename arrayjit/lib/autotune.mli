@@ -470,16 +470,13 @@ val finals_contenders : margin:float -> width:int -> ('a * float) list -> ('a * 
     staffed sweeps' joins (gh-ocannl-1698): the pool is the incumbent and the key's fastest single
     ([staffed_finals]).
 
-    The width is the beam's so that every entry outside the finals that the beam ranked read no
-    faster than every contender: each such entry was evicted from a beam (or a round's accumulator)
-    by [beam_width] faster ones, all in the pool. So a report's [best_ms] -- the crown's SEARCH
-    reading -- exceeds such an entry's reading only when the entry was a contender that the finals
-    ranked behind the crown ({!finals_outranked}). A beam of one holds no finals. The composite
-    playoff's windows are such entries, ranked by their search readings like any candidate's: its
-    swaps choose which composites are built and timed next, never the crown, so the same holds for a
-    fissioned crown, and a playoff swap needs no record of its own (gh-ocannl-1725). A staffed join
-    likewise chooses only the staff the later keys' singles are timed with (gh-ocannl-1698). Exposed
-    for tests. *)
+    When these ranked places form a finals, {!Make.tune} appends the composite playoff's final
+    incumbent if it won a conclusive playoff finals and is absent by digest (gh-ocannl-1698). It
+    keeps this qualification until replaced, even if the head later moves beyond the margin. The
+    extra contender loses ties to the ranked ones. A singleton still holds no finals, so the extra
+    place costs at most two windows. Every entry the beam ranked outside the ordinary places read no
+    faster than their slowest, but can have read faster than the extra winner ({!finals_outranked}).
+    A staffed join by itself chooses only the staff for later keys. Exposed for tests. *)
 
 val finals_order : 'a list -> 'a list
 (** The finals' windows, in order: the contenders, then the same in reverse, so each is timed twice
@@ -520,16 +517,18 @@ val min_progress : float
     may sit below the crown's. Exposed for tests. *)
 
 val finals_outranked : report -> search_ms:float -> bool
-(** Whether the beam finals crowned the report's winner over a contender that read [search_ms] in
-    the search (gh-ocannl-1635): [finals_outcome] is [Finals_swapped], the fastest admitted finals
-    reading belongs to a contender whose search reading is [best_ms] -- the reported winner's, so a
-    report whose finals crowned another entry explains nothing (gh-ocannl-1741) -- and a contender
-    of that search reading has an admitted finals reading no faster than the crown's. Outside a
-    rejected round's {!min_progress} band, the one way [best_ms], the crown's search reading, can
-    exceed the search reading of another entry the beam ranked -- the untuned default's [default_ms]
-    among them ({!finals_contenders}) -- and by up to the finals' margin, config
-    [autotune_finals_margin]: a claim that another entry's reading undercuts [best_ms] only inside
-    the round band reads [|| finals_outranked r ~search_ms] (gh-ocannl-1716). Exposed for tests. *)
+(** Whether the beam finals explain why an entry known to have read [search_ms] in the search lost
+    to the reported winner. Requires [Finals_swapped] and a fastest finals reading belonging to a
+    contender with the reported [best_ms] (gh-ocannl-1741). A direct comparison records [search_ms]
+    on a contender with an admitted finals reading no faster than the crown's.
+
+    An extra playoff winner can also trail an evicted entry in the search (gh-ocannl-1698). For that
+    indirect explanation the record must mark the last contender as extra, it must strictly beat
+    every ordinary finalist, and [search_ms] must lie between the slowest ordinary search reading
+    (inclusive) and [best_ms] (exclusive). This proves how the cutoff applies to a supplied reading,
+    without establishing that the search took it. Outside a rejected round's {!min_progress} band
+    these two cases explain how [best_ms] can exceed another ranked reading, including [default_ms].
+    Exposed for tests. *)
 
 val no_search_report : timing:timing_mode -> report
 (** The report of a {!Make.tune} call that never searched (config [autotune_search=false],

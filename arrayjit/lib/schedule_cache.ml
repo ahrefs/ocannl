@@ -712,7 +712,12 @@ type finals_contender = {
 [@@deriving sexp, equal]
 
 (* gh-ocannl-1725: the storing search's beam finals, as its entry keeps them. See the interface. *)
-type finals_record = { outcome : finals_outcome; contenders : finals_contender list }
+type finals_record = {
+  outcome : finals_outcome;
+  contenders : finals_contender list;
+  playoff_extra : bool; [@sexp.bool]
+      (** The last contender used the composite playoff's extra place. Older searches had none. *)
+}
 [@@deriving sexp, equal]
 
 (* gh-ocannl-2797: a storing search's refused timing windows, by cause. See the interface. *)

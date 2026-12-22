@@ -46,6 +46,10 @@ tune_placements: ~log reached its own arm lines, for both arms: true
 tune_placements: ~progress framed both arms: true
 tune_placements: both arm searches inherited both overrides (an untuned-control stage each): true
 streams: both overrides end with the tune_placements call: true
+kept: four playoff finals keep R and the beam finals crown it at its search reading: true
+kept: the two ordinary places remain and R adds exactly two windows: true
+kept slower: R earns the extra place but loses to the ordinary head: true
+kept singleton: the playoff cannot start a new four-window beam finals: true
 contended: the three searches recombined the same composite: true
 contended: the singles tie, so every segment sends two alternates: true
 off: no playoff finals ran: true
@@ -55,15 +59,24 @@ on: every playoff alternate was a near tie, decided by a finals of the two: true
 on: four windows per finals, all admitted: true
 on: the first finals is the palindrome of the alternate and R, faster first reading first: true
 on: only the true best replaced R: true
+on: the playoff winner already in the beam takes no extra place: true
 on: the true best is crowned: true
 on: the playoff's finals windows are not candidate timings or playoff windows: true
 on: every playoff window and playoff finals window is in the playoff phase: true
 refused: R's finals windows were refused, the alternates' admitted: true
 refused: the readings decided R's inconclusive finals, so its first segment was swapped as off: true
 refused: the finals' refusals are not the search's: true
+kept: the record explains every undercut, including both evicted alternates: true
+kept: only an extra winner explains an evicted 10.3 reading: true
+kept: a tied ordinary finalist or a cleared crown invalidates the indirect explanation: true
+legacy finals record: no playoff place before the marker: true
 lucky: R's first window is the fastest search reading: true
 lucky: the playoff swapped only the true best in, and the beam finals crowned it over R: true
 lucky: every candidate's search reading is no faster than the crown's, or was outranked in the beam finals: true
 lucky control: without the finals record, R's reading under the crown's is unexplained: true
+lucky: the ranked 9.7 beats the extra 9.7 on the finals tie: true
+kept replay: the stored extra winner explains both ranked and evicted readings: true
 lucky replay: the replay carries the storing search's finals and times, and explains them: true
 lucky legacy: an entry without the record replays as finals that did not run, leaving R's reading unexplained: true
+staffed: the evicted incumbent is crowned under its original single label: true
+staffed: both playoff contests use the composite label and only beam finals use the single: true
