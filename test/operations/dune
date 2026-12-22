@@ -857,8 +857,8 @@
  (action
   (diff agent_notes_structure.expected agent_notes_structure.actual)))
 
-; AGENTS.md is imported into every session through CLAUDE.md, and Claude Code truncates an imported
-; instructions file at 32 KiB -- silently, from the end. The guide crossed the cap one review-fix
+; AGENTS.md is loaded into every session, and Codex by default reads only the first 32 KiB of
+; project instructions, dropping the end. The guide crossed the cap one review-fix
 ; bullet at a time; the mechanisms now live in docs/agent-notes/ and this holds the line.
 
 (executable

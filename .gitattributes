@@ -12,7 +12,7 @@ test/ppx/*_expected.ml text eol=lf
 # The paired lexical fixtures exercise physical backslash-newline boundaries.
 test/operations/reader_parity_*.fixture text eol=lf
 
-# The agent guide is measured in bytes against Claude Code's 32 KiB import cap
+# The agent guide is measured in bytes against Codex's default 32 KiB cap
 # (test/operations/agents_md_size); a CRLF checkout must not add a byte per line.
 AGENTS.md text eol=lf
 

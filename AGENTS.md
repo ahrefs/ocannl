@@ -2,8 +2,8 @@
 
 This file guides coding agents working in this repository. It is a rulebook with pointers:
 the mechanism, the failure story and the enforcement behind each rule live in `docs/agent-notes/`
-(index: `docs/agent-notes.md`). Keep it under 32 KiB — Claude Code truncates larger imports —
-which `test/operations/agents_md_size` enforces; grow the notes, not this file.
+(index: `docs/agent-notes.md`). Keep it under 32 KiB — Codex by default drops what lies past
+that — which `test/operations/agents_md_size` enforces; grow the notes, not this file.
 
 ## Project Overview
 
