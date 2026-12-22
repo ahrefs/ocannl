@@ -6,25 +6,27 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 
 let check name expected layouts d =
-  Train.set_materialized d.Tensor.value;
-  let opt =
-    Context.lowered_for_decisions ~name (Context.cpu ()) (Train.forward d) Ir.Indexing.Empty
-  in
-  let result, count =
-    Autotune.count_matmul_detections (fun () ->
-        Autotune.seeded_candidates_judged ~limits:Ir.Backend_intf.no_hardware_limits
-          ~min_reduction:1 ~rank_coalesced:true opt)
-  in
-  let seeds = Result.ok_or_failwith result in
-  Stdio.eprintf "%s matches=%d (not part of the golden)\n%!" name count;
-  List.iter seeds ~f:(fun q ->
-      Stdio.eprintf "%s candidate %s\n%!" name (Sexp.to_string (Autotune.sexp_of_sketch_params q)));
-  p (name ^ " matches each lowering once") (count = expected);
-  p
-    (name ^ " seeds the original and every available layout in order")
-    (List.equal (Option.equal Poly.equal) layouts
-       (List.remove_consecutive_duplicates ~equal:Poly.equal
-          (List.map seeds ~f:(fun q -> q.Autotune.sk_coalesce))))
+  Verdict.case name (fun () ->
+      Train.set_materialized d.Tensor.value;
+      let opt =
+        Context.lowered_for_decisions ~name (Context.cpu ()) (Train.forward d) Ir.Indexing.Empty
+      in
+      let result, count =
+        Autotune.count_matmul_detections (fun () ->
+            Autotune.seeded_candidates_judged ~limits:Ir.Backend_intf.no_hardware_limits
+              ~min_reduction:1 ~rank_coalesced:true opt)
+      in
+      let seeds = Result.ok_or_failwith result in
+      Stdio.eprintf "%s matches=%d (not part of the golden)\n%!" name count;
+      List.iter seeds ~f:(fun q ->
+          Stdio.eprintf "%s candidate %s\n%!" name
+            (Sexp.to_string (Autotune.sexp_of_sketch_params q)));
+      p (name ^ " matches each lowering once") (count = expected);
+      p
+        (name ^ " seeds the original and every available layout in order")
+        (List.equal (Option.equal Poly.equal) layouts
+           (List.remove_consecutive_duplicates ~equal:Poly.equal
+              (List.map seeds ~f:(fun q -> q.Autotune.sk_coalesce)))))
 
 let input l o =
   NTDSL.init ~l ~prec:Ir.Ops.single ~o
