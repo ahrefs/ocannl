@@ -134,8 +134,8 @@ top-level Declare_local across two routines: R2 fp8 Satur01_gate (0.9375 midpoin
 top-level Declare_local across two routines: R2 fp8 Satur01_gate (0.9375 midpoint rounds to 1) materialized twin closes gate (mat - 6.): true
 top-level Declare_local across two routines: R2 fp8 Satur01_gate (2^-17 midpoint rounds to 0) refuses with 19:declare-local: true
 top-level Declare_local across two routines: R2 fp8 Satur01_gate (2^-17 midpoint rounds to 0) materialized twin closes gate (mat - 6.): true
-top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(65537, Local_scope tmp) + tmp stays virtual in R1: true
-top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(65537, ...) inlines cleanly in R2: true
+top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(16777217, Local_scope tmp) + tmp stays virtual in R1: true
+top-level Declare_local across two routines: mixed-precision int32 observable Relu_gate(16777217, ...) inlines cleanly in R2: true
 top-level Declare_local across two routines: mixed-precision int32 open Relu_gate matches materialized oracle (2 * (11 + 7)): true
 top-level Declare_local across two routines: R2 If-condition Local_scope supplying tmp_u inlines inherited y in guarded body: true
 top-level Declare_local across two routines: R2 If-condition Local_scope matches materialized replay-time oracle (6 + k[0]): true
