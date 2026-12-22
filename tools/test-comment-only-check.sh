@@ -28,7 +28,7 @@
 #
 # It needs git, dune and perl, and the engine (ppxlib and the repository's test_scan library) built
 # in this checkout; without them every leg is a counted skip.
-# affected-reads: tools/comment_only_check.ml tools/usage_refusal.ml test/support/scan_attempt.ml
+# affected-reads: tools/comment_only_check.ml tools/usage_refusal.ml test/support/scan_attempt.ml tools/dune-sexp.pl
 
 set -u
 
@@ -93,163 +93,127 @@ if ! dune describe package-entries --context=default --display=quiet --root "$ro
   report 1 "dune describes package entries" "$(tr '\n' '|' <"$TMP/pkg-entries.err")"
   finish
 fi
-if ! perl -e '
-  use strict;
-  use warnings;
+engine_missing_external_libs() { # EXT_DEPS PKG_ENTRIES INSTALLED
+  perl -e '
+    use strict;
+    use warnings;
 
-  sub fail { die "engine external closure: $_[0]\n" }
+    sub fail { die "engine external closure: $_[0]\n" }
 
-  sub slurp {
-    open my $fh, "<", $_[0] or fail("cannot read $_[0]: $!");
-    local $/;
-    my $s = <$fh>;
-    defined $s ? $s : "";
-  }
+    my ($sexp_pl, $ext_path, $pkg_path, $installed_path) = @ARGV;
+    require $sexp_pl;
+    DuneSexp->import();
+    DuneSexp::set_fail(\&fail);
 
-  sub parse_sexp {
-    my ($s, $what) = @_;
-    my @stack = ([]);
-    pos($s) = 0;
-    while (pos($s) < length $s) {
-      next if $s =~ /\G\s+/gc;
-      if ($s =~ /\G\(/gc) { push @stack, []; next }
-      if ($s =~ /\G\)/gc) {
-        @stack > 1 or fail("unbalanced output from $what at byte " . (pos($s) - 1));
-        my $l = pop @stack;
-        push @{$stack[-1]}, $l;
-        next;
-      }
-      if ($s =~ /\G"((?:[^"\\]++|\\.)*+)"/gcs) {
-        my $a = $1;
-        $a =~ s/\\(?:([\\"nrt])|([0-9]{3})|x([0-9a-fA-F]{2}))/
-          defined $1 ? ($1 eq "n" ? "\n" : $1 eq "r" ? "\r" : $1 eq "t" ? "\t" : $1)
-          : defined $2 ? chr($2)
-          : chr(hex($3))
-        /ge;
-        push @{$stack[-1]}, $a;
-        next;
-      }
-      if ($s =~ /\G([^\s()"]+)/gc) { push @{$stack[-1]}, $1; next }
-      fail("unreadable output from $what at byte " . pos($s));
+    sub slurp {
+      open my $fh, "<", $_[0] or fail("cannot read $_[0]: $!");
+      local $/;
+      my $s = <$fh>;
+      defined $s ? $s : "";
     }
-    @stack == 1 or fail("unbalanced output from $what (" . (@stack - 1) . " list(s) left open)");
-    return $stack[0];
-  }
 
-  sub pair {
-    my ($e, $what) = @_;
-    ref $e && @$e == 2 && !ref $e->[0] or fail("unexpected entry in $what");
-    return @$e;
-  }
-
-  sub atom {
-    my ($v, $what) = @_;
-    defined $v && !ref $v or fail("expected an atom in $what");
-    return $v;
-  }
-
-  sub list_val {
-    my ($v, $what) = @_;
-    defined $v && ref $v or fail("expected a list in $what");
-    return @$v;
-  }
-
-  sub fields_of {
-    my ($v, $what) = @_;
-    my %f;
-    for my $e (list_val($v, $what)) {
-      my ($k, $val) = pair($e, $what);
-      $f{$k} = $val;
+    sub list_val {
+      my ($v, $what) = @_;
+      defined $v && ref $v or fail("expected a list in $what");
+      return @$v;
     }
-    return \%f;
-  }
 
-  my ($ext_path, $pkg_path, $installed_path) = @ARGV;
+    sub fields_of {
+      my ($v, $what) = @_;
+      my %f;
+      for my $e (list_val($v, $what)) {
+        my ($k, $val) = pair($e, $what);
+        $f{$k} = $val;
+      }
+      return \%f;
+    }
 
-  my $ext_top = parse_sexp(slurp($ext_path), "dune describe external-lib-deps");
-  @$ext_top == 1 or fail("dune describe external-lib-deps printed " . scalar(@$ext_top) . " contexts, expected 1");
-  my ($ctx, $entries) = pair($ext_top->[0], "dune describe external-lib-deps");
-  $ctx eq "default" or fail("dune describe external-lib-deps reported context '\''$ctx'\'', expected '\''default'\''");
+    my $ext_top = parse_sexp(slurp($ext_path), "dune describe external-lib-deps");
+    @$ext_top == 1 or fail("dune describe external-lib-deps printed " . scalar(@$ext_top) . " contexts, expected 1");
+    my ($ctx, $entries) = pair($ext_top->[0], "dune describe external-lib-deps");
+    $ctx eq "default" or fail("dune describe external-lib-deps reported context '\''$ctx'\'', expected '\''default'\''");
 
-  my %lib;
-  my @starts;
-  for my $e (list_val($entries, "dune describe external-lib-deps")) {
-    my ($kind, $raw_fields) = pair($e, "dune describe external-lib-deps");
-    my $f = fields_of($raw_fields, "dune describe external-lib-deps ($kind)");
-    if ($kind eq "library") {
-      my @names = map { atom($_, "library names") } list_val($f->{names}, "library names");
-      @names == 1 or fail("expected 1 library name in external-lib-deps, got " . scalar(@names));
-      !exists $lib{$names[0]} or fail("duplicate library '\''$names[0]'\'' in external-lib-deps");
-      $lib{$names[0]} = $f;
-    } elsif ($kind eq "executables") {
-      my $dir = atom($f->{source_dir}, "executables source_dir");
-      my @names = map { atom($_, "executables names") } list_val($f->{names}, "executables names");
-      if ($dir eq "tools" && grep { $_ eq "comment_only_check" } @names) {
-        push @starts, $f;
+    my %lib;
+    my @starts;
+    for my $e (list_val($entries, "dune describe external-lib-deps")) {
+      my ($kind, $raw_fields) = pair($e, "dune describe external-lib-deps");
+      my $f = fields_of($raw_fields, "dune describe external-lib-deps ($kind)");
+      if ($kind eq "library") {
+        my @names = map { atom($_, "library names") } list_val($f->{names}, "library names");
+        @names == 1 or fail("expected 1 library name in external-lib-deps, got " . scalar(@names));
+        !exists $lib{$names[0]} or fail("duplicate library '\''$names[0]'\'' in external-lib-deps");
+        $lib{$names[0]} = $f;
+      } elsif ($kind eq "executables") {
+        my $dir = atom($f->{source_dir}, "executables source_dir");
+        my @names = map { atom($_, "executables names") } list_val($f->{names}, "executables names");
+        if ($dir eq "tools" && grep { $_ eq "comment_only_check" } @names) {
+          push @starts, $f;
+        }
       }
     }
-  }
-  @starts == 1 or fail("expected 1 tools/comment_only_check stanza in external-lib-deps, got " . scalar(@starts));
+    @starts == 1 or fail("expected 1 tools/comment_only_check stanza in external-lib-deps, got " . scalar(@starts));
 
-  my $pkg_top = parse_sexp(slurp($pkg_path), "dune describe package-entries");
-  @$pkg_top == 1 or fail("dune describe package-entries printed " . scalar(@$pkg_top) . " top-level forms, expected 1");
-  my %local_to_pub;
-  for my $pkg_entry (list_val($pkg_top->[0], "dune describe package-entries")) {
-    my ($pkg, $items) = pair($pkg_entry, "dune describe package-entries");
-    for my $it (list_val($items, "package '\''$pkg'\'' entries")) {
-      my $top = fields_of($it, "package '\''$pkg'\'' item");
-      my $ent = fields_of($top->{entry}, "package '\''$pkg'\'' entry");
-      next unless defined $ent->{section} && !ref $ent->{section} && $ent->{section} eq "LIB";
-      my $src = $ent->{src};
-      next unless defined $src && ref $src && @$src == 2 && !ref $src->[0] && $src->[0] eq "In_build_dir" && !ref $src->[1];
-      my $dst = atom($ent->{dst}, "package '\''$pkg'\'' entry dst");
-      next if $dst =~ m{^__private__/} || $dst =~ m{(?:^|/)\.};
-      if ($src->[1] =~ m{^\Q$ctx\E/(?:.+/)?\.([^/]+)\.objs/}) {
-        my $local = $1;
-        my $pub = $dst =~ m{^(.+)/[^/]+$} ? do { (my $sub = $1) =~ s{/}{.}g; "$pkg.$sub" } : $pkg;
-        $local_to_pub{$local}{$pub} = 1;
+    my $pkg_top = parse_sexp(slurp($pkg_path), "dune describe package-entries");
+    @$pkg_top == 1 or fail("dune describe package-entries printed " . scalar(@$pkg_top) . " top-level forms, expected 1");
+    my %local_to_pub;
+    for my $pkg_entry (list_val($pkg_top->[0], "dune describe package-entries")) {
+      my ($pkg, $items) = pair($pkg_entry, "dune describe package-entries");
+      for my $it (list_val($items, "package '\''$pkg'\'' entries")) {
+        my $top = fields_of($it, "package '\''$pkg'\'' item");
+        my $ent = fields_of($top->{entry}, "package '\''$pkg'\'' entry");
+        next unless defined $ent->{section} && !ref $ent->{section} && $ent->{section} eq "LIB";
+        my $src = $ent->{src};
+        next unless defined $src && ref $src && @$src == 2 && !ref $src->[0] && $src->[0] eq "In_build_dir" && !ref $src->[1];
+        my $dst = atom($ent->{dst}, "package '\''$pkg'\'' entry dst");
+        next if $dst =~ m{^__private__/} || $dst =~ m{(?:^|/)\.};
+        if ($src->[1] =~ m{^\Q$ctx\E/(?:.+/)?\.([^/]+)\.objs/}) {
+          my $local = $1;
+          my $pub = $dst =~ m{^(.+)/[^/]+$} ? do { (my $sub = $1) =~ s{/}{.}g; "$pkg.$sub" } : $pkg;
+          $local_to_pub{$local}{$pub} = 1;
+        }
       }
     }
-  }
 
-  my @queue = ($starts[0]);
-  my %seen_lib;
-  my %ext_req;
-  while (@queue) {
-    my $node = shift @queue;
-    for my $d (list_val($node->{external_deps}, "external_deps")) {
-      my ($name, $kind) = pair($d, "external_deps");
-      $kind = atom($kind, "external_deps kind");
-      if ($kind eq "required") { $ext_req{$name} = 1 }
-      elsif ($kind ne "optional") { fail("unexpected external_deps kind '\''$kind'\'' for '\''$name'\''") }
-    }
-    for my $d (list_val($node->{internal_deps}, "internal_deps")) {
-      my ($name, $kind) = pair($d, "internal_deps");
-      $kind = atom($kind, "internal_deps kind");
-      next if $kind eq "optional";
-      $kind eq "required" or fail("unexpected internal_deps kind '\''$kind'\'' for '\''$name'\''");
-      my $canon = $name;
-      if (!exists $lib{$canon} && exists $local_to_pub{$canon}) {
-        my @pubs = sort keys %{$local_to_pub{$canon}};
-        @pubs == 1 or fail("local library name '\''$canon'\'' maps to multiple public names: " . join(", ", @pubs));
-        $canon = $pubs[0];
+    my @queue = ($starts[0]);
+    my %seen_lib;
+    my %ext_req;
+    while (@queue) {
+      my $node = shift @queue;
+      for my $d (list_val($node->{external_deps}, "external_deps")) {
+        my ($name, $kind) = pair($d, "external_deps");
+        $kind = atom($kind, "external_deps kind");
+        if ($kind eq "required") { $ext_req{$name} = 1 }
+        elsif ($kind ne "optional") { fail("unexpected external_deps kind '\''$kind'\'' for '\''$name'\''") }
       }
-      next if $seen_lib{$canon}++;
-      push @queue, $lib{$canon} if exists $lib{$canon};
+      for my $d (list_val($node->{internal_deps}, "internal_deps")) {
+        my ($name, $kind) = pair($d, "internal_deps");
+        $kind = atom($kind, "internal_deps kind");
+        next if $kind eq "optional";
+        $kind eq "required" or fail("unexpected internal_deps kind '\''$kind'\'' for '\''$name'\''");
+        my $canon = $name;
+        if (!exists $lib{$canon} && exists $local_to_pub{$canon}) {
+          my @pubs = sort keys %{$local_to_pub{$canon}};
+          @pubs == 1 or fail("local library name '\''$canon'\'' maps to multiple public names: " . join(", ", @pubs));
+          $canon = $pubs[0];
+        }
+        next if $seen_lib{$canon}++;
+        push @queue, $lib{$canon} if exists $lib{$canon};
+      }
     }
-  }
-  keys %ext_req or fail("tools/comment_only_check resolved to an empty required external closure");
+    keys %ext_req or fail("tools/comment_only_check resolved to an empty required external closure");
 
-  open my $ifh, "<", $installed_path or fail("cannot read $installed_path: $!");
-  my %installed;
-  while (my $line = <$ifh>) {
-    next if $line =~ /\(unavailable\b/;
-    $installed{$1} = 1 if $line =~ /^([^\s(]+)(?:\s|$)/;
-  }
-  for my $lib (sort keys %ext_req) {
-    print "$lib\n" unless $installed{$lib};
-  }
-' "$TMP/ext-deps" "$TMP/pkg-entries" "$TMP/installed" >"$TMP/missing-libs" 2>"$TMP/closure.err"; then
+    open my $ifh, "<", $installed_path or fail("cannot read $installed_path: $!");
+    my %installed;
+    while (my $line = <$ifh>) {
+      next if $line =~ /\(unavailable\b/;
+      $installed{$1} = 1 if $line =~ /^([^\s(]+)(?:\s|$)/;
+    }
+    for my $lib (sort keys %ext_req) {
+      print "$lib\n" unless $installed{$lib};
+    }
+  ' "$script_dir/dune-sexp.pl" "$1" "$2" "$3"
+}
+if ! engine_missing_external_libs "$TMP/ext-deps" "$TMP/pkg-entries" "$TMP/installed" >"$TMP/missing-libs" 2>"$TMP/closure.err"; then
   report 1 "the engine's external library closure is computed" "$(tr '\n' '|' <"$TMP/closure.err")"
   finish
 fi
@@ -569,5 +533,63 @@ leg8() {
   untouched
 }
 harness_leg_run '8: a path holding a newline is escaped, one row, one count' leg8
+
+leg9() {
+  local sdir="$TMP/leg9-sexp"
+  mkdir -p "$sdir"
+  printf '()\n' >"$sdir/pkg"
+  : >"$sdir/installed"
+  # Fixture covering every Dune quoted-string escape form (\\, \", \', \%, \n, \r, \t, \b,
+  # 3-digit decimal \065='A', 2-digit hex \x42='B', and \\n non-double-decoding): the
+  # executable's internal_deps uses the escaped forms, while the library's names uses the
+  # equivalent literal/alternate forms, so needed_ext_lib is reached iff every escape decodes
+  # identically.
+  perl -e '
+    my $esc = q{"e_\\\\_\\"_\\'\''_\\%_\\n_\\r_\\t_\\b_\\065_\\x42_\\\\n"};
+    my $lit = "\"e_\\092_\\x22_\x27_%_\n_\r_\t_\b_A_B_\\092n\"";
+    print "(default (\n";
+    print "  (executables ((names (comment_only_check)) (source_dir tools) (external_deps ()) (internal_deps (($esc required)))))\n";
+    print "  (library ((names ($lit)) (source_dir support) (external_deps ((needed_ext_lib required))) (internal_deps ())))\n";
+    print "))\n";
+  ' >"$sdir/ext-ok"
+  rc=0
+  engine_missing_external_libs "$sdir/ext-ok" "$sdir/pkg" "$sdir/installed" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" = 0 ] && [ "$(cat "$out")" = needed_ext_lib ]; then
+    report 0 "closure reader decodes every Dune escape form identically across internal_deps and library names"
+  else
+    report 1 "closure reader decodes every Dune escape form identically across internal_deps and library names" \
+      "rc=$rc out=$(cat "$out" | tr '\n' '|') err=$(cat "$err" | tr '\n' '|')"
+  fi
+
+  # Negative controls: unknown escape, out-of-range decimal escape, and unbalanced paren
+  # all fail closed with byte-offset and context diagnostics.
+  printf '(default ((executables ((names ("bad\\q"))))))\n' >"$sdir/ext-badesc"
+  rc=0
+  engine_missing_external_libs "$sdir/ext-badesc" "$sdir/pkg" "$sdir/installed" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" != 0 ] && grep -qF 'invalid escape sequence in dune describe external-lib-deps at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 "closure reader refuses unknown escape with byte offset and context"
+  else
+    report 1 "closure reader refuses unknown escape with byte offset and context" "rc=$rc err=$(cat "$err" | tr '\n' '|')"
+  fi
+
+  printf '(default ((executables ((names ("bad\\256"))))))\n' >"$sdir/ext-baddec"
+  rc=0
+  engine_missing_external_libs "$sdir/ext-baddec" "$sdir/pkg" "$sdir/installed" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" != 0 ] && grep -qF 'out-of-range decimal escape \256 in dune describe external-lib-deps at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 "closure reader refuses out-of-range decimal escape with byte offset and context"
+  else
+    report 1 "closure reader refuses out-of-range decimal escape with byte offset and context" "rc=$rc err=$(cat "$err" | tr '\n' '|')"
+  fi
+
+  printf '(default ())\n)\n' >"$sdir/ext-unbal"
+  rc=0
+  engine_missing_external_libs "$sdir/ext-unbal" "$sdir/pkg" "$sdir/installed" >"$out" 2>"$err" || rc=$?
+  if [ "$rc" != 0 ] && grep -qF 'unbalanced output from dune describe external-lib-deps at byte ' "$err" && grep -qF ': ...' "$err"; then
+    report 0 "closure reader refuses unbalanced paren with byte offset and context"
+  else
+    report 1 "closure reader refuses unbalanced paren with byte offset and context" "rc=$rc err=$(cat "$err" | tr '\n' '|')"
+  fi
+}
+harness_leg_run '9: shared Dune sexp reader decodes every escape form and keeps offset diagnostics' leg9
 
 finish

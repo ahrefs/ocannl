@@ -131,6 +131,8 @@ tools/test-affected-tests.sh	tools/box-jobs.sh
 tools/test-affected-tests.sh	tools/credential-env.sh
 tools/test-affected-tests.sh	tools/device-probe.sh
 tools/test-affected-tests.sh	tools/dune-golden-families.sh
+tools/test-affected-tests.sh	tools/dune-sexp.pl
+tools/test-affected-tests.sh	tools/dune-sexp.pl	declares	-
 tools/test-affected-tests.sh	tools/fleet-worker-candidates.sh
 tools/test-affected-tests.sh	tools/merge-build-check-cache-io.pl
 tools/test-affected-tests.sh	tools/merge-build-check-cache-io.pl	declares	-
@@ -196,6 +198,8 @@ tools/test-comment-only-check.sh	tools/comment-only-check.sh
 tools/test-comment-only-check.sh	tools/comment_only_check.ml
 tools/test-comment-only-check.sh	tools/comment_only_check.ml	declares	-
 tools/test-comment-only-check.sh	tools/credential-env.sh
+tools/test-comment-only-check.sh	tools/dune-sexp.pl
+tools/test-comment-only-check.sh	tools/dune-sexp.pl	declares	-
 tools/test-comment-only-check.sh	tools/opam-env.sh
 tools/test-comment-only-check.sh	tools/test-comment-only-check.sh
 tools/test-comment-only-check.sh	tools/usage_refusal.ml	declares	-
