@@ -476,8 +476,8 @@ files.
   A solved row passes its role on too (gh-ocannl-2247): when `unify_row` commits `v := value` for a
   marked `v`, the variables that determine the extents of `subst_row env value` take the mark.
   A draw read through an einsum spec (`u ++ "ab => ba"`) is solved to the spec's axes, minted for
-  the result; unmarked, they closed minimal and the draw was one value. Only the `beg_handled` branch writes a
-  `Solved_row`; the other branch's bindings reach it recursively, so the rule lives there alone.
+  the result; unmarked, they closed minimal and the draw was one value. Only `record_row_solution` writes a
+  `Solved_row`; a crossing's bindings reach it recursively, so the rule lives there alone.
   Measured over gh-ocannl-2244: 34 sweep programs agree that did not, and the einsum entry kept
   only fixed indices (17 to 3, narrowed to them); no parameter's shape moved.
   The executed window probes (gh-ocannl-2271) tile a draw with three stride-two windows of two
@@ -1427,8 +1427,8 @@ files.
 ## Rank cycles
 
 - A rank-cycle error is usually a consequence: find the commitment that made it (gh-ocannl-1955).
-  Two sit in the closing path. An equation left with `beg_handled = false` solves neither variable,
-  and `value` there is the rest of the other side, so `visit_rows_for_row_solution` (which reads
+  Two sit in the closing path. An equation `match_flanks` leaves as `Crosses` solves neither variable,
+  and what is left there is the rest of the other side, so `visit_rows_for_row_solution` (which reads
   `v = value` into every bound through `v`) runs only on the arm recording the solution. The same
   applies to parameter terminal marks: emitting one on the residual remainder can falsely mark
   another row and its dimensions as parameters (gh-ocannl-2236). And closing

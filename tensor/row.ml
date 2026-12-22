@@ -5198,17 +5198,18 @@ let global_template_cache : (row_var * int * int, row_var) Map.Poly.t Session.ce
 
 (* {2 The balanced-flank trial as a choice point (gh-ocannl-2154)}
 
-   The stage-6 trial of a balanced mixed-flank equation (in [unify_row]) commits the least overlap
-   whose own consequences raise nothing, but a constraint later in the same closing can still refute
-   that overlap where a larger one holds. [solve_closing_stages] vets the choices by replay: each
-   trial a run reaches takes the next index, and starts its first fit at the floor the run gives
-   that index (0 when none); the overlap it commits is logged under the index. The index and the log
-   are part of [capture_globals], so every trial site that rolls its module-level effects back (a
-   refused overlap, a [fits] probe, a refused settle candidate, a demoted [merge_by_equality]) takes
-   the indices and log entries of the trials inside it back too: indices name the trials of the path
-   the run kept, and a discarded probe's trial is never a choice (gh-ocannl-2154 review). Outside a
-   [solve_closing_stages] there are no floors and the log is not read. Not session state -- a solver
-   pass's transient choice floors, set by solve_closing_stages. *)
+   The stage-6 trial of a balanced mixed-flank equation ([commit_least_overlap]) commits the least
+   overlap whose own consequences raise nothing, but a constraint later in the same closing can
+   still refute that overlap where a larger one holds. [solve_closing_stages] vets the choices by
+   replay: each trial a run reaches takes the next index, and starts its first fit at the floor the
+   run gives that index (0 when none); the overlap it commits is logged under the index. The index
+   and the log are part of [capture_globals], so every trial site that rolls its module-level
+   effects back (a refused overlap, a [fits] probe, a refused settle candidate, a demoted
+   [merge_by_equality]) takes the indices and log entries of the trials inside it back too: indices
+   name the trials of the path the run kept, and a discarded probe's trial is never a choice
+   (gh-ocannl-2154 review). Outside a [solve_closing_stages] there are no floors and the log is not
+   read. Not session state -- a solver pass's transient choice floors, set by
+   solve_closing_stages. *)
 let trial_floors : int Map.M(Int).t ref = ref (Map.empty (module Int))
 
 (* Not session state -- a solver pass's transient trial index, reset by solve_closing_stages. *)
@@ -5316,34 +5317,230 @@ end
 
 include Boundary
 
+(* Solve [d1 = d2], putting what it leaves ahead of the accumulated constraints. *)
+let solve_dim_eq ~stage origin ~eq_origin (ineqs, env) (d1, d2) : constraint_ list * _ =
+  let origin = merge_origins eq_origin origin in
+  let more_ineqs, env = unify_dim ~stage origin (d1, d2) env in
+  (* [unify_dim] solves everything it can eagerly (recursing internally); any [Dim_eq] it RETURNS is
+     a deferral that cannot progress in the current env (e.g. a conv axis whose kernel dimension is
+     still a variable, or a concat residual). Deferrals are idempotent, so re-solving them here
+     would loop forever (gh-496) — accumulate them for the driver's next pass instead. *)
+  (more_ineqs @ ineqs, env)
+
+(* Equate the last [len] axes of [dims1] and [dims2]. *)
+let unify_suffix ~stage origin init dims1 dims2 len : constraint_ list * _ =
+  let dims1 = take_from_end dims1 len and dims2 = take_from_end dims2 len in
+  List.fold ~init ~f:(fun acc (d1, d2) ->
+      try solve_dim_eq ~stage origin ~eq_origin:origin acc (d1, d2)
+      with Shape_error (s, trace) ->
+        raise @@ Shape_error (s, Constraint_failed (Dim_eq { d1; d2; origin }) :: trace))
+  @@ List.zip_exn dims1 dims2
+
+(* What a row equation is once [match_flanks] has equated the axes its two sides' flanks share.
+   [Solves value]: the open side's flanks are used up, so its variable equals [value]. [Crosses]:
+   each side has axes left for the other side's variable to cover, and neither variable is
+   solved. *)
+type matched_flanks = Solves of row | Crosses of crossing
+
+(* [lead.<lead_var> = <trail_var>.trail], both flanks nonempty and the variables distinct: a word
+   equation whose residue depends on the eventual rank, |lead| + |lead_var| = |trail_var| +
+   |trail|. *)
+and crossing = {
+  lead : dim list;
+  lead_var : row_var;
+  trail_var : row_var;
+  trail : dim list;
+  crossing_prov : provenance;
+}
+[@@deriving sexp_of]
+
+(* Match the flanks of [r1], open over [v], against [r2]. The caller orients the equation: an open
+   [r2] is over another variable and has more trailing axes than [r1], or as many and no fewer
+   leading ones; a closed [r2] has at least as many axes as [r1]'s flanks. *)
+let%debug5_sexp match_flanks ~stage origin ~(v : row_var) ~(r1 : row) ~(r2 : row) env :
+    matched_flanks * (constraint_ list * _) =
+  let { beg_dims = beg_dims1; dims = dims1; bcast = _; prov = _ } : row = r1 in
+  let dims1_l : int = List.length dims1 and beg_dims1_l : int = List.length beg_dims1 in
+  let dims2_l : int = List.length r2.dims and beg_dims2_l : int = List.length r2.beg_dims in
+  let prov = merge_provenance r1.prov r2.prov in
+  match r2.bcast with
+  | Row_var v2 ->
+      refuse_retired_read ~table:"the row-variable marks" (row_var_id v);
+      refuse_retired_read ~table:"the row-variable marks" (row_var_id v2);
+      if Set.mem (Session.get safe_to_guess) v2 then add_safe_to_guess v;
+      if Set.mem (Session.get used_in_spec_or_compose) v2 then add_used_in_spec_or_compose v;
+      if Set.mem (Session.get used_in_pointwise) v2 then add_used_in_pointwise v;
+      if Set.mem (Session.get safe_to_guess) v then add_safe_to_guess v2;
+      if Set.mem (Session.get used_in_spec_or_compose) v then add_used_in_spec_or_compose v2;
+      if Set.mem (Session.get used_in_pointwise) v then add_used_in_pointwise v2;
+      (* Unification merges the rows, so use-site resolvability is shared. *)
+      if is_resolve_at_use v2 then add_resolve_at_use v;
+      if is_resolve_at_use v then add_resolve_at_use v2;
+      let result =
+        try unify_suffix ~stage origin ([], env) dims1 r2.dims dims1_l
+        with Shape_error (s, trace) -> raise @@ Shape_error (s, Row_mismatch [ r1; r2 ] :: trace)
+      in
+      let dims = drop_from_end r2.dims dims1_l in
+      let beg_dims_l = min beg_dims1_l beg_dims2_l in
+      let result =
+        unify_suffix ~stage origin result (List.rev beg_dims1) (List.rev r2.beg_dims) beg_dims_l
+      in
+      let matched =
+        match List.drop beg_dims1 beg_dims_l with
+        | [] -> Solves { beg_dims = List.drop r2.beg_dims beg_dims_l; dims; bcast = r2.bcast; prov }
+        | lead ->
+            (* [r2]'s leading flank is the shorter one here, so none of it is left. *)
+            Crosses { lead; lead_var = v; trail_var = v2; trail = dims; crossing_prov = prov }
+      in
+      (matched, result)
+  | Broadcastable ->
+      (* r2 is closed with structural flanks beg_dims2/dims2. We match r1.beg_dims1 outer-left and
+         r1.dims1 outer-right against r2's flat axis list. The middle (axes absorbed by v) preserves
+         r2's structural split: anything remaining in r2.beg_dims becomes value.beg_dims; anything
+         remaining in r2.dims becomes value.dims. r1's flanks may spill over into r2's other flank
+         if r1's flank length exceeds r2's matching flank length — handled below. *)
+      let r2_flat = r2.beg_dims @ r2.dims in
+      (* [unify_row]'s axis-count check raised for a closed [r2] too short for [r1]'s flanks. *)
+      let beg_overlap = min beg_dims1_l beg_dims2_l in
+      let end_overlap = min dims1_l dims2_l in
+      let beg_spill = beg_dims1_l - beg_overlap in
+      let end_spill = dims1_l - end_overlap in
+      let value_beg_dims =
+        r2.beg_dims |> Fn.flip List.drop beg_overlap |> Fn.flip drop_from_end end_spill
+      in
+      let value_dims =
+        r2.dims |> Fn.flip List.drop beg_spill |> Fn.flip drop_from_end end_overlap
+      in
+      let result =
+        List.zip_exn beg_dims1 (List.take r2_flat beg_dims1_l)
+        @ List.zip_exn dims1 (take_from_end r2_flat dims1_l)
+        |> List.fold ~init:([], env) ~f:(solve_dim_eq ~stage origin ~eq_origin:origin)
+      in
+      (Solves { beg_dims = value_beg_dims; dims = value_dims; bcast = Broadcastable; prov }, result)
+
+(* Commit [v = value], [value] being what {!match_flanks} left of the equation between [rows]. The
+   result is the constraints that stay in flight as they are, then those the caller solves on top of
+   them in the resulting environment: [ineqs], what [v]'s bounds and constraint say of [value], and
+   what the solution's visit of the other entries emitted. *)
+let%debug5_sexp record_row_solution ~stage origin ~(rows : row list) (v : row_var) (value : row)
+    ((ineqs : constraint_ list), env) : constraint_ list * constraint_ list * _ =
+  (* Flank unification can have solved a dimension variable that also occurs in [value]'s absorbed
+     axes: re-substitute in the post-flank [env] before handing it to [apply_row_constraint],
+     [visit_rows_for_row_solution], or [solve_row] ([apply_row_constraint] writes no [Solved_dim] or
+     [Solved_row], so [value] stays current). *)
+  let value_subst = Substituted_row.subst env value in
+  let value : row = (value_subst :> row) in
+  validate_valid_windows_in_row ~trace:[ Row_mismatch rows ] value;
+  let ineqs : constraint_ list ref = ref ineqs in
+  let open_retry, env =
+    match find_row env.row_env v with
+    | None -> ([], env)
+    | Some (Solved_row _) ->
+        (* The equation was substituted on entry, so [v] had no solution then, and the flanks solve
+           dimensions only. Those can still rewrite [v]'s bounds, so the entry is read here and not
+           before the flanks. *)
+        assert false
+    | Some (Bounds_row { res; opnd; glb; closing_flanks; constr; origin = origin1; _ }) ->
+        let origin = merge_origins origin origin1 in
+        List.iter res ~f:(fun res ->
+            ineqs := Row_ineq { res = row_of_var res value.prov; opnd = value; origin } :: !ineqs);
+        List.iter opnd ~f:(fun opnd ->
+            ineqs := Row_ineq { opnd = row_of_var opnd value.prov; res = value; origin } :: !ineqs);
+        Option.iter glb ~f:(fun glb ->
+            let emit res = ineqs := Row_ineq { res; opnd = value; origin } :: !ineqs in
+            match (closing_flanks, value) with
+            | Some (l, r), { bcast = Row_var _; beg_dims = []; dims = []; _ } ->
+                (* A bare alias transfers the closing choice as well as the flat bound. Replay the
+                   same word with its two extreme marker positions. Either checks exactly the
+                   original word, and the usual merge takes the minima (l,r) together with any
+                   bounds already on the survivor. *)
+                let flat = glb.beg_dims @ glb.dims in
+                let split i =
+                  let beg_dims, dims = List.split_n flat i in
+                  emit { glb with beg_dims; dims }
+                in
+                split l;
+                split (List.length flat - r)
+            | _ -> emit glb);
+        let extras, env =
+          Env_result.to_pair (apply_row_constraint stage origin value_subst constr env)
+        in
+        ineqs := extras @ !ineqs;
+        let _bound_elim_ineqs : constraint_ list = !ineqs in
+        (* Preserve the whole-row retry (at the base of the fold, ahead of [Row_ineq]s after driver
+           reversal) when transferring a non-[Unconstrained] constraint onto an open row and
+           [apply_row_constraint] did not already requeue it on [v2]: [row_conjunction] can drop
+           [keep_axis] (Case 9c), and Stage3+ incremental solves need [eliminate_rows_constraint] to
+           see [v2] (e.g. Stage7 [Exact] transfers, Cases 8a–8b). Closed rows, [Unconstrained]
+           entries, and already-requeued open constraints ([In_extras] / [Unretained]) need no
+           second [Rows_constr]. *)
+        let open_retry =
+          match value.bcast with
+          | Row_var v2
+            when (not (is_unconstrained constr))
+                 && not
+                      (List.exists extras ~f:(function
+                        | Rows_constr { r = One_row { bcast = Row_var u; _ }; _ } ->
+                            equal_row_var u v2
+                        | _ -> false)) ->
+              [ Rows_constr { r = One_row value; constr; origin = origin1 } ]
+          | _ -> []
+        in
+        (open_retry, env)
+  in
+  (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that resolves at its
+     use sites passes the mark to the variables that determine the extents it absorbs
+     (gh-ocannl-2247, gh-ocannl-2271). Without it, a draw read through an einsum spec ([u ++ "ab =>
+     ba"]) took the spec's axes, minted for the operation's result, and closed minimal with them.
+     This is the one write of a [Solved_row]: a crossing commits nothing itself, and every binding
+     it emits reaches this function. The value's row variable already shares the mark
+     ([match_flanks]). *)
+  if is_resolve_at_use v then
+    Set.iter (dim_vars_of_row ~extent_only:true value) ~f:add_resolve_at_use_dim;
+  (* Substituting reads [v = value] into every entry bounded by [v], so it belongs here alone: a
+     crossing's remainder is what is left of the other side, and [v] is not it (gh-ocannl-1955). *)
+  let env, more = visit_rows_for_row_solution env v ~value in
+  row_visit_emission_count := !row_visit_emission_count + List.length more;
+  ineqs := more @ !ineqs;
+  (match value.bcast with
+  | Row_var u -> add_rank_edge ~rows v u (List.length value.beg_dims + List.length value.dims)
+  | Broadcastable -> ());
+  let env =
+    match Map.find env.param_rows v with
+    | None -> env
+    | Some { direct; inherited } ->
+        let transfer ~direct sites env =
+          let env =
+            match value.bcast with
+            | Row_var u -> add_param_row_sites env ~direct sites [ u ]
+            | Broadcastable -> env
+          in
+          add_param_dim_sites env ~direct sites (Set.to_list (dim_vars_of_row value))
+        in
+        env |> transfer ~direct:true direct |> transfer ~direct:false inherited
+  in
+  let env = solve_row env ~key:v value in
+  if (not !subst_whole_env) && substitution_cross_checked () then check_index ~what:"solve_row" env;
+  (open_retry, !ineqs, env)
+
+(* The binding that aligns an unbalanced crossing, sound at any stage. When [|trail| > |lead|],
+   [|lead_var| = |trail_var| + |trail| - |lead| >= |trail| - |lead|], so the last [|trail| - |lead|]
+   axes of [lead_var] provably lie within [trail]'s coverage: they are [trail]'s last ones, over a
+   fresh variable. Symmetrically, when [|lead| > |trail|] the first [|lead| - |trail|] axes of
+   [trail_var] come from [lead]. *)
+let%debug5_sexp crossing_alignment ~origin
+    ({ lead; lead_var; trail_var; trail; crossing_prov = prov } : crossing) : constraint_ =
+  let s = List.length lead and t = List.length trail in
+  let bcast = Row_var (get_row_var ()) in
+  let var, value =
+    if t > s then (lead_var, { beg_dims = []; dims = take_from_end trail (t - s); bcast; prov })
+    else (trail_var, { beg_dims = List.take lead (s - t); dims = []; bcast; prov })
+  in
+  Row_eq { r1 = row_of_var var prov; r2 = value; origin }
+
 (* Equate two rows, no broadcasting. Does not resolve inequalities. *)
 let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list * _ =
-  let solve (ineqs, env) : constraint_ -> constraint_ list * _ = function
-    | Dim_eq { d1; d2; origin = eq_origin } ->
-        let origin = merge_origins eq_origin origin in
-        let more_ineqs, env = unify_dim ~stage origin (d1, d2) env in
-        (* [unify_dim] solves everything it can eagerly (recursing internally); any [Dim_eq] it
-           RETURNS is a deferral that cannot progress in the current env (e.g. a conv axis whose
-           kernel dimension is still a variable, or a concat residual). Deferrals are idempotent, so
-           re-solving them here would loop forever (gh-496) — accumulate them for the driver's next
-           pass instead. *)
-        (more_ineqs @ ineqs, env)
-    | Row_eq { r1; r2; origin = eq_origin } ->
-        let origin = merge_origins eq_origin origin in
-        let more_ineqs, env = unify_row ~stage origin (r1, r2) env in
-        (more_ineqs @ ineqs, env)
-    | ( Dim_size _ | Dim_ineq _ | Row_ineq _ | Dim_constr _ | Rows_constr _ | Terminal_dim _
-      | Terminal_row _ | Shape_row _ ) as ineq ->
-        (ineq :: ineqs, env)
-  in
-  let unify_suffix init dims1 dims2 len =
-    let dims1 = take_from_end dims1 len and dims2 = take_from_end dims2 len in
-    List.fold ~init ~f:(fun acc (d1, d2) ->
-        let constr = Dim_eq { d1; d2; origin } in
-        try solve acc constr
-        with Shape_error (s, trace) -> raise @@ Shape_error (s, Constraint_failed constr :: trace))
-    @@ List.zip_exn dims1 dims2
-  in
+  let solve = solve_equation ~stage origin in
   let r1 = subst_row env @@ fst eq and r2 = subst_row env @@ snd eq in
   validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] r1;
   validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] r2;
@@ -5381,307 +5578,37 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
           ([ Row_eq { r1; r2; origin }; close_row_var_empty ~origin v1 r1.prov ], env)
         else ([ Row_eq { r1; r2; origin } ], env)
       else
-        let result = unify_suffix ([], env) dims1 dims2 @@ min dims1_l dims2_l in
+        let result = unify_suffix ~stage origin ([], env) dims1 dims2 @@ min dims1_l dims2_l in
         (* Leading flank: outer-anchor (the reversed-then-take_from_end pair below pairs the OUTER
            prefixes of each list elementwise; see [unify_suffix] which is symmetric and the
            double-reverse cancels). *)
-        unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) @@ min beg_dims1_l beg_dims2_l
+        unify_suffix ~stage origin result (List.rev beg_dims1) (List.rev beg_dims2)
+        @@ min beg_dims1_l beg_dims2_l
   | ({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v; prov = _ } as r1), r2
   | r2, ({ beg_dims = beg_dims1; dims = dims1; bcast = Row_var v; prov = _ } as r1) ->
       let dims1_l : int = l dims1
       and dims2_l : int = l r2.dims
       and beg_dims1_l : int = l beg_dims1 in
       let beg_dims2_l : int = l r2.beg_dims in
-      let prov = merge_provenance r1.prov r2.prov in
-      let beg_dims_l = min beg_dims1_l beg_dims2_l in
       if
         is_row_var r2.bcast
         && (dims1_l > dims2_l || (dims1_l = dims2_l && beg_dims1_l > beg_dims2_l))
       then unify_row ~stage origin (r2, r1) env
       else if (not (is_row_var r2.bcast)) && dims1_l + beg_dims1_l > dims2_l + beg_dims2_l then
-        (* A closed r2 is flat: only the total axis count can rule the equation out (the
-           [Broadcastable] arm below aligns r1's flanks against the flat axis list, so e.g. r1.dims
-           may exceed r2.dims by matching into r2.beg_dims). *)
+        (* A closed r2 is flat: only the total axis count can rule the equation out ([match_flanks]
+           aligns r1's flanks against the flat axis list, so e.g. r1.dims may exceed r2.dims by
+           matching into r2.beg_dims). *)
         raise @@ Shape_error ("Number of axes mismatch", [ Row_mismatch [ r1; r2 ] ])
       else
-        let orig_rows = [ r1; r2 ] in
-        let (beg_handled : bool), (ineqs, env), (value : row) =
-          match r2.bcast with
-          | Row_var v2 ->
-              let beg_dims2 = r2.beg_dims in
-              refuse_retired_read ~table:"the row-variable marks" (row_var_id v);
-              refuse_retired_read ~table:"the row-variable marks" (row_var_id v2);
-              if Set.mem (Session.get safe_to_guess) v2 then add_safe_to_guess v;
-              if Set.mem (Session.get used_in_spec_or_compose) v2 then add_used_in_spec_or_compose v;
-              if Set.mem (Session.get used_in_pointwise) v2 then add_used_in_pointwise v;
-              if Set.mem (Session.get safe_to_guess) v then add_safe_to_guess v2;
-              if Set.mem (Session.get used_in_spec_or_compose) v then add_used_in_spec_or_compose v2;
-              if Set.mem (Session.get used_in_pointwise) v then add_used_in_pointwise v2;
-              (* Unification merges the rows, so use-site resolvability is shared. *)
-              if is_resolve_at_use v2 then add_resolve_at_use v;
-              if is_resolve_at_use v then add_resolve_at_use v2;
-              let result =
-                try unify_suffix ([], env) dims1 r2.dims dims1_l
-                with Shape_error (s, trace) ->
-                  raise @@ Shape_error (s, Row_mismatch orig_rows :: trace)
-              in
-              let dims = drop_from_end r2.dims dims1_l in
-              (* [v2] is not [v]: the arm above takes every pair of open rows over one variable, and
-                 the swap re-enters from the top. *)
-              let result =
-                unify_suffix result (List.rev beg_dims1) (List.rev beg_dims2) beg_dims_l
-              in
-              let value =
-                { beg_dims = List.drop beg_dims2 beg_dims_l; dims; bcast = r2.bcast; prov }
-              in
-              (beg_dims_l = l beg_dims1, result, value)
-          | Broadcastable ->
-              (* r2 is closed with structural flanks beg_dims2/dims2. We match r1.beg_dims1
-                 outer-left and r1.dims1 outer-right against r2's flat axis list. The middle (axes
-                 absorbed by v) preserves r2's structural split: anything remaining in r2.beg_dims
-                 becomes value.beg_dims; anything remaining in r2.dims becomes value.dims. r1's
-                 flanks may spill over into r2's other flank if r1's flank length exceeds r2's
-                 matching flank length — handled below. *)
-              let r2_flat = r2.beg_dims @ r2.dims in
-              (* The axis-count check above raised for a closed [r2] too short for [r1]'s flanks. *)
-              let beg_overlap = min beg_dims1_l beg_dims2_l in
-              let end_overlap = min dims1_l dims2_l in
-              let beg_spill = beg_dims1_l - beg_overlap in
-              let end_spill = dims1_l - end_overlap in
-              let value_beg_dims =
-                r2.beg_dims |> Fn.flip List.drop beg_overlap |> Fn.flip drop_from_end end_spill
-              in
-              let value_dims =
-                r2.dims |> Fn.flip List.drop beg_spill |> Fn.flip drop_from_end end_overlap
-              in
-              let result =
-                List.zip_exn beg_dims1 (List.take r2_flat beg_dims1_l)
-                @ List.zip_exn dims1 (take_from_end r2_flat dims1_l)
-                |> List.fold ~init:([], env) ~f:(fun acc (d1, d2) ->
-                    solve acc (Dim_eq { d1; d2; origin }))
-              in
-              let value =
-                { beg_dims = value_beg_dims; dims = value_dims; bcast = Broadcastable; prov }
-              in
-              (true, result, value)
+        let matched, (ineqs, env) = match_flanks ~stage origin ~v ~r1 ~r2 env in
+        let unsolved, ineqs, env =
+          match matched with
+          | Solves value -> record_row_solution ~stage origin ~rows:[ r1; r2 ] v value (ineqs, env)
+          | Crosses crossing ->
+              let unsolved, env = unify_crossing ~stage origin ~rows:[ r1; r2 ] crossing env in
+              (unsolved, ineqs, env)
         in
-        if beg_handled then (
-          (* Flank unification above can have solved a dimension variable that also occurs in
-             [value]'s absorbed axes: re-substitute in the post-flank [env] before handing it to
-             [apply_row_constraint], [visit_rows_for_row_solution], or [solve_row]
-             ([apply_row_constraint] writes no [Solved_dim] or [Solved_row], so [value] stays
-             current). *)
-          let value_subst = Substituted_row.subst env value in
-          let value : row = (value_subst :> row) in
-          validate_valid_windows_in_row ~trace:[ Row_mismatch [ r1; r2 ] ] value;
-          (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
-          let r2 : row = value in
-          let ineqs : constraint_ list ref = ref ineqs in
-          let open_retry, env =
-            match find_row env.row_env v with
-            | None -> ([], env)
-            | Some (Solved_row _) -> assert false
-            | Some (Bounds_row { res; opnd; glb; closing_flanks; constr; origin = origin1; _ }) ->
-                let origin = merge_origins origin origin1 in
-                List.iter res ~f:(fun res ->
-                    ineqs :=
-                      Row_ineq { res = row_of_var res value.prov; opnd = r2; origin } :: !ineqs);
-                List.iter opnd ~f:(fun opnd ->
-                    ineqs :=
-                      Row_ineq { opnd = row_of_var opnd value.prov; res = r2; origin } :: !ineqs);
-                Option.iter glb ~f:(fun glb ->
-                    let emit res = ineqs := Row_ineq { res; opnd = r2; origin } :: !ineqs in
-                    match (closing_flanks, value) with
-                    | Some (l, r), { bcast = Row_var _; beg_dims = []; dims = []; _ } ->
-                        (* A bare alias transfers the closing choice as well as the flat bound.
-                           Replay the same word with its two extreme marker positions. Either checks
-                           exactly the original word, and the usual merge takes the minima (l,r)
-                           together with any bounds already on the survivor. *)
-                        let flat = glb.beg_dims @ glb.dims in
-                        let split i =
-                          let beg_dims, dims = List.split_n flat i in
-                          emit { glb with beg_dims; dims }
-                        in
-                        split l;
-                        split (List.length flat - r)
-                    | _ -> emit glb);
-                let extras, env =
-                  Env_result.to_pair (apply_row_constraint stage origin value_subst constr env)
-                in
-                ineqs := extras @ !ineqs;
-                let _bound_elim_ineqs : constraint_ list = !ineqs in
-                (* Preserve the whole-row retry (at the base of the fold, ahead of [Row_ineq]s after
-                   driver reversal) when transferring a non-[Unconstrained] constraint onto an open
-                   row and [apply_row_constraint] did not already requeue it on [v2]:
-                   [row_conjunction] can drop [keep_axis] (Case 9c), and Stage3+ incremental solves
-                   need [eliminate_rows_constraint] to see [v2] (e.g. Stage7 [Exact] transfers,
-                   Cases 8a–8b). Closed rows, [Unconstrained] entries, and already-requeued open
-                   constraints ([In_extras] / [Unretained]) need no second [Rows_constr]. *)
-                let open_retry =
-                  match value.bcast with
-                  | Row_var v2
-                    when (not (is_unconstrained constr))
-                         && not
-                              (List.exists extras ~f:(function
-                                | Rows_constr { r = One_row { bcast = Row_var u; _ }; _ } ->
-                                    equal_row_var u v2
-                                | _ -> false)) ->
-                      [ Rows_constr { r = One_row value; constr; origin = origin1 } ]
-                  | _ -> []
-                in
-                (open_retry, env)
-          in
-          (* [v = value] makes [value]'s axes [v]'s own, so they take [v]'s role: a row that
-             resolves at its use sites passes the mark to the variables that determine the extents
-             it absorbs (gh-ocannl-2247, gh-ocannl-2271). Without it, a draw read through an einsum
-             spec ([u ++ "ab => ba"]) took the spec's axes, minted for the operation's result, and
-             closed minimal with them. This is the one write of a [Solved_row]: the branch below
-             commits nothing itself, and every binding it emits reaches this branch. The value's row
-             variable already shares the mark (above). *)
-          if is_resolve_at_use v then
-            Set.iter (dim_vars_of_row ~extent_only:true value) ~f:add_resolve_at_use_dim;
-          (* Substituting reads [v = value] into every entry bounded by [v], so it belongs to this
-             arm alone: below, [value] is what is left of the other side, and [v] is not it
-             (gh-ocannl-1955). *)
-          let env, more = visit_rows_for_row_solution env v ~value in
-          row_visit_emission_count := !row_visit_emission_count + List.length more;
-          ineqs := more @ !ineqs;
-          (match value.bcast with
-          | Row_var u ->
-              add_rank_edge ~rows:orig_rows v u (List.length value.beg_dims + List.length value.dims)
-          | Broadcastable -> ());
-          let env =
-            match Map.find env.param_rows v with
-            | None -> env
-            | Some { direct; inherited } ->
-                let transfer ~direct sites env =
-                  let env =
-                    match value.bcast with
-                    | Row_var u -> add_param_row_sites env ~direct sites [ u ]
-                    | Broadcastable -> env
-                  in
-                  add_param_dim_sites env ~direct sites (Set.to_list (dim_vars_of_row value))
-                in
-                env |> transfer ~direct:true direct |> transfer ~direct:false inherited
-          in
-          let env = solve_row env ~key:v value in
-          if (not !subst_whole_env) && substitution_cross_checked () then
-            check_index ~what:"solve_row" env;
-          List.fold ~init:(open_retry, env) ~f:solve !ineqs)
-        else (
-          (match find_row env.row_env v with Some (Solved_row _) -> assert false | _ -> ());
-          (* From now on, we have no use for un-reduced r2 since we deal with the row variable. *)
-          let r2 : row = value in
-          let residual =
-            Row_eq
-              {
-                r1 =
-                  { beg_dims = List.drop beg_dims1 beg_dims_l; dims = []; bcast = Row_var v; prov };
-                r2;
-                origin;
-              }
-          in
-          (* Mixed anchoring with a leading-flank surplus: begS.<v> = <v2>.dimsR (with s = |begS| >=
-             1 and t = |dimsR|) is a word equation whose residue depends on the eventual rank: s +
-             |v| = |v2| + t. *)
-          let s = beg_dims1_l - beg_dims_l and t = List.length r2.dims in
-          let v2 = match r2.bcast with Row_var v2 -> v2 | Broadcastable -> assert false in
-          (* gh-ocannl-2985: balanced crossings equate ranks even when the axes must wait. The
-             unequal case below binds the longer variable and immediately revisits this crossing
-             with the fresh remainder. Without both zero edges, alternating growths can leave two
-             disconnected chains of strict binding edges forever. *)
-          if s = t then (
-            add_rank_edge ~source:Pending_crossing ~rows:orig_rows v v2 0;
-            add_rank_edge ~source:Pending_crossing ~rows:orig_rows v2 v 0);
-          let unsolved, env =
-            if s <> t then
-              (* Sound eager alignment, valid at any stage: when t > s, |v| = |v2| + t - s >= t - s,
-                 so the last t - s axes of [v] provably lie within dimsR's coverage -- bind v :=
-                 <fresh>.tail(dimsR, t - s); symmetrically when s > t the first s - t axes of [v2]
-                 come from begS. Solving the binding eagerly (rather than emitting it) lets the
-                 re-solved residual reduce to the balanced s = t form in the same pass, so the
-                 aligned dims reach e.g. param terminals before any stage-4 guessing closes their
-                 row variables. *)
-              let fresh = get_row_var () in
-              let binding =
-                if t > s then
-                  Row_eq
-                    {
-                      r1 = row_of_var v prov;
-                      r2 =
-                        {
-                          beg_dims = [];
-                          dims = take_from_end r2.dims (t - s);
-                          bcast = Row_var fresh;
-                          prov;
-                        };
-                      origin;
-                    }
-                else
-                  Row_eq
-                    {
-                      r1 = row_of_var v2 prov;
-                      r2 =
-                        {
-                          beg_dims = List.take (List.drop beg_dims1 beg_dims_l) (s - t);
-                          dims = [];
-                          bcast = Row_var fresh;
-                          prov;
-                        };
-                      origin;
-                    }
-              in
-              solve (solve ([], env) binding) residual
-            else if is_stage6_up stage then (
-              (* Balanced flanks (s = t): the rank stays ambiguous, so earlier stages defer (the
-                 residual reproduces itself verbatim). A solution exists at every overlap k in 0..s
-                 whose overlap equations begS[k+i] = dimsR[i] (i < s - k) hold: k = 0 is the empty
-                 close (rank s), k = s the always-satisfiable principal family v2 = begS.<m>, v =
-                 <m>.dimsR. Stage 6 commits the least-material disjunct the solver does not refute:
-                 the smallest k whose commit raises nothing (an unconditional empty close would
-                 reject satisfiable stores like [3].<v> = <v2>.[5], whose least solution is v2 =
-                 [3], v = [5]). Binding [v2] and re-solving the residual derives the overlap
-                 equations and [v]'s value through the closed-row arm in the same pass, so the
-                 commit itself is the test: the overlap equations hold or fail together, as
-                 [unify_dim] decides them, with [v]'s and [v2]'s bounds -- not pair by pair, which
-                 missed two occurrences of one variable forced apart, as in [x; x].<v> = <v2>.[3; 5]
-                 at k = 0 (gh-ocannl-2037). A refused trial leaves nothing behind: its environment
-                 is dropped and the module-level inference state is put back ([restore_globals];
-                 fresh ids and the mutation serial only move forward). "Not refused" is not
-                 "satisfiable": a constraint the commit defers can still fail, and one later in the
-                 closing can refute the overlap; inside [solve_closing_stages] the trial is a choice
-                 point, which a replay can start at a larger overlap (gh-ocannl-2154). *)
-              let begS = List.drop beg_dims1 beg_dims_l in
-              let commit k =
-                let value : row =
-                  if k = s then
-                    { beg_dims = begS; dims = []; bcast = Row_var (get_row_var ()); prov }
-                  else { beg_dims = []; dims = List.take begS k; bcast = Broadcastable; prov }
-                in
-                let binding = Row_eq { r1 = row_of_var v2 prov; r2 = value; origin } in
-                solve (solve ([], env) binding) residual
-              in
-              let index = !trial_count in
-              Int.incr trial_count;
-              let record k = trial_log := Map.set !trial_log ~key:index ~data:(k, s) in
-              let rec first_fit k =
-                if k >= s then (
-                  record s;
-                  commit s)
-                else
-                  let saved = capture_globals () in
-                  match commit k with
-                  | result ->
-                      record k;
-                      result
-                  | exception Shape_error _ ->
-                      (Restore.globals [@alert "-session_boundary"]) saved;
-                      first_fit (k + 1)
-              in
-              first_fit (Option.value (Map.find !trial_floors index) ~default:0))
-            else ([ residual ], env)
-          in
-          List.fold ~init:(unsolved, env) ~f:solve ineqs)
+        List.fold ~init:(unsolved, env) ~f:solve ineqs
   | ({ bcast = Broadcastable; _ } as r1), ({ bcast = Broadcastable; _ } as r2) -> (
       (* Two closed rows must equal axis-by-axis, including both flanks. *)
       let r1_flat = r1.beg_dims @ r1.dims in
@@ -5693,6 +5620,96 @@ let%debug5_sexp rec unify_row ~stage origin (eq : t * t) env : constraint_ list 
           List.fold ~init:([], env)
             ~f:(fun acc (d1, d2) -> solve acc (Dim_eq { d1; d2; origin }))
             eqs)
+
+(* Solve an equation on top of the accumulated constraints, which any other constraint joins. *)
+and solve_equation ~stage origin (ineqs, env) (constr : constraint_) : constraint_ list * _ =
+  match constr with
+  | Dim_eq { d1; d2; origin = eq_origin } ->
+      solve_dim_eq ~stage origin ~eq_origin (ineqs, env) (d1, d2)
+  | Row_eq { r1; r2; origin = eq_origin } ->
+      let origin = merge_origins eq_origin origin in
+      let more_ineqs, env = unify_row ~stage origin (r1, r2) env in
+      (more_ineqs @ ineqs, env)
+  | ( Dim_size _ | Dim_ineq _ | Row_ineq _ | Dim_constr _ | Rows_constr _ | Terminal_dim _
+    | Terminal_row _ | Shape_row _ ) as ineq ->
+      (ineq :: ineqs, env)
+
+(* Progress on a crossing left of the equation between [rows], or the crossing itself when it has to
+   wait. *)
+and unify_crossing ~stage origin ~(rows : row list) (crossing : crossing) env : constraint_ list * _
+    =
+  let { lead; lead_var; trail_var; trail; crossing_prov = prov } = crossing in
+  let residual =
+    Row_eq
+      {
+        r1 = { beg_dims = lead; dims = []; bcast = Row_var lead_var; prov };
+        r2 = { beg_dims = []; dims = trail; bcast = Row_var trail_var; prov };
+        origin;
+      }
+  in
+  if List.length lead <> List.length trail then
+    (* Solving the alignment eagerly (rather than emitting it) lets the re-solved residual reduce to
+       the balanced form in the same pass, so the aligned dims reach e.g. param terminals before any
+       stage-4 guessing closes their row variables. *)
+    let aligned = solve_equation ~stage origin ([], env) (crossing_alignment ~origin crossing) in
+    solve_equation ~stage origin aligned residual
+  else (
+    (* gh-ocannl-2985: balanced crossings equate ranks even when the axes must wait. The unbalanced
+       case above binds the longer variable and immediately revisits this crossing with the fresh
+       remainder. Without both zero edges, alternating growths can leave two disconnected chains of
+       strict binding edges forever. *)
+    add_rank_edge ~source:Pending_crossing ~rows lead_var trail_var 0;
+    add_rank_edge ~source:Pending_crossing ~rows trail_var lead_var 0;
+    if is_stage6_up stage then commit_least_overlap ~stage origin crossing ~residual env
+    else ([ residual ], env))
+
+(* A balanced crossing's rank stays ambiguous, so earlier stages defer it (the residual reproduces
+   itself verbatim). A solution exists at every overlap k in 0..s, s being the length of both
+   flanks, whose overlap equations lead[k+i] = trail[i] (i < s - k) hold: k = 0 is the empty close
+   (rank s), k = s the always-satisfiable principal family trail_var = lead.<m>, lead_var =
+   <m>.trail. Stage 6 commits the least-material disjunct the solver does not refute: the smallest k
+   whose commit raises nothing (an unconditional empty close would reject satisfiable stores like
+   [3].<v> = <v2>.[5], whose least solution is v2 = [3], v = [5]). Binding [trail_var] and
+   re-solving the residual derives the overlap equations and [lead_var]'s value through
+   [match_flanks]'s closed arm in the same pass, so the commit itself is the test: the overlap
+   equations hold or fail together, as [unify_dim] decides them, with both variables' bounds -- not
+   pair by pair, which missed two occurrences of one variable forced apart, as in [x; x].<v> =
+   <v2>.[3; 5] at k = 0 (gh-ocannl-2037). A refused trial leaves nothing behind: its environment is
+   dropped and the module-level inference state is put back ([restore_globals]; fresh ids and the
+   mutation serial only move forward). "Not refused" is not "satisfiable": a constraint the commit
+   defers can still fail, and one later in the closing can refute the overlap; inside
+   [solve_closing_stages] the trial is a choice point, which a replay can start at a larger overlap
+   (gh-ocannl-2154). *)
+and commit_least_overlap ~stage origin (crossing : crossing) ~(residual : constraint_) env :
+    constraint_ list * _ =
+  let { lead; lead_var = _; trail_var; trail = _; crossing_prov = prov } = crossing in
+  let s = List.length lead in
+  let commit k =
+    let value : row =
+      if k = s then { beg_dims = lead; dims = []; bcast = Row_var (get_row_var ()); prov }
+      else { beg_dims = []; dims = List.take lead k; bcast = Broadcastable; prov }
+    in
+    let binding = Row_eq { r1 = row_of_var trail_var prov; r2 = value; origin } in
+    solve_equation ~stage origin (solve_equation ~stage origin ([], env) binding) residual
+  in
+  let index = !trial_count in
+  Int.incr trial_count;
+  let record k = trial_log := Map.set !trial_log ~key:index ~data:(k, s) in
+  let rec first_fit k =
+    if k >= s then (
+      record s;
+      commit s)
+    else
+      let saved = capture_globals () in
+      match commit k with
+      | result ->
+          record k;
+          result
+      | exception Shape_error _ ->
+          (Restore.globals [@alert "-session_boundary"]) saved;
+          first_fit (k + 1)
+  in
+  first_fit (Option.value (Map.find !trial_floors index) ~default:0)
 
 let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim) env :
     constraint_ list * _ =
