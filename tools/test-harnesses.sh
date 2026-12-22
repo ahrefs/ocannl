@@ -713,7 +713,6 @@ sub tokenize_cmd {
         $w .= $out;
       } elsif ($s =~ /\G\\\n/gc) {
         $pos = pos($s);
-        last if $had;
       } elsif ($s =~ /\G\\(.)/gcs) {
         $w .= $1; $had = 1; $pos = pos($s);
       } elsif ($s =~ /\G([^\s\x27"\\;|&<>#\n]+)/gc) {
@@ -788,7 +787,7 @@ sub split_raw_words {
       pos($s) = $pos;
       if ($s =~ /\G\x27[^\x27]*\x27/gcs) { $had = 1; $pos = pos($s); }
       elsif ($s =~ /\G"(?:\\.|[^"\\])*"/gcs) { $had = 1; $pos = pos($s); }
-      elsif ($s =~ /\G\\\n/gc) { $pos = pos($s); last if $had; }
+      elsif ($s =~ /\G\\\n/gc) { $pos = pos($s); }
       elsif ($s =~ /\G\\./gcs) { $had = 1; $pos = pos($s); }
       elsif ($s =~ /\G[^\s\x27"\\;|&<>#\n]+/gc) { $had = 1; $pos = pos($s); }
       else { last; }
@@ -797,6 +796,14 @@ sub split_raw_words {
     push @raw, substr($s, $start, $pos - $start);
   }
   return @raw;
+}
+
+sub current_eff_leg {
+  my ($stack, $fleg, $leg) = @_;
+  for my $f (@$stack) {
+    return $fleg->{$f->[0]} if exists $fleg->{$f->[0]};
+  }
+  return $leg;
 }
 
 sub parse_controls {
@@ -839,177 +846,164 @@ sub parse_controls {
 
     if ($l =~ /^(\s*)([A-Za-z_][A-Za-z0-9_]*)\(\)\s*\{(.*)$/) {
       my ($ind, $fn, $rest) = ($1, $2, $3);
-      if ($rest !~ /\}\s*$/) { push @func_stack, [$fn, $ind, $i + 1]; }
+      if ($rest !~ /\}\s*$/) {
+        push @func_stack, [$fn, $ind, $i + 1];
+        %vars = %top_vars if exists $func_leg{$fn};
+      }
+      $i++;
+      next;
     } elsif (@func_stack && $l =~ /^\Q$func_stack[-1][1]\E\}\s*$/) {
       my $closed = pop @func_stack;
-      if ($closed->[0] =~ /^(?:hctl|quote_uncertainty)$/ && $leg ne "") {
-        push @{$wrapper_spans{$leg}}, [$closed->[2], $i + 1];
+      my $owner_leg = current_eff_leg(\@func_stack, \%func_leg, $leg);
+      if ($closed->[0] =~ /^(?:hctl|quote_uncertainty)$/ && $owner_leg ne "") {
+        push @{$wrapper_spans{$owner_leg}}, [$closed->[2], $i + 1];
       }
+      %vars = %top_vars if exists $func_leg{$closed->[0]};
+      $i++;
+      next;
     }
 
-    if ($l !~ /^\s*#/ && $l =~ /^\s*if harness_leg\s+\x27([^\x27]+)\x27;\s*then/) {
+    if ($l =~ /^\s*#/) { $i++; next; }
+
+    my $logical = $l;
+    my $start_line = $i + 1;
+    while (quote_state_and_cont($logical) && $i + 1 < @lines) {
+      $i++;
+      $logical .= "\n" . $lines[$i];
+    }
+    my $end_line = $i + 1;
+    push @hd, find_heredocs($logical);
+
+    if ($logical =~ /^\s*if harness_leg\s+\x27([^\x27]+)\x27;\s*then/) {
       $leg = $1;
       $leg_depth = 1;
       %vars = %top_vars;
-      push @hd, find_heredocs($l);
       $i++;
       next;
     }
 
-    if ($l !~ /^\s*#/ && $l =~ /^(\s*)(?:if\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\x27[^\x27]*\x27|"[^"]*"|\S+)\s+)*(run_affected_mutant|control|reach_control|hcontrol|hctl|quote_uncertainty)\s/) {
-      my $is_if = ($l =~ /^\s*if\s+/);
-      my $cmd = $l;
-      my $start_line = $i + 1;
-      while (quote_state_and_cont($cmd) && $i + 1 < @lines) {
-        $i++;
-        $cmd .= "\n" . $lines[$i];
-      }
-      my $end_line = $i + 1;
-      push @hd, find_heredocs($cmd);
+    my @raw = split_raw_words($logical);
+    my $is_if = 0;
+    my $ci = 0;
+    if (@raw && $raw[0] eq "if") { $is_if = 1; $ci = 1; }
+    while ($ci < @raw && $raw[$ci] =~ /^[A-Za-z_][A-Za-z0-9_]*=/) { $ci++; }
 
+    if ($ci < @raw && $raw[$ci] =~ /^(?:run_affected_mutant|control|reach_control|hcontrol|hctl|quote_uncertainty)$/) {
       my $in_wrapper = grep { $_->[0] =~ /^(?:control|reach_control|hcontrol|hctl|quote_uncertainty)$/ } @func_stack;
-      if ($in_wrapper) {
-        if ($leg ne "") {
-          $leg_depth += if_fi_delta($cmd);
-          if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
-        }
-        $i++;
-        next;
-      }
-
-      my $eff_leg = $leg;
-      for my $f (@func_stack) {
-        if (exists $func_leg{$f->[0]}) { $eff_leg = $func_leg{$f->[0]}; last; }
-      }
-
-      my $block_end = $end_line;
-      if ($is_if && $cmd =~ /;\s*then\b/) {
-        my $bdepth = if_fi_delta($cmd);
-        my @bhd;
-        if ($bdepth > 0) {
-          for (my $k = $i + 1; $k < @lines; $k++) {
-            my $kl = $lines[$k];
-            if (@bhd) {
-              my ($st, $dl) = @{$bhd[0]};
-              if ($st ? ($kl =~ /^\t*\Q$dl\E$/) : ($kl eq $dl)) { shift @bhd; }
-              next;
-            }
-            my $bcmd = $kl;
-            while (quote_state_and_cont($bcmd) && $k + 1 < @lines) {
-              $k++;
-              $bcmd .= "\n" . $lines[$k];
-            }
-            if ($bcmd !~ /^\s*#/) {
-              $bdepth += if_fi_delta($bcmd);
-              push @bhd, find_heredocs($bcmd);
-              if ($bdepth <= 0) {
-                $block_end = $k + 1;
-                last;
+      if (!$in_wrapper) {
+        my $eff_leg = current_eff_leg(\@func_stack, \%func_leg, $leg);
+        my $block_end = $end_line;
+        if ($is_if && $logical =~ /;\s*then\b/) {
+          my $bdepth = if_fi_delta($logical);
+          my @bhd;
+          if ($bdepth > 0) {
+            for (my $k = $i + 1; $k < @lines; $k++) {
+              my $kl = $lines[$k];
+              if (@bhd) {
+                my ($st, $dl) = @{$bhd[0]};
+                if ($st ? ($kl =~ /^\t*\Q$dl\E$/) : ($kl eq $dl)) { shift @bhd; }
+                next;
+              }
+              my $bcmd = $kl;
+              while (quote_state_and_cont($bcmd) && $k + 1 < @lines) {
+                $k++;
+                $bcmd .= "\n" . $lines[$k];
+              }
+              if ($bcmd !~ /^\s*#/) {
+                $bdepth += if_fi_delta($bcmd);
+                push @bhd, find_heredocs($bcmd);
+                if ($bdepth <= 0) {
+                  $block_end = $k + 1;
+                  last;
+                }
               }
             }
           }
         }
-      }
 
-      my $stripped = $cmd;
-      $stripped =~ s/^\s*(?:if\s+)?(?:[A-Za-z_][A-Za-z0-9_]*=(?:\x27[^\x27]*\x27|"[^"]*"|\S+)\s+)*//;
-      my @w = tokenize_cmd($stripped, \%vars);
-      my $fn = $w[0][0];
-      my (@froms, @var_spans);
-      my $add_word_vars = sub {
-        my ($wd) = @_;
-        return unless defined $wd;
-        for my $vn (@{$wd->[2]}) {
-          push @var_spans, @{$vars{$vn}{deps}} if exists $vars{$vn};
+        my @w;
+        for my $rw (@raw[$ci .. $#raw]) {
+          my @tw = tokenize_cmd($rw, \%vars);
+          push @w, (@tw == 1 ? $tw[0] : ["", 1, []]);
         }
-      };
+        my $fn = $w[0][0];
+        my (@froms, @var_spans);
+        my $add_word_vars = sub {
+          my ($wd) = @_;
+          return unless defined $wd;
+          for my $vn (@{$wd->[2]}) {
+            push @var_spans, @{$vars{$vn}{deps}} if exists $vars{$vn};
+          }
+        };
 
-      if ($fn eq "control") {
-        my $idx = (defined $w[1] && $w[1][0] eq "--stops") ? 4 : 2;
-        push @froms, $w[$idx] // ["", 1, []];
-        $add_word_vars->($w[$idx]);
-        $add_word_vars->($w[$idx + 1]);
-      } elsif ($fn eq "reach_control" || $fn eq "hcontrol" || $fn eq "hctl") {
-        push @froms, $w[2] // ["", 1, []];
-        $add_word_vars->($w[2]);
-        $add_word_vars->($w[3]);
-      } elsif ($fn eq "quote_uncertainty") {
-        push @froms, $w[2] // ["", 1, []];
-        $add_word_vars->($w[2]);
-      } elsif ($fn eq "run_affected_mutant") {
-        push @froms, $w[2] // ["", 1, []];
-        $add_word_vars->($w[2]);
-        $add_word_vars->($w[3]);
-        for (my $k = 4; $k < @w; $k++) {
-          if ($w[$k][0] eq "--edit" && $k + 2 < @w) {
-            push @froms, $w[$k + 1];
-            $add_word_vars->($w[$k + 1]);
-            $add_word_vars->($w[$k + 2]);
-            $k += 2;
-          } elsif ($w[$k][0] eq "--noop-refuses" || $w[$k][0] eq "--cwd") {
-            $k += 1;
-          } else {
-            last;
+        if ($fn eq "control") {
+          my $idx = (defined $w[1] && $w[1][0] eq "--stops") ? 4 : 2;
+          push @froms, $w[$idx] // ["", 1, []];
+          $add_word_vars->($w[$idx]);
+          $add_word_vars->($w[$idx + 1]);
+        } elsif ($fn eq "reach_control" || $fn eq "hcontrol" || $fn eq "hctl") {
+          push @froms, $w[2] // ["", 1, []];
+          $add_word_vars->($w[2]);
+          $add_word_vars->($w[3]);
+        } elsif ($fn eq "quote_uncertainty") {
+          push @froms, $w[2] // ["", 1, []];
+          $add_word_vars->($w[2]);
+        } elsif ($fn eq "run_affected_mutant") {
+          push @froms, $w[2] // ["", 1, []];
+          $add_word_vars->($w[2]);
+          $add_word_vars->($w[3]);
+          for (my $k = 4; $k < @w; $k++) {
+            if ($w[$k][0] eq "--edit" && $k + 2 < @w) {
+              push @froms, $w[$k + 1];
+              $add_word_vars->($w[$k + 1]);
+              $add_word_vars->($w[$k + 2]);
+              $k += 2;
+            } elsif ($w[$k][0] eq "--noop-refuses" || $w[$k][0] eq "--cwd") {
+              $k += 1;
+            } else {
+              last;
+            }
           }
         }
-      }
 
-      push @controls, {
-        leg       => $eff_leg,
-        fn        => $fn,
-        start     => $start_line,
-        block_end => $block_end,
-        froms     => \@froms,
-        var_spans => \@var_spans,
-      };
-      if ($leg ne "") {
-        $leg_depth += if_fi_delta($cmd);
-        if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
+        push @controls, {
+          leg       => $eff_leg,
+          fn        => $fn,
+          start     => $start_line,
+          block_end => $block_end,
+          froms     => \@froms,
+          var_spans => \@var_spans,
+        };
       }
-      $i++;
-      next;
+    } elsif (@raw) {
+      my $ai = ($raw[0] eq "local" || $raw[0] eq "export") ? 1 : 0;
+      if ($ai < @raw && !grep { $_ !~ /^[A-Za-z_][A-Za-z0-9_]*=/ } @raw[$ai .. $#raw]) {
+        for my $rw (@raw[$ai .. $#raw]) {
+          my ($vn, $rhs) = split /=/, $rw, 2;
+          my @deps = ([$start_line, $end_line]);
+          my $rec;
+          if ($rhs eq "") {
+            $rec = { val => "", known => 1, deps => \@deps };
+          } else {
+            my @tw = tokenize_cmd($rhs, \%vars);
+            if (@tw == 1) {
+              for my $dv (@{$tw[0][2]}) {
+                push @deps, @{$vars{$dv}{deps}} if exists $vars{$dv};
+              }
+              $rec = { val => $tw[0][0], known => ($tw[0][1] ? 0 : 1), deps => \@deps };
+            } else {
+              $rec = { val => "", known => 0, deps => \@deps };
+            }
+          }
+          $vars{$vn} = $rec;
+          $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
+        }
+      }
     }
 
-    my $logical = $l;
-    my $s_line = $i + 1;
-    if ($l !~ /^\s*#/) {
-      while (quote_state_and_cont($logical) && $i + 1 < @lines) {
-        $i++;
-        $logical .= "\n" . $lines[$i];
-      }
-      my $e_line = $i + 1;
-      if ($logical =~ /^\s*(?:(?:local|export)\s+)?[A-Za-z_][A-Za-z0-9_]*=/) {
-        my $assign_body = $logical;
-        $assign_body =~ s/^\s*(?:(?:local|export)\s+)?//;
-        my @raw_words = split_raw_words($assign_body);
-        if (@raw_words && !grep { $_ !~ /^[A-Za-z_][A-Za-z0-9_]*=/ } @raw_words) {
-          for my $rw (@raw_words) {
-            my ($vn, $rhs) = split /=/, $rw, 2;
-            my @deps = ([$s_line, $e_line]);
-            my $rec;
-            if ($rhs eq "") {
-              $rec = { val => "", known => 1, deps => \@deps };
-            } else {
-              my @tw = tokenize_cmd($rhs, \%vars);
-              if (@tw == 1) {
-                for my $dv (@{$tw[0][2]}) {
-                  push @deps, @{$vars{$dv}{deps}} if exists $vars{$dv};
-                }
-                $rec = { val => $tw[0][0], known => ($tw[0][1] ? 0 : 1), deps => \@deps };
-              } else {
-                $rec = { val => "", known => 0, deps => \@deps };
-              }
-            }
-            $vars{$vn} = $rec;
-            $top_vars{$vn} = $rec if $leg eq "" && !@func_stack;
-          }
-        }
-      }
-      if ($leg ne "") {
-        $leg_depth += if_fi_delta($logical);
-        if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
-      }
-      push @hd, find_heredocs($logical);
+    if ($leg ne "") {
+      $leg_depth += if_fi_delta($logical);
+      if ($leg_depth <= 0) { $leg = ""; $leg_depth = 0; %vars = %top_vars; }
     }
     $i++;
   }
