@@ -125,9 +125,10 @@ let () =
    (x2 = s.w, x1 = w.t) PLUS sporadic cross-overlap solutions (x2 a proper prefix of s). Binding
    with a fresh variable would commit the family only — exact under the former marked semantics but
    losing the sporadic solutions under the adopted flat-equivalence semantics. The implementation
-   instead DEFERS (unify_row's crossing case, unify_crossing, re-emits the residual equation): exact
-   once a variable is pinned by other constraints, and the upward close at stage 6 picks the
-   least-material disjunct, which here IS the sporadic solution.
+   instead binds at once only the axes the longer flank has beyond the shorter, which every solution
+   shares, and DEFERS the balanced rest (unify_row's crossing case, unify_crossing, re-emits the
+   residual equation): exact once a variable is pinned by other constraints, and the upward close at
+   stage 6 picks the least-material disjunct, which here IS the sporadic solution.
 
    We pin the orientation [5].<rho1> ~ <rho2>.[5,3] (family: x2 = [5].w, x1 = w.[5,3]; sporadic: x2
    = [], x1 = [3]). All three cases succeed: the deferral finds the sporadic solution whether rho2 ~
