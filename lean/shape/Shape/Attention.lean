@@ -99,18 +99,12 @@ structure Declared (k : Nat) (t : Assignment) : Prop where
 def Solution (k : Nat) (t : Assignment) : Prop :=
   Declared k t ∧ acceptsGraph t graph
 
-def Endpoints (t : Assignment) : Prop := ∀ v p, Contiguous.Endpoint (t v p)
+/-- Restrict just the 21 tensor vertices. The binder for local labels
+only occurs in flat equations, so the split of a label is immaterial. -/
+def Endpoints (t : Assignment) : Prop :=
+  ∀ v, v ≤ residual → ∀ p, Contiguous.Endpoint (t v p)
 
 def rank (t : Assignment) := (t weights batch).flat.length
-
-/-- Equivalently, hold the shared tensor assignment fixed and replay
-the generated constraints with a single family of local labels. -/
-theorem solution_iff (k : Nat) (t : Assignment) :
-    Solution k t ↔ Declared k t ∧
-      ∃ f, Decision.replay (pack (A := Atom) (D := Empty) (R := Empty)
-        ⟨Empty.elim, Empty.elim⟩ f) (generate (freeze t) 0 graph) = true := by
-  rw [replay_iff, read_freeze]
-  rfl
 
 /-! ## Lower bounds on arbitrary solutions -/
 
@@ -153,12 +147,12 @@ private theorem queryBlock (ok : Solution k t) (ends : Endpoints t) :
   obtain ⟨_, c⟩ := ok.2 (.point exponential [centered]) (by simp [graph])
   obtain ⟨_, e⟩ := ok.2 (.point weights [exponential, total]) (by simp [graph])
   have step {i j : Vertex} (h : X k <:+: (t i batch).flat)
-      (edge : accepts (t j batch) (t i batch)) :=
-    Contiguous.survives exactX h (ends i batch) edge
-  have ha := step block (j := scaled) (a scores (by simp) batch)
-  have hb := step ha (j := centered) (b scaled (by simp) batch)
-  have hc := step hb (j := exponential) (c centered (by simp) batch)
-  exact step hc (j := weights) (e exponential (by simp) batch)
+      (edge : accepts (t j batch) (t i batch)) (hi : i ≤ residual) :=
+    Contiguous.survives exactX h (ends i hi batch) edge
+  have ha := step block (j := scaled) (a scores (by simp) batch) (by decide)
+  have hb := step ha (j := centered) (b scaled (by simp) batch) (by decide)
+  have hc := step hb (j := exponential) (c centered (by simp) batch) (by decide)
+  exact step hc (j := weights) (e exponential (by simp) batch) (by decide)
 
 /-- Skip every position of the forced prefix. Its only 2 is followed
 by 5. This also applies when the final sequence coordinate is free. -/
@@ -209,7 +203,6 @@ theorem endpointLower (ok : Solution k t) (ends : Endpoints t) :
     simp [rank, w, eq, S]
     omega
 
-#print axioms solution_iff
 #print axioms lower
 #print axioms endpointLower
 

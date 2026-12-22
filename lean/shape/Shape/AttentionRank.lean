@@ -65,7 +65,7 @@ private theorem empty (a : Row Atom) : accepts a ⟨[], []⟩ :=
 private theorem allPorts (P : Port → Prop) :
     (∀ i, P i) ↔ P batch ∧ P input ∧ P output :=
   ⟨fun h => ⟨h batch, h input, h output⟩, by
-    rintro ⟨a,b,c⟩ (_ | _ | _) <;> assumption⟩
+    rintro ⟨a, b, c⟩ (_ | _ | _) <;> assumption⟩
 
 private theorem planValid (p : Plan k) : Solution k (assign p) := by
   refine ⟨⟨rfl, rfl, rfl, ?_, rfl, ⟨d 2, rfl⟩⟩, ?_⟩
@@ -128,7 +128,7 @@ private def outer (k : Nat) : Plan k where
   addFits := Contiguous.insert (X k) (by simp [Row.flat, lead])
 
 private theorem outerEnds (k : Nat) : Endpoints (assign (outer k)) := by
-  intro v p
+  intro v _ p
   unfold assign
   split <;> cases p <;> simp [Contiguous.Endpoint, tensor, lead, outer]
 
@@ -154,9 +154,9 @@ def Minimum (P : Assignment → Prop) (r : Nat) : Prop :=
 
 /-- Simultaneous sharp bounds for every input rank n ≥ 2. -/
 theorem separation (n : Nat) (hn : 2 ≤ n) :
-    Minimum (Solution (n-2)) (n+1) ∧
-    Minimum (fun t => Solution (n-2) t ∧ Endpoints t) (2*n+1) := by
-  obtain ⟨k, rfl⟩ : ∃ k, n = k + 2 := ⟨n-2, by omega⟩
+    Minimum (Solution (n - 2)) (n + 1) ∧
+    Minimum (fun t => Solution (n - 2) t ∧ Endpoints t) (2 * n + 1) := by
+  obtain ⟨k, rfl⟩ : ∃ k, n = k + 2 := ⟨n - 2, by omega⟩
   rw [Nat.add_sub_cancel]
   obtain ⟨ok, ends, eq⟩ := endpointWitness k
   exact ⟨⟨⟨withInterior k, interiorWitness k⟩, fun _ h => lower h⟩,
