@@ -900,16 +900,15 @@ let () =
       Tensor.rewind_to_last_closure ();
 
       reset ();
+      let tot = Shape.get_variable_ref "t" in
       check_refused_with "set_dim on a^i with disagreeing size 2+5 vs 6"
         ~substring:"numerically inconsistent"
-        ~match_dims:(function
-          | [ (Row.Var _ as v); target ] ->
-              String.is_substring (Row.dim_to_string Row.Axis_size v) ~substring:":t"
-              && Row.equal_dim target (plain 6)
-          | _ -> false)
-        ~expected_desc:"[Var :t; 6_default]"
+        ~match_dims:(fun got ->
+          match tot.var with
+          | `Dim v -> List.equal Row.equal_dim got [ Row.Var v; plain 6 ]
+          | `Row _ | `Not_set_yet -> false)
+        ~expected_desc:"[Var tot; 6_default]"
         (fun () ->
-          let tot = Shape.get_variable_ref "t" in
           Shape.set_dim tot 6;
           let a = named "a" "rgb" 2 and other = named "other" "rgb" 5 in
           let cat = NTDSL.concat "a; i => a^i" [| a; other |] () in
