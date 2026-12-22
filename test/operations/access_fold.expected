@@ -111,6 +111,7 @@ serialize_workgroup_barriers eliminates barriers on loop-variant conditional syn
 every unrolled write substitutes Fixed_idx matching its folded Constant: true
 loop-variant conditional sync unrolls k across steps 0, 1, 2: true
 subst_symbol_const preserves a shadowed inner loop re-binding k: true
+scalar_mentions_symbol sees k in a scope body or a merge-buffer index, and no other symbol: true
 a sync guard reading the loop index in a scope body or a merge-buffer index is refused: true
 every child-map sample has the constructor it stands for: true
 every child-map scalar sample has the constructor it stands for: true

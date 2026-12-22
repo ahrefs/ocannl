@@ -981,12 +981,17 @@ let () =
               set out_cv [| iter k; iter w |] (get tile_cv [| iter w |]);
             ]))
   in
-  p_all "a sync guard reading the loop index in a scope body or a merge-buffer index is refused"
+  let hidden_reads_of_k =
     [
       scope (LL.Set_local (scope_id, embed k));
       LL.Get_merge_buffer (a, Idx.Index_vec.singleton (iter k));
     ]
-    ~f:(fun operand ->
+  in
+  p_all "scalar_mentions_symbol sees k in a scope body or a merge-buffer index, and no other symbol"
+    hidden_reads_of_k ~f:(fun operand ->
+      LL.scalar_mentions_symbol k operand && not (LL.scalar_mentions_symbol w operand));
+  p_all "a sync guard reading the loop index in a scope body or a merge-buffer index is refused"
+    hidden_reads_of_k ~f:(fun operand ->
       match serialize ~nodes:[ out_cv; tile_cv ] (guarded_sync operand) with
       | (_ : Ir.Serial_workgroup.serialized_workgroup) -> false
       | exception Invalid_argument msg ->
