@@ -191,6 +191,14 @@ let () =
   let _n_tbl_nv_l_u =
     add_node ~label:"m_tnv_l_u" ~dims:[| 4096 |] ~obs:false ~table:Tn.Never_virtual ()
   in
+  (* Table Never_virtual recorded before declared intent is later strengthened to On_device: legacy
+     Placements.get gives table entries precedence over tn.memory_mode_intent, so open_of_legacy
+     must still resolve through the table Never_virtual arm (Local at threshold=256) with refined
+     table provenance. *)
+  let n_tbl_nv_then_dev =
+    add_node ~label:"m_tnv_then_dev" ~dims:[| 4 |] ~obs:false ~table:Tn.Never_virtual ()
+  in
+  Tn.update_memory_mode n_tbl_nv_then_dev Tn.On_device prov_a;
   let _n_virt_u = add_node ~label:"m_virt_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Virtual () in
   let _n_virt_o = add_node ~label:"m_virt_o" ~dims:[| 4 |] ~obs:true ~intent:Tn.Virtual () in
   let _n_loc_u = add_node ~label:"m_loc_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Local () in
@@ -209,7 +217,11 @@ let () =
         && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_o) Tn.Virtual);
       p "matrix: Effectively_constant + Never_virtual (and table On_device) resolves On_device"
         (Tn.equal_decision (Tn.Placements.seal_node open_ n_const_nv) Tn.On_device
-        && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_dev) Tn.On_device));
+        && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_dev) Tn.On_device);
+      p
+        "matrix: legacy table Never_virtual keeps precedence over later On_device intent (resolves \
+         Local)"
+        (Tn.equal_decision (Tn.Placements.seal_node open_ n_tbl_nv_then_dev) Tn.Local));
   (* Disabled stack threshold (= 0): large Never_virtual resolves Local. *)
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "0") ]

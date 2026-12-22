@@ -955,22 +955,28 @@ module Placements = struct
   let mode_is_unspecified p tn = decision_unspecified (get p tn)
 
   (* Two-phase persistent placements (docs/design/gh-ocannl-1000.md §2.1). *)
-  type proposal =
-    | Proposed_decision of decision * provenance
-    | Proposed_never_virtual of provenance
-  [@@deriving sexp_of]
-
+  type nv_origin = Fresh | Legacy_table [@@deriving sexp_of]
   type sealed = { decisions : (decision * provenance) Map.M(Comp).t }
-  type open_ = { inherited : sealed; proposals : proposal Map.M(Comp).t }
+
+  type open_ = {
+    inherited : sealed;
+    proposals : (decision * provenance) Map.M(Comp).t;
+    never_virtual : (provenance * nv_origin) Map.M(Comp).t;
+  }
 
   let sexp_of_sealed (s : sealed) =
     [%sexp_of: (Debug_name.t * (decision * provenance)) list]
       (List.map (Map.to_alist s.decisions) ~f:(fun (tn, d) -> (debug_name tn, d)))
 
   let sexp_of_open_ (o : open_) =
-    [%sexp_of: [ `Inherited of sealed ] * [ `Proposals of (Debug_name.t * proposal) list ]]
+    [%sexp_of:
+      [ `Inherited of sealed ]
+      * [ `Proposals of (Debug_name.t * (decision * provenance)) list ]
+      * [ `Never_virtual of (Debug_name.t * (provenance * nv_origin)) list ]]
       ( `Inherited o.inherited,
-        `Proposals (List.map (Map.to_alist o.proposals) ~f:(fun (tn, p) -> (debug_name tn, p))) )
+        `Proposals (List.map (Map.to_alist o.proposals) ~f:(fun (tn, p) -> (debug_name tn, p))),
+        `Never_virtual
+          (List.map (Map.to_alist o.never_virtual) ~f:(fun (tn, p) -> (debug_name tn, p))) )
 
   type refusal =
     | Already_sealed of {
@@ -987,6 +993,7 @@ module Placements = struct
         proposed : [ `Decision of decision | `Never_virtual ];
         proposed_by : provenance;
       }
+    | Observable_cannot_be_local of { node : tn; proposed_by : provenance }
   [@@deriving sexp_of]
 
   (* Pre-Slice-7 intent adapter: maps legacy [tn.memory_mode_intent] 1-to-1 to the §2.1 default
@@ -1013,15 +1020,14 @@ module Placements = struct
     | Virtual | Never_virtual | Effectively_constant -> assert false
 
   let empty_sealed : sealed = { decisions = Map.empty (module Comp) }
-  let start (inherited : sealed) : open_ = { inherited; proposals = Map.empty (module Comp) }
+
+  let start (inherited : sealed) : open_ =
+    { inherited; proposals = Map.empty (module Comp); never_virtual = Map.empty (module Comp) }
 
   let peek (o : open_) (tn : tn) : decision option =
     match Map.find o.inherited.decisions tn with
     | Some (d, _) -> Some d
-    | None -> (
-        match Map.find o.proposals tn with
-        | Some (Proposed_decision (d, _)) -> Some d
-        | Some (Proposed_never_virtual _) | None -> None)
+    | None -> Option.map (Map.find o.proposals tn) ~f:fst
 
   (* Single compatibility check shared by [propose] and [propose_never_virtual]. *)
   let apply_proposal (o : open_) (tn : tn) (proposed : [ `Decision of decision | `Never_virtual ])
@@ -1042,66 +1048,83 @@ module Placements = struct
                    proposed_by = prov;
                  }))
     | None -> (
-        let intent_violation =
-          match (legacy_intent_of_node tn, proposed) with
-          | Intent_fixed ((On_device : decision), p), `Decision ((Virtual : decision) | Local) ->
-              Some (`Fixed_intent (On_device : decision), p)
-          | Intent_fixed ((Local : decision), p), `Decision (Virtual : decision) ->
-              Some (`Fixed_intent (Local : decision), p)
-          | ( Intent_fixed ((Virtual : decision), p),
-              (`Decision ((Local : decision) | On_device) | `Never_virtual) ) ->
-              Some (`Fixed_intent (Virtual : decision), p)
-          | Intent_never_virtual p, `Decision (Virtual : decision) -> Some (`Never_virtual, p)
-          | ( Intent_fixed ((On_device : decision), _),
-              (`Decision (On_device : decision) | `Never_virtual) )
-          | ( Intent_fixed ((Local : decision), _),
-              (`Decision ((Local : decision) | On_device) | `Never_virtual) )
-          | Intent_fixed ((Virtual : decision), _), `Decision (Virtual : decision)
-          | Intent_never_virtual _, (`Decision ((Local : decision) | On_device) | `Never_virtual)
-          | (Intent_constant _ | Intent_none), _ ->
-              None
-        in
-        match intent_violation with
-        | Some (prior, prior_by) ->
-            Error
-              (Incompatible_constraint { node = tn; prior; prior_by; proposed; proposed_by = prov })
-        | None -> (
-            match (Map.find o.proposals tn, proposed) with
-            | Some (Proposed_never_virtual p), `Decision (Virtual : decision) ->
+        match proposed with
+        | `Decision (Local : decision) when is_observable tn ->
+            Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
+        | _ -> (
+            let intent_violation =
+              match (legacy_intent_of_node tn, proposed) with
+              | Intent_fixed ((On_device : decision), p), `Decision ((Virtual : decision) | Local)
+                ->
+                  Some (`Fixed_intent (On_device : decision), p)
+              | Intent_fixed ((Local : decision), p), `Decision (Virtual : decision) ->
+                  Some (`Fixed_intent (Local : decision), p)
+              | ( Intent_fixed ((Virtual : decision), p),
+                  (`Decision ((Local : decision) | On_device) | `Never_virtual) ) ->
+                  Some (`Fixed_intent (Virtual : decision), p)
+              | Intent_never_virtual p, `Decision (Virtual : decision) -> Some (`Never_virtual, p)
+              | ( Intent_fixed ((On_device : decision), _),
+                  (`Decision (On_device : decision) | `Never_virtual) )
+              | ( Intent_fixed ((Local : decision), _),
+                  (`Decision ((Local : decision) | On_device) | `Never_virtual) )
+              | Intent_fixed ((Virtual : decision), _), `Decision (Virtual : decision)
+              | Intent_never_virtual _, (`Decision ((Local : decision) | On_device) | `Never_virtual)
+              | (Intent_constant _ | Intent_none), _ ->
+                  None
+            in
+            match intent_violation with
+            | Some (prior, prior_by) ->
                 Error
                   (Incompatible_constraint
-                     {
-                       node = tn;
-                       prior = `Never_virtual;
-                       prior_by = p;
-                       proposed;
-                       proposed_by = prov;
-                     })
-            | Some (Proposed_never_virtual _), `Never_virtual -> Ok o
-            | Some (Proposed_decision ((Virtual : decision), p)), `Never_virtual ->
-                Error
-                  (Incompatible_constraint
-                     {
-                       node = tn;
-                       prior = `Current_virtual;
-                       prior_by = p;
-                       proposed;
-                       proposed_by = prov;
-                     })
-            | Some (Proposed_decision (((Local : decision) | On_device), _)), `Never_virtual -> Ok o
-            | Some (Proposed_decision (d_cur, _)), `Decision d when equal_decision d_cur d -> Ok o
-            | (None | Some (Proposed_never_virtual _ | Proposed_decision _)), `Decision d ->
-                Ok
-                  {
-                    o with
-                    proposals = Map.set o.proposals ~key:tn ~data:(Proposed_decision (d, prov));
-                  }
-            | None, `Never_virtual ->
-                Ok
-                  {
-                    o with
-                    proposals = Map.set o.proposals ~key:tn ~data:(Proposed_never_virtual prov);
-                  }))
+                     { node = tn; prior; prior_by; proposed; proposed_by = prov })
+            | None -> (
+                match proposed with
+                | `Decision (Virtual : decision) -> (
+                    match Map.find o.never_virtual tn with
+                    | Some (p_nv, _) ->
+                        Error
+                          (Incompatible_constraint
+                             {
+                               node = tn;
+                               prior = `Never_virtual;
+                               prior_by = p_nv;
+                               proposed;
+                               proposed_by = prov;
+                             })
+                    | None -> (
+                        match Map.find o.proposals tn with
+                        | Some ((Virtual : decision), _) -> Ok o
+                        | None | Some (((Local : decision) | On_device), _) ->
+                            Ok
+                              {
+                                o with
+                                proposals = Map.set o.proposals ~key:tn ~data:(Virtual, prov);
+                              }))
+                | `Decision (((Local : decision) | On_device) as d) -> (
+                    match Map.find o.proposals tn with
+                    | Some (d_cur, _) when equal_decision d_cur d -> Ok o
+                    | None | Some _ ->
+                        Ok { o with proposals = Map.set o.proposals ~key:tn ~data:(d, prov) })
+                | `Never_virtual -> (
+                    match Map.find o.proposals tn with
+                    | Some ((Virtual : decision), p_cur) ->
+                        Error
+                          (Incompatible_constraint
+                             {
+                               node = tn;
+                               prior = `Current_virtual;
+                               prior_by = p_cur;
+                               proposed;
+                               proposed_by = prov;
+                             })
+                    | None | Some (((Local : decision) | On_device), _) ->
+                        if Map.mem o.never_virtual tn then Ok o
+                        else
+                          Ok
+                            {
+                              o with
+                              never_virtual = Map.set o.never_virtual ~key:tn ~data:(prov, Fresh);
+                            }))))
 
   let propose (o : open_) (tn : tn) (d : decision) (prov : provenance) : (open_, refusal) Result.t =
     apply_proposal o tn (`Decision d) prov
@@ -1119,22 +1142,25 @@ module Placements = struct
     | Some (d, prov) -> (d, fun _ -> prov)
     | None -> (
         match Map.find o.proposals tn with
-        | Some (Proposed_decision (d, prov)) -> (d, fun _ -> prov)
-        | Some (Proposed_never_virtual prov) -> (
-            match legacy_intent_of_node tn with
-            | Intent_fixed ((((On_device : decision) | Local) as d), intent_prov) ->
-                (d, fun _ -> intent_prov)
-            | Intent_constant _ -> (On_device, fun seal_prov -> Refined (prov, seal_prov))
-            | Intent_fixed ((Virtual : decision), _) | Intent_never_virtual _ | Intent_none ->
-                resolve_never_virtual prov)
+        | Some (d, prov) -> (d, fun _ -> prov)
         | None -> (
-            match legacy_intent_of_node tn with
-            | Intent_fixed (d, prov) -> (d, fun _ -> prov)
-            | Intent_constant prov -> (Virtual, fun seal_prov -> Refined (prov, seal_prov))
-            | Intent_never_virtual prov -> resolve_never_virtual prov
-            | Intent_none ->
-                let d : decision = if is_observable tn then On_device else Virtual in
-                (d, fun seal_prov -> seal_prov)))
+            match Map.find o.never_virtual tn with
+            | Some (prov, Legacy_table) -> resolve_never_virtual prov
+            | Some (prov, Fresh) -> (
+                match legacy_intent_of_node tn with
+                | Intent_fixed ((((On_device : decision) | Local) as d), intent_prov) ->
+                    (d, fun _ -> intent_prov)
+                | Intent_constant _ -> (On_device, fun seal_prov -> Refined (prov, seal_prov))
+                | Intent_fixed ((Virtual : decision), _) | Intent_never_virtual _ | Intent_none ->
+                    resolve_never_virtual prov)
+            | None -> (
+                match legacy_intent_of_node tn with
+                | Intent_fixed (d, prov) -> (d, fun _ -> prov)
+                | Intent_constant prov -> (Virtual, fun seal_prov -> Refined (prov, seal_prov))
+                | Intent_never_virtual prov -> resolve_never_virtual prov
+                | Intent_none ->
+                    let d : decision = if is_observable tn then On_device else Virtual in
+                    (d, fun seal_prov -> seal_prov))))
 
   let seal_node (o : open_) (tn : tn) : decision = fst (resolve_node o tn)
 
@@ -1149,6 +1175,9 @@ module Placements = struct
       Map.fold o.proposals ~init:o.inherited.decisions ~f:(fun ~key:tn ~data:_ acc ->
           add_resolved acc tn)
     in
+    let decisions =
+      Map.fold o.never_virtual ~init:decisions ~f:(fun ~key:tn ~data:_ acc -> add_resolved acc tn)
+    in
     let decisions = Set.fold nodes ~init:decisions ~f:add_resolved in
     Ok { decisions }
 
@@ -1162,21 +1191,21 @@ module Placements = struct
           ("Tnode.Placements.decided_exn: node " ^ debug_name tn ^ " is not present in sealed")
 
   let open_of_legacy (p : t) : open_ =
-    let proposals =
+    let proposals, never_virtual =
       Hashtbl.fold p.table
-        ~init:(Map.empty (module Comp))
-        ~f:(fun ~key:tn ~data:(mode, prov) acc ->
+        ~init:(Map.empty (module Comp), Map.empty (module Comp))
+        ~f:(fun ~key:tn ~data:(mode, prov) (props, nvs) ->
           match mode with
-          | Virtual -> Map.set acc ~key:tn ~data:(Proposed_decision (Virtual, prov))
-          | Local -> Map.set acc ~key:tn ~data:(Proposed_decision (Local, prov))
-          | On_device -> Map.set acc ~key:tn ~data:(Proposed_decision (On_device, prov))
-          | Never_virtual -> Map.set acc ~key:tn ~data:(Proposed_never_virtual prov)
+          | Virtual -> (Map.set props ~key:tn ~data:((Virtual : decision), prov), nvs)
+          | Local -> (Map.set props ~key:tn ~data:((Local : decision), prov), nvs)
+          | On_device -> (Map.set props ~key:tn ~data:((On_device : decision), prov), nvs)
+          | Never_virtual -> (props, Map.set nvs ~key:tn ~data:(prov, Legacy_table))
           | Effectively_constant ->
               invalid_arg
                 ("Tnode.Placements.open_of_legacy: unexpected Effectively_constant entry in \
                   placements table for " ^ debug_name tn))
     in
-    { inherited = empty_sealed; proposals }
+    { inherited = empty_sealed; proposals; never_virtual }
 end
 
 let dims_to_string ?(with_axis_numbers = false) arr =

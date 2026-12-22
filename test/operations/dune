@@ -18637,6 +18637,7 @@
   arrayjit.verdict
   arrayjit.ir
   arrayjit.context
+  arrayjit.utils
   placement_policy_check)
  (preprocess
   (pps ppx_here ppx_ocannl)))

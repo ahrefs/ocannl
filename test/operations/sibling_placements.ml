@@ -181,9 +181,12 @@ let () =
      intact"
     (Option.equal Tn.equal_decision (Tn.Placements.peek sib_a2 p_rev) (Some Tn.Local)
     && Option.equal Tn.equal_decision (Tn.Placements.peek sib_a3 p_rev) (Some Tn.On_device));
-  p "Y1a: Never_virtual lives inside open_ only (peek is None, seal_node resolves)"
-    (Option.is_none (Tn.Placements.peek sib_b2 p_nv)
-    && Tn.equal_decision (Tn.Placements.seal_node sib_b2 p_nv) Tn.Local);
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      p "Y1a: Never_virtual lives inside open_ only (peek is None, seal_node resolves)"
+        (Option.is_none (Tn.Placements.peek sib_b2 p_nv)
+        && Tn.equal_decision (Tn.Placements.seal_node sib_b2 p_nv) Tn.Local));
   (* Idempotency preserves original provenance and never demotes concrete non-virtual. *)
   let sib_idem = ok_exn (Tn.Placements.propose sib_a3 p_rev Tn.On_device prov_a) in
   let sib_idem_nv = ok_exn (Tn.Placements.propose_never_virtual sib_idem p_rev prov_a) in
@@ -229,6 +232,37 @@ let () =
     && is_incompat (Tn.Placements.propose sib_a p_fix_virt Tn.On_device prov_b)
     && is_incompat (Tn.Placements.propose_never_virtual sib_a p_fix_virt prov_b)
     && is_incompat (Tn.Placements.propose sib_a p_fix_nv Tn.Virtual prov_b));
+  let is_incompat_nv = function
+    | Error (Tn.Placements.Incompatible_constraint { prior = `Never_virtual; _ }) -> true
+    | _ -> false
+  in
+  let is_obs_local = function
+    | Error (Tn.Placements.Observable_cannot_be_local _) -> true
+    | _ -> false
+  in
+  let p_nv_order1 = mk ~dims:[| n |] "y1_nv_ord1" in
+  let p_nv_order2 = mk ~dims:[| n |] "y1_nv_ord2" in
+  let p_obs_loc = mk ~dims:[| n |] "y1_obs_loc" in
+  Tn.set_observable p_obs_loc;
+  let o_ord1 =
+    ok_exn
+      (Tn.Placements.propose
+         (ok_exn (Tn.Placements.propose_never_virtual sib_a p_nv_order1 prov_a))
+         p_nv_order1 Tn.Local prov_b)
+  in
+  let o_ord2 =
+    ok_exn
+      (Tn.Placements.propose_never_virtual
+         (ok_exn (Tn.Placements.propose sib_a p_nv_order2 Tn.Local prov_a))
+         p_nv_order2 prov_b)
+  in
+  p
+    "Y1a: Never_virtual constraint persists across concrete revisions in both orderings \
+     (propose_never_virtual -> Local -> Virtual and Local -> propose_never_virtual -> Virtual)"
+    (is_incompat_nv (Tn.Placements.propose o_ord1 p_nv_order1 Tn.Virtual prov_b)
+    && is_incompat_nv (Tn.Placements.propose o_ord2 p_nv_order2 Tn.Virtual prov_b));
+  p "Y1a: proposing Local for an observable node returns Observable_cannot_be_local"
+    (is_obs_local (Tn.Placements.propose sib_a p_obs_loc Tn.Local prov_a));
   p "Y1a: decided_exn raises Invalid_argument on absent node"
     (match Tn.Placements.decided_exn s_parent p_extra with
     | _ -> false

@@ -155,6 +155,24 @@ let () =
   let second = link_as_written first (as_written ~program:forward "cst_shared_b") in
   p "a lowering is admitted again where its lineage state has since linked the program"
     (refused_as ~f:user_error (fun () -> Context.compile_lowered second lowering));
+  let record_diff_comps =
+    let octx = record.Ir.Low_level.optimize_ctx in
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with computations = Map.set octx.computations ~key:x.Tensor.value ~data:[] };
+    }
+  in
+  let second_diff =
+    link_as_written first (Context.lowering_as_written ~name:"cst_shared_diff" record_diff_comps)
+  in
+  p "same placements with different persistent computations is refused as a foreign lineage"
+    (refused_as
+       ~f:(function
+         | Invalid_argument msg ->
+             String.is_substring msg ~substring:"another context's compilation"
+         | _ -> false)
+       (fun () -> Context.compile_lowered second_diff lowering));
 
   (* ahrefs/ocannl#1000 Slice 3 (Y5b): with buffer_aliasing enabled, compiling an as_written
      lowering with alias-eligible intermediates leaves the input record's persistent

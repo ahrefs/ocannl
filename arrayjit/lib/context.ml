@@ -632,7 +632,11 @@ type lowering = {
   lw_program : Asgns.comp;
       (** The program: lowered into [lw_stage] by [lower], or the one a hand-built lowering carries
           for its demand and lineage metadata ([Asgns.empty_comp] when it carries none). *)
-  lw_admitted : (Ir.Tnode.Placements.t * compile_frontier) option;
+  lw_admitted :
+    ((Ir.Tnode.Placements.t
+     * (Ir.Indexing.axis_index array option * Ir.Low_level.t) list Map.M(Ir.Tnode).t)
+    * compile_frontier)
+    option;
       (** Where [lower] admitted the program: the lineage state it forked, and the compilation
           frontier the lineage rules were decided against. [compile_lowered] takes the lowering on
           that lineage only, and admits the program again where the frontier is another one (a
@@ -1348,7 +1352,14 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
    their own. *)
 
 let lineage_state ctx =
-  Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx.Ir.Low_level.placements) }
+  Backends.query ctx.wrapped
+    {
+      q =
+        (fun _ c ->
+          (c.BI.optimize_ctx.Ir.Low_level.placements, c.BI.optimize_ctx.Ir.Low_level.computations));
+    }
+
+let same_lineage_state (p1, c1) (p2, c2) = phys_equal p1 p2 && phys_equal c1 c2
 
 let backend_classifier ctx =
   Backends.query ctx.wrapped
@@ -1378,7 +1389,8 @@ let lower_admitted ?name ctx comp bindings =
       let lineage = bctx.BI.optimize_ctx in
       {
         lw_program = comp;
-        lw_admitted = Some (lineage.Ir.Low_level.placements, ctx.frontier);
+        lw_admitted =
+          Some ((lineage.Ir.Low_level.placements, lineage.Ir.Low_level.computations), ctx.frontier);
         lw_stage = Backends.lower (module Backend) lineage ?name bindings comp;
       }
 
@@ -1547,7 +1559,7 @@ let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lower
   check_live ~fn:"compile_lowered" ctx;
   (match lowering.lw_admitted with
   | Some (lineage, frontier) ->
-      if not (phys_equal lineage (lineage_state ctx)) then
+      if not (same_lineage_state lineage (lineage_state ctx)) then
         invalid_arg
           "Context.compile_lowered: the lowering was made from another context's compilation \
            lineage (compile it on the context it was lowered on)";

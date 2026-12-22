@@ -16,6 +16,7 @@ lower refuses a program whose fragment the lineage already owns: true
 a hand-built lowering carrying that program is refused where it is compiled: true
 the sibling lowering of it, made before the owner linked, still compiles and runs: true
 a lowering is admitted again where its lineage state has since linked the program: true
+same placements with different persistent computations is refused as a foreign lineage: true
 as_written under buffer_aliasing leaves input record alias_candidates empty: true
 as_written under buffer_aliasing registers candidates on shipped segments: true
 as_written under buffer_aliasing preserves shared lineage for frontier re-admission: true

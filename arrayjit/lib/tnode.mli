@@ -688,6 +688,7 @@ module Placements : sig
         proposed : [ `Decision of decision | `Never_virtual ];
         proposed_by : provenance;
       }
+    | Observable_cannot_be_local of { node : node; proposed_by : provenance }
   [@@deriving sexp_of]
 
   val empty_sealed : sealed
@@ -701,14 +702,17 @@ module Placements : sig
   val propose : open_ -> node -> decision -> provenance -> (open_, refusal) Result.t
   (** Proposes a concrete placement for [node] in the current compile. Idempotent on an equal
       inherited or current decision; refuses incompatible inherited decisions ({!Already_sealed}),
-      refusal constraints ([Never_virtual -> Virtual]), and incompatible fixed intents
-      ({!Incompatible_constraint}); revises compatible current concrete proposals (including
-      [Local -> On_device]). Never mutates its argument. *)
+      [Local] on an observable node ({!Observable_cannot_be_local}), refusal constraints
+      ([Never_virtual -> Virtual], even after intermediate non-virtual revisions), and incompatible
+      fixed intents ({!Incompatible_constraint}); revises compatible current concrete proposals
+      (including [Local -> On_device]). Never mutates its argument. *)
 
   val propose_never_virtual : open_ -> node -> provenance -> (open_, refusal) Result.t
-  (** Records a non-virtual constraint inside {!open_}. Idempotent on non-virtual inherited or
-      current decisions; refuses inherited [Virtual] ({!Already_sealed}) and current [Virtual] or
-      fixed [Virtual] intent ({!Incompatible_constraint}). *)
+  (** Records a non-virtual constraint inside {!open_}. Idempotent on non-virtual inherited
+      decisions and preserves any existing non-virtual concrete proposal while recording the
+      constraint so later revisions cannot revert to [Virtual]; refuses inherited [Virtual]
+      ({!Already_sealed}) and current [Virtual] or fixed [Virtual] intent
+      ({!Incompatible_constraint}). *)
 
   val seal : open_ -> nodes:t_set -> provenance:provenance -> (sealed, refusal) Result.t
   (** Pure total resolution of {!open_} into {!sealed}, preserving every inherited decision
