@@ -3896,6 +3896,25 @@ let pair_window = function
   | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
   | _ -> None
 
+(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
+   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
+   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
+   windows on the worklist. *)
+let rec window_minimum dim ~d_min =
+  match pair_window dim with
+  | Some (stride, span, over) when stride > 0 -> (
+      let minimum =
+        let open Int64 in
+        let delta = of_int d_min - of_int span and stride = of_int stride in
+        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
+        to_int (steps + 1L)
+      in
+      match (minimum, over) with
+      | Some n, Var v -> Some (v, n)
+      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
+      | _ -> None)
+  | _ -> None
+
 (* gh-ocannl-2040: a pair [window_pair_equation] defers, with both outputs open, that fails once the
    closing stages run. Nothing sized the extent or either output, so closing sized the outputs on
    their own, and the plain arms' [mismatch] or [incompatible stride] names neither window nor the
@@ -8888,9 +8907,33 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~h
       let extras, env =
         match (constr, d) with
         | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
-        | At_least_dim _, (Concat _ | Affine _ | Window_pair_offset _) ->
+        | At_least_dim { d_min; sites }, (Concat _ | Affine _ | Window_pair_offset _) ->
             if Option.is_some (solved_extent_of_dim ~check_valid_window:true d) then (extras, env)
-            else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
+            else
+              let whole = Dim_constr { d; constr = orig_constr; origin } in
+              let extras, env =
+                match window_minimum d ~d_min with
+                | None -> (extras, env)
+                | Some (_, n) when n <= 0 -> (extras, env)
+                | Some (v, 1) ->
+                    (* An explicit [At_least_dim 1] means a direct index at zero and overrides
+                       use-site sizing. Only rule out an empty guess here. *)
+                    if closure_guesses_empty env v then
+                      (extras, add_zero_permissions ~non_zero_vars:(Set.add dim_var_set_empty v) env)
+                    else (extras, env)
+                | Some (v, n) -> (
+                    match find_dim_entry env v with
+                    | Some (Solved_dim _) -> (extras, env)
+                    | Some (Bounds_dim { constr = At_least_dim { d_min; sites = known }; _ })
+                      when n <= d_min
+                           && List.for_all sites
+                                ~f:(List.mem known ~equal:[%compare.equal: fixed_index_site]) ->
+                        (extras, env)
+                    | _ ->
+                        let constr = At_least_dim { d_min = n; sites } in
+                        (Dim_constr { d = Var v; constr; origin } :: extras, env))
+              in
+              (whole :: extras, env)
         | _, Var v -> (
             match find_dim env.dim_env v with
             | Some (Solved_dim _) -> assert false

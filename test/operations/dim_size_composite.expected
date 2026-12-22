@@ -234,6 +234,58 @@ nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w1 = w2): termi
 nested pair 4*(3*x-1)+2 = 2*(y-1)+4 with Terminal_dim (true, y) (w2 = w1): terminates cleanly with x=1_bcast_if_1, y=4_default: true
 named parameter provenance across pair (2*x = 2*(y-1)+6) names pair_param in refusal: true
 named parameter provenance across pair (2*(y-1)+6 = 2*x) names pair_param in refusal: true
+stated discardable x=0 gives y=3 >= 2 (zero first): true
+stated discardable x=0 cannot give y >= 4 (zero first): true
+stated discardable x=0 gives y=3 >= 2 (minimum first): true
+stated discardable x=0 cannot give y >= 4 (minimum first): true
+stated discardable x=0 gives y=3 >= 2 (later zero): true
+stated discardable x=0 cannot give y >= 4 (later zero): true
+y = x - 2, y >= 3 (lhs first, x first) gives x=5_default, y=3_default: true
+y = x - 2, y >= 3 (lhs first, y first) gives x=5_default, y=3_default: true
+y = x - 2, y >= 3 (rhs first, x first) gives x=5_default, y=3_default: true
+y = x - 2, y >= 3 (rhs first, y first) gives x=5_default, y=3_default: true
+y = 2*(x-1), y >= 3 (lhs first, x first) gives x=3_default, y=4_default: true
+y = 2*(x-1), y >= 3 (lhs first, y first) gives x=3_default, y=4_default: true
+y = 2*(x-1), y >= 3 (rhs first, x first) gives x=3_default, y=4_default: true
+y = 2*(x-1), y >= 3 (rhs first, y first) gives x=3_default, y=4_default: true
+y = 2*(x-1)+5, discardable x, y >= 4 (lhs first, x first) gives x=1_bcast_if_1, y=5_default: true
+y = 2*(x-1)+5, discardable x, y >= 4 (lhs first, y first) gives x=1_bcast_if_1, y=5_default: true
+y = 2*(x-1)+5, discardable x, y >= 4 (rhs first, x first) gives x=1_bcast_if_1, y=5_default: true
+y = 2*(x-1)+5, discardable x, y >= 4 (rhs first, y first) gives x=1_bcast_if_1, y=5_default: true
+y = 3*x, y >= 4 (lhs first, x first) gives x=2_default, y=6_default: true
+y = 3*x, y >= 4 (lhs first, y first) gives x=2_default, y=6_default: true
+y = 3*x, y >= 4 (rhs first, x first) gives x=2_default, y=6_default: true
+y = 3*x, y >= 4 (rhs first, y first) gives x=2_default, y=6_default: true
+y = padded 3*x, y >= 4 (lhs first, x first) gives x=2_default, y=6_default: true
+y = padded 3*x, y >= 4 (lhs first, y first) gives x=2_default, y=6_default: true
+y = padded 3*x, y >= 4 (rhs first, x first) gives x=2_default, y=6_default: true
+y = padded 3*x, y >= 4 (rhs first, y first) gives x=2_default, y=6_default: true
+y = 6*x-2, y >= 5 (lhs first, x first) gives x=2_default, y=10_default: true
+y = 6*x-2, y >= 5 (lhs first, y first) gives x=2_default, y=10_default: true
+y = 6*x-2, y >= 5 (rhs first, x first) gives x=2_default, y=10_default: true
+y = 6*x-2, y >= 5 (rhs first, y first) gives x=2_default, y=10_default: true
+y = 2*(x-1)+3, y >= 4 (lhs first, x first) gives x=2_default, y=5_default: true
+y = 2*(x-1)+3, y >= 4 (lhs first, y first) gives x=2_default, y=5_default: true
+y = 2*(x-1)+3, y >= 4 (rhs first, x first) gives x=2_default, y=5_default: true
+y = 2*(x-1)+3, y >= 4 (rhs first, y first) gives x=2_default, y=5_default: true
+y = 2*((x-2)-1)+3, y >= 2 (lhs first, x first) gives x=3_default, y=3_default: true
+y = 2*((x-2)-1)+3, y >= 2 (lhs first, y first) gives x=3_default, y=3_default: true
+y = 2*((x-2)-1)+3, y >= 2 (rhs first, x first) gives x=3_default, y=3_default: true
+y = 2*((x-2)-1)+3, y >= 2 (rhs first, y first) gives x=3_default, y=3_default: true
+minimum 4 reaches inner span 3 and allows zero: true
+minimum 4 reaches inner span 2 and requires a positive output: true
+minimum 2 reaches inner span 2 and allows zero: true
+y = 3*x, x = 2*z, y >= 7 (inner first) gives z=2, x=4, y=12: true
+y = 3*x, x = 2*z, y >= 7 (outer first) gives z=2, x=4, y=12: true
+a minimum of one preserves use-site sizing of ordinary x in y = 3*x (GLB first): true
+a minimum of one preserves use-site sizing of ordinary x in y = 3*x (minimum first): true
+a minimum of one preserves use-site sizing of ordinary x in y = 3*x (later GLB): true
+a minimum of one preserves use-site sizing of discardable x in y = 3*x (GLB first): true
+a minimum of one preserves use-site sizing of discardable x in y = 3*x (minimum first): true
+a minimum of one preserves use-site sizing of discardable x in y = 3*x (later GLB): true
+the last constraint of stage 6b protects the first row from an empty guess: true
+a derived minimum retains the whole constraint's origin: true
+a dependent fixed index adds its spec to an equal parameter bound: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true
 equal-stride deferred pair 2*o1 = 2*(o2-1)+6 with 3⊑o1 (o1 terminal first): o1=3_default, o2=1_default: true

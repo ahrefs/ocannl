@@ -1541,8 +1541,17 @@ files.
   unconditionally while `record_dim_solution` handles closing, `resolve_at_use_dim`, uncapped
   `param_dims`, and termination identically to `origin/master`; `Window_pair_offset` never reaches
   projection derivation (the original window pair stays in the constraint list). Reorienting the
-  helper would not do: at unequal strides no orientation has a positive span, and swapping equal
-  strides moves fixed-index minima off the open variable.
+  helper would not do: at unequal strides no orientation has a positive span. A fixed-index
+  minimum on the dependent extent also bounds the open output (gh-ocannl-3003). The
+  `Dim_constr` arm of `process_constraint` retains the whole check while `window_minimum`
+  passes `1 + ceil((d_min - span) / stride)` inward through known `pair_window` spans
+  and positive strides, including plain and padded affines (span = stride). Keep the sign
+  until reaching a variable. For `y = 2*(x-1)+5`, a minimum of 2 permits `x = 0`, while 4
+  rules it out. A non-positive minimum adds nothing. A minimum of 1 marks a discardable
+  variable non-zero if closure could guess it empty. An explicit `At_least_dim 1` would
+  override use-site sizing. A larger minimum carries the original sites and origin to the
+  variable only if the bound increases or gains sites. An unknown valid kernel or a sum
+  waits for substitution. Never distribute the minimum over a sum.
   A stride-1 valid window of span 1 over an unsolved extent is the identity and collapses in
   `unify_dim`'s stride-1 arm and in `s_dim_one` (`is_identity_window`); kept, a residual add
   equating its `over` with it reads as an occurs-check cycle. Collapsed, nothing constrains the
