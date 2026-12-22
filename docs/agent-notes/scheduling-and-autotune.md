@@ -3671,7 +3671,7 @@ files.
   `outcome_digest` — the placement-aware digest of the lowering the decision produces. It is
   RECORDED from the shipped search's own `Autotune.report.source_digest` (gh-ocannl-1022: what was
   tuned, the key its schedule entry lives under) and RECOMPUTED at replay through
-  `Train.decision_lowering_digest` (`Context.lowered_for_decisions` in the SEARCH lineage —
+  `Placement_tuning.decision_lowering_digest` (`Context.lowered_for_decisions` in the SEARCH lineage —
   `timing_ctx` when given, since every candidate and the shipped winner derive from that lineage's
   base lowering): an entry whose decision no longer reproduces its program (a cap moved, a lineage
   inherits differently, a flip names a node the problem lacks) is re-tuned and overwritten, never

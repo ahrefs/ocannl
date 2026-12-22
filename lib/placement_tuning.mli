@@ -88,17 +88,18 @@ val tune_placements :
 (** Placement A/B autotuning: {!Autotune.tune} on [comp] under the default placements (arm A:
     virtual intermediates plus the compiler's promotions) and again with every embedded node of
     [loss] materialized (arm B), then optionally a refinement of the decision one node at a time;
-    the fastest ships, compiled from [ctx]. Inlining is thus decided first, and scheduling within
-    each placement by the nested {!Autotune.tune} (gh-ocannl-555).
+    the placement measured fastest is compiled from [ctx] and ships. Inlining is thus decided first,
+    and scheduling within each placement by the nested {!Autotune.tune} (gh-ocannl-555).
 
-    {b What ships.} Under the default [ship_arm = Measured_winner] the result is at least as fast,
-    as measured, as the better of the default and materialize-all placements: the [best_ms] compared
-    are min-of-N timings on the same device. A forced arm gives that guarantee up (see {e Forcing}).
-    The guarantee is about time, not values: where a backend computes a narrow float wider than it
-    stores it, a materialized node rounds where a virtual one does not, so the timing also picks
-    what the model computes (gh-ocannl-1965; docs/precision_inference.md). With
-    [autotune_search=false] neither arm is timed, and arm A ships unless the schedule cache replays
-    an entry for arm B alone.
+    {b What ships.} Under the default [ship_arm = Measured_winner] the completed searches are ranked
+    by [best_ms], min-of-N timings on the same device, and the fastest is compiled. When that
+    compile delivers the schedule its search measured, the result is as fast, as measured, as the
+    better of the default and materialize-all placements; a fallback (below) or a forced arm (see
+    {e Forcing}) may be slower. The ranking is about time, not values: where a backend computes a
+    narrow float wider than it stores it, a materialized node rounds where a virtual one does not,
+    so the timing also picks what the model computes (gh-ocannl-1965; docs/precision_inference.md).
+    With [autotune_search=false] neither arm is timed, and arm A ships unless the schedule cache
+    replays an entry for arm B alone.
 
     Placement {e decisions} are context-level, while a node's [memory_mode] is declared intent
     (docs/design/context-scoped-memory-modes.md): arm B tunes from {!Context.decide_materialized}
@@ -106,10 +107,13 @@ val tune_placements :
     beyond the returned winner. See test/operations/materialize_after_compile.ml.
 
     Every arm and flip searches through {!Autotune.tune_deferred}, so a search leaves nothing it
-    compiled on the device, and only what ships is compiled from [ctx], once, after every search
-    (gh-ocannl-1408). A shipping compile that fails, or that substitutes the untuned default for the
-    reported schedule ({!Autotune.shipped_substitute}), falls back to the next completed result --
-    after a flip refinement the A/B winner, then the other arm -- which ships unrecorded.
+    compiled on the device, and no routine is compiled from [ctx] for a result that lost the ranking
+    (gh-ocannl-1408). When the winner's compile fails, or substitutes the untuned default for the
+    reported schedule ({!Autotune.shipped_substitute}), the next completed result is compiled
+    instead -- after a flip refinement the A/B winner, then the other arm -- and ships unrecorded.
+    With no result left, a substitute ships as it is, and when the last compile fails after an
+    earlier one was passed over as a substitute, the caller's own untuned compile ships as arm A;
+    the record's [ship_substituted] marks both. Otherwise the last compile's failure propagates.
 
     The arms differ in which candidates {e exist}, not only in how they rank: a tensorized candidate
     is seeded only when the matmul site's operand and destination storage precisions resolve to a
@@ -121,10 +125,11 @@ val tune_placements :
     nodes. Materializing just the twins ([Mixed_prec.Twin_materialized]) reaches the same seeds at
     arm A's cost; see benchmarks/report-gh546-metal.md.
 
-    {b The callbacks.} [on_ship] is the identity of the returned artifact: it is called exactly once
-    with the {!shipped} record on the path that returns a routine, and not at all when nothing
-    ships. The reports are measurements of the searches and do not determine what shipped -- a
-    flip-refined result is neither arm, a forced arm overrides the comparison, and a fallback may
+    {b The callbacks.} [on_ship] is the identity of the returned artifact: it is called once, with
+    the {!shipped} record of the compiled routine about to be returned, and not at all when there is
+    none. The call can still raise after it, should [on_ship] itself or the recording of the
+    decision fail. The reports are measurements of the searches and do not determine what shipped --
+    a flip-refined result is neither arm, a forced arm overrides the comparison, and a fallback may
     replace the winner -- so do not derive the shipped arm from their [best_ms].
 
     [report] is positional: it observes arm A's report first, then arm B's. An arm that failed still
@@ -138,7 +143,10 @@ val tune_placements :
     placement-store replay delivers one report, the shipped placement's, to [report] (see
     {e The placement-decision store}).
 
-    An exception a callback raises is the caller's failure: it propagates, and nothing ships.
+    An exception a callback raises is the caller's failure: it propagates, and nothing is returned.
+    Not so from [report] or [flip_report] when the search reported on has itself failed, a pinned
+    decision's failed replay included: the search's failure is then the one acted on, and the
+    callback's is only printed on stderr, unless it is of a kind that always propagates (below).
 
     {b Failure containment.} An arm that fails is a {e losing} arm, not a failed run
     (gh-ocannl-550): it ranks at [infinity], the other arm's completed winner ships and stays
@@ -228,13 +236,14 @@ val tune_placements :
       searches all completed and measured a finite time is recorded, marked with
       [call_budget_stopped_flips] and published keep-first
       ({!Ir.Schedule_cache.publish_placements}). A valid recorded decision whose replayed search or
-      compile fails, or substitutes, fails the call.
+      compile fails, or substitutes, fails the call, after its report has reached [report].
 
-    The directory is resolved as {!Autotune.tune} resolves it ({!Autotune.resolve_cache_dir}), and
-    [cache_dir = ""] disables both stores. [placement_store = false] (config [tune_placement_store],
-    default [true]; gh-ocannl-1020) neither consults nor records decisions while the schedule cache
-    keeps replaying: on a warm schedule cache that is the placement A/B with both arms' schedules
-    replayed, the comparison a store hit short-circuits into one search.
+    The directory is resolved as {!Autotune.tune} resolves it ({!Autotune.resolve_cache_dir}), so a
+    pin directory takes precedence over [cache_dir], and without one [cache_dir = ""] disables both
+    stores. [placement_store = false] (config [tune_placement_store], default [true];
+    gh-ocannl-1020) neither consults nor records decisions while the schedule cache keeps replaying:
+    on a warm schedule cache that is the placement A/B with both arms' schedules replayed, the
+    comparison a store hit short-circuits into one search.
 
     {b Forcing} (gh-ocannl-638). [ship_arm] (config [tune_ship_arm], default [Measured_winner])
     ships a chosen {!placement_arm} instead of the measured winner, for measurements that must
@@ -319,6 +328,7 @@ val release_on_raise :
   'a
 (** [release_on_raise ~caller ~what held f] is [f ()]; if it raises, the context [held ()] then
     reads is released, unless it is [caller]'s own release unit, which the caller holds
-    ({!Context.same_release_unit}). [f]'s exception propagates with its backtrace: a failing release
-    is only reported, as ["<what> failed: <exn>"], to [log] when given and on stderr otherwise. Only
-    a process-level failure of the release ({!Ir.Schedule_outcome.must_propagate}) replaces it. *)
+    ({!Context.same_release_unit}). [held] is read once. [f]'s exception propagates with its
+    backtrace: a failure of [held] or of the release is only reported, as ["<what> failed: <exn>"],
+    to [log] when given and on stderr otherwise, and a failure of that report is dropped. Only an
+    exception {!Ir.Schedule_outcome.must_propagate} names, raised by one of them, replaces it. *)

@@ -128,12 +128,15 @@ type shipped = {
 (* The process-level failures no containment here absorbs. *)
 let must_propagate = Ir.Schedule_outcome.must_propagate
 
-(* gh-ocannl-1859: giving back a context no caller will receive. A failed release is reported -- as
-   "[what] failed", to [log] when given, else on stderr -- and never replaces the failure the caller
-   has to act on. *)
-let release_quietly ?(log = fun line -> Stdio.eprintf "Train: %s\n%!" line) ~what ctx =
-  try Context.release ctx
-  with exn when not (must_propagate exn) -> log (what ^ " failed: " ^ Exn.to_string exn)
+(* gh-ocannl-1859: [release] gives back a context no caller will receive. A failure of it is
+   reported -- as "[what] failed", to [log] when given, else on stderr -- and neither it nor a
+   failure to report it replaces the failure the caller has to act on. *)
+let quietly ?(log = fun line -> Stdio.eprintf "Train: %s\n%!" line) ~what release =
+  try release ()
+  with exn when not (must_propagate exn) -> (
+    try log (what ^ " failed: " ^ Exn.to_string exn) with exn when not (must_propagate exn) -> ())
+
+let release_quietly ?log ~what ctx = quietly ?log ~what (fun () -> Context.release ctx)
 
 (* [f], and if it raises, the release of the context [held] then reads -- unless that is [caller]'s
    own unit, which the caller holds. *)
@@ -141,7 +144,9 @@ let release_on_raise ?log ~caller ~what held f =
   try f ()
   with exn ->
     let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-    if not (Context.same_release_unit (held ()) caller) then release_quietly ?log ~what (held ());
+    quietly ?log ~what (fun () ->
+        let held = held () in
+        if not (Context.same_release_unit held caller) then Context.release held);
     Stdlib.Printexc.raise_with_backtrace exn backtrace
 
 (* gh-ocannl-1859: what a search over placements decided along the way, in the caller's lineage and
