@@ -702,6 +702,55 @@ let affine_injective ~symbol_range (project_lhs : axis_index array) : bool =
   in
   Set.equal (fixpoint (Set.empty (module Symbol))) all_syms
 
+module Index_vec = struct
+  type t = axis_index array
+
+  let sexp_of_t v = Array.sexp_of_t sexp_of_axis_index v
+  let equal a b = Array.equal equal_axis_index a b
+  let compare a b = Array.compare compare_axis_index a b
+  let equal_by eq a b = Array.equal eq a b
+  let empty = [||]
+  let singleton x = [| x |]
+  let of_array a = Array.copy a
+  let to_array v = Array.copy v
+  let of_list xs = Array.of_list xs
+  let of_list_rev xs = Array.of_list_rev xs
+  let of_list_map xs ~f = Array.of_list_map xs ~f
+  let of_array_map a ~f = Array.map a ~f
+  let init n ~f = Array.init n ~f
+  let create ~len x = Array.create ~len x
+  let get v i = v.(i)
+  let length v = Array.length v
+  let is_empty v = Array.is_empty v
+  let last v = Array.last v
+
+  let with_axis v i x =
+    let n = Array.length v in
+    if i < 0 || i >= n then
+      invalid_arg
+        (Printf.sprintf "Indexing.Index_vec.with_axis: index %d out of bounds for length %d" i n);
+    let out = Array.copy v in
+    out.(i) <- x;
+    out
+
+  let map v ~f = Array.map v ~f
+  let mapi v ~f = Array.mapi v ~f
+  let append a b = Array.append a b
+  let to_list v = Array.to_list v
+  let iter v ~f = Array.iter v ~f
+  let iteri v ~f = Array.iteri v ~f
+  let fold v ~init ~f = Array.fold v ~init ~f
+  let foldi v ~init ~f = Array.foldi v ~init ~f
+  let exists v ~f = Array.exists v ~f
+  let existsi v ~f = Array.existsi v ~f
+  let for_all v ~f = Array.for_all v ~f
+  let for_alli v ~f = Array.for_alli v ~f
+  let findi v ~f = Array.findi v ~f
+  let find_map v ~f = Array.find_map v ~f
+  let find_mapi v ~f = Array.find_mapi v ~f
+  let affine_injective = affine_injective
+end
+
 (** The identity projection of a tensor laid out over the full product space of [p] (e.g. the
     (output x kernel) pair space of a windowed reduction): the tensor's axes are the product
     components, possibly interleaved with non-iterated (dimension-1) axes, which the product space

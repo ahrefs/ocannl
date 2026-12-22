@@ -1,0 +1,7 @@
+of_array isolates the vector from later caller mutations: true
+to_array isolates the vector from mutations of the returned array: true
+with_axis returns an updated copy without altering the original: true
+with_axis raises Invalid_argument on negative and past-end indices: true
+equal_by applies the caller's element predicate and requires matching lengths: true
+sexp_of_t matches array sexp wire format across all axis_index forms: true
+Index_vec.affine_injective agrees with Indexing.affine_injective: true
