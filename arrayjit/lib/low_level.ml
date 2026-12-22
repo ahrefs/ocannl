@@ -18614,12 +18614,6 @@ let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
              ~idx:(fun idx -> Array.exists wg_syms ~f:(fun s -> axis_index_mentions_symbol s idx))
              sc)
   in
-  let rec scalar_mentions_symbol sym = function
-    | Get_merge_buffer _ -> false
-    | sc ->
-        exists_scalar_children ~stmt:(Fn.const false) ~scalar:(scalar_mentions_symbol sym)
-          ~idx:(axis_index_mentions_symbol sym) sc
-  in
   let negate_cond (cond_s, cond_p) =
     match cond_s with
     | Binop (Ops.Cmplt, a, b) -> (Binop (Ops.Cmple, b, a), cond_p)
