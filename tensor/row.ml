@@ -8529,59 +8529,520 @@ let concat_bounded_waiting ~parameter_axes ineqs env =
         | _ -> [])
     | _ -> [])
 
+(* gh-ocannl-2229: a fixed-index input without a use-site GLB closes to its minimum at stage 7. Do
+   that before unconstrained result axes guess to 1, then let the existing leaf-before-result stages
+   propagate the concrete bound. Otherwise an intermediate result in [(u *. 2) *. 2] guesses 1
+   before the outer result's index sizes it, so [u] repeats.
+
+   Boundary: only non-parameter axes outside a parameter's unresolved bound component, with no GLB
+   and a minimum above 1. This also respects held window and shared-claim concat dependencies. It is
+   a closing order, not a stronger broadcast inequality: an operand may still be top. In particular
+   [=> ...|0] outputs keep their stage-7 minimal rule (layer_norm's mean must broadcast), and a
+   fixed index alone still cannot size a parameter. *)
+let%debug4_sexp early_stage7_closings ~(stage : stage) (ineqs : constraint_ list) env :
+    constraint_ list =
+  if not (is_stage7 stage) then []
+  else
+    let waiting, _ = closing_dim_dependencies ineqs env in
+    let entries = dim_bindings env.dim_env in
+    (* A minimum chosen for a result can flow back through its broadcast bounds and size a
+       parameter. Exclude that whole unresolved bound component from this early guess, without
+       changing its members' roles or the later closing rules (gh-ocannl-2236). *)
+    let rec parameter_bounds seen = function
+      | [] -> seen
+      | v :: rest when Set.mem seen v -> parameter_bounds seen rest
+      | v :: rest ->
+          parameter_bounds (Set.add seen v) (bound_links env (find_dim env.dim_env v) @ rest)
+    in
+    let parameter_axes =
+      List.filter_map entries ~f:(function
+        | v, Bounds_dim { is_in_param = true; _ } -> Some v
+        | _ -> None)
+      @ List.concat_map ineqs ~f:(function
+        | Terminal_row (true, r, _) -> Set.to_list (dim_vars_of_row (subst_row env r))
+        | Terminal_dim (true, d, _) -> Set.to_list (vars_of_dim (subst_dim env d))
+        | _ -> [])
+      |> parameter_bounds dim_var_set_empty
+    in
+    let fixed =
+      entries
+      |> List.filter_map ~f:(fun (v, entry) ->
+          match (entry, pending_minimum_size env v) with
+          | Bounds_dim { origin; _ }, Some d_min
+            when (not (Set.mem parameter_axes v)) && not (Set.mem waiting v) ->
+              Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:d_min (); origin })
+          | _ -> None)
+    in
+    (* gh-ocannl-2268: in the same pass, a bounded waiting concatenation side takes its GLB. *)
+    concat_bounded_waiting ~parameter_axes ineqs env @ fixed
+
+(* Check arithmetic without solving a variable or choosing a basis. A held size supplies a number,
+   including inside a pending sum or window. Unknown dimensions stay in nonnegative intervals;
+   disjoint intervals prove a contradiction. Ordinary constraints have reached their fixpoint before
+   this arm runs. Check once per size pass, including when its first constraint is already solved,
+   using indexed size lookups. *)
+let%debug4_sexp check_held_sizes ~(sizes : constraint_ list) (ineqs : constraint_ list) env : unit =
+  (* A held-size pass checks many relations. Attribute each refusal to the relation being compared
+     or inverted, before the per-constraint handler can prefix it. *)
+  let with_constraint source f =
+    try f ()
+    with Shape_error (message, trace) ->
+      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
+      Stdlib.Printexc.raise_with_backtrace
+        (Shape_error (message, Constraint_failed source :: trace))
+        backtrace
+  in
+  let known, roots =
+    List.fold sizes
+      ~init:(Map.empty (module Dim_var), dim_var_set_empty)
+      ~f:(fun (known, roots) -> function
+        | Dim_size { dim; size; _ } ->
+            let dim = subst_dim env dim in
+            let roots = Set.union roots (vars_of_dim dim) in
+            let known = match dim with Var v -> Map.set known ~key:v ~data:size | _ -> known in
+            (known, roots)
+        | _ -> (known, roots))
+  in
+  let known = ref known in
+  let watchers = ref (Map.empty (module Dim_var)) in
+  let pending_relations = Queue.create () and pending_vars = Queue.create () in
+  let add (lo1, hi1) (lo2, hi2) =
+    (lo1 + lo2, Option.both hi1 hi2 |> Option.map ~f:(fun (a, b) -> a + b))
+  in
+  let scale k (lo, hi) = (k * lo, Option.map hi ~f:(( * ) k)) in
+  let constant n = (n, Some n) in
+  let rec numeric dim =
+    match subst_dim env dim with
+    | Dim { d; _ } -> Some (constant d)
+    | Sym _ -> None
+    | Var v -> Some (match Map.find !known v with Some n -> constant n | None -> (0, None))
+    | Concat dims ->
+        List.fold dims
+          ~init:(Some (constant 0))
+          ~f:(fun acc d -> Option.both acc (numeric d) |> Option.map ~f:(fun (a, b) -> add a b))
+    | Affine { stride; over; conv; _ } ->
+        Option.bind (numeric over) ~f:(fun over ->
+            let over = scale stride over in
+            match conv with
+            | None | Some { use_padding = true; _ } -> Some over
+            | Some { dilation; kernel; use_padding = false } ->
+                Option.map (numeric kernel) ~f:(fun kernel ->
+                    add (add over (scale dilation kernel)) (constant (1 - dilation - stride))))
+    | Window_pair_offset { stride; over; span } ->
+        Option.map (numeric over) ~f:(fun over ->
+            add (scale stride over) (constant (span - stride)))
+  in
+  let check ~broadcast d1 d2 =
+    match Option.both (numeric d1) (numeric d2) with
+    | None -> ()
+    | Some ((lo1, hi1), (lo2, hi2)) ->
+        (* A size-only operand whose interval includes 1 may be the broadcast top. *)
+        let may_be_top =
+          broadcast && lo2 <= 1 && Option.value_map hi2 ~default:true ~f:(fun hi -> hi >= 1)
+        in
+        let below hi lo = Option.value_map hi ~default:false ~f:(fun hi -> hi < lo) in
+        if (not may_be_top) && (below hi1 lo2 || below hi2 lo1) then
+          let is_concat d = match subst_dim env d with Concat _ -> true | _ -> false in
+          let message =
+            if (is_concat d1 && below hi2 lo1) || (is_concat d2 && below hi1 lo2) then
+              concat_excess_msg
+            else "size constraint is numerically inconsistent"
+          in
+          raise (Shape_error (message, [ Dim_mismatch [ d1; d2 ] ]))
+  in
+  let exact d =
+    Option.bind (numeric d) ~f:(fun (lo, hi) ->
+        Option.some_if (Option.equal Int.equal hi (Some lo)) lo)
+  in
+  let add_relation source ~broadcast d1 d2 =
+    let relation = (source, broadcast, d1, d2) in
+    let vars = Set.union (vars_of_dim (subst_dim env d1)) (vars_of_dim (subst_dim env d2)) in
+    Set.iter vars ~f:(fun v -> watchers := Map.add_multi !watchers ~key:v ~data:relation);
+    Queue.enqueue pending_relations relation
+  in
+  (* Exact numeric facts are local to this check. Inverting a window learns its extent, never its
+     tag. Each variable is learned once; only its dependent relations retry. *)
+  let rec learn dim size =
+    check ~broadcast:false dim (get_default_dim ~d:size ());
+    match subst_dim env dim with
+    | Var v when not (Map.mem !known v) ->
+        known := Map.set !known ~key:v ~data:size;
+        List.iter
+          (Option.value (Map.find !watchers v) ~default:[])
+          ~f:(Queue.enqueue pending_relations);
+        Queue.enqueue pending_vars v
+    | Affine { stride; over; conv; _ } when stride > 0 ->
+        let offset, minimum =
+          match conv with
+          | None | Some { use_padding = true; _ } -> (Some 0, 0)
+          | Some { dilation; kernel; use_padding = false } ->
+              ( Option.map (exact kernel) ~f:(fun kernel ->
+                    effective_kernel_span ~dilation ~kernel_size:kernel - stride),
+                stride )
+        in
+        Option.iter offset ~f:(fun offset ->
+            let remainder = size - offset in
+            if remainder < minimum || remainder % stride <> 0 then
+              raise
+                (Shape_error
+                   ( "solved dimensions for axis: incompatible stride",
+                     [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
+            learn over (remainder / stride))
+    | Window_pair_offset { stride; over; span } when stride > 0 ->
+        let remainder = size - (span - stride) in
+        if remainder < stride || remainder % stride <> 0 then
+          raise
+            (Shape_error
+               ( "solved dimensions for axis: incompatible stride",
+                 [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
+        learn over (remainder / stride)
+    | _ -> ()
+  in
+  List.iter (ineqs @ sizes) ~f:(fun source ->
+      match source with
+      | Dim_eq { d1; d2; _ } -> add_relation source ~broadcast:false d1 d2
+      | Dim_ineq { res; opnd; _ } -> add_relation source ~broadcast:true res opnd
+      | Dim_size { dim; size; _ } ->
+          add_relation source ~broadcast:false dim (get_default_dim ~d:size ())
+      | _ -> ());
+  (* Discover only bounds reachable from held or newly learned sizes. Indexing the relations lets an
+     exact affine inverse reach its pointwise bounds without rescanning the model's whole
+     environment or repeatedly sweeping all pending equations. *)
+  Set.iter roots ~f:(Queue.enqueue pending_vars);
+  let seen = ref dim_var_set_empty in
+  while not (Queue.is_empty pending_vars && Queue.is_empty pending_relations) do
+    match Queue.dequeue pending_vars with
+    | Some v when Set.mem !seen v -> ()
+    | Some v -> (
+        seen := Set.add !seen v;
+        match find_dim env.dim_env v with
+        | Some (Bounds_dim { glb; opnd; res; origin; _ }) ->
+            Option.iter glb ~f:(fun glb ->
+                add_relation
+                  (Dim_ineq { res = glb; opnd = Var v; from_ = Sexp.Atom "held-size bound"; origin })
+                  ~broadcast:true glb (Var v));
+            List.iter opnd ~f:(fun w ->
+                add_relation
+                  (Dim_ineq
+                     { res = Var v; opnd = Var w; from_ = Sexp.Atom "held-size bound"; origin })
+                  ~broadcast:true (Var v) (Var w));
+            let glb_vars =
+              Option.value_map glb ~default:[] ~f:(fun d ->
+                  Set.elements (vars_of_dim (subst_dim env d)))
+            in
+            List.iter (glb_vars @ opnd @ res) ~f:(Queue.enqueue pending_vars)
+        | Some (Solved_dim d) ->
+            Set.iter (vars_of_dim (subst_dim env d)) ~f:(Queue.enqueue pending_vars)
+        | None -> ())
+    | None ->
+        Option.iter (Queue.dequeue pending_relations) ~f:(fun (source, broadcast, d1, d2) ->
+            with_constraint source (fun () ->
+                check ~broadcast d1 d2;
+                let may_be_top =
+                  match numeric d2 with
+                  | None -> true
+                  | Some (lo, hi) ->
+                      lo <= 1 && Option.value_map hi ~default:true ~f:(fun n -> n >= 1)
+                in
+                if not (broadcast && may_be_top) then (
+                  Option.iter (exact d1) ~f:(learn d2);
+                  Option.iter (exact d2) ~f:(learn d1))))
+  done
+
+(* Process a single constraint and return new constraints + updated env. The labelled arguments
+   belong to the pass that runs it: the [Row_ineq] arm sets [replayed_sum], which the pass reads
+   once its constraints are done. *)
+let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~held_totals
+    ~has_pending_total_row ~no_glb_default ~replayed_sum env ineq =
+  match ineq with
+  | Dim_eq { d1; d2; origin } -> (
+      let _ineq : constraint_ = ineq in
+      (* gh-ocannl-2368: a 0 stated for a variable that may not be empty waits, then is refused
+         ([stated_zero]). *)
+      match stated_zero env d1 d2 with
+      | Some v -> zero_waits ~stage ineq env v
+      | None ->
+          (* Substituted inside unify_dim. *)
+          unify_dim ~stage origin (d1, d2) env)
+  | Dim_size { dim; size; fallback; origin } -> (
+      let dim = subst_dim env dim in
+      validate_valid_windows ~trace:[ Dim_mismatch [ dim ] ] ~input_extent:size dim;
+      match dim with
+      | Dim { d; _ } when d = size -> ([], env)
+      | (Var _ | Affine _ | Window_pair_offset _ | Concat _) when not (is_stage2_up stage) ->
+          ([ ineq ], env)
+      | _ -> (
+          (* A quotient's top satisfies every use-site bound of its size ([glb ⊑ top]), and it is
+             what the quotient always gave: naming the axis after a GLB could refuse a concatenation
+             or a bound the top meets (review of gh-ocannl-2677). *)
+          let sized =
+            match (dim, fallback) with
+            | Dim { basis; _ }, _ -> get_dim ~d:size ~basis ()
+            | _, Fallback_broadcast_top { site = Site site; _ } -> get_bcast_dim ~d:size ~site ()
+            | Var v, Fallback_default -> (
+                match find_dim env.dim_env v with
+                | Some (Bounds_dim { glb = Some (Dim { d; basis; _ }); _ }) when d = size ->
+                    get_dim ~d:size ~basis ()
+                | _ -> get_default_dim ~d:size ())
+            | (Sym _ | Affine _ | Window_pair_offset _ | Concat _), Fallback_default ->
+                get_default_dim ~d:size ()
+          in
+          (* A setter's 0 arrives here when its reference has no basis: it meets the statement rule
+             as the [Dim_eq] a basis would make it (gh-ocannl-2368). *)
+          match if size = 0 then stated_zero env dim (get_default_dim ~d:0 ()) else None with
+          | Some v -> zero_waits ~stage ineq env v
+          | None -> unify_dim ~stage origin (dim, sized) env))
+  | Row_eq { r1; r2; origin } ->
+      (* Substituted inside unify_row. *)
+      unify_row ~stage origin (r1, r2) env
+  | Dim_ineq { res; opnd; origin; _ } ->
+      let _ineq : constraint_ = ineq in
+      let res = subst_dim env res and opnd = subst_dim env opnd in
+      solve_dim_ineq ~stage origin ~res ~opnd env
+  | Row_ineq { res; opnd; origin } ->
+      let _ineq : constraint_ = ineq in
+      let res = subst_row env res and opnd = subst_row env opnd in
+      let more, env = solve_row_ineq ~stage origin ~res ~opnd env in
+      (match more with
+      | Row_ineq _ :: _
+        when List.exists more ~f:(function
+               | Dim_ineq { res; opnd; _ } -> may_become_pair res opnd
+               | _ -> false) ->
+          replayed_sum := true
+      | _ -> ());
+      (more, env)
+  | Dim_constr { d; constr = orig_constr; origin } ->
+      (* [At_least_dim] constrains extent only, so a zero-padded single-variable [Concat] attaches
+         its minimum directly to the surviving variable (gh-ocannl-2948). *)
+      let d =
+        match subst_dim env d with
+        | Concat dims ->
+            Option.value_map (zero_padded_var_of_concat dims) ~default:(Concat dims) ~f:(fun v ->
+                Var v)
+        | d -> d
+      in
+      validate_valid_windows ~trace:[ Dim_mismatch [ d ] ] d;
+      let extras, constr = apply_dim_constraint ~source:Direct ~stage d orig_constr env in
+      let extras, env =
+        match (constr, d) with
+        | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
+        | At_least_dim _, (Concat _ | Affine _ | Window_pair_offset _) ->
+            if Option.is_some (solved_extent_of_dim ~check_valid_window:true d) then (extras, env)
+            else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
+        | _, Var v -> (
+            match find_dim env.dim_env v with
+            | Some (Solved_dim _) -> assert false
+            | Some (Bounds_dim bounds) ->
+                let origin = merge_origins origin bounds.origin in
+                (extras, update_dim_bounds env ~key:v ~constr ~origin ())
+            | None -> (extras, set_fresh_dim env ~key:v ~constr ~origin ()))
+      in
+      (extras, env)
+  | Rows_constr { r = rows; constr; origin } ->
+      let substituted_rows, constr =
+        normalize_evicted_rows_constraint stage env (Substituted_row.subst_group env rows) constr
+      in
+      List.iter (Substituted_row.group_to_list substituted_rows) ~f:(fun r ->
+          validate_valid_windows_in_row (r :> row));
+      (match constr with Exact dims -> List.iter dims ~f:validate_valid_windows | _ -> ());
+      Env_result.to_pair
+        (if is_stage3_up stage then
+           eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin
+             ~glb:None substituted_rows constr env
+         else
+           apply_rows_constraint ~candidate:(sizing_entry ~held_caps) ~stage origin substituted_rows
+             constr env)
+  | Terminal_dim (is_param, d, origin) ->
+      let env = update_dim_is_param ~origin d is_param env in
+      let d = subst_dim env d in
+      validate_valid_windows ~trace:[ Dim_mismatch [ d ] ] d;
+      let env =
+        if is_param then
+          add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
+            (Set.to_list (vars_of_dim d))
+        else env
+      in
+      (* Terminal (leaf and parameter) axes resolve at their use sites — protect them from the
+         minimal-guess default of [eliminate_dim_entry] (gh-ocannl-544). *)
+      Set.iter (vars_of_dim d) ~f:add_resolve_at_use_dim;
+      let more_ineqs = close_dim_terminal ~deferred_dims ~stage ~is_param origin env d in
+      (more_ineqs, env)
+  | Terminal_row (is_param, r, origin) ->
+      let env = update_row_is_param ~origin r is_param env in
+      let r_subst = Substituted_row.subst env r in
+      let r = (r_subst :> row) in
+      validate_valid_windows_in_row ~trace:[ Row_mismatch [ r ] ] r;
+      let env = update_row_is_param ~origin r is_param env in
+      let env =
+        List.fold (r.beg_dims @ r.dims) ~init:env ~f:(fun env d ->
+            update_dim_is_param ~origin d is_param env)
+      in
+      let env =
+        if is_param then
+          add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
+            (Set.to_list (dim_vars_of_row r))
+        else env
+      in
+      (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
+         close-down default of [process_shape_row] (gh-ocannl-544). *)
+      (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
+      Env_result.to_pair
+        (close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~stage ~is_param origin
+           env r_subst)
+  | Shape_row (r, origin) ->
+      let r_subst = Substituted_row.subst env r in
+      validate_valid_windows_in_row ~trace:[ Row_mismatch [ (r_subst :> row) ] ] (r_subst :> row);
+      Env_result.to_pair
+        (process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row ~stage
+           origin env r_subst)
+
+(* The closed rows bounding a bare row variable in [jobs], by variable: a pass's [held_caps]. *)
+let index_caps jobs ~init =
+  List.fold jobs ~init ~f:(fun acc -> function
+    | Row_ineq
+        {
+          res = { bcast = Broadcastable; _ } as res;
+          opnd = { bcast = Row_var v; beg_dims = []; dims = []; _ };
+          _;
+        } ->
+        Map.add_multi acc ~key:v ~data:res
+    | _ -> acc)
+
+(* gh-ocannl-2257: a leading GLB may be waiting only for empty result remainders, as in [relu u + (c
+   ++ "a => a...")]. If the unary result closes first, its empty row becomes the draw's bound.
+   Settle the GLB's remainder while that result is still open. The remainder and its operands must
+   be ordinary unsized result rows linked by stored bare inequalities. A held structural constraint
+   could still supply axes or require a flank alignment. A shared counter can settle when every
+   total using it is ready to take a GLB that needs the same number of blocks and the counter's
+   dimension bounds admit that size. *)
+let%debug4_sexp close_packed_glb_remainders ~(stage : stage) (others : constraint_ list)
+    (draws : constraint_ list) env : constraint_ list =
+  let held_caps = lazy (ref (index_caps others ~init:(Map.empty (module Row_var)))) in
+  let row_var r =
+    match (subst_row env r).bcast with Row_var v -> Some v | Broadcastable -> None
+  in
+  let candidates =
+    List.filter_map draws ~f:(function
+      | Shape_row (r, origin) -> (
+          match row_var r with
+          | Some v when is_resolve_at_use v -> (
+              match entry_for_closing ~held_caps ~stage env v with
+              | Some (Bounds_row { is_in_param = false; glb = Some glb; constr; _ })
+                when is_packed_draw_constr constr -> (
+                  match subst_row env glb with
+                  | { beg_dims = _ :: _ as beg_dims; dims = []; bcast = Row_var tail; prov } -> (
+                      match collect_factors beg_dims with
+                      | Some (cells, []) -> Some ((tail, prov, origin), (v, cells, constr))
+                      | _ -> None)
+                  | _ -> None)
+              | _ -> None)
+          | _ -> None)
+      | _ -> None)
+  in
+  if List.is_empty candidates then []
+  else
+    let add_row vars r = Option.fold (row_var r) ~init:vars ~f:Set.add in
+    let add_row_with_bound vars r =
+      match row_var r with
+      | Some v -> (
+          let vars = Set.add vars v in
+          match find_row env.row_env v with
+          | Some (Bounds_row { glb = Some glb; _ }) -> add_row vars glb
+          | _ -> vars)
+      | None -> vars
+    in
+    let held_rows =
+      List.fold (others @ draws) ~init:row_var_set_empty ~f:(fun rows -> function
+        | Row_eq { r1; r2; _ } -> add_row_with_bound (add_row_with_bound rows r1) r2
+        | Row_ineq { res; opnd; _ } -> add_row_with_bound (add_row_with_bound rows res) opnd
+        | Rows_constr { r; _ } -> List.fold (row_group_to_list r) ~init:rows ~f:add_row
+        | Terminal_row (_, r, _) -> add_row rows r
+        | _ -> rows)
+    in
+    let held_totals =
+      subst_dim_vars env (pending_total_vars ~init:(pending_total_vars draws) others)
+    in
+    let candidate_draws =
+      List.fold candidates
+        ~init:(Map.empty (module Row_var))
+        ~f:(fun draws ((tail, _, _), (draw, cells, constr)) ->
+          Map.set draws ~key:draw ~data:(tail, cells, constr))
+    in
+    let block_demand closings draw counter =
+      match Map.find candidate_draws draw with
+      | Some (tail, cells, constr) when Map.mem closings tail ->
+          round_up_blocks env constr ~counter cells
+      | _ -> None
+    in
+    let counter_can_close closings draw counter =
+      match subst_dim env (Var counter) with
+      | Var counter when not (Set.mem held_totals counter) ->
+          List.for_all (counter_sharers env ~draw counter) ~f:(fun v ->
+              Option.exists (block_demand closings draw counter) ~f:(fun blocks ->
+                  counter_accepts_blocks env counter blocks
+                  && Option.exists (block_demand closings v counter) ~f:(Int.equal blocks)))
+      | _ -> false
+    in
+    (* Stored GLBs already have a reverse index. Extend it locally with the draws reading a tail
+       indirectly through a result, once for all passes of [keep_agreeing]. *)
+    let users_by_tail =
+      Map.fold candidate_draws ~init:env.rows_mentioning_row
+        ~f:(fun ~key:draw ~data:(tail, _, _) users ->
+          Map.update users tail ~f:(fun old ->
+              Set.add (Option.value old ~default:row_var_set_empty) draw))
+    in
+    let counters_can_close closings tail =
+      let users = mentioning users_by_tail tail ~empty:row_var_set_empty in
+      Set.for_all users ~f:(fun draw ->
+          match sizing_entry ~held_caps env draw with
+          | Some (Bounds_row { glb = Some glb; constr; _ })
+            when Option.exists (row_var glb) ~f:(equal_row_var tail) ->
+              Option.value_map (packed_draw_counter constr) ~default:true
+                ~f:(counter_can_close closings draw)
+          | _ -> true)
+    in
+    let rec unsized_results seen = function
+      | [] -> true
+      | v :: rest when Set.mem seen v -> unsized_results seen rest
+      | v :: rest when not (Set.mem held_rows v || is_resolve_at_use v) -> (
+          match find_row env.row_env v with
+          | Some
+              (Bounds_row { is_in_param = false; glb = None; constr = Unconstrained; res; opnd; _ })
+            ->
+              unsized_results (Set.add seen v) (res @ opnd @ rest)
+          | _ -> false)
+      | _ -> false
+    in
+    let closings =
+      List.fold candidates
+        ~init:(Map.empty (module Row_var))
+        ~f:(fun closings ((tail, prov, origin), _) ->
+          match find_row env.row_env tail with
+          | Some (Bounds_row { res = []; opnd = _ :: _; _ })
+            when (not (Map.mem closings tail)) && unsized_results row_var_set_empty [ tail ] ->
+              let r1 = row_of_var tail prov in
+              Map.set closings ~key:tail
+                ~data:(Row_eq { r1; r2 = { r1 with bcast = Broadcastable }; origin })
+          | _ -> closings)
+    in
+    (* Dropping a remainder can leave a peer without a ready GLB. Submit the surviving remainders
+       together, so all agreeing totals can take their GLBs in the same pass. *)
+    let rec keep_agreeing closings =
+      let next = Map.filter_keys closings ~f:(counters_can_close closings) in
+      if Map.length next = Map.length closings then Map.data next else keep_agreeing next
+    in
+    keep_agreeing closings
+
 let%debug4_sexp rec solve_inequalities ~(stage : stage)
     ?(discardable_vars : dim_var_set = dim_var_set_empty)
     ?(emptiable_vars : dim_var_set = dim_var_set_empty)
     ?(non_zero_vars : dim_var_set = dim_var_set_empty) (ineqs : constraint_ list) env :
     constraint_ list * _ =
   let env = add_zero_permissions ~discardable_vars ~emptiable_vars ~non_zero_vars env in
-  (* gh-ocannl-2229: a fixed-index input without a use-site GLB closes to its minimum at stage 7. Do
-     that before unconstrained result axes guess to 1, then let the existing leaf-before-result
-     stages propagate the concrete bound. Otherwise an intermediate result in [(u *. 2) *. 2]
-     guesses 1 before the outer result's index sizes it, so [u] repeats.
-
-     Boundary: only non-parameter axes outside a parameter's unresolved bound component, with no GLB
-     and a minimum above 1. This also respects held window and shared-claim concat dependencies. It
-     is a closing order, not a stronger broadcast inequality: an operand may still be top. In
-     particular [=> ...|0] outputs keep their stage-7 minimal rule (layer_norm's mean must
-     broadcast), and a fixed index alone still cannot size a parameter. *)
   let ineqs, env =
-    if not (is_stage7 stage) then (ineqs, env)
-    else
-      let waiting, _ = closing_dim_dependencies ineqs env in
-      let entries = dim_bindings env.dim_env in
-      (* A minimum chosen for a result can flow back through its broadcast bounds and size a
-         parameter. Exclude that whole unresolved bound component from this early guess, without
-         changing its members' roles or the later closing rules (gh-ocannl-2236). *)
-      let rec parameter_bounds seen = function
-        | [] -> seen
-        | v :: rest when Set.mem seen v -> parameter_bounds seen rest
-        | v :: rest ->
-            parameter_bounds (Set.add seen v) (bound_links env (find_dim env.dim_env v) @ rest)
-      in
-      let parameter_axes =
-        List.filter_map entries ~f:(function
-          | v, Bounds_dim { is_in_param = true; _ } -> Some v
-          | _ -> None)
-        @ List.concat_map ineqs ~f:(function
-          | Terminal_row (true, r, _) -> Set.to_list (dim_vars_of_row (subst_row env r))
-          | Terminal_dim (true, d, _) -> Set.to_list (vars_of_dim (subst_dim env d))
-          | _ -> [])
-        |> parameter_bounds dim_var_set_empty
-      in
-      let fixed =
-        entries
-        |> List.filter_map ~f:(fun (v, entry) ->
-            match (entry, pending_minimum_size env v) with
-            | Bounds_dim { origin; _ }, Some d_min
-              when (not (Set.mem parameter_axes v)) && not (Set.mem waiting v) ->
-                Some (Dim_eq { d1 = Var v; d2 = get_default_dim ~d:d_min (); origin })
-            | _ -> None)
-      in
-      (* gh-ocannl-2268: in the same pass, a bounded waiting concatenation side takes its GLB. *)
-      let fixed = concat_bounded_waiting ~parameter_axes ineqs env @ fixed in
-      if List.is_empty fixed then (ineqs, env)
-      else
+    match early_stage7_closings ~stage ineqs env with
+    | [] -> (ineqs, env)
+    | fixed ->
         (* gh-ocannl-2318: the closings propagate before the rest of the pass reads the environment:
            a leaf axis waiting below a minimum ([below_pending_minimum]) then sees the bound as its
            GLB, not a result link the closing has already consumed. *)
@@ -8592,17 +9053,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
   (* Counts the unit-claim decisions [solve] has started, so a branch can tell a refusal of its own
      consequences from one after a later decision. *)
   let decisions = ref 0 in
-  let index_caps jobs ~init =
-    List.fold jobs ~init ~f:(fun acc -> function
-      | Row_ineq
-          {
-            res = { bcast = Broadcastable; _ } as res;
-            opnd = { bcast = Row_var v; beg_dims = []; dims = []; _ };
-            _;
-          } ->
-          Map.add_multi acc ~key:v ~data:res
-      | _ -> acc)
-  in
 
   let rec solve ?(other_jobs = []) ?(extra_total_vars = lazy dim_var_set_empty)
       ?(extra_total_rows = lazy row_var_set_empty) ?(unblocked_dims = dim_var_set_empty)
@@ -8708,346 +9158,22 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             held_total_rows_cache := Some (cached_row_env, resolve_row_vars env ~init:rows emitted)
         | _ -> held_total_rows_cache := None)
     in
-    (* A held-size pass checks many relations. Attribute each refusal to the relation being compared
-       or inverted, before the per-constraint handler can prefix it. *)
-    let with_constraint source f =
-      try f ()
-      with Shape_error (message, trace) ->
-        let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-        Stdlib.Printexc.raise_with_backtrace
-          (Shape_error (message, Constraint_failed source :: trace))
-          backtrace
-    in
-    let check_held_sizes env =
-      (* Check arithmetic without solving a variable or choosing a basis. A held size supplies a
-         number, including inside a pending sum or window. Unknown dimensions stay in nonnegative
-         intervals; disjoint intervals prove a contradiction. Ordinary constraints have reached
-         their fixpoint before this arm runs. Check once per size pass, including when its first
-         constraint is already solved, using indexed size lookups. *)
-      let known, roots =
-        List.fold sizes
-          ~init:(Map.empty (module Dim_var), dim_var_set_empty)
-          ~f:(fun (known, roots) -> function
-            | Dim_size { dim; size; _ } ->
-                let dim = subst_dim env dim in
-                let roots = Set.union roots (vars_of_dim dim) in
-                let known =
-                  match dim with Var v -> Map.set known ~key:v ~data:size | _ -> known
-                in
-                (known, roots)
-            | _ -> (known, roots))
-      in
-      let known = ref known in
-      let watchers = ref (Map.empty (module Dim_var)) in
-      let pending_relations = Queue.create () and pending_vars = Queue.create () in
-      let add (lo1, hi1) (lo2, hi2) =
-        (lo1 + lo2, Option.both hi1 hi2 |> Option.map ~f:(fun (a, b) -> a + b))
-      in
-      let scale k (lo, hi) = (k * lo, Option.map hi ~f:(( * ) k)) in
-      let constant n = (n, Some n) in
-      let rec numeric dim =
-        match subst_dim env dim with
-        | Dim { d; _ } -> Some (constant d)
-        | Sym _ -> None
-        | Var v -> Some (match Map.find !known v with Some n -> constant n | None -> (0, None))
-        | Concat dims ->
-            List.fold dims
-              ~init:(Some (constant 0))
-              ~f:(fun acc d -> Option.both acc (numeric d) |> Option.map ~f:(fun (a, b) -> add a b))
-        | Affine { stride; over; conv; _ } ->
-            Option.bind (numeric over) ~f:(fun over ->
-                let over = scale stride over in
-                match conv with
-                | None | Some { use_padding = true; _ } -> Some over
-                | Some { dilation; kernel; use_padding = false } ->
-                    Option.map (numeric kernel) ~f:(fun kernel ->
-                        add (add over (scale dilation kernel)) (constant (1 - dilation - stride))))
-        | Window_pair_offset { stride; over; span } ->
-            Option.map (numeric over) ~f:(fun over ->
-                add (scale stride over) (constant (span - stride)))
-      in
-      let check ~broadcast d1 d2 =
-        match Option.both (numeric d1) (numeric d2) with
-        | None -> ()
-        | Some ((lo1, hi1), (lo2, hi2)) ->
-            (* A size-only operand whose interval includes 1 may be the broadcast top. *)
-            let may_be_top =
-              broadcast && lo2 <= 1 && Option.value_map hi2 ~default:true ~f:(fun hi -> hi >= 1)
-            in
-            let below hi lo = Option.value_map hi ~default:false ~f:(fun hi -> hi < lo) in
-            if (not may_be_top) && (below hi1 lo2 || below hi2 lo1) then
-              let is_concat d = match subst_dim env d with Concat _ -> true | _ -> false in
-              let message =
-                if (is_concat d1 && below hi2 lo1) || (is_concat d2 && below hi1 lo2) then
-                  concat_excess_msg
-                else "size constraint is numerically inconsistent"
-              in
-              raise (Shape_error (message, [ Dim_mismatch [ d1; d2 ] ]))
-      in
-      let exact d =
-        Option.bind (numeric d) ~f:(fun (lo, hi) ->
-            Option.some_if (Option.equal Int.equal hi (Some lo)) lo)
-      in
-      let add_relation source ~broadcast d1 d2 =
-        let relation = (source, broadcast, d1, d2) in
-        let vars = Set.union (vars_of_dim (subst_dim env d1)) (vars_of_dim (subst_dim env d2)) in
-        Set.iter vars ~f:(fun v -> watchers := Map.add_multi !watchers ~key:v ~data:relation);
-        Queue.enqueue pending_relations relation
-      in
-      (* Exact numeric facts are local to this check. Inverting a window learns its extent, never
-         its tag. Each variable is learned once; only its dependent relations retry. *)
-      let rec learn dim size =
-        check ~broadcast:false dim (get_default_dim ~d:size ());
-        match subst_dim env dim with
-        | Var v when not (Map.mem !known v) ->
-            known := Map.set !known ~key:v ~data:size;
-            List.iter
-              (Option.value (Map.find !watchers v) ~default:[])
-              ~f:(Queue.enqueue pending_relations);
-            Queue.enqueue pending_vars v
-        | Affine { stride; over; conv; _ } when stride > 0 ->
-            let offset, minimum =
-              match conv with
-              | None | Some { use_padding = true; _ } -> (Some 0, 0)
-              | Some { dilation; kernel; use_padding = false } ->
-                  ( Option.map (exact kernel) ~f:(fun kernel ->
-                        effective_kernel_span ~dilation ~kernel_size:kernel - stride),
-                    stride )
-            in
-            Option.iter offset ~f:(fun offset ->
-                let remainder = size - offset in
-                if remainder < minimum || remainder % stride <> 0 then
-                  raise
-                    (Shape_error
-                       ( "solved dimensions for axis: incompatible stride",
-                         [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
-                learn over (remainder / stride))
-        | Window_pair_offset { stride; over; span } when stride > 0 ->
-            let remainder = size - (span - stride) in
-            if remainder < stride || remainder % stride <> 0 then
-              raise
-                (Shape_error
-                   ( "solved dimensions for axis: incompatible stride",
-                     [ Dim_mismatch [ dim; get_default_dim ~d:size () ] ] ));
-            learn over (remainder / stride)
-        | _ -> ()
-      in
-      List.iter (ineqs @ sizes) ~f:(fun source ->
-          match source with
-          | Dim_eq { d1; d2; _ } -> add_relation source ~broadcast:false d1 d2
-          | Dim_ineq { res; opnd; _ } -> add_relation source ~broadcast:true res opnd
-          | Dim_size { dim; size; _ } ->
-              add_relation source ~broadcast:false dim (get_default_dim ~d:size ())
-          | _ -> ());
-      (* Discover only bounds reachable from held or newly learned sizes. Indexing the relations
-         lets an exact affine inverse reach its pointwise bounds without rescanning the model's
-         whole environment or repeatedly sweeping all pending equations. *)
-      Set.iter roots ~f:(Queue.enqueue pending_vars);
-      let seen = ref dim_var_set_empty in
-      while not (Queue.is_empty pending_vars && Queue.is_empty pending_relations) do
-        match Queue.dequeue pending_vars with
-        | Some v when Set.mem !seen v -> ()
-        | Some v -> (
-            seen := Set.add !seen v;
-            match find_dim env.dim_env v with
-            | Some (Bounds_dim { glb; opnd; res; origin; _ }) ->
-                Option.iter glb ~f:(fun glb ->
-                    add_relation
-                      (Dim_ineq
-                         { res = glb; opnd = Var v; from_ = Sexp.Atom "held-size bound"; origin })
-                      ~broadcast:true glb (Var v));
-                List.iter opnd ~f:(fun w ->
-                    add_relation
-                      (Dim_ineq
-                         { res = Var v; opnd = Var w; from_ = Sexp.Atom "held-size bound"; origin })
-                      ~broadcast:true (Var v) (Var w));
-                let glb_vars =
-                  Option.value_map glb ~default:[] ~f:(fun d ->
-                      Set.elements (vars_of_dim (subst_dim env d)))
-                in
-                List.iter (glb_vars @ opnd @ res) ~f:(Queue.enqueue pending_vars)
-            | Some (Solved_dim d) ->
-                Set.iter (vars_of_dim (subst_dim env d)) ~f:(Queue.enqueue pending_vars)
-            | None -> ())
-        | None ->
-            Option.iter (Queue.dequeue pending_relations) ~f:(fun (source, broadcast, d1, d2) ->
-                with_constraint source (fun () ->
-                    check ~broadcast d1 d2;
-                    let may_be_top =
-                      match numeric d2 with
-                      | None -> true
-                      | Some (lo, hi) ->
-                          lo <= 1 && Option.value_map hi ~default:true ~f:(fun n -> n >= 1)
-                    in
-                    if not (broadcast && may_be_top) then (
-                      Option.iter (exact d1) ~f:(learn d2);
-                      Option.iter (exact d2) ~f:(learn d1))))
-      done
-    in
     let replayed_sum = ref false in
-    (* Process a single constraint and return new constraints + updated env *)
-    let process_constraint env ineq =
-      match ineq with
-      | Dim_eq { d1; d2; origin } -> (
-          let _ineq : constraint_ = ineq in
-          (* gh-ocannl-2368: a 0 stated for a variable that may not be empty waits, then is refused
-             ([stated_zero]). *)
-          match stated_zero env d1 d2 with
-          | Some v -> zero_waits ~stage ineq env v
-          | None ->
-              (* Substituted inside unify_dim. *)
-              unify_dim ~stage origin (d1, d2) env)
-      | Dim_size { dim; size; fallback; origin } -> (
-          let dim = subst_dim env dim in
-          validate_valid_windows ~trace:[ Dim_mismatch [ dim ] ] ~input_extent:size dim;
-          match dim with
-          | Dim { d; _ } when d = size -> ([], env)
-          | (Var _ | Affine _ | Window_pair_offset _ | Concat _) when not (is_stage2_up stage) ->
-              ([ ineq ], env)
-          | _ -> (
-              (* A quotient's top satisfies every use-site bound of its size ([glb ⊑ top]), and it
-                 is what the quotient always gave: naming the axis after a GLB could refuse a
-                 concatenation or a bound the top meets (review of gh-ocannl-2677). *)
-              let sized =
-                match (dim, fallback) with
-                | Dim { basis; _ }, _ -> get_dim ~d:size ~basis ()
-                | _, Fallback_broadcast_top { site = Site site; _ } ->
-                    get_bcast_dim ~d:size ~site ()
-                | Var v, Fallback_default -> (
-                    match find_dim env.dim_env v with
-                    | Some (Bounds_dim { glb = Some (Dim { d; basis; _ }); _ }) when d = size ->
-                        get_dim ~d:size ~basis ()
-                    | _ -> get_default_dim ~d:size ())
-                | (Sym _ | Affine _ | Window_pair_offset _ | Concat _), Fallback_default ->
-                    get_default_dim ~d:size ()
-              in
-              (* A setter's 0 arrives here when its reference has no basis: it meets the statement
-                 rule as the [Dim_eq] a basis would make it (gh-ocannl-2368). *)
-              match if size = 0 then stated_zero env dim (get_default_dim ~d:0 ()) else None with
-              | Some v -> zero_waits ~stage ineq env v
-              | None -> unify_dim ~stage origin (dim, sized) env))
-      | Row_eq { r1; r2; origin } ->
-          (* Substituted inside unify_row. *)
-          unify_row ~stage origin (r1, r2) env
-      | Dim_ineq { res; opnd; origin; _ } ->
-          let _ineq : constraint_ = ineq in
-          let res = subst_dim env res and opnd = subst_dim env opnd in
-          solve_dim_ineq ~stage origin ~res ~opnd env
-      | Row_ineq { res; opnd; origin } ->
-          let _ineq : constraint_ = ineq in
-          let res = subst_row env res and opnd = subst_row env opnd in
-          let more, env = solve_row_ineq ~stage origin ~res ~opnd env in
-          (match more with
-          | Row_ineq _ :: _
-            when List.exists more ~f:(function
-                   | Dim_ineq { res; opnd; _ } -> may_become_pair res opnd
-                   | _ -> false) ->
-              replayed_sum := true
-          | _ -> ());
-          (more, env)
-      | Dim_constr { d; constr = orig_constr; origin } ->
-          (* [At_least_dim] constrains extent only, so a zero-padded single-variable [Concat]
-             attaches its minimum directly to the surviving variable (gh-ocannl-2948). *)
-          let d =
-            match subst_dim env d with
-            | Concat dims ->
-                Option.value_map (zero_padded_var_of_concat dims) ~default:(Concat dims)
-                  ~f:(fun v -> Var v)
-            | d -> d
-          in
-          validate_valid_windows ~trace:[ Dim_mismatch [ d ] ] d;
-          let extras, constr = apply_dim_constraint ~source:Direct ~stage d orig_constr env in
-          let extras, env =
-            match (constr, d) with
-            | Unconstrained_dim, _ | _, Dim _ | _, Sym _ -> (extras, env)
-            | At_least_dim _, (Concat _ | Affine _ | Window_pair_offset _) ->
-                if Option.is_some (solved_extent_of_dim ~check_valid_window:true d) then
-                  (extras, env)
-                else (Dim_constr { d; constr = orig_constr; origin } :: extras, env)
-            | _, Var v -> (
-                match find_dim env.dim_env v with
-                | Some (Solved_dim _) -> assert false
-                | Some (Bounds_dim bounds) ->
-                    let origin = merge_origins origin bounds.origin in
-                    (extras, update_dim_bounds env ~key:v ~constr ~origin ())
-                | None -> (extras, set_fresh_dim env ~key:v ~constr ~origin ()))
-          in
-          (extras, env)
-      | Rows_constr { r = rows; constr; origin } ->
-          let substituted_rows, constr =
-            normalize_evicted_rows_constraint stage env
-              (Substituted_row.subst_group env rows)
-              constr
-          in
-          List.iter (Substituted_row.group_to_list substituted_rows) ~f:(fun r ->
-              validate_valid_windows_in_row (r :> row));
-          (match constr with Exact dims -> List.iter dims ~f:validate_valid_windows | _ -> ());
-          Env_result.to_pair
-            (if is_stage3_up stage then
-               eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_default stage origin
-                 ~glb:None substituted_rows constr env
-             else
-               apply_rows_constraint ~candidate:(sizing_entry ~held_caps) ~stage origin
-                 substituted_rows constr env)
-      | Terminal_dim (is_param, d, origin) ->
-          let env = update_dim_is_param ~origin d is_param env in
-          let d = subst_dim env d in
-          validate_valid_windows ~trace:[ Dim_mismatch [ d ] ] d;
-          let env =
-            if is_param then
-              add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
-                (Set.to_list (vars_of_dim d))
-            else env
-          in
-          (* Terminal (leaf and parameter) axes resolve at their use sites — protect them from the
-             minimal-guess default of [eliminate_dim_entry] (gh-ocannl-544). *)
-          Set.iter (vars_of_dim d) ~f:add_resolve_at_use_dim;
-          let more_ineqs = close_dim_terminal ~deferred_dims ~stage ~is_param origin env d in
-          (more_ineqs, env)
-      | Terminal_row (is_param, r, origin) ->
-          let env = update_row_is_param ~origin r is_param env in
-          let r_subst = Substituted_row.subst env r in
-          let r = (r_subst :> row) in
-          validate_valid_windows_in_row ~trace:[ Row_mismatch [ r ] ] r;
-          let env = update_row_is_param ~origin r is_param env in
-          let env =
-            List.fold (r.beg_dims @ r.dims) ~init:env ~f:(fun env d ->
-                update_dim_is_param ~origin d is_param env)
-          in
-          let env =
-            if is_param then
-              add_param_dim_sites env ~direct:true (param_sites_of_origin origin)
-                (Set.to_list (dim_vars_of_row r))
-            else env
-          in
-          (* Terminal (leaf and parameter) rows resolve at their use sites — protect them from the
-             close-down default of [process_shape_row] (gh-ocannl-544). *)
-          (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
-          Env_result.to_pair
-            (close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~stage ~is_param
-               origin env r_subst)
-      | Shape_row (r, origin) ->
-          let r_subst = Substituted_row.subst env r in
-          validate_valid_windows_in_row
-            ~trace:[ Row_mismatch [ (r_subst :> row) ] ]
-            (r_subst :> row);
-          Env_result.to_pair
-            (process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row ~stage
-               origin env r_subst)
-    in
-
     (* Fold function that processes constraint, propagates origin, and handles errors *)
-    let f (ineqs, env) ineq =
+    let f (emitted, env) ineq =
       (match ineq with
       | Dim_size _ when (not (is_stage2_up stage)) && phys_equal ineq (List.hd_exn sizes) ->
-          check_held_sizes env
+          check_held_sizes ~sizes ineqs env
       | _ -> ());
       try
-        let more_ineqs, env = process_constraint env ineq in
+        let more_ineqs, env =
+          process_constraint ~stage ~held_caps ~deferred_dims ~held_totals ~has_pending_total_row
+            ~no_glb_default ~replayed_sum env ineq
+        in
         if is_stage2_up stage then remember_caps more_ineqs;
         if is_stage6_up stage then remember_emitted_totals env more_ineqs;
         if is_stage4_up stage then remember_emitted_total_rows env more_ineqs;
-        (more_ineqs @ ineqs, env)
+        (more_ineqs @ emitted, env)
       with Shape_error (s, trace) ->
         (* Add the failing constraint to the error trace *)
         let s =
@@ -9384,130 +9510,6 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
         | Broadcastable -> false)
     | _ -> false
   in
-  (* gh-ocannl-2257: a leading GLB may be waiting only for empty result remainders, as in [relu u +
-     (c ++ "a => a...")]. If the unary result closes first, its empty row becomes the draw's bound.
-     Settle the GLB's remainder while that result is still open. The remainder and its operands must
-     be ordinary unsized result rows linked by stored bare inequalities. A held structural
-     constraint could still supply axes or require a flank alignment. A shared counter can settle
-     when every total using it is ready to take a GLB that needs the same number of blocks and the
-     counter's dimension bounds admit that size. *)
-  let close_packed_glb_remainders others draws env =
-    let held_caps = lazy (ref (index_caps others ~init:(Map.empty (module Row_var)))) in
-    let row_var r =
-      match (subst_row env r).bcast with Row_var v -> Some v | Broadcastable -> None
-    in
-    let candidates =
-      List.filter_map draws ~f:(function
-        | Shape_row (r, origin) -> (
-            match row_var r with
-            | Some v when is_resolve_at_use v -> (
-                match entry_for_closing ~held_caps ~stage env v with
-                | Some (Bounds_row { is_in_param = false; glb = Some glb; constr; _ })
-                  when is_packed_draw_constr constr -> (
-                    match subst_row env glb with
-                    | { beg_dims = _ :: _ as beg_dims; dims = []; bcast = Row_var tail; prov } -> (
-                        match collect_factors beg_dims with
-                        | Some (cells, []) -> Some ((tail, prov, origin), (v, cells, constr))
-                        | _ -> None)
-                    | _ -> None)
-                | _ -> None)
-            | _ -> None)
-        | _ -> None)
-    in
-    if List.is_empty candidates then []
-    else
-      let add_row vars r = Option.fold (row_var r) ~init:vars ~f:Set.add in
-      let add_row_with_bound vars r =
-        match row_var r with
-        | Some v -> (
-            let vars = Set.add vars v in
-            match find_row env.row_env v with
-            | Some (Bounds_row { glb = Some glb; _ }) -> add_row vars glb
-            | _ -> vars)
-        | None -> vars
-      in
-      let held_rows =
-        List.fold (others @ draws) ~init:row_var_set_empty ~f:(fun rows -> function
-          | Row_eq { r1; r2; _ } -> add_row_with_bound (add_row_with_bound rows r1) r2
-          | Row_ineq { res; opnd; _ } -> add_row_with_bound (add_row_with_bound rows res) opnd
-          | Rows_constr { r; _ } -> List.fold (row_group_to_list r) ~init:rows ~f:add_row
-          | Terminal_row (_, r, _) -> add_row rows r
-          | _ -> rows)
-      in
-      let held_totals =
-        subst_dim_vars env (pending_total_vars ~init:(pending_total_vars draws) others)
-      in
-      let candidate_draws =
-        List.fold candidates
-          ~init:(Map.empty (module Row_var))
-          ~f:(fun draws ((tail, _, _), (draw, cells, constr)) ->
-            Map.set draws ~key:draw ~data:(tail, cells, constr))
-      in
-      let block_demand closings draw counter =
-        match Map.find candidate_draws draw with
-        | Some (tail, cells, constr) when Map.mem closings tail ->
-            round_up_blocks env constr ~counter cells
-        | _ -> None
-      in
-      let counter_can_close closings draw counter =
-        match subst_dim env (Var counter) with
-        | Var counter when not (Set.mem held_totals counter) ->
-            List.for_all (counter_sharers env ~draw counter) ~f:(fun v ->
-                Option.exists (block_demand closings draw counter) ~f:(fun blocks ->
-                    counter_accepts_blocks env counter blocks
-                    && Option.exists (block_demand closings v counter) ~f:(Int.equal blocks)))
-        | _ -> false
-      in
-      (* Stored GLBs already have a reverse index. Extend it locally with the draws reading a tail
-         indirectly through a result, once for all passes of [keep_agreeing]. *)
-      let users_by_tail =
-        Map.fold candidate_draws ~init:env.rows_mentioning_row
-          ~f:(fun ~key:draw ~data:(tail, _, _) users ->
-            Map.update users tail ~f:(fun old ->
-                Set.add (Option.value old ~default:row_var_set_empty) draw))
-      in
-      let counters_can_close closings tail =
-        let users = mentioning users_by_tail tail ~empty:row_var_set_empty in
-        Set.for_all users ~f:(fun draw ->
-            match sizing_entry ~held_caps env draw with
-            | Some (Bounds_row { glb = Some glb; constr; _ })
-              when Option.exists (row_var glb) ~f:(equal_row_var tail) ->
-                Option.value_map (packed_draw_counter constr) ~default:true
-                  ~f:(counter_can_close closings draw)
-            | _ -> true)
-      in
-      let rec unsized_results seen = function
-        | [] -> true
-        | v :: rest when Set.mem seen v -> unsized_results seen rest
-        | v :: rest when not (Set.mem held_rows v || is_resolve_at_use v) -> (
-            match find_row env.row_env v with
-            | Some
-                (Bounds_row
-                   { is_in_param = false; glb = None; constr = Unconstrained; res; opnd; _ }) ->
-                unsized_results (Set.add seen v) (res @ opnd @ rest)
-            | _ -> false)
-        | _ -> false
-      in
-      let closings =
-        List.fold candidates
-          ~init:(Map.empty (module Row_var))
-          ~f:(fun closings ((tail, prov, origin), _) ->
-            match find_row env.row_env tail with
-            | Some (Bounds_row { res = []; opnd = _ :: _; _ })
-              when (not (Map.mem closings tail)) && unsized_results row_var_set_empty [ tail ] ->
-                let r1 = row_of_var tail prov in
-                Map.set closings ~key:tail
-                  ~data:(Row_eq { r1; r2 = { r1 with bcast = Broadcastable }; origin })
-            | _ -> closings)
-      in
-      (* Dropping a remainder can leave a peer without a ready GLB. Submit the surviving remainders
-         together, so all agreeing totals can take their GLBs in the same pass. *)
-      let rec keep_agreeing closings =
-        let next = Map.filter_keys closings ~f:(counters_can_close closings) in
-        if Map.length next = Map.length closings then Map.data next else keep_agreeing next
-      in
-      keep_agreeing closings
-  in
   let rec draws_at_quiescence ineqs env =
     let draws, others =
       List.partition_tf ineqs ~f:(fun c -> is_draw_total c || is_draw_row env c)
@@ -9528,7 +9530,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
       draws_at_quiescence (others @ draws') env
     else
       match
-        if equal_stage stage Stage6a then close_packed_glb_remainders others draws env else []
+        if equal_stage stage Stage6a then close_packed_glb_remainders ~stage others draws env
+        else []
       with
       | [] -> (others @ draws, env)
       | closings -> draws_at_quiescence (closings @ others @ draws) env
