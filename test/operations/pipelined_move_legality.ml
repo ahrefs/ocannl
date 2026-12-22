@@ -287,7 +287,7 @@ let () =
     in
     let outcome =
       Context.compile_outcome
-        ~lowered_transform:(fun o -> [ transform o ])
+        ~lowered_transform:(fun o -> Ok [ transform o ])
         ~provenance:SO.Candidate
         ~candidate:("pml_move" ^ Int.to_string idx)
         (Context.auto ())

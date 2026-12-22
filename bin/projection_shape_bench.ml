@@ -572,8 +572,10 @@ let () =
      classification internally, so the tuned arm keeps the raising form. *)
   let compiled ~fatal_seen ?lowered_transform ~name ctx fwd =
     match
-      Context.compile_outcome ?lowered_transform ~name ~provenance:Outcome.Candidate ~candidate:name
-        ctx fwd Ir.Indexing.Empty
+      Context.compile_outcome
+        ?lowered_transform:
+          (Option.map lowered_transform ~f:(fun transform opt -> Ok (transform opt)))
+        ~name ~provenance:Outcome.Candidate ~candidate:name ctx fwd Ir.Indexing.Empty
     with
     | Ok v -> v
     | Error (Outcome.Classified c) ->

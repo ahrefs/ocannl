@@ -538,7 +538,7 @@ let () =
     let%op mcr = ma * mb in
     match
       Context.compile_outcome
-        ~lowered_transform:(fun o -> [ (transform ~out:mcr.Tensor.value) o ])
+        ~lowered_transform:(fun o -> Ok [ (transform ~out:mcr.Tensor.value) o ])
         ~provenance:SO.Candidate ~candidate:feature (Context.auto ())
         (named ("pipe_mm_" ^ feature) (Train.forward mcr))
         Ir.Indexing.Empty

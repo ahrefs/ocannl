@@ -95,7 +95,7 @@ let () =
   let c, _d, comp = pair "classified" in
   let classified =
     Context.compile_outcome
-      ~lowered_transform:(annotate_mixed ~zero:c.Tensor.value)
+      ~lowered_transform:(fun opt -> Ok (annotate_mixed ~zero:c.Tensor.value opt))
       ~provenance:Ir.Schedule_outcome.Candidate ~candidate:"bad-annotation" (Context.auto ()) comp
       Ir.Indexing.Empty
   in

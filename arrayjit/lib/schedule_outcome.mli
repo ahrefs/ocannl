@@ -251,6 +251,18 @@ val protect :
 (** Runs a phase boundary while preserving typed causes and raw backtraces. [strict] is exposed for
     policy tests; production callers should omit it and use [strict_failure_classification]. *)
 
+val protect_result :
+  ?strict:bool ->
+  classify_backend:(phase -> exn -> classified_cause option) ->
+  provenance:provenance ->
+  phase:phase ->
+  ?candidate:string ->
+  (unit -> ('a, cause) Result.t) ->
+  'a outcome
+(** {!protect} for a body that returns its refusals (gh-ocannl-3027): [Error cause] is the failure
+    that raising [Cause_at (phase, cause)] in the body would have been, with the boundary's own
+    [phase]. What the body raises is judged as by {!protect}. *)
+
 val tag : phase -> (unit -> 'a) -> 'a
 (** Tags an exception with the narrow phase where it was raised, preserving its raw backtrace.
     Existing typed transport exceptions pass through unchanged. *)

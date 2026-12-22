@@ -44,7 +44,8 @@ let run_once tag =
   let out = make_tensor "out" [| 0.0; 0.0 |] in
   let%cd add = out =: a + b in
   let code =
-    Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty add)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty add))
   in
   let routine = Backend.link root code in
   (* Print [tn -> { pool_id; offset }] for every node in the freshly linked context, sorted by name
@@ -74,7 +75,9 @@ let run_packed () =
     q =: a *. b
   in
   let code =
-    Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered
+         (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo))
   in
   let routine = Backend.link root code in
   let loc t = Map.find routine.BI.context.BI.ctx_buffers t.Tensor.value in
@@ -111,7 +114,9 @@ let run_pooled_values_correct () =
     q =: a *. b
   in
   let code =
-    Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered
+         (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo))
   in
   let routine = Backend.link root code in
   let ctx = routine.BI.context in

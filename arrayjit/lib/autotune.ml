@@ -9309,7 +9309,7 @@ module Make (D : Driver) = struct
        [D.compile_lowered_outcome] collects it around this candidate's kernel compiles, fissioned
        segments included, so no bracket is needed here and a candidate cannot be timed without
        it. *)
-    match staged (fun opt -> Sched.or_raise_transform (ct_transform opt)) with
+    match staged ct_transform with
     | Error _ when Option.is_some !ct_duplicate -> Duplicate (Option.value_exn !ct_duplicate)
     | Error failure -> Failed failure
     | Ok (cctx, routine) -> (
@@ -9447,7 +9447,9 @@ module Make (D : Driver) = struct
   let compile_advisory ?name ?on_fallback ?fallback_if ?on_unrecovered lowered_transform ctx comp
       bindings =
     match
-      D.compile_outcome ?name ~lowered_transform ~provenance:Outcome.Advisory ctx comp bindings
+      D.compile_outcome ?name
+        ~lowered_transform:(fun opt -> Ok (lowered_transform opt))
+        ~provenance:Outcome.Advisory ctx comp bindings
     with
     | Ok result -> result
     | Error (Outcome.Fatal _ as failure) -> Outcome.raise_failure failure
@@ -13512,8 +13514,9 @@ module Make (D : Driver) = struct
       | Some lowered_transform -> (
           match
             costed inst ~attempt:"seeded untuned default" ~verdict_of:outcome_verdict (fun () ->
-                D.compile_outcome ?name ~lowered_transform ~provenance:Outcome.Advisory ctx comp
-                  bindings)
+                D.compile_outcome ?name
+                  ~lowered_transform:(fun opt -> Ok (lowered_transform opt))
+                  ~provenance:Outcome.Advisory ctx comp bindings)
           with
           | Ok result -> result
           | Error (Outcome.Classified classified) when seeded_choice_changed !choice ->

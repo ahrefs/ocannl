@@ -141,7 +141,8 @@ let data_parallel ?backend_name ?(reduction = Mean) ?(weight_decay = 0.0) ?(mome
   (* The two stages before [Backend.link]: lowering, on the frontend's side of the backend
      interface, then the backend's compile of the lowering. *)
   let compile optimize_ctx ?name bindings comp =
-    Backend.compile_lowered (Backends.lower (module Backend) optimize_ctx ?name bindings comp)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered (Backends.lower (module Backend) optimize_ctx ?name bindings comp))
   in
   let num_devices = Backend.num_devices () in
   let xs = shard_along ~axis:0 ~n_shards inputs in

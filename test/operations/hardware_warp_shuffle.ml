@@ -393,7 +393,7 @@ let () =
   if on_gpu then (
     match
       Context.compile_outcome ~provenance:Outcome.User_schedule
-        ~lowered_transform:(fun opt -> [ transform opt ])
+        ~lowered_transform:(fun opt -> Ok [ transform opt ])
         (Context.auto ()) comp Ir.Indexing.Empty
     with
     | Error (Outcome.Classified { phase; cause; _ }) -> p claim (is_nested_accumulation phase cause)
@@ -537,7 +537,7 @@ let () =
   let outcome =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun x -> [ x ])
+         ~lowered_transform:(fun x -> Ok [ x ])
          ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx)
          (Context.lowering_as_written ~name o))
       ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.Candidate)
@@ -687,7 +687,7 @@ let () =
   let outcome =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun x -> [ x ])
+         ~lowered_transform:(fun x -> Ok [ x ])
          ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx)
          (Context.lowering_as_written ~name o))
       ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.Candidate)
@@ -1702,7 +1702,7 @@ let () =
      p gpu_claim
        (match
           Context.compile_lowered_outcome
-            ~lowered_transform:(fun x -> [ x ])
+            ~lowered_transform:(fun x -> Ok [ x ])
             ~provenance:Outcome.User_schedule (Lazy.force L.base_ctx)
             (Context.lowering_as_written ~name:"v1463_partial_x_gpu" o)
         with

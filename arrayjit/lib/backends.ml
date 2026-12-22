@@ -1519,7 +1519,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
 
   let empty_optimize_ctx = Low_level.empty_optimize_ctx
 
-  let%debug3_sexp compile_lowered ?lowered_transform ?floor_domain (lowering : lowering) : code =
+  let%debug3_sexp compile_lowered ?lowered_transform ?floor_domain (lowering : lowering) :
+      (code, Schedule_outcome.cause) Result.t =
+    let ( let+ ) r f = Result.map r ~f in
     warn_unchecked_lane_bounds ~facts:(device_facts ()) ~backend:Device.name;
     (* The lowering IS [code.lowered] (gh-ocannl-562): it drives codegen, I/O classification,
        liveness planning and the context-buffer delta alike, so the analysis layer and the kernels
@@ -1540,7 +1542,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let floor =
       Option.map floor_domain ~f:(fun domain -> floor_nodes ~domain ~as_written lowered)
     in
-    let lowereds =
+    let+ lowereds =
       Compile_cost.time_transform @@ fun () ->
       Schedule_outcome.tag Schedule_outcome.Transform (fun () ->
           match lowered_transform with
@@ -1548,16 +1550,17 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
               (* The transform returns the routine's kernel segments: a singleton for a
                  whole-routine schedule, one element per segment for a fissioning one. *)
               match transform lowered with
-              | [] -> invalid_arg "Backend.compile: lowered_transform returned an empty list"
-              | segments -> segments)
+              | Ok [] -> invalid_arg "Backend.compile: lowered_transform returned an empty list"
+              | (Ok _ | Error _) as segments -> segments)
           | None ->
               (* No explicit schedule: the default annotator parallelizes kernels it can prove safe
                  (docs/design/schedule-ir-optops.md §6) -- Grid x Workgroup on GPU backends,
                  pool-rendered Grid on CPU backends; the identity otherwise. Kernel fission may
                  split the routine into several kernels at cross-workgroup dependency edges; they
                  run back-to-back on the routine's stream (see [link]). *)
-              Schedule.maybe_default_schedules ~facts:(device_facts ()) ~limits
-                ~static_indices:(Indexing.bound_symbols bindings) lowered)
+              Ok
+                (Schedule.maybe_default_schedules ~facts:(device_facts ()) ~limits
+                   ~static_indices:(Indexing.bound_symbols bindings) lowered))
     in
     (* An as-written routine is hand-built IR (the gh-ocannl-562 test seam): its zeros are what the
        test is about, so they are not elided. *)

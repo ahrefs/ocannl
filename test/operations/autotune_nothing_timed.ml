@@ -84,14 +84,12 @@ module Refusing_driver : module type of Autotune.Context_driver = struct
   include Autotune.Context_driver
 
   let refuse c =
-    raise
-      (SO.Cause_at
-         ( SO.Transform,
-           SO.Not_dispatched
-             {
-               origin = (if String.equal c "baseline" then "baseline" else "candidate");
-               detail = c ^ " refused by the test's driver (gh-ocannl-2310)";
-             } ))
+    Error
+      (SO.Not_dispatched
+         {
+           origin = (if String.equal c "baseline" then "baseline" else "candidate");
+           detail = c ^ " refused by the test's driver (gh-ocannl-2310)";
+         })
 
   let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx lowering =
     let lowered_transform =
@@ -101,12 +99,12 @@ module Refusing_driver : module type of Autotune.Context_driver = struct
              backend. *)
           Some
             (fun opt ->
-              let forms = transform opt in
-              if Hash_set.mem allowed c then forms
-              else if Hash_set.length allowed < k then (
-                Hash_set.add allowed c;
-                forms)
-              else refuse c)
+              Result.bind (transform opt) ~f:(fun forms ->
+                  if Hash_set.mem allowed c then Ok forms
+                  else if Hash_set.length allowed < k then (
+                    Hash_set.add allowed c;
+                    Ok forms)
+                  else refuse c))
       | transform, _, _ -> transform
     in
     Autotune.Context_driver.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx

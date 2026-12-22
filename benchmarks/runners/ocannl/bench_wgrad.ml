@@ -102,7 +102,7 @@ let () =
         in
         List.iter (Ir.Low_level.flat_lines [ opt.Ir.Low_level.llc ]) ~f:(fun stmt ->
             if List.is_empty !loops && writes stmt then loops := nest [] stmt);
-        [ opt ])
+        Ok [ opt ])
       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
   in
   let backend = Context.backend_name ctx in
@@ -128,7 +128,8 @@ let () =
   in
   let predict plan transform =
     match
-      Context.compile_outcome ~lowered_transform:transform
+      Context.compile_outcome
+        ~lowered_transform:(fun opt -> Ok (transform opt))
         ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
     with
     | Error _ -> Stdio.printf "wgrad-model: plan=%s did not compile\n" plan

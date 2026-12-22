@@ -44,7 +44,9 @@ let () =
     q =: a *. b
   in
   let code =
-    Backend.compile_lowered (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered
+         (Backends.lower (module Backend) root.BI.optimize_ctx Idx.Empty combo))
   in
   let routine = Backend.link root code in
   let ctx = routine.BI.context in

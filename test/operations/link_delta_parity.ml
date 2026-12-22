@@ -199,7 +199,7 @@ let compile_and_estimate ?(probe = false) ~what ~form ctx comp =
         && after.pools_freed - before.pools_freed = d.ld_pools
         && Context.equal_link_delta (delta_between before after) (delta_between after after));
       refusals_unwind ~what ~pools:d.ld_pools (fun () -> Context.probe_link_delta ctx o segments));
-    segments
+    Ok segments
   in
   let before = AC.snapshot () in
   let ctx', routine =
@@ -400,7 +400,7 @@ let fusion () =
     in
     p "a rounded half read keeps mixed-input f32 fusion possible"
       (Sched.seedable_shared_target ~limits:Ll_test.f16_mma_limits rounded prod.Tensor.value);
-    [ fused prod o ]
+    Ok [ fused prod o ]
   in
   let before = AC.snapshot () in
   let ctx', routine =
@@ -499,7 +499,7 @@ let straight_line () =
       in
       Tn.Placements.unsafe_restore post.optimize_ctx.placements a
         (Some (Local, Site "1615:test-mutant"));
-      [ post ]
+      Ok [ post ]
     in
     let result, hits =
       count_hits (fun () ->
@@ -526,7 +526,7 @@ let straight_line () =
      while the mutated planner reuses bytes between successive kernels. *)
   let enable_aliasing (base : LL.optimized) =
     Unix.putenv "OCANNL_BUFFER_ALIASING" "true";
-    List.map (LL.flat_lines [ base.llc ]) ~f:(fun llc -> { base with llc })
+    Ok (List.map (LL.flat_lines [ base.llc ]) ~f:(fun llc -> { base with llc }))
   in
   let result, hits =
     Exn.protect

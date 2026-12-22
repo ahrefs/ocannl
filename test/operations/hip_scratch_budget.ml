@@ -147,7 +147,8 @@ let () =
        let outcome =
          Context.compile_outcome ~name:"hip_scratch_over_budget"
            ~lowered_transform:(fun o ->
-             [ (over_budget_transform ~out_tn:out.Tensor.value ~src_tn:src.Tensor.value ~rows) o ])
+             Ok
+               [ (over_budget_transform ~out_tn:out.Tensor.value ~src_tn:src.Tensor.value ~rows) o ])
            ~provenance:SO.User_schedule ~candidate:"over-budget scratch" ctx comp Idx.Empty
        in
        (* Release any unexpectedly linked routine without launching it: launching an over-budget

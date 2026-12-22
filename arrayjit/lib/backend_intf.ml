@@ -2565,16 +2565,22 @@ type lowering = {
     than once hands each compile a private lineage fork ({!Low_level.hermetic_copy} /
     {!Low_level.copy_optimize_ctx}). *)
 
+type lowered_transform =
+  Low_level.optimized -> (Low_level.optimized list, Schedule_outcome.cause) Result.t
+(** A routine's schedule, as a compile applies it to the lowering: the kernel segments, or the
+    refusal of a schedule that does not apply. A refusal is returned; an exception is a bug in the
+    transform (gh-ocannl-3027). *)
+
 module type Backend = sig
   type code [@@deriving sexp_of]
 
   val empty_optimize_ctx : unit -> Low_level.optimize_ctx
 
   val compile_lowered :
-    ?lowered_transform:(Low_level.optimized -> Low_level.optimized list) ->
+    ?lowered_transform:lowered_transform ->
     ?floor_domain:link_floor_domain ->
     lowering ->
-    code
+    (code, Schedule_outcome.cause) Result.t
   (** Compiles a lowering: schedules it, renders and compiles its kernels, and settles what its
       routine asks of a prior context. No lowering happens here and no program is consulted: a
       backend names no frontend type.
@@ -2582,14 +2588,15 @@ module type Backend = sig
       [lowered_transform] is applied to the optimized lowered code before backend compilation — the
       seam where schedule transforms (and hand-annotating tests) rewrite loops with hardware axis
       types, barriers and shared placements (docs/design/axis-types-for-loops.md). It returns the
-      routine's KERNEL SEGMENTS: a whole-routine transform returns a singleton ([fun o -> [ f o ]]),
-      while a transform that splits the routine into several kernels (fission,
-      {!Ir.Schedule.fission_scheduled}) returns one element per segment. The segments compile as one
-      fissioned routine and run back-to-back on the routine's stream with a device-side event
-      chained at each boundary, exactly as {!Ir.Schedule.maybe_default_schedules}' segments do. It
-      must return a non-empty list. Without one the default schedule annotator runs — also on
-      hand-built code, which passes [~lowered_transform:(fun o -> [ o ])] to stay exactly as
-      written.
+      routine's KERNEL SEGMENTS: a whole-routine transform returns a singleton
+      ([fun o -> Ok [ f o ]]), while a transform that splits the routine into several kernels
+      (fission, {!Ir.Schedule.fission_scheduled}) returns one element per segment. The segments
+      compile as one fissioned routine and run back-to-back on the routine's stream with a
+      device-side event chained at each boundary, exactly as {!Ir.Schedule.maybe_default_schedules}'
+      segments do. It must return a non-empty list. Its [Error] is the compile's, returned before
+      anything is rendered; the only [Error] there is, so a call without a transform has none.
+      Without one the default schedule annotator runs — also on hand-built code, which passes
+      [~lowered_transform:(fun o -> Ok [ o ])] to stay exactly as written.
 
       The lowering's code drives codegen, I/O classification, liveness planning and context-node
       settlement alike, so a hand-built {!Ir.Low_level.optimized} is executable rather than only

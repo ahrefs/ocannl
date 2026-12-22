@@ -138,7 +138,7 @@ let try_compile ~policy ~name o arms =
           match
             Result.bind
               (Context.compile_lowered_outcome
-                 ~lowered_transform:(fun x -> [ x ])
+                 ~lowered_transform:(fun x -> Ok [ x ])
                  ~provenance:Outcome.Candidate base_ctx
                  (Context.lowering_as_written ~name { optimized with LL.llc }))
               ~f:(Context.link_outcome ~provenance:Outcome.Candidate)

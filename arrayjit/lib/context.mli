@@ -378,14 +378,15 @@ val link : code -> t * routine
     and the node sizes a transfer reads. That hardening is no promise of this interface. *)
 
 val compile_lowered_outcome :
-  ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+  ?lowered_transform:Ir.Backend_intf.lowered_transform ->
   provenance:Ir.Schedule_outcome.provenance ->
   ?candidate:string ->
   t ->
   lowering ->
   code Ir.Schedule_outcome.outcome
-(** Containment-aware form of {!compile_lowered}, as {!compile_outcome} is of {!compile}: a failure
-    of scheduling, codegen or the device compile is returned classified (phase [Transform] unless
+(** Containment-aware form of {!compile_lowered}, as {!compile_outcome} is of {!compile}. Its
+    transform returns a refusal, which is classified as the same cause raised would be. A failure of
+    scheduling, codegen or the device compile is returned classified (phase [Transform] unless
     raised under a later one); the admission refusals are raised. *)
 
 val link_outcome :
@@ -430,7 +431,7 @@ val rebase_lowering : base:Ir.Low_level.optimized -> lowering -> lowering
 
 val compile_outcome :
   ?name:string ->
-  ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+  ?lowered_transform:Ir.Backend_intf.lowered_transform ->
   provenance:Ir.Schedule_outcome.provenance ->
   ?candidate:string ->
   t ->
