@@ -66,7 +66,7 @@ let d_k = 8
    with them their initial values, repeat only if each run builds the same tensors in the same
    order. *)
 let mask () =
-  NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
     ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
     ()
 

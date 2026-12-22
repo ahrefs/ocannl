@@ -48,7 +48,7 @@ let heads = 2
 (* Over (query [s], key [t]): causal, with the first [prefix] keys masked for every query at or past
    [prefix], and the first [dead] query rows masked entirely. *)
 let mask ~seq ~prefix ~dead =
-  NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
     ~f:(function
       | [| s; t |] -> if s >= dead && s >= t && (t >= prefix || s < prefix) then 1. else 0.
       | _ -> assert false)
@@ -266,7 +266,8 @@ let rect ~on ~block ~sq ~sk =
       let k = leaf "k" 0.2 ~b:[ sk ] ~o:[ 2; 3 ] in
       let v = leaf "v" 0.3 ~b:[ sk ] ~o:[ 2; 5 ] in
       let mask =
-        NTDSL.init ~l:"rect_mask" ~prec:Ir.Ops.single ~b:[ sq ] ~i:[ sk ] ~o:[]
+        NTDSL.init ~batch_alignment:`Suffix ~l:"rect_mask" ~prec:Ir.Ops.single ~b:[ sq ] ~i:[ sk ]
+          ~o:[]
           ~f:(function [| s; t |] -> if (s + t) % 4 <> 3 then 1. else 0. | _ -> assert false)
           ()
       in

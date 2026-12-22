@@ -536,6 +536,14 @@ tensor use `x ++ "b|c => ~b|c"`. The operand slot alone cannot change the
 marker's position on an already closed tensor. Omitting the batch row still
 passes the implicit row through.
 
+For a literal causal mask use the constructor option
+``NTDSL.init ~batch_alignment:`Suffix ~b:[ seq ] ~i:[ seq ] ...``.
+The mask row then selects the query position even when the scores have
+batch axes `[examples; seq]`. The same option works on `ndarray`, `wrap`, `wrap_padded`
+and `reshape` with a declared batch. For a bare terminal use
+``Tensor.term_with_batch_alignment ~batch_alignment:`Suffix``.
+A per-example weight uses the default prefix alignment.
+
 The syntax of a row variable:
 
 - `..`variable_id`..`: variable_id stands for the row variable identifier,

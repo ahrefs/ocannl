@@ -46,3 +46,7 @@ stride_batch selects the expected batch: true
 open_batch selects the expected batch: true
 closed middle marker restores the reduced time axis: true
 a closed marker cannot absorb an axis in an einsum slot: true
+direct_capture preserves the captured batch alignment: true
+closed_capture preserves the captured batch alignment: true
+tied_capture preserves the captured batch alignment: true
+suffix_capture preserves the captured batch alignment: true

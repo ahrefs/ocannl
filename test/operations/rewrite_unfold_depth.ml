@@ -187,7 +187,8 @@ let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
       let k = leaf_tensor "k" 0.2 ~o:[ leaf_heads; leaf_d ] in
       let v = leaf_tensor "v" 0.3 ~o:[ leaf_heads; leaf_e ] in
       let mask =
-        NTDSL.init ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~i:[ leaf_seq ] ~o:[]
+        NTDSL.init ~batch_alignment:`Suffix ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ]
+          ~i:[ leaf_seq ] ~o:[]
           ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
           ()
       in
@@ -770,7 +771,8 @@ let () =
         in
         let bias = NTDSL.O.(b1 *. b1 *. !.0.1) in
         let mask =
-          NTDSL.init ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ] ~i:[ leaf_seq ] ~o:[]
+          NTDSL.init ~batch_alignment:`Suffix ~l:"leaf_mask" ~prec:Ir.Ops.single ~b:[ leaf_seq ]
+            ~i:[ leaf_seq ] ~o:[]
             ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
             ()
         in

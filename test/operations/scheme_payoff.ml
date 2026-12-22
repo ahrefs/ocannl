@@ -45,7 +45,7 @@ let seq_input () =
     ()
 
 let causal_mask () =
-  NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ 8 ] ~i:[ 8 ] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ 8 ] ~i:[ 8 ] ~o:[]
     ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> 0.)
     ()
 

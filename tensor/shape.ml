@@ -355,6 +355,7 @@ module Delayed_ref : sig
             whose variable belongs to the reset environment. [None] when the binding at the closure
             was a dimension (a dimension and a row share only the product), or the row held a
             concatenated or affine axis over a symbolic extent. *)
+    mutable carried_marker : int; [@sexp_drop_if fun n -> n = 0]
     mutable solved_basis : string option; [@sexp_drop_if Option.is_none]
         (** [Some basis] carries the tag of a published dimension, including [default] and the
             broadcast top. [None] is a size-only value from [set_dim] or a row product. A capture
@@ -389,7 +390,7 @@ module Delayed_ref : sig
 
   val set_solved_sym : t -> Ir.Indexing.static_symbol -> unit
 
-  val set_carried_row : t -> Row.dim list option -> unit
+  val set_carried_row : t -> (Row.dim list * Row.dim list) option -> unit
   (** Sets {!field-carried_row} at a closure, from the binding the reference has then; writing the
       value already held is not a mutation. *)
 
@@ -413,6 +414,7 @@ end = struct
     var_ref : Ir.Indexing.variable_ref;
     mutable var : [ `Row of Row.row_var | `Dim of Row.dim_var | `Not_set_yet ];
     mutable carried_row : Row.dim list option; [@sexp_drop_if Option.is_none]
+    mutable carried_marker : int; [@sexp_drop_if fun n -> n = 0]
     mutable solved_basis : string option; [@sexp_drop_if Option.is_none]
     uid : int; [@equal.ignore] [@sexp_drop_if fun _ -> true]
     mutable discarded_by : string option; [@equal.ignore] [@sexp_drop_if fun _ -> true]
@@ -439,6 +441,7 @@ end = struct
         var_ref = Ir.Indexing.variable_ref ref_label;
         var = `Not_set_yet;
         carried_row = None;
+        carried_marker = 0;
         solved_basis = None;
         uid = !ref_uid;
         discarded_by = None;
@@ -495,23 +498,33 @@ end = struct
 
   let set_carried_row r row =
     check_live r;
-    if not ([%equal: Row.dim list option] r.carried_row row) then (
+    let axes, marker =
+      match row with
+      | None -> (None, 0)
+      | Some (leading, trailing) -> (Some (leading @ trailing), List.length leading)
+    in
+    if marker <> r.carried_marker || not ([%equal: Row.dim list option] r.carried_row axes) then (
       touch_ref r.uid;
-      r.carried_row <- row)
+      r.carried_row <- axes;
+      r.carried_marker <- marker)
 
   type snapshot = {
     snap_ref : t;
     snap_var : [ `Row of Row.row_var | `Dim of Row.dim_var | `Not_set_yet ];
     snap_carried_row : Row.dim list option;
+    snap_carried_marker : int;
     snap_solved_basis : string option;
     snap_var_ref : Ir.Indexing.variable_ref_snapshot;
   }
 
-  let snapshot ({ var_ref; var; carried_row; solved_basis; uid = _; discarded_by = _ } as r) =
+  let snapshot
+      ({ var_ref; var; carried_row; carried_marker; solved_basis; uid = _; discarded_by = _ } as r)
+      =
     {
       snap_ref = r;
       snap_var = var;
       snap_carried_row = carried_row;
+      snap_carried_marker = carried_marker;
       snap_solved_basis = solved_basis;
       snap_var_ref = Ir.Indexing.snapshot_variable_ref var_ref;
     }
@@ -519,14 +532,20 @@ end = struct
   let snapshot_live () = Live.fold (fun r acc -> snapshot r :: acc) live []
   let snapshot_uid s = s.snap_ref.uid
 
-  let restore { snap_ref; snap_var; snap_carried_row; snap_solved_basis; snap_var_ref } =
+  let restore
+      { snap_ref; snap_var; snap_carried_row; snap_carried_marker; snap_solved_basis; snap_var_ref }
+      =
     snap_ref.var <- snap_var;
     snap_ref.carried_row <- snap_carried_row;
+    snap_ref.carried_marker <- snap_carried_marker;
     snap_ref.solved_basis <- snap_solved_basis;
     Ir.Indexing.restore_variable_ref shape_writer snap_var_ref
 
-  let snapshot_changed { snap_ref; snap_var; snap_carried_row; snap_solved_basis; snap_var_ref } =
+  let snapshot_changed
+      { snap_ref; snap_var; snap_carried_row; snap_carried_marker; snap_solved_basis; snap_var_ref }
+      =
     (not (phys_equal snap_ref.var snap_var))
+    || snap_ref.carried_marker <> snap_carried_marker
     || (not (phys_equal snap_ref.carried_row snap_carried_row))
     || (not (Option.equal String.equal snap_ref.solved_basis snap_solved_basis))
     || Ir.Indexing.variable_ref_snapshot_changed snap_var_ref
@@ -536,6 +555,7 @@ type delayed_var_ref = Delayed_ref.t = private {
   var_ref : Ir.Indexing.variable_ref;
   mutable var : [ `Row of Row.row_var | `Dim of Row.dim_var | `Not_set_yet ];
   mutable carried_row : Row.dim list option; [@sexp_drop_if Option.is_none]
+  mutable carried_marker : int; [@sexp_drop_if fun n -> n = 0]
   mutable solved_basis : string option; [@sexp_drop_if Option.is_none]
   uid : int; [@equal.ignore] [@sexp_drop_if fun _ -> true]
   mutable discarded_by : string option; [@equal.ignore] [@sexp_drop_if fun _ -> true]
@@ -1504,12 +1524,19 @@ let check_before_binding ~where ~error_shapes ~is_row (delayed_ref : delayed_var
                   operation's ~capture_dims before calling set_equal on it."],
                [ Shape_mismatch error_shapes ] ))
 
+(* Keep the public flat list for consumers of carried_row. An equality with an open row must also
+   recover its split, even when the axes did not change. *)
+let carried_value (r : delayed_var_ref) =
+  Option.map r.carried_row ~f:(fun axes ->
+      let beg_dims, dims = List.split_n axes r.carried_marker in
+      { Row.beg_dims; dims; bcast = Broadcastable; prov = Row.empty_provenance })
+
 (* The binding a new binding of [r] ties to, and the row the closure carried for it
    (gh-ocannl-1689), read before the new binding touches [r] into the open work. A binding from
    before the closure names a dead variable, so it ties to nothing: its row, if it was one, travels
    in [carried_row], standing in for it. *)
 let previous_of (r : delayed_var_ref) =
-  if bound_before_closure r then (`Not_set_yet, r.carried_row) else (r.var, None)
+  if bound_before_closure r then (`Not_set_yet, carried_value r) else (r.var, None)
 
 (* A row's product equals a dimension: a dimension/row tie between capture references. Its
    coefficient is a constant, which a shape-scheme trace can carry (gh-ocannl-1890). *)
@@ -1605,16 +1632,12 @@ let binding_constraints ~for_projections ~as_input ~error_shapes ~previous_bindi
       let solved =
         match (carried_row, solved_dim) with
         | _ when for_projections -> []
-        | Some dims, _ ->
+        | Some row, _ ->
             (* The row itself, not its product: [[2; 3]] and [[3; 2]] are different rows. It also
                carries a row holding a symbolic extent, which has no product. *)
             [
               Row.Row_eq
-                {
-                  r1 = row_of var;
-                  r2 = { beg_dims = []; dims; bcast = Broadcastable; prov = Row.empty_provenance };
-                  origin = origin "row carried across a closure";
-                };
+                { r1 = row_of var; r2 = row; origin = origin "row carried across a closure" };
             ]
         | None, Some solved_dim ->
             [
@@ -3317,8 +3340,8 @@ let row_for_set_equal ~other (delayed_ref : delayed_var_ref) =
   | `Row row_var when not (bound_before_closure delayed_ref) ->
       Row.get_row_for_var Row.empty_provenance row_var
   | _ -> (
-      match delayed_ref.carried_row with
-      | Some dims -> { Row.beg_dims = []; dims; bcast = Broadcastable; prov = Row.empty_provenance }
+      match carried_value delayed_ref with
+      | Some row -> row
       | None ->
           let label = delayed_ref.var_ref.ref_label in
           let held =
@@ -4238,7 +4261,10 @@ let carried_row_of env row_var =
   in
   match row.bcast with
   | Row.Row_var _ -> None
-  | Row.Broadcastable -> Option.all (List.map (row.beg_dims @ row.dims) ~f:carried)
+  | Row.Broadcastable ->
+      Option.both
+        (Option.all (List.map row.beg_dims ~f:carried))
+        (Option.all (List.map row.dims ~f:carried))
 
 (** Publishes into each capture reference of [var_refs] the solution [env] has reached for the
     variable the reference is bound to: a dimension variable's solution of either kind -- a concrete
@@ -5208,8 +5234,8 @@ let deduce_within ~context deduced (result : t) =
       with Row.Shape_error (s, trace) ->
         raise @@ Row.Shape_error (context ^ " / " ^ s, Shape_mismatch [ result ] :: trace))
 
-let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes
-    ?(deduced = Not_constrained) ~debug_name ~id () =
+let make ?(batch_alignment = `Prefix) ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes
+    ?output_axes ?(deduced = Not_constrained) ~debug_name ~id () =
   let open Row in
   let f _kind d =
     (* Provenance split at construction: an unannotated user axis is a [default] atom at every size,
@@ -5222,7 +5248,11 @@ let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_ax
   in
   (* Same closed-row convention as Parser.make_row_spec. *)
   let closed kind axes =
-    let beg_dims, dims = AxisKey.default_flanks kind axes in
+    let beg_dims, dims =
+      match (kind, batch_alignment) with
+      | `Batch, `Suffix -> ([], axes)
+      | _ -> AxisKey.default_flanks kind axes
+    in
     { beg_dims; dims; bcast = Broadcastable; prov = provenance ~sh_id:id ~kind }
   in
   let make_dims kind ds = closed kind (List.map ~f:(f kind) ds) in
@@ -5239,7 +5269,10 @@ let make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_ax
     match (batch_dims, batch_axes) with
     | Some batch_dims, None -> make_dims `Batch batch_dims
     | None, Some batch_axes -> make_axes `Batch batch_axes
-    | None, None -> make_unknown `Batch
+    | None, None -> (
+        match batch_alignment with
+        | `Prefix -> make_unknown `Batch
+        | `Suffix -> invalid_arg "Shape.make: suffix alignment requires explicit batch axes")
     | Some _, Some _ -> invalid_arg "Shape.make: do not provide both batch_dims, batch_axes"
   in
   let input =

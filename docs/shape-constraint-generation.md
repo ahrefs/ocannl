@@ -419,7 +419,8 @@ not force inference.
 `Shape.make` creates the initial rows for a tensor:
 
 - provided dimensions or tagged axes become closed rows with `bcast = Broadcastable`
-  and the same default flanks as a plain spec row,
+  and the same default flanks as a plain spec row. An explicit
+  ``~batch_alignment:`Suffix`` puts declared batch axes in `dims` instead,
 - omitted kinds become open rows with empty flanks and a fresh row variable.
 
 The default user dimension constructor uses the `default` basis even for size
@@ -472,7 +473,8 @@ only by declared sources:
 - spec ellipses put the marker exactly where the user wrote `...` or `..name..`;
 - `Batch_slice` prepends an outer-left axis, requiring a leading flank;
 - row equality inherits a closed side's split as a policy choice when binding an
-  open row variable.
+  open row variable. A row captured across closure carries this split as
+  `carried_marker` along with the flat axes, including when reused via `set_equal`.
 
 The expected invariant is:
 

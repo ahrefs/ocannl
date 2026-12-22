@@ -273,3 +273,35 @@ let () =
   in
   p "a closed marker cannot absorb an axis in an einsum slot"
     (match wrong () with exception Row.Shape_error _ -> true | _ -> false)
+
+(* A closure between two uses of a captured batch must not change which coordinate survives. A
+   repeated size would hide this in the shapes. *)
+let () =
+  let run name ~close ~tie ~suffix =
+    Tensor.unsafe_reinitialize ();
+    let r = Shape.get_variable_ref "r" in
+    let a =
+      NTDSL.init ~l:"captured" ~prec:Ir.Ops.single ~b:[ 2 ]
+        ~batch_alignment:(if suffix then `Suffix else `Prefix)
+        ~f:(fun _ -> 1.)
+        ()
+    in
+    let first = NTDSL.einsum1 ~capture_dims:[ r ] "..r..| => ..r..|" a () in
+    if close then ignore (Shape.to_dims first.Tensor.shape);
+    let u, spec =
+      if tie then (Shape.get_variable_ref "u", "..u..| => ..u..|") else (r, "..r..| => ..r..|")
+    in
+    let leaf = NTDSL.term ~fetch_op:Range_over_offsets ~input_dims:[] ~output_dims:[] () in
+    let y = NTDSL.einsum1 ~capture_dims:[ u ] spec leaf () in
+    if tie then Shape.set_equal r u;
+    let x = NTDSL.range_of_shape ~batch_dims:[ 2; 2 ] ~output_dims:[] () in
+    let%op z = x + y in
+    let expected k = float_of_int (k + if suffix then k mod 2 else k / 2) in
+    p_all2
+      (name ^ " preserves the captured batch alignment")
+      (read name z) (Array.init 4 expected) ~f:Float.equal
+  in
+  run "direct_capture" ~close:false ~tie:false ~suffix:false;
+  run "closed_capture" ~close:true ~tie:false ~suffix:false;
+  run "tied_capture" ~close:true ~tie:true ~suffix:false;
+  run "suffix_capture" ~close:true ~tie:true ~suffix:true

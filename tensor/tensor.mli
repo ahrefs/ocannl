@@ -284,6 +284,14 @@ val term :
     comes from [fetch_op] is re-established by every forward run, so an optimized input should be
     data-backed ([init_data]) or a parameter. *)
 
+val term_with_batch_alignment :
+  batch_alignment:[ `Prefix | `Suffix ] ->
+  ?init_data:Ir.Assignments.init_data ->
+  ?fetch_op:fetch_op ->
+  ?grad_spec:grad_spec ->
+  op_fun
+(** Like {!term}, with explicit alignment for the declared batch axes. *)
+
 val number :
   ?label:string list ->
   ?node_label:Ir.Tnode.Label.t ->
@@ -306,7 +314,12 @@ val bits :
     initialized to the given int64 value. Useful for initializing uint4x32 tensors where exact bit
     patterns matter. [grad_spec] is by default [Prohibit_grad]. *)
 
-val ndarray : ?prec:Ir.Ops.prec -> ?grad_spec:grad_spec -> float array -> op_fun
+val ndarray :
+  ?batch_alignment:[ `Prefix | `Suffix ] ->
+  ?prec:Ir.Ops.prec ->
+  ?grad_spec:grad_spec ->
+  float array ->
+  op_fun
 (** A tensor with an explicit shape, initialized to the given values. Omitted shape rows default to
     no axes. [prec] fixes the value precision at construction, including for data-backed literals
     above [limit_constant_fill_size]. When omitted, small literals follow precision inference and

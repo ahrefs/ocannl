@@ -56,7 +56,7 @@ let () =
   (* Create a causal mask for the decoder input (shifted target sequence) *)
   (* Mask should be 0 for positions to mask out, 1 for positions to keep *)
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single
       ~b:[ tgt_seq_len - 1 ]
       ~i:[ tgt_seq_len - 1 ]
       ~o:[]

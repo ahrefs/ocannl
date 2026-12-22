@@ -286,7 +286,7 @@ let rope_frequencies ~half_d ?(base = 10000.0) () =
 
 (** Position indices [0, 1, ..., seq_len-1] as a non-learned batch-dim tensor. *)
 let position_indices ~seq_len () =
-  NTDSL.init ~l:"pos_idx" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"pos_idx" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[] ~o:[]
     ~f:(function [| pos |] -> Float.of_int pos | _ -> assert false)
     ()
 
@@ -294,7 +294,8 @@ let position_indices ~seq_len () =
     output_dims=[d_model]. Matches model width at the transformer input level, NOT per-head width.
 *)
 let sinusoidal_position_encoding ~d_model ~max_len () =
-  NTDSL.init ~l:"sinusoidal_pe" ~prec:Ir.Ops.single ~b:[ max_len ] ~i:[] ~o:[ d_model ]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"sinusoidal_pe" ~prec:Ir.Ops.single ~b:[ max_len ] ~i:[]
+    ~o:[ d_model ]
     ~f:(function
       | [| pos; i |] ->
           let i_even = i - (i % 2) in

@@ -75,7 +75,7 @@ let () =
       ()
   in
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.half ~b:[ n ] ~i:[ n ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.half ~b:[ n ] ~i:[ n ] ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
       ()
   in

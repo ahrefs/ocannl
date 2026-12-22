@@ -55,7 +55,8 @@ let loss, wpe =
       ~grad_spec:Tensor.Require_grad ()
   in
   let mask =
-    NTDSL.init ~l:"ngc_mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"ngc_mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ]
+      ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> 0.)
       ()
   in

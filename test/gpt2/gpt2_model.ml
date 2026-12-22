@@ -102,7 +102,7 @@ let weight src ~name ?(center = 0.0) ?(scale = 0.02) ~b ~o ~i ~of_hf () =
                ~f:Int.to_string)}"];
         ga
   in
-  TDSL.wrap ~l:name ~b ~i ~o (Ir.Ndarray.as_array Ir.Ops.Single ga) ()
+  TDSL.wrap ~batch_alignment:`Suffix ~l:name ~b ~i ~o (Ir.Ndarray.as_array Ir.Ops.Single ga) ()
 
 let hf_id name st = Safetensors.to_float32 st name
 
@@ -271,7 +271,8 @@ let gpt2 ~config ~src ~seq_len () =
   in
   let blocks = List.init n_layers ~f:(fun layer -> block ~config ~src ~layer) in
   let mask =
-    NTDSL.init ~l:"causal_mask" ~prec:Ir.Ops.single ~b:[ seq_len ] ~i:[ seq_len ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"causal_mask" ~prec:Ir.Ops.single ~b:[ seq_len ]
+      ~i:[ seq_len ] ~o:[]
       ~f:(function
         | [| s; t |] -> if s >= t then 1. else 0. | _ -> failwith "gpt2: unexpected mask indices")
       ()

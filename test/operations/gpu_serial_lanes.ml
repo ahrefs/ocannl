@@ -267,7 +267,7 @@ let attention ~heads =
   let scale = Float.of_int (batch * seq * d_model) in
   let%op x = x /. !.scale in
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
       ()
   in
@@ -444,7 +444,8 @@ let train_step ~bwd =
   let scale = Float.of_int (batch * train_seq * d_model) in
   let%op x = x /. !.scale in
   let mask =
-    NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ train_seq ] ~i:[ train_seq ] ~o:[]
+    NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ train_seq ]
+      ~i:[ train_seq ] ~o:[]
       ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
       ()
   in

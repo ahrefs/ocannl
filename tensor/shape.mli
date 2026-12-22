@@ -59,6 +59,8 @@ type delayed_var_ref = private {
           closure it stands in for that row. A concatenated axis of concrete components is its sum
           (gh-ocannl-1969). [None] when the binding at the closure was a dimension, or the row held
           a concatenated or affine axis over a symbolic extent. Omitted from sexps when [None]. *)
+  mutable carried_marker : int;
+      (** Number of leading axes in [carried_row]. Zero when no row is carried. *)
   mutable solved_basis : string option;
       (** [Some basis] carries a published dimension's tag, including [default] and the broadcast
           top. [None] is a size-only value from {!set_dim} or a row product. A later dimension
@@ -268,6 +270,7 @@ type terminal_type = Data of Ir.Assignments.init_data | Fetch of terminal_fetch_
 [@@deriving equal, sexp_of]
 
 val make :
+  ?batch_alignment:[ `Prefix | `Suffix ] ->
   ?batch_dims:int list ->
   ?input_dims:int list ->
   ?output_dims:int list ->
@@ -279,7 +282,9 @@ val make :
   id:int ->
   unit ->
   t
-(** Creates a shape. [id] should be the id the associated tensor (if any). At most one of the pairs
+(** Creates a shape. Declared batch axes align from the left by default. [~batch_alignment:`Suffix]
+    anchors them at the right, for example on a causal mask. Input and output axes align from the
+    right. [id] should be the id the associated tensor (if any). At most one of the pairs
     [batch_dims], [batch_axes] etc. should be given: if none, the corresponding row will be
     inferred. [batch_axes] etc. provide bases (semantic annotations) for the dimensions of the
     corresponding axes. Note that these are dimension bases and not axis labels: they need not be

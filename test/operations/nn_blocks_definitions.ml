@@ -129,13 +129,16 @@ let () =
           List.iter own ~f:(fun s -> Stdio.printf "\n%s\n" (Tensor.Scheme.to_string s))));
   Verdict.case "a transformer stack is checked once, for its layers (gh-ocannl-1814)" (fun () ->
       let num_layers = 3 in
+      (* This test needs the last axis to remain the sequence axis even under rank growth. A prefix
+         could admit more axes after [len] and fails to force a clash with a suffix mask at scheme
+         instantiation. *)
       let input len =
-        Tensor.term ~grad_spec:Prohibit_grad ~label:[ "x" ] ~batch_dims:[ 2; len ]
-          ~output_dims:[ 8 ] ()
+        Tensor.term_with_batch_alignment ~batch_alignment:`Suffix ~grad_spec:Prohibit_grad
+          ~label:[ "x" ] ~batch_dims:[ 2; len ] ~output_dims:[ 8 ] ()
       in
       let mask len =
-        Tensor.term ~grad_spec:Prohibit_grad ~label:[ "mask" ] ~batch_dims:[ len ]
-          ~input_dims:[ len ] ~output_dims:[] ()
+        Tensor.term_with_batch_alignment ~grad_spec:Prohibit_grad ~label:[ "mask" ]
+          ~batch_alignment:`Suffix ~batch_dims:[ len ] ~input_dims:[ len ] ~output_dims:[] ()
       in
       (* A fresh session and its own model. *)
       let model () =

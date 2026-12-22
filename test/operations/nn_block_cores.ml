@@ -49,7 +49,7 @@ let input ~label ~seq =
   TDSL.range_of_shape ~label:[ label ] ~batch_dims:[ 2; seq ] ~input_dims:[] ~output_dims:[ 8 ] ()
 
 let mask ~seq =
-  NTDSL.init ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
+  NTDSL.init ~batch_alignment:`Suffix ~l:"mask" ~prec:Ir.Ops.single ~b:[ seq ] ~i:[ seq ] ~o:[]
     ~f:(function [| s; t |] -> if s >= t then 1. else 0. | _ -> assert false)
     ()
 
