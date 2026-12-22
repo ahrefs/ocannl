@@ -63,11 +63,12 @@
    store [debug] fields, [traced_store], and [optimize_ctx.computations]/[alias_candidates] are
    immutable, and [ahrefs/ocannl#1000] Slice 6 discharges the placement-table half via
    [Tnode.Placements.sealed] at [Backends.compile_lowered] (types landed in Slice 3;
-   [inline_preferences] and [footprint_preferences] remain mutable until Slice 9); however, lazy
-   [Tnode.t] fields ([Tn.dims], [Tn.storage_prec]) remain outside [#1000], [C_syntax] does not
-   consume an isolated [Schedule.Validated.t] carrying [cc]'s [collect_parallel_grid] decision, and
-   ten [Backend_codegen] [Illegal_schedule | Unsupported] sites remain across [arrayjit/lib/] (nine
-   in [C_syntax.raise_legality_violation] plus [Low_level.validate_parallel_classified]). *)
+   [inline_preferences] and [footprint_preferences] remain mutable until Slice 9); however,
+   [Tn.dims] still exposes a mutable [int array] after forcing and stays outside [#1000] (whereas
+   [Tn.storage_prec] settles via [Prec_cell] once forced), [C_syntax] does not consume an isolated
+   [Schedule.Validated.t] carrying [cc]'s [collect_parallel_grid] decision, and ten
+   [Backend_codegen] [Illegal_schedule | Unsupported] sites remain across [arrayjit/lib/] (nine in
+   [C_syntax.raise_legality_violation] plus [Low_level.validate_parallel_classified]). *)
 
 open Base
 open Stdio

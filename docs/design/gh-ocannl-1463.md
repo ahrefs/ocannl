@@ -276,16 +276,16 @@ end
 
 | Retirement condition | At `3830f009b` | After `#1000` Slice 6 as designed |
 | --- | --- | --- |
-| (1) Validation and emission share zero mutable state affecting the judgment across `Validated.t` | **Unmet (partially discharged).** Lowered IR index vectors (`Indexing.Index_vec.t`) and store `debug` fields are immutable (`#2923` stage a, `#2972`); `traced_store` / `traced_array` are immutable (`#1000` Slice 2, `#2967`); `optimize_ctx.computations` and `alias_candidates` are persistent (`#1000` Slice 3, `#2973`). Still shared and mutable: `optimize_ctx.placements` (`Tn.Placements.t`), `Tn.backend_info` (written by `C_syntax` via `Tn.add_backend_info`, retired in `#1000` Slice 7 per [gh-ocannl-1000.md](gh-ocannl-1000.md) §6), and the lazy `Tnode.t` fields both validation (`Low_level.unseparated_thread_write`, `Schedule.decide_warp_reduce`) and emission (`C_syntax`) read: `Tn.dims : int array Utils.Lazy.t` (exposing a mutable `int array` even once forced) and `Tn.storage_prec : Ops.prec Utils.Lazy.t` (backed by `Prec_cell`). All 10 mutable `Tnode.t` fields and the 4 out-of-scope lazy fields (`dims`, `padding`, `storage_prec`, `delayed_prec_unsafe`) are accounted for in [gh-ocannl-1000.md](gh-ocannl-1000.md) §6. | Placement-table half **discharged** (`Tn.Placements.t` → `Tnode.Placements.sealed` at `Backends.compile_lowered`; forcing readers/peeks deleted; `serialize_workgroup_barriers` replicas `Minted Minted_local`). Overall condition remains **unmet**: the lazy `Tnode.t` fields (`dims`, `storage_prec`, `padding`, `delayed_prec_unsafe`) have no owning slice in `#1000` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §6), so `#1000` alone cannot discharge Condition (1) without either freezing/copying `dims` or validating inside the emission boundary. |
+| (1) Validation and emission share zero mutable state affecting the judgment across `Validated.t` | **Unmet (partially discharged).** Lowered IR index vectors (`Indexing.Index_vec.t`) and store `debug` fields are immutable (`#2923` stage a, `#2972`); `traced_store` / `traced_array` are immutable (`#1000` Slice 2, `#2967`); `optimize_ctx.computations` and `alias_candidates` are persistent (`#1000` Slice 3, `#2973`). Still shared and mutable: `optimize_ctx.placements` (`Tn.Placements.t`), `Tn.backend_info` (written by `C_syntax` via `Tn.add_backend_info`, retired in `#1000` Slice 7 per [gh-ocannl-1000.md](gh-ocannl-1000.md) §6), and `Tn.dims : int array Utils.Lazy.t` (read by both `Low_level.unseparated_thread_write` and `C_syntax`, returning a mutable `int array` even once forced, matching `Schedule.Validated`'s caveat in `arrayjit/lib/schedule.mli`). By contrast, `Tn.storage_prec : Ops.prec Utils.Lazy.t` (forced by `Schedule.decide_warp_reduce` and `C_syntax`) is backed by `Prec_cell`, which rejects post-forcing mutations (`arrayjit/lib/tnode.mli`), so once forced during validation it is not a post-validation mutation hazard. All 10 mutable `Tnode.t` fields and the 4 out-of-scope lazy fields (`dims`, `padding`, `storage_prec`, `delayed_prec_unsafe`) are accounted for in [gh-ocannl-1000.md](gh-ocannl-1000.md) §6. | Placement-table half **discharged** (`Tn.Placements.t` → `Tnode.Placements.sealed` at `Backends.compile_lowered`; forcing readers/peeks deleted; `serialize_workgroup_barriers` replicas `Minted Minted_local`). Overall condition remains **unmet**: `Tn.dims` (and the other lazy `Tnode.t` fields) have no owning slice in `#1000` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §6), so `#1000` alone cannot eliminate the post-validation mutable-`dims` hazard without either freezing/copying `Tn.dims` or validating inside the emission boundary. |
 | (2) Emission reads only that isolated evidence, including `cc`'s pool-parallel `Grid` decision | **Unmet.** `Schedule.Validated.t` stores only `{ facts }`; standalone `Validated.check` passes an empty `parallel_grid` set, while `C_syntax.compile_proc_units` does not consume `Validated.t` and instead runs `Schedule.check_entry` in `validate_and_collapse` and `Schedule.check_resolved` in `prepare_render` with `collect_parallel_grid`'s host-pool `Grid` decision. | Unchanged by `#1000` Slice 6 (**unmet**). |
 | (3) Zero `Cause_at (Backend_codegen, Illegal_schedule \| Unsupported)` constructions across the scanned corpus (`arrayjit/lib/**.ml`) | **Unmet.** 10 sites remain across `arrayjit/lib/`: 9 arms in `C_syntax.raise_legality_violation` (3 oracle-paired: `Rotor_not_serial`, `Read_outside_rotor`, `Privatize_tile_split`; 6 render-only: `Low_level.validate_parallel`, `dynamic_access_of_swizzled_or_pipelined_tile`, `hardware_binding_race`, `warp_shuffle_nested_accumulation`, `warp_shuffle_launch_geometry`, `warp_shuffle_unsupported`) plus `Low_level.validate_parallel_classified` (called by `Autotune.validate_segments_for_model`). | Unchanged by `#1000` Slice 6 (**unmet**). |
 
   **Verdict (`render_decline_inventory`):** **stays active.** Reopen retirement only after `#1000`
-  Slice 6 has landed, lazy `Tnode.t` reads (`Tn.dims`, `Tn.storage_prec`) are isolated or
-  validated inside emission, `cc`'s `collect_parallel_grid` decision feeds into the evidence
-  consumed by `C_syntax`, and all 10 `Backend_codegen` `Illegal_schedule | Unsupported`
-  constructions across `arrayjit/lib/**.ml` are retired (leaving only post-render external
-  compiler failures as `Backend_rejected`).
+  Slice 6 has landed, mutable `Tn.dims` arrays are isolated (frozen/copied) or validated inside
+  emission (whereas `Tn.storage_prec` is already immutable once forced via `Prec_cell`), `cc`'s
+  `collect_parallel_grid` decision feeds into the evidence consumed by `C_syntax`, and all 10
+  `Backend_codegen` `Illegal_schedule | Unsupported` constructions across `arrayjit/lib/**.ml` are
+  retired (leaving only post-render external compiler failures as `Backend_rejected`).
 
 ### 6.2 `schedule_refusal_scan` and `Result.t`-returning transforms
 
@@ -367,10 +367,10 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
    dependencies (`Stdlib.Printf.failwithf` and `Base.Error.failwiths` both fail `Unbound value` on
    baseline) from compiler-enforced rejections.
 2. **Whole-module cost probe (`schedule.pp.ml`):** re-ran Dune's exact `ocamlopt.opt` invocation
-   for preprocessed `arrayjit/lib/schedule.pp.ml` (13,893 lines via `-dsource`: 284 `Stdlib.*`
-   references including PPX-emitted `Stdlib.List.t` and `Stdlib.Option.{Some,None}`, 83
-   `Ppx_string_runtime`, and 20 `Variantslib` references) under `-nopervasives -open
-   Transform_prelude` and `-nostdlib`.
+   for preprocessed `arrayjit/lib/schedule.pp.ml` (13,893 lines via `-dsource`, containing 284
+   total `Stdlib.*` references — 93 handwritten in `arrayjit/lib/schedule.ml` and 191
+   PPX-generated — plus 83 `Ppx_string_runtime` and 20 `Variantslib` references) under
+   `-nopervasives -open Transform_prelude` and `-nostdlib`.
 
 #### Comparison matrix
 
@@ -396,12 +396,16 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
    Stdlib.List`).
 2. **`-nostdlib` with a curated prelude:** Pairing `-nostdlib -nopervasives -open Curated_prelude`
    with OCaml 5.2+ `-H` hidden transitive includes (the mechanism Dune already uses under
-   `dune-project`'s `(implicit_transitive_deps false)`) genuinely blocks every direct `Stdlib.*`,
-   `Base.*`, `Stdlib__*`, and `Base__*` reference — including `Base.Printf.failwithf`,
-   `Base.Error.raise_s`, `Base__Exn`, and `Stdlib__Printexc` — while `coalesce_body` and its
-   `invariant` escape hatch compile cleanly (`rc=0`) and unify with `Ir` types (`Low_level.t`,
-   `Indexing.Index_vec.t`, `Tnode.t`). However, three concrete facts make it prohibitive for
-   OCANNL:
+   `dune-project`'s `(implicit_transitive_deps false)`) genuinely blocks every unexported
+   `Stdlib.*` reference and every `Base.*`, `Stdlib__*`, and `Base__*` unit — including
+   `Stdlib.invalid_arg`, `Stdlib.raise`, `Base.Printf.failwithf`, `Base.Error.raise_s`,
+   `Base__Exn`, and `Stdlib__Printexc` — while `coalesce_body` and its `invariant` escape hatch
+   compile cleanly (`rc=0`) and unify with `Ir` types (`Low_level.t`, `Indexing.Index_vec.t`,
+   `Tnode.t`). Because `coalesce_body` itself calls `Stdlib.Format.asprintf`, the prototype kept
+   the function verbatim by exposing a restricted `Format`-only `Stdlib` stub (`module Stdlib =
+   struct module Format = Format end`, containing only `asprintf` and no raising functions);
+   omitting that stub requires rewriting `Stdlib.Format.asprintf` calls to `Format.asprintf`.
+   Three concrete facts make `-nostdlib` prohibitive for OCANNL:
    - *Compiler-internal and array-indexing requirements:* OCaml's format-string typechecker requires
      `CamlinternalFormatBasics` to be visible (without re-exporting it from `Curated_prelude`,
      every `Printf.sprintf` / `Format.asprintf` in `coalesce_body` fails with `Error: Unbound
@@ -413,18 +417,20 @@ internal-invariant raises §7 requires (7 real marked sites before `apply_classi
      (notably `Schedule_outcome.raise_cause`, which compiled `rc=0`) remain reachable unless every
      imported `Ir` module is also wrapped behind a curated facade.
    - *Structural and PPX cost:* `schedule.pp.ml` fails immediately under `-nostdlib` (`Unbound
-     module Stdlib` / `Unbound module Base`) and expands PPXs into 284 `Stdlib.*` references
-     (138 `Stdlib.List.t`, 20 `Stdlib.Option.Some`, 19 `Stdlib.Option.None`, plus `Format`,
-     `Domain.DLS`, `Printexc`, `Bigarray`), 83 `Ppx_string_runtime`, and 20 `Variantslib`
-     references; a `-nostdlib` library must either drop `[@@deriving ...]` and `[%string ...]`
-     from transform modules or maintain an additional curated PPX-dependency facade re-exporting
-     those generated-code references (`Stdlib.List.t`, `Stdlib.Option.*`, `Ppx_string_runtime`,
-     `Variantslib`, etc.) without exposing `Stdlib.invalid_arg`, tracked across PPX upgrades.
-     Because Dune sets compiler flags per library, isolating transforms also requires splitting
-     **both** `arrayjit.ir` (`schedule` sits between `schedule_space` and
-     `schedule_cache`/`assignments`/`c_syntax` in `arrayjit/lib/dune`) and `arrayjit.autotune_core`
-     (`sketch_families` sits alongside `autotune`), and maintaining a curated facade over `Base`,
-     `Stdlib`, and lower `Ir`.
+     module Stdlib` / `Unbound module Base`). Preprocessed `schedule.pp.ml` contains **284 total
+     `Stdlib.*` references**: **93 handwritten** in `arrayjit/lib/schedule.ml` (76
+     `Stdlib.Format.asprintf`, 13 `Stdlib.Domain.DLS.*`, 2 `Stdlib.Printexc.*`, and 2
+     `Stdlib.Bigarray.Genarray.*`, all requiring either call-site rewrites or curated
+     re-exports) and **191 PPX-generated** (138 `Stdlib.List.t`, 20 `Stdlib.Option.Some`, 19
+     `Stdlib.Option.None`, 5 `Stdlib.(==)`, 5 `Stdlib.(&&)`, and 4 `Stdlib.(=)`), alongside 83
+     `Ppx_string_runtime` and 20 `Variantslib` references. A `-nostdlib` library must therefore
+     either drop `[@@deriving ...]` and `[%string ...]` from transform modules or maintain an
+     additional curated PPX-dependency facade re-exporting those generated-code references without
+     exposing `Stdlib.invalid_arg`, tracked across PPX upgrades. Because Dune sets compiler flags
+     per library, isolating transforms also requires splitting **both** `arrayjit.ir` (`schedule`
+     sits between `schedule_space` and `schedule_cache`/`assignments`/`c_syntax` in
+     `arrayjit/lib/dune`) and `arrayjit.autotune_core` (`sketch_families` sits alongside
+     `autotune`), and maintaining a curated facade over `Base`, `Stdlib`, and lower `Ir`.
 3. **Effect- or monad-typed transform surface:** OCaml 5 algebraic effects (`Stdlib.Effect`) are
    untyped: an effectful `Refuse` does not appear in function types, an unhandled caller compiles
    with zero warnings, and an unhandled `Refuse` aborts at runtime as `Fatal error: exception
