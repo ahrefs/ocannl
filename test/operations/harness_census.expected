@@ -466,7 +466,6 @@ tools/test-test-harnesses.sh	tools/opam-env.sh
 tools/test-test-harnesses.sh	tools/per-test-cap.sh
 tools/test-test-harnesses.sh	tools/prepush-rewrite.sh
 tools/test-test-harnesses.sh	tools/repeat-steps.sh
-tools/test-test-harnesses.sh	tools/test-affected-tests.sh
 tools/test-test-harnesses.sh	tools/test-harnesses.sh
 tools/test-test-harnesses.sh	tools/test-run.sh
 tools/test-test-harnesses.sh	tools/test-test-harnesses.sh

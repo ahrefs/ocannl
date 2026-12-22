@@ -12,6 +12,10 @@
 # completion failures that invalidate a control remain failures. Ordinary
 # legs keep their assertions. The sweep follows calls to run_affected_mutant.
 # It does not scan shell text or mutate fixture inputs.
+# On every call (ordinary and --self-check), run_affected_mutant statically
+# rejects an empty FROM, a FROM that does not occur exactly once in the subject,
+# or FROM == TO, removes the scratch mutant, and names the control and anchor
+# in its report diagnostic (gh-ocannl-2967).
 #
 # The fixture mirrors the shapes the three CI catches of gh-ocannl-1235 had: a
 # library module reached from tests in other directories through a chain of
@@ -6177,6 +6181,117 @@ DUNE
   fi
   repo=$saved_repo
 fi
+
+# Static anchor checks inside run_affected_mutant (gh-ocannl-2967): reject empty
+# FROM, non-unique FROM (0 or >1 matches), and FROM == TO, remove the scratch
+# file on refusal, and report both the control and the anchor.
+leg_mutant_anchor_static_checks() {
+  local srepo=$TMP/static-anchor-repo live_rank mutant_path sa_rc sc_m
+  rm -rf "$srepo"
+  mkdir -p "$srepo/tools" || { harness_abandon 'could not create static-anchor fixture directory'; return; }
+  cp "$HERE/affected-tests.sh" "$srepo/tools/affected-tests.sh" || {
+    harness_abandon 'could not copy affected-tests.sh into static-anchor fixture'; return
+  }
+  { git -C "$srepo" init -q &&
+    mutant_ignored "$srepo" &&
+    git -C "$srepo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false add -A &&
+    git -C "$srepo" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm base; } || {
+    harness_abandon 'could not initialize static-anchor git fixture'; return
+  }
+  live_rank=$(grep -m1 '^my %rank = ' "$srepo/tools/affected-tests.sh")
+  [ -n "$live_rank" ] || { harness_abandon 'could not locate my %rank line in affected-tests.sh'; return; }
+  mutant_path=$srepo/tools/affected-mutant.sh
+
+  sa_call() { # SELF_CHECK LABEL FROM TO [EXTRA-ENV...] -> $TMP/sa-report, $sa_rc
+    local sc_mode=$1 lbl=$2 from=$3 to=$4 kv
+    shift 4
+    sa_rc=0
+    (
+      repo=$srepo out=$TMP/sa-out err=$TMP/sa-err self_check=$sc_mode pending_mutant=
+      failures=0 harness_checks=0
+      for kv in ${1+"$@"}; do export "$kv"; done
+      run_affected_mutant "$lbl" "$from" "$to" --harnesses --files x
+    ) >"$TMP/sa-report" 2>&1 || sa_rc=$?
+  }
+
+  # 1. Empty FROM anchor is rejected and scratch file is removed.
+  sa_call 0 'negative control: empty anchor probe' '' 'x'
+  if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
+     grep -qxF 'FAIL  negative control: empty anchor probe' "$TMP/sa-report" &&
+     grep -qxF '      could not construct the scratch mutant: empty mutant anchor' "$TMP/sa-report"; then
+    report 0 'run_affected_mutant: empty FROM anchor is rejected naming control and reason'
+  else
+    report 1 'run_affected_mutant: empty FROM anchor is rejected naming control and reason' \
+      "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
+  fi
+
+  # 2. Identical FROM == TO is rejected in both ordinary and --self-check runs.
+  for sc_m in 0 1; do
+    sa_call "$sc_m" 'negative control: identical anchor probe' "$live_rank" "$live_rank"
+    if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
+       grep -qxF 'FAIL  negative control: identical anchor probe' "$TMP/sa-report" &&
+       grep -qxF "      could not construct the scratch mutant: no-op mutant edit: FROM and TO are identical [$live_rank]" "$TMP/sa-report"; then
+      report 0 "run_affected_mutant: identical FROM == TO is rejected (self_check=$sc_m) naming control and anchor"
+    else
+      report 1 "run_affected_mutant: identical FROM == TO is rejected (self_check=$sc_m) naming control and anchor" \
+        "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
+    fi
+  done
+
+  # 3. staging#2872 shape: mutating %rank so the guess tier's rank anchor no longer applies
+  #    fails in both ordinary and --self-check runs, naming the control and the anchor.
+  LIVE_RANK=$live_rank perl -0777 -pi -e '
+    my $r = $ENV{LIVE_RANK};
+    my $m = $r;
+    $m =~ s/=> 4/=> 5/ or die "cannot mutate rank";
+    s/\Q$r\E/$m/ or die "rank not found";
+  ' "$srepo/tools/affected-tests.sh" || { harness_abandon 'could not mutate %rank line in static-anchor fixture'; return; }
+  for sc_m in 0 1; do
+    sa_call "$sc_m" "negative control: the guess tier's rank is what lists an alias needing one listed blind" "$live_rank" 'my %rank = ();'
+    if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
+       grep -qxF "FAIL  negative control: the guess tier's rank is what lists an alias needing one listed blind" "$TMP/sa-report" &&
+       grep -qxF "      could not construct the scratch mutant: expected one match for [$live_rank], got 0" "$TMP/sa-report"; then
+      report 0 "run_affected_mutant: broken %rank anchor fails (self_check=$sc_m) naming control and anchor"
+    else
+      report 1 "run_affected_mutant: broken %rank anchor fails (self_check=$sc_m) naming control and anchor" \
+        "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
+    fi
+  done
+
+  # 4. Anchor collision (2 matches) fails naming control and anchor, removing scratch file.
+  git -C "$srepo" show HEAD:tools/affected-tests.sh >"$srepo/tools/affected-tests.sh" || {
+    harness_abandon 'could not restore affected-tests.sh from fixture HEAD'; return
+  }
+  printf '\n# duplicate: %s\n' "$live_rank" >>"$srepo/tools/affected-tests.sh" || {
+    harness_abandon 'could not append duplicate anchor line'; return
+  }
+  sa_call 0 "negative control: the guess tier's rank is what lists an alias needing one listed blind" "$live_rank" 'my %rank = ();'
+  if [ "$sa_rc" = 1 ] && [ ! -e "$mutant_path" ] &&
+     grep -qxF "FAIL  negative control: the guess tier's rank is what lists an alias needing one listed blind" "$TMP/sa-report" &&
+     grep -qxF "      could not construct the scratch mutant: expected one match for [$live_rank], got 2" "$TMP/sa-report"; then
+    report 0 'run_affected_mutant: duplicated %rank anchor (got 2) fails naming control and anchor'
+  else
+    report 1 'run_affected_mutant: duplicated %rank anchor (got 2) fails naming control and anchor' \
+      "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
+  fi
+
+  # 5. Negative control: an unanchored edit of affected-tests.sh leaves the anchor matching once
+  #    and triggers no refusal or extra run.
+  git -C "$srepo" show HEAD:tools/affected-tests.sh >"$srepo/tools/affected-tests.sh" || {
+    harness_abandon 'could not restore affected-tests.sh for unanchored negative control'; return
+  }
+  printf '\n# unanchored comment edit\n' >>"$srepo/tools/affected-tests.sh" || {
+    harness_abandon 'could not append unanchored comment edit'; return
+  }
+  sa_call 0 "negative control: unanchored edit keeps rank anchor valid" "$live_rank" 'my %rank = ();' OCANNL_TOOL_AFFECTED_NEEDS_DUNE=1
+  if [ "$sa_rc" = 0 ] && [ ! -e "$mutant_path" ] && [ ! -s "$TMP/sa-report" ]; then
+    report 0 'run_affected_mutant (negative control): unanchored affected-tests.sh edit triggers no refusal'
+  else
+    report 1 'run_affected_mutant (negative control): unanchored affected-tests.sh edit triggers no refusal' \
+      "exit $sa_rc; exists=$([ -e "$mutant_path" ] && echo yes || echo no); out=$(cat "$TMP/sa-report")"
+  fi
+}
+harness_leg_run 'mutant anchor static checks' leg_mutant_anchor_static_checks
 
 if [ -n "$pending_mutant" ]; then
   report 1 "$pending_mutant" 'no verdict was given for the mutant'

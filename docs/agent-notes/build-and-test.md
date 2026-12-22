@@ -4832,11 +4832,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   actual mutations too. A selected control goes through `run_affected_mutant` and gives one
   `report_mutant` verdict, directly or through `expect_mutant`. Before judging a no-op, the runner
   requires its completion marker and corresponding status, or the specific refusal declared by
-  a control over an invalid invocation. `tools/test-harnesses.sh --affected --since BASE`
-  automatically adds `tools/test-affected-tests.sh --self-check --only REGEX` for the legs whose
-  controls or anchored lines in `tools/affected-tests.sh` the diff touches (gh-ocannl-2967); when
-  editing top-level mutant helpers outside a leg or running standalone, invoke `--self-check`
-  directly and cite the result in the PR.
+  a control over an invalid invocation. On every run, `run_affected_mutant` statically rejects an
+  empty `FROM`, a `FROM` that does not occur exactly once in the subject, or `FROM == TO`,
+  removing the scratch file and naming the control and anchor in its `FAIL` diagnostic
+  (gh-ocannl-2967); a no-op oracle whose anchor still occurs exactly once is caught by explicit
+  `tools/test-affected-tests.sh --self-check --only REGEX` (when adding or changing a control,
+  run it and cite the result in the PR) or the nightly `harness-affected-self-check` CI job.
   - Reach is link-level: a module reaches its whole library, and every stanza requiring it.
     So a change in `arrayjit/lib`, `tensor/` or a widely linked `test/support` library reaches
     much of the per-test alias set, including `arrayjit/test` and the `test/training` members:
