@@ -554,10 +554,10 @@ let () =
         && (not (String.equal id_b "rlsl_split_dup"))
         && not (String.equal id_a id_b)
     | _ -> false);
-  (* gh-ocannl-2855: on cc, [Low_level.serialize_workgroup_barriers] promotes a [Declare_local]
-     crossing a [Workgroup_barrier] to a [Local] node labelled [wg_loc_0__]. A batch node carrying
-     that same label must keep one disambiguated source name across both the serialized segment and
-     an ordinary sibling segment, distinct from the promoted temporary. *)
+  (* gh-ocannl-2855: on cc, [Serial_workgroup.serialize_workgroup_barriers] promotes a
+     [Declare_local] crossing a [Workgroup_barrier] to a [Local] node labelled [wg_loc_0__]. A batch
+     node carrying that same label must keep one disambiguated source name across both the
+     serialized segment and an ordinary sibling segment, distinct from the promoted temporary. *)
   let wg_collision =
     lazy
       (let wg_x_vals = Array.init n ~f:(fun i -> Float.of_int ((i * 3) + 1)) in

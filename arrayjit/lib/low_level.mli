@@ -635,6 +635,13 @@ val direct_read : scalar_t -> (Tnode.t * Indexing.Index_vec.t * Read_site.direct
     drift between them. [Get_merge_buffer] reads the merge buffer rather than the node's context
     buffer and returns [None]. *)
 
+val same_cell : Tnode.t * Indexing.Index_vec.t -> Tnode.t * Indexing.Index_vec.t -> bool
+(** The same node at syntactically equal indices. *)
+
+val scalar_mentions_symbol : Indexing.symbol -> scalar_t -> bool
+(** Whether the symbol occurs anywhere in the scalar, including merge-buffer indices and
+    [Local_scope] bodies. *)
+
 type read_charge = {
   loads : Set.M(Tnode).t;  (** Contributors loaded whichever way the selects below go. *)
   sites : Set.M(Read_site).t Map.M(Tnode).t;
@@ -1359,6 +1366,10 @@ val hardware_kind_of_axis : axis_type -> [ `Grid | `Workgroup ] option
 val hardware_axes : t -> hardware_axis_info list
 (** All hardware-annotated loops in pre-order, with their positional slots. *)
 
+val hardware_depth : [ `Grid | `Workgroup ] -> t -> int
+(** Maximum nesting depth of [kind]-annotated loops in statement position: the slot a loop of that
+    kind around the code binds. *)
+
 val slot_max_extent : hardware_axis_info list -> [ `Grid | `Workgroup ] -> int -> int
 (** Maximum extent among axes matching [kind] and [slot], or [1] when none match. Shared by launch
     dimension derivation, [Schedule.decide_warp_reduce], and [C_syntax.try_lane_all_reduce]. *)
@@ -1746,8 +1757,18 @@ val strip_launch_guard : index:Indexing.symbol -> extent:int -> t -> t list
 (** Flattens [body] to its non-empty statements ({!nonempty_stmts}) and, when that is a single
     vacuous launch guard [If (index < extent)] matching {!guard_annotated_extents}, returns the
     non-empty statements of the guarded body instead. Shared by [workgroup_reduce_sites],
-    {!serialize_workgroup_barriers}, [C_syntax.try_lane_all_reduce] and [C_syntax.try_warp_reduce]
-    so the four cannot drift apart. *)
+    [Serial_workgroup], [C_syntax.try_lane_all_reduce] and [C_syntax.try_warp_reduce] so the four
+    cannot drift apart. *)
+
+val lane_all_reduce_local_stmts : reassociable:(Tnode.t -> bool) -> t list -> scope_id option
+(** The scope local that a [Workgroup_reduce] body, given as {!strip_launch_guard} returns it,
+    accumulates into, when it is one statement accumulating into a [reassociable] one: the licensed
+    lane all-reduce. *)
+
+val warp_reduce_cell_statement : index:Indexing.symbol -> t list -> Tnode.t option
+(** The node that a [Workgroup_reduce] body, given as {!strip_launch_guard} returns it, accumulates
+    into, when it is one [Set] accumulating into a cell free of [index]: the shape a warp shuffle or
+    workgroup collective renders. *)
 
 (** {2 Optimization} *)
 
@@ -2846,6 +2867,11 @@ val reads_covered_query :
     hand-built IR tests can assert the verdict itself where the pipeline's later passes would mask a
     wrong one (gh-ocannl-1244). *)
 
+val iter_buffer_accesses : touch:(Tnode.t -> unit) -> on_opaque:(unit -> unit) -> t -> unit
+(** Calls [touch] on every node whose context buffer the statement reads or writes, [Local_scope]
+    bodies included, and [on_opaque] on [Staged_compilation]. Scope locals and the merge buffer own
+    no context buffer and are skipped. *)
+
 val buffer_access_spans : stmt_serial:bool -> t list -> (Tnode.t, int * int) Base.Hashtbl.t option
 (** gh-ocannl-489 liveness-based buffer aliasing: per-tnode access span over the final
     (post-schedule, post-fission) code of a routine, as a closed interval of positions; the input is
@@ -2947,8 +2973,8 @@ val store_source_printer : ?reserved:(string -> bool) -> t array -> t -> string
     pre-schedule stores and post-schedule synthesized stores share one batch-wide naming. Passing
     the batch's programs with [reserved] matching emitter-temporary names ensures a node keeps one
     identifier across all segments, including segments serialized by
-    {!serialize_workgroup_barriers}. Registers no code name, forces no precision, calls no
-    [Staged_compilation] callback, and writes no [debug] field. *)
+    [Serial_workgroup.serialize_workgroup_barriers]. Registers no code name, forces no precision,
+    calls no [Staged_compilation] callback, and writes no [debug] field. *)
 
 val is_lane0_guard : Indexing.symbol -> scalar_t -> bool
 (** Whether a scalar condition is [Schedule.lane0_loop]'s lane-0 guard ([lane == 0] or [0 == lane])
@@ -3023,32 +3049,3 @@ val contains_barrier : t -> bool
 val contains_if : t -> bool
 (** Whether [llc] contains an {!t.If} conditional statement (including inside nested
     {!scalar_t.Local_scope} bodies). *)
-
-type serialized_workgroup = {
-  sw_proc : optimized;
-  sw_grid_loops : (Indexing.symbol * int) list;
-      (** Outermost-first hoisted [Grid] slot loops [(sym, extent)] enclosing [sw_proc.llc]. Each
-          loop iterates [0 .. extent - 1]; [C_syntax] emits them around workgroup-entry shared-tile
-          poisoning and [sw_proc.llc]. *)
-  sw_minted_tns : Tnode.t list;
-      (** Fresh [Local] nodes minted during serialization (replicated thread-private arrays,
-          promoted barrier-crossing locals, and narrowing-rounding temporaries), passed to
-          {!Kernel_code_cache.canonical_kernel} so repeated compilations hit the kernel cache. *)
-}
-
-val serialize_workgroup_barriers :
-  scope_prec:(scope_id -> Ops.prec) ->
-  set_local_value_prec:(scope_id -> scalar_t -> Ops.prec) ->
-  reassociable:(Tnode.t -> bool) ->
-  optimized ->
-  serialized_workgroup
-(** gh-ocannl-678: lowers a GPU-scheduled procedure carrying [workgroup_shared] tiles,
-    [simdgroup_fragments], and/or explicit [Workgroup_barrier]s into a serially-executable
-    equivalent for backends without hardware workgroups or shared address spaces (such as [cc]).
-    Hoists canonical [Grid] slot loops to the kernel root, binds every
-    [Grid]/[Workgroup]/[Workgroup_reduce] loop to its positional slot coordinate (keeping
-    reassociable lane all-reduces serial, lowering cell-target collective reductions completely
-    before subsequent lane-zero reads, and guarding narrower extents), replicates thread-private
-    [Local] arrays and barrier-crossing locals per workgroup thread (preserving assignment rounding
-    precision), and fissions the workgroup loops strictly at reached synchronization points without
-    inserting phantom barriers at serial loop back-edges or skipped conditional barriers. *)

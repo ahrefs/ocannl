@@ -29,9 +29,10 @@
    to feed one from [ldmatrix] destination registers. The f16 leg pins that decline — the statement
    falls back to the swizzle-aware lane-0 micro-kernel and stays correct.
 
-   Non-CUDA backends: Metal, HIP, and C backends (via [Low_level.serialize_workgroup_barriers],
-   gh-ocannl-678) have no [ldmatrix] analogue, so their intrinsics decline the swizzled operands and
-   the scalar fallback runs (still correct — it reads elementwise through the swizzled offsets). *)
+   Non-CUDA backends: Metal, HIP, and C backends (via
+   [Serial_workgroup.serialize_workgroup_barriers], gh-ocannl-678) have no [ldmatrix] analogue, so
+   their intrinsics decline the swizzled operands and the scalar fallback runs (still correct — it
+   reads elementwise through the swizzled offsets). *)
 
 open Base
 open Ocannl

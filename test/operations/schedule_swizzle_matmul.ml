@@ -7,8 +7,8 @@
    tiles are marked in [optimized.swizzled]: codegen remaps each tile access [P*8 + col] to [P*8 +
    (col ^ (P & 7))], a per-row bijection of the minor axis, so the values are unchanged while
    same-column reads (the classic strided access of the staged A tile) spread across shared-memory
-   banks. GPU backends and C backends (via [Low_level.serialize_workgroup_barriers], gh-ocannl-678)
-   execute and must match the serial twin.
+   banks. GPU backends and C backends (via [Serial_workgroup.serialize_workgroup_barriers],
+   gh-ocannl-678) execute and must match the serial twin.
 
    The staged+tensorized composition (lane-aware Stage feeding Tensorize) with swizzled tiles pins
    the decline path: the tile-MMA intrinsic and fragment renderings assume row-major pointer+stride

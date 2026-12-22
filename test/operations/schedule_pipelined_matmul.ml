@@ -33,10 +33,10 @@
    distinguish the depths, and the pipelined companion section alone must separate byte-identical IR
    whose side-table depths differ (the phase-2 aliasing hazard, pinned by record surgery).
    Validation legs pin the illegal placements. On C backends (gh-ocannl-678),
-   [Low_level.serialize_workgroup_barriers] renders workgroup-shared staging into barrier-fissioned
-   serial C loops, so the execution parity and depth-2-vs-depth-1 legs run there too (while GPU-only
-   source checks stay gated on [on_gpu]); the schedule-level validation errors are the typed
-   Illegal_schedule declines autotune candidates see. *)
+   [Serial_workgroup.serialize_workgroup_barriers] renders workgroup-shared staging into
+   barrier-fissioned serial C loops, so the execution parity and depth-2-vs-depth-1 legs run there
+   too (while GPU-only source checks stay gated on [on_gpu]); the schedule-level validation errors
+   are the typed Illegal_schedule declines autotune candidates see. *)
 
 (* cc-fp-contract: exact-operands -- dyadic small operands whose products and sums stay exact in
    f32 *)

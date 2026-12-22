@@ -727,8 +727,8 @@ files.
   constructor breaks `classify_statement`, and adding a new effect class breaks every client).
   Structural IR rewriters share `Low_level.map_stmt_children` / `map_scalar_children` (and the
   exported recursive `Low_level.map_indices` / `map_scalar_indices`, used by `Schedule.map_code`
-  and `Low_level.serialize_workgroup_barriers`' walkers, gh-ocannl-2536), keeping reconstruction
-  decoupled from `Access_fold`'s analysis policies; affine path construction and cleanup's
+  and `Serial_workgroup.serialize_workgroup_barriers`' walkers, gh-ocannl-2536), keeping
+  reconstruction decoupled from `Access_fold`'s analysis policies; affine path construction and cleanup's
   placement-dependent survival checks retain their own semantics; do not infer execution order
   among hoisted sibling scope definitions from scalar source order: an analysis that needs it walks
   the `Emitted` mode (next bullet).

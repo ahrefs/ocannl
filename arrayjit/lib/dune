@@ -131,6 +131,7 @@
   schedule_space
   schedule
   schedule_cache
+  serial_workgroup
   assignments
   task
   backend_intf

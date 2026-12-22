@@ -1737,8 +1737,8 @@ let () =
      i_i x j x k_i micro-kernel reading the tiles. The ma tile's minor extent (8) is below the
      width: 8 lanes load under a folded-or-surviving [lane < 8] guard; the mb tile's minor extent
      (32) equals the width: the lane replaces the loop outright. Both GPU backends and C backends
-     (via [Low_level.serialize_workgroup_barriers], gh-ocannl-678) execute and must match the serial
-     twin. --- *)
+     (via [Serial_workgroup.serialize_workgroup_barriers], gh-ocannl-678) execute and must match the
+     serial twin. --- *)
   let%op mc3 = ma * mb in
   (* [bm] is the row block and [bk] the outer-k block — the extents of each [k_o] step's [Tile_mma]
      — for formats whose intrinsic tile exceeds the default (fp8's m16n8k32). *)

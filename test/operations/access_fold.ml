@@ -914,7 +914,7 @@ let () =
         source = llc;
       }
     in
-    LL.serialize_workgroup_barriers
+    Ir.Serial_workgroup.serialize_workgroup_barriers
       ~scope_prec:(fun _ -> single)
       ~set_local_value_prec:(fun _ _ -> single)
       ~reassociable:(fun _ -> true)
@@ -988,7 +988,7 @@ let () =
     ]
     ~f:(fun operand ->
       match serialize ~nodes:[ out_cv; tile_cv ] (guarded_sync operand) with
-      | (_ : LL.serialized_workgroup) -> false
+      | (_ : Ir.Serial_workgroup.serialized_workgroup) -> false
       | exception Invalid_argument msg ->
           String.is_substring msg ~substring:"synchronization under non-uniform If guard")
 

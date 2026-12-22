@@ -10,8 +10,8 @@
    moves to workgroup-shared memory so Metal's simdgroup fragment intrinsics keep firing — the
    epilogue then renders after the intrinsic block's trailing barrier; a companion [epf_mma_shared]
    leg forces [shared = true] on every backend so C backends also execute the shared-accumulator
-   path through [Low_level.serialize_workgroup_barriers] while [epf_mma] preserves production CPU
-   [shared = false] coverage).
+   path through [Serial_workgroup.serialize_workgroup_barriers] while [epf_mma] preserves production
+   CPU [shared = false] coverage).
 
    Elementwise epilogues never reorder the reduction, so on the C backends every fused form must
    match the two-kernel form BITWISE; GPU fragment paths stay under the usual tolerance (the tile
@@ -280,9 +280,9 @@ let () =
     ~shared_on_cc:false census3;
 
   (* Companion shared-accumulator leg: forces [shared = true] on every backend so C backends execute
-     [Fuse_epilogue { shared = true }] through [Low_level.serialize_workgroup_barriers] (barrier
-     fission with 0xFF shared-tile poisoning), while preserving the [shared = false] production CPU
-     register-tiled coverage in [epf_mma] above. *)
+     [Fuse_epilogue { shared = true }] through [Serial_workgroup.serialize_workgroup_barriers]
+     (barrier fission with 0xFF shared-tile poisoning), while preserving the [shared = false]
+     production CPU register-tiled coverage in [epf_mma] above. *)
   let _, _, prod3_s, mc3_s = make_graph () in
   let has_epilogue_sibling_s = ref false in
   let is_shared3_s = ref false in
