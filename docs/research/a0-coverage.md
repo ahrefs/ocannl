@@ -88,7 +88,7 @@ about the intended trainable parameters.
 ## Three changes to the value source
 
 Hold x at batch [2,3]. Use a separate value source with the same feature
-row [8].
+row [8]. First use the historical all-leading declarations.
 
 * **[2,4]** changes the sequence length. The score contraction requires its
   key label to equal 3. The context contraction requires its key label
@@ -135,6 +135,32 @@ along its whole suffix. Running the stronger check rejects both expanded
 examples at **all ranks** under that restriction. In the normalized graph
 at least one nonleading marker is therefore necessary. An increase in the
 available rank alone cannot explain the change.
+
+### Why the sequence control changes with prefix batches
+
+With today's declarations, [2,4]◇ fixes the first two value axes.
+The context contraction reads the **last** axis of the projected value V.
+Those positions need not coincide. In the raw graph K and V have equal
+batch words. They share the prefix through the scores and their final
+labels coincide through the scores' input row. The two declared prefixes
+[2,3] and [2,4] therefore conflict at every rank.
+
+In the full graph, if the weight batch has rank two, both K and V must
+still have rank two. The same input-row conflict between 3 and 4 applies.
+The script checks this by bounding the weight batch with two fresh labels
+and running `suffix_conflict`. At rank three the following assignment works.
+
+* Extend V to [2,4,3]. Give the exponential and sum [2]◇[3] so that the
+  weights can insert 4. Both key labels are now 3.
+* Give the context [2,4,3] and the projection [2]◇[4,3]. The residual
+  [2,3,4,3] preserves the prefix of x and inserts 3 into the projection.
+
+With endpoint markers, rank three cannot fit the contiguous [2,3] from
+the scores into a weight batch starting with [2,4]. At rank four use
+[2,4,2,3] on V, weights, context and projection and [2,3,2,4,2,3] on
+the residual. Both witnesses replay all three ports. Neither makes a
+length-four sequence interchangeable with a length-three one. In both
+solutions 4 has become an outer batch axis.
 
 ## Recovering a witness from a closing
 

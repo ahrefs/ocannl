@@ -419,6 +419,17 @@ def check_prefix_batches():
                 for end in (Row(left=axes), Row(right=axes)):
                     assert recover(store, {**ports, key: end}) is None
 
+    # A prefix declaration fixes the first two axes, even when the second
+    # was written as a sequence length. If the weights have at most two
+    # axes, K and V cannot grow and their last axes clash. The fresh labels
+    # impose no width restriction on those two positions.
+    changed = attention((2, 3), 1, True, (2, 4), prefix_batch=True)
+    capped = changed + [Constraint(word("cap0", "cap1"), Row(hole="0.attn.b"))]
+    assert suffix_conflict(capped, *bounds(capped))
+    witness((2, 3), (2, 4), (2, 4, 3), (2, 3, 4, 3), interior=True)
+    witness((2, 3), (2, 4), (2, 4, 2, 3), (2, 3, 2, 4, 2, 3))
+    print("prefix [2,4]: rank two refuted, full witnesses at ranks three and four")
+
     witness((2, 3), (7, 3), (7, 3, 2, 3), (2, 3, 7, 3, 2, 3))
 
     # End insertions preserve a contiguous copy of batch in the weights.
@@ -438,7 +449,7 @@ def check_prefix_batches():
         for rank in range(n + 1, 2*n + 1):
             assert not offsets(batch, source, rank)
         assert offsets(batch, source, 2*n + 1) == [n + 1]
-    print("prefix batches: 17 full witnesses, weight rank n+1 vs 2n+1 for n=2..9")
+    print("prefix [7,3] and separation family: 17 full witnesses, weight rank n+1 vs 2n+1 for n=2..9")
 
 
 def check():
@@ -461,7 +472,7 @@ def check():
                 assert bounds(bad) == (lo, hi)
                 assert suffix_conflict(bad, lo, hi)
                 assert not attempt(bad, lo)
-    print("24 successful least-rank and reference replays, 24 incompatible value sequences")
+    print("all-leading literals: 24 successful least-rank and reference replays, 24 incompatible value sequences")
 
     for source in ((7, 3), (2, 5, 3)):
         for full in (False, True):
