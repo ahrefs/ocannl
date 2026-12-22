@@ -743,33 +743,15 @@ end
 
 let () = Shape.set_on_closure (Boundary.record_checkpoint [@alert "-session_boundary"])
 
-let comp_nodes (comp : Asgns.comp) =
-  let fragment_nodes fragments =
-    Set.map (module Tn) fragments ~f:(fun ((tn, _) : Asgns.Fragment.t) -> tn)
-  in
-  Set.union_list
-    (module Tn)
-    [
-      Asgns.collect_mentioned comp.Asgns.asgns;
-      comp.Asgns.embedded_nodes;
-      fragment_nodes comp.Asgns.owned;
-      fragment_nodes comp.Asgns.requires;
-      comp.Asgns.zeroes;
-      comp.Asgns.accumulates;
-      comp.Asgns.persists;
-    ]
-
 (* gh-ocannl-2954: a host-backed literal lowers to [Noop] and never forces a shape read during
    lowering, so [Train] entry points call this after compilation to close inference when any node of
    the compiled computation is still open. Checking [!open_nodes] first leaves non-[Noop] routines
    and already-closed computations untouched. *)
 let close_if_open_comp ?extra_nodes (comp : Asgns.comp) : unit =
   if not (List.is_empty !open_nodes) then
-    let nodes =
-      match extra_nodes with
-      | None -> comp_nodes comp
-      | Some extra -> Set.union extra (comp_nodes comp)
-    in
+    let primary, policy_only = Asgns.comp_nodes comp in
+    let nodes = Set.union primary policy_only in
+    let nodes = Option.value_map extra_nodes ~default:nodes ~f:(Set.union nodes) in
     if List.exists !open_nodes ~f:(Set.mem nodes) then Shape.finish_inference ()
 
 let with_unchanged_roots ~f =

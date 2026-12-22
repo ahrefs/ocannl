@@ -136,6 +136,11 @@ type comp = {
     and requires nothing (it fills [zeroes] only), and initialization and hand-written [%cd]
     assignments fill none: a hand-written write to a gradient neither contributes nor resets. *)
 
+val comp_nodes : comp -> Tnode.t_set * Tnode.t_set
+(** All nodes of a computation, split to preserve the first stale-node diagnostic. The first set
+    contains {!collect_mentioned}, embedded nodes, fragment owners and requirements, zeroes and
+    accumulations. The second contains nodes named only by [persists] or [accumulation_runs]. *)
+
 val comp :
   ?owned:Set.M(Fragment).t ->
   ?requires:Set.M(Fragment).t ->

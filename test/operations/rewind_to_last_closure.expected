@@ -32,6 +32,9 @@ discarded big: compiled, refused: true
 discarded big: read through the context, refused: true
 discarded big: printed, refused: true
 a program that only writes a discarded node: compiled, refused: true
+a discarded node only in persists is refused, naming the rewind and the failure: true
+a discarded accumulation_runs key alone is refused, naming the rewind and the failure: true
+a discarded write is still reported before an older persists-only node: true
 a [%cd] assignment into a discarded tensor is refused at construction: true
 discarded [%cd] program: compiled, refused: true
 model B's context values survive the rewind: true
