@@ -841,8 +841,8 @@ files.
   (`case_rejection_after_footprint`).
   Four more things that are easy to get wrong: (a) the decision is per ROUTINE, not a placement — a
   consumer routine footprint-scopes a node an earlier routine left `Virtual` on the template's own
-  reduction extent (`template_facts`, over a SNAPSHOT of the traced store: reading the template
-  registers operands the routine never mentions), the gh-573 corner, and the node stays
+  reduction extent (`template_facts`, read-only over the persistent `traced_store`, registering no
+  unmentioned operands), the gh-573 corner, and the node stays
   `Virtual 152` in the lineage; (b) a read may be footprinted only in a MATERIALIZED
   consumer's setter, in a single-writer top-level statement, unguarded, outside a scan and outside
   a storage pass — anywhere else the read would land in a stored template (replayed by a later
