@@ -557,6 +557,15 @@ files.
   serial rerun keys on its text, and CUDA's `classify_failure` declines it `No_device_writes` in a
   search (HIP's does not classify it). The global debug info counts `launch_memory_retries` and
   `launch_memory_refusals`.
+- **CUDA leaves `max_thread_private_bytes` unset** (gh-ocannl-1341). On rog-nv's RTX 5070 Ti Laptop
+  (NVRTC 13.5, driver API 13050), two one-thread blocks each filled a private float array forward
+  and drained it in reverse. NVRTC and the driver JIT accepted the sweep from 64 KiB through
+  1 MiB, including both sides of the documented 512 KiB. The first refusal was OCANNL's at link.
+  With 12406751232 B over 70656 resident threads the limit was 175593 B. A 175592 B array
+  linked, while one more float took the driver's frame to 175600 B and drew `Thread_scratch`.
+  The ratio varies by device. Even below it a launch needs enough free memory, and the sweep
+  establishes no launch guarantee on larger cards. `test/operations/thread_private_gate.ml`
+  checks admission to codegen and `test/operations/cuda_launch_reservation.ml` checks refusal at link.
 - **A refused graph LAUNCH is never retried on its exec** (gh-ocannl-1872). Measured on rog-nv
   under a neighbour's hold: after `cuGraphLaunch` of a cached exec answered
   `CUDA_ERROR_OUT_OF_MEMORY`, its retry was accepted with the memory still held, and the replay
