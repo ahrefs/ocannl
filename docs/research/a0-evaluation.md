@@ -63,7 +63,10 @@ The refusals are checked against the actual conflicting sizes. The
 literal convention. Its larger softmax witnesses rely on that convention.
 For example its residual [2,5,2,3] admits ◇[2,3] but conflicts with
 [2,3]◇ on axis two. Those witnesses do not establish satisfiability
-for today's literals. The compiler refusals alone cannot settle it either.
+for today's literals. A [new family of witnesses](a0-coverage.md#how-much-rank-does-an-interior-marker-save)
+does establish it for both of the last two cases in the full graph.
+For [2,5,3] the minimum weight batch rank is three with interior markers
+and five when every inferred row must use one of its two endpoints.
 
 ## What the compiler carries into closure
 

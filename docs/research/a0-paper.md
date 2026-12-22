@@ -25,6 +25,11 @@ This is a claim about implicit alignment under shared layout. An explicit
 einsum can always name the desired coordinates. Use the shared consumer
 example below to turn this local observation into an inference question.
 
+Follow with the [attention rank separation](a0-coverage.md#how-much-rank-does-an-interior-marker-save).
+Here even unlimited intermediate ranks and a fresh endpoint choice on
+each inferred row cost n additional batch axes on the weights. Keep the
+distinction between declarative witnesses and compiler policy visible.
+
 ## Opening page
 
 Start with the [workshop manuscript](../ocannl_workshop_article_human.md)'s

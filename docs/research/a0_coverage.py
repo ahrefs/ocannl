@@ -393,6 +393,54 @@ def coverage(include_forest):
                   *counts, len(parts), *covered)
 
 
+def check_prefix_batches():
+    """Recover all local labels from witnesses for today's literal batch convention."""
+    def witness(batch, source, weights, residual, interior=False):
+        store = attention(batch, 1, True, source, prefix_batch=True)
+        rows, _ = certificate(batch, 1, True)
+        ports = {x: rows[x] for x in visible_names(store)}
+        for name in ("v", "attn", "context", "projected"):
+            ports[f"0.{name}.b"] = vector(*weights)
+        ports["0.residual.b"] = vector(*residual)
+        if interior:
+            for name in ("exp_vals", "sum", "projected"):
+                key = f"0.{name}.b"
+                axes = ports[key].flat
+                ports[key] = Row(axes[:1], None, axes[1:])
+        else:
+            assert all(not r.left or not r.right for r in ports.values())
+        answer = recover(store, ports)
+        assert answer is not None and replay(store, *answer)
+        if interior:
+            # Neither endpoint suffices for these particular alignments.
+            for name in ("exp_vals", "sum", "projected"):
+                key = f"0.{name}.b"
+                axes = ports[key].flat
+                for end in (Row(left=axes), Row(right=axes)):
+                    assert recover(store, {**ports, key: end}) is None
+
+    witness((2, 3), (7, 3), (7, 3, 2, 3), (2, 3, 7, 3, 2, 3))
+
+    # End insertions preserve a contiguous copy of batch in the weights.
+    # Context equates all but the last axis of weights and V. Count all
+    # offsets of that copy consistent with the prefix forced by source.
+    def offsets(batch, source, rank):
+        prefix = source[:rank - 1]
+        return [i for i in range(rank - len(batch) + 1)
+                if all(i+j >= len(prefix) or prefix[i+j] == d
+                       for j, d in enumerate(batch))]
+
+    for n in range(2, 10):
+        batch = (2,) + (3,) * (n - 1)
+        source = (2, 5) + batch[1:]
+        witness(batch, source, source, batch + source[1:], interior=True)
+        witness(batch, source, source + batch, batch + source + batch)
+        for rank in range(n + 1, 2*n + 1):
+            assert not offsets(batch, source, rank)
+        assert offsets(batch, source, 2*n + 1) == [n + 1]
+    print("prefix batches: 17 full witnesses, weight rank n+1 vs 2n+1 for n=2..9")
+
+
 def check():
     for full in (False, True):
         for batch in ((3,), (2, 3), (2, 5, 3)):
@@ -442,4 +490,5 @@ if __name__ == "__main__":
     cli.add_argument("--forest", action="store_true", help="also run a0_forest.classify")
     args = cli.parse_args()
     check()
+    check_prefix_batches()
     coverage(args.forest)

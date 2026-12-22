@@ -1,7 +1,7 @@
 # A0 · What the attention graph actually requires
 
 This comparison fixes the earlier all-leading convention for literal rows.
-[Production replay](a0-evaluation.md) passes `prefix_batch=True` to the
+[Production replay](a0-evaluation.md) passes the `prefix_batch` flag to the
 same graph builder to anchor literal batches on the left. The two stores
 can differ when ranks grow.
 
@@ -262,3 +262,65 @@ the result axes and [2]◇ works, but no leading model remains. Separately,
 allowing an explicit prefix in the result [2]x of a comparison with
 operand ◇[3] permits x = ◇[3] while the least rank zero fails. Thus
 leading assignments alone do not justify truncation.
+
+## How much rank does an interior marker save?
+
+Consider the full one-block graph with the current literal convention.
+Keep the existing three axis roles, operand order, graph and two
+declared batches fixed. Allow each inferred tensor row its own marker.
+Compare the minimum batch rank of the attention weights to the minimum
+when each inferred marker must sit at either endpoint. All other ranks
+are unbounded. This is the hand-translated forward model. In particular
+the current compiler rejects the changed source in the first example.
+
+Let X = [2] U with U a nonempty word of threes, and let the value
+source have batch S = [2,5] U. Write n for the length of X. Then
+
+| Allowed markers | Minimum weight batch rank | Example for X = [2,3] |
+|---|---:|---|
+| Anywhere | n+1 | [2,5,3] |
+| Either endpoint per row | 2n+1 | [2,5,3,2,3] |
+
+**Lower bounds.** The value projection V starts with S because the
+source has a trailing marker. The context contraction requires equal
+batch ranks for V and the weights and equates every batch coordinate
+except the last. Thus their rank r is at least n+1.
+
+The query starts with X. Its entire batch equals the score batch by
+the first contraction. Follow the path from scores through scaling,
+centering, exponential and division to the weights. Each comparison
+preserves the operand's exact atoms. With endpoint markers it can
+only add a prefix or suffix, so the weights contain X as a contiguous
+block. At r = n+1 the forced prefix of the weights is S without its
+last axis. Its only 2 is followed by 5, so X cannot start there.
+The remaining one free axis is too short. At r ≥ n+2 all of S is
+forced and the same obstruction holds. A fresh copy of X must fit
+after S, giving r ≥ 2n+1. Even though the two sequence axes in the
+context contraction have different labels, this argument needs no
+equality between them.
+
+**Witnesses.** Use the [reference certificate](a0_coverage.py) through
+the exponential and sum, with batch X on the nonscalar activations.
+Leave input and output rows unchanged throughout.
+
+* With interior markers, give both exponential and sum the split [2]◇U.
+  The weights can insert 5. Give weights, V, context and projected
+  context batch S. Mark the projection [2]◇[5] U and use X [5] U for
+  the residual, inserting U after the first axis of the projection.
+* With endpoint markers, put the marker before the exponential and
+  sum batches. Give weights, V, context and projection batch S X.
+  Give the projection a leading marker and use X S X for the residual.
+  All remaining inferred rows can use leading markers.
+
+Thus the absolute rank difference grows with n. The raw graph has no
+intervening normalization path. It would equate the second axis of X
+with the 5 in S, which is impossible. For the other changed source
+[7,3], the first axes already disagree in the raw graph. In the full
+graph the endpoint construction works with X = [2,3] and S = [7,3].
+
+Run `python3 -B docs/research/a0_coverage.py`. The prefix-batch checks
+recover the local labels and replay all 17 witnesses (n = 2 through 9
+and the [7,3] case). They enumerate candidate block offsets below and
+at the endpoint threshold. Moving any one of the three specified
+interior markers to either endpoint while keeping those ports fixed
+fails recovery. The general lower bound above is a paper argument.
