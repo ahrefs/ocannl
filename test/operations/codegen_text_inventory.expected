@@ -148,6 +148,7 @@ test/operations/cc_trig_reduction.ml [run by @test/operations/runtest-cc_trig_re
     "ocannl_cc_sinf("
     "sin("
     "sinf("
+test/operations/child_map_boundaries.ml [run by @test/operations/runtest-child_map_boundaries]
 test/operations/concat_loop_symbols.ml [renders generated text in memory; run by @test/operations/runtest-concat_loop_symbols]
 test/operations/cost_model_floor.ml [renders generated text in memory; run by @test/operations/runtest-cost_model_floor]
 test/operations/cpu_channel_vectors.ml [run by @test/operations/runtest-cpu_channel_vectors]
@@ -724,6 +725,7 @@ so, listed next, and the goldens' families say which backends a change has to be
 @test/operations/runtest-cc_march_census-w64_wide_foreign
 @test/operations/runtest-cc_march_census-w64_wide_host
 @test/operations/runtest-cc_trig_reduction
+@test/operations/runtest-child_map_boundaries
 @test/operations/runtest-concat_loop_symbols
 @test/operations/runtest-cost_model_floor
 @test/operations/runtest-cpu_channel_vectors

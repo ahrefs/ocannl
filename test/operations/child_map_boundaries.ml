@@ -13,8 +13,12 @@ module Tn = Ir.Tnode
 module Ops = Ir.Ops
 module Idx = Ir.Indexing
 module Ll = Ll_test
+module Generated = Test_utils.Generated
 open Verdict.Claims
 
+let () = Utils.settings.output_debug_files_in_build_directory <- true
+let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
+let () = Generated.init ~backend_name
 let n = 4
 let mk = Ll.node_factory ~first_id:26870 ~dims:[| n |] ()
 
@@ -115,12 +119,36 @@ let () =
   in
   p "(b1) validate_scope_bodies refuses a Set_dynamic inside a Local_scope body" refused
 
-(* (b2) The scatter [rewrite_one_hot_reductions] mints repeats its index inside the read-back
-   gather. When the index is an inlined computation, the scatter's index and the gather's are the
-   same [Local_scope], which the backend defines once per statement, and CSE keeps them structurally
-   equal rather than sharing them: that equality is what makes the gather the scatter's own
-   read-modify-write ([a_stmt_write], gh-ocannl-1244). *)
+(* (b2) The guarded scatter [rewrite_one_hot_reductions] mints binds pure unconditional
+   [Local_scope]s in its index expression once ahead of the [If] via a fresh [Declare_local] +
+   [Set_local] holding the original [Local_scope] (ahrefs/ocannl#2816), computing the index once per
+   position rather than once for the guard and once for the scatter, while keeping the [Local_scope]
+   out of the [If] condition so narrow-float index reductions keep their widened accumulator
+   residency ([C_syntax.scope_census]). Both the scatter's and its read-back gather's dynamic
+   indices become [Get_local] of that hoisted local, keeping them structurally equal so
+   [stmt_write_for_read] still records the gather as the scatter's own read-modify-write
+   ([a_stmt_write], gh-ocannl-1244). *)
 let () =
+  let count_var_decls ~src (id : LL.scope_id) =
+    let prefix = Scope_emission.local_prefix id.LL.scope_id in
+    String.split_lines (Generated.main_logic src)
+    |> List.count ~f:(fun line -> Scope_emission.declares ~prefix (String.lstrip line))
+  in
+  let scopes_of tn llc =
+    let ids = ref [] in
+    Ll.walk llc ~on_scope:(fun id -> if Tn.equal id.tn tn then ids := id :: !ids);
+    List.dedup_and_sort !ids ~compare:LL.Scope_id.compare
+  in
+  let if_cond_reads_local target llc =
+    let found = ref false in
+    Ll.walk llc ~on_stmt:(function
+      | LL.If { cond = c, _; _ } ->
+          Ll.walk_scalar c ~on_scalar:(function
+            | LL.Get_local id when LL.equal_scope_id id target -> found := true
+            | _ -> ())
+      | _ -> ());
+    !found
+  in
   let positions = 4 and classes = 4 and parts = 2 in
   let labels = mk ~dims:[| positions; parts |] "cse_oh_labels"
   and g = mk ~dims:[| positions |] "cse_oh_g"
@@ -162,10 +190,24 @@ let () =
       | _ -> ());
     !vs
   in
+  let declared_idx_ids = ref [] in
+  Ll.walk o.LL.llc ~on_stmt:(function
+    | LL.Declare_local { id; _ } when Tn.equal id.tn idx ->
+        declared_idx_ids := id :: !declared_idx_ids
+    | _ -> ());
+  let idx_scopes = scopes_of idx o.LL.llc in
+  let bound_idx_id = ref None in
   (match !scatters with
   | [ (((dv, _) as dyn_value), llsc) ] ->
-      p "(b2) the one-hot scatter's index is an inlined computation"
-        (match dv with LL.Local_scope _ -> true | _ -> false);
+      (match dv with LL.Get_local id when Tn.equal id.tn idx -> bound_idx_id := Some id | _ -> ());
+      p "(b2) the guarded scatter binds its inlined index via Declare_local ahead of the If"
+        (match (dv, idx_scopes) with
+        | LL.Get_local id, [ scope_id ] ->
+            Tn.equal id.tn idx
+            && List.exists !declared_idx_ids ~f:(LL.equal_scope_id id)
+            && (not (LL.equal_scope_id id scope_id))
+            && not (if_cond_reads_local scope_id o.LL.llc)
+        | _ -> false);
       p_exists "(b2) its read-back gather keeps an index structurally equal to the scatter's"
         (gather_values llsc) ~f:(LL.equal_scalar_arg dyn_value)
   | _ -> p "(b2) the one-hot reduction is rewritten to a single scatter" false);
@@ -188,7 +230,294 @@ let () =
          ~seed:[ (labels, labels_v); (g, g_v); (tbl, tbl_v) ]
          ~read:[ tbl ])
   in
-  p_all2 "(b2) the compiled scatter matches the dense one-hot loop" got expected ~f:Float.equal
+  p_all2 "(b2) the compiled scatter matches the dense one-hot loop" got expected ~f:Float.equal;
+  (* Census of index-scope definitions in the emitted kernel: once per position, not twice. *)
+  let src = Generated.read "cmb_cse_one_hot" in
+  let def_count = match idx_scopes with [ scope_id ] -> count_var_decls ~src scope_id | _ -> -1 in
+  p "(b2) emitted code defines the guarded scatter's index scope once" (def_count = 1);
+  let bound_def_count =
+    match !bound_idx_id with Some id -> count_var_decls ~src id | None -> -1
+  in
+  p "(b2) emitted code defines the hoisted scatter index binding once" (bound_def_count = 1);
+  (* Compound index expression ([idx + 1]): the inner [Local_scope] is still bound once ahead of the
+     [If], keeping scatter and gather structurally equal and matching the dense loop. *)
+  let labels2 = mk ~dims:[| positions; parts |] "cse_oh2_labels"
+  and g2 = mk ~dims:[| positions |] "cse_oh2_g"
+  and idx2 = mk ~dims:[| positions |] "cse_oh2_idx"
+  and tbl2 = mk ~dims:[| classes |] "cse_oh2_tbl" in
+  Ll.materialize labels2;
+  Ll.materialize g2;
+  Ll.materialize tbl2;
+  Ll.virtualize idx2;
+  let i2 = Ll.sym () and j2 = Ll.sym () and i2' = Ll.sym () and k2 = Ll.sym () in
+  let raw2 =
+    Ll.seq
+      (Ll.loop_n i2 positions
+         (Ll.seq
+            (Ll.set_at idx2 (Ll.iter i2) (Ll.c 0.))
+            (Ll.loop_n j2 parts
+               (Ll.set_at idx2 (Ll.iter i2)
+                  (Ll.add
+                     (Ll.get idx2 [| Ll.iter i2 |])
+                     (Ll.get labels2 [| Ll.iter i2; Ll.iter j2 |]))))))
+      (Ll.loop_n i2' positions
+         (Ll.loop_n k2 classes
+            (Ll.set_at tbl2 (Ll.iter k2)
+               (Ll.add
+                  (Ll.get tbl2 [| Ll.iter k2 |])
+                  (Ll.mul
+                     (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed k2)
+                        (Ll.add (Ll.get idx2 [| Ll.iter i2' |]) (Ll.c 1.)))
+                     (Ll.get g2 [| Ll.iter i2' |]))))))
+  in
+  let o2 = Ll.optimize ~name:"cmb_cse_one_hot_compound" raw2 in
+  let idx2_scopes = scopes_of idx2 o2.LL.llc in
+  let compound_eq = ref false in
+  Ll.walk o2.LL.llc ~on_stmt:(function
+    | LL.Set_dynamic { dyn_value; llsc; _ } ->
+        Ll.walk_scalar llsc ~on_scalar:(function
+          | LL.Get_dynamic { tn; dyn_value = gdv; _ } when Tn.equal tn tbl2 ->
+              if LL.equal_scalar_arg dyn_value gdv then compound_eq := true
+          | _ -> ())
+    | _ -> ());
+  p "(b2) compound scatter index keeps scatter and gather indices structurally equal" !compound_eq;
+  let labels2_v = [| 0.; 1.; -1.; 0.; 1.; 2.; 2.; 0. |] in
+  let mem2 = Ll.interp_memory [ (labels2, labels2_v); (g2, g_v); (tbl2, tbl_v) ] in
+  Ll.interpret mem2 raw2;
+  let expected2 = Hashtbl.find_exn mem2 tbl2 in
+  let got2 =
+    List.hd_exn
+      (Ll.execute ~name:"cmb_cse_one_hot_compound" o2
+         ~seed:[ (labels2, labels2_v); (g2, g_v); (tbl2, tbl_v) ]
+         ~read:[ tbl2 ])
+  in
+  p_all2 "(b2) compiled compound-index scatter matches the dense one-hot loop" got2 expected2
+    ~f:Float.equal;
+  let src2 = Generated.read "cmb_cse_one_hot_compound" in
+  let def_count2 =
+    match idx2_scopes with [ scope_id ] -> count_var_decls ~src:src2 scope_id | _ -> -1
+  in
+  p "(b2) emitted code defines the compound scatter's index scope once" (def_count2 = 1);
+  (* Narrow-precision (bfloat16) index reductions under the active backend's accumulator residency
+     ([Ll.backend_accum_prec Ops.bfloat16]). The first routine exercises: - [256, 1, -256] and [512,
+     2, -512]: cancel to 0 under per-step bf16 rounding, and sum to 1 and 2 under widened f32
+     accumulation; - [1, 3/1024, -4/1024]: sums to 1023/1024 in f32 (non-integral, rejected by the
+     guard), whereas narrowing the hoisted carrier to bf16 rounds it to 1 and wrongly scatters to
+     row 1. The second routine (260 classes) distinguishes a single-precision carrier from a bf16
+     carrier above 256: [256, 2, -1] sums to 257 (bf16 rounds to 256) and [256, 1, 2] sums to 259
+     (bf16 rounds to 260, out of range). *)
+  let bf_accum_prec = Ll.backend_accum_prec Ops.bfloat16 in
+  let expected_bf_scatter ~num_classes ~init_tbl ~labels_rows ~g_vals =
+    let tbl = Array.copy init_tbl in
+    let step acc x = Ops.round_to_prec bf_accum_prec (acc +. Ops.round_to_prec Ops.bfloat16 x) in
+    Array.iteri g_vals ~f:(fun pos gv ->
+        let sum = List.fold labels_rows.(pos) ~init:0. ~f:step in
+        let trunc = Float.round_towards_zero sum in
+        if Float.(sum >= 0. && sum < Float.of_int num_classes && Float.equal sum trunc) then
+          let r = Int.of_float trunc in
+          tbl.(r) <- tbl.(r) +. gv);
+    tbl
+  in
+  let mk_bf = Ll.node_factory ~prec:Ops.bfloat16 ~first_id:26890 ~dims:[| 1 |] () in
+  let bf_pos = 3 and bf_parts = 3 in
+  let labels_bf = mk_bf ~dims:[| bf_pos; bf_parts |] "cse_oh_bf_labels"
+  and idx_bf = mk_bf ~dims:[| bf_pos |] "cse_oh_bf_idx"
+  and g_bf = mk ~dims:[| bf_pos |] "cse_oh_bf_g"
+  and tbl_bf = mk ~dims:[| classes |] "cse_oh_bf_tbl" in
+  Ll.materialize labels_bf;
+  Ll.materialize g_bf;
+  Ll.materialize tbl_bf;
+  Ll.virtualize idx_bf;
+  let ib = Ll.sym () and jb = Ll.sym () and ib' = Ll.sym () and kb = Ll.sym () in
+  let raw_bf =
+    Ll.seq
+      (Ll.loop_n ib bf_pos
+         (Ll.seq
+            (Ll.set_at idx_bf (Ll.iter ib) (Ll.c 0.))
+            (Ll.loop_n jb bf_parts
+               (Ll.set_at idx_bf (Ll.iter ib)
+                  (Ll.add_own
+                     (Ll.get idx_bf [| Ll.iter ib |])
+                     (Ll.get labels_bf [| Ll.iter ib; Ll.iter jb |]))))))
+      (Ll.loop_n ib' bf_pos
+         (Ll.loop_n kb classes
+            (Ll.set_at tbl_bf (Ll.iter kb)
+               (Ll.add
+                  (Ll.get tbl_bf [| Ll.iter kb |])
+                  (Ll.mul
+                     (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed kb) (Ll.get idx_bf [| Ll.iter ib' |]))
+                     (Ll.get g_bf [| Ll.iter ib' |]))))))
+  in
+  let o_bf = Ll.optimize ~name:"cmb_cse_one_hot_bf16" raw_bf in
+  let bf_scopes = scopes_of idx_bf o_bf.LL.llc in
+  p "(b2) bf16 index reduction scope is not read directly by any If condition"
+    (match bf_scopes with
+    | [ scope_id ] -> not (if_cond_reads_local scope_id o_bf.LL.llc)
+    | _ -> false);
+  let labels_bf_rows =
+    [| [ 256.; 1.; -256. ]; [ 512.; 2.; -512. ]; [ 1.; 3. /. 1024.; -4. /. 1024. ] |]
+  in
+  let labels_bf_v = Array.concat_map labels_bf_rows ~f:Array.of_list
+  and g_bf_v = [| 10.; 200.; 3000. |] in
+  let expected_bf =
+    expected_bf_scatter ~num_classes:classes ~init_tbl:tbl_v ~labels_rows:labels_bf_rows
+      ~g_vals:g_bf_v
+  in
+  let got_bf =
+    List.hd_exn
+      (Ll.execute ~name:"cmb_cse_one_hot_bf16" o_bf
+         ~seed:[ (labels_bf, labels_bf_v); (g_bf, g_bf_v); (tbl_bf, tbl_v) ]
+         ~read:[ tbl_bf ])
+  in
+  p_all2 "(b2) bf16 index reduction matches active accumulator residency without premature rounding"
+    got_bf expected_bf ~f:Float.equal;
+  let src_bf = Generated.read "cmb_cse_one_hot_bf16" in
+  let def_count_bf =
+    match bf_scopes with [ scope_id ] -> count_var_decls ~src:src_bf scope_id | _ -> -1
+  in
+  p "(b2) emitted code defines the bf16 scatter's index scope once" (def_count_bf = 1);
+  let wide_classes = 260 and bf2_pos = 2 in
+  let labels_bf2 = mk_bf ~dims:[| bf2_pos; bf_parts |] "cse_oh_bf2_labels"
+  and idx_bf2 = mk_bf ~dims:[| bf2_pos |] "cse_oh_bf2_idx"
+  and g_bf2 = mk ~dims:[| bf2_pos |] "cse_oh_bf2_g"
+  and tbl_bf2 = mk ~dims:[| wide_classes |] "cse_oh_bf2_tbl" in
+  Ll.materialize labels_bf2;
+  Ll.materialize g_bf2;
+  Ll.materialize tbl_bf2;
+  Ll.virtualize idx_bf2;
+  let ib2 = Ll.sym () and jb2 = Ll.sym () and ib2' = Ll.sym () and kb2 = Ll.sym () in
+  let raw_bf2 =
+    Ll.seq
+      (Ll.loop_n ib2 bf2_pos
+         (Ll.seq
+            (Ll.set_at idx_bf2 (Ll.iter ib2) (Ll.c 0.))
+            (Ll.loop_n jb2 bf_parts
+               (Ll.set_at idx_bf2 (Ll.iter ib2)
+                  (Ll.add_own
+                     (Ll.get idx_bf2 [| Ll.iter ib2 |])
+                     (Ll.get labels_bf2 [| Ll.iter ib2; Ll.iter jb2 |]))))))
+      (Ll.loop_n ib2' bf2_pos
+         (Ll.loop_n kb2 wide_classes
+            (Ll.set_at tbl_bf2 (Ll.iter kb2)
+               (Ll.add
+                  (Ll.get tbl_bf2 [| Ll.iter kb2 |])
+                  (Ll.mul
+                     (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed kb2)
+                        (Ll.get idx_bf2 [| Ll.iter ib2' |]))
+                     (Ll.get g_bf2 [| Ll.iter ib2' |]))))))
+  in
+  let o_bf2 = Ll.optimize ~name:"cmb_cse_one_hot_bf16_hi" raw_bf2 in
+  let bf2_scopes = scopes_of idx_bf2 o_bf2.LL.llc in
+  let labels_bf2_rows = [| [ 256.; 2.; -1. ]; [ 256.; 1.; 2. ] |] in
+  let labels_bf2_v = Array.concat_map labels_bf2_rows ~f:Array.of_list
+  and g_bf2_v = [| 10.; 200. |]
+  and tbl_bf2_v = Array.create ~len:wide_classes 0. in
+  let expected_bf2 =
+    expected_bf_scatter ~num_classes:wide_classes ~init_tbl:tbl_bf2_v ~labels_rows:labels_bf2_rows
+      ~g_vals:g_bf2_v
+  in
+  let got_bf2 =
+    List.hd_exn
+      (Ll.execute ~name:"cmb_cse_one_hot_bf16_hi" o_bf2
+         ~seed:[ (labels_bf2, labels_bf2_v); (g_bf2, g_bf2_v); (tbl_bf2, tbl_bf2_v) ]
+         ~read:[ tbl_bf2 ])
+  in
+  p_all2 "(b2) bf16 index reduction above 256 preserves f32 carrier without rounding to 256 or 260"
+    got_bf2 expected_bf2 ~f:Float.equal;
+  let src_bf2 = Generated.read "cmb_cse_one_hot_bf16_hi" in
+  let def_count_bf2 =
+    match bf2_scopes with [ scope_id ] -> count_var_decls ~src:src_bf2 scope_id | _ -> -1
+  in
+  p "(b2) emitted code defines the above-256 bf16 scatter's index scope once" (def_count_bf2 = 1);
+  (* Boundary checks: plain materialized [Get] index emits no [Declare_local] ahead of the [If], and
+     an impure [Local_scope] index passed directly to [rewrite_one_hot_reductions] is never
+     laundered to statement level. *)
+  let plain_ids = mk ~dims:[| positions |] "cse_oh_plain_ids"
+  and plain_tbl = mk ~dims:[| classes |] "cse_oh_plain_tbl"
+  and impure_side = mk ~dims:[| positions |] "cse_oh_impure_side"
+  and impure_idx = mk ~dims:[| positions |] "cse_oh_impure_idx"
+  and impure_tbl = mk ~dims:[| classes |] "cse_oh_impure_tbl" in
+  Ll.materialize plain_ids;
+  Ll.materialize plain_tbl;
+  Ll.materialize impure_side;
+  Ll.materialize impure_tbl;
+  Ll.virtualize impure_idx;
+  let pi = Ll.sym () and pk = Ll.sym () in
+  let plain_raw =
+    Ll.loop_n pi positions
+      (Ll.loop_n pk classes
+         (Ll.set_at plain_tbl (Ll.iter pk)
+            (Ll.add
+               (Ll.get plain_tbl [| Ll.iter pk |])
+               (Ll.mul
+                  (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed pk) (Ll.get plain_ids [| Ll.iter pi |]))
+                  (Ll.get g [| Ll.iter pi |])))))
+  in
+  let plain_rw = LL.rewrite_one_hot_reductions plain_raw in
+  let plain_decls = ref 0 in
+  Ll.walk plain_rw ~on_stmt:(function LL.Declare_local _ -> Int.incr plain_decls | _ -> ());
+  p "(b2) plain Get scatter index emits no Declare_local" (!plain_decls = 0);
+  let imp_i = Ll.sym () and imp_k = Ll.sym () in
+  let imp_id = LL.get_scope impure_idx in
+  let imp_scope =
+    Ll.scope_of imp_id
+      (Ll.seq (Ll.set_at impure_side (Ll.iter imp_i) (Ll.c 1.)) (LL.Set_local (imp_id, Ll.c 0.)))
+  in
+  let imp_raw =
+    Ll.loop_n imp_i positions
+      (Ll.loop_n imp_k classes
+         (Ll.set_at impure_tbl (Ll.iter imp_k)
+            (Ll.add
+               (Ll.get impure_tbl [| Ll.iter imp_k |])
+               (Ll.mul
+                  (Ll.cmp_at Ll.single Ops.Cmpeq (Ll.embed imp_k) imp_scope)
+                  (Ll.get g [| Ll.iter imp_i |])))))
+  in
+  let imp_rw = LL.rewrite_one_hot_reductions imp_raw in
+  let imp_decls = ref 0 in
+  Ll.walk imp_rw ~on_stmt:(function LL.Declare_local _ -> Int.incr imp_decls | _ -> ());
+  p "(b2) impure Local_scope scatter index is not hoisted to Declare_local" (!imp_decls = 0);
+  (* (b3) Pin ahrefs/ocannl#2744 directly: on a [Set_dynamic] whose index and read-back gather still
+     hold a [Local_scope] (e.g. an unguarded scatter), CSE gives [dyn_value] and [llsc] separate
+     scopes so the two indices stay structurally equal ([a_stmt_write], gh-ocannl-1244). *)
+  let ung_idx = mk ~dims:[| positions |] "cse_oh_ung_idx"
+  and ung_tbl = mk ~dims:[| classes |] "cse_oh_ung_tbl" in
+  Ll.virtualize ung_idx;
+  Ll.materialize ung_tbl;
+  let ui = Ll.sym () in
+  let ung_id = LL.get_scope ung_idx in
+  let ung_scope =
+    Ll.scope_of ung_id
+      (Ll.seq
+         (LL.Set_local (ung_id, Ll.c 0.))
+         (LL.Set_local
+            (ung_id, Ll.add (LL.Get_local ung_id) (Ll.get labels [| Ll.iter ui; Ll.fixed 0 |]))))
+  in
+  let ung_dyn = (ung_scope, Ll.single) in
+  let ung_scatter =
+    Ll.loop_n ui positions
+      (Ll.scatter_add ~tn:ung_tbl
+         ~idcs:[| Ll.fixed 0 |]
+         ~dyn_axis:0 ~dyn_value:ung_dyn
+         (Ll.get g [| Ll.iter ui |], Ll.single))
+  in
+  let ung_cse = LL.eliminate_common_subexpressions ung_scatter in
+  let ung_sd_is_scope = ref false and ung_gd_eq = ref false in
+  Ll.walk ung_cse ~on_stmt:(function
+    | LL.Set_dynamic { dyn_value = (dv, _) as dyn_value; llsc; _ } ->
+        (match dv with LL.Local_scope _ -> ung_sd_is_scope := true | _ -> ());
+        Ll.walk_scalar llsc ~on_scalar:(function
+          | LL.Get_dynamic { tn; dyn_value = gdv; _ } when Tn.equal tn ung_tbl ->
+              if LL.equal_scalar_arg dyn_value gdv then ung_gd_eq := true
+          | _ -> ())
+    | _ -> ());
+  p "(b3) CSE keeps Set_dynamic's index and read-back gather as structurally equal Local_scopes"
+    (!ung_sd_is_scope && !ung_gd_eq);
+  let ung_accs, _ = LL.affine_relations ung_cse in
+  p_exists "(b3) unguarded scatter's gather stays recorded as the scatter's own read-modify-write"
+    ung_accs ~f:(fun (a : _ Ir.Affine.access) ->
+      Tn.equal a.a_tn ung_tbl && (not a.a_write) && Option.is_some a.a_dyn_axis
+      && Option.is_some a.a_stmt_write)
 
 (* --- (d) Ll_test.single_trip_loops stays at statement positions --- *)
 let () =

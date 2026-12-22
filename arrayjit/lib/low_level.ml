@@ -11201,7 +11201,7 @@ let match_transposed_one_hot_contribution ~ienv ~eval_prec ~from_ ~to_ (k : Inde
    upper bound the strict [idx < class_count]; integrality is [idx == trunc(idx)] (the backend casts
    [idx] to int when gathering, so for non-integer indices, where every [k == idx] is false and the
    reduction is 0, the gather must not fire). *)
-let guard_conjuncts ~ienv ~(index_expr : scalar_arg) ~class_count : scalar_t list * Ops.prec =
+let guard_facts ~ienv ~(index_expr : scalar_arg) ~class_count : Ops.prec * bool * bool * bool =
   let iv, iprec = index_expr in
   let guard_prec, unsigned_guard, prec_proves_integral =
     match iprec with
@@ -11223,6 +11223,15 @@ let guard_conjuncts ~ienv ~(index_expr : scalar_arg) ~class_count : scalar_t lis
   (* An unsigned guard precision proves the lower bound by construction (its machine range starts at
      0), so the lower conjunct is always erased there rather than emitted vacuously. *)
   assert ((not unsigned_guard) || lower_proved);
+  let dropped_any = lower_proved || upper_proved || integral_proved in
+  (* Any conjunct erased while tensor-node bounds narrowed the interval settles those bounds
+     (binding constraint 2; over-settling when a drop was justified by the precision alone is
+     harmless -- it only locks in bounds that later writers must respect). *)
+  if dropped_any && not (Set.is_empty ivr.srcs) then settle_srcs ivr;
+  (guard_prec, lower_proved, upper_proved, integral_proved)
+
+let build_guard_conjuncts ~guard_prec ~lower_proved ~upper_proved ~integral_proved ~class_count
+    (iv : scalar_t) : scalar_t list =
   let lower =
     if lower_proved then None
     else Some (Binop (Ops.Cmple, (Constant 0., guard_prec), (iv, guard_prec)))
@@ -11237,13 +11246,15 @@ let guard_conjuncts ~ienv ~(index_expr : scalar_arg) ~class_count : scalar_t lis
     else
       Some (Binop (Ops.Cmpeq, (iv, guard_prec), (Unop (Ops.Trunc, (iv, guard_prec)), guard_prec)))
   in
-  let conjuncts = List.filter_opt [ lower; upper; is_integral ] in
-  let dropped_any = Option.is_none lower || Option.is_none upper || Option.is_none is_integral in
-  (* Any conjunct erased while tensor-node bounds narrowed the interval settles those bounds
-     (binding constraint 2; over-settling when a drop was justified by the precision alone is
-     harmless -- it only locks in bounds that later writers must respect). *)
-  if dropped_any && not (Set.is_empty ivr.srcs) then settle_srcs ivr;
-  (conjuncts, guard_prec)
+  List.filter_opt [ lower; upper; is_integral ]
+
+let guard_conjuncts ~ienv ~(index_expr : scalar_arg) ~class_count : scalar_t list * Ops.prec =
+  let guard_prec, lower_proved, upper_proved, integral_proved =
+    guard_facts ~ienv ~index_expr ~class_count
+  in
+  ( build_guard_conjuncts ~guard_prec ~lower_proved ~upper_proved ~integral_proved ~class_count
+      (fst index_expr),
+    guard_prec )
 
 let conjoin ~guard_prec conjuncts =
   match conjuncts with
@@ -11274,16 +11285,263 @@ let build_guarded_gather ~ienv ~table ~table_idcs ~dyn_axis ~(index_expr : scala
   | Some in_range ->
       Ternop (Ops.Where, (in_range, guard_prec), (gathered, value_prec), (Constant 0., value_prec))
 
+(* gh-ocannl-2816: single-precision carrier nodes for hoisted narrow-float scatter index scopes,
+   memoized weakly per source node so sibling specializations share one stable node without
+   retaining dropped graphs (gh-ocannl-1859). Keeping the carrier at [Ops.single] preserves a
+   widened narrow-float accumulator's f32 result across the [Set_local] without rounding it back to
+   storage precision before the guard and scatter read it, while widening unwidened narrow results
+   losslessly. *)
+let scatter_index_carrier_namespace = "scatter_idx"
+
+let fresh_scatter_index_carrier_id =
+  let c = Stdlib.Atomic.make (-1) in
+  fun () -> Stdlib.Atomic.fetch_and_add c 1 + 1
+
+let scatter_index_carrier_memo : Tn.t Tn.Weak_table.t = Tn.Weak_table.create 16
+let clear_scatter_index_carrier_memo () = Tn.Weak_table.reset scatter_index_carrier_memo
+let () = Tn.register_before_accessibility_snapshot clear_scatter_index_carrier_memo
+
+let scatter_index_carrier ~(like : Tn.t) : Tn.t =
+  match Tn.Weak_table.find_opt scatter_index_carrier_memo like with
+  | Some tn -> tn
+  | None ->
+      let tn =
+        Tn.create ~namespace:scatter_index_carrier_namespace (Tn.Specified Ops.single)
+          ~id:(fresh_scatter_index_carrier_id ())
+          ~label:(Tn.Label.cons "scatter_idx" like.Tn.label)
+          ~unpadded_dims:(lazy [| 1 |])
+          ~padding:(lazy None)
+          ()
+      in
+      Tn.update_memory_mode tn Tn.Virtual (Site "2816:scatter-index-carrier");
+      Tn.Weak_table.replace scatter_index_carrier_memo like tn;
+      tn
+
+(* gh-ocannl-2816: bind pure, unconditional top-level [Local_scope] / [Read_local_scope]
+   computations in a guarded scatter's index expression once ahead of the [If], via a fresh
+   [Declare_local] + [Set_local] holding the original [Local_scope], and read that local in both the
+   guard and the scatter (whose write and read-back gather keep structurally equal dynamic indices,
+   gh-ocannl-1244). Keeping the computation inside [Local_scope] on the [Set_local] RHS preserves
+   [C_syntax.scope_census]'s accumulator classification (so a narrow-float index reduction keeps its
+   widened accumulator residency instead of being disqualified by the [If] condition reading its
+   local) and isolates any inner declarations inside the scope's block. For narrow-float scopes, the
+   binding uses {!scatter_index_carrier} at [Ops.single] so a widened accumulator's f32 result is
+   preserved without a premature narrowing conversion before the guard and scatter read it.
+
+   Deliberately does not bind: non-scope expressions (plain [Get] / arithmetic without a scope, so
+   materialized-id scatters keep their shape for {!Schedule.scatter_packet_site}); scopes inside
+   [Where] arms or discarded/gated binary operands (short-circuiting / guarded-read safety,
+   gh-ocannl-2077 / gh-ocannl-2145); impure scopes (never move an impure scope out of the scatter,
+   gh-ocannl-584); scopes read directly via [Get_local] / [Read_local] elsewhere in the statement;
+   or scopes whose body reads a local bound by another [Local_scope] in the statement. *)
+let hoist_scatter_index_scopes ~(grad : scalar_t) (iv : scalar_t) : t list * scalar_t =
+  let collect_all_binders_and_reads ~binders ~reads (sc : scalar_t) =
+    let rec walk_stmt (llc : t) =
+      fold_stmt_children
+        ~stmt:(fun () c -> walk_stmt c)
+        ~scalar:(fun () s -> walk_scalar s)
+        ~init:() llc
+    and walk_scalar (s : scalar_t) =
+      (match s with
+      | Local_scope { id; _ } -> Hash_set.add binders id
+      | Get_local id -> Hash_set.add reads id
+      | _ -> ());
+      fold_scalar_children
+        ~stmt:(fun () c -> walk_stmt c)
+        ~scalar:(fun () s -> walk_scalar s)
+        ~init:() s
+    in
+    walk_scalar sc
+  in
+  let grad_binders = Hash_set.create (module Scope_id)
+  and grad_reads = Hash_set.create (module Scope_id) in
+  collect_all_binders_and_reads ~binders:grad_binders ~reads:grad_reads grad;
+  let candidates = ref []
+  and conditional_binders = Hash_set.create (module Scope_id)
+  and non_candidate_reads = Hash_set.create (module Scope_id) in
+  let rec scan_read (r : read) =
+    match r with
+    | Read_local_scope { id; body; _ } -> candidates := (scalar_of_read r, id, body) :: !candidates
+    | Read_local id -> Hash_set.add non_candidate_reads id
+    | Read_round (inner, _) -> scan_read inner
+    | Read_get_dynamic { dyn_value = v, _; _ } -> scan_scalar v
+    | Read_constant _ | Read_constant_bits _ | Read_get _ | Read_merge_buffer _ -> ()
+  and scan_scalar (s : scalar_t) =
+    match s with
+    | Local_scope { id; body; _ } -> candidates := (s, id, body) :: !candidates
+    | Get_local id -> Hash_set.add non_candidate_reads id
+    | Round_read (r, _) -> scan_read r
+    | Ternop (op, (s1, _), (s2, _), (s3, _)) -> (
+        match Ops.ternop_conditionality op with
+        | Ops.Cond_and_one_arm ->
+            scan_scalar s1;
+            collect_all_binders_and_reads ~binders:conditional_binders ~reads:non_candidate_reads s2;
+            collect_all_binders_and_reads ~binders:conditional_binders ~reads:non_candidate_reads s3
+        | Ops.All_three ->
+            scan_scalar s1;
+            scan_scalar s2;
+            scan_scalar s3)
+    | Binop (op, (s1, _), (s2, _)) -> (
+        match Ops.binop_conditionality op with
+        | Ops.Only_first ->
+            scan_scalar s1;
+            collect_all_binders_and_reads ~binders:conditional_binders ~reads:non_candidate_reads s2
+        | Ops.Only_second ->
+            collect_all_binders_and_reads ~binders:conditional_binders ~reads:non_candidate_reads s1;
+            scan_scalar s2
+        | Ops.Gated_second ->
+            scan_scalar s1;
+            collect_all_binders_and_reads ~binders:conditional_binders ~reads:non_candidate_reads s2
+        | Ops.Both_operands ->
+            scan_scalar s1;
+            scan_scalar s2)
+    | _ ->
+        fold_scalar_children ~stmt:(fun () _ -> ()) ~scalar:(fun () s -> scan_scalar s) ~init:() s
+  in
+  scan_scalar iv;
+  let candidates = List.rev !candidates in
+  if List.is_empty candidates then ([], iv)
+  else
+    let free_reads_of_body ~own_id (body : t) : Scope_id.t Hash_set.t =
+      let free = Hash_set.create (module Scope_id) in
+      let rec walk_stmt bound (llc : t) =
+        match llc with
+        | Declare_local { id; _ } -> Set.add bound id
+        | Seq (a, b) ->
+            let bound = walk_stmt bound a in
+            walk_stmt bound b
+        | Scan_loop { carried; body; _ } ->
+            List.iter carried ~f:(fun c -> walk_scalar bound c.init);
+            let inner_bound =
+              List.fold carried ~init:bound ~f:(fun b c -> Set.add (Set.add b c.prev) c.next)
+            in
+            ignore (walk_stmt inner_bound body : Set.M(Scope_id).t);
+            bound
+        | For_loop { body; _ } ->
+            ignore (walk_stmt bound body : Set.M(Scope_id).t);
+            bound
+        | If { cond = c, _; body } ->
+            walk_scalar bound c;
+            ignore (walk_stmt bound body : Set.M(Scope_id).t);
+            bound
+        | Tile_mma _ -> bound
+        | _ ->
+            fold_stmt_children
+              ~stmt:(fun () c -> ignore (walk_stmt bound c : Set.M(Scope_id).t))
+              ~scalar:(fun () s -> walk_scalar bound s)
+              ~init:() llc;
+            bound
+      and walk_scalar bound (s : scalar_t) =
+        match s with
+        | Get_local id -> if not (Set.mem bound id) then Hash_set.add free id
+        | Local_scope { id; body; _ } ->
+            ignore (walk_stmt (Set.add bound id) body : Set.M(Scope_id).t)
+        | _ ->
+            fold_scalar_children
+              ~stmt:(fun () c -> ignore (walk_stmt bound c : Set.M(Scope_id).t))
+              ~scalar:(fun () s -> walk_scalar bound s)
+              ~init:() s
+      in
+      ignore (walk_stmt (Set.singleton (module Scope_id) own_id) body : Set.M(Scope_id).t);
+      free
+    in
+    let all_stmt_scope_binders = Hash_set.create (module Scope_id) in
+    Hash_set.iter grad_binders ~f:(Hash_set.add all_stmt_scope_binders);
+    Hash_set.iter conditional_binders ~f:(Hash_set.add all_stmt_scope_binders);
+    List.iter candidates ~f:(fun (_, id, _) -> Hash_set.add all_stmt_scope_binders id);
+    let candidate_body_by_id = Hashtbl.create (module Scope_id) in
+    let conflicting_ids = Hash_set.create (module Scope_id) in
+    List.iter candidates ~f:(fun (sc, id, _) ->
+        match Hashtbl.find candidate_body_by_id id with
+        | None -> Hashtbl.set candidate_body_by_id ~key:id ~data:sc
+        | Some prev_sc -> if not (equal_scalar_t prev_sc sc) then Hash_set.add conflicting_ids id);
+    let candidate_free_reads =
+      List.map candidates ~f:(fun (sc, id, body) ->
+          (sc, id, body, free_reads_of_body ~own_id:id body))
+    in
+    let read_outside_self target_id =
+      Hash_set.mem grad_reads target_id
+      || Hash_set.mem non_candidate_reads target_id
+      || List.exists candidate_free_reads ~f:(fun (_, id, _, free) ->
+          (not (equal_scope_id id target_id)) && Hash_set.mem free target_id)
+    in
+    let already_lifted : (scalar_t * scope_id) list ref = ref [] in
+    let replace_map = Hashtbl.create (module Scope_id) in
+    let prefix_stmts = ref [] in
+    List.iter candidate_free_reads ~f:(fun (scope_sc, id, _body, free_reads) ->
+        if Hashtbl.mem replace_map id then ()
+        else
+          let safe =
+            (not (Hash_set.mem conflicting_ids id))
+            && Option.is_none (scope_purity_violation_scalar scope_sc)
+            && (not (read_outside_self id))
+            && not (Hash_set.exists free_reads ~f:(Hash_set.mem all_stmt_scope_binders))
+          in
+          if safe then
+            let dedup =
+              List.find_map !already_lifted ~f:(fun (prev_sc, prev_id) ->
+                  if cse_equal_scalar prev_sc scope_sc then Some prev_id else None)
+            in
+            match dedup with
+            | Some prev_id -> Hashtbl.set replace_map ~key:id ~data:prev_id
+            | None ->
+                let carrier_tn =
+                  if Ops.is_narrow_float (Lazy.force id.tn.Tn.storage_prec) then
+                    scatter_index_carrier ~like:id.tn
+                  else id.tn
+                in
+                let bound_id = get_scope carrier_tn in
+                Hashtbl.set replace_map ~key:id ~data:bound_id;
+                already_lifted := (scope_sc, bound_id) :: !already_lifted;
+                prefix_stmts :=
+                  Set_local (bound_id, scope_sc)
+                  :: Declare_local { id = bound_id; needs_init = false }
+                  :: !prefix_stmts);
+    if Hashtbl.is_empty replace_map then ([], iv)
+    else
+      let rec rewrite_read (r : read) : read =
+        match r with
+        | Read_local_scope { id; _ } -> (
+            match Hashtbl.find replace_map id with Some target -> Read_local target | None -> r)
+        | Read_round (inner, p) -> Read_round (rewrite_read inner, p)
+        | Read_get_dynamic ({ dyn_value = v, vp; _ } as gd) ->
+            Read_get_dynamic { gd with dyn_value = (rewrite_scalar v, vp) }
+        | Read_constant _ | Read_constant_bits _ | Read_local _ | Read_get _ | Read_merge_buffer _
+          ->
+            r
+      and rewrite_scalar (s : scalar_t) : scalar_t =
+        match s with
+        | Local_scope { id; _ } -> (
+            match Hashtbl.find replace_map id with Some target -> Get_local target | None -> s)
+        | Round_read (r, p) -> Round_read (rewrite_read r, p)
+        | Ternop (op, (s1, p1), a2, a3) -> (
+            match Ops.ternop_conditionality op with
+            | Ops.Cond_and_one_arm -> Ternop (op, (rewrite_scalar s1, p1), a2, a3)
+            | Ops.All_three ->
+                let s2, p2 = a2 and s3, p3 = a3 in
+                Ternop
+                  (op, (rewrite_scalar s1, p1), (rewrite_scalar s2, p2), (rewrite_scalar s3, p3)))
+        | Binop (op, (s1, p1), (s2, p2)) -> (
+            match Ops.binop_conditionality op with
+            | Ops.Only_first | Ops.Gated_second -> Binop (op, (rewrite_scalar s1, p1), (s2, p2))
+            | Ops.Only_second -> Binop (op, (s1, p1), (rewrite_scalar s2, p2))
+            | Ops.Both_operands -> Binop (op, (rewrite_scalar s1, p1), (rewrite_scalar s2, p2)))
+        | _ -> map_scalar_children ~stmt:Fn.id ~scalar:rewrite_scalar ~read:rewrite_read s
+      in
+      (List.rev !prefix_stmts, rewrite_scalar iv)
+
 (* gh-466: build the guarded scatter-accumulate replacing a matched transposed one-hot reduction:
    [if in_range(e) then tn[.., e @dyn_axis, ..] += g]. The write reads back its own cell via
    [Get_dynamic] (an explicit read-modify-write), so the accumulation is visible to read-tracking
    and [has_accumulation]. When interval analysis discharges every guard conjunct the [If] wrapper
-   is omitted. *)
+   is omitted. When a guard is emitted, pure unconditional [Local_scope]s in [index_expr] are bound
+   once ahead of the [If] (gh-ocannl-2816) so the index is computed once per position while keeping
+   the scatter's and gather's dynamic indices structurally equal (gh-ocannl-1244). *)
 let build_guarded_scatter ~ienv ~tn ~idcs ~dyn_axis ~(index_expr : scalar_arg)
     ~(grad_arg : scalar_arg) ~class_count ~debug : t =
   let value_prec = Lazy.force tn.Tn.storage_prec in
-  let gather = Get_dynamic { tn; idcs; dyn_axis; dyn_value = index_expr } in
-  let scatter =
+  let make_scatter index_expr =
+    let gather = Get_dynamic { tn; idcs; dyn_axis; dyn_value = index_expr } in
     Set_dynamic
       {
         tn;
@@ -11294,10 +11552,24 @@ let build_guarded_scatter ~ienv ~tn ~idcs ~dyn_axis ~(index_expr : scalar_arg)
         debug;
       }
   in
-  let conjuncts, guard_prec = guard_conjuncts ~ienv ~index_expr ~class_count in
-  match conjoin ~guard_prec conjuncts with
-  | None -> scatter
-  | Some in_range -> If { cond = (in_range, guard_prec); body = scatter }
+  let guard_prec, lower_proved, upper_proved, integral_proved =
+    guard_facts ~ienv ~index_expr ~class_count
+  in
+  if lower_proved && upper_proved && integral_proved then make_scatter index_expr
+  else
+    let prefix_stmts, bound_iv = hoist_scatter_index_scopes ~grad:(fst grad_arg) (fst index_expr) in
+    let bound_index_expr = (bound_iv, snd index_expr) in
+    let conjuncts =
+      build_guard_conjuncts ~guard_prec ~lower_proved ~upper_proved ~integral_proved ~class_count
+        bound_iv
+    in
+    let scatter = make_scatter bound_index_expr in
+    let guarded =
+      match conjoin ~guard_prec conjuncts with
+      | None -> assert false
+      | Some in_range -> If { cond = (in_range, guard_prec); body = scatter }
+    in
+    unflat_lines (prefix_stmts @ [ guarded ])
 
 (* gh-343: peel a possible zero-initializer off a reduction body, returning the inner [For_loop]. *)
 let strip_zero_init_for_local (id : scope_id) (body : t) : t option =

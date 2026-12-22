@@ -4,10 +4,24 @@
 (a) CSE inner walk returns a nested Tile_mma physically unchanged: true
 (a) CSE inner walk leaves both duplicate Local_scopes inside the nested Tile_mma: true
 (b1) validate_scope_bodies refuses a Set_dynamic inside a Local_scope body: true
-(b2) the one-hot scatter's index is an inlined computation: true
+(b2) the guarded scatter binds its inlined index via Declare_local ahead of the If: true
 (b2) its read-back gather keeps an index structurally equal to the scatter's: true
 (b2) the gather is recorded as the scatter's own read-modify-write: true
 (b2) the compiled scatter matches the dense one-hot loop: true
+(b2) emitted code defines the guarded scatter's index scope once: true
+(b2) emitted code defines the hoisted scatter index binding once: true
+(b2) compound scatter index keeps scatter and gather indices structurally equal: true
+(b2) compiled compound-index scatter matches the dense one-hot loop: true
+(b2) emitted code defines the compound scatter's index scope once: true
+(b2) bf16 index reduction scope is not read directly by any If condition: true
+(b2) bf16 index reduction matches active accumulator residency without premature rounding: true
+(b2) emitted code defines the bf16 scatter's index scope once: true
+(b2) bf16 index reduction above 256 preserves f32 carrier without rounding to 256 or 260: true
+(b2) emitted code defines the above-256 bf16 scatter's index scope once: true
+(b2) plain Get scatter index emits no Declare_local: true
+(b2) impure Local_scope scatter index is not hoisted to Declare_local: true
+(b3) CSE keeps Set_dynamic's index and read-back gather as structurally equal Local_scopes: true
+(b3) unguarded scatter's gather stays recorded as the scatter's own read-modify-write: true
 (d) single_trip_loops cuts the selected statement-level loop to one trip: true
 (d) single_trip_loops keeps the loop inside a Local_scope body at its full trip count: true
 (d) single_trip_loops keeps the Set carrying the Local_scope physically: true

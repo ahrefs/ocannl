@@ -5842,7 +5842,14 @@
   ocannl_config
   (env_var OCANNL_BACKEND))
  (modules child_map_boundaries)
- (libraries base arrayjit.ir arrayjit.verdict ll_test))
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.verdict
+  ll_test
+  scope_emission
+  test_utils))
 
 (test
  (name clamped_window_pool)
