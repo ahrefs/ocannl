@@ -416,7 +416,22 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `--promotion` group 109 s and 92 s), against the 422 s and 344 s of the shell group the next
   item's bound was sized with. Those pre-record tier totals are about 1060 s and 950 s;
   `.github/ship-pr-merge-build` owns the current estimate including record reads and training-reach
-  queries. That run found one member the merge build could not have passed on
+  queries. By 2026-12-21 the manifest had grown to 50 members: under normal wave slot load on
+  `mac-studio` (M4 Max), a representative `scripts/harness-support.sh` edit in a fresh scratch
+  clone took 14 s format, 140 s compile+scans, and 570 s for its 26 reached tests-tier aliases
+  (40 s `prepush --list` + 530 s `dune build -j 4`, before record reads), beside 1170 s for
+  `tools/test-harnesses.sh --jobs 4 --timings` (load 8.0->13.0; `tools/test-affected-tests.sh`
+  559 s) — 1894 s combined, exceeding the 1800 s bound by 94 s (and staging#2486 took 1713 s on
+  `tuf-amd-linux`). Accordingly, a two-parent merge whose changed paths reach EVERY member of
+  `tools/test-harnesses.sh --list` (such as `scripts/harness-support.sh` or `tools/opam-env.sh`),
+  with any unreached scripts covered, the base side not having modified `tools/test-harnesses.sh`,
+  and Git confirming every manifest member exists in both `HEAD` and `HEAD^2`,
+  now moves the full harness tier out of the merge build on every host OS unless `--all` is passed
+  (gh-ocannl-2587): it owes `linux:harnesses` (checked via `tools/owed-run.sh check`, never
+  admitted by the live `cc` integration loop, satisfied by `tools/linux-shell-leg.sh
+  --all-harnesses` or a waiver) and skips running the local harness tier once admitted; scoped
+  (`--affected`) subsets, base-changed manifests or failed Git member lookups, and fail-closed
+  fallbacks stay in-build. That run found one member the merge build could not have passed on
   macOS: `tools/typecheck-scan-cases.sh` named its root by the logical path, and under `$TMPDIR`,
   where ship-pr builds a merge, that is `/var/...` while dune's workspace is `/private/var/...`,
   so dune refused every owning module ("is not in dune workspace"). It resolves the root with
@@ -6749,7 +6764,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (no GitHub PR timeline event, e.g. staging#2812). `--dry-run` prints what would be deleted and
   pushes nothing; offline harnesses override the GitHub lookup with
   `OCANNL_TOOL_OWED_RUN_PR_LOOKUP`.
-- **Scoped owed Linux shell leg (gh-ocannl-2414, gh-ocannl-2541, gh-ocannl-2971).** On non-Linux hosts (`uname -s` != `Linux`),
+- **Scoped owed Linux shell leg and whole-manifest harness outlet (gh-ocannl-2414, gh-ocannl-2541, gh-ocannl-2587, gh-ocannl-2971).** On non-Linux hosts (`uname -s` != `Linux`),
   `tools/merge-build-check.sh` owes a Linux shell leg when the head side's diff touches a path
   matching `SHELL_GLOBS` (`*.sh`, `tools/*.pl`, or `tools/*.py`, including base-side renames)
   reached by the harness census (`tools/test-harnesses.sh --affected --list --files`) or by a
@@ -6759,17 +6774,25 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `sweep-driver reach unavailable` when the Dune probe did not run, failing closed). Changes
   touching no such script (including non-shell files, `.pl`/`.py` outside `tools/`,
   `# harness: none` scripts, and unreached non-sweep `*.sh` / `tools/*.pl` / `tools/*.py` files)
-  owe nothing new. Validated reached sweep-driver aliases are merged into
+  owe nothing new unless they reach the whole harness manifest (next sentence). Validated reached
+  sweep-driver aliases are merged into
   the effective tests-tier list within `TESTS_MAX` even when the ordinary tests list is OWED
   (taking priority over the ordinary list if their union exceeds `TESTS_MAX`, and failing closed
   if sweep-driver aliases alone exceed `TESTS_MAX`), so the merged tree runs those Dune shell tests
   and `cover_tier` scopes the remaining local harness tier to the harness census instead of running
-  all 42 harnesses. A merge build running on Linux satisfies the harness tier and those scheduled
-  sweep-driver aliases by itself, owing `linux:@ALIAS` only if a reached sweep-driver alias is
-  absent from the effective list; non-Linux hosts still owe `linux:member:<MEMBER>` (collapsed to
-  `linux:harnesses` when the entire manifest is reached, a census ask fails on a matched script, or a
-  base-added member is absent from the PR head) and `linux:@<DIR>/runtest-<NAME>` for every reached
-  sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
+  the whole manifest. When a two-parent merge (without `--all`) reaches every member of
+  `tools/test-harnesses.sh --list` (gh-ocannl-2587), `tools/merge-build-check.sh` owes
+  `linux:harnesses` on EVERY host OS (Linux and non-Linux alike, never admitted by the live `cc`
+  integration loop) and skips running the local harness tier once admitted, upgrading any partial
+  `linux:member:*` / `--harness` targets to `linux:harnesses` / `--all-harnesses` while keeping
+  any `--dune` sweep-driver targets; bare `--plan` (including the `PENDING` whole-manifest case),
+  `--plan --base`, and `--plan-merge` all print the need and its
+  `tools/linux-shell-leg.sh --all-harnesses` command. A merge build running on
+  Linux still satisfies a scoped harness tier and scheduled sweep-driver aliases by itself, owing
+  `linux:@ALIAS` only if a reached sweep-driver alias is absent from the effective list; non-Linux
+  hosts still owe `linux:member:<MEMBER>` (collapsed to `linux:harnesses` when the entire manifest
+  is reached, a census ask fails on a matched script, or a base-added member is absent from the PR
+  head) and `linux:@<DIR>/runtest-<NAME>` for every reached sweep-driver alias. `tools/merge-build-check.sh --plan --base REV` and `--plan-merge`
   print the exact `fleet-worker.sh execution leg ... --cpu --wait-window -- tools/linux-shell-leg.sh`
   command alongside `ship-pr-merge-plan:`. `tools/linux-shell-leg.sh` refuses non-Linux hosts,
   requires `dune` (and `ocamlc` for `--all-harnesses` or toolchain members), runs the requested
