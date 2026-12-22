@@ -7223,7 +7223,10 @@ let sizing_entry_with_cut ~held_caps env v =
       (Some (update_row_entry entry ~glb:(Some target) ()), cut)
   | entry -> (entry, Uncut)
 
-let sizing_entry ~held_caps env v = fst (sizing_entry_with_cut ~held_caps env v)
+(* Sizing hints, including sibling closeability, use just the common flanks. *)
+let sizing_entry ~held_caps env v =
+  let entry, (_ : closing_cut) = sizing_entry_with_cut ~held_caps env v in
+  entry
 
 let trailing_glb_dims = function
   | { bcast = Broadcastable; dims = []; beg_dims; _ } -> beg_dims
@@ -7240,6 +7243,14 @@ let fold_held_caps ~held_caps env v init =
     (Option.value (Map.find !(Lazy.force held_caps) v) ~default:[])
     ~init
     ~f:(fun acc cap -> join_rigid_opt acc (rigid_trailing_dim (subst_row env cap)))
+
+(* A Shape_row can bypass the empty shortcut exactly when elimination will emit a singleton. A rigid
+   conflict would leave the total stored with no worklist item to enforce it. *)
+let singleton_from_dropped_suffix ~held_caps ~stage env v ~d original =
+  match fold_held_caps ~held_caps env v (rigid_trailing_dim original) with
+  | Some (Dim axis as dim) when axis.d = d -> `Matching dim
+  | None when is_stage3_up stage -> `Default
+  | None | Some _ -> `Keep_constraint
 
 (* gh-ocannl-2370: predict the demand of the same closing candidate used by [process_shape_row].
    Held comparisons can turn a stored extent into a broadcast singleton and change the block count.
@@ -7579,10 +7590,9 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
              still matches the full flat closed bound's last axis ([solve_row_ineq] closed-closed
              arm). Recover the untruncated flat trailing evidence joined with settled [held_caps]
              before inspecting the truncated candidate. *)
-          let suffix_truncated_evidence cand =
+          let dropped_suffix cand =
             match cut with
-            | Truncated original when List.is_empty cand.dims ->
-                Some (fold_held_caps (rigid_trailing_dim original))
+            | Truncated original when List.is_empty cand.dims -> Some original
             | Uncut | Truncated _ -> None
           in
           match (numerator, divided_by, glb) with
@@ -7608,12 +7618,12 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
                 ]
           | Num_elems 1, vs, _ when is_stage5_up stage ->
               deferred (no_further_axes ~guess:false () :: unit_quotients ~site:54 ~origin vs)
-          | Num_elems d, [], Some cand
-            when d <> 1 && Option.is_some (suffix_truncated_evidence cand) -> (
-              match Option.value_exn (suffix_truncated_evidence cand) with
-              | Some (Dim { d = d'; _ }) as rigid when d' = d -> singleton_row_eq ~d ~site:56 rigid
-              | None when is_stage3_up stage -> defer_or_default ~d None
-              | None | Some _ -> classified (keep_constr ()))
+          | Num_elems d, [], Some cand when d <> 1 && Option.is_some (dropped_suffix cand) -> (
+              let original = Option.value_exn (dropped_suffix cand) in
+              match singleton_from_dropped_suffix ~held_caps ~stage env v ~d original with
+              | `Matching dim -> singleton_row_eq ~d ~site:56 (Some dim)
+              | `Default -> defer_or_default ~d None
+              | `Keep_constraint -> classified (keep_constr ()))
           | Num_elems d, [], None when d <> 1 && is_stage3_up stage ->
               (* gh-ocannl-2949: after ordinary worklist passes and held sizes settle, combine rigid
                  trailing evidence from [pending_glb] (untruncated flat closed GLB when
@@ -7621,12 +7631,11 @@ let%track5_sexp rec eliminate_row_constraint ~held_caps ~deferred_dims ~no_glb_d
                  held caps from gh-ocannl-2984) so a matching named basis is preserved uniformly
                  with [site:56], while conflicting caps demote to top and leave ordinary refusal
                  intact. *)
-              let cand_evidence =
-                match Option.bind pending_glb ~f:suffix_truncated_evidence with
-                | Some truncated -> truncated
-                | None -> fold_held_caps (Option.bind pending_glb ~f:rigid_trailing_dim)
+              let evidence =
+                Option.bind pending_glb ~f:(fun cand ->
+                    rigid_trailing_dim (Option.value (dropped_suffix cand) ~default:cand))
               in
-              defer_or_default ~d cand_evidence
+              defer_or_default ~d (fold_held_caps evidence)
           | Num_elems d, [], Some glb when d <> 1 && last_dim_is (trailing_glb_dims glb) (( = ) d)
             ->
               singleton_row_eq ~d ~site:56 (fold_held_caps (rigid_trailing_dim glb))
@@ -8024,7 +8033,9 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
       (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
          preserved through substitution via s_row_one's uniform composition. *)
       let no_further_axes = close_row_var_empty ~origin v prov in
-      match fst (entry_for_closing ~terminal:true ~held_caps ~stage env v) with
+      (* Terminal_row still takes an installed candidate before its total (gh-ocannl-3001). *)
+      let entry, (_ : closing_cut) = entry_for_closing ~terminal:true ~held_caps ~stage env v in
+      match entry with
       | (Some (Bounds_row { glb = None; constr = Unconstrained; _ }) | None)
         when is_stage4_up stage && has_pending_total_row env v ->
           (* Keep [Terminal_row] while a single-row [Total_elems] on [v] is pending on the worklist
@@ -8257,11 +8268,9 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
         when match (cut, glb.dims, constr) with
              | Truncated original, [], Total_elems { numerator = Num_elems d; divided_by = []; _ }
                when d <> 1 -> (
-                 (* Only a matching suffix guarantees a closing singleton. On conflict elimination
-                    can leave the total stored with no worklist item to enforce it. *)
-                 match fold_held_caps ~held_caps env v (rigid_trailing_dim original) with
-                 | Some (Dim axis) -> axis.d <> d
-                 | _ -> true)
+                 match singleton_from_dropped_suffix ~held_caps ~stage env v ~d original with
+                 | `Matching _ | `Default -> false
+                 | `Keep_constraint -> true)
              | _ -> true ->
           Env_result.make (keep @ (Row_eq { r1; r2 = glb; origin } :: dim_eqs)) env
       | Some (Bounds_row { glb = Some glb; constr; is_in_param = false; _ })
@@ -8962,7 +8971,8 @@ let%debug4_sexp close_packed_glb_remainders ~(stage : stage) (others : constrain
       | Shape_row (r, origin) -> (
           match row_var r with
           | Some v when is_resolve_at_use v -> (
-              match fst (entry_for_closing ~held_caps ~stage env v) with
+              let entry, (_ : closing_cut) = entry_for_closing ~held_caps ~stage env v in
+              match entry with
               | Some (Bounds_row { is_in_param = false; glb = Some glb; constr; _ })
                 when is_packed_draw_constr constr -> (
                   match subst_row env glb with

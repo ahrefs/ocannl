@@ -1025,8 +1025,9 @@ files.
   bound so elimination can join its last axis with settled `held_caps`. Inherited hints can
   shorten the candidate further, but only the direct bound supplies dropped axes. For an
   undivided non-unit `Num_elems`, `process_shape_row` sends a truncated empty candidate to
-  elimination only when the joined last axis matches the total (gh-ocannl-3002, owner parity
-  4a/4b). A mismatch still refuses. A genuine rank-0 cap `[]` and the unit, divisor and range
+  elimination when the joined last axis matches the total or no rigid last axis is known
+  (gh-ocannl-3002, owner parity 4a/4b). The latter defaults the singleton and can solve the
+  dropped variable. A rigid mismatch still refuses. A genuine rank-0 cap `[]` and the unit, divisor and range
   cases keep the shortcut. Pinned under both `unify_row`
   retry orders (alongside all six `Terminal_row`/`Shape_row` owner-parity controls) in
   `test/einsum/test_row_stage3_basis`.

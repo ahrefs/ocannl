@@ -828,20 +828,28 @@ let () =
    in
    p "owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] -> [6(default)]" ok_pre);
 
-  (let run_mixed_empty_shortcut constr =
+  (let run_mixed_empty_shortcut ?(axis = dim_default 6) constr =
      let v = Row.get_row_var () in
      let _, env =
        Row.solve_inequalities ~stage:Stage1
          [
            Row.Rows_constr { r = One_row (open_row v); constr; origin };
-           Row.Row_ineq
-             { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v; origin };
-           Row.Row_ineq { res = closed_row ~dims:[ dim_default 6 ] (); opnd = open_row v; origin };
+           Row.Row_ineq { res = closed_row ~beg_dims:[ axis ] (); opnd = open_row v; origin };
+           Row.Row_ineq { res = closed_row ~dims:[ axis ] (); opnd = open_row v; origin };
          ]
          Row.empty_env
      in
      (v, Row.solve_inequalities ~stage:Stage6a [ Row.Shape_row (open_row v, origin) ] env)
    in
+   let x = Row.get_var () in
+   let solved =
+     match run_mixed_empty_shortcut ~axis:(Row.Var x) (total_elems 6) with
+     | v, ([], env) ->
+         is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
+         && String.equal (dim_str env x) "6(default)"
+     | _ | (exception Row.Shape_error _) -> false
+   in
+   p "Stage6a Shape_row + pre-installed [x]<>[] & []<>[x] -> [6(default)], x=6(default)" solved;
    let refused =
      match run_mixed_empty_shortcut (total_elems 5) with
      | exception Row.Shape_error _ -> true
