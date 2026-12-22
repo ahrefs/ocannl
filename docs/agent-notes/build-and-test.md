@@ -5408,11 +5408,9 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   verdict outside this repository (ship-pr's base checker, the fleet's launch gate, the CI-red
   triage routine's prompt) have no `ci` push run to read: they read ci-env's runs, the schedule's,
   and the execution registry's integration records.
-- **Per-PR-only dispatch** (gh-ocannl-2708): to exercise only the two per-PR jobs
-  (`Promotion harnesses (Dune floor)` and `Benchmark tests (CPU torch)`) on a branch without
-  running the build matrix, formatting, harnesses, `Shape substitution cross-check`,
-  `Check Ubuntu main shard balance`, or `notify-triage-routine`, dispatch
-  `gh workflow run ci.yml --repo lukstafi/ocannl-staging --ref <branch> -f per_pr_only=true [-f expected_sha=<full head SHA>]`.
+- **Per-PR-only dispatch** (gh-ocannl-2708): to run only the per-PR jobs described above (pinned in
+  `test/operations/ci_matrix.sh`) without the remaining workflow jobs or triage notification,
+  dispatch `gh workflow run ci.yml --repo lukstafi/ocannl-staging --ref <branch> -f per_pr_only=true [-f expected_sha=<full head SHA>]`.
   `per_pr_only` is mutually exclusive with `windows_only` and with any non-default
   `ocaml_compiler` (`5.3.x`): combining it with either leaves `run` enabled so its
   `Verify dispatch commit` step refuses the combination before dependency setup instead of
