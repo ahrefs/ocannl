@@ -29,7 +29,8 @@ let run prec target name delta bases =
     Ll_test.seq
       (Ll_test.loop_n s n (Ll_test.set source at value))
       (Ll_test.loop_n t n
-         (Ll_test.set output dst_at (LL.Round_read (LL.Read_get (source, dst_at), prec))))
+         (Ll_test.set output dst_at
+            (LL.Round_read (LL.Read_get (source, Ir.Indexing.Index_vec.of_array dst_at), prec))))
   in
   let o = Ll_test.optimize ~materialized:[ input; source; output ] ~name llc in
   List.hd_exn (Ll_test.execute ~name o ~seed:[ (input, bases) ] ~read:[ output ])

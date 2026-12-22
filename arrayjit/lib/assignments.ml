@@ -648,12 +648,11 @@ let extent_guard ~static_indices ~(projections : Indexing.projections) ~index ~i
    segments one at a time, so what reaches an access index is the segment's own iterator. Shifting
    the axis would have to shift every segment's loop bounds instead, which is not a rewrite of one
    index -- hence the explicit refusal rather than a guess. *)
-let apply_padding_offset (tn : Tn.t) (idcs : Indexing.axis_index array) : Indexing.axis_index array
-    =
+let apply_padding_offset (tn : Tn.t) (idcs : Indexing.Index_vec.t) : Indexing.Index_vec.t =
   match Tn.get_padding tn with
   | None -> idcs
   | Some (padding_arr, _) ->
-      Array.mapi idcs ~f:(fun i idx ->
+      Indexing.Index_vec.mapi idcs ~f:(fun i idx ->
           if i >= Array.length padding_arr then idx
           else
             let left_pad = padding_arr.(i).Ops.left in
@@ -705,12 +704,12 @@ let index_interval ~sizes (idx : Indexing.axis_index) =
    padding positions' contributions into the margins; it stays unguarded so the hot loop carries no
    per-element test, and sets [covered_write], whose writer re-establishes the committed value after
    its loop nest (gh-ocannl-1496, [margin_restores]). *)
-let clamp_conds ?covered_write ~accum ~sizes (tn : Tn.t) (idcs : Indexing.axis_index array) :
+let clamp_conds ?covered_write ~accum ~sizes (tn : Tn.t) (idcs : Indexing.Index_vec.t) :
     Low_level.scalar_arg list =
   let padding = Tn.get_padding tn in
   let sem_dims = Tn.dims_without_padding tn in
   let idcs, sem_dims =
-    if Array.exists idcs ~f:(function Indexing.Sub_axis -> true | _ -> false) then (
+    if Indexing.Index_vec.exists idcs ~f:(function Indexing.Sub_axis -> true | _ -> false) then (
       (* Sub_axis indices describe one flat address, not independently bounded coordinates. The
          renderer retains each axis's stride while dropping Sub_axis's contribution. *)
       (match padding with
@@ -731,13 +730,12 @@ let clamp_conds ?covered_write ~accum ~sizes (tn : Tn.t) (idcs : Indexing.axis_i
               (Printf.sprintf "Assignments.clamp_conds: flattened extent for dims %s overflows int"
                  (Indexing.dims_to_string sem_dims))
       in
-      ([| flat_idx |], [| flat_dim |]))
+      (Indexing.Index_vec.singleton flat_idx, [| flat_dim |]))
     else (idcs, sem_dims)
   in
   let iprec = Ops.index_prec () in
   let embed idx = (Low_level.Embed_index idx, iprec) in
-  Array.to_list
-  @@ Array.filter_mapi idcs ~f:(fun i idx ->
+  List.filter_mapi (Indexing.Index_vec.to_list idcs) ~f:(fun i idx ->
       if i >= Array.length sem_dims then None
       else
         match index_interval ~sizes idx with
@@ -787,26 +785,29 @@ let and_all (conds : Low_level.scalar_arg list) : Low_level.scalar_arg =
    used to build for its RHS. Recursive to cover (currently impossible) alias chains. The parent is
    unpadded by alias eligibility, so the downstream padding logic runs correctly against it
    (gh-ocannl-293 293a). *)
-let rec resolve_alias (tn : Tn.t) (idcs : Indexing.axis_index array) :
-    Tn.t * Indexing.axis_index array =
+let rec resolve_alias (tn : Tn.t) (idcs : Indexing.Index_vec.t) : Tn.t * Indexing.Index_vec.t =
   match Tn.alias_of tn with
   | Some (parent, { static_symbol; _ }) ->
-      resolve_alias parent (Array.append [| Indexing.Iterator static_symbol |] idcs)
+      resolve_alias parent
+        (Indexing.Index_vec.append
+           (Indexing.Index_vec.singleton (Indexing.Iterator static_symbol))
+           idcs)
   | None -> (tn, idcs)
 
 (* Scalar projections can spell the one cell as [] or [0]. Lowered accesses use the rank of the
    resolved buffer, so consumers can compare or substitute their indices. *)
-let conform_rank (tn : Tn.t) (idcs : Indexing.axis_index array) =
+let conform_rank (tn : Tn.t) (idcs : Indexing.Index_vec.t) =
   let dims = Lazy.force tn.dims in
   let idcs =
-    match (idcs, dims) with
-    | [||], [| 1 |] -> [| Indexing.Fixed_idx 0 |]
-    | [| Fixed_idx 0 |], [||] -> [||]
+    match (Indexing.Index_vec.length idcs, dims) with
+    | 0, [| 1 |] -> Indexing.Index_vec.singleton (Indexing.Fixed_idx 0)
+    | 1, [||] when Indexing.equal_axis_index (Indexing.Index_vec.get idcs 0) (Fixed_idx 0) ->
+        Indexing.Index_vec.empty
     | _ -> idcs
   in
-  (if Array.length idcs <> Array.length dims then
+  (if Indexing.Index_vec.length idcs <> Array.length dims then
      let dims = Indexing.dims_to_string dims in
-     let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.axis_index array] idcs) in
+     let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.Index_vec.t] idcs) in
      invalid_arg
        (Stdlib.Format.asprintf "Assignments.to_low_level: indexing mismatch for %a: shape %s vs. %s"
           Tn.Debug_name.pp (Tn.debug_name tn) dims idcs));
@@ -816,11 +817,10 @@ let conform_rank (tn : Tn.t) (idcs : Indexing.axis_index array) =
    view's plus one ([slice_alias_eligible]), so the empty projection on a [1] view of a [3; 1]
    parent addresses parent[batch, 0], and [0] on a rank-0 view of a [3] parent addresses
    parent[batch]. On a node that is no view this is [conform_rank] alone. *)
-let resolve_view (tn : Tn.t) (idcs : Indexing.axis_index array) =
-  resolve_alias tn (conform_rank tn idcs)
+let resolve_view (tn : Tn.t) (idcs : Indexing.Index_vec.t) = resolve_alias tn (conform_rank tn idcs)
 
-let set ?clamp ?margin_writes (tn : Tn.t) (idcs : Indexing.axis_index array)
-    (llsc : Low_level.scalar_t) : Low_level.t =
+let set ?clamp ?margin_writes (tn : Tn.t) (idcs : Indexing.Index_vec.t) (llsc : Low_level.scalar_t)
+    : Low_level.t =
   (* Write-through a slice-alias view goes to the parent buffer (gh-ocannl-293 293a). *)
   let tn, idcs = resolve_view tn idcs in
   Option.iter clamp ~f:(fun (accum, sizes, conds) ->
@@ -1165,7 +1165,7 @@ let%track4_sexp with_product_loops ~static_indices ~(projections : Indexing.proj
 
 (* [clamp] (gh-504): when [Some (accum, sizes, conds)], prepend to [conds] the clamp range guards of
    this access, computed on the semantic (pre-padding-shift) indices. *)
-let get ?clamp (buffer : buffer) (idcs : Indexing.axis_index array) : Low_level.scalar_t =
+let get ?clamp (buffer : buffer) (idcs : Indexing.Index_vec.t) : Low_level.scalar_t =
   (* Only [Node] buffers can be slice-alias views; [Merge_buffer] is never redirected. *)
   let buffer, idcs =
     match buffer with
@@ -1206,7 +1206,8 @@ let%track4_sexp lower_fetch ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
         Low_level.Noop
       else
         fill array (Lazy.force dims) (fun idcs ->
-            get (Node sliced) @@ Array.append [| Indexing.Iterator idx |] idcs)
+            get (Node sliced)
+            @@ Indexing.Index_vec.append (Indexing.Index_vec.singleton (Indexing.Iterator idx)) idcs)
   | Embed_symbol s ->
       fill array (Lazy.force dims) (fun _ -> Low_level.Embed_index (Iterator s.static_symbol))
   | Embed_self_id ->
@@ -1297,7 +1298,7 @@ let%track4_sexp neutral_init ~static_indices ~(projections : Indexing.projection
     check_lowered (Fetch { array = tn; fetch_op; dims }) (lower_fetch ~array:tn ~fetch_op ~dims)
   else
     let rec init_loop rev_idcs = function
-      | [] -> set tn (Array.of_list_rev rev_idcs) (Low_level.neutral_scalar prec accum)
+      | [] -> set tn (Indexing.Index_vec.of_list_rev rev_idcs) (Low_level.neutral_scalar prec accum)
       | (d, _) :: axes when not (Indexing.iterated d) ->
           init_loop (Indexing.Fixed_idx 0 :: rev_idcs) axes
       | (d, extent) :: axes ->
@@ -1324,8 +1325,8 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
   let for_loops =
     with_product_loops ~static_indices ~projections ~lhs ~arity:(Array.length rhses) ~role:"Block"
       ~f:(fun ~subst_index ~fresh_sizes ~is_allowed ~describe_block ->
-        let lhs_idcs : Indexing.axis_index array =
-          Array.map projections.project_lhs ~f:subst_index
+        let lhs_idcs : Indexing.Index_vec.t =
+          Indexing.Index_vec.of_array_map projections.project_lhs ~f:subst_index
         in
         let open Low_level in
         let lhs_conds = ref [] and rhs_conds = ref [] in
@@ -1336,7 +1337,7 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
               try
                 if not (is_allowed i) then None
                 else
-                  let rhs_idcs = Array.map ~f:subst_index rhs_idcs in
+                  let rhs_idcs = Indexing.Index_vec.of_array_map ~f:subst_index rhs_idcs in
                   reached.(i) <- true;
                   present.(i) <- true;
                   Some (get ~clamp:(accum, fresh_sizes, rhs_conds) rhses.(i) rhs_idcs)
@@ -1440,7 +1441,9 @@ let rev_target_projections ~(projections : Indexing.projections) ~lhses =
              compared after [resolve_alias], as [set] and [get] resolve it, so two slice-alias
              views of one parent count as one. A storage named by more than one target keeps the
              read-add-write form and its init. *)
-          let storage = function Node tn | Merge_buffer tn -> fst (resolve_alias tn [||]) in
+          let storage = function
+            | Node tn | Merge_buffer tn -> fst (resolve_alias tn Indexing.Index_vec.empty)
+          in
           let shared =
             Array.existsi lhses ~f:(fun j buf ->
                 j <> i && Option.exists buf ~f:(fun buf -> Tn.equal (storage buf) (storage target)))
@@ -1515,8 +1518,8 @@ let%track4_sexp loop_accum_rev ~static_indices ~initialize_neutral ~accum ~(op :
   let for_loops =
     with_product_loops ~static_indices ~projections ~lhs ~arity:(Array.length lhses)
       ~role:"Rev_sides" ~f:(fun ~subst_index ~fresh_sizes ~is_allowed ~describe_block:_ ->
-        let rhs_idcs : Indexing.axis_index array =
-          Array.map projections.project_lhs ~f:subst_index
+        let rhs_idcs : Indexing.Index_vec.t =
+          Indexing.Index_vec.of_array_map projections.project_lhs ~f:subst_index
         in
         let open Low_level in
         let lhs_conds = ref [] and rhs_conds = ref [] in
@@ -1529,7 +1532,7 @@ let%track4_sexp loop_accum_rev ~static_indices ~initialize_neutral ~accum ~(op :
                 | Some buf ->
                     if not (is_allowed i) then None
                     else
-                      let lhs_idcs = Array.map ~f:subst_index lhs_idcs in
+                      let lhs_idcs = Indexing.Index_vec.of_array_map ~f:subst_index lhs_idcs in
                       Some (i, buf, lhs_idcs)
               with Empty_block -> None)
         in
@@ -1718,8 +1721,8 @@ let%track4_sexp lower_set_vec_unop ~static_indices ~(op : Ops.vec_unop) ~(lhs : 
       block_subst ~iter_sizes ~all_prod_iters ~on_concat:(`Reject "Set_vec_unop")
         ~block_iters:(Array.of_list_rev block_iters) ~rev_iters
     in
-    let lhs_idcs = Array.map projections.project_lhs ~f:subst_index in
-    let rhs_idcs = Array.map projections.project_rhs.(0) ~f:subst_index in
+    let lhs_idcs = Indexing.Index_vec.of_array_map projections.project_lhs ~f:subst_index in
+    let rhs_idcs = Indexing.Index_vec.of_array_map projections.project_rhs.(0) ~f:subst_index in
     let open Low_level in
     let rhs_ll = get rhs rhs_idcs in
     (* Redirect a vector store through a slice-alias view to the parent, mirroring [set] for scalar

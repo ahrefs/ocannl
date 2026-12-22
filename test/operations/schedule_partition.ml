@@ -419,7 +419,7 @@ let () =
           axis = LL.Serial;
         }
     in
-    let idcs = [| Idx.Fixed_idx 0 |] in
+    let idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0) in
     let llc =
       LL.Set
         {

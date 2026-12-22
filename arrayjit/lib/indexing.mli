@@ -330,6 +330,8 @@ module Index_vec : sig
   val map : t -> f:(axis_index -> axis_index) -> t
   val mapi : t -> f:(int -> axis_index -> axis_index) -> t
   val append : t -> t -> t
+  val concat : t list -> t
+  val sub : t -> pos:int -> len:int -> t
   val to_list : t -> axis_index list
   val iter : t -> f:(axis_index -> unit) -> unit
   val iteri : t -> f:(int -> axis_index -> unit) -> unit
@@ -340,14 +342,14 @@ module Index_vec : sig
   val for_all : t -> f:(axis_index -> bool) -> bool
   val for_alli : t -> f:(int -> axis_index -> bool) -> bool
   val findi : t -> f:(int -> axis_index -> bool) -> (int * axis_index) option
-  val find_map : t -> f:(axis_index -> 'a option) -> 'a option
   val find_mapi : t -> f:(int -> axis_index -> 'a option) -> 'a option
+  val count : t -> f:(axis_index -> bool) -> int
   val affine_injective : symbol_range:(symbol -> int) -> t -> bool
 end
 
 val prod_project_for : projections -> dims:int array -> axis_index array
 
-val reflect_projection : dims:int array -> projection:axis_index array -> axis_index
+val reflect_projection : dims:int array -> projection:Index_vec.t -> axis_index
 (** The row-major flat offset of [projection] into an array of [dims], as one affine index. Raises
     [Utils.User_error] on a [Concat] axis and [Invalid_argument] when any stride product, scaled
     coefficient/offset, offset sum or coalesced coefficient overflows [int]. *)
@@ -412,5 +414,5 @@ module Doc_helpers : sig
   val pp_symbol : symbol -> PPrint.document
   val pp_static_symbol : static_symbol -> PPrint.document
   val pp_axis_index : axis_index -> PPrint.document
-  val pp_indices : axis_index array -> PPrint.document
+  val pp_indices : Index_vec.t -> PPrint.document
 end

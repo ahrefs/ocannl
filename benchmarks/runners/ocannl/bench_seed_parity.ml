@@ -263,7 +263,7 @@ let is_single = function Ir.Ops.Single_prec _ -> true | _ -> false
 (* Whether [llsc] accumulates a product into [tn] at [idcs] (a [Set]'s own cell). *)
 let accumulates_product ~tn ~idcs llsc =
   let is_acc = function
-    | LL.Get (tn', idcs') -> Tn.equal tn tn' && Array.equal Ir.Indexing.equal_axis_index idcs idcs'
+    | LL.Get (tn', idcs') -> Tn.equal tn tn' && Ir.Indexing.Index_vec.equal idcs idcs'
     | _ -> false
   in
   Option.is_some (accumulated_product ~is_acc llsc)
@@ -290,8 +290,7 @@ let round_products ~targets (code : LL.t) : LL.t * int =
       match c with
       | LL.Set s when is_target s.tn ->
           let is_acc = function
-            | LL.Get (tn, idcs) ->
-                Tn.equal tn s.tn && Array.equal Ir.Indexing.equal_axis_index idcs s.idcs
+            | LL.Get (tn, idcs) -> Tn.equal tn s.tn && Ir.Indexing.Index_vec.equal idcs s.idcs
             | _ -> false
           in
           LL.Set { s with llsc = rewrite ~is_acc s.llsc }

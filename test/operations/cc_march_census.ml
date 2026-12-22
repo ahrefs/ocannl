@@ -415,8 +415,8 @@ let build (emit_dir : string) =
     let da = mk ~prec ~dims:[| extent |] ("dta_" ^ tag) in
     let db = mk ~prec ~dims:[| extent |] ("dtb_" ^ tag) in
     let dacc = mk ~prec ~dims:[| 1 |] ("dtc_" ^ tag) in
-    let cell tn = LL.Get (tn, [| Idx.Fixed_idx 0 |]) in
-    let at tn s = LL.Get (tn, [| Idx.Iterator s |]) in
+    let cell tn = Ll_test.get tn [| Idx.Fixed_idx 0 |] in
+    let at tn s = Ll_test.get tn [| Idx.Iterator s |] in
     let vloop body =
       let index = Idx.get_symbol () in
       LL.For_loop { index; from_ = 0; to_ = extent - 1; axis = LL.Vectorized; body = body index }
@@ -439,7 +439,7 @@ let build (emit_dir : string) =
           LL.Set
             {
               tn = acc;
-              idcs = [| Idx.Fixed_idx 0 |];
+              idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
               llsc = LL.Binop (op, (cell acc, prec), (at src i, prec));
               debug = "";
             })
@@ -454,7 +454,7 @@ let build (emit_dir : string) =
           LL.Set
             {
               tn = dacc;
-              idcs = [| Idx.Fixed_idx 0 |];
+              idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
               llsc = LL.Ternop (Ir.Ops.FMA, (at da j, prec), (at db j, prec), (cell dacc, prec));
               debug = "";
             })
@@ -489,13 +489,13 @@ let build (emit_dir : string) =
       @@ LL.Set
            {
              tn = d;
-             idcs = [| it i; it j |];
+             idcs = Idx.Index_vec.of_list [ it i; it j ];
              llsc =
                LL.Ternop
                  ( Ir.Ops.FMA,
-                   (LL.Get (a, [| it i; it k |]), prec),
-                   (LL.Get (b, [| it k; it j |]), prec),
-                   (LL.Get (d, [| it i; it j |]), prec) );
+                   (Ll_test.get a [| it i; it k |], prec),
+                   (Ll_test.get b [| it k; it j |], prec),
+                   (Ll_test.get d [| it i; it j |], prec) );
              debug = "";
            }
     in

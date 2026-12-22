@@ -84,10 +84,10 @@ let make_local_scope_reduction ~table ~ids ~result ~table_idcs ~vocab ~bounds ~r
   let vprec = Lazy.force table.Tn.storage_prec in
   let cmpeq =
     let kside = (LL.Embed_index (Idx.Iterator k), iprec) in
-    let idside = (LL.Get (ids, [| Idx.Iterator b |]), iprec) in
+    let idside = (B.get ids [| Idx.Iterator b |], iprec) in
     if reversed then LL.Binop (Ops.Cmpeq, idside, kside) else LL.Binop (Ops.Cmpeq, kside, idside)
   in
-  let table_get = LL.Get (table, table_idcs) in
+  let table_get = B.get table table_idcs in
   let contribution =
     if use_mul then LL.Binop (Ops.Mul, (cmpeq, iprec), (table_get, vprec))
     else LL.Ternop (Ops.Where, (cmpeq, iprec), (table_get, vprec), (LL.Constant 0., vprec))
@@ -104,7 +104,7 @@ let make_local_scope_reduction ~table ~ids ~result ~table_idcs ~vocab ~bounds ~r
        {
          id;
          body;
-         orig_indices = [| Idx.Iterator b; Idx.Iterator d |];
+         orig_indices = Idx.Index_vec.of_list [ Idx.Iterator b; Idx.Iterator d ];
          mint = LL.Inlined_computation;
        })
 
@@ -205,12 +205,10 @@ let make_transposed_loop ~d_table ~ids ~g ~lhs_idcs ~bounds ~fma =
   let vprec = Lazy.force d_table.Tn.storage_prec in
   let cmpeq =
     LL.Binop
-      ( Ops.Cmpeq,
-        (LL.Embed_index (Idx.Iterator k), iprec),
-        (LL.Get (ids, [| Idx.Iterator b |]), iprec) )
+      (Ops.Cmpeq, (LL.Embed_index (Idx.Iterator k), iprec), (B.get ids [| Idx.Iterator b |], iprec))
   in
   let g_scalar = g ~b ~d ~k in
-  let acc_read = LL.Get (d_table, lhs_idcs) in
+  let acc_read = B.get d_table lhs_idcs in
   let acc =
     if fma then LL.Ternop (Ops.FMA, (g_scalar, vprec), (cmpeq, iprec), (acc_read, vprec))
     else
@@ -228,7 +226,7 @@ let () =
   let ids = mk ~dims:[| 2 |] "ids2" in
   let demb = mk ~dims:[| 2; embed |] "demb" in
   let plain_lhs k d = [| Idx.Iterator d; Idx.Iterator k |] in
-  let g_demb ~b ~d ~k:_ = LL.Get (demb, [| Idx.Iterator b; Idx.Iterator d |]) in
+  let g_demb ~b ~d ~k:_ = B.get demb [| Idx.Iterator b; Idx.Iterator d |] in
 
   case "scatter: FMA" (fun () ->
       (* Positive: fused FMA accumulator (the shape actual lowering produces). *)
@@ -256,7 +254,7 @@ let () =
          iterations could change what it observes. *)
       let neg_reads_target =
         make_transposed_loop ~d_table ~ids
-          ~g:(fun ~b:_ ~d ~k:_ -> LL.Get (d_table, [| Idx.Iterator d; Idx.Fixed_idx 0 |]))
+          ~g:(fun ~b:_ ~d ~k:_ -> B.get d_table [| Idx.Iterator d; Idx.Fixed_idx 0 |])
           ~lhs_idcs:plain_lhs
           ~bounds:(0, vocab - 1)
           ~fma:true
@@ -268,7 +266,7 @@ let () =
       (* Negative: the contribution mentions the reduction variable. *)
       let neg_g_mentions_k =
         make_transposed_loop ~d_table ~ids
-          ~g:(fun ~b ~d:_ ~k -> LL.Get (demb, [| Idx.Iterator b; Idx.Iterator k |]))
+          ~g:(fun ~b ~d:_ ~k -> B.get demb [| Idx.Iterator b; Idx.Iterator k |])
           ~lhs_idcs:plain_lhs
           ~bounds:(0, vocab - 1)
           ~fma:true

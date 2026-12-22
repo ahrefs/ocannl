@@ -1005,7 +1005,7 @@ val coalesce_reduction_pair :
     sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
     ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
 
-val collect_gets : Ir.Low_level.scalar_t -> (Ir.Tnode.t * Ir.Indexing.axis_index array) list
+val collect_gets : Ir.Low_level.scalar_t -> (Ir.Tnode.t * Ir.Indexing.Index_vec.t) list
 (** Collect ordinary reads through scalar arithmetic, retaining their index maps. Dynamic reads
     contribute the reads of their index expression; local scopes are opaque. Used by the harness's
     reduction-site and placement analyses. *)

@@ -70,8 +70,8 @@ let over_budget_transform ~out_tn ~src_tn ~rows (opt : LL.optimized) : LL.optimi
           LL.Set
             {
               tn = scratch;
-              idcs = [| Idx.Iterator x |];
-              llsc = LL.Get (src_tn, [| Idx.Iterator i |]);
+              idcs = Idx.Index_vec.singleton (Idx.Iterator x);
+              llsc = LL.Get (src_tn, Idx.Index_vec.singleton (Idx.Iterator i));
               debug = "";
             };
       }
@@ -87,9 +87,12 @@ let over_budget_transform ~out_tn ~src_tn ~rows (opt : LL.optimized) : LL.optimi
           LL.Set
             {
               tn = out_tn;
-              idcs = [| Idx.Iterator i |];
+              idcs = Idx.Index_vec.singleton (Idx.Iterator i);
               llsc =
-                LL.Get (scratch, [| Idx.affine ~symbols:[ (-1, y) ] ~offset:(scratch_floats - 1) |]);
+                LL.Get
+                  ( scratch,
+                    Idx.Index_vec.singleton
+                      (Idx.affine ~symbols:[ (-1, y) ] ~offset:(scratch_floats - 1)) );
               debug = "";
             };
       }

@@ -320,12 +320,14 @@ let () =
   let bad_score_opt =
     let rec double_last_q = function
       | LL.Get (tn, idcs) when Tn.equal tn q_tn ->
-          let idcs = Array.copy idcs in
-          let last = Array.length idcs - 1 in
-          (match idcs.(last) with
-          | Ir.Indexing.Iterator s ->
-              idcs.(last) <- Ir.Indexing.affine ~symbols:[ (2, s) ] ~offset:0
-          | _ -> ());
+          let last = Ir.Indexing.Index_vec.length idcs - 1 in
+          let idcs =
+            match Ir.Indexing.Index_vec.get idcs last with
+            | Ir.Indexing.Iterator s ->
+                Ir.Indexing.Index_vec.with_axis idcs last
+                  (Ir.Indexing.affine ~symbols:[ (2, s) ] ~offset:0)
+            | _ -> idcs
+          in
           LL.Get (tn, idcs)
       | other ->
           LL.map_scalar_children ~stmt:double_last_q_stmt ~scalar:double_last_q
@@ -342,11 +344,9 @@ let () =
   let sub_axis_opt =
     let rec flatten_v = function
       | LL.Get (tn, idcs) when Tn.equal tn v_tn ->
-          let idcs = Array.copy idcs in
           (* Replace the head axis (index 1 of [t, h, e]) with [Sub_axis]; [t] and [e] stay intact
              so [find_fold_site] still recognizes the fold. *)
-          idcs.(1) <- Ir.Indexing.Sub_axis;
-          LL.Get (tn, idcs)
+          LL.Get (tn, Ir.Indexing.Index_vec.with_axis idcs 1 Ir.Indexing.Sub_axis)
       | other ->
           LL.map_scalar_children ~stmt:flatten_v_stmt ~scalar:flatten_v
             ~read:(LL.descend_read ~stmt:flatten_v_stmt ~scalar:flatten_v)

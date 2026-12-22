@@ -788,8 +788,7 @@ let () =
     let rec rebind (llc : LL.t) : LL.t =
       match llc with
       | LL.Set ({ tn; idcs; _ } as st) when Tn.equal tn acc ->
-          let idcs = Array.copy idcs in
-          idcs.(0) <- Ir.Indexing.Fixed_idx 0;
+          let idcs = Ir.Indexing.Index_vec.with_axis idcs 0 (Ir.Indexing.Fixed_idx 0) in
           LL.Set { st with idcs }
       | LL.For_loop fc -> LL.For_loop { fc with body = rebind fc.body }
       | LL.Seq (a, b) ->

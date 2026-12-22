@@ -298,7 +298,7 @@ let () =
      node's own cells. The tile must survive, so a refusal of the whole Tensorize cannot pass for a
      declined contraction. *)
   let merge_read ~src ~obs ~r =
-    set obs [| iter r |] (LL.Get_merge_buffer (src, [| iter r; iter r |]))
+    set obs [| iter r |] (LL.Get_merge_buffer (src, Idx.Index_vec.of_list [ iter r; iter r ]))
   in
   let opt, result, refused, d, a, b, obs =
     tensorized ~name:"scw_merge" ~read_of_d:(fun ~d ~a:_ ~obs ~r -> merge_read ~src:d ~obs ~r) ()

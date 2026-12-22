@@ -216,7 +216,7 @@ let () =
     (String.equal (cs (set dst_f64 get_dyn)) "dst_f64[0] := tbl[0]@dyn[0]=(OCANNL_MAX(0, idx[0]));");
 
   (* --- Round_read --- *)
-  let rr = LL.Round_read (LL.Read_get (a, z), Ops.half) in
+  let rr = LL.Round_read (LL.Read_get (a, Idx.Index_vec.of_array z), Ops.half) in
   p "Round_read in both styles"
     (String.equal (cd (set dst_f64 rr)) "dst_f64[0] := round_half(a[0]);"
     && String.equal (cs (set dst_f64 rr)) "dst_f64[0] := round_half(a[0]);");

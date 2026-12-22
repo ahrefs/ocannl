@@ -126,7 +126,7 @@ let case_merge () =
            [| iter s |]
            (where_ (ic 1)
               (add (get ell [| iter s |]) (c 100.))
-              (LL.Get_merge_buffer (msrc, [| iter s |]))))
+              (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s)))))
     in
     let llc_b =
       let s = sym () in
@@ -297,7 +297,7 @@ let case_second_pass_elision () =
          (add
             (get ellm [| iter s |])
             (binop Ir.Ops.Relu_gate (c (-1.))
-               (where_ (ic 1) (LL.Get_merge_buffer (msrc, [| iter s |])) sin_z))))
+               (where_ (ic 1) (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s))) sin_z))))
   in
   let llc_mb =
     let s = sym () in
@@ -336,7 +336,9 @@ let case_second_pass_elision () =
     loop_n i 1
       (set_from_vec ~length:4 ~vec_unop:Ir.Ops.Uint4x32_to_prec_uniform vv
          [| aff [ (4, i) ] 0 |]
-         ( where_own (ic 1) (get ctr [| iter i |]) (LL.Get_merge_buffer (msrc_v, [| iter i |])),
+         ( where_own (ic 1)
+             (get ctr [| iter i |])
+             (LL.Get_merge_buffer (msrc_v, Idx.Index_vec.singleton (iter i))),
            Ir.Ops.uint4x32 ))
   in
   let ctx_v = LL.empty_optimize_ctx () in
@@ -457,7 +459,7 @@ let case_kept_loop () =
                     (where_
                        (lt (embed k) (ic kdim))
                        (get a [| iter s; iter k |])
-                       (LL.Get_merge_buffer (msrc, [| iter s |])))))))
+                       (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s))))))))
     in
     let llc_b =
       let s = sym () in
@@ -532,7 +534,9 @@ let tainted_lineage ~label ~tag =
   let llc_a =
     let s = sym () in
     loop_n s dim
-      (set v [| iter s |] (add (get ell [| iter s |]) (LL.Get_merge_buffer (msrc, [| iter s |]))))
+      (set v
+         [| iter s |]
+         (add (get ell [| iter s |]) (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s)))))
   in
   let o_a = optimize_in ctx ~name:("sts_" ^ tag ^ "_a") llc_a in
   let ctx = o_a.LL.optimize_ctx in
@@ -602,7 +606,7 @@ let case_nested_consumer_decided () =
   let source = mk "nested_merge" and dep = mk "nested_dep" and tap = mk "nested_tap" in
   let out = mk ~dims:[| 1 |] "nested_out" in
   List.iter [ source; out ] ~f:materialize;
-  let provider i = LL.Get_merge_buffer (source, [| iter i |]) in
+  let provider i = LL.Get_merge_buffer (source, Idx.Index_vec.singleton (iter i)) in
   let j = sym () and i = sym () in
   let llc_a =
     seq

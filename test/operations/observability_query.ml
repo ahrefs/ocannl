@@ -165,7 +165,9 @@ let () =
   let facts = Ll.replay_facts ~self (body (embed launch)) in
   p "self's own launch symbol is free"
     (Set.equal facts.replay_free_symbols (Set.singleton (module Ir.Indexing.Symbol) launch));
-  let facts = Ll.replay_facts ~self (body (Ll.Get_merge_buffer (sib_src, [| iter i |]))) in
+  let facts =
+    Ll.replay_facts ~self (body (Ll.Get_merge_buffer (sib_src, Idx.Index_vec.singleton (iter i))))
+  in
   p "a merge-buffer read in self's setter is reported" facts.replay_merge_reads;
   let dead = loop ~from_:1 ~upto:0 i (set self [| iter i |] (get src [| iter i |])) in
   p "a dead loop replays nothing" (Set.is_empty (Ll.replay_facts ~self dead).replay_reads)

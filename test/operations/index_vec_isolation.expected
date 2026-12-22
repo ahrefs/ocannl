@@ -5,3 +5,5 @@ with_axis raises Invalid_argument on negative and past-end indices: true
 equal_by applies the caller's element predicate and requires matching lengths: true
 sexp_of_t matches array sexp wire format across all axis_index forms: true
 Index_vec.affine_injective agrees with Indexing.affine_injective: true
+mutating the caller array passed to Ll_builders does not alter IR or canonical rendering: true
+mutating a to_array copy read back from IR does not alter IR or canonical rendering: true

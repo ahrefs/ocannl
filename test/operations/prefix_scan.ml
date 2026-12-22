@@ -589,7 +589,7 @@ let () =
        ~mask:le ~op:Ir.Ops.Add ~fill:0.
        ~operand:(fun mask v ->
          match mask with
-         | LL.Get (_, idcs) -> B.mul_own (product mask v) (B.get big [| idcs.(0) |])
+         | LL.Get (_, idcs) -> B.mul_own (product mask v) (B.get big [| Idx.Index_vec.get idcs 0 |])
          | _ -> assert false)
        ()
    in
@@ -909,7 +909,8 @@ let () =
          ~fill:0.
          ~operand:(fun mask _ ->
            match mask with
-           | LL.Get (_, idcs) -> B.where_own mask (B.get u32 [| B.fixed 0; idcs.(0) |]) (B.c 0.)
+           | LL.Get (_, idcs) ->
+               B.where_own mask (B.get u32 [| B.fixed 0; Idx.Index_vec.get idcs 0 |]) (B.c 0.)
            | _ -> assert false)
          ()
      in
@@ -1000,7 +1001,8 @@ let () =
     in
     let prelude = if rounded_zero then [ B.zero z ] else [] in
     let neutral_arm =
-      if rounded_zero then LL.Round_read (LL.Read_get (z, [| B.fixed 0 |]), prec) else B.c 0.
+      if rounded_zero then LL.Round_read (LL.Read_get (z, Idx.Index_vec.singleton (B.fixed 0)), prec)
+      else B.c 0.
     in
     run_narrow_parity ~name ~prec ~rws:2 ~delta_shift:1 ~scale:1. ~inclusive:true ~prelude
       ~operand:(fun mask v ->
@@ -1103,7 +1105,7 @@ let () =
          (match (mask, v) with
          | LL.Get (m, _), LL.Get (v, _) -> m_and_v := Some (m, v)
          | _ -> assert false);
-         match mask with LL.Get (_, idcs) -> B.get saved idcs | _ -> assert false)
+         match mask with LL.Get (_, idcs) -> LL.Get (saved, idcs) | _ -> assert false)
        ()
    in
    let m, v = Option.value_exn !m_and_v in
@@ -1151,7 +1153,8 @@ let () =
    declined "a Round_read neutral arm whose intermediate (2049) is not exact in f16"
      (build ~prelude ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:add ~fill
         ~operand:(fun mask v ->
-          B.where_own mask v (LL.Round_read (LL.Read_get (cb, at), Ir.Ops.half)))
+          B.where_own mask v
+            (LL.Round_read (LL.Read_get (cb, Idx.Index_vec.of_array at), Ir.Ops.half)))
         ()));
   declined "an f16 stored operand with a flattened multi-factor product"
     (build ~y_prec:Ir.Ops.half ~stored_at:Ir.Ops.half ~mask:le ~op:add ~fill

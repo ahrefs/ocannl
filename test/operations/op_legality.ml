@@ -66,14 +66,14 @@ let () =
   let a = fresh_tn "a" [| 8; 8 |] and b = fresh_tn "b" [| 8; 8 |] and c = fresh_tn "c" [| 8; 8 |] in
   let i = Idx.get_symbol () and j = Idx.get_symbol () in
   let i2 = Idx.get_symbol () and j2 = Idx.get_symbol () and k = Idx.get_symbol () in
-  let get tn idcs = LL.Get (tn, idcs) in
+  let get tn idcs = LL.Get (tn, Idx.Index_vec.of_array idcs) in
   let zero_nest =
     for_over i
       (for_over j
          (LL.Set
             {
               tn = c;
-              idcs = [| Idx.Iterator i; Idx.Iterator j |];
+              idcs = Idx.Index_vec.of_list [ Idx.Iterator i; Idx.Iterator j ];
               llsc = LL.Constant 0.;
               debug = "";
             }))
@@ -85,7 +85,7 @@ let () =
             (LL.Set
                {
                  tn = c;
-                 idcs = [| Idx.Iterator i2; Idx.Iterator j2 |];
+                 idcs = Idx.Index_vec.of_list [ Idx.Iterator i2; Idx.Iterator j2 ];
                  llsc =
                    LL.Binop
                      ( Ir.Ops.Add,
@@ -201,7 +201,7 @@ let () =
       (LL.Set
          {
            tn = x;
-           idcs = [| Idx.affine ~symbols:[ (1, t) ] ~offset:1 |];
+           idcs = Idx.Index_vec.singleton (Idx.affine ~symbols:[ (1, t) ] ~offset:1);
            llsc =
              LL.Binop
                ( Ir.Ops.Add,

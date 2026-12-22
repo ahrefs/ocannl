@@ -29,7 +29,8 @@ let write tn v = Ll.set tn at v
 let arg v : LL.scalar_arg = (v, Ll.single)
 
 let local_scope id body : LL.scalar_t =
-  LL.Local_scope { id; body; orig_indices = at; mint = LL.Inlined_computation }
+  LL.Local_scope
+    { id; body; orig_indices = Ll.Idx.Index_vec.of_array at; mint = LL.Inlined_computation }
 
 let mma ~d ~a ~b fallback = Ll.tile_mma ~lane:i ~d:(d, at) ~a:(a, at) ~b:(b, at) fallback
 
@@ -48,7 +49,8 @@ let cases : (string * (Tn.t -> LL.t)) list =
       fun x -> write other (Ll.gather ~tn:x ~idcs:at ~dyn_axis:0 ~dyn_value:(arg (read other))) );
     ( "Get_dynamic row value",
       fun x -> write other (Ll.gather ~tn:other ~idcs:at ~dyn_axis:0 ~dyn_value:(arg (read x))) );
-    ("Get_merge_buffer", fun x -> write other (LL.Get_merge_buffer (x, at)));
+    ( "Get_merge_buffer",
+      fun x -> write other (LL.Get_merge_buffer (x, Ll.Idx.Index_vec.of_array at)) );
     ( "Set_from_vec target",
       fun x ->
         Ll.set_from_vec ~length:4 ~vec_unop:Ir.Ops.Uint4x32_to_prec_uniform x at (arg (read other))

@@ -113,16 +113,16 @@ type conv_axis = { o : Idx.symbol; n_o : int; k : Idx.symbol; a_axis : int }
 type site = {
   loops : loop list;
   d : Tn.t;
-  di : Idx.axis_index array;
+  di : Idx.Index_vec.t;
   a : Tn.t;
-  ai : Idx.axis_index array;
+  ai : Idx.Index_vec.t;
   b : Tn.t;
-  bi : Idx.axis_index array;
+  bi : Idx.Index_vec.t;
   prec : Ops.prec;
   h : conv_axis;
   w : conv_axis;
   ic : Idx.symbol;
-  rebuild : (Idx.axis_index array -> Idx.axis_index array option) -> LL.scalar_t option;
+  rebuild : (Idx.Index_vec.t -> Idx.Index_vec.t option) -> LL.scalar_t option;
       (** The statement's right-hand side with every index map passed through the substitution: the
           direct form, for the remainder strips. *)
   key : string;
@@ -132,7 +132,7 @@ type site = {
    [rhs] must be [d + x * y] (either order of the addition) or [fma(x, y, d)]. *)
 let match_rhs ~d ~di (llsc : LL.scalar_t) =
   let is_d = function
-    | LL.Get (tn, idcs), _ -> Tn.equal tn d && Array.equal Idx.equal_axis_index idcs di
+    | LL.Get (tn, idcs), _ -> Tn.equal tn d && Idx.Index_vec.equal idcs di
     | _ -> false
   in
   let get = function LL.Get (tn, idcs), _ -> Some (tn, idcs) | _ -> None in
@@ -177,11 +177,11 @@ let match_rhs ~d ~di (llsc : LL.scalar_t) =
             Some (LL.Ternop (Ops.FMA, x, y, dd)) )
   | _ -> None
 
-let mentions s (idcs : Idx.axis_index array) =
-  Array.count idcs ~f:(Idx.axis_index_mentions_symbol s)
+let mentions s (idcs : Idx.Index_vec.t) =
+  Idx.Index_vec.count idcs ~f:(Idx.axis_index_mentions_symbol s)
 
-let plain_at s (idcs : Idx.axis_index array) =
-  Array.find_mapi idcs ~f:(fun i -> function
+let plain_at s (idcs : Idx.Index_vec.t) =
+  Idx.Index_vec.find_mapi idcs ~f:(fun i -> function
     | Idx.Iterator s' when Idx.equal_symbol s s' -> Some i
     | _ -> None)
 
@@ -195,7 +195,7 @@ let find_site (stmt : LL.t) : site option =
   in
   (* The conv components of an index map: axes [o + k] with unit coefficients and offset 0. *)
   let conv_components idcs =
-    Array.to_list idcs
+    Idx.Index_vec.to_list idcs
     |> List.filter_mapi ~f:(fun i -> function
       | Idx.Affine { symbols = [ (1, s1); (1, s2) ]; offset = 0 } -> Some (i, s1, s2)
       | _ -> None)
@@ -208,12 +208,12 @@ let find_site (stmt : LL.t) : site option =
     | _ -> None
   in
   let all_plain idcs ~except =
-    Array.for_alli idcs ~f:(fun i -> function
+    Idx.Index_vec.for_alli idcs ~f:(fun i -> function
       | Idx.Iterator _ | Idx.Fixed_idx _ -> true
       | _ -> List.mem except i ~equal:Int.equal)
   in
   let d_iters =
-    Array.to_list di |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+    Idx.Index_vec.to_list di |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
   in
   let is_out s = List.mem d_iters s ~equal:Idx.equal_symbol in
   let axis_of (i, s1, s2) =
@@ -256,7 +256,7 @@ let find_site (stmt : LL.t) : site option =
   in
   (* The non-special symbols the three maps read, with the role their occurrences give them. *)
   let others idcs =
-    Array.to_list idcs
+    Idx.Index_vec.to_list idcs
     |> List.filter_map ~f:(function Idx.Iterator s when not (is_special s) -> Some s | _ -> None)
   in
   let d_o = others di and a_o = others ai and b_o = others bi in
@@ -297,16 +297,10 @@ let find_site (stmt : LL.t) : site option =
         | Some (i, _) -> Idx.Symbol (-1 - i)
         | None -> sym
       in
-      let canon_idx = Array.map ~f:(Idx.rename_symbols ~f:canon) in
+      let canon_idx = Idx.Index_vec.map ~f:(Idx.rename_symbols ~f:canon) in
       Sexp.to_string
         ([%sexp_of:
-           int
-           * Idx.axis_index array
-           * int
-           * Idx.axis_index array
-           * int
-           * Idx.axis_index array
-           * int list]
+           int * Idx.Index_vec.t * int * Idx.Index_vec.t * int * Idx.Index_vec.t * int list]
            ( d.Tn.uid,
              canon_idx di,
              a.Tn.uid,
@@ -320,28 +314,19 @@ let find_site (stmt : LL.t) : site option =
 
 (* {1 Emission} *)
 
-let subst_idx (m : (Idx.symbol * Idx.axis_index) list) (idcs : Idx.axis_index array) :
-    Idx.axis_index array option =
+let subst_idx (m : (Idx.symbol * Idx.axis_index) list) (idcs : Idx.Index_vec.t) :
+    Idx.Index_vec.t option =
   let sub = List.Assoc.find m ~equal:Idx.equal_symbol in
-  let n = Array.length idcs in
-  let out = Array.copy idcs in
-  let rec loop i =
-    if i = n then Some out
-    else
-      match Idx.subst_affine sub idcs.(i) with
-      | None -> None
-      | Some idx ->
-          out.(i) <- idx;
-          loop (i + 1)
-  in
-  loop 0
+  Idx.Index_vec.to_list idcs
+  |> List.map ~f:(Idx.subst_affine sub)
+  |> Option.all
+  |> Option.map ~f:Idx.Index_vec.of_list
 
 module For_testing = struct
   let subst_idx = subst_idx
 
   let subst_idx_hook :
-      ((Idx.symbol * Idx.axis_index) list -> Idx.axis_index array -> Idx.axis_index array option)
-      option
+      ((Idx.symbol * Idx.axis_index) list -> Idx.Index_vec.t -> Idx.Index_vec.t option) option
       Stdlib.Domain.DLS.key =
     Stdlib.Domain.DLS.new_key (fun () -> None)
 
@@ -393,7 +378,7 @@ let rewrite_site (s : site) : LL.t option =
   (* The loop symbols of a map, in the map's axis order: the axes a minted node keeps. Fixed and
      static axes are constant over the nest and dropped. *)
   let loop_axes idcs =
-    Array.to_list idcs
+    Idx.Index_vec.to_list idcs
     |> List.filter_map ~f:(function
       | Idx.Iterator sym when List.exists s.loops ~f:(fun l -> Idx.equal_symbol l.index sym) ->
           Some sym
@@ -416,7 +401,7 @@ let rewrite_site (s : site) : LL.t option =
      uncacheable. [fresh axes] maps each original symbol of [axes] to a new one. *)
   let fresh axes = List.map axes ~f:(fun sym -> (sym, Idx.get_symbol ())) in
   let it m sym = Idx.Iterator (List.Assoc.find_exn m sym ~equal:Idx.equal_symbol) in
-  let node_idx m ~xi ~nu axes = Array.of_list (xi :: nu :: List.map axes ~f:(it m)) in
+  let node_idx m ~xi ~nu axes = Idx.Index_vec.of_list (xi :: nu :: List.map axes ~f:(it m)) in
   let in_order axes =
     (* The original loop order, restricted to [axes]. *)
     List.filter_map s.loops ~f:(fun l ->
@@ -467,8 +452,12 @@ let rewrite_site (s : site) : LL.t option =
                 List.concat_map (List.range 0 4) ~f:(fun i ->
                     List.map (List.range 0 4) ~f:(fun j ->
                         let* idcs = subst_idx sub s.ai in
-                        idcs.(s.h.a_axis) <- tile s.h i;
-                        idcs.(s.w.a_axis) <- tile s.w j;
+                        let idcs =
+                          Idx.Index_vec.mapi idcs ~f:(fun ax idx ->
+                              if ax = s.h.a_axis then tile s.h i
+                              else if ax = s.w.a_axis then tile s.w j
+                              else idx)
+                        in
                         Some (b_t.(xi).(i) *. b_t.(nu).(j), get s.a idcs)))
                 |> Option.all
               in

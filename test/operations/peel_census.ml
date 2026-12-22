@@ -102,11 +102,16 @@ let make shape : prog =
   let iprec = Ops.index_prec () in
   let ri = Idx.Iterator r and ki = Idx.Iterator k in
   let accumulate tn idcs =
+    let idcs = Idx.Index_vec.of_array idcs in
     LL.Set
       {
         tn;
         idcs;
-        llsc = LL.Binop (Ops.Add, (LL.Get (tn, idcs), prec), (LL.Get (x, [| ri; ki |]), prec));
+        llsc =
+          LL.Binop
+            ( Ops.Add,
+              (LL.Get (tn, idcs), prec),
+              (LL.Get (x, Idx.Index_vec.of_list [ ri; ki ]), prec) );
         debug = "";
       }
   in
@@ -188,7 +193,10 @@ let make shape : prog =
   | Data_guard ->
       let mask = node ~dims:[| cols |] "pcmask" in
       Ll_test.materialize mask;
-      let cond = LL.Binop (Ops.Cmplt, (LL.Get (mask, [| ki |]), prec), (LL.Constant 1.0, prec)) in
+      let cond =
+        LL.Binop
+          (Ops.Cmplt, (LL.Get (mask, Idx.Index_vec.singleton ki), prec), (LL.Constant 1.0, prec))
+      in
       {
         llc = nest (LL.If { cond = (cond, prec); body = per_row });
         materialized = [ out; x; mask ];
@@ -395,8 +403,8 @@ let () =
     let k = Idx.get_symbol () in
     let tn, idcs =
       match cell with
-      | `Per_lane -> (lanes, [| Idx.Iterator w |])
-      | `Shared -> (shared, [| Idx.Fixed_idx 0 |])
+      | `Per_lane -> (lanes, Idx.Index_vec.singleton (Idx.Iterator w))
+      | `Shared -> (shared, Idx.Index_vec.singleton (Idx.Fixed_idx 0))
     in
     let nest =
       LL.For_loop
@@ -425,7 +433,7 @@ let () =
                         LL.Binop
                           ( Ops.Add,
                             (LL.Get (tn, idcs), prec),
-                            (LL.Get (src, [| Idx.Iterator k |]), prec) );
+                            (LL.Get (src, Idx.Index_vec.singleton (Idx.Iterator k)), prec) );
                       debug = "";
                     };
               };

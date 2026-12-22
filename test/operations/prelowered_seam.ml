@@ -98,7 +98,7 @@ let phase2 () =
           seq
             (LL.Set_local (id_a, c 0.))
             (loop ~upto:1 k (LL.Set_local (id_a, add (LL.Get_local id_a) (get x [| iter i |]))));
-        orig_indices = [| iter i |];
+        orig_indices = Idx.Index_vec.singleton (iter i);
         mint = LL.Inlined_computation;
       }
   in
@@ -107,7 +107,7 @@ let phase2 () =
       {
         id = id_b;
         body = LL.Set_local (id_b, mul (get x [| iter i |]) (c 3.));
-        orig_indices = [| iter i |];
+        orig_indices = Idx.Index_vec.singleton (iter i);
         mint = LL.Inlined_computation;
       }
   in
@@ -158,7 +158,7 @@ let phase3 () =
           seq
             (LL.Set_local (id_a, c 0.))
             (loop ~upto:1 k (LL.Set_local (id_a, add (LL.Get_local id_a) (get x [| iter i |]))));
-        orig_indices = [| iter i |];
+        orig_indices = Idx.Index_vec.singleton (iter i);
         mint = LL.Inlined_computation;
       }
   in
@@ -168,7 +168,7 @@ let phase3 () =
         id = id_b;
         body =
           seq (set x [| iter i |] (c 5.)) (LL.Set_local (id_b, mul (get x [| iter i |]) (c 3.)));
-        orig_indices = [| iter i |];
+        orig_indices = Idx.Index_vec.singleton (iter i);
         mint = LL.Inlined_computation;
       }
   in
@@ -209,7 +209,13 @@ let phase4 () =
   let i = sym () in
   let id_a = LL.get_scope la and id_b = LL.get_scope lb in
   let scope_with body : LL.scalar_t =
-    LL.Local_scope { id = id_a; body; orig_indices = [| iter i |]; mint = LL.Inlined_computation }
+    LL.Local_scope
+      {
+        id = id_a;
+        body;
+        orig_indices = Idx.Index_vec.singleton (iter i);
+        mint = LL.Inlined_computation;
+      }
   in
   let stmt body = loop ~upto:3 i (set y [| iter i |] (scope_with body)) in
   (* Writing a SIBLING scope's local from this body. *)
@@ -278,7 +284,7 @@ let phase5 () =
           seq
             (LL.Set_local (id, c 0.))
             (loop ~upto:1 k (LL.Set_local (id, add (LL.Get_local id) (LL.Get_local ext))));
-        orig_indices = [||];
+        orig_indices = Idx.Index_vec.empty;
         mint = LL.Inlined_computation;
       }
   in
@@ -332,7 +338,7 @@ let phase6 () =
       {
         id;
         body = seq (set x [| iter i |] (c 5.)) (LL.Set_local (id, mul (get x [| iter i |]) (c 3.)));
-        orig_indices = [| iter i |];
+        orig_indices = Idx.Index_vec.singleton (iter i);
         mint = LL.Inlined_computation;
       }
   in

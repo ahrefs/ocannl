@@ -396,9 +396,12 @@ let () =
   let copies = List.rev copies in
   let d_rewritten =
     let prec = Lazy.force d_tn.Tn.storage_prec in
-    let mul = LL.Binop (Ir.Ops.Mul, dp_arg, (B.get u_tail u_idcs, u_prec)) in
-    let add = LL.Binop (Ir.Ops.Add, (B.get d_tn d_idcs, prec), (mul, prec)) in
-    wrap_loops d_loops (B.set d_tn d_idcs add)
+    let d_idcs_arr = Idx.Index_vec.to_array d_idcs in
+    let mul =
+      LL.Binop (Ir.Ops.Mul, dp_arg, (B.get u_tail (Idx.Index_vec.to_array u_idcs), u_prec))
+    in
+    let add = LL.Binop (Ir.Ops.Add, (B.get d_tn d_idcs_arr, prec), (mul, prec)) in
+    wrap_loops d_loops (B.set d_tn d_idcs_arr add)
   in
   let aux_llc =
     LL.unflat_lines

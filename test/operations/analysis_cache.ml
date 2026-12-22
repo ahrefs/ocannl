@@ -77,7 +77,7 @@ let phase1 () =
   let static_llc (ss : Idx.static_symbol) =
     let s = ss.Idx.static_symbol in
     let i = sym () in
-    loop i (set i soa (mul (get i sx) (LL.Get (sx, [| iter s |]))))
+    loop i (set i soa (mul (get i sx) (Ll_test.get sx [| iter s |])))
   in
   let _, h4, m4 = delta (fun () -> optimize (static_llc static) ~static_indices:[ static ]) in
   p "static-indexed first compile misses" (Poly.equal (h4, m4) (`Hits 0, `Misses 1));
@@ -320,7 +320,9 @@ let phase1 () =
   materialize mout;
   let build_merge () =
     let i = sym () in
-    loop i (set i mout (Ll_test.add (LL.Get_merge_buffer (msrc, [| iter i |])) (c 1.)))
+    loop i
+      (set i mout
+         (Ll_test.add (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter i))) (c 1.)))
   in
   let mo1, h10, m10 = delta (fun () -> optimize (build_merge ()) ~static_indices:[]) in
   p "merge-buffer first compile misses" (Poly.equal (h10, m10) (`Hits 0, `Misses 1));

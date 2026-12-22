@@ -1059,7 +1059,8 @@ let declared_virtual_merge_opening () =
   let s = sym () and t = sym () in
   let llc =
     seq
-      (loop_n s n (set x [| iter s |] (Ir.Low_level.Get_merge_buffer (x, [| iter s |]))))
+      (loop_n s n
+         (set x [| iter s |] (Ir.Low_level.Get_merge_buffer (x, Idx.Index_vec.singleton (iter s)))))
       (loop_n t n (set out [| iter t |] (add (get x [| iter t |]) (tick t))))
   in
   let o = optimize ~name:"dvm" llc in
@@ -1571,11 +1572,13 @@ let row_trailing_sub_axis_write () =
   p
     (label ^ ": the common layout keeps the node's axis order")
     (match
-       Ir.Affine.common_layout ~dims:[| 1; 2 |] [| fixed 0; Idx.Sub_axis |] [| fixed 0; iter u |]
+       Ir.Affine.common_layout ~dims:[| 1; 2 |]
+         (Idx.Index_vec.of_list [ fixed 0; Idx.Sub_axis ])
+         (Idx.Index_vec.of_list [ fixed 0; iter u ])
      with
     | Some (write, read) ->
-        Array.equal Idx.equal_axis_index write [| fixed 0; fixed 0 |]
-        && Array.equal Idx.equal_axis_index read [| fixed 0; iter u |]
+        Idx.Index_vec.equal write (Idx.Index_vec.of_list [ fixed 0; fixed 0 ])
+        && Idx.Index_vec.equal read (Idx.Index_vec.of_list [ fixed 0; iter u ])
     | None -> false);
   let llc =
     seq (zero x)

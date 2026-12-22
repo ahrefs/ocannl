@@ -61,9 +61,9 @@ type observed = {
   gpu : Autotune.sketch_params list;
       (** Seeds on the pre-schedule fission segments (GPU leg: a conv's [Zero_out] must sit in its
           own kernel first). *)
-  out_map : Idx.axis_index array;  (** The accumulation's write map. *)
-  in_map : Idx.axis_index array;  (** Its read map on the conv input. *)
-  kern_map : Idx.axis_index array;  (** Its read map on the other operand, the kernel. *)
+  out_map : Idx.Index_vec.t;  (** The accumulation's write map. *)
+  in_map : Idx.Index_vec.t;  (** Its read map on the conv input. *)
+  kern_map : Idx.Index_vec.t;  (** Its read map on the other operand, the kernel. *)
 }
 
 (* The accumulation statement reading [x]: its rmw write, the read of [x], and the one remaining
@@ -114,10 +114,10 @@ let observe name ~(x : Tensor.t) (y : Tensor.t) =
   }
 
 (* The reasons, read off the lowered accumulation. *)
-let has_fixed map = Array.exists map ~f:(function Idx.Fixed_idx _ -> true | _ -> false)
+let has_fixed map = Idx.Index_vec.exists map ~f:(function Idx.Fixed_idx _ -> true | _ -> false)
 
 let plain map =
-  Array.to_list map |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+  Idx.Index_vec.to_list map |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
 
 (* Channel symbols: plain iterators read by both operands. Kernel-window symbols are plain in the
    kernel but sit inside an affine component of the input, so they do not count. *)
@@ -155,7 +155,7 @@ let () =
   accepted ~what:"2-D control" ~spatial:2 control;
   (* The reason predicates below are false on the control: they discriminate. *)
   p_all "2-D control: the output and the kernel are indexed at plain iterators only"
-    (Array.to_list control.out_map @ Array.to_list control.kern_map)
+    (Idx.Index_vec.to_list control.out_map @ Idx.Index_vec.to_list control.kern_map)
     ~f:(function Idx.Iterator _ -> true | _ -> false);
   p "2-D control: both operands read exactly one channel symbol" (n_channels control = 1);
   accepted ~what:"3-D spatial" ~spatial:3

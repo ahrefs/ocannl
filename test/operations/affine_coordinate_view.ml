@@ -93,7 +93,8 @@ let lookup env s = List.Assoc.find env s ~equal:Idx.equal_symbol
    separation check ([Low_level.unseparated_thread_write]). The box queries view the raw map. *)
 module Q = struct
   let view ~range ~vec ~dims (a : acc) =
-    Aff.view ~range ?dyn_axis:a.dyn ?vec:(Option.map a.vec ~f:vec) ~dims a.map
+    Aff.view ~range ?dyn_axis:a.dyn ?vec:(Option.map a.vec ~f:vec) ~dims
+      (Idx.Index_vec.of_array a.map)
 
   let pair_conflict ~dims ~range ~dup_left ~dup_right ~pairs left right =
     let view = view ~range ~vec:(fun l -> Aff.Run l) ~dims in
@@ -104,8 +105,11 @@ module Q = struct
     Aff.separates ~range ~concurrent ~syms
       ~coords:(view ~range ~vec:(fun l -> Aff.Blocks l) ~dims a)
 
-  let within_box ~dims ~range map = Aff.within_box ~range (Aff.view ~dims map)
-  let covers_box ~dims ~range map = Aff.covers_box ~range (Aff.view ~dims map)
+  let within_box ~dims ~range map =
+    Aff.within_box ~range (Aff.view ~dims (Idx.Index_vec.of_array map))
+
+  let covers_box ~dims ~range map =
+    Aff.covers_box ~range (Aff.view ~dims (Idx.Index_vec.of_array map))
 end
 
 let show_verdict = function
@@ -463,7 +467,7 @@ let () =
       (envs ranges (List.map domain ~f:fst))
       ~f:(fun env -> List.iter (cells ~dims env (plain map)) ~f:(Hashtbl.incr counts));
     let counts = Hashtbl.data counts in
-    let query = Aff.fiber_cardinality ~domain map in
+    let query = Aff.fiber_cardinality ~domain (Idx.Index_vec.of_array map) in
     let ok, shown =
       match query with
       | `Exact n -> (List.for_all counts ~f:(fun k -> k = n), Printf.sprintf "Exact %d" n)
@@ -489,7 +493,7 @@ let () =
 let access ?(write = true) ~loops ~path (a : acc) : unit Aff.access =
   {
     Aff.a_tn = ();
-    a_map = a.map;
+    a_map = Idx.Index_vec.of_array a.map;
     a_write = write;
     a_dyn_axis = a.dyn;
     a_whole = false;

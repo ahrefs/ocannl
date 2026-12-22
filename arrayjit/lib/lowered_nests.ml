@@ -15,7 +15,7 @@ let ( let* ) x f = Option.bind x ~f
    hardware-annotated loop anywhere in a statement makes it invisible to them. *)
 
 type loop = { index : Idx.symbol; from_ : int; to_ : int }
-type nest = { loops : loop list; tn : Tn.t; idcs : Idx.axis_index array; llsc : LL.scalar_t }
+type nest = { loops : loop list; tn : Tn.t; idcs : Idx.Index_vec.t; llsc : LL.scalar_t }
 
 let nest_of (stmt : LL.t) : nest option =
   let rec go loops = function
@@ -48,8 +48,8 @@ let wrap loops body =
   List.fold_right loops ~init:body ~f:(fun { index; from_; to_ } body ->
       LL.For_loop { index; from_; to_; body; axis = LL.Serial })
 
-let mentions sym (idcs : Idx.axis_index array) =
-  Array.exists idcs ~f:(function Idx.Iterator s -> Idx.equal_symbol s sym | _ -> false)
+let mentions sym (idcs : Idx.Index_vec.t) =
+  Idx.Index_vec.exists idcs ~f:(function Idx.Iterator s -> Idx.equal_symbol s sym | _ -> false)
 
 let is_loop (n : nest) sym = List.exists n.loops ~f:(fun lp -> Idx.equal_symbol lp.index sym)
 
@@ -58,7 +58,7 @@ let is_loop (n : nest) sym = List.exists n.loops ~f:(fun lp -> Idx.equal_symbol 
    [lhs]. *)
 let reduction (n : nest) : (Ops.binop * LL.scalar_t) option =
   let self = function
-    | LL.Get (tn, idcs) -> Tn.equal tn n.tn && [%equal: Idx.axis_index array] idcs n.idcs
+    | LL.Get (tn, idcs) -> Tn.equal tn n.tn && Idx.Index_vec.equal idcs n.idcs
     | _ -> false
   in
   let plain op rhs =
@@ -77,9 +77,11 @@ let pointwise (n : nest) = not (LL.scalar_mentions_tn ~merge_buffer:true n.tn n.
    scope, a dynamic, a merge-buffer or an unhandled local read declines. *)
 let rec map_scalar_impl ?(local = fun _ -> None) ?has_get
     ~(idx : Idx.axis_index -> Idx.axis_index option)
-    ~(get : Tn.t -> Idx.axis_index array -> LL.scalar_t option) (s : LL.scalar_t) :
+    ~(get : Tn.t -> Idx.Index_vec.t -> LL.scalar_t option) (s : LL.scalar_t) :
     (LL.scalar_t * bool) option =
-  let idcs a = Array.to_list a |> List.map ~f:idx |> Option.all |> Option.map ~f:Array.of_list in
+  let idcs a =
+    Idx.Index_vec.to_list a |> List.map ~f:idx |> Option.all |> Option.map ~f:Idx.Index_vec.of_list
+  in
   (* An argument whose subtree was substituted takes the substitute's precision. *)
   let arg (s, prec) =
     let* s', changed = map_scalar_impl ~local ?has_get ~idx ~get s in
@@ -188,9 +190,10 @@ let definition r tn =
    the cells it skips. *)
 let covers_whole (n : nest) =
   let dims = Lazy.force n.tn.Tn.dims in
-  Array.length dims = Array.length n.idcs
-  && List.length n.loops = Array.count n.idcs ~f:(function Idx.Iterator _ -> true | _ -> false)
-  && Array.for_alli n.idcs ~f:(fun a -> function
+  Array.length dims = Idx.Index_vec.length n.idcs
+  && List.length n.loops
+     = Idx.Index_vec.count n.idcs ~f:(function Idx.Iterator _ -> true | _ -> false)
+  && Idx.Index_vec.for_alli n.idcs ~f:(fun a -> function
     | Idx.Fixed_idx k -> k = 0 && dims.(a) = 1
     | Idx.Iterator s -> (
         match List.find n.loops ~f:(fun lp -> Idx.equal_symbol lp.index s) with
@@ -199,7 +202,7 @@ let covers_whole (n : nest) =
     | _ -> false)
   && not
        (List.contains_dup ~compare:Idx.compare_symbol
-          (Array.to_list n.idcs
+          (Idx.Index_vec.to_list n.idcs
           |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)))
 
 type shared_binding = { id : LL.scope_id; rhs : LL.scalar_t }
@@ -224,8 +227,12 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
     | LL.Constant _ | LL.Constant_bits _ | LL.Embed_index _ -> true
     | _ -> false
   in
-  let instantiate_nest (n : nest) (idcs : Idx.axis_index array) =
-    let* pairs = Option.map (Array.zip n.idcs idcs) ~f:Array.to_list in
+  let instantiate_nest (n : nest) (idcs : Idx.Index_vec.t) =
+    let* pairs =
+      match List.zip (Idx.Index_vec.to_list n.idcs) (Idx.Index_vec.to_list idcs) with
+      | Ok ps -> Some ps
+      | Unequal_lengths -> None
+    in
     let subst =
       List.filter_map pairs ~f:(function Idx.Iterator s, i -> Some (s, i) | _ -> None)
     in

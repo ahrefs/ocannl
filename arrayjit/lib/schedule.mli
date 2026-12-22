@@ -1793,7 +1793,7 @@ val warp_reduce_violation_message : ?site:string -> warp_reduce_violation -> str
 
 type warp_reduce_plan = {
   wr_tn : Tnode.t;
-  wr_idcs : Indexing.axis_index array;
+  wr_idcs : Indexing.Index_vec.t;
   wr_op : Ops.binop;
   wr_contrib : Low_level.scalar_t;
   wr_store_prec : Ops.prec;
@@ -1841,7 +1841,7 @@ type legality_violation =
   | Hardware_binding_race of {
       site : string;
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
       reason : string;
     }
   | Warp_reduce_violation of warp_reduce_violation
@@ -1881,9 +1881,10 @@ val check_resolved :
     — all over [(facts, opt)] as given at the time of the call. On [cc], pool-parallel [Grid] loops
     are selected during rendering by [C_syntax.collect_parallel_grid] and passed to
     {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
-    pool-dispatch races. Because [Low_level.optimized] carries shared mutable handles
-    ([Tn.Placements.t], store/get index arrays, [Tn.dims]), a caller mutating [opt] after calling
-    {!Validated.check} invalidates the attestation. *)
+    pool-dispatch races. Because [Low_level.optimized] still carries shared mutable handles
+    ([Tn.Placements.t], [Tn.dims]), a caller mutating those handles after calling {!Validated.check}
+    invalidates the attestation; [Low_level.t] index vectors ({!Indexing.Index_vec.t}) and store
+    [debug] fields are immutable by type (ahrefs/ocannl#2923). *)
 module Validated : sig
   type t
 

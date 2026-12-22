@@ -1425,10 +1425,12 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      destination for a loop-free epilogue. Fission can separate stores but cannot separate a store's
      operands. A general nest has no such guarantee. *)
   let fixed_store_cliques llc =
-    let fixed idcs = Array.for_all idcs ~f:(function Indexing.Fixed_idx _ -> true | _ -> false) in
+    let fixed idcs =
+      Indexing.Index_vec.for_all idcs ~f:(function Indexing.Fixed_idx _ -> true | _ -> false)
+    in
     let store = function
       | Low_level.Noop | Comment _ -> Some []
-      | Set { tn; idcs; llsc; _ } when Array.length idcs > 0 && fixed idcs -> (
+      | Set { tn; idcs; llsc; _ } when Indexing.Index_vec.length idcs > 0 && fixed idcs -> (
           let input = function
             | Low_level.Get (src, idx) when (not (Tn.equal src tn)) && fixed idx -> Some src
             | _ -> None

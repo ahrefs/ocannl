@@ -52,7 +52,7 @@ let accumulating_nests_with_node (llc : LL.t) : (Ir.Tnode.t * (Idx.symbol * role
           | _ -> ());
       match (Ll_test.nest_paths stmt, !writes) with
       | [ (_ :: _ as syms) ], [ (tn, idcs) ] ->
-          let mentioned s = Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
+          let mentioned s = Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
           Some (tn, List.map syms ~f:(fun s -> (s, if mentioned s then Output else Reduction)))
       | _ -> None)
 

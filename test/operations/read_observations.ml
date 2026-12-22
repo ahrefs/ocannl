@@ -29,7 +29,9 @@ let index env = function
   | Idx.Fixed_idx i -> i
   | _ -> raise Unsupported
 
-let address env tn = function [| idx |] -> cell tn (index env idx) | _ -> raise Unsupported
+let address env tn idcs =
+  if Idx.Index_vec.length idcs = 1 then cell tn (index env (Idx.Index_vec.get idcs 0))
+  else raise Unsupported
 
 (* Repeat the body, rather than repeating each access separately. Re-enter Access_fold at each trip
    with a fresh iterator binding. Snapshot integer coordinates, never the mutable arrays of a Set or

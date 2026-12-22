@@ -485,10 +485,15 @@ let default_bf16_block () =
       let mllsc =
         LL.Binop
           ( Ir.Ops.Add,
-            (LL.Get (pmrg, [| Ll_test.fixed 0 |]), Ir.Ops.bfloat16),
-            (LL.Get_merge_buffer (pmrg, [| Ll_test.iter km |]), Ir.Ops.bfloat16) )
+            (Ll_test.get pmrg [| Ll_test.fixed 0 |], Ir.Ops.bfloat16),
+            ( LL.Get_merge_buffer (pmrg, Ir.Indexing.Index_vec.singleton (Ll_test.iter km)),
+              Ir.Ops.bfloat16 ) )
       in
-      p label (Option.is_some (LL.accum_update_parts ~tn:pmrg ~idcs:[| Ll_test.fixed 0 |] mllsc)));
+      p label
+        (Option.is_some
+           (LL.accum_update_parts ~tn:pmrg
+              ~idcs:(Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0))
+              mllsc)));
   (* Both unroll representations autotune proposes over small reduction loops (annotated: codegen
      repeats the body; materialized: the IR carries one copy per step and no loop) must keep the
      wide accumulator — the reduction is exact in f32 and narrows at the same single point, so both
@@ -818,7 +823,7 @@ let default_bf16_block () =
       in
       let w_body =
         LL.Seq
-          ( LL.Set_local (wid, LL.Get (wacc, [| Ll_test.fixed 0 |])),
+          ( LL.Set_local (wid, Ll_test.get wacc [| Ll_test.fixed 0 |]),
             Ll_test.loop_n wi 8
               (LL.Set_local
                  ( wid,
@@ -829,13 +834,13 @@ let default_bf16_block () =
         LL.Set
           {
             tn = wacc;
-            idcs = [| Ll_test.fixed 0 |];
+            idcs = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
             llsc =
               LL.Local_scope
                 {
                   id = wid;
                   body = w_body;
-                  orig_indices = [| Ll_test.fixed 0 |];
+                  orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
                   mint = LL.Schedule_minted;
                 };
             debug = "";
@@ -879,7 +884,7 @@ let default_bf16_block () =
       let rid = LL.get_scope gacc2 in
       let rec_scope_body =
         LL.Seq
-          ( LL.Set_local (rid, LL.Get (gacc2, [| Ll_test.fixed 0 |])),
+          ( LL.Set_local (rid, Ll_test.get gacc2 [| Ll_test.fixed 0 |]),
             LL.Set_local
               (rid, LL.Binop (Ir.Ops.Sub, (LL.Get_local rid, bf16), (LL.Constant 0.5, bf16))) )
       in
@@ -888,13 +893,13 @@ let default_bf16_block () =
           (LL.Set
              {
                tn = gacc2;
-               idcs = [| Ll_test.fixed 0 |];
+               idcs = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
                llsc =
                  LL.Local_scope
                    {
                      id = rid;
                      body = rec_scope_body;
-                     orig_indices = [| Ll_test.fixed 0 |];
+                     orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
                      mint = LL.Schedule_minted;
                    };
                debug = "";
@@ -929,7 +934,7 @@ let default_bf16_block () =
       let mid = LL.get_scope macc in
       let mix_scope_body =
         LL.Seq
-          ( LL.Set_local (mid, LL.Get (macc, [| Ll_test.fixed 0 |])),
+          ( LL.Set_local (mid, Ll_test.get macc [| Ll_test.fixed 0 |]),
             LL.Seq
               ( LL.Set_local
                   (mid, LL.Binop (Ir.Ops.Add, (LL.Get_local mid, bf16), (LL.Constant 1.0, bf16))),
@@ -942,13 +947,13 @@ let default_bf16_block () =
           (LL.Set
              {
                tn = macc;
-               idcs = [| Ll_test.fixed 0 |];
+               idcs = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
                llsc =
                  LL.Local_scope
                    {
                      id = mid;
                      body = mix_scope_body;
-                     orig_indices = [| Ll_test.fixed 0 |];
+                     orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
                      mint = LL.Schedule_minted;
                    };
                debug = "";
@@ -1016,13 +1021,13 @@ let default_bf16_block () =
         LL.Set
           {
             tn = iacc;
-            idcs = [| Ll_test.fixed 0 |];
+            idcs = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
             llsc =
               LL.Local_scope
                 {
                   id = iid;
                   body = i_body;
-                  orig_indices = [| Ll_test.fixed 0 |];
+                  orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.fixed 0);
                   mint = LL.Schedule_minted;
                 };
             debug = "";
@@ -1493,7 +1498,7 @@ let () =
            ]
            o)
     in
-    (LL.accum_update_widens ~tn:acc ~idcs:cell llsc, serial, priv)
+    (LL.accum_update_widens ~tn:acc ~idcs:(Ir.Indexing.Index_vec.of_array cell) llsc, serial, priv)
   in
   let bin op a b = LL.Binop (op, (a, bf16), (b, bf16)) in
   Test_utils.with_policy
@@ -1626,7 +1631,7 @@ let () =
                     LL.Set_dynamic
                       {
                         tn = partials;
-                        idcs = cell;
+                        idcs = Ir.Indexing.Index_vec.of_array cell;
                         dyn_axis = 0;
                         dyn_value = (LL.Constant 0.0, Ir.Ops.index_prec ());
                         llsc = LL.Constant 3.0;

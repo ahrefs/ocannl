@@ -103,7 +103,10 @@ let reads_node x s =
 (* A read of [x] at a window offset: the reads that can leave its node (the in-range else-arm read
    [x[i]] has none). *)
 let window_read x = function
-  | LL.Get (tn, [| Ir.Indexing.Affine { offset; _ } |]) -> Tn.equal tn x && offset <> 0
+  | LL.Get (tn, idcs) when Ir.Indexing.Index_vec.length idcs = 1 -> (
+      match Ir.Indexing.Index_vec.get idcs 0 with
+      | Ir.Indexing.Affine { offset; _ } -> Tn.equal tn x && offset <> 0
+      | _ -> false)
   | _ -> false
 
 let arms_of = function
@@ -206,7 +209,10 @@ let () =
     ~f:Float.equal;
   p_exists "the inlined program reads x below its node (the window's [-1] offset)" (all_scalars llc)
     ~f:(function
-    | LL.Get (tn, [| Ir.Indexing.Affine { offset; _ } |]) -> Tn.equal tn x && offset < 0
+    | LL.Get (tn, idcs) when Ir.Indexing.Index_vec.length idcs = 1 -> (
+        match Ir.Indexing.Index_vec.get idcs 0 with
+        | Ir.Indexing.Affine { offset; _ } -> Tn.equal tn x && offset < 0
+        | _ -> false)
     | _ -> false);
   p_none
     "every read of x at a window offset sits in an arm of an index guard evaluable anywhere, its \

@@ -99,10 +99,11 @@ let narrow_plain_nests (llc : LL.t) : (Tn.t * (Idx.symbol * role) list) list =
           | _ -> ());
       match (Ll_test.nest_paths stmt, !writes) with
       | [ (_ :: _ :: _ as syms) ], [ (tn, idcs) ] when narrow tn ->
-          let mentions s = Array.count idcs ~f:(Idx.axis_index_mentions_symbol s) in
+          let mentions s = Idx.Index_vec.count idcs ~f:(Idx.axis_index_mentions_symbol s) in
           let plain s =
             mentions s = 0
-            || (mentions s = 1 && Array.exists idcs ~f:(Idx.equal_axis_index (Idx.Iterator s)))
+            || mentions s = 1
+               && Idx.Index_vec.exists idcs ~f:(Idx.equal_axis_index (Idx.Iterator s))
           in
           if not (List.for_all syms ~f:plain) then None
           else

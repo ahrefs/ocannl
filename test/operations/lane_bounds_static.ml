@@ -273,7 +273,7 @@ let () =
           [| Idx.Fixed_idx 0 |] (bits, u4);
         Ll_test.loop_n i 4
           (Ll_test.set_at out (Ll_test.iter i)
-             (lane_extract (LL.Get (idx_buf, [| Ll_test.iter i |]))));
+             (lane_extract (Ll_test.get idx_buf [| Ll_test.iter i |])));
       ]
   in
   let opt = Ll_test.optimize ~materialized:[ out; ref_out; idx_buf ] ~name:"lbs_dyn" llc in

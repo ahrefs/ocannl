@@ -778,7 +778,8 @@ let case_one_pass_nested_gates () =
       let s1 = sym () in
       let o_a =
         optimize_in ctx ~name:(tag ^ "_a")
-          (loop_n s1 dim (set v [| iter s1 |] (LL.Get_merge_buffer (msrc, [| iter s1 |]))))
+          (loop_n s1 dim
+             (set v [| iter s1 |] (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s1)))))
       in
       let label = Printf.sprintf "one-pass merge consumer (depth %d)" depth in
       p (label ^ ": routine A defers v") (known_virtual o_a v);

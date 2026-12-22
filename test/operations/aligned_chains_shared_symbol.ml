@@ -61,7 +61,7 @@ let share ~from ~into (llc : LL.t) : LL.t =
   in
   let rec scalar (sc : LL.scalar_t) : LL.scalar_t =
     match sc with
-    | Get (tn, idcs) -> Get (tn, Array.map idcs ~f:idx)
+    | Get (tn, idcs) -> Get (tn, Idx.Index_vec.map idcs ~f:idx)
     | Embed_index i -> Embed_index (idx i)
     | Binop (op, (a, pa), (b, pb)) -> Binop (op, (scalar a, pa), (scalar b, pb))
     | Unop (op, (a, pa)) -> Unop (op, (scalar a, pa))
@@ -72,7 +72,7 @@ let share ~from ~into (llc : LL.t) : LL.t =
     match c with
     | Seq (a, b) -> Seq (proc a, proc b)
     | For_loop r -> For_loop { r with index = sy r.index; body = proc r.body }
-    | Set r -> Set { r with idcs = Array.map r.idcs ~f:idx; llsc = scalar r.llsc }
+    | Set r -> Set { r with idcs = Idx.Index_vec.map r.idcs ~f:idx; llsc = scalar r.llsc }
     | (Noop | Comment _ | Zero_out _) as c -> c
     | _ -> failwith "share: an unexpected statement construct"
   in

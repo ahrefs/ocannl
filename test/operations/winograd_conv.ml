@@ -545,22 +545,33 @@ let () =
   let sub1 target img = [ (target, img) ] in
   p "subst_idx: coefficient product overflow declines"
     (Option.is_none
-       (Winograd.For_testing.subst_idx (sub1 s (B.aff [ (2, t) ] 0)) [| B.aff [ (m, s) ] 0 |]));
+       (Winograd.For_testing.subst_idx
+          (sub1 s (B.aff [ (2, t) ] 0))
+          (Idx.Index_vec.singleton (B.aff [ (m, s) ] 0))));
   p "subst_idx: offset sum overflow declines"
-    (Option.is_none (Winograd.For_testing.subst_idx (sub1 s (B.fixed 1)) [| B.aff [ (1, s) ] m |]));
+    (Option.is_none
+       (Winograd.For_testing.subst_idx
+          (sub1 s (B.fixed 1))
+          (Idx.Index_vec.singleton (B.aff [ (1, s) ] m))));
   p "subst_idx: non-affine Sub_axis declines"
     (Option.is_none
-       (Winograd.For_testing.subst_idx (sub1 s (B.iter t)) [| Idx.Sub_axis; B.iter s |]));
+       (Winograd.For_testing.subst_idx
+          (sub1 s (B.iter t))
+          (Idx.Index_vec.of_list [ Idx.Sub_axis; B.iter s ])));
   p "subst_idx: non-affine Concat declines"
     (Option.is_none
-       (Winograd.For_testing.subst_idx (sub1 s (B.iter t)) [| Idx.Concat [ s ]; B.iter s |]));
+       (Winograd.For_testing.subst_idx
+          (sub1 s (B.iter t))
+          (Idx.Index_vec.of_list [ Idx.Concat [ s ]; B.iter s ])));
   p "subst_idx: non-affine image declines"
-    (Option.is_none (Winograd.For_testing.subst_idx (sub1 s Idx.Sub_axis) [| B.iter s |]));
+    (Option.is_none
+       (Winograd.For_testing.subst_idx (sub1 s Idx.Sub_axis) (Idx.Index_vec.singleton (B.iter s))));
   p "control: subst_idx valid affine substitution succeeds"
-    (Option.equal
-       (Array.equal Idx.equal_axis_index)
-       (Winograd.For_testing.subst_idx (sub1 s (B.aff [ (2, t) ] 1)) [| B.iter s; B.fixed 3 |])
-       (Some [| B.aff [ (2, t) ] 1; B.fixed 3 |]));
+    (Option.equal Idx.Index_vec.equal
+       (Winograd.For_testing.subst_idx
+          (sub1 s (B.aff [ (2, t) ] 1))
+          (Idx.Index_vec.of_list [ B.iter s; B.fixed 3 ]))
+       (Some (Idx.Index_vec.of_list [ B.aff [ (2, t) ] 1; B.fixed 3 ])));
   (* Odd-extent conv (3x3 output) exercises all four substitution phases: kernel, input, output, and
      remainder strips (both [di] and [rebuild]). Fault-injecting [None] in each phase must decline
      the site cleanly without mutating [llc] or minting any transformed buffers. *)
@@ -616,7 +627,7 @@ let () =
       | _ -> false);
   check_phase_decline ~what:"input transform" ~should_fail:(fun m idcs ->
       (not (List.Assoc.mem m oh ~equal:Idx.equal_symbol))
-      && Array.exists idcs ~f:(Idx.axis_index_mentions_symbol oh));
+      && Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol oh));
   check_phase_decline ~what:"output transform" ~should_fail:(fun m _ ->
       match List.Assoc.find m oh ~equal:Idx.equal_symbol with
       | Some (Idx.Affine _) -> true

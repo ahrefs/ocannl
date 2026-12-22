@@ -111,7 +111,7 @@ let () =
     B.loop ~upto:7 i
       (LL.Seq
          ( B.set local [| Idx.Iterator i |] (LL.Constant 2.0),
-           B.set out3 [| Idx.Iterator i |] (LL.Get (local, [| Idx.Iterator i |])) ))
+           B.set out3 [| Idx.Iterator i |] (B.get local [| Idx.Iterator i |]) ))
   in
   let doc3 =
     compile_with_pure_config ~name:"aligned_local_kernel" (make_optimized llc3 [ local; out3 ])
@@ -143,7 +143,7 @@ let () =
          ( B.set out4 [| Idx.Iterator i |]
              (LL.Binop
                 ( Ops.Add,
-                  (LL.Get (inp, [| Idx.Iterator i |]), Ops.single),
+                  (B.get inp [| Idx.Iterator i |], Ops.single),
                   (LL.Constant 2.0, Ops.single) )),
            B.set inp [| Idx.Iterator i |] (LL.Constant 1.0) ))
   in
@@ -160,8 +160,7 @@ let () =
   let i = Idx.get_symbol () in
   let strided =
     B.loop ~upto:3 ~axis:LL.Vectorized i
-      (B.set out5 [| Idx.Iterator i |]
-         (LL.Get (inp2, [| Idx.affine ~symbols:[ (2, i) ] ~offset:0 |])))
+      (B.set out5 [| Idx.Iterator i |] (B.get inp2 [| Idx.affine ~symbols:[ (2, i) ] ~offset:0 |]))
   in
   let doc5 =
     compile_with_vector_config ~name:"vec_strided_kernel" (make_optimized strided [ inp2; out5 ])
@@ -181,9 +180,9 @@ let () =
       (B.set out6 [| Idx.Iterator i |]
          (LL.Ternop
             ( Ops.FMA,
-              (LL.Get (g1, [| Idx.Iterator i |]), Ops.single),
-              (LL.Get (g2, [| Idx.Iterator i |]), Ops.single),
-              (LL.Get (out6, [| Idx.Iterator i |]), Ops.single) )))
+              (B.get g1 [| Idx.Iterator i |], Ops.single),
+              (B.get g2 [| Idx.Iterator i |], Ops.single),
+              (B.get out6 [| Idx.Iterator i |], Ops.single) )))
   in
   let doc6 =
     compile_with_vector_config ~name:"vec_fma_kernel" (make_optimized fma_body [ g1; g2; out6 ])
@@ -214,9 +213,9 @@ let () =
       (B.set dacc [| Idx.Fixed_idx 0 |]
          (LL.Ternop
             ( Ops.FMA,
-              (LL.Get (da, [| Idx.Iterator i |]), Ops.single),
-              (LL.Get (db, [| Idx.Iterator i |]), Ops.single),
-              (LL.Get (dacc, [| Idx.Fixed_idx 0 |]), Ops.single) )))
+              (B.get da [| Idx.Iterator i |], Ops.single),
+              (B.get db [| Idx.Iterator i |], Ops.single),
+              (B.get dacc [| Idx.Fixed_idx 0 |], Ops.single) )))
   in
   let doc7 =
     compile_with_vector_config ~name:"vec_dot_reduce_kernel"
@@ -235,8 +234,8 @@ let () =
       (B.set macc [| Idx.Fixed_idx 0 |]
          (LL.Binop
             ( Ops.Max,
-              (LL.Get (macc, [| Idx.Fixed_idx 0 |]), Ops.single),
-              (LL.Get (ma, [| Idx.Iterator i |]), Ops.single) )))
+              (B.get macc [| Idx.Fixed_idx 0 |], Ops.single),
+              (B.get ma [| Idx.Iterator i |], Ops.single) )))
   in
   let doc8 =
     compile_with_vector_config ~name:"vec_max_reduce_kernel" (make_optimized max_red [ ma; macc ])
@@ -258,8 +257,8 @@ let () =
       (B.set sacc [| Idx.Fixed_idx 0 |]
          (LL.Binop
             ( Ops.Add,
-              (LL.Get (sacc, [| Idx.Fixed_idx 0 |]), Ops.single),
-              (LL.Get (sa, [| Idx.affine ~symbols:[ (2, i) ] ~offset:0 |]), Ops.single) )))
+              (B.get sacc [| Idx.Fixed_idx 0 |], Ops.single),
+              (B.get sa [| Idx.affine ~symbols:[ (2, i) ] ~offset:0 |], Ops.single) )))
   in
   let doc9 =
     compile_with_pure_config ~name:"vec_strided_reduce_kernel"
@@ -285,9 +284,9 @@ let () =
   let tile_mma_loop ~body_form (td, ta, tb) =
     let lane = Idx.get_symbol () in
     let fi = Idx.get_symbol () and fj = Idx.get_symbol () and fl = Idx.get_symbol () in
-    let dg = LL.Get (td, [| Idx.Iterator fi; Idx.Iterator fj |]) in
-    let ag = LL.Get (ta, [| Idx.Iterator fi; Idx.Iterator fl |]) in
-    let bg = LL.Get (tb, [| Idx.Iterator fl; Idx.Iterator fj |]) in
+    let dg = B.get td [| Idx.Iterator fi; Idx.Iterator fj |] in
+    let ag = B.get ta [| Idx.Iterator fi; Idx.Iterator fl |] in
+    let bg = B.get tb [| Idx.Iterator fl; Idx.Iterator fj |] in
     let llsc =
       match body_form with
       | `Fma -> LL.Ternop (Ops.FMA, (ag, Ops.single), (bg, Ops.single), (dg, Ops.single))

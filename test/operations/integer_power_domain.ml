@@ -271,7 +271,7 @@ let () =
         LL.Local_scope
           {
             id;
-            orig_indices = index;
+            orig_indices = Ir.Indexing.Index_vec.of_array index;
             mint = LL.Inlined_computation;
             body =
               Ll_test.seq

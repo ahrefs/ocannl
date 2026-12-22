@@ -20,7 +20,7 @@ let case ~prec ~first_id ~const_left label =
   let input = mk (label ^ "_input") and output = mk (label ^ "_output") in
   Ll_test.materialize input;
   Ll_test.materialize output;
-  let x = (LL.Get (input, [| Idx.Fixed_idx 0 |]), prec) in
+  let x = (Ll_test.get input [| Idx.Fixed_idx 0 |], prec) in
   let c2 = (LL.Constant 2., prec) in
   let sum = if const_left then LL.Binop (Ops.Add, c2, x) else LL.Binop (Ops.Add, x, c2) in
   let rhs = LL.Binop (Ops.Sub, (LL.Constant 1., prec), (sum, prec)) in

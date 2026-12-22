@@ -62,8 +62,8 @@ let make_scope ~tn_src scope_id orig_indices =
   LL.Local_scope
     {
       id = scope_id;
-      body = LL.Set_local (scope_id, LL.Get (tn_src, [| Idx.Fixed_idx 0 |]));
-      orig_indices;
+      body = LL.Set_local (scope_id, B.get tn_src [| Idx.Fixed_idx 0 |]);
+      orig_indices = Idx.Index_vec.of_array orig_indices;
       mint = LL.Inlined_computation;
     }
 
@@ -154,8 +154,8 @@ let () =
                      LL.Binop
                        ( Ops.Add,
                          (LL.Get_local scope_id, Ops.single),
-                         (LL.Get (tn_src, [| Idx.Iterator idx |]), Ops.single) ) ));
-            orig_indices = [||];
+                         (B.get tn_src [| Idx.Iterator idx |], Ops.single) ) ));
+            orig_indices = Idx.Index_vec.empty;
             mint = LL.Inlined_computation;
           }
       in

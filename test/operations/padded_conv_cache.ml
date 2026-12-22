@@ -129,6 +129,7 @@ let run_main () =
   Ll_test.materialize tn;
   let llc =
     LL.loop_over_padding_region ~dims ~padding ~body:(fun idcs ->
+        let idcs = Ir.Indexing.Index_vec.to_array idcs in
         Ll_test.set tn idcs (Ll_test.add (Ll_test.get tn idcs) (Ll_test.c 1.)))
   in
   distinct_binders "every margin loop binds its own symbol" llc;

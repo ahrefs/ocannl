@@ -229,7 +229,8 @@ let operands ~precs ~n_arms store =
   }
 
 let at0 = [| Idx.Fixed_idx 0 |]
-let read tn prec : LL.scalar_arg = (LL.Get (tn, at0), prec)
+let at0_v = Idx.Index_vec.of_array at0
+let read tn prec : LL.scalar_arg = (LL.Get (tn, at0_v), prec)
 
 (* The statement applying a vector arm, and the nodes it writes: each its own, so no two loops of a
    routine write one node. *)
@@ -237,7 +238,8 @@ let vector_statement o arm : LL.t * Tn.t list =
   let s = o.store in
   let i = Ll_test.sym () in
   let at_i = [| Idx.Iterator i |] in
-  let lane k = (LL.Get (o.lanes.(k), at_i), s) in
+  let at_i_v = Idx.Index_vec.of_array at_i in
+  let lane k = (LL.Get (o.lanes.(k), at_i_v), s) in
   let loop body = Ll_test.loop ~axis:LL.Vectorized ~upto:(lanes_extent - 1) i body in
   let tag = Ops.prec_string s in
   match arm with
@@ -291,7 +293,7 @@ let rec statement o k arm : LL.t =
       | Ternary op -> consume (LL.Ternop (op, read o.a s, read o.b s, read o.c s))
       | _ -> statement o k arm)
   | Unary op when Ops.is_homogeneous_prec_unop op -> store (LL.Unop (op, read o.a s))
-  | Round_read -> store (LL.Round_read (LL.Read_get (o.a, at0), s))
+  | Round_read -> store (LL.Round_read (LL.Read_get (o.a, at0_v), s))
   | Unary op -> store (LL.Unop (op, read o.block Ops.uint4x32))
   | Binary op when Ops.is_homogeneous_prec_binop op -> store (LL.Binop (op, read o.a s, read o.b s))
   | Binary op -> store (LL.Binop (op, read o.block Ops.uint4x32, read o.lane Ops.int32))
@@ -301,7 +303,7 @@ let rec statement o k arm : LL.t =
         (read o.block Ops.uint4x32)
   | Convert_from q ->
       let src = List.Assoc.find_exn o.sources ~equal:Ops.equal_prec q in
-      store (LL.Get (src, at0))
+      store (LL.Get (src, at0_v))
 
 let nodes o =
   [ o.a; o.b; o.c; o.block; o.lane; o.out; o.vec_out ]

@@ -133,10 +133,12 @@ let () =
         merged_extent := Some (to_ + 1)
     | LL.Set { tn; idcs; _ }
       when Ir.Tnode.equal tn d
-           && Array.equal Ir.Indexing.equal_axis_index (Array.sub idcs ~pos:2 ~len:2)
-                [| Ir.Indexing.Sub_axis; Ir.Indexing.Iterator merged |] ->
+           && Ir.Indexing.Index_vec.equal
+                (Ir.Indexing.Index_vec.sub idcs ~pos:2 ~len:2)
+                (Ir.Indexing.Index_vec.of_list
+                   [ Ir.Indexing.Sub_axis; Ir.Indexing.Iterator merged ]) ->
         Int.incr flattened_writes;
-        flattened_pair := Some (idcs.(2), idcs.(3))
+        flattened_pair := Some (Ir.Indexing.Index_vec.get idcs 2, Ir.Indexing.Index_vec.get idcs 3)
     | _ -> ());
   p "control: the merged loop spans every head's columns"
     (Poly.equal !merged_extent (Some (hh * ee)));
@@ -448,7 +450,8 @@ let () =
   p "contraction: the accumulator's index is untouched by the coalescing"
     (L.count_stmt oc.LL.llc ~f:(function
        | LL.Set { tn; idcs; _ } ->
-           Ir.Tnode.equal tn d && Array.equal Ir.Indexing.equal_axis_index idcs at
+           Ir.Tnode.equal tn d
+           && Ir.Indexing.Index_vec.equal idcs (Ir.Indexing.Index_vec.of_array at)
        | _ -> false)
     > 0);
   let sp, f_o, f_i = Sched.split ~axis:f ~factor:bk ~outer:LL.Serial ~inner:LL.Serial in
@@ -482,8 +485,8 @@ let () =
   let flat_reads = ref [] and plain_x_reads = ref [] in
   L.walk os.LL.llc ~on_scalar:(function
     | LL.Get (tn, idcs) when Ir.Tnode.equal tn w || Ir.Tnode.equal tn x ->
-        if Array.exists idcs ~f:(Ir.Indexing.equal_axis_index Ir.Indexing.Sub_axis) then
-          flat_reads := (tn, idcs) :: !flat_reads
+        if Ir.Indexing.Index_vec.exists idcs ~f:(Ir.Indexing.equal_axis_index Ir.Indexing.Sub_axis)
+        then flat_reads := (tn, idcs) :: !flat_reads
         else if Ir.Tnode.equal tn x then plain_x_reads := idcs :: !plain_x_reads
     | _ -> ());
   p "contraction: both operands are staged through their flattened address"
@@ -495,7 +498,8 @@ let () =
       (Ir.Affine.axis_extents ~dims idcs).(2) = kk);
   p "contraction: the unrelated second reader keeps reading the activation axis by axis"
     (List.exists !plain_x_reads ~f:(fun idcs ->
-         Array.equal Ir.Indexing.equal_axis_index idcs [| L.iter s'; L.iter h'; L.iter e' |]));
+         Ir.Indexing.Index_vec.equal idcs
+           (Ir.Indexing.Index_vec.of_list [ L.iter s'; L.iter h'; L.iter e' ])));
   (* [Privatize] drops [d]'s zero and opens its tile at zero instead; fresh buffers are zero and
      would hide a tile opened from [d] (gh-ocannl-1625), so [d] starts off its every result. *)
   let d_prefill = Array.init (ss * jj) ~f:(fun c -> Float.of_int (1000 + c)) in
@@ -1111,9 +1115,11 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
             (not (List.is_empty mine))
             && List.for_all mine ~f:(fun (t, idcs) ->
                 let dims = Lazy.force t.Ir.Tnode.dims in
-                let n = Array.length idcs in
+                let n = Ir.Indexing.Index_vec.length idcs in
                 n = Array.length dims
-                && Ir.Indexing.equal_axis_index idcs.(n - 2) Ir.Indexing.Sub_axis
+                && Ir.Indexing.equal_axis_index
+                     (Ir.Indexing.Index_vec.get idcs (n - 2))
+                     Ir.Indexing.Sub_axis
                 && (Ir.Affine.axis_extents ~dims idcs).(n - 1) = kk)
           in
           flat_ok w.Tensor.value && flat_ok att.Tensor.value
@@ -1348,8 +1354,10 @@ let () =
         let mine = List.filter !reads ~f:(fun (t, _) -> Ir.Tnode.equal t tn) in
         (not (List.is_empty mine))
         && List.for_all mine ~f:(fun (t, idcs) ->
-            let n = Array.length idcs in
-            Ir.Indexing.equal_axis_index idcs.(n - 2) Ir.Indexing.Sub_axis
+            let n = Ir.Indexing.Index_vec.length idcs in
+            Ir.Indexing.equal_axis_index
+              (Ir.Indexing.Index_vec.get idcs (n - 2))
+              Ir.Indexing.Sub_axis
             && (Ir.Affine.axis_extents ~dims:(Lazy.force t.Ir.Tnode.dims) idcs).(n - 1) = hh * ee)
       in
       flat_ok w.Tensor.value && flat_ok att.Tensor.value);

@@ -155,9 +155,9 @@ let () =
   let tn_out = make_tn ~id:3 ~label:"out" in
   let id : LL.scope_id = { tn = tn_src; scope_id = 10 } in
   (* Body: unconditional assignment from tensor -- local is written before any read. *)
-  let body = LL.Set_local (id, LL.Get (tn_src, [| Idx.Fixed_idx 0 |])) in
+  let body = LL.Set_local (id, B.get tn_src [| Idx.Fixed_idx 0 |]) in
   let local_scope =
-    LL.Local_scope { id; body; orig_indices = [||]; mint = LL.Inlined_computation }
+    LL.Local_scope { id; body; orig_indices = Idx.Index_vec.empty; mint = LL.Inlined_computation }
   in
   let llc = B.set ~debug:"write-first" tn_out [| Idx.Fixed_idx 0 |] local_scope in
   Stdio.printf "=== Local_scope write-before-read (no init): ===\n";
@@ -179,10 +179,10 @@ let () =
            LL.Binop
              ( Ops.Add,
                (LL.Get_local id, Ops.single),
-               (LL.Get (tn_src, [| Idx.Iterator idx |]), Ops.single) ) ))
+               (B.get tn_src [| Idx.Iterator idx |], Ops.single) ) ))
   in
   let local_scope =
-    LL.Local_scope { id; body; orig_indices = [||]; mint = LL.Inlined_computation }
+    LL.Local_scope { id; body; orig_indices = Idx.Index_vec.empty; mint = LL.Inlined_computation }
   in
   let llc = B.set ~debug:"accumulator" tn_out [| Idx.Fixed_idx 0 |] local_scope in
   Stdio.printf "=== Local_scope read-before-write (needs init): ===\n";
@@ -198,7 +198,8 @@ let () =
   let tn_out = make_tn ~id:15 ~label:"out_noop" in
   let id : LL.scope_id = { tn = tn_src; scope_id = 60 } in
   let local_scope =
-    LL.Local_scope { id; body = LL.Noop; orig_indices = [||]; mint = LL.Inlined_computation }
+    LL.Local_scope
+      { id; body = LL.Noop; orig_indices = Idx.Index_vec.empty; mint = LL.Inlined_computation }
   in
   let llc = B.set ~debug:"noop-body" tn_out [| Idx.Fixed_idx 0 |] local_scope in
   Stdio.printf "=== Local_scope Noop body (needs init, Neither case): ===\n";
@@ -221,7 +222,7 @@ let () =
   in
   let body = LL.Seq (empty_loop, acc_step) in
   let local_scope =
-    LL.Local_scope { id; body; orig_indices = [||]; mint = LL.Inlined_computation }
+    LL.Local_scope { id; body; orig_indices = Idx.Index_vec.empty; mint = LL.Inlined_computation }
   in
   let llc = B.set ~debug:"empty-loop-then-acc" tn_out [| Idx.Fixed_idx 0 |] local_scope in
   Stdio.printf "=== Local_scope empty-loop-write then accumulator (needs init): ===\n";
@@ -241,8 +242,8 @@ let () =
     LL.Local_scope
       {
         id = sid;
-        body = LL.Set_local (sid, LL.Get (tn_src, [| Idx.Fixed_idx 0 |]));
-        orig_indices;
+        body = LL.Set_local (sid, B.get tn_src [| Idx.Fixed_idx 0 |]);
+        orig_indices = Idx.Index_vec.of_array orig_indices;
         mint = LL.Inlined_computation;
       }
   in
@@ -275,8 +276,8 @@ let () =
                  LL.Binop
                    ( Ops.Add,
                      (LL.Get_local sid, Ops.single),
-                     (LL.Get (tn_src, [| Idx.Iterator idx |]), Ops.single) ) ));
-        orig_indices = [||];
+                     (B.get tn_src [| Idx.Iterator idx |], Ops.single) ) ));
+        orig_indices = Idx.Index_vec.empty;
         mint = LL.Inlined_computation;
       }
   in
@@ -295,7 +296,7 @@ let () =
   let id : LL.scope_id = { tn = tn_src; scope_id = 70 } in
   let body =
     LL.Seq
-      ( B.if_ (LL.Get (tn_src, [| Idx.Fixed_idx 0 |])) (LL.Set_local (id, LL.Constant 1.)),
+      ( B.if_ (B.get tn_src [| Idx.Fixed_idx 0 |]) (LL.Set_local (id, LL.Constant 1.)),
         LL.Set_local
           (id, LL.Binop (Ops.Add, (LL.Get_local id, Ops.single), (LL.Constant 2., Ops.single))) )
   in
@@ -312,8 +313,7 @@ let () =
   let tn_out = make_tn ~id:19 ~label:"out_ifg" in
   let id : LL.scope_id = { tn = tn_src; scope_id = 80 } in
   let body =
-    LL.Seq
-      (B.if_ (LL.Get_local id) LL.Noop, LL.Set_local (id, LL.Get (tn_src, [| Idx.Fixed_idx 0 |])))
+    LL.Seq (B.if_ (LL.Get_local id) LL.Noop, LL.Set_local (id, B.get tn_src [| Idx.Fixed_idx 0 |]))
   in
   let local_scope = B.scope_of id body in
   let llc = B.set ~debug:"if-guard-read-then-write" tn_out [| Idx.Fixed_idx 0 |] local_scope in

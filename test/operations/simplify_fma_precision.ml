@@ -17,7 +17,7 @@ let scalar_case ~prec ~first_id label =
   let input = mk (label ^ "_input") and output = mk (label ^ "_output") in
   Ll_test.materialize input;
   Ll_test.materialize output;
-  let get = (LL.Get (input, [| Idx.Fixed_idx 0 |]), prec) in
+  let get = (Ll_test.get input [| Idx.Fixed_idx 0 |], prec) in
   let one = (LL.Constant 1., prec) in
   let mul_add = (LL.Binop (Ops.Add, (LL.Binop (Ops.Mul, get, one), prec), one), prec) in
   let rhs = LL.Binop (Ops.Sub, mul_add, get) in

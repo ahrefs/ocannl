@@ -327,7 +327,7 @@ let serial_nest_of llc =
   let loops, leaf, _ = serial_nest_with_guards ~depth:0 llc in
   (loops, leaf)
 
-let rec collect_gets (sc : LL.scalar_t) : (Ir.Tnode.t * Idx.axis_index array) list =
+let rec collect_gets (sc : LL.scalar_t) : (Ir.Tnode.t * Idx.Index_vec.t) list =
   let arg (s, _prec) = collect_gets s in
   match sc with
   | LL.Get (tn, idcs) -> [ (tn, idcs) ]
@@ -349,11 +349,12 @@ let idx_coeff (idx : Idx.axis_index) sym =
 
 (* The unique axis of [idcs] owning [s]: [s] appears in exactly one component, with coefficient 1
    there. Mirrors [Schedule.Tensorize]'s ownership discipline. *)
-let unit_axis (idcs : Idx.axis_index array) s : int option =
+let unit_axis (idcs : Idx.Index_vec.t) s : int option =
   let ps =
-    Array.filter_mapi idcs ~f:(fun p idx -> Option.some_if (Idx.axis_index_mentions_symbol s idx) p)
+    Idx.Index_vec.foldi idcs ~init:[] ~f:(fun p acc idx ->
+        if Idx.axis_index_mentions_symbol s idx then p :: acc else acc)
   in
-  match Array.to_list ps with [ p ] when idx_coeff idcs.(p) s = 1 -> Some p | _ -> None
+  match ps with [ p ] when idx_coeff (Idx.Index_vec.get idcs p) s = 1 -> Some p | _ -> None
 
 (* Batched-site classification shared by the relation-based and procedural matchers (gh-ocannl-528).
    Inputs: the perfectly nested serial accumulation statement's loops in nest order (with extents),
@@ -384,14 +385,13 @@ let unit_axis (idcs : Idx.axis_index array) s : int option =
 
    Detection remains permissive about everything else — a mis-detected site fails its candidate
    compile (op preconditions, [validate_parallel], hardware limits) and is skipped. *)
-let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
-    ~(di : Idx.axis_index array) ~(o1 : Ir.Tnode.t * Idx.axis_index array)
-    ~(o2 : Ir.Tnode.t * Idx.axis_index array) ~(zeroed : bool) ~(fma : bool)
-    ~(max_guard_depth : int) : matmul_site option =
-  let rank = Array.length di in
+let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Idx.Index_vec.t)
+    ~(o1 : Ir.Tnode.t * Idx.Index_vec.t) ~(o2 : Ir.Tnode.t * Idx.Index_vec.t) ~(zeroed : bool)
+    ~(fma : bool) ~(max_guard_depth : int) : matmul_site option =
+  let rank = Idx.Index_vec.length di in
   let rev_ks, rev_ws =
     List.split_while (List.rev loops) ~f:(fun (s, _) ->
-        not (Array.exists di ~f:(Idx.axis_index_mentions_symbol s)))
+        not (Idx.Index_vec.exists di ~f:(Idx.axis_index_mentions_symbol s)))
   in
   match (rev_ks, rev_ws) with
   | (k, nk) :: rev_ko, (_ :: _ :: _ as rev_ws : (Idx.symbol * int) list) when rank >= 2 -> (
@@ -411,8 +411,8 @@ let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
           if pj <> rank - 1 then None
           else
             let front = List.drop_last_exn axes in
-            let try_order ((a, ai) : Ir.Tnode.t * Idx.axis_index array)
-                ((b, bi) : Ir.Tnode.t * Idx.axis_index array) : matmul_site option =
+            let try_order ((a, ai) : Ir.Tnode.t * Idx.Index_vec.t)
+                ((b, bi) : Ir.Tnode.t * Idx.Index_vec.t) : matmul_site option =
               (* A tile axis is a plain iterator: a role symbol must be the SOLE symbol of the
                  component it owns. A convolution window [x[..., oy + ky, ox + kx, ic]] mixes an
                  output symbol with a kernel one in a single component; once contraction nests are
@@ -426,17 +426,22 @@ let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
                 | _ -> false
               in
               let sole_axis idcs s =
-                match unit_axis idcs s with Some p when plain idcs.(p) -> Some p | _ -> None
+                match unit_axis idcs s with
+                | Some p when plain (Idx.Index_vec.get idcs p) -> Some p
+                | _ -> None
               in
               (* The row's strided fallback (gh-ocannl-1148): [s] is the sole symbol of exactly one
                  component, read there at a coefficient above 1. *)
               let strided_axis idcs s =
-                match
-                  Array.filter_mapi idcs ~f:(fun p idx ->
-                      Option.some_if (Idx.axis_index_mentions_symbol s idx) p)
-                with
-                | [| p |] when plain idcs.(p) && idx_coeff idcs.(p) s > 1 ->
-                    Some (p, idx_coeff idcs.(p) s)
+                let ps =
+                  Idx.Index_vec.foldi idcs ~init:[] ~f:(fun p acc idx ->
+                      if Idx.axis_index_mentions_symbol s idx then p :: acc else acc)
+                in
+                match ps with
+                | [ p ]
+                  when plain (Idx.Index_vec.get idcs p)
+                       && idx_coeff (Idx.Index_vec.get idcs p) s > 1 ->
+                    Some (p, idx_coeff (Idx.Index_vec.get idcs p) s)
                 | _ -> None
               in
               (* The same for the outer contraction loops, wherever an operand mentions one: a
@@ -446,11 +451,11 @@ let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
                  loops are only ever iterated, never tiled. *)
               let ko_plain idcs =
                 List.for_all ko ~f:(fun (s, _) ->
-                    Array.for_all idcs ~f:(fun idx ->
+                    Idx.Index_vec.for_all idcs ~f:(fun idx ->
                         (not (Idx.axis_index_mentions_symbol s idx)) || plain idx))
               in
               if
-                Array.exists ai ~f:(Idx.axis_index_mentions_symbol j)
+                Idx.Index_vec.exists ai ~f:(Idx.axis_index_mentions_symbol j)
                 || Option.is_none (sole_axis ai k)
                 || Option.is_none (sole_axis bi j)
                 || Option.is_none (sole_axis bi k)
@@ -460,7 +465,7 @@ let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
               else
                 let eligible ~stride =
                   List.filter_map front ~f:(fun (((s, _), _) as role) ->
-                      if Array.exists bi ~f:(Idx.axis_index_mentions_symbol s) then None
+                      if Idx.Index_vec.exists bi ~f:(Idx.axis_index_mentions_symbol s) then None
                       else match stride ai s with Some c -> Some (role, c) | None -> None)
                 in
                 let unit_row =
@@ -487,7 +492,7 @@ let classify_matmul ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t)
                         if Idx.equal_symbol s i then before_i := false
                         else if !before_i then m_bo := (s, n) :: !m_bo
                         else m_bi := (s, n) :: !m_bi);
-                    let rank_b = Array.length bi in
+                    let rank_b = Idx.Index_vec.length bi in
                     let m_tb =
                       match (unit_axis bi j, unit_axis bi k) with
                       | Some p, _ when p = rank_b - 1 -> Some false
@@ -527,7 +532,7 @@ let detect_matmul_procedural (llc : LL.t) : matmul_site option =
       match serial_nest_with_guards ~depth:0 stmt with
       | (_ :: _ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ }, max_guard_depth -> (
           let gets = collect_gets llsc in
-          let is_d_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
+          let is_d_read (tn, idcs) = phys_equal tn d && Idx.Index_vec.equal idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
           match (d_reads, others) with
           | _ :: _, [ o1; o2 ] ->
@@ -598,8 +603,8 @@ let rec max_guard_depth_along ~depth (llc : LL.t) (path : A.path_comp list) : in
 (* The accumulation form (fused, or fusable at render: {!Ir.Low_level.fused_accumulation}) is scalar
    structure the access records do not carry; probe the recognized write's own statement
    directly. *)
-let fma_form (llc : LL.t) ~stmt_path ~d ~(di : Idx.axis_index array) : bool =
-  let is_d_read tn idcs = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
+let fma_form (llc : LL.t) ~stmt_path ~d ~(di : Idx.Index_vec.t) : bool =
+  let is_d_read tn idcs = phys_equal tn d && Idx.Index_vec.equal idcs di in
   match stmt_at llc stmt_path with
   | Some (LL.Set { tn; idcs; llsc; _ }) ->
       is_d_read tn idcs && Option.is_some (Ir.Low_level.fused_accumulation ~d ~di llsc)
@@ -627,9 +632,7 @@ let serial_kernel_of axes (g : Ir.Tnode.t A.access list) =
         && List.for_all g ~f:(fun a ->
             A.same_statement a.A.a_path w.A.a_path && A.Loop_chain.equal a.A.a_loops w.A.a_loops)
       then
-        let same_d a =
-          phys_equal a.A.a_tn w.A.a_tn && Array.equal Idx.equal_axis_index a.A.a_map w.A.a_map
-        in
+        let same_d a = phys_equal a.A.a_tn w.A.a_tn && Idx.Index_vec.equal a.A.a_map w.A.a_map in
         let reads = List.filter g ~f:(fun a -> not a.A.a_write) in
         let d_reads, others = List.partition_tf reads ~f:same_d in
         Some (w, d_reads, others)
@@ -1004,17 +1007,19 @@ let conv_pad_scratch_certain (site : conv_site) ~gpu ~masked =
 let conv_seed_pads (site : conv_site) (p : sketch_params) : seed_pad list option =
   if p.sk_gpu && p.sk_mma && p.sk_conv then Some (conv_pads site p) else None
 
-let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Idx.axis_index array)
-    ~(o1 : Ir.Tnode.t * Idx.axis_index array) ~(o2 : Ir.Tnode.t * Idx.axis_index array)
+let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Idx.Index_vec.t)
+    ~(o1 : Ir.Tnode.t * Idx.Index_vec.t) ~(o2 : Ir.Tnode.t * Idx.Index_vec.t)
     ~(zeroed : unit -> bool) ~(fma : unit -> bool) : conv_site option =
   let extent s = List.Assoc.find loops s ~equal:Idx.equal_symbol in
   (* [d] written at plain, distinct iterators — its symbols are the GEMM output space. *)
   let d_syms =
-    Array.to_list di |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None) |> Option.all
+    Idx.Index_vec.to_list di
+    |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
+    |> Option.all
   in
   match d_syms with
   | Some d_syms
-    when List.length d_syms = Array.length di
+    when List.length d_syms = Idx.Index_vec.length di
          && (not (List.contains_dup d_syms ~compare:Idx.compare_symbol))
          && List.length d_syms >= 2 -> (
       let is_out s = List.mem d_syms s ~equal:Idx.equal_symbol in
@@ -1050,7 +1055,7 @@ let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Id
         | _ -> None
       in
       let classify (tn, idcs) =
-        let axes = Array.to_list idcs |> List.filter_map ~f:conv_component in
+        let axes = Idx.Index_vec.to_list idcs |> List.filter_map ~f:conv_component in
         (tn, idcs, axes)
       in
       let (a, a_idcs, a_axes), (b, b_idcs, b_axes) =
@@ -1062,7 +1067,7 @@ let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Id
         (* Both-or-neither convolutional: rejected below (b_axes <> []). *)
       in
       let b_plain =
-        Array.to_list b_idcs
+        Idx.Index_vec.to_list b_idcs
         |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
         |> Option.all
       in
@@ -1073,11 +1078,11 @@ let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Id
           let oc_candidates = List.filter d_syms ~f:in_b in
           (* Reduction symbols: read by both operands, not output, not kernel. *)
           let a_plain_syms =
-            Array.to_list a_idcs
+            Idx.Index_vec.to_list a_idcs
             |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
           in
           let red_candidates = List.filter a_plain_syms ~f:(fun s -> in_b s && not (is_out s)) in
-          let rank = Array.length di in
+          let rank = Idx.Index_vec.length di in
           match (oc_candidates, red_candidates, extent (List.last_exn d_syms)) with
           | [ oc ], [ red ], Some noc
             when Idx.equal_symbol oc (List.last_exn d_syms)
@@ -1087,7 +1092,9 @@ let classify_conv ~(loops : (Idx.symbol * int) list) ~(d : Ir.Tnode.t) ~(di : Id
                      Idx.equal_symbol s oc || Idx.equal_symbol s red
                      || List.mem kernel_syms s ~equal:Idx.equal_symbol) -> (
               (* The GEMM row: the conv axis sitting at [d]'s rank-2 position. *)
-              let row_sym = match di.(rank - 2) with Idx.Iterator s -> s | _ -> assert false in
+              let row_sym =
+                match Idx.Index_vec.get di (rank - 2) with Idx.Iterator s -> s | _ -> assert false
+              in
               match
                 ( List.find a_axes ~f:(fun cx -> Idx.equal_symbol cx.cx_o row_sym),
                   extent row_sym,
@@ -1145,7 +1152,7 @@ let detect_conv_procedural (llc : LL.t) : conv_site option =
       match leaf with
       | LL.Set { tn = d; idcs = di; llsc; _ } when List.length loops >= 4 -> (
           let gets = collect_gets llsc in
-          let is_d_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
+          let is_d_read (tn, idcs) = phys_equal tn d && Idx.Index_vec.equal idcs di in
           let d_reads, others = List.partition_tf gets ~f:is_d_read in
           match (d_reads, others) with
           | _ :: _, [ o1; o2 ] ->
@@ -1281,15 +1288,15 @@ let matmul_interchange (opt : LL.optimized) : (Sched.schedule * LL.optimized * m
     match serial_nest_of stmt with
     | (_ :: _ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ } -> (
         let gets = collect_gets llsc in
-        let is_d_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
+        let is_d_read (tn, idcs) = phys_equal tn d && Idx.Index_vec.equal idcs di in
         match List.partition_tf gets ~f:is_d_read with
         | _ :: _, [ _; _ ] ->
-            let is_write s = Array.exists di ~f:(Idx.axis_index_mentions_symbol s) in
+            let is_write s = Idx.Index_vec.exists di ~f:(Idx.axis_index_mentions_symbol s) in
             let order = List.map loops ~f:fst in
             let sink = contraction_sink_swaps ~is_write order in
             let sunk = List.filter order ~f:is_write @ List.filter order ~f:(Fn.non is_write) in
             let minor =
-              match Array.to_list di |> List.last with
+              match Idx.Index_vec.to_list di |> List.last with
               | Some (Idx.Iterator s) when Option.is_some (unit_axis di s) -> Some s
               | _ -> None
             in
@@ -1361,9 +1368,9 @@ let reduction_sink ?(admit_narrow = false) ~(accum_prec : Ir.Ops.prec -> Ir.Ops.
     match serial_nest_of stmt with
     | (_ :: _ :: _ as loops), LL.Set { tn = d; idcs = di; llsc; _ } ->
         let order = List.map loops ~f:fst in
-        let is_write s = Array.exists di ~f:(Idx.axis_index_mentions_symbol s) in
-        let plain s = Array.count di ~f:(Idx.equal_axis_index (Idx.Iterator s)) = 1 in
-        let self_read (tn, idcs) = phys_equal tn d && Array.equal Idx.equal_axis_index idcs di in
+        let is_write s = Idx.Index_vec.exists di ~f:(Idx.axis_index_mentions_symbol s) in
+        let plain s = Idx.Index_vec.count di ~f:(Idx.equal_axis_index (Idx.Iterator s)) = 1 in
+        let self_read (tn, idcs) = phys_equal tn d && Idx.Index_vec.equal idcs di in
         let d_prec = Lazy.force d.Ir.Tnode.storage_prec in
         if
           List.exists (collect_gets llsc) ~f:self_read
@@ -1484,7 +1491,7 @@ let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.opt
           | _, [ LL.Set { tn; idcs; _ } ] when Ir.Tnode.equal tn target -> (
               let loops = List.rev loops in
               let axis_order =
-                Array.to_list idcs
+                Idx.Index_vec.to_list idcs
                 |> List.map ~f:(function Idx.Iterator s -> Some s | _ -> None)
                 |> Option.all
               in

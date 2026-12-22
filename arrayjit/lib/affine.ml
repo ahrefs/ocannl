@@ -172,12 +172,12 @@ let checked_extent_product ~(dims : int array) lo hi : int option =
 (* Single owner of [Sub_axis] run grouping and checked group extents, shared by {!view} (which falls
    back to per-physical-axis [Unknown] on [None]) and {!axis_extents} (which refuses loudly on
    [None]). Calls [f ~lo ~hi ~idx ~extent] for every non-[Sub_axis] component ending a run [lo ..
-   hi], and returns the index of the first trailing [Sub_axis] (or [Array.length idcs] when
+   hi], and returns the index of the first trailing [Sub_axis] (or [Index_vec.length idcs] when
    none). *)
-let iter_flattened_groups ~(dims : int array) (idcs : Idx.axis_index array)
+let iter_flattened_groups ~(dims : int array) (idcs : Idx.Index_vec.t)
     ~(f : lo:int -> hi:int -> idx:Idx.axis_index -> extent:int option -> unit) : int =
   let run_start = ref 0 in
-  Array.iteri idcs ~f:(fun a idx ->
+  Idx.Index_vec.iteri idcs ~f:(fun a idx ->
       match idx with
       | Idx.Sub_axis -> ()
       | _ ->
@@ -186,7 +186,7 @@ let iter_flattened_groups ~(dims : int array) (idcs : Idx.axis_index array)
           run_start := a + 1);
   !run_start
 
-let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx.axis_index array) :
+let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx.Index_vec.t) :
     coord array =
   let n = Array.length dims in
   (* A map shorter than the node addresses what the renderers' Horner sum over its own length
@@ -194,12 +194,12 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
      their extents are 1 (an empty map — a scalar node's, or a whole-node placeholder — is cell 0 in
      every case). Any other rank mismatch is not a map of this node's cells: nothing is known. *)
   let idcs =
-    let k = Array.length idcs in
+    let k = Idx.Index_vec.length idcs in
     if k < n && (k = 0 || Array.for_alli dims ~f:(fun a d -> a < k || d = 1)) then
-      Array.append idcs (Array.create ~len:(n - k) (Idx.Fixed_idx 0))
+      Idx.Index_vec.append idcs (Idx.Index_vec.create ~len:(n - k) (Idx.Fixed_idx 0))
     else idcs
   in
-  if Array.length idcs <> n then
+  if Idx.Index_vec.length idcs <> n then
     if n = 0 then [||]
     else
       match checked_extent_product ~dims 0 (n - 1) with
@@ -242,9 +242,9 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
    last axis (a component after a [Sub_axis] run ranges over the run's whole extent product), the
    axis's own dim everywhere else. Refuses loudly if a flattened run's extent product overflows
    [int] rather than silently returning the final physical dimension as a guard bound. *)
-let axis_extents ~(dims : int array) (idcs : Idx.axis_index array) : int array =
+let axis_extents ~(dims : int array) (idcs : Idx.Index_vec.t) : int array =
   let out = Array.copy dims in
-  if Array.length idcs = Array.length dims then
+  if Idx.Index_vec.length idcs = Array.length dims then
     ignore
       (iter_flattened_groups ~dims idcs ~f:(fun ~lo ~hi ~idx:_ ~extent ->
            match extent with
@@ -309,10 +309,10 @@ let common_frame (views : coord array list) : coord array list option =
    below a side's own grouping: a flattened index is never split into per-axis components, which
    would assert a decomposition the access does not have. [None] when either map is not of the
    node's rank or a common coordinate is [Unknown] (a [Concat] component). *)
-let common_layout ~(dims : int array) (a : Idx.axis_index array) (b : Idx.axis_index array) :
-    (Idx.axis_index array * Idx.axis_index array) option =
+let common_layout ~(dims : int array) (a : Idx.Index_vec.t) (b : Idx.Index_vec.t) :
+    (Idx.Index_vec.t * Idx.Index_vec.t) option =
   let n = Array.length dims in
-  if Array.length a <> n || Array.length b <> n then None
+  if Idx.Index_vec.length a <> n || Idx.Index_vec.length b <> n then None
   else
     match common_frame [ view ~dims a; view ~dims b ] with
     | Some [ va; vb ] ->
@@ -331,7 +331,7 @@ let common_layout ~(dims : int array) (a : Idx.axis_index array) (b : Idx.axis_i
                     (pos, ok)
                 | Unknown _ -> (pos, false))
           in
-          if ok && pos = n then Some out else None
+          if ok && pos = n then Some (Idx.Index_vec.of_array out) else None
         in
         Option.both (reemit va) (reemit vb)
     | _ -> None
@@ -708,28 +708,28 @@ let covers_box ~range (coords : coord array) : bool =
 
 (** {2 Counting} *)
 
-let fiber_cardinality ~(domain : (Idx.symbol * int) list) (idcs : Idx.axis_index array) :
+let fiber_cardinality ~(domain : (Idx.symbol * int) list) (idcs : Idx.Index_vec.t) :
     [ `Exact of int | `At_least of int ] =
   (* An [Affine]'s terms are coalesced ({!Indexing.affine}), so zero or cancelling terms do not
      count as mentions -- [Indexing.affine_injective] never sees them either, and a symbol it never
      sees must contribute its width to the fiber. *)
-  let mentions s = Array.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
+  let mentions s = Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
   let base = List.fold domain ~init:1 ~f:(fun acc (s, w) -> if mentions s then acc else acc * w) in
   let symbol_range s =
     List.Assoc.find domain s ~equal:Idx.equal_symbol |> Option.value ~default:1
   in
-  if Idx.affine_injective ~symbol_range idcs then `Exact base else `At_least base
+  if Idx.Index_vec.affine_injective ~symbol_range idcs then `Exact base else `At_least base
 
 (* The per-component bound: the solutions of [Σ c_k·s_k = const] over a box are pinned once all
    symbols but one are fixed, so one component admits at most the product of its symbols' widths
    divided by the largest of them, times the widths of the mentioned symbols it does not constrain.
    Uninterpretable components ([Sub_axis], [Concat]) constrain nothing. *)
-let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.axis_index array) :
+let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.Index_vec.t) :
     [ `Exact of int | `At_most of int ] =
   let in_domain s = List.Assoc.mem domain s ~equal:Idx.equal_symbol in
   let width s = List.Assoc.find domain s ~equal:Idx.equal_symbol |> Option.value ~default:1 in
   let mentioned =
-    Array.to_list idcs
+    Idx.Index_vec.to_list idcs
     |> List.concat_map ~f:Idx.symbols_of_index
     |> List.dedup_and_sort ~compare:Idx.compare_symbol
     |> List.filter ~f:in_domain
@@ -738,7 +738,7 @@ let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.axis_in
     List.fold domain ~init:1 ~f:(fun acc (s, w) ->
         if List.mem mentioned s ~equal:Idx.equal_symbol then acc else acc * w)
   in
-  if Idx.affine_injective ~symbol_range:width idcs then `Exact base
+  if Idx.Index_vec.affine_injective ~symbol_range:width idcs then `Exact base
   else
     let product syms = List.fold syms ~init:1 ~f:(fun acc s -> acc * width s) in
     let component_bound (idx : Idx.axis_index) : int option =
@@ -758,7 +758,7 @@ let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.axis_in
               Some (own * product others))
     in
     let best =
-      Array.fold idcs ~init:(product mentioned) ~f:(fun acc idx ->
+      Idx.Index_vec.fold idcs ~init:(product mentioned) ~f:(fun acc idx ->
           match component_bound idx with Some b -> min acc b | None -> acc)
     in
     `At_most (base * best)
@@ -1213,7 +1213,7 @@ let stmt_head = function Stmt h :: _ -> Some h | _ -> None
 
 type 'tn access = {
   a_tn : 'tn;
-  a_map : Idx.axis_index array;
+  a_map : Idx.Index_vec.t;
   a_write : bool;
   a_dyn_axis : int option;
   a_whole : bool;
@@ -1223,7 +1223,7 @@ type 'tn access = {
   a_gated : bool;
   a_rmw : bool;
   a_val_syms : Idx.symbol list;
-  a_stmt_write : Idx.axis_index array option;
+  a_stmt_write : Idx.Index_vec.t option;
   a_loops : Loop_chain.t;
   a_path : path_comp list;
 }
@@ -1384,7 +1384,7 @@ let ap_covered_chunk r w : (int * int) option =
     Conservative: [false] when any condition is not proved. *)
 let vec_runs_disjoint ~dims (a : 'tn access) : bool =
   a.a_vec_last
-  && Array.length a.a_map > 0
+  && Idx.Index_vec.length a.a_map > 0
   &&
   match split_minor (view ~dims a.a_map) with
   | None | Some (_, Unknown _) -> false
@@ -1695,7 +1695,8 @@ let read_covered_before ?(thread = fun _ -> false) ?(static_range = fun _ -> Non
           raise
             (Fail
                (Printf.sprintf "read cells not covered by prior writes (read %s)"
-                  (String.concat_array ~sep:"," (Array.map read.a_map ~f:axis_index_to_string))))
+                  (String.concat ~sep:","
+                     (List.map (Idx.Index_vec.to_list read.a_map) ~f:axis_index_to_string))))
       end
     end
   with Fail witness -> `Unknown witness

@@ -793,7 +793,7 @@ val instantiation_cost :
   ?static_indices:Indexing.static_symbol list ->
   ?placements:Tnode.Placements.t ->
   self:Tnode.t ->
-  (Indexing.axis_index array option * Low_level.t) list ->
+  (Indexing.Index_vec.t option * Low_level.t) list ->
   recompute option
 (** One read of a node whose computations are given (an [optimize_ctx.computations] entry, newest
     first): {!analyze} over {!Low_level.instantiate_at_synthetic_read}'s code, the node's own

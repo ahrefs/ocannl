@@ -55,7 +55,12 @@ let uniform1 bits = LL.Unop (Ops.Uint4x32_to_prec_uniform1, (bits, u4))
 let scope tn ~orig v =
   let id = LL.get_scope tn in
   LL.Local_scope
-    { id; body = LL.Set_local (id, v); orig_indices = orig; mint = LL.Inlined_computation }
+    {
+      id;
+      body = LL.Set_local (id, v);
+      orig_indices = Idx.Index_vec.of_array orig;
+      mint = LL.Inlined_computation;
+    }
 
 (* [x] behind three transparent rewrites, each annotated at the index precision: an [Identity] of
    the projection [Arg1] of a [Where] whose condition is the constant 1 and whose other arm is a
@@ -137,7 +142,8 @@ let case ~first_id ~name ~(counter : Idx.symbol -> Idx.axis_index) ~fixed =
   let read_back ctr out =
     loop (fun i ->
         Ll_test.set_at out (Ll_test.iter i)
-          (uniform1 (threefry (LL.Get (key_m, at0), u4) (LL.Get (ctr, [| Ll_test.iter i |]), u4))))
+          (uniform1
+             (threefry (Ll_test.get key_m at0, u4) (Ll_test.get ctr [| Ll_test.iter i |], u4))))
   in
   let materialized_stmts =
     [

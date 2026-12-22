@@ -736,6 +736,8 @@ module Index_vec = struct
   let map v ~f = Array.map v ~f
   let mapi v ~f = Array.mapi v ~f
   let append a b = Array.append a b
+  let concat xs = Array.concat xs
+  let sub v ~pos ~len = Array.sub v ~pos ~len
   let to_list v = Array.to_list v
   let iter v ~f = Array.iter v ~f
   let iteri v ~f = Array.iteri v ~f
@@ -746,8 +748,8 @@ module Index_vec = struct
   let for_all v ~f = Array.for_all v ~f
   let for_alli v ~f = Array.for_alli v ~f
   let findi v ~f = Array.findi v ~f
-  let find_map v ~f = Array.find_map v ~f
   let find_mapi v ~f = Array.find_mapi v ~f
+  let count v ~f = Array.count v ~f
   let affine_injective = affine_injective
 end
 
@@ -807,7 +809,7 @@ let prod_project_for (p : projections) ~(dims : int array) : axis_index array =
     same stride, which is a different index map. The only caller is the [Range_over_offsets] fetch
     in {!Assignments}, whose indices come from [Low_level.loop_over_dims] and are therefore
     [Iterator]s and [Fixed_idx]es; [Concat] axes are in any case eliminated during lowering. *)
-let reflect_projection ~(dims : int array) ~(projection : axis_index array) =
+let reflect_projection ~(dims : int array) ~(projection : Index_vec.t) =
   let module C = Checked.Int in
   let fail what =
     invalid_arg

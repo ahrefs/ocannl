@@ -343,17 +343,17 @@ let maps ?(site : Autotune.matmul_site option) (x : Ir.Tnode.t) (llc : LL.t) =
 
 (* The symbols the input reads at coefficient 2, and the output symbols it reads at unit stride. *)
 let strided_syms in_map =
-  Array.to_list in_map
+  Idx.Index_vec.to_list in_map
   |> List.concat_map ~f:(function
     | Idx.Affine { symbols; _ } ->
         List.filter_map symbols ~f:(fun (c, sym) -> Option.some_if (c = 2) sym)
     | _ -> [])
 
 let unit_out_syms ~in_map ~out_map =
-  Array.to_list in_map
+  Idx.Index_vec.to_list in_map
   |> List.filter_map ~f:(function
     | Idx.Iterator sym
-      when Array.exists out_map ~f:(fun o -> Idx.equal_axis_index o (Idx.Iterator sym)) ->
+      when Idx.Index_vec.exists out_map ~f:(fun o -> Idx.equal_axis_index o (Idx.Iterator sym)) ->
         Some sym
     | _ -> None)
 
@@ -386,8 +386,8 @@ let dedup seeds =
 
 type probed = {
   site : Autotune.matmul_site option;
-  in_map : Idx.axis_index array;
-  out_map : Idx.axis_index array;
+  in_map : Idx.Index_vec.t;
+  out_map : Idx.Index_vec.t;
   whole : Autotune.sketch_params list;
   segs : (bool * string * Autotune.sketch_params list) list option;
       (** [(arity_cuts, key, seeds)] per keyed segment; [None] when the routine does not fission. *)
@@ -510,7 +510,7 @@ let stride_on_row o =
   | Some m, strided ->
       m.Autotune.m_row_stride = 2
       && List.mem strided m.Autotune.m_i ~equal:Idx.equal_symbol
-      && m.Autotune.m_row_axis = Array.length o.out_map - 2
+      && m.Autotune.m_row_axis = Idx.Index_vec.length o.out_map - 2
       && Option.value_map
            (tallest m (unit_out_syms ~in_map:o.in_map ~out_map:o.out_map))
            ~default:false
@@ -946,12 +946,12 @@ let () =
      (match o.site with
      | None -> false
      | Some m ->
-         m.Autotune.m_row_axis = Array.length o.out_map - 2
+         m.Autotune.m_row_axis = Idx.Index_vec.length o.out_map - 2
          && List.mem
               (unit_out_syms ~in_map:o.in_map ~out_map:o.out_map)
               m.Autotune.m_i ~equal:Idx.equal_symbol);
    p_empty "unit-stride control: the input is read at no stride-2 axis"
-     ~over:(Array.to_list o.in_map) (strided_syms o.in_map);
+     ~over:(Idx.Index_vec.to_list o.in_map) (strided_syms o.in_map);
    p "unit-stride control: the stride predicate is false" (not (stride_on_batch_loops o)));
   (* A batch of one (gh-ocannl-1148): no output axis is read at unit stride, so the strided window
      owns the row, and every seed packs A through a compacting [Stage]. *)
@@ -970,7 +970,7 @@ let () =
           })
    in
    p_empty "batch of one: the input is read at no unit-stride output axis"
-     ~over:(Array.to_list o.in_map)
+     ~over:(Idx.Index_vec.to_list o.in_map)
      (unit_out_syms ~in_map:o.in_map ~out_map:o.out_map));
   (* The same at the valid 7x7 witness's odd extents: a 4-wide strided row that no block size
      divides, so the staged pipelines pad it and the compacted tile's edge guards hold. *)

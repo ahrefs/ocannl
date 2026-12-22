@@ -465,9 +465,9 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
   let r = Ll_test.sym () and k = Ll_test.sym () in
   let iprec = Ops.index_prec () in
   let ri = Idx.Iterator r and ki = Idx.Iterator k in
-  let acc_cell = [| ri |] in
+  let acc_cell = Idx.Index_vec.singleton ri in
   let get_acc = LL.Get (out, acc_cell) in
-  let get_x = LL.Get (x, [| ri; ki |]) in
+  let get_x = LL.Get (x, Idx.Index_vec.of_list [ ri; ki ]) in
   let update = LL.Binop (Ops.Add, (get_acc, prec), (get_x, prec)) in
   let plain_body = LL.Set { tn = out; idcs = acc_cell; llsc = update; debug = "" } in
   let seed = [ (out, out_seed); (x, x_values) ] in
@@ -531,7 +531,10 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
   | Data_guard ->
       let mask = node ~dims:[| cols |] "rfmask" in
       Ll_test.materialize mask;
-      let cond = LL.Binop (Ops.Cmplt, (LL.Get (mask, [| ki |]), prec), (LL.Constant 1.0, prec)) in
+      let cond =
+        LL.Binop
+          (Ops.Cmplt, (LL.Get (mask, Idx.Index_vec.singleton ki), prec), (LL.Constant 1.0, prec))
+      in
       {
         base with
         llc = nest ~body:(LL.If { cond = (cond, prec); body = plain_body }) ();
@@ -548,7 +551,7 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
         LL.Set
           {
             tn = side;
-            idcs = [| ri; ki |];
+            idcs = Idx.Index_vec.of_list [ ri; ki ];
             llsc = LL.Binop (Ops.Add, (get_x, prec), (LL.Constant 1.0, prec));
             debug = "";
           }
@@ -601,8 +604,8 @@ let make ~(prec : Ops.prec) ~(shape : shape) () : prog =
               LL.Set
                 {
                   tn = out;
-                  idcs = [| Idx.Iterator copy_sym |];
-                  llsc = LL.Get (tmp, [| Idx.Iterator copy_sym |]);
+                  idcs = Idx.Index_vec.singleton (Idx.Iterator copy_sym);
+                  llsc = LL.Get (tmp, Idx.Index_vec.singleton (Idx.Iterator copy_sym));
                   debug = "";
                 };
           }
@@ -2029,7 +2032,7 @@ let device_draw (prec_name, prec) =
         LL.Set
           {
             tn = uvals;
-            idcs = [| Idx.Fixed_idx 0 |];
+            idcs = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
             llsc = LL.Unop (Ops.Uint4x32_to_prec_uniform1, (LL.Constant_bits rng_key, Ops.uint4x32));
             debug = "";
           };

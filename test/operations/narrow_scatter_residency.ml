@@ -631,7 +631,7 @@ let () =
                 LL.Get_dynamic
                   {
                     tn;
-                    idcs = [| iter d; fixed 0 |];
+                    idcs = Idx.Index_vec.of_list [ iter d; fixed 0 ];
                     dyn_axis = 1;
                     dyn_value = (get ids [| iter pos |], Ops.uint32);
                   }
@@ -641,7 +641,7 @@ let () =
           LL.Set_dynamic
             {
               tn;
-              idcs = [| iter d; fixed 0 |];
+              idcs = Idx.Index_vec.of_list [ iter d; fixed 0 ];
               dyn_axis = 1;
               dyn_value = (get ids [| iter pos |], Ops.uint32);
               llsc = llsc_of tn;
@@ -700,7 +700,7 @@ let () =
               LL.Get_dynamic
                 {
                   tn;
-                  idcs = [| iter d; fixed 0 |];
+                  idcs = Idx.Index_vec.of_list [ iter d; fixed 0 ];
                   dyn_axis = 1;
                   dyn_value = (get ids [| iter pos |], Ops.uint32);
                 }
@@ -727,7 +727,7 @@ let () =
               LL.Get_dynamic
                 {
                   tn;
-                  idcs = [| iter d; fixed 0 |];
+                  idcs = Idx.Index_vec.of_list [ iter d; fixed 0 ];
                   dyn_axis = 1;
                   dyn_value = (get ids [| iter pos |], Ops.uint32);
                 }
@@ -791,7 +791,7 @@ let () =
               LL.Set_dynamic
                 {
                   tn = tbl_loc_part;
-                  idcs = [| fixed 0; fixed 0 |];
+                  idcs = Idx.Index_vec.of_list [ fixed 0; fixed 0 ];
                   dyn_axis = 1;
                   dyn_value = (get ids [| iter pos |], Ops.uint32);
                   llsc =
@@ -800,7 +800,7 @@ let () =
                         ( LL.Get_dynamic
                             {
                               tn = tbl_loc_part;
-                              idcs = [| fixed 0; fixed 0 |];
+                              idcs = Idx.Index_vec.of_list [ fixed 0; fixed 0 ];
                               dyn_axis = 1;
                               dyn_value = (get ids [| iter pos |], Ops.uint32);
                             },
@@ -834,7 +834,7 @@ let () =
               LL.Get_dynamic
                 {
                   tn;
-                  idcs = [| iter d; fixed 0 |];
+                  idcs = Idx.Index_vec.of_list [ iter d; fixed 0 ];
                   dyn_axis = 1;
                   dyn_value = (get ids [| iter pos |], Ops.byte);
                 }

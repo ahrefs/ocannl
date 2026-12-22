@@ -780,7 +780,7 @@ let case_binop_const_and_interval_c_type () =
   let where_ival_is_x =
     match find_set_rhs ~target:f_out where_ival with
     | Some (LL.Get (tn, idcs)) ->
-        Tn.equal tn f_x && Array.equal Ir.Indexing.equal_axis_index idcs at
+        Tn.equal tn f_x && Ir.Indexing.Index_vec.equal idcs (Ir.Indexing.Index_vec.of_array at)
     | _ -> false
   in
   p "positive control: Where (i < dim, x, 0) folds to x" (where_ival_is_x && where_ival_ok);

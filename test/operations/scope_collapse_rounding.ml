@@ -262,7 +262,13 @@ let accumulator_keeps_residency ~policy =
   in
   let scoped =
     Ll_test.set out at0
-      (LL.Local_scope { id; body; orig_indices = at0; mint = LL.Inlined_computation })
+      (LL.Local_scope
+         {
+           id;
+           body;
+           orig_indices = Ir.Indexing.Index_vec.of_array at0;
+           mint = LL.Inlined_computation;
+         })
   in
   let raw =
     Ll_test.loop_n s n
@@ -630,7 +636,9 @@ let packed_draw_at_store ~policy =
       let mid = plain_scope ~orig_indices:i (fnode (name ^ "_mid")) draw in
       let write out value =
         let cond = LL.Binop (Ops.Cmpeq, (value, f32), (ref_draw, f32)) in
-        let half_draw = LL.Round_read (LL.Read_get (packed, i), half) in
+        let half_draw =
+          LL.Round_read (LL.Read_get (packed, Ir.Indexing.Index_vec.of_array i), half)
+        in
         let residual = LL.Binop (Ops.Sub, (ref_draw, f32), (half_draw, store)) in
         Ll_test.set out i
           (LL.Ternop (Ops.Where, (cond, f32), (residual, store), (Ll_test.c (-1.), store)))
@@ -823,7 +831,7 @@ let reduction ~policy =
    scope sees the inner one as an expression, and in the code's identity. *)
 let () =
   let x = fnode "_rounded_x" and out = fnode "_rounded_out" and at0 = [| Ll_test.fixed 0 |] in
-  let rounded t = LL.Round_read (LL.Read_get (x, at0), t) in
+  let rounded t = LL.Round_read (LL.Read_get (x, Ir.Indexing.Index_vec.of_array at0), t) in
   p "a rounding reads as what it rounded to, so the cast around it still rounds"
     (LL.narrowing_read ~scope_prec:bf (rounded half));
   let digest t = LL.alpha_digest (Ll_test.set out at0 (rounded t)) in
@@ -831,7 +839,10 @@ let () =
   let s = Ll_test.sym () in
   let i = [| Ll_test.iter s |] in
   let update =
-    LL.Binop (Ops.Add, (LL.Round_read (LL.Read_get (out, i), half), f32), (Ll_test.get x i, f32))
+    LL.Binop
+      ( Ops.Add,
+        (LL.Round_read (LL.Read_get (out, Ir.Indexing.Index_vec.of_array i), half), f32),
+        (Ll_test.get x i, f32) )
   in
   p "zero forwarding leaves a rounded self-read alone: a rounding holds a read, never a select"
     (Option.is_none (LL.zero_seed_candidate out (Ll_test.loop_n s n (Ll_test.set out i update))))

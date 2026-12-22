@@ -156,7 +156,7 @@ let () =
       (loop ~to_:9 k
          (if_
             (lt (ivar k) (ic 3))
-            (if_ (lt (ivar k) (ic 5)) (set dst k (LL.Get (src, [| iter k |]))))))
+            (if_ (lt (ivar k) (ic 5)) (set dst k (Ll_test.get src [| iter k |])))))
   in
   p "an inner guard implied by the outer one is erased" (ifs nested = 1);
 
@@ -171,7 +171,7 @@ let () =
       (loop ~to_:1 k
          (if_
             (LL.Binop
-               (Ops.Cmplt, (LL.Get (sel, [| Idx.Fixed_idx 0 |]), single), (LL.Constant 1., single)))
+               (Ops.Cmplt, (Ll_test.get sel [| Idx.Fixed_idx 0 |], single), (LL.Constant 1., single)))
             (loop ~to_:15 i (set dst i (where_zero (lt idx (ic 32)) src (iter i))))))
   in
   p "a data-dependent guard narrows nothing" (wheres data_dep = 1 && ifs data_dep = 1);
@@ -182,7 +182,7 @@ let () =
       (loop ~to_:1 k
          (if_
             (conj (lt (ivar k) (ic 1)) (lt (ic 0) (ivar k)))
-            (set dst k (LL.Get (src, [| iter k |])))))
+            (set dst k (Ll_test.get src [| iter k |]))))
   in
   p "an unsatisfiable conjunction is left alone" (ifs dead = 1);
 

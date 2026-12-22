@@ -1,8 +1,8 @@
 (** Affine legality queries over access index vectors (gh-ocannl-494, manifesto §6 waypoints 1-2).
 
     Loop nests are generated from einsum projections, so every access in optimized [Low_level.t]
-    code carries its affine index map ([Indexing.axis_index array]) natively. This module is the
-    query engine over those maps: the procedural schedule-legality analyses (the default annotator's
+    code carries its affine index map ([Indexing.Index_vec.t]) natively. This module is the query
+    engine over those maps: the procedural schedule-legality analyses (the default annotator's
     per-nest hazard agreement rule, the cross-nest alignment rule, [C_syntax.parallel_grid_safe]'s
     shared rule, the covering checks) are conservative special cases of the decision procedures
     here, and are being re-derived as queries — one implementation of "is this access pattern
@@ -59,14 +59,14 @@ val view :
   ?dyn_axis:int ->
   ?vec:vec_view ->
   dims:int array ->
-  Indexing.axis_index array ->
+  Indexing.Index_vec.t ->
   coord array
 (** [view ~dims idcs]: the coordinates of the access map [idcs] into a node of physical [dims]
     (padding included: the buffer the map indexes). [?dyn_axis] names the data-dependent axis,
     [?vec] a vector store's run; [?range] (loop bounds) lets a run be proved not to spill. A map
     whose rank differs from [dims] is one [Unknown] coordinate. *)
 
-val axis_extents : dims:int array -> Indexing.axis_index array -> int array
+val axis_extents : dims:int array -> Indexing.Index_vec.t -> int array
 (** Per axis of a full-rank access, the extent of the coordinate its component indexes in the
     {!view}: a component after a [Sub_axis] run is a flattened index over the run's whole extent
     product, so an edge guard or an output mask on it compares against that product, never against
@@ -75,9 +75,9 @@ val axis_extents : dims:int array -> Indexing.axis_index array -> int array
 
 val common_layout :
   dims:int array ->
-  Indexing.axis_index array ->
-  Indexing.axis_index array ->
-  (Indexing.axis_index array * Indexing.axis_index array) option
+  Indexing.Index_vec.t ->
+  Indexing.Index_vec.t ->
+  (Indexing.Index_vec.t * Indexing.Index_vec.t) option
 (** [common_layout ~dims a b]: the two full-rank access maps re-expressed in one coordinate layout
     (gh-ocannl-1898). The {!view}s are re-coarsened to the coarsest grouping either side needs, and
     each coordinate is written back at the node's rank as [span - 1] [Sub_axis] entries followed by
@@ -304,9 +304,7 @@ val union_covers_box :
 (** {2 Counting} *)
 
 val fiber_cardinality :
-  domain:(Indexing.symbol * int) list ->
-  Indexing.axis_index array ->
-  [ `Exact of int | `At_least of int ]
+  domain:(Indexing.symbol * int) list -> Indexing.Index_vec.t -> [ `Exact of int | `At_least of int ]
 (** [fiber_cardinality ~domain idcs]: how many points of the loop box [domain] (symbol, width pairs)
     map to one given cell in the image of the access map [idcs] — the per-cell visit count of a read
     access, and the recompute cost per read site of inlining a setter. Domain symbols absent from
@@ -318,9 +316,7 @@ val fiber_cardinality :
     an injective address. *)
 
 val fiber_cardinality_ub :
-  domain:(Indexing.symbol * int) list ->
-  Indexing.axis_index array ->
-  [ `Exact of int | `At_most of int ]
+  domain:(Indexing.symbol * int) list -> Indexing.Index_vec.t -> [ `Exact of int | `At_most of int ]
 (** Upper-bound companion of {!fiber_cardinality}: at most how many points of the loop box [domain]
     map to any single cell of the image of [idcs]. Domain symbols absent from the map contribute the
     product of their widths exactly; when the map is injective on its mentioned symbols that is the
@@ -429,7 +425,7 @@ val stmt_head : path_comp list -> int option
 
 type 'tn access = {
   a_tn : 'tn;
-  a_map : Indexing.axis_index array;
+  a_map : Indexing.Index_vec.t;
       (** The affine map from the loop box into the node's cells. Empty and standing for every cell
           when [a_whole]. *)
   a_write : bool;
@@ -464,7 +460,7 @@ type 'tn access = {
       (** Writes only: loop symbols the written value depends on syntactically (index symbols of rhs
           reads, embedded indices, dynamic-index sub-expressions). Direct dependence only — a chain
           through another node's cells is not tracked. *)
-  a_stmt_write : Indexing.axis_index array option;
+  a_stmt_write : Indexing.Index_vec.t option;
       (** Reads only: the index map of the enclosing [Set]/[Set_from_vec]/[Set_dynamic] statement's
           write when the read occurs in that statement's right-hand side; [None] elsewhere ([If]
           conditions and [Local_scope] inner statements carry their own statements' writes), and

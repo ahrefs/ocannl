@@ -5,6 +5,9 @@ open Base
 open Verdict.Claims
 module Idx = Ir.Indexing
 module Iv = Idx.Index_vec
+module LL = Ir.Low_level
+
+let snapshot (llc : LL.t) = (LL.alpha_digest llc, Sexp.to_string (LL.sexp_of_t llc))
 
 let () =
   let s0 = Idx.get_symbol () in
@@ -69,4 +72,29 @@ let () =
        (Idx.affine_injective ~symbol_range:ranges inj_arr)
     && Bool.equal
          (Iv.affine_injective ~symbol_range:ranges (Iv.of_array non_inj_arr))
-         (Idx.affine_injective ~symbol_range:ranges non_inj_arr))
+         (Idx.affine_injective ~symbol_range:ranges non_inj_arr));
+  (* End-to-end IR isolation via Ll_builders + Canonical_render: sharing one caller array across
+     Set, Get, and Local_scope, then mutating the caller array and mutating an exported to_array
+     copy, must leave both stored IR indices and Canonical_render output unchanged. *)
+  let mk = Ll_builders.node_factory ~first_id:292300 ~dims:[| 4; 4 |] () in
+  let dst = mk "dst" and src_tn = mk "src" in
+  let shared = [| Idx.Iterator s0; Idx.Iterator s1 |] in
+  let stmt =
+    Ll_builders.loop_n s0 4
+      (Ll_builders.loop_n s1 4
+         (Ll_builders.set dst shared
+            (Ll_builders.scope ~orig_indices:shared dst (Ll_builders.get src_tn shared))))
+  in
+  let before = snapshot stmt in
+  shared.(0) <- Idx.Fixed_idx 99;
+  shared.(1) <- Idx.Fixed_idx 88;
+  p "mutating the caller array passed to Ll_builders does not alter IR or canonical rendering"
+    (Poly.equal before (snapshot stmt));
+  let exported =
+    match stmt with
+    | LL.For_loop { body = LL.For_loop { body = LL.Set { idcs; _ }; _ }; _ } -> Iv.to_array idcs
+    | _ -> failwith "unexpected statement shape"
+  in
+  exported.(0) <- Idx.Fixed_idx 77;
+  p "mutating a to_array copy read back from IR does not alter IR or canonical rendering"
+    (Poly.equal before (snapshot stmt))

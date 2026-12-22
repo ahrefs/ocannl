@@ -215,17 +215,20 @@ end
 
 - **No mutable handle escapes:** `Low_level.optimized` carries a mutable `optimize_ctx.placements`
   table (`Tn.Placements.t`, mutated in place by passes such as `Schedule.with_fission_state` at
-  `schedule.ml:10561`), and `Low_level.t` itself contains mutable arrays (`Set.idcs`,
-  `Set_from_vec.idcs`, `Get` index arrays) and mutable `Tnode.t` dimensions (`Tn.dims`), all shared
-  by `Low_level.hermetic_copy` (`low_level.ml:1580-1586`). Exposing `Validated.proc` or
-  `Validated.llc : t -> Low_level.t` would let a caller mutate placements, store indices, or node
-  dimensions through an alias after validation while retaining a stale `Validated.t`.
+  `schedule.ml:10561`) and `Tnode.t` lazy dimensions (`Tn.dims`), both shared by
+  `Low_level.hermetic_copy`. (Lowered IR index vectors — `Set.idcs`, `Set_dynamic.idcs`,
+  `Set_from_vec.idcs`, `Tile_mma` operand indices, `Local_scope.orig_indices`, `Get`/`Get_dynamic`/
+  `Get_merge_buffer`, and `Read_*` — are now immutable abstract `Indexing.Index_vec.t` values and
+  store `debug` fields are immutable as of `ahrefs/ocannl#2923` stage a, so index vectors are no
+  longer a post-validation mutation hazard.) Exposing `Validated.proc` or
+  `Validated.llc : t -> Low_level.t` would still let a caller mutate placements or node dimensions
+  through an alias after validation while retaining a stale `Validated.t`.
 - Therefore `Validated.t` exposes **no** accessor returning a mutable `Low_level.t` or
   `Tn.Placements.t`. To guarantee zero shared mutable state between validation and emission, Slice
   2 must either:
-  1. freeze/deep-copy every mutable handle read by validation and emission (`Tn.Placements.t`,
-     `Set.idcs`, `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`) into an internal immutable
-     representation owned exclusively by `Validated.t`, consumed directly by `C_syntax`, or
+  1. freeze/deep-copy the remaining mutable handles read by validation and emission
+     (`Tn.Placements.t`, `Tn.dims`) into an internal immutable representation owned exclusively by
+     `Validated.t`, consumed directly by `C_syntax`, or
   2. run `Validated.check` immediately inside the emission boundary with no escaped `Validated.t`
      handle that outlives emission.
 - **Slice 2 compilation boundary (current):** `Schedule.Validated.check` exposes the standalone
@@ -239,12 +242,11 @@ end
   internal-invariant `invalid_arg` assertions guarding against compiler drift.
 - **Future scan retirement target (not yet met in Slice 2):** `render_decline_inventory` is retired
   only once (1) validation and emission share zero mutable state across `Validated.t` (no aliased
-  `Tn.Placements.t`, `Set.idcs`, `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`, or
-  `traced_store`), (2) emission reads only that isolated evidence (including `cc`'s pool-parallel
-  `Grid` decision), and (3) `C_syntax` constructs **zero** `Cause_at (Backend_codegen,
-  Illegal_schedule | Unsupported)` declines (leaving only external compiler failures as
-  `Backend_rejected` in the post-render compile stage). Until those three conditions hold,
-  `render_decline_inventory` remains active.
+  `Tn.Placements.t`, `Tn.dims`, or `traced_store`), (2) emission reads only that isolated evidence
+  (including `cc`'s pool-parallel `Grid` decision), and (3) `C_syntax` constructs **zero**
+  `Cause_at (Backend_codegen, Illegal_schedule | Unsupported)` declines (leaving only external
+  compiler failures as `Backend_rejected` in the post-render compile stage). Until those three
+  conditions hold, `render_decline_inventory` remains active.
 
 ### 6.2 `schedule_refusal_scan` and `Result.t`-returning transforms
 
@@ -277,20 +279,29 @@ reachable.
   Slice 3 keeps the scan active and unloosened, with both `refuse` bindings retained as its typed
   alternatives.
 
-### 6.3 Longer-term path to retiring both checks (Option B, out of scope for Slice 1)
+### 6.3 Longer-term path to retiring both checks (Option B, tracked by `ahrefs/ocannl#2923` / row Y3)
 
 Retiring both scans structurally without defensive copies at the `Validated.t` boundary requires
-two compiler-wide investments that are explicitly deferred from Slice 1 (to be tracked as a
-follow-up):
+two compiler-wide investments:
 
-1. **Immutable `Low_level.t` and `Tnode.t` facts across the compiler:** replace mutable index and
-   dimension arrays (`Set.idcs`, `Set_from_vec.idcs`, `Get` index arrays, `Tn.dims`) with immutable
-   `Iarray.t` / immutable records and freeze placement tables at phase boundaries, eliminating
-   post-validation aliasing by construction.
-2. **Typed raise surface for transform modules:** compile transform modules inside a restricted
-   prelude / `-no-open` library boundary (or effect-typed transform monad / AST-enforced boundary)
-   where all unqualified, qualified, and formatted raise paths are unreachable except through an
-   explicit internal-invariant escape hatch.
+1. **Immutable `Low_level.t` and `Tnode.t` facts across the compiler:**
+   - **Stage a (implemented, `ahrefs/ocannl#2923`):** replaced mutable lowered IR index arrays
+     (`Set`, `Set_dynamic`, `Set_from_vec`, `Tile_mma`, `Local_scope.orig_indices`, `Get`,
+     `Get_dynamic`, `Get_merge_buffer`, `Read_*`) with the abstract read-only `Indexing.Index_vec.t`
+     (OCaml >= 5.3.0 compatible; `Stdlib.Iarray` requires 5.4) and removed `mutable` from the three
+     store `debug` fields. `Indexing.projections` (`project_lhs`, `project_rhs`) stay arrays and are
+     never shared by reference with lowered IR.
+   - **Remaining:** freeze placement tables at phase boundaries (depends on `ahrefs/ocannl#1000`
+     Slices 3/6 `Placements.sealed`, tracked in stage b of `#2923`); `Tn.dims` remains a lazy shape
+     field owned by `tnode.ml` (`docs/design/gh-ocannl-1000.md` §6 keeps lazy shape fields out of
+     Y1).
+2. **Typed raise surface for transform modules (deferred to `#2923` stage b):** compile transform
+   modules inside a restricted prelude / `-no-open` library boundary (or effect-typed transform
+   monad / AST-enforced boundary) where all unqualified, qualified, and formatted raise paths are
+   unreachable except through an explicit internal-invariant escape hatch.
+
+Until both remaining pieces land and `C_syntax` emits zero `Illegal_schedule | Unsupported`
+declines, both `render_decline_inventory` and `schedule_refusal_scan` stay active.
 
 ## 7. Failure taxonomy and waiting issues
 

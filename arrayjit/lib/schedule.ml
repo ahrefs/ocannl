@@ -165,7 +165,7 @@ let split_reduce ~axis ~target ~num_blocks =
 
     A symbol is replaced by an affine combination [Σ terms + offset]: [Split] substitutes
     [i := factor*i_o + i_i], materializing [Unroll] substitutes [i := k]. The two places a loop
-    symbol can occur are index vectors ([axis_index array]) and [Embed_index] scalars; the
+    symbol can occur are index vectors ([Indexing.Index_vec.t]) and [Embed_index] scalars; the
     traversals below cover both. *)
 
 type affine_subst = { terms : (int * Indexing.symbol) list; offset : int }
@@ -336,15 +336,15 @@ let result_array_iteri arr ~f =
   let rec go i = if i >= len then Ok () else Result.bind (f i arr.(i)) ~f:(fun () -> go (i + 1)) in
   go 0
 
-let result_array_iter arr ~f = result_array_iteri arr ~f:(fun _ x -> f x)
-
-let result_array_map arr ~f =
-  let len = Array.length arr in
-  let rec go i acc =
-    if i >= len then Ok (Array.of_list_rev acc)
-    else Result.bind (f arr.(i)) ~f:(fun y -> go (i + 1) (y :: acc))
+let result_vec_iteri (v : Indexing.Index_vec.t) ~f =
+  let len = Indexing.Index_vec.length v in
+  let rec go i =
+    if i >= len then Ok ()
+    else Result.bind (f i (Indexing.Index_vec.get v i)) ~f:(fun () -> go (i + 1))
   in
-  go 0 []
+  go 0
+
+let result_array_iter arr ~f = result_array_iteri arr ~f:(fun _ x -> f x)
 
 let result_array_filter_mapi arr ~f =
   let len = Array.length arr in
@@ -357,10 +357,19 @@ let result_array_filter_mapi arr ~f =
   in
   go 0 []
 
-let result_array_foldi arr ~init ~f =
-  let len = Array.length arr in
+let result_vec_map (v : Indexing.Index_vec.t) ~f =
+  let len = Indexing.Index_vec.length v in
   let rec go i acc =
-    if i >= len then Ok acc else Result.bind (f i acc arr.(i)) ~f:(fun acc' -> go (i + 1) acc')
+    if i >= len then Ok (Array.of_list_rev acc)
+    else Result.bind (f (Indexing.Index_vec.get v i)) ~f:(fun y -> go (i + 1) (y :: acc))
+  in
+  go 0 []
+
+let result_vec_foldi (v : Indexing.Index_vec.t) ~init ~f =
+  let len = Indexing.Index_vec.length v in
+  let rec go i acc =
+    if i >= len then Ok acc
+    else Result.bind (f i acc (Indexing.Index_vec.get v i)) ~f:(fun acc' -> go (i + 1) acc')
   in
   go 0 init
 
@@ -622,7 +631,7 @@ type pad_mask = {
    emission ([mma_syntax] declines per call and the fallback runs), since the schedule layer is
    backend-agnostic. Guards around the accumulation are parsed as pad masks (returned for the
    contraction) or rejected loudly. *)
-type 'a mma_operand = 'a * Indexing.axis_index array
+type 'a mma_operand = 'a * Indexing.Index_vec.t
 
 type 'a resolved_mma_operands = {
   mma_d_ld : int;
@@ -648,7 +657,7 @@ let resolve_mma_operands ~(dims : 'a -> int array) ~i ~j ~k ~(d : 'a mma_operand
   if
     List.exists
       [ d_idcs; snd x; snd y ]
-      ~f:(Array.exists ~f:(function Indexing.Sub_axis -> true | _ -> false))
+      ~f:(Indexing.Index_vec.exists ~f:(function Indexing.Sub_axis -> true | _ -> false))
   then Error `Sub_axis
   else
     let mentions = Indexing.axis_index_mentions_symbol in
@@ -670,10 +679,15 @@ let resolve_mma_operands ~(dims : 'a -> int array) ~i ~j ~k ~(d : 'a mma_operand
        appear anywhere. Returns the major-axis leading-dimension stride in elements — the fragment
        loads' [ldm]. *)
     let role_ld (node, idcs) ~row ~col : int option =
-      let rank = Array.length idcs in
+      let rank = Indexing.Index_vec.length idcs in
       let owned_axis sym =
-        let ps = Array.filter_mapi idcs ~f:(fun p idx -> Option.some_if (mentions sym idx) p) in
-        match Array.to_list ps with [ p ] when coeff sym idcs.(p) = 1 -> Some p | _ -> None
+        let ps =
+          Indexing.Index_vec.foldi idcs ~init:[] ~f:(fun p acc idx ->
+              if mentions sym idx then p :: acc else acc)
+        in
+        match ps with
+        | [ p ] when coeff sym (Indexing.Index_vec.get idcs p) = 1 -> Some p
+        | _ -> None
       in
       if rank < 2 then None
       else
@@ -683,7 +697,7 @@ let resolve_mma_operands ~(dims : 'a -> int array) ~i ~j ~k ~(d : 'a mma_operand
                && pr < pc
                && List.for_all [ i; j; k ] ~f:(fun s ->
                    Indexing.equal_symbol s row || Indexing.equal_symbol s col
-                   || not (Array.exists idcs ~f:(mentions s))) ->
+                   || not (Indexing.Index_vec.exists idcs ~f:(mentions s))) ->
             let dims = dims node in
             let ld = ref 1 in
             for x = pr + 1 to rank - 1 do
@@ -743,7 +757,7 @@ let tile_mma_of_resolved ~i ~j ~k ~m ~n ~k_ext ~tile ~lane ~(d : Tn.t mma_operan
     ~(resolved : Tn.t resolved_mma_operands) ~fallback : Low_level.t =
   let zero = { terms = []; offset = 0 } in
   let base idcs =
-    Array.map idcs ~f:(fun idx ->
+    Indexing.Index_vec.map idcs ~f:(fun idx ->
         subst_axis_index ~sym:i ~by:zero
           (subst_axis_index ~sym:j ~by:zero (subst_axis_index ~sym:k ~by:zero idx)))
   in
@@ -835,7 +849,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
         in
         let is_d_read (sc : Low_level.scalar_t) =
           match sc with
-          | Get (tn, idcs) -> Tn.equal tn d_tn && Array.equal Indexing.equal_axis_index idcs d_idcs
+          | Get (tn, idcs) -> Tn.equal tn d_tn && Indexing.Index_vec.equal idcs d_idcs
           | _ -> false
         in
         let get_operand (sc : Low_level.scalar_t) =
@@ -885,7 +899,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                 Stdlib.Format.asprintf "%a:%s[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
                   (Sexp.to_string ([%sexp_of: int array] dims))
                   (String.concat ~sep:", "
-                     (Array.to_list idcs
+                     (Indexing.Index_vec.to_list idcs
                      |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx))))
               in
               refuse
@@ -910,7 +924,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
           else kfc.to_ + 1
         in
         let validate_padded_operand s (tn, idcs) =
-          if not (Array.exists idcs ~f:(mentions s)) then Ok ()
+          if not (Indexing.Index_vec.exists idcs ~f:(mentions s)) then Ok ()
           else
             let* () =
               if not (zero_fringe tn) then
@@ -942,7 +956,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                   | _ -> None)
               |> Option.exists ~f:(fun (lo, hi) -> lo >= 0 && hi < dims.(p))
             in
-            result_array_iteri idcs ~f:(fun p idx ->
+            result_vec_iteri idcs ~f:(fun p idx ->
                 if mentions s idx then
                   match idx with
                   | Indexing.Iterator _ when dims.(p) >= extent_of s -> Ok ()
@@ -1031,24 +1045,31 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : (Low_level.
   let fail why = refuse ("Schedule.Coalesce: " ^ why) in
   let pair = Indexing.symbol_ident outer ^ ", " ^ Indexing.symbol_ident inner in
   let mentions idx = Indexing.axis_index_mentions_any [ outer; inner ] idx in
-  let mentioned idcs = Array.exists idcs ~f:mentions in
+  let mentioned idcs = Indexing.Index_vec.exists idcs ~f:mentions in
   let show tn idcs =
     Stdlib.Format.asprintf "%a[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
-      (String.concat_array ~sep:"; " (Array.map idcs ~f:Affine.axis_index_to_string))
+      (String.concat ~sep:"; "
+         (List.map (Indexing.Index_vec.to_list idcs) ~f:Affine.axis_index_to_string))
   in
   let access what tn idcs =
-    match
-      Array.to_list (Array.filter_mapi idcs ~f:(fun a idx -> Option.some_if (mentions idx) a))
-    with
+    let hits =
+      Indexing.Index_vec.foldi idcs ~init:[] ~f:(fun a acc idx ->
+          if mentions idx then a :: acc else acc)
+      |> List.rev
+    in
+    match hits with
     | [] -> Ok idcs
     | [ a; a' ]
       when a' = a + 1
-           && Indexing.equal_axis_index idcs.(a) (Indexing.Iterator outer)
-           && Indexing.equal_axis_index idcs.(a') (Indexing.Iterator inner) ->
+           && Indexing.equal_axis_index (Indexing.Index_vec.get idcs a) (Indexing.Iterator outer)
+           && Indexing.equal_axis_index (Indexing.Index_vec.get idcs a') (Indexing.Iterator inner)
+      ->
         let dims = Lazy.force tn.Tn.dims in
-        if Array.length dims <> Array.length idcs then
+        if Array.length dims <> Indexing.Index_vec.length idcs then
           fail (Printf.sprintf "the %s %s is not a full-rank access" what (show tn idcs))
-        else if a > 0 && Indexing.equal_axis_index idcs.(a - 1) Indexing.Sub_axis then
+        else if
+          a > 0 && Indexing.equal_axis_index (Indexing.Index_vec.get idcs (a - 1)) Indexing.Sub_axis
+        then
           (* After an existing [Sub_axis] run the outer iterator is already a flattened index over
              that run, and the merged one would flatten over it too: the view would read [merged]
              over the run's extent times [p * q], not the [p * q] it ranges over, and every per-axis
@@ -1064,10 +1085,11 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : (Low_level.
                 padded axis has no %d-strided composed index)"
                what (show tn idcs) dims.(a) dims.(a') p q q)
         else
-          let idcs = Array.copy idcs in
-          idcs.(a) <- Indexing.Sub_axis;
-          idcs.(a') <- Indexing.Iterator merged;
-          Ok idcs
+          Ok
+            (Indexing.Index_vec.mapi idcs ~f:(fun k idx ->
+                 if k = a then Indexing.Sub_axis
+                 else if k = a' then Indexing.Iterator merged
+                 else idx))
     | _ ->
         fail
           (Printf.sprintf "the %s %s does not read (%s) as two adjacent plain iterators" what
@@ -1484,7 +1506,7 @@ let apply_expand_zero ~tn ~indices (llc : Low_level.t) : (Low_level.t, refusal) 
         ^ " node")
     else Ok ()
   in
-  let idcs = Array.of_list_map indices ~f:(fun s -> Indexing.Iterator s) in
+  let idcs = Indexing.Index_vec.of_list_map indices ~f:(fun s -> Indexing.Iterator s) in
   let nest =
     List.fold_right
       (List.zip_exn indices (Array.to_list dims))
@@ -1608,8 +1630,7 @@ let add_symbol (idx : Indexing.axis_index) (s : Indexing.symbol) : Indexing.axis
    rejected. The last component is the precision the read rounds to, if a [Round_prec] holds it
    directly (gh-ocannl-1975). *)
 let collect_source_accesses ~source (llc : Low_level.t) :
-    ( (Indexing.axis_index array * floop list * (int * Low_level.scope_id) option * Ops.prec option)
-      list,
+    ( (Indexing.Index_vec.t * floop list * (int * Low_level.scope_id) option * Ops.prec option) list,
       refusal )
     Result.t =
   let open Low_level in
@@ -1680,25 +1701,23 @@ let remap_reads ?(writes = false) ?(rounded = false) ~source ~from_idcs ~tile ~t
     (* Only an exact plain store moves: a dynamically-indexed write never matches [from_idcs], so it
        stays in place with its operands remapped. *)
     | Set ({ tn; idcs; _ } as set)
-      when writes && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+      when writes && Tn.equal tn source && Indexing.Index_vec.equal idcs from_idcs ->
         map_stmt_children ~stmt:code ~scalar (Set { set with tn = tile; idcs = tile_idcs })
     | _ -> map_stmt_children ~stmt:code ~scalar llc
   and read (r : read) : read =
     match r with
     | Read_round (Read_get (tn, idcs), _)
-      when rounded && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+      when rounded && Tn.equal tn source && Indexing.Index_vec.equal idcs from_idcs ->
         Read_get (tile, tile_idcs)
-    | Read_get (tn, idcs)
-      when Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+    | Read_get (tn, idcs) when Tn.equal tn source && Indexing.Index_vec.equal idcs from_idcs ->
         Read_get (tile, tile_idcs)
     | _ -> map_read_children ~stmt:code ~scalar ~read r
   and scalar (llsc : scalar_t) : scalar_t =
     match llsc with
     | Round_read (Read_get (tn, idcs), _)
-      when rounded && Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs ->
+      when rounded && Tn.equal tn source && Indexing.Index_vec.equal idcs from_idcs ->
         Get (tile, tile_idcs)
-    | Get (tn, idcs) when Tn.equal tn source && Array.equal Indexing.equal_axis_index idcs from_idcs
-      ->
+    | Get (tn, idcs) when Tn.equal tn source && Indexing.Index_vec.equal idcs from_idcs ->
         Get (tile, tile_idcs)
     | _ -> map_scalar_children ~stmt:code ~scalar ~read llsc
   in
@@ -1847,7 +1866,7 @@ let exact_widening ?holds ~what (tn : Tn.t) (p : Ops.prec) : (Ops.prec, refusal)
    refused otherwise. *)
 type stage_access = {
   st_source : Tn.t;
-  st_idcs : Indexing.axis_index array;  (** The index vector of the staged reads. *)
+  st_idcs : Indexing.Index_vec.t;  (** The index vector of the staged reads. *)
   st_stack : floop array;  (** The loops enclosing a staged read, outermost-first. *)
   st_round : Ops.prec option;  (** The precision the staged reads round to, if a read rounds. *)
   st_prec : Ops.prec;  (** The tile's precision. *)
@@ -1976,7 +1995,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
      names the missing loop. *)
   let staged =
     List.filter accesses ~f:(fun (idcs, _, _, _) ->
-        Array.exists idcs ~f:(Indexing.axis_index_mentions_any tile_loops))
+        Indexing.Index_vec.exists idcs ~f:(Indexing.axis_index_mentions_any tile_loops))
   in
   let* idcs0, stack0, scope0, round0 =
     match (staged, accesses) with
@@ -1988,7 +2007,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
   in
   let* () =
     result_list_iter staged ~f:(fun (idcs, _, _, round) ->
-        if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
+        if not (Indexing.Index_vec.equal idcs idcs0) then
           refuse
             (Stdlib.Format.asprintf
                "Schedule.Stage: v1 requires all reads of %a under the tile loops to use identical \
@@ -2045,7 +2064,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
      component by the run's extent product ({!Affine.axis_extents}). The hoisted path refuses a
      flattened access below. *)
   let* decomp =
-    result_array_map idcs0 ~f:(fun idx ->
+    result_vec_map idcs0 ~f:(fun idx ->
         match Indexing.terms_of_index idx with
         | Indexing.Concatenated -> refuse "Schedule.Stage: Concat indices are unsupported"
         | Indexing.Flattened -> Ok ([], [], 0)
@@ -2158,7 +2177,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
           else Ok ())
     in
     let* () =
-      if Array.exists idcs0 ~f:(function Indexing.Sub_axis -> true | _ -> false) then
+      if Indexing.Index_vec.exists idcs0 ~f:(function Indexing.Sub_axis -> true | _ -> false) then
         refuse
           "Schedule.Stage: hoisted staging does not support a flattened (Sub_axis) source access \
            (v1) — its link-time packing program addresses each source axis by its own dim"
@@ -2637,11 +2656,14 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
     Array.append (Array.map outer_axes ~f:(fun (_, _, ext) -> ext)) (Array.map tile_axes ~f:snd)
   in
   let packed_read_idcs =
-    Array.append
-      (Array.map outer_axes ~f:(fun (terms, off, _) -> normalize_affine ~terms ~offset:off))
-      (Array.map tile_axes ~f:(fun (a, _) ->
-           let tp, _, _ = decomp.(a) in
-           normalize_affine ~terms:tp ~offset:0))
+    Indexing.Index_vec.concat
+      [
+        Indexing.Index_vec.of_array_map outer_axes ~f:(fun (terms, off, _) ->
+            normalize_affine ~terms ~offset:off);
+        Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
+            let tp, _, _ = decomp.(a) in
+            normalize_affine ~terms:tp ~offset:0);
+      ]
   in
   let prec = stage_prec in
   let tile = new_tile (Tn.Specified prec) ~label:"packed" ~owner:source packed_dims in
@@ -2747,19 +2769,22 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   let tile = new_tile (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims in
   let traced_store = place_local_tile opt opt.traced_store tile site in
   let copy_loops, load_src_idcs, tile_store_idcs, copy_reused =
-    if dense_copy then (
+    if dense_copy then
       let axes = Array.map tile_axes ~f:(fun (a, e) -> (a, Indexing.get_symbol (), e)) in
-      let source_idcs = Array.copy idcs0 in
-      Array.iter axes ~f:(fun (a, q, _) ->
-          let tp, outer, offset = decomp.(a) in
-          source_idcs.(a) <-
-            normalize_affine ~terms:((stage_compaction_factor tp, q) :: outer) ~offset);
+      let source_idcs =
+        Indexing.Index_vec.mapi idcs0 ~f:(fun a idx ->
+            match Array.find axes ~f:(fun (a', _, _) -> a' = a) with
+            | None -> idx
+            | Some (_, q, _) ->
+                let tp, outer, offset = decomp.(a) in
+                normalize_affine ~terms:((stage_compaction_factor tp, q) :: outer) ~offset)
+      in
       ( Array.to_list axes
         |> List.sort ~compare:(fun (a, _, _) (b, _, _) -> Int.compare a b)
         |> List.map ~f:(fun (_, q, e) -> (q, e)),
         source_idcs,
-        Array.map axes ~f:(fun (_, q, _) -> Indexing.Iterator q),
-        [] ))
+        Indexing.Index_vec.of_array_map axes ~f:(fun (_, q, _) -> Indexing.Iterator q),
+        [] )
     else
       let fresh = List.map iterated ~f:(fun s -> (s, Indexing.get_symbol ())) in
       let load_sym s =
@@ -2767,13 +2792,14 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
       in
       let subst_terms terms = List.map terms ~f:(fun (c, s) -> (c, load_sym s)) in
       ( List.map fresh ~f:(fun (s, s') -> (s', extent s)),
-        Array.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym),
-        Array.map tile_axes ~f:(fun (a, _) ->
+        Indexing.Index_vec.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym),
+        Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
             normalize_affine ~terms:(subst_terms (tile_terms a)) ~offset:0),
         reused )
   in
   let tile_read_idcs =
-    Array.map tile_axes ~f:(fun (a, _) -> normalize_affine ~terms:(tile_terms a) ~offset:0)
+    Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
+        normalize_affine ~terms:(tile_terms a) ~offset:0)
   in
   let iprec = Ops.index_prec () in
   (* Per axis, the extent its component ranges over: a component flattened over a [Sub_axis] run (a
@@ -2792,7 +2818,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   in
   let guarded_get =
     Array.fold tile_axes ~init:load ~f:(fun rhs (a, _) ->
-        let cond = range_guard ~iprec load_src_idcs.(a) src_dims.(a) in
+        let cond = range_guard ~iprec (Indexing.Index_vec.get load_src_idcs a) src_dims.(a) in
         Ternop (Ops.Where, (cond, iprec), (rhs, prec), (Constant 0., prec)))
   in
   let load_stmt = Set { tn = tile; idcs = tile_store_idcs; llsc = guarded_get; debug = "" } in
@@ -3250,7 +3276,7 @@ let rekey_scope_ids ~(base_ids : Low_level.scope_id list) ~(tile : Tn.t) (llc : 
    and transfers from. *)
 type privatize_copy = {
   pc_loop : floop;
-  pc_idcs : Indexing.axis_index array;  (** The index vector of the target's accesses. *)
+  pc_idcs : Indexing.Index_vec.t;  (** The index vector of the target's accesses. *)
   pc_decomp : ((int * Indexing.symbol) list * (int * Indexing.symbol) list * int) array;
       (** Per target axis: tile part (terms over inner loops), outer part, offset. *)
   pc_tile_axes : (int * int) array;
@@ -3411,7 +3437,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
                               match fl.axis with
                               | (Grid | Workgroup | Workgroup_reduce)
                                 when not
-                                       (Array.exists idcs
+                                       (Indexing.Index_vec.exists idcs
                                           ~f:(Indexing.axis_index_mentions_symbol fl.index)) ->
                                   refuse
                                     ("Schedule.Privatize: the hardware-typed reduction loop "
@@ -3466,7 +3492,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
         in
         let* () =
           result_list_iter !accesses ~f:(fun (idcs, _, _) ->
-              if not (Array.equal Indexing.equal_axis_index idcs idcs0) then
+              if not (Indexing.Index_vec.equal idcs idcs0) then
                 refuse ~check:privatize_index_vectors_check (privatize_index_vectors_refusal target)
               else Ok ())
         in
@@ -3556,7 +3582,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
         let output_mask (c : scalar_t) =
           match range_guard_view c with
           | Some (e, n) ->
-              Array.existsi idcs0 ~f:(fun a idx ->
+              Indexing.Index_vec.existsi idcs0 ~f:(fun a idx ->
                   Indexing.equal_axis_index idx e && Float.(n <= of_int tgt_dims.(a)))
           | None -> false
         in
@@ -3589,7 +3615,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
            through {!Indexing.rename_symbols}, which keeps the [Sub_axis], and their guards bound
            that component by the run's extent product ({!Affine.axis_extents}). *)
         let* decomp =
-          result_array_map idcs0 ~f:(fun idx ->
+          result_vec_map idcs0 ~f:(fun idx ->
               match Indexing.terms_of_index idx with
               | Indexing.Concatenated -> refuse "Schedule.Privatize: Concat indices are unsupported"
               | Indexing.Flattened -> Ok ([], [], 0)
@@ -3781,7 +3807,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
                   | None -> (
                       match Map.find static_bounds s with Some iv -> iv | None -> Interval.top))
             in
-            result_array_iteri idcs0 ~f:(fun a idx ->
+            result_vec_iteri idcs0 ~f:(fun a idx ->
                 match idx with
                 | Indexing.Sub_axis -> Ok ()
                 | _ ->
@@ -3825,7 +3851,7 @@ let privatize_plan ~app ~target ~over ~acc_prec (opt : Low_level.optimized) :
                     match range_guard_view c with
                     | Some (e, n) ->
                         Array.exists tile_axes ~f:(fun (a, _) ->
-                            Indexing.equal_axis_index idcs0.(a) e
+                            Indexing.equal_axis_index (Indexing.Index_vec.get idcs0 a) e
                             && Float.equal n (Float.of_int tgt_dims.(a)))
                     | None -> false
                   in
@@ -3938,9 +3964,9 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
             Some flag
         in
         let tile_read_idcs =
-          if scalar_acc then [| Indexing.Fixed_idx 0 |]
+          if scalar_acc then Indexing.Index_vec.singleton (Indexing.Fixed_idx 0)
           else
-            Array.map tile_axes ~f:(fun (a, _) ->
+            Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
                 let tp, _, _ = decomp.(a) in
                 normalize_affine ~terms:tp ~offset:0)
         in
@@ -3957,11 +3983,11 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
           let load_sym s = Option.value (Map.find fresh_syms s) ~default:s in
           let subst_terms terms = List.map terms ~f:(fun (c, s) -> (c, load_sym s)) in
           (* [load_sym] renames only inner loops, which occur in tile parts alone. *)
-          let src_idcs = Array.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym) in
+          let src_idcs = Indexing.Index_vec.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym) in
           let t_idcs =
-            if scalar_acc then [| Indexing.Fixed_idx 0 |]
+            if scalar_acc then Indexing.Index_vec.singleton (Indexing.Fixed_idx 0)
             else
-              Array.map tile_axes ~f:(fun (a, _) ->
+              Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
                   let tp, _, _ = decomp.(a) in
                   normalize_affine ~terms:(subst_terms tp) ~offset:0)
           in
@@ -3999,10 +4025,10 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
           let stmt =
             if List.is_empty dropped_conds then
               Array.fold tile_axes ~init:stmt ~f:(fun stmt (a, _) ->
-                  let cond = range_guard ~iprec src_idcs.(a) tgt_dims.(a) in
+                  let cond = range_guard ~iprec (Indexing.Index_vec.get src_idcs a) tgt_dims.(a) in
                   If { cond = (cond, iprec); body = stmt })
             else
-              Array.foldi src_idcs ~init:stmt ~f:(fun a stmt idx ->
+              Indexing.Index_vec.foldi src_idcs ~init:stmt ~f:(fun a stmt idx ->
                   match idx with
                   | Indexing.Sub_axis -> stmt
                   | _ ->
@@ -4087,10 +4113,10 @@ let sr_refuse r = Result.map_error r ~f:(fun e -> Split_reduce_refusal e)
    value)], the dynamic ones as [(idcs, dyn_axis, dyn_value, value)], then the static and dynamic
    reads. *)
 type split_reduce_accesses = {
-  sr_writes : (Indexing.axis_index array * Low_level.scalar_t) list;
-  sr_dyn_writes : (Indexing.axis_index array * int * Low_level.scalar_t * Low_level.scalar_t) list;
-  sr_reads : Indexing.axis_index array list;
-  sr_dyn_reads : (Indexing.axis_index array * int) list;
+  sr_writes : (Indexing.Index_vec.t * Low_level.scalar_t) list;
+  sr_dyn_writes : (Indexing.Index_vec.t * int * Low_level.scalar_t * Low_level.scalar_t) list;
+  sr_reads : Indexing.Index_vec.t list;
+  sr_dyn_reads : (Indexing.Index_vec.t * int) list;
 }
 
 (* Refuses a statement under the reduction loop that the op cannot carry. *)
@@ -4154,13 +4180,13 @@ type split_reduce_kind =
   | Split_reduce_static of {
       sr_op : Ops.binop;
       sr_identity : Low_level.scalar_t;
-      sr_idcs : Indexing.axis_index array;
+      sr_idcs : Indexing.Index_vec.t;
       sr_combine_loops : (Indexing.symbol * int * int) list;
-      sr_combine_idcs : Indexing.axis_index array;
+      sr_combine_idcs : Indexing.Index_vec.t;
     }
   | Split_reduce_scatter of {
       sr_combine_loops : (Indexing.symbol * int * int) list;
-      sr_combine_idcs : Indexing.axis_index array;
+      sr_combine_idcs : Indexing.Index_vec.t;
     }
 
 type split_reduce_plan = {
@@ -4192,7 +4218,7 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
     else Ok ()
   in
   let acc_is = function
-    | Get (g, gi) -> Tn.equal g target && [%equal: Indexing.axis_index array] gi idcs
+    | Get (g, gi) -> Tn.equal g target && Indexing.Index_vec.equal gi idcs
     | _ -> false
   in
   let* op =
@@ -4216,7 +4242,7 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
   in
   let* () =
     match accesses.sr_reads with
-    | [ ridcs ] when [%equal: Indexing.axis_index array] ridcs idcs -> Ok ()
+    | [ ridcs ] when Indexing.Index_vec.equal ridcs idcs -> Ok ()
     | _ ->
         fail
           (Stdlib.Format.asprintf
@@ -4234,7 +4260,7 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
      nest's cell keeps the [Sub_axis] through {!Indexing.rename_symbols}, re-iterating that
      coordinate over its own loop's range. *)
   let* comp_terms =
-    result_array_map idcs ~f:(fun idx ->
+    result_vec_map idcs ~f:(fun idx ->
         match Indexing.terms_of_index idx with
         | Indexing.Concatenated -> fail "Schedule.Split_reduce: Concat indices are unsupported"
         | Indexing.Flattened -> Ok ([], 0)
@@ -4293,7 +4319,7 @@ let split_reduce_static_plan ~target ~prec ~axis ~combine_indices ~enclosing ~gu
         List.map terms ~f:(fun (_, s) -> (s, List.nth_exn combine_indices a)))
   in
   let c_idcs =
-    Array.map idcs
+    Indexing.Index_vec.map idcs
       ~f:(Indexing.rename_symbols ~f:(List.Assoc.find_exn to_combine ~equal:Indexing.equal_symbol))
   in
   let loops =
@@ -4326,8 +4352,7 @@ let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs
   in
   let acc_is = function
     | Get_dynamic { tn = g; idcs = gi; dyn_axis = ga; dyn_value = gv, _ } ->
-        Tn.equal g target && ga = dyn_axis
-        && [%equal: Indexing.axis_index array] gi idcs
+        Tn.equal g target && ga = dyn_axis && Indexing.Index_vec.equal gi idcs
         && equal_scalar_t gv dv_scalar
     | _ -> false
   in
@@ -4344,7 +4369,7 @@ let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs
   in
   let+ () =
     match accesses.sr_dyn_reads with
-    | [ (ridcs, ra) ] when ra = dyn_axis && [%equal: Indexing.axis_index array] ridcs idcs -> Ok ()
+    | [ (ridcs, ra) ] when ra = dyn_axis && Indexing.Index_vec.equal ridcs idcs -> Ok ()
     | _ ->
         refuse
           (Stdlib.Format.asprintf
@@ -4352,7 +4377,7 @@ let split_reduce_scatter_plan ~target ~tgt_dims ~combine_indices ~accesses ~idcs
               be the scatter's own row"
              Tn.Debug_name.pp (Tn.debug_name target))
   in
-  let c_idcs = Array.of_list_map combine_indices ~f:(fun s -> Indexing.Iterator s) in
+  let c_idcs = Indexing.Index_vec.of_list_map combine_indices ~f:(fun s -> Indexing.Iterator s) in
   let loops = List.mapi combine_indices ~f:(fun a s -> (s, 0, tgt_dims.(a) - 1)) in
   Split_reduce_scatter { sr_combine_loops = loops; sr_combine_idcs = c_idcs }
 
@@ -4536,7 +4561,11 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
      given schedule always computes bitwise-identical results, however the passes are annotated. *)
   let build_combine ~op ~c_idcs ~loops =
     let rec tree lo hi =
-      if hi - lo = 1 then Get (partials, Array.append [| Indexing.Fixed_idx lo |] c_idcs)
+      if hi - lo = 1 then
+        Get
+          ( partials,
+            Indexing.Index_vec.append (Indexing.Index_vec.singleton (Indexing.Fixed_idx lo)) c_idcs
+          )
       else
         let mid = lo + ((hi - lo) / 2) in
         Binop (op, (tree lo mid, prec), (tree mid hi, prec))
@@ -4559,7 +4588,7 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
         let traced_store =
           Map.add_exn opt.traced_store ~key:partials ~data:(default_traced_array partials)
         in
-        let p_idcs = Array.append [| block_it |] sr_idcs in
+        let p_idcs = Indexing.Index_vec.append (Indexing.Index_vec.singleton block_it) sr_idcs in
         let body =
           remap_reads ~writes:true ~source:target ~from_idcs:sr_idcs ~tile:partials
             ~tile_idcs:p_idcs (subst plan.srp_body)
@@ -4577,7 +4606,9 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
         in
         (* A dynamic access of [target] moves to its block's row of [partials]. *)
         let to_partials idcs dyn_axis =
-          (partials, Array.append [| block_it |] idcs, dyn_axis + 1)
+          ( partials,
+            Indexing.Index_vec.append (Indexing.Index_vec.singleton block_it) idcs,
+            dyn_axis + 1 )
         in
         let rec redirect llc =
           match llc with
@@ -4669,7 +4700,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
   let shared_frag = masked && not (Set.is_empty opt.workgroup_shared) in
   let iprec = Ops.index_prec () in
   let mentions = Indexing.axis_index_mentions_symbol in
-  let idcs_mention sym = Array.exists ~f:(mentions sym) in
+  let idcs_mention sym = Indexing.Index_vec.exists ~f:(mentions sym) in
   let same_lane s = Indexing.equal_symbol s lane in
   (* [matching_tiles], [lane_extent], [bound_symbols], [fallback_indices] and [full_block_split]'s
      [path_to_lane] walk statement bodies, not [If] conditions. Scope purity bans tensor writes and
@@ -4747,8 +4778,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
            a refused contraction leaves no fragment behind (gh-ocannl-2663). *)
         let fi = Indexing.get_symbol () in
         let fj = Indexing.get_symbol () in
-        let target_idcs = Array.copy d_base in
-        let rank = Array.length target_idcs in
+        let rank = Indexing.Index_vec.length d_base in
         let* () =
           if rank < 2 then refuse "Schedule.Tensorize: accumulator rank must be at least 2"
           else Ok ()
@@ -4758,14 +4788,17 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
            (gh-ocannl-528); the column is always the minor axis ([Tensorize]'s role discipline). *)
         let row_axis =
           let hits =
-            Array.filter_mapi original_d_idcs ~f:(fun p idx -> Option.some_if (mentions i idx) p)
+            Indexing.Index_vec.foldi original_d_idcs ~init:[] ~f:(fun p acc idx ->
+                if mentions i idx then p :: acc else acc)
           in
-          match Array.to_list hits with [ p ] -> p | _ -> rank - 2
+          match hits with [ p ] -> p | _ -> rank - 2
         in
-        let* row_idx = add_symbol target_idcs.(row_axis) fi in
-        target_idcs.(row_axis) <- row_idx;
-        let* col_idx = add_symbol target_idcs.(rank - 1) fj in
-        target_idcs.(rank - 1) <- col_idx;
+        (* Update sequentially so that even if [row_axis = rank - 1], [col_idx] reads the
+           post-row-update minor axis (preserving pre-immutability behavior). *)
+        let* row_idx = add_symbol (Indexing.Index_vec.get d_base row_axis) fi in
+        let target_idcs = Indexing.Index_vec.with_axis d_base row_axis row_idx in
+        let* col_idx = add_symbol (Indexing.Index_vec.get target_idcs (rank - 1)) fj in
+        let target_idcs = Indexing.Index_vec.with_axis target_idcs (rank - 1) col_idx in
         let prec = Lazy.force target.Tn.storage_prec in
         let mint ~label ~site =
           let tn = new_tile (Tn.Specified prec) ~label ~owner:target [| m; n |] in
@@ -4782,8 +4815,12 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
               Some (mint ~label:"pad_scratch" ~site:(Site "1736:mma-pad-scratch"))
           | `Loop | `Statement -> None
         in
-        let fragment_idcs = [| Indexing.Iterator i; Indexing.Iterator j |] in
-        let fragment_base = [| Indexing.Fixed_idx 0; Indexing.Fixed_idx 0 |] in
+        let fragment_idcs =
+          Indexing.Index_vec.of_list [ Indexing.Iterator i; Indexing.Iterator j ]
+        in
+        let fragment_base =
+          Indexing.Index_vec.of_list [ Indexing.Fixed_idx 0; Indexing.Fixed_idx 0 ]
+        in
         let fallback =
           remap_reads ~writes:true ~source:target ~from_idcs:original_d_idcs ~tile:fragment
             ~tile_idcs:fragment_idcs fallback
@@ -4802,7 +4839,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         in
         let body = replace body in
         assert !replaced;
-        let local_idcs = [| Indexing.Iterator fi; Indexing.Iterator fj |] in
+        let local_idcs =
+          Indexing.Index_vec.of_list [ Indexing.Iterator fi; Indexing.Iterator fj ]
+        in
         let mask_cond pm =
           let role = if pm.pm_row then fi else fj in
           let idx = normalize_affine ~terms:((1, role) :: pm.pm_terms) ~offset:pm.pm_offset in
@@ -4861,7 +4900,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
                  cell. *)
               let gi = Indexing.get_symbol () in
               let gj = Indexing.get_symbol () in
-              let g_idcs = [| Indexing.Iterator gi; Indexing.Iterator gj |] in
+              let g_idcs =
+                Indexing.Index_vec.of_list [ Indexing.Iterator gi; Indexing.Iterator gj ]
+              in
               let copy ~into ~from =
                 lane0 simd_width
                   (For_loop
@@ -5218,7 +5259,7 @@ let writes_target ~target llc =
 type epilogue_tail = {
   out : Tn.t;
   syms : Indexing.symbol array;
-  idcs : Indexing.axis_index array;
+  idcs : Indexing.Index_vec.t;
   llsc : Low_level.scalar_t;
   debug : string;
 }
@@ -5261,7 +5302,7 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
     else Ok ()
   in
   let* () =
-    result_array_iteri tail_idcs ~f:(fun i idx ->
+    result_vec_iteri tail_idcs ~f:(fun i idx ->
         match idx with
         | Indexing.Iterator s when Indexing.equal_symbol s tail_syms.(i) -> Ok ()
         | _ -> refuse_fuse_epilogue "the tail must assign its output at the identity index tuple")
@@ -5269,12 +5310,12 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
   let rec vet_scalar (saw_target, operands) = function
     | Get (tn, g_idcs) ->
         if Tn.equal tn target then
-          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
+          if not (Indexing.Index_vec.equal g_idcs tail_idcs) then
             refuse_fuse_epilogue
               "every tail read of the reduction output must use the tail's own index tuple"
           else Ok (true, operands)
         else if Tn.equal tn out then
-          if not (Array.equal Indexing.equal_axis_index g_idcs tail_idcs) then
+          if not (Indexing.Index_vec.equal g_idcs tail_idcs) then
             refuse_fuse_epilogue
               "every tail read of the tail's own output must use the tail's own index tuple"
           else Ok (saw_target, operands)
@@ -5313,12 +5354,12 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
 (* The relocated tail: substitute each tail symbol by the store-back site's index for that axis.
    Site indices never mention the (fresh, distinct) tail symbols, so per-symbol substitution
    composes. *)
-let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) :
+let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.Index_vec.t) :
     (Low_level.t, refusal) Result.t =
   let stmt =
     Low_level.Set { tn = tail.out; idcs = tail.idcs; llsc = tail.llsc; debug = tail.debug }
   in
-  result_array_foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
+  result_vec_foldi site_idcs ~init:stmt ~f:(fun ax stmt idx ->
       match Indexing.terms_of_index idx with
       | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
       | Indexing.Terms (terms, offset) ->
@@ -5336,7 +5377,7 @@ let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.axis_index array) :
    and the same rule is enforced conservatively at pad-masked sites. Extent-1 symbols are exempt
    because they contribute a single iteration (value 0) and degenerate tile loops may share one
    harmlessly. *)
-let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
+let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.Index_vec.t) :
     ([ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ], refusal) Result.t =
   let open Result_syntax in
   let rank = Array.length dims in
@@ -5344,13 +5385,13 @@ let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.axis_index array) :
   (* Every component is decomposed before any is judged, so a flattened one is refused as such
      whichever axis the cover check would have failed on first. *)
   let* decomps =
-    result_array_map idcs ~f:(fun idx ->
+    result_vec_map idcs ~f:(fun idx ->
         match Indexing.terms_of_index idx with
         | Indexing.Flattened -> refuse_fuse_epilogue_flattened ()
         | Indexing.Concatenated -> Ok None
         | Indexing.Terms (terms, offset) -> Ok (Some (terms, offset)))
   in
-  if Array.length idcs <> rank then Ok `Per_axis
+  if Indexing.Index_vec.length idcs <> rank then Ok `Per_axis
   else
     let resolved =
       Array.mapi decomps ~f:(fun ax decomp ->
@@ -5426,7 +5467,7 @@ let require_bijective_cover ~dims ~what ?guarded ~env idcs =
    proof is symmetric in iteration order, so it holds under a parallel enclosing loop too. Sound
    acceptance, not an exact test: an undecided write refuses. *)
 let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
-    (site_idcs : Indexing.axis_index array) =
+    (site_idcs : Indexing.Index_vec.t) =
   let open Result_syntax in
   let find_range stack s =
     List.find_map stack ~f:(fun (s', lo, hi, _) ->
@@ -5503,9 +5544,9 @@ let is_lane0_guard lane = function
    for one axis against that axis's unpadded dimension ([mask_cond] in
    [contract_tensorized_accumulator] builds exactly this form). Guards in any other shape are not
    understood and keep the fusion rejected. *)
-let guard_axis ~dims ~(st_idcs : Indexing.axis_index array) cond : int option =
+let guard_axis ~dims ~(st_idcs : Indexing.Index_vec.t) cond : int option =
   Option.bind (range_guard_view cond) ~f:(fun (idx, bound) ->
-      Array.findi st_idcs ~f:(fun ax site_idx ->
+      Indexing.Index_vec.findi st_idcs ~f:(fun ax site_idx ->
           Indexing.equal_axis_index idx site_idx && Float.equal bound (Float.of_int dims.(ax)))
       |> Option.map ~f:fst)
 
@@ -5538,7 +5579,7 @@ type fragment_storeback_site = {
   width : int;
   loops : (Indexing.symbol * int) list;
   guards : Low_level.scalar_t list;
-  st_idcs : Indexing.axis_index array;
+  st_idcs : Indexing.Index_vec.t;
 }
 
 let match_fragment_storeback ~target (opt : Low_level.optimized) :
@@ -5573,7 +5614,7 @@ let match_fragment_storeback ~target (opt : Low_level.optimized) :
 type wholek_tile_mma_site = {
   lane : Indexing.symbol;
   width : int;
-  d_base : Indexing.axis_index array;
+  d_base : Indexing.Index_vec.t;
   m : int;
   n : int;
 }
@@ -5609,7 +5650,10 @@ let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
      the store-back genuinely partial; the check stays as the safety net. *)
   let* () =
     result_list_iter env' ~f:(fun (s, e) ->
-        if e > 1 && not (Array.exists site.st_idcs ~f:(Indexing.axis_index_mentions_symbol s)) then
+        if
+          e > 1
+          && not (Indexing.Index_vec.exists site.st_idcs ~f:(Indexing.axis_index_mentions_symbol s))
+        then
           refuse_fuse_epilogue
             ("the fragment store-back executes once per iteration of enclosing loop "
            ^ Indexing.symbol_ident s
@@ -5656,7 +5700,7 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
   let open Result_syntax in
   let rank = Array.length dims in
   let* () =
-    if Array.length site.d_base <> rank || rank < 2 then
+    if Indexing.Index_vec.length site.d_base <> rank || rank < 2 then
       refuse_fuse_epilogue "the whole-K Tile_mma accumulator's rank does not match the output"
     else Ok ()
   in
@@ -5664,7 +5708,10 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
      the intrinsic block (and hence the tail) per iteration. *)
   let* () =
     result_list_iter env ~f:(fun (s, e) ->
-        if e > 1 && not (Array.exists site.d_base ~f:(Indexing.axis_index_mentions_symbol s)) then
+        if
+          e > 1
+          && not (Indexing.Index_vec.exists site.d_base ~f:(Indexing.axis_index_mentions_symbol s))
+        then
           refuse_fuse_epilogue
             ("the Tile_mma block executes once per iteration of enclosing loop "
            ^ Indexing.symbol_ident s
@@ -5684,11 +5731,10 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
   let mint_tile_site () =
     let fi = Indexing.get_symbol () in
     let fj = Indexing.get_symbol () in
-    let site_idcs = Array.copy site.d_base in
-    let* idx_m = add_tile_symbol site_idcs.(rank - 2) fi in
-    site_idcs.(rank - 2) <- idx_m;
-    let* idx_n = add_tile_symbol site_idcs.(rank - 1) fj in
-    site_idcs.(rank - 1) <- idx_n;
+    let* idx_m = add_tile_symbol (Indexing.Index_vec.get site.d_base (rank - 2)) fi in
+    let site_idcs = Indexing.Index_vec.with_axis site.d_base (rank - 2) idx_m in
+    let* idx_n = add_tile_symbol (Indexing.Index_vec.get site_idcs (rank - 1)) fj in
+    let site_idcs = Indexing.Index_vec.with_axis site_idcs (rank - 1) idx_n in
     Ok (fi, fj, site_idcs)
   in
   let* () =
@@ -5797,7 +5843,7 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
    write follows the chosen site textually and that every multi-trip enclosing loop separates the
    site from all [target] writes in its body ([check_enclosing_dependence], gh-ocannl-2951). --- *)
 let rec find_plain_write ~target path guards llc :
-    ((floop list * Low_level.scalar_t list * Indexing.axis_index array) option, refusal) Result.t =
+    ((floop list * Low_level.scalar_t list * Indexing.Index_vec.t) option, refusal) Result.t =
   let open Result_syntax in
   match llc with
   | Low_level.Set { tn; idcs; _ } when Tn.equal tn target ->
@@ -5840,7 +5886,7 @@ let fuse_at_plain_write ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Re
         (Stdlib.Format.asprintf "no plain write site of %a found" Tn.Debug_name.pp
            (Tn.debug_name target))
   | Some (path, guards, w_idcs) -> (
-      let needed s = Array.exists w_idcs ~f:(Indexing.axis_index_mentions_symbol s) in
+      let needed s = Indexing.Index_vec.exists w_idcs ~f:(Indexing.axis_index_mentions_symbol s) in
       let rec split_path above = function
         | [] -> Ok (`Leaf (List.rev above))
         | (fc : floop) :: below when needed fc.index ->
@@ -6125,7 +6171,7 @@ type fold_site = {
 let accumulated_product ~tn ~idcs (llsc : Low_level.scalar_t) =
   let open Low_level in
   let is_acc = function
-    | Get (tn', idcs') -> Tn.equal tn tn' && Array.equal Indexing.equal_axis_index idcs idcs'
+    | Get (tn', idcs') -> Tn.equal tn tn' && Indexing.Index_vec.equal idcs idcs'
     | _ -> false
   in
   let read = function Get (tn, idcs) -> Some (tn, idcs) | _ -> None in
@@ -6138,7 +6184,8 @@ let accumulated_product ~tn ~idcs (llsc : Low_level.scalar_t) =
   in
   Option.both (read x) (read y)
 
-let mentions_sym sym idcs = Array.exists idcs ~f:(Indexing.axis_index_mentions_symbol sym)
+let mentions_sym sym idcs =
+  Indexing.Index_vec.exists idcs ~f:(Indexing.axis_index_mentions_symbol sym)
 
 (* The score nest of the fold's scan body: [for j { S[j] := 0; for d { S[j] += x * y }; S[j] :=
    chain }], with its pieces. *)
@@ -6146,8 +6193,8 @@ let fold_score_nest ~s_tile (stmt : Low_level.t) =
   let open Low_level in
   match stmt with
   | For_loop { index = j; from_ = 0; to_; body; axis = Serial } -> (
-      let at = [| Indexing.Iterator j |] in
-      let is_cell tn idcs = Tn.equal tn s_tile && Array.equal Indexing.equal_axis_index idcs at in
+      let at = Indexing.Index_vec.singleton (Indexing.Iterator j) in
+      let is_cell tn idcs = Tn.equal tn s_tile && Indexing.Index_vec.equal idcs at in
       match nonempty_stmts body with
       | [
        Set { tn = z; idcs = zi; llsc = Constant 0.; _ };
@@ -6168,16 +6215,15 @@ let fold_value_nest ~s_tile ~u_tile (stmt : Low_level.t) =
   let open Low_level in
   match stmt with
   | For_loop { index = e; from_ = 0; to_ = e_to; body; axis = Serial } -> (
+      let u_at = Indexing.Index_vec.singleton (Indexing.Iterator e) in
       match nonempty_stmts body with
       | [ For_loop { index = j; from_ = 0; to_ = j_to; body; axis = Serial } ] -> (
           match nonempty_stmts body with
-          | [ Set { tn; idcs = [| Indexing.Iterator e' |]; llsc; _ } ]
-            when Tn.equal tn u_tile && Indexing.equal_symbol e e' -> (
-              let* x, y = accumulated_product ~tn ~idcs:[| Indexing.Iterator e |] llsc in
-              let is_p (tn, idcs) =
-                Tn.equal tn s_tile
-                && Array.equal Indexing.equal_axis_index idcs [| Indexing.Iterator j |]
-              in
+          | [ Set { tn; idcs; llsc; _ } ]
+            when Tn.equal tn u_tile && Indexing.Index_vec.equal idcs u_at -> (
+              let* x, y = accumulated_product ~tn ~idcs:u_at llsc in
+              let s_at = Indexing.Index_vec.singleton (Indexing.Iterator j) in
+              let is_p (tn, idcs) = Tn.equal tn s_tile && Indexing.Index_vec.equal idcs s_at in
               match (is_p x, is_p y) with
               | true, false -> Some (e, e_to, j, j_to, y)
               | false, true -> Some (e, e_to, j, j_to, x)
@@ -6203,8 +6249,9 @@ let find_fold_site (stmt : Low_level.t) : fold_site option =
   let init_of = function
     | For_loop { index; from_ = 0; body; axis = Serial; _ } -> (
         match nonempty_stmts body with
-        | [ Set { tn; idcs = [| Indexing.Iterator i |]; llsc = Constant 0.; _ } ]
-          when Indexing.equal_symbol i index ->
+        | [ Set { tn; idcs; llsc = Constant 0.; _ } ]
+          when Indexing.Index_vec.equal idcs
+                 (Indexing.Index_vec.singleton (Indexing.Iterator index)) ->
             Option.map (Online_softmax.fold_tile_role tn) ~f:(fun role -> (role, tn))
         | _ -> None)
     | _ -> None
@@ -6265,7 +6312,9 @@ let rec retile ~pairs (llc : Low_level.t) : Low_level.t =
   let open Low_level in
   let target tn idcs =
     match List.Assoc.find pairs tn ~equal:Tn.equal with
-    | Some (tile', lane) -> (tile', Array.append [| Indexing.Iterator lane |] idcs)
+    | Some (tile', lane) ->
+        ( tile',
+          Indexing.Index_vec.append (Indexing.Index_vec.singleton (Indexing.Iterator lane)) idcs )
     | None -> (tn, idcs)
   in
   let rec rd (r : read) : read =
@@ -6308,8 +6357,8 @@ type fold_mma_scan_stmt =
       fms_j_to : int;
       fms_d : Indexing.symbol;
       fms_d_to : int;
-      fms_x : Tn.t * Indexing.axis_index array;
-      fms_y : Tn.t * Indexing.axis_index array;
+      fms_x : Tn.t * Indexing.Index_vec.t;
+      fms_y : Tn.t * Indexing.Index_vec.t;
       fms_chain : Low_level.scalar_t;
       fms_mma : fold_mma_contraction;
     }
@@ -6318,7 +6367,7 @@ type fold_mma_scan_stmt =
       fmv_e_to : int;
       fmv_j : Indexing.symbol;
       fmv_j_to : int;
-      fmv_v : Tn.t * Indexing.axis_index array;
+      fmv_v : Tn.t * Indexing.Index_vec.t;
       fmv_mma : fold_mma_contraction;
     }
   | Fold_plain of Low_level.t
@@ -6352,13 +6401,13 @@ let fold_row_of ~width ~block s = { terms = [ (width, block); (1, s) ]; offset =
 
 let fold_score_operands ~query ~block ~width ~j ~d ~x ~y ~i' ~j' ~k' =
   let subs = [ (query, fold_row_of ~width ~block i'); (j, fold_iter j'); (d, fold_iter k') ] in
-  let sub (node, idcs) = (node, Array.map idcs ~f:(fold_sub_syms subs)) in
+  let sub (node, idcs) = (node, Indexing.Index_vec.map idcs ~f:(fold_sub_syms subs)) in
   (sub x, sub y)
 
 let fold_value_operands ~query ~block ~width ~e ~j ~score_tile ~v ~i' ~e' ~k' =
   let subs = [ (query, fold_row_of ~width ~block i'); (e, fold_iter e'); (j, fold_iter k') ] in
-  let x = (score_tile, [| Indexing.Iterator i'; Indexing.Iterator k' |]) in
-  let y = (fst v, Array.map (snd v) ~f:(fold_sub_syms subs)) in
+  let x = (score_tile, Indexing.Index_vec.of_list [ Indexing.Iterator i'; Indexing.Iterator k' ]) in
+  let y = (fst v, Indexing.Index_vec.map (snd v) ~f:(fold_sub_syms subs)) in
   (x, y)
 
 (* Every refusal of [Fold_mma], and nothing minted (gh-ocannl-2852): validates the site, query
@@ -6410,12 +6459,12 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) :
     ^ Sexp.to_string ([%sexp_of: int array] d)
     ^ "["
     ^ String.concat ~sep:", "
-        (Array.to_list idcs
+        (Indexing.Index_vec.to_list idcs
         |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx)))
     ^ "]"
   in
   let plan_contraction ~i' ~j' ~k' ~d_ref ~x_op ~y_op =
-    let at = [| Indexing.Iterator i'; Indexing.Iterator j' |] in
+    let at = Indexing.Index_vec.of_list [ Indexing.Iterator i'; Indexing.Iterator j' ] in
     let* r =
       match
         resolve_mma_operands ~dims:ref_dims ~i:i' ~j:j' ~k:k' ~d:(d_ref, at) ~x:x_op ~y:y_op
@@ -6554,7 +6603,7 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
      j] += x * y] over a serial nest of [i] below [width], [j] through [j_to] and [k] through
      [k_to]. *)
   let tile_mma ~i ~j ~j_to ~k ~k_to ~acc ~x ~y ~(mma : fold_mma_contraction) =
-    let at = [| Indexing.Iterator i; Indexing.Iterator j |] in
+    let at = Indexing.Index_vec.of_list [ Indexing.Iterator i; Indexing.Iterator j ] in
     let loop index to_ body = for_loop { index; from_ = 0; to_; axis = Serial; body } in
     let fallback =
       loop i (width - 1)
@@ -6615,7 +6664,8 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
                 Set
                   {
                     tn = s2;
-                    idcs = [| Indexing.Iterator lane; Indexing.Iterator jz |];
+                    idcs =
+                      Indexing.Index_vec.of_list [ Indexing.Iterator lane; Indexing.Iterator jz ];
                     llsc = Constant 0.;
                     debug = "";
                   };
@@ -6635,7 +6685,7 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
                      (Set
                         {
                           tn = site.fs_s;
-                          idcs = [| Indexing.Iterator j |];
+                          idcs = Indexing.Index_vec.singleton (Indexing.Iterator j);
                           llsc = chain;
                           debug = "";
                         });
@@ -7340,7 +7390,7 @@ let acc_interpretable (a : _ Affine.access) =
   Option.is_none a.Affine.a_dyn_axis
   && (not a.a_whole) && (not a.a_vec_last)
   && not
-       (Array.exists a.a_map ~f:(function
+       (Indexing.Index_vec.exists a.a_map ~f:(function
          | Indexing.Sub_axis | Indexing.Concat _ -> true
          | _ -> false))
 
@@ -7412,7 +7462,7 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
                  acc_interpretable w && (not w.a_guarded)
                  && (not (licensed w w))
                  && List.exists syms ~f:(fun s ->
-                     extent s > 1 && not (Array.exists w.a_map ~f:(mentions_axis s))))
+                     extent s > 1 && not (Indexing.Index_vec.exists w.a_map ~f:(mentions_axis s))))
              |> Option.is_some
         in
         if illegal then
@@ -7914,7 +7964,7 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
     && (phys_equal w x
        || (not x.Affine.a_write)
           && Affine.same_statement w.a_path x.Affine.a_path
-          && [%equal: Indexing.axis_index array] w.a_map x.a_map)
+          && Indexing.Index_vec.equal w.a_map x.a_map)
   in
   let none _ _ = false in
   match op with
@@ -8025,7 +8075,8 @@ let thread_storage_peek ~(workgroup_shared : Set.M(Tn).t) (plc : Tn.Placements.t
 let format_binding_race ~site ~tn ~idcs ~reason =
   let cell =
     Stdlib.Format.asprintf "%a[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
-      (String.concat_array ~sep:", " (Array.map idcs ~f:Affine.axis_index_to_string))
+      (String.concat ~sep:", "
+         (List.map (Indexing.Index_vec.to_list idcs) ~f:Affine.axis_index_to_string))
   in
   site ^ " writes " ^ cell ^ " from more than one thread: " ^ reason
   ^ ". A store to storage the threads share must own its cell: every active hardware slot needs a \
@@ -8227,7 +8278,7 @@ let schedule_legality ?facts ?(static_indices = []) (opt : Low_level.optimized) 
 
 type access = {
   a_tn : Tn.t;
-  a_idcs : Indexing.axis_index array;
+  a_idcs : Indexing.Index_vec.t;
   a_write : bool;
   a_dyn_axis : int option;
       (** The data-dependent component of a dynamic access ([Set_dynamic]/[Get_dynamic]'s
@@ -8477,7 +8528,8 @@ let nest_chain ~plc ~lanes ~preamble_reductions ~shared_locals ~select_chain ~ma
   let qualifies s =
     (not (List.is_empty owned_writes))
     && List.for_all owned_writes ~f:(fun a ->
-        Array.exists a.a_idcs ~f:(fun idx -> Indexing.equal_axis_index idx (Indexing.Iterator s)))
+        Indexing.Index_vec.exists a.a_idcs ~f:(fun idx ->
+            Indexing.equal_axis_index idx (Indexing.Iterator s)))
   in
   let chain =
     List.filter_map (path_loops ~lanes ~preamble_reductions n.n_loops) ~f:(function
@@ -8523,12 +8575,13 @@ let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
      kept for [legality_crosscheck]; for non-materialized (per-thread copy) scratch it IS the rule
      (see [pair_aligned_procedural]'s note). *)
   let agreement_ok accs =
-    let rank = List.fold accs ~init:0 ~f:(fun m a -> max m (Array.length a.a_idcs)) in
+    let rank = List.fold accs ~init:0 ~f:(fun m a -> max m (Indexing.Index_vec.length a.a_idcs)) in
     let ok = ref true in
     for p = 0 to rank - 1 do
       let comps =
         List.map accs ~f:(fun a ->
-            if p < Array.length a.a_idcs then a.a_idcs.(p) else Indexing.Fixed_idx 0)
+            if p < Indexing.Index_vec.length a.a_idcs then Indexing.Index_vec.get a.a_idcs p
+            else Indexing.Fixed_idx 0)
       in
       if List.exists comps ~f:(Indexing.axis_index_mentions_any syms) then
         match comps with
@@ -8547,7 +8600,7 @@ let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
         let is_mat = Tn.Placements.is_materialized_peek plc (List.hd_exn accs).a_tn in
         let chain_relevant =
           List.exists accs ~f:(fun a ->
-              Array.exists a.a_idcs ~f:(Indexing.axis_index_mentions_any syms))
+              Indexing.Index_vec.exists a.a_idcs ~f:(Indexing.axis_index_mentions_any syms))
         in
         if is_mat || chain_relevant then (
           let has_dynamic = List.exists accs ~f:(fun a -> Option.is_some a.a_dyn_axis) in
@@ -8670,12 +8723,13 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
                    exempt from the cross-nest edge either. *)
                 List.exists accs ~f:(fun a ->
                     a.a_write
-                    && (Array.exists a.a_idcs ~f:(Indexing.axis_index_mentions_any syms)
+                    && (Indexing.Index_vec.exists a.a_idcs
+                          ~f:(Indexing.axis_index_mentions_any syms)
                        || List.exists a.a_val_syms ~f:(fun s ->
                            List.mem syms s ~equal:Indexing.equal_symbol
                            && not
-                                (Array.exists a.a_idcs ~f:(Indexing.axis_index_mentions_any [ s ])))
-                       ))
+                                (Indexing.Index_vec.exists a.a_idcs
+                                   ~f:(Indexing.axis_index_mentions_any [ s ])))))
               in
               if
                 (List.exists accs_i ~f:(fun a -> a.a_write)
@@ -8715,8 +8769,11 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
         Array.findi sym_arr.(g) ~f:(fun k s' -> k < l && Indexing.equal_symbol s s')
         |> Option.map ~f:fst
       in
-      let comp idcs p = if p < Array.length idcs then idcs.(p) else Indexing.Fixed_idx 0 in
-      let rank = max (Array.length a.a_idcs) (Array.length b.a_idcs) in
+      let comp idcs p =
+        if p < Indexing.Index_vec.length idcs then Indexing.Index_vec.get idcs p
+        else Indexing.Fixed_idx 0
+      in
+      let rank = max (Indexing.Index_vec.length a.a_idcs) (Indexing.Index_vec.length b.a_idcs) in
       let aligned_at p =
         let ci = comp a.a_idcs p and cj = comp b.a_idcs p in
         match
@@ -8780,7 +8837,8 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
                    (not a.a_write)
                    || List.for_all a.a_val_syms ~f:(fun s ->
                        (not (List.mem syms s ~equal:Indexing.equal_symbol))
-                       || Array.exists a.a_idcs ~f:(Indexing.axis_index_mentions_any [ s ]))))
+                       || Indexing.Index_vec.exists a.a_idcs
+                            ~f:(Indexing.axis_index_mentions_any [ s ]))))
       in
       value_invariant_ok
       && List.for_all accs_i ~f:(fun a ->
@@ -8872,7 +8930,7 @@ let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_l
               | Some m ->
                   {
                     a with
-                    Affine.a_map = Array.map a.Affine.a_map ~f:(rename_idx m);
+                    Affine.a_map = Indexing.Index_vec.map a.Affine.a_map ~f:(rename_idx m);
                     a_loops = Affine.Loop_chain.map_symbols_exn a.a_loops ~f:(rename_sym m);
                     a_val_syms = List.map a.a_val_syms ~f:(rename_sym m);
                   })
@@ -8907,7 +8965,7 @@ let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_l
                 (not crossing)
                 || List.for_all w.Affine.a_val_syms ~f:(fun s ->
                     (not (thread s))
-                    || Array.exists w.a_map ~f:(fun idx ->
+                    || Indexing.Index_vec.exists w.a_map ~f:(fun idx ->
                         match idx with
                         | Indexing.Iterator s' -> Indexing.equal_symbol s s'
                         | Indexing.Affine { symbols; _ } ->
@@ -9895,7 +9953,7 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
   let float_prec p = Ops.equal_prec p Ops.single || Ops.equal_prec p Ops.double in
   let* loops, d, idcs, llsc = descend [] stmt in
   let is_self = function
-    | Get (tn, i) -> Tn.equal tn d && Array.equal S.equal_axis_index i idcs
+    | Get (tn, i) -> Tn.equal tn d && Indexing.Index_vec.equal i idcs
     | _ -> false
   in
   let* contrib =
@@ -9923,7 +9981,7 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
   in
   (* A singleton axis lowering removed the loop of (batch 1) reads a fixed index. *)
   let* write_syms =
-    Array.to_list idcs
+    Indexing.Index_vec.to_list idcs
     |> List.filter_map ~f:(function
       | S.Iterator s -> Some (Some s)
       | Fixed_idx _ -> None
@@ -9944,7 +10002,9 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
   let* oc, n_oc = List.last w_loops in
   let r_syms = List.map r_loops ~f:fst in
   let red_extent = List.fold r_loops ~init:1 ~f:(fun a (_, n) -> a * n) in
-  let* last = if Array.is_empty idcs then None else Some (Array.last idcs) in
+  let* last =
+    if Indexing.Index_vec.is_empty idcs then None else Some (Indexing.Index_vec.last idcs)
+  in
   let* () =
     Option.some_if
       (S.equal_axis_index last (S.Iterator oc)
@@ -9957,7 +10017,9 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
   in
   let* read_syms =
     List.map reads ~f:(fun (tn, i) ->
-        Option.map (Array.to_list i |> List.map ~f:syms_of |> Option.all) ~f:(fun l -> (tn, i, l)))
+        Option.map
+          (Indexing.Index_vec.to_list i |> List.map ~f:syms_of |> Option.all)
+          ~f:(fun l -> (tn, i, l)))
     |> Option.all
   in
   (* The channel operand. *)
@@ -9965,7 +10027,9 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
     match List.filter read_syms ~f:(fun (_, _, l) -> List.exists l ~f:(fun ss -> mem ss oc)) with
     | [ (k, i, l) ] ->
         let all = List.concat l in
-        let oc_axes = Array.count i ~f:(fun ix -> S.equal_axis_index ix (S.Iterator oc)) in
+        let oc_axes =
+          Indexing.Index_vec.count i ~f:(fun ix -> S.equal_axis_index ix (S.Iterator oc))
+        in
         Option.some_if
           (oc_axes = 1
           && List.count all ~f:(S.equal_symbol oc) = 1
@@ -9976,7 +10040,7 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
   in
   let window =
     List.exists read_syms ~f:(fun (_, i, _) ->
-        Array.exists i ~f:(function
+        Indexing.Index_vec.exists i ~f:(function
           | S.Affine { symbols; _ } ->
               List.exists symbols ~f:(fun (_, s) -> mem write_syms s)
               && List.exists symbols ~f:(fun (_, s) -> mem r_syms s)
@@ -9987,7 +10051,9 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
   let swaps = List.map r_syms ~f:(fun r -> Swap { outer = oc; inner = r }) in
   (* Already channel-minor (its last index is [oc], no other index mentions it): nothing to pack. *)
   let contiguous =
-    match if Array.is_empty k_idcs then None else Some (Array.last k_idcs) with
+    match
+      if Indexing.Index_vec.is_empty k_idcs then None else Some (Indexing.Index_vec.last k_idcs)
+    with
     | Some (S.Iterator s) -> S.equal_symbol s oc
     | _ -> false
   in
@@ -9995,7 +10061,8 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
     if contiguous then []
     else
       let k_r =
-        List.filter r_syms ~f:(fun r -> Array.exists k_idcs ~f:(S.axis_index_mentions_symbol r))
+        List.filter r_syms ~f:(fun r ->
+            Indexing.Index_vec.exists k_idcs ~f:(S.axis_index_mentions_symbol r))
       in
       [
         Stage
@@ -11116,7 +11183,7 @@ let segments_of_plan (units : 'u funit list) (plan : segmentation) :
    nests are built from. *)
 type scatter_packet_site = {
   sp_tn : Tn.t;
-  sp_idcs : Indexing.axis_index array;
+  sp_idcs : Indexing.Index_vec.t;
   sp_dyn_axis : int;
   sp_selector : Low_level.scalar_t;
   sp_guard : Low_level.scalar_arg option;
@@ -11156,15 +11223,18 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
         Set_dynamic { tn; idcs; dyn_axis; dyn_value = selector, prec; llsc; debug } )
       when List.length outer_rev <= 1
            && channels >= 32 && channels <= 1024 && positions >= scatter_packet_size
-           && Array.length idcs = 2
+           && Indexing.Index_vec.length idcs = 2
            && (dyn_axis = 0 || dyn_axis = 1) ->
         let dims = Lazy.force tn.Tn.dims in
         let other_axis = 1 - dyn_axis in
         if
           Array.length dims <> 2
           || dims.(other_axis) <> channels
-          || (not (Indexing.equal_axis_index idcs.(other_axis) (Iterator channel)))
-          || (not (Indexing.equal_axis_index idcs.(dyn_axis) (Fixed_idx 0)))
+          || (not
+                (Indexing.equal_axis_index
+                   (Indexing.Index_vec.get idcs other_axis)
+                   (Iterator channel)))
+          || (not (Indexing.equal_axis_index (Indexing.Index_vec.get idcs dyn_axis) (Fixed_idx 0)))
           || (not (Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single))
           || (not (independent tn))
           || not (Tn.Placements.is_materialized_peek plc tn)
@@ -11189,7 +11259,9 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
           | Constant _ | Constant_bits _ -> true
           | Embed_index idx -> plain_index idx
           | Get (src, idx) ->
-              (not (Tn.equal tn src)) && independent src && Array.for_all idx ~f:plain_index
+              (not (Tn.equal tn src))
+              && independent src
+              && Indexing.Index_vec.for_all idx ~f:plain_index
           | Unop (_, (x, _)) -> plain_scalar x
           | Round_read (r, _) -> plain_scalar (scalar_of_read r)
           | Binop (_, (x, _), (y, _)) -> plain_scalar x && plain_scalar y
@@ -11216,7 +11288,7 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
         let self_read = function
           | Get_dynamic { tn = src; idcs = read; dyn_axis = axis; dyn_value = v, p } ->
               Tn.equal tn src && axis = dyn_axis
-              && Array.equal Indexing.equal_axis_index read idcs
+              && Indexing.Index_vec.equal read idcs
               && Ops.equal_prec p prec && equal_scalar_t v selector
           | _ -> false
         in
@@ -11308,7 +11380,7 @@ let scatter_packet_nests ~(traced_store : Low_level.traced_store) (sp : scatter_
   let read_word id = Get_local id in
   let declare id = Declare_local { id; needs_init = true } in
   let mask_idcs outer packet row =
-    Array.of_list (List.map outer ~f:(fun (s, _) -> it s) @ [ it packet; it row ])
+    Indexing.Index_vec.of_list (List.map outer ~f:(fun (s, _) -> it s) @ [ it packet; it row ])
   in
   let build_outer = List.map outer ~f:(fun (s, extent) -> (s, (Indexing.get_symbol (), extent))) in
   let build_loops = List.map build_outer ~f:snd in
@@ -11354,8 +11426,7 @@ let scatter_packet_nests ~(traced_store : Low_level.traced_store) (sp : scatter_
       (Set { tn = masks; idcs = idcs_mask; llsc; debug = "" })
   in
   let packet = Indexing.get_symbol () and row = Indexing.get_symbol () in
-  let idcs = Array.copy idcs in
-  idcs.(dyn_axis) <- it row;
+  let idcs = Indexing.Index_vec.with_axis idcs dyn_axis (it row) in
   let mask = get_scope masks and seen = get_scope masks and acc = get_scope tn in
   let forward_index =
     subst_axis_index ~sym:position
@@ -12248,7 +12319,7 @@ let warp_reduce_violation_message ?(site = "Schedule.Validated") (v : warp_reduc
 
 type warp_reduce_plan = {
   wr_tn : Tnode.t;
-  wr_idcs : Indexing.axis_index array;
+  wr_idcs : Indexing.Index_vec.t;
   wr_op : Ops.binop;
   wr_contrib : Low_level.scalar_t;
   wr_store_prec : Ops.prec;
@@ -12428,7 +12499,7 @@ type legality_violation =
   | Hardware_binding_race of {
       site : string;
       tn : Tnode.t;
-      idcs : Indexing.axis_index array;
+      idcs : Indexing.Index_vec.t;
       reason : string;
     }
   | Warp_reduce_violation of warp_reduce_violation

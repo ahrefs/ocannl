@@ -161,10 +161,12 @@ let () =
       let mentions idx (sym, _) = Idx.axis_index_mentions_symbol sym idx in
       (match (structure site, structure control) with
       | Some (outer :: next :: _, idcs), Some (c_outer :: c_next :: _, c_idcs) ->
-          p "hoisted: the first pass's outermost loop is its block loop" (mentions idcs.(0) outer);
-          p "hoisted: the cell loop runs directly inside it" (mentions idcs.(1) next);
-          p "control: the cell loop stays outermost" (mentions c_idcs.(1) c_outer);
-          p "control: the block loop runs inside it" (mentions c_idcs.(0) c_next)
+          p "hoisted: the first pass's outermost loop is its block loop"
+            (mentions (Idx.Index_vec.get idcs 0) outer);
+          p "hoisted: the cell loop runs directly inside it"
+            (mentions (Idx.Index_vec.get idcs 1) next);
+          p "control: the cell loop stays outermost" (mentions (Idx.Index_vec.get c_idcs 1) c_outer);
+          p "control: the block loop runs inside it" (mentions (Idx.Index_vec.get c_idcs 0) c_next)
       | _ -> p "both preludes leave a first pass of two or more loops" false);
       (* The lanes, under this device's default GPU preset. *)
       let lanes ?preset s =
@@ -176,8 +178,8 @@ let () =
       let walks ?preset ~component s =
         match lanes ?preset s with
         | Some ((_ :: _ as wg), idcs) ->
-            List.exists wg ~f:(mentions idcs.(component))
-            && not (List.exists wg ~f:(mentions idcs.(1 - component)))
+            List.exists wg ~f:(mentions (Idx.Index_vec.get idcs component))
+            && not (List.exists wg ~f:(mentions (Idx.Index_vec.get idcs (1 - component))))
         | _ -> false
       in
       let lane_claim ~what ~component s =

@@ -196,13 +196,13 @@ let representable dom =
    routine reads. *)
 let max_host_square = 1 lsl 24
 
-let host_constant_read dom (tn : Tn.t) (idcs : Idx.axis_index array) : value option =
+let host_constant_read dom (tn : Tn.t) (idcs : Idx.Index_vec.t) : value option =
   let* data = Host_inits.find tn in
   let nd = Lazy.force data in
   let dims = Ndarray.dims nd in
   let extent = dom.hi - dom.lo + 1 in
   let* forms =
-    Array.to_list idcs
+    Idx.Index_vec.to_list idcs
     |> List.map ~f:(fun i ->
         match lin_of_index dom i with Some (Lin { cr; cq; c }) -> Some (cr, cq, c) | _ -> None)
     |> Option.all
@@ -286,9 +286,10 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
         if Option.is_some (Lazy.force tn.Tn.padding) then None
         else
           let* idcs =
-            Array.to_list idcs
+            Idx.Index_vec.to_list idcs
             |> List.map ~f:(Idx.subst_affine sub)
-            |> Option.all |> Option.map ~f:Array.of_list
+            |> Option.all
+            |> Option.map ~f:Idx.Index_vec.of_list
           in
           match writers rt tn with
           | [ pos ] when pos < before -> (
@@ -297,9 +298,12 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
                   (* A zero fill: the lowering of a [0.] literal. *)
                   dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
                   note (Lin { cr = 0; cq = 0; c = 0. })
-              | Some n when pointwise n && covers_whole n && Array.length n.idcs = Array.length idcs
-                -> (
-                  let pairs = Array.zip_exn n.idcs idcs |> Array.to_list in
+              | Some n
+                when pointwise n && covers_whole n
+                     && Idx.Index_vec.length n.idcs = Idx.Index_vec.length idcs -> (
+                  let pairs =
+                    List.zip_exn (Idx.Index_vec.to_list n.idcs) (Idx.Index_vec.to_list idcs)
+                  in
                   let* bindings =
                     List.fold pairs ~init:(Some []) ~f:(fun acc pair ->
                         let* acc = acc in
@@ -446,8 +450,7 @@ let accumulation (n : nest) =
   | None -> (
       match n.llsc with
       | LL.Binop (Ops.Min, (rhs, _), (LL.Get (tn, idcs), _))
-        when Tn.equal tn n.tn
-             && [%equal: Idx.axis_index array] idcs n.idcs
+        when Tn.equal tn n.tn && Idx.Index_vec.equal idcs n.idcs
              && not (LL.scalar_mentions_tn ~merge_buffer:true n.tn rhs) ->
           Some (Ops.Min, rhs)
       | _ -> None)
@@ -478,7 +481,7 @@ let rec index_mentions sym (s : LL.scalar_t) =
     | None -> true
   in
   match s with
-  | LL.Get (_, idcs) -> Array.exists idcs ~f:idx
+  | LL.Get (_, idcs) -> Idx.Index_vec.exists idcs ~f:idx
   | LL.Embed_index i -> idx i
   | LL.Constant _ | LL.Constant_bits _ -> false
   | LL.Round_read (r, _) -> index_mentions sym (LL.scalar_of_read r)
@@ -501,11 +504,11 @@ let rec read_nodes (s : LL.scalar_t) =
 (* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
    indices a read of its node uses (iterators, fixed indices, or affine expressions; [Sub_axis] and
    [Concat] decline). *)
-let unify (target : Idx.axis_index array) (read : Idx.axis_index array) =
-  if Array.length target <> Array.length read then None
+let unify (target : Idx.Index_vec.t) (read : Idx.Index_vec.t) =
+  if Idx.Index_vec.length target <> Idx.Index_vec.length read then None
   else
     let* pairs =
-      Array.to_list (Array.zip_exn target read)
+      List.zip_exn (Idx.Index_vec.to_list target) (Idx.Index_vec.to_list read)
       |> List.map ~f:(function
         | Idx.Iterator s, ((Idx.Iterator _ | Idx.Fixed_idx _ | Idx.Affine _) as i) ->
             Some (Some (s, i))
@@ -553,7 +556,7 @@ let operand rt ~(y : Tn.t) ~pos rhs =
 type site = {
   rows : loop list;
   y : Tn.t;
-  y_idcs : Idx.axis_index array;
+  y_idcs : Idx.Index_vec.t;
   op : Ops.binop;
   scan : loop;  (** The output coordinate's loop, which the scan runs over. *)
   shape : triangle;
@@ -704,7 +707,7 @@ let find_site rt pos (n : nest) : site option =
   let y = n.tn in
   let* _ = state_prec y in
   let* outputs =
-    Array.to_list n.idcs
+    Idx.Index_vec.to_list n.idcs
     |> List.map ~f:(function
       | Idx.Iterator s -> Some (Some s)
       | Idx.Fixed_idx _ -> Some None
@@ -773,7 +776,7 @@ let find_site rt pos (n : nest) : site option =
 type gate = {
   g_rows : loop list;
   g_t : Tn.t;
-  g_t_idcs : Idx.axis_index array;
+  g_t_idcs : Idx.Index_vec.t;
   g_scan : loop;  (** [T]'s output loop over [i]: the scan's position [p]. *)
   g_shape : triangle;  (** [T]'s own triangle: the reverse of the forward's. *)
   g_y : LL.scalar_t;  (** [Y] at the forward output [p]. *)
@@ -806,7 +809,7 @@ let find_gate rt pos (n : nest) : gate option =
   let t_prec = Lazy.force t.Tn.storage_prec in
   let* _ = state_prec t in
   let* outputs =
-    Array.to_list n.idcs
+    Idx.Index_vec.to_list n.idcs
     |> List.map ~f:(function
       | Idx.Iterator s -> Some (Some s)
       | Idx.Fixed_idx _ -> Some None
@@ -925,7 +928,7 @@ let find_gate rt pos (n : nest) : gate option =
             (* The forward's coordinates in [T]'s: its outputs as [C] reads [Y], its reduced loop
                [i]. *)
             let y_outputs =
-              Array.to_list y_nest.idcs
+              Idx.Index_vec.to_list y_nest.idcs
               |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
             in
             let* y_r =
@@ -964,11 +967,12 @@ let find_gate rt pos (n : nest) : gate option =
                 ()
             in
             let* p_mapped =
-              Array.to_list p_fwd_read
+              Idx.Index_vec.to_list p_fwd_read
               |> List.map ~f:(Idx.subst_affine phi)
-              |> Option.all |> Option.map ~f:Array.of_list
+              |> Option.all
+              |> Option.map ~f:Idx.Index_vec.of_list
             in
-            let* () = Option.some_if ([%equal: Idx.axis_index array] p_mapped p_read) () in
+            let* () = Option.some_if (Idx.Index_vec.equal p_mapped p_read) () in
             (* One relation: [T]'s triangle is the forward's, read from the other side. *)
             let* () =
               Option.some_if
@@ -1045,7 +1049,7 @@ let wrap_narrow_scope ~(y : Tn.t) ~ordinal ~prec (payload : LL.scalar_t) : LL.sc
         {
           id;
           body = LL.Set_local (id, payload);
-          orig_indices = [| Idx.Fixed_idx 0 |];
+          orig_indices = Idx.Index_vec.singleton (Idx.Fixed_idx 0);
           mint = LL.Inlined_computation;
         },
       prec )

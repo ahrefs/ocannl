@@ -65,7 +65,13 @@ let () =
     Ll_test.loop_n i ni
       (Ll_test.set out
          [| Ll_test.iter i |]
-         (LL.Local_scope { id = acc; body = scope_body; orig_indices = [| Ll_test.iter i |]; mint }))
+         (LL.Local_scope
+            {
+              id = acc;
+              body = scope_body;
+              orig_indices = Ir.Indexing.Index_vec.singleton (Ll_test.iter i);
+              mint;
+            }))
   in
   (* The scope-free twin the post-optimize seam needs (gh-ocannl-681): same nodes, same reads and
      writes, no scope — it supplies the traced store and placements. *)

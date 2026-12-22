@@ -83,10 +83,10 @@ let traced ~uids
 
 (* A stored computation: its index tuple's symbols are free in its code, so they are registered
    first, in tuple order, and the tuple renders positionally. *)
-let template ~name ((idcs : Idx.axis_index array option), (code : LL.t)) =
+let template ~name ((idcs : Idx.Index_vec.t option), (code : LL.t)) =
   let syms =
     Option.value_map idcs ~default:[] ~f:(fun idcs ->
-        Array.to_list idcs
+        Idx.Index_vec.to_list idcs
         |> List.concat_map ~f:(function
           | Idx.Iterator s -> [ s ]
           | Idx.Affine { symbols; _ } -> List.map symbols ~f:snd
@@ -106,7 +106,7 @@ let template ~name ((idcs : Idx.axis_index array option), (code : LL.t)) =
     | other -> Sexp.to_string (Idx.sexp_of_axis_index other)
   in
   Option.value_map idcs ~default:"-" ~f:(fun idcs ->
-      String.concat ~sep:"," (Array.to_list (Array.map idcs ~f:axis)))
+      String.concat ~sep:"," (List.map (Idx.Index_vec.to_list idcs) ~f:axis))
   ^ ":"
   ^ LL.alpha_digest ~syms ~tn_token:name code
 

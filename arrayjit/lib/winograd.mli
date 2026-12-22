@@ -76,15 +76,15 @@ val rewrite : Low_level.t -> Low_level.t
 module For_testing : sig
   val subst_idx :
     (Indexing.symbol * Indexing.axis_index) list ->
-    Indexing.axis_index array ->
-    Indexing.axis_index array option
+    Indexing.Index_vec.t ->
+    Indexing.Index_vec.t option
   (** [subst_idx m idcs] substitutes [m] affinely into every component of [idcs], returning [None]
       rather than retaining stale indices whenever {!Indexing.subst_affine} declines. *)
 
   val with_subst_idx_hook :
     ((Indexing.symbol * Indexing.axis_index) list ->
-    Indexing.axis_index array ->
-    Indexing.axis_index array option) ->
+    Indexing.Index_vec.t ->
+    Indexing.Index_vec.t option) ->
     f:(unit -> 'a) ->
     'a
   (** Scoped, domain-local fault-injection seam for {!rewrite}'s index substitution step. Restores

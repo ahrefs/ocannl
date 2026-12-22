@@ -1100,7 +1100,12 @@ let case_merge_buffer_read_only () =
   let src = mk ~dims:[| n |] "mb_src" and out = mk ~dims:[| n |] "mb_out" in
   materialize out;
   let i = sym () in
-  let llc = loop i (set out [| iter i |] (add (LL.Get_merge_buffer (src, [| iter i |])) (c 1.))) in
+  let llc =
+    loop i
+      (set out
+         [| iter i |]
+         (add (LL.Get_merge_buffer (src, Idx.Index_vec.singleton (iter i))) (c 1.)))
+  in
   let opt = optimize ~name:"fp_mb_ro" llc in
   p "merge-ro: the routine records src as its merge node"
     (Option.exists opt.LL.merge_node ~f:(Tn.equal src));
@@ -1120,7 +1125,10 @@ let case_merge_buffer_read_only () =
   let llc2 =
     seq
       (loop i1 (set src2 [| iter i1 |] (embed i1)))
-      (loop i2 (set out2 [| iter i2 |] (add (LL.Get_merge_buffer (src2, [| iter i2 |])) (c 1.))))
+      (loop i2
+         (set out2
+            [| iter i2 |]
+            (add (LL.Get_merge_buffer (src2, Idx.Index_vec.singleton (iter i2))) (c 1.))))
   in
   let opt2 = optimize ~name:"fp_mb_ro_existing" llc2 in
   p "merge-ro-existing: the already-traced non-accessing source retains is_accessing = false"
