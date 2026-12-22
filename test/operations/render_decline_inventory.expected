@@ -17,6 +17,7 @@ control: a cause held in a variable finds [unreadable]: true
 control: an unqualified cause function finds [unreadable]: true
 control: another phase outside the renderer finds []: true
 control: another phase in the renderer finds [off-phase]: true
+control: another phase in a module the renderer includes finds [off-phase]: true
 control: a phase held in a variable in the renderer finds [opaque-phase]: true
 control: a phase held in a variable outside the renderer finds [opaque-phase]: true
 control: a constrained phase outside the renderer finds [opaque-phase]: true

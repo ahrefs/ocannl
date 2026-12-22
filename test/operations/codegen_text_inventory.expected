@@ -6,8 +6,8 @@ stderr, since a tally in a golden moves on every correct addition anywhere (gh-o
 == emitters the census was taken with ==
 interfaces read: Ir, Utils
 binop_syntax [Ir.C_syntax.C_syntax_config.binop_syntax Ir.C_syntax.Pure_C_config.binop_syntax Ir.C_syntax_intf.C_syntax_config.binop_syntax Ir.Cuda_like_config.Make.binop_syntax]
-blend_gate [Ir.C_syntax.Over_locals.blend_gate]
-blend_where [Ir.C_syntax.Over_locals.blend_where]
+blend_gate [Ir.Codegen_probes.Over_locals.blend_gate]
+blend_where [Ir.Codegen_probes.Over_locals.blend_where]
 compile_main [Ir.C_syntax.C_syntax.compile_main]
 compile_proc [Ir.C_syntax.C_syntax.compile_proc]
 default_binop_syntax [Ir.C_syntax.default_binop_syntax]
@@ -24,6 +24,7 @@ to_low_level_doc [Ir.Assignments.to_low_level_doc]
 unop_syntax [Ir.C_syntax.C_syntax_config.unop_syntax Ir.C_syntax.Pure_C_config.unop_syntax Ir.C_syntax_intf.C_syntax_config.unop_syntax Ir.Cuda_like_config.Make.unop_syntax]
 vec_acc_fma [Ir.C_syntax.C_syntax.vec_acc_fma]
 vec_unop_syntax [Ir.C_syntax.C_syntax_config.vec_unop_syntax Ir.C_syntax.Pure_C_config.vec_unop_syntax Ir.C_syntax_intf.C_syntax_config.vec_unop_syntax Ir.Cuda_like_config.Make.vec_unop_syntax]
+wrap [Ir.Codegen_probes.Result_type_probes.wrap]
 
 document combinators, given nothing of the libraries to render, so not on the frontier:
 !^ [Ir.Indexing.Doc_helpers.!^]

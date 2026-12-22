@@ -9,6 +9,16 @@ include module type of struct
   include C_syntax_intf
 end
 
+include module type of struct
+  include C_identifiers
+end
+
+include module type of struct
+  include Codegen_probes
+end
+
+module Source_tokens = Source_tokens
+
 val main_logic_marker : string
 (** The comment opening every kernel's main logic: its statements, or an outlined kernel's part
     calls. *)
@@ -168,9 +178,6 @@ val with_compile_census : (unit -> 'a) -> 'a * compile_census
 (** Run [f] collecting all five codegen censuses on this domain, nesting additively and restoring
     every cell on exit or exception; return its result and combined {!compile_census}. *)
 
-val blend_local_a : string
-(** The local a [Blend_over_locals] blend binds its first arm to; tests find blends by it. *)
-
 val legality_facts : (module C_syntax_config) -> Backend_intf.legality_facts
 (** The stable schedule-legality facts derived from a backend's config (gh-ocannl-1463 §3). *)
 
@@ -185,141 +192,6 @@ val rng_binop_syntax : backend:string -> call:(String.t -> 'a) -> Ops.prec -> Op
 (** Render an RNG binop (the Threefry variants, the uniform lane conversion) as its builtin's call.
 *)
 
-val all_precs : Ops.prec List.t
-(** Every storage-bearing precision: an alias of {!Ops.storage_precs}. *)
-
-val operand_conditionality_violations :
-  ternop_syntax:
-    (Ops.prec ->
-    Ops.ternop ->
-    PPrint.document ->
-    PPrint.document ->
-    PPrint.document ->
-    PPrint.ToBuffer.document) ->
-  binop_syntax:
-    (Ops.prec -> Ops.binop -> PPrint.document -> PPrint.document -> PPrint.ToBuffer.document) ->
-  select_blend_syntax:(Ops.prec -> select_blend option) ->
-  string List.t
-(** Where a backend's operator renderings break the operand-evaluation contract; [[]] when nowhere.
-*)
-
-val builtin_idents : ('a * 'b * 'c) List.t -> 'a List.t
-(** The names a builtins table defines (its entries' keys), for a backend's [ident_blacklist]. *)
-
-val builtin_definitions :
-  (String.t * 'a * String.t List.t) List.t -> keys:String.t List.t -> 'a List.t
-(** The definitions [keys] need from a builtins table, dependencies included, in table order. *)
-
-val vec_widen_macro : store_prec:Ops.prec -> prec:Ops.prec -> lanes:int -> String.t option
-(** The cc builtin widening a 16-bit-storage vector to [lanes] lanes of [prec]; [None] otherwise. *)
-
-val vec_narrow_macro : store_prec:Ops.prec -> prec:Ops.prec -> lanes:int -> String.t option
-(** The cc builtin narrowing [lanes] lanes of [prec] to 16-bit storage; [None] otherwise. *)
-
-val partial_staging_idents : string * string
-(** The [(bits, conv)] locals a register tile's partial bf16/fp16 column is staged through. *)
-
-val log_set_temporary : string
-(** The temporary a routine-logging [Set] / [Set_dynamic] copies its stored value into. *)
-
-val log_set_local_temporary : string
-(** The temporary a routine-logging [Set_local] copies its assigned value into. *)
-
-val vec_result_temporary : string
-(** The vector temporary a [Set_from_vec] computes its lanes into. *)
-
-val derived_name : String.t * String.t -> String.t -> String.t
-(** The identifier [prefix ^ base ^ suffix] a derivation template spells from [base]. *)
-
-val mem_alias_derivation : string * string
-(** Derivation template of a local array's alias pointer. *)
-
-val heap_local_derivation : string * string
-(** Derivation template of the allocation a heap-declared local array points into. *)
-
-val grid_chunk_derivations : (string * string) * (string * string) * (string * string)
-(** Derivation templates of a pool-chunked [Grid] loop's chunk index, lower and upper bounds. *)
-
-val lane_reduce_derivations : (string * string) * (string * string)
-(** Derivation templates of a lane all-reduce's value and partials. *)
-
-val warp_reduce_derivations : (string * string) * (string * string)
-(** Derivation templates of a warp-shuffle reduction's value and partials. *)
-
-val mma_fragment_derivation : string * string
-(** Derivation template of an MMA fragment register, applied to its node's uid. *)
-
-val acc_touched_derivation : string * string
-(** Derivation template of a guarded localized accumulator's write-back flag, applied to its scope
-    id. *)
-
-val minted_derivations : (string * string) list
-(** Every derivation template the emitter mints names with, for the kernel code cache's renaming. *)
-
-val vec_widen_rows_macros :
-  store_prec:Ops.prec -> prec:Ops.prec -> lanes:int -> (string * string) option
-(** The [(pack, row)] cc builtins a register tile's A column widens through; [None]: per-row
-    widening. *)
-
-val cpp_keywords : string list
-(** The words C++ reserves beyond C's, for the CUDA, HIP and MSL backends' blacklists. *)
-
-val implementation_reserved : String.t -> bool
-(** Whether [name] lies in the implementation-reserved namespace: [__x] or [_X]. *)
-
-val system_macro_idents : string list
-(** Predefined compiler macros outside the reserved namespace ([linux], [unix], ...). *)
-
-type routine_name_probe = {
-  prelude : string;
-      (** The source every kernel follows: the unconditional includes, with every conditional
-          include ahead of them, so a name any kernel's headers declare is measured. *)
-  type_spellings : string list;
-      (** The dialect's scalar and vector type spellings at its rendered storage widths. *)
-  kernel_definition : string -> string;
-      (** A minimal kernel DEFINITION of the given name, one line, as the backend declares one. *)
-  compile : string -> (unit, string) Result.t;
-      (** The backend's runtime compiler on a whole source; [Error] carries its report. *)
-  kernel_ident : string -> string;
-      (** The backend's routine-name mangling ({!C_syntax.kernel_ident}). *)
-  routine_floor_idents : string list;
-      (** What routine names avoid besides [vendor_routine_idents]: the node-name blacklist and the
-          C library's names. The reserved namespace ({!implementation_reserved}) is a rule, not a
-          list. *)
-  vendor_routine_idents : string list;  (** The backend's harvested table. *)
-}
-(** What [tools/vendor_idents.exe] needs from a backend to harvest its toolchain's file-scope names.
-*)
-
-val vector_type_names :
-  prefixes:String.t List.t -> scalars:String.t List.t -> widths:Int.t List.t -> String.t List.t
-(** Every [<prefix><scalar><width>] spelling: GPU dialects' vector-type names, for name blacklists.
-*)
-
-val diagnostic_scopes : String.t -> ([> `Error | `Other | `Unscoped ] * String.t) List.t
-(** Each line of a compiler report paired with its diagnostic's severity, or [`Unscoped]. *)
-
-val routine_name_in_diagnostics : routine_names:String.t List.t -> String.t -> String.t option
-(** The first of [routine_names] whose declaration a compiler's error report blames, if any. *)
-
-val codegen_bug_claim_prefix : string
-(** The opening of the sentence a compile-failure report blames OCANNL's codegen with. *)
-
-val codegen_bug_claim : artifact:String.t -> String.t
-(** The one-line codegen-bug sentence, asking for [artifact]. *)
-
-val missing_include : String.t -> bool
-(** Whether a failed compile's report says a header could not be opened: a toolchain fault. *)
-
-val attribute_routine_name_failure :
-  ?report:string ->
-  routine_names:(String.t * String.t) List.t ->
-  exn ->
-  Stdlib.Printexc.raw_backtrace ->
-  'a
-(** Re-raise a failed compile, as a [Utils.User_error] naming the routine when its name caused it.
-*)
-
 val printf_support_unless_uniform : unit -> bool
 (** [full_printf_support] for a [%g]-capable dialect: true unless [prefer_backend_uniformity] is
     set. *)
@@ -332,126 +204,6 @@ val prepend_conditional_includes :
   conditional_includes:(string * string) List.t -> string -> String.t
 (** Prepend each header whose marker [source] mentions and that [source] does not already include.
 *)
-
-val with_compiler_options :
-  compiler:String.t ->
-  options:string list ->
-  enrich:(exn -> suffix:String.t -> exn Option.t) ->
-  (unit -> 'a) ->
-  'a
-(** Run [compile], attaching the compiler's options to an exception [enrich] recognizes. *)
-
-(** The [Blend_over_locals] renderings, shared by the emitter and
-    {!operand_conditionality_violations}. *)
-module Over_locals : sig
-  val blend_where :
-    wrap:blend_wrapper ->
-    decl:string ->
-    ternop_syntax:
-      (Ops.prec ->
-      Ops.ternop ->
-      PPrint.document ->
-      PPrint.document ->
-      PPrint.document ->
-      PPrint.document) ->
-    Ops.prec ->
-    PPrint.document ->
-    PPrint.document ->
-    PPrint.document ->
-    PPrint.document
-
-  val blend_gate :
-    wrap:blend_wrapper ->
-    decl:string ->
-    binop_syntax:(Ops.prec -> Ops.binop -> PPrint.document -> PPrint.document -> PPrint.document) ->
-    Ops.prec ->
-    Ops.binop ->
-    PPrint.document ->
-    PPrint.document ->
-    PPrint.document
-end
-
-(** Builtin parameter guards: a test seam checking builtin calls pass arguments without narrowing.
-*)
-module Param_guards : sig
-  val parameter_types : key:string -> string -> (string list, string) Result.t
-  (** The parameter types of the function [key] that a table entry's [definition] defines, read off
-      its signature, or why there are none to guard: {!a_macro} and {!not_a_function} for an entry
-      that is no function, another reason for a function the guard skips. *)
-
-  val a_macro : string
-  (** The reason given for a macro. *)
-
-  val not_a_function : string
-  (** The reason given for an entry that names [key] nowhere as a call or a definition: a type, a
-      constant, a header. *)
-
-  val prelude : param_guard_dialect -> string
-  (** The helpers the guards of {!guard} expand to, emitted once before them. *)
-
-  val guard : param_guard_dialect -> key:string -> string list -> string
-  (** The macro shadowing [key], whose parameters have these types. *)
-
-  val with_guards : ?guard:bool -> ?overrides:(string * string) list -> (unit -> 'a) -> 'a
-  (** [with_guards ?guard ?overrides f] runs [f] with every kernel prelude of a backend that
-      declares a {!param_guard_dialect} guarding the functions the kernel calls (unless [guard] is
-      [false]), and with each [(key, definition)] of [overrides] replacing that key's definition in
-      the backend's table -- how a test plants a defect, and shows both that it compiles unguarded
-      and that the guards catch it. A test seam: kernels are never guarded outside it. An override
-      naming a key the table lacks fails the prelude's assembly. *)
-
-  val emitted : unit -> int
-  (** How many guards the preludes assembled in this process carried: zero where no backend declares
-      a dialect, which is how a test sees that its guards were never emitted. *)
-end
-
-(** Result-type probes (gh-ocannl-2117): a test seam asserting, at compile time, the type of each
-    scalar a kernel renders at a float precision. Scope collapse assumes that where
-    {!Low_level.typed_at} holds, the rendered text already has the type a local of its precision is
-    declared with ([typ_of_prec]); under {!Result_type_probes.with_probes} every such node of every
-    kernel, leaves included, fails the backend's compile unless it does. Not probed: the
-    explicit-SIMD lanes, integer compute precisions (whose scopes never collapse), and MMA
-    fragments. *)
-module Result_type_probes : sig
-  type claim = prec:Ops.prec -> Low_level.scalar_t -> bool
-  (** Which nodes a probe asserts on: those rendered at [prec] it holds for. *)
-
-  val marker : string
-  (** A string every probe's failure message carries, so a test can tell a result-type failure from
-      another compile failure. *)
-
-  val with_probes : ?claim:claim -> ?asserted:(Ops.prec -> Ops.prec) -> (unit -> 'a) -> 'a
-  (** [with_probes ?claim ?asserted f] runs [f] with every kernel rendered in it probed wherever
-      [claim] (default {!Low_level.typed_at}) holds, each probe asserting the type of [asserted]
-      applied to the node's precision (default the identity). A test seam: kernels are never probed
-      outside it. A test passes another [claim], or an [asserted] naming a type the node does not
-      have, to show that a backend's compiler refuses a probe on a type it does not hold. *)
-
-  val emitted : unit -> int
-  (** How many probes the kernels rendered in this process carried. *)
-end
-
-(** C source tokens for builtin and header selection: comments and literals are not uses. *)
-module Source_tokens : sig
-  type t
-
-  val scan : string -> t
-
-  val scan_static : string -> t
-  (** [scan], remembered per domain by content (a bounded number of texts): for text a caller passes
-      unchanged again and again, such as a backend's includes and builtin definitions. *)
-
-  val mentions : t -> string -> bool
-  (** Whether the code tokens contain [marker]'s tokens in sequence. *)
-
-  val mentions_indexed : t -> string -> bool
-  (** [mentions_indexed t] answers [mentions t] for any marker, after one pass indexing [t]: for
-      many markers over one scan. *)
-
-  val joined : t list -> t option
-  (** The scan of the parts' texts joined by newlines, from their scans: [None] when a part other
-      than the last ends inside a comment or a literal, where the joined text has to be scanned. *)
-end
 
 (** The plain-C defaults of {!C_syntax_config}, the cc backend's, which other backends override. *)
 module Pure_C_config (_ : sig
