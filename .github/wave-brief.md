@@ -1,8 +1,10 @@
 ## The project: OCANNL
 
-Read `AGENTS.md` in your worktree, then the notes matching your subsystem from
-`docs/agent-notes.md` (your task section names the relevant notes). Those files own project rules
-and backend facts; this part supplies OCANNL's commands to the shipped native-Claude common brief.
+Read `AGENTS.md` in your worktree, then look your subsystem up in the matching notes from
+`docs/agent-notes.md` (your task section names the relevant notes; AGENTS.md's *Architecture
+Overview* says how to search them, as most are too long to read whole). Those files own project
+rules and backend facts; this part supplies OCANNL's commands to the shipped native-Claude common
+brief.
 The common brief owns reservations, execution requests, waiting, review and hand-back. A refused
 or failed batch is not readiness to commit or merge; follow its recovery path before continuing.
 

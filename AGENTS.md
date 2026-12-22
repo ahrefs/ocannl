@@ -64,9 +64,11 @@ opam install hipjit   # for AMD HIP backend
 
 ## Architecture Overview
 
-**Before working on a subsystem, read the matching file under `docs/agent-notes/`** (index
+**Before working on a subsystem, look it up in the matching file under `docs/agent-notes/`** (index
 `docs/agent-notes.md`) — traps, known bugs with workarounds, debug recipes and design history the
-code alone does not show.
+code alone does not show. Most of these files are too long to read whole: list the sections with
+`grep -n '^##' <file>`, search the file for the modules, functions and config keys you are about to
+change, and read the section on your topic plus the bullets the search finds.
 
 ### Key Concepts
 
@@ -90,7 +92,7 @@ code alone does not show.
 
 ### Testing
 
-The mechanics, traps and authoring recipes behind every rule here are in `docs/agent-notes/build-and-test.md`; read its matching `##` section before authoring a new scan, alias family, slow test or golden format.
+The mechanics, traps and authoring recipes behind every rule here are in `docs/agent-notes/build-and-test.md`; look up the matching section there the same way before authoring a new scan, alias family, slow test or golden format.
 
 - Tests are either inline `%expect` expectations (`ppx_expect`) or standalone executables whose stdout is compared against an `.expected` golden via Dune's `test` stanza; the two are exclusive within one test
 - `.expected` tests are easier to debug — use them for new features. Tutorial `%expect` files in `test/` double as documentation and integration tests; use them only when the outputs are illustrative
