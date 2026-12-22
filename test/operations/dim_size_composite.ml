@@ -44,38 +44,26 @@ let has_axis env axis expected =
   let pending, env' = Row.solve_inequalities ~stage:Row.Stage2 [ eq (Row.Var tot) axis ] env in
   no_pending pending && has_dim env' tot expected
 
-let check_refused label ~substring ~op1 ~op2 f =
-  let ok =
-    try
-      f ();
+let check_refused_with label ~substring ~match_dims ~expected_desc f =
+  match f () with
+  | () ->
       Stdio.eprintf "(not part of the golden) UNEXPECTEDLY ACCEPTED for %s\n%!" label;
-      false
-    with Row.Shape_error (msg, trace) ->
+      p label false
+  | exception Row.Shape_error (msg, trace) ->
       let full = Shape.error_to_string_hum msg trace in
       let has_sub = String.is_substring msg ~substring && String.is_substring full ~substring in
-      let has_operands =
-        List.exists trace ~f:(function
-          | Row.Dim_mismatch dims ->
-              let rendered = List.map dims ~f:(Row.dim_to_string Row.Axis_size) in
-              let rec distinct_pair = function
-                | [] -> false
-                | x :: xs ->
-                    let x1 = String.is_substring x ~substring:op1
-                    and x2 = String.is_substring x ~substring:op2 in
-                    List.exists xs ~f:(fun y ->
-                        (x1 && String.is_substring y ~substring:op2)
-                        || (x2 && String.is_substring y ~substring:op1))
-                    || distinct_pair xs
-              in
-              distinct_pair rendered
-          | _ -> false)
-      in
-      if not (has_sub && has_operands) then
-        Stdio.eprintf "(not part of the golden) unexpected refusal for %s: msg=%S full=%s\n%!" label
-          msg full;
-      has_sub && has_operands
-  in
-  p label ok
+      let matches = function Row.Dim_mismatch dims -> has_sub && match_dims dims | _ -> false in
+      if not (List.exists trace ~f:matches) then
+        Stdio.eprintf
+          "(not part of the golden) unexpected refusal for %s: msg=%S expected=%s full=%s\n%!" label
+          msg expected_desc full;
+      p_exists label trace ~f:matches
+
+let check_refused label ~substring ~dims f =
+  check_refused_with label ~substring
+    ~match_dims:(fun got -> List.equal Row.equal_dim got dims)
+    ~expected_desc:(Sexp.to_string_hum (Sexp.List (List.map dims ~f:Row.sexp_of_dim)))
+    f
 
 (* --- 1. Master-solved regression pins --- *)
 let () =
@@ -120,16 +108,16 @@ let () =
        && has_dim env j "1_bcast_if_1");
 
       (* 2*Concat[x] = 2 with x = 1_(bcast_if_1)<+k keeps refusal. *)
-      check_refused "2*Concat[x] = 2 with x = 1_(bcast_if_1)<+k refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"1" ~op2:"k" (fun () ->
-          let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
-          ignore
-            (run_stages
-               [
-                 eq (Row.Var x) (valid_window ~kernel:(Row.Var k) (top_1 ()));
-                 dim_size (stride_dim 2 (Row.Concat [ Row.Var x ])) 2;
-               ]
-              : _ * _));
+      (let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (top_1 ()) in
+       check_refused "2*Concat[x] = 2 with x = 1_(bcast_if_1)<+k refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ plain 1; win ]
+         (fun () ->
+           ignore
+             (run_stages
+                [ eq (Row.Var x) win; dim_size (stride_dim 2 (Row.Concat [ Row.Var x ])) 2 ]
+               : _ * _)));
 
       (* Indirect closing behind a default valid window. *)
       let row_of_v v =
@@ -157,12 +145,16 @@ let () =
        && has_dim env k "6_default");
 
       (* Empty valid-window refusals. *)
-      check_refused "empty valid window 0_default<+3_default = 2 refused"
-        ~substring:"incompatible stride" ~op1:"conv(0+3)" ~op2:"2" (fun () ->
-          ignore (run_stages [ dim_size (valid_window ~kernel:(plain 3) (plain 0)) 2 ] : _ * _));
-      check_refused "empty identity valid window 0_default<+1_default = 0 refused"
-        ~substring:"incompatible stride" ~op1:"conv(0+1)" ~op2:"0" (fun () ->
-          ignore (run_stages [ dim_size (valid_window ~kernel:(plain 1) (plain 0)) 0 ] : _ * _));
+      (let w = valid_window ~kernel:(plain 3) (plain 0) in
+       check_refused "empty valid window 0_default<+3_default = 2 refused"
+         ~substring:"incompatible stride"
+         ~dims:[ w; plain 2 ]
+         (fun () -> ignore (run_stages [ dim_size w 2 ] : _ * _)));
+      (let w = valid_window ~kernel:(plain 1) (plain 0) in
+       check_refused "empty identity valid window 0_default<+1_default = 0 refused"
+         ~substring:"incompatible stride"
+         ~dims:[ w; plain 0 ]
+         (fun () -> ignore (run_stages [ dim_size w 0 ] : _ * _)));
 
       (* Cyclic pending windows terminate without stack overflow or divergence. *)
       let x = Row.get_var ~name:"x" () in
@@ -189,7 +181,9 @@ let () =
 
       check_refused
         "inconsistent cyclic x = 1_default<+(1_default^x), Dim_size (1_default^x) 100000"
-        ~substring:"mismatch" ~op1:"99999" ~op2:"100000" (fun () ->
+        ~substring:"mismatch"
+        ~dims:[ plain 99999; plain 100000 ]
+        (fun () ->
           let x = Row.get_var ~name:"x" () in
           ignore
             (run_stages
@@ -220,20 +214,28 @@ let () =
       List.iter
         [ ("2_rgb^i", fun a v -> Row.Concat [ a; v ]); ("i^2_rgb", fun a v -> Row.Concat [ v; a ]) ]
         ~f:(fun (name, mk) ->
-          check_refused (name ^ " = 6 (batched) refused")
-            ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
-              let i = Row.get_var ~name:"i" () in
-              ignore (run_stages [ dim_size (mk (rgb 2) (Row.Var i)) 6 ] : _ * _));
-          check_refused (name ^ " = 6 (incremental: size first) refused")
-            ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
-              let a = Row.get_var ~name:"a" () and i = Row.get_var ~name:"i" () in
-              ignore
-                (run_incremental
-                   [ [ dim_size (mk (Row.Var a) (Row.Var i)) 6 ]; [ eq (Row.Var a) (rgb 2) ] ]
-                  : _ * _));
-          check_refused (name ^ " = 6 (incremental: eq first) refused")
-            ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
-              let a = Row.get_var ~name:"a" () and i = Row.get_var ~name:"i" () in
+          (let i = Row.get_var ~name:"i" () in
+           let axis = mk (rgb 2) (Row.Var i) in
+           check_refused (name ^ " = 6 (batched) refused")
+             ~substring:"concat: conflicting dimension bases"
+             ~dims:[ axis; plain 6 ]
+             (fun () -> ignore (run_stages [ dim_size axis 6 ] : _ * _)));
+          (let a = Row.get_var ~name:"a" () and i = Row.get_var ~name:"i" () in
+           check_refused
+             (name ^ " = 6 (incremental: size first) refused")
+             ~substring:"concat: conflicting dimension bases"
+             ~dims:[ mk (rgb 2) (Row.Var i); plain 6 ]
+             (fun () ->
+               ignore
+                 (run_incremental
+                    [ [ dim_size (mk (Row.Var a) (Row.Var i)) 6 ]; [ eq (Row.Var a) (rgb 2) ] ]
+                   : _ * _)));
+          let a = Row.get_var ~name:"a" () and i = Row.get_var ~name:"i" () in
+          check_refused
+            (name ^ " = 6 (incremental: eq first) refused")
+            ~substring:"concat: conflicting dimension bases"
+            ~dims:[ mk (rgb 2) (Row.Var i); plain 6 ]
+            (fun () ->
               ignore
                 (run_incremental
                    [ [ eq (Row.Var a) (rgb 2) ]; [ dim_size (mk (Row.Var a) (Row.Var i)) 6 ] ]
@@ -241,57 +243,69 @@ let () =
 
       (* Valid-window limit with named kernel: i<+3_rgb = 6 refuses loudly in batched and both
          incremental arrival orders. *)
-      check_refused "i<+3_rgb = 6 (batched) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=3" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore (run_stages [ dim_size (valid_window ~kernel:(rgb 3) (Row.Var i)) 6 ] : _ * _));
-      check_refused "i<+3_rgb = 6 (incremental: size first) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=3" ~op2:"6" (fun () ->
-          let k = Row.get_var ~name:"k" () and i = Row.get_var ~name:"i" () in
-          ignore
-            (run_incremental
-               [
-                 [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var i)) 6 ];
-                 [ eq (Row.Var k) (rgb 3) ];
-               ]
-              : _ * _));
-      check_refused "i<+3_rgb = 6 (incremental: eq first) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=3" ~op2:"6" (fun () ->
-          let k = Row.get_var ~name:"k" () and i = Row.get_var ~name:"i" () in
-          ignore
-            (run_incremental
-               [
-                 [ eq (Row.Var k) (rgb 3) ];
-                 [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var i)) 6 ];
-               ]
-              : _ * _));
+      (let i = Row.get_var ~name:"i" () in
+       let win = valid_window ~kernel:(rgb 3) (Row.Var i) in
+       check_refused "i<+3_rgb = 6 (batched) refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6 ] : _ * _)));
+      (let k = Row.get_var ~name:"k" () and i = Row.get_var ~name:"i" () in
+       check_refused "i<+3_rgb = 6 (incremental: size first) refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ valid_window ~kernel:(rgb 3) (Row.Var i); plain 6 ]
+         (fun () ->
+           ignore
+             (run_incremental
+                [
+                  [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var i)) 6 ];
+                  [ eq (Row.Var k) (rgb 3) ];
+                ]
+               : _ * _)));
+      (let k = Row.get_var ~name:"k" () and i = Row.get_var ~name:"i" () in
+       check_refused "i<+3_rgb = 6 (incremental: eq first) refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ valid_window ~kernel:(rgb 3) (Row.Var i); plain 6 ]
+         (fun () ->
+           ignore
+             (run_incremental
+                [
+                  [ eq (Row.Var k) (rgb 3) ];
+                  [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var i)) 6 ];
+                ]
+               : _ * _)));
 
       (* Valid-window limit with named output: 4_rgb<+k = 6 refuses loudly in batched and both
          incremental arrival orders. *)
-      check_refused "4_rgb<+k = 6 (batched) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"6" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (rgb 4)) 6 ] : _ * _));
-      check_refused "4_rgb<+k = 6 (incremental: size first) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"6" (fun () ->
-          let s = Row.get_var ~name:"s" () and k = Row.get_var ~name:"k" () in
-          ignore
-            (run_incremental
-               [
-                 [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var s)) 6 ];
-                 [ eq (Row.Var s) (rgb 4) ];
-               ]
-              : _ * _));
-      check_refused "4_rgb<+k = 6 (incremental: eq first) refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"6" (fun () ->
-          let s = Row.get_var ~name:"s" () and k = Row.get_var ~name:"k" () in
-          ignore
-            (run_incremental
-               [
-                 [ eq (Row.Var s) (rgb 4) ];
-                 [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var s)) 6 ];
-               ]
-              : _ * _));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "4_rgb<+k = 6 (batched) refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6 ] : _ * _)));
+      (let s = Row.get_var ~name:"s" () and k = Row.get_var ~name:"k" () in
+       check_refused "4_rgb<+k = 6 (incremental: size first) refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ valid_window ~kernel:(Row.Var k) (rgb 4); plain 6 ]
+         (fun () ->
+           ignore
+             (run_incremental
+                [
+                  [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var s)) 6 ];
+                  [ eq (Row.Var s) (rgb 4) ];
+                ]
+               : _ * _)));
+      (let s = Row.get_var ~name:"s" () and k = Row.get_var ~name:"k" () in
+       check_refused "4_rgb<+k = 6 (incremental: eq first) refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ valid_window ~kernel:(Row.Var k) (rgb 4); plain 6 ]
+         (fun () ->
+           ignore
+             (run_incremental
+                [
+                  [ eq (Row.Var s) (rgb 4) ];
+                  [ dim_size (valid_window ~kernel:(Row.Var k) (Row.Var s)) 6 ];
+                ]
+               : _ * _)));
 
       (* Row-level workaround: sizing the open component via Dim_eq lets subst_dim fold the
          composite axis before Stage 2 Dim_size runs, in either order. *)
@@ -331,34 +345,45 @@ let () =
 let () =
   Verdict.case "Negative controls and channel refusals" (fun () ->
       (* Nonpositive / negative kernel targets under named output. *)
-      check_refused "nonpositive kernel 4_rgb<+k = 3 (span=0) refused"
-        ~substring:"requires kernel size at least 1, got 0" ~op1:"rgb=4" ~op2:"3" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (rgb 4)) 3 ] : _ * _));
-      check_refused "negative kernel 4_rgb<+k = 2 (span=-1) refused"
-        ~substring:"numerically inconsistent" ~op1:"rgb=4" ~op2:"2" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (rgb 4)) 2 ] : _ * _));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "nonpositive kernel 4_rgb<+k = 3 (span=0) refused"
+         ~substring:"requires kernel size at least 1, got 0"
+         ~dims:[ win; plain 3 ]
+         (fun () -> ignore (run_stages [ dim_size win 3 ] : _ * _)));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "negative kernel 4_rgb<+k = 2 (span=-1) refused"
+         ~substring:"numerically inconsistent"
+         ~dims:[ win; plain 2 ]
+         (fun () -> ignore (run_stages [ dim_size win 2 ] : _ * _)));
 
       (* Shared held-size controls in both arrival orders. *)
       List.iter [ 3; 4 ] ~f:(fun target ->
           List.iter
             [ ("named first", true); ("window first", false) ]
             ~f:(fun (ord, named_first) ->
-              check_refused
-                (Printf.sprintf "shared held size 2_rgb^x = 7 and x<+k = %d (%s) refused" target ord)
-                ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"7" (fun () ->
-                  let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
-                  let c_named = dim_size (Row.Concat [ rgb 2; Row.Var x ]) 7
-                  and c_win = dim_size (valid_window ~kernel:(Row.Var k) (Row.Var x)) target in
-                  let cs = if named_first then [ c_named; c_win ] else [ c_win; c_named ] in
-                  ignore (run_stages cs : _ * _));
+              (let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
+               let named_axis = Row.Concat [ rgb 2; Row.Var x ] in
+               check_refused
+                 (Printf.sprintf "shared held size 2_rgb^x = 7 and x<+k = %d (%s) refused" target
+                    ord)
+                 ~substring:"concat: conflicting dimension bases"
+                 ~dims:[ named_axis; plain 7 ]
+                 (fun () ->
+                   let c_named = dim_size named_axis 7
+                   and c_win = dim_size (valid_window ~kernel:(Row.Var k) (Row.Var x)) target in
+                   let cs = if named_first then [ c_named; c_win ] else [ c_win; c_named ] in
+                   ignore (run_stages cs : _ * _)));
+              let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
+              let named_axis = valid_window ~kernel:(Row.Var x) (rgb 4) in
               check_refused
                 (Printf.sprintf "shared held size 4_rgb<+x = 8 and x<+k = %d (%s) refused" target
-                   ord) ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"8"
+                   ord)
+                ~substring:"convolution: conflicting dimension bases"
+                ~dims:[ named_axis; plain 8 ]
                 (fun () ->
-                  let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
-                  let c_named = dim_size (valid_window ~kernel:(Row.Var x) (rgb 4)) 8
+                  let c_named = dim_size named_axis 8
                   and c_win = dim_size (valid_window ~kernel:(Row.Var k) (Row.Var x)) target in
                   let cs = if named_first then [ c_named; c_win ] else [ c_win; c_named ] in
                   ignore (run_stages cs : _ * _))));
@@ -401,54 +426,57 @@ let () =
                 in
                 (x, mk_rel left right, closer)
               in
-              check_refused
-                (Printf.sprintf "deferred %s [target=%d].<r> ~ <r>.[x<+k] with 2_rgb^x = 7 refused"
-                   kind target)
-                ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"7" (fun () ->
-                  let x, rel, closer = mk_rows () in
-                  ignore
-                    (run_stages [ rel; dim_size (Row.Concat [ rgb 2; Row.Var x ]) 7; closer ]
-                      : _ * _));
+              (let x, rel, closer = mk_rows () in
+               let named_axis = Row.Concat [ rgb 2; Row.Var x ] in
+               check_refused
+                 (Printf.sprintf "deferred %s [target=%d].<r> ~ <r>.[x<+k] with 2_rgb^x = 7 refused"
+                    kind target)
+                 ~substring:"concat: conflicting dimension bases"
+                 ~dims:[ named_axis; plain 7 ]
+                 (fun () -> ignore (run_stages [ rel; dim_size named_axis 7; closer ] : _ * _)));
+              let x, rel, closer = mk_rows () in
+              let named_axis = valid_window ~kernel:(Row.Var x) (rgb 4) in
               check_refused
                 (Printf.sprintf "deferred %s [target=%d].<r> ~ <r>.[x<+k] with 4_rgb<+x = 8 refused"
                    kind target)
-                ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"8"
-                (fun () ->
-                  let x, rel, closer = mk_rows () in
-                  ignore
-                    (run_stages
-                       [ rel; dim_size (valid_window ~kernel:(Row.Var x) (rgb 4)) 8; closer ]
-                      : _ * _))));
+                ~substring:"convolution: conflicting dimension bases"
+                ~dims:[ named_axis; plain 8 ]
+                (fun () -> ignore (run_stages [ rel; dim_size named_axis 8; closer ] : _ * _))));
 
       (* Stored dim and row bound controls. *)
       List.iter [ 4; 5 ] ~f:(fun target ->
-          check_refused
-            (Printf.sprintf "stored dim bound (1^x)⊑y, y<+k=%d, 2_rgb^x=7 refused" target)
-            ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"7" (fun () ->
-              let x = Row.get_var ~name:"x" ()
-              and y = Row.get_var ~name:"y" ()
-              and k = Row.get_var ~name:"k" () in
-              ignore
-                (run_stages
-                   [
-                     bound (Row.Concat [ plain 1; Row.Var x ]) y;
-                     Row.Terminal_dim (false, Row.Var y, origin);
-                     eq (valid_window ~kernel:(Row.Var k) (Row.Var y)) (plain target);
-                     dim_size (Row.Concat [ rgb 2; Row.Var x ]) 7;
-                   ]
-                  : _ * _));
+          (let x = Row.get_var ~name:"x" ()
+           and y = Row.get_var ~name:"y" ()
+           and k = Row.get_var ~name:"k" () in
+           let named_axis = Row.Concat [ rgb 2; Row.Var x ] in
+           check_refused
+             (Printf.sprintf "stored dim bound (1^x)⊑y, y<+k=%d, 2_rgb^x=7 refused" target)
+             ~substring:"concat: conflicting dimension bases"
+             ~dims:[ named_axis; plain 7 ]
+             (fun () ->
+               ignore
+                 (run_stages
+                    [
+                      bound (Row.Concat [ plain 1; Row.Var x ]) y;
+                      Row.Terminal_dim (false, Row.Var y, origin);
+                      eq (valid_window ~kernel:(Row.Var k) (Row.Var y)) (plain target);
+                      dim_size named_axis 7;
+                    ]
+                   : _ * _)));
           List.iter
             [ ("y size first", true); ("named size first", false) ]
             ~f:(fun (ord, y_first) ->
+              let x = Row.get_var ~name:"x" ()
+              and y = Row.get_var ~name:"y" ()
+              and k = Row.get_var ~name:"k" () in
+              let named_axis = Row.Concat [ rgb 2; Row.Var x ] in
               check_refused
                 (Printf.sprintf "stored dim bound (1^(x<+k))⊑y, y=%d, 2_rgb^x=7 (%s) refused" target
-                   ord) ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"7"
+                   ord)
+                ~substring:"concat: conflicting dimension bases"
+                ~dims:[ named_axis; plain 7 ]
                 (fun () ->
-                  let x = Row.get_var ~name:"x" ()
-                  and y = Row.get_var ~name:"y" ()
-                  and k = Row.get_var ~name:"k" () in
-                  let c_y = dim_size (Row.Var y) target
-                  and c_named = dim_size (Row.Concat [ rgb 2; Row.Var x ]) 7 in
+                  let c_y = dim_size (Row.Var y) target and c_named = dim_size named_axis 7 in
                   let sizes_ord = if y_first then [ c_y; c_named ] else [ c_named; c_y ] in
                   ignore
                     (run_stages
@@ -459,12 +487,15 @@ let () =
                       : _ * _))));
 
       List.iter [ 3; 4 ] ~f:(fun target ->
+          let r = Row.get_row_var ()
+          and x = Row.get_var ~name:"x" ()
+          and k = Row.get_var ~name:"k" () in
+          let named_axis = Row.Concat [ rgb 2; Row.Var x ] in
           check_refused
             (Printf.sprintf "stored row bound [x<+k]⊑<r>, Exact[%d], 2_rgb^x=7 refused" target)
-            ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"7" (fun () ->
-              let r = Row.get_row_var ()
-              and x = Row.get_var ~name:"x" ()
-              and k = Row.get_var ~name:"k" () in
+            ~substring:"concat: conflicting dimension bases"
+            ~dims:[ named_axis; plain 7 ]
+            (fun () ->
               let r_var =
                 { Row.beg_dims = []; dims = []; bcast = Row.Row_var r; prov = Row.empty_provenance }
               and win_row =
@@ -482,30 +513,37 @@ let () =
                      Row.Rows_constr
                        { r = Row.One_row r_var; constr = Row.Exact [ plain target ]; origin };
                      Row.Terminal_row (false, r_var, origin);
-                     dim_size (Row.Concat [ rgb 2; Row.Var x ]) 7;
+                     dim_size named_axis 7;
                    ]
                   : _ * _)));
 
       (* Conflicting bases refused. *)
-      check_refused "2_rgb^3_xyz^i = 7 refused" ~substring:"concat: conflicting dimension bases"
-        ~op1:"rgb=2^xyz=3" ~op2:"7" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore (run_stages [ dim_size (Row.Concat [ rgb 2; xyz 3; Row.Var i ]) 7 ] : _ * _));
+      (let i = Row.get_var ~name:"i" () in
+       let axis = Row.Concat [ rgb 2; xyz 3; Row.Var i ] in
+       check_refused "2_rgb^3_xyz^i = 7 refused" ~substring:"concat: conflicting dimension bases"
+         ~dims:[ axis; plain 7 ]
+         (fun () -> ignore (run_stages [ dim_size axis 7 ] : _ * _)));
       check_refused "2_rgb^i = 6 with i = 4_xyz refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"xyz=4" (fun () ->
+        ~substring:"concat: conflicting dimension bases"
+        ~dims:[ rgb 2; xyz 4 ]
+        (fun () ->
           let i = Row.get_var ~name:"i" () in
           ignore
             (run_stages [ dim_size (Row.Concat [ rgb 2; Row.Var i ]) 6; eq (Row.Var i) (xyz 4) ]
               : _ * _));
       check_refused "i<+3_rgb = 6 with i = 4_xyz refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"xyz=4" ~op2:"rgb=3" (fun () ->
+        ~substring:"convolution: conflicting dimension bases"
+        ~dims:[ xyz 4; rgb 3 ]
+        (fun () ->
           let i = Row.get_var ~name:"i" () in
           ignore
             (run_stages
                [ dim_size (valid_window ~kernel:(rgb 3) (Row.Var i)) 6; eq (Row.Var i) (xyz 4) ]
               : _ * _));
       check_refused "4_rgb<+k = 6 with k = 3_xyz refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"xyz=3" (fun () ->
+        ~substring:"convolution: conflicting dimension bases"
+        ~dims:[ rgb 4; xyz 3 ]
+        (fun () ->
           let k = Row.get_var ~name:"k" () in
           ignore
             (run_stages
@@ -513,106 +551,111 @@ let () =
               : _ * _));
 
       (* Size and arithmetic disagreements refused. *)
-      check_refused "5_rgb^i = 3 excess refused" ~substring:"exceed" ~op1:"rgb=5" ~op2:"3"
-        (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore (run_stages [ dim_size (Row.Concat [ rgb 5; Row.Var i ]) 3 ] : _ * _));
-      check_refused "2_rgb^i = 6 with i = 5 refused" ~substring:"numerically inconsistent"
-        ~op1:"rgb=2" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore
-            (run_stages [ dim_size (Row.Concat [ rgb 2; Row.Var i ]) 6; eq (Row.Var i) (plain 5) ]
-              : _ * _));
-      check_refused "i<+3_rgb = 6 with i = 5 refused" ~substring:"numerically inconsistent"
-        ~op1:"rgb=3" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore
-            (run_stages
-               [ dim_size (valid_window ~kernel:(rgb 3) (Row.Var i)) 6; eq (Row.Var i) (plain 5) ]
-              : _ * _));
-      check_refused "4_rgb<+k = 6 with k = 4 refused" ~substring:"numerically inconsistent"
-        ~op1:"rgb=4" ~op2:"6" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore
-            (run_stages
-               [ dim_size (valid_window ~kernel:(Row.Var k) (rgb 4)) 6; eq (Row.Var k) (plain 4) ]
-              : _ * _));
-      check_refused "2*i<+3_rgb = 6 incompatible stride refused" ~substring:"incompatible stride"
-        ~op1:"rgb=3" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore
-            (run_stages [ dim_size (valid_window ~stride:2 ~kernel:(rgb 3) (Row.Var i)) 6 ] : _ * _));
-      check_refused "4_rgb<+2*k = 5 indivisible dilation refused"
-        ~substring:"cannot infer kernel dimension" ~op1:"rgb=4" ~op2:"5" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore
-            (run_stages [ dim_size (valid_window ~dilation:2 ~kernel:(Row.Var k) (rgb 4)) 5 ]
-              : _ * _));
+      (let i = Row.get_var ~name:"i" () in
+       let axis = Row.Concat [ rgb 5; Row.Var i ] in
+       check_refused "5_rgb^i = 3 excess refused" ~substring:"exceed"
+         ~dims:[ axis; plain 3 ]
+         (fun () -> ignore (run_stages [ dim_size axis 3 ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () in
+       let axis = Row.Concat [ rgb 2; Row.Var i ] in
+       check_refused "2_rgb^i = 6 with i = 5 refused" ~substring:"numerically inconsistent"
+         ~dims:[ axis; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size axis 6; eq (Row.Var i) (plain 5) ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () in
+       let win = valid_window ~kernel:(rgb 3) (Row.Var i) in
+       check_refused "i<+3_rgb = 6 with i = 5 refused" ~substring:"numerically inconsistent"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6; eq (Row.Var i) (plain 5) ] : _ * _)));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "4_rgb<+k = 6 with k = 4 refused" ~substring:"numerically inconsistent"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6; eq (Row.Var k) (plain 4) ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () in
+       let win = valid_window ~stride:2 ~kernel:(rgb 3) (Row.Var i) in
+       check_refused "2*i<+3_rgb = 6 incompatible stride refused" ~substring:"incompatible stride"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6 ] : _ * _)));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~dilation:2 ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "4_rgb<+2*k = 5 indivisible dilation refused"
+         ~substring:"cannot infer kernel dimension"
+         ~dims:[ win; plain 5 ]
+         (fun () -> ignore (run_stages [ dim_size win 5 ] : _ * _)));
 
       (* Bounded, deferred-window, zero-residual, multi-open and chained forms keep refusal. *)
-      check_refused "2_rgb^i = 6 with 4_xyz ⊑ i refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore
-            (run_stages [ dim_size (Row.Concat [ rgb 2; Row.Var i ]) 6; bound (xyz 4) i ] : _ * _));
-      check_refused "2_rgb^i = 6 with 4_rgb ⊑ i refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore
-            (run_stages [ dim_size (Row.Concat [ rgb 2; Row.Var i ]) 6; bound (rgb 4) i ] : _ * _));
-      check_refused "i<+3_rgb = 6 with 4_xyz ⊑ i refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=3" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore
-            (run_stages [ dim_size (valid_window ~kernel:(rgb 3) (Row.Var i)) 6; bound (xyz 4) i ]
-              : _ * _));
-      check_refused "4_rgb<+k = 6 with 3_xyz ⊑ k refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"6" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore
-            (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (rgb 4)) 6; bound (xyz 3) k ]
-              : _ * _));
-      check_refused "2_rgb^i = 6 with deferred window i = a<+b refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
-          let i = Row.get_var ~name:"i" ()
-          and a = Row.get_var ~name:"a" ()
-          and b = Row.get_var ~name:"b" () in
-          ignore
-            (run_stages
-               [
-                 eq (Row.Var i) (valid_window ~kernel:(Row.Var b) (Row.Var a));
-                 dim_size (Row.Concat [ rgb 2; Row.Var i ]) 6;
-               ]
-              : _ * _));
-      check_refused "zero residual 2_rgb^i = 2 refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"2" (fun () ->
-          let i = Row.get_var ~name:"i" () in
-          ignore (run_stages [ dim_size (Row.Concat [ rgb 2; Row.Var i ]) 2 ] : _ * _));
-      check_refused "multi-open 2_rgb^i^j = 9 refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"9" (fun () ->
-          let i = Row.get_var ~name:"i" () and j = Row.get_var ~name:"j" () in
-          ignore (run_stages [ dim_size (Row.Concat [ rgb 2; Row.Var i; Row.Var j ]) 9 ] : _ * _));
-      check_refused "x = 4_default<+(2_rgb^k), 2_default ⊑ k, Dim_size x 7 refused"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"4" (fun () ->
-          let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
-          ignore
-            (run_stages
-               [
-                 eq (Row.Var x) (valid_window ~kernel:(Row.Concat [ rgb 2; Row.Var k ]) (plain 4));
-                 bound (plain 2) k;
-                 dim_size (Row.Var x) 7;
-               ]
-              : _ * _));
+      (let i = Row.get_var ~name:"i" () in
+       let axis = Row.Concat [ rgb 2; Row.Var i ] in
+       check_refused "2_rgb^i = 6 with 4_xyz ⊑ i refused"
+         ~substring:"concat: conflicting dimension bases"
+         ~dims:[ axis; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size axis 6; bound (xyz 4) i ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () in
+       let axis = Row.Concat [ rgb 2; Row.Var i ] in
+       check_refused "2_rgb^i = 6 with 4_rgb ⊑ i refused"
+         ~substring:"concat: conflicting dimension bases"
+         ~dims:[ axis; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size axis 6; bound (rgb 4) i ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () in
+       let win = valid_window ~kernel:(rgb 3) (Row.Var i) in
+       check_refused "i<+3_rgb = 6 with 4_xyz ⊑ i refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6; bound (xyz 4) i ] : _ * _)));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "4_rgb<+k = 6 with 3_xyz ⊑ k refused"
+         ~substring:"convolution: conflicting dimension bases"
+         ~dims:[ win; plain 6 ]
+         (fun () -> ignore (run_stages [ dim_size win 6; bound (xyz 3) k ] : _ * _)));
+      (let i = Row.get_var ~name:"i" ()
+       and a = Row.get_var ~name:"a" ()
+       and b = Row.get_var ~name:"b" () in
+       let win = valid_window ~kernel:(Row.Var b) (Row.Var a)
+       and axis = Row.Concat [ rgb 2; Row.Var i ] in
+       check_refused "2_rgb^i = 6 with deferred window i = a<+b refused"
+         ~substring:"concat: conflicting dimension bases"
+         ~dims:[ axis; plain 6 ]
+         (fun () -> ignore (run_stages [ eq (Row.Var i) win; dim_size axis 6 ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () in
+       let axis = Row.Concat [ rgb 2; Row.Var i ] in
+       check_refused "zero residual 2_rgb^i = 2 refused"
+         ~substring:"concat: conflicting dimension bases"
+         ~dims:[ axis; plain 2 ]
+         (fun () -> ignore (run_stages [ dim_size axis 2 ] : _ * _)));
+      (let i = Row.get_var ~name:"i" () and j = Row.get_var ~name:"j" () in
+       let axis = Row.Concat [ rgb 2; Row.Var i; Row.Var j ] in
+       check_refused "multi-open 2_rgb^i^j = 9 refused"
+         ~substring:"concat: conflicting dimension bases"
+         ~dims:[ axis; plain 9 ]
+         (fun () -> ignore (run_stages [ dim_size axis 9 ] : _ * _)));
+      (let x = Row.get_var ~name:"x" () and k = Row.get_var ~name:"k" () in
+       let kernel = Row.Concat [ rgb 2; Row.Var k ] in
+       check_refused "x = 4_default<+(2_rgb^k), 2_default ⊑ k, Dim_size x 7 refused"
+         ~substring:"concat: conflicting dimension bases"
+         ~dims:[ kernel; plain 4 ]
+         (fun () ->
+           ignore
+             (run_stages
+                [
+                  eq (Row.Var x) (valid_window ~kernel (plain 4));
+                  bound (plain 2) k;
+                  dim_size (Row.Var x) 7;
+                ]
+               : _ * _)));
+      let x = Row.get_var ~name:"x" ()
+      and k = Row.get_var ~name:"k" ()
+      and j = Row.get_var ~name:"j" () in
+      let inner = valid_window ~kernel:(Row.Var j) (rgb 2) in
       check_refused "chained x = 4_default<+(2_default^k), k = 2_rgb<+j, Dim_size x 8 refused"
-        ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=2" ~op2:"3" (fun () ->
-          let x = Row.get_var ~name:"x" ()
-          and k = Row.get_var ~name:"k" ()
-          and j = Row.get_var ~name:"j" () in
+        ~substring:"convolution: conflicting dimension bases"
+        ~dims:[ plain 3; inner ]
+        (fun () ->
           ignore
             (run_stages
                [
                  eq (Row.Var x) (valid_window ~kernel:(Row.Concat [ plain 2; Row.Var k ]) (plain 4));
-                 eq (Row.Var k) (valid_window ~kernel:(Row.Var j) (rgb 2));
+                 eq (Row.Var k) inner;
                  dim_size (Row.Var x) 8;
                ]
               : _ * _)))
@@ -635,15 +678,50 @@ let () =
   let reset () = Tensor.unsafe_reinitialize () in
   Verdict.case "Shape.set_dim limits and workaround on named composite axes" (fun () ->
       (* Named-basis composite limits: Shape.set_dim on the composite axis refuses loudly naming the
-         axis in both arrival orders. *)
+         axis in both arrival orders. Here NTDSL/Shape mints internal dim_vars, so we match the
+         ordered Dim_mismatch structurally with exact Row.equal_dim on concrete components. *)
+      let match_concat_rgb2_6 = function
+        | [ Row.Concat [ d; Row.Var _ ]; target ] ->
+            Row.equal_dim d (rgb 2) && Row.equal_dim target (plain 6)
+        | _ -> false
+      in
+      let match_win_i_rgb3_6 = function
+        | [
+            Row.Affine
+              {
+                stride = 1;
+                over = Row.Var _;
+                conv = Some { dilation = 1; kernel; use_padding = false };
+                stride_offset = 0;
+              };
+            target;
+          ] ->
+            Row.equal_dim kernel (rgb 3) && Row.equal_dim target (plain 6)
+        | _ -> false
+      in
+      let match_win_6_rgb4_k = function
+        | [
+            target;
+            Row.Affine
+              {
+                stride = 1;
+                over;
+                conv = Some { dilation = 1; kernel = Row.Var _; use_padding = false };
+                stride_offset = 0;
+              };
+          ] ->
+            Row.equal_dim target (plain 6) && Row.equal_dim over (rgb 4)
+        | _ -> false
+      in
       List.iter
         [ ("set_dim before capture", true); ("set_dim after capture", false) ]
         ~f:(fun (ord, set_before) ->
           (* Concatenation a^i with a : rgb=2. *)
           reset ();
-          check_refused
+          check_refused_with
             ("limit: set_dim on 2_rgb^i = 6 (" ^ ord ^ ") refused")
-            ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6"
+            ~substring:"concat: conflicting dimension bases" ~match_dims:match_concat_rgb2_6
+            ~expected_desc:"[Concat [rgb=2; Var _]; 6_default]"
             (fun () ->
               let tot = Shape.get_variable_ref "t" in
               if set_before then Shape.set_dim tot 6;
@@ -656,9 +734,10 @@ let () =
 
           (* Valid window i<+k with k : rgb=3. *)
           reset ();
-          check_refused
+          check_refused_with
             ("limit: set_dim on i<+3_rgb = 6 (" ^ ord ^ ") refused")
-            ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=3" ~op2:"6"
+            ~substring:"convolution: conflicting dimension bases" ~match_dims:match_win_i_rgb3_6
+            ~expected_desc:"[conv(Var _ + rgb=3); 6_default]"
             (fun () ->
               let tot = Shape.get_variable_ref "t" in
               if set_before then Shape.set_dim tot 6;
@@ -671,9 +750,10 @@ let () =
 
           (* Valid window i<+k with i : rgb=4. *)
           reset ();
-          check_refused
+          check_refused_with
             ("limit: set_dim on 4_rgb<+k = 6 (" ^ ord ^ ") refused")
-            ~substring:"convolution: conflicting dimension bases" ~op1:"rgb=4" ~op2:"6"
+            ~substring:"convolution: conflicting dimension bases" ~match_dims:match_win_6_rgb4_k
+            ~expected_desc:"[6_default; conv(rgb=4 + Var _)]"
             (fun () ->
               let tot = Shape.get_variable_ref "t" in
               if set_before then Shape.set_dim tot 6;
@@ -793,8 +873,9 @@ let () =
 
       (* End-to-end negative controls: conflicting basis and size disagreement still refuse. *)
       reset ();
-      check_refused "set_dim on a^i with conflicting xyz partner stated elsewhere"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"6" (fun () ->
+      check_refused_with "set_dim on a^i with conflicting xyz partner stated elsewhere"
+        ~substring:"concat: conflicting dimension bases" ~match_dims:match_concat_rgb2_6
+        ~expected_desc:"[Concat [rgb=2; Var _]; 6_default]" (fun () ->
           let tot = Shape.get_variable_ref "t" in
           let a = named "a" "rgb" 2 and open_part = leaf "open_part" in
           let cat = NTDSL.concat "a; i => a^i" [| a; open_part |] () in
@@ -807,7 +888,9 @@ let () =
 
       reset ();
       check_refused "set_dim on a^i with conflicting xyz component equated directly"
-        ~substring:"concat: conflicting dimension bases" ~op1:"rgb=2" ~op2:"xyz=4" (fun () ->
+        ~substring:"concat: conflicting dimension bases"
+        ~dims:[ rgb 2; xyz 4 ]
+        (fun () ->
           let tot = Shape.get_variable_ref "t" in
           let a = named "a" "rgb" 2 and bad = named "bad" "xyz" 4 in
           let cat = NTDSL.concat "a; i => a^i" [| a; bad |] () in
@@ -817,8 +900,15 @@ let () =
       Tensor.rewind_to_last_closure ();
 
       reset ();
-      check_refused "set_dim on a^i with disagreeing size 2+5 vs 6"
-        ~substring:"numerically inconsistent" ~op1:":t" ~op2:"6" (fun () ->
+      check_refused_with "set_dim on a^i with disagreeing size 2+5 vs 6"
+        ~substring:"numerically inconsistent"
+        ~match_dims:(function
+          | [ (Row.Var _ as v); target ] ->
+              String.is_substring (Row.dim_to_string Row.Axis_size v) ~substring:":t"
+              && Row.equal_dim target (plain 6)
+          | _ -> false)
+        ~expected_desc:"[Var :t; 6_default]"
+        (fun () ->
           let tot = Shape.get_variable_ref "t" in
           Shape.set_dim tot 6;
           let a = named "a" "rgb" 2 and other = named "other" "rgb" 5 in
@@ -858,68 +948,67 @@ let () =
         [ ("win = target", false); ("target = win", true) ]
         ~f:(fun (ord, rev_eq) ->
           let mk_eq w t = if rev_eq then eq t w else eq w t in
-          let check_inv label ~dilation ~out_d ~target ~got ~op1 ~op2 =
-            check_refused (Printf.sprintf "Stage1 inverse %s (%s)" label ord)
-              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~op1 ~op2
-              (fun () ->
-                let k = Row.get_var ~name:"k" () in
-                ignore
-                  (run_stage1 [ mk_eq (valid_window ~dilation ~kernel:(Row.Var k) out_d) target ]
-                    : _ * _));
+          let check_inv label ~dilation ~out_d ~target ~got =
+            (let k = Row.get_var ~name:"k" () in
+             let win = valid_window ~dilation ~kernel:(Row.Var k) out_d in
+             let dims = if rev_eq then [ target; win ] else [ win; target ] in
+             check_refused (Printf.sprintf "Stage1 inverse %s (%s)" label ord)
+               ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~dims
+               (fun () -> ignore (run_stage1 [ mk_eq win target ] : _ * _)));
+            let k = Row.get_var ~name:"k" () in
+            let win = valid_window ~dilation ~kernel:(Row.Var k) out_d in
+            let dims = if rev_eq then [ target; win ] else [ win; target ] in
             check_refused (Printf.sprintf "staged inverse %s (%s)" label ord)
-              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~op1 ~op2
-              (fun () ->
-                let k = Row.get_var ~name:"k" () in
-                ignore
-                  (run_stages [ mk_eq (valid_window ~dilation ~kernel:(Row.Var k) out_d) target ]
-                    : _ * _))
+              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~dims
+              (fun () -> ignore (run_stages [ mk_eq win target ] : _ * _))
           in
-          check_inv "4_default<+k = 3_default" ~dilation:1 ~out_d:(plain 4) ~target:(plain 3) ~got:0
-            ~op1:":k" ~op2:"3";
+          check_inv "4_default<+k = 3_default" ~dilation:1 ~out_d:(plain 4) ~target:(plain 3) ~got:0;
           check_inv "5_default<+k = 3_default" ~dilation:1 ~out_d:(plain 5) ~target:(plain 3)
-            ~got:(-1) ~op1:":k" ~op2:"3";
+            ~got:(-1);
           check_inv "4_rgb<+k = 3_default (kernel rule precedes basis conflict)" ~dilation:1
-            ~out_d:(rgb 4) ~target:(plain 3) ~got:0 ~op1:":k" ~op2:"3";
+            ~out_d:(rgb 4) ~target:(plain 3) ~got:0;
           check_inv "4_rgb<+k = 3_rgb (same basis)" ~dilation:1 ~out_d:(rgb 4) ~target:(rgb 3)
-            ~got:0 ~op1:":k" ~op2:"rgb=3";
+            ~got:0;
           check_inv "4_rgb<+k = 2_rgb (same basis, k=-1)" ~dilation:1 ~out_d:(rgb 4) ~target:(rgb 2)
-            ~got:(-1) ~op1:":k" ~op2:"rgb=2";
+            ~got:(-1);
           check_inv "4_rgb<+2*k = 2_default (dilated k=0)" ~dilation:2 ~out_d:(rgb 4)
-            ~target:(plain 2) ~got:0 ~op1:":k" ~op2:"2";
+            ~target:(plain 2) ~got:0;
           check_inv "4_default<+2*k = 2_default (dilated k=0)" ~dilation:2 ~out_d:(plain 4)
-            ~target:(plain 2) ~got:0 ~op1:":k" ~op2:"2");
+            ~target:(plain 2) ~got:0);
 
       (* Held Dim_size nonpositive kernel targets for default and dilated rgb windows. *)
-      check_refused "Dim_size 4_default<+k = 3 refused by kernel rule"
-        ~substring:"requires kernel size at least 1, got 0" ~op1:":k" ~op2:"3" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore (run_stages [ dim_size (valid_window ~kernel:(Row.Var k) (plain 4)) 3 ] : _ * _));
-      check_refused "Dim_size 4_rgb<+2*k = 2 refused by kernel rule"
-        ~substring:"requires kernel size at least 1, got 0" ~op1:":k" ~op2:"2" (fun () ->
-          let k = Row.get_var ~name:"k" () in
-          ignore
-            (run_stages [ dim_size (valid_window ~dilation:2 ~kernel:(Row.Var k) (rgb 4)) 2 ]
-              : _ * _));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~kernel:(Row.Var k) (plain 4) in
+       check_refused "Dim_size 4_default<+k = 3 refused by kernel rule"
+         ~substring:"requires kernel size at least 1, got 0"
+         ~dims:[ win; plain 3 ]
+         (fun () -> ignore (run_stages [ dim_size win 3 ] : _ * _)));
+      (let k = Row.get_var ~name:"k" () in
+       let win = valid_window ~dilation:2 ~kernel:(Row.Var k) (rgb 4) in
+       check_refused "Dim_size 4_rgb<+2*k = 2 refused by kernel rule"
+         ~substring:"requires kernel size at least 1, got 0"
+         ~dims:[ win; plain 2 ]
+         (fun () -> ignore (run_stages [ dim_size win 2 ] : _ * _)));
 
       (* Forward literal k=0 and k=-1 evaluation in both orientations and both bases. *)
       List.iter
         [ ("win = target", false); ("target = win", true) ]
         ~f:(fun (ord, rev_eq) ->
           let mk_eq w t = if rev_eq then eq t w else eq w t in
-          let check_fwd label ~out_d ~k_dim ~target ~got ~op1 ~op2 =
+          let check_fwd label ~out_d ~k_dim ~target ~got =
+            let win = valid_window ~kernel:k_dim out_d in
+            let dims = if rev_eq then [ target; win ] else [ win; target ] in
             check_refused (Printf.sprintf "Stage1 forward %s (%s)" label ord)
-              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~op1 ~op2
-              (fun () ->
-                ignore (run_stage1 [ mk_eq (valid_window ~kernel:k_dim out_d) target ] : _ * _))
+              ~substring:(Printf.sprintf "requires kernel size at least 1, got %d" got) ~dims
+              (fun () -> ignore (run_stage1 [ mk_eq win target ] : _ * _))
           in
           check_fwd "4_default<+0_default = 3_default" ~out_d:(plain 4) ~k_dim:(plain 0)
-            ~target:(plain 3) ~got:0 ~op1:"conv(4+0)" ~op2:"3";
+            ~target:(plain 3) ~got:0;
           check_fwd "5_default<+(-1)_default = 3_default" ~out_d:(plain 5) ~k_dim:(plain (-1))
-            ~target:(plain 3) ~got:(-1) ~op1:"conv(5+-1)" ~op2:"3";
-          check_fwd "4_rgb<+0_rgb = 3_rgb" ~out_d:(rgb 4) ~k_dim:(rgb 0) ~target:(rgb 3) ~got:0
-            ~op1:"conv(rgb=4+rgb=0)" ~op2:"rgb=3";
+            ~target:(plain 3) ~got:(-1);
+          check_fwd "4_rgb<+0_rgb = 3_rgb" ~out_d:(rgb 4) ~k_dim:(rgb 0) ~target:(rgb 3) ~got:0;
           check_fwd "4_rgb<+0_default = 3_rgb" ~out_d:(rgb 4) ~k_dim:(plain 0) ~target:(rgb 3)
-            ~got:0 ~op1:"conv(rgb=4+0)" ~op2:"rgb=3");
+            ~got:0);
 
       (* Reverse-for-output with solved non-positive kernel and open output refuses before solving
          output. *)
