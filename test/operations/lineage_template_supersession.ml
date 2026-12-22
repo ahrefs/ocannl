@@ -27,7 +27,7 @@ let a_vals = Array.init dim ~f:(fun i -> 10. +. Float.of_int i)
 let v_vals = Array.mapi a_vals ~f:(fun i a -> a *. Float.of_int (1 + i))
 
 let components (ctx : LL.optimize_ctx) tn =
-  Option.value_map (Hashtbl.find ctx.LL.computations tn) ~default:0 ~f:List.length
+  Option.value_map (Map.find ctx.LL.computations tn) ~default:0 ~f:List.length
 
 let size (o : LL.optimized) = count_stmt ~in_scopes:true ~f:(fun _ -> true) o.LL.llc
 
@@ -74,11 +74,10 @@ let run_case ~label ~tag ~(routines : (nodes -> unit -> LL.t) list) ~counts ~out
   let n = { x = mk (tag ^ "x"); a = mk (tag ^ "a"); out = mk (tag ^ "out") } in
   List.iter [ n.a; n.out ] ~f:materialize;
   let seed = [ (n.a, a_vals); (n.out, blank (Array.length a_vals)) ] in
-  let ctx = LL.empty_optimize_ctx () in
-  let deferred =
-    List.mapi routines ~f:(fun k r ->
+  let _ctx, deferred =
+    List.fold_mapi routines ~init:(LL.empty_optimize_ctx ()) ~f:(fun k ctx r ->
         let o = optimize_in ctx ~name:(Printf.sprintf "lts_%s_%d" tag k) (r n ()) in
-        (o, components ctx n.x))
+        (o.LL.optimize_ctx, (o, components o.LL.optimize_ctx n.x)))
   in
   p (label ^ ": x is virtual") (known_virtual (fst (List.hd_exn deferred)) n.x);
   p
@@ -100,13 +99,14 @@ let run_case ~label ~tag ~(routines : (nodes -> unit -> LL.t) list) ~counts ~out
     (Array.of_list got) (Array.of_list outs) ~f:(Array.equal Float.equal);
   (* The materialized reading: the same routines in sequence on one context, [x] materialized. *)
   materialize n.x;
-  let mctx = LL.empty_optimize_ctx () in
   let _, expected =
-    List.fold_mapi routines ~init:None ~f:(fun k cctx r ->
+    List.fold_mapi routines
+      ~init:(LL.empty_optimize_ctx (), None)
+      ~f:(fun k (mctx, cctx) r ->
         let name = Printf.sprintf "lts_%s_m%d" tag k in
         let o = optimize_in mctx ~name (r n ()) in
         let cctx = run ?ctx:cctx ~name o ~seed in
-        (Some cctx, Context.get_values cctx n.out))
+        ((o.LL.optimize_ctx, Some cctx), Context.get_values cctx n.out))
   in
   p_all2
     (label ^ ": the reading agrees with the materialized one")

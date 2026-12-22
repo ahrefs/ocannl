@@ -3,6 +3,11 @@
 
 open Base
 
+(** Concrete per-lineage placement decision (docs/design/gh-ocannl-1000.md §2.1): only these three
+    decisions can inhabit {!Placements.sealed}; unresolved non-virtual constraints live solely
+    inside {!Placements.open_}. *)
+type decision = Virtual | Local | On_device [@@deriving sexp_of, compare, equal]
+
 type memory_mode =
   | Effectively_constant  (** A constant, or a subset of [Virtual]. *)
   | Virtual
@@ -546,6 +551,8 @@ val memo_bucket : 'a Weak_table.t -> t -> create:(unit -> 'a) -> 'a
 (** The per-[tn] bucket of a table of memos, made with [create] on first use: a memo keyed by what
     it was minted for, so that the entry goes with that node. *)
 
+type t_set = (t, comparator_witness) Set.t [@@deriving sexp_of]
+
 (** {2 Per-context placement resolution}
 
     The context-scoped side of the memory-mode split (docs/design/context-scoped-memory-modes.md):
@@ -654,10 +661,80 @@ module Placements : sig
   val known_non_virtual : t -> node -> bool
   val known_virtual : t -> node -> bool
   val mode_is_unspecified : t -> node -> bool
+
+  (** {3 Two-phase persistent placements (docs/design/gh-ocannl-1000.md §2.1)}
+
+      {!sealed} holds the immutable decisions a lineage's compiled routines depend on; {!open_}
+      holds a compile's revisable proposals over an inherited {!sealed} lineage, confining
+      [Never_virtual] constraints to {!open_}. {!seal} and {!seal_node} share a single internal
+      default-policy resolver; until Slice 7 adds [Tnode.kind], the resolver reads
+      {!field-memory_mode_intent} and {!field-observable} through an internal adapter. *)
+
+  type sealed [@@deriving sexp_of]
+  type open_ [@@deriving sexp_of]
+
+  type refusal =
+    | Already_sealed of {
+        node : node;
+        inherited : decision;
+        inherited_by : provenance;
+        proposed : [ `Decision of decision | `Never_virtual ];
+        proposed_by : provenance;
+      }
+    | Incompatible_constraint of {
+        node : node;
+        prior : [ `Never_virtual | `Current_virtual | `Fixed_intent of decision ];
+        prior_by : provenance;
+        proposed : [ `Decision of decision | `Never_virtual ];
+        proposed_by : provenance;
+      }
+    | Observable_cannot_be_local of { node : node; proposed_by : provenance }
+  [@@deriving sexp_of]
+
+  val empty_sealed : sealed
+  val start : sealed -> open_
+
+  val peek : open_ -> node -> decision option
+  (** Concrete decision already present in {!open_} (inherited or proposed). Returns [None] for
+      unresolved [Never_virtual] constraints and undecided nodes; never defaults and never reads
+      legacy {!field-memory_mode_intent}. *)
+
+  val propose : open_ -> node -> decision -> provenance -> (open_, refusal) Result.t
+  (** Proposes a concrete placement for [node] in the current compile. Idempotent on an equal
+      inherited or current decision; refuses incompatible inherited decisions ({!Already_sealed}),
+      [Local] on an observable node ({!Observable_cannot_be_local}), refusal constraints
+      ([Never_virtual -> Virtual], even after intermediate non-virtual revisions), and incompatible
+      fixed intents ({!Incompatible_constraint}); revises compatible current concrete proposals
+      (including [Local -> On_device]). Never mutates its argument. *)
+
+  val propose_never_virtual : open_ -> node -> provenance -> (open_, refusal) Result.t
+  (** Records a non-virtual constraint inside {!open_}. Idempotent on non-virtual inherited
+      decisions and preserves any existing non-virtual concrete proposal while recording the
+      constraint so later revisions cannot revert to [Virtual]; refuses inherited [Virtual]
+      ({!Already_sealed}) and current [Virtual] or fixed [Virtual] intent
+      ({!Incompatible_constraint}). *)
+
+  val seal : open_ -> nodes:t_set -> provenance:provenance -> (sealed, refusal) Result.t
+  (** Pure total resolution of {!open_} into {!sealed}, preserving every inherited decision
+      (including nodes outside [nodes]) and resolving every proposal in {!open_} and every node in
+      [nodes] through the single internal default policy using [provenance] as the defaulting
+      refinement tag. *)
+
+  val seal_node : open_ -> node -> decision
+  (** Single-node projection of {!seal} through the same internal resolver. *)
+
+  val decided : sealed -> node -> (decision * provenance) option
+
+  val decided_exn : sealed -> node -> decision
+  (** Raises [Invalid_argument] naming the node when [node] has no entry in {!sealed}. *)
+
+  val open_of_legacy : t -> open_
+  (** Compatibility adapter importing a legacy {!t} table's entries into a fresh {!open_} candidate
+      without retaining a reference to the mutable table. Rejects unexpected [Effectively_constant]
+      table entries with [Invalid_argument] (constancy enters through {!field-memory_mode_intent}).
+  *)
 end
 with type node := t
-
-type t_set = (t, comparator_witness) Set.t [@@deriving sexp_of]
 
 val dims_to_string : ?with_axis_numbers:bool -> t -> string
 

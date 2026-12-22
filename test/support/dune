@@ -484,3 +484,14 @@
  (libraries base ocannl arrayjit.ir)
  (preprocess
   (pps ppx_here ppx_ocannl)))
+
+; Differential placement-policy checker for ahrefs/ocannl#1000 Slice 3 (row Y1a): shared by
+; sibling_placements, compile_stages, and placement_policy_equivalence without widening test_utils.
+
+(library
+ (name placement_policy_check)
+ (package neural_nets_lib)
+ (modules placement_policy_check)
+ (libraries base stdio arrayjit.ir arrayjit.verdict)
+ (preprocess
+  (pps ppx_sexp_conv ppx_compare)))

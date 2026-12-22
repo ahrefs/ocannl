@@ -1,0 +1,262 @@
+(* ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy-equivalence suite comparing
+   [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through [open_of_legacy] and the
+   pre-Slice-7 intent adapter) against legacy forcing ([is_virtual_force] ->
+   [is_materialized_force], [is_in_context_force], [is_local_peek], and [default_to_most_local] for
+   both decisions and [Refined] provenance).
+
+   Covers: 1. Multi-pattern compiled corpus visiting every reachable legacy placement state
+   ([Virtual], [Never_virtual] small and large, [On_device], [Effectively_constant], [None]),
+   checked before backend forcing and after compile. 2. Exhaustive synthetic matrix exercising every
+   arm of the single internal resolver ([resolve_node] / [legacy_intent_of_node]), including
+   [Effectively_constant] + observable, [Effectively_constant] + [Proposed_never_virtual],
+   [Never_virtual] + observable / small / large / disabled stack threshold, [None] + observable /
+   unobserved, table-over-intent precedence, inherited overrides, and [open_of_legacy] rejection of
+   table-level [Effectively_constant]. *)
+
+open Base
+open Ocannl.Operation.DSL_modules
+open Verdict.Claims
+module Asgns = Ir.Assignments
+module Idx = Ir.Indexing
+module LL = Ir.Low_level
+module Ops = Ir.Ops
+module Tn = Ir.Tnode
+module PPC = Placement_policy_check
+
+let prov_a = Tn.Site "99:test-setup"
+let prov_b = Tn.Site "991:test-setup"
+let mk = Ll_test.node_factory ~first_id:80000 ~dims:[| 4 |] ()
+
+(* 1. Multi-pattern compiled corpus covering parameters, ndarray inputs, literal constants,
+   cap-materialized small and large [Never_virtual] nodes, virtualized intermediates, explicit
+   [set_virtual]/[set_materialized], and undecided nodes. *)
+let () =
+  Tensor.unsafe_reinitialize ();
+  let x_small =
+    NTDSL.init ~l:"ppe_x_small" ~prec:Ops.single ~o:[ 4 ]
+      ~f:(function [| i |] -> Float.of_int (i + 1) | _ -> assert false)
+      ()
+  in
+  let w_param = TDSL.param ~value:0.5 "ppe_param" ~output_dims:[ 4 ] () in
+  let lit = NTDSL.number ~label:[ "ppe_lit" ] 3.0 in
+  let lit_obs = NTDSL.number ~label:[ "ppe_lit_obs" ] 7.0 in
+  Tn.set_observable lit_obs.Tensor.value;
+  let%op virt_mid = x_small + lit in
+  let%op explicit_virt = x_small + lit_obs in
+  Ocannl.Train.set_virtual explicit_virt.Tensor.value;
+  let%op explicit_mat = w_param + virt_mid in
+  Ocannl.Train.set_materialized explicit_mat.Tensor.value;
+  let%op out = explicit_mat + explicit_virt in
+  let comp = Ocannl.Train.forward out in
+  let root = Ocannl.Train.init_params (Context.auto ()) Idx.Empty out in
+  let lowering = Context.lower ~name:"ppe_frontend" root comp Idx.Empty in
+  let opt = Context.lowered lowering in
+  (* Include uncompiled literal-constant and undecided nodes alongside the compiled graph so the
+     frontend corpus exercises [Effectively_constant] (unobserved and observable) and [None]
+     alongside compiled [Virtual] and [On_device] states. *)
+  let lit_const = NTDSL.number ~label:[ "ppe_lit_const" ] 5.0 in
+  let lit_const_obs = NTDSL.number ~label:[ "ppe_lit_const_obs" ] 9.0 in
+  Tn.set_observable lit_const_obs.Tensor.value;
+  let extra_undecided = mk ~dims:[| 4 |] "ppe_undecided" in
+  let extra_undecided_obs = mk ~dims:[| 4 |] "ppe_undecided_obs" in
+  Tn.set_observable extra_undecided_obs;
+  let dom_pre =
+    PPC.domain_of ~comp ~lowered:opt
+      ~extra:
+        [
+          lit.Tensor.value;
+          lit_obs.Tensor.value;
+          lit_const.Tensor.value;
+          lit_const_obs.Tensor.value;
+          extra_undecided;
+          extra_undecided_obs;
+        ]
+      ()
+  in
+  let plc_pre = opt.LL.optimize_ctx.placements in
+  PPC.check_placements ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre ();
+  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+    ~state:`Virtual "Virtual";
+  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+    ~state:`On_device "On_device";
+  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+    ~state:`Effectively_constant "Effectively_constant";
+  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+    ~state:`None "None";
+  let ctx_post, routine = Context.link (Context.compile_lowered root lowering) in
+  let dom_post = PPC.domain_of ~comp ~lowered:opt ~segments:routine.Context.segments () in
+  PPC.check_placements ~label:"frontend corpus (post-compile)" ~plc:(Context.placements ctx_post)
+    ~nodes:dom_post ();
+
+  (* Hand-built IR corpus producing cap-materialized [Never_virtual] nodes (both small <= stack
+     threshold -> Local and large > stack threshold -> On_device, plus observable Never_virtual ->
+     On_device) before forcing, then compiling to concrete Local / On_device / Virtual. *)
+  let small_cap = mk ~dims:[| 4 |] "ppe_small_cap" in
+  let small_cap_obs = mk ~dims:[| 4 |] "ppe_small_cap_obs" in
+  Tn.set_observable small_cap_obs;
+  let large_cap = mk ~dims:[| 4096 |] "ppe_large_cap" in
+  let src_small = mk ~dims:[| 4 |] "ppe_src_s" in
+  let src_large = mk ~dims:[| 4096 |] "ppe_src_l" in
+  let out_cap = mk ~dims:[| 4 |] "ppe_out_cap" in
+  let out_cap_l = mk ~dims:[| 4096 |] "ppe_out_cap_l" in
+  List.iter [ src_small; src_large; out_cap; out_cap_l ] ~f:Ll_test.materialize;
+  let open Ll_test in
+  let make_multi_read ~src ~mid ~out dim =
+    let i = sym () and j = sym () in
+    seq
+      (loop_n i dim (set mid [| iter i |] (add (get src [| iter i |]) (c 1.))))
+      (loop_n j dim (set out [| iter j |] (add (get mid [| iter j |]) (get mid [| fixed 0 |]))))
+  in
+  let llc_cap =
+    seq
+      (make_multi_read ~src:src_small ~mid:small_cap ~out:out_cap 4)
+      (seq
+         (make_multi_read ~src:src_small ~mid:small_cap_obs ~out:out_cap 4)
+         (make_multi_read ~src:src_large ~mid:large_cap ~out:out_cap_l 4096))
+  in
+  let opt_cap =
+    Utils.with_stated_config
+      [ ("stack_threshold_in_bytes", "256") ]
+      (fun () -> Ll_test.optimize ~name:"ppe_caps" llc_cap)
+  in
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      let dom_cap = PPC.domain_of ~lowered:opt_cap () in
+      let plc_cap = opt_cap.LL.optimize_ctx.placements in
+      PPC.check_placements ~label:"cap-materialized corpus (pre-forcing)" ~plc:plc_cap
+        ~nodes:dom_cap ();
+      PPC.check_state_present ~label:"cap-materialized corpus (pre-forcing)" ~plc:plc_cap
+        ~nodes:dom_cap ~state:`Never_virtual "Never_virtual";
+      let open_cap = Tn.Placements.open_of_legacy plc_cap in
+      p "cap corpus: small unobserved Never_virtual resolves Local"
+        (Tn.equal_decision (Tn.Placements.seal_node open_cap small_cap) Tn.Local);
+      p "cap corpus: small observable Never_virtual resolves On_device"
+        (Tn.equal_decision (Tn.Placements.seal_node open_cap small_cap_obs) Tn.On_device);
+      p "cap corpus: large unobserved Never_virtual resolves On_device"
+        (Tn.equal_decision (Tn.Placements.seal_node open_cap large_cap) Tn.On_device))
+
+(* 2. Exhaustive synthetic resolver matrix covering every arm of [resolve_node] and
+   [legacy_intent_of_node]. *)
+let () =
+  let cases = ref [] in
+  let plc = Tn.Placements.create () in
+  let add_node ~label ?dims ?(obs = false) ?intent ?table () =
+    let tn = mk ?dims label in
+    if obs then Tn.set_observable tn;
+    Option.iter intent ~f:(fun m -> Tn.update_memory_mode tn m prov_a);
+    Option.iter table ~f:(fun m -> Tn.Placements.update plc tn m prov_b);
+    cases := tn :: !cases;
+    tn
+  in
+  (* Every intent arm x observable. *)
+  let _n_none_u = add_node ~label:"m_none_u" ~dims:[| 4 |] ~obs:false () in
+  let _n_none_o = add_node ~label:"m_none_o" ~dims:[| 4 |] ~obs:true () in
+  let n_const_u =
+    add_node ~label:"m_const_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Effectively_constant ()
+  in
+  let n_const_o =
+    add_node ~label:"m_const_o" ~dims:[| 4 |] ~obs:true ~intent:Tn.Effectively_constant ()
+  in
+  let n_const_nv =
+    add_node ~label:"m_const_nv" ~dims:[| 4 |] ~obs:false ~intent:Tn.Effectively_constant
+      ~table:Tn.Never_virtual ()
+  in
+  let n_const_dev =
+    add_node ~label:"m_const_dev" ~dims:[| 4 |] ~obs:false ~intent:Tn.Effectively_constant
+      ~table:Tn.On_device ()
+  in
+  let _n_nv_small_u =
+    add_node ~label:"m_nv_s_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Never_virtual ()
+  in
+  let _n_nv_small_o =
+    add_node ~label:"m_nv_s_o" ~dims:[| 4 |] ~obs:true ~intent:Tn.Never_virtual ()
+  in
+  let _n_nv_large_u =
+    add_node ~label:"m_nv_l_u" ~dims:[| 4096 |] ~obs:false ~intent:Tn.Never_virtual ()
+  in
+  let _n_tbl_nv_s_u =
+    add_node ~label:"m_tnv_s_u" ~dims:[| 4 |] ~obs:false ~table:Tn.Never_virtual ()
+  in
+  let _n_tbl_nv_s_o =
+    add_node ~label:"m_tnv_s_o" ~dims:[| 4 |] ~obs:true ~table:Tn.Never_virtual ()
+  in
+  let _n_tbl_nv_l_u =
+    add_node ~label:"m_tnv_l_u" ~dims:[| 4096 |] ~obs:false ~table:Tn.Never_virtual ()
+  in
+  (* Table Never_virtual recorded before declared intent is later strengthened to On_device: legacy
+     Placements.get gives table entries precedence over tn.memory_mode_intent, so open_of_legacy
+     must still resolve through the table Never_virtual arm (Local at threshold=256) with refined
+     table provenance. *)
+  let n_tbl_nv_then_dev =
+    add_node ~label:"m_tnv_then_dev" ~dims:[| 4 |] ~obs:false ~table:Tn.Never_virtual ()
+  in
+  Tn.update_memory_mode n_tbl_nv_then_dev Tn.On_device prov_a;
+  let _n_virt_u = add_node ~label:"m_virt_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Virtual () in
+  let _n_virt_o = add_node ~label:"m_virt_o" ~dims:[| 4 |] ~obs:true ~intent:Tn.Virtual () in
+  let _n_loc_u = add_node ~label:"m_loc_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.Local () in
+  let _n_dev_u = add_node ~label:"m_dev_u" ~dims:[| 4 |] ~obs:false ~intent:Tn.On_device () in
+  let _n_tbl_virt_o = add_node ~label:"m_tvirt_o" ~dims:[| 4 |] ~obs:true ~table:Tn.Virtual () in
+  let _n_tbl_loc_u = add_node ~label:"m_tloc_u" ~dims:[| 4 |] ~obs:false ~table:Tn.Local () in
+  let _n_tbl_dev_u = add_node ~label:"m_tdev_u" ~dims:[| 4 |] ~obs:false ~table:Tn.On_device () in
+  let nodes = Set.of_list (module Tn) !cases in
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      PPC.check_placements ~label:"synthetic matrix (threshold=256)" ~plc ~nodes ();
+      let open_ = Tn.Placements.open_of_legacy plc in
+      p "matrix: Effectively_constant stays Virtual even when observable"
+        (Tn.equal_decision (Tn.Placements.seal_node open_ n_const_u) Tn.Virtual
+        && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_o) Tn.Virtual);
+      p "matrix: Effectively_constant + Never_virtual (and table On_device) resolves On_device"
+        (Tn.equal_decision (Tn.Placements.seal_node open_ n_const_nv) Tn.On_device
+        && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_dev) Tn.On_device);
+      p
+        "matrix: legacy table Never_virtual keeps precedence over later On_device intent (resolves \
+         Local)"
+        (Tn.equal_decision (Tn.Placements.seal_node open_ n_tbl_nv_then_dev) Tn.Local));
+  (* Disabled stack threshold (= 0): large Never_virtual resolves Local. *)
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "0") ]
+    (fun () -> PPC.check_placements ~label:"synthetic matrix (threshold=0)" ~plc ~nodes ());
+
+  (* Direct Proposed_never_virtual on Effectively_constant inside open_ resolves On_device even when
+     small and unobserved (matching §2.1 and transition_memory_mode). *)
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      let c_small = mk ~dims:[| 4 |] "m_direct_const_nv" in
+      Tn.update_memory_mode c_small Tn.Effectively_constant prov_a;
+      let o =
+        match
+          Tn.Placements.propose_never_virtual
+            (Tn.Placements.start Tn.Placements.empty_sealed)
+            c_small prov_b
+        with
+        | Ok o -> o
+        | Error _ -> failwith "unexpected refusal"
+      in
+      let s =
+        match
+          Tn.Placements.seal o ~nodes:(Set.singleton (module Tn) c_small) ~provenance:prov_a
+        with
+        | Ok s -> s
+        | Error _ -> failwith "unexpected seal refusal"
+      in
+      p
+        "direct open_: Proposed_never_virtual on small Effectively_constant resolves On_device \
+         with Refined provenance"
+        (Tn.equal_decision (Tn.Placements.seal_node o c_small) Tn.On_device
+        &&
+        match Tn.Placements.decided s c_small with
+        | Some (Tn.On_device, prov) -> Tn.equal_provenance prov (Tn.Refined (prov_b, prov_a))
+        | _ -> false));
+
+  (* open_of_legacy rejects unexpected Effectively_constant directly in legacy table. *)
+  let bad_plc = Tn.Placements.create () in
+  let bad_tn = mk ~dims:[| 4 |] "m_bad_const_tbl" in
+  Tn.Placements.update bad_plc bad_tn Tn.Effectively_constant prov_a;
+  p "open_of_legacy rejects unexpected Effectively_constant entry in placements table"
+    (match Tn.Placements.open_of_legacy bad_plc with
+    | _ -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"Effectively_constant")

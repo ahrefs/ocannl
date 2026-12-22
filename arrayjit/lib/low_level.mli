@@ -1895,7 +1895,7 @@ val optimize_integer_pow : bool ref
 type traced_store = traced_array Map.M(Tnode).t [@@deriving sexp_of]
 
 type optimize_ctx = {
-  computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
+  computations : (Indexing.axis_index array option * t) list Map.M(Tnode).t;
       (** The computations (of the tensor node) are retrieved for optimization just as they are
           populated, so that the inlined code corresponds precisely to the changes to the arrays
           that would happen up till that point. Within the code blocks paired with an index tuple,
@@ -1911,18 +1911,21 @@ type optimize_ctx = {
           execution point. The recompute-vs-materialize semantics is deliberately not fixed at this
           level; users select the reading via the memory-mode intent and via routine boundaries
           (routine execution is manual). See "Recompute-at-read" in docs/lowering_and_inlining.md.
-      *)
+
+          Persistent since ahrefs/ocannl#1000 Slice 3 (row Y5b): {!optimize} and {!specialize_proc}
+          never mutate the incoming [computations] map; callers obtain successor computations from
+          the returned {!optimized.optimize_ctx}. *)
   placements : Tnode.Placements.t;
       (** Per-compilation-lineage memory-mode resolution
           (docs/design/context-scoped-memory-modes.md): the pipeline's placement decisions (Virtual
           / Local / On_device) land here, seeded by and never written back to the tnodes' declared
           intent ({!Tnode.field-memory_mode_intent}). *)
-  alias_candidates : Hash_set.M(Tnode).t;
+  alias_candidates : Tnode.t_set;
       (** gh-ocannl-489 liveness-based buffer aliasing: nodes the memory planner may place at
           overlapping byte ranges within the routine's working pool (decided per compile, before
           codegen). Codegen must not emit the [restrict] qualifier for these parameters — whether a
           candidate pair actually shares bytes is settled only at link time, and an aliased
-          [restrict] pair is a miscompile. *)
+          [restrict] pair is a miscompile. Persistent since ahrefs/ocannl#1000 Slice 3 (row Y5b). *)
   inline_preferences : Hash_set.M(Tnode).t;
       (** gh-555: the [Inline] half of the per-lineage inlining decision vector. A node recorded
           here is exempt from the heuristic virtualization caps ([virtualize_max_visits],
@@ -1946,10 +1949,12 @@ type optimize_ctx = {
 val empty_optimize_ctx : unit -> optimize_ctx
 
 val copy_optimize_ctx : optimize_ctx -> optimize_ctx
-(** A shallow-copy fork of the lineage state (each of its tables): the copy sees everything decided
-    so far; its later mutations are invisible to the original and to sibling copies. Backend
-    [compile] forks the incoming context's [optimize_ctx] through this, so sibling candidate
-    compiles from one frontier are hermetic. *)
+(** A shallow-copy fork of the remaining mutable lineage tables ([placements], [inline_preferences],
+    [footprint_preferences]), sharing the persistent {!field-computations} and
+    {!field-alias_candidates} collections in O(1): the copy sees everything decided so far; its
+    later mutations are invisible to the original and to sibling copies. Backend [compile] forks the
+    incoming context's [optimize_ctx] through this, so sibling candidate compiles from one frontier
+    are hermetic. *)
 
 (** {2 The placement provenances this module reads back}
 
@@ -2301,7 +2306,10 @@ val optimize :
     [optimize] leaves every store's [debug] field untouched. Under routine logging, [C_syntax]
     renders the [# ...] source line for every blank-[debug] store at codegen time through
     {!store_source_printer} (minted once over the batch with trailing ["__"] reserved), while
-    keeping any explicit non-blank [debug] text verbatim. *)
+    keeping any explicit non-blank [debug] text verbatim.
+
+    Updated stored computations are returned functionally on the resulting {!optimized.optimize_ctx}
+    rather than mutated into the incoming [optimize_ctx]. *)
 
 type analysis
 (** Decision-independent analysis of a lowered routine (gh-555 step 1): the structural per-node
@@ -2324,8 +2332,9 @@ val specialize_proc :
     {!optimize}: the analysis keeps both charges, so one analysis serves either), virtualization,
     cleanup, simplification and CSE. Cheap to replay per candidate over one shared [analysis]
     (gh-555): sibling calls with hermetic [optimize_ctx] forks (see [copy_optimize_ctx]) produce
-    hermetic [optimized] results — the persistent traced store is shared in O(1) and updated
-    functionally per specialization. *)
+    hermetic [optimized] results — both the persistent traced store and the persistent
+    [computations] map are shared in O(1) and updated functionally on the returned
+    {!optimized.optimize_ctx}. *)
 
 val validate_virtualization_decision_coverage :
   ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.t -> t -> unit

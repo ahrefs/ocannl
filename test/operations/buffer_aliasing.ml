@@ -415,7 +415,7 @@ let () =
       p_exists
         (Stdlib.Format.asprintf "%s: stored replay reads %a" name Tn.Debug_name.pp
            (Tn.debug_name source))
-        (Hashtbl.find_multi lowered.LL.optimize_ctx.computations self)
+        (Map.find_multi lowered.LL.optimize_ctx.computations self)
         ~f:(fun (_, code) -> Set.mem (LL.replay_facts ~placements ~self code).replay_reads source)
     in
     if not stored then (

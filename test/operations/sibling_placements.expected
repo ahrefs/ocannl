@@ -1,5 +1,35 @@
+sibling_a (pre-forcing): node domain is non-empty: true
+sibling_a (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+sibling_a (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+sibling_b (pre-forcing): node domain is non-empty: true
+sibling_b (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+sibling_b (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+sibling_a (pre-forcing): domain visits legacy state Virtual: true
+sibling_b (pre-forcing): domain visits legacy state Never_virtual: true
+sibling_a (post-compile): node domain is non-empty: true
+sibling_a (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+sibling_a (post-compile): source legacy placements table and open_ peek answers are untouched: true
+sibling_b (post-compile): node domain is non-empty: true
+sibling_b (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+sibling_b (post-compile): source legacy placements table and open_ peek answers are untouched: true
 lineage A virtualized x: true
 lineage B kept x non-virtual: true
 x declared intent untouched: true
 out1 (= 4*src): 4.0 8.0 12.0 16.0
 out2 (= 2*src + 2*src[0]): 4.0 6.0 8.0 10.0
+Y1a: seal preserves proposed nodes even when absent from nodes set: true
+Y1a: sibling open_ proposals are isolated from each other and from parent: true
+Y1a: current-compile concrete proposal is revisable (Local -> On_device) leaving prior open_ intact: true
+Y1a: Never_virtual lives inside open_ only (peek is None, seal_node resolves): true
+Y1a: identical propose and propose_never_virtual over non-virtual are idempotent: true
+Y1a: seal preserves inherited entries outside child nodes set: true
+Y1a: incompatible propose against inherited Virtual/Local/On_device returns Already_sealed: true
+Y1a: compatible propose and propose_never_virtual against inherited decisions succeed: true
+Y1a: failed propose leaves its open_ argument usable for follow-on proposals and seal: true
+Y1a: Never_virtual -> Virtual, Current_virtual -> Never_virtual, and fixed-intent violations return Incompatible_constraint: true
+Y1a: Never_virtual constraint persists across concrete revisions in both orderings (propose_never_virtual -> Local -> Virtual and Local -> propose_never_virtual -> Virtual): true
+Y1a: proposing Local for an observable node returns Observable_cannot_be_local: true
+Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent and preserves original provenance: true
+Y1a: decided_exn raises Invalid_argument on absent node: true
+Y5b: copy_optimize_ctx shares persistent computations and alias_candidates in O(1): true
+Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map: true

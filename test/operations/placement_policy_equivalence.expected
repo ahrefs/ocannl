@@ -1,0 +1,28 @@
+frontend corpus (pre-forcing): node domain is non-empty: true
+frontend corpus (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+frontend corpus (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+frontend corpus (pre-forcing): domain visits legacy state Virtual: true
+frontend corpus (pre-forcing): domain visits legacy state On_device: true
+frontend corpus (pre-forcing): domain visits legacy state Effectively_constant: true
+frontend corpus (pre-forcing): domain visits legacy state None: true
+frontend corpus (post-compile): node domain is non-empty: true
+frontend corpus (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+frontend corpus (post-compile): source legacy placements table and open_ peek answers are untouched: true
+cap-materialized corpus (pre-forcing): node domain is non-empty: true
+cap-materialized corpus (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+cap-materialized corpus (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+cap-materialized corpus (pre-forcing): domain visits legacy state Never_virtual: true
+cap corpus: small unobserved Never_virtual resolves Local: true
+cap corpus: small observable Never_virtual resolves On_device: true
+cap corpus: large unobserved Never_virtual resolves On_device: true
+synthetic matrix (threshold=256): node domain is non-empty: true
+synthetic matrix (threshold=256): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+synthetic matrix (threshold=256): source legacy placements table and open_ peek answers are untouched: true
+matrix: Effectively_constant stays Virtual even when observable: true
+matrix: Effectively_constant + Never_virtual (and table On_device) resolves On_device: true
+matrix: legacy table Never_virtual keeps precedence over later On_device intent (resolves Local): true
+synthetic matrix (threshold=0): node domain is non-empty: true
+synthetic matrix (threshold=0): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+synthetic matrix (threshold=0): source legacy placements table and open_ peek answers are untouched: true
+direct open_: Proposed_never_virtual on small Effectively_constant resolves On_device with Refined provenance: true
+open_of_legacy rejects unexpected Effectively_constant entry in placements table: true

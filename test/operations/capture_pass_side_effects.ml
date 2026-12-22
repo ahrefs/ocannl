@@ -37,7 +37,7 @@ let inputs (o : LL.optimized) =
 
 (* The [Set]s of [tn] across every component the lineage stored for it. *)
 let stored_sets (ctx : LL.optimize_ctx) tn =
-  Option.value_map (Hashtbl.find ctx.LL.computations tn) ~default:0 ~f:(fun comps ->
+  Option.value_map (Map.find ctx.LL.computations tn) ~default:0 ~f:(fun comps ->
       List.sum
         (module Int)
         comps
@@ -97,7 +97,9 @@ let case_duplicate ~label ~tag ~candidates ~with_reader =
   | Ok o ->
       p (label ^ ": y is deferred") (known_virtual o y);
       if with_reader then p (label ^ ": later reader r is deferred") (known_virtual o r);
-      p (label ^ ": y holds exactly one accumulating component") (stored_sets ctx y = 1);
+      p
+        (label ^ ": y holds exactly one accumulating component")
+        (stored_sets o.LL.optimize_ctx y = 1);
       let got = execute ~name:("cpse_" ^ tag) o ~seed ~read in
       p_all
         (label ^ ": y executes to k, accumulated once")
@@ -150,7 +152,7 @@ let case_nested_under_width1 () =
     let ctx = LL.empty_optimize_ctx () in
     let llc, w, y, seed, read = build ~sfx ~materialize_w ~materialize_y in
     let o = optimize_in ctx ~name:("cpse_" ^ tag ^ sfx) llc in
-    (ctx, o, w, y, execute ~name:("cpse_" ^ tag ^ sfx) o ~seed ~read)
+    (o.LL.optimize_ctx, o, w, y, execute ~name:("cpse_" ^ tag ^ sfx) o ~seed ~read)
   in
   let ctx, o, w, y, got = run ~sfx:"" ~materialize_w:false ~materialize_y:false in
   p (label ^ ": w is deferred") (known_virtual o w);
@@ -212,7 +214,7 @@ let case_nested_reader_and_declared_virtual () =
     (known_virtual o w && known_virtual o y && known_virtual o r);
   p
     (label ^ ": y holds one accumulating component and no buffer reads of y or r survive")
-    (stored_sets ctx y = 1 && count_get o y = 0 && count_get o r = 0);
+    (stored_sets o.LL.optimize_ctx y = 1 && count_get o y = 0 && count_get o r = 0);
   let got = execute ~name:"cpse_nlr" o ~seed ~read in
   let llc_m, _, _, _, seed_m, read_m = build_reader ~tag:"nlrm" ~materialize_y:true in
   let got_m =
@@ -389,7 +391,7 @@ let case_bare_provisional_store () =
   let o = optimize_in ctx ~name:"cpse_bp" llc in
   p
     (label ^ ": y and r stay virtual with one accumulating component")
-    (known_virtual o y && known_virtual o r && stored_sets ctx y = 1);
+    (known_virtual o y && known_virtual o r && stored_sets o.LL.optimize_ctx y = 1);
   let got = execute ~name:"cpse_bp" o ~seed ~read in
   let llc_m, _, _, seed_m, read_m = build ~tag:"bpm" ~materialize_y:true in
   let got_m =
@@ -514,7 +516,7 @@ let case_dead_arm_splice () =
   let ctx = LL.empty_optimize_ctx () in
   let o_a = optimize_in ctx ~name:("cpse_" ^ tag ^ "_a") llc_a in
   p (label ^ ": routine A defers v") (known_virtual o_a v);
-  let o_b = optimize_in ctx ~name:("cpse_" ^ tag ^ "_b") llc_b in
+  let o_b = optimize_in o_a.LL.optimize_ctx ~name:("cpse_" ^ tag ^ "_b") llc_b in
   p (label ^ ": the candidate w stays virtual") (known_virtual o_b w);
   p
     (label ^ ": extra keeps its raw guards-taken verdict (not spliced, not an input)")

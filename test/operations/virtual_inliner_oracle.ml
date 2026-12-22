@@ -570,9 +570,10 @@ let build ?(materialized_src = false) ?(plant_transpose = plant_transpose) prog 
 (* === Running both arms === *)
 
 let optimize_routines ?materialized b =
-  let ctx = LL.empty_optimize_ctx () in
-  List.map b.routines ~f:(fun llc ->
-      optimize_in ?materialized ~static_indices:b.static_indices ctx ~name:"vio" llc)
+  snd
+    (List.fold_map b.routines ~init:(LL.empty_optimize_ctx ()) ~f:(fun ctx llc ->
+         let o = optimize_in ?materialized ~static_indices:b.static_indices ctx ~name:"vio" llc in
+         (o.LL.optimize_ctx, o)))
 
 let evaluate prog b (os : LL.optimized list) =
   let memory =

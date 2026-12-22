@@ -86,9 +86,37 @@ let () =
   let comp_b = make_comp ~name:"sibling_b" ~src ~x ~out:out2 ~repeat_cell0:true in
   let ctx0 = Context.auto () in
   let ctx0 = Context.set_values ctx0 src [| 1.; 2.; 3.; 4. |] in
+  (* Lower before compiling so we can check differential placement-policy equivalence against the
+     pre-forcing lowering table as well as the post-compile shipped segments. *)
+  let low_a = Context.lower ~name:"sibling_a" ctx0 comp_a Idx.Empty in
+  let low_b = Context.lower ~name:"sibling_b" ctx0 comp_b Idx.Empty in
+  let opt_a = Context.lowered low_a and opt_b = Context.lowered low_b in
+  let dom_a = Placement_policy_check.domain_of ~comp:comp_a ~lowered:opt_a () in
+  let dom_b = Placement_policy_check.domain_of ~comp:comp_b ~lowered:opt_b () in
+  Placement_policy_check.check_placements ~label:"sibling_a (pre-forcing)"
+    ~plc:opt_a.Ir.Low_level.optimize_ctx.placements ~nodes:dom_a ();
+  Placement_policy_check.check_placements ~label:"sibling_b (pre-forcing)"
+    ~plc:opt_b.Ir.Low_level.optimize_ctx.placements ~nodes:dom_b ();
+  Placement_policy_check.check_state_present ~label:"sibling_a (pre-forcing)"
+    ~plc:opt_a.Ir.Low_level.optimize_ctx.placements ~nodes:dom_a ~state:`Virtual "Virtual";
+  Placement_policy_check.check_state_present ~label:"sibling_b (pre-forcing)"
+    ~plc:opt_b.Ir.Low_level.optimize_ctx.placements ~nodes:dom_b ~state:`Never_virtual
+    "Never_virtual";
   (* Sibling compiles from the SAME context. *)
-  let ctx_a, routine_a = Context.compile ctx0 comp_a Idx.Empty in
-  let ctx_b, routine_b = Context.compile ctx0 comp_b Idx.Empty in
+  let ctx_a, routine_a = Context.link (Context.compile_lowered ctx0 low_a) in
+  let ctx_b, routine_b = Context.link (Context.compile_lowered ctx0 low_b) in
+  let dom_a_post =
+    Placement_policy_check.domain_of ~comp:comp_a ~lowered:opt_a
+      ~segments:routine_a.Context.segments ()
+  in
+  let dom_b_post =
+    Placement_policy_check.domain_of ~comp:comp_b ~lowered:opt_b
+      ~segments:routine_b.Context.segments ()
+  in
+  Placement_policy_check.check_placements ~label:"sibling_a (post-compile)"
+    ~plc:(Context.placements ctx_a) ~nodes:dom_a_post ();
+  Placement_policy_check.check_placements ~label:"sibling_b (post-compile)"
+    ~plc:(Context.placements ctx_b) ~nodes:dom_b_post ();
   let ctx_a = Context.run ctx_a routine_a in
   let ctx_b = Context.run ctx_b routine_b in
   p "lineage A virtualized x" (Tn.Placements.known_virtual (Context.placements ctx_a) x);
@@ -100,4 +128,196 @@ let () =
     Stdio.printf "\n"
   in
   show "out1 (= 4*src)" (Context.get_values ctx_a out1);
-  show "out2 (= 2*src + 2*src[0])" (Context.get_values ctx_b out2)
+  show "out2 (= 2*src + 2*src[0])" (Context.get_values ctx_b out2);
+
+  (* ahrefs/ocannl#1000 Slice 3 (Y1a): sibling isolation, revisability, inherited finality, and
+     refusal/fixed-intent constraints on [Tnode.Placements.open_] / [sealed]. *)
+  let prov_a = Tn.Site "99:test-setup" and prov_b = Tn.Site "991:test-setup" in
+  let p_inh_virt = mk ~dims:[| n |] "y1_inh_virt" in
+  let p_inh_loc = mk ~dims:[| n |] "y1_inh_loc" in
+  let p_inh_dev = mk ~dims:[| n |] "y1_inh_dev" in
+  let p_div = mk ~dims:[| n |] "y1_div" in
+  let p_rev = mk ~dims:[| n |] "y1_rev" in
+  let p_nv = mk ~dims:[| n |] "y1_nv" in
+  let p_extra = mk ~dims:[| n |] "y1_extra" in
+  let p_outside = mk ~dims:[| n |] "y1_outside" in
+  let ok_exn = function Ok v -> v | Error _ -> failwith "unexpected Placements refusal" in
+  let is_already_sealed = function Error (Tn.Placements.Already_sealed _) -> true | _ -> false in
+  let is_incompat = function
+    | Error (Tn.Placements.Incompatible_constraint _) -> true
+    | _ -> false
+  in
+  let o0 = Tn.Placements.start Tn.Placements.empty_sealed in
+  let o0 = ok_exn (Tn.Placements.propose o0 p_inh_virt Tn.Virtual prov_a) in
+  let o0 = ok_exn (Tn.Placements.propose o0 p_inh_loc Tn.Local prov_a) in
+  let o0 = ok_exn (Tn.Placements.propose o0 p_inh_dev Tn.On_device prov_a) in
+  let o0 = ok_exn (Tn.Placements.propose o0 p_outside Tn.On_device prov_a) in
+  let s_parent =
+    ok_exn
+      (Tn.Placements.seal o0
+         ~nodes:(Set.of_list (module Tn) [ p_inh_virt; p_inh_loc; p_inh_dev ])
+         ~provenance:prov_a)
+  in
+  p "Y1a: seal preserves proposed nodes even when absent from nodes set"
+    (Option.equal Tn.equal_decision
+       (Option.map (Tn.Placements.decided s_parent p_outside) ~f:fst)
+       (Some Tn.On_device));
+  (* Two sibling open_ values started from one sealed parent with divergent proposals. *)
+  let sib_a = Tn.Placements.start s_parent in
+  let sib_b = Tn.Placements.start s_parent in
+  let sib_a1 = ok_exn (Tn.Placements.propose sib_a p_div Tn.Virtual prov_a) in
+  let sib_b1 = ok_exn (Tn.Placements.propose sib_b p_div Tn.On_device prov_b) in
+  let sib_a2 = ok_exn (Tn.Placements.propose sib_a1 p_rev Tn.Local prov_a) in
+  let sib_a3 = ok_exn (Tn.Placements.propose sib_a2 p_rev Tn.On_device prov_b) in
+  let sib_b2 = ok_exn (Tn.Placements.propose_never_virtual sib_b1 p_nv prov_b) in
+  p "Y1a: sibling open_ proposals are isolated from each other and from parent"
+    (Option.equal Tn.equal_decision (Tn.Placements.peek sib_a1 p_div) (Some Tn.Virtual)
+    && Option.equal Tn.equal_decision (Tn.Placements.peek sib_b1 p_div) (Some Tn.On_device)
+    && Option.is_none (Tn.Placements.peek sib_a p_div)
+    && Option.is_none (Tn.Placements.peek sib_a3 p_nv)
+    && Option.is_none (Tn.Placements.peek sib_b2 p_rev));
+  p
+    "Y1a: current-compile concrete proposal is revisable (Local -> On_device) leaving prior open_ \
+     intact"
+    (Option.equal Tn.equal_decision (Tn.Placements.peek sib_a2 p_rev) (Some Tn.Local)
+    && Option.equal Tn.equal_decision (Tn.Placements.peek sib_a3 p_rev) (Some Tn.On_device));
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      p "Y1a: Never_virtual lives inside open_ only (peek is None, seal_node resolves)"
+        (Option.is_none (Tn.Placements.peek sib_b2 p_nv)
+        && Tn.equal_decision (Tn.Placements.seal_node sib_b2 p_nv) Tn.Local));
+  (* Idempotency preserves original provenance and never demotes concrete non-virtual. *)
+  let sib_idem = ok_exn (Tn.Placements.propose sib_a3 p_rev Tn.On_device prov_a) in
+  let sib_idem_nv = ok_exn (Tn.Placements.propose_never_virtual sib_idem p_rev prov_a) in
+  let s_idem =
+    ok_exn
+      (Tn.Placements.seal sib_idem_nv ~nodes:(Set.singleton (module Tn) p_rev) ~provenance:prov_a)
+  in
+  p "Y1a: identical propose and propose_never_virtual over non-virtual are idempotent"
+    (match Tn.Placements.decided s_idem p_rev with
+    | Some (Tn.On_device, p_got) -> Tn.equal_provenance p_got prov_b
+    | _ -> false);
+  p "Y1a: seal preserves inherited entries outside child nodes set"
+    (Tn.equal_decision (Tn.Placements.decided_exn s_idem p_inh_virt) Tn.Virtual
+    && Tn.equal_decision (Tn.Placements.decided_exn s_idem p_outside) Tn.On_device);
+  (* Inherited finality: incompatible proposals return Already_sealed and leave open_ usable. *)
+  p "Y1a: incompatible propose against inherited Virtual/Local/On_device returns Already_sealed"
+    (is_already_sealed (Tn.Placements.propose sib_a3 p_inh_virt Tn.On_device prov_b)
+    && is_already_sealed (Tn.Placements.propose_never_virtual sib_a3 p_inh_virt prov_b)
+    && is_already_sealed (Tn.Placements.propose sib_a3 p_inh_loc Tn.On_device prov_b)
+    && is_already_sealed (Tn.Placements.propose sib_a3 p_inh_dev Tn.Local prov_b));
+  p "Y1a: compatible propose and propose_never_virtual against inherited decisions succeed"
+    (Result.is_ok (Tn.Placements.propose sib_a3 p_inh_virt Tn.Virtual prov_b)
+    && Result.is_ok (Tn.Placements.propose_never_virtual sib_a3 p_inh_loc prov_b)
+    && Result.is_ok (Tn.Placements.propose_never_virtual sib_a3 p_inh_dev prov_b));
+  let sib_after_fail = ok_exn (Tn.Placements.propose sib_a3 p_extra Tn.Local prov_b) in
+  p "Y1a: failed propose leaves its open_ argument usable for follow-on proposals and seal"
+    (Option.equal Tn.equal_decision (Tn.Placements.peek sib_after_fail p_extra) (Some Tn.Local)
+    && Tn.equal_decision (Tn.Placements.seal_node sib_after_fail p_div) Tn.Virtual);
+  (* Refusal constraints and fixed-intent compatibility. *)
+  let p_fix_dev = mk ~dims:[| n |] "y1_fix_dev" in
+  let p_fix_virt = mk ~dims:[| n |] "y1_fix_virt" in
+  let p_fix_nv = mk ~dims:[| n |] "y1_fix_nv" in
+  Tn.update_memory_mode p_fix_dev Tn.On_device prov_a;
+  Tn.update_memory_mode p_fix_virt Tn.Virtual prov_a;
+  Tn.update_memory_mode p_fix_nv Tn.Never_virtual prov_a;
+  p
+    "Y1a: Never_virtual -> Virtual, Current_virtual -> Never_virtual, and fixed-intent violations \
+     return Incompatible_constraint"
+    (is_incompat (Tn.Placements.propose sib_b2 p_nv Tn.Virtual prov_a)
+    && is_incompat (Tn.Placements.propose_never_virtual sib_a1 p_div prov_b)
+    && is_incompat (Tn.Placements.propose sib_a p_fix_dev Tn.Virtual prov_b)
+    && is_incompat (Tn.Placements.propose sib_a p_fix_dev Tn.Local prov_b)
+    && is_incompat (Tn.Placements.propose sib_a p_fix_virt Tn.On_device prov_b)
+    && is_incompat (Tn.Placements.propose_never_virtual sib_a p_fix_virt prov_b)
+    && is_incompat (Tn.Placements.propose sib_a p_fix_nv Tn.Virtual prov_b));
+  let is_incompat_nv = function
+    | Error (Tn.Placements.Incompatible_constraint { prior = `Never_virtual; _ }) -> true
+    | _ -> false
+  in
+  let is_obs_local = function
+    | Error (Tn.Placements.Observable_cannot_be_local _) -> true
+    | _ -> false
+  in
+  let p_nv_order1 = mk ~dims:[| n |] "y1_nv_ord1" in
+  let p_nv_order2 = mk ~dims:[| n |] "y1_nv_ord2" in
+  let p_obs_loc = mk ~dims:[| n |] "y1_obs_loc" in
+  Tn.set_observable p_obs_loc;
+  let o_ord1 =
+    ok_exn
+      (Tn.Placements.propose
+         (ok_exn (Tn.Placements.propose_never_virtual sib_a p_nv_order1 prov_a))
+         p_nv_order1 Tn.Local prov_b)
+  in
+  let o_ord2 =
+    ok_exn
+      (Tn.Placements.propose_never_virtual
+         (ok_exn (Tn.Placements.propose sib_a p_nv_order2 Tn.Local prov_a))
+         p_nv_order2 prov_b)
+  in
+  p
+    "Y1a: Never_virtual constraint persists across concrete revisions in both orderings \
+     (propose_never_virtual -> Local -> Virtual and Local -> propose_never_virtual -> Virtual)"
+    (is_incompat_nv (Tn.Placements.propose o_ord1 p_nv_order1 Tn.Virtual prov_b)
+    && is_incompat_nv (Tn.Placements.propose o_ord2 p_nv_order2 Tn.Virtual prov_b));
+  p "Y1a: proposing Local for an observable node returns Observable_cannot_be_local"
+    (is_obs_local (Tn.Placements.propose sib_a p_obs_loc Tn.Local prov_a));
+  (* Idempotence of imported proposals/constraints after legacy intent strengthening
+     (tnode.mli:568): repeating the already-recorded proposal/constraint succeeds and preserves
+     original provenance. *)
+  let p_imp_virt = mk ~dims:[| n |] "y1_imp_virt" in
+  let p_imp_nv = mk ~dims:[| n |] "y1_imp_nv" in
+  let imp_tbl = Tn.Placements.create () in
+  Tn.Placements.update imp_tbl p_imp_virt Tn.Virtual prov_a;
+  Tn.Placements.update imp_tbl p_imp_nv Tn.Never_virtual prov_a;
+  Tn.update_memory_mode p_imp_virt Tn.On_device prov_b;
+  Tn.update_memory_mode p_imp_nv Tn.Virtual prov_b;
+  let o_imp = Tn.Placements.open_of_legacy imp_tbl in
+  let o_imp_v = ok_exn (Tn.Placements.propose o_imp p_imp_virt Tn.Virtual prov_b) in
+  let o_imp_vnv = ok_exn (Tn.Placements.propose_never_virtual o_imp_v p_imp_nv prov_b) in
+  Utils.with_stated_config
+    [ ("stack_threshold_in_bytes", "256") ]
+    (fun () ->
+      let s_imp =
+        ok_exn
+          (Tn.Placements.seal o_imp_vnv
+             ~nodes:(Set.of_list (module Tn) [ p_imp_virt; p_imp_nv ])
+             ~provenance:prov_b)
+      in
+      p
+        "Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent \
+         and preserves original provenance"
+        ((match Tn.Placements.decided s_imp p_imp_virt with
+           | Some (Tn.Virtual, got) -> Tn.equal_provenance got prov_a
+           | _ -> false)
+        &&
+        match Tn.Placements.decided s_imp p_imp_nv with
+        | Some (Tn.Local, got) -> Tn.equal_provenance got (Tn.Refined (prov_a, prov_b))
+        | _ -> false));
+  p "Y1a: decided_exn raises Invalid_argument on absent node"
+    (match Tn.Placements.decided_exn s_parent p_extra with
+    | _ -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"y1_extra");
+
+  (* ahrefs/ocannl#1000 Slice 3 (Y5b): persistent optimize_ctx.computations sibling isolation and
+     O(1) sharing in copy_optimize_ctx. *)
+  let module LL = Ir.Low_level in
+  let base_octx = LL.empty_optimize_ctx () in
+  let copied_octx = LL.copy_optimize_ctx base_octx in
+  p "Y5b: copy_optimize_ctx shares persistent computations and alias_candidates in O(1)"
+    (phys_equal base_octx.LL.computations copied_octx.LL.computations
+    && phys_equal base_octx.LL.alias_candidates copied_octx.LL.alias_candidates);
+  let y5_src = mk ~dims:[| n |] "y5_src" in
+  let y5_x = mk ~dims:[| n |] "y5_x" in
+  let y5_out = mk ~dims:[| n |] "y5_out" in
+  Tn.update_memory_mode y5_src Tn.On_device prov_a;
+  Tn.update_memory_mode y5_out Tn.On_device prov_a;
+  let y5_comp = make_comp ~name:"y5_sib" ~src:y5_src ~x:y5_x ~out:y5_out ~repeat_cell0:false in
+  let y5_in_ctx = LL.empty_optimize_ctx () in
+  let y5_opt =
+    Asgns.lower y5_in_ctx ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"y5_sib" []
+      y5_comp.Asgns.asgns
+  in
+  p "Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map"
+    (Map.is_empty y5_in_ctx.LL.computations && Map.mem y5_opt.LL.optimize_ctx.LL.computations y5_x)

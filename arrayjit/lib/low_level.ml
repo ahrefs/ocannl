@@ -1745,9 +1745,9 @@ let default_traced_array tn =
   }
 
 type optimize_ctx = {
-  computations : (Tnode.t, (Indexing.axis_index array option * t) list) Base.Hashtbl.t;
+  computations : (Indexing.axis_index array option * t) list Map.M(Tnode).t;
   placements : Tnode.Placements.t;
-  alias_candidates : Hash_set.M(Tnode).t;
+  alias_candidates : Tnode.t_set;
   inline_preferences : Hash_set.M(Tnode).t;
   footprint_preferences : Hash_set.M(Tnode).t;
 }
@@ -1755,9 +1755,9 @@ type optimize_ctx = {
 
 let empty_optimize_ctx () =
   {
-    computations = Hashtbl.create (module Tnode);
+    computations = Map.empty (module Tnode);
     placements = Tnode.Placements.create ();
-    alias_candidates = Hash_set.create (module Tnode);
+    alias_candidates = Set.empty (module Tnode);
     inline_preferences = Hash_set.create (module Tnode);
     footprint_preferences = Hash_set.create (module Tnode);
   }
@@ -1765,9 +1765,9 @@ let empty_optimize_ctx () =
 let copy_optimize_ctx
     { computations; placements; alias_candidates; inline_preferences; footprint_preferences } =
   {
-    computations = Hashtbl.copy computations;
+    computations;
     placements = Tnode.Placements.copy placements;
-    alias_candidates = Hash_set.copy alias_candidates;
+    alias_candidates;
     inline_preferences = Hash_set.copy inline_preferences;
     footprint_preferences = Hash_set.copy footprint_preferences;
   }
@@ -4362,7 +4362,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
           && not (Option.exists !at_idcs ~f:(Array.exists ~f:(axis_index_mentions_symbol s)))
         then raise @@ Non_virtual "147:enclosing-repetition-loop");
     let current_computations =
-      Hashtbl.find optim_ctx.computations traced.tn |> Option.value ~default:[]
+      Map.find optim_ctx.computations traced.tn |> Option.value ~default:[]
     in
     let stored =
       elide_unevaluated_operands static_indices
@@ -4370,13 +4370,19 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
           Option.exists !at_idcs ~f:(Array.exists ~f:(axis_index_mentions_symbol s)))
         top_llc
     in
-    Hashtbl.set optim_ctx.computations ~key:traced.tn
-      ~data:(supersede ~self:traced.tn (!at_idcs, stored) current_computations)
+    {
+      optim_ctx with
+      computations =
+        Map.set optim_ctx.computations ~key:traced.tn
+          ~data:(supersede ~self:traced.tn (!at_idcs, stored) current_computations);
+    }
   with Non_virtual i -> (
     match Tn.Placements.get optim_ctx.placements traced.tn with
     | Some (Virtual, decided_by) ->
         raise (Utils.User_error (virtual_unstorable_rejection traced.tn ~decided_by ~code:i))
-    | _ -> Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i))
+    | _ ->
+        Tn.Placements.update optim_ctx.placements traced.tn Never_virtual (Site i);
+        optim_ctx)
 
 (* Loop symbols a scalar expression's value depends on, syntactically, resolving scalar scope-locals
    through [locals] — accumulated per-scope-id assignment symbols (see {!scope_value_syms}). *)
@@ -5937,7 +5943,7 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
     (static_indices : Indexing.static_symbol list) (call_args : Indexing.axis_index array) :
     (t * Set.M(Int).t) option =
   let computations =
-    Hashtbl.find optim_ctx.computations traced.tn
+    Map.find optim_ctx.computations traced.tn
     |> Option.value_or_thunk ~default:(fun () ->
         raise @@ Utils.User_error (missing_computation_rejection optim_ctx.placements traced))
   in
@@ -5999,7 +6005,7 @@ let replay_reads_local_buffer plc computations ~self components =
        && (not (Hash_set.mem seen tn))
        &&
        (Hash_set.add seen tn;
-        Option.exists (Hashtbl.find computations tn) ~f:(components_read_local ~self:tn))
+        Option.exists (Map.find computations tn) ~f:(components_read_local ~self:tn))
   and components_read_local ~self components =
     let scope_retracts tn = (not (Tn.equal tn self)) && scope_retracts_to_buffer plc tn in
     List.exists components ~f:(fun (_, code) ->
@@ -6049,7 +6055,7 @@ let replay_free_locals ?(static_indices = [])
       match (Set.is_empty prev_active, Hashtbl.find memo tn) with
       | true, Some fl -> (fl, false)
       | _ -> (
-          match Hashtbl.find computations tn with
+          match Map.find computations tn with
           | None -> (empty_locals, false)
           | Some comps ->
               let fl, hit_cycle =
@@ -6061,7 +6067,7 @@ let replay_free_locals ?(static_indices = [])
   and deps_of_read visiting unspec_visiting dep idcs_opt read_loops =
     if Tn.Placements.known_non_virtual plc dep then (empty_locals, false)
     else
-      match (idcs_opt, decide_where, Hashtbl.find computations dep) with
+      match (idcs_opt, decide_where, Map.find computations dep) with
       | Some call_args, Some decide_where, Some comps -> (
           let call_range s = List.Assoc.find read_loops s ~equal:Indexing.equal_symbol in
           let id = fresh_scope dep in
@@ -6135,7 +6141,7 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
           Tn.is_observable tn && stores tn
           && (traced.has_assignment || traced.zeroed_out)
           && (not (Tn.Placements.known_non_virtual plc tn))
-          && Option.exists (Hashtbl.find computations tn)
+          && Option.exists (Map.find computations tn)
                ~f:(observable_replay_reads_local ~static_indices ~decide_where plc computations tn)
         then tn :: readers
         else readers)
@@ -6153,7 +6159,7 @@ let materialize_observable_readers ~stores ~static_indices (optim_ctx : optimize
   let incompatible_virtuals =
     Map.fold traced_store ~init:[] ~f:(fun ~key:tn ~data:traced acc ->
         if Tn.is_observable tn && stores tn && (traced.has_assignment || traced.zeroed_out) then
-          match (Tn.Placements.get plc tn, Hashtbl.find computations tn) with
+          match (Tn.Placements.get plc tn, Map.find computations tn) with
           | Some (Virtual, decided_by), Some comps ->
               let free_locals =
                 replay_free_locals ~static_indices ~decide_where planned_plc computations ~self:tn
@@ -6426,7 +6432,6 @@ type walk_env = {
   local_dependents : (Tn.t, capture_hit) Hashtbl.t;
   spliced_reads : Tnode.t Hash_set.t;
   (* 2. Provisional stores *)
-  mutable provisional : (Tn.t * (Indexing.axis_index array option * t) list option) list;
   deferred_nested : Tnode.t Hash_set.t;
   (* 3. Phase-2 visibility *)
   phase2_pending : (Tn.t, phase2_entry) Hashtbl.t;
@@ -6445,7 +6450,7 @@ type walk_env = {
   fresh_scope : Tn.t -> scope_id;
   only_store : Tn.t option;
   live_local : Tn.t -> [ `Unread | `Covered | `Uncovered ];
-  optim_ctx : optimize_ctx;
+  mutable optim_ctx : optimize_ctx;
   mutable traced_store : traced_store;
   reverse_node_map : capture_candidate list Map.M(Indexing.Symbol).t;
   static_indices : Indexing.static_symbol list;
@@ -6550,23 +6555,12 @@ let is_deferred_read env ~process_for tn =
 (* gh-ocannl-1551, gh-ocannl-2551: a statement of another node stored on its own inside a Phase-1
    capture walk (a bare non-loop-owned node; nested-loop candidates are deferred via
    [deferred_nested]) is PROVISIONAL: it exists so a later setter of the same walk can inline the
-   node, and [restore_provisional] restores it away when the walk ends so the emit walk's store is
-   the one kept. *)
+   node, and Phase 1 restores the pre-capture persistent [computations] map in O(1) when the capture
+   walk ends so the emit walk's store is the one kept. *)
 let store_statement env ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals traced llc =
-  if Option.is_some env.capture then
-    env.provisional <-
-      (traced.tn, Hashtbl.find env.optim_ctx.computations traced.tn) :: env.provisional;
-  check_and_store_virtual env.optim_ctx ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals
-    traced env.static_indices llc
-
-let restore_provisional env =
-  (* Newest first, so a node stored twice ends at its entry from before the walk. *)
-  List.iter env.provisional ~f:(fun (tn, prior) ->
-      match prior with
-      | None -> Hashtbl.remove env.optim_ctx.computations tn
-      | Some comps -> Hashtbl.set env.optim_ctx.computations ~key:tn ~data:comps);
-  env.provisional <- [];
-  Hash_set.clear env.deferred_nested
+  env.optim_ctx <-
+    check_and_store_virtual env.optim_ctx ~capture_hit ~guarded ~in_scan ~enclosing
+      ~enclosing_locals traced env.static_indices llc
 
 (* A setter the capture walk will not store and that is not the candidate's -- a sibling of the
    shared loop, which [instantiate_computations] drops from the template -- never replays at a read
@@ -6581,8 +6575,12 @@ let decide env ~opaque ~enclosing arg =
   where_condition_decided env.static_indices ~loops:(decision_loops ~opaque enclosing) arg
 
 let set_computations_opt env tn = function
-  | None -> Hashtbl.remove env.optim_ctx.computations tn
-  | Some data -> Hashtbl.set env.optim_ctx.computations ~key:tn ~data
+  | None ->
+      env.optim_ctx <-
+        { env.optim_ctx with computations = Map.remove env.optim_ctx.computations tn }
+  | Some data ->
+      env.optim_ctx <-
+        { env.optim_ctx with computations = Map.set env.optim_ctx.computations ~key:tn ~data }
 
 let finish_phase2_setter env ~in_storage_pass tn =
   if not in_storage_pass then
@@ -7264,7 +7262,7 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
         let owned' = List.fold candidates ~init:pos.owned ~f:Set.add in
         let stored_candidates = List.filter candidates ~f:(walk_stores env) in
         let prior_comps =
-          List.map stored_candidates ~f:(fun tn -> (tn, Hashtbl.find env.optim_ctx.computations tn))
+          List.map stored_candidates ~f:(fun tn -> (tn, Map.find env.optim_ctx.computations tn))
         in
         (* Phase 1 -- store, sequentially in source order. For candidate [k], its stored loop is
            processed with [process_for] containing [k] AND every later (not-yet-stored) candidate.
@@ -7285,6 +7283,10 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
             if walk_stores env tn then (
               let node : traced_array = ensure_node env tn in
               let store_pf = List.fold (List.drop candidates k) ~init:pos.process_for ~f:Set.add in
+              (* Snapshot the persistent computations map right before this candidate's capture walk
+                 (including earlier accepted candidates) so provisional bare stores inside the
+                 capture roll back in O(1) when the walk finishes. *)
+              let pre_capture_computations = env.optim_ctx.computations in
               (* gh-ocannl-1514: the hits of this capture, [tn] owning the code outside every setter
                  (see [active_capture]). *)
               let hits = Hashtbl.create (module Tnode) in
@@ -7313,19 +7315,21 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
                        body)
               in
               env.capture <- None;
-              restore_provisional env;
+              env.optim_ctx <- { env.optim_ctx with computations = pre_capture_computations };
+              Hash_set.clear env.deferred_nested;
               (* The stored subtree is rooted AT this loop, so [pos.enclosing] (not [enclosing'])
                  and [pos.enclosing_locals] (not [enclosing_locals']) are what it fails to
                  contain. *)
-              check_and_store_virtual env.optim_ctx ~capture_hit:(Hashtbl.find hits tn)
-                ~guarded:pos.guarded ~in_scan:pos.in_scan ~enclosing:pos.enclosing
-                ~enclosing_locals:pos.enclosing_locals node env.static_indices stored));
+              env.optim_ctx <-
+                check_and_store_virtual env.optim_ctx ~capture_hit:(Hashtbl.find hits tn)
+                  ~guarded:pos.guarded ~in_scan:pos.in_scan ~enclosing:pos.enclosing
+                  ~enclosing_locals:pos.enclosing_locals node env.static_indices stored));
         (* Phase 2 -- emit. Restore pre-loop computations for candidates still virtual and make each
            candidate's new computation visible only once its writes in [body] finish
            (gh-ocannl-2510), so a reader positioned before a sibling write cannot load inputs that
            are only initialized later in the loop body. *)
         let after_comps =
-          List.map stored_candidates ~f:(fun tn -> (tn, Hashtbl.find env.optim_ctx.computations tn))
+          List.map stored_candidates ~f:(fun tn -> (tn, Map.find env.optim_ctx.computations tn))
         in
         let live_candidates =
           List.filter stored_candidates ~f:(fun tn -> not (Tn.Placements.known_non_virtual plc tn))
@@ -7481,7 +7485,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     (traced_store : traced_store) reverse_node_map static_indices
     ~(footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t)
     ~(footprint_retracted : Tnode.t Hash_set.t) (llc : t) :
-    t * Tnode.t Hash_set.t * Set.M(Scope_id).t * traced_store =
+    t * Tnode.t Hash_set.t * Set.M(Scope_id).t * traced_store * optimize_ctx =
   (* The entry-time snapshot of inherited and merge-tainted deferred computations: everything in the
      table at this point was stored by an earlier routine of the lineage (this routine's own
      computations are stored during the walk below). A node found here with a merge-buffer-reading
@@ -7489,7 +7493,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
      consumption. *)
   let inherited_tns = Hash_set.create (module Tnode) in
   let inherited_merge_tainted = Hash_set.create (module Tnode) in
-  Hashtbl.iteri optim_ctx.computations ~f:(fun ~key ~data ->
+  Map.iteri optim_ctx.computations ~f:(fun ~key ~data ->
       Hash_set.add inherited_tns key;
       if List.exists data ~f:(fun (_, body) -> computation_reads_merge ~self:key body) then
         Hash_set.add inherited_merge_tainted key);
@@ -7508,7 +7512,6 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
       rhs_owner = None;
       local_dependents = Hashtbl.create (module Tnode);
       spliced_reads = Hash_set.create (module Tnode);
-      provisional = [];
       deferred_nested = Hash_set.create (module Tnode);
       phase2_pending = Hashtbl.create (module Tnode);
       phase2_finished_top = Hash_set.create (module Tnode);
@@ -7554,7 +7557,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         virtual_walk_proc env top_pos stmt)
   in
   let newly_materialized =
-    materialize_observable_readers ~stores:(walk_stores env) ~static_indices optim_ctx
+    materialize_observable_readers ~stores:(walk_stores env) ~static_indices env.optim_ctx
       env.traced_store
   in
   let retractable_observable_scopes =
@@ -7565,14 +7568,21 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
         ~init:(Set.empty (module Scope_id))
         ~f:(fun acc id -> if Set.mem retract_set id.tn then Set.add acc id else acc)
   in
-  if not (Set.is_empty retractable_observable_scopes) then
-    (* Stored computations are not walked by [cleanup_virtual_llc], so retract their
-       post-final-write observable scopes here; [processed] and [prologues] (spliced into [result]
-       below) retract in [cleanup_virtual_llc]'s [Local_scope] arm via
-       [retractable_observable_scopes]. *)
-    Hashtbl.map_inplace optim_ctx.computations ~f:(fun comps ->
-        List.map comps ~f:(fun (idcs, body) ->
-            (idcs, retract_proc retractable_observable_scopes body)));
+  let optim_ctx =
+    if Set.is_empty retractable_observable_scopes then env.optim_ctx
+    else
+      (* Stored computations are not walked by [cleanup_virtual_llc], so retract their
+         post-final-write observable scopes here; [processed] and [prologues] (spliced into [result]
+         below) retract in [cleanup_virtual_llc]'s [Local_scope] arm via
+         [retractable_observable_scopes]. *)
+      {
+        env.optim_ctx with
+        computations =
+          Map.map env.optim_ctx.computations ~f:(fun comps ->
+              List.map comps ~f:(fun (idcs, body) ->
+                  (idcs, retract_proc retractable_observable_scopes body)));
+      }
+  in
   let before = Array.map stmts ~f:(fun _ -> []) and after = Array.map stmts ~f:(fun _ -> []) in
   (* Consed in program order, statements and operands left to right; reversed per slot below. *)
   List.iter env.prologues ~f:(fun (placement, nest) ->
@@ -7584,7 +7594,7 @@ let virtual_llc ?(fresh_symbol = Indexing.get_symbol) ?(fresh_scope = get_scope)
     |> List.concat_mapi ~f:(fun i stmt -> List.rev before.(i) @ [ stmt ] @ List.rev after.(i))
     |> unflat_lines
   in
-  (result, env.spliced_reads, retractable_observable_scopes, env.traced_store)
+  (result, env.spliced_reads, retractable_observable_scopes, env.traced_store, optim_ctx)
 
 (* Cleanup may resolve [Never_virtual] to [Local] / [On_device] and commit setter-only candidates
    [Virtual] while dropping their stores, so it must not be the first phase to decide a surviving
@@ -14033,7 +14043,7 @@ let template_leaves (optim_ctx : optimize_ctx) (tn : Tn.t) : Set.M(Tnode).t =
     if Hash_set.mem visited tn then acc
     else (
       Hash_set.add visited tn;
-      match Hashtbl.find optim_ctx.computations tn with
+      match Map.find optim_ctx.computations tn with
       | None -> Set.add acc tn
       | Some comps ->
           List.fold comps ~init:acc ~f:(fun acc (_, body) ->
@@ -14399,8 +14409,7 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
               env.footprint_on
               && Hash_set.mem env.optim_ctx.footprint_preferences tn
               && (Option.is_none (Tn.Placements.get plc tn)
-                 || (Tn.Placements.known_virtual plc tn && Hashtbl.mem env.optim_ctx.computations tn)
-                 )
+                 || (Tn.Placements.known_virtual plc tn && Map.mem env.optim_ctx.computations tn))
             in
             if
               footprint_preferred
@@ -14505,7 +14514,7 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
           && (not (Hashtbl.mem env.footprint_scoped tn))
           && footprint_profitable env tn && inherited_readers_clear env tn
         then
-          match Hashtbl.find env.optim_ctx.computations tn with
+          match Map.find env.optim_ctx.computations tn with
           | None -> ()
           | Some comps ->
               let extent, complex =
@@ -14607,7 +14616,7 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
       Hashtbl.find_or_add inherited_memo tn ~default:(fun () ->
           if not (Tn.Placements.known_virtual plc tn) then []
           else
-            match Hashtbl.find env.optim_ctx.computations tn with
+            match Map.find env.optim_ctx.computations tn with
             | None -> []
             | Some comps ->
                 let dims = Lazy.force tn.Tn.dims in
@@ -16353,20 +16362,25 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
   | stmts -> (
       let plc = Tn.Placements.copy placements in
       Tn.Placements.unsafe_restore plc self None;
-      let scratch = { (copy_optimize_ctx ctx) with placements = plc } in
-      Hashtbl.remove scratch.computations self;
+      let scratch =
+        {
+          (copy_optimize_ctx ctx) with
+          placements = plc;
+          computations = Map.remove ctx.computations self;
+        }
+      in
       let guarded ~tag f =
         try f () with Utils.User_error m | Invalid_argument m | Failure m -> Error (tag m)
       in
       guarded ~tag:(fun m -> `Store m) @@ fun () ->
-      ignore
-        (virtual_llc ~fresh_symbol:pricing_symbol ~fresh_scope:pricing_scope ~only_store:self
-           ~live_local scratch traced_store reverse_node_map static_indices
-           ~footprint_scoped:(Hashtbl.copy footprint_scoped)
-           ~footprint_retracted:(Hash_set.create (module Tnode))
-           (unflat_lines stmts)
-          : t * Tnode.t Hash_set.t * Set.M(Scope_id).t * traced_store);
-      match Hashtbl.find scratch.computations self with
+      let _, _, _, _, scratch =
+        virtual_llc ~fresh_symbol:pricing_symbol ~fresh_scope:pricing_scope ~only_store:self
+          ~live_local scratch traced_store reverse_node_map static_indices
+          ~footprint_scoped:(Hashtbl.copy footprint_scoped)
+          ~footprint_retracted:(Hash_set.create (module Tnode))
+          (unflat_lines stmts)
+      in
+      match Map.find scratch.computations self with
       | Some computations when not (Tn.Placements.known_non_virtual plc self) ->
           computations_at_reads ~placements:plc ~static_indices ~raw self computations
       | _ -> (
@@ -16533,7 +16547,7 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an_facts : analysis_fa
   let worlds = Hashtbl.create (module Tnode) in
   let world tn =
     Hashtbl.find_or_add worlds tn ~default:(fun () ->
-        match Hashtbl.find input_ctx.computations tn with
+        match Map.find input_ctx.computations tn with
         | Some computations
           when observable_replay_reads_local ~static_indices
                  ~decide_where:(where_condition_decided static_indices)
@@ -16731,7 +16745,7 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
      from the ones it mints and only retracts its own. *)
   let input_scopes = input_scope_ids llc in
 
-  let virtual_llc_result, spliced_reads, retractable_observable_scopes, traced_store =
+  let virtual_llc_result, spliced_reads, retractable_observable_scopes, traced_store, optim_ctx =
     virtual_llc ~live_local input_ctx traced_store an_facts.an_reverse_node_map static_indices
       ~footprint_scoped ~footprint_retracted llc
   in
@@ -16741,34 +16755,34 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
      placements: the snapshot below, the decision-coverage check and cleanup, which drops its
      setters. They see exactly what the commitment in [decide_placements] used to give them. *)
   Hash_set.iter tentative_constexpr ~f:(fun tn ->
-      if Option.is_none (Tn.Placements.get input_ctx.placements tn) then
-        Tn.Placements.update input_ctx.placements tn Virtual (Site "40:scalar-constexpr"));
+      if Option.is_none (Tn.Placements.get optim_ctx.placements tn) then
+        Tn.Placements.update optim_ctx.placements tn Virtual (Site "40:scalar-constexpr"));
   (* gh-ocannl-1011: the placements as the walk left them, before cleanup commits its own reading of
      the surviving candidates — the state a read is instantiated against, in the routine and in the
      flip-candidate pricer's synthetic read alike. *)
-  let walked_placements = Tn.Placements.copy input_ctx.placements in
-  validate_virtualization_decision_coverage ~retractable_observable_scopes input_ctx.placements
+  let walked_placements = Tn.Placements.copy optim_ctx.placements in
+  validate_virtualization_decision_coverage ~retractable_observable_scopes optim_ctx.placements
     virtual_llc_result;
   let llc, traced_store =
-    post_virtualization_pipeline ~retractable_observable_scopes input_ctx.placements traced_store
+    post_virtualization_pipeline ~retractable_observable_scopes optim_ctx.placements traced_store
       ~input_scopes ~static_indices virtual_llc_result
   in
   let llc, traced_store =
-    widen_narrow_scatters ~accum_prec ~static_indices input_ctx.placements traced_store llc
+    widen_narrow_scatters ~accum_prec ~static_indices optim_ctx.placements traced_store llc
   in
-  refuse_uncovered_local_reads input_ctx.placements ~static_indices llc;
+  refuse_uncovered_local_reads optim_ctx.placements ~static_indices llc;
   let uses_merge, spliced_rbw, traced_store =
-    reconcile_traced_store input_ctx.placements traced_store ~spliced_reads ~static_indices
+    reconcile_traced_store optim_ctx.placements traced_store ~spliced_reads ~static_indices
       ~merge_node:an_facts.an_merge_node llc
   in
   (match llc with
   | Noop -> [%log "routine optimized to an empty schedule: every target virtualized (gh-611)"]
   | _ -> ());
   let flip_candidates =
-    compute_flip_candidates ~input_ctx ~an_facts ~price_memo:an_price_memo ~traced_store
+    compute_flip_candidates ~input_ctx:optim_ctx ~an_facts ~price_memo:an_price_memo ~traced_store
       ~walked_placements ~footprint_scoped ~footprint_retracted ~live_local ~program_position
   in
-  let optimize_ctx = input_ctx in
+  let optimize_ctx = optim_ctx in
   {
     traced_store;
     optimize_ctx;

@@ -490,4 +490,59 @@ let () =
     [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "compare" ];
   rejected "Ir.Tnode.Debug_name exports no to_string"
     "let s (d : Ir.Tnode.Debug_name.t) = Ir.Tnode.Debug_name.to_string d\n"
-    [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "to_string" ]
+    [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "to_string" ];
+  (* ahrefs/ocannl#1000 Slice 3 (Y1a, §8.1 Reader purity): Placements.open_ and Placements.sealed
+     are abstract and distinct types, and Never_virtual cannot inhabit Tnode.decision. *)
+  Compile_control.assert_compiles
+    ~name:"two-phase Placements.open_ / sealed and Tnode.decision API compiles"
+    (compile ~compiler ~include_dirs
+       (prelude
+      ^ "let roundtrip (tn : tnode) (nodes : Ir.Tnode.t_set) =\n\
+        \  let prov = Ir.Tnode.Site \"99:test-setup\" in\n\
+        \  let o = Ir.Tnode.Placements.start Ir.Tnode.Placements.empty_sealed in\n\
+        \  let _p : Ir.Tnode.decision option = Ir.Tnode.Placements.peek o tn in\n\
+        \  let _r1 = Ir.Tnode.Placements.propose o tn Ir.Tnode.Local prov in\n\
+        \  let _r2 = Ir.Tnode.Placements.propose_never_virtual o tn prov in\n\
+        \  let _d : Ir.Tnode.decision = Ir.Tnode.Placements.seal_node o tn in\n\
+        \  match Ir.Tnode.Placements.seal o ~nodes ~provenance:prov with\n\
+        \  | Error _ -> None\n\
+        \  | Ok s ->\n\
+        \      let _d2 : Ir.Tnode.decision = Ir.Tnode.Placements.decided_exn s tn in\n\
+        \      Ir.Tnode.Placements.decided s tn\n"));
+  rejected ~anywhere:true "passing Placements.open_ to Placements.decided is a type error"
+    "let bad (o : Ir.Tnode.Placements.open_) (tn : tnode) = Ir.Tnode.Placements.decided o tn\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "sealed" ];
+  rejected ~anywhere:true "passing Placements.open_ to Placements.decided_exn is a type error"
+    "let bad (o : Ir.Tnode.Placements.open_) (tn : tnode) = Ir.Tnode.Placements.decided_exn o tn\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "sealed" ];
+  rejected ~anywhere:true "passing Placements.open_ to Placements.start is a type error"
+    "let bad (o : Ir.Tnode.Placements.open_) = Ir.Tnode.Placements.start o\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "sealed" ];
+  rejected ~anywhere:true "passing Placements.sealed to Placements.propose is a type error"
+    "let bad (s : Ir.Tnode.Placements.sealed) (tn : tnode) =\n\
+    \  Ir.Tnode.Placements.propose s tn Ir.Tnode.On_device (Ir.Tnode.Site \"99:test-setup\")\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "open_" ];
+  rejected ~anywhere:true
+    "passing Placements.sealed to Placements.propose_never_virtual is a type error"
+    "let bad (s : Ir.Tnode.Placements.sealed) (tn : tnode) =\n\
+    \  Ir.Tnode.Placements.propose_never_virtual s tn (Ir.Tnode.Site \"99:test-setup\")\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "open_" ];
+  rejected ~anywhere:true "passing Placements.sealed to Placements.peek is a type error"
+    "let bad (s : Ir.Tnode.Placements.sealed) (tn : tnode) = Ir.Tnode.Placements.peek s tn\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "open_" ];
+  rejected ~anywhere:true "passing Placements.sealed to Placements.seal is a type error"
+    "let bad (s : Ir.Tnode.Placements.sealed) (nodes : Ir.Tnode.t_set) =\n\
+    \  Ir.Tnode.Placements.seal s ~nodes ~provenance:(Ir.Tnode.Site \"99:test-setup\")\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "open_" ];
+  rejected ~anywhere:true "passing Placements.sealed to Placements.seal_node is a type error"
+    "let bad (s : Ir.Tnode.Placements.sealed) (tn : tnode) = Ir.Tnode.Placements.seal_node s tn\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "open_" ];
+  rejected ~anywhere:true "Never_virtual cannot inhabit Tnode.decision"
+    "let bad : Ir.Tnode.decision = Ir.Tnode.Never_virtual\n"
+    [ "expected"; "belonging"; "to"; "the"; "variant"; "type"; "Ir"; "Tnode"; "decision" ];
+  rejected ~anywhere:true "Placements.sealed is abstract and has no accessible decisions field"
+    "let bad (s : Ir.Tnode.Placements.sealed) = s.decisions\n"
+    [ "Unbound"; "record"; "field"; "decisions" ];
+  rejected ~anywhere:true "Placements.open_ is abstract and has no accessible proposals field"
+    "let bad (o : Ir.Tnode.Placements.open_) = o.proposals\n"
+    [ "Unbound"; "record"; "field"; "proposals" ]

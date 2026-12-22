@@ -225,16 +225,25 @@ let () =
   in
   p "the hand-built v is virtual" (known_virtual o v);
   let ctx, _ = link ~ctx:(Context.cpu ()) ~name:"oq_internal" o in
-  let internal_error () =
+  let internal_error ctx =
     match Context.observability ctx v with
     | exception Failure msg -> String.is_substring msg ~substring:"internal error"
     | _ -> false
   in
-  p "before the replacement, v's query answers" (not (internal_error ()));
+  p "before the replacement, v's query answers" (not (internal_error ctx));
+  let with_comps ~name computations =
+    let o' = { o with Ll.optimize_ctx = { o.Ll.optimize_ctx with Ll.computations } } in
+    fst (link ~ctx:(Context.cpu ()) ~name o')
+  in
   let comps = o.Ll.optimize_ctx.Ll.computations in
-  Hashtbl.update comps v ~f:(function
-    | Some ((idx, _) :: _) -> [ (idx, loop_n k 4 (set v [| iter k |] (get ghost [| iter k |]))) ]
-    | _ -> []);
-  p "a stored computation reading an undecided node is an internal error" (internal_error ());
-  Hashtbl.set comps ~key:v ~data:[];
-  p "a virtual node with an empty stored computation is an internal error" (internal_error ())
+  let ctx_ghost =
+    with_comps ~name:"oq_internal_ghost"
+      (Map.update comps v ~f:(function
+        | Some ((idx, _) :: _) ->
+            [ (idx, loop_n k 4 (set v [| iter k |] (get ghost [| iter k |]))) ]
+        | _ -> []))
+  in
+  p "a stored computation reading an undecided node is an internal error" (internal_error ctx_ghost);
+  let ctx_empty = with_comps ~name:"oq_internal_empty" (Map.set comps ~key:v ~data:[]) in
+  p "a virtual node with an empty stored computation is an internal error"
+    (internal_error ctx_empty)

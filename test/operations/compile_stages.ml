@@ -63,10 +63,21 @@ let () =
   let comp, acc = carry () in
   let root = Context.auto () in
   let lowering = Context.lower ~name:"cst_staged" root comp empty in
+  let opt_staged = Context.lowered lowering in
+  let dom_staged = Placement_policy_check.domain_of ~comp ~lowered:opt_staged () in
+  Placement_policy_check.check_placements ~label:"cst_staged (pre-forcing)"
+    ~plc:opt_staged.Ir.Low_level.optimize_ctx.placements ~nodes:dom_staged ();
   let code = Context.compile_lowered root lowering in
   let first = Context.link code in
   let compiles = Context.backend_compiles () in
   let second = Context.link code in
+  let dom_staged_post =
+    Placement_policy_check.domain_of ~comp ~lowered:opt_staged
+      ~segments:(snd first).Context.segments ()
+  in
+  Placement_policy_check.check_placements ~label:"cst_staged (post-compile)"
+    ~plc:(Context.placements (fst first))
+    ~nodes:dom_staged_post ();
   p "a second link of the same code compiles nothing" (Context.backend_compiles () = compiles);
   p "and gives a routine of its own"
     ((snd first).Context.routine_id <> (snd second).Context.routine_id);
@@ -78,6 +89,24 @@ let () =
     (expected ~scale:2.) ~f:Float.equal;
   p_all2 "and left the first link's as they were" (Context.get_values ctx1 acc) (expected ~scale:1.)
     ~f:Float.equal;
+
+  (* ahrefs/ocannl#1000 Slice 3: discarded open_ candidate cannot perturb sealed lineage or sibling
+     links. *)
+  let sealed_staged =
+    match
+      Tn.Placements.seal
+        (Tn.Placements.open_of_legacy (Context.placements (fst first)))
+        ~nodes:dom_staged_post ~provenance:(Tn.Site "99:test-setup")
+    with
+    | Ok s -> s
+    | Error _ -> failwith "seal failed"
+  in
+  let discarded = Tn.Placements.start sealed_staged in
+  let _ = Tn.Placements.propose discarded acc Tn.Virtual (Tn.Site "99:test-setup") in
+  let sibling_open = Tn.Placements.start sealed_staged in
+  p "discarded Placements.open_ candidate cannot perturb sealed lineage"
+    (Tn.equal_decision (Tn.Placements.decided_exn sealed_staged acc) Tn.On_device
+    && Option.equal Tn.equal_decision (Tn.Placements.peek sibling_open acc) (Some Tn.On_device));
 
   let comp, _ = carry () in
   let lowering = Context.lower ~name:"cst_foreign" (Context.auto ()) comp empty in
@@ -126,6 +155,92 @@ let () =
   let second = link_as_written first (as_written ~program:forward "cst_shared_b") in
   p "a lowering is admitted again where its lineage state has since linked the program"
     (refused_as ~f:user_error (fun () -> Context.compile_lowered second lowering));
+  let is_foreign_lineage = function
+    | Invalid_argument msg -> String.is_substring msg ~substring:"another context's compilation"
+    | _ -> false
+  in
+  let record_diff_comps =
+    let octx = record.Ir.Low_level.optimize_ctx in
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with computations = Map.set octx.computations ~key:x.Tensor.value ~data:[] };
+    }
+  in
+  let second_diff =
+    link_as_written first (Context.lowering_as_written ~name:"cst_shared_diff" record_diff_comps)
+  in
+  p "same placements with different persistent computations is refused as a foreign lineage"
+    (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff lowering));
+  let record_diff_inline_prefs =
+    let octx = record.Ir.Low_level.optimize_ctx in
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with inline_preferences = Hash_set.copy octx.inline_preferences };
+    }
+  in
+  let second_diff_inline =
+    link_as_written first
+      (Context.lowering_as_written ~name:"cst_shared_diff_inline" record_diff_inline_prefs)
+  in
+  p "same placements and computations with different inline_preferences is refused as foreign"
+    (refused_as ~f:is_foreign_lineage (fun () ->
+         Context.compile_lowered second_diff_inline lowering));
+  let record_diff_fp_prefs =
+    let octx = record.Ir.Low_level.optimize_ctx in
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with footprint_preferences = Hash_set.copy octx.footprint_preferences };
+    }
+  in
+  let second_diff_fp =
+    link_as_written first
+      (Context.lowering_as_written ~name:"cst_shared_diff_fp" record_diff_fp_prefs)
+  in
+  p "same placements and computations with different footprint_preferences is refused as foreign"
+    (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff_fp lowering));
+
+  (* ahrefs/ocannl#1000 Slice 3 (Y5b): with buffer_aliasing enabled, compiling an as_written
+     lowering with alias-eligible intermediates leaves the input record's persistent
+     alias_candidates untouched, registers them on shipped segments and child lineage, and still
+     preserves shared-record lineage identity for frontier re-admission across links. *)
+  Utils.with_stated_config
+    [ ("buffer_aliasing", "true") ]
+    (fun () ->
+      Tensor.unsafe_reinitialize ();
+      let x = input () in
+      let%op h1 = x + x in
+      let%op h2 = h1 + x in
+      let%op out = h2 + x in
+      Ocannl.Train.set_materialized h1.Tensor.value;
+      Ocannl.Train.set_materialized h2.Tensor.value;
+      let chain_fwd = Ocannl.Train.forward out in
+      let chain_rec =
+        Context.lowered (Context.lower ~name:"cst_alias_shared" (Context.auto ()) chain_fwd empty)
+      in
+      let aw ?program name = Context.lowering_as_written ~name ?program chain_rec in
+      let compile_and_link ctx low =
+        Context.link (Context.compile_lowered ~lowered_transform:(fun o -> [ o ]) ctx low)
+      in
+      let aw_first, r_first = compile_and_link (Context.auto ()) (aw "cst_alias_a") in
+      p "as_written under buffer_aliasing leaves input record alias_candidates empty"
+        (Set.is_empty chain_rec.Ir.Low_level.optimize_ctx.Ir.Low_level.alias_candidates);
+      p "as_written under buffer_aliasing registers candidates on shipped segments"
+        (List.exists r_first.Context.segments ~f:(fun seg ->
+             not (Set.is_empty seg.Ir.Low_level.optimize_ctx.Ir.Low_level.alias_candidates)));
+      let aw_low = Context.lower ~name:"cst_alias_low" aw_first chain_fwd empty in
+      let aw_second, _ = compile_and_link aw_first (aw ~program:chain_fwd "cst_alias_b") in
+      p "as_written under buffer_aliasing preserves shared lineage for frontier re-admission"
+        (refused_as ~f:user_error (fun () -> Context.compile_lowered aw_second aw_low));
+      let desc_low =
+        Context.lower ~name:"cst_alias_desc" aw_first (Ocannl.Train.forward out) empty
+      in
+      p "descendant of an aliased as_written link inherits alias_candidates"
+        (not
+           (Set.is_empty
+              (Context.lowered desc_low).Ir.Low_level.optimize_ctx.Ir.Low_level.alias_candidates)));
 
   (* A link is a stage of its own, so a setting can change between a compile and its link. A backend
      that compiles at link time (Metal) compiles the source under what it was rendered under:

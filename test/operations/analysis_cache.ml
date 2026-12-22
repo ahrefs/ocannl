@@ -99,16 +99,17 @@ let phase1 () =
   List.iter [ ix; iy; io ] ~f:materialize;
   let inh_ctx = LL.empty_optimize_ctx () in
   let i = sym () and j = sym () in
-  ignore
-    (Ll_test.optimize_in inh_ctx ~name:"ac_inh_prod"
-       (Ll_test.loop_n i 4
-          (Ll_test.loop_n j 4
-             (Ll_test.set ia
-                [| iter i; iter j |]
-                (Ll_test.add
-                   (Ll_test.get ix [| iter i |])
-                   (Ll_test.add (Ll_test.get iy [| iter j |]) (Ll_test.tag i j))))))
-      : LL.optimized);
+  let inh_prod =
+    Ll_test.optimize_in inh_ctx ~name:"ac_inh_prod"
+      (Ll_test.loop_n i 4
+         (Ll_test.loop_n j 4
+            (Ll_test.set ia
+               [| iter i; iter j |]
+               (Ll_test.add
+                  (Ll_test.get ix [| iter i |])
+                  (Ll_test.add (Ll_test.get iy [| iter j |]) (Ll_test.tag i j))))))
+  in
+  let inh_ctx = inh_prod.LL.optimize_ctx in
   let build_consumer () =
     let i' = sym () and j' = sym () in
     Ll_test.loop_n i' 4
@@ -172,16 +173,17 @@ let phase1 () =
     List.iter [ x; y; o ] ~f:materialize;
     let ia_ctx = LL.empty_optimize_ctx () in
     let i = sym () and j = sym () in
-    ignore
-      (Ll_test.optimize_in ia_ctx ~name:"ac_opp_prod"
-         (Ll_test.loop_n i 4
-            (Ll_test.loop_n j 4
-               (Ll_test.set a
-                  [| iter i; iter j |]
-                  (Ll_test.add
-                     (Ll_test.get x [| iter i |])
-                     (Ll_test.add (Ll_test.get y [| iter j |]) (Ll_test.tag i j))))))
-        : LL.optimized);
+    let ia_prod =
+      Ll_test.optimize_in ia_ctx ~name:"ac_opp_prod"
+        (Ll_test.loop_n i 4
+           (Ll_test.loop_n j 4
+              (Ll_test.set a
+                 [| iter i; iter j |]
+                 (Ll_test.add
+                    (Ll_test.get x [| iter i |])
+                    (Ll_test.add (Ll_test.get y [| iter j |]) (Ll_test.tag i j))))))
+    in
+    let ia_ctx = ia_prod.LL.optimize_ctx in
     let build_c () =
       let i' = sym () and j' = sym () in
       Ll_test.loop_n i' 4
@@ -283,15 +285,16 @@ let phase1 () =
   Ll_test.virtualize dl_w;
   let dl_ctx = LL.empty_optimize_ctx () in
   let i_vw = sym () in
-  ignore
-    (Ll_test.optimize_in dl_ctx ~name:"ac_dl_vw_prod"
-       (loop i_vw
-          (seq
-             (set i_vw dl_w (Ll_test.add (get i_vw dl_x) (c 1.)))
-             (seq
-                (set i_vw dl_v (Ll_test.add (get i_vw dl_x) (c 2.)))
-                (set i_vw dl_w (Ll_test.add (get i_vw dl_w) (get i_vw dl_v))))))
-      : LL.optimized);
+  let dl_prod =
+    Ll_test.optimize_in dl_ctx ~name:"ac_dl_vw_prod"
+      (loop i_vw
+         (seq
+            (set i_vw dl_w (Ll_test.add (get i_vw dl_x) (c 1.)))
+            (seq
+               (set i_vw dl_v (Ll_test.add (get i_vw dl_x) (c 2.)))
+               (set i_vw dl_w (Ll_test.add (get i_vw dl_w) (get i_vw dl_v))))))
+  in
+  let dl_ctx = dl_prod.LL.optimize_ctx in
   let i_live = sym () and i_dead = sym () in
   let dl_llc =
     seq
