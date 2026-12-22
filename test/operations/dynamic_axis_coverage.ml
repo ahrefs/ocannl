@@ -72,7 +72,7 @@ let gather_row ~tbl ~idx ~out =
   Ll_test.loop_n e 2 (Ll_test.set out [| Ll_test.iter e |] (gather ~tbl ~idx (Ll_test.iter e)))
 
 let read_before_write (o : LL.optimized) tn =
-  match Hashtbl.find o.LL.traced_store tn with
+  match Map.find o.LL.traced_store tn with
   | Some traced -> traced.LL.read_before_write
   | None -> failwith (Stdlib.Format.asprintf "untraced node %a" Tn.Debug_name.pp (Tn.debug_name tn))
 
@@ -364,7 +364,7 @@ let first_touch_leg ~name ~dims ~write ~row ~expected =
       (write tbl)
   in
   let o = Ll_test.optimize ~materialized:[ idx; out ] ~name prog in
-  let traced = Hashtbl.find_exn o.LL.traced_store tbl in
+  let traced = Map.find_exn o.LL.traced_store tbl in
   pf "%s: the gather counts as a read of the table by another node" name traced.LL.read_by_other;
   pf "%s: the table is not a scalar constexpr" name (not traced.LL.is_scalar_constexpr);
   pf "%s: the table is not zero-initialized by code" name (not traced.LL.zero_initialized_by_code);

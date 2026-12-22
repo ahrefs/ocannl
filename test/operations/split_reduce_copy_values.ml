@@ -36,7 +36,7 @@ let exact_tol _ = 0.
 
 let snapshot (opt : LL.optimized) =
   ( Sexp.to_string (Tn.Placements.sexp_of_t opt.LL.optimize_ctx.placements),
-    Hashtbl.keys opt.LL.traced_store
+    Map.keys opt.LL.traced_store
     |> List.map ~f:(fun (tn : Tn.t) -> tn.Tn.namespace ^ "/" ^ Int.to_string tn.Tn.id)
     |> List.sort ~compare:String.compare )
 
@@ -236,7 +236,7 @@ let () =
   let sr_op, block, _, combine_indices = Sched.split_reduce ~axis:k ~target:y ~num_blocks:2 in
   let combine_i = List.hd_exn combine_indices in
   let split = Sched.or_raise_transform (Sched.apply_classified [ sr_op ] unrolled) in
-  let partials_count = List.count (Hashtbl.keys split.LL.traced_store) ~f:is_partials in
+  let partials_count = List.count (Map.keys split.LL.traced_store) ~f:is_partials in
   let first_sibling_split =
     match LL.flat_lines [ split.LL.llc ] with
     | [ pass1; combine; second ] ->
@@ -266,7 +266,7 @@ let () =
     Sched.or_raise_transform
       (Sched.apply_classified [ Sched.Unroll { axis = j_tc; materialize = true }; sr_tc ] opt_tc)
   in
-  let partials_tc = List.count (Hashtbl.keys split_tc.LL.traced_store) ~f:is_partials in
+  let partials_tc = List.count (Map.keys split_tc.LL.traced_store) ~f:is_partials in
   let first_sibling_tc =
     match LL.flat_lines [ split_tc.LL.llc ] with
     | [ pass1; combine; second ] ->

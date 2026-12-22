@@ -113,7 +113,7 @@ let show_floor (f : Context.link_floor) =
 let floor_of ~what ctx (o : Ir.Low_level.optimized) =
   let plc = o.Ir.Low_level.optimize_ctx.Ir.Low_level.placements in
   let modes () =
-    List.map (Hashtbl.to_alist o.Ir.Low_level.traced_store) ~f:(fun (tn, _) ->
+    List.map (Map.to_alist o.Ir.Low_level.traced_store) ~f:(fun (tn, _) ->
         (tn, Option.map (Ir.Tnode.Placements.get plc tn) ~f:fst))
   in
   let modes_before = modes () in

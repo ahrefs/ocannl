@@ -58,14 +58,15 @@ let make_shared ~dims label =
 (* Compile and execute a hand-built [LL.optimized] with optional workgroup_shared tiles, seeding
    inputs and reading back [out]. *)
 let exec_handbuilt ~name ~shared ~inputs ~out ?(prefill = true) (llc : LL.t) : float array =
-  let traced_store = Hashtbl.create (module Tn) in
-  let reg ~read_only tn =
-    let node = LL.get_node traced_store tn in
-    node.read_only <- read_only
+  let reg ~read_only store tn =
+    Map.set store ~key:tn ~data:{ (LL.default_traced_array tn) with read_only }
   in
-  List.iter inputs ~f:(fun (tn, _) -> reg ~read_only:true tn);
-  List.iter shared ~f:(reg ~read_only:false);
-  reg ~read_only:false out;
+  let traced_store =
+    ( ( Map.empty (module Tn) |> fun s ->
+        List.fold inputs ~init:s ~f:(fun s (tn, _) -> reg ~read_only:true s tn) )
+    |> fun s -> List.fold shared ~init:s ~f:(reg ~read_only:false) )
+    |> fun s -> reg ~read_only:false s out
+  in
   let opt =
     {
       LL.traced_store;
@@ -858,9 +859,14 @@ let () =
                 ~dyn_value:(shifted, Ir.Ops.index_prec ()));
          ])
   in
-  let traced_store = Hashtbl.create (module Tn) in
-  (LL.get_node traced_store tile).read_only <- false;
-  (LL.get_node traced_store out).read_only <- false;
+  let traced_store =
+    Map.of_alist_exn
+      (module Tn)
+      [
+        (tile, { (LL.default_traced_array tile) with read_only = false });
+        (out, { (LL.default_traced_array out) with read_only = false });
+      ]
+  in
   let opt =
     {
       LL.traced_store;

@@ -896,8 +896,11 @@ let () =
               loop ~axis:LL.Serial ~upto:1 k (set shadow_cv [| iter k |] (embed k));
             ]))
   in
-  let traced_store = Hashtbl.create (module Tn) in
-  List.iter [ out_cv; shadow_cv; tile_cv ] ~f:(fun tn -> ignore (LL.get_node traced_store tn));
+  let traced_store =
+    List.fold [ out_cv; shadow_cv; tile_cv ]
+      ~init:(Map.empty (module Tn))
+      ~f:(fun acc tn -> Map.set acc ~key:tn ~data:(LL.default_traced_array tn))
+  in
   let proc : LL.optimized =
     {
       traced_store;

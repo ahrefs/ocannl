@@ -74,7 +74,7 @@ let p_bitwise name got =
 let () =
   let opt = Context.lowered_for_decisions (Context.cpu ()) comp Ir.Indexing.Empty in
   p "premise: the default lowering reads the product through a footprint scratch"
-    (Hashtbl.existsi opt.LL.traced_store ~f:(fun ~key ~data:_ ->
+    (Map.existsi opt.LL.traced_store ~f:(fun ~key ~data:_ ->
          String.equal key.Tn.namespace LL.footprint_namespace));
   let surface = Autotune.placement_surface (Context.cpu ()) comp Ir.Indexing.Empty in
   let groups =

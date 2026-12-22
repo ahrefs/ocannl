@@ -567,7 +567,7 @@ let () =
   in
   let o = optimize ~name:"cmt_witness" llc in
   let proxy tn =
-    let tr = Hashtbl.find_exn o.LL.traced_store tn in
+    let tr = Map.find_exn o.LL.traced_store tn in
     tr.LL.inline_reduction_extent * tr.LL.inline_fanin
   in
   let modeled tn =
@@ -739,7 +739,7 @@ let () =
       ~materialized:[ xi; oi ] ~mult:2 ~prior llc
   in
   p "footprint: by default the consumer reads the producer through a scratch"
-    (Hashtbl.existsi o.LL.traced_store ~f:(fun ~key ~data:_ ->
+    (Map.existsi o.LL.traced_store ~f:(fun ~key ~data:_ ->
          String.equal key.Tn.namespace LL.footprint_namespace))
 
 (* The flip pricer draws nothing from the counters generated code is numbered by, however it prices

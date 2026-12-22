@@ -23,7 +23,7 @@ end))
 
 let optimized llc =
   {
-    LL.traced_store = Hashtbl.create (module Tn);
+    LL.traced_store = Map.empty (module Tn);
     llc;
     optimize_ctx = LL.empty_optimize_ctx ();
     merge_node = None;

@@ -95,7 +95,7 @@ let partials_segment ~blocks ~target (segs : LL.optimized list) =
   Option.bind
     (List.find (List.rev segs) ~f:(seg_writes target))
     ~f:(fun comb ->
-      let read_tns = Hashtbl.keys comb.LL.traced_store in
+      let read_tns = Map.keys comb.LL.traced_store in
       List.find segs ~f:(fun seg ->
           (not (phys_equal seg comb))
           && List.exists read_tns ~f:(fun tn ->

@@ -49,10 +49,13 @@ let () =
   let llc = LL.Seq (scenario_a, scenario_b) in
 
   (* Both nodes carry [zero_initialized_by_code = true], i.e. their declarations emit [= {0}]. *)
-  let traced_store = Hashtbl.create (module Tn) in
-  List.iter [ tn_a; tn_b ] ~f:(fun tn ->
-      let node = LL.get_node traced_store tn in
-      node.LL.zero_initialized_by_code <- true);
+  let traced_store =
+    List.fold [ tn_a; tn_b ]
+      ~init:(Base.Map.empty (module Tn))
+      ~f:(fun acc tn ->
+        Base.Map.set acc ~key:tn
+          ~data:{ (LL.default_traced_array tn) with LL.zero_initialized_by_code = true })
+  in
 
   let optimized : LL.optimized =
     {

@@ -148,7 +148,7 @@ let () =
     (Tn.equal_memory_mode (Tn.most_local_materialized_mode small) Tn.Local);
   p_all "premise: every scratch node is in the kernel's traced store"
     [ declared; small; big; observed ]
-    ~f:(Hashtbl.mem opt.LL.traced_store);
+    ~f:(Map.mem opt.LL.traced_store);
   p_all "premise: the Never_virtual nodes are still open before codegen" [ small; big; observed ]
     ~f:(Tn.Placements.mode_is_unspecified plc);
 

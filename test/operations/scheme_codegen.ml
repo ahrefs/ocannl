@@ -44,7 +44,7 @@ let emit ~changed =
   let name = "scheme_step" in
   let compiled, routine = Autotune.untuned_compile ~name ctx comp Train.IDX.empty in
   let nodes =
-    List.concat_map routine.Context.segments ~f:(fun seg -> Hashtbl.keys seg.LL.traced_store)
+    List.concat_map routine.Context.segments ~f:(fun seg -> Map.keys seg.LL.traced_store)
     |> List.dedup_and_sort ~compare:Tn.compare
     |> List.sort ~compare:(fun a b -> Int.compare a.Tn.id b.Tn.id)
   in

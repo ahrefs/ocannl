@@ -148,7 +148,7 @@ let () =
     let scope = LL.get_scope scope_tn in
     let fake llc : LL.optimized =
       {
-        LL.traced_store = Hashtbl.create (module Ir.Tnode);
+        LL.traced_store = Map.empty (module Ir.Tnode);
         optimize_ctx = LL.empty_optimize_ctx ();
         llc;
         merge_node = None;

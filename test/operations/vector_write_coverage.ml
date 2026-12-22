@@ -24,7 +24,7 @@ let run channels ~materialized =
   let delta = Context.link_delta ctx lowered [ lowered ] in
   Stdio.eprintf "channels=%d materialized=%b requested-pool-bytes=%d\n%!" channels materialized
     (delta.ld_working_bytes + delta.ld_constant_bytes);
-  let traced = Hashtbl.find_exn opt.LL.traced_store r.value in
+  let traced = Map.find_exn opt.LL.traced_store r.value in
   let mode = Tn.Placements.get opt.optimize_ctx.placements r.value in
   Stdio.eprintf "channels=%d materialized=%b uniform=%a read_before_write=%b mode=%s\n%!" channels
     materialized Tn.Debug_name.output (Tn.debug_name r.value) traced.read_before_write

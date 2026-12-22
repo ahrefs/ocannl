@@ -117,10 +117,7 @@ let () =
   let%op z = x + x in
   let forward = Ocannl.Train.forward z in
   let record = Context.lowered (Context.lower ~name:"cst_shared" (Context.auto ()) forward empty) in
-  let as_written ?program name =
-    Context.lowering_as_written ~name ?program
-      { record with Ir.Low_level.traced_store = Ir.Low_level.copy_traced_store record.traced_store }
-  in
+  let as_written ?program name = Context.lowering_as_written ~name ?program record in
   let link_as_written ctx lowering =
     fst (Context.link (Context.compile_lowered ~lowered_transform:(fun o -> [ o ]) ctx lowering))
   in

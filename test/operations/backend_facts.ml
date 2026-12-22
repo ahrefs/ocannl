@@ -82,9 +82,7 @@ let () =
       ~padding:(lazy None)
       ()
   in
-  let node = LL.get_node (Hashtbl.create (module Tn)) tn in
-  node.has_assignment <- true;
-  node.read_by_other <- true;
+  let node = { (LL.default_traced_array tn) with has_assignment = true; read_by_other = true } in
   let plc = Tn.Placements.create () in
   moves "workgroup_shared_placement alone moves whether a node may be kept off the device"
     ~vary:(fun f ->

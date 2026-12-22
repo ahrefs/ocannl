@@ -80,7 +80,7 @@ let packing prec id =
   in
   let packed = Ir.Schedule.apply [ stage None ] o in
   let panels =
-    Hashtbl.keys packed.Ir.Low_level.traced_store
+    Map.keys packed.Ir.Low_level.traced_store
     |> List.filter ~f:(fun tn -> (not (Tn.equal tn source)) && Ir.Host_inits.mem tn)
   in
   p "hoisted stage replaces the integer source with one packed panel" (List.length panels = 1);

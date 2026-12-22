@@ -275,8 +275,14 @@ let () =
           | LL.Zero_out tn when Tn.equal tn d -> [ nest ]
           | stmt -> [ stmt ]))
     in
-    (LL.get_node o.traced_store d).LL.zero_initialized_by_code <- true;
-    { o with llc }
+    let traced_store =
+      Map.update o.traced_store d ~f:(fun prev ->
+          {
+            (Option.value prev ~default:(LL.default_traced_array d)) with
+            LL.zero_initialized_by_code = true;
+          })
+    in
+    { o with llc; traced_store }
   in
   let go key name =
     with_key "cpu_schedule_channel_vectors" key (fun () ->

@@ -959,7 +959,7 @@ let frontend_gate ?as_written comp =
         ~f:check;
       (* A hand-built lowering stands in for the comp's: its nodes are the ones that run. *)
       Option.iter as_written ~f:(fun (p : Ir.Low_level.optimized) ->
-          Hashtbl.keys p.traced_store
+          Map.keys p.traced_store
           |> List.sort ~compare:(Ir.Low_level.layout_order p)
           |> List.iter ~f:check))
 
@@ -1517,20 +1517,13 @@ let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
 let lower ?name ctx comp bindings =
   raise_failed (lower_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
 
-(* A private copy for one compile: the mutable halves of the code -- the node registry's records and
-   the lineage fork -- copied, so that codegen's forced placements, alias planning and fission's
-   store fold-back stay out of the lowering copied from and out of every sibling copy. The copy is
-   still lowering cost (gh-ocannl-1526), so it is timed as such. *)
+(* A private copy for one compile: forks the mutable lineage state ({!Ir.Low_level.hermetic_copy},
+   sharing the persistent node registry in O(1)) so codegen's forced placements and alias planning
+   stay out of the lowering copied from and out of every sibling copy. The copy is still lowering
+   cost (gh-ocannl-1526), so it is timed as such. *)
 let copy_lowering (lowering : lowering) =
   let o = lowering.lw_stage.BI.lw_lowered in
-  let lw_lowered =
-    Ir.Compile_cost.time_lower (fun () ->
-        {
-          o with
-          Ir.Low_level.traced_store = Ir.Low_level.copy_traced_store o.Ir.Low_level.traced_store;
-          optimize_ctx = Ir.Low_level.copy_optimize_ctx o.Ir.Low_level.optimize_ctx;
-        })
-  in
+  let lw_lowered = Ir.Compile_cost.time_lower (fun () -> Ir.Low_level.hermetic_copy o) in
   { lowering with lw_stage = { lowering.lw_stage with BI.lw_lowered } }
 
 let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Empty) lowered =

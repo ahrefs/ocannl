@@ -370,14 +370,24 @@ let segments (o : LL.optimized) =
     ~f:(fun lines -> { o with LL.llc = LL.unflat_lines lines })
 
 let drop_zero tn found (o : LL.optimized) =
-  (LL.get_node o.LL.traced_store tn).LL.zero_initialized_by_code <- false;
+  let traced_store =
+    Map.update o.LL.traced_store tn ~f:(fun prev ->
+        {
+          (Option.value prev ~default:(LL.default_traced_array tn)) with
+          LL.zero_initialized_by_code = false;
+        })
+  in
   let keep = function
     | LL.Zero_out t when Tn.equal t tn ->
         found := true;
         false
     | _ -> true
   in
-  { o with LL.llc = LL.unflat_lines (List.filter (LL.flat_lines [ o.LL.llc ]) ~f:keep) }
+  {
+    o with
+    LL.llc = LL.unflat_lines (List.filter (LL.flat_lines [ o.LL.llc ]) ~f:keep);
+    traced_store;
+  }
 
 let chain_dims = (8, 16, 12)
 let chain_entry idcs = L.weighted ~weights:[| 1; 2 |] ~modulus:5 ~offset:(-1.) ~stride:1. idcs
@@ -441,10 +451,15 @@ let aliased () =
     (Float.equal (Context.get_values (Context.run ctx routine) out.Tensor.value).(0) expected);
   let h1, _, out = chain ~label:"fof_lost_" in
   let found = ref false in
+  let comp = Train.forward out in
+  let ctx0 = Context.auto () in
+  let lowered =
+    drop_zero h1.Tensor.value found (Context.lowered (Context.lower ctx0 comp Ir.Indexing.Empty))
+  in
   let ctx, routine =
-    Context.compile
-      ~lowered_transform:(fun o -> segments (drop_zero h1.Tensor.value found o))
-      (Context.auto ()) (Train.forward out) Ir.Indexing.Empty
+    Context.link
+      (Context.compile_lowered ~lowered_transform:segments ctx0
+         (Context.lowering_as_written ~name:"fof_lost" ~program:comp lowered))
   in
   p "the transform dropped the first occupant's zero" !found;
   p "that node is aliased" (aliased ctx h1);

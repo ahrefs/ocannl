@@ -163,7 +163,7 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
   let lowered = List.hd_exn !captured in
   let linked = Context.link_delta pre_compile lowered routine.segments in
   let source = if List.length routine.segments > 1 then name ^ "__seg" else name in
-  let nodes = Hashtbl.keys lowered.LL.traced_store in
+  let nodes = Map.keys lowered.LL.traced_store in
   let fresh =
     List.filter nodes ~f:(fun tn -> Context.mem ctx tn && not (Context.mem pre_compile tn))
   in
@@ -180,7 +180,10 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
       loss_value = 0.;
       (* Filled after snapshotting the compile's metadata below. *)
       order = List.map (params @ List.map roles ~f:snd) ~f:rank;
-      hash_order = List.map nodes ~f:label;
+      hash_order =
+        (let tbl = Hashtbl.create (module Tn) in
+         List.iter nodes ~f:(fun tn -> Hashtbl.set tbl ~key:tn ~data:());
+         List.map (Hashtbl.keys tbl) ~f:label);
       param_labels = List.map params ~f:label;
       layout = layout_of ctx fresh;
       param_layout = layout_of ctx params;

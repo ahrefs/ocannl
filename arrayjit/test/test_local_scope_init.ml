@@ -20,7 +20,7 @@ let make_tn ~id ~label =
 let make_optimized llc =
   LL.
     {
-      traced_store = Hashtbl.create (module Tn);
+      traced_store = Map.empty (module Tn);
       optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
       llc;
       merge_node = None;

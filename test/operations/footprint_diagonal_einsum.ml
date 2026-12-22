@@ -40,7 +40,7 @@ let () =
   p "einsum: the product stays virtual" (Tn.Placements.known_virtual plc a.Tensor.value);
   p "einsum: no buffer read of the product survives" (Ll_test.count_get opt a.Tensor.value = 0);
   let scratches =
-    Hashtbl.keys opt.LL.traced_store
+    Map.keys opt.LL.traced_store
     |> List.filter ~f:(fun tn -> String.equal tn.Tn.namespace LL.footprint_namespace)
   in
   p "einsum: exactly one scratch, of the diagonal's extent"

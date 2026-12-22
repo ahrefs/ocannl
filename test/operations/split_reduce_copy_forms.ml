@@ -25,11 +25,11 @@ let is_tile (tn : Tn.t) = String.equal tn.Tn.namespace Sched.tile_namespace
 
 let snapshot (opt : LL.optimized) =
   ( Sexp.to_string (Tn.Placements.sexp_of_t opt.LL.optimize_ctx.placements),
-    Hashtbl.keys opt.LL.traced_store
+    Map.keys opt.LL.traced_store
     |> List.map ~f:(fun (tn : Tn.t) -> tn.Tn.namespace ^ "/" ^ Int.to_string tn.Tn.id)
     |> List.sort ~compare:String.compare )
 
-let tiles (opt : LL.optimized) = Hashtbl.keys opt.LL.traced_store |> List.filter ~f:is_tile
+let tiles (opt : LL.optimized) = Map.keys opt.LL.traced_store |> List.filter ~f:is_tile
 
 (* A single-copy reduction program and its [Split_reduce] op, prepared ahead of the refusal it
    brackets so optimization cannot shift the process-wide tile-id counter inside the bracket. *)

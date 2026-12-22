@@ -127,7 +127,7 @@ let shipped ~name ~nodes ((compiled : Context.t), (routine : Context.routine)) =
      process-wide counter, so they differ from build to build and are compared by position in the
      source only. *)
   let minted =
-    List.concat_map routine.segments ~f:(fun seg -> Hashtbl.keys seg.LL.traced_store)
+    List.concat_map routine.segments ~f:(fun seg -> Map.keys seg.LL.traced_store)
     |> List.filter ~f:(fun tn -> not (List.mem nodes tn ~equal:Tn.equal))
     |> List.dedup_and_sort ~compare:Tn.compare
   in
@@ -156,11 +156,14 @@ let observe ~mint =
                     (if fa.LL.fa_modeled then "" else "~")
                     (Option.value_map fa.LL.fa_refused ~default:"" ~f:(fun c -> "!" ^ c))))))
   in
-  let hash_order = List.map (Hashtbl.keys lowered.LL.traced_store) ~f:(fun tn -> tn.Tn.id) in
+  let hash_order =
+    let tbl = Hashtbl.create (module Tn) in
+    Map.iter_keys lowered.LL.traced_store ~f:(fun tn -> Hashtbl.set tbl ~key:tn ~data:());
+    List.map (Hashtbl.keys tbl) ~f:(fun tn -> tn.Tn.id)
+  in
   (* The program's nodes in session-id order: the same list in every build. *)
   let nodes =
-    List.sort (Hashtbl.keys lowered.LL.traced_store) ~compare:(fun a b ->
-        Int.compare a.Tn.id b.Tn.id)
+    List.sort (Map.keys lowered.LL.traced_store) ~compare:(fun a b -> Int.compare a.Tn.id b.Tn.id)
   in
   let _ctx, plan = Memory_budget.fit ~budget:Memory_budget.Minimize ctx comp IDX.empty in
   let baseline = Memory_budget.footprint ctx comp IDX.empty in
@@ -386,11 +389,13 @@ let cycle ~mint ~b_first =
   in
   let o = optimize ~name:(Printf.sprintf "fo_cycle_%d_%b" mint b_first) llc in
   let decided tn =
-    ( (Hashtbl.find_exn o.LL.traced_store tn).LL.inline_fanin,
+    ( (Map.find_exn o.LL.traced_store tn).LL.inline_fanin,
       Tn.debug_memory_mode (Tn.Placements.get o.LL.optimize_ctx.LL.placements tn) )
   in
   let a_ahead =
-    List.find_map_exn (Hashtbl.keys o.LL.traced_store) ~f:(fun tn ->
+    let tbl = Hashtbl.create (module Tn) in
+    Map.iter_keys o.LL.traced_store ~f:(fun tn -> Hashtbl.set tbl ~key:tn ~data:());
+    List.find_map_exn (Hashtbl.keys tbl) ~f:(fun tn ->
         if Tn.equal tn a then Some true else if Tn.equal tn b then Some false else None)
   in
   eprintf
@@ -413,12 +418,13 @@ let () =
     |> List.map ~f:(fun (mint, b_first) -> cycle ~mint ~b_first)
   in
   let _, _, a0, b0, on_cap0, all_inputs = List.hd_exn builds in
-  (* The minting does reorder a table over the two nodes. The lowered store is not the table the
-     pass walks (that is the analysis' own copy), so this shows the shift reaching node-keyed
-     tables, not which node the pass would have entered first. *)
-  p "control: the minting changes which of a and b the lowered store iterates first"
-    (List.exists builds ~f:(fun (a_ahead, _, _, _, _, _) -> a_ahead)
-    && List.exists builds ~f:(fun (a_ahead, _, _, _, _, _) -> not a_ahead));
+  (* The minting does reorder a node-keyed table over the two nodes for a fixed creation order. With
+     persistent [Map.M(Tnode).t], the lowered store itself iterates by UID (which depends only on
+     creation order), so this control isolates the hash-order shift across node-keyed tables. *)
+  let a_first_builds = List.filter builds ~f:(fun (_, a_older, _, _, _, _) -> a_older) in
+  p "control: the minting changes which of a and b a node-keyed table iterates first"
+    (List.exists a_first_builds ~f:(fun (a_ahead, _, _, _, _, _) -> a_ahead)
+    && List.exists a_first_builds ~f:(fun (a_ahead, _, _, _, _, _) -> not a_ahead));
   p "control: both creation orders of a and b are built"
     (List.exists builds ~f:(fun (_, a_older, _, _, _, _) -> a_older)
     && List.exists builds ~f:(fun (_, a_older, _, _, _, _) -> not a_older));
@@ -497,7 +503,7 @@ let sink ~order ~materialized_cycle =
   let on_cap tn =
     Option.equal Tn.equal_provenance (rejection_code o tn) (Some Tn.Inline_fanin_cap)
   in
-  let decided tn = ((Hashtbl.find_exn o.LL.traced_store tn).LL.inline_fanin, on_cap tn) in
+  let decided tn = ((Map.find_exn o.LL.traced_store tn).LL.inline_fanin, on_cap tn) in
   eprintf "sink, created %s, materialized %b (not part of the golden): a %d, b %d, t %d\n%!"
     (String.concat ~sep:" " order) materialized_cycle
     (fst (decided a))

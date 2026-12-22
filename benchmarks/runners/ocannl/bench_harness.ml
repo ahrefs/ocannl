@@ -1501,13 +1501,7 @@ let kernel_table_enabled () = env_flag "BENCH_KERNEL_TABLE"
 
 (** A shipped segment, copied before it is compiled again: the codegen settles placements in the
     record it is handed, and the routine's own IR is not this instrument's to mutate. *)
-let scratch_segment (seg : Ir.Low_level.optimized) =
-  let module LL = Ir.Low_level in
-  {
-    seg with
-    LL.traced_store = Hashtbl.copy seg.LL.traced_store;
-    LL.optimize_ctx = LL.copy_optimize_ctx seg.LL.optimize_ctx;
-  }
+let scratch_segment (seg : Ir.Low_level.optimized) = Ir.Low_level.hermetic_copy seg
 
 (** The segment order of the compiled step, shared by its census and timing instruments. *)
 let shipped_kernels routines =
@@ -2639,13 +2633,7 @@ let run_self_test ?(out = Stdio.stdout) ?checkpoint_out ?(leg = self_test_leg) ?
 let print_site_census ~limits ~static_indices opt =
   let module LL = Ir.Low_level in
   let module Sched = Ir.Schedule in
-  let scratch (o : LL.optimized) =
-    {
-      o with
-      LL.traced_store = Hashtbl.copy o.LL.traced_store;
-      LL.optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx;
-    }
-  in
+  let scratch (o : LL.optimized) = LL.hermetic_copy o in
   let rec nest (llc : LL.t) depth =
     match llc with
     | LL.For_loop { body; _ } -> (

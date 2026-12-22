@@ -85,7 +85,7 @@ let exec ~name ~acc ~x ~n o =
   Ll_test.execute ~name o ~seed:[ (acc, [| 1.0 |]); (x, cells n) ] ~read:[ acc ]
   |> List.hd_exn |> Array.to_list
 
-let keys (o : LL.optimized) = List.sort (Hashtbl.keys o.LL.traced_store) ~compare:Tn.compare
+let keys (o : LL.optimized) = List.sort (Map.keys o.LL.traced_store) ~compare:Tn.compare
 let is_tile tn = String.equal tn.Tn.namespace "tile"
 let writes_tile = function LL.Set { tn; _ } -> is_tile tn | _ -> false
 

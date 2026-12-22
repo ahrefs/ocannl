@@ -46,7 +46,7 @@ let mk ~id ~label ~dims =
 let compile_to_c ~name llc =
   let optimized : LL.optimized =
     {
-      traced_store = Hashtbl.create (module Tn);
+      traced_store = Map.empty (module Tn);
       optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
       llc;
       merge_node = None;

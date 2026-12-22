@@ -3748,14 +3748,15 @@ files.
 - **A search lowers its routine once; every candidate compiles a copy of that lowering**
   (gh-ocannl-1526, staged by gh-ocannl-852). `tune` calls `D.lower_outcome` once and holds the
   `lowering`; the base the candidates derive their code from, every candidate compile and a winner
-  compiled into `search_ctx` itself each take `D.copy_lowering` of it -- `copy_traced_store` (the
-  mutable `traced_array` records) plus `copy_optimize_ctx` -- and everything downstream (sink,
-  transform, zero elision, alias planning, codegen, `from_prior_context`, link) runs as on a fresh
-  lowering. Its traps:
+  compiled into `search_ctx` itself each take `D.copy_lowering` of it -- `copy_optimize_ctx` (via
+  `hermetic_copy`, sharing the persistent `traced_store` since ahrefs/ocannl#1000 Slice 2) -- and
+  everything downstream (sink, transform, zero elision, alias planning, codegen,
+  `from_prior_context`, link) runs as on a fresh lowering. Its traps:
   - Never hand the held lowering to a compile uncopied: codegen forces placements into the fork it
-    gets, `plan_alias_spans` adds `alias_candidates`, fission folds segment stores back.
+    gets and `plan_alias_spans` adds `alias_candidates`.
     `autotune_lowering_reuse` pins that the held lowering fingerprints the same at the end of a
-    search as after the base stage; `rebase`'s traced store is record-copied for the same reason.
+    search as after the base stage; `rebase` shares the persistent `traced_store` with the fresh
+    compile's `optimize_ctx`.
   - A lowering belongs to the context that admitted it: `Context.compile_lowered` refuses another
     compilation lineage, and admits the program again under another frontier of the same lineage
     state (a hand-built lowering's link keeps its record's table). A winner compiled into another

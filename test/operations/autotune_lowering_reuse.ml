@@ -150,7 +150,7 @@ let () =
   let known =
     let lowered = Context.lowered_for_decisions (lineage ()) comp IDX.empty in
     let set = Hash_set.create (module Ir.Tnode) in
-    Hashtbl.iter_keys lowered.LL.traced_store ~f:(Hash_set.add set);
+    Map.iter_keys lowered.LL.traced_store ~f:(Hash_set.add set);
     Hashtbl.iter_keys lowered.LL.optimize_ctx.LL.placements.Ir.Tnode.Placements.table
       ~f:(Hash_set.add set);
     Hash_set.mem set
@@ -260,10 +260,14 @@ let () =
       p "the fingerprint is non-vacuous: the lineage carries an inline preference"
         (Hash_set.length snapshot.LL.optimize_ctx.LL.inline_preferences > 0);
       let base = FP.sections snapshot in
-      let perturbed section mutate =
-        let copy = Context.lowered (Context.copy_lowering held) in
-        mutate copy;
+      let perturbed_opt section transform =
+        let copy = transform (Context.lowered (Context.copy_lowering held)) in
         List.equal String.equal (FP.differing base (FP.sections copy)) [ section ]
+      in
+      let perturbed section mutate =
+        perturbed_opt section (fun copy ->
+            mutate copy;
+            copy)
       in
       p "the fingerprint discriminates a flipped placement"
         (perturbed "placements" (fun copy ->
@@ -279,10 +283,16 @@ let () =
         (perturbed "inline_preferences" (fun copy ->
              Hash_set.clear copy.LL.optimize_ctx.LL.inline_preferences));
       p "the fingerprint discriminates a toggled traced flag"
-        (perturbed "traced_store" (fun copy ->
-             match Hashtbl.data copy.LL.traced_store with
-             | [] -> ()
-             | t :: _ -> t.LL.read_only <- not t.LL.read_only));
+        (perturbed_opt "traced_store" (fun copy ->
+             match Map.min_elt copy.LL.traced_store with
+             | None -> copy
+             | Some (tn, t) ->
+                 {
+                   copy with
+                   LL.traced_store =
+                     Map.set copy.LL.traced_store ~key:tn
+                       ~data:{ t with LL.read_only = not t.LL.read_only };
+                 }));
       p "isolation: the held lowering is unchanged from the base stage to the end of the search"
         (Option.exists at_base ~f:(fun at_base -> List.is_empty (FP.differing at_base base))));
   p "audited: the shipped routine takes the reference step" (Poly.equal step stepped_once);

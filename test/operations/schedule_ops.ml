@@ -213,7 +213,7 @@ let () =
   let iprec = Ir.Ops.index_prec () in
   let fake llc : LL.optimized =
     {
-      LL.traced_store = Hashtbl.create (module Ir.Tnode);
+      LL.traced_store = Map.empty (module Ir.Tnode);
       optimize_ctx = LL.empty_optimize_ctx ();
       llc;
       merge_node = None;

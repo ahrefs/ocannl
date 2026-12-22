@@ -62,7 +62,7 @@ let () =
   let named_refusal =
     match
       LL.post_virtualization_pipeline committed.placements
-        (Hashtbl.create (module Tn))
+        (Map.empty (module Tn))
         ~input_scopes:(Set.empty (module LL.Scope_id))
         ~static_indices:[] residual
     with

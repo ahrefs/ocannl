@@ -5280,7 +5280,7 @@ let flip_twin_identity ~static_indices ~lineage ~inherited ~enablement ~disablem
     let tn = fc.LL.fc_tn in
     let hood = close (List.filter stmts ~f:(LL.code_mentions_tn ~merge_buffer:false tn)) in
     let produced_here =
-      Option.exists (Hashtbl.find base.LL.traced_store tn) ~f:(fun ta -> ta.LL.has_assignment)
+      Option.exists (Map.find base.LL.traced_store tn) ~f:(fun ta -> ta.LL.has_assignment)
     in
     (* The walk tags each node once, at its first occurrence: every rendered node passes here. *)
     let any_inherited = ref false in
@@ -8209,13 +8209,9 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
     else Ok opts
   in
   let rebase (fresh : LL.optimized) =
-    {
-      base_opt with
-      (* Record copies, not a table copy sharing [traced_array]s: the schedule writes through this
-         store, and no candidate's writes may reach the base or a sibling (gh-ocannl-1526). *)
-      LL.traced_store = LL.copy_traced_store base_opt.LL.traced_store;
-      LL.optimize_ctx = fresh.LL.optimize_ctx;
-    }
+    (* [traced_store] is persistent and shared in O(1); [fresh.optimize_ctx] carries this
+       candidate's private lineage fork (gh-ocannl-1526, ahrefs/ocannl#1000 Slice 2). *)
+    { base_opt with LL.optimize_ctx = fresh.LL.optimize_ctx }
   in
   let preset_sched ?block_size ?(config_thresholds = false) opt =
     segment_preset ?block_size
@@ -8355,6 +8351,23 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           in
           let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
           let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
+          (* Segment transforms may only add freshly minted nodes (gh-ocannl-2625). When [fresh]
+             came from a distinct lowering (cross-lineage compile or disabled lowering reuse),
+             [rebase] substituted [base_opt], so [Backends.fold_segment_stores] sees a distinct
+             [source] and skips its [phys_equal] check; validate rebased segments here against the
+             consumed [base_opt.traced_store] (and [opt.traced_store] when a split-reduce prelude
+             minted partials before fission). *)
+          let (_ : LL.traced_store) =
+            List.fold (opt :: posts) ~init:base_opt.LL.traced_store ~f:(fun acc seg ->
+                Map.merge_skewed acc seg.LL.traced_store ~combine:(fun ~key a b ->
+                    if phys_equal a b then a
+                    else
+                      invalid_arg
+                        (Stdlib.Format.asprintf
+                           "Autotune.ct_transform: rebased segment modified existing traced_array \
+                            record for %a (segments may only add freshly minted nodes)"
+                           Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name key))))
+          in
           let units =
             List.filter_mapi (List.zip_exn saved_with_registries posts)
               ~f:(fun i ((s, registry), post) ->
@@ -9254,8 +9267,8 @@ module Make (D : Driver) = struct
      context's lineage): link-time buffer allocation consults that fork, so placement mutations by
      schedule ops — fission's Local promotions above all — must land there or the allocator would
      miss buffers the kernels reference. Candidate hermeticity is unchanged: each compile forks the
-     lineage table anew. The traced store is record-copied from the base (schedule ops register
-     their tiles in it, and write through its records).
+     lineage table anew. The persistent [traced_store] is shared in O(1) from the base (schedule ops
+     return updated maps adding only freshly minted tiles, and existing records are immutable).
 
      gh-ocannl-1526: that "fresh" lowering is no longer one. The search lowers its program once
      ([D.lower_outcome]) and holds the lowering; every compile from [search_ctx] compiles a private
@@ -9714,7 +9727,7 @@ module Make (D : Driver) = struct
      uploaded dataset) are never written, so they are not copied. *)
   let timing_state_nodes search_ctx (opt : LL.optimized) =
     let placements = D.placements search_ctx in
-    Hashtbl.fold opt.LL.traced_store
+    Map.fold opt.LL.traced_store
       ~init:(Set.empty (module Ir.Tnode))
       ~f:(fun ~key:_ ~data:(traced : LL.traced_array) acc ->
         if not (traced.has_assignment || traced.zeroed_out) then acc
