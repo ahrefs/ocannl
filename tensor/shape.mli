@@ -22,11 +22,12 @@ type t = private {
   mutable batch_padding : padding;
   mutable input_padding : padding;
   mutable output_padding : padding;
-  mutable padding_elem : float option option;
-      (** The padding element for this shape's tensors. [None] means "unknown" (not yet determined),
-          [Some (Some v)] means all operations use neutral element [v], [Some None] means different
-          operations require different neutral elements (margin must be reset before each
-          operation). *)
+  mutable padding_elem : float option;
+      (** The padding neutral element for this shape's tensors. [None] means unknown (not yet
+          committed), [Some v] means margin-touching operations use neutral element [v]. A conflict
+          between neutral elements is refused with [Row.Shape_error] during projection derivation
+          ([update_padding_elem] in [derive_projections], and [fresh_proj_ids] against an
+          already-padded buffer). *)
   mutable closed : bool; [@sexp_drop_if fun _ -> true] [@default false] [@equal.ignore]
       (** Set by a successful [finish_inference] on every shape of the steps it commits
           (gh-ocannl-1301): a closed shape's rows (modulo projection ids), paddings and
@@ -406,10 +407,10 @@ val product_space_shape : shape:t -> logic:logic -> t
     an open result input row. *)
 
 val to_padding : t -> (Ir.Ops.axis_padding array * float) option
-(** Returns the padding of the shape, if any. The inner [float option] is the padded value: [Some v]
-    when all operations use the same neutral element, [None] when different operations require
-    different neutral elements (margin must be reset before each operation). Uses the matrix
-    convention of putting the input axes last. *)
+(** Returns the padding of the shape and its committed neutral element, if any. Raises
+    [Row.Shape_error] if the shape has committed padding but no neutral element (an internal
+    invariant violation; conflicting neutral elements are refused during projection derivation).
+    Uses the matrix convention of putting the input axes last. *)
 
 val with_construction_window : (unit -> 'a) -> 'a
 (** Runs [f] with the construction-in-progress depth raised. While it is positive, every entry point

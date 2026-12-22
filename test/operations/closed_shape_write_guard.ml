@@ -46,7 +46,7 @@ let snapshot (t : Tensor.t) =
       Sexp.to_string (Shape.sexp_of_padding sh.Shape.batch_padding);
       Sexp.to_string (Shape.sexp_of_padding sh.Shape.input_padding);
       Sexp.to_string (Shape.sexp_of_padding sh.Shape.output_padding);
-      Sexp.to_string (Option.sexp_of_t (Option.sexp_of_t Float.sexp_of_t) sh.Shape.padding_elem);
+      Sexp.to_string (Option.sexp_of_t Float.sexp_of_t sh.Shape.padding_elem);
     ]
 
 let padded_conv x k =

@@ -21,10 +21,7 @@ open Stdio
       state). *)
 
 let padding_elem_to_string (sh : Shape.t) =
-  match sh.padding_elem with
-  | None -> "unknown"
-  | Some None -> "conflicting"
-  | Some (Some v) -> Float.to_string v
+  match sh.padding_elem with None -> "unknown" | Some v -> Float.to_string v
 
 (* Executed value checks (input is -16..-1, 3x3 windows, left/right margins 1/2): pooled[0,0] =
    max(-16,-15,-12,-11) = -11 — a 0-margin max would wrongly give 0; pooled[1,1] = -6 (window fully

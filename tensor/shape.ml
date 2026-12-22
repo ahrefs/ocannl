@@ -34,11 +34,12 @@ module Shape_record : sig
     mutable batch_padding : padding;
     mutable input_padding : padding;
     mutable output_padding : padding;
-    mutable padding_elem : float option option;
-        (** The padding element for this shape's tensors. [None] means "unknown" (not yet
-            determined), [Some (Some v)] means all operations use neutral element [v], [Some None]
-            means different operations require different neutral elements (margin must be reset
-            before each operation). *)
+    mutable padding_elem : float option;
+        (** The padding neutral element for this shape's tensors. [None] means unknown (not yet
+            committed), [Some v] means margin-touching operations use neutral element [v]. A
+            conflict between neutral elements is refused with [Row.Shape_error] during projection
+            derivation ([update_padding_elem] in [derive_projections], and [fresh_proj_ids] against
+            an already-padded buffer). *)
     mutable closed : bool; [@sexp_drop_if fun _ -> true] [@default false] [@equal.ignore]
         (** Set by a successful [finish_inference] on every shape of the steps it commits
             (gh-ocannl-1301). Not part of the shape's value: dropped from sexps, ignored by [equal].
@@ -69,7 +70,7 @@ module Shape_record : sig
   val set_paddings : t -> batch:padding -> input:padding -> output:padding -> unit
   (** Guarded: on a closed shape, all three paddings are checked equal before any is written. *)
 
-  val set_padding_elem : t -> float option option -> unit
+  val set_padding_elem : t -> float option -> unit
   (** Guarded like the other setters. *)
 
   val close : t -> unit
@@ -100,7 +101,7 @@ end = struct
     mutable batch_padding : padding;
     mutable input_padding : padding;
     mutable output_padding : padding;
-    mutable padding_elem : float option option;
+    mutable padding_elem : float option;
     mutable closed : bool; [@sexp_drop_if fun _ -> true] [@default false] [@equal.ignore]
     mutable discarded_by : string option;
         [@sexp_drop_if fun _ -> true] [@default None] [@equal.ignore]
@@ -141,7 +142,7 @@ end = struct
 
   let row_string r = Sexp.to_string_hum ([%sexp_of: Row.t] r)
   let padding_string p = Sexp.to_string_hum ([%sexp_of: padding] p)
-  let padding_elem_string e = Sexp.to_string_hum ([%sexp_of: float option option] e)
+  let padding_elem_string e = Sexp.to_string_hum ([%sexp_of: float option] e)
 
   let set_rows (sh : t) ~batch ~input ~output =
     if sh.closed then
@@ -174,7 +175,7 @@ end = struct
     sh.output_padding <- output
 
   let set_padding_elem (sh : t) v =
-    if sh.closed && not ([%equal: float option option] sh.padding_elem v) then
+    if sh.closed && not ([%equal: float option] sh.padding_elem v) then
       closed_write_error sh ~field:"padding neutral element"
         ~old_s:(padding_elem_string sh.padding_elem)
         ~new_s:(padding_elem_string v);
@@ -191,7 +192,7 @@ end = struct
     snap_batch_padding : padding;
     snap_input_padding : padding;
     snap_output_padding : padding;
-    snap_padding_elem : float option option;
+    snap_padding_elem : float option;
     snap_closed : bool;
     snap_discarded_by : string option;
   }
@@ -3684,8 +3685,8 @@ let fresh_proj_ids update =
             (match p with
             | Some (_, v) -> (
                 match sh.padding_elem with
-                | None -> set_padding_elem sh (Some (Some v))
-                | Some (Some v1) when Float.( = ) v1 v -> ()
+                | None -> set_padding_elem sh (Some v)
+                | Some v1 when Float.( = ) v1 v -> ()
                 | Some _ ->
                     raise
                     @@ Row.Shape_error
@@ -4128,9 +4129,9 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
       set_padding_elem sh
         (match (sh.padding_elem, update_step.neutral_elem) with
         | None, None -> None (* Both unknown *)
-        | None, Some v -> Some (Some v) (* First operation sets the value *)
-        | Some (Some v1), Some v2 when Float.( = ) v1 v2 -> sh.padding_elem (* Consistent *)
-        | Some (Some v1), Some v2 ->
+        | None, Some v -> Some v (* First operation sets the value *)
+        | Some v1, Some v2 when Float.( = ) v1 v2 -> sh.padding_elem (* Consistent *)
+        | Some v1, Some v2 ->
             raise
             @@ Row.Shape_error
                  ( [%string
@@ -4140,7 +4141,6 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
                       tensor for one of the padded consumers (for a padded max-pool, \
                       Nn_blocks.max_pool2d_copy)"],
                    [ Shape_mismatch [ sh ] ] )
-        | Some None, _ -> Some None (* Unreachable: conflicts raise instead. *)
         | Some _, None -> sh.padding_elem)
     (* Operation has no neutral elem, keep current *)
   in
@@ -4863,8 +4863,8 @@ let%track4_sexp to_padding (sh : t) : (Ir.Ops.axis_padding array * float) option
          rejected there). *)
       let padded_value =
         match sh.padding_elem with
-        | Some (Some v) -> v
-        | Some None | None ->
+        | Some v -> v
+        | None ->
             raise
             @@ Row.Shape_error
                  ( "Internal invariant violation: shape has committed padding but no neutral \
