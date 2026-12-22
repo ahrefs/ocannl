@@ -23,6 +23,38 @@ same store. See [forwarding](../../docs/research/a0-forwarding.md) for path
 and sharing laws and [the rank guard](../../docs/research/a0-termination.md)
 for a trace comparison with OCaml. The default build includes these modules.
 
+## Attention weight rank
+
+For the [one-block graph](../../docs/research/a0-coverage.md#how-much-rank-does-an-interior-marker-save),
+let X be 2 followed by n−1 threes and S be X with a 5 inserted after 2.
+The two literals have trailing batch markers. For every n ≥ 2,
+`Shape.Attention.replaySeparation` gives the **minimum batch rank of the
+weights** as n+1 with arbitrary markers and 2n+1 with endpoints only.
+Each tensor port has its own marker, shared across all its uses. All
+other ranks are unbounded.
+
+* [Contiguous](Shape/Contiguous.lean) proves that exact contiguous
+  blocks survive pointwise expansion at either endpoint, even when
+  neighboring axes are broadcast tops.
+* [Attention](Shape/Attention.lean) uses `Generation.acceptsGraph` for
+  all 14 operations on 21 tensors. The score path preserves X as a
+  block under endpoint alignment. The context spec forces a prefix
+  from S but leaves the final weight and value batch axes distinct.
+  Their equality is unnecessary for the lower bound.
+* [AttentionRank](Shape/AttentionRank.lean) constructs two complete
+  assignments. The shorter one uses interior markers on the exponential,
+  the sum and the projection. The longer one gives the weights S X and
+  the residual X S X. Both supply the local labels and meet the remaining
+  input, output and parameter constraints.
+* [AttentionReplay](Shape/AttentionReplay.lean) gives each inferred port
+  its own variable. `replayed_iff` proves that projecting solutions of
+  the generated store, including the h, d and e pins, gives exactly the
+  direct solutions. `replaySeparation` transfers both minima to replay.
+
+Run `lake --wfail build Shape.AttentionReplay` here for the proof and
+axiom audit. This is a theorem about the declarative graph with separate
+value source. It makes no claim about acceptance by the OCaml solver.
+
 ## A decision before the first template request
 
 [RankCheck.lean](Shape/RankCheck.lean) keeps both signed offsets and a

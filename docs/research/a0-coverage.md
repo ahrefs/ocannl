@@ -376,4 +376,14 @@ recover the local labels and replay all 17 witnesses (n = 2 through 9
 and the [7,3] case). They enumerate candidate block offsets below and
 at the endpoint threshold. Moving any one of the three specified
 interior markers to either endpoint while keeping those ports fixed
-fails recovery. The general lower bound above is a paper argument.
+fails recovery.
+
+**Lean proof.** [`Shape.Attention.replaySeparation`](../../lean/shape/Shape/AttentionReplay.lean)
+proves both minima for every n ≥ 2 on the 83 generated constraints.
+The [lower bounds](../../lean/shape/Shape/Attention.lean) allow arbitrary
+positive exact widths with basis tags and broadcast top. The
+[attaining assignments](../../lean/shape/Shape/AttentionRank.lean)
+use only default-basis atoms and top. The proof covers the full one-block
+family X, S above. The translation from OCaml into that graph remains
+manual. The raw graph and the alternative [7,3] source are outside this
+theorem. See the [proof guide](../../lean/shape/README.md#attention-weight-rank).
