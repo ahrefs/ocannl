@@ -1210,9 +1210,9 @@ let () =
         (c, j, Hashtbl.mem fills c.name || Hashtbl.mem exec_failed c.name))
   in
   let count f = List.count judged ~f in
-  (* Exhaustive over [oracle] with no wildcard, so a new constructor fails the build rather than
-     drifting out of the summary; both the stderr line and the sum claim below read
-     [oracle_counts]. *)
+  (* Exhaustive over [oracle], [outcome] and [judgement] with no wildcard, so a new constructor
+     fails the build rather than drifting out of the summary; both the stderr line and the sum
+     claims below read these tables. *)
   let oracle_counts =
     let solved, ill_typed, underspecified, inconclusive =
       List.fold judged ~init:(0, 0, 0, 0) ~f:(fun (s, ill, u, inc) (c, _, _) ->
@@ -1233,20 +1233,44 @@ let () =
     String.concat ~sep:", "
       (List.map oracle_counts ~f:(fun (label, n) -> Printf.sprintf "%d %s" n label))
   in
+  let tally_outcomes outcomes =
+    let accepted, refused, crashed =
+      List.fold outcomes ~init:(0, 0, 0) ~f:(fun (acc, ref_, cr) -> function
+        | Accepted _ -> (acc + 1, ref_, cr)
+        | Refused _ -> (acc, ref_ + 1, cr)
+        | Crashed _ -> (acc, ref_, cr + 1))
+    in
+    [ ("accepted", accepted); ("refused", refused); ("crashed", crashed) ]
+  in
+  let outcome_counts = tally_outcomes (List.map judged ~f:(fun (c, _, _) -> c.outcome)) in
+  let outcome_summary =
+    String.concat ~sep:", "
+      (List.map outcome_counts ~f:(fun (label, n) -> Printf.sprintf "%s %d" label n))
+  in
+  let tally_judgements judgements =
+    let agrees, known_n, disagrees, no_claim =
+      List.fold judgements ~init:(0, 0, 0, 0) ~f:(fun (ag, kn, dis, nc) -> function
+        | Agrees -> (ag + 1, kn, dis, nc)
+        | Known _ -> (ag, kn + 1, dis, nc)
+        | Disagrees _ -> (ag, kn, dis + 1, nc)
+        | No_claim _ -> (ag, kn, dis, nc + 1))
+    in
+    [
+      ("agree", agrees); ("known", known_n); ("disagree", disagrees); ("without a claim", no_claim);
+    ]
+  in
+  let judgement_counts = tally_judgements (List.map judged ~f:(fun (_, j, _) -> j)) in
+  let judgement_summary =
+    String.concat ~sep:", "
+      (List.map judgement_counts ~f:(fun (label, n) -> Printf.sprintf "%d %s" n label))
+  in
   Stdio.eprintf
-    "(not part of the golden) %d programs (%d branching): %s; the solver accepted %d, refused %d; \
-     %d executed; %d agree, %d known, %d disagree, %d without a claim\n\
-     %!"
+    "(not part of the golden) %d programs (%d branching): %s; the solver %s; %d executed; %s\n%!"
     (List.length cases)
     (count (fun (c, _, _) -> branches c.prog))
-    oracle_summary
-    (count (fun (c, _, _) -> match c.outcome with Accepted _ -> true | _ -> false))
-    (count (fun (c, _, _) -> match c.outcome with Refused _ -> true | _ -> false))
+    oracle_summary outcome_summary
     (count (fun (_, _, e) -> e))
-    (count (fun (_, j, _) -> Poly.equal j Agrees))
-    (count (fun (_, j, _) -> match j with Known _ -> true | _ -> false))
-    (count (fun (_, j, _) -> match j with Disagrees _ -> true | _ -> false))
-    (count (fun (_, j, _) -> match j with No_claim _ -> true | _ -> false));
+    judgement_summary;
   (* Its own tagged line: the one field that differs between identical runs stays out of the summary
      that tools/draw-pins-diff.sh compares. *)
   Stdio.eprintf "(timing, not compared) %.1fs\n%!" (Unix.gettimeofday () -. start);
@@ -1346,6 +1370,10 @@ let () =
     ~f:(fun c -> match c.outcome with Accepted _ -> true | _ -> false);
   p "the summary's oracle categories sum to the program count"
     (List.sum (module Int) oracle_counts ~f:snd = List.length cases);
+  p "the summary's outcome categories sum to the program count"
+    (List.sum (module Int) outcome_counts ~f:snd = List.length cases);
+  p "the summary's judgement categories sum to the program count"
+    (List.sum (module Int) judgement_counts ~f:snd = List.length cases);
   Verdict.case "the fixed programs" (fun () ->
       List.iter
         (List.take judged (List.length fixed_programs))
@@ -1424,7 +1452,25 @@ let () =
            judge ill (solve ill) (Accepted [| empty; empty; empty |]) ~fills:[| None; None; None |]
          with
         | Disagrees _ -> true
-        | _ -> false));
+        | _ -> false);
+      let sample_excuse = { entry = "e"; node = 0; want = empty; got = None; cause = Collapse } in
+      p_all ~min:3 "the outcome tally counts every outcome constructor"
+        [ ("accepted", Accepted [||]); ("refused", Refused "r"); ("crashed", Crashed "c") ]
+        ~f:(fun (label, o) ->
+          let counts = tally_outcomes [ o ] in
+          List.sum (module Int) counts ~f:snd = 1
+          && Option.equal Int.equal (List.Assoc.find counts label ~equal:String.equal) (Some 1));
+      p_all ~min:4 "the judgement tally counts every judgement constructor"
+        [
+          ("agree", Agrees);
+          ("known", Known (sample_excuse, []));
+          ("disagree", Disagrees "d");
+          ("without a claim", No_claim "n");
+        ]
+        ~f:(fun (label, j) ->
+          let counts = tally_judgements [ j ] in
+          List.sum (module Int) counts ~f:snd = 1
+          && Option.equal Int.equal (List.Assoc.find counts label ~equal:String.equal) (Some 1)));
   (* Only under [--list-known], so stdout is the golden's without it. The first two pin the line
      counts against the judgements. The refusal claim pins the case and message in sweep order. The
      last pins what an excuse says: a solver shape exactly when the cause is not a refusal, a

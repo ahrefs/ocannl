@@ -1,6 +1,8 @@
 the thirteen fixed-index regression names still identify the same programs: true
 the thirteen fixed-index closing regressions stay accepted: true
 the summary's oracle categories sum to the program count: true
+the summary's outcome categories sum to the program count: true
+the summary's judgement categories sum to the program count: true
 (u + v) *. c[5|3], two draws: agrees, executed
 [1;2] + (({w} + {v}) * [3;4;5]): agrees, executed
 ((u + 1) + (u *. 2)) *. c[5|3], one draw with two consumers: agrees, executed
@@ -44,6 +46,8 @@ executed programs agree outright, every draw filling its oracle shape: true
 every known entry still occurs: true
 every corruption is judged a disagreement: true
 an accepted ill-typed program is judged a disagreement: true
+the outcome tally counts every outcome constructor: true
+the judgement tally counts every judgement constructor: true
 late binding, sized before: the draw fills its use site: true
 late binding, sized after: the draw fills its use site: true
 a size set after the row closed reaches the tied dimension: true
