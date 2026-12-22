@@ -1927,11 +1927,11 @@ let case_top_level_local_two_routines () =
       ];
 
   (* Mixed-precision open gate on a declared-virtual observable [int32] output (gh-ocannl-2551):
-     [Relu_gate(65537, Local_scope tmp { ... }) + Get_local tmp], where literal [65537.] carries its
-     natural [single] annotation. At the operator's [int32] evaluation precision, [65537] is exact
-     and provably positive, so placement must evaluate [gate_open] at [int32] rather than [single]
-     (which widens to float precisions and loses the proof at [half]) and keep [y_i32] virtual
-     instead of raising [19:declare-local]. *)
+     [Relu_gate(16777217, Local_scope tmp { ... }) + Get_local tmp], where literal [16777217.]
+     carries its natural [single] annotation. At the operator's [int32] evaluation precision,
+     [16777217] is exact and provably positive, whereas at [single] it exceeds the [2^24]
+     exact-integer cutoff and widens to [top]. Placement must therefore evaluate [gate_open] at
+     [int32] rather than [single] and keep [y_i32] virtual instead of raising [19:declare-local]. *)
   let mk_i32 = node_factory ~prec:Ir.Ops.int32 ~first_id:15900 ~dims:[| 1 |] () in
   let build_i32_open_gate ~tag ~materialize_y =
     let k_i32 = mk_i32 (tag ^ "k") and y_i32 = mk_i32 (tag ^ "y") in
@@ -1952,7 +1952,7 @@ let case_top_level_local_two_routines () =
     let llc_r1 =
       set y_i32
         [| fixed 0 |]
-        (add_own (binop_own Ir.Ops.Relu_gate (c 65537.) tmp_scope) (LL.Get_local tmp_i32))
+        (add_own (binop_own Ir.Ops.Relu_gate (c 16777217.) tmp_scope) (LL.Get_local tmp_i32))
     in
     let llc_r2 = set out_i32 [| fixed 0 |] (get y_i32 [| fixed 0 |]) in
     (k_i32, y_i32, out_i32, llc_r1, llc_r2)
@@ -1963,8 +1963,8 @@ let case_top_level_local_two_routines () =
   let o_i32_r1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_r1" llc_i32_r1 in
   p
     (label
-   ^ ": mixed-precision int32 observable Relu_gate(65537, Local_scope tmp) + tmp stays virtual in \
-      R1")
+   ^ ": mixed-precision int32 observable Relu_gate(16777217, Local_scope tmp) + tmp stays virtual \
+      in R1")
     (known_virtual o_i32_r1 y_i32);
   let o_i32_r2 =
     optimize_in
@@ -1972,7 +1972,7 @@ let case_top_level_local_two_routines () =
       ~name:"cpse_tlru_ogi32_r2" llc_i32_r2
   in
   p
-    (label ^ ": mixed-precision int32 observable Relu_gate(65537, ...) inlines cleanly in R2")
+    (label ^ ": mixed-precision int32 observable Relu_gate(16777217, ...) inlines cleanly in R2")
     (known_virtual o_i32_r2 y_i32 && count_get o_i32_r2 y_i32 = 0);
   let got_i32 =
     (List.hd_exn

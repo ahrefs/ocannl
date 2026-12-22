@@ -339,7 +339,7 @@ let () =
           p label true;
           p label true)
   | "shape_p_all_false" -> Verdict.p_all "the claim" seeds ~f:odd
-  | "shape_p_all2_false" -> Verdict.p_all2 "the claim" got [| 1.0; 9.0; 3.0 |] ~f:Float.equal
+  | "shape_p_all2_false" -> Verdict.p_all2 "the claim" got [| 1.0; 9.0; 8.0 |] ~f:Float.equal
   (* === Must be refused: run as children by [refusals]. === *)
   | "all_empty" -> Verdict.p_all "every seed is even" [] ~f:even
   | "all_short" -> Verdict.p_all ~min:3 "every one of the three seeds is even" [ 2 ] ~f:even
@@ -746,7 +746,7 @@ let () =
         (Poly.equal all2_status (Unix.WEXITED 1)
         && String.is_substring all2_stderr
              ~substring:
-               "the claim: 1 of 3 cells fail the predicate; first at 1 (not part of the golden)\n");
+               "the claim: 2 of 3 cells fail the predicate; first at 1 (not part of the golden)\n");
       let close_status, close_false, close_stderr = run_child "shape_p_close_false" in
       Verdict.p "a float-parity value failure prints what `Verdict.p` prints on stdout"
         (Poly.equal close_status (Unix.WEXITED 1) && String.equal plain_false close_false);
