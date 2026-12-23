@@ -5,7 +5,7 @@
     neither was answerable by anything in the repository until this module:
 
     - {b does the guarded arm even compile where its guard is true?} Every [#elif] for a foreign
-      target ({!C_syntax.vec_fma_builtin}'s AVX-512, AVX512-FP16 and NEON rows) is emitted
+      target ({!Vector_spelling.vec_fma_builtin}'s AVX-512, AVX512-FP16 and NEON rows) is emitted
       unconditionally and preprocessed away on the build host, so a syntax error, a wrong arity or a
       type mismatch inside one ships silently. gh-ocannl-621 caught exactly that -- gcc's aarch64
       fp16 vector builtin is typed in [__fp16], not the [_Float16] the emission carries -- by

@@ -941,6 +941,10 @@ module Doc_helpers = struct
   let int = PPrint.OCaml.int
   let comma_sep = PPrint.(comma ^^ space)
   let pp_comma () = comma_sep
+
+  (* The C compound statement every emitted block takes: [{], then [doc] indented by two on the
+     following lines, then [}] on a line of its own. *)
+  let brace_block doc = PPrint.(lbrace ^^ nest 2 (hardline ^^ doc) ^^ hardline ^^ rbrace)
   let pp_symbol sym = PPrint.string @@ symbol_ident sym
 
   let pp_static_symbol { static_symbol; static_range; used_as_extent = _; used_as_slice = _ } =

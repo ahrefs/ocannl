@@ -408,7 +408,7 @@ let arch_flags () = arch_flags_with ()
    accumulation of a width up to those bits -- a latency heuristic for one serial chain. So under
    gcc's own default [-ffp-contract=fast] the serial matmul loop rounds twice per step (measured on
    rog-nv-linux, gcc 15.2: [vmulps]/[vaddps]), while a tensorized seed's register tile, which spells
-   its FMA explicitly ([C_syntax.vec_acc_fma]), rounds once; clang has no such heuristic and
+   its FMA explicitly ([Vector_spelling.vec_acc_fma]), rounds once; clang has no such heuristic and
    contracts both, so the two agreed on a Mac and not on Linux, and a [rounds:0] tune's trained
    values depended on which seed won the timing. With the heuristic off, contraction is decided by
    the expression alone, as under clang. Probed rather than assumed (clang rejects the parameter
@@ -2099,7 +2099,7 @@ struct
     match (prec, op) with
     (* gh-ocannl-516: at fp16 compute precision the FMA goes through the shared macro, so the scalar
        path and the vector rendering's per-lane fallback are the same operation -- see
-       [C_syntax.vec_acc_fma]. *)
+       [Vector_spelling.vec_acc_fma]. *)
     | Ops.Half_prec _, Ops.FMA ->
         let open PPrint in
         group

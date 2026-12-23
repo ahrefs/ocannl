@@ -411,6 +411,11 @@ module Doc_helpers : sig
   val int : int -> PPrint.document
   val comma_sep : PPrint.document
   val pp_comma : unit -> PPrint.document
+
+  val brace_block : PPrint.document -> PPrint.document
+  (** The C compound statement every emitted block takes: the document in braces, indented by two on
+      lines of its own. *)
+
   val pp_symbol : symbol -> PPrint.document
   val pp_static_symbol : static_symbol -> PPrint.document
   val pp_axis_index : axis_index -> PPrint.document

@@ -2252,7 +2252,7 @@ files.
 - **Negative zero is what breaks a "bitwise equal to the scalar twin" claim** (gh-ocannl-615). Two
   spellings normalized it, both fixed but both easy to reintroduce: a scalar-to-vector splat written
   `((vtyp){0} + x)` returns `+0.0` for `x = -0.0` (IEEE `(+0.0) + (-0.0) = +0.0`), so use
-  `C_syntax.vec_splat` — `x - (vtyp){0}`, the exact identity on every input; and a float constant
+  `vec_splat` — `x - (vtyp){0}`, the exact identity on every input; and a float constant
   printed with `%.16g` alone comes out as the C *integer* literal `-0`, i.e. `+0.0` once cast, so
   print through `C_syntax.c_float_literal`. Neither shows up in ordinary parity tests: `Float.equal`
   reports `-0. = +0.`, and a divergence in the sign of a zero product only survives into a result
@@ -2296,7 +2296,7 @@ files.
   tile width). The cause is the lane subscripting itself, not the unrolling: straight-line lane
   stores, a lane-indexed scratch array, a `(vtyp){...}` constructor of per-lane `fmaf` calls, and
   `#pragma GCC unroll 1` all spill the same way, while every form that arrives as one vector op
-  costs the `-O2` count at `-O3`. `C_syntax.vec_fma_builtin` therefore adds middle arms to
+  costs the `-O2` count at `-O3`. `vec_fma_builtin` therefore adds middle arms to
   `vec_acc_fma` — target whole-vector FMA builtins mirroring clang's `__builtin_elementwise_fma`,
   with the per-lane loop still last. Not `dst = a * b + dst`, which allocates just as well but is
   only maybe-contracted: under `cc_backend_fp_contract=off` gcc emits a mul and an add, and
@@ -2338,7 +2338,7 @@ files.
   `bin/narrow_gebp_bench` at 97e7d286 (gh-614's parent) still reproduces 12.57 GFLOP/s against
   HEAD's ~128, and its kernel censuses 199 / 52 / 6 at `-O3`.
 - **The GPU packed path (`Packed_struct`) has its own precision gate** (gh-ocannl-1295):
-  `C_syntax.packed_prec_ok`, not `vector_prec_ok`, which only the `Vec_extensions` renderings
+  `packed_prec_ok`, not `vector_prec_ok`, which only the `Vec_extensions` renderings
   consult. A packed loop moves whole 128-bit packs and computes each lane as a scalar, so it admits
   half, bf16, f32 and f64 wherever `vec_typ_of_prec` has a full-width pack type, always at full
   width (`packed_lanes`). It also requires that precision to be every store target's STORAGE
@@ -2634,7 +2634,7 @@ files.
   that vectorize nothing keep one text on every host). It reaches OpenMP-outlined bodies too.
   clang 18 also scalarized fp16-storage `Max`/`Min` at `x86-64-v3`/`v4`: it folds a floating
   NaN self-comparison back through `vcvtph2ps` onto the half lanes and tests each lane alone.
-  `C_syntax.vec_minmax_blend` now tests the widened f32 magnitude bits with integer operations
+  `vec_minmax_blend` now tests the widened f32 magnitude bits with integer operations
   (gh-ocannl-1157), so those rows stay under the census's strict scalarization claim. The executed
   `narrow_storage_compute` twins pin NaN preservation and finite/infinite/zero extrema for both
   combines. Reproduce CI's clang without root: `apt-get download clang-18 libclang-cpp18 libllvm18
@@ -2666,7 +2666,7 @@ files.
   the scalar path** (gh-ocannl-753, documented rather than fixed). Three facts compose into it, none
   of them local to the SIMD emission. The simplifier rewrites every `a*b + c` into `Ternop (FMA, …)`
   (`Low_level`, no config gate); `Ops.ternop_c_syntax` spells that `fmaf(` / `fma(` for every C
-  backend; and `C_syntax.vec_fma_builtin`'s x86 rows are guarded on `defined(__FMA__)`, so on a
+  backend; and `vec_fma_builtin`'s x86 rows are guarded on `defined(__FMA__)`, so on a
   compiler WITHOUT `__builtin_elementwise_fma` (gcc) an FMA-less target matches no row and
   `vec_acc_fma` falls through to its per-lane `#else` loop. Under clang the chain never gets that
   far — `OCANNL_HAS_ELEMENTWISE_FMA` is 1, the first arm wins, and LLVM scalarizes the builtin into
@@ -2839,7 +2839,7 @@ files.
 - **The mul-add → `Ternop (FMA, …)` rewrite is guarded to floating point, and that guard is
   load-bearing rather than a rounding preference** (gh-ocannl-824). Downstream,
   `Ops.ternop_c_syntax` renders `Byte`, `Uint16`, `Int32`, `Uint32`, `Int64`, `Uint64` and `Fp8`
-  precisions through the DOUBLE-precision `fma(`, and `C_syntax.vec_acc_fma`'s per-lane arm sends
+  precisions through the DOUBLE-precision `fma(`, and `vec_acc_fma`'s per-lane arm sends
   anything that is neither `Double` nor `Half` to `fmaf` — single precision. So an integer mul-add
   reaching either loses bits past 2^53 and changes wraparound semantics, and there `a*b + c` is the
   RESTORATION of correctness, not a second rounding: the bit-parity rationale one bullet up is a

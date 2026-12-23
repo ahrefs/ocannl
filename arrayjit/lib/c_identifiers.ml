@@ -112,7 +112,7 @@ let builtin_definitions builtins ~keys =
     16 lanes -- the widths an x86 register holds, the first also NEON's -- names its width's macro,
     whose arm is one packed instruction where the target has it (gh-ocannl-1072; the 4-lane macro's
     aarch64 arm, gh-ocannl-1158); any other bridge names the portable macro, which the
-    width-specific ones fall back to. [C_syntax.vec_bridge] renders the call and
+    width-specific ones fall back to. [Vector_spelling.vec_bridge] renders the call and
     [test/operations/cc_march_census] compiles the macro this names, so the two cannot disagree. *)
 let vec_widen_macro ~store_prec ~prec ~lanes =
   let widen format =

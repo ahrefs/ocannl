@@ -1951,7 +1951,7 @@
 # part number.
 # For FLOATING-POINT precisions this is a cost of CORRECTNESS, not a defect -- but be precise about
 # WHICH promise is at stake, because it is not whole-result bit equality. A vectorized reduction
-# already reassociates: `C_syntax.vec_acc_grid_fold` folds the register grid into one accumulator
+# already reassociates: `vec_acc_grid_fold` folds the register grid into one accumulator
 # and `vec_acc_lane_fold` then chains that vector's lanes into a scalar, so the lanes accumulate
 # independently and are combined at the end -- a different summation order from the serial
 # fallback's. (That is also why the `reproducible` profile pins cc_vector_bytes=0, to keep the

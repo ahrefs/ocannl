@@ -145,6 +145,7 @@
   c_identifiers
   codegen_probes
   source_tokens
+  vector_spelling
   c_syntax
   vendor_idents_cuda
   vendor_idents_hip
