@@ -783,10 +783,9 @@ let vec_run_frame ~range ~len (v : coord array) : (coord array * int) option =
         else
           match merge (Array.to_list v) with Some (Known _ as m) -> Some ([| m |], 0) | _ -> None)
 
-(* Saturating arithmetic below a cap every real count lies under: a saturated value is still a valid
-   upper bound once a caller takes its [min] with the node's cells, and still a valid lower bound by
-   itself. *)
-let card_cap = Int.max_value / 4
+(* A byte node can have [Int.max_value] cells. A smaller cap could make an upper bound fall below
+   the real image and even meet the lower bound there. *)
+let card_cap = Int.max_value
 let sat_add a b = if a > card_cap - b then card_cap else a + b
 let sat_mul a b = if a = 0 || b = 0 then 0 else if a > card_cap / b then card_cap else a * b
 
@@ -873,8 +872,7 @@ let coord_card terms size =
    A vector run ([?run], gh-ocannl-1676) is one more unit term of its frame's coordinate
    ({!vec_run_frame}), its variable shared with no other coordinate.
 
-   Arithmetic saturates at a cap below which every real count lies, so a saturated value is still a
-   lower bound. *)
+   Saturating at [Int.max_value] preserves a lower bound. *)
 let image_cardinality_lb ?(range = fun _ -> None) ?run ~(domain : (Idx.symbol * int) list)
     (v : coord array) : int =
   if List.exists domain ~f:(fun (_, w) -> w <= 0) then 0

@@ -32,8 +32,7 @@ heap_locals default bytes refuses byte-overflow node: refused with User_error: t
 heap_locals: zero-extent with max_int peer fits on stack (0 bytes): true
 heap_locals: disabled on backend without heap_local_arrays: true
 shared declaration refuses pipeline element overflow: refused with User_error: true
-shared declaration fits while poison bytes overflow: true
-shared poison refuses pipeline byte overflow: refused with User_error: true
+wrap_main refuses shared poison byte overflow: refused with User_error: true
 local_decl_bytes refuses pipelined shared tile byte overflow: refused with User_error: true
 local_decl_bytes refuses non-shared byte-overflow node: refused with User_error: true
 local_decl_bytes: zero-extent with max_int peer returns 0: true
@@ -44,6 +43,9 @@ reuse covers the inner width of an overflowing loop box: true
 loop box fallback is approximate: true
 vector image times run length cannot wrap: true
 dynamic image times rows cannot wrap: true
+large overlapping window has the exact read count: true
+large overlapping vector runs have the exact write count: true
+large dynamic gather charges every column: true
 Cost_model.analyze refuses byte-overflow node: refused with User_error: true
 Cost_model.completion_floor refuses byte-overflow node: refused with User_error: true
 Cost_model.reuse_traffic refuses byte-overflow node: refused with User_error: true

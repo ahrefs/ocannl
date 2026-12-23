@@ -269,15 +269,15 @@ let () =
       expect_user_error ~what:"shared declaration refuses pipeline element overflow"
         ~substrings:[ "cs_pipe_tile"; "element count"; "overflows int" ] (fun () ->
           Heap_syntax.shared_total_elems ~pipelined pipe_tile);
-      let wide = make_node ~prec:Ops.single ~name:"cs_poison" [| quarter_m |] in
-      let copies = Map.singleton (module Tn) wide { LL.pt_depth = 2; pt_rotor = sym () } in
-      p "shared declaration fits while poison bytes overflow"
-        (Heap_syntax.shared_total_elems ~pipelined:copies wide = 2 * quarter_m);
-      expect_user_error ~what:"shared poison refuses pipeline byte overflow"
+      (* The stack-only renderer skips heap planning. Only the poison calculation checks the shared
+         bytes, since the element count fits. *)
+      let poison = make_node ~prec:Ops.single ~name:"cs_poison" [| half_m + 16 |] in
+      Tn.update_memory_mode poison Tn.Local (Site "99:test-setup");
+      let proc = optimize_pure ~name:"poison_overflow" (zero poison) in
+      let proc = { proc with LL.workgroup_shared = Set.singleton (module Tn) poison } in
+      expect_user_error ~what:"wrap_main refuses shared poison byte overflow"
         ~substrings:[ "cs_poison"; "byte size"; "overflows int" ] (fun () ->
-          Heap_syntax.local_decl_bytes
-            ~workgroup_shared:(Set.singleton (module Tn) wide)
-            ~pipelined:copies wide);
+          Stack_only_syntax.compile_proc ~name:"poison_overflow" [] proc);
       expect_user_error ~what:"local_decl_bytes refuses pipelined shared tile byte overflow"
         ~substrings:[ "cs_pipe_tile"; "pipelined workgroup-shared byte size"; "overflows int" ]
         (fun () ->
@@ -332,6 +332,41 @@ let () =
       in
       let windows = loop_n outer 2 (loop_n inner (cols - 1) (set_at dst (fixed 0) window)) in
       p "dynamic image times rows cannot wrap" ((CM.analyze windows).read_bytes = 3 * cols);
+
+      (* Even when all products fit, the coordinate bounds must cover a byte image above max_int /
+         4. The window and the vector runs each touch one continuous interval, so the meeting bounds
+         must give its exact length. *)
+      let w = m / 3 in
+      let line = make_node ~prec:Ops.byte ~name:"cm_line" [| w + 1 |] in
+      let slide = aff [ (1, outer); (1, inner) ] 0 in
+      let read = loop_n outer 2 (loop_n inner w (set_at dst (fixed 0) (get line [| slide |]))) in
+      let footprint node code =
+        List.Assoc.find_exn (CM.analyze code).per_node node ~equal:Tn.equal
+      in
+      let fp = footprint line read in
+      p "large overlapping window has the exact read count"
+        (fp.fp_read_bytes = w + 1 && not fp.fp_approx);
+      let write =
+        loop_n inner w
+          (set_from_vec ~length:2 ~vec_unop:Ops.Uint4x32_to_prec_uniform line
+             [| iter inner |]
+             (LL.Constant 0., Ops.uint4x32))
+      in
+      let fp = footprint line write in
+      p "large overlapping vector runs have the exact write count"
+        (fp.fp_write_bytes = w + 1 && not fp.fp_approx);
+      let one_row = make_node ~prec:Ops.byte ~name:"cm_one_row" [| 1; cols |] in
+      let get_row =
+        gather ~tn:one_row
+          ~idcs:[| fixed 0; slide |]
+          ~dyn_axis:0
+          ~dyn_value:(LL.Constant 0., iprec ())
+      in
+      let read = loop_n outer 2 (loop_n inner (cols - 1) (set_at dst (fixed 0) get_row)) in
+      let reuse = CM.reuse_traffic ~is_global:(fun _ -> true) read in
+      p "large dynamic gather charges every column"
+        ((CM.analyze read).read_bytes = cols
+        && List.Assoc.find_exn reuse.ru_requested one_row ~equal:Tn.equal = cols);
 
       (* 1. Single node with byte-size overflow refused across analyze, completion_floor,
          reuse_traffic. *)

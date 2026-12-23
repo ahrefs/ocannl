@@ -361,9 +361,9 @@ val image_cardinality_ub :
     [Unknown] one takes its whole size. Never above the coordinates' value ranges ([span + 1] for
     [span = Σ |c|·(w - 1)]); the two bounds take the same branch at every step, so they meet
     wherever the walk is exact. An upper bound on the distinct cells under {!view}'s in-bounds
-    assumption, for every value a dynamic coordinate takes. Saturates upward at a cap above every
-    real count, so a caller's [min] with the node's cells keeps it a bound (gh-ocannl-1601,
-    gh-ocannl-1676, gh-ocannl-1706). *)
+    assumption, for every value a dynamic coordinate takes. Saturates at [Int.max_value], the
+    largest representable node cell count, so a caller's [min] with the node's cells keeps it a
+    bound (gh-ocannl-1601, gh-ocannl-1676, gh-ocannl-1706). *)
 
 (** {2 Projection-level predicates}
 
