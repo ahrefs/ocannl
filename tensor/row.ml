@@ -1686,6 +1686,10 @@ module Minted = struct
     | Terminal_row of bool * row * constraint_origin list
   [@@deriving sexp_of]
 
+  (* What a strided total's rows hold, in the solver's terms: the one place that states the unit
+     denominator, for the constraint and for a refusal's message alike. *)
+  let strided_numerator ~coeff ~var ~round_up = Strided_var { coeff; var; denom = 1; round_up }
+
   let to_constraint : t -> constraint_ = function
     | Dim_eq { d1; d2; origin } -> Dim_eq { d1; d2; origin }
     | Row_eq { r1; r2; origin } -> Row_eq { r1; r2; origin }
@@ -1706,7 +1710,7 @@ module Minted = struct
             constr =
               Total_elems
                 {
-                  numerator = Strided_var { coeff; var; denom = 1; round_up };
+                  numerator = strided_numerator ~coeff ~var ~round_up;
                   divided_by = [];
                   keep_axis = false;
                 };
@@ -10086,7 +10090,7 @@ let%track4_sexp get_proj_equations ?spec (inequalities : Minted.t list) proj_axi
         if not (List.is_empty open_row_vars) then
           (* Through [Shape], every row in [r] is closed through Stage 7 before projection
              derivation; a hand-built call with an unclosed environment can leave some open. *)
-          let total = total_elems_to_string (Strided_var { coeff; var; denom = 1; round_up }) in
+          let total = total_elems_to_string (Minted.strided_numerator ~coeff ~var ~round_up) in
           let noun = match open_row_vars with [ _ ] -> "variable" | _ -> "variables" in
           let vars = String.concat ~sep:", " (List.map open_row_vars ~f:Row_var.to_string) in
           raise
