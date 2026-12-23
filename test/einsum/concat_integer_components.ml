@@ -1,10 +1,10 @@
 (* gh-ocannl-2019: a concatenated axis of integer components alone, on an operand. Nothing in [2^3
    =>] is a variable, so substitution used to leave its [Concat] in the operand's row, where the
-   closure kept it, and the step died on an assertion in [Row.get_dim_padding]. Any other solved
-   dimension summed the axis on the way, which is why a closed operand worked. Now substitution sums
-   it as it sums one with a variable component, and the axis is a plain one of 5: for the reduction
-   that writes it, and for everything else reading the operand in the same inference, as a capture,
-   a fixed index, a window or a pointwise operation.
+   closure kept it, and the step died on an assertion in [Row_proj.get_dim_padding]. Any other
+   solved dimension summed the axis on the way, which is why a closed operand worked. Now
+   substitution sums it as it sums one with a variable component, and the axis is a plain one of 5:
+   for the reduction that writes it, and for everything else reading the operand in the same
+   inference, as a capture, a fixed index, a window or a pointwise operation.
 
    The operand here is open, so that the spec is what sizes it, and holds its own offsets, so that
    each cell read can be told from the rest. Claims are about shape closure and projection

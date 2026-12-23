@@ -1,13 +1,13 @@
-(* [Row.solve_proj_equations] has three more checks that compare two indices one projection meets,
-   beside the concat-target, shift-target and deferred-equation passes [proj_shift_target] pins: two
-   [Solved] sides equated directly ("Conflicting indices for the same axis/projection"), two solved
-   indices merged on one projection class ("Multiple constraints on the same projection"), and a
-   window's index merged onto its target's solved index ("Multiple constraints on the same
-   Conv_input projection"). They compared structurally, while the passes beside them compare by
-   [Idx.index_alike], under which an [Iterator s] and the [Concat [s]] of that one iterator index
-   alike (gh-ocannl-2803). Each check met that pair here and refused it, where the sibling passes
-   accept it; all three now compare by [Idx.index_alike]. The refusals are the controls: a [Concat]
-   of another iterator is still refused, by the same check.
+(* [Row_proj.solve_proj_equations] has three more checks that compare two indices one projection
+   meets, beside the concat-target, shift-target and deferred-equation passes [proj_shift_target]
+   pins: two [Solved] sides equated directly ("Conflicting indices for the same axis/projection"),
+   two solved indices merged on one projection class ("Multiple constraints on the same
+   projection"), and a window's index merged onto its target's solved index ("Multiple constraints
+   on the same Conv_input projection"). They compared structurally, while the passes beside them
+   compare by [Idx.index_alike], under which an [Iterator s] and the [Concat [s]] of that one
+   iterator index alike (gh-ocannl-2803). Each check met that pair here and refused it, where the
+   sibling passes accept it; all three now compare by [Idx.index_alike]. The refusals are the
+   controls: a [Concat] of another iterator is still refused, by the same check.
 
    Accepting the pair is not enough: a merge, or a variable's binding, keeps whichever solved index
    came first, and the passes after them read an index by its form -- the pass giving concat
@@ -28,6 +28,7 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 
 let x = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_840_001
 let over = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_840_002
@@ -48,9 +49,9 @@ let solve ~first ~second ~s constraints =
     Map.add_exn ~key:va ~data:(first s) Row.dim_map_empty |> Map.add_exn ~key:vb ~data:(second s)
   in
   let eqs =
-    Row.get_proj_equations (constraints (Row.Var va) (Row.Var vb)) proj_axis_env Row.empty_env
+    Row_proj.get_proj_equations (constraints (Row.Var va) (Row.Var vb)) proj_axis_env Row.empty_env
   in
-  Row.solve_proj_equations eqs ~resolved_padding:[]
+  Row_proj.solve_proj_equations eqs ~resolved_padding:[]
 
 (* The three checks, each by the equations that reach it and the message it refuses with. [read] is
    the axis whose index the solution keeps, if any. *)
@@ -108,7 +109,7 @@ let solves check label ~first ~second =
           match check.read with
           | None -> pf "%s: solves" label true
           | Some axis ->
-              let got = Row.get_dim_index env axis in
+              let got = Row_proj.get_dim_index env axis in
               Stdio.eprintf "%s: the axis indexes as %s (not part of the golden)\n" label
                 (index_to_string got);
               pf "%s: solves, the axis at Iterator s" label (Idx.equal_axis_index got (iterator s)))
@@ -146,7 +147,8 @@ let through_var ~named_y order =
       in
       match solve ~first:iterator ~second:concat ~s constraints with
       | env ->
-          let got_x = Row.get_dim_index env x and got_joined = Row.get_dim_index env joined in
+          let got_x = Row_proj.get_dim_index env x
+          and got_joined = Row_proj.get_dim_index env joined in
           Stdio.eprintf "%s: x indexes as %s, joined as %s (not part of the golden)\n" label
             (index_to_string got_x) (index_to_string got_joined);
           pf "%s: x at Iterator s" label (Idx.equal_axis_index got_x (iterator s));

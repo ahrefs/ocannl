@@ -48,7 +48,7 @@ let finite_neutral_op_asn ~t ~t1 ~projections =
   summing_op_asn ~t ~t1 ~projections
 
 (* A non-finite neutral ([Ops.neutral_elem Max] is [neg_infinity]) but still a pointwise step, so no
-   padded window reaches the place [Row.solve_proj_equations] consults the clamping flag. *)
+   padded window reaches the place [Row_proj.solve_proj_equations] consults the clamping flag. *)
 let nonfinite_neutral_op_asn ~t ~t1 ~projections =
   force ~projections;
   maxing_op_asn ~t ~t1 ~projections

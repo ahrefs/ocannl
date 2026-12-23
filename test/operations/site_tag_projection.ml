@@ -2,7 +2,7 @@
    site number (42..64), for reading its traces. The tags used to travel in [proj_id], the namespace
    [Proj_id.fresh] counts through from 1, and projection inference reads any present [proj_id] as a
    projection: [Row.populate_dim_proj_in_solved] fills only absent ids. A tag minted in the local
-   solve of [Shape.derive_projections] would then have reached [Row.get_proj_equations] as a
+   solve of [Shape.derive_projections] would then have reached [Row_proj.get_proj_equations] as a
    projection id, merging the projection classes of two axes closed at one site, or of a size-1 axis
    with the genuine projection of that number (only the first 64 fresh ids of a process can be one).
 
@@ -10,7 +10,7 @@
    test/ppx [runtest], and the gpt2_dry_run, mnist_conv and cifar_conv slow runs, on cc), with the
    tags made distinguishable, watched every point where they could enter projection inference: each
    solved entry of the local environment [Row.populate_dim_proj_in_solved] receives, each dimension
-   [Row.get_proj_equations] reads before its first case split (so before a size-0 axis becomes
+   [Row_proj.get_proj_equations] reads before its first case split (so before a size-0 axis becomes
    [Fixed_idx 0]), and each result of its substitutions, concatenation components included. It saw
    no tag at any of them; its positive controls (a tagged concatenation component, a tagged size-0
    axis) were seen at each. Every route through [Shape] re-identifies the step's shapes
@@ -21,13 +21,14 @@
 
    No route through [Shape] is known to put a tagged dimension in front of projection inference, so
    the local environment is built here by hand, as in [proj_var_cycle]: variables solved to tagged
-   dimensions, then [Row.populate_dim_proj_in_solved], [Row.get_proj_equations] and
-   [Row.solve_proj_equations] as [Shape.derive_projections] runs them. *)
+   dimensions, then [Row.populate_dim_proj_in_solved], [Row_proj.get_proj_equations] and
+   [Row_proj.solve_proj_equations] as [Shape.derive_projections] runs them. *)
 
 open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 
 let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
@@ -49,9 +50,9 @@ let derive ?(constraints = []) ~terminals vars dims =
       ~f:(fun d -> (Terminal_dim (false, d, []) : Row.Minted.t))
     @ constraints
   in
-  let eqs = Row.get_proj_equations constraints Row.dim_map_empty env in
+  let eqs = Row_proj.get_proj_equations constraints Row.dim_map_empty env in
   let solved = List.map vars ~f:(fun v -> Option.value_exn (Row.get_dim_from_env env v)) in
-  (unsolved, solved, eqs, Row.solve_proj_equations eqs ~resolved_padding:[])
+  (unsolved, solved, eqs, Row_proj.solve_proj_equations eqs ~resolved_padding:[])
 
 let is_iterator = function Idx.Iterator _ -> true | _ -> false
 
@@ -65,7 +66,7 @@ let () =
       in
       p_empty ~over:[ a; b ]
         "two size-5 axes tagged with one site: the local solve leaves nothing unsolved" unsolved;
-      let indices = List.map solved ~f:(Row.get_dim_index proj_env) in
+      let indices = List.map solved ~f:(Row_proj.get_dim_index proj_env) in
       Stdio.eprintf "two size-5 axes tagged with one site: %s (not part of the golden)\n"
         (String.concat ~sep:", " (List.map indices ~f:index_to_string));
       p_all "two size-5 axes tagged with one site: each axis is iterated" indices ~f:is_iterator;
@@ -75,7 +76,7 @@ let () =
             (not (Idx.equal_axis_index ia ib))
       | _ -> p "two size-5 axes tagged with one site: two indices" false);
       p "two size-5 axes tagged with one site: the step has two product iterators"
-        (List.length (Row.product_dim_iterators proj_env) = 2);
+        (List.length (Row_proj.product_dim_iterators proj_env) = 2);
       p_all "two size-5 axes tagged with one site: each solved axis still prints its site s56"
         solved ~f:(fun d ->
           String.is_suffix (Row.dim_to_string Row.Projection_and_size d) ~suffix:"s56"));
@@ -99,9 +100,9 @@ let () =
       (match solved with
       | [ _; Dim { proj_id = Some pc; _ } ] ->
           p "a size-1 axis tagged 54 beside projection id 54: broadcasting pins c's projection at 0"
-            (List.mem (Row.For_testing.zero_pinned eqs) pc ~equal:Row.equal_proj_id)
+            (List.mem (Row_proj.For_testing.zero_pinned eqs) pc ~equal:Row.equal_proj_id)
       | _ -> p "a size-1 axis tagged 54 beside projection id 54: c has a projection id" false);
-      let indices = List.map (x :: solved) ~f:(Row.get_dim_index proj_env) in
+      let indices = List.map (x :: solved) ~f:(Row_proj.get_dim_index proj_env) in
       Stdio.eprintf
         "a size-1 axis tagged 54 beside projection id 54: x, e, c index as %s (not part of the \
          golden)\n"

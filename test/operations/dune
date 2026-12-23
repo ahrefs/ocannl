@@ -18401,6 +18401,7 @@
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__PrintBox_utils.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Row_proj.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}

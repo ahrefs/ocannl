@@ -6,6 +6,18 @@ type axis_padding = Ir.Ops.axis_padding [@@deriving equal, sexp]
 type kind = [ `Batch | `Input | `Output ] [@@deriving equal, compare, sexp, hash, variants]
 type dim_var [@@deriving equal, hash, compare, sexp]
 type proj_id [@@deriving equal, hash, compare, sexp]
+
+(** An id is minted only by [fresh] (gh-ocannl-2630); a test spells a literal one through
+    {!For_testing.default_dim_with_proj_id}. *)
+module Proj_id : sig
+  type t = proj_id [@@deriving equal, hash, compare, sexp]
+
+  val to_string : t -> string
+  val fresh : unit -> t
+
+  include Comparator.S with type t := t
+end
+
 type dim_cmp
 type dim_var_set = (dim_var, dim_cmp) Base.Set.t [@@deriving equal, sexp]
 type 'a dim_map = (dim_var, 'a, dim_cmp) Base.Map.t [@@deriving equal, sexp]
@@ -349,12 +361,12 @@ type constraint_ =
   | Shape_row of t * constraint_origin list  (** A row of a shape of interest. *)
 [@@deriving compare, equal, sexp_of, variants]
 
-type row = t
+type row = t [@@deriving sexp_of]
 
 (** The constraints [Shape] mints for a step: what projection derivation reads
-    ({!get_proj_equations}). A total here is as minted, never one the solver derived, whose stride
-    would be a wrong index: no constructor holds a denominator, a divisor, a range or a size, and
-    nothing converts a {!constraint_} back (gh-ocannl-2717). *)
+    ({!Row_proj.get_proj_equations}). A total here is as minted, never one the solver derived, whose
+    stride would be a wrong index: no constructor holds a denominator, a divisor, a range or a size,
+    and nothing converts a {!constraint_} back (gh-ocannl-2717). *)
 module Minted : sig
   type t =
     | Dim_eq of { d1 : dim; d2 : dim; origin : constraint_origin list }
@@ -378,6 +390,9 @@ module Minted : sig
 
   val to_constraint : t -> constraint_
   (** The same constraint for the solver. Shares [coeff] without forcing it. *)
+
+  val strided_numerator : coeff:int Utils.safe_lazy -> var:dim_var -> round_up:bool -> total_elems
+  (** What the rows of a {!Strided_total} hold, in the solver's terms. *)
 end
 
 type error_trace = ..
@@ -505,21 +520,6 @@ val trial_replays : unit -> int
 
 val reset_trial_replays : unit -> unit
 val row_to_bases : environment -> t -> string array
-
-type proj [@@deriving compare, equal, sexp]
-
-type committed_padding = {
-  padding : axis_padding;
-  operand : string;  (** The operand's id and name, for the refusal. *)
-  at_creation : bool;
-      (** The operand keeps an array it was given, so its layout committed at creation rather than
-          at its first compilation or host access ([Ir.Tnode.layout_at_creation]). *)
-}
-[@@deriving sexp_of]
-(** The padding of an operand axis whose buffer layout is already committed (gh-ocannl-2041). *)
-
-type proj_env [@@deriving sexp_of]
-
 val fresh_row_proj : t -> t
 
 val equal_modulo_proj : t -> t -> bool
@@ -529,55 +529,40 @@ val equal_modulo_proj : t -> t -> bool
 
 val populate_dim_proj_in_solved : environment -> environment
 
-type proj_equation =
-  | Proj_eq of proj * proj
-      (** Two projections are the same, e.g. two axes share the same iterator. *)
-  | Iterated of proj
-      (** The projection needs to be an iterator even if an axis is not matched with another axis,
-          e.g. for broadcasted-to axes of a tensor assigned a constant. *)
-[@@deriving compare, equal, sexp]
+(** {2 What projection inference reads}
 
-val unsized_kernel_error : ?spec:string -> use_padding:bool -> dim_var -> dim -> exn
-(** The refusal of a window kernel nothing sized: what construction raises for one the spec and
-    captures already condemn (gh-ocannl-1983), and projection derivation for the rest. [spec] names
-    the einsum spec in the message. *)
+    The solver's own readers and refusals, for {!Row_proj}. *)
 
-val get_proj_equations :
+val subst_dim : ?keep_affine:bool -> environment -> dim -> dim
+(** The dimension with its solved variables substituted. Under [keep_affine] the parts of an
+    [Affine] or a [Concat] stay, for the projections to index. *)
+
+val take_from_end : dim list -> int -> dim list
+
+val solved_dim_of_sym : sym_dim -> solved_dim
+(** The symbolic dimension at its maximum extent. *)
+
+val solved_extent_of_dim : ?check_valid_window:bool -> dim -> int option
+(** The extent of a dimension without variables. *)
+
+val effective_kernel_span : dilation:int -> kernel_size:int -> int
+
+val check_valid_window_kernel_size :
   ?spec:string ->
-  Minted.t list ->
-  Ir.Indexing.axis_index dim_map ->
-  environment ->
-  proj_equation list
-(** [spec] is the step's einsum spec, for the refusal of a window kernel nothing sized. *)
+  ?trace:error_trace list ->
+  ?input_extent:int ->
+  window:dim ->
+  stride:int ->
+  dilation:int ->
+  use_padding:bool ->
+  kernel:dim ->
+  kernel_size:int ->
+  output_extent:(unit -> int option) ->
+  unit ->
+  unit
+(** Refuses an unpadded window whose kernel is smaller than 1 (gh-ocannl-2914). *)
 
-val solve_proj_equations :
-  ?clamp_padded:bool ->
-  proj_equation list ->
-  resolved_padding:(proj_id, committed_padding) List.Assoc.t ->
-  proj_env
-(** [resolved_padding] is used for verification only: a padded window demanding more margins than a
-    committed entry has is refused, naming that entry's operand.
-
-    [clamp_padded] (default [false], gh-504): the operation's accumulation identity is non-finite
-    (max/tropical family), so its padded ([=]-mode) window projections register no margin demand
-    (and skip the exceeds-resolved check): they lower with clamped window bounds — the assignments
-    lowering guards the accumulation to the operand's valid range, an out-of-range position
-    contributing the accumulation identity, which is the same as not visiting it. *)
-
-val get_proj_index : proj_env -> proj -> Ir.Indexing.axis_index
-val get_dim_index : proj_env -> dim -> Ir.Indexing.axis_index
-
-val get_product_proj : proj_env -> dim -> (proj_id * int * Ir.Indexing.symbol) option
-(** [get_product_proj proj_env dim] is [Some (repr, d, iterator)] when [dim] is iterated over the
-    product space: its projection class's representative, its extent and its iterator. Note that
-    symbols go through substitution when lowering, so these iterators are not the same as the ones
-    in the generated code. *)
-
-val get_dim_padding : proj_env -> dim -> axis_padding option
-(** [resolved_padding] from [proj_env] is ignored (it is meant for verification only). *)
-
-val product_dim_iterators : proj_env -> (proj_id * int * Ir.Indexing.symbol) list
-(** Iterated projections, including concat components with dim 1. *)
+val total_elems_to_string : total_elems -> string
 
 (** {2 Shape-scheme support (gh-ocannl-404)}
 
@@ -593,7 +578,12 @@ val var_mark : unit -> int
 (** The id of the most recently minted variable: a variable with a larger id was minted since. *)
 
 val dim_var_id : dim_var -> int
+
+val dim_var_name : dim_var -> string
+(** The name the variable was minted with, else its id as [$<id>]. *)
+
 val row_var_id : row_var -> int
+val row_var_to_string : row_var -> string
 val discardable_vars : environment -> dim_var_set
 val emptiable_vars : environment -> dim_var_set
 val non_zero_vars : environment -> dim_var_set
@@ -701,9 +691,6 @@ val substitution_cross_checked : unit -> bool
 (** Whether solutions are cross-checked now: by the setting or {!with_substitution_cross_check}. *)
 
 module For_testing : sig
-  val zero_pinned : proj_equation list -> proj_id list
-  (** The projections the equations equate directly to [Fixed_idx 0]. *)
-
   val default_dim_with_proj_id : d:int -> proj_id:int -> dim
   (** An unannotated dimension carrying the literal projection id [proj_id], for tests that
       hand-build projection equations. Literal ids share the namespace projection inference mints

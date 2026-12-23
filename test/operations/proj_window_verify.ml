@@ -1,10 +1,10 @@
-(* gh-ocannl-1889: [Row.solve_proj_equations] cannot bind an equation between a window ([Affine]
-   dim, a [Conv_input] projection) and a solved index, or between two windows of different strides:
-   it set them aside to verify once the indices were known. The verification ran under [with _ ->
-   ()], so a window equated to an index it does not reach passed silently, and the program lowered
-   with one of the two indices dropped. It also ran before the indices of the windows' own targets
-   existed, so a window over another window's target could not be indexed there at all: the
-   catch-all hid that too.
+(* gh-ocannl-1889: [Row_proj.solve_proj_equations] cannot bind an equation between a window
+   ([Affine] dim, a [Conv_input] projection) and a solved index, or between two windows of different
+   strides: it set them aside to verify once the indices were known. The verification ran under
+   [with _ -> ()], so a window equated to an index it does not reach passed silently, and the
+   program lowered with one of the two indices dropped. It also ran before the indices of the
+   windows' own targets existed, so a window over another window's target could not be indexed there
+   at all: the catch-all hid that too.
 
    The solver now verifies these equations against the final environment and lets every error
    through. The consistent cases are the controls: they solve, and index as the equations say. The
@@ -31,6 +31,7 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 module B = Ll_test
 
 let x_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_001
@@ -53,8 +54,8 @@ let solve ?(solved = []) constraints =
     List.fold solved ~init:Row.dim_map_empty ~f:(fun env (v, idx) ->
         Map.add_exn env ~key:v ~data:idx)
   in
-  let eqs = Row.get_proj_equations constraints proj_axis_env Row.empty_env in
-  Row.solve_proj_equations eqs ~resolved_padding:[]
+  let eqs = Row_proj.get_proj_equations constraints proj_axis_env Row.empty_env in
+  Row_proj.solve_proj_equations eqs ~resolved_padding:[]
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
@@ -94,11 +95,11 @@ let chain label ?solved constraints ~axes =
     ~f:(fun (order, constraints) ->
       let label = label ^ order in
       solves label ?solved constraints ~check:(fun env ->
-          match Row.get_dim_index env x_dim with
+          match Row_proj.get_dim_index env x_dim with
           | Iterator x ->
               p_all (label ^ ": every axis indexes as its windows compose") axes
                 ~f:(fun (dim, composed) ->
-                  let i = Row.get_dim_index env dim in
+                  let i = Row_proj.get_dim_index env dim in
                   Stdio.eprintf "%s: %s (not part of the golden)\n" label (index_to_string i);
                   List.for_all (List.range 0 5) ~f:(fun at ->
                       Option.equal Int.equal (position i ~x ~at) (Some (composed at))))
@@ -118,7 +119,7 @@ let executes label windows =
       in
       let env = Bounded_run.run label (fun () -> solve constraints) in
       let x =
-        match Row.get_dim_index env x_dim with
+        match Row_proj.get_dim_index env x_dim with
         | Iterator x -> x
         | i -> failwith ("x is iterated, not " ^ index_to_string i)
       in
@@ -147,7 +148,7 @@ let executes label windows =
       in
       let chained =
         B.loop_n x 5
-          (B.set_at out (B.iter x) (B.get src [| Row.get_dim_index env (List.hd_exn axes) |]))
+          (B.set_at out (B.iter x) (B.get src [| Row_proj.get_dim_index env (List.hd_exn axes) |]))
       in
       let src_values =
         Array.init (List.hd_exn extents) ~f:(fun i -> Float.of_int (100 + (7 * i)))
@@ -183,7 +184,7 @@ let () =
        eq (Var y) (window 2 x_dim);
      ]
      ~check:(fun env ->
-       let x = Row.get_dim_index env x_dim and t = Row.get_dim_index env target_dim in
+       let x = Row_proj.get_dim_index env x_dim and t = Row_proj.get_dim_index env target_dim in
        Stdio.eprintf "a window over a window's target: x %s, t %s (not part of the golden)\n"
          (index_to_string x) (index_to_string t);
        pf "a window over a window's target: x is iterated"

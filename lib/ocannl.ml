@@ -1,6 +1,7 @@
 (** Re-export tensor framework modules for backward compatibility *)
 
 module Row = Ocannl_tensor.Row
+module Row_proj = Ocannl_tensor.Row_proj
 module Shape = Ocannl_tensor.Shape
 module Tensor = Ocannl_tensor.Tensor
 module Operation = Ocannl_tensor.Operation

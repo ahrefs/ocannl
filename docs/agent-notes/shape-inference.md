@@ -784,11 +784,11 @@ files.
   array; `test/operations/padded_conv_init_leaf` holds the executed values and both refusals.
   The refusal ("exceeds resolved padding") names the operand and gives only the remedy for how
   its layout committed (gh-ocannl-2041): `Row` cannot see that, so `fresh_proj_ids` registers each
-  locked axis as a `Row.committed_padding` carrying the node's label and
+  locked axis as a `Row_proj.committed_padding` carrying the node's label and
   `Tnode.layout_at_creation` (set only by `create_from_padded`), and the check keeps every entry
   of a class rather than their elementwise minimum, so it can name the one the demand exceeds.
 - Padded (`=`-mode) windows: max/tropical-family accumulations lower with clamped window bounds
-  and demand NO margins (gh-504: `Row.proj_env.clamp_padded`; interval-based range guards in
+  and demand NO margins (gh-504: `Row_proj.proj_env.clamp_padded`; interval-based range guards in
   `Assignments.to_low_level`); add-family keeps physical halos committed as tensor-node identity
   (padded convs lower offset-free). The product case in `clamped_window_pool` reads a halo of ones
   at both edges from a materialized producer. The padded dim equation requires the input divisible
@@ -800,7 +800,7 @@ files.
   The refusal stays (gh-ocannl-1619, maintainer's call): its message gives the two-step recipe,
   `<+` then a crop by a slice (`"s, p^o^q => s, o"`), executed against PyTorch's
   `ConvTranspose1d` in `result_side_affine_forms` beside the older one-hot-window crop.
-- An unsized padded kernel has two refusals with one message (`Row.unsized_kernel_error`).
+- An unsized padded kernel has two refusals with one message (`Row_proj.unsized_kernel_error`).
   `Shape.refuse_unsized_kernels`, in `propagate_shapes` beside `refuse_discarded_operands`, takes
   what spec and captures decide, before any write: `get_inequalities` is too late for any
   structural refusal, its einsum branches `unmark_unused` first, which would taint the session
@@ -920,7 +920,7 @@ files.
   `bind_delayed_vars_to_envs` (in a projection re-solve, the closure-published value as a sizing
   constraint), `product_space_shape` adds `capture_ties_for_proxy`, and `of_spec` takes no captures;
   the binary route with a kernel neither operand carries executes in `padded_operand_offset_windows`.
-  `Row.dim_to_proj` reads a window's kernel extent through `proj_env.v_env` and refuses an unsized
+  `Row_proj.dim_to_proj` reads a window's kernel extent through `proj_env.v_env` and refuses an unsized
   or symbolic one as `get_proj_equations` does (`unsized_kernel_error`); no `Shape` route is known
   to hand it a variable kernel, so `test/operations/affine_dim_index_kernel` builds the environment
   by hand.
@@ -1406,7 +1406,7 @@ files.
   does not compare them: on 49 shape-heavy tests, 269k continuations, no pass had continued for an
   origin alone, at cap 0 or 20). Where inference must tell constraints apart, it keeps them in
   separate lists or constructors: `get_inequalities` returns a step's capture constraints apart
-  from the `Row.Minted.t` list `derive_projections` hands `Row.get_proj_equations`, whose type
+  from the `Row.Minted.t` list `derive_projections` hands `Row_proj.get_proj_equations`, whose type
   (gh-ocannl-2717) has no size and no solver-derived total; there a size would raise
   `to_proj: Dim without proj_id`
   (`concat_extraction`'s unary, block, binary and ternary cases each fail if their branch loses or

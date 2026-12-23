@@ -6,8 +6,8 @@
    solved/pair/open-window arms, [solve_row_ineq]'s [join_dim]) and kernel inversion
    ([kernel_size_of_span]), refusing size-0 and negative kernels during shape inference uniformly
    across axis orders and bases before projection derivation. Projection derivation ([to_proj] in
-   [Row.get_proj_equations] and [dim_to_proj] in [Row.get_dim_index]) retains the same check as a
-   backstop for direct projection API calls.
+   [Row_proj.get_proj_equations] and [dim_to_proj] in [Row_proj.get_dim_index]) retains the same
+   check as a backstop for direct projection API calls.
 
    Every executed positive case uses a discriminating producer varying with every symbol (plus the
    issue's all-ones control on [[5; 7]]) and explicit [Context.cpu ()]. *)
@@ -635,10 +635,10 @@ let () =
                  if not set_before then Shape.set_dim k (-3);
                  y))))
 
-(* --- 5. Direct Row.get_dim_index (dim_to_proj) path --- *)
+(* --- 5. Direct Row_proj.get_dim_index (dim_to_proj) path --- *)
 let () =
-  Verdict.case "Row.get_dim_index refuses valid-window kernel < 1 directly" (fun () ->
-      let proj_env = Row.solve_proj_equations [] ~resolved_padding:[] in
+  Verdict.case "Row_proj.get_dim_index refuses valid-window kernel < 1 directly" (fun () ->
+      let proj_env = Row_proj.solve_proj_equations [] ~resolved_padding:[] in
       let check_direct ~kernel_size ~in_d =
         let win =
           Row.Affine
@@ -657,7 +657,7 @@ let () =
         in
         let outcome =
           try
-            ignore (Row.get_dim_index proj_env win : Ir.Indexing.axis_index);
+            ignore (Row_proj.get_dim_index proj_env win : Ir.Indexing.axis_index);
             Ok ()
           with Row.Shape_error (msg, trace) -> Error (Shape.error_to_string_hum msg trace)
         in
@@ -695,10 +695,10 @@ let () =
       let ok_to_proj =
         try
           ignore
-            (Row.get_proj_equations
+            (Row_proj.get_proj_equations
                [ Row.Minted.Terminal_dim (false, composite_win, []) ]
                Row.dim_map_empty Row.empty_env
-              : Row.proj_equation list);
+              : Row_proj.proj_equation list);
           false
         with Row.Shape_error (msg, trace) ->
           has_all (Shape.error_to_string_hum msg trace) composite_needles
@@ -706,15 +706,15 @@ let () =
       p "get_proj_equations on (2*5)<+0 reports output extent 10 and input extent 9" ok_to_proj;
       let ok_dim_to_proj =
         try
-          ignore (Row.get_dim_index proj_env composite_win : Ir.Indexing.axis_index);
+          ignore (Row_proj.get_dim_index proj_env composite_win : Ir.Indexing.axis_index);
           false
         with Row.Shape_error (msg, trace) ->
           has_all (Shape.error_to_string_hum msg trace) composite_needles
       in
       p "get_dim_index on (2*5)<+0 reports output extent 10 and input extent 9" ok_dim_to_proj;
-      (* Direct [Row.get_dim_index] with a variable known only to [proj_env.v_env] refuses naming
-         the window, kernel axis, and kernel size, and omits extents rather than reconstructing them
-         from a projection. *)
+      (* Direct [Row_proj.get_dim_index] with a variable known only to [proj_env.v_env] refuses
+         naming the window, kernel axis, and kernel size, and omits extents rather than
+         reconstructing them from a projection. *)
       let fresh_dim d =
         let r =
           Row.fresh_row_proj
@@ -730,11 +730,11 @@ let () =
       let check_var_proj_only label rhs =
         let y = Row.get_var ~name:"y" () in
         let eqs =
-          Row.get_proj_equations
+          Row_proj.get_proj_equations
             [ Row.Minted.Dim_eq { d1 = Var y; d2 = rhs; origin = [] } ]
             Row.dim_map_empty Row.empty_env
         in
-        let penv = Row.solve_proj_equations eqs ~resolved_padding:[] in
+        let penv = Row_proj.solve_proj_equations eqs ~resolved_padding:[] in
         let win_y =
           Row.Affine
             {
@@ -750,7 +750,7 @@ let () =
         in
         let ok =
           try
-            ignore (Row.get_dim_index penv win_y : Ir.Indexing.axis_index);
+            ignore (Row_proj.get_dim_index penv win_y : Ir.Indexing.axis_index);
             false
           with Row.Shape_error (msg, trace) ->
             let full = Shape.error_to_string_hum msg trace in
@@ -775,11 +775,11 @@ let () =
       in
       let o_fresh = List.hd_exn o_row.dims in
       let eqs =
-        Row.get_proj_equations
+        Row_proj.get_proj_equations
           [ Row.Minted.Terminal_dim (false, o_fresh, []) ]
           Row.dim_map_empty Row.empty_env
       in
-      let proj_env1 = Row.solve_proj_equations eqs ~resolved_padding:[] in
+      let proj_env1 = Row_proj.solve_proj_equations eqs ~resolved_padding:[] in
       let win1 =
         Row.Affine
           {
@@ -791,7 +791,7 @@ let () =
       in
       let ok1 =
         try
-          ignore (Row.get_dim_index proj_env1 win1 : Ir.Indexing.axis_index);
+          ignore (Row_proj.get_dim_index proj_env1 win1 : Ir.Indexing.axis_index);
           true
         with Row.Shape_error _ -> false
       in

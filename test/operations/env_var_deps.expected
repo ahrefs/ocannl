@@ -43,6 +43,7 @@ Per-module tracing gates, and the library whose preprocessor_deps declares each:
   OCANNL_LOG_LEVEL_METAL_BACKEND arrayjit/lib/dune, library metal_backend (arrayjit/lib/metal_backend.ml)
   OCANNL_LOG_LEVEL_NDARRAY       arrayjit/lib/dune, library ir (arrayjit/lib/ndarray.ml)
   OCANNL_LOG_LEVEL_ROW           tensor/dune, library ocannl_tensor (tensor/row.ml)
+  OCANNL_LOG_LEVEL_ROW_PROJ      tensor/dune, library ocannl_tensor (tensor/row_proj.ml)
   OCANNL_LOG_LEVEL_SCHEDULERS    arrayjit/lib/dune, library context (arrayjit/lib/schedulers.ml)
   OCANNL_LOG_LEVEL_SHAPE         tensor/dune, library ocannl_tensor (tensor/shape.ml)
   OCANNL_LOG_LEVEL_TASK          arrayjit/lib/dune, library ir (arrayjit/lib/task.ml)

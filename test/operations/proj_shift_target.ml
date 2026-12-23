@@ -1,4 +1,4 @@
-(* gh-ocannl-2803: [Row.solve_proj_equations] gives a concatenated axis exactly one of whose
+(* gh-ocannl-2803: [Row_proj.solve_proj_equations] gives a concatenated axis exactly one of whose
    components is named elsewhere a SHIFT index ([s + offset], the named component's index plus the
    extents before it) instead of a [Concat] (gh-ocannl-1656). When the axis already has an index,
    the shift pass checks it against the shift. It compared the two structurally, while the
@@ -23,6 +23,7 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 
 (* [named] is the component another access names; [unnamed] only the concatenation reaches. *)
 let named = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_803_001
@@ -39,8 +40,8 @@ let solve ~components ~s ~existing =
     |> Map.add_exn ~key:vt ~data:existing
   in
   let constraints = [ eq target (Concat components); eq (Var vn) named; eq (Var vt) target ] in
-  let eqs = Row.get_proj_equations constraints proj_axis_env Row.empty_env in
-  Row.solve_proj_equations eqs ~resolved_padding:[]
+  let eqs = Row_proj.get_proj_equations constraints proj_axis_env Row.empty_env in
+  Row_proj.solve_proj_equations eqs ~resolved_padding:[]
 
 let first = [ named; unnamed ]
 let second = [ unnamed; named ]
@@ -52,7 +53,7 @@ let solves label ~components ~existing ~keeps =
       let existing = existing s in
       match solve ~components ~s ~existing with
       | env ->
-          let got = Row.get_dim_index env target in
+          let got = Row_proj.get_dim_index env target in
           Stdio.eprintf "%s: the target indexes as %s (not part of the golden)\n" label
             (index_to_string got);
           pf "%s: solves, the target keeping its index" label (keeps ~s got)
@@ -81,7 +82,7 @@ let () =
   solves "named first, the target at Iterator s" ~components:first
     ~existing:(fun s -> Iterator s)
     ~keeps:(fun ~s got -> Idx.equal_axis_index got (Iterator s));
-  (* A solved [Concat [s]] enters [Row.solve_proj_equations] as [Iterator s]. *)
+  (* A solved [Concat [s]] enters [Row_proj.solve_proj_equations] as [Iterator s]. *)
   solves "named first, the target at Concat [s]" ~components:first
     ~existing:(fun s -> Concat [ s ])
     ~keeps:(fun ~s got -> Idx.equal_axis_index got (Iterator s));
