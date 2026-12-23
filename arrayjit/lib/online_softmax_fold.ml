@@ -146,7 +146,6 @@ let find_fold r (nz : normalizer) ~block : fold_match option =
   (* {2 The contract} *)
   let float_node (tn : Tn.t) = Ops.is_float (Lazy.force tn.Tn.storage_prec) in
   let leaves = List.filter_map reads ~f:(fun (tn, _) -> Option.some_if (not (Tn.equal tn sr)) tn) in
-  let inputs = qa :: kb :: leaves in
   (* Every node the fold reads is final where the composed form read it and stays so up to the fold:
      nothing writes the score's operands or the chain's leaves from their first composed read to the
      value pass, where the fold reads them ([v] is read where it always was). *)
@@ -154,6 +153,8 @@ let find_fold r (nz : normalizer) ~block : fold_match option =
     List.filter (sr_pos :: chain_defs) ~f:(fun p -> Set.mem (reads_at r p) tn)
     |> List.fold ~init:nz.a ~f:Int.min
   in
+  let inputs = List.map (qa :: kb :: leaves) ~f:(fun tn -> (tn, first_read tn)) in
+  let is_input tn = List.exists inputs ~f:(fun (tn', _) -> Tn.equal tn tn') in
   let sr_first_read =
     List.filter chain_defs ~f:(fun p -> Set.mem (reads_at r p) sr)
     |> List.fold ~init:nz.a ~f:Int.min
@@ -251,9 +252,9 @@ let find_fold r (nz : normalizer) ~block : fold_match option =
        the fold never stores; so the whole chain from the scores to [P] is at one precision (the
        normalizer's own contract already holds [m], [n], [e] and [l] there). *)
     && Ops.equal_prec (Lazy.force vp.p_tn.Tn.storage_prec) (Lazy.force nz.x.Tn.storage_prec)
-    && List.for_all inputs ~f:(fun tn -> untouched_from (first_read tn) tn)
-    && (not (List.mem inputs vp.o_tn ~equal:Tn.equal))
-    && (not (List.exists inputs ~f:(List.mem state ~equal:Tn.equal)))
+    && List.for_all inputs ~f:(fun (tn, lo) -> untouched_from lo tn)
+    && (not (is_input vp.o_tn))
+    && (not (List.exists state ~f:is_input))
     (* Nothing reads [O] between its zeroing and the value pass. *)
     && List.for_all (readers r vp.o_tn) ~f:(fun p -> p <= z_o || p >= f_at)
     && covers_node vp.o_tn vp.sig_o
@@ -289,7 +290,7 @@ let find_fold r (nz : normalizer) ~block : fold_match option =
       sr_pos;
       sr_nest;
       sr_rhs;
-      inputs = List.map inputs ~f:(fun tn -> (tn, first_read tn));
+      inputs;
       state;
       live_nodes;
       live_defs;
