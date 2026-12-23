@@ -352,6 +352,13 @@ val registered_flag : arg_name:string -> bool
 val registered_int : arg_name:string -> Int.t
 (** A registered [Integer] key's value; raises {!Invalid_config_value} on unparsable text. *)
 
+val check_non_negative_int : key:string -> int -> int
+(** Refuse a negative {!registered_int} result with {!Invalid_config_value} naming [key]. *)
+
+val parse_compile_count : string -> int option
+(** Parser for {!registered_keyword} on cc jobs and CUDA programs. Accepts non-negative counts and
+    [auto] (the recommended domain count, at most eight). *)
+
 val registered_int_or_unset : arg_name:string -> Int.t option
 (** A registered [Integer_or_unset] key's value; [None] when empty after stripping, raises
     {!Invalid_config_value} on unparsable text. *)

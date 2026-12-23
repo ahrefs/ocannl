@@ -250,9 +250,9 @@ let config_key_registry : config_key_group list =
                 "cc_backend_simd_flags";
                 "cc_backend_fp_contract";
                 "cc_backend_fast_math";
-                "cc_kernel_part_weight";
               ]
           @ [
+              with_default "cc_kernel_part_weight" Integer "256";
               with_default "cc_vector_bytes" Integer "-1";
               with_default "cc_vector_registers" Integer "-1";
             ]
@@ -736,7 +736,11 @@ let config_key_registry : config_key_group list =
           "how a cc batch is split into translation units and how many compiler processes build \
            them at once (gh-ocannl-1603): every function is compiled alone, never inlined across \
            units, so only the compile's cost changes";
-        keys = plain [ "cc_compile_jobs"; "cc_compile_unit_min_bytes" ];
+        keys =
+          [
+            with_default "cc_compile_jobs" Keyword "auto";
+            with_default "cc_compile_unit_min_bytes" Integer "65536";
+          ];
       };
     Execution_neutral_keys
       {
@@ -744,7 +748,11 @@ let config_key_registry : config_key_group list =
           "how many nvrtc programs a CUDA batch's kernel cache misses are compiled as, at once \
            (gh-ocannl-1603): a kernel's code does not depend on the companions its program \
            compiles beside it, so only the compile's cost changes";
-        keys = plain [ "cuda_compile_programs"; "cuda_compile_program_min_kernels" ];
+        keys =
+          [
+            with_default "cuda_compile_programs" Keyword "auto";
+            with_default "cuda_compile_program_min_kernels" Integer "16";
+          ];
       };
     Execution_neutral_keys
       {
@@ -2116,6 +2124,19 @@ let registered_flag ~arg_name =
 
 let registered_int ~arg_name =
   Int.of_string (registered_canonical ~getter:"registered_int" ~arg_name)
+
+let non_negative n = Option.some_if (n >= 0) n
+
+let check_non_negative_int ~key n =
+  match non_negative n with
+  | Some n -> n
+  | None ->
+      raise
+        (Invalid_config_value { key; value = Int.to_string n; expected = "a non-negative integer" })
+
+let parse_compile_count = function
+  | "auto" -> Some (Int.min 8 (Stdlib.Domain.recommended_domain_count ()))
+  | value -> Option.bind (Int.of_string_opt value) ~f:non_negative
 
 let registered_int_or_unset ~arg_name =
   match registered_canonical ~getter:"registered_int_or_unset" ~arg_name with

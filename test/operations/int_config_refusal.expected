@@ -1,6 +1,8 @@
 every registered integer key refuses a malformed value with Invalid_config_value naming the key: true
-every integer key with a real-site probe (plus log_level, the GPU cache/host/printf keys and the five unset-allowed debug integer keys) is registered as an integer kind: true
-cc_parallel_grid is registered as Keyword with default auto: true
+every integer key with a real-site probe (plus log_level, the GPU cache/split/host/printf keys and the five unset-allowed debug integer keys) is registered as an integer kind: true
+grid and compile modes are registered as Keyword with default auto: true
+cc compile propagates Invalid_config_value naming the invalid split setting: true
+cc compile accepts auto, zero and positive split counts: true
 linking arrayjit.ir without compiling exits 0 under malformed virtualize cap env vars and reads no virtualize keys: true
 first optimization under OCANNL_VIRTUALIZE_MAX_VISITS=x refuses with Invalid_config_value: true
 virtualize_settings resolves OCANNL_VIRTUALIZE_MAX_VISITS=3 on first call and preserves an in-process mutation to 1 across optimization: true
@@ -22,6 +24,8 @@ negative cc_kernel_cache_mib is refused with Invalid_config_value naming the key
 valid stripped integers and unset Integer_or_unset settings are accepted: true
 Metal compile refuses malformed and negative metal_kernel_cache_mib with Invalid_config_value: true
 Metal compile accepts valid metal_kernel_cache_mib values (0 and 64): true
+CUDA compile propagates Invalid_config_value naming the invalid split setting: true
+CUDA compile accepts auto, zero and positive split counts: true
 CUDA compile refuses malformed and negative cuda_kernel_cache_mib with Invalid_config_value: true
 CUDA compile accepts valid cuda_kernel_cache_mib values (0 and 64): true
 CUDA device open refuses malformed and non-positive cuda_printf_fifo_size with Invalid_config_value: true

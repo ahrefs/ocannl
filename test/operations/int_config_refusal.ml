@@ -1,8 +1,9 @@
-(* gh-ocannl-2920, gh-ocannl-2957: every malformed integer/keyword setting (including [log_level],
-   [cc_parallel_grid], [cc_vector_registers > 256], [*_kernel_cache_mib], [*_printf_fifo_size],
-   [cuda_host_register_min_bytes], [toc_entry_minimal_span] and [tune_flip_profit_margin]) fails
-   with [Utils.Invalid_config_value] naming the key, rather than raising a bare [Failure
-   "Int.of_string"], [Invalid_argument], [Utils.User_error], or silently dropping it.
+(* gh-ocannl-2920, gh-ocannl-2957, gh-ocannl-3008: every malformed integer/keyword setting
+   (including [log_level], [cc_parallel_grid], [cc_vector_registers > 256], [*_kernel_cache_mib],
+   [*_printf_fifo_size], [cuda_host_register_min_bytes], [toc_entry_minimal_span] and
+   [tune_flip_profit_margin]) fails with [Utils.Invalid_config_value] naming the key, rather than
+   raising a bare [Failure "Int.of_string"], [Invalid_argument], [Utils.User_error], or silently
+   dropping it.
 
    Also pins: - [Low_level.virtualize_settings] is read on first use, so linking [arrayjit.ir]
    without compiling exits 0 even under [OCANNL_VIRTUALIZE_MAX_VISITS=x] and populates no
@@ -144,11 +145,10 @@ let run_child mode extra =
       run_probe_action (fun () ->
           Int.to_string (Lazy.force Ir.C_syntax.per_chunk_private_bytes_cap))
   | "cc-grid-floor" -> run_probe_action (fun () -> Int.to_string (Ir.C_syntax.grid_min_updates ()))
-  | "cc-kernel-cache" ->
-      run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.cpu ()))
+  | "cc-compile" -> run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.cpu ()))
   | "metal-kernel-cache" ->
       run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.metal ()))
-  | "cuda-kernel-cache" ->
+  | "cuda-compile" ->
       run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.cuda ()))
   | "hip-kernel-cache" ->
       run_probe_action (fun () -> compile_trivial_on ~make:(fun () -> Context.hip ()))
@@ -314,7 +314,9 @@ let real_site_probe_for =
       ("cc_parallel_chunks", "cc-parallel-chunks");
       ("cc_grid_private_bytes_cap", "cc-grid-cap");
       ("cc_grid_min_updates", "cc-grid-floor");
-      ("cc_kernel_cache_mib", "cc-kernel-cache");
+      ("cc_kernel_cache_mib", "cc-compile");
+      ("cc_kernel_part_weight", "cc-compile");
+      ("cc_compile_unit_min_bytes", "cc-compile");
       ("virtualize_max_visits", "virtualize-settings");
       ("virtualize_max_inline_reduction", "virtualize-settings");
       ("virtualize_max_inline_fanin", "virtualize-settings");
@@ -356,13 +358,14 @@ let run_parent routine_artifact_exe =
      [plain] removes it from [registered_integer_keys] above and fails here. *)
   let registered_set = Set.of_list (module String) (List.map registered_integer_keys ~f:fst) in
   p_all
-    "every integer key with a real-site probe (plus log_level, the GPU cache/host/printf keys and \
-     the five unset-allowed debug integer keys) is registered as an integer kind"
+    "every integer key with a real-site probe (plus log_level, the GPU cache/split/host/printf \
+     keys and the five unset-allowed debug integer keys) is registered as an integer kind"
     (Map.keys real_site_probe_for
     @ [
         "log_level";
         "metal_kernel_cache_mib";
         "cuda_kernel_cache_mib";
+        "cuda_compile_program_min_kernels";
         "hip_kernel_cache_mib";
         "cuda_host_register_min_bytes";
         "cuda_printf_fifo_size";
@@ -374,10 +377,41 @@ let run_parent routine_artifact_exe =
         "toc_entry_minimal_size";
       ])
     ~f:(fun key -> Set.mem registered_set key);
-  p "cc_parallel_grid is registered as Keyword with default auto"
-    (match Utils.registered_config_default "cc_parallel_grid" with
-    | Some (Utils.Keyword, "auto") -> true
-    | _ -> false);
+  p_all "grid and compile modes are registered as Keyword with default auto"
+    [ "cc_parallel_grid"; "cc_compile_jobs"; "cuda_compile_programs" ] ~f:(fun key ->
+      match Utils.registered_config_default key with
+      | Some (Utils.Keyword, "auto") -> true
+      | _ -> false);
+
+  (* gh-ocannl-3008: use cold compiles so a cache hit cannot bypass the split settings. CUDA
+     constructs its concurrent compiler only with kernel caching enabled. *)
+  let split_refusal mode args (key, value) =
+    refused_runtime
+      ~label:(key ^ "=" ^ value)
+      ~key ~expected_substrings:[]
+      (run_probe mode (("--ocannl_" ^ key ^ "=" ^ value) :: args))
+  in
+  let split_success mode args values =
+    let flags = List.map values ~f:(fun (key, value) -> "--ocannl_" ^ key ^ "=" ^ value) in
+    succeeded_with ~label:(String.concat ~sep:" " flags) ~stdout_substring:"OK:compiled"
+      (run_probe mode (flags @ args))
+  in
+  p_all "cc compile propagates Invalid_config_value naming the invalid split setting"
+    [
+      ("cc_kernel_part_weight", "-1");
+      ("cc_compile_unit_min_bytes", "-1");
+      ("cc_compile_jobs", "abc");
+      ("cc_compile_jobs", "-1");
+    ]
+    ~f:(split_refusal "cc-compile" []);
+  p_all "cc compile accepts auto, zero and positive split counts" [ " Auto "; "0"; " 2 " ]
+    ~f:(fun jobs ->
+      split_success "cc-compile" []
+        [
+          ("cc_compile_jobs", jobs);
+          ("cc_kernel_part_weight", "0");
+          ("cc_compile_unit_min_bytes", "0");
+        ]);
 
   (* 2. [virtualize_settings] read on first use: linking [arrayjit.ir] without compiling exits 0
      even under a malformed virtualize cap env var and records no [virtualize_*] reads. *)
@@ -514,7 +548,7 @@ let run_parent routine_artifact_exe =
     [ "-1"; "-64" ] ~f:(fun value ->
       refused_runtime ~label:("cc-kernel-cache=" ^ value) ~key:"cc_kernel_cache_mib"
         ~expected_substrings:[ "a non-negative integer (MiB)" ]
-        (run_probe "cc-kernel-cache" [ "--ocannl_cc_kernel_cache_mib=" ^ value ]));
+        (run_probe "cc-compile" [ "--ocannl_cc_kernel_cache_mib=" ^ value ]));
   p_all "valid stripped integers and unset Integer_or_unset settings are accepted"
     [
       ("noop", [ "--ocannl_log_level= 0 " ], "OK:noop virt_records=0 log_level=0");
@@ -526,8 +560,8 @@ let run_parent routine_artifact_exe =
       ("cc-vector-registers", [ "--ocannl_cc_vector_registers= 8 " ], "OK:8");
       ("cc-vector-registers", [ "--ocannl_cc_vector_registers=256" ], "OK:256");
       ("cc-parallel-chunks", [ "--ocannl_cc_parallel_chunks= 4 " ], "OK:4");
-      ("cc-kernel-cache", [ "--ocannl_cc_kernel_cache_mib= 0 " ], "OK:compiled");
-      ("cc-kernel-cache", [ "--ocannl_cc_kernel_cache_mib= 256 " ], "OK:compiled");
+      ("cc-compile", [ "--ocannl_cc_kernel_cache_mib= 0 " ], "OK:compiled");
+      ("cc-compile", [ "--ocannl_cc_kernel_cache_mib= 256 " ], "OK:compiled");
       ("stack-threshold", [ "--ocannl_stack_threshold_in_bytes= 8192 " ], "OK:local");
       ("noop", [ "--ocannl_debug_log_prune_upto= 4 " ], "OK:noop");
       ("noop", [ "--ocannl_debug_log_prune_upto=" ], "OK:noop");
@@ -561,6 +595,21 @@ let run_parent routine_artifact_exe =
             (run_probe "metal-kernel-cache" [ "--ocannl_metal_kernel_cache_mib=" ^ value ])));
 
   let cuda_leg = Verdict.leg ~when_:(String.equal backend_name "cuda") ~on:backend_name () in
+  let cuda_split_args = [ "--ocannl_cuda_kernel_cache_mib=64"; "--ocannl_log_level=0" ] in
+  in_leg ~leg:cuda_leg
+    "CUDA compile propagates Invalid_config_value naming the invalid split setting" (fun label ->
+      p_all label
+        [
+          ("cuda_compile_program_min_kernels", "abc");
+          ("cuda_compile_program_min_kernels", "-1");
+          ("cuda_compile_programs", "abc");
+          ("cuda_compile_programs", "-1");
+        ]
+        ~f:(split_refusal "cuda-compile" cuda_split_args));
+  in_leg ~leg:cuda_leg "CUDA compile accepts auto, zero and positive split counts" (fun label ->
+      p_all label [ " Auto "; "0"; " 2 " ] ~f:(fun programs ->
+          split_success "cuda-compile" cuda_split_args
+            [ ("cuda_compile_programs", programs); ("cuda_compile_program_min_kernels", "0") ]));
   in_leg ~leg:cuda_leg
     "CUDA compile refuses malformed and negative cuda_kernel_cache_mib with Invalid_config_value"
     (fun label ->
@@ -569,12 +618,12 @@ let run_parent routine_artifact_exe =
         ~f:(fun (value, expected) ->
           refused_runtime ~label:("cuda-kernel-cache=" ^ value) ~key:"cuda_kernel_cache_mib"
             ~expected_substrings:[ expected ]
-            (run_probe "cuda-kernel-cache" [ "--ocannl_cuda_kernel_cache_mib=" ^ value ])));
+            (run_probe "cuda-compile" [ "--ocannl_cuda_kernel_cache_mib=" ^ value ])));
   in_leg ~leg:cuda_leg "CUDA compile accepts valid cuda_kernel_cache_mib values (0 and 64)"
     (fun label ->
       p_all label [ " 0 "; " 64 " ] ~f:(fun value ->
           succeeded_with ~label:("cuda-kernel-cache-ok=" ^ value) ~stdout_substring:"OK:compiled"
-            (run_probe "cuda-kernel-cache" [ "--ocannl_cuda_kernel_cache_mib=" ^ value ])));
+            (run_probe "cuda-compile" [ "--ocannl_cuda_kernel_cache_mib=" ^ value ])));
   in_leg ~leg:cuda_leg
     "CUDA device open refuses malformed and non-positive cuda_printf_fifo_size with \
      Invalid_config_value" (fun label ->
