@@ -211,8 +211,10 @@ val metal_facts : backend_facts
 
     - [Key]: consulted by schedule construction, codegen or timing; it enters the cache key.
     - [Untimed]: read only by the untimed choosers ([Autotune.model_default], the seeding gate,
-      {!Ir.Cost_model.ranking_seconds_of}); never by anything [Autotune.tune] reaches, and never by
-      a codegen-stage module. It enters neither the key nor the trajectory identity.
+      {!Ir.Cost_model.ranking_seconds_of}), and never by a codegen-stage module. [Autotune.tune]
+      reaches a reading by two routes only: the seeded plan its search starts from, whose digest
+      joins the trajectory identity, and the fallback it compiles when it does not search. The field
+      itself enters neither the key nor the trajectory identity.
     - [Reporting]: advisory reporting-only constants (per-format MMA peaks and the scalar-ALU rule
       for the benchmark report's [kernel %peak] column, gh-ocannl-1092). Never read by schedule
       construction, codegen, timing, [Autotune.tune], [Autotune.model_default], or
