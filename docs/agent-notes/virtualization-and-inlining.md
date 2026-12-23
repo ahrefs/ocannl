@@ -765,7 +765,9 @@ files.
   (gh-ocannl-637 Part 2, gh-ocannl-1011): `Low_level.specialize_proc` prices each candidate through
   `Low_level.recompute_pricer`, a seam `Cost_model` registers at initialization (it sits above
   `Low_level`, so a hook is the only way the virtualizer can reach it — a program linking no cost
-  model prices everything with the proxy). The price is `Cost_model.analyze` over CODE the inliner
+  model prices everything with the proxy). What links it below the tuner is `C_syntax`'s and
+  `Schedule`'s use of `Cost_model.fork_join_updates`, so that function cannot leave
+  `cost_model.ml` on its own: `recompute_pricer_linkage` goes red. The price is `Cost_model.analyze` over CODE the inliner
   produced, never a rewrite of it: `Low_level.instantiate_at_synthetic_read` runs
   `inline_computation`'s own core (`instantiate_computations`) at a synthetic read — a fresh symbol
   per axis ranging over the axis, a fixed or static position mirrored — then the SAME

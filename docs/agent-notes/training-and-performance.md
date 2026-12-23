@@ -253,11 +253,12 @@ files.
   exact counts.
 - Exact ranking ties go to fewer tile-MMA operand loads (gh-ocannl-1254), never a priced term.
   The count describes emitted code only through the backend's own arm description, never a
-  cost-model copy of it: `mma_operand_loads` (which operands use `ldmatrix`; CUDA's
-  `Cuda_mma.operand_loads`, which the census reads too) and `mma_operand_fragments` (the arm's own
-  tile, not the descriptor's, whether its loop nest reloads each operand per tile of the other's
-  free axis — inline-PTX yes, wmma no — and whether a fragment loads whole, wmma's
-  `load_matrix_sync`), both per emission scope; operand layouts go through
+  cost-model copy of it (the count is `tile_mma_loads.ml`, which `Cost_model` includes):
+  `mma_operand_loads` (each operand's load form — `ldmatrix` with its bytes per lane, a whole
+  fragment as wmma's `load_matrix_sync` loads it, or gathers; CUDA's `Cuda_mma.operand_loads`,
+  which the census reads too) and `mma_operand_fragments` (the arm's own tile, not the
+  descriptor's, and whether its loop nest reloads each operand per tile of the other's free axis —
+  inline-PTX yes, wmma no), both per emission scope; operand layouts go through
   `Low_level.mma_operand_layout`, the renderer's own decline; and `mma_accepts`, the
   backend's own `mma_syntax` hook probed without addresses, decides both whether a statement counts
   at all and in which scope, in the renderer's order: a fragment-marked statement through its
