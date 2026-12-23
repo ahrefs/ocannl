@@ -18395,6 +18395,8 @@
   (sandbox always preserve_file_kind)
   ocannl_config
   %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Einsum_refusals.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Einsum_slots.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__PrintBox_utils.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}

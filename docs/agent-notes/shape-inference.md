@@ -801,10 +801,10 @@ files.
   `<+` then a crop by a slice (`"s, p^o^q => s, o"`), executed against PyTorch's
   `ConvTranspose1d` in `result_side_affine_forms` beside the older one-hot-window crop.
 - An unsized padded kernel has two refusals with one message (`Row_proj.unsized_kernel_error`).
-  `Shape.refuse_unsized_kernels`, in `propagate_shapes` beside `refuse_discarded_operands`, takes
-  what spec and captures decide, before any write: `get_inequalities` is too late for any
-  structural refusal, its einsum branches `unmark_unused` first, which would taint the session
-  (gh-ocannl-1983, gh-ocannl-2042). It sits on the
+  `Einsum_refusals.refuse_unsized_kernels`, in `propagate_shapes` beside
+  `refuse_discarded_operands`, takes what spec and captures decide, before any write:
+  `get_inequalities` is too late for any structural refusal, its einsum branches `unmark_unused`
+  first, which would taint the session (gh-ocannl-1983, gh-ocannl-2042). It sits on the
   registration path, so projection derivation never runs it. `to_proj` takes the rest: a capture
   nothing set, and a kernel an axis carries that closure guessed to `1_(bcast_if_1)`. That guess
   used to surface as `different bases` at strides above 1 and pass silently at stride 1, by
@@ -813,6 +813,10 @@ files.
 
 ## Operand preflight and concatenation projections
 
+- The checks that read only a step's spec and captures are `tensor/einsum_refusals.ml`, below
+  `Shape`: an entry point takes the parsed slots and an opaque error trace, so a check there cannot
+  come to depend on a shape. `Shape.propagate_shapes` calls them. The slot readers they share with
+  elaboration (`slot_names`, `concat_labels`, `anonymize_placeholders`) are `tensor/einsum_slots.ml`.
 - Operand-count, dimension/row name-clash and missing-capture errors precede registration
   (gh-ocannl-2162):
   `refuse_invalid_einsum_spec` checks operand count, dimension/row name clashes and every capture
@@ -856,8 +860,8 @@ files.
   empty, so a form with no meaning used to compute all zeros or partly zeros: `p^q => p, q`,
   `a, b => a^b`. A result concat no operand names was iterated like a plain axis, each cell taking
   the reduced operand (`a => 2^3`, `p^q => r^s`), though an integer is a skipped segment everywhere
-  else (`2^b => 2^b` is `[0 0 3 4 5]`). `Shape.refuse_meaningless_concats` decides these from the
-  spec, since closure sums the axis and a width-1 axis indexes at `Fixed_idx 0`, and `loop_accum`
+  else (`2^b => 2^b` is `[0 0 3 4 5]`). `Einsum_refusals.refuse_meaningless_concats`
+  decides these from the spec, since closure sums the axis and a width-1 axis indexes at `Fixed_idx 0`, and `loop_accum`
   refuses an operand no block reached; refusing empty BLOCKS or unreached segments would be wrong,
   replacements leave segments unwritten (gh-ocannl-2017). Only a single LHS `Concat` of one segment
   per operand selects operands by position, and only if each operand names its own segment (or none,
@@ -1388,8 +1392,8 @@ files.
   does not decide that: an inline `{ w }` is an anchor built before the trace, and a padded kernel
   sits in the argument's row (inside the `Affine`) yet is certain, because the error concerns a
   variable each `derive_projections` re-mints, whose trace counterpart Stage 7 would guess
-  silently. So decide such a check from what fixes the verdict (`Shape.unsized_padded_kernels`
-  reads the spec and captures), never from trace variables; a check that only needs that much
+  silently. So decide such a check from what fixes the verdict
+  (`Einsum_refusals.unsized_padded_kernels` reads the spec and captures), never from trace variables; a check that only needs that much
   need not be a trace's at all (gh-ocannl-1983). Underspecification (a forgotten hidden
   dimension, a fixed-index parameter) stays at the closure by design: early reporting of it is out
   of the core calculus, and an analysis, if ever done, covers the whole class, not one case.

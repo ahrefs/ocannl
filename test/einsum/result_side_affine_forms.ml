@@ -12,7 +12,7 @@
    ternary route; two windows in one result (a 2-D transposed convolution); a window on a batch and
    on an input axis; the legacy [+] under [use_padding = false]; a [%cd ~logic] assignment; and the
    gradients of a strided, dilated transposed convolution and of a stride-and-offset scatter. The
-   padded result-side window ([=+]) is refused by [Shape.refuse_result_side_padded_window]
+   padded result-side window ([=+]) is refused by [Einsum_refusals.refuse_result_side_padded_window]
    (gh-ocannl-1550, test [result_side_padded_window]); the recipe its message gives for that layer,
    the full transposed convolution followed by a crop, runs here against PyTorch's [ConvTranspose1d]
    semantics with [padding] and [output_padding], the crop both as a slice of a concatenated axis
@@ -22,11 +22,12 @@
    so an offset at or past the stride ([2*i+2], [1*i+1]) or any offset on an unpadded window
    ([2*i<+1+k]) wrote past the result's extent and those cells were silently dropped (or, at stride
    1, died with an internal projection error); on an operand the same forms read past the extent.
-   They are now refused while the tensor is built ([Shape.refuse_out_of_extent_offset]), on every
-   route and in either slot, and the refusals are pinned below. The [%op]/[%cd] renderer also wrote
-   the offset after the window ([2*o<+k+1]) and dropped a stride of 1 ([i+1]), so such specs failed
-   with a parse error of a spec the user never wrote; a padded operand window with an offset now
-   reaches the same routine under [%op] as from a plain string, which the last case pins. *)
+   They are now refused while the tensor is built ([Einsum_refusals.refuse_out_of_extent_offset]),
+   on every route and in either slot, and the refusals are pinned below. The [%op]/[%cd] renderer
+   also wrote the offset after the window ([2*o<+k+1]) and dropped a stride of 1 ([i+1]), so such
+   specs failed with a parse error of a spec the user never wrote; a padded operand window with an
+   offset now reaches the same routine under [%op] as from a plain string, which the last case
+   pins. *)
 
 open Base
 open Ocannl
@@ -185,13 +186,13 @@ let run_forms () =
       [%op a +* "s, i; k => s, 2*i<+3*k" w]);
   (* gh-ocannl-1619: the padded transposed convolution (PyTorch's [ConvTranspose1d] with [padding])
      has no single spec -- a result-side [=+] is refused -- and is built in two steps, the recipe
-     [Shape.refuse_result_side_padded_window] names and [docs/syntax_extensions.md] documents: the
-     full transposed convolution ([<+]), then a crop of [padding] cells at the start and [padding -
-     output_padding] at the end, written as an operand-side valid window over a one-hot kernel: an
-     ndarray literal of extent [2 * padding - output_padding + 1] with its 1 at [padding] reads
-     [full[o + padding]]. The cases: stride 2, dilation 2, kernel 3, padding 2 (extent 7 of the full
-     11); and the decoder's 2x upsampling, stride 2, kernel 3, padding 1, output_padding 1 (extent
-     2n). *)
+     [Einsum_refusals.refuse_result_side_padded_window] names and [docs/syntax_extensions.md]
+     documents: the full transposed convolution ([<+]), then a crop of [padding] cells at the start
+     and [padding - output_padding] at the end, written as an operand-side valid window over a
+     one-hot kernel: an ndarray literal of extent [2 * padding - output_padding + 1] with its 1 at
+     [padding] reads [full[o + padding]]. The cases: stride 2, dilation 2, kernel 3, padding 2
+     (extent 7 of the full 11); and the decoder's 2x upsampling, stride 2, kernel 3, padding 1,
+     output_padding 1 (extent 2n). *)
   exact_sum "padded transposed conv recipe: 2*i<+2*k, then a one-hot crop, padding 2"
     ~over:[| n; kk |] ~x:a_vals
     ~x_at:(fun o r -> tap ~stride:2 ~dilation:2 ~len:n (o.(1) + 2) r)

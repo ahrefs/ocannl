@@ -7,9 +7,9 @@ open Verdict.Claims
    that left them unsized, independent of constraint arrival order and without confusing a
    non-parameter leaf terminal for a parameter. 2. Open-row [Exact] / [reduce_row_constraint]
    refusals name both axis counts, matching the closed-row arm (gh-ocannl-2631). 3.
-   [Shape.check_capture_labels] names a captured placeholder ([_] or reserved [_1]) a placeholder
-   instead of "Variable ... not found". These are solver and shape-construction tests, with no
-   backend. *)
+   [Einsum_refusals.check_capture_labels] names a captured placeholder ([_] or reserved [_1]) a
+   placeholder instead of "Variable ... not found". These are solver and shape-construction tests,
+   with no backend. *)
 
 type outcome = Solved | Shape_error of string | Other of string
 
