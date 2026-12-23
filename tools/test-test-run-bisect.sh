@@ -17,6 +17,7 @@
 #
 # Groups: #credentials (79, 90), #bisect (82, 121), #harness (86, 105), #hermetic (70).
 # affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
+# affected-reads: tools/test-affected-tests.sh --only '^105:'
 #
 # Legs:
 #  79. credentials never reach dune (gh-ocannl-1280): a run exporting GH_TOKEN
@@ -61,7 +62,10 @@
 #      word, and none for a selector no member holds (exit 2); with no
 #      selector it runs them all, exiting 1 after a failed one, 2 after a
 #      refused one, and at once with an interrupted one's status
-#      (gh-ocannl-2002).
+#      (gh-ocannl-2002); a member that cannot list its legs refuses the
+#      selection. A command sourcing it runs the members of its own name; the
+#      affected harness's fails a selected --self-check in which no member
+#      checked a control (gh-ocannl-2994).
 
 . "$(cd "$(dirname "$0")" && pwd)/test-test-run-common.sh"
 
@@ -1069,10 +1073,13 @@ harness_leg_run '86: a structural failure ends only its own leg #harness' leg_86
 front_label="the one command runs the members holding a selected leg, each with every word, and no member for a selector none holds"
 front_nc_label="negative control: without the selector's match, the member holding no selected leg runs too"
 front_all_label="with no selector every member runs: a failed one exits 1 after the rest, a refused one 2, an interrupted one ends the run"
+front_list_label="a member that cannot list its legs refuses a selection, and no member runs"
+front_controls_label="the affected harness's command fails a selected --self-check only when no member checked a control"
+front_family_label="the affected harness's command, which sources it, runs that harness's members and not the runner's"
 front_run() { # [argv...]: sets front_rc, front_out, front_calls
   : >"$TMP/front/calls"
   front_rc=0
-  front_out=$(FRONT_CALLS=$TMP/front/calls bash "$TMP/front/tools/test-test-run.sh" "$@" 2>&1) || front_rc=$?
+  front_out=$(FRONT_CALLS=$TMP/front/calls bash "$TMP/front/tools/${front_command:-test-test-run.sh}" "$@" 2>&1) || front_rc=$?
   front_calls=$(tr '\n' '|' <"$TMP/front/calls")
 }
 leg_105() {
@@ -1085,11 +1092,12 @@ local lister
 lister=$(sed -n 's/^done < <("${BASH:-bash}" "$here\/\([a-z-]*\.sh\)" --list)$/\1/p' "$HERE/test-test-run.sh")
 [ -n "$lister" ] || { harness_abandon "$HERE/test-test-run.sh reads its members from no script's --list"; return; }
 printf '%s\n' '#!/usr/bin/env bash' '[ "$*" = --list ] || exit 9' \
-  'printf "%s\n" tools/test-other.sh tools/test-test-run-a.sh tools/test-test-run-b.sh' >"$TMP/front/tools/$lister"
+  'printf "%s\n" tools/test-other.sh tools/test-test-run-a.sh tools/test-test-run-b.sh tools/test-affected-tests-c.sh tools/test-affected-tests-d.sh' >"$TMP/front/tools/$lister"
 for m in a b; do
   cat >"$TMP/front/tools/test-test-run-$m.sh" <<'STUB'
 #!/usr/bin/env bash
-case " $* " in *' --list-legs '*) cat "$0.legs"; exit 0 ;; esac
+case " $* " in *' --list-legs '*) cat "$0.legs"; exit ;; esac
+[ ! -f "$0.controls" ] || cat "$0.controls" >>"$OCANNL_TOOL_AFFECTED_CONTROLS"
 printf '%s:%s\n' "${0##*/}" "$*" >>"$FRONT_CALLS"
 exit "$(cat "$0.rc")"
 STUB
@@ -1116,6 +1124,39 @@ if [ -z "$detail" ]; then
     detail="--members: exit $front_rc, ran: $front_calls; $front_out"
 fi
 if [ -z "$detail" ]; then report 0 "$front_label"; else report 1 "$front_label" "$detail"; fi
+detail=
+mv "$TMP/front/tools/test-test-run-a.sh.legs" "$TMP/front/legs"
+front_run --only '^3:'
+mv "$TMP/front/legs" "$TMP/front/tools/test-test-run-a.sh.legs"
+{ [ "$front_rc $front_calls" = "2 " ] && grep -qF 'test-test-run-a.sh --list-legs exited' <<<"$front_out"; } ||
+  detail="exit $front_rc (want 2), ran: $front_calls; $front_out"
+if [ -z "$detail" ]; then report 0 "$front_list_label"; else report 1 "$front_list_label" "$detail"; fi
+# Its name in two parts: only this leg reads it (the header's declaration).
+local front_command=test-affected-tests''.sh
+cp "$HERE/$front_command" "$TMP/front/tools/" || { harness_abandon "no $HERE/$front_command to copy"; return; }
+for m in c d; do
+  cp "$TMP/front/tools/test-test-run-a.sh" "$TMP/front/tools/test-affected-tests-$m.sh"
+  printf 'LEG  %s\n' "4: $m #x" >"$TMP/front/tools/test-affected-tests-$m.sh.legs"
+  echo 0 >"$TMP/front/tools/test-affected-tests-$m.sh.rc"
+done
+detail=
+front_run --self-check --keep
+[ "$front_rc $front_calls" = "0 test-affected-tests-c.sh:--self-check --keep|test-affected-tests-d.sh:--self-check --keep|" ] ||
+  detail="exit $front_rc, ran: $front_calls; $front_out"
+if [ -z "$detail" ]; then report 0 "$front_family_label"; else report 1 "$front_family_label" "$detail"; fi
+detail=
+echo 0 >"$TMP/front/tools/test-affected-tests-c.sh.controls"
+echo 2 >"$TMP/front/tools/test-affected-tests-d.sh.controls"
+front_run --self-check --only '#x'
+[ "$front_rc" = 0 ] || detail="one member of two checked controls: exit $front_rc; $front_out"
+if [ -z "$detail" ]; then
+  echo 0 >"$TMP/front/tools/test-affected-tests-d.sh.controls"
+  front_run --self-check --only '#x'
+  { [ "$front_rc" = 1 ] && grep -qF 'nothing was checked' <<<"$front_out"; } ||
+    detail="no member checked a control: exit $front_rc (want 1); $front_out"
+fi
+if [ -z "$detail" ]; then report 0 "$front_controls_label"; else report 1 "$front_controls_label" "$detail"; fi
+front_command=
 # Negative control: a copy that keeps every member, whatever its legs, runs
 # the member holding no selected leg too, which the first probe above refuses.
 detail=

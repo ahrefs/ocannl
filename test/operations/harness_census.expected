@@ -116,43 +116,91 @@ tools/test-action-durations.sh	tools/dune_trace_csexp.py
 tools/test-action-durations.sh	tools/dune_trace_csexp.py	declares	-
 tools/test-action-durations.sh	tools/opam-env.sh
 tools/test-action-durations.sh	tools/test-action-durations.sh
-tools/test-affected-tests.sh	benchmarks/box-gate.sh
-tools/test-affected-tests.sh	benchmarks/fixture_digest.py
-tools/test-affected-tests.sh	benchmarks/test-check-box.sh
-tools/test-affected-tests.sh	benchmarks/test-gh1133-cells.sh
-tools/test-affected-tests.sh	scripts/harness-support.sh
-tools/test-affected-tests.sh	scripts/process-group.sh
-tools/test-affected-tests.sh	tensor/dune
-tools/test-affected-tests.sh	test/operations/scan_case_stubs/*	declares	--only '^harness legs of this repository$'
-tools/test-affected-tests.sh	tools/affected-tests.sh
-tools/test-affected-tests.sh	tools/batch-backends.sh
-tools/test-affected-tests.sh	tools/bisect-steps.sh
-tools/test-affected-tests.sh	tools/box-jobs.sh
-tools/test-affected-tests.sh	tools/credential-env.sh
-tools/test-affected-tests.sh	tools/device-probe.sh
-tools/test-affected-tests.sh	tools/dune-golden-families.sh
-tools/test-affected-tests.sh	tools/dune-sexp.pl
-tools/test-affected-tests.sh	tools/dune-sexp.pl	declares	-
-tools/test-affected-tests.sh	tools/fleet-worker-candidates.sh
-tools/test-affected-tests.sh	tools/merge-build-check-cache-io.pl
-tools/test-affected-tests.sh	tools/merge-build-check-cache-io.pl	declares	-
-tools/test-affected-tests.sh	tools/merge-build-check-cache-key.pl
-tools/test-affected-tests.sh	tools/merge-build-check-cache-key.pl	declares	-
-tools/test-affected-tests.sh	tools/merge-build-check-linux-scripts.pl
-tools/test-affected-tests.sh	tools/merge-build-check-linux-scripts.pl	declares	-
-tools/test-affected-tests.sh	tools/merge-build-check.sh
-tools/test-affected-tests.sh	tools/opam-env.sh
-tools/test-affected-tests.sh	tools/owed-run.sh
-tools/test-affected-tests.sh	tools/per-test-cap.sh
-tools/test-affected-tests.sh	tools/prepush-rewrite.sh
-tools/test-affected-tests.sh	tools/repeat-steps.sh
-tools/test-affected-tests.sh	tools/test-affected-tests.sh
-tools/test-affected-tests.sh	tools/test-harnesses.sh
-tools/test-affected-tests.sh	tools/test-run.sh
-tools/test-affected-tests.sh	tools/test-test-run-bisect.sh
-tools/test-affected-tests.sh	tools/test-test-run-common.sh
-tools/test-affected-tests.sh	tools/test-typecheck-scan-cases.sh
-tools/test-affected-tests.sh	tools/typecheck-scan-cases.sh
+tools/test-affected-tests-backends.sh	scripts/harness-support.sh
+tools/test-affected-tests-backends.sh	tools/affected-tests.sh
+tools/test-affected-tests-backends.sh	tools/dune-sexp.pl
+tools/test-affected-tests-backends.sh	tools/opam-env.sh
+tools/test-affected-tests-backends.sh	tools/test-affected-tests-backends.sh
+tools/test-affected-tests-backends.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-harness.sh	scripts/harness-support.sh
+tools/test-affected-tests-harness.sh	tools/affected-tests.sh
+tools/test-affected-tests-harness.sh	tools/dune-sexp.pl
+tools/test-affected-tests-harness.sh	tools/fleet-worker-candidates.sh
+tools/test-affected-tests-harness.sh	tools/opam-env.sh
+tools/test-affected-tests-harness.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-harness.sh	tools/test-affected-tests-harness.sh
+tools/test-affected-tests-harness.sh	tools/test-harnesses.sh
+tools/test-affected-tests-probe-controls.sh	scripts/harness-support.sh
+tools/test-affected-tests-probe-controls.sh	tools/affected-tests.sh
+tools/test-affected-tests-probe-controls.sh	tools/dune-sexp.pl
+tools/test-affected-tests-probe-controls.sh	tools/opam-env.sh
+tools/test-affected-tests-probe-controls.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-probe-controls.sh	tools/test-affected-tests-probe-controls.sh
+tools/test-affected-tests-probe.sh	scripts/harness-support.sh
+tools/test-affected-tests-probe.sh	tools/affected-tests.sh
+tools/test-affected-tests-probe.sh	tools/dune-sexp.pl
+tools/test-affected-tests-probe.sh	tools/opam-env.sh
+tools/test-affected-tests-probe.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-probe.sh	tools/test-affected-tests-probe.sh
+tools/test-affected-tests-reader.sh	scripts/harness-support.sh
+tools/test-affected-tests-reader.sh	tools/affected-tests.sh
+tools/test-affected-tests-reader.sh	tools/dune-sexp.pl
+tools/test-affected-tests-reader.sh	tools/dune-sexp.pl	declares	-
+tools/test-affected-tests-reader.sh	tools/opam-env.sh
+tools/test-affected-tests-reader.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-reader.sh	tools/test-affected-tests-reader.sh
+tools/test-affected-tests-repository.sh	benchmarks/box-gate.sh
+tools/test-affected-tests-repository.sh	benchmarks/fixture_digest.py
+tools/test-affected-tests-repository.sh	benchmarks/test-check-box.sh
+tools/test-affected-tests-repository.sh	benchmarks/test-gh1133-cells.sh
+tools/test-affected-tests-repository.sh	scripts/harness-support.sh
+tools/test-affected-tests-repository.sh	tensor/dune
+tools/test-affected-tests-repository.sh	test/operations/scan_case_stubs/*	declares	--only '^harness legs of this repository$'
+tools/test-affected-tests-repository.sh	tools/affected-tests.sh
+tools/test-affected-tests-repository.sh	tools/credential-env.sh
+tools/test-affected-tests-repository.sh	tools/dune-sexp.pl
+tools/test-affected-tests-repository.sh	tools/fleet-worker-candidates.sh
+tools/test-affected-tests-repository.sh	tools/opam-env.sh
+tools/test-affected-tests-repository.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-repository.sh	tools/test-affected-tests-repository.sh
+tools/test-affected-tests-repository.sh	tools/test-harnesses.sh
+tools/test-affected-tests-repository.sh	tools/test-test-run-bisect.sh
+tools/test-affected-tests-repository.sh	tools/test-test-run-common.sh
+tools/test-affected-tests-repository.sh	tools/test-typecheck-scan-cases.sh
+tools/test-affected-tests-repository.sh	tools/typecheck-scan-cases.sh
+tools/test-affected-tests-runner.sh	scripts/harness-support.sh
+tools/test-affected-tests-runner.sh	scripts/process-group.sh
+tools/test-affected-tests-runner.sh	tools/affected-tests.sh
+tools/test-affected-tests-runner.sh	tools/batch-backends.sh
+tools/test-affected-tests-runner.sh	tools/bisect-steps.sh
+tools/test-affected-tests-runner.sh	tools/box-jobs.sh
+tools/test-affected-tests-runner.sh	tools/credential-env.sh
+tools/test-affected-tests-runner.sh	tools/device-probe.sh
+tools/test-affected-tests-runner.sh	tools/dune-golden-families.sh
+tools/test-affected-tests-runner.sh	tools/dune-sexp.pl
+tools/test-affected-tests-runner.sh	tools/fleet-worker-candidates.sh
+tools/test-affected-tests-runner.sh	tools/merge-build-check-cache-io.pl
+tools/test-affected-tests-runner.sh	tools/merge-build-check-cache-io.pl	declares	-
+tools/test-affected-tests-runner.sh	tools/merge-build-check-cache-key.pl
+tools/test-affected-tests-runner.sh	tools/merge-build-check-cache-key.pl	declares	-
+tools/test-affected-tests-runner.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-affected-tests-runner.sh	tools/merge-build-check-linux-scripts.pl	declares	-
+tools/test-affected-tests-runner.sh	tools/merge-build-check.sh
+tools/test-affected-tests-runner.sh	tools/opam-env.sh
+tools/test-affected-tests-runner.sh	tools/owed-run.sh
+tools/test-affected-tests-runner.sh	tools/per-test-cap.sh
+tools/test-affected-tests-runner.sh	tools/prepush-rewrite.sh
+tools/test-affected-tests-runner.sh	tools/repeat-steps.sh
+tools/test-affected-tests-runner.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-runner.sh	tools/test-affected-tests-runner.sh
+tools/test-affected-tests-runner.sh	tools/test-harnesses.sh
+tools/test-affected-tests-runner.sh	tools/test-run.sh
+tools/test-affected-tests-sources.sh	scripts/harness-support.sh
+tools/test-affected-tests-sources.sh	tools/affected-tests.sh
+tools/test-affected-tests-sources.sh	tools/dune-sexp.pl
+tools/test-affected-tests-sources.sh	tools/opam-env.sh
+tools/test-affected-tests-sources.sh	tools/test-affected-tests-common.sh
+tools/test-affected-tests-sources.sh	tools/test-affected-tests-sources.sh
 tools/test-ci-durations.sh	scripts/harness-support.sh
 tools/test-ci-durations.sh	tools/ci-durations.sh
 tools/test-ci-durations.sh	tools/ci-timing.py
@@ -500,6 +548,7 @@ tools/test-test-run-bisect.sh	tools/sweep-fingerprint.sh
 tools/test-test-run-bisect.sh	tools/sweep-supervisor.sh
 tools/test-test-run-bisect.sh	tools/sweep-unit-state.sh
 tools/test-test-run-bisect.sh	tools/sweep.sh
+tools/test-test-run-bisect.sh	tools/test-affected-tests.sh	declares	--only '^105:'
 tools/test-test-run-bisect.sh	tools/test-run.sh
 tools/test-test-run-bisect.sh	tools/test-test-run-bisect.sh
 tools/test-test-run-bisect.sh	tools/test-test-run-common.sh

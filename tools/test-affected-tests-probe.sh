@@ -1,0 +1,404 @@
+#!/usr/bin/env bash
+# Legs for tools/affected-tests.sh: the probe (gh-ocannl-1541) -- what an alias
+# action reads as dune answers it, and a dune-file edit compared rule by rule.
+# Usage: tools/test-affected-tests-probe.sh [--self-check] [--keep] [--only REGEX]
+#
+# One member of the harness `tools/test-affected-tests.sh` runs whole; the
+# fixture project, the controls and --self-check are described in
+# tools/test-affected-tests-common.sh's header.
+
+. "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
+probe_fixture
+
+if harness_leg 'probe alias actions'; then
+  for pair in cfg/ws.txt:runtest-wsroot p1/chd.txt:runtest-chdir p1/tch.txt:runtest-tchdir p1/blk.txt:runtest-block \
+              'p1/#:runtest-hashsemi' p1/hs.txt:runtest-hashsemi p1/hb.txt:runtest-dirt; do
+    affected --files "${pair%%:*}"
+    # A non-build input reaches the blind ones as well.
+    # shellcheck disable=SC2086
+    expect "an alias action reading ${pair%%:*} as dune evaluates it lists @p1/${pair#*:}" 0 "@p1/${pair#*:}" $probe_blind
+  done
+  # A blind alias still reads what dune does print: the list it includes.
+  affected --files p1/deps.sexp
+  # shellcheck disable=SC2086
+  expect 'an alias action reading p1/deps.sexp lists @p1/runtest-incdeps, blind or not' 0 $probe_blind
+  affected --files p1/hl.txt
+  # shellcheck disable=SC2086
+  expect 'a helper alias between per-test aliases and their input lists them, by a rule and by an (alias) stanza' 0 \
+    @p1/runtest-viahelper @p1/runtest-viastanza $probe_blind
+  affected --files p1/inc.txt
+  # shellcheck disable=SC2086
+  expect 'what an (:include) adds, which dune rules does not print, leaves its alias blind' 0 $probe_blind
+  if grep -q 'blind because a rule of p1/dune with a :include' "$err"; then report 0 'a blind alias says why on stderr'
+  else report 1 'a blind alias says why on stderr' "$(cat "$err")"; fi
+fi
+if harness_leg 'probe library and data'; then
+  affected --files lib/helper.ml
+  expect 'with the probe, a library module reaches what reads or links it, and no alias whose action reads nothing' 0 \
+    @t1/runtest-t_core @t1/runtest-t_mid @t1/runtest-t_mid-blind @t2/runtest-gen-v1 @t2/runtest-scan @t2/runtest-scenario_x \
+    @t2/slow-gen @t5/slow-usesh
+  affected --files fx.opam
+  # shellcheck disable=SC2086
+  expect 'a (package) dependency is read through what dune installs for it (its alias, or from 3.25 its staged files)' 0 \
+    @t1/runtest-t_mid-blind @t2/runtest-needs_pkg @t2/runtest-pkg $probe_blind
+  affected --files docs/other.md
+  # shellcheck disable=SC2086
+  expect 'with the probe, a file no rule reads lists only the blind aliases' 0 $probe_blind
+  affected --files p2/p2in.txt
+  # shellcheck disable=SC2086
+  expect 'a directory with a stanza the converter does not model keeps its aliases blind' 0 $probe_blind
+  affected --files t6/extra.inc
+  # shellcheck disable=SC2086
+  expect 'an included fragment, rewritten in the probe, still reaches every directory including it' 0 \
+    @t6/runtest-dyn @t6/runtest-inc @t7/runtest-g7 @t7/runtest-inc $probe_blind
+fi
+if harness_leg 'probe dune edits'; then
+  # One new test stanza: without the probe its whole directory (and those
+  # beneath it); with it, the test and the scan reading the dune file.
+  printf '(test (name pc) (modules pc))\n' >>"$repo/p3/dune"
+  printf 'let () = ()\n' >"$repo/p3/pc.ml"
+  OCANNL_TOOL_AFFECTED_PROBE=0 affected HEAD
+  # shellcheck disable=SC2086
+  expect 'without the probe, one new test stanza lists its whole directory' 0 $p3_all @p3/runtest-pc $p3_scan
+  probe_leg 'with the probe, one new test stanza lists that test and the scan reading the dune file' "@p3/runtest-pc $p3_scan"
+  # Preprocessed tests are omitted by `dune describe workspace`; their
+  # generated rules must still have the owner declared by the compared forms.
+  printf '(test (name pc) (modules pc) (preprocess (action (cat %%{input-file}))))\n' >>"$repo/p3/dune"
+  printf 'let unused = ()\n' >"$repo/p3/pc.ml"
+  printf 'val unused : unit\n' >"$repo/p3/pc.mli"
+  # Its shipping list (a new preprocessed test reaches only its alias and the
+  # dune reader) is the first check of the control.
+  # shellcheck disable=SC2086
+  reach_control 'literal test module ownership is what scopes new preprocessing rules' \
+    'my $mods = dfield($x->[0], "modules") // $r->{names};' 'my $mods = [];' \
+    HEAD -- @p3/runtest-pc $p3_scan -- $p3_all @p3/runtest-pc $p3_scan
+  probe_restore
+  probe_edit 's/\(modules pa\)/(modules pa extra) (preprocess (action (cat %{input-file})))/' && {
+    printf 'let unused = ()\n' >"$repo/p3/extra.ml"
+    affected HEAD
+    expect 'a new module in an existing preprocessed test still reaches its owner and dune reader' 0 @p3/runtest-pa "$p3_scan"
+    probe_restore
+  }
+  # A preprocessing-looking rule with no declared owner keeps the fail-safe.
+  printf '(rule (target stray.pp.ml) (action (with-stdout-to %%{target} (echo x))))\n' >>"$repo/p3/dune"
+  probe_leg 'an ownerless preprocessing rule keeps the whole directory' "$p3_all $p3_scan"
+  probe_edit 's/\(echo a\)\)\)/(echo b)))/' &&
+    probe_leg 'an action-only edit lists the alias whose action it is' "@p3/runtest-act3 $p3_scan"
+  probe_edit 's/\(test \(name pa\) \(modules pa\)\)/(test (name pa) (modules pa) (flags (:standard -w -a)))/' &&
+    probe_leg 'a flags edit lists the stanza'"'"'s own alias' "@p3/runtest-pa $p3_scan"
+  probe_edit 's/"\\\| echo a\n/"\\| echo \\\\a\n/' &&
+    probe_leg 'an edit inside a block string lists the alias whose action it is' "@p3/runtest-blk3 $p3_scan"
+  probe_edit 's/\(echo a\)\)\)/(echo "a")))/' &&
+    probe_leg 'a quotation-only edit dune reads the same lists only the scan reading the file' "$p3_scan"
+  probe_edit 's/\A/; a comment\n/' &&
+    probe_leg 'a comment-only edit lists only the scan reading the file (the two probe roots compare equal)' "$p3_scan"
+  probe_edit 's/\(system "mkdir -p gd3"\)/(system "mkdir -p gd3 && :")/' &&
+    probe_leg 'a rule with an alias and a directory target lists its alias' "@p3/runtest-dirt3 $p3_scan"
+  probe_edit 's/\(echo h\)/(echo g)/' &&
+    probe_leg 'an edit to a helper alias lists the per-test aliases needing it' "@p3/runtest-needh3 $p3_scan"
+  probe_edit 's/\(deps h4\.txt\)/(deps h4b.txt)/' &&
+    probe_leg 'a dependency edit to a helper (alias) stanza lists the aliases needing it, by a rule and by an (alias) stanza' \
+      "@p3/runtest-needh4 @p3/runtest-viah4 $p3_scan"
+  probe_edit 's/\(echo m\)/(echo n)/ + s/\(echo a\)\)\)/(echo b)))/' &&
+    probe_leg 'a visible rule edit beside an alias-action edit lists both' "@p3/runtest-act3 @p3/runtest-reads3 @p3/runtest-lk $p3_scan"
+  probe_edit 's/\(test \(name pb\) \(modules pb\)\)/(test (name pd) (modules pd))/' && git_q mv p3/pb.ml p3/pd.ml &&
+    git_q mv p3/pb.expected p3/pd.expected &&
+    probe_leg 'a renamed test, which the old dune file cannot describe beside the new sources, keeps the whole directory' \
+      "$(echo "$p3_all" | sed 's|@p3/runtest-pb|@p3/runtest-pd|') $p3_scan $probe_blind"
+  probe_edit 's/\(rule \(alias runtest-two\) \(targets two2\.txt\)[^\n]*\n//' &&
+    probe_leg 'a removed target rule lists the alias that owned it on the old side' "@p3/runtest-two $p3_scan"
+  perl -0pi -e 's/\(echo ok\)/(echo okay)/; s/\(action \(progn\)\)\)/(action (echo i)))/' "$repo/p5/dune"
+  affected HEAD
+  # shellcheck disable=SC2086
+  expect 'a changed rule the probe does not describe keeps the whole directory' 0 @p5/runtest-inc5 @p5/runtest-p5ok
+  if grep -q 'p5/dune: its whole directory, because a changed (rule) the probe does not describe' "$err"; then
+    report 0 'a dune file kept whole for an undescribed rule says why'
+  else report 1 'a dune file kept whole for an undescribed rule says why' "$(cat "$err")"; fi
+  probe_restore
+  probe_edit 's/\(rule \(alias runtest-two\) \(targets two2\.txt\)/(rule (alias runtest-dirt3) (targets two2.txt)/' &&
+    probe_leg 'a target rule moved from one alias to another lists both' "@p3/runtest-dirt3 @p3/runtest-two $p3_scan"
+  # What dune cannot answer keeps the whole directory.
+  probe_edit 's/\z/(env (_ (env-vars (P3 x))))\n/' &&
+    probe_leg 'a changed (env) stanza keeps the reach of its whole directory' "$p3_all $p3_scan"
+  probe_edit 's/\(subdir s1 /(subdir s2 /' &&
+    probe_leg 'a stanza moved between (subdir) wrappers keeps the reach of the whole directory' \
+      "$(echo "$p3_all" | sed 's|@p3/s1/runtest-sx|@p3/s2/runtest-sx|') $p3_scan"
+  printf '(test (name pc) (modules pc))\n' >>"$repo/p3/dune"
+  printf 'let () = ()\n' >"$repo/p3/pc.ml"
+  affected --files p3/dune
+  # shellcheck disable=SC2086
+  expect '--files names no revision, so a dune file keeps its whole directory' 0 $p3_all @p3/runtest-pc $p3_scan
+  if grep -q 'its whole directory, because --files names no revision' "$err"; then report 0 'a dune file kept whole says why'
+  else report 1 'a dune file kept whole says why' "$(cat "$err")"; fi
+  probe_restore
+fi
+leg_probe_merged_tree_dune_edits() {
+  # gh-ocannl-2564: on a verified conflict-free two-parent merge (`MB..HEAD^2` inside the merged
+  # tree, as `merge-build-check.sh` runs), compare changed dune files against `HEAD^1` rather than
+  # falling back to the whole directory when base also edited the same dune file.
+  local saved_repo=$repo mrepo=$TMP/merge-dune merge_out=
+  local pre_mb mb pr_a base_a base_b pr_e base_e base_alone oct_commit
+  local pr_c base_c conflict_tree conflict_commit
+  local ops_merged_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_base @ops/runtest-t_pr'
+  local ops_base_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3 @ops/runtest-t_base'
+  local ops_orig_all='@ops/runtest-shared @ops/runtest-t1 @ops/runtest-t2 @ops/runtest-t3'
+
+  mfail() {
+    repo=$saved_repo
+    rm -rf "$mrepo"
+    harness_abandon "$1"
+  }
+  m_merge() { # BRANCH BASE_REF PR_REF MSG
+    git_q checkout -qb "$1" "$2" >/dev/null 2>&1 || { mfail "checkout -b $1 from $2 failed"; return 1; }
+    if ! merge_out=$(git_q merge --no-ff -m "$4" "$3" 2>&1); then
+      mfail "merge $4 failed: $merge_out"
+      return 1
+    fi
+  }
+
+  rm -rf "$mrepo" && mkdir -p "$mrepo/tools" "$mrepo/ops" "$mrepo/other" || { mfail 'mkdir merge fixture failed'; return; }
+  cp "$saved_repo/tools/affected-tests.sh" "$saved_repo/tools/dune-sexp.pl" "$mrepo/tools/" || { mfail 'cp affected-tests.sh failed'; return; }
+  repo=$mrepo
+  printf '(lang dune 3.20)\n(name mfx)\n' >"$mrepo/dune-project"
+  printf 'init\n' >"$mrepo/mfx_note.txt"
+  cat >"$mrepo/ops/dune" <<'DUNE'
+(test (name t1) (modules t1))
+(test (name t2) (modules t2))
+(test (name t3) (modules t3))
+(test
+ (name shared)
+ (modules shared)
+ (deps a.txt)
+ (locks l0)
+ (flags (:standard)))
+DUNE
+  cat >"$mrepo/other/dune" <<'DUNE'
+(test (name o1) (modules o1))
+(test (name o2) (modules o2))
+DUNE
+  for f in ops/t1.ml ops/t2.ml ops/t3.ml ops/shared.ml ops/t_base.ml ops/t_pr.ml other/o1.ml other/o2.ml other/o_base.ml; do
+    printf 'let () = ()\n' >"$mrepo/$f"
+  done
+  for f in ops/t1.expected ops/t2.expected ops/t3.expected ops/shared.expected ops/t_base.expected ops/t_pr.expected \
+    ops/a.txt ops/b.txt other/o1.expected other/o2.expected other/o_base.expected; do
+    : >"$mrepo/$f"
+  done
+  git_q init -q && git_q config --local core.autocrlf false && mutant_ignored "$mrepo" &&
+    git_q add -A && git_q commit -qm pre-mb || { mfail 'init pre-mb failed'; return; }
+  pre_mb=$(git_q rev-parse HEAD) || { mfail 'rev-parse pre_mb failed'; return; }
+  printf 'mb\n' >>"$mrepo/mfx_note.txt"
+  git_q add mfx_note.txt && git_q commit -qm merge-base || { mfail 'commit merge-base failed'; return; }
+  mb=$(git_q rev-parse HEAD) || { mfail 'rev-parse mb failed'; return; }
+  # PR branch (a): adds disjoint stanza t_pr at bottom of ops/dune (only ops/dune changes).
+  git_q checkout -qb pr-a "$mb" >/dev/null 2>&1 || { mfail 'checkout pr-a failed'; return; }
+  printf '(test (name t_pr) (modules t_pr))\n' >>"$mrepo/ops/dune"
+  git_q add ops/dune && git_q commit -qm pr-a || { mfail 'commit pr-a failed'; return; }
+  pr_a=$(git_q rev-parse HEAD) || { mfail 'rev-parse pr_a failed'; return; }
+  # Base branch (a): adds disjoint stanza t_base at top of ops/dune.
+  git_q checkout -qb base-a "$mb" >/dev/null 2>&1 || { mfail 'checkout base-a failed'; return; }
+  perl -0pi -e 's/\A/(test (name t_base) (modules t_base))\n/' "$mrepo/ops/dune" || { mfail 'edit base-a failed'; return; }
+  git_q add ops/dune && git_q commit -qm base-a || { mfail 'commit base-a failed'; return; }
+  base_a=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_a failed'; return; }
+  # Base branch (b): also edits other/dune on the base side only.
+  git_q checkout -qb base-b "$base_a" >/dev/null 2>&1 || { mfail 'checkout base-b failed'; return; }
+  printf '(test (name o_base) (modules o_base))\n' >>"$mrepo/other/dune"
+  git_q add other/dune && git_q commit -qm base-b || { mfail 'commit base-b failed'; return; }
+  base_b=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_b failed'; return; }
+  # Side branch for octopus merge boundary test.
+  git_q checkout -qb side3 "$mb" >/dev/null 2>&1 || { mfail 'checkout side3 failed'; return; }
+  printf 'side3\n' >>"$mrepo/mfx_note.txt"
+  git_q add mfx_note.txt && git_q commit -qm side3 || { mfail 'commit side3 failed'; return; }
+  # PR + Base branches (e): edit disjoint lines of the same `shared` stanza in ops/dune.
+  git_q checkout -qb pr-e "$mb" >/dev/null 2>&1 || { mfail 'checkout pr-e failed'; return; }
+  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -a))/' "$mrepo/ops/dune" || { mfail 'edit pr-e failed'; return; }
+  git_q add ops/dune && git_q commit -qm pr-e || { mfail 'commit pr-e failed'; return; }
+  pr_e=$(git_q rev-parse HEAD) || { mfail 'rev-parse pr_e failed'; return; }
+  git_q checkout -qb base-e "$mb" >/dev/null 2>&1 || { mfail 'checkout base-e failed'; return; }
+  perl -0pi -e 's/\(deps a\.txt\)/(deps a.txt b.txt)/' "$mrepo/ops/dune" || { mfail 'edit base-e failed'; return; }
+  git_q add ops/dune && git_q commit -qm base-e || { mfail 'commit base-e failed'; return; }
+  base_e=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_e failed'; return; }
+  # Conflict branches: both edit the same flags line of `shared`; PR also edits mfx_note.txt.
+  git_q checkout -qb base-c "$mb" >/dev/null 2>&1 || { mfail 'checkout base-c failed'; return; }
+  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -1))/' "$mrepo/ops/dune" || { mfail 'edit base-c failed'; return; }
+  git_q add ops/dune && git_q commit -qm base-c || { mfail 'commit base-c failed'; return; }
+  base_c=$(git_q rev-parse HEAD) || { mfail 'rev-parse base_c failed'; return; }
+  git_q checkout -qb pr-c "$mb" >/dev/null 2>&1 || { mfail 'checkout pr-c failed'; return; }
+  perl -0pi -e 's/\(flags \(:standard\)\)/(flags (:standard -w -2))/' "$mrepo/ops/dune" || { mfail 'edit pr-c failed'; return; }
+  printf 'pr-c\n' >>"$mrepo/mfx_note.txt"
+  git_q add ops/dune mfx_note.txt && git_q commit -qm pr-c || { mfail 'commit pr-c failed'; return; }
+  pr_c=$(git_q rev-parse HEAD) || { mfail 'rev-parse pr_c failed'; return; }
+
+  # (a) Disjoint stanzas on base and PR in one dune file: only PR stanza reached, not CROSS-CUTTING.
+  m_merge merge-a "$base_a" "$pr_a" merge-a || return
+  affected "$mb..$pr_a"
+  trailer
+  expect '(a) merged dune with disjoint base/PR stanzas reaches only the PR stanza' 0 @ops/runtest-t_pr
+  if [ "$verdict" = ok ] && grep -q "^affected: ops/dune: compared with HEAD\^1 (${base_a:0:8}): " "$err"; then
+    report 0 '(a) verdict is ok (not CROSS-CUTTING) and stderr names HEAD^1'
+  else
+    report 1 '(a) verdict is ok (not CROSS-CUTTING) and stderr names HEAD^1' "verdict=$verdict; $(tr '\n' '|' <"$err")"
+  fi
+
+  # (c) Negative control: disabling the HEAD^1 merge arm falls back to the whole directory.
+  # shellcheck disable=SC2086
+  reach_control '(c) comparing a merged dune file against HEAD^1 is what keeps disjoint base drift per-stanza' \
+    'elif [ -n "$merge_p1" ] && git cat-file blob "HEAD:$f" >"$tmp/head-dune" 2>/dev/null && cmp -s "$tmp/head-dune" "$f"; then' \
+    'elif false && [ -n "$merge_p1" ] && git cat-file blob "HEAD:$f" >"$tmp/head-dune" 2>/dev/null && cmp -s "$tmp/head-dune" "$f"; then' \
+    "$mb..$pr_a" -- @ops/runtest-t_pr -- $ops_merged_all
+  if [ "$self_check" = 0 ]; then
+    trailer
+    if [ "$verdict" = cross-cutting ] && grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err"; then
+      report 0 '(c) disabling the merge arm triggers CROSS-CUTTING with the existing mismatch reason'
+    else
+      report 1 '(c) disabling the merge arm triggers CROSS-CUTTING with the existing mismatch reason' "verdict=$verdict; $(tr '\n' '|' <"$err")"
+    fi
+  fi
+
+  # (d) Dirty worktree (uncommitted edit differs from HEAD:f): whole directory with reason.
+  printf '; dirty\n' >>"$mrepo/ops/dune"
+  affected "$mb..$pr_a"
+  trailer
+  # shellcheck disable=SC2086
+  expect '(d) uncommitted edit in merged dune file falls back to whole directory' 0 $ops_merged_all
+  if [ "$verdict" = cross-cutting ] && grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err"; then
+    report 0 '(d) dirty worktree reports CROSS-CUTTING and mismatch reason'
+  else
+    report 1 '(d) dirty worktree reports CROSS-CUTTING and mismatch reason' "verdict=$verdict; $(tr '\n' '|' <"$err")"
+  fi
+  git_q checkout -q -- ops/dune || { mfail 'restore ops/dune failed'; return; }
+
+  # Boundary: non-merge-base old_rev keeps today's guard.
+  affected "$pre_mb..$pr_a"
+  # shellcheck disable=SC2086
+  expect 'non-merge-base old_rev keeps today'"'"'s whole-directory guard' 0 $ops_merged_all
+  if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err" &&
+     ! grep -q 'compared with HEAD\^1' "$err"; then
+    report 0 'non-merge-base old_rev does not use HEAD^1'
+  else
+    report 1 'non-merge-base old_rev does not use HEAD^1' "$(tr '\n' '|' <"$err")"
+  fi
+
+  # (f) Synthetic base-alone shared-red commit (same two parents, HEAD^{tree} == HEAD^1^{tree}):
+  # excluded so the base-alone build does not under-reach.
+  base_alone=$(git_q commit-tree 'HEAD^1^{tree}' -p 'HEAD^1' -p 'HEAD^2' -m 'base alone') || { mfail 'commit-tree base_alone failed'; return; }
+  git_q checkout -q --detach "$base_alone" || { mfail 'checkout base_alone failed'; return; }
+  affected "$mb..$pr_a"
+  # shellcheck disable=SC2086
+  expect 'synthetic base-alone shared-red commit keeps whole-directory reach' 0 $ops_base_all
+  if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err" &&
+     ! grep -q 'compared with HEAD\^1' "$err"; then
+    report 0 'synthetic base-alone commit reports existing mismatch reason and skips HEAD^1'
+  else
+    report 1 'synthetic base-alone commit reports existing mismatch reason and skips HEAD^1' "$(tr '\n' '|' <"$err")"
+  fi
+
+  # Boundary: conflict-resolved merge keeping HEAD^1's ops/dune alongside PR's mfx_note.txt
+  # (HEAD^{tree} != HEAD^1^{tree}) must fail closed to whole-directory reach.
+  git_q checkout -q --detach "$base_c" || { mfail 'checkout base_c failed'; return; }
+  git_q checkout -q "$pr_c" -- mfx_note.txt || { mfail 'checkout pr_c mfx_note.txt failed'; return; }
+  conflict_tree=$(git_q write-tree) || { mfail 'write-tree conflict_tree failed'; return; }
+  conflict_commit=$(git_q commit-tree "$conflict_tree" -p "$base_c" -p "$pr_c" -m 'conflict resolved keeping HEAD^1 ops/dune') || { mfail 'commit-tree conflict_commit failed'; return; }
+  git_q checkout -q --detach "$conflict_commit" || { mfail 'checkout conflict_commit failed'; return; }
+  # shellcheck disable=SC2086
+  reach_control 'verifying HEAD^{tree} == git merge-tree --write-tree keeps conflict-resolved merges from omitting tests' \
+    'if [ "$head_tree" = "$clean_tree" ]; then' 'if true; then' \
+    "$mb..$pr_c" -- $ops_orig_all --
+  if [ "$self_check" = 0 ]; then
+    affected "$mb..$pr_c"
+    if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_c's" "$err" &&
+       ! grep -q 'compared with HEAD\^1' "$err"; then
+      report 0 'conflict-resolved merge reports existing mismatch reason and skips HEAD^1'
+    else
+      report 1 'conflict-resolved merge reports existing mismatch reason and skips HEAD^1' "$(tr '\n' '|' <"$err")"
+    fi
+  fi
+
+  # Boundary: octopus merge (3 parents) keeps today's guard. Constructed with commit-tree so it
+  # does not depend on Git's octopus merge strategy.
+  oct_commit=$(git_q commit-tree 'merge-a^{tree}' -p "$base_a" -p "$pr_a" -p side3 -m 'octopus merge') || { mfail 'commit-tree octopus failed'; return; }
+  git_q checkout -q --detach "$oct_commit" || { mfail 'checkout octopus failed'; return; }
+  affected "$mb..$pr_a"
+  # shellcheck disable=SC2086
+  expect 'octopus merge (3 parents) keeps today'"'"'s whole-directory guard' 0 $ops_merged_all
+  if grep -q "ops/dune: its whole directory, because the worktree's copy is not $pr_a's" "$err" &&
+     ! grep -q 'compared with HEAD\^1' "$err"; then
+    report 0 'octopus merge does not use HEAD^1'
+  else
+    report 1 'octopus merge does not use HEAD^1' "$(tr '\n' '|' <"$err")"
+  fi
+
+  # (b) Second dune file edited only on the base side reaches nothing.
+  m_merge merge-b "$base_b" "$pr_a" merge-b || return
+  affected "$mb..$pr_a"
+  trailer
+  expect '(b) base-only edit to a second dune file reaches nothing' 0 @ops/runtest-t_pr
+  if [ "$verdict" = ok ] && grep -q "^affected: ops/dune: compared with HEAD\^1 (${base_b:0:8}): " "$err" &&
+     ! grep -q 'other/dune' "$err"; then
+    report 0 '(b) verdict is ok and stderr names HEAD^1 for ops/dune only'
+  else
+    report 1 '(b) verdict is ok and stderr names HEAD^1 for ops/dune only' "verdict=$verdict; $(tr '\n' '|' <"$err")"
+  fi
+
+  # (e) Base and PR edit disjoint lines of the same stanza: only that stanza's test is reached.
+  m_merge merge-e "$base_e" "$pr_e" merge-e || return
+  affected "$mb..$pr_e"
+  trailer
+  expect '(e) disjoint edits to the same stanza on base and PR reach only that stanza'"'"'s test' 0 @ops/runtest-shared
+  if [ "$verdict" = ok ] && grep -q "^affected: ops/dune: compared with HEAD\^1 (${base_e:0:8}): " "$err"; then
+    report 0 '(e) same-stanza disjoint merge verdict is ok and names HEAD^1'
+  else
+    report 1 '(e) same-stanza disjoint merge verdict is ok and names HEAD^1' "verdict=$verdict; $(tr '\n' '|' <"$err")"
+  fi
+
+  repo=$saved_repo
+  rm -rf "$mrepo"
+}
+harness_leg_run 'probe merged-tree dune edits' leg_probe_merged_tree_dune_edits
+if harness_leg 'probe library split'; then
+  # A dune-only split (gh-ocannl-1651): `moved` leaves library big for a new library small, which
+  # big links, and no module text changes. Both stanzas are reached by their modules, not as a
+  # whole: what names Big or Moved ranks first, what only links big is link-only. The tests live
+  # in a directory of their own, as the repository's do: an executable beside a split library has
+  # a link rule the comparison sees change, and is reached as a whole.
+  mkdir -p "$repo/p7/t" || exit 2
+  printf '(library (name big) (modules big moved))\n' >"$repo/p7/dune"
+  printf '(test (name p7a) (modules p7a) (libraries big))\n(test (name p7b) (modules p7b) (libraries big))\n(test (name p7c) (modules p7c) (libraries big))\n' \
+    >"$repo/p7/t/dune"
+  printf 'let f () = ()\n' >"$repo/p7/big.ml"
+  printf 'let g () = ()\n' >"$repo/p7/moved.ml"
+  printf 'let () = Big.f ()\n' >"$repo/p7/t/p7a.ml"
+  printf 'let () = Moved.g ()\n' >"$repo/p7/t/p7b.ml"
+  printf 'let () = ()\n' >"$repo/p7/t/p7c.ml"
+  for t in p7a p7b p7c; do : >"$repo/p7/t/$t.expected"; done
+  git_q add -A p7 && git_q commit -qm split-fixture || exit 2
+  split_to() { # BIG-EXTRA: rewrite p7/dune with moved split out, BIG-EXTRA added to big's fields
+    printf '(library (name big) (modules big) (libraries small)%s)\n(library (name small) (modules moved))\n' "$1" >"$repo/p7/dune"
+  }
+  printf '(library (name big) (modules big moved added))\n' >"$repo/p7/dune"
+  printf 'let h () = ()\n' >"$repo/p7/added.ml"
+  affected HEAD
+  expect 'a module added to an existing library keeps all its linking dependents' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
+  git_q clean -qf -- p7/added.ml
+  split_to ''
+  affected --referenced-only HEAD
+  expect 'a library split in a dune file alone ranks first what names a module of either library' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
+  if grep -q 'p7/dune: compared with the old revision: .*2 library stanza(s) changed only in their modules or libraries' "$err" &&
+     grep -qx 'affected: link-only: @p7/t/runtest-p7c' "$err"; then
+    report 0 'the split says which stanzas it reached by their modules, and names the link-only alias'
+  else report 1 'the split says which stanzas it reached by their modules, and names the link-only alias' "$(cat "$err")"; fi
+  split_to ' (flags (:standard -w -a))'
+  affected --referenced-only HEAD
+  expect '... and a flags change beside it keeps big whole' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
+  git_q checkout -q -- p7/dune || exit 2
+  membership_label='negative control: reading the membership change is what ranks the split'
+  split_to ''
+  if run_affected_mutant "$membership_label" \
+      'if (@ix && $kind eq "library" && $membership_only->($r)) {' 'if (0) {' --referenced-only HEAD; then
+    if [ "$rc" = 0 ] && grep -qx @p7/t/runtest-p7c "$out"; then report_mutant 0 "$membership_label"
+    else report_mutant 1 "$membership_label" "exit $rc; $(cat "$out")"; fi
+  fi
+  git_q checkout -q -- p7/dune || exit 2
+  git_q reset -q --hard HEAD~1 && rm -rf "${repo:?}/p7" || exit 2
+fi
+
+affected_close

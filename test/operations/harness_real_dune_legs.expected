@@ -9,7 +9,14 @@ scripts/test-setup-ocaml-env.sh
 test/operations/apt_fallback.sh
 test/operations/ci_matrix.sh
 tools/test-action-durations.sh
-tools/test-affected-tests.sh
+tools/test-affected-tests-backends.sh
+tools/test-affected-tests-harness.sh
+tools/test-affected-tests-probe-controls.sh
+tools/test-affected-tests-probe.sh
+tools/test-affected-tests-reader.sh
+tools/test-affected-tests-repository.sh
+tools/test-affected-tests-runner.sh
+tools/test-affected-tests-sources.sh
 tools/test-ci-durations.sh
 tools/test-ci-failed-rules.sh
 tools/test-ci-shard.sh
