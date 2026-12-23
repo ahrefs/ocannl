@@ -1208,33 +1208,52 @@ module Placements = struct
           Sequence.fold ~init:acc ~f:add
             (Map.symmetric_diff into.never_virtual seg.never_virtual ~data_equal:equal_constraint))
     in
-    let agree tn (a : (memory_mode * provenance) option) (b : (memory_mode * provenance) option) =
-      match (a, b) with
-      | None, x | x, None -> x
-      | Some (Virtual, _), Some (Never_virtual, _) | Some (Never_virtual, _), Some (Virtual, _) ->
-          conflict tn a b
-      | Some _, Some (Never_virtual, _) -> a
-      | Some (Never_virtual, _), Some _ -> b
-      | Some (m1, _), Some (m2, _) -> if equal_memory_mode m1 m2 then a else conflict tn a b
-    in
     Set.fold changed ~init:into ~f:(fun acc tn ->
-        (* A segment holding the node decides it. The others only carry what they were given. *)
-        let holders, bystanders =
-          List.partition_tf segments ~f:(fun (_, store) -> Set.mem store tn)
-        in
-        let place parts =
-          List.fold parts ~init:None ~f:(fun placed (seg, _) -> agree tn placed (entry seg tn))
-        in
-        let placed = match place holders with Some e -> Some e | None -> place bystanders in
-        let original = entry into tn in
-        match (original, placed) with
-        | _, None -> acc
-        | Some (Never_virtual, _), Some (Virtual, _) -> conflict tn original placed
-        | (None | Some (Never_virtual, _)), Some e -> record acc tn e
-        | Some (Local, _), Some (((Local | On_device), _) as e) -> record acc tn e
-        | Some (m1, _), Some (m2, _) when equal_memory_mode m1 m2 -> acc
-        | _, Some (Never_virtual, _) -> acc
-        | _ -> conflict tn original placed)
+        if Map.mem into.inherited.decisions tn then acc
+        else
+          let decision o = Map.find o.proposals tn
+          and constrained o = Map.find o.never_virtual tn in
+          let shown_decision = Option.map ~f:(fun (d, prov) -> (mode_of_decision d, prov)) in
+          let shown_constraint = Option.map ~f:(fun (prov, _) -> (Never_virtual, prov)) in
+          (* A segment holding the node decides it. The others only carry what they were given. *)
+          let parts =
+            let holders, bystanders =
+              List.partition_map segments ~f:(fun (seg, store) ->
+                  if Set.mem store tn then First seg else Second seg)
+            in
+            let enters o = Option.is_some (decision o) || Option.is_some (constrained o) in
+            if List.exists holders ~f:enters then holders else bystanders
+          in
+          (* The decision and the constraint are joined apart: one node can carry both, and the
+             constraint outlives the decision ({!propose}). *)
+          let placed =
+            List.fold parts ~init:None ~f:(fun placed seg ->
+                match (placed, decision seg) with
+                | None, d | d, None -> d
+                | Some (d1, _), Some (d2, _) when equal_decision d1 d2 -> placed
+                | d1, d2 -> conflict tn (shown_decision d1) (shown_decision d2))
+          in
+          let decided =
+            match (decision into, placed) with
+            | original, None -> original
+            | None, placed -> placed
+            | Some ((Local : decision), _), Some (((Local : decision) | On_device), _) -> placed
+            | (Some (d1, _) as original), Some (d2, _) when equal_decision d1 d2 -> original
+            | original, placed -> conflict tn (shown_decision original) (shown_decision placed)
+          in
+          let constraint_ =
+            Option.first_some (List.find_map parts ~f:constrained) (constrained into)
+          in
+          (match (decided, constraint_) with
+          | Some ((Virtual : decision), _), Some _ ->
+              conflict tn (shown_decision decided) (shown_constraint constraint_)
+          | _ -> ());
+          let store m = Option.value_map ~default:m ~f:(fun data -> Map.set m ~key:tn ~data) in
+          {
+            acc with
+            proposals = store acc.proposals decided;
+            never_virtual = store acc.never_virtual constraint_;
+          })
 
   let nodes (o : open_) : t_set =
     let keys m = Set.of_list (module Comp) (Map.keys m) in
@@ -1289,6 +1308,15 @@ module Placements = struct
         let mode = if is_observable tn then On_device else most_local_materialized_mode tn in
         force t tn mode provenance
     | Some ((Virtual | Local | On_device), _) -> ()
+
+  let settle (o : open_) (nodes : t_set) provenance : open_ =
+    let t = table o in
+    Set.iter nodes ~f:(fun tn ->
+        default_to_most_local t tn provenance;
+        (* What the node only declares becomes the lineage's own decision. *)
+        if Option.is_none (peek t.current tn) then
+          Option.iter (get t.current tn) ~f:(fun state -> t.current <- record t.current tn state));
+    t.current
 
   let is_virtual_force t tn provenance =
     match get t.current tn with

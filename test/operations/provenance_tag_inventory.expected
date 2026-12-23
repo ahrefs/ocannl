@@ -24,10 +24,10 @@ Site -- arrayjit/lib/backends.ml, alias_eligible:
   45:export-span
 Site -- arrayjit/lib/backends.ml, partition_layout_groups:
   43:layout-group
+Site -- arrayjit/lib/backends.ml, placements:
+  1000:routine-settlement
 Site -- arrayjit/lib/backends.ml, raw:
   34:context-nodes
-Site -- arrayjit/lib/backends.ml, settle_routine:
-  1000:routine-settlement
 Site -- arrayjit/lib/backends.ml, verify_prior_context:
   42:prior-context-check
 Site -- arrayjit/lib/c_syntax.ml, async_copy_doc:
@@ -167,6 +167,7 @@ Site via Non_virtual -- arrayjit/lib/low_level.ml, instantiate_computations:
 Numbers minted under more than one library tag -- pinned; a new one is refused:
   178:fission-live-range-crossing 178:mma-fragment -- a fission promotion and a tensor-core fragment placement that were one integer before gh-ocannl-609
 Test tags, spelled `N:test-<reason>` and outside the library's number space:
+  49:test-promotion
   49:test-setup
   99:test-setup
   589:test-ll-materialize

@@ -215,7 +215,7 @@ let () =
   let loc, v_loc, _loc_out, loc_llc = make_local_program () in
   let o_loc = with_pinned_virtualize_settings (fun () -> L.optimize ~name:"les_local" loc_llc) in
   let loc_ctx = L.run ~ctx:(Context.auto ()) ~name:"les_local_raw" o_loc ~seed:[] in
-  p "the reduction intermediate is finalized Local" (L.settles_local o_loc loc);
+  p "the reduction intermediate is finalized Local" (L.linked_local loc_ctx loc);
   p "the virtual reader of the Local intermediate stays Virtual" (L.known_virtual o_loc v_loc);
   p "raw Context.observability classifies the intermediate as Unobservable_local"
     (match Context.observability loc_ctx loc with

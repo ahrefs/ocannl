@@ -915,9 +915,9 @@ let phase4 () =
   p "all-virtual: the deferred computations persist in the lineage"
     (Map.mem ctx.LL.computations c.xs.(split - 1));
   (* The empty routine must remain compilable and runnable end to end. *)
-  let _ctx_a = run ~name:"vcf_allvirt_a" o_a ~seed:[] in
+  let ctx_a = run ~name:"vcf_allvirt_a" o_a ~seed:[] in
   p "all-virtual: routine A compiles and runs as a no-op" true;
-  let o_b = optimize_in ctx ~name:"vcf_allvirt_b" llc_b in
+  let o_b = optimize_in (linked_state ctx_a o_a) ~name:"vcf_allvirt_b" llc_b in
   p "all-virtual: fan-in decisions unchanged in routine B (x8 trips the cap)"
     (known_virtual o_b c.xs.(6) && known_non_virtual o_b c.xs.(7) && known_virtual o_b c.xs.(8));
   (let (ins, _), _ = LL.input_and_output_nodes o_b in
@@ -2866,7 +2866,7 @@ let phase12 () =
         (what ^ ": the reader can replay the persistent concat")
         (match Context.observability ctx c_ with Recomputable -> true | _ -> false)
     else (
-      p (what ^ ": the concat is routine-local scratch") (settles_local o a);
+      p (what ^ ": the concat is routine-local scratch") (linked_local ctx a);
       p
         (what ^ ": the reader materializes for host observation")
         (Option.equal Tn.equal_provenance (rejection_code o c_)
@@ -2938,7 +2938,7 @@ let phase12 () =
    let expected = Array.init dim ~f:(fun i -> v x i +. v y i) in
    let gathered = Array.init dim ~f:(fun i -> expected.(Float.to_int m_vals.(i))) in
    p "late gather: the gather forces the producer to routine-local scratch"
-     (settles_local o a
+     (linked_local ctx a
      && Option.equal Tn.equal_provenance (rejection_code o a) (Some Tn.Surviving_read));
    p "late gather: the reader that captured the earlier value stays virtual" (known_virtual o early);
    p "late gather: the materialized reference matches the expected values"
@@ -2974,7 +2974,8 @@ let phase12 () =
    let expected = Array.init dim ~f:(v x) in
    let gathered = Array.init dim ~f:(fun i -> expected.(Float.to_int m_vals.(i))) in
    p "late gathers: the outer buffer shields the routine-local scratch"
-     (settles_local o a && match Context.observability ctx bridge with Stored -> true | _ -> false);
+     (linked_local ctx a
+     && match Context.observability ctx bridge with Stored -> true | _ -> false);
    p "late gathers: the reader replays the persistent buffer and matches the materialized reading"
      (match Context.observability ctx c_ with
      | Recomputable ->

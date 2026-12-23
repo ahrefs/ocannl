@@ -26,4 +26,5 @@ synthetic matrix (threshold=0): seal_node and seal match legacy forcing decision
 synthetic matrix (threshold=0): source placement entries and peek answers are untouched: true
 direct open_: Proposed_never_virtual on small Effectively_constant resolves On_device with Refined provenance: true
 direct open_: the peeks and the forcing readers resolve it On_device too: true
+direct open_: a join of segments resolves it On_device too, whichever holds the node: true
 update rejects an Effectively_constant entry: true

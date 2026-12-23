@@ -582,7 +582,8 @@ let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_select
 (** [optimize_chain ctx ~name llc] is {!optimize_in} for a routine another one follows: the code,
     and the lineage state the next routine starts from. A caller that drops the successor does not
     type. The state is as a compile leaves it, before any link: placements are revisable proposals,
-    and a retained computation can still be undecided. {!linked_lineage} is the state after one. *)
+    and a retained computation can still be undecided. After a link, the next routine starts from
+    {!linked_state}. *)
 let optimize_chain ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ctx ~name
     llc : LL.optimized * LL.optimize_ctx =
   let o =
@@ -665,11 +666,15 @@ let known_non_virtual (o : LL.optimized) tn =
 let known_local (o : LL.optimized) tn =
   match placement_entry o.LL.optimize_ctx.placements tn with Some (Local, _) -> true | _ -> false
 
-(** Whether compiling [o] settles [tn] as [Local] scratch: {!known_local}, or a [Never_virtual]
-    entry that the default policy sends there. A compile settles its own copy of the placements, so
-    a test that asks the record it compiled asks this. *)
-let settles_local (o : LL.optimized) tn =
-  Tn.Placements.is_local_peek o.LL.optimize_ctx.placements tn
+(** The lineage state a routine following [o] starts from once [o] is linked: [ctx] is the context
+    its link or run returned, whose placements are the finalized ones. *)
+let linked_state ctx (o : LL.optimized) : LL.optimize_ctx =
+  { (LL.copy_optimize_ctx o.LL.optimize_ctx) with placements = Context.placements ctx }
+
+(** Whether the routine linked into [ctx] holds [tn] as [Local] scratch: {!known_local} of what the
+    link settled, which the record handed to it does not show. *)
+let linked_local ctx tn =
+  match placement_entry (Context.placements ctx) tn with Some (Local, _) -> true | _ -> false
 
 (** The [Non_virtual] tag the virtualizer recorded for [tn], as the LEADING component of its
     placement's provenance.
@@ -801,10 +806,7 @@ let link_finalized ?ctx ?program ~placements ~name (o : LL.optimized) =
   Context_test.release_on_raise
     (fun () -> linked_ctx)
     (fun () ->
-      let o =
-        let placements = Context.placements linked_ctx in
-        { o with LL.optimize_ctx = { o.LL.optimize_ctx with placements } }
-      in
+      let o = { o with LL.optimize_ctx = linked_state linked_ctx o } in
       List.iter placements ~f:(fun tn ->
           if Tn.Placements.mode_is_unspecified o.LL.optimize_ctx.placements tn then
             raise

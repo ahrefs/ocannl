@@ -253,7 +253,21 @@ let () =
       p "direct open_: the peeks and the forcing readers resolve it On_device too"
         (Tn.Placements.is_materialized_peek o c_small
         && (not (Tn.Placements.is_local_peek o c_small))
-        && Tn.Placements.is_materialized_force table c_small prov_a));
+        && Tn.Placements.is_materialized_force table c_small prov_a);
+      (* The join of a routine's segments carries the constraint as it was proposed: recorded any
+         other way it no longer yields to the declaration, and the node resolves Local. *)
+      let only_node = Set.singleton (module Tn) c_small in
+      p_all "direct open_: a join of segments resolves it On_device too, whichever holds the node"
+        [
+          [ (o, only_node); (Tn.Placements.empty, Set.empty (module Tn)) ];
+          [ (Tn.Placements.empty, Set.empty (module Tn)); (o, only_node) ];
+          [ (o, Set.empty (module Tn)) ];
+        ]
+        ~f:(fun segments ->
+          let joined = Tn.Placements.join_segments ~into:Tn.Placements.empty segments in
+          let settled = Tn.Placements.settle joined only_node prov_a in
+          Tn.equal_decision (Tn.Placements.seal_node joined c_small) Tn.On_device
+          && Option.equal Tn.equal_decision (Tn.Placements.peek settled c_small) (Some Tn.On_device)));
 
   (* [Effectively_constant] is declared intent only, never a placement entry. *)
   let bad_tn = mk ~dims:[| 4 |] "m_bad_const_tbl" in

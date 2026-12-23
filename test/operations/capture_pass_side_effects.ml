@@ -741,7 +741,7 @@ let case_top_level_local_two_routines () =
   in
   let llc1, llc2, x, k, w, y, out_w, out_y = build ~tag:"tlr" ~materialize_y:false in
   let opt_ctx = LL.empty_optimize_ctx () in
-  let o1, o1_next = optimize_chain opt_ctx ~name:"cpse_tlr_r1" llc1 in
+  let o1 = optimize_in opt_ctx ~name:"cpse_tlr_r1" llc1 in
   p
     (label
    ^ ": routine 1 commits observable y On_device (Observed_reader_reads_local) and keeps w virtual"
@@ -752,7 +752,7 @@ let case_top_level_local_two_routines () =
   p
     (label ^ ": routine 1 settles y On_device (not Local)")
     (known_non_virtual o1 y && not (known_local o1 y));
-  let o2 = optimize_in (LL.copy_optimize_ctx o1_next) ~name:"cpse_tlr_r2" llc2 in
+  let o2 = optimize_in (linked_state ctx1 o1) ~name:"cpse_tlr_r2" llc2 in
   p (label ^ ": routine 2 reads y from buffer") (count_get o2 y = 1);
   let got_y =
     List.hd_exn
@@ -761,11 +761,11 @@ let case_top_level_local_two_routines () =
 
   let llc1m, llc2m, xm, km, _, _, out_wm, out_ym = build ~tag:"tlrm" ~materialize_y:true in
   let opt_ctx_m = LL.empty_optimize_ctx () in
-  let o1m, o1m_next = optimize_chain opt_ctx_m ~name:"cpse_tlrm_r1" llc1m in
+  let o1m = optimize_in opt_ctx_m ~name:"cpse_tlrm_r1" llc1m in
   let ctx1m =
     run ~name:"cpse_tlrm_r1" o1m ~seed:[ (xm, [| 5. |]); (km, k_vals); (out_wm, blank 1) ]
   in
-  let o2m = optimize_in (LL.copy_optimize_ctx o1m_next) ~name:"cpse_tlrm_r2" llc2m in
+  let o2m = optimize_in (linked_state ctx1m o1m) ~name:"cpse_tlrm_r2" llc2m in
   let got_ym =
     List.hd_exn
       (execute ~ctx:ctx1m ~name:"cpse_tlrm_r2" o2m ~seed:[ (out_ym, blank dim) ] ~read:[ out_ym ])
@@ -828,7 +828,7 @@ let case_top_level_local_two_routines () =
   let tllc1, tllc2, tk1, tk2, ty, tr, tout_mid, tout_after =
     build_trans_obs ~tag:"tlrto" ~materialize_r:false
   in
-  let to1, to1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrto_r1" tllc1 in
+  let to1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrto_r1" tllc1 in
   p
     (label
    ^ ": transitive observable r commits On_device (Observed_reader_reads_local) after late y local \
@@ -840,7 +840,7 @@ let case_top_level_local_two_routines () =
   let tctx1 =
     run ~name:"cpse_tlrto_r1" to1 ~seed:[ (tk1, k_vals); (tk2, k2_tr_vals); (tout_mid, blank 1) ]
   in
-  let to2 = optimize_in (LL.copy_optimize_ctx to1_next) ~name:"cpse_tlrto_r2" tllc2 in
+  let to2 = optimize_in (linked_state tctx1 to1) ~name:"cpse_tlrto_r2" tllc2 in
   p (label ^ ": transitive observable R2 reads r from buffer") (count_get to2 tr = 1);
   let got_t =
     execute ~ctx:tctx1 ~name:"cpse_tlrto_r2" to2
@@ -851,12 +851,12 @@ let case_top_level_local_two_routines () =
   let tllc1m, tllc2m, tk1m, tk2m, _, _, tout_midm, tout_afterm =
     build_trans_obs ~tag:"tlrtom" ~materialize_r:true
   in
-  let to1m, to1m_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtom_r1" tllc1m in
+  let to1m = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtom_r1" tllc1m in
   let tctx1m =
     run ~name:"cpse_tlrtom_r1" to1m
       ~seed:[ (tk1m, k_vals); (tk2m, k2_tr_vals); (tout_midm, blank 1) ]
   in
-  let to2m = optimize_in (LL.copy_optimize_ctx to1m_next) ~name:"cpse_tlrtom_r2" tllc2m in
+  let to2m = optimize_in (linked_state tctx1m to1m) ~name:"cpse_tlrtom_r2" tllc2m in
   let got_tm =
     execute ~ctx:tctx1m ~name:"cpse_tlrtom_r2" to2m
       ~seed:[ (tout_afterm, blank 1) ]
@@ -896,7 +896,7 @@ let case_top_level_local_two_routines () =
   in
   Tn.set_observable tyy;
   virtualize tyr;
-  let tyo1, tyo1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtoyo_r1" tyllc1 in
+  let tyo1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrtoyo_r1" tyllc1 in
   p
     (label
    ^ ": observable y commits On_device (Observed_reader_reads_local) so declared-virtual \
@@ -910,7 +910,7 @@ let case_top_level_local_two_routines () =
     run ~name:"cpse_tlrtoyo_r1" tyo1
       ~seed:[ (tyk1, k_vals); (tyk2, k2_tr_vals); (tyout_mid, blank 1) ]
   in
-  let tyo2 = optimize_in (LL.copy_optimize_ctx tyo1_next) ~name:"cpse_tlrtoyo_r2" tyllc2 in
+  let tyo2 = optimize_in (linked_state tyctx1 tyo1) ~name:"cpse_tlrtoyo_r2" tyllc2 in
   p
     (label ^ ": R2 with observable y keeps r virtual and reads y from buffer")
     (known_virtual tyo2 tyr && count_get tyo2 tyr = 0 && count_get tyo2 tyy = 1);
@@ -983,9 +983,7 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
-    let o1, o1_next =
-      optimize_chain (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1
-    in
+    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
     p
       (label ^ " (" ^ tag ^ "): R1 keeps observable r and y virtual when retained y[0] elides tmp")
       (known_virtual o1 r && known_virtual o1 y);
@@ -996,7 +994,7 @@ let case_top_level_local_two_routines () =
         ~seed:[ (k1, k_vals); (k2, k2_tr_vals); (out_mid, blank 1) ]
     in
     let got_r_host = Ir.Ndarray.get_as_float (Context.to_host ctx1 r) [| 0 |] in
-    let o2 = optimize_in (LL.copy_optimize_ctx o1_next) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
+    let o2 = optimize_in (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
     p
       (label ^ " (" ^ tag ^ "): R2 inlines r and y cleanly without tmp")
       (known_virtual o2 r && known_virtual o2 y && count_get o2 r = 0 && count_get o2 y = 0);
@@ -1149,9 +1147,7 @@ let case_top_level_local_two_routines () =
           ])
     in
     let llc2 = set out_after [| fixed 0 |] (get r [| fixed 0 |]) in
-    let o1, o1_next =
-      optimize_chain (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1
-    in
+    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
     p
       (label ^ " (" ^ tag ^ "): R1 keeps observable r and y virtual when selected arm supplies tmp")
       (known_virtual o1 r && known_virtual o1 y);
@@ -1161,7 +1157,7 @@ let case_top_level_local_two_routines () =
         o1
         ~seed:[ (k1, k_vals); (k2, k2_tr_vals); (out_mid, blank 1) ]
     in
-    let o2 = optimize_in (LL.copy_optimize_ctx o1_next) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
+    let o2 = optimize_in (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
     p
       (label ^ " (" ^ tag ^ "): R2 without top-level tmp inlines r and y cleanly")
       (known_virtual o2 r && known_virtual o2 y && count_get o2 r = 0 && count_get o2 y = 0);
@@ -1521,7 +1517,7 @@ let case_top_level_local_two_routines () =
     (llc1, llc2, k, r, out_r)
   in
   let cb_llc1, cb_llc2, cb_k, cb_r, cb_out = build_cond_binder ~tag:"tlrcb" ~materialize_r:false in
-  let cb_o1, cb_o1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcb_r1" cb_llc1 in
+  let cb_o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcb_r1" cb_llc1 in
   p
     (label
    ^ ": observable r with one-arm Where Local_scope commits On_device (Observed_reader_reads_local)"
@@ -1531,7 +1527,7 @@ let case_top_level_local_two_routines () =
     && known_non_virtual cb_o1 cb_r
     && not (known_local cb_o1 cb_r));
   let cb_ctx1 = run ~name:"cpse_tlrcb_r1" cb_o1 ~seed:[ (cb_k, cb_k_vals) ] in
-  let cb_o2 = optimize_in (LL.copy_optimize_ctx cb_o1_next) ~name:"cpse_tlrcb_r2" cb_llc2 in
+  let cb_o2 = optimize_in (linked_state cb_ctx1 cb_o1) ~name:"cpse_tlrcb_r2" cb_llc2 in
   p
     (label ^ ": R2 reading false-arm cell r[1] without tmp reads from buffer")
     (count_get cb_o2 cb_r = 1);
@@ -1542,11 +1538,9 @@ let case_top_level_local_two_routines () =
           ~read:[ cb_out ])).(0)
   in
   let cb_llc1m, cb_llc2m, cb_km, _, cb_outm = build_cond_binder ~tag:"tlrcbm" ~materialize_r:true in
-  let cb_o1m, cb_o1m_next =
-    optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcbm_r1" cb_llc1m
-  in
+  let cb_o1m = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrcbm_r1" cb_llc1m in
   let cb_ctx1m = run ~name:"cpse_tlrcbm_r1" cb_o1m ~seed:[ (cb_km, cb_k_vals) ] in
-  let cb_o2m = optimize_in (LL.copy_optimize_ctx cb_o1m_next) ~name:"cpse_tlrcbm_r2" cb_llc2m in
+  let cb_o2m = optimize_in (linked_state cb_ctx1m cb_o1m) ~name:"cpse_tlrcbm_r2" cb_llc2m in
   let got_cbm =
     (List.hd_exn
        (execute ~ctx:cb_ctx1m ~name:"cpse_tlrcbm_r2" cb_o2m
@@ -1960,14 +1954,12 @@ let case_top_level_local_two_routines () =
   let k_i32_m, y_i32_m, out_i32_m, llc_i32_m1, llc_i32_m2 =
     build_i32_open_gate ~tag:"tlruogi32m" ~materialize_y:true
   in
-  let o_i32_m1, o_i32_m1_next =
-    optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_m1" llc_i32_m1
-  in
+  let o_i32_m1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlru_ogi32_m1" llc_i32_m1 in
   let ctx_i32_m =
     run ~name:"cpse_tlru_ogi32_m1" o_i32_m1 ~seed:[ (k_i32_m, [| 11. |]); (y_i32_m, blank 1) ]
   in
   let o_i32_m2 =
-    optimize_in (LL.copy_optimize_ctx o_i32_m1_next) ~name:"cpse_tlru_ogi32_m2" llc_i32_m2
+    optimize_in (linked_state ctx_i32_m o_i32_m1) ~name:"cpse_tlru_ogi32_m2" llc_i32_m2
   in
   let mat_i32 =
     (List.hd_exn
@@ -2063,7 +2055,7 @@ let case_top_level_local_two_routines () =
                ]);
         ])
   in
-  let ot1, ot1_next = optimize_chain (LL.empty_optimize_ctx ()) ~name:"cpse_tlrt_r1" llc_t1 in
+  let ot1 = optimize_in (LL.empty_optimize_ctx ()) ~name:"cpse_tlrt_r1" llc_t1 in
   p
     (label ^ ": R1 keeps observable rt1 and rt2 virtual when sibling Local_scope supplies yt's tmp")
     (known_virtual ot1 rt1 && known_virtual ot1 rt2 && known_virtual ot1 yt);
@@ -2073,7 +2065,7 @@ let case_top_level_local_two_routines () =
       (set out_rt1 [| fixed 0 |] (get rt1 [| fixed 0 |]))
       (set out_rt2 [| fixed 0 |] (get rt2 [| fixed 0 |]))
   in
-  let ot2 = optimize_in (LL.copy_optimize_ctx ot1_next) ~name:"cpse_tlrt_r2" llc_t2 in
+  let ot2 = optimize_in (linked_state ctx_t1 ot1) ~name:"cpse_tlrt_r2" llc_t2 in
   p
     (label
    ^ ": R2 transitive close_replay with sibling Local_scope inlines observable rt1, rt2, and yt \
@@ -2322,9 +2314,7 @@ let case_top_level_local_two_routines () =
       (llc1, llc2, x, k, v, out_sib, out_v)
     in
     let llc1, llc2, x, k, v, out_sib, out_v = build ~sfx:"" ~materialize_v:false in
-    let o1, o1_next =
-      optimize_chain (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1
-    in
+    let o1 = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "_r1") llc1 in
     p
       (label ^ " (" ^ tag ^ "): R1 keeps observable v virtual despite sibling local read")
       (known_virtual o1 v);
@@ -2334,7 +2324,7 @@ let case_top_level_local_two_routines () =
         o1
         ~seed:[ (x, [| 5. |]); (k, k_vals); (out_sib, blank dim) ]
     in
-    let o2 = optimize_in (LL.copy_optimize_ctx o1_next) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
+    let o2 = optimize_in (linked_state ctx1 o1) ~name:("cpse_" ^ tag ^ "_r2") llc2 in
     p
       (label ^ " (" ^ tag ^ "): R2 inlines observable v cleanly without tmp")
       (known_virtual o2 v && count_get o2 v = 0);
@@ -2346,16 +2336,14 @@ let case_top_level_local_two_routines () =
         ~read:[ out_sib; out_v ]
     in
     let llc1m, llc2m, xm, km, _, out_sibm, out_vm = build ~sfx:"m" ~materialize_v:true in
-    let o1m, o1m_next =
-      optimize_chain (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "m_r1") llc1m
-    in
+    let o1m = optimize_in (LL.empty_optimize_ctx ()) ~name:("cpse_" ^ tag ^ "m_r1") llc1m in
     let ctx1m =
       run
         ~name:("cpse_" ^ tag ^ "m_r1")
         o1m
         ~seed:[ (xm, [| 5. |]); (km, k_vals); (out_sibm, blank dim) ]
     in
-    let o2m = optimize_in (LL.copy_optimize_ctx o1m_next) ~name:("cpse_" ^ tag ^ "m_r2") llc2m in
+    let o2m = optimize_in (linked_state ctx1m o1m) ~name:("cpse_" ^ tag ^ "m_r2") llc2m in
     let got_m =
       execute ~ctx:ctx1m
         ~name:("cpse_" ^ tag ^ "m_r2")

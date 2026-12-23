@@ -677,8 +677,17 @@ module Placements : sig
       inherited decisions. A segment may place a node it minted, and settle one that [into] leaves
       undecided, [Never_virtual] or [Local]. The segments whose stores hold a node decide it; one
       that only carries the entry it was given has no say. Raises [Invalid_argument] naming the node
-      where two such segments, or a segment and [into], place it differently. Provenances are not
-      compared: the first in segment order is kept. *)
+      where two such segments, or a segment and [into], place it differently, a [Virtual] beside a
+      [Never_virtual] included. A [Never_virtual] constraint is joined beside the decision, so it
+      still binds a later {!propose}. Provenances are not compared: the first in segment order is
+      kept. *)
+
+  val settle : open_ -> t_set -> provenance -> open_
+  (** The placement a routine over [nodes] is generated and linked with: every one of them holds a
+      concrete entry. A node with none is resolved as {!default_to_most_local} resolves it,
+      [provenance] being the defaulting tag; one that only declares a concrete intent is recorded
+      with that intent and its provenance, so {!commit} makes it as final as a decision of a pass.
+  *)
 
   val withdraw : open_ -> node -> open_
   (** For pricing: the world in which this compile had not decided [node] yet. Drops its proposal
@@ -705,9 +714,10 @@ module Placements : sig
   (** {3 The forcing table}
 
       Code generation and layout still ask forcing questions: a query of an undecided node settles
-      it. They share one {!type-table} per compiled routine, a cell holding an {!open_}, made after
-      the schedule's last placement update. {!settled} reads the outcome back. No other mutable
-      placement exists; Slice 6 of ahrefs/ocannl#1000 retires this one. *)
+      it. Each reader makes its own {!type-table}, a cell holding an {!open_}, from the placement
+      the routine was settled to once ({!settle}), so on a compiled routine's nodes the queries only
+      read. {!settled} reads a cell's outcome back. No other mutable placement exists; Slice 6 of
+      ahrefs/ocannl#1000 retires this one. *)
 
   type table
 
@@ -749,7 +759,7 @@ module Placements : sig
       every query. And {!get} answers from the {e effective} state, so a settled placement is either
       this lineage's table decision or the tnode's declared {!field-memory_mode_intent}: a node
       minted [On_device] at construction, set [Virtual] by [Train.set_virtual], or declared [Local]
-      outright, silences every later query without ever acquiring a table entry.
+      outright, silences every later query without the query recording an entry ({!settle} does).
 
       So a query site's tag is the reason the node got defaulted {e at that query}, not a claim that
       the query is load-bearing: most call sites never mint their literal.

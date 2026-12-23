@@ -83,14 +83,16 @@ let flops_exact = function Some r -> not r.CM.rc_flops_approx | None -> false
 
 (* A bounded work witness: the same analysis is specialized six times, then a fresh analysis
    supplies the independent cold oracle. Surface equality alone would pass without the memo. *)
-let price_replay ~name ~self ~materialized ?(static_indices = []) ?(extra = fun _ _ _ _ _ -> ()) llc
-    =
+let price_replay ~name ~self ~materialized ?refused ?(static_indices = [])
+    ?(extra = fun _ _ _ _ _ -> ()) llc =
   let original = !LL.recompute_pricer and calls = ref 0 in
-  let worlds = ref [] in
+  let worlds = ref [] and refusals = ref [] in
   let counting ~static_indices world tn =
     if Tn.equal tn self then (
       Int.incr calls;
-      match world tn with Ok (plc, _) -> worlds := plc :: !worlds | Error _ -> ());
+      match world tn with
+      | Ok (plc, _) -> worlds := plc :: !worlds
+      | Error reason -> refusals := reason :: !refusals);
     original ~static_indices world tn
   in
   let surface o =
@@ -111,17 +113,25 @@ let price_replay ~name ~self ~materialized ?(static_indices = []) ?(extra = fun 
     ~f:(fun () ->
       let an = LL.analyze_proc static_indices llc in
       let first = run an in
-      let placements =
-        Sexp.to_string (Tn.Placements.sexp_of_open_ first.LL.optimize_ctx.placements)
-      in
-      List.iter !worlds ~f:(fun plc ->
-          ignore
-            (Tn.Placements.propose plc self Local (Tn.Site "589:test-ll-materialize")
-              : (Tn.Placements.open_, Tn.Placements.refusal) Result.t));
-      p
-        (name ^ ": revising a resolved world leaves its caller's placements intact")
-        (String.equal placements
-           (Sexp.to_string (Tn.Placements.sexp_of_open_ first.LL.optimize_ctx.placements)));
+      let given = first.LL.optimize_ctx.placements in
+      let printed plc = Sexp.to_string (Tn.Placements.sexp_of_open_ plc) in
+      let before = printed given in
+      (match refused with
+      | None ->
+          p_all (name ^ ": revising a resolved world succeeds and leaves its caller's value intact")
+            !worlds ~f:(fun plc ->
+              let revision : Tn.decision =
+                match Tn.Placements.peek plc self with Some On_device -> Local | _ -> On_device
+              in
+              match Tn.Placements.propose plc self revision (Tn.Site "589:test-ll-materialize") with
+              | Ok revised ->
+                  Option.equal Tn.equal_decision (Tn.Placements.peek revised self) (Some revision)
+                  && (not (Tn.Placements.equal revised plc))
+                  && String.equal before (printed given)
+              | Error _ -> false)
+      | Some reason ->
+          p_all (name ^ ": the pricer is given no world, only the refusal") !refusals
+            ~f:(fun given -> List.is_empty !worlds && String.equal given reason));
       let again = List.init 5 ~f:(fun _ -> run an) in
       p (name ^ ": six specializations invoke the pricer once") (!calls = 1);
       p_all (name ^ ": warm surfaces preserve price and refusal") again ~f:(fun o ->
@@ -960,6 +970,7 @@ let () =
                (add (get f [| fixed 0; fixed 0 |]) (get f [| fixed 0; iter u |])))))
   in
   price_replay ~name:"refused read" ~self:f ~materialized:[ input; output ]
+    ~refused:"13:call-site-index-mismatch"
     ~extra:(fun _ _ surface first _ ->
       p "memoized refusal remains a proxy with the actual call-site mismatch"
         (match surface first with

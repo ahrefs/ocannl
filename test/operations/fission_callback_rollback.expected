@@ -26,4 +26,7 @@ premise: the producer's link committed both locals: true
 a replayed plan splitting an inherited Local is refused, naming the node and who placed it: true
 and no segment is scheduled first: true
 a derived fission keeps an inherited Local's accesses in one kernel: true
+premise: compiled but not linked, a declared Local has no entry and is promotable: true
+the producer's link makes the declared Local final, by the declaration's provenance: true
+a later routine's fission between its write and its read is refused, naming the node: true
 zero-fold pass preserves right-to-left Expand_zero symbol minting order across two folds: true

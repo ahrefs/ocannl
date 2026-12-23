@@ -1504,20 +1504,15 @@ let case_new_dependency () =
   match consume_local ctx ~name:("sts_" ^ tag ^ "_b") llc_b with
   | Refused msg | Crashed msg -> p (label ^ ": routine B compiles (refused: " ^ msg ^ ")") false
   | Compiled o_b -> (
-      let ctx = o_b.LL.optimize_ctx in
       p
         (label ^ ": B keeps w virtual and stored its template, reading v")
-        (known_virtual o_b w && Option.value (template_count ctx w ~f:(read_of v)) ~default:0 > 0);
-      let got_b =
-        execute
-          ~name:("sts_" ^ tag ^ "_b")
-          o_b
-          ~seed:[ (x, x_vals); (outb, blank dim) ]
-          ~read:[ outb ]
-      in
+        (known_virtual o_b w
+        && Option.value (template_count o_b.LL.optimize_ctx w ~f:(read_of v)) ~default:0 > 0);
+      let after_b = run ~name:("sts_" ^ tag ^ "_b") o_b ~seed:[ (x, x_vals); (outb, blank dim) ] in
+      let ctx = linked_state after_b o_b in
       p_all2
         (label ^ ": B computes from its own v")
-        (List.hd_exn got_b)
+        (Context.get_values after_b outb)
         (Array.map2_exn local_vals x_vals ~f:( +. ))
         ~f:Float.equal;
       let out = mk (tag ^ "outc") in
@@ -1535,19 +1530,15 @@ let case_new_dependency () =
           p
             (label ^ ": a covering later routine compiles, v routine-local and no input")
             (known_local o_c v && not (Set.mem (inputs o_c) v));
-          let got =
-            execute
-              ~name:("sts_" ^ tag ^ "_c")
-              o_c
-              ~seed:[ (x, x_vals); (out, blank dim) ]
-              ~read:[ out ]
+          let after_c =
+            run ~name:("sts_" ^ tag ^ "_c") o_c ~seed:[ (x, x_vals); (out, blank dim) ]
           in
           p_all2
             (label ^ ": the covering later routine computes from its own v")
-            (List.hd_exn got)
+            (Context.get_values after_c out)
             (Array.init dim ~f:(fun i -> 700. +. Float.of_int i +. x_vals.(i)))
             ~f:Float.equal;
-          later_uncovered_replay ~label ~tag o_c.LL.optimize_ctx ~w)
+          later_uncovered_replay ~label ~tag (linked_state after_c o_c) ~w)
 
 let () =
   case_merge ();

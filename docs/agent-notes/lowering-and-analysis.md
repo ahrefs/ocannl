@@ -245,6 +245,8 @@ files.
   allocation).
   A multi-routine test chains `Ll_test.optimize_chain`, which returns the context the next routine
   must take: placements are values, so a lowering's decisions reach nobody who does not take them.
+  Once a routine is linked or run, the next one starts from `Ll_test.linked_state` of the returned
+  context, not from the state its lowering left.
   Post-finalization lineage tests go on from the record `Ll_test.link_finalized` returns: the real
   backend's compile settles retained `Never_virtual` entries, the link commits them, and
   `Ll_test.known_local` on that record proves the follow-on guard saw `Local` rather than the

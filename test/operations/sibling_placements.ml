@@ -375,6 +375,61 @@ let () =
       refused_naming inlined (fun () ->
           Tn.Placements.join_segments ~into:u2
             (List.map segs ~f:(fun seg -> (seg, store [ inlined ])))));
+  (* One node can carry a constraint and a decision: the join drops neither. *)
+  let both = y1b "both" in
+  let constrained = ok_exn (Tn.Placements.propose_never_virtual u2 both prov_a) in
+  let constrained_local = ok_exn (Tn.Placements.propose constrained both Tn.Local prov_b) in
+  let seg_local = Tn.Placements.update u2 both Tn.Local prov_b in
+  p_all "Y1b: a joined Never_virtual still refuses Virtual after the concrete placement beside it"
+    [
+      (u2, [ constrained_local ]);
+      (u2, [ constrained; seg_local ]);
+      (u2, [ seg_local; constrained ]);
+      (constrained, [ constrained_local ]);
+    ]
+    ~f:(fun (into, segs) ->
+      let joined =
+        Tn.Placements.join_segments ~into (List.map segs ~f:(fun seg -> (seg, store [ both ])))
+      in
+      decided_as joined both Tn.Local
+      && is_incompat_nv (Tn.Placements.propose joined both Tn.Virtual prov_b)
+      && Result.is_ok (Tn.Placements.propose joined both Tn.On_device prov_b));
+  let seg_inlining = Tn.Placements.update u2 both Tn.Virtual prov_b in
+  p_all "Y1b: a Virtual segment is refused beside a constraint that a concrete placement covers"
+    [ [ constrained_local; seg_inlining ]; [ seg_inlining; constrained_local ] ]
+    ~f:(fun segs ->
+      refused_naming both (fun () ->
+          Tn.Placements.join_segments ~into:u2 (List.map segs ~f:(fun seg -> (seg, store [ both ])))));
+  (* Settling records what a node only declares, so that a commit makes it final. *)
+  let declared d label =
+    let tn = y1b label in
+    Tn.update_memory_mode tn d prov_a;
+    tn
+  in
+  let d_loc = declared Tn.Local "declared_loc"
+  and d_dev = declared Tn.On_device "declared_dev"
+  and d_nv_loc = declared Tn.Local "declared_nv_loc" in
+  let unsettled = ok_exn (Tn.Placements.propose_never_virtual u2 d_nv_loc prov_b) in
+  let settled =
+    Tn.Placements.settle unsettled (store [ d_loc; d_dev; d_nv_loc; b_loc; b_nv ]) prov_b
+  in
+  p_all "Y1b: settle records a declared placement with the provenance of the declaration"
+    [ (d_loc, (Tn.Local : Tn.decision)); (d_dev, On_device); (d_nv_loc, Local) ]
+    ~f:(fun (tn, d) ->
+      Option.is_none (Tn.Placements.peek unsettled tn)
+      && decided_as settled tn d
+      &&
+      match Tn.Placements.get settled tn with
+      | Some (_, prov) -> Tn.equal_provenance prov prov_a
+      | None -> false);
+  p_all "Y1b: a declared Local is promotable until it is settled and committed" [ d_loc; d_nv_loc ]
+    ~f:(fun tn ->
+      Result.is_ok (Tn.Placements.propose settled tn Tn.On_device prov_b)
+      &&
+      match Tn.Placements.propose (Tn.Placements.commit settled) tn Tn.On_device prov_b with
+      | Error (Tn.Placements.Already_sealed { inherited = Local; inherited_by; _ }) ->
+          Tn.equal_provenance inherited_by prov_a
+      | _ -> false);
   p "Y1b: a segment of another lineage is refused"
     (refuses_world (fun () ->
          ignore

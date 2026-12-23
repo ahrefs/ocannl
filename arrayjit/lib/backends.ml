@@ -399,8 +399,10 @@ let fold_segment_stores ~(into : Low_level.optimized) (segments : Low_level.opti
    segments were scheduled to: [lowered] and every segment are returned holding it. A single segment
    IS the routine, so its own placement is taken; several are joined
    ({!Tn.Placements.join_segments}). Every node the stores hold is then settled here, by the policy
-   the forcing readers share, so what code generation and the layout ask afterwards is already
-   answered and nothing they settle has to be carried back. Before liveness planning and codegen. *)
+   the forcing readers share ({!Tn.Placements.settle}), so what code generation and the layout ask
+   afterwards is already answered and nothing they settle has to be carried back. A node placed by
+   its declaration alone gets an entry too: the link then makes it final for the lineage like any
+   other. Before liveness planning and codegen. *)
 let settle_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimized list) :
     Low_level.optimized * Low_level.optimized list =
   let placements (o : Low_level.optimized) = o.optimize_ctx.placements in
@@ -412,11 +414,11 @@ let settle_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimi
         Tn.Placements.join_segments ~into:(placements lowered)
           (List.map segments ~f:(fun seg -> (placements seg, nodes seg)))
   in
-  let table = Tn.Placements.table joined in
-  List.iter (lowered :: segments) ~f:(fun o ->
-      Set.iter (nodes o) ~f:(fun tn ->
-          Tn.Placements.default_to_most_local table tn (Site "1000:routine-settlement")));
-  let placements = Tn.Placements.settled table in
+  let placements =
+    Tn.Placements.settle joined
+      (Set.union_list (module Tn) (List.map (lowered :: segments) ~f:nodes))
+      (Site "1000:routine-settlement")
+  in
   let place (o : Low_level.optimized) =
     { o with optimize_ctx = { o.optimize_ctx with placements } }
   in

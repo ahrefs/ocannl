@@ -700,8 +700,9 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      strict lattice, `propose` revises a proposal of this compile and refuses an inherited
      decision, and `Backends.link` `commit`s the proposals for the child lineage. Until Slice 6
      seals the candidate, `Backends.compile_lowered` joins the segments' placements and settles
-     every traced node before alias planning and codegen, so the forcing readers run on a private
-     `Placements.table` and record nothing a caller needs back.
+     every traced node (`Placements.settle`, which also records a placement the node only declares,
+     so the link makes it final) before alias planning and codegen, so the forcing readers run on
+     private `Placements.table`s and record nothing a caller needs back.
 5. **Slice 5 (Y5c): delete `copy_optimize_ctx` and `hermetic_copy`.**
    - *Goal:* Remove all remaining `copy_optimize_ctx` (14 non-test / 39 test) and `hermetic_copy`
      (36 non-test / 79 test) calls once `traced_store` and `optimize_ctx` are persistent; update

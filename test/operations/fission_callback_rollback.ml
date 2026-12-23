@@ -2,8 +2,8 @@
    fission leaves the caller's placements as they were. Since ahrefs/ocannl#1000 Slice 4 (row Y1b)
    the promotions are a returned value, so there is no rollback to run: the claims below that say
    "restores" hold because nothing was written, and section 8b covers what the value could still get
-   wrong, a promotion that outlives its need. Untyped exceptions stay [Fatal] under
-   [strict_failure_classification] (F3). *)
+   wrong, a promotion that outlives its need. Sections 8c and 8d cover the promotion a link rules
+   out. Untyped exceptions stay [Fatal] under [strict_failure_classification] (F3). *)
 
 open Base
 open Verdict.Claims
@@ -553,6 +553,64 @@ let () =
           && List.for_all segments ~f:(fun (_, pre, _, _) -> keeps_local pre tn)
       | Error _ -> false);
   Context.release linked_ctx;
+
+  (* --- 8d. Nor can a Local that is only declared, once a routine using it is linked ---
+
+     The producer writes its scratch and never reads it, so no pass places the node: before the link
+     only the declaration does. Control: settling a routine without recording what its nodes declare
+     fails every claim after the premise. *)
+  let mk = Ll_test.node_factory ~first_id:9450 ~dims:[| 4; 4 |] () in
+  let scratch = mk "fcb_declared" and first = mk "fcb_first" and second = mk "fcb_second" in
+  Tn.update_memory_mode scratch Tn.Local (Tn.Site "49:test-setup");
+  let fill tn v =
+    let i = Ll_test.sym () and j = Ll_test.sym () in
+    Ll_test.loop_n i 4
+      (Ll_test.loop_n j 4 (Ll_test.set tn [| Ll_test.iter i; Ll_test.iter j |] (Ll_test.c v)))
+  in
+  let producer =
+    Ll_test.optimize ~materialized:[ first ] ~dump:false ~name:"fission_cb_declared"
+      (Ll_test.seq (fill scratch 1.) (fill first 2.))
+  in
+  let promotion (o : LL.optimized) =
+    Tn.Placements.propose o.LL.optimize_ctx.placements scratch On_device
+      (Tn.Site "49:test-promotion")
+  in
+  p "premise: compiled but not linked, a declared Local has no entry and is promotable"
+    (Option.is_none (Ll_test.placement_entry producer.LL.optimize_ctx.placements scratch)
+    && Result.is_ok (promotion producer));
+  let (declared_ctx, _), producer =
+    Ll_test.link_finalized ~placements:[ scratch ] ~name:"fission_cb_declared" producer
+  in
+  p "the producer's link makes the declared Local final, by the declaration's provenance"
+    (match promotion producer with
+    | Error (Tn.Placements.Already_sealed { inherited = Local; inherited_by; _ }) ->
+        Tn.equal_provenance inherited_by (Tn.Site "49:test-setup")
+    | _ -> false);
+  let consumer =
+    let i = Ll_test.sym () and j = Ll_test.sym () in
+    Ll_test.optimize_in ~materialized:[ second ] ~dump:false producer.LL.optimize_ctx
+      ~name:"fission_cb_declared_reader"
+      (Ll_test.seq (fill scratch 3.)
+         (Ll_test.loop_n i 4
+            (Ll_test.loop_n j 4
+               (Ll_test.set second
+                  [| Ll_test.iter i; Ll_test.iter j |]
+                  (Ll_test.get scratch [| Ll_test.iter j; Ll_test.iter i |])))))
+  in
+  p "a later routine's fission between its write and its read is refused, naming the node"
+    (match
+       Sched.fission_replay ~promote_locals:true
+         ~plan:[ (`Normal, 1); (`Normal, 1) ]
+         ~schedule:(fun _ _ -> Ok (Some []))
+         ~preset:(fun _ -> Ok [])
+         ~zero_sched:(fun _ -> [])
+         ~static_indices:[] consumer
+     with
+    | Error (Outcome.Illegal_schedule { check = "Schedule.fission_promotion"; detail }) ->
+        String.is_substring detail ~substring:"fcb_declared"
+        && String.is_substring detail ~substring:"49:test-setup"
+    | Ok _ | Error _ -> false);
+  Context.release declared_ctx;
 
   (* --- 9. Zero-fold symbol minting order (gh-ocannl-1463 review checkpoint #1) --- *)
   (* Two independently foldable zero+reduction pairs separated by a cross-workgroup dependency
