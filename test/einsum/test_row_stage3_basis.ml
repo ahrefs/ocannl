@@ -5,7 +5,7 @@ open Verdict.Claims
 (* gh-ocannl-2949: Stage 3 defaults in [eliminate_row_constraint] ([site:55] and [site:56]) preserve
    a matching named basis through a pass-level fixpoint-release phase in [solve_inequalities]. The
    same release protects [Terminal_row] and [Shape_row], including the unbounded [keep_axis]
-   preference (gh-ocannl-3001).
+   preference (gh-ocannl-3001). Terminal ranges keep their arrival-dependent closure.
 
    Exercises every case under both [unify_row] retry placements (normal retry-first and moved
    retry-last) as well as end-to-end [Row.Row_eq]: 1. Direct named-basis GLB ([beg_dims], trailing
@@ -690,10 +690,12 @@ let () =
     List.iter [ `Queued; `Installed ] ~f:(fun order ->
         let v = Row.get_row_var () and x = Row.get_var () in
         let r = open_row v in
-        let stage, job =
+        let terminal = Row.Terminal_row (false, r, origin) and shape = Row.Shape_row (r, origin) in
+        let stage, owners =
           match owner with
-          | `Terminal -> (Row.Stage3, Row.Terminal_row (false, r, origin))
-          | `Shape -> (Row.Stage6a, Row.Shape_row (r, origin))
+          | `Terminal -> (Row.Stage3, [ terminal ])
+          | `Shape -> (Row.Stage6a, [ shape ])
+          | `Unit -> (Row.Stage5, [ terminal; shape ])
         in
         let caps = bounds x in
         let jobs = List.map caps ~f:(fun res -> Row.Row_ineq { res; opnd = r; origin }) in
@@ -708,7 +710,7 @@ let () =
               Row.empty_env
           in
           List.fold after
-            ~init:(Row.solve_inequalities ~stage (job :: (queued @ eqs @ pending)) env)
+            ~init:(Row.solve_inequalities ~stage (owners @ queued @ eqs @ pending) env)
             ~f:(fun (pending, env) stage -> Row.solve_inequalities ~stage pending env)
         in
         let ok =
@@ -736,18 +738,18 @@ let () =
   let range lo hi _ =
     Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
   in
-  parity ~constr:(range 5 6) `Terminal "1 Terminal_row [2; 6] range 5..6"
-    (full [ dim_default 2; dim_default 6 ])
-    six;
-  parity ~constr:(range 5 7) `Terminal "1 Terminal_row [2; 6_rgb] range 5..7"
-    (full [ dim_default 2; dim_rgb 6 ])
-    "[6(rgb)]";
+  parity ~constr:(range 5 7) `Shape "1 Shape_row [6_rgb] range 5..7" (full [ dim_rgb 6 ]) "[6(rgb)]";
   parity ~constr:(range 5 7) `Shape "1 Shape_row [2; 6] range 5..7"
     (full [ dim_default 2; dim_default 6 ])
     six;
   let unknown_tail x = [ closed_row ~dims:[ dim_default 2; Row.Var x ] () ] in
-  parity ~constr:(range 5 7) `Terminal "1 Terminal_row [2; x] range 5..7" unknown_tail
-    "[2(default); 3(default)]";
+  parity `Terminal "1 Terminal_row [2; x] total 6" unknown_tail "[2(default); 3(default)]";
+  parity ~factor:"6(default)" `Shape "1 Shape_row [2; x] total 6" unknown_tail six;
+  parity
+    ~constr:(fun _ -> total_elems 1)
+    `Unit "1 Stage5 both owners [1] unit"
+    (full [ dim_default 1 ])
+    "[1(default)]";
   parity
     ~constr:(fun _ -> total_elems 3)
     ~factor:"3(default)" `Terminal "1 Terminal_row [2; x] total 3" unknown_tail "[3(default)]";
@@ -790,6 +792,65 @@ let () =
     six;
   parity `Terminal "named Terminal_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
   parity `Shape "named Shape_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
+
+  (* As in finish_inference_body, expose the terminal's own axes to Shape_row only after stage 3. A
+     bound on the use site's x may first arrive with that Shape_row. *)
+  let staged ~queued ?(late = false) ?bound label dims constr expected =
+    let v = Row.get_row_var () and x = Row.get_var () in
+    let r = open_row v in
+    let cap = Row.Row_ineq { res = closed_row ~dims:(dims (Row.Var x)) (); opnd = r; origin } in
+    let installed, queued = if queued then ([], [ cap ]) else ([ cap ], []) in
+    let axis =
+      Option.to_list
+        (Option.map bound ~f:(fun res ->
+             Row.Dim_ineq { res; opnd = Row.Var x; from_ = Sexp.List []; origin }))
+    in
+    let early, late = if late then ([], axis) else (axis, []) in
+    let run () =
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage1
+          (Row.Rows_constr { r = One_row r; constr = constr x; origin } :: (installed @ early))
+          Row.empty_env
+      in
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage3
+          (Row.Terminal_row (false, r, origin) :: (queued @ pending))
+          env
+      in
+      let pending, env =
+        Row.solve_inequalities ~stage:Stage4
+          (Row.Shape_row (Row.subst_row env r, origin) :: (late @ pending))
+          env
+      in
+      let pending, env = Row.solve_inequalities ~stage:Stage5 pending env in
+      Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env
+    in
+    let ok =
+      match run () with
+      | [], env -> Option.exists expected ~f:(String.equal (row_dims_str env v))
+      | _ -> false
+      | exception Row.Shape_error _ -> Option.is_none expected
+    in
+    pf "staged terminal %s -> %s" label (Option.value expected ~default:"refused") ok
+  in
+  let two_x x = [ dim_default 2; x ] in
+  let bounded = staged ~queued:false in
+  bounded ~bound:(dim_default 3) "range 5..8 size" two_x (range 5 8)
+    (Some "[2(default); 3(default)]");
+  bounded ~bound:(dim_rgb 4) "range 5..8 basis" two_x (range 5 8) (Some "[2(default); 4(rgb)]");
+  bounded ~late:true ~bound:(dim_default 3) "range 5..8 late bound" two_x (range 5 8)
+    (Some "[2(default); 3(default)]");
+  staged ~queued:true ~late:true ~bound:(dim_rgb 4) "queued [x; 2] total 2 late bound"
+    (fun x -> [ x; dim_default 2 ])
+    (fun _ -> total_elems 2)
+    (Some "[1(bcast_if_1); 2(default)]");
+  (* Terminal ranges deliberately keep their old order dependence. *)
+  let two_six _ = [ dim_default 2; dim_default 6 ] in
+  staged ~queued:true "queued [2; 6] range 5..6" two_six (range 5 6) (Some six);
+  bounded "installed [2; 6] range 5..6" two_six (range 5 6) None;
+  staged ~queued:true ~bound:(dim_default 3) "queued [2; x] range 1..3" two_x (range 1 3)
+    (Some "[3(default)]");
+  bounded ~bound:(dim_default 3) "installed [2; x] range 1..3" two_x (range 1 3) None;
 
   let v = Row.get_row_var () in
   let r = open_row v in

@@ -1017,7 +1017,7 @@ files.
   for a matching `Some glb`, gh-ocannl-2949) preserve a matching trailing GLB dimension's basis
   uniformly (`get_dim ~d ~basis ~site ()`) through a pass-level fixpoint-release tier in
   `solve_inequalities`'s `finish_pass`. The gate covers `Rows_constr`, `Terminal_row` and
-  `Shape_row` (gh-ocannl-3001). It also delays the unbounded unit-axis preference (`site:60`):
+  `Shape_row` (gh-ocannl-3001). It also delays unbounded unit defaults (scalar or `site:60`):
   a queued bound is shape information and can permit the empty shortcut. While the gate is
   closed (`Defer_no_glb_default`), a default sets the pass-local flag and returns
   `Waiting_for_glb v`. Each owner keeps one retry, even a final-stage `Shape_row`.
@@ -1035,13 +1035,18 @@ files.
   bound so elimination can join its last axis with settled `held_caps`. Inherited hints can
   shorten the candidate further, but only the direct bound supplies dropped axes.
   Where either owner would take a closed candidate (terminal role closure or the shape's
-  empty shortcut), `closing_total` prefers a singleton only if no completion of the candidate
-  can satisfy the undivided total and its trailing evidence supplies a valid singleton.
+  empty shortcut), `closing_total` prefers a singleton only if no completion can satisfy
+  the undivided fixed total and the trailing evidence supplies a valid singleton.
   `total_elems_divide` checks the known product even with factors open. For 6, keep the rank
-  of `[1; 6_rgb]` or `[x; 3]`, but take `[6_rgb]` from `[2; x; 6_rgb]`. A rigid axis inside a
-  range works too (`[2; 6_rgb]` for 5..7). A terminal with one plain variable and a feasible
-  range takes the top of the reduced range for its own axis at release, since the closed-row
-  range check cannot solve it. A range containing 1 still allows the empty shortcut.
+  of `[1; 6_rgb]` or `[x; 3]`, but take `[6_rgb]` from `[2; x; 6_rgb]`. A terminal's sole
+  plain unknown with unit quotient takes a broadcastable 1 so later bounds remain possible.
+  Generic `Shape_row` elimination still takes a singleton for an unknown trailing axis even
+  when the cap is feasible. For total 6 and `[2; x]` it gives `[6]` in both orders, while
+  `Terminal_row` gives `[2; 3]`. A shape can also take an in-range rigid singleton
+  (`[6_rgb]` or `[2; 6_rgb]` for 5..7). A range containing 1 allows the empty shortcut.
+  **Terminal ranges keep their old order dependence** (`Terminal_range`). An installed cap
+  closes by role, while a queued cap can arrive after the upper endpoint is spent. With
+  `[2; x]`, x bounded by 3 and range 1..3, the queued singleton works but rank two fails.
   With a dropped suffix, the joined last axis must match or be unknown (gh-ocannl-3002).
   A genuine rank-zero cap and a rigid mismatch still reach the bound check. An unknown
   trailing variable can take the singleton at release. This covers bounds queued after
