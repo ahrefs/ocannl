@@ -1,4 +1,7 @@
 masked scratch preserves every cell of a prefilled materialized accumulator: true
+the unforced accumulation renders a persistent fragment: true
+forced masked accumulation renders only scalar fallback statements and no fragment scopes: true
+the both-decline fallback matches the prefilled materialized accumulator: true
 mm: every partial sum is exact in f32: true
 mm: every seed's schedule applies: true
 mm: some seed's masked accumulator contracts at the loop site: true
@@ -31,6 +34,8 @@ nw: the seeding's pad verdict is the applied schedule's mask, seed by seed: true
 nw: for every loop-site seed's k block the data tell per-step narrowing from once-per-tile: true
 nw: every masked seed narrows its f32 accumulator once per tile, not per k block: true
 pd_mm: a proposed masked loop-site twin applies with rotating depth-2 tiles: true
+pd_mm: the padded depth-2 twin renders a persistent fragment scope: true
 pd_mm: the padded depth-2 twin matches its materialized reference: true
 pd_cv: a proposed masked loop-site twin applies with rotating depth-2 tiles: true
+pd_cv: the padded depth-2 twin renders a persistent fragment scope: true
 pd_cv: the padded depth-2 twin matches its materialized reference: true

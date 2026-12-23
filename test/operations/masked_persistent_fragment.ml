@@ -252,7 +252,7 @@ let execute ?(select = loop_site) ~tag ~make (seeds : seed list) =
 
 let markers = Ll_test.residency_markers ~backend_name ()
 
-let executed_claims ~leg ~tag ~d_prec ~want (runs : executed list Lazy.t) =
+let executed_claims ~scope_leg ~tag ~want (runs : executed list Lazy.t) =
   let runs = Lazy.force runs in
   let want = Lazy.force want in
   p_all (tag ^ ": every loop-site seed matches the reference bitwise, run twice") runs ~f:(fun r ->
@@ -261,11 +261,6 @@ let executed_claims ~leg ~tag ~d_prec ~want (runs : executed list Lazy.t) =
       in
       if not ok then Stdio.eprintf "%s: values differ from the reference\n" r.ex_seed.label;
       ok);
-  let scope_leg =
-    Verdict.sub_leg leg
-      ~when_:(lazy (scope_advertised ~d_prec))
-      ~on:(backend_name ^ " (no fragment scope)")
-  in
   in_leg ~leg:scope_leg
     (tag ^ ": every loop-site seed renders persistent-fragment scopes, each resident in its source")
     (fun label ->
@@ -310,26 +305,44 @@ let accumulating_matmul tag =
   in
   (d, [%cd d =+ a * b ~logic:"@"])
 
-let accumulating_claim ~leg =
-  in_leg ~leg "masked scratch preserves every cell of a prefilled materialized accumulator"
-    (fun label ->
-      let run_accum name transform =
-        let d, comp = accumulating_matmul name in
-        run_comp ~name ~transform d comp
-      in
-      let want, _ = run_accum "acc_ref" (fun o -> [ o ]) in
-      let _, probe = accumulating_matmul "acc_probe" in
-      let opt = Ll_test.captured_lowering ~name:"acc_probe" probe in
-      let seed = List.find_exn (seeds_of ~limits:(seed_limits ~d_prec:single) opt) ~f:loop_site in
-      let got, _ =
-        run_accum "acc_masked" (fun o ->
-            [
-              Sched.apply
-                (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:seed.sp o))
-                o;
-            ])
-      in
-      p_all2 label got want ~f:Float.equal)
+let with_forced forced f =
+  let saved = !Utils.force_tile_mma_decline in
+  Utils.force_tile_mma_decline := Some forced;
+  Exn.protect ~f ~finally:(fun () -> Utils.force_tile_mma_decline := saved)
+
+let accumulating_claim ~scope_leg =
+  let run_accum name transform =
+    let d, comp = accumulating_matmul name in
+    run_comp ~name ~transform d comp
+  in
+  let want, _ = run_accum "acc_ref" (fun o -> [ o ]) in
+  let _, probe = accumulating_matmul "acc_probe" in
+  let opt = Ll_test.captured_lowering ~name:"acc_probe" probe in
+  let seed = List.find_exn (seeds_of ~limits:(seed_limits ~d_prec:single) opt) ~f:loop_site in
+  let transform o =
+    let applied =
+      Sched.apply
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:seed.sp o))
+        o
+    in
+    (match classify applied with
+    | Loop_site _ -> ()
+    | _ -> Verdict.fail "the accumulating matmul lost its masked persistent fragment");
+    [ applied ]
+  in
+  let got, mma = with_forced false (fun () -> run_accum "acc_masked" transform) in
+  p_all2 "masked scratch preserves every cell of a prefilled materialized accumulator" got want
+    ~f:Float.equal;
+  in_leg ~leg:scope_leg "the unforced accumulation renders a persistent fragment" (fun label ->
+      p label (mma.Ir.C_syntax.fragment_scopes > 0));
+  (* Forcing at scope entry bypasses both the register hook and per-statement intrinsics. The
+     lane-zero copies must now transport every cell through the local fragment array. *)
+  let got, mma = with_forced true (fun () -> run_accum "acc_declined" transform) in
+  p "forced masked accumulation renders only scalar fallback statements and no fragment scopes"
+    (Ll_test.all_declined ~what:"acc_declined" (Ll_test.renderings mma)
+    && mma.Ir.C_syntax.fragment_scopes = 0);
+  p_all2 "the both-decline fallback matches the prefilled materialized accumulator" got want
+    ~f:Float.equal
 
 (* --- The f16 x f16 -> f32 conv: 6 x 6 output over 8 in-channels, a 3x3 window, 20 out-channels,
    batch 2 -- neither the 6 rows nor the 20 out-channels a multiple of any backend's tile. --- *)
@@ -458,7 +471,12 @@ let () =
     Verdict.leg ~when_:(gpu_advertises ~d_prec:single) ~on:(backend_name ^ " (no f16->f32 tile)") ()
   in
 
-  accumulating_claim ~leg:f32_leg;
+  let scope_leg =
+    Verdict.sub_leg f32_leg
+      ~when_:(lazy (scope_advertised ~d_prec:single))
+      ~on:(backend_name ^ " (no fragment scope)")
+  in
+  accumulating_claim ~scope_leg;
 
   (* Every partial sum of both f32 reductions is exact whatever the association, so each correct
      rendering returns the reference's bits. *)
@@ -489,7 +507,7 @@ let () =
         (Lazy.force want)
         (Array.of_list (List.map products ~f:(List.sum (module Float) ~f:Fn.id)))
         ~f:Float.equal;
-      executed_claims ~leg:f32_leg ~tag ~d_prec:single ~want (lazy (execute ~tag ~make seeds)))
+      executed_claims ~scope_leg ~tag ~want (lazy (execute ~tag ~make seeds)))
 
 let () = narrow_claims ()
 
@@ -533,9 +551,13 @@ let () =
           p_exists
             (tag ^ ": a proposed masked loop-site twin applies with rotating depth-2 tiles")
             seeds ~f:rotating_twin;
+          let runs =
+            lazy (execute ~tag ~make (Option.to_list (List.find seeds ~f:rotating_twin)))
+          in
+          in_leg ~leg (tag ^ ": the padded depth-2 twin renders a persistent fragment scope")
+            (fun label ->
+              p_all label (Lazy.force runs) ~f:(fun r -> r.census.Ir.C_syntax.fragment_scopes > 0));
           in_leg ~leg (tag ^ ": the padded depth-2 twin matches its materialized reference")
             (fun label ->
               let want = Lazy.force (reference ~make tag) in
-              let runs = execute ~tag ~make (Option.to_list (List.find seeds ~f:rotating_twin)) in
-              p_all label runs ~f:(fun r ->
-                  r.census.Ir.C_syntax.fragment_scopes > 0 && Array.equal Float.equal r.got want))))
+              p_all label (Lazy.force runs) ~f:(fun r -> Array.equal Float.equal r.got want))))
