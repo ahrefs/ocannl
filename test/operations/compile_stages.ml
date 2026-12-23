@@ -268,6 +268,23 @@ let () =
   in
   p "same placements and computations with different footprint_preferences is refused as foreign"
     (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff_fp lowering));
+  (* A decision is recorded in the child it returns, so what is decided on a sibling is nothing to
+     the contexts that share the state the lowering was made from. *)
+  let compiles ctx =
+    match Context.compile_lowered ctx lowering with
+    | (_ : Context.code) -> true
+    | exception Invalid_argument _ -> false
+  in
+  let decided =
+    Context.decide_footprint (Context.decide_inline first [ x.Tensor.value ]) [ z.Tensor.value ]
+  in
+  p "after a decision on a sibling, a lowering compiles on its own context" (compiles first);
+  p "after a decision on a sibling, it compiles on another context of the same lineage state"
+    (compiles (link_as_written first (as_written "cst_shared_c")));
+  p "a sibling whose decision recorded nothing is of the same lineage state"
+    (compiles (Context.decide_inline first []));
+  p "the sibling that holds the decision is refused as foreign"
+    (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered decided lowering));
 
   (* ahrefs/ocannl#1000 Slice 3 (Y5b): with buffer_aliasing enabled, compiling an as_written
      lowering with alias-eligible intermediates leaves the input record's persistent

@@ -3773,15 +3773,14 @@ files.
   lineage that inlines a computation the caller holds materialized (`flip_twins`' inheriting
   lineage) runs fine but is refused too. `placement_store` run 6 ranks fissioned candidates first
   through `Autotune.on_candidate_measured`, which reproduced the old failure deterministically.
-- **A search lowers its routine once; every candidate compiles a copy of that lowering**
+- **A search lowers its routine once; every candidate compiles that lowering**
   (gh-ocannl-1526, staged by gh-ocannl-852). `tune` calls `D.lower_outcome` once and holds the
   `lowering`; the base the candidates derive their code from, every candidate compile and a winner
-  compiled into `search_ctx` itself each take `D.copy_lowering` of it -- `copy_optimize_ctx` (via
-  `hermetic_copy`, sharing the persistent `traced_store` since ahrefs/ocannl#1000 Slice 2) -- and
-  everything downstream (sink, transform, zero elision, alias planning, codegen,
+  compiled into `search_ctx` itself all take that one value -- nothing in a lowering is mutable
+  (ahrefs/ocannl#1000 Slice 5), so none of them can change it -- and everything downstream (sink, transform, zero elision, alias planning, codegen,
   `from_prior_context`, link) runs as on a fresh lowering. Its traps:
-  - Never hand the held lowering to a compile uncopied: codegen forces placements into the fork it
-    gets and `plan_alias_spans` adds `alias_candidates`.
+  - What a compile settles (codegen's placements, `plan_alias_spans`' `alias_candidates`) is in the
+    code it returns, and reaches a later routine only through the linked context.
     `autotune_lowering_reuse` pins that the held lowering fingerprints the same at the end of a
     search as after the base stage.
   - The base's code replaces the lowering's own (`D.rebase_lowering`) BEFORE `compile_lowered`, not
@@ -3800,15 +3799,16 @@ files.
     lowers for itself behind `Lineage_refused`.
   - Bounds drift is deliberately not an invalidation input: a link proposing an index tensor's
     bounds makes a later fresh lowering fold guards the base kept, and before gh-ocannl-1526 every
-    later candidate grafted that drifted lineage fork onto the base's code. A copy keeps the fork
+    later candidate grafted that drifted lineage fork onto the base's code. The held lowering keeps the state
     the base code was decided under; the contract is equality with a fresh lowering under the
     base's inputs (`autotune_lowering_reuse_drift`). When `blind_rebase` swaps in the bounds-blind
     base (gh-ocannl-1614), the search lowers again under `LL.without_node_bounds` and holds that
     lowering instead, code and state together.
   - Observing it is the test's job, through the driver: `autotune_lowering_reuse` runs its
-    searches over `Autotune.Make` of a driver that records `lower_outcome`, counts
-    `copy_lowering`, audits what each `compile_lowered_outcome` is handed against a fresh lowering
-    (`test/support/lowering_fingerprint`), and as its control makes every copy a fresh lowering. A
+    searches over `Autotune.Make` of a driver that records `lower_outcome`, counts the
+    `rebase_lowering` calls handed the held lowering, audits what each `compile_lowered_outcome` is handed against a fresh lowering
+    (`test/support/lowering_fingerprint`), and as its control makes every reuse a fresh
+    lowering. A
     fingerprint comparing two separate compiles must rename schedule-minted nodes (privatized
     partials and tiles get a fresh `uid` per compile: `~known`).
 - **A budget-cut crown is stored, but only a budgeted call replays it** (gh-ocannl-1409). With

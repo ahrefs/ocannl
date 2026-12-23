@@ -708,6 +708,13 @@ type, seal, and digest contracts are validated before churning ~300 test files.
    - *Goal:* Remove all remaining `copy_optimize_ctx` (14 non-test / 39 test) and `hermetic_copy`
      (36 non-test / 79 test) calls once `traced_store` and `optimize_ctx` are persistent; update
      `probe_record_isolation` to pin the immutable-record boundary.
+   - *As landed:* the two preference sets became `Tnode.t_set` fields, and `prefer_inline` /
+     `prefer_footprint` return the updated context; they join `open_.requests` with Slice 9's
+     request type, as §5.1 has it. No adapter kept a copy: the forcing readers' `Placements.table`s
+     (Slice 4) are built where a reader runs and never held in an `optimize_ctx`.
+     `Context.copy_lowering` went too, a lowering being a value. `Context.same_lineage_state` still
+     compares the preference sets physically, so a compile or decision that records nothing shares
+     its parent's lineage state, where the copy used to make it foreign.
 6. **Slice 6 (Y1c): seal at backend/tuner/cache boundaries, delete forcing readers & peeks, switch digests.**
    - *Goal:* Seal candidates in `Backends.compile_lowered`, `Autotune.validate_segments_for_model`,
      and `Schedule_cache.canonicalize`; replace all 21 forcing calls (`c_syntax.ml` 12, `low_level.ml`

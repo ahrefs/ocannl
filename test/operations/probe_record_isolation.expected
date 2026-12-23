@@ -14,3 +14,9 @@ scatter packets: the applied copy holds the scatter mask's record, minted there:
 scatter packets: the probed code's store holds the same nodes after the probes: true
 scatter packets: every record of the probed code reads as it did before the probes: true
 fact-aware op_legality and Validated.check leave traced records and placements untouched (including undecided Never_virtual nodes) and never invoke Staged_compilation callbacks: true
+optimize_ctx: the record started from holds an entry of every kind: true
+optimize_ctx: an inline preference is in the context returned, the footprint one withdrawn: true
+optimize_ctx: a footprint preference is in the context returned, the inline one withdrawn: true
+optimize_ctx: a placement is in the context returned: true
+optimize_ctx: a stored computation is in the lowering's context: true
+optimize_ctx: the record they all started from is physically and in content what it was: true

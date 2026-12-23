@@ -27,6 +27,10 @@ a lowering is admitted again where its lineage state has since linked the progra
 same placements with different persistent computations is refused as a foreign lineage: true
 same placements and computations with different inline_preferences is refused as foreign: true
 same placements and computations with different footprint_preferences is refused as foreign: true
+after a decision on a sibling, a lowering compiles on its own context: true
+after a decision on a sibling, it compiles on another context of the same lineage state: true
+a sibling whose decision recorded nothing is of the same lineage state: true
+the sibling that holds the decision is refused as foreign: true
 as_written under buffer_aliasing leaves input record alias_candidates empty: true
 as_written under buffer_aliasing registers candidates on shipped segments: true
 as_written under buffer_aliasing preserves shared lineage for frontier re-admission: true
