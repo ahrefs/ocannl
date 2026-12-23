@@ -18,10 +18,6 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 (* export OCANNL_LOG_LEVEL_METAL_BACKEND=9 to enable debugging into the log_files/ directory. *)
 [%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_METAL_BACKEND"]
 
-type ullong = Unsigned.ULLong.t
-
-let sexp_of_ullong x = Sexp.Atom (Unsigned.ULLong.to_string x)
-
 (* gh-ocannl-344: number of pool base-pointer parameters every pooled kernel declares. A routine may
    reach at most this many distinct pools (working delta + ancestor deltas + constant pools +
    merge); together with the slot table, static-index and merge params this stays well under Metal's
@@ -29,412 +25,13 @@ let sexp_of_ullong x = Sexp.Atom (Unsigned.ULLong.to_string x)
    distinct pools raises a clear error at link time. *)
 let metal_max_pools = 16
 
-module Backend_buffer = struct
-  type buffer_ptr = Me.Buffer.t (* Use the payload type from metal.ml *)
-
-  (* Provide a sexp_of for Me.Buffer.t *)
-  let sexp_of_buffer_ptr = Me.Buffer.sexp_of_t
-end
-
-module Device_config = struct
-  include Backend_buffer
-
-  (* Represents a physical Metal device *)
-  type dev = Me.Device.t
-
-  let sexp_of_dev = Me.Device.sexp_of_t
-
-  (* A committed command buffer the host has not yet seen finish. [seq] is its commit order on the
-     runner's queue; [what] names its work in a failure report. *)
-  type in_flight = { seq : int; what : string; runs_kernels : bool; buffer : Me.CommandBuffer.t }
-
-  (* Represents a command queue + event for synchronization *)
-  type runner = {
-    mutable owner_device_id : int option;
-    queue : Me.CommandQueue.t;
-    log_buffer : (Me.LogState.log_buffer option[@sexp.opaque]);
-    event : Me.SharedEvent.t; (* Use SharedEvent for signalling *)
-    mutable counter : ullong; (* Next value to signal *)
-    mutable fused : (Me.CommandBuffer.t * Me.ComputeCommandEncoder.t) option; [@sexp.opaque]
-        (* While [Some], kernel launches encode into this open serial compute pass instead of
-           committing their own command buffer — set for the span of one fissioned routine's segment
-           batch by [sequence_segments]. Only the task running on this queue touches it. *)
-    mutable committed : int; (* The [seq] of the latest commit. *)
-    mutable in_flight : (in_flight list[@sexp.opaque]); (* Newest first; see [reap]. *)
-    mutable failure : (Metal_failure.command_buffer_failure[@sexp.opaque]) option;
-        (* The first failed command buffer, kept for the rest of the process, with [first_report]
-           still [true] until it is first raised: see [raise_on_failure]. *)
-    mutable abandoned : string option;
-        (* gh-ocannl-2134: set when a bounded wait ([sync_until]) expired with this runner's work
-           outstanding, for the rest of the process: [raise_on_failure] then refuses every wait and
-           submission at once, before any command buffer is allocated. *)
-  }
-  [@@deriving sexp_of]
-
-  (* Represents a point in time on a specific runner: [seq] is the commit of the command buffer that
-     signals [value] *)
-  type event = {
-    shared : Me.SharedEvent.t;
-    value : ullong;
-    seq : int;
-    owner : (runner[@sexp.opaque]);
-  }
-  [@@deriving sexp_of]
-
-  let name = "metal"
-end
-
-module Device_stream = Backend_impl.Device_types_ll (Device_config)
-
-(* Bring types into scope *)
+(* The runner and the slab table: queue, events, failure reports, pools. *)
+open Metal_runner
 open Device_config
 
-(* Manual tracking for allocated memory and ownership/teardown counters. *)
-let allocated_memory = Atomic.make 0
-let command_buffers_committed = Atomic.make 0
-let command_buffers_reaped = Atomic.make 0
-let events_signaled = Atomic.make 0
+type device_open_event = Metal_runner.device_open_event = Creating_queue | Waiting_for_open
 
-(* Test-only (gh-ocannl-2764): told, on the calling domain, when a device open is about to create
-   its command queue (inside the ordinal's initialization lock) and when one finds that lock
-   held. *)
-type device_open_event = Creating_queue | Waiting_for_open
-
-let device_open_test_hook : (device_open_event -> unit) option ref = ref None
-
-let track_allocation (buffer : Me.Buffer.t) =
-  (* Relying on ARC + finalizer on the payload record *)
-  let size = Me.Resource.get_allocated_size (Me.Buffer.super buffer) in
-  Stdlib.Gc.finalise (fun _ -> ignore (Atomic.fetch_and_add allocated_memory (-size))) buffer;
-  ignore (Atomic.fetch_and_add allocated_memory size)
-
-(* --- Failed command buffers (gh-ocannl-2083) ---
-
-   A command buffer that fails does not fail anything else, so the host has to look. What it finds
-   there, on an Apple GPU (test/operations/metal_gpu_hang_failure):
-
-   - A kernel the GPU watchdog kills ends in status [Error] ("Caused GPU Hang Error"), and the
-   command buffers queued behind it are "Discarded (victim of GPU error/recovery)". - The discarded
-   buffers' event signals are delivered anyway, so [waitUntilSignaledValue] returns as if the work
-   had run, and it returned while the failing buffer still read [Scheduled]. The event alone would
-   report success over stale data. - After a few failures Metal ignores the process's submissions
-   ("Ignored (for causing prior/excessive GPU errors)"). An ignored signal is never delivered, so a
-   wait on it alone never returns.
-
-   So every commit goes through [commit_tracked], which keeps the buffer until the host reads a
-   final status for it, and a wait ends only once it has read one for everything it covers. Status
-   reads rather than [addCompletedHandler]: a ctypes block with an OCaml body is not safe to hand
-   Metal (docs/agent-notes/backend-dialects-and-idents.md).
-
-   A failure stays with the device for the rest of the process, like the [Multidev] scheduler's
-   [dev_error]. Buffers already queued may be waiting for a signal that will never come, and
-   [commandBuffer] blocks once 64 are outstanding, so more work on that queue can wedge the host.
-   Reporting once would also let a best-effort [await] in cleanup swallow the only report.
-
-   The report is a typed [Metal_failure.Command_buffer_failed] (gh-ocannl-2089), marked as the
-   failure's first raise or a later one, and naming whether the buffer ran kernels: a tuner
-   candidate whose kernel the watchdog killed is then a typed decline of that candidate
-   ([Impl.classify_failure]), not an unattributed [Fatal]. The search still ends: the decline may
-   have written buffers, and the device takes no more work. A later raise of the same failure is the
-   device's state, not the waited-for work's, and stays unclassified. *)
-let commit_tracked ?(runs_kernels = false) runner ~what buffer =
-  Me.CommandBuffer.commit buffer;
-  Atomic.incr command_buffers_committed;
-  let seq = runner.committed + 1 in
-  runner.committed <- seq;
-  runner.in_flight <- { seq; what; runs_kernels; buffer } :: runner.in_flight;
-  seq
-
-(* How long the report of a failure waits for older buffers still reading as unfinished. *)
-let victim_grace_seconds = 1.
-
-(* Reads every in-flight buffer once and drops the finished ones. All of them, not only the oldest:
-   an old buffer waiting on a signal that was ignored never finishes, and the buffer that explains
-   it is a newer one. The report is the oldest failure, since the buffers behind a hang are only its
-   victims. Statuses arrive independently, so a victim may read [Error] while the kernel that caused
-   it does not yet: a failure with older buffers unfinished waits for them, within the grace. *)
-let rec reap ?deadline runner =
-  let oldest_failed = ref None in
-  runner.in_flight <-
-    List.filter runner.in_flight ~f:(fun tracked ->
-        let status, injected =
-          match Metal_failure.For_testing.status_for_reap ~what:tracked.what with
-          | Some Pending -> (Me.CommandBuffer.Status.Scheduled, None)
-          | Some (Error error) -> (Me.CommandBuffer.Status.Error, Some error)
-          | None -> (Me.CommandBuffer.get_status tracked.buffer, None)
-        in
-        Me.CommandBuffer.Status.(
-          match status with
-          | Completed ->
-              Atomic.incr command_buffers_reaped;
-              false
-          | Error ->
-              oldest_failed := Some (tracked, injected);
-              true
-          | NotEnqueued | Enqueued | Committed | Scheduled -> true));
-  match (runner.failure, !oldest_failed) with
-  | None, Some (failed, injected) ->
-      let now = Unix.gettimeofday () in
-      let deadline = Option.value deadline ~default:(now +. victim_grace_seconds) in
-      if (List.last_exn runner.in_flight).seq = failed.seq || Float.(now >= deadline) then
-        let { what; runs_kernels; _ } = failed in
-        let error =
-          match injected with
-          | Some error -> error
-          | None -> Me.CommandBuffer.get_error failed.buffer
-        in
-        runner.failure <- Some { Metal_failure.what; runs_kernels; error; first_report = true }
-      else (
-        Unix.sleepf 0.001;
-        reap ~deadline runner)
-  | _ -> ()
-
-(* Raised typed (gh-ocannl-2089), so [Impl.classify_failure] can read it: only the first raise is
-   marked [first_report], since every later one is the device's state, not the waited-for work's. *)
-let raise_on_failure runner =
-  Option.iter runner.abandoned ~f:(fun detail ->
-      raise (Backend_intf.Device_wedged { device = "metal runner"; detail }));
-  reap runner;
-  Option.iter runner.failure ~f:(fun failure ->
-      runner.failure <- Some { failure with first_report = false };
-      raise (Metal_failure.Command_buffer_failed failure))
-
-let is_done event =
-  let current_value = Me.SharedEvent.get_signaled_value event.shared in
-  Unsigned.ULLong.compare current_value event.value >= 0
-
-(* How long one wait for an event lasts before the host looks at the command buffers again. The wait
-   returns as soon as the event fires, so this bounds only how late a failure is noticed. *)
-let failure_poll_ms = Unsigned.ULLong.of_int 100
-
-let sync event =
-  let runner = event.owner in
-  let rec wait_for_signal () =
-    raise_on_failure runner;
-    if
-      (not (is_done event))
-      && not
-           (Me.SharedEvent.wait_until_signaled_value event.shared ~value:event.value
-              ~timeout_ms:failure_poll_ms)
-    then wait_for_signal ()
-  in
-  wait_for_signal ();
-  (* With the event fired, nothing covered here waits for a signal of this runner, so these end. *)
-  List.iter (List.rev runner.in_flight) ~f:(fun tracked ->
-      if tracked.seq <= event.seq then Me.CommandBuffer.wait_until_completed tracked.buffer);
-  raise_on_failure runner
-
-(* gh-ocannl-2235: backoff while [sync_until]'s [wait_for_buffers] waits for already-signaled
-   command buffers to publish a final status. After the shared event wakes, Metal's host-side
-   command-buffer status typically catches up within a few tens of polls (~10 us); a brief
-   [Domain.cpu_relax] spin absorbs that lag without adding sleep latency to short kernels. If every
-   covered buffer remains pending past the spin, exponential sleeps up to 10 ms keep the host core
-   idle. The 10 ms cap is one-tenth of [failure_poll_ms] (100 ms) and one-hundredth of
-   [victim_grace_seconds] (1 s), so post-signal failures are still noticed promptly relative to both
-   bounds. *)
-let buffer_poll_spin_count = 64
-let buffer_poll_initial_sleep_s = 0.00025
-let buffer_poll_max_sleep_s = 0.01
-
-(* gh-ocannl-2134: [sync] bounded by the monotonic [deadline] (seconds of [clock]): [true] as [sync]
-   returns, [false] once the deadline passes with covered work unfinished, which latches
-   [runner.abandoned]. Both of [sync]'s waits are bounded: each event wait is capped by the time
-   left (in slices of [failure_poll_ms]), and the covered buffers' completion, which [sync] waits
-   for with [wait_until_completed], is read off their statuses instead. While covered buffers stay
-   pending after the event signals, [wait_for_buffers] spins briefly then backs off in doubling
-   sleeps up to [buffer_poll_max_sleep_s], clamped to [remaining ()] so it never sleeps past the
-   deadline (gh-ocannl-2235). Every poll starts by reaping and raising a reported failure;
-   completion is read before expiry, so a typed gh-ocannl-2089 hang report stays one, and work that
-   finished while the host was descheduled is not abandoned. *)
-let sync_until event ~clock ~deadline =
-  let runner = event.owner in
-  let remaining () = deadline -. (Mtime.Span.to_float_ns (Mtime_clock.count clock) /. 1e9) in
-  let abandon () =
-    runner.abandoned <-
-      Some
-        (Printf.sprintf "event %s of a bounded wait did not complete in time"
-           (Unsigned.ULLong.to_string event.value));
-    false
-  in
-  let rec wait_for_signal () =
-    raise_on_failure runner;
-    if is_done event then true
-    else
-      let left = remaining () in
-      if Float.(left <= 0.) then abandon ()
-      else
-        let timeout_ms =
-          Unsigned.ULLong.of_int
-            (Int.max 1
-               (Int.min
-                  (Unsigned.ULLong.to_int failure_poll_ms)
-                  (Float.iround_up_exn (left *. 1000.))))
-        in
-        if Me.SharedEvent.wait_until_signaled_value event.shared ~value:event.value ~timeout_ms then (
-          raise_on_failure runner;
-          true)
-        else wait_for_signal ()
-  in
-  let covered_unfinished () =
-    (* Failed buffers remain in flight. Surface the failure [reap] records before treating them as
-       unfinished work, rather than spinning until the bounded wait expires (gh-ocannl-2209). *)
-    raise_on_failure runner;
-    List.exists runner.in_flight ~f:(fun tracked -> tracked.seq <= event.seq)
-  in
-  let rec wait_for_buffers ~spins_left ~sleep_s =
-    if not (covered_unfinished ()) then true
-    else
-      let left = remaining () in
-      if not Float.(left > 0.) then (
-        (* A failure may become observable between this poll's reap and the deadline check. Give it
-           precedence over latching abandonment, as before. *)
-        raise_on_failure runner;
-        abandon ())
-      else if spins_left > 0 then (
-        Stdlib.Domain.cpu_relax ();
-        wait_for_buffers ~spins_left:(spins_left - 1) ~sleep_s)
-      else (
-        Unix.sleepf (Float.min sleep_s left);
-        let next_sleep_s = Float.min buffer_poll_max_sleep_s (sleep_s *. 2.) in
-        wait_for_buffers ~spins_left:0 ~sleep_s:next_sleep_s)
-  in
-  wait_for_signal ()
-  && wait_for_buffers ~spins_left:buffer_poll_spin_count ~sleep_s:buffer_poll_initial_sleep_s
-
-(* Makes [buffer] signal the next value of the runner's event, and commits it. *)
-let commit_signalling runner ~what buffer =
-  let value = Unsigned.ULLong.succ runner.counter in
-  runner.counter <- value;
-  Atomic.incr events_signaled;
-  Me.CommandBuffer.encode_signal_event buffer (Me.SharedEvent.super runner.event) value;
-  let seq = commit_tracked runner ~what buffer in
-  { shared = runner.event; value; seq; owner = runner }
-
-(* gh-ocannl-344: every pool uses Shared storage (unified memory, WriteCombined for CPU writes), so
-   host transfers are a direct memcpy with no staging blit, and a context delta never splits across
-   storage modes. Hazards are Untracked: at pool granularity Metal's automatic tracking would
-   serialize kernels touching *disjoint* tnodes in the same slab (false dependencies); OCANNL's own
-   writer-event machinery ([updating_for]) already expresses the true cross-kernel ordering. The
-   per-tnode private/shared selection (gh-ocannl-320) is retired -- there is no replacement
-   config. *)
-let shared_resource_options =
-  Me.ResourceOptions.(
-    storage_mode_shared + cpu_cache_mode_write_combined + hazard_tracking_mode_untracked)
-
-(* The Metal slab allocator: a private [(device_id, pool_id) -> Metal.Buffer.t] table backing the
-   shared {!Backend_intf.Slab_alloc}. All pools are Shared/Untracked; [?mode] is ignored. *)
-module Slab = struct
-  open Backend_intf
-
-  type device = Device_stream.device
-  type buffer_ptr = Me.Buffer.t
-
-  let pools : (int * int, buffer_ptr) Hashtbl.Poly.t = Hashtbl.Poly.create ()
-
-  (* gh-ocannl-2791: the table is shared by every device of the backend, and several domains reach
-     it when backend operations run on them at once ([slab_pools_race] drives it so; [Context]
-     itself is not a concurrent interface, see the boundary beside its [link]). A Base hashtable is
-     not domain-safe -- a lookup racing an insert or a resize can miss an existing key, and
-     concurrent inserts into one bucket can lose one -- so, as in [Backend_impl.Make_slab] and the
-     CUDA/HIP tables (gh-ocannl-2728), every access goes through [pools_mutex]. No Metal call,
-     fault-injection hit or allocation tracking runs while it is held: a fault callback may read
-     [has_pool] or [Context.merge_slab_state], which would re-enter the non-reentrant mutex. *)
-  let pools_mutex = Stdlib.Mutex.create ()
-  let with_pools f = Stdlib.Mutex.protect pools_mutex f
-  let live_pools () = with_pools (fun () -> Hashtbl.length pools)
-  let pools_allocated = Atomic.make 0
-  let pools_freed = Atomic.make 0
-
-  let alloc_pool (device : device) ~pool_id ~size_in_bytes =
-    let key = (device.device_id, pool_id) in
-    let size_in_bytes = max 1 size_in_bytes in
-    (* Free-first replacement avoids holding old and new merge slabs simultaneously. Invalidate the
-       complete ownership transaction before the fallible allocation sequence, matching CUDA/HIP and
-       Make_slab. *)
-    with_pools (fun () ->
-        if Hashtbl.mem pools key then (
-          if Int.equal pool_id merge_buffer_pool_id then
-            invalidate_merge_slab device ~remove_slab_claim:(fun () -> Hashtbl.remove pools key)
-          else Hashtbl.remove pools key;
-          Atomic.incr pools_freed));
-    if Int.equal pool_id merge_buffer_pool_id then
-      Resource_fault_injection.hit
-        ~artifact:(Merge_slab { device_id = device.device_id; size_in_bytes })
-        Merge_slab_before_allocate;
-    let buffer =
-      try Me.Buffer.on_device device.dev ~length:size_in_bytes shared_resource_options
-      with Failure msg when String.is_substring msg ~substring:"newBufferWithLength:options:" ->
-        (* ocaml-metal raises Failure when newBufferWithLength:options: returns nil (e.g. length
-           past maxBufferLength or memory pressure). Translate to the backend-independent typed
-           refusal so probes and the tuner classify it like CUDA/HIP OOM. *)
-        let free =
-          try
-            let attrs = Me.Device.get_attributes device.dev in
-            let max_ws = Unsigned.ULLong.to_int attrs.recommended_max_working_set_size in
-            let used = Atomic.get allocated_memory in
-            if max_ws > 0 then Some (Int.max 0 (max_ws - used)) else None
-          with _ -> None
-        in
-        raise
-          (Schedule_outcome.Device_memory_exhausted
-             { backend = Device_config.name; requested = size_in_bytes; free; detail = msg })
-    in
-    track_allocation buffer;
-    Atomic.incr pools_allocated;
-    with_pools (fun () ->
-        if Int.equal pool_id merge_buffer_pool_id then
-          commit_merge_slab device ~size_in_bytes ~install_slab_claim:(fun () ->
-              Hashtbl.set pools ~key ~data:buffer)
-        else Hashtbl.set pools ~key ~data:buffer)
-
-  (* Rely on ARC and the finalizer attached in track_allocation for the actual reclamation, but
-     still drop the private table entry on finalization so the strong reference is released
-     (otherwise ARC can never reclaim a context's tnode buffers). Re-allocating a pool also
-     overwrites the entry. The check, the removal and the count are one transaction, so two frees of
-     one pool count it once. *)
-  let free_pool =
-    Some
-      (fun (device : device) ~pool_id ->
-        let key = (device.device_id, pool_id) in
-        with_pools (fun () ->
-            if Hashtbl.mem pools key then (
-              Hashtbl.remove pools key;
-              Atomic.incr pools_freed)))
-
-  let has_pool (device : device) ~pool_id =
-    with_pools (fun () -> Hashtbl.mem pools (device.device_id, pool_id))
-
-  let find_pool (device : device) pool_id =
-    with_pools (fun () -> Hashtbl.find_exn pools (device.device_id, pool_id))
-
-  (* Every range filled by one blit pass in one command buffer, waited for once (gh-ocannl-1675): a
-     command buffer per range waited for a GPU round trip each, about 0.5 ms on the M4 Max, which
-     was a fifth of an all-hit link of a gpt2 train step (some 50 nodes zeroed). The wait stays: a
-     later command buffer on the queue may overlap this one (untracked resources), and the host may
-     write a neighbouring region of the same shared slab next. The buffers are looked up before
-     encoding, so the table's lock is never held across a Metal call. *)
-  let zero_ranges (device : device) ranges =
-    if not (List.is_empty ranges) then (
-      raise_on_failure device.runner;
-      let ranges =
-        List.map ranges ~f:(fun ({ pool_id; offset }, size_in_bytes) ->
-            (find_pool device pool_id, offset, size_in_bytes))
-      in
-      let command_buffer = Me.CommandBuffer.on_queue device.runner.queue in
-      let blit_encoder = Me.BlitCommandEncoder.on_buffer command_buffer in
-      List.iter ranges ~f:(fun (buffer, offset, size_in_bytes) ->
-          Me.BlitCommandEncoder.fill_buffer blit_encoder buffer
-            { location = offset; length = size_in_bytes }
-            ~value:0);
-      Me.BlitCommandEncoder.end_encoding blit_encoder;
-      sync (commit_signalling device.runner ~what:"a zero fill" command_buffer))
-
-  let resolve_pool (device : device) { pool_id; offset = _ } : buffer_ptr =
-    (* Resolve the slab [Me.Buffer.t] for [pool_id]. Metal buffers are objects, not raw pointers, so
-       the byte [offset] is NOT folded into the handle here; callers apply it via blit
-       source/destination offsets, or fold it into a GPU address for the kernel pointer table. *)
-    find_pool device pool_id
-end
+let device_open_test_hook = Metal_runner.device_open_test_hook
 
 (* Module defining the backend. The exact public signature is sealed by metal_backend.mli. *)
 module Impl = struct
@@ -1307,6 +904,9 @@ module Impl = struct
 
     let metal_log_object_name = "os_log_default"
 
+    let double_refusal () =
+      raise @@ Utils.User_error "Metal backend does not support double precision"
+
     let typ_of_prec = function
       | Ops.Byte_prec _ -> "uchar"
       | Ops.Uint16_prec _ -> "ushort"
@@ -1319,8 +919,7 @@ module Impl = struct
          codec bridges every load and store (see [compute_prec]). *)
       | Ops.Fp8_prec _ -> "uchar"
       | Ops.Single_prec _ -> "float"
-      | Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Ops.Double_prec _ -> double_refusal ()
       | Ops.Int64_prec _ -> "long"
       | Ops.Uint64_prec _ -> "ulong"
       | Ops.Void_prec -> "void"
@@ -1330,8 +929,7 @@ module Impl = struct
     let vec_typ_of_prec ~length prec =
       match (prec, length) with
       | Ops.Single_prec _, 4 -> "float4_t"
-      | Ops.Double_prec _, 2 ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Ops.Double_prec _, 2 -> double_refusal ()
       | Ops.Int32_prec _, 4 -> "int32x4_t"
       | Ops.Uint32_prec _, 4 -> "uint32x4_t"
       | Ops.Int64_prec _, 2 -> "int64x2_t"
@@ -1345,291 +943,16 @@ module Impl = struct
       | _, 1 -> typ_of_prec prec
       | _ -> invalid_arg "Metal_backend.vec_typ_of_prec: invalid combination"
 
-    (* The one combination resolver both MMA hooks consult, device-free in [Metal_mma] beside the
-       descriptor it must correspond to (gh-ocannl-1246). *)
-    let mma_accumulator = Metal_mma.mma_accumulator
-
-    let simdgroup_fragment = function
-      | Ops.Single_prec _ -> "simdgroup_float8x8"
-      | Ops.Half_prec _ -> "simdgroup_half8x8"
-      | Ops.Bfloat16_prec _ -> "simdgroup_bfloat8x8"
-      | prec -> invalid_arg ("Metal_backend.simdgroup_fragment: " ^ Ops.prec_string prec)
-
-    (* [(accumulator, a, b, destination)] fragment types of [mma_accumulator]'s arm. *)
-    let mma_fragment_types ~d_prec ~a_prec ~b_prec =
-      Option.map (mma_accumulator ~d_prec ~a_prec ~b_prec) ~f:(fun acc_prec ->
-          ( simdgroup_fragment acc_prec,
-            simdgroup_fragment a_prec,
-            simdgroup_fragment b_prec,
-            simdgroup_fragment d_prec ))
-
+    (* The MMA hooks' text and tables are device-free in [Metal_mma]; what they take from here is
+       the type spelling and whether the device runs them. *)
     let mma_arm = Metal_mma.mma_arm
-
-    (* gh-ocannl-1456: how [Metal_mma.k_loop_lines], which both hooks render, loads its operands. *)
     let mma_operand_loads = Metal_mma.operand_loads
     let mma_operand_fragments = Metal_mma.operand_fragments
-
-    (* gh-ocannl-2372: stage the converted destination boundary through a per-simdgroup 8x8 [float]
-       scratch in [threadgroup] memory rather than elementwise [thread_elements()] through a
-       coordinate table (gh-ocannl-1075). Each simdgroup owns 64 [float]s (256 B) indexed by
-       [ocannl_simdgroup], and its 32 lanes widen/narrow their two cells via [ocannl_simd_lane]
-       between [simdgroup_barrier(mem_flags::mem_threadgroup)] pairs around
-       [simdgroup_load]/[simdgroup_store]. That keeps the accumulator out of [thread_elements()]
-       while preserving the exact [(float)]/[(half)]/[(bfloat)] conversions, and requires no
-       kernel-prologue initialization because every cell is written before it is read. One array per
-       kernel serves every converted scope in sequence (gh-ocannl-1255). *)
-    let mma_d_scratch_tile_elems = Metal_mma.tile * Metal_mma.tile
-    let mma_d_scratch_prec = Ops.single
-    let mma_simd_width = Metal_mma.capability.mma_simd_width
-
-    (* Whether the destination boundary converts: the accumulator fragment type differs from the
-       destination's. The one predicate behind the scratch, the boundary lines and the estimate. *)
-    let mma_d_converts ~acc_frag ~d_frag = not (String.equal acc_frag d_frag)
-
-    let triple_converts (d_prec, a_prec, b_prec) =
-      match mma_fragment_types ~d_prec ~a_prec ~b_prec with
-      | Some (acc_frag, _, _, d_frag) -> mma_d_converts ~acc_frag ~d_frag
-      | None -> false
-
-    let mma_d_scratch_elems ~workgroup_threads ~triples =
-      if not (List.exists triples ~f:triple_converts) then 0
-      else
-        let simdgroups = Int.max 1 ((workgroup_threads + mma_simd_width - 1) / mma_simd_width) in
-        simdgroups * mma_d_scratch_tile_elems
-
-    let mma_kernel_prologue ~workgroup_threads ~triples =
-      let elems = mma_d_scratch_elems ~workgroup_threads ~triples in
-      if elems = 0 then []
-      else
-        let typ = typ_of_prec mma_d_scratch_prec in
-        [
-          Printf.sprintf "threadgroup %s ocannl_mma_dscr[%d];" typ elems;
-          Printf.sprintf "threadgroup %s *__mma_dscr = ocannl_mma_dscr + ocannl_simdgroup * %d;" typ
-            mma_d_scratch_tile_elems;
-        ]
-
-    (* The scratch's bytes, for the schedule-level shared-memory estimate (gh-ocannl-1205,
-       gh-ocannl-2372): the same predicate and sizing helper as [mma_kernel_prologue], once per
-       kernel (gh-ocannl-1255) and scaled by the workgroup's simdgroup count. *)
-    let mma_kernel_workgroup_bytes ~workgroup_threads ~triples =
-      mma_d_scratch_elems ~workgroup_threads ~triples * Ops.prec_in_bytes mma_d_scratch_prec
-
-    let mma_d_boundary_lines ~dir ~acc_frag ~d_frag ~acc ~ldd ~mt ~nt =
-      let tile = Metal_mma.tile in
-      let ptr = Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" tile ldd tile in
-      let frag = Printf.sprintf "%s[__mi][__ni]" acc in
-      let inner =
-        if not (mma_d_converts ~acc_frag ~d_frag) then
-          [
-            (match dir with
-            | `Load -> Printf.sprintf "simdgroup_load(%s, %s, (ulong)%d);" frag ptr ldd
-            | `Store -> Printf.sprintf "simdgroup_store(%s, %s, (ulong)%d);" frag ptr ldd);
-          ]
-        else
-          let d_elem =
-            match d_frag with
-            | "simdgroup_half8x8" -> "half"
-            | "simdgroup_bfloat8x8" -> "bfloat"
-            | _ -> invalid_arg ("Metal_backend.mma_d_boundary_lines: unconverted " ^ d_frag)
-          in
-          let cell = Printf.sprintf "(%s)[(__e >> 3) * %d + (__e & 7)]" ptr ldd in
-          let loop body =
-            Printf.sprintf "  for (int __e = (int)ocannl_simd_lane; __e < %d; __e += %d) %s"
-              mma_d_scratch_tile_elems mma_simd_width body
-          in
-          let sg_barrier = "  simdgroup_barrier(mem_flags::mem_threadgroup);" in
-          [ "{ /* simdgroup converted d boundary: staged via ocannl_mma_dscr */" ]
-          @ (match dir with
-            | `Load ->
-                [
-                  loop (Printf.sprintf "__mma_dscr[__e] = (float)%s;" cell);
-                  sg_barrier;
-                  Printf.sprintf "  simdgroup_load(%s, __mma_dscr, (ulong)%d);" frag tile;
-                  sg_barrier;
-                ]
-            | `Store ->
-                [
-                  Printf.sprintf "  simdgroup_store(%s, __mma_dscr, (ulong)%d);" frag tile;
-                  sg_barrier;
-                  loop (Printf.sprintf "%s = (%s)__mma_dscr[__e];" cell d_elem);
-                  sg_barrier;
-                ])
-          @ [ "}" ]
-      in
-      [
-        Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
-        Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
-      ]
-      @ List.map inner ~f:(fun line -> "    " ^ line)
-      @ [ "  }"; "}" ]
-
-    let mma_address_space = function
-      | `Device -> Some "device"
-      | `Shared -> Some "threadgroup"
-      | `Thread | `Fragment _ -> None
-
-    (* All three emission paths load A and B with [simdgroup_load]. The update-only path already has
-       a destination fragment, while the other two also load/store D at the boundary. *)
-    let mma_tile_fragments ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout ~a:(a_space, a_layout)
-        ~b:(b_space, b_layout) =
-      let tile = Metal_mma.tile in
-      (* Metal has no [ldmatrix]-style load for swizzled storage (gh-ocannl-481). *)
-      match
-        (d_layout, a_layout, b_layout, mma_address_space a_space, mma_address_space b_space)
-      with
-      | `Plain, `Plain, `Plain, Some a_as, Some b_as
-        when m % tile = 0 && n % tile = 0 && k % tile = 0 ->
-          Option.bind (mma_fragment_types ~d_prec ~a_prec ~b_prec) ~f:(fun types ->
-              Option.map (hardware_limits ()).Backend_intf.mma ~f:(fun _ -> (types, a_as, b_as)))
-      | _ -> None
-
-    (* Cooperative tile-MMA emission for [Low_level.Tile_mma] via MSL [simdgroup_matrix]
-       (docs/design/tensorize-mma.md §4): fragment blocks of 8×8 tiles held jointly by the 32-thread
-       simdgroup, loaded with [simdgroup_load] straight from [device] memory or [threadgroup] tiles
-       (i.e. out of [Stage]'s shared staging), accumulated with [simdgroup_multiply_accumulate],
-       stored once at the end — the accumulator fragments are resident across the whole [k] extent
-       of the block statement. Transposed-stored operands ([ta]/[tb]) load with [simdgroup_load]'s
-       [transpose_matrix] flag and swapped tile-offset arithmetic. Declines (fallback path) on: a
-       precision combination [mma_fragment_types] does not resolve, extents not multiples of 8,
-       thread-space (stack-array) operands (not loadable by [simdgroup_load]), and devices below the
-       Apple7 family. *)
-    let mma_syntax =
-      Some
-        (fun ~d_prec
-          ~a_prec
-          ~b_prec
-          ~ta
-          ~tb
-          ~m
-          ~n
-          ~k
-          ~d:(d_ptr, ldd, d_space, d_layout)
-          ~a:(lda, a_space, a_layout)
-          ~b:(ldb, b_space, b_layout)
-        ->
-          let tile = Metal_mma.tile in
-          let fragments =
-            mma_tile_fragments ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout ~a:(a_space, a_layout)
-              ~b:(b_space, b_layout)
-          in
-          match (fragments, d_space) with
-          | Some ((_acc_frag, a_frag, b_frag, _d_frag), a_as, b_as), `Fragment fragment ->
-              let ptr_decl name aspace elem ptr =
-                string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
-              in
-              let body_lines =
-                Metal_mma.k_loop_lines ~a_frag ~b_frag ~acc:fragment ~ta ~tb ~lda ~ldb ~m ~n ~k
-              in
-              let body ~a_ptr ~b_ptr =
-                ptr_decl "__mma_ap" (Printf.sprintf "const %s" a_as) (typ_of_prec a_prec) a_ptr
-                ^^ hardline
-                ^^ ptr_decl "__mma_bp" (Printf.sprintf "const %s" b_as) (typ_of_prec b_prec) b_ptr
-                ^^ hardline
-                ^^ separate_map hardline string body_lines
-              in
-              Some
-                (fun ~a_ptr ~b_ptr ->
-                  group
-                    (string (Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d */" m n k)
-                    ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                    ^^ hardline
-                    ^^ string "threadgroup_barrier(mem_flags::mem_threadgroup);"
-                    ^^ hardline ^^ rbrace))
-          | _ -> (
-              match (fragments, mma_address_space d_space) with
-              | Some ((acc_frag, a_frag, b_frag, d_frag), a_as, b_as), Some d_as ->
-                  let mt = m / tile and nt = n / tile in
-                  let ptr_decl name aspace elem ptr =
-                    string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
-                  in
-                  (* Bracketing barriers: sibling statements (zeroing of [d], cooperative staging)
-                     execute lane-partitioned, so the fragment loads must observe the other lanes'
-                     writes, and later statements the stores. Uniform per the barrier-strength
-                     validation. *)
-                  let barrier =
-                    "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);"
-                  in
-                  let body_lines =
-                    [ barrier; Printf.sprintf "%s __mma_acc[%d][%d];" acc_frag mt nt ]
-                    @ mma_d_boundary_lines ~dir:`Load ~acc_frag ~d_frag ~acc:"__mma_acc" ~ldd ~mt
-                        ~nt
-                    @ Metal_mma.k_loop_lines ~a_frag ~b_frag ~acc:"__mma_acc" ~ta ~tb ~lda ~ldb ~m
-                        ~n ~k
-                    @ mma_d_boundary_lines ~dir:`Store ~acc_frag ~d_frag ~acc:"__mma_acc" ~ldd ~mt
-                        ~nt
-                    @ [ barrier ]
-                  in
-                  let body ~a_ptr ~b_ptr =
-                    ptr_decl "__mma_dp" d_as (typ_of_prec d_prec) d_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_ap" (Printf.sprintf "const %s" a_as) (typ_of_prec a_prec)
-                         a_ptr
-                    ^^ hardline
-                    ^^ ptr_decl "__mma_bp" (Printf.sprintf "const %s" b_as) (typ_of_prec b_prec)
-                         b_ptr
-                    ^^ hardline
-                    ^^ separate_map hardline string body_lines
-                  in
-                  Some
-                    (fun ~a_ptr ~b_ptr ->
-                      group
-                        (string (Printf.sprintf "{ /* tile_mma %dx%dx%d */" m n k)
-                        ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
-                        ^^ hardline ^^ rbrace))
-              | _ -> None))
-
-    (* Cross-[k_o] accumulator residency (gh-ocannl-480): one marked local tile becomes a
-       simdgroup-fragment array whose load/store bracket the whole serial reduction. The nested
-       [Tile_mma] calls see [`Fragment fragment] and therefore emit update-only MMA steps. *)
-    let mma_fragment_syntax =
-      Some
-        (fun ~d_prec
-          ~a_prec
-          ~b_prec
-          ~m
-          ~n
-          ~k
-          ~fragment
-          ~target:(d_ptr, ldd, d_space, d_layout)
-          ~a:(_, a_space, a_layout)
-          ~b:(_, b_space, b_layout)
-          ~body
-        ->
-          let tile = Metal_mma.tile in
-          let fragments =
-            mma_tile_fragments ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout ~a:(a_space, a_layout)
-              ~b:(b_space, b_layout)
-          in
-          match (fragments, mma_address_space d_space) with
-          | Some ((acc_frag, _a_frag, _b_frag, d_frag), _, _), Some d_as ->
-              let mt = m / tile and nt = n / tile in
-              let barrier =
-                "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);"
-              in
-              let lines_before =
-                [ barrier; Printf.sprintf "%s %s[%d][%d];" acc_frag fragment mt nt ]
-                @ mma_d_boundary_lines ~dir:`Load ~acc_frag ~d_frag ~acc:fragment ~ldd ~mt ~nt
-                @ [ "/* simdgroup fragment reduction body begins */" ]
-              in
-              let lines_after =
-                [ "/* simdgroup fragment reduction body ends */" ]
-                @ mma_d_boundary_lines ~dir:`Store ~acc_frag ~d_frag ~acc:fragment ~ldd ~mt ~nt
-                @ [ barrier ]
-              in
-              let d_decl =
-                string (Printf.sprintf "%s %s *__mma_dp = " d_as (typ_of_prec d_prec))
-                ^^ d_ptr ^^ semi
-              in
-              Some
-                (group
-                   (string (Printf.sprintf "{ /* simdgroup fragment %dx%d across k_o */" m n)
-                   ^^ nest 2
-                        (hardline ^^ d_decl ^^ hardline
-                        ^^ separate_map hardline string lines_before
-                        ^^ hardline ^^ body () ^^ hardline
-                        ^^ separate_map hardline string lines_after)
-                   ^^ hardline ^^ rbrace))
-          | _ -> None)
+    let mma_kernel_prologue = Metal_mma.mma_kernel_prologue ~typ_of_prec
+    let mma_kernel_workgroup_bytes = Metal_mma.mma_kernel_workgroup_bytes
+    let mma_available () = Option.is_some (hardware_limits ()).Backend_intf.mma
+    let mma_syntax = Some (Metal_mma.mma_syntax ~typ_of_prec ~mma_available)
+    let mma_fragment_syntax = Some (Metal_mma.mma_fragment_syntax ~typ_of_prec ~mma_available)
 
     let metal_prec_suffix_float = function
       | Ops.Byte_prec _ -> ""
@@ -1644,8 +967,7 @@ module Impl = struct
       | Ops.Fp8_prec _ ->
           invalid_arg "Metal_backend: fp8 arithmetic renders at single precision (compute_prec)"
       | Ops.Single_prec _ -> "f"
-      | Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Ops.Double_prec _ -> double_refusal ()
       (* A suffix on a FLOAT literal: [l] and [ul] are integer suffixes, and [1.0l] reads as a [long
          double] literal, which MSL lacks -- the 64-bit integer [Recip] and [Satur01_gate] arms
          crashed the Metal compiler service (gh-ocannl-1731). An unsuffixed literal converts like
@@ -1764,29 +1086,20 @@ module Impl = struct
          lives centrally in {!C_syntax.C_syntax} via {!truth_conversion} below (gh-ocannl-2891). *)
       | ((Cmpeq | Cmpne | Cmplt | Cmple | And | Or) as op), _ ->
           C_syntax.default_binop_syntax prec op
-      | Relu_gate, Ops.Half_prec _ ->
+      | Relu_gate, _ ->
+          (* A bfloat gate is against the integer [0], not [0.0bf]: the comparison converts it. *)
+          let zero =
+            match prec with
+            | Ops.Half_prec _ | Ops.Single_prec _ | Ops.Double_prec _ ->
+                "0.0" ^ metal_prec_suffix_float prec
+            | _ -> "0"
+          in
           fun v1 v2 ->
             group
               (parens
-                 (group (parens (v1 ^^ string " > 0.0h"))
+                 (group (parens (v1 ^^ string (" > " ^ zero)))
                  ^^ space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                 ^^ string "0.0h"))
-      | Relu_gate, Ops.Single_prec _ ->
-          fun v1 v2 ->
-            group
-              (parens
-                 (group (parens (v1 ^^ string " > 0.0f"))
-                 ^^ space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                 ^^ string "0.0f"))
-      | Relu_gate, Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
-      | Relu_gate, _ (* Byte_prec, Void_prec *) ->
-          fun v1 v2 ->
-            group
-              (parens
-                 (group (parens (v1 ^^ string " > 0"))
-                 ^^ space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space ^^ string "0"
-                 ))
+                 ^^ string zero))
       | Satur01_gate, p_res ->
           (* The predicate takes the condition once, while the ternary guards the payload and keeps
              its integer promotions (gh-ocannl-1883). *)
@@ -1863,8 +1176,7 @@ module Impl = struct
              [max] and truncate the activation to an integer — with sub-unit activations that
              silently zeroes the whole forward pass. *)
           fun v -> group (string "(bfloat)max(0.0f, (float)" ^^ parens v ^^ rparen)
-      | Relu, Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Relu, Ops.Double_prec _ -> double_refusal ()
       (* Through [Builtins_metal]'s [ocannl_max], for [Max]'s reasons: an [int] literal against a
          [uchar], [ushort], [uint] or 64-bit operand makes the integer [max] ambiguous, and casting
          the operand would narrow an integer-promoted sum. *)

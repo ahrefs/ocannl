@@ -81,6 +81,7 @@ Stand-in libraries, each copied module with the genuine stanza it is held to:
     metal_backend_impl <- (library context) of arrayjit/lib/dune
   metal_backend_stub_check
     metal_backend <- (library metal_backend) of arrayjit/lib/dune
+    metal_runner <- (library metal_backend) of arrayjit/lib/dune
   metal_gpu_core_count_arm
     metal_gpu_core_count <- (test metal_gpu_core_count) of test/operations/dune
   metal_math_api_runtime_stub_check

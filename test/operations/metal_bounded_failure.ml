@@ -10,7 +10,7 @@ let scripted_error = "scripted bounded failure"
 let transition_seconds = 0.1
 let timeout_bound = 0.25
 
-(* Derived from [Metal_backend.sync_until]'s buffer-poll backoff over [timeout_bound] (0.25 s): 64
+(* Derived from [Metal_runner.sync_until]'s buffer-poll backoff over [timeout_bound] (0.25 s): 64
    spin polls + 6 doubling ramp steps (0.25 ms..8 ms) + ceil(0.25 / 0.01) = 25 capped 10 ms sleeps +
    entry/signal/expiry reads (~105 expected). Allow headroom for scheduling jitter while rejecting a
    flat 1 ms poll (~315 reads) or bare [Domain.cpu_relax] (~10^6 reads). *)

@@ -7265,7 +7265,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   looked like stalls were all cut short by caps below the run's length: a 100 s `--test-cap`, a
   manual stop at 523 s, and 18- and 60-minute run caps. So run these aliases with `--no-buffer`
   under the slow default with no `--test-cap`, one Metal training batch at a time.
-  `Metal_backend.sync` has no deadline, by design: no single wait here outlasts one step, and an
+  `Metal_runner.sync` has no deadline, by design: no single wait here outlasts one step, and an
   elapsed-time bound cannot tell a long kernel from a hung one (gh-ocannl-2082), so a stall report
   there could only be a diagnostic, never a refusal.
 - **On a WSL boot, the hip unit runs its tests under `dune -j 2`, and a red minix/hip whose

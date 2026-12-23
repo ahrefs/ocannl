@@ -1335,7 +1335,7 @@ files.
   readings of the generated kernels (wide 7.55 against ~9 ms, narrow 1.42 against ~2.5 ms), so the
   ratios here are probe-level: today/narrow is 5.3 here against 3.66 there, and scratch/narrow,
   0.93, is not a codegen-level prediction. The boundary is
-  `Metal_backend.mma_d_boundary_lines`' `thread_elements()` element loop through
+  `Metal_mma.mma_d_boundary_lines`' `thread_elements()` element loop through
   `ocannl_mma_rc8`, and the probe isolates that boundary as a whole. Unrolling its loop, by
   `#pragma unroll` or with literal indices (no runtime index left in the AIR), still takes
   ~7.9 ms, which rules out runtime indexing as the sole cause. The scratch staging replaces, at
@@ -1369,7 +1369,7 @@ files.
   leaves production strides in place. Instruments exported no per-shader hardware counter
   samples on this run.
 - **Per-simdgroup scratch recovers Metal wide MMA tile speed; `Bf16_auto` stays wide, `Fp16_auto`
-  stays narrow on tuned training evidence** (gh-ocannl-2372, `Metal_backend.mma_d_boundary_lines`).
+  stays narrow on tuned training evidence** (gh-ocannl-2372, `Metal_mma.mma_d_boundary_lines`).
   Replacing `ocannl_mma_rc8`/`thread_elements()` with `simdgroup_load`/`simdgroup_store` through
   a per-simdgroup 64-float slice (`ocannl_mma_dscr[64 * simdgroups]`, 256 B/simdgroup via
   `[[simdgroup_index_in_threadgroup]]` / `[[thread_index_in_simdgroup]]`) preserves bitwise wide
@@ -1816,7 +1816,7 @@ files.
   by `mma_syntax` and `mma_fragment_syntax` (they were duplicated verbatim, and the two hooks are
   required to accept together), so an arm added to one reaches both.
 - **Metal's `simdgroup_matrix` surface also permits a wide-f16 accumulator despite the uniform
-  storage-format table** (gh-ocannl-837, `arrayjit/lib/metal_backend.ml`'s
+  storage-format table** (gh-ocannl-837, `arrayjit/lib/metal_mma.ml`'s
   `mma_d_boundary_lines`). A standalone `MTLDevice.makeLibrary(source:)` probe on an Apple M4 Max
   (40-core GPU, Metal 4, macOS 26.6.2 build 25G83, Swift 6.3.3) compiled and ran half A/B fragments
   with a `simdgroup_float8x8` accumulator. Since gh-ocannl-2372 (replacing gh-ocannl-1075's
