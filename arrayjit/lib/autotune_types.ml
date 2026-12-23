@@ -1685,7 +1685,7 @@ module type Driver = sig
 
   val compile_outcome :
     ?name:string ->
-    ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+    ?lowered_transform:Ir.Backend_intf.lowered_transform ->
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
     ctx ->
@@ -1711,7 +1711,7 @@ module type Driver = sig
       {!copy_lowering} first. *)
 
   val compile_lowered_outcome :
-    ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+    ?lowered_transform:Ir.Backend_intf.lowered_transform ->
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
     ctx ->

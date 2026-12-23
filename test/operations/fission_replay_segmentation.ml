@@ -552,7 +552,7 @@ let () =
       let canon = SC.canonicalize ~with_placements:false pre in
       match List.nth saved i with
       | Some s when String.equal (SC.digest canon) s.SC.seg_digest ->
-          Ok (Some (fst (SC.of_saved canon s.SC.seg_saved)))
+          Result.map (SC.of_saved canon s.SC.seg_saved) ~f:(fun (sched, _) -> Some sched)
       | _ -> Ok (Some [])
     in
     let replayed =

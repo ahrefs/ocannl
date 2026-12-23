@@ -1061,7 +1061,7 @@ let capture_lowering ctx comp bindings =
     Context.compile_outcome
       ~lowered_transform:(fun opt ->
         stash := Some opt;
-        [ opt ])
+        Ok [ opt ])
       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings
   in
   (match (outcome, !stash) with
@@ -1415,7 +1415,7 @@ let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~
          seam, autotune-style: the analysis layer still reads that lowering. *)
       let compile () =
         Context.compile_outcome
-          ~lowered_transform:(fun _ -> [ post ])
+          ~lowered_transform:(fun _ -> Ok [ post ])
           ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings
       in
       match time_hermetic ~calls ~bind compile with
@@ -1522,7 +1522,7 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   let compile () =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun o -> [ o ])
+         ~lowered_transform:(fun o -> Ok [ o ])
          ~provenance:Ir.Schedule_outcome.User_schedule ctx
          (Context.lowering_as_written
             ~name:(Printf.sprintf "%s__kernel%d" shipped.Context.name i)

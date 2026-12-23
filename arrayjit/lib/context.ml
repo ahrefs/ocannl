@@ -1373,10 +1373,11 @@ let lower_admitted ?name ctx comp bindings =
         lw_stage = Backends.lower (module Backend) lineage ?name bindings comp;
       }
 
-(* Compile on the backend context; only backend-independent components escape the dispatch.
-   Unwrapped rather than through [Backends.with_backend] so that the code's link can rewrap the
-   context it links, at any later time (gh-ocannl-1440). *)
-let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
+(* Compile on the backend context, or the transform's refusal; only backend-independent components
+   escape the dispatch. Unwrapped rather than through [Backends.with_backend] so that the code's
+   link can rewrap the context it links, at any later time (gh-ocannl-1440). *)
+let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) :
+    (code, Ir.Schedule_outcome.cause) Result.t =
   match Backends.unwrap ctx.wrapped with
   | Backends.Unwrapped (impl, bctx) ->
       let module Backend = (val impl.Backends.bi_module) in
@@ -1416,9 +1417,11 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) =
         Backends.with_segments_census @@ fun () ->
         Ir.C_syntax.with_compile_census (fun () ->
             let code = Backend.compile_lowered ?lowered_transform ?floor_domain lowering.lw_stage in
-            Utils.count_backend_compile ();
+            if Result.is_ok code then Utils.count_backend_compile ();
             code)
       in
+      let ( let+ ) r f = Result.map r ~f in
+      let+ backend_code = backend_code in
       let comp = lowering.lw_program in
       let as_written =
         Option.some_if lowering.lw_stage.BI.lw_as_written lowering.lw_stage.BI.lw_lowered
@@ -1460,6 +1463,12 @@ let link_code (code : code) =
 let protect_stage ~classify_backend ~provenance ?candidate phase f =
   Ir.Schedule_outcome.protect ~classify_backend ~provenance ~phase ?candidate f
 
+let protect_compile ~classify_backend ~provenance ?candidate f =
+  Ir.Schedule_outcome.(protect_result ~classify_backend ~provenance ~phase:Transform ?candidate f)
+
+(* A plain transform as the stages take one: it refuses only by raising. *)
+let returning = Option.map ~f:(fun transform lowered -> Ok (transform lowered))
+
 (* The ledger half of a link, outside the classified region: its failures are the lineage's own. *)
 let finish_code_link (code : code) = function
   | Error failure -> Error failure
@@ -1471,18 +1480,18 @@ let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bin
      candidate, and no search over it can succeed. *)
   check_live ~fn:"compile" ctx;
   admit ?name ctx comp;
-  let protect phase f =
-    protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate phase f
-  in
+  let classify_backend = backend_classifier ctx in
   match
-    protect Ir.Schedule_outcome.Transform (fun () ->
+    protect_compile ~classify_backend ~provenance ?candidate (fun () ->
         compile_admitted ?lowered_transform ~provenance ctx
           (Ir.Schedule_outcome.tag Ir.Schedule_outcome.Lowering (fun () ->
                lower_admitted ?name ctx comp bindings)))
   with
   | Error failure -> Error failure
   | Ok code ->
-      finish_code_link code (protect Ir.Schedule_outcome.Backend_link (fun () -> link_code code))
+      finish_code_link code
+        (protect_stage ~classify_backend ~provenance ?candidate Ir.Schedule_outcome.Backend_link
+           (fun () -> link_code code))
 
 let link_outcome ~provenance ?candidate (code : code) =
   check_live ~fn:"link" code.cd_ctx;
@@ -1497,8 +1506,8 @@ let raise_failed = function
 
 let compile ?name ?lowered_transform ctx comp bindings =
   raise_failed
-    (compile_outcome ?name ?lowered_transform ~provenance:Ir.Schedule_outcome.User_schedule ctx comp
-       bindings)
+    (compile_outcome ?name ?lowered_transform:(returning lowered_transform)
+       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
 
 let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
   check_live ~fn:"lower" ctx;
@@ -1559,14 +1568,13 @@ let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lower
   | None ->
       admit ~name:lowering.lw_stage.BI.lw_name ~as_written:lowering.lw_stage.BI.lw_lowered ctx
         lowering.lw_program);
-  protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate
-    Ir.Schedule_outcome.Transform (fun () ->
+  protect_compile ~classify_backend:(backend_classifier ctx) ~provenance ?candidate (fun () ->
       compile_admitted ?lowered_transform ~provenance ctx lowering)
 
 let compile_lowered ?lowered_transform ctx lowering =
   raise_failed
-    (compile_lowered_outcome ?lowered_transform ~provenance:Ir.Schedule_outcome.User_schedule ctx
-       lowering)
+    (compile_lowered_outcome ?lowered_transform:(returning lowered_transform)
+       ~provenance:Ir.Schedule_outcome.User_schedule ctx lowering)
 
 let link code = raise_failed (link_outcome ~provenance:Ir.Schedule_outcome.User_schedule code)
 

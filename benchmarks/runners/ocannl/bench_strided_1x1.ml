@@ -129,7 +129,7 @@ let bench_site ~failed ~unstated ~tune ((name, b, h, w, ic, oc) as site) =
                    (loops m.Autotune.m_bo) (loops m.Autotune.m_bi)
                    (List.length
                       (Autotune.sketch_seed_params ~is_gpu ~is_cpu:(not is_gpu) ~limits opt)));
-           [ opt ])
+           Ok [ opt ])
          ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
      with
     | Ok (c, _) -> Context.release c

@@ -722,16 +722,15 @@ let () =
     all_ops ~f:(fun saved_op ->
       let roles = SC.minted_roles_of_op canon saved_op in
       match SC.of_saved canon [ saved_op ] with
-      | [ live_op ], _ ->
+      | Ok ([ live_op ], _) ->
           let of_bwd_ok =
             List.for_all roles ~f:(fun role ->
                 match
                   SC.of_saved canon
                     [ saved_op; SC.Retype { axis = SC.Minted (0, role); ty = LL.Serial } ]
                 with
-                | [ _; _ ], _ -> true
-                | _ -> false
-                | exception _ -> false)
+                | Ok ([ _; _ ], _) -> true
+                | Ok _ | Error _ -> false)
           in
           let saved_rt, _ = SC.to_saved base_reg [ live_op ] in
           let to_rt_ok = List.equal SC.equal_saved_optop saved_rt [ saved_op ] in
@@ -759,9 +758,8 @@ let () =
       let pair = [ saved_op; SC.Retype { axis = SC.Minted (0, bad_role); ty = LL.Serial } ] in
       let of_saved_refused =
         match SC.of_saved canon pair with
-        | _ -> false
-        | exception SO.Cause_at (SO.Transform, SO.Illegal_schedule { check; _ }) ->
-            String.equal check "Schedule_cache.of_saved"
+        | Error (SO.Illegal_schedule { check; _ }) -> String.equal check "Schedule_cache.of_saved"
+        | Error _ | Ok _ -> false
       in
       let roles = SC.minted_roles_of_op canon saved_op in
       let expected_needles =
@@ -820,7 +818,7 @@ let () =
     match
       SC.of_saved canon [ saved_op; SC.Retype { axis = SC.Minted (0, role); ty = LL.Serial } ]
     with
-    | [ live_op; Sched.Retype { axis; _ } ], reg_of ->
+    | Ok ([ live_op; Sched.Retype { axis; _ } ], reg_of) ->
         let sym = expected_sym live_op in
         let expected_ref = Some (SC.Minted (0, role)) in
         let _, reg_to = SC.to_saved base_reg [ live_op ] in

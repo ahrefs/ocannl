@@ -21,14 +21,6 @@ module Result_syntax = struct
   let ( let+ ) r f = Result.map r ~f
 end
 
-(* Narrow bridge for {!SC.of_saved}, which still raises typed [Transform] refusals on stale
-   references ({!Schedule_cache.of_saved}); untyped exceptions stay unintercepted and fatal under
-   [strict_failure_classification]. *)
-let of_saved_result canon saved : (Sched.schedule * SC.registry, Sched.refusal) Result.t =
-  match SC.of_saved canon saved with
-  | result -> Ok result
-  | exception Outcome.Cause_at (Outcome.Transform, cause) -> Error cause
-
 (* In-place sketch build + apply shared by [model_default]'s whole-routine action and
    [pinned_sketch_transform] (unlike {!apply_seeded_candidate}, which works on a hermetic copy). *)
 let apply_sketch_in_place ~accum_prec ~static_indices p opt =
@@ -4546,7 +4538,7 @@ let saved_fission_replay ~static_indices (saved : SC.saved_segment list) =
                   segmentation no longer applies"
                  i;
            })
-    else Result.map (of_saved_result seg_canon s.SC.seg_saved) ~f:(fun (sched, _) -> Some sched)
+    else Result.map (SC.of_saved seg_canon s.SC.seg_saved) ~f:(fun (sched, _) -> Some sched)
   in
   (SC.segmentation_of saved, schedule)
 
@@ -4576,7 +4568,7 @@ let strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gp
         let* opt =
           match form with
           | Split_saved (psaved, _) ->
-              let* prelude, _ = of_saved_result canon psaved in
+              let* prelude, _ = SC.of_saved canon psaved in
               apply_before_fission ~static_indices prelude pristine
           | Whole_saved _ | Fiss_saved _ -> Ok pristine
         in
@@ -6549,11 +6541,12 @@ let seeded_apply_result ?on_choice ~capabilities ~facts ~limits ~accum_prec ~sta
     ~validate:(validate_segments_result ~limits)
     ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt
 
+(* Its validation still raises: that refusal is codegen's, at phase [Backend_codegen], which a
+   returned cause does not say. *)
 let seeded_apply ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt =
-  Sched.or_raise_transform
-    (seeded_apply_with
-       ~validate:(fun posts -> Ok (validate_segments_for_model ~limits posts))
-       ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt)
+  seeded_apply_with
+    ~validate:(fun posts -> Ok (validate_segments_for_model ~limits posts))
+    ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt
 
 let ranking_multiprocessors ~limits =
   let (u : Ir.Backend_intf.untimed_limits) = Ir.Backend_intf.untimed_limits limits in
@@ -8238,7 +8231,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           let* sched, saved, registry =
             match flavor with
             | W_saved (saved, _) ->
-                let+ sched, registry = of_saved_result canon saved in
+                let+ sched, registry = SC.of_saved canon saved in
                 (sched, saved, registry)
             | W_preset { block_size } ->
                 let sched = preset_sched ?block_size opt in
@@ -8278,7 +8271,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
                 Ok (split_prelude plan.sp_split)
             | F_split_saved (psaved, _, _) ->
-                let+ sched, _ = of_saved_result canon psaved in
+                let+ sched, _ = SC.of_saved canon psaved in
                 (sched, psaved)
           in
           let* opt = apply_before_fission ~static_indices prelude opt in
@@ -9334,7 +9327,7 @@ module Make (D : Driver) = struct
        [D.compile_lowered_outcome] collects it around this candidate's kernel compiles, fissioned
        segments included, so no bracket is needed here and a candidate cannot be timed without
        it. *)
-    match staged (fun opt -> Sched.or_raise_transform (ct_transform opt)) with
+    match staged ct_transform with
     | Error _ when Option.is_some !ct_duplicate -> Duplicate (Option.value_exn !ct_duplicate)
     | Error failure -> Failed failure
     | Ok (cctx, routine) -> (
@@ -9630,7 +9623,8 @@ module Make (D : Driver) = struct
         let compile_from ?on_unrecovered base_ctx =
           compile_advisory ?name ~on_fallback ?on_unrecovered
             ~fallback_if:(fun () -> !applied_pick)
-            transforms base_ctx comp bindings
+            (fun opt -> Ok (transforms opt))
+            base_ctx comp bindings
         in
         let result =
           match placement_pick with

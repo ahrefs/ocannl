@@ -135,11 +135,11 @@ module Injecting_driver : module type of Autotune.Context_driver = struct
              the candidate reach codegen and link. *)
           Some
             (fun opt ->
-              let forms = transform opt in
-              if List.exists forms ~f:binds_hardware then (
-                injected := Some c;
-                scratch_segment ~src ~col_sums forms :: forms)
-              else forms)
+              Result.map (transform opt) ~f:(fun forms ->
+                  if List.exists forms ~f:binds_hardware then (
+                    injected := Some c;
+                    scratch_segment ~src ~col_sums forms :: forms)
+                  else forms))
       | transform, _, _, _, _ -> transform
     in
     let was_injected = Option.is_some !injected in

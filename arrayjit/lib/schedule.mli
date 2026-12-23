@@ -846,10 +846,12 @@ type refusal = Schedule_outcome.cause
     {!Schedule_outcome.detail_of_cause} read. *)
 
 val or_raise_transform : ('a, refusal) Result.t -> 'a
-(** Transport adapter for boundaries whose signature requires a value or a classified exception
-    (such as [?lowered_transform], {!maybe_default_schedules}, {!fission_scheduled}, CLI, and test
-    boundaries inside {!Schedule_outcome.protect}): returns [v] on [Ok v], or raises
-    {!Schedule_outcome.Cause_at} [(Transform, cause)] on [Error cause]. *)
+(** For the raising wrappers only: [v] on [Ok v], {!Schedule_outcome.Cause_at} [(Transform, cause)]
+    on [Error cause]. A wrapper is an entry whose signature is a plain value
+    ({!maybe_default_schedules}, {!fission_scheduled}, {!Schedule_cache.tn_of_ref}) or a transform
+    for one ([Context.compile]'s, a tool's, a test's). An entry that returns an outcome takes a
+    transform that returns its refusals ({!Backend_intf.type-lowered_transform}): raising into one
+    is a round trip, since it catches the cause again (gh-ocannl-3027). *)
 
 val apply_classified :
   ?static_indices:Indexing.static_symbol list ->
@@ -859,12 +861,12 @@ val apply_classified :
 (** Internal candidate-facing variant of {!apply}. An op precondition refusal (an op referencing a
     loop absent at its point in the schedule, or violating a precondition of {!optop}) returns
     [Error (Illegal_schedule { check; detail })] (with [check = "Schedule.apply"] by default), which
-    callers handle as a value or lift at {!Schedule_outcome.protect} boundaries via
-    {!or_raise_transform}. Every other exception escaping the transforms or the finalization passes
-    -- a bare [Invalid_argument], an array bound, a [List.zip_exn] -- is a transform bug and
-    propagates untyped, hence fatal under [strict_failure_classification] (gh-ocannl-1323); so does
-    the refusal of an impure entry program, which is the routine's fault rather than the candidate's
-    (see {!apply}, gh-ocannl-2314). *)
+    callers handle as a value, or raise through {!or_raise_transform}. Every other exception
+    escaping the transforms or the finalization passes -- a bare [Invalid_argument], an array bound,
+    a [List.zip_exn] -- is a transform bug and propagates untyped, hence fatal under
+    [strict_failure_classification] (gh-ocannl-1323); so does the refusal of an impure entry
+    program, which is the routine's fault rather than the candidate's (see {!apply},
+    gh-ocannl-2314). *)
 
 val privatized_tile_widens : tile:Tnode.t -> Low_level.t -> bool
 (** The re-check of a [Privatize] tile minted at the accumulator residency (gh-ocannl-1151): every

@@ -64,7 +64,7 @@ let bench_site ~failed (name, b, m, n, k) =
     Context.compile_outcome
       ~lowered_transform:(fun opt ->
         captured := Some opt;
-        [ opt ])
+        Ok [ opt ])
       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
   in
   let leaves, pad_excluded =

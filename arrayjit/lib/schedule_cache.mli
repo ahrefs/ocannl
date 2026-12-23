@@ -213,15 +213,22 @@ val to_saved : registry -> Schedule.schedule -> saved_schedule * registry
     consistent). Raises [Invalid_argument] when an op references a symbol or tensor node the
     registry cannot resolve. *)
 
-val of_saved : canonical -> saved_schedule -> Schedule.schedule * registry
+val of_saved :
+  canonical -> saved_schedule -> (Schedule.schedule * registry, Schedule.refusal) Result.t
 (** Replays a saved schedule against a (fresh) compile's canonical form: base and static references
     resolve through [canonical], minting ops go through the {!Schedule} builders and their fresh
     symbols are recorded for later references. A dangling reference (canonical mismatch — always
-    guard with {!digest} equality first — or a corrupt entry) raises
-    [Schedule_outcome.Cause_at (Transform, Illegal_schedule { check = "Schedule_cache.of_saved"; _
-     })] ([check = "Schedule_cache.tn_of_ref"] for a tensor-node index, as {!tn_of_ref}): a typed
+    guard with {!digest} equality first — or a corrupt entry) is
+    [Error (Illegal_schedule { check = "Schedule_cache.of_saved"; _ })]
+    ([check = "Schedule_cache.tn_of_ref"] for a tensor-node index, as {!tn_of_ref}): a typed
     refusal, so a cache replay declines into a re-search instead of ending [Autotune.tune] under
-    strict failure classification (gh-ocannl-1242). *)
+    strict failure classification (gh-ocannl-1242). Only these two lookups give an [Error]; an
+    exception escapes to the caller's boundary, which judges it as any other (gh-ocannl-3027). *)
+
+val with_decode_fault : (saved_optop -> unit) -> (unit -> 'a) -> 'a
+(** Test seam, as {!Schedule.with_transform_fault}: runs the body with the fault called on each op
+    {!of_saved} is about to decode on this domain; raising from it injects a decoder bug, which no
+    input can trigger. The previous fault is restored on return or exception. *)
 
 val minted_roles_of_op : canonical -> saved_optop -> mint_role list
 (** The {!mint_role}s minted by a single saved op against [canonical], in the order {!of_saved} and

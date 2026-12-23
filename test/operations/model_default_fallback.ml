@@ -95,7 +95,7 @@ let () =
   let c, _d, comp = pair "classified" in
   let classified =
     Context.compile_outcome
-      ~lowered_transform:(annotate_mixed ~zero:c.Tensor.value)
+      ~lowered_transform:(fun opt -> Ok (annotate_mixed ~zero:c.Tensor.value opt))
       ~provenance:Ir.Schedule_outcome.Candidate ~candidate:"bad-annotation" (Context.auto ()) comp
       Ir.Indexing.Empty
   in
@@ -119,7 +119,7 @@ let () =
   let ctx, routine =
     Autotune.compile_advisory
       ~on_fallback:(fun exn -> fell_back := Some (Exn.to_string exn))
-      (annotate_mixed ~zero:c.Tensor.value)
+      (fun opt -> Ok (annotate_mixed ~zero:c.Tensor.value opt))
       (Context.auto ()) comp Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in
@@ -139,7 +139,7 @@ let () =
         (Autotune.compile_advisory
            ~on_fallback:(fun exn -> fell_back := Some (Exn.to_string exn))
            ~fallback_if:(fun () -> false)
-           (annotate_mixed ~zero:c.Tensor.value)
+           (fun opt -> Ok (annotate_mixed ~zero:c.Tensor.value opt))
            (Context.auto ()) comp Ir.Indexing.Empty
           : Context.t * Context.routine);
       None
@@ -194,7 +194,7 @@ let () =
   let ctx, routine =
     Autotune.compile_advisory
       ~on_fallback:(fun exn -> fell_back := Some (Exn.to_string exn))
-      (fun opt -> [ opt ])
+      (fun opt -> Ok [ opt ])
       (Context.auto ()) comp Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in

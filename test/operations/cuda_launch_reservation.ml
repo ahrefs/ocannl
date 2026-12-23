@@ -363,7 +363,7 @@ let () =
              else
                Result.bind
                  (Context.compile_lowered_outcome
-                    ~lowered_transform:(two_segments ~static_indices:[])
+                    ~lowered_transform:(fun o -> Ok (two_segments ~static_indices:[] o))
                     ~provenance:SO.User_schedule (Lazy.force base_ctx)
                     (Context.lowering_as_written ~name o))
                  ~f:(Context.link_outcome ~provenance:SO.User_schedule)

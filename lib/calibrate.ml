@@ -275,7 +275,7 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
             ~on_choice:(fun c -> choice := Some c)
             ctx Idx.Empty
         with
-        | Some t -> t
+        | Some t -> fun opt -> Ir.Schedule.or_raise_transform (t opt)
         | None ->
             raise
               (Utils.User_error

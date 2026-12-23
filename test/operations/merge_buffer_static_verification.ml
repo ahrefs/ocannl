@@ -40,7 +40,9 @@ let () =
      b.value. *)
   let%cd consumer = out =: b.merge in
   let consumer_code =
-    Backend.compile_lowered (Backends.lower (module Backend) root.optimize_ctx Idx.Empty consumer)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered
+         (Backends.lower (module Backend) root.optimize_ctx Idx.Empty consumer))
   in
 
   (* [src] holds a.value, b.value and out.value, initialized from host. After gh-ocannl-333 the host

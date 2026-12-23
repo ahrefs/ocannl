@@ -169,12 +169,14 @@ let () =
   let%cd copy_merge = tmp =: owner_g.merge in
   let%cd add_temp = owner_g =+ tmp in
   let copy_code =
-    Backend.compile_lowered
-      (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty copy_merge)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered
+         (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty copy_merge))
   in
   let add_code =
-    Backend.compile_lowered
-      (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty add_temp)
+    Ir.Schedule.or_raise_transform
+      (Backend.compile_lowered
+         (Backends.lower (module Backend) (Backend.empty_optimize_ctx ()) Idx.Empty add_temp))
   in
   (match
      Backend.device_to_device owner_g.Tensor.value ~into_merge_buffer:Copy ~dst:ctx0 ~src:ctx1

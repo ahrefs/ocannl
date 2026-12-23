@@ -258,7 +258,7 @@ let () =
   let compile ?(transform = fun o -> o) name tensor =
     Test_utils.with_fp16_auto (fun () ->
         Context.compile_outcome
-          ~lowered_transform:(fun o -> [ transform o ])
+          ~lowered_transform:(fun o -> Ok [ transform o ])
           ~provenance:SO.Candidate ~candidate:name (Context.auto ())
           (named name (Train.forward tensor))
           Ir.Indexing.Empty)

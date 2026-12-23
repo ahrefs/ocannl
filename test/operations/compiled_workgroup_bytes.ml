@@ -189,11 +189,8 @@ let fixture ?(materialize = true) ?(fp16_wide = false) ?scratch_triple tag build
         let outcome =
           compile_and_measure ~capabilities ~no_scratch ~candidate:label
             ~lowered_transform:(fun o ->
-              [
-                Sched.or_raise_transform
-                  (Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q o) ~f:(fun sched ->
-                       Sched.apply_classified sched o));
-              ])
+              Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q o) ~f:(fun sched ->
+                  Result.map (Sched.apply_classified sched o) ~f:List.return))
             (Context.auto ()) fwd
         in
         report ~granule ~tag ~label outcome;
@@ -359,7 +356,7 @@ let run_byte_probe ~stage_v ~tag ~bi ~cols =
       sp_i :: stage u.Tensor.value [ i_i ]
       :: (if stage_v then [ stage v.Tensor.value [ j ] ] else [])
     in
-    [ Sched.apply ops opt ]
+    Ok [ Sched.apply ops opt ]
   in
   let outcome =
     compile_and_measure ~capabilities ~no_scratch:capabilities ~candidate:tag ~lowered_transform ctx

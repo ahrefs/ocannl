@@ -701,7 +701,7 @@ let backend_contraction_off () =
 let link_outcome ?ctx ?program ?(bindings = Idx.Empty) ?(default_schedule = false) ~name ~provenance
     ?candidate (o : LL.optimized) =
   let ctx = match ctx with Some ctx -> ctx | None -> Lazy.force base_ctx in
-  let lowered_transform = if default_schedule then None else Some (fun x -> [ x ]) in
+  let lowered_transform = if default_schedule then None else Some (fun x -> Ok [ x ]) in
   Result.bind
     (Context.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
        (Context.lowering_as_written ~name ?program ~bindings o))

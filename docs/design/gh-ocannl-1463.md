@@ -301,10 +301,10 @@ candidate declines. `Schedule.apply` preserves its public `Invalid_argument` con
 `Autotune.sketch_segmentation`, `Autotune.sketch_replay`, and their fallible callbacks (`~preset`,
 `~schedule`, `~sketch`) also return `Result.t`, with `with_fission_state` restoring registered
 placement promotions on `Error` as well as on raised exceptions (including asynchronous
-interrupts). `Schedule.or_raise_transform` now stays strictly at outer `?lowered_transform` /
-non-search library entry points (`fission_scheduled`, `maybe_default_schedules`,
-`compile_candidate_gated`'s `staged` handoff, `seeded_default_transform`,
-`pinned_sketch_transform`, `model_explain_of`), `bin/`, `benchmarks/`, and tests.
+interrupts). Since `#3027` a refusal also crosses the compile entries that return an outcome as a
+value, so `Schedule.or_raise_transform` stays strictly in raising wrappers: the library's
+(`fission_scheduled`, `maybe_default_schedules`, `Schedule_cache.tn_of_ref`,
+`pinned_sketch_transform`, `model_explain_of`), `lib/`, `bin/`, `benchmarks/`, and tests.
 
 `Result.t` types the declines a candidate makes on purpose and forces callers to handle them
 exhaustively. However, OCaml has no checked-exception or typed-effect system: a transform

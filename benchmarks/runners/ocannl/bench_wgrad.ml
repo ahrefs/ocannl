@@ -102,7 +102,7 @@ let () =
         in
         List.iter (Ir.Low_level.flat_lines [ opt.Ir.Low_level.llc ]) ~f:(fun stmt ->
             if List.is_empty !loops && writes stmt then loops := nest [] stmt);
-        [ opt ])
+        Ok [ opt ])
       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
   in
   let backend = Context.backend_name ctx in
@@ -152,10 +152,11 @@ let () =
                   plan (written o) rank bound (leg compute) (leg memory)
             | None -> Stdio.printf "wgrad-model: plan=%s kernel=[%s] no coverage\n" plan (written o))
   in
-  predict "default"
-    (Ir.Schedule.maybe_default_schedules
-       ~facts:(Context.backend_facts_of_name backend)
-       ~limits ~static_indices:[]);
+  predict "default" (fun opt ->
+      Ok
+        (Ir.Schedule.maybe_default_schedules
+           ~facts:(Context.backend_facts_of_name backend)
+           ~limits ~static_indices:[] opt));
   Option.iter (Autotune.seeded_transform ctx Ir.Indexing.Empty) ~f:(predict "seeded");
   let report = ref None in
   let t0 = Unix.gettimeofday () in
