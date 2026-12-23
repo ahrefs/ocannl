@@ -165,23 +165,29 @@ DEFAULT_WEIGHT=1
 # -> 262, autotune_sketch_placements 453 -> 49), so the table measured under
 # libgomp's default spin dealt one shard 37 CPU-minutes and the other 44.
 # Shared dependencies are left out. Units under 2s weigh DEFAULT_WEIGHT; the
-# 272 of them averaged 0.4s.
+# 272 of them averaged 0.4s. The three units sweep_harness was split into
+# (gh-ocannl-2994) are estimates until a refresh measures them. They share its
+# measured 186 as its parts shared one serial run on macbook-pro: 559 s, of
+# which 315 s remote, 234 s integration and 10 s aggregators. Of its 411 wall
+# seconds below, sweep_harness takes the same share; sweep_remote takes 150 and
+# not 231, since its mutants now run three at a time.
 WEIGHTS='
 autotune_staffed_singles 312
 flip_abandonment 269
 autotune_composite_playoff 262
 padded_conv_cache 202
-sweep_harness 186
 autotune_round_expansion 165
 @rest 161
 flip_twins 133
 autotune_device_memory 125
 slot_kind_live 124
 autotune_candidate_release 121
+sweep_remote 104
 bridge_arm_coverage 92
 autotune_smoke 87
 schedule_conv_gemm 82
 online_softmax_block_fast_math 81
+sweep_harness 78
 online_softmax 74
 placement_store 74
 online_softmax_fp_licences 73
@@ -321,9 +327,9 @@ seeded_default 4
 seeding_census 4
 set_values_pool_coalescing 4
 sketch_family_tree 4
-sweep_components 4
 tile_mma_narrow 4
 transformer_test 4
+sweep_aggregators 4
 atomic_file_rename_scan 3
 autotune_routine_name 3
 cache_dir_ignores 3
@@ -393,13 +399,14 @@ workgroup_memory_accounting 2
 # under 30s left out. Wall-clock moves with a unit's neighbours
 # (gh-ocannl-1503), so read the check as a rough one.
 WALL_WEIGHTS='
-sweep_harness 411
 autotune_staffed_singles 285
 autotune_composite_playoff 266
 flip_abandonment 265
 padded_conv_cache 210
 @rest 202
+sweep_harness 175
 autotune_round_expansion 165
+sweep_remote 150
 flip_twins 136
 autotune_device_memory 129
 slot_kind_live 126

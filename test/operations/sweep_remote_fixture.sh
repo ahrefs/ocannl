@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Sourced by sweep_harness.sh: execute the sweep's emitted remote shell text
+# Sourced by sweep_remote.sh: execute the sweep's emitted remote shell text
 # unchanged, in cloned fixture homes. No backend or real host runs.
 remote_root=$tmp/remote
 remote_bin=$tmp/remote-bin
@@ -638,7 +638,7 @@ absent 'serial rerun' <<<"$local_control"
 
 # The former SSH fake and broken shipping commands must lose these oracles.
 # Children isolate the remote cases and never recurse into the controls.
-if [ "$remote_only" = 0 ]; then
+if [ "$remote_controls" = 1 ]; then
   # The children run under this very bash, by path: on Windows a bare `bash` from Python resolves
   # to System32's WSL launcher, not Git Bash.
   this_bash=$BASH
@@ -646,6 +646,7 @@ if [ "$remote_only" = 0 ]; then
   remote_hang_legs=0
   case $remote_hang_probe in *dune*) remote_hang_legs=1 ;; esac
   python3 - "$this_bash" "$remote_hang_legs" "$0" "$sweep" "$aggregate" "$verdict_probe" "$tmp/remote-controls" <<'PY_CONTROLS'
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
 import shutil
@@ -655,7 +656,7 @@ this_bash = sys.argv[1]
 remote_hang_legs = sys.argv[2] == '1'
 harness, sweep, aggregate, verdict, scratch = map(lambda p: Path(p).resolve(), sys.argv[3:])
 controls = [
-    ('old-ssh', 'harness', 'local) exec "$SWEEP_TEST_REMOTE_DRIVER" "$@" ;;', 'local) exit 1 ;;', 'remote_row'),
+    ('old-ssh', 'sweep_harness_fixture.sh', 'local) exec "$SWEEP_TEST_REMOTE_DRIVER" "$@" ;;', 'local) exit 1 ;;', 'remote_row'),
     ('no-evidence', 'sweep', '  window_red "$1" && return 0', '  : # lost evidence arm', 'serial rerun: all clean'),
     ('no-lock', 'sweep', '''  printf 'mkdir -p "$(dirname "%s")" && exec 9>"%s.lock" && flock -n 9 || exit 126; ' "$1" "$1"''', "  printf ':; '", 'remote_row'),
     ('no-retry', 'sweep', '    [ -n "$GUEST_ID" ] && return 0', '    return 0 # lost identity retry', 'error:vm-replaced:dxg'),
@@ -681,7 +682,11 @@ if remote_hang_legs:
 helpers = re.findall(r'^\. "\$SWEEP_TOOLS/([^"\n]+)"$', sweep.read_text(), re.M)
 if not helpers:
     raise RuntimeError('no sweep helpers discovered')
-for name, target, old, new, oracle in controls:
+parts = re.findall(r'^\. "\$\(dirname "\$0"\)/([^"\n]+)"$', harness.read_text(), re.M)
+if len(parts) < 2:
+    raise RuntimeError('no harness parts discovered')
+def caught(control):
+    name, target, old, new, oracle = control
     dest = scratch / name
     for directory in ['test/operations', 'scripts', 'tools', 'benchmarks', 'bin']:
         (dest / directory).mkdir(parents=True)
@@ -705,24 +710,23 @@ for name, target, old, new, oracle in controls:
     shutil.copy2(sweep.parent.parent / 'benchmarks/check-box.sh', dest / 'benchmarks/check-box.sh')
     shutil.copy2(sweep.parent.parent / 'benchmarks/fixture_digest.py', dest / 'benchmarks/fixture_digest.py')
     shutil.copy2(harness.parent.parent.parent / 'bin/dune', dest / 'bin/dune')
-    # The live test/operations/dune too: the harness commits it into its fixture (gh-ocannl-1104).
-    for file in [harness, harness.parent / 'sweep_remote_fixture.sh', harness.parent / 'dune']:
-        shutil.copy2(file, dest / 'test/operations' / file.name)
+    for part in [harness.name] + parts:
+        shutil.copy2(harness.parent / part, dest / 'test/operations' / part)
     for support in ['harness-support.sh', 'process-group.sh']:
         destination = dest / 'scripts' / support
         # A sourced sweep helper may already have staged this support file,
         # with Dune's read-only mode. Do not overwrite that copy.
         if not destination.exists():
             shutil.copy2(harness.parent.parent.parent / 'scripts' / support, destination)
-    # A target is the harness, the sweep, or one of the helpers it sources, by file name.
-    file = dest / ('test/operations/' + harness.name if target == 'harness'
+    # A target is a file the harness sources, the sweep, or one of the helpers it sources, by name.
+    file = dest / ('test/operations/' + target if target in parts
                    else 'tools/' + (sweep.name if target == 'sweep' else target))
     text = file.read_text()
     if text.count(old) != 1:
         raise RuntimeError('ambiguous mutation anchor: ' + name)
     file.chmod(file.stat().st_mode | 0o200)
     file.write_text(text.replace(old, new))
-    command = [this_bash, (dest / 'test/operations' / harness.name).as_posix(), '--remote-only',
+    command = [this_bash, (dest / 'test/operations' / harness.name).as_posix(), '--no-controls',
                (dest / 'tools' / sweep.name).as_posix(), aggregate.as_posix(), verdict.as_posix(),
                'fixture', 'fixture', 'fixture']
     result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -730,6 +734,10 @@ for name, target, old, new, oracle in controls:
     if result.returncode != 1 or oracle not in result.stdout:
         print(result.stdout, file=sys.stderr)
         raise RuntimeError(f'{name}: expected oracle rejection, got {result.returncode}')
-    print(f'local remote negative control {name}: caught', flush=True)
+    return name
+# Each child has a scratch tree and fixture homes of its own, and mostly waits: three at a time.
+with ThreadPoolExecutor(max_workers=3) as pool:
+    for name in pool.map(caught, controls):
+        print(f'local remote negative control {name}: caught', flush=True)
 PY_CONTROLS
 fi

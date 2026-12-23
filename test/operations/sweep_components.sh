@@ -1,17 +1,32 @@
 #!/usr/bin/env bash
 # Direct fixtures for the sourced sweep components. No sweep, remote host or OCaml
 # executable is launched. Run `bash test/operations/sweep_components.sh [COMPONENT]`;
-# COMPONENT is all (default), lab, fleet, fingerprint, state, tokens or supervisor.
+# COMPONENT is all (default), lab, fleet, fingerprint, state, tokens or supervisor: its fixture,
+# then the mutants of the component that fixture must reject. Each has an alias of its own,
+# @test/operations/runtest-sweep_components-COMPONENT, which depends on the tools component_tools
+# names for it. With --tools DIR the fixture runs over DIR's copies, without the mutants: how a
+# mutant is judged.
 set -uo pipefail
 . "$(dirname "$0")/../../scripts/harness-support.sh"
 . "$(dirname "$0")/../../scripts/process-group.sh"
 component=${1:-all}
 [ $# -eq 0 ] || shift
 case $component in all | lab | fleet | fingerprint | state | tokens | supervisor) ;; *) echo "unknown component: $component" >&2; exit 2 ;; esac
+component_tools() { # COMPONENT -> the tools its fixture sources
+  case $1 in
+    lab) echo lab-map.sh ;;
+    fleet) echo lab-map.sh fleet-worker-candidates.sh fleet-registry.sh ;;
+    fingerprint) echo box-jobs.sh kernel-window.sh gpu-tokens.sh sweep-fingerprint.sh ;;
+    state) echo sweep-unit-state.sh ;;
+    tokens) echo fleet-worker-candidates.sh gpu-tokens.sh sweep-supervisor.sh ;;
+    supervisor) echo sweep-supervisor.sh ;;
+  esac
+}
+controls=1
 TOOLS=$(cd "$(dirname "$0")/../../tools" && pwd)
 if [ "${1:-}" = --tools ]; then
   [ $# -ge 2 ] || { echo "--tools requires a directory" >&2; exit 2; }
-  TOOLS=$2
+  TOOLS=$2 controls=0
   shift 2
 fi
 harness_args "$@"
@@ -511,14 +526,13 @@ PERL
 # A green fixture must fail when its shipping function is broken. Each child
 # runs one component, so these controls never recurse into another control set.
 controls_fixture() {
-  local kind target_component module pattern control rc
+  local kind target_component module pattern control rc tool
   for kind in lab fleet fingerprint state tokens supervisor-mask supervisor-setpgid supervisor-reentry; do
     target_component=${kind%%-*}
+    case $component in all | "$target_component") ;; *) continue ;; esac
     control=$TMP/mutant-$kind
     mkdir -p "$control"
-    cp "$TOOLS"/lab-map.sh "$TOOLS"/fleet-registry.sh "$TOOLS"/sweep-fingerprint.sh \
-      "$TOOLS"/sweep-unit-state.sh "$TOOLS"/box-jobs.sh "$TOOLS"/kernel-window.sh \
-      "$TOOLS"/gpu-tokens.sh "$TOOLS"/sweep-supervisor.sh "$control/"
+    for tool in $(component_tools "$target_component"); do cp "$TOOLS/$tool" "$control/"; done
     chmod u+w "$control"/*.sh
     case $kind in
       lab)
@@ -584,5 +598,5 @@ case $component in all | fingerprint) fingerprint_fixture ;; esac
 case $component in all | state) state_fixture ;; esac
 case $component in all | tokens) tokens_fixture ;; esac
 case $component in all | supervisor) supervisor_fixture ;; esac
-case $component in all) controls_fixture ;; esac
+[ "$controls" = 0 ] || controls_fixture
 finish
