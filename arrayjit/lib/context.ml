@@ -1335,11 +1335,18 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
 
 let lineage_state ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) }
 
-let same_lineage_state (a : Ir.Low_level.optimize_ctx) (b : Ir.Low_level.optimize_ctx) =
-  (phys_equal a.placements b.placements || Tn.Placements.equal a.placements b.placements)
-  && phys_equal a.computations b.computations
-  && phys_equal a.inline_preferences b.inline_preferences
-  && phys_equal a.footprint_preferences b.footprint_preferences
+(* Every field is named, so that one added to the state cannot be left out: a lowering compiled
+   where a field differs would replace the context's value of it with its own. For
+   [alias_candidates] that would drop what keeps codegen from calling overlapping buffers
+   [restrict]. *)
+let same_lineage_state (a : Ir.Low_level.optimize_ctx)
+    ({ computations; placements; alias_candidates; inline_preferences; footprint_preferences } :
+      Ir.Low_level.optimize_ctx) =
+  (phys_equal a.placements placements || Tn.Placements.equal a.placements placements)
+  && phys_equal a.computations computations
+  && Set.equal a.alias_candidates alias_candidates
+  && phys_equal a.inline_preferences inline_preferences
+  && phys_equal a.footprint_preferences footprint_preferences
 
 let backend_classifier ctx =
   Backends.query ctx.wrapped

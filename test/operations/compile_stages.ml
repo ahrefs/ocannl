@@ -247,9 +247,14 @@ let () =
   in
   p "same placements with different persistent computations is refused as a foreign lineage"
     (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff lowering));
+  (* One field each: [LL.prefer_inline] would replace the other set too, withdrawing from it. *)
   let record_diff_inline_prefs =
     let octx = record.Ir.Low_level.optimize_ctx in
-    { record with Ir.Low_level.optimize_ctx = LL.prefer_inline octx [ x.Tensor.value ] }
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with inline_preferences = Set.add octx.inline_preferences x.Tensor.value };
+    }
   in
   let second_diff_inline =
     link_as_written first
@@ -260,7 +265,11 @@ let () =
          Context.compile_lowered second_diff_inline lowering));
   let record_diff_fp_prefs =
     let octx = record.Ir.Low_level.optimize_ctx in
-    { record with Ir.Low_level.optimize_ctx = LL.prefer_footprint octx [ x.Tensor.value ] }
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with footprint_preferences = Set.add octx.footprint_preferences x.Tensor.value };
+    }
   in
   let second_diff_fp =
     link_as_written first
@@ -268,6 +277,22 @@ let () =
   in
   p "same placements and computations with different footprint_preferences is refused as foreign"
     (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff_fp lowering));
+  (* What a compile learned about overlapping buffers is part of the state: a lowering made before
+     it would link without it, and later codegen would declare those buffers [restrict]. *)
+  let record_diff_alias =
+    let octx = record.Ir.Low_level.optimize_ctx in
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with alias_candidates = Set.add octx.alias_candidates x.Tensor.value };
+    }
+  in
+  let second_diff_alias =
+    link_as_written first
+      (Context.lowering_as_written ~name:"cst_shared_diff_alias" record_diff_alias)
+  in
+  p "same placements and computations with different alias_candidates is refused as foreign"
+    (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff_alias lowering));
   (* A decision is recorded in the child it returns, so what is decided on a sibling is nothing to
      the contexts that share the state the lowering was made from. *)
   let compiles ctx =

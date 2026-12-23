@@ -3799,9 +3799,9 @@ files.
     lowers for itself behind `Lineage_refused`.
   - Bounds drift is deliberately not an invalidation input: a link proposing an index tensor's
     bounds makes a later fresh lowering fold guards the base kept, and before gh-ocannl-1526 every
-    later candidate grafted that drifted lineage fork onto the base's code. The held lowering keeps the state
-    the base code was decided under; the contract is equality with a fresh lowering under the
-    base's inputs (`autotune_lowering_reuse_drift`). When `blind_rebase` swaps in the bounds-blind
+    later candidate grafted that drifted lineage fork onto the base's code. The held lowering
+    keeps the state the base code was decided under; the contract is equality with a fresh lowering
+    under the base's inputs (`autotune_lowering_reuse_drift`). When `blind_rebase` swaps in the bounds-blind
     base (gh-ocannl-1614), the search lowers again under `LL.without_node_bounds` and holds that
     lowering instead, code and state together.
   - Observing it is the test's job, through the driver: `autotune_lowering_reuse` runs its
@@ -3920,7 +3920,7 @@ files.
   (refusing `placements-` and `abandonment-` entries) and drops all digests, versions, and timings.
   `Winner_fixture.validate` / `Winner_fixture.replay` validate segmentation coverage, `Zeros`
   segment kind coherence, every axis (`Base`, `Static`, `Minted`) and tensor-node anchor, and live
-  op preconditions on a hermetic copy before applying to a fresh lowering, refusing stale anchors
+  op preconditions before applying to a fresh lowering, refusing stale anchors
   by name rather than silently skipping. `test/operations/fixtures/gh2347_tf32_fissioned_epilogue.sexp`
   and `test/operations/winner_fixture_replay.ml` pin gh-ocannl-2347's saved winner and every
   stale-anchor refusal class.

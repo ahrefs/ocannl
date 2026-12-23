@@ -714,7 +714,8 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      (Slice 4) are built where a reader runs and never held in an `optimize_ctx`.
      `Context.copy_lowering` went too, a lowering being a value. `Context.same_lineage_state` still
      compares the preference sets physically, so a compile or decision that records nothing shares
-     its parent's lineage state, where the copy used to make it foreign.
+     its parent's lineage state, where the copy used to make it foreign; it compares
+     `alias_candidates` too, which that copy had covered for.
 6. **Slice 6 (Y1c): seal at backend/tuner/cache boundaries, delete forcing readers & peeks, switch digests.**
    - *Goal:* Seal candidates in `Backends.compile_lowered`, `Autotune.validate_segments_for_model`,
      and `Schedule_cache.canonicalize`; replace all 21 forcing calls (`c_syntax.ml` 12, `low_level.ml`
