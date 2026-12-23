@@ -3611,11 +3611,10 @@ let inherited_local_read_rejection (tn : Tn.t) : string =
    routine of the lineage stored a computation. The decider never virtualizes a read-before-write
    node it decides itself, so a node this routine writes got here through a [Virtual] placement made
    elsewhere: an intent, or an earlier routine. *)
-let missing_computation_rejection (plc : Tn.Placements.open_) (traced : traced_array) : string =
-  let tn = traced.tn in
+let missing_computation_rejection (plc : Tn.Placements.open_) ~written_here (tn : Tn.t) : string =
   let name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
   let cause =
-    if traced.has_assignment || traced.zeroed_out then
+    if written_here then
       [%string
         "This routine writes %{name}, but reads it before it does, or reads its own previous value \
          -- an =: whose right-hand side names %{name}, or =+ and the other accumulations without \
@@ -4147,13 +4146,12 @@ let computation_free_locals ?scope_retracts ?decide_where ?init_loops ~self code
    producing [top_llc] met in the candidate's own code and left un-inlined (see [virtual_llc]'s
    [capture]): such a capture is never stored. *)
 let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
-    ~(capture_hit : capture_hit option) ~guarded ~in_scan ~enclosing ~enclosing_locals traced
+    ~(capture_hit : capture_hit option) ~guarded ~in_scan ~enclosing ~enclosing_locals top_tn
     static_indices top_llc =
   let exception Non_virtual of string in
   let statics_set = Indexing.statics_set static_indices in
   let at_idcs = ref None in
   let has_setter = ref false in
-  let top_tn = traced.tn in
   let check_idcs loop_ranges indices =
     (match !at_idcs with
     | None -> at_idcs := Some indices
@@ -4313,7 +4311,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     fold ~policy:structural ~hooks:{ (hooks ()) with statement; scalar } ~init:() llc
   in
   try
-    if Tn.Placements.known_non_virtual optim_ctx.placements traced.tn then
+    if Tn.Placements.known_non_virtual optim_ctx.placements top_tn then
       raise @@ Non_virtual "11:already-non-virtual";
     (* gh-ocannl-1514, gh-ocannl-1551: the capture met, in the candidate's own code, an inherited
        read that refuses the routine where it executes, in an arm the template cannot decide (its
@@ -4325,7 +4323,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
        judged wherever they land ([refuse_uncovered_local_reads], gh-ocannl-1646) -- is never
        recorded as a hit ([virtual_llc]'s [carried_local_read], gh-ocannl-1645). *)
     Option.iter capture_hit ~f:(fun hit ->
-        if Tn.Placements.known_virtual optim_ctx.placements traced.tn then
+        if Tn.Placements.known_virtual optim_ctx.placements top_tn then
           raise @@ Utils.User_error (capture_hit_rejection hit);
         match hit with
         | Capture_reads_merge _ -> raise @@ Non_virtual "154:capture-reads-merge"
@@ -4377,9 +4375,7 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
                (Option.exists !at_idcs
                   ~f:(Indexing.Index_vec.exists ~f:(axis_index_mentions_symbol s)))
         then raise @@ Non_virtual "147:enclosing-repetition-loop");
-    let current_computations =
-      Map.find optim_ctx.computations traced.tn |> Option.value ~default:[]
-    in
+    let current_computations = Map.find optim_ctx.computations top_tn |> Option.value ~default:[] in
     let stored =
       elide_unevaluated_operands static_indices
         ~opaque:(fun s ->
@@ -4389,14 +4385,14 @@ let%diagn2_sexp check_and_store_virtual (optim_ctx : optimize_ctx)
     {
       optim_ctx with
       computations =
-        Map.set optim_ctx.computations ~key:traced.tn
-          ~data:(supersede ~self:traced.tn (!at_idcs, stored) current_computations);
+        Map.set optim_ctx.computations ~key:top_tn
+          ~data:(supersede ~self:top_tn (!at_idcs, stored) current_computations);
     }
   with Non_virtual i -> (
-    match Tn.Placements.get optim_ctx.placements traced.tn with
+    match Tn.Placements.get optim_ctx.placements top_tn with
     | Some (Virtual, decided_by) ->
-        raise (Utils.User_error (virtual_unstorable_rejection traced.tn ~decided_by ~code:i))
-    | _ -> place optim_ctx traced.tn Never_virtual (Site i))
+        raise (Utils.User_error (virtual_unstorable_rejection top_tn ~decided_by ~code:i))
+    | _ -> place optim_ctx top_tn Never_virtual (Site i))
 
 (* Loop symbols a scalar expression's value depends on, syntactically, resolving scalar scope-locals
    through [locals] — accumulated per-scope-id assignment symbols (see {!scope_value_syms}). *)
@@ -5956,13 +5952,14 @@ let pin_lane_extract_counter counter placements =
       Tn.Placements.update placements ctr Never_virtual (Site "146:lane-extract-counter"))
 
 let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_range ~id
-    ~inherited_merge_tainted ~inherited_tns (optim_ctx : optimize_ctx) (traced : traced_array)
+    ~inherited_merge_tainted ~inherited_tns ~written_here (optim_ctx : optimize_ctx) (tn : Tn.t)
     (static_indices : Indexing.static_symbol list) (call_args : Indexing.Index_vec.t) :
     (t * Set.M(Int).t) option * optimize_ctx =
   let computations =
-    Map.find optim_ctx.computations traced.tn
+    Map.find optim_ctx.computations tn
     |> Option.value_or_thunk ~default:(fun () ->
-        raise @@ Utils.User_error (missing_computation_rejection optim_ctx.placements traced))
+        raise
+        @@ Utils.User_error (missing_computation_rejection optim_ctx.placements ~written_here tn))
   in
   (* Review round 2 of the gh-610/611 PR: a computation INHERITED from an earlier routine of the
      lineage that reads a merge buffer must not be consumed here — merge-buffer contents are
@@ -5971,18 +5968,18 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
      the one it was written against. Detection is at consumption time because only the entry-time
      snapshot (taken in [virtual_llc]) can tell inherited components from ones stored during this
      routine's own walk; a post-hoc scan of the final code cannot. *)
-  if Hash_set.mem inherited_merge_tainted traced.tn then
-    raise @@ Utils.User_error (cross_routine_merge_splice_rejection traced.tn);
+  if Hash_set.mem inherited_merge_tainted tn then
+    raise @@ Utils.User_error (cross_routine_merge_splice_rejection tn);
   (* gh-ocannl-1897: a node already committed virtual when the routine started -- declared, or by an
      earlier routine of the lineage -- skipped [decide_placements]' coverage rule, so the inliner
      must prove its guards' fallback itself. During the walk nothing else is [Virtual]: this
      routine's own commitments come at cleanup, and sibling compiles fork the lineage. An inherited
      node is one of these or was judged by that rule here (no local write covers its reads, so it
      owns a buffer and no read of it is inlined), so [inherited_tns] adds nothing. *)
-  let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements traced.tn in
+  let coverage_exempt = Tn.Placements.known_virtual optim_ctx.placements tn in
   match
     instantiate_computations ~fresh_symbol ~placements:optim_ctx.placements ~call_range
-      ~coverage_exempt ~id traced.tn computations static_indices call_args
+      ~coverage_exempt ~id tn computations static_indices call_args
   with
   | Ok { body; counter; active } ->
       ( Some (body, active),
@@ -5995,17 +5992,17 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
          actionably instead. gh-ocannl-1551: a capture walk, which cannot tell whether the read
          executes, passes [on_inherited_unservable] to record the refusal instead; the read then
          stays a buffer read and nothing is committed. *)
-      if Hash_set.mem inherited_tns traced.tn then (
+      if Hash_set.mem inherited_tns tn then (
         match on_inherited_unservable with
-        | None -> raise (Utils.User_error (inherited_uninlinable_rejection traced.tn ~code:i))
+        | None -> raise (Utils.User_error (inherited_uninlinable_rejection tn ~code:i))
         | Some record ->
             record i;
             (None, optim_ctx))
-      else if Tn.Placements.known_virtual optim_ctx.placements traced.tn then
+      else if Tn.Placements.known_virtual optim_ctx.placements tn then
         (* Declared virtual: no materialization to decline to either ([Never_virtual] over [Virtual]
            is the placement table's "already virtual" collision). *)
-        raise (Utils.User_error (declared_uninlinable_rejection traced.tn ~code:i))
-      else (None, place optim_ctx traced.tn Never_virtual (Site i))
+        raise (Utils.User_error (declared_uninlinable_rejection tn ~code:i))
+      else (None, place optim_ctx tn Never_virtual (Site i))
 
 (* Unspecialized [Local] scratch-buffer dependency walk, matching [Context.observability]
    ([arrayjit/lib/context.ml]), which walks every arm via [replay_facts] / [collect_replay_facts].
@@ -6472,16 +6469,15 @@ type walk_env = {
   inherited_merge_tainted : Tnode.t Hash_set.t;
 }
 
-(* Walk-private functional find-or-register on [env.traced_store]: fast-path read on existing keys,
-   functional insert of [default_traced_array tn] when absent so dead-loop and inherited
-   [known_virtual] references keep exact parity with base [reconcile_traced_store]. *)
-let ensure_node env tn =
-  match Map.find env.traced_store tn with
-  | Some traced -> traced
-  | None ->
-      let traced = default_traced_array tn in
-      env.traced_store <- Map.add_exn env.traced_store ~key:tn ~data:traced;
-      traced
+(* The walked code is the routine's raw code, whose live accesses {!trace_node_facts} registered, so
+   a node without an entry there is a broken invariant. A node a replayed template mentions is
+   another matter: it can be an earlier routine's alone, and then has no entry (gh-ocannl-3011). *)
+let check_raw_node_traced env ~at tn =
+  if not (Map.mem env.traced_store tn) then
+    invalid_arg
+      (Stdlib.Format.asprintf
+         "BUG: Low_level.virtual_llc: the raw code's %s of %a has no entry in the traced store" at
+         Tn.Debug_name.pp (Tn.debug_name tn))
 
 (* gh-ocannl-1620: whether this routine's own writes strictly cover its live reads of the
    routine-local scratch [tn] (vacuously so when it has none). *)
@@ -6571,10 +6567,10 @@ let is_deferred_read env ~process_for tn =
    [deferred_nested]) is PROVISIONAL: it exists so a later setter of the same walk can inline the
    node, and Phase 1 restores the pre-capture persistent [computations] map in O(1) when the capture
    walk ends so the emit walk's store is the one kept. *)
-let store_statement env ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals traced llc =
+let store_statement env ~capture_hit ~guarded ~in_scan ~enclosing ~enclosing_locals tn llc =
   env.optim_ctx <-
     check_and_store_virtual env.optim_ctx ~capture_hit ~guarded ~in_scan ~enclosing
-      ~enclosing_locals traced env.static_indices llc
+      ~enclosing_locals tn env.static_indices llc
 
 (* A setter the capture walk will not store and that is not the candidate's -- a sibling of the
    shared loop, which [instantiate_computations] drops from the template -- never replays at a read
@@ -6674,16 +6670,19 @@ let check_inherited_free_locals env ?on_unbound_local ~opaque ~enclosing ~tn ~id
     else true
   else true
 
-let instantiate_read env ~(traced : traced_array) indices ~enclosing ~id =
-  let tn = traced.tn in
+let instantiate_read env ~tn indices ~enclosing ~id =
   let on_inherited_unservable =
     Option.map env.capture ~f:(fun _ code -> record_hit env (Capture_read_uninlinable (tn, code)))
   in
   let call_range s = List.Assoc.find enclosing s ~equal:Indexing.equal_symbol in
+  let written_here =
+    Option.exists (Map.find env.traced_store tn) ~f:(fun traced ->
+        traced.has_assignment || traced.zeroed_out)
+  in
   let inlined, optim_ctx =
     inline_computation ~fresh_symbol:env.fresh_symbol ?on_inherited_unservable ~call_range ~id
       ~inherited_merge_tainted:env.inherited_merge_tainted ~inherited_tns:env.inherited_tns
-      env.optim_ctx traced env.static_indices indices
+      ~written_here env.optim_ctx tn env.static_indices indices
   in
   env.optim_ctx <- optim_ctx;
   inlined
@@ -6769,9 +6768,8 @@ and close_replay_read env ?on_unbound_local ~opaque ~outer_process_for ~replay_s
         || refuse_mid_write env tn
       then r
       else
-        let traced = ensure_node env tn in
         let id = env.fresh_scope tn in
-        match instantiate_read env ~traced indices ~enclosing ~id with
+        match instantiate_read env ~tn indices ~enclosing ~id with
         | None -> r
         | Some (body, active) ->
             let prev_active =
@@ -6852,10 +6850,10 @@ and close_replay_scalar env ?on_unbound_local ~opaque ~outer_process_for ~replay
         ~walk:loop value
   | Constant _ | Constant_bits _ | Get_local _ | Get_merge_buffer _ | Embed_index _ -> value
 
-let instantiate_at_read env ?on_unbound_local ~opaque ~process_for ~(traced : traced_array) indices
-    ~enclosing ~in_scope_locals ~id =
-  Option.bind (instantiate_read env ~traced indices ~enclosing ~id) ~f:(fun (body, active) ->
-      let replay_stack = Map.singleton (module Tnode) traced.tn active in
+let instantiate_at_read env ?on_unbound_local ~opaque ~process_for ~tn indices ~enclosing
+    ~in_scope_locals ~id =
+  Option.bind (instantiate_read env ~tn indices ~enclosing ~id) ~f:(fun (body, active) ->
+      let replay_stack = Map.singleton (module Tnode) tn active in
       let unbound = ref false in
       let on_unbound =
         Option.map on_unbound_local ~f:(fun f () ->
@@ -6869,23 +6867,22 @@ let instantiate_at_read env ?on_unbound_local ~opaque ~process_for ~(traced : tr
       if
         !unbound
         || not
-             (check_inherited_free_locals env ?on_unbound_local:on_unbound ~opaque ~enclosing
-                ~tn:traced.tn ~id ~in_scope_locals body)
+             (check_inherited_free_locals env ?on_unbound_local:on_unbound ~opaque ~enclosing ~tn
+                ~id ~in_scope_locals body)
       then None
       else (
-        if Hash_set.mem env.inherited_tns traced.tn then record_spliced_reads env.spliced_reads body;
+        if Hash_set.mem env.inherited_tns tn then record_spliced_reads env.spliced_reads body;
         Some body))
 
-let inline_get env ~opaque ~process_for (traced : traced_array) indices ~enclosing ~in_scope_locals
-    : read =
-  if refuse_mid_write env traced.tn then Read_get (traced.tn, indices)
+let inline_get env ~opaque ~process_for tn indices ~enclosing ~in_scope_locals : read =
+  if refuse_mid_write env tn then Read_get (tn, indices)
   else
-    let id = env.fresh_scope traced.tn in
+    let id = env.fresh_scope tn in
     match
-      instantiate_at_read env ~opaque ~process_for ~traced indices ~enclosing ~in_scope_locals ~id
+      instantiate_at_read env ~opaque ~process_for ~tn indices ~enclosing ~in_scope_locals ~id
     with
     | Some body -> replay_scope env id indices body
-    | None -> Read_get (traced.tn, indices)
+    | None -> Read_get (tn, indices)
 
 (* gh-ocannl-616: footprint-scoped materialization of a read. The prologues minted while a top-level
    statement is walked are spliced ahead of it by the driver at the bottom; the scratch's box is the
@@ -6894,9 +6891,7 @@ let inline_get env ~opaque ~process_for (traced : traced_array) indices ~enclosi
    inherited template — and [current_writers] (that statement's written nodes) is what lets the
    setter arms tell a single-writer nest, which may host a footprint read, from a shared loop, which
    may not. *)
-let footprint_prologue env ~opaque ~process_for (traced : traced_array)
-    (indices : Indexing.Index_vec.t) ~enclosing =
-  let tn = traced.tn in
+let footprint_prologue env ~opaque ~process_for tn (indices : Indexing.Index_vec.t) ~enclosing =
   let mentioned =
     Indexing.Index_vec.fold indices
       ~init:(Set.empty (module Indexing.Symbol))
@@ -6952,8 +6947,8 @@ let footprint_prologue env ~opaque ~process_for (traced : traced_array)
       match
         instantiate_at_read env
           ~on_unbound_local:(fun () -> unbound_local := true)
-          ~opaque ~process_for ~traced call_args ~enclosing
-          ~in_scope_locals:!(env.top_visible_locals) ~id
+          ~opaque ~process_for ~tn call_args ~enclosing ~in_scope_locals:!(env.top_visible_locals)
+          ~id
       with
       | None -> if !unbound_local then `Unsupported else `Rejected
       | Some body ->
@@ -7026,16 +7021,15 @@ let footprint_prologue env ~opaque ~process_for (traced : traced_array)
    ([footprint_ok]), or at a site the prologue builder cannot shape, the decision retracts: to the
    cap's own materialization for a local producer (recorded so the decision surface does not offer
    the flip again), to plain inlining for an inherited node or an explicit preference. *)
-let footprint_get env ~opaque ~process_for ~footprint_ok (traced : traced_array) indices ~enclosing
-    ~in_scope_locals : read =
-  let tn = traced.tn in
+let footprint_get env ~opaque ~process_for ~footprint_ok tn indices ~enclosing ~in_scope_locals :
+    read =
   let retract () =
     if retract_footprint_if_capped env tn then Read_get (tn, indices)
-    else inline_get env ~opaque ~process_for traced indices ~enclosing ~in_scope_locals
+    else inline_get env ~opaque ~process_for tn indices ~enclosing ~in_scope_locals
   in
   if not footprint_ok then retract ()
   else
-    match footprint_prologue env ~opaque ~process_for traced indices ~enclosing with
+    match footprint_prologue env ~opaque ~process_for tn indices ~enclosing with
     | `Footprinted read -> read
     | `Rejected -> Read_get (tn, indices)
     | `Unsupported -> retract ()
@@ -7146,10 +7140,10 @@ let rec virtual_walk_proc env (pos : walk_pos) (llc : t) : t =
   | For_loop { index; from_; to_; body; axis } ->
       walk_for_loop env pos ~index ~from_ ~to_ ~axis ~body
   | Zero_out tn ->
-      let traced : traced_array = ensure_node env tn in
+      check_raw_node_traced env ~at:"zeroing" tn;
       if can_store_stmt env pos ~deferred:(Hash_set.mem env.deferred_nested tn) tn then
         store_statement env ~capture_hit:None ~guarded:pos.guarded ~in_scan:pos.in_scan
-          ~enclosing:pos.enclosing ~enclosing_locals:pos.enclosing_locals traced llc;
+          ~enclosing:pos.enclosing ~enclosing_locals:pos.enclosing_locals tn llc;
       finish_phase2_setter env ~in_storage_pass:pos.in_storage_pass tn;
       llc
   | Set { tn; idcs; llsc; debug } ->
@@ -7214,7 +7208,7 @@ let rec virtual_walk_proc env (pos : walk_pos) (llc : t) : t =
       If { cond = (c, prec); body }
 
 and walk_setter env (pos : walk_pos) ~tn ~prec ~rhs ~rebuild ~stored_stmt ~capture_hit =
-  let traced : traced_array = ensure_node env tn in
+  check_raw_node_traced env ~at:"write" tn;
   let known = Tn.Placements.known_non_virtual env.optim_ctx.placements tn in
   let next = if known then pos.process_for else Set.add pos.process_for tn in
   (* gh-ocannl-616: a footprint read may sit only in the right-hand side of a MATERIALIZED
@@ -7242,7 +7236,7 @@ and walk_setter env (pos : walk_pos) ~tn ~prec ~rhs ~rebuild ~stored_stmt ~captu
   let result = rebuild rhs' in
   if can_store_stmt env pos ~deferred tn then
     store_statement env ~capture_hit:(capture_hit ()) ~guarded:pos.guarded ~in_scan:pos.in_scan
-      ~enclosing:pos.enclosing ~enclosing_locals:pos.enclosing_locals traced (stored_stmt result);
+      ~enclosing:pos.enclosing ~enclosing_locals:pos.enclosing_locals tn (stored_stmt result);
   finish_phase2_setter env ~in_storage_pass:pos.in_storage_pass tn;
   result
 
@@ -7298,7 +7292,7 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
            candidate in [k]'s own setter is served at consumption time by [close_replay]. *)
         List.iteri candidates ~f:(fun k tn ->
             if walk_stores env tn then (
-              let node : traced_array = ensure_node env tn in
+              check_raw_node_traced env ~at:"loop-carried write" tn;
               let store_pf = List.fold (List.drop candidates k) ~init:pos.process_for ~f:Set.add in
               (* Snapshot the persistent computations map right before this candidate's capture walk
                  (including earlier accepted candidates) so provisional bare stores inside the
@@ -7340,7 +7334,7 @@ and walk_for_loop env (pos : walk_pos) ~index ~from_ ~to_ ~axis ~body =
               env.optim_ctx <-
                 check_and_store_virtual env.optim_ctx ~capture_hit:(Hashtbl.find hits tn)
                   ~guarded:pos.guarded ~in_scan:pos.in_scan ~enclosing:pos.enclosing
-                  ~enclosing_locals:pos.enclosing_locals node env.static_indices stored));
+                  ~enclosing_locals:pos.enclosing_locals tn env.static_indices stored));
         (* Phase 2 -- emit. Restore pre-loop computations for candidates still virtual and make each
            candidate's new computation visible only once its writes in [body] finish
            (gh-ocannl-2510), so a reader positioned before a sibling write cannot load inputs that
@@ -7383,9 +7377,9 @@ and virtual_walk_read env (pos : walk_pos) ~in_scope_locals ~footprint_ok (r : r
          virtual. *)
       r
   | Read_get (tn, indices) ->
-      let traced = ensure_node env tn in
+      check_raw_node_traced env ~at:"read" tn;
       let plc = env.optim_ctx.placements in
-      if Tn.Placements.known_non_virtual plc traced.tn then (
+      if Tn.Placements.known_non_virtual plc tn then (
         (* Review round 13: [Local] is non-virtual yet does NOT persist across routines — a node an
            earlier routine materialized as routine-local scratch has no buffer a later routine can
            read. [Local] is only ever an earlier routine's finalization decision (never declared
@@ -7411,10 +7405,10 @@ and virtual_walk_read env (pos : walk_pos) ~in_scope_locals ~footprint_ok (r : r
         r)
       else if capture_reads_inherited_merge env tn then r
       else if Hashtbl.mem env.footprint_scoped tn then
-        footprint_get env ~opaque:pos.opaque ~process_for:pos.process_for ~footprint_ok traced
-          indices ~enclosing:pos.enclosing ~in_scope_locals
+        footprint_get env ~opaque:pos.opaque ~process_for:pos.process_for ~footprint_ok tn indices
+          ~enclosing:pos.enclosing ~in_scope_locals
       else
-        inline_get env ~opaque:pos.opaque ~process_for:pos.process_for traced indices
+        inline_get env ~opaque:pos.opaque ~process_for:pos.process_for tn indices
           ~enclosing:pos.enclosing ~in_scope_locals
   | Read_get_dynamic { tn; idcs; dyn_axis; dyn_value = v, prec } ->
       (* Review round 12: a dynamically-indexed read cannot be served by recomputation (the gather
@@ -15144,8 +15138,14 @@ let refuse_uncovered_local_reads (plc : Tn.Placements.open_)
    that does not touch them. The prune is deliberately no wider than that genre: an entry recording
    a raw WRITE keeps its place even when no access survives — the vanished write is not splicing's
    doing (out-of-contract scope writes probed at the analysis level per gh-584, optimizer elisions),
-   and the raw decision-level facts are the deliverable there. Committed-[Virtual] entries stay too
-   — they are not interface material (no parameter, no allocation) but remain introspectable.
+   and the raw decision-level facts are the deliverable there. Committed-[Virtual] entries stay too:
+   they are not interface material (no parameter, no allocation), but {!compute_flip_candidates}
+   offers the inline flip of an inherited footprint-scoped node from its entry.
+
+   So afterwards the store holds (gh-ocannl-3011): the nodes whose buffer the final code accesses,
+   live or dead; the nodes the raw code writes; and the committed-[Virtual] nodes the raw code
+   mentions. A scalar local named after a node ([Local_scope], [Get_local]) is no buffer access, so
+   a virtual node only a replayed template mentions has no entry.
 
    Merge-buffer reads reconcile separately, via the return value: the result says whether the final
    code still reads the merge buffer, so the caller can drop a raw-declared [merge_node] whose read
@@ -16473,21 +16473,21 @@ let computations_at_reads ~placements ~static_indices ~raw self computations =
    for a node a heuristic cap materialized before the walk, whose computation the routine's walk
    therefore never stored — obtained by running that walk ({!virtual_llc}) over the routine's raw
    statements writing [self], in a scratch world: copies of the lineage ([ctx]), of the placements
-   as the routine's walk left them ([placements]) with [self] undecided, of the traced store and of
-   the footprint decisions — storing only [self] ([~only_store]), so every other node keeps the
-   computation the routine's walk stored instead of gaining a second copy. So the walk decides
-   everything a flip to inlining changes about the node's own computation — where it is captured,
-   which refusals apply, the raw storage of a packed-uniform producer, and a footprint read its
-   setter no longer hosts retracting to inlining or to the producer's materialization — then checks
-   that every read site the routine has for the node is one the inliner can serve, and returns the
-   scratch placements with the stored computations, the world a read of the flipped node is
-   instantiated in. [Error] carries the rejection code, tagged by who refused (gh-ocannl-1093):
-   [`Store] for the walk's own verdict on the node's computation — where it is captured, so it
-   refuses every recompute reading, footprint-scoped as well as inlined — and [`Read] for a read
-   site the inliner cannot serve, which refuses the inlined reading only. The scratch lineage
-   already holds this routine's own templates, which the re-walk's entry snapshot takes for
-   inherited ones; that changes nothing it prices — the reads of them it replays are ones the
-   routine's walk already served — beyond turning a merge-reading template into a refusal, whose
+   as the routine's walk left them ([placements]) with [self] undecided, and of the footprint
+   decisions, over the raw analysis' traced store ([traced_store]) — storing only [self]
+   ([~only_store]), so every other node keeps the computation the routine's walk stored instead of
+   gaining a second copy. So the walk decides everything a flip to inlining changes about the node's
+   own computation — where it is captured, which refusals apply, the raw storage of a packed-uniform
+   producer, and a footprint read its setter no longer hosts retracting to inlining or to the
+   producer's materialization — then checks that every read site the routine has for the node is one
+   the inliner can serve, and returns the scratch placements with the stored computations, the world
+   a read of the flipped node is instantiated in. [Error] carries the rejection code, tagged by who
+   refused (gh-ocannl-1093): [`Store] for the walk's own verdict on the node's computation — where
+   it is captured, so it refuses every recompute reading, footprint-scoped as well as inlined — and
+   [`Read] for a read site the inliner cannot serve, which refuses the inlined reading only. The
+   scratch lineage already holds this routine's own templates, which the re-walk's entry snapshot
+   takes for inherited ones; that changes nothing it prices — the reads of them it replays are ones
+   the routine's walk already served — beyond turning a merge-reading template into a refusal, whose
    inlined merge read would have made the count opaque anyway. *)
 let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse_node_map
     ~footprint_scoped ~static_indices ~live_local ~raw (self : Tn.t) :
@@ -16698,9 +16698,11 @@ let compute_flip_candidates ~read_multiplicity ~(input_ctx : optimize_ctx)
             computations_at_reads ~placements:walked_placements ~static_indices ~raw:an_facts.an_llc
               tn computations
         | None ->
-            walked_computations ~ctx:input_ctx ~placements:walked_placements ~traced_store
-              ~reverse_node_map:an_facts.an_reverse_node_map ~footprint_scoped ~static_indices
-              ~live_local ~raw:an_facts.an_llc tn)
+            (* The raw code is walked again, so against the raw analysis' store: the reconciled one
+               has lost the reads the final code dropped. *)
+            walked_computations ~ctx:input_ctx ~placements:walked_placements
+              ~traced_store:an_facts.an_traced_store ~reverse_node_map:an_facts.an_reverse_node_map
+              ~footprint_scoped ~static_indices ~live_local ~raw:an_facts.an_llc tn)
   in
   let price =
     memoized_recompute_price price_memo ~pricer:!recompute_pricer ~static_indices ~world

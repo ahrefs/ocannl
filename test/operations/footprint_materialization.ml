@@ -1040,8 +1040,8 @@ let case_inherited_template_read_only () =
 
 (* === ahrefs/ocannl#1000 Slice 1 (§8.1 control): an inherited template containing a [Local_scope]
    over an unmentioned [known_virtual] operand [v] and an unmentioned materialized operand [y].
-   Because [reconcile_traced_store] never prunes [known_virtual] keys, inserting [v] during Stage 2
-   would leave a phantom key in [consumer.traced_store]. === *)
+   [reconcile_traced_store] never prunes [known_virtual] keys, so an entry for [v] made by Stage 2
+   or by the virtualizer's replay would stay in [consumer.traced_store]. === *)
 let case_inherited_virtual_operand () =
   let a = mk "aivo" and v = mk ~dims:[| n |] "vivo" in
   let x = mk ~dims:[| n |] "xivo" and y = mk ~dims:[| n |] "yivo" and o = mk "oivo" in

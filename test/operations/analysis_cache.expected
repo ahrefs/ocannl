@@ -15,7 +15,12 @@ opposite placement arms share one raw analysis in materialized-then-virtual orde
 opposite placement arms diverge in residual IR, placements, traced_store and interface: true
 prior-arm traced_store snapshots are unchanged by opposing specializations and match cold runs: true
 a placement added to a derived state shares the traced_store and leaves the original's alone: true
-dead-loop unregistered read and inherited virtual reference keep flagless parity in traced_store: true
+the inherited template reads the virtual node the consumer does not mention: true
+a node only a replayed template or a dropped loop mentions has no traced_store entry: true
+an inherited virtual node the routine reads keeps its raw entry and is no input: true
+the replayed template's leaf is a read-only input: true
+the replayed consumer computes 2x + 3, as its materialized run does: true
+a raw read the final code dropped refuses no inline flip: true
 merge-buffer first compile misses: true
 merge-buffer alpha-variant sibling hits: true
 merge-buffer sibling specializations keep merge_node and leave source unplaced: true
