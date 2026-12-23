@@ -801,10 +801,10 @@ files.
   `<+` then a crop by a slice (`"s, p^o^q => s, o"`), executed against PyTorch's
   `ConvTranspose1d` in `result_side_affine_forms` beside the older one-hot-window crop.
 - An unsized padded kernel has two refusals with one message (`Row_proj.unsized_kernel_error`).
-  `Shape.refuse_unsized_kernels`, in `propagate_shapes` beside `refuse_discarded_operands`, takes
-  what spec and captures decide, before any write: `get_inequalities` is too late for any
-  structural refusal, its einsum branches `unmark_unused` first, which would taint the session
-  (gh-ocannl-1983, gh-ocannl-2042). It sits on the
+  `Einsum_refusals.refuse_unsized_kernels`, in `propagate_shapes` beside
+  `refuse_discarded_operands`, takes what spec and captures decide, before any write:
+  `get_inequalities` is too late for any structural refusal, its einsum branches `unmark_unused`
+  first, which would taint the session (gh-ocannl-1983, gh-ocannl-2042). It sits on the
   registration path, so projection derivation never runs it. `to_proj` takes the rest: a capture
   nothing set, and a kernel an axis carries that closure guessed to `1_(bcast_if_1)`. That guess
   used to surface as `different bases` at strides above 1 and pass silently at stride 1, by
@@ -813,9 +813,15 @@ files.
 
 ## Operand preflight and concatenation projections
 
+- Forcing a step's cached parse is what `propagate_shapes` does first: `Shape.einsum_of_spec` parses
+  and renames placeholders (`Einsum_slots.anonymize_placeholders`), and `Shape.parse_einsum_step`
+  checks the operand count. The checks that then read only the parsed slots and the captures are
+  `tensor/einsum_refusals.ml`, below `Shape`: an entry point takes the slots and an opaque error
+  trace, so a check there cannot come to depend on a shape. The slot readers they share with
+  elaboration (`slot_names`, `concat_labels`) are `tensor/einsum_slots.ml`.
 - Operand-count, dimension/row name-clash and missing-capture errors precede registration
-  (gh-ocannl-2162):
-  `refuse_invalid_einsum_spec` checks operand count, dimension/row name clashes and every capture
+  (gh-ocannl-2162): the parse above refuses the first, and
+  `Einsum_refusals.refuse_invalid_einsum_spec` checks dimension/row name clashes and every capture
   label from the parsed slots in `propagate_shapes`. The same preflight validates affine
   coefficients, offsets and explicit padding, and rejects empty concat components (gh-ocannl-2206),
   sharing pure checks with elaboration and preserving their messages. It reads parsed axes only:
@@ -856,8 +862,8 @@ files.
   empty, so a form with no meaning used to compute all zeros or partly zeros: `p^q => p, q`,
   `a, b => a^b`. A result concat no operand names was iterated like a plain axis, each cell taking
   the reduced operand (`a => 2^3`, `p^q => r^s`), though an integer is a skipped segment everywhere
-  else (`2^b => 2^b` is `[0 0 3 4 5]`). `Shape.refuse_meaningless_concats` decides these from the
-  spec, since closure sums the axis and a width-1 axis indexes at `Fixed_idx 0`, and `loop_accum`
+  else (`2^b => 2^b` is `[0 0 3 4 5]`). `Einsum_refusals.refuse_meaningless_concats`
+  decides these from the spec, since closure sums the axis and a width-1 axis indexes at `Fixed_idx 0`, and `loop_accum`
   refuses an operand no block reached; refusing empty BLOCKS or unreached segments would be wrong,
   replacements leave segments unwritten (gh-ocannl-2017). Only a single LHS `Concat` of one segment
   per operand selects operands by position, and only if each operand names its own segment (or none,
@@ -1371,7 +1377,9 @@ files.
   variables and reserved-range tensors (`n'1`) by first appearance, also inside the message text
   (`$<id>`, `n<id>`, `#<id>`); `shape_error_full_sexp=true` restores the raw sexp. Build every
   part in reading order with explicit `let`s: a `[%string]` or list literal evaluates its parts
-  back to front, which would name the variables right to left. A golden prints the rendering, not
+  back to front, which would name the variables right to left. The renderer is
+  `tensor/shape_error_text.ml`, below `Shape`, which hands it the shapes of a trace entry and calls
+  its `register_printers`; that call is what keeps the printers installed. A golden prints the rendering, not
   the sexp (`scheme_error_rendering` pins it with a reserved-id control).
   Two caught failures and a session reset retain their own text in `sexp_of_exn`, `Exn.to_string`
   and `Printexc.to_string` (`shape_error_converters`, gh-ocannl-2211). For a probe, match the caught
@@ -1388,8 +1396,8 @@ files.
   does not decide that: an inline `{ w }` is an anchor built before the trace, and a padded kernel
   sits in the argument's row (inside the `Affine`) yet is certain, because the error concerns a
   variable each `derive_projections` re-mints, whose trace counterpart Stage 7 would guess
-  silently. So decide such a check from what fixes the verdict (`Shape.unsized_padded_kernels`
-  reads the spec and captures), never from trace variables; a check that only needs that much
+  silently. So decide such a check from what fixes the verdict
+  (`Einsum_refusals.unsized_padded_kernels` reads the spec and captures), never from trace variables; a check that only needs that much
   need not be a trace's at all (gh-ocannl-1983). Underspecification (a forgotten hidden
   dimension, a fixed-index parameter) stays at the closure by design: early reporting of it is out
   of the core calculus, and an analysis, if ever done, covers the whole class, not one case.

@@ -18395,12 +18395,17 @@
   (sandbox always preserve_file_kind)
   ocannl_config
   %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Einsum_refusals.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Einsum_slots.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__PrintBox_utils.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Registration_stats.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row_proj.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape_display.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape_error_text.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}

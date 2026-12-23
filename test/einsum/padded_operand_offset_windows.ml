@@ -22,8 +22,8 @@
    [o-2], [o], [o+2], with or without an offset. It also found the documented [stride > 0] and
    [dilation > 0] invariants unenforced: [o=+0*k] ran, multiplying one cell by every tap, and
    [o<+0*k] died with an [Invalid_argument] in the dimension solver. A coefficient below 1 is now
-   refused while the tensor is built ([Shape.refuse_nonpositive_coefficient]), on every route and in
-   either slot; the refusals are pinned at the end. *)
+   refused while the tensor is built ([Einsum_refusals.refuse_nonpositive_coefficient]), on every
+   route and in either slot; the refusals are pinned at the end. *)
 
 open Base
 open Ocannl
