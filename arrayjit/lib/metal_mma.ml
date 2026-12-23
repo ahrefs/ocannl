@@ -300,6 +300,9 @@ let mma_tile_fragments ~mma_available ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout
           Option.some_if (mma_available ()) (types, a_as, b_as))
   | _ -> None
 
+let ptr_decl name aspace elem ptr =
+  string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
+
 (* Cooperative tile-MMA emission for [Low_level.Tile_mma] via MSL [simdgroup_matrix]
    (docs/design/tensorize-mma.md §4): fragment blocks of 8×8 tiles held jointly by the 32-thread
    simdgroup, loaded with [simdgroup_load] straight from [device] memory or [threadgroup] tiles
@@ -317,9 +320,6 @@ let mma_syntax ~typ_of_prec ~mma_available ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n
   in
   match (fragments, d_space) with
   | Some ((_acc_frag, a_frag, b_frag, _d_frag), a_as, b_as), `Fragment fragment ->
-      let ptr_decl name aspace elem ptr =
-        string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
-      in
       let body_lines = k_loop_lines ~a_frag ~b_frag ~acc:fragment ~ta ~tb ~lda ~ldb ~m ~n ~k in
       let body ~a_ptr ~b_ptr =
         ptr_decl "__mma_ap" (Printf.sprintf "const %s" a_as) (typ_of_prec a_prec) a_ptr
@@ -340,9 +340,6 @@ let mma_syntax ~typ_of_prec ~mma_available ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n
       match (fragments, mma_address_space d_space) with
       | Some ((acc_frag, a_frag, b_frag, d_frag), a_as, b_as), Some d_as ->
           let mt = m / tile and nt = n / tile in
-          let ptr_decl name aspace elem ptr =
-            string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
-          in
           (* Bracketing barriers: sibling statements (zeroing of [d], cooperative staging) execute
              lane-partitioned, so the fragment loads must observe the other lanes' writes, and later
              statements the stores. Uniform per the barrier-strength validation. *)
@@ -397,9 +394,7 @@ let mma_fragment_syntax ~typ_of_prec ~mma_available ~d_prec ~a_prec ~b_prec ~m ~
         @ mma_d_boundary_lines ~dir:`Store ~acc_frag ~d_frag ~acc:fragment ~ldd ~mt ~nt
         @ [ barrier ]
       in
-      let d_decl =
-        string (Printf.sprintf "%s %s *__mma_dp = " d_as (typ_of_prec d_prec)) ^^ d_ptr ^^ semi
-      in
+      let d_decl = ptr_decl "__mma_dp" d_as (typ_of_prec d_prec) d_ptr in
       Some
         (group
            (string (Printf.sprintf "{ /* simdgroup fragment %dx%d across k_o */" m n)

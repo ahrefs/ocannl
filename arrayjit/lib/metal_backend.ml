@@ -904,6 +904,9 @@ module Impl = struct
 
     let metal_log_object_name = "os_log_default"
 
+    let double_refusal () =
+      raise @@ Utils.User_error "Metal backend does not support double precision"
+
     let typ_of_prec = function
       | Ops.Byte_prec _ -> "uchar"
       | Ops.Uint16_prec _ -> "ushort"
@@ -916,8 +919,7 @@ module Impl = struct
          codec bridges every load and store (see [compute_prec]). *)
       | Ops.Fp8_prec _ -> "uchar"
       | Ops.Single_prec _ -> "float"
-      | Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Ops.Double_prec _ -> double_refusal ()
       | Ops.Int64_prec _ -> "long"
       | Ops.Uint64_prec _ -> "ulong"
       | Ops.Void_prec -> "void"
@@ -927,8 +929,7 @@ module Impl = struct
     let vec_typ_of_prec ~length prec =
       match (prec, length) with
       | Ops.Single_prec _, 4 -> "float4_t"
-      | Ops.Double_prec _, 2 ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Ops.Double_prec _, 2 -> double_refusal ()
       | Ops.Int32_prec _, 4 -> "int32x4_t"
       | Ops.Uint32_prec _, 4 -> "uint32x4_t"
       | Ops.Int64_prec _, 2 -> "int64x2_t"
@@ -966,8 +967,7 @@ module Impl = struct
       | Ops.Fp8_prec _ ->
           invalid_arg "Metal_backend: fp8 arithmetic renders at single precision (compute_prec)"
       | Ops.Single_prec _ -> "f"
-      | Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Ops.Double_prec _ -> double_refusal ()
       (* A suffix on a FLOAT literal: [l] and [ul] are integer suffixes, and [1.0l] reads as a [long
          double] literal, which MSL lacks -- the 64-bit integer [Recip] and [Satur01_gate] arms
          crashed the Metal compiler service (gh-ocannl-1731). An unsuffixed literal converts like
@@ -1086,29 +1086,20 @@ module Impl = struct
          lives centrally in {!C_syntax.C_syntax} via {!truth_conversion} below (gh-ocannl-2891). *)
       | ((Cmpeq | Cmpne | Cmplt | Cmple | And | Or) as op), _ ->
           C_syntax.default_binop_syntax prec op
-      | Relu_gate, Ops.Half_prec _ ->
+      | Relu_gate, _ ->
+          (* A bfloat gate is against the integer [0], not [0.0bf]: the comparison converts it. *)
+          let zero =
+            match prec with
+            | Ops.Half_prec _ | Ops.Single_prec _ | Ops.Double_prec _ ->
+                "0.0" ^ metal_prec_suffix_float prec
+            | _ -> "0"
+          in
           fun v1 v2 ->
             group
               (parens
-                 (group (parens (v1 ^^ string " > 0.0h"))
+                 (group (parens (v1 ^^ string (" > " ^ zero)))
                  ^^ space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                 ^^ string "0.0h"))
-      | Relu_gate, Ops.Single_prec _ ->
-          fun v1 v2 ->
-            group
-              (parens
-                 (group (parens (v1 ^^ string " > 0.0f"))
-                 ^^ space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                 ^^ string "0.0f"))
-      | Relu_gate, Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
-      | Relu_gate, _ (* Byte_prec, Void_prec *) ->
-          fun v1 v2 ->
-            group
-              (parens
-                 (group (parens (v1 ^^ string " > 0"))
-                 ^^ space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space ^^ string "0"
-                 ))
+                 ^^ string zero))
       | Satur01_gate, p_res ->
           (* The predicate takes the condition once, while the ternary guards the payload and keeps
              its integer promotions (gh-ocannl-1883). *)
@@ -1185,8 +1176,7 @@ module Impl = struct
              [max] and truncate the activation to an integer — with sub-unit activations that
              silently zeroes the whole forward pass. *)
           fun v -> group (string "(bfloat)max(0.0f, (float)" ^^ parens v ^^ rparen)
-      | Relu, Ops.Double_prec _ ->
-          raise @@ Utils.User_error "Metal backend does not support double precision"
+      | Relu, Ops.Double_prec _ -> double_refusal ()
       (* Through [Builtins_metal]'s [ocannl_max], for [Max]'s reasons: an [int] literal against a
          [uchar], [ushort], [uint] or 64-bit operand makes the integer [max] ambiguous, and casting
          the operand would narrow an integer-promoted sum. *)
