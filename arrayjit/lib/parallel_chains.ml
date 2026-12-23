@@ -272,7 +272,7 @@ let chain_loops chain = List.map chain ~f:(fun l -> (l.cl_index, l.cl_extent))
    on the C backends a serial nest runs once and [Local] scratch is ONE function-scope array, so the
    empty chain left a whole matmul serial whenever its product was a non-materialized intermediate.
    The C renderer's shared/privatization rule for locals under a pool-parallel [Grid] loop
-   ([C_syntax.parallel_grid_safe]) stays the final word on whether the loop renders in parallel. *)
+   ([parallel_grid_safe]) stays the final word on whether the loop renders in parallel. *)
 let nest_chain ~plc ~lanes ~preamble_reductions ~shared_locals ~select_chain ~max_chain
     (n : nest_info) : chain_loop list * bool =
   let open Low_level in

@@ -1721,7 +1721,7 @@ val validate_parallel :
     ([reassociable id.tn] and {!accum_local_update_parts}, gh-ocannl-1463). [fork_join] (default
     [false], hardware-thread semantics) states the C backends' execution model (gh-ocannl-1458):
     each pool-parallel [Grid] loop is one synchronous dispatch joined before the next statement
-    ([C_syntax.parallel_grid_safe] declines escaping locals to serial), and code outside every
+    ([Parallel_grid.parallel_grid_safe] declines escaping locals to serial), and code outside every
     [Grid] loop runs once, on the calling thread. Every other annotated loop renders serially, so no
     write can execute once per index of an uncovered dimension: the coverage rule and the
     outer-local hardware-loop rule count nothing, and of the write rules only a whole-node
@@ -2791,7 +2791,7 @@ val affine_relations : t -> Tnode.t Affine.access list * Tnode.t Affine.statemen
     ({!Affine.access}), extracted from (typically optimized) code, in program order (a statement's
     right-hand-side reads precede its write; [Local_scope] bodies are descended into at their use
     site; [Tile_mma] is traversed through its scalar [fallback] — the statement's access footprint,
-    as in [C_syntax.iter_local_accesses] — followed by an [Mma] effect row). Projection-discarded
+    as in the [Parallel_grid] traversal — followed by an [Mma] effect row). Projection-discarded
     operands ({!Ops.Only_first} / {!Ops.Only_second}) contribute no accesses or effects. Scalar
     gatedness ([a_gated] on tensor reads, [e_gated] on [Local_read] — including a [Scan_loop]'s
     synthetic rotation read — and [Merge_read] effects) is a conservative, backend-independent

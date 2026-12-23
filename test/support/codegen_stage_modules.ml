@@ -21,6 +21,7 @@ let modules =
     "codegen_probes.ml";
     "source_tokens.ml";
     "vector_spelling.ml";
+    "parallel_grid.ml";
     "cc_backend.ml";
     "cuda_backend.ml";
     "cuda_like_config.ml";

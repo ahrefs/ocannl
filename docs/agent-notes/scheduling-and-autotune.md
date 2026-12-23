@@ -92,7 +92,7 @@ files.
   splits it off as well, so the zero shares the serial unit's fate (review round 2). A nest writing
   only scratch takes its candidate from those writes (on GPU it runs whole per thread over a
   per-thread copy, so the empty chain is right there; on cc a serial nest runs once, on one core);
-  `C_syntax.parallel_grid_safe` stays the arbiter of whether a loop over a local renders in
+  `parallel_grid_safe` stays the arbiter of whether a loop over a local renders in
   parallel. `test/operations/cpu_scratch_matmul_grid`.
 - **`default_cpu` is fork-join, not aligned** (gh-ocannl-1458). The C renderer runs each
   pool-parallel `Grid` loop as one synchronous dispatch joined before the next statement, and code

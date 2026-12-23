@@ -1246,7 +1246,7 @@ files.
   and 2c of `flip_order_minting` (2c enters from outside the cycle: a cycle the code touches first
   is entered at the same node in every creation order, so it cannot show the dependence). The audit of every hash iteration in
   `low_level`, `schedule`, `autotune` and their neighbours is the gh-ocannl-1877 issue comment; the
-  other live site was `C_syntax.parallel_grid_safe`, which privatized a pool chunk's locals in the
+  other live site was `parallel_grid_safe`, which privatized a pool chunk's locals in the
   order of a uid-keyed table: the chunk's declarations and which of two equal-sized tiles kept the
   stack followed the uids (now first-access order; `heap_local_arrays`' two-tile leg).
 - **A footprint with a cap to retract to ends fan-in expansion** (gh-ocannl-2325). Both Tarjan

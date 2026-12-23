@@ -643,7 +643,7 @@
 #cc_pool_core_class=auto
 
 # Byte cap on the combined footprint of the per-chunk privatized tiles of one pool-parallel Grid
-# loop (block-scope arrays, one copy per chunk; see the privatization rule in c_syntax.ml's
+# loop (block-scope arrays, one copy per chunk; see the privatization rule in parallel_grid.ml's
 # parallel_grid_safe). A loop whose privatized locals exceed the cap renders serial instead (log
 # with schedule_log_declines). The default, 262144 (256KB), is also the stack budget of a chunk's
 # tiles: within it they live on the pool worker's stack (libdispatch's default is 512KB), and

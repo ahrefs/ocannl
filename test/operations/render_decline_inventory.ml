@@ -82,7 +82,12 @@ let render_phase = "Backend_codegen"
    compile's failure is read. *)
 let renderer_files =
   [
-    "c_syntax.ml"; "c_identifiers.ml"; "codegen_probes.ml"; "source_tokens.ml"; "vector_spelling.ml";
+    "c_syntax.ml";
+    "c_identifiers.ml";
+    "codegen_probes.ml";
+    "source_tokens.ml";
+    "vector_spelling.ml";
+    "parallel_grid.ml";
   ]
 
 let section_title = "Render-time typed declines"
