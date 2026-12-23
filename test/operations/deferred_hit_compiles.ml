@@ -91,6 +91,12 @@ type call = {
 let records = ref []
 let () = Autotune.install_compile_observer (fun r -> records := r :: !records)
 
+let searched (r : Autotune.report) =
+  match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
+
+let schedule_stores = Cache_plant.store_ledger ()
+let placement_stores = Cache_plant.store_ledger ()
+
 let run ?placement_store tag =
   let reports = ref [] and shipped = ref None in
   delivered := 0;
@@ -140,13 +146,18 @@ let run ?placement_store tag =
         | r :: _ -> Option.is_some r.Autotune.timing_identity
         | [] -> failwith (tag ^ ": tune_placements delivered no report"))
   in
+  (* A warm miss can search and store again. Count the searches and the decision independently of
+     the cache operations they were supposed to produce. *)
+  let producer = { Cache_plant.keyed = identity; ios } in
+  Cache_plant.charge schedule_stores ~dir:cache_dir ~bound:(List.count reports ~f:searched)
+    (Cache_plant.only `Schedule producer);
+  let records_decision = Option.value placement_store ~default:true && not shipped.ship_replayed in
+  Cache_plant.charge placement_stores ~dir:cache_dir ~bound:(Bool.to_int records_decision)
+    (Cache_plant.only `Placement producer);
   { reports; shipped; compiled; output; ios; identity; baseline_records }
 
 let replay (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
-
-let searched (r : Autotune.report) =
-  match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
 
 (* gh-ocannl-1666: a cache hit's search compiled nothing but its replay. *)
 let compiled_only_its_replay (r : Autotune.report) =
@@ -182,13 +193,8 @@ let bypass = run ~placement_store:false "bypass"
 
 (* Every claim about a warm hit rests on the cold call's stores and the warm lookups: where either
    call had no timing identity (no cache key) or the filesystem refused one of them, it is an
-   environment skip, never a pass (review round 2). What no refusal waives: the cold call's stores
-   were not all refused. *)
+   environment skip, never a pass. *)
 let hit_claim ~identity ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
-
-let () =
-  Cache_plant.not_every_store_refused ~expected:cold.identity
-    "cold: not every schedule-cache store was refused" cold.ios
 
 let () =
   p "cold: both arms searched, and the A/B winner, arm B, shipped un-replayed"
@@ -279,6 +285,10 @@ let deferred ?refuse () =
               (materialized ()) comp Ir.Indexing.Empty))
   in
   let call_compiles = Context.backend_compiles () - before in
+  Option.iter !report ~f:(fun r ->
+      Cache_plant.charge schedule_stores ~dir:cache_dir
+        ~bound:(Bool.to_int (searched r))
+        { Cache_plant.keyed = Option.is_some r.Autotune.timing_identity; ios });
   let refused = ref 0 in
   let shipping = ref 0 in
   let counted f =
@@ -347,6 +357,16 @@ let () =
     (Autotune.shipped_substitute d && !shipping >= 1);
   p_all2 "refused relink: the untuned default computes the cold output bit for bit"
     (run_routine shipped) cold.output ~f:Float.equal
+
+(* One placement per cold run. Give a transient refusal a second independent chance without
+   disturbing the warm searches above. *)
+let () =
+  Scripted_search.clear_cache_dir cache_dir;
+  ignore (run "second cold" : call);
+  Cache_plant.judge_stores schedule_stores ~dir:cache_dir
+    "deferred hits: not every schedule store was refused";
+  Cache_plant.judge_stores placement_stores ~dir:cache_dir
+    "deferred hits: not every placement store was refused"
 
 (* --- Compiled code holds no working memory: a link allocates the routine's, so the code a deferred
    hit keeps leaves nothing resident. --- *)

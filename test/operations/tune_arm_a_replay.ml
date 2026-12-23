@@ -71,6 +71,12 @@ type call = {
   identity : bool;
 }
 
+let searched (r : Autotune.report) =
+  match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
+
+let schedule_stores = Cache_plant.store_ledger ()
+let placement_stores = Cache_plant.store_ledger ()
+
 let run ?placement_store ?ship_arm ?(a_wins = true) ~timing ~cache_dir tag =
   let reports = ref [] and shipped = ref None in
   delivered := 0;
@@ -108,13 +114,22 @@ let run ?placement_store ?ship_arm ?(a_wins = true) ~timing ~cache_dir tag =
         | r :: _ -> Option.is_some r.Autotune.timing_identity
         | [] -> failwith (tag ^ ": tune_placements delivered no report"))
   in
+  (* A warm miss can search and store again. Count the searches and the decision independently of
+     the cache operations they were supposed to produce. *)
+  let producer = { Cache_plant.keyed = identity; ios } in
+  Cache_plant.charge schedule_stores ~dir:cache_dir ~bound:(List.count reports ~f:searched)
+    (Cache_plant.only `Schedule producer);
+  let records_decision =
+    Option.is_none ship_arm
+    && Option.value placement_store ~default:true
+    && not shipped.ship_replayed
+  in
+  Cache_plant.charge placement_stores ~dir:cache_dir ~bound:(Bool.to_int records_decision)
+    (Cache_plant.only `Placement producer);
   { reports; shipped; output; ios; identity }
 
 let replay (r : Autotune.report) =
   match r.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false
-
-let searched (r : Autotune.report) =
-  match r.Autotune.outcome with Autotune.Searched -> true | _ -> false
 
 let hit_claim ~identity ios label b = Cache_plant.unless_unkeyed_or_refused ~identity ios label b
 let is_cc = String.equal backend "cc"
@@ -128,9 +143,6 @@ let scenario ~timing =
   let cold = run ~timing ~cache_dir (tag "cold") in
   let warm = run ~timing ~cache_dir (tag "warm") in
   let bypass = run ~timing ~cache_dir ~placement_store:false (tag "bypass") in
-  Cache_plant.not_every_store_refused ~expected:cold.identity
-    (tag "cold: not every schedule-cache store was refused")
-    cold.ios;
   p
     (tag "cold: both arms searched, arm B after arm A, and arm A's crown shipped unsubstituted")
     (List.length cold.reports = 2
@@ -168,6 +180,13 @@ let scenario ~timing =
 
 let () = scenario ~timing:false
 let () = scenario ~timing:true
+
+(* Each scenario contributes a fresh recording in the same directory. *)
+let () =
+  Cache_plant.judge_stores schedule_stores ~dir:cache_dir
+    "arm A scenarios: not every schedule store was refused";
+  Cache_plant.judge_stores placement_stores ~dir:cache_dir
+    "arm A scenarios: not every placement store was refused"
 
 (* An arm A forced over a measurably faster arm B: the arm the caller asked for ships, as the
    schedule it was timed as. *)
