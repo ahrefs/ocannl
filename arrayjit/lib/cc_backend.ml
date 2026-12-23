@@ -77,10 +77,6 @@ let probe_cache_dir =
        Option.some_if ours dir
      with Unix.Unix_error _ -> None)
 
-(* Forward reference to [compiler_command] below: resolving the command is itself a cached probe, so
-   the key of the probes that RUN the compiler is built from it, not the other way round. *)
-let compiler_command_ref : (unit -> string) ref = ref (fun () -> "")
-
 (* Whitespace-separated tokens, honoring quotes: the command is spelled for a shell, so a path
    containing spaces arrives quoted and splitting on the first space would fingerprint a
    fragment. *)
@@ -152,64 +148,51 @@ let compiler_executable_identity command =
   | [] -> "unresolved:" ^ String.strip command
   | identities -> String.concat ~sep:"|" identities
 
-let probe_cache_path =
-  let key_digest =
-    lazy
-      (* Raw settings, not resolved values: [arch_flags] is itself one of the probes cached here, so
-         keying on its result would both invert the dependency and spend the probes the key exists
-         to avoid. Nothing is lost -- what it resolves to is a function of the compiler and the
-         target, and both are already pinned by the entries below.
+(* Two stages, because the compiler command is itself one of the probes: with the setting unset it
+   comes from [ocamlc -config], so a key that named the executable could not be built before that
+   probe answered. The "compiler" probe is keyed on the settings alone, by this digest; every probe
+   that RUNS the compiler is keyed on the executable it will run, by [executable_digest] below. *)
+let settings_digest =
+  lazy
+    (* Raw settings, not resolved values: [arch_flags] is itself one of the probes cached here, so
+       keying on its result would both invert the dependency and spend the probes the key exists to
+       avoid. Nothing is lost -- what it resolves to is a function of the compiler and the target,
+       and both are already pinned by the entries below.
 
-         Every setting a cached probe CONSULTS has to be here (gh-ocannl-572, the same completeness
-         rule as the schedule cache's): the fp16 probe compiles under [arch_flags () ^ simd_flags
-         ()], so an explicit [cc_backend_simd_flags] can change its answer -- a target whose
-         [_Float16] vector arithmetic only appears under the added flags -- and without the setting
-         in the key the first run's answer would be served to the other configuration. *)
-      (let key =
-         String.concat ~sep:"\000"
-           [
-             Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command";
-             Utils.get_global_arg ~default:"auto" ~arg_name:"cc_backend_arch_flags";
-             Utils.get_global_arg ~default:"auto" ~arg_name:"cc_backend_simd_flags";
-             Option.value (Stdlib.Sys.getenv_opt "PATH") ~default:"";
-             (* The identity of [ocamlc] itself: with the command setting unset, the "compiler"
-                probe caches what [ocamlc -config] reports, so an OCaml installation upgraded in
-                place would keep naming the previous [c_compiler] -- or one that no longer exists
-                (Codex P1 on PR #337). This is the base key's own executable, the one exemption the
-                two-stage scheme leaves; downstream probes additionally key on the C compiler. *)
-             compiler_executable_identity "ocamlc";
-           ]
-       in
-       String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) 16)
-  in
-  (* Two stages, because the compiler command is itself one of the probes: with the setting unset it
-     comes from [ocamlc -config], so a key that named the executable could not be built before that
-     probe answered. The "compiler" probe keeps the settings-only key; every probe that RUNS the
-     compiler keys on the executable it will run. *)
-  let full_digest =
-    lazy
-      (let key =
-         String.concat ~sep:"\000"
-           [
-             Lazy.force key_digest; compiler_executable_identity (compiler_command_ref.contents ());
-           ]
-       in
-       String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) 16)
-  in
-  fun ~name ->
-    Option.map (Lazy.force probe_cache_dir) ~f:(fun dir ->
-        let digest =
-          if String.equal name "compiler" then Lazy.force key_digest else Lazy.force full_digest
-        in
-        Stdlib.Filename.concat dir (Printf.sprintf "ocannl_cc_probe_%s_%s.txt" name digest))
+       Every setting a cached probe CONSULTS has to be here (gh-ocannl-572, the same completeness
+       rule as the schedule cache's): the fp16 probe compiles under [arch_flags () ^ simd_flags ()],
+       so an explicit [cc_backend_simd_flags] can change its answer -- a target whose [_Float16]
+       vector arithmetic only appears under the added flags -- and without the setting in the key
+       the first run's answer would be served to the other configuration. *)
+    (let key =
+       String.concat ~sep:"\000"
+         [
+           Utils.get_global_arg ~default:"" ~arg_name:"cc_backend_compiler_command";
+           Utils.get_global_arg ~default:"auto" ~arg_name:"cc_backend_arch_flags";
+           Utils.get_global_arg ~default:"auto" ~arg_name:"cc_backend_simd_flags";
+           Option.value (Stdlib.Sys.getenv_opt "PATH") ~default:"";
+           (* The identity of [ocamlc] itself: with the command setting unset, the "compiler" probe
+              caches what [ocamlc -config] reports, so an OCaml installation upgraded in place would
+              keep naming the previous [c_compiler] -- or one that no longer exists (Codex P1 on PR
+              #337). This is the base key's own executable, the one exemption the two-stage scheme
+              leaves; downstream probes additionally key on the C compiler. *)
+           compiler_executable_identity "ocamlc";
+         ]
+     in
+     String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) 16)
 
-(* [compute] must be deterministic given the key above: its result is what every later process on
-   this machine will use. [validate] rejects a cached value the caller cannot interpret, so that a
+let probe_cache_path ~digest ~name =
+  Option.map (Lazy.force probe_cache_dir) ~f:(fun dir ->
+      Stdlib.Filename.concat dir
+        (Printf.sprintf "ocannl_cc_probe_%s_%s.txt" name (Lazy.force digest)))
+
+(* [compute] must be deterministic given [digest]: its result is what every later process on this
+   machine will use. [validate] rejects a cached value the caller cannot interpret, so that a
    foreign file carrying our marker re-probes instead of propagating a parse failure. *)
-let cached_probe ?(validate = fun _ -> true) ~name ~compute () =
+let cached_probe_under ~digest ?(validate = fun _ -> true) ~name ~compute () =
   match
     if Utils.get_global_flag ~default:true ~arg_name:"cc_backend_probe_cache" then
-      probe_cache_path ~name
+      probe_cache_path ~digest ~name
     else None
   with
   | None -> compute ()
@@ -286,7 +269,7 @@ let compiler_command =
   let resolved =
     (* TODO: there's a direct way to get the compiler command from the OCaml compiler. *)
     lazy
-      (cached_probe ~name:"compiler"
+      (cached_probe_under ~digest:settings_digest ~name:"compiler"
          ~compute:(fun () ->
            let ic = Unix.open_process_in "ocamlc -config" in
            let rec find_compiler () =
@@ -310,7 +293,17 @@ let compiler_command =
     | "" -> Option.value_or_thunk probes.compiler ~default:(fun () -> Lazy.force resolved)
     | command -> command
 
-let () = compiler_command_ref := fun () -> compiler_command ()
+let executable_digest =
+  lazy
+    (let key =
+       String.concat ~sep:"\000"
+         [ Lazy.force settings_digest; compiler_executable_identity (compiler_command ()) ]
+     in
+     String.prefix (Stdlib.Digest.to_hex (Stdlib.Digest.string key)) 16)
+
+(* Every probe that runs the compiler. *)
+let cached_probe ?validate ~name ~compute () =
+  cached_probe_under ~digest:executable_digest ?validate ~name ~compute ()
 
 (* Cleanup that an interrupt cannot cut short (gh-ocannl-2793). A temporary's slot is emptied once
    its removal is done, so the removals still pending are exactly the non-empty slots. Nothing is
