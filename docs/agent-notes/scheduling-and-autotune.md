@@ -505,8 +505,8 @@ files.
   `schedule_log_declines`; the same workload on current master logs zero
   (`report-gh612-hip.md`). Ask the emitted source and the launch geometry instead.
 - **Aligned geometry covers a companion's own cells, not a tensorized site's accumulator
-  transfers**: the fragment is loaded and stored back by lane 0 (or by the wmma/simdgroup store in
-  fragment layout), so the site's zeroing and its companions exchange the target's cells across
+  transfers**: fragment copies use lane 0 or intrinsic fragment layout, and the masked scratch
+  transfers partition columns. In general, the site's zeroing and its companions exchange the target's cells across
   lanes. The register-fragment scope's renderer brackets the region with barriers
   (`render_mma_fragment_scope`); the pad-masked SHARED fragment, rendered literally, carries the
   same outer barriers in the IR (`contract_tensorized_accumulator`, gh-ocannl-1598), and its
@@ -2924,7 +2924,10 @@ files.
   The statement site and CPU keep one tile. The persistent path is census-visible (`fragment_scopes`)
   and changes f16-output numerics (narrowed once per tile, not per k block); `masked_persistent_fragment`
   pins both, and the seeding census names the forcing role (`Autotune.seeding_seed_pads`).
-  The outer init splits scratch columns across workgroup lanes, including the last partial group.
+  The outer transfers split scratch columns across workgroup lanes, including the last partial
+  group (gh-ocannl-1786). A fused tail follows the store inside its guards. The coverage and
+  dependence proofs use the exact logical width. A hand-blocked multi-chunk partial tile keeps
+  its lane-zero store where independent hardware ranges could overlap the next block.
   Padded matmul depth twins need a second inner K block to prefetch, even under a repeating outer
   reduction. A padded conv depth twin, reduction-only pads included, needs a repeating kernel-window
   loop.

@@ -2,11 +2,37 @@ masked scratch preserves every cell of a prefilled materialized accumulator: tru
 the unforced accumulation renders a persistent fragment: true
 forced masked accumulation renders only scalar fallback statements and no fragment scopes: true
 the both-decline fallback matches the prefilled materialized accumulator: true
+ep_mm: every proposed padded scratch epilogue applies: true
+ep_mm: the fused twin covers the intended column geometry: true
+ep_mm: each fused tail reads its own lane's store inside the masks: true
+ep_mm: a missing scratch column step refuses fusion: true
+ep_mm: fused twins render persistent fragment scopes: true
+ep_mm: every fused twin matches the materialized reference: true
+ep_mm: forced fused tail renders only scalar fallback statements: true
+ep_mm: forced fused tail matches the materialized reference: true
+ep_narrow: every proposed padded scratch epilogue applies: true
+ep_narrow: the fused twin covers the intended column geometry: true
+ep_narrow: each fused tail reads its own lane's store inside the masks: true
+ep_narrow: a missing scratch column step refuses fusion: true
+ep_narrow: fused twins render persistent fragment scopes: true
+ep_narrow: every fused twin matches the materialized reference: true
+ep_narrow: forced fused tail renders only scalar fallback statements: true
+ep_narrow: forced fused tail matches the materialized reference: true
+ep_partial: every proposed padded scratch epilogue applies: true
+ep_partial: the fused twin covers the intended column geometry: true
+ep_partial: each fused tail reads its own lane's store inside the masks: true
+ep_partial: a missing scratch column step refuses fusion: true
+the materialized scratch destination and tail omit restrict, the input retains it: true
+ep_partial: fused twins render persistent fragment scopes: true
+ep_partial: every fused twin matches the materialized reference: true
+ep_partial: forced fused tail renders only scalar fallback statements: true
+ep_partial: forced fused tail matches the materialized reference: true
 mm: every partial sum is exact in f32: true
 mm: every seed's schedule applies: true
 mm: some seed's masked accumulator contracts at the loop site: true
 mm: every loop-site masked seed holds an unshared fragment over a shared scratch tile: true
 mm: every loop-site scratch init distributes its columns across workgroup lanes: true
+mm: every masked scratch store is lane-partitioned between workgroup barriers: true
 mm: a masked seed marks a persistent fragment exactly at the loop site: true
 mm: the traffic floor's pad-scratch predicate is the applied loop site, seed by seed: true
 mm: the seeding's pad verdict is the applied schedule's mask, seed by seed: true
@@ -18,6 +44,7 @@ cv: every seed's schedule applies: true
 cv: some seed's masked accumulator contracts at the loop site: true
 cv: every loop-site masked seed holds an unshared fragment over a shared scratch tile: true
 cv: every loop-site scratch init distributes its columns across workgroup lanes: true
+cv: every masked scratch store is lane-partitioned between workgroup barriers: true
 cv: a masked seed marks a persistent fragment exactly at the loop site: true
 cv: the traffic floor's pad-scratch predicate is the applied loop site, seed by seed: true
 cv: the seeding's pad verdict is the applied schedule's mask, seed by seed: true
@@ -28,11 +55,20 @@ nw: every seed's schedule applies: true
 nw: some seed's masked accumulator contracts at the loop site: true
 nw: every loop-site masked seed holds an unshared fragment over a shared scratch tile: true
 nw: every loop-site scratch init distributes its columns across workgroup lanes: true
+nw: every masked scratch store is lane-partitioned between workgroup barriers: true
 nw: a masked seed marks a persistent fragment exactly at the loop site: true
 nw: the traffic floor's pad-scratch predicate is the applied loop site, seed by seed: true
 nw: the seeding's pad verdict is the applied schedule's mask, seed by seed: true
 nw: for every loop-site seed's k block the data tell per-step narrowing from once-per-tile: true
 nw: every masked seed narrows its f32 accumulator once per tile, not per k block: true
+ep_f32: every proposed padded scratch epilogue applies: true
+ep_f32: the fused twin covers the intended column geometry: true
+ep_f32: each fused tail reads its own lane's store inside the masks: true
+ep_f32: a missing scratch column step refuses fusion: true
+ep_f32: fused twins render persistent fragment scopes: true
+ep_f32: every fused twin matches the materialized reference: true
+ep_f32: forced fused tail renders only scalar fallback statements: true
+ep_f32: forced fused tail matches the materialized reference: true
 pd_mm: a proposed masked loop-site twin applies with rotating depth-2 tiles: true
 pd_mm: the padded depth-2 twin renders a persistent fragment scope: true
 pd_mm: the padded depth-2 twin matches its materialized reference: true

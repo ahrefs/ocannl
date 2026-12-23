@@ -178,7 +178,8 @@ files.
   across `__syncthreads()` and lane 0's stores, so that row read back as 0; `compute_100`+ PTX and
   the same kernel with `pr` unqualified computed it right. `C_syntax.lane_restrict` therefore
   leaves `Low_level.lane_selected_writes` (nodes written under an `if lane == 0` of a `Workgroup`
-  loop) unqualified in both parameter styles; every other pointer keeps the qualifier the
+  loop, plus a cooperative shared-copy leaf and its fused tail, gh-ocannl-1786) unqualified
+  in both parameter styles; every other pointer keeps the qualifier the
   register promotion of gh-ocannl-1348 relies on. Reproducing a codegen-flag-dependent wrong value
   outside OCANNL: an nvrtc + driver harness that compiles the emitted `.cu` with the backend's
   options (`Compiler_options.nvrtc`, the `--gpu-architecture=` from `Cuda_mma.gpu_arch_options`)

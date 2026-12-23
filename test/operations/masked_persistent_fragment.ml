@@ -154,6 +154,54 @@ let scratch_predicate (lowering : LL.optimized) (sp : Autotune.sketch_params) =
           ~masked:(Autotune.conv_acc_masked site sp))
   else Autotune.matmul_pad_scratch_certain lowering sp
 
+(* The inner region ends with the ordinary lane-zero copy. Inspect the next transfer, without
+   confusing it with that copy or with the output zeroing. *)
+let store_claim ~fused (r : LL.fragment_region) =
+  let open LL in
+  match r.fr_rest with
+  | Workgroup_barrier
+    :: (For_loop
+          {
+            axis = Serial;
+            body =
+              For_loop
+                { axis = Serial; body = For_loop { axis = Workgroup; index = lane; body; _ }; _ };
+            _;
+          } as store)
+    :: Workgroup_barrier :: _ -> (
+      let leaves = ref [] in
+      Ll_test.walk store ~on_stmt:(function
+        | Set { tn; idcs; llsc; _ } -> leaves := (tn, idcs, llsc) :: !leaves
+        | _ -> ());
+      let owns v =
+        Ir.Indexing.Index_vec.exists v ~f:(Ir.Indexing.axis_index_mentions_symbol lane)
+      in
+      match List.rev !leaves with
+      | (target, idcs, Get (scratch, src)) :: rest -> (
+          Ir.Tnode.equal scratch r.fr_target
+          && owns idcs && owns src
+          &&
+          match rest with
+          | [] -> not fused
+          | [ (_, out, tail) ] ->
+              let pair = ref false in
+              Ll_test.walk body ~on_stmt:(function Seq (Set _, Set _) -> pair := true | _ -> ());
+              let reads = ref [] in
+              Ll_test.walk_scalar tail ~on_scalar:(function
+                | Get (tn, idx) when Ir.Tnode.equal tn target -> reads := idx :: !reads
+                | _ -> ());
+              fused && !pair
+              && Ir.Indexing.Index_vec.equal idcs out
+              && List.equal Ir.Indexing.Index_vec.equal !reads [ idcs ]
+          | _ -> false)
+      | _ -> false)
+  | _ -> false
+
+let distributed ~fused s =
+  match Option.map s.applied ~f:classify with
+  | Some (Loop_site r) -> store_claim ~fused r
+  | _ -> false
+
 let structural_claims tag lowering (seeds : seed list) =
   Stdio.eprintf
     "%s: %d seeds, %d loop-site masked, %d statement-site masked (not part of the golden)\n" tag
@@ -182,6 +230,9 @@ let structural_claims tag lowering (seeds : seed list) =
       List.exists stores ~f:(function
         | 1, true -> true
         | _ -> false));
+  p_all
+    (tag ^ ": every masked scratch store is lane-partitioned between workgroup barriers")
+    (List.filter seeds ~f:loop_site) ~f:(distributed ~fused:false);
   (* A masked seed marks a persistent fragment exactly when its contraction landed at the loop site:
      the statement site keeps its single masked tile. *)
   p_all
@@ -207,19 +258,29 @@ let structural_claims tag lowering (seeds : seed list) =
       Bool.equal census applied)
 
 (* Compile [t] under [transform], run twice, read [t] back with the routine's mma census. *)
-let run_comp ~name ~transform (t : Tensor.t) comp =
+let run_comp ?(prefill = false) ~name ~transform (t : Tensor.t) comp =
   Train.set_materialized t.Tensor.value;
   let ctx, routine =
     Context.compile ~lowered_transform:transform (Context.auto ()) (named name comp)
       Ir.Indexing.Empty
   in
+  let ctx =
+    if prefill then
+      Context.set_values ctx t.value (Array.create ~len:(Ir.Tnode.num_elems t.value) (-999.))
+    else ctx
+  in
   let ctx = Context.run ctx routine in
   let ctx = Context.run ctx routine in
-  let got = Context.get_values ctx t.Tensor.value in
+  let node = t.Tensor.value in
+  let got =
+    match Context.observability ctx node with
+    | Context.Stored -> Context.get_values ctx node
+    | _ -> failwith "masked fragment output must be materialized"
+  in
   Context.release ctx;
   (got, routine.Context.mma)
 
-let run ~name ~transform t = run_comp ~name ~transform t (Train.forward t)
+let run ~name ~transform t = run_comp ~prefill:true ~name ~transform t (Train.forward t)
 
 type executed = {
   ex_seed : seed;
@@ -356,13 +417,15 @@ let cx_f =
     ~i:[]
     (Ll_test.weighted ~weights:[| 1; 1; 2; 3 |] ~modulus:5 ~offset:0. ~stride:1.)
 
-let ck_f =
+let kernel ~oc =
   Ll_test.operand ~b:[] ~o:[ oc ] ~i:[ 3; 3; ic ]
     (Ll_test.weighted ~weights:[| 2; 1; 1; 3 |] ~modulus:4 ~offset:0. ~stride:1.)
 
-let make_conv ~prec tag =
+let ck_f = kernel ~oc
+
+let make_conv ~channels:oc ~prec tag =
   let x = NTDSL.init ~l:(tag ^ "x") ~prec ~b:[ 2 ] ~o:[ rows + 2; rows + 2; ic ] ~f:cx_f () in
-  let kern = NTDSL.init ~l:(tag ^ "k") ~prec ~i:[ 3; 3; ic ] ~o:[ oc ] ~f:ck_f () in
+  let kern = NTDSL.init ~l:(tag ^ "k") ~prec ~i:[ 3; 3; ic ] ~o:[ oc ] ~f:(kernel ~oc) () in
   let%op pr =
     x +* "...| 1*oh<+kh, 1*ow<+kw, ..ic..; |kh, kw, ..ic.. -> ..oc.. => ...| oh, ow, ..oc.." kern
   in
@@ -466,6 +529,89 @@ let narrow_claims () =
 let reference ~make tag =
   lazy (fst (run ~name:(tag ^ "_ref") ~transform:(fun o -> [ o ]) (make (tag ^ "r"))))
 
+let check_handoff runs =
+  let leg = Verdict.leg ~when_:on_gpu ~on:(backend_name ^ " (no device pointers)") () in
+  in_leg ~leg "the materialized scratch destination and tail omit restrict, the input retains it"
+    (fun label ->
+      let ident = Generated.node_ident ~facts:(Context.backend_facts_of_name backend_name) in
+      p_all label runs ~f:(fun r ->
+          (* Per-parameter pointers and Metal's derived pool pointers differ in spacing. *)
+          let has prefix label = String.is_substring r.src ~substring:(prefix ^ ident label) in
+          let plain name = has "*" name || has "* " name in
+          plain "pr" && plain "out"
+          && (has "__restrict__ " "ep_partial_s0x" || has "__restrict " "ep_partial_s0x")))
+
+(* Keep the valid prefix as a positive control. Omitting the step from the transfer must not let a
+   malformed fragment copy through as a plain write, even on a one-trip step. *)
+let refuses_missing_step probe s =
+  let ops = Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:s.sp probe) in
+  match List.rev ops with
+  | Sched.Fuse_epilogue { target; _ } :: rest -> (
+      let pre = Sched.apply (List.rev rest) probe in
+      match classify pre with
+      | Loop_site
+          {
+            fr_rest = Workgroup_barrier :: For_loop { body = For_loop { index = step; _ }; _ } :: _;
+            _;
+          } ->
+          let llc =
+            LL.map_indices ~fidx:(Ir.Indexing.subst_symbol step ~by:(Fixed_idx 0)) pre.llc
+          in
+          Sched.can_fuse_epilogue ~target pre
+          && not (Sched.can_fuse_epilogue ~target { pre with llc })
+      | _ -> false)
+  | _ -> false
+
+let fused_claim ~tag ~limits ~make ~geometry ~scope_leg =
+  let make name =
+    let product = make name in
+    Train.set_materialized product.Tensor.value;
+    let%op out = product + 17.0 in
+    Train.set_materialized out.Tensor.value;
+    out
+  in
+  let probe = Ll_test.captured_lowering ~name:(tag ^ "_probe") (Train.forward (make (tag ^ "p"))) in
+  let seeds = seeds_of ~limits probe in
+  let proposed = List.filter seeds ~f:(fun s -> s.sp.sk_epilogue && scratch_predicate probe s.sp) in
+  p_all (tag ^ ": every proposed padded scratch epilogue applies") proposed ~f:loop_site;
+  let twins = List.filter proposed ~f:loop_site in
+  Stdio.eprintf "%s: %d of %d seeds are fused masked twins (not part of the golden)\n%!" tag
+    (List.length twins) (List.length seeds);
+  p_exists (tag ^ ": the fused twin covers the intended column geometry") twins ~f:(fun s ->
+      match classify (Option.value_exn s.applied) with
+      | Loop_site r -> geometry (Lazy.force r.fr_target.dims).(1) s.sp.sk_simd
+      | _ -> false);
+  p_all
+    (tag ^ ": each fused tail reads its own lane's store inside the masks")
+    twins ~f:(distributed ~fused:true);
+  p_all
+    (tag ^ ": a missing scratch column step refuses fusion")
+    twins ~f:(refuses_missing_step probe);
+  let want = Lazy.force (reference ~make tag) in
+  let runs = execute ~tag ~make twins in
+  if String.equal tag "ep_partial" then check_handoff (List.take runs 1);
+  in_leg ~leg:scope_leg (tag ^ ": fused twins render persistent fragment scopes") (fun label ->
+      p_all label runs ~f:(fun r -> r.census.fragment_scopes > 0));
+  p_all (tag ^ ": every fused twin matches the materialized reference") runs ~f:(fun r ->
+      Array.equal Float.equal r.got want);
+  let forced =
+    with_forced true (fun () -> execute ~tag:(tag ^ "_declined") ~make (List.take twins 1))
+  in
+  p_all (tag ^ ": forced fused tail renders only scalar fallback statements") forced ~f:(fun r ->
+      Ll_test.all_declined ~what:tag (Ll_test.renderings r.census) && r.census.fragment_scopes = 0);
+  p_all (tag ^ ": forced fused tail matches the materialized reference") forced ~f:(fun r ->
+      Array.equal Float.equal r.got want)
+
+let fused_half ~scope_leg =
+  let limits = seed_limits ~d_prec:single in
+  fused_claim ~scope_leg ~tag:"ep_mm" ~limits
+    ~make:(make_matmul ~prec:half ~d_prec:single)
+    ~geometry:Int.equal;
+  fused_claim ~scope_leg ~tag:"ep_narrow" ~limits ~make:(make_conv ~channels:12 ~prec:half)
+    ~geometry:(fun n w -> n < w);
+  fused_claim ~scope_leg ~tag:"ep_partial" ~limits ~make:(make_conv ~channels:44 ~prec:half)
+    ~geometry:(fun n w -> n > w && n % w <> 0)
+
 let () =
   let f32_leg =
     Verdict.leg ~when_:(gpu_advertises ~d_prec:single) ~on:(backend_name ^ " (no f16->f32 tile)") ()
@@ -477,6 +623,7 @@ let () =
       ~on:(backend_name ^ " (no fragment scope)")
   in
   accumulating_claim ~scope_leg;
+  fused_half ~scope_leg;
 
   (* Every partial sum of both f32 reductions is exact whatever the association, so each correct
      rendering returns the reference's bits. *)
@@ -489,7 +636,7 @@ let () =
   List.iter
     [
       ("mm", make_matmul ~prec:half ~d_prec:single, mm_products);
-      ("cv", make_conv ~prec:half, cv_products);
+      ("cv", make_conv ~channels:oc ~prec:half, cv_products);
     ]
     ~f:(fun (tag, make, products) ->
       p_all
@@ -536,8 +683,15 @@ let () =
           }
       in
       let leg = Verdict.leg ~when_:can_run ~on:(backend_name ^ " (no f32 depth-2 tile)") () in
+      fused_claim ~tag:"ep_f32" ~scope_leg:leg
+        ~limits:(if can_run then host_limits else Ll_test.f32_mma_limits)
+        ~make:(make_matmul ~prec:single ~d_prec:single)
+        ~geometry:Int.equal;
       List.iter
-        [ ("pd_mm", make_matmul ~prec:single ~d_prec:single); ("pd_cv", make_conv ~prec:single) ]
+        [
+          ("pd_mm", make_matmul ~prec:single ~d_prec:single);
+          ("pd_cv", make_conv ~channels:oc ~prec:single);
+        ]
         ~f:(fun (tag, make) ->
           let opt =
             Ll_test.captured_lowering ~name:(tag ^ "_probe") (Train.forward (make (tag ^ "p")))

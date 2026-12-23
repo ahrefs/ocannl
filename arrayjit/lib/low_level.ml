@@ -17945,15 +17945,35 @@ let fragment_transfer ~into_fragment = function
       descend [] body
   | _ -> None
 
-let lane_selected_writes (llc : t) : Tn.t list =
+let lane_selected_writes ?(shared = Set.empty (module Tn)) (llc : t) : Tn.t list =
   let acc = ref [] in
   let add tn = if not (List.mem !acc tn ~equal:Tn.equal) then acc := tn :: !acc in
+  (* A cooperative copy can exchange cells with a differently partitioned companion too
+     (gh-ocannl-1598). The fused tail shares its leaf. CSE may insert local bindings before or
+     between the two writes. *)
+  let handoff c =
+    if Set.is_empty shared then false
+    else
+      let stmts =
+        List.filter (nonempty_stmts c) ~f:(function
+          | Declare_local _ | Set_local _ -> false
+          | _ -> true)
+      in
+      match stmts with
+      | [ Set { llsc = Get (src, _); _ } ] | [ Set { llsc = Get (src, _); _ }; Set _ ] ->
+          Set.mem shared src
+      | _ -> false
+  in
   let rec walk ~lanes ~selected (c : t) =
     match c with
-    | For_loop { index; axis = Workgroup; body; _ } -> walk ~lanes:(index :: lanes) ~selected body
+    | For_loop { index; axis = Workgroup; body; _ } ->
+        walk ~lanes:(index :: lanes) ~selected:(selected || handoff body) body
     | If { cond = cond, _; body } ->
         walk ~lanes
-          ~selected:(selected || List.exists lanes ~f:(fun l -> is_lane0_guard l cond))
+          ~selected:
+            (selected
+            || List.exists lanes ~f:(fun l -> is_lane0_guard l cond)
+            || ((not (List.is_empty lanes)) && handoff body))
           body
     | Tile_mma { d = tn, _; _ } -> if selected then add tn
     | _ ->

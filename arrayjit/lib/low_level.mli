@@ -2995,12 +2995,13 @@ val fragment_transfer :
     marked as a simdgroup fragment. A marked fragment's region that this function does not recognize
     is refused by [Schedule.fragment_scope_violations]. *)
 
-val lane_selected_writes : t -> Tnode.t list
+val lane_selected_writes : ?shared:Set.M(Tnode).t -> t -> Tnode.t list
 (** The nodes [llc] writes under a lane-selecting guard ([if lane == 0] of an enclosing [Workgroup]
     loop, the form of {!fragment_transfer}'s transfers): one hardware thread writing on behalf of
-    its workgroup, whose cells other threads of the workgroup read after a barrier. Such a node
-    carries values between threads within one kernel, which a no-alias kernel parameter rules out
-    (gh-ocannl-1598): [C_syntax] leaves it unqualified. In first-write order, deduplicated. *)
+    its workgroup. Includes a workgroup leaf copying from [shared] and its paired tail, whose cells
+    companions may read with a different lane partition after a barrier. Such a node carries values
+    between threads within one kernel, which a no-alias kernel parameter rules out (gh-ocannl-1598):
+    [C_syntax] leaves it unqualified. In first-write order, deduplicated. *)
 
 type fragment_region = {
   fr_init : t;  (** The init transfer, fragment <- target. *)
