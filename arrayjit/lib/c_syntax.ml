@@ -1736,7 +1736,6 @@ let prepend_builtins_to_text ~builtin_param_guards ~result_type_probes ?(conditi
 
 open Indexing
 open Doc_helpers
-open Vector_spelling
 
 (* An embedded index that renders as a sum (more than one term) must be parenthesized when spliced
    into an operator context; single-term indices bind at least as tightly as [/], [%] and
@@ -2331,7 +2330,7 @@ module C_syntax (Raw : C_syntax_config) = struct
   type nonrec render_ctx = render_ctx
 
   let doc_to_string = doc_to_string
-  let vec_acc_fma = vec_acc_fma
+  let vec_acc_fma = Vector_spelling.vec_acc_fma
 
   (* The backend's renderings must implement the operand-evaluation contract that
      [Low_level.affine_accesses] and both [Cost_model] walks read off {!Ops.binop_conditionality} /
@@ -2587,7 +2586,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let rec avoid s = if Hash_set.mem routine_ident_table s then avoid (s ^ "__") else s in
     avoid sanitized
 
-  include Vector_spelling.Make (B)
+  module Vec = Vector_spelling.Make (B)
 
   (* gh-ocannl-1338: this dialect's half of a {!routine_name_probe}; the backend supplies its
      prelude and compiler. *)
@@ -2597,7 +2596,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           if (not B.supports_f64) && Ops.equal_prec prec Ops.double then []
           else
             let widths =
-              [ Ops.vec_unop_lanes prec; packed_lanes prec ]
+              [ Ops.vec_unop_lanes prec; Vec.packed_lanes prec ]
               |> List.dedup_and_sort ~compare:Int.compare
             in
             B.typ_of_prec prec
@@ -4046,7 +4045,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let { Register_tile.m_full; n_full; tail_widths } = Register_tile.coverage ~m ~n geometry in
     let bw = rn * lanes in
     let m_tail = m - m_full and n_tail = n - n_full in
-    let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+    let vtyp, typedef_doc = Vec.vec_ext_typ ~prec ~lanes in
     let ctyp = B.typ_of_prec prec in
     let it = B.loop_index_type in
     let _, (d_ptr, ldd, _, _) = operand ldd d in
@@ -4077,7 +4076,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           let pack_types =
             match a_store_prec with
             | Ops.Bfloat16_prec _ ->
-                let u16, u32 = bf16_bit_typedefs ~lanes ~need_typedef in
+                let u16, u32 = Vector_spelling.bf16_bit_typedefs ~lanes ~need_typedef in
                 [ u16; u32; vtyp ]
             | _ -> [ vtyp ]
           in
@@ -4101,8 +4100,10 @@ module C_syntax (Raw : C_syntax_config) = struct
           in
           (pack_call, binding))
     in
-    let d_load, d_store = vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef in
-    let b_load, _ = vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
+    let d_load, d_store =
+      Vec.vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef
+    in
+    let b_load, _ = Vec.vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
     let stmts = separate hardline in
     (* The column groups of one tile pass: (offset from the pass's first column, valid lanes). A
        full pass is [rn] whole vectors; the column tail (gh-ocannl-620) is the leftover columns as
@@ -4116,7 +4117,7 @@ module C_syntax (Raw : C_syntax_config) = struct
        stores at exit. The row band and the column tail are this same emitter at a smaller grid, so
        every edge is a register tile too, never scalar code. *)
     let pass ~rows ~i ~cols ~j =
-      let grid = vec_acc_grid ~prefix:"tmma_c" ~rows ~cols:(List.length cols) in
+      let grid = Vector_spelling.vec_acc_grid ~prefix:"tmma_c" ~rows ~cols:(List.length cols) in
       let d_mem r off =
         string (Printf.sprintf "tmma_d__[(%s + %d) * %d + %s + %d]" i r ldd j off)
       in
@@ -4142,10 +4143,11 @@ module C_syntax (Raw : C_syntax_config) = struct
                  @ (string (Printf.sprintf "%s tmma_as_%d__ = %s;" ctyp r a_scalar)
                    ^^ hardline
                    ^^ string (Printf.sprintf "%s tmma_a_%d__ = " vtyp r)
-                   ^^ vec_splat ~vtyp ~lanes (Printf.sprintf "tmma_as_%d__" r)
+                   ^^ Vector_spelling.vec_splat ~vtyp ~lanes (Printf.sprintf "tmma_as_%d__" r)
                    ^^ semi)
                    :: List.mapi cols ~f:(fun c _ ->
-                       (if fused then vec_acc_fma else vec_acc_muladd)
+                       (if fused then Vector_spelling.vec_acc_fma
+                        else Vector_spelling.vec_acc_muladd)
                          ~prec ~lanes
                          ~dst:grid.(r).(c)
                          ~a:(Printf.sprintf "tmma_a_%d__" r) ~b:(Printf.sprintf "tmma_b_%d__" c))))
@@ -4187,7 +4189,7 @@ module C_syntax (Raw : C_syntax_config) = struct
        else [ brace_block (stmts (band ~rows:m_tail ~i:(Int.to_string m_full))) ])
     in
     let body =
-      (typedef_doc :: registered_typedefs extra_typedefs)
+      (typedef_doc :: Vector_spelling.registered_typedefs extra_typedefs)
       @ [
           (* Operand pointers keep their storage element type -- the bridges and the scalar
              conversions cross to the compute precision at each access. *)
@@ -4721,7 +4723,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       let name = fresh "vget" in
       let offset = pp_array_offset (idcs, Lazy.force tn.Tn.dims) in
       let store_prec = Lazy.force tn.Tn.storage_prec in
-      let load, _store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+      let load, _store = Vec.vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
       emit (load ~width:lanes ~dst:name ~mem:(string (get_ident tn) ^^ brackets offset));
       name
     in
@@ -4746,7 +4748,7 @@ module C_syntax (Raw : C_syntax_config) = struct
             if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
               raise Vectorization_declined;
             let held = fresh "vround" and rounded = fresh "vget" in
-            let load, store = vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
+            let load, store = Vec.vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
             let mem = string held ^^ string "[0]" in
             emit (string (Printf.sprintf "%s %s[%d];" (B.typ_of_prec t) held lanes));
             emit (store ~width:lanes ~src:(vload tn idcs) ~mem);
@@ -4782,7 +4784,7 @@ module C_syntax (Raw : C_syntax_config) = struct
             let nc = bind c pc in
             let nr = fresh "vfma" in
             emit (string (vtyp ^ " " ^ nr ^ " = ") ^^ string nc ^^ semi);
-            emit (vec_acc_fma ~prec ~lanes ~dst:nr ~a:na ~b:nb);
+            emit (Vector_spelling.vec_acc_fma ~prec ~lanes ~dst:nr ~a:na ~b:nb);
             string nr
         | Unop (Ops.Identity, (a, pa)) -> vec_expr a pa
         | Unop (Ops.Neg, (a, pa)) -> parens (string "-" ^^ vec_expr a pa)
@@ -4801,7 +4803,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           (string (B.typ_of_prec prec ^ " " ^ sname ^ " = ")
           ^^ (uniform_scalar ctx ~scalar) ~written prec llsc
           ^^ semi);
-        vec_splat ~vtyp ~lanes sname
+        Vector_spelling.vec_splat ~vtyp ~lanes sname
     in
     (vec_expr, vec_operand)
 
@@ -4809,7 +4811,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let open PPrint in
     let extra_typedefs = Hashtbl.create (module String) in
     let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
-    let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+    let vtyp, typedef_doc = Vec.vec_ext_typ ~prec ~lanes in
     let _vec_expr, vec_operand =
       (vec_ext_machinery ctx ~scalar loop) ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
     in
@@ -4821,14 +4823,15 @@ module C_syntax (Raw : C_syntax_config) = struct
           let vname = fresh "vset" in
           emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
           let store_prec = Lazy.force tn.Tn.storage_prec in
-          let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+          let _load, store = Vec.vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
           emit
             (store ~width:lanes ~src:vname
                ~mem:
                  (string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))));
           (tn, llsc, emitted_reads))
     in
-    ( separate hardline (typedef_doc :: registered_typedefs extra_typedefs) ^^ hardline,
+    ( separate hardline (typedef_doc :: Vector_spelling.registered_typedefs extra_typedefs)
+      ^^ hardline,
       recorded_sets )
 
   (* GPU 128-bit packed loads/stores (gh-ocannl-463; llm.c's Packed128): the backend's aligned pack
@@ -4984,15 +4987,15 @@ module C_syntax (Raw : C_syntax_config) = struct
             match B.vector_style with
             | `Vec_extensions -> (
                 if not (B.vector_prec_ok prec) then raise Vectorization_declined;
-                match vec_lanes_for ~prec ~extent with
+                match Vec.vec_lanes_for ~prec ~extent with
                 | Some l -> l
                 | None -> raise Vectorization_declined)
             | `Packed_struct ->
                 let store_precs =
                   List.map sets ~f:(fun (tn, _, _) -> Lazy.force tn.Tn.storage_prec)
                 in
-                if not (packed_prec_ok ~store_precs prec) then raise Vectorization_declined;
-                let lanes = packed_lanes prec in
+                if not (Vec.packed_prec_ok ~store_precs prec) then raise Vectorization_declined;
+                let lanes = Vec.packed_lanes prec in
                 if extent < lanes then raise Vectorization_declined;
                 lanes
           in
@@ -5138,7 +5141,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           in
           let chains = simd_reduce_chains ~lanes ~extent in
           let step = chains * lanes in
-          let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+          let vtyp, typedef_doc = Vec.vec_ext_typ ~prec ~lanes in
           let extra_typedefs = Hashtbl.create (module String) in
           let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
           (* The accumulator is not vector-loaded ([contrib] cannot touch it, per the recognizer),
@@ -5188,7 +5191,7 @@ module C_syntax (Raw : C_syntax_config) = struct
               | _ -> llsc
           in
           let ivar = symbol_ident i in
-          let grid = vec_acc_grid ~prefix:("vred_" ^ ivar) ~rows:1 ~cols:chains in
+          let grid = Vector_spelling.vec_acc_grid ~prefix:("vred_" ^ ivar) ~rows:1 ~cols:chains in
           let acc_regs = grid.(0) in
           let (init_docs, update_docs, folds, tail_body, store), emitted_reads =
             let render_body () =
@@ -5213,14 +5216,14 @@ module C_syntax (Raw : C_syntax_config) = struct
                       in
                       let na = bind a pa in
                       let nb = bind b pb in
-                      emit (vec_acc_fma ~prec ~lanes ~dst:name ~a:na ~b:nb)
+                      emit (Vector_spelling.vec_acc_fma ~prec ~lanes ~dst:name ~a:na ~b:nb)
                   | _ ->
                       let nm = fresh "vsrc" in
                       emit
                         (string (vtyp ^ " " ^ nm ^ " = ")
                         ^^ vec_operand (shift ~by:(c * lanes) contrib) prec
                         ^^ semi);
-                      emit (vec_acc_combine ~prec ~lanes ~op ~dst:name ~src:nm));
+                      emit (Vector_spelling.vec_acc_combine ~prec ~lanes ~op ~dst:name ~src:nm));
               let update_docs = take () in
               let total = "vred_total_" ^ ivar ^ "__" in
               (* The accumulator cell itself stays at its storage precision: the fold reads it
@@ -5232,8 +5235,8 @@ module C_syntax (Raw : C_syntax_config) = struct
                  and then narrow again per tail step, splitting this rendering from the widened
                  serial baseline on exactly the non-dividing extents. *)
               let folds =
-                vec_acc_grid_fold ~prec ~lanes ~op grid
-                @ vec_acc_lane_fold ~prec ~lanes ~op ~vname:acc_regs.(0) ~out:total
+                Vector_spelling.vec_acc_grid_fold ~prec ~lanes ~op grid
+                @ Vec.vec_acc_lane_fold ~prec ~lanes ~op ~vname:acc_regs.(0) ~out:total
               in
               let tail_roots, tail_defs, tail_update =
                 match (op, contrib) with
@@ -5312,7 +5315,8 @@ module C_syntax (Raw : C_syntax_config) = struct
                       chains lanes (B.typ_of_prec prec))
                  ^^ nest 2
                       (hardline
-                      ^^ separate hardline (typedef_doc :: registered_typedefs extra_typedefs)
+                      ^^ separate hardline
+                           (typedef_doc :: Vector_spelling.registered_typedefs extra_typedefs)
                       ^^ hardline ^^ simd_counter_decl ivar ^^ hardline
                       ^^ separate hardline init_docs ^^ hardline
                       ^^ string
