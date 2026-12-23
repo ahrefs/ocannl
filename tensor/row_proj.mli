@@ -19,9 +19,6 @@ type committed_padding = {
 
 type proj_env [@@deriving sexp_of]
 
-val sexp_of_error_trace : error_trace -> Sexp.t
-(** {!Row.sexp_of_error_trace}, and the projections a refusal of this module names. *)
-
 type proj_equation =
   | Proj_eq of proj * proj
       (** Two projections are the same, e.g. two axes share the same iterator. *)

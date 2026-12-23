@@ -29,12 +29,7 @@ and proj =
   | Concat of (proj_id * solved_dim) list
 [@@deriving compare, equal, sexp]
 
-type error_trace += Projection_mismatch of proj list
-
-let sexp_of_error_trace = function
-  | Projection_mismatch ps ->
-      Sexp.List (Sexp.Atom "Projection_mismatch" :: List.map ps ~f:sexp_of_proj)
-  | error_trace -> sexp_of_error_trace error_trace
+let projection_mismatch projs = Projection_mismatch (List.map projs ~f:sexp_of_proj)
 
 type proj_to_index = Idx.axis_index Map.M(Proj_id).t [@@deriving sexp]
 type proj_classes = Proj_id.t Map.M(Proj_id).t [@@deriving sexp]
@@ -416,7 +411,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
                    raise
                    @@ Shape_error
                         ( exceeds_committed_padding_message ~operation_padding committed,
-                          [ Projection_mismatch [ proj ] ] )
+                          [ projection_mismatch [ proj ] ] )
                | _ -> (
                    (* Update inferred padding to be sufficient for this operation, even if resolved
                       padding is present. *)
@@ -455,7 +450,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
         @@ Shape_error
              ( "projection_of_solved_dims: still not fully inferred for variable "
                ^ Sexp.to_string_hum ([%sexp_of: dim_var] v),
-               [ Projection_mismatch [ proj ] ] )
+               [ projection_mismatch [ proj ] ] )
     | Concat proj_dims ->
         (* For concatenation, collect all component iterators *)
         let syms =
@@ -649,7 +644,7 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
           raise
           @@ Shape_error
                ( "Conflicting dimensions for the same projection",
-                 [ Projection_mismatch [ proj1; proj2 ] ] );
+                 [ projection_mismatch [ proj1; proj2 ] ] );
         p_dims := (p1, d1) :: !p_dims;
         proj_classes := Utils.union_add ~equal:Proj_id.equal !proj_classes p1 p2
     | Proj_eq (Proj (p, _), Solved idx) | Proj_eq (Solved idx, Proj (p, _)) ->
@@ -709,7 +704,7 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
                          "solve_proj_equations: the projection variable %{dim_var_name v} is \
                           equated to a window over itself%{through}: the projection equations are \
                           cyclic"],
-                       [ Projection_mismatch [ Var v; p ] ] )))
+                       [ projection_mismatch [ Var v; p ] ] )))
     | Iterated (Solved _) -> ()
     | Iterated (Proj (pid, { d; _ })) -> p_dims := (pid, d) :: !p_dims
     | Iterated (Conv_input { over; conv = None; _ }) ->
@@ -1067,7 +1062,7 @@ let%debug4_sexp verify_proj_equations (proj_env : proj_env)
         @@ Shape_error
              ( "solve_proj_equations: a window or concatenation is equated to a solved index it \
                 does not reach",
-               [ Index_mismatch [ idx; proj_idx ]; Projection_mismatch [ Solved idx; proj ] ] ));
+               [ Index_mismatch [ idx; proj_idx ]; projection_mismatch [ Solved idx; proj ] ] ));
   List.iter verify_when_solved2 ~f:(fun (proj1, proj2) ->
       let idx1 = get_proj_index proj_env proj1 in
       let idx2 = get_proj_index proj_env proj2 in
@@ -1076,7 +1071,7 @@ let%debug4_sexp verify_proj_equations (proj_env : proj_env)
         @@ Shape_error
              ( "solve_proj_equations: two equated windows (or a window and a concatenation) index \
                 differently",
-               [ Index_mismatch [ idx1; idx2 ]; Projection_mismatch [ proj1; proj2 ] ] ))
+               [ Index_mismatch [ idx1; idx2 ]; projection_mismatch [ proj1; proj2 ] ] ))
 
 let%debug4_sexp solve_proj_equations ?(clamp_padded = false) (eqs : proj_equation list)
     ~(resolved_padding : (proj_id, committed_padding) List.Assoc.t) : proj_env =

@@ -403,6 +403,9 @@ type error_trace +=
   | Index_mismatch of Ir.Indexing.axis_index list
   | Rows_constr_failed of { constr : row_constraint }
   | Constraint_failed of constraint_
+  | Projection_mismatch of Sexp.t list
+        (** The projections a refusal of {!Row_proj} names, as sexps: their type is defined there,
+            above this module, and {!sexp_of_error_trace} prints them. *)
 
 val sexp_of_error_trace : error_trace -> Sexp.t
 

@@ -90,4 +90,16 @@ let () =
      ~names:[ "the projection variable v"; "(through w)" ]);
   (* gh-ocannl-1790's second half: an iterated axis the projection environment never saw. *)
   refuses "an iterated axis without a projection id" [] ~indexed:(Row.get_default_dim ~d:5 ())
-    ~names:[ "projection id"; "d=5" ]
+    ~names:[ "projection id"; "d=5" ];
+  (* The refusals above carry the projections in their trace; [Row]'s printer, the one a direct
+     caller has, renders them though their type is [Row_proj]'s. *)
+  let v = var "v" in
+  case "a refused projection through Row.sexp_of_error_trace" (fun () ->
+      match solve [ eq v (strided v) ] with
+      | _ -> p "a refused projection through Row.sexp_of_error_trace: refused" false
+      | exception Row.Shape_error (_, trace) ->
+          let rendered = Sexp.to_string (Sexp.List (List.map trace ~f:Row.sexp_of_error_trace)) in
+          Stdio.eprintf "rendered trace: %s (not part of the golden)\n" rendered;
+          p_all "a refused projection through Row.sexp_of_error_trace: names the window it refuses"
+            [ "Projection_mismatch"; "Conv_input"; "stride 2" ] ~f:(fun part ->
+              String.is_substring rendered ~substring:part))

@@ -4884,7 +4884,7 @@ let to_bases_bio (sh : t) : string array * string array * string array =
 
 let sexp_of_error_trace = function
   | Shape_mismatch ts -> Sexp.List (Sexp.Atom "Shape_mismatch" :: List.map ts ~f:sexp_of_t)
-  | error_trace -> Row_proj.sexp_of_error_trace error_trace
+  | error_trace -> Row.sexp_of_error_trace error_trace
 
 (** {3 Readable shape errors (gh-ocannl-1799)} *)
 

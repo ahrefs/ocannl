@@ -1865,6 +1865,7 @@ type error_trace +=
   | Index_mismatch of Idx.axis_index list
   | Rows_constr_failed of { constr : row_constraint }
   | Constraint_failed of constraint_
+  | Projection_mismatch of Sexp.t list
 
 let sexp_of_error_trace = function
   | Row_mismatch rs -> Sexp.List (Sexp.Atom "Row_mismatch" :: List.map rs ~f:sexp_of_t)
@@ -1875,6 +1876,7 @@ let sexp_of_error_trace = function
       Sexp.List (Sexp.Atom "Rows_constr_failed" :: [ sexp_of_row_constraint constr ])
   | Constraint_failed constr ->
       Sexp.List (Sexp.Atom "Constraint_failed" :: [ sexp_of_constraint_ constr ])
+  | Projection_mismatch projs -> Sexp.List (Sexp.Atom "Projection_mismatch" :: projs)
   | _ -> Sexp.Atom "<outdated version of sexp_of_error_trace>"
 
 exception Shape_error of string * error_trace list [@@deriving sexp_of]
