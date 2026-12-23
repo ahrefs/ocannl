@@ -609,7 +609,7 @@ What the scheduler, the autotuner, the schedule cache and codegen ask of a backe
 policy, the contended-window retry, host-load attribution of dispersion, the dialect's
 node-identifier prefix, and the extension of the routine source its `build_files/` artifact writer
 appends (`source_extension`). The record literals (`cc_facts`, `cuda_facts`, `hip_facts`, `metal_facts`)
-live in `Backend_intf`, not in the backend modules, because a backend whose toolkit is absent is
+live in `device_description.ml` (which `Backend_intf` includes), not in the backend modules, because a backend whose toolkit is absent is
 dune's `Lowered_backend_missing` placeholder, which must answer with the real facts (a cc box models
 Metal and CUDA scheduling through them). A new backend adds a literal, binds it as its
 `backend_facts`, and states every field: no literal is a `{ x with ... }` update. Reach a context's
