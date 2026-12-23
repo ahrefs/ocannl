@@ -160,8 +160,8 @@ let sections ?known
       entries (Map.to_alist computations) (fun ts ->
           "[" ^ String.concat ~sep:";" (List.map ts ~f:(template ~name)) ^ "]") );
     ("alias_candidates", uids (Set.to_list alias_candidates));
-    ("inline_preferences", uids (Hash_set.to_list inline_preferences));
-    ("footprint_preferences", uids (Hash_set.to_list footprint_preferences));
+    ("inline_preferences", uids (Set.to_list inline_preferences));
+    ("footprint_preferences", uids (Set.to_list footprint_preferences));
     ("merge_node", Option.value_map merge_node ~default:"-" ~f:name);
     ("workgroup_shared", uids (Set.to_list workgroup_shared));
     ("simdgroup_fragments", uids (Set.to_list simdgroup_fragments));

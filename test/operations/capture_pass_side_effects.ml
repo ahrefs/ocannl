@@ -1461,7 +1461,7 @@ let case_top_level_local_two_routines () =
       (set out_sib_fp2 [| fixed 0 |] (add (get yu [| fixed 0 |]) (sib_scope ())))
   in
   let fp_ctx = LL.copy_optimize_ctx ou_next in
-  Hash_set.add fp_ctx.LL.footprint_preferences yu;
+  let fp_ctx = LL.prefer_footprint fp_ctx [ yu ] in
   let o_sib_fp = optimize_in fp_ctx ~name:"cpse_tlru_sib_fp" llc_sib_fp in
   p
     (label ^ ": R2 footprint preference on sibling-bound inherited y falls back to clean inlining")

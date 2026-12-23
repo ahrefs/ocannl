@@ -1754,8 +1754,8 @@ type optimize_ctx = {
   computations : (Indexing.Index_vec.t option * t) list Map.M(Tnode).t;
   placements : Tnode.Placements.open_;
   alias_candidates : Tnode.t_set;
-  inline_preferences : Hash_set.M(Tnode).t;
-  footprint_preferences : Hash_set.M(Tnode).t;
+  inline_preferences : Tnode.t_set;
+  footprint_preferences : Tnode.t_set;
 }
 [@@deriving sexp_of]
 
@@ -1764,19 +1764,13 @@ let empty_optimize_ctx () =
     computations = Map.empty (module Tnode);
     placements = Tnode.Placements.empty;
     alias_candidates = Set.empty (module Tnode);
-    inline_preferences = Hash_set.create (module Tnode);
-    footprint_preferences = Hash_set.create (module Tnode);
+    inline_preferences = Set.empty (module Tnode);
+    footprint_preferences = Set.empty (module Tnode);
   }
 
 let copy_optimize_ctx
     { computations; placements; alias_candidates; inline_preferences; footprint_preferences } =
-  {
-    computations;
-    placements;
-    alias_candidates;
-    inline_preferences = Hash_set.copy inline_preferences;
-    footprint_preferences = Hash_set.copy footprint_preferences;
-  }
+  { computations; placements; alias_candidates; inline_preferences; footprint_preferences }
 
 let decide_materialized ?(provenance = Tn.Site "31:decide-materialized") (optim_ctx : optimize_ctx)
     tns =
@@ -1792,15 +1786,21 @@ let decide_materialized ?(provenance = Tn.Site "31:decide-materialized") (optim_
 let place (optim_ctx : optimize_ctx) tn mode provenance =
   { optim_ctx with placements = Tnode.Placements.update optim_ctx.placements tn mode provenance }
 
+(* The two preferences are one node's exclusive readings: recording one withdraws the other. *)
+let record_preference tns ~into ~from =
+  List.fold tns ~init:(into, from) ~f:(fun (into, from) tn -> (Set.add into tn, Set.remove from tn))
+
 let prefer_inline (optim_ctx : optimize_ctx) tns =
-  List.iter tns ~f:(fun tn ->
-      Hash_set.remove optim_ctx.footprint_preferences tn;
-      Hash_set.add optim_ctx.inline_preferences tn)
+  let inline_preferences, footprint_preferences =
+    record_preference tns ~into:optim_ctx.inline_preferences ~from:optim_ctx.footprint_preferences
+  in
+  { optim_ctx with inline_preferences; footprint_preferences }
 
 let prefer_footprint (optim_ctx : optimize_ctx) tns =
-  List.iter tns ~f:(fun tn ->
-      Hash_set.remove optim_ctx.inline_preferences tn;
-      Hash_set.add optim_ctx.footprint_preferences tn)
+  let footprint_preferences, inline_preferences =
+    record_preference tns ~into:optim_ctx.footprint_preferences ~from:optim_ctx.inline_preferences
+  in
+  { optim_ctx with inline_preferences; footprint_preferences }
 
 type traced_store = traced_array Map.M(Tn).t [@@deriving sexp_of]
 type swizzle_kind = Swizzle_elem | Swizzle_b128 [@@deriving sexp, compare, equal]
@@ -14403,7 +14403,7 @@ let land_on_cap env traced cap =
    ([inline_preferences]) is the same kind of exemption, searchable. *)
 let cap_exempt env traced =
   (traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter)
-  || Hash_set.mem env.optim_ctx.inline_preferences traced.tn
+  || Set.mem env.optim_ctx.inline_preferences traced.tn
 
 (* Stage 1 of {!decide_placements}: per-node preferences, constexpr exemption, reduction and visit
    caps, read-only input classification, and read-before-write classification. *)
@@ -14458,7 +14458,7 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
            the node falls through to ordinary inlining, as [Context.decide_footprint] promises. *)
         let footprint_preferred =
           env.footprint_on
-          && Hash_set.mem env.optim_ctx.footprint_preferences tn
+          && Set.mem env.optim_ctx.footprint_preferences tn
           && (Option.is_none (Tn.Placements.get env.optim_ctx.placements tn)
              || Tn.Placements.known_virtual env.optim_ctx.placements tn
                 && Map.mem env.optim_ctx.computations tn)

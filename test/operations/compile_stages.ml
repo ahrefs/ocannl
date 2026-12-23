@@ -249,11 +249,7 @@ let () =
     (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff lowering));
   let record_diff_inline_prefs =
     let octx = record.Ir.Low_level.optimize_ctx in
-    {
-      record with
-      Ir.Low_level.optimize_ctx =
-        { octx with inline_preferences = Hash_set.copy octx.inline_preferences };
-    }
+    { record with Ir.Low_level.optimize_ctx = LL.prefer_inline octx [ x.Tensor.value ] }
   in
   let second_diff_inline =
     link_as_written first
@@ -264,11 +260,7 @@ let () =
          Context.compile_lowered second_diff_inline lowering));
   let record_diff_fp_prefs =
     let octx = record.Ir.Low_level.optimize_ctx in
-    {
-      record with
-      Ir.Low_level.optimize_ctx =
-        { octx with footprint_preferences = Hash_set.copy octx.footprint_preferences };
-    }
+    { record with Ir.Low_level.optimize_ctx = LL.prefer_footprint octx [ x.Tensor.value ] }
   in
   let second_diff_fp =
     link_as_written first

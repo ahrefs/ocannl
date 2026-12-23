@@ -642,7 +642,7 @@ let inline_flip_vs_emitted ~name ~self ~reader ~materialized ~mult ?(prior = Fn.
         (if fa.LL.fa_modeled then "(modeled)" else "(proxy)")
   | None -> Stdio.printf "  %-46s no Inline flip\n" name);
   let ctx_pref = prior (LL.empty_optimize_ctx ()) in
-  LL.prefer_inline ctx_pref [ self ];
+  let ctx_pref = LL.prefer_inline ctx_pref [ self ] in
   let o_pref = optimize_in ctx_pref ~materialized ~name:(name ^ "_pref") llc in
   p (name ^ ": preferred inline, the node is inlined at the reader") (known_virtual o_pref self);
   let emitted = emitted_read o_pref ~reader ~self in
@@ -830,7 +830,7 @@ let () =
   p "reader-refused flip: offered, and priced by the proxy rather than modeled"
     (match inline_flip with Some fa -> not fa.LL.fa_modeled | None -> false);
   let ctx = LL.empty_optimize_ctx () in
-  LL.prefer_inline ctx [ f ];
+  let ctx = LL.prefer_inline ctx [ f ] in
   let o_pref = optimize_in ctx ~materialized:[ x; out ] ~name:"cmt_reader_refused_pref" llc in
   Stdio.printf "  preferred inline, the virtualizer's verdict: %s\n"
     (Option.value_map (rejection_code o_pref f) ~default:"none" ~f:Tn.provenance_to_string);
@@ -889,7 +889,7 @@ let () =
   p "refused flip: offered, and priced by the proxy rather than modeled"
     (match inline_flip with Some fa -> not fa.LL.fa_modeled | None -> false);
   let ctx = LL.empty_optimize_ctx () in
-  LL.prefer_inline ctx [ s ];
+  let ctx = LL.prefer_inline ctx [ s ] in
   let o_pref = optimize_in ctx ~materialized:[ a; out ] ~name:"cmt_refused_pref" llc in
   Stdio.printf "  preferred inline, the virtualizer's verdict: %s\n"
     (Option.value_map (rejection_code o_pref s) ~default:"none" ~f:Tn.provenance_to_string);

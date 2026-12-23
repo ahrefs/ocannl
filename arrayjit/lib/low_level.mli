@@ -1946,7 +1946,7 @@ type optimize_ctx = {
           codegen). Codegen must not emit the [restrict] qualifier for these parameters — whether a
           candidate pair actually shares bytes is settled only at link time, and an aliased
           [restrict] pair is a miscompile. Persistent since ahrefs/ocannl#1000 Slice 3 (row Y5b). *)
-  inline_preferences : Hash_set.M(Tnode).t;
+  inline_preferences : Tnode.t_set;
       (** gh-555: the [Inline] half of the per-lineage inlining decision vector. A node recorded
           here is exempt from the heuristic virtualization caps ([virtualize_max_visits],
           [virtualize_max_inline_reduction], [virtualize_max_inline_fanin]) — the caps are priors of
@@ -1954,7 +1954,7 @@ type optimize_ctx = {
           pessimizations still apply. The [Materialize] half of the vector is a pre-seeded
           [On_device] decision in [placements] (see [Context.decide_materialized] /
           [Context.decide_inline]). *)
-  footprint_preferences : Hash_set.M(Tnode).t;
+  footprint_preferences : Tnode.t_set;
       (** gh-ocannl-616: the [Footprint] third of the decision vector ([Context.decide_footprint]).
           A node recorded here is exempt from the heuristic caps like an inline preference, and its
           reads are served from footprint-scoped scratch where every one of them is footprintable
@@ -2013,13 +2013,13 @@ val decide_materialized :
 val place : optimize_ctx -> Tnode.t -> Tnode.memory_mode -> Tnode.provenance -> optimize_ctx
 (** The context with {!Tnode.Placements.update} applied to its {!field-placements}. *)
 
-val prefer_inline : optimize_ctx -> Tnode.t list -> unit
-(** Records the [Inline] preference (gh-555) for the nodes, withdrawing any [Footprint] preference
-    they carried: the two are one node's mutually exclusive readings, so the later request wins — a
-    search trying a node's sibling flips one after the other must not accumulate them
-    (gh-ocannl-616). *)
+val prefer_inline : optimize_ctx -> Tnode.t list -> optimize_ctx
+(** The context with the [Inline] preference (gh-555) recorded for the nodes, and any [Footprint]
+    preference they carried withdrawn: the two are one node's mutually exclusive readings, so the
+    later request wins — a search trying a node's sibling flips one after the other must not
+    accumulate them (gh-ocannl-616). *)
 
-val prefer_footprint : optimize_ctx -> Tnode.t list -> unit
+val prefer_footprint : optimize_ctx -> Tnode.t list -> optimize_ctx
 (** The [Footprint] counterpart of {!prefer_inline}. *)
 
 (** Granularity of the XOR remap applied to a swizzled node's minor axis (gh-ocannl-481 item 3, D1).

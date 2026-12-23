@@ -211,7 +211,7 @@ let case_full_reader () =
   let mat = execute ~name:"fp_full" opt ~seed ~read in
   p "full: executed values are the reduction" (same mat [ expected ]);
   let ctx = LL.empty_optimize_ctx () in
-  Hash_set.add ctx.LL.footprint_preferences a;
+  let ctx = LL.prefer_footprint ctx [ a ] in
   let pref = optimize_in ctx ~name:"fp_full_pref" llc in
   p "full-preferred: the producer stays virtual" (known_virtual pref a);
   p "full-preferred: one 2-D scratch over the reader's box"
@@ -254,7 +254,7 @@ let case_preference () =
   p_empty "preference: the default mints no scratch" ~over:(Map.keys dflt.LL.traced_store)
     (scratches dflt);
   let ctx = LL.empty_optimize_ctx () in
-  Hash_set.add ctx.LL.footprint_preferences a;
+  let ctx = LL.prefer_footprint ctx [ a ] in
   let pref = optimize_in ctx ~name:"fp_pref" llc in
   p "preference: the preference lands the producer on the footprint form"
     (known_virtual pref a && List.equal (List.equal Int.equal) (scratch_dims pref) [ [ n ] ]);
@@ -511,7 +511,7 @@ let case_inherited_recurrence () =
   let ctx = LL.empty_optimize_ctx () in
   let producer, ctx = optimize_chain ctx ~name:"fp_rec_producer" (big_reduction_over o a) in
   p "recurrence: the producer routine leaves the node virtual" (known_virtual producer a);
-  Hash_set.add ctx.LL.footprint_preferences a;
+  let ctx = LL.prefer_footprint ctx [ a ] in
   let i' = sym () in
   let consumer =
     optimize_in ctx ~name:"fp_rec_consumer"
@@ -722,7 +722,7 @@ let case_stored_template_refusal () =
         else None)
   in
   let ctx = LL.empty_optimize_ctx () in
-  LL.prefer_inline ctx [ a ];
+  let ctx = LL.prefer_inline ctx [ a ] in
   let attempted = optimize_in ctx ~name:"fp_stored_refused_inline" llc in
   p "stored-refusal: inline attempt refuses the mismatched column"
     (known_non_virtual attempted a
@@ -833,7 +833,7 @@ let case_preference_ineligible () =
   in
   let llc = seq (big_reduction a) consumer in
   let ctx = LL.empty_optimize_ctx () in
-  Hash_set.add ctx.LL.footprint_preferences a;
+  let ctx = LL.prefer_footprint ctx [ a ] in
   let opt = optimize_in ctx ~name:"fp_pref_ineligible" llc in
   p "preference-ineligible: the node stays virtual and its read is inlined"
     (known_virtual opt a && count_get opt a = 0);

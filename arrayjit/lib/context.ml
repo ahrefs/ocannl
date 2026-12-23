@@ -3497,6 +3497,12 @@ let decide_lineage_materialized (optimize_ctx : Ir.Low_level.optimize_ctx) tns =
   let optimize_ctx = Ir.Low_level.decide_materialized optimize_ctx tns in
   { optimize_ctx with placements = Tn.Placements.commit optimize_ctx.placements }
 
+(* A whole decision vector recorded in one lineage state. *)
+let record_readings optimize_ctx (materialized, inline, footprint) =
+  let optimize_ctx = decide_lineage_materialized optimize_ctx materialized in
+  let optimize_ctx = Ir.Low_level.prefer_inline optimize_ctx inline in
+  Ir.Low_level.prefer_footprint optimize_ctx footprint
+
 (* gh-560: the analyze-only entry points — lowering and optimization without backend codegen or
    linking. [Backends.lower_assignments] forks the lineage state itself, so the result is read off a
    hermetic sibling: the argument context, its ledger and frontier are unaffected. With the analysis
@@ -3508,11 +3514,8 @@ let lowered_for_decisions ?name ?(materialized = []) ?(inline = []) ?(footprint 
   frontend_gate comp;
   let optim_ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) } in
   let optim_ctx = Ir.Low_level.copy_optimize_ctx optim_ctx in
-  (* The same decision recording as [decide_materialized] / [decide_inline] / [decide_footprint]
-     below, applied to the hermetic fork rather than a child context. *)
-  let optim_ctx = decide_lineage_materialized optim_ctx materialized in
-  Ir.Low_level.prefer_inline optim_ctx inline;
-  Ir.Low_level.prefer_footprint optim_ctx footprint;
+  (* The decisions [decide_readings] records in a child context, for this one lowering. *)
+  let optim_ctx = record_readings optim_ctx (materialized, inline, footprint) in
   let _name, (lowered : Ir.Low_level.optimized) =
     Backends.lower_assignments
       ~facts:(Option.value_or_thunk facts ~default:(fun () -> backend_facts ctx))
@@ -3557,16 +3560,13 @@ let decide_materialized ctx tns =
    yet decided. Callers wanting the exemption to take effect fork a pre-compile sibling, as
    [Train.tune_placements] does. *)
 let decide_inline ctx tns =
-  decided ~fn:"decide_inline" ctx (fun optimize_ctx ->
-      Ir.Low_level.prefer_inline optimize_ctx tns;
-      optimize_ctx)
+  decided ~fn:"decide_inline" ctx (fun optimize_ctx -> Ir.Low_level.prefer_inline optimize_ctx tns)
 
 (* A preference like [decide_inline], for the same reasons: the footprint form is served per read
    site by the virtualizer, which may still decline one. *)
 let decide_footprint ctx tns =
   decided ~fn:"decide_footprint" ctx (fun optimize_ctx ->
-      Ir.Low_level.prefer_footprint optimize_ctx tns;
-      optimize_ctx)
+      Ir.Low_level.prefer_footprint optimize_ctx tns)
 
 let decide_reading ctx (reading : Ir.Low_level.reading) tns =
   match reading with
@@ -3580,7 +3580,4 @@ let decide_readings ?(skip_empty = true) ctx (materialized, inline, footprint) =
   if skip_empty && List.for_all [ materialized; inline; footprint ] ~f:List.is_empty then ctx
   else
     decided ~fn:"decide_readings" ctx (fun optimize_ctx ->
-        let optimize_ctx = decide_lineage_materialized optimize_ctx materialized in
-        Ir.Low_level.prefer_inline optimize_ctx inline;
-        Ir.Low_level.prefer_footprint optimize_ctx footprint;
-        optimize_ctx)
+        record_readings optimize_ctx (materialized, inline, footprint))
