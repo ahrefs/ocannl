@@ -259,8 +259,7 @@ fi
 TRAIN_ENV=()
 if [ -n "$FIXTURE" ]; then
   TRAIN_ENV=("BENCH_FIXTURE=$FIXTURE" BENCH_MATERIALIZE=0 BENCH_DEBUG=0 BENCH_DOMINANT_KERNEL=0)
-  TRAIN_ARGS=(--ocannl_model_default_schedule=false
-    --ocannl_gpu_default_seed_narrow_storage=false --ocannl_autotune_log=true)
+  TRAIN_ARGS=(--ocannl_model_default_schedule=false --ocannl_autotune_log=true)
   TRAIN_MODE=untuned
   if [ "$TUNED" = 1 ]; then
     TRAIN_MODE=tuned

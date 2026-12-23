@@ -687,14 +687,6 @@ let codegen_tag ~(facts : Backend_intf.backend_facts) ~(limits : Backend_intf.ha
          && Utils.get_global_flag ~default:true ~arg_name:"gpu_elide_covered_zeros"
        then [ "zero-elision" ]
        else [])
-    (* gh-ocannl-1405: as with the zero elision, the ON regime is the one hashed, and only where the
-       seeded plan runs (CUDA and HIP), so every key that predates the gate, and every other
-       backend's, is unchanged. *)
-    @ (if
-         facts.Backend_intf.seeds_untuned_default
-         && Utils.get_global_flag ~default:false ~arg_name:"gpu_default_seed_narrow_storage"
-       then [ "seed-narrow-storage" ]
-       else [])
     (* gh-ocannl-1663: the stricter OFF regime is the one hashed, on the backends that seed, so
        existing keys stay put at the built-in default. *)
     @ (if

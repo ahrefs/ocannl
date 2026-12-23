@@ -353,10 +353,9 @@ the retained procedural analyses alongside the affine engine and raises on diver
   A site whose accumulator is wider than its storage (a bf16 gradient on CUDA, an f16 one on CUDA
   and HIP under the default `fp16_arithmetic`, fp8) is seeded in every profile (gh-ocannl-2195): a
   seeded contraction computes the default's result, since its private tile is wide exactly where
-  the default's serial rendering is and narrows at the same points. The reduction sink leaves such a
-  site to the default unless `gpu_default_seed_narrow_storage` (gh-ocannl-1405; on in the
-  `approximate` profile, pinned off in `reproducible`) admits it: a sunk reduction rounds to storage
-  once instead of after every row, a more accurate result rather than the bitwise one.
+  the default's serial rendering is and narrows at the same points. Lowering already sinks eligible
+  narrow reductions on every backend (gh-ocannl-2362), so the serial rendering rounds each cell
+  to storage once. The schedule-time sink leaves widening sites alone.
 - **Caching**: winners persist in `autotune_cache_dir`, keyed by `Schedule_cache.canonicalize` —
   an alpha-renamed structural digest of the optimized code including dims, precisions, operand
   hoistability, and placement classes — plus the backend name and a digest of the numerics

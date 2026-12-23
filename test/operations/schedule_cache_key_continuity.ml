@@ -371,12 +371,6 @@ let keyed_defaults : (string * keyed_entry) list =
         mechanism =
           Synthetic_per_lookup { default = "true"; off_defaults = [ "false" ]; under = [] };
       } );
-    ( "gpu_default_seed_narrow_storage",
-      {
-        scope = Cuda_hip;
-        mechanism =
-          Synthetic_per_lookup { default = "false"; off_defaults = [ "true" ]; under = [] };
-      } );
     ( "model_default_tensorize",
       {
         scope = Cuda_hip;

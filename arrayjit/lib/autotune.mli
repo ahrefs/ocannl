@@ -1163,7 +1163,7 @@ val seeded_default_gate : limits:Ir.Backend_intf.hardware_limits -> seed_gate
 val model_seeding :
   facts:Ir.Backend_intf.backend_facts ->
   limits:Ir.Backend_intf.hardware_limits ->
-  (seed_gate * int * bool * bool) option
+  (seed_gate * int * bool) option
 (** Whether {!Make.model_default} uses the seeded plan's sketch admission policy, and the settings
     it uses there. A backend with only reduction sinking can use the sunk incumbent while ranking
     the ordinary sketch menu. Exposed for tests. *)
@@ -1176,7 +1176,6 @@ val seeded_plan :
   ?seed_gate:seed_gate ->
   ?min_serial:int ->
   ?reduction_sink:bool ->
-  ?seed_narrow:bool ->
   ?memo:seeded_memo ->
   ?capabilities:Ir.Backend_intf.codegen_capabilities ->
   facts:Ir.Backend_intf.backend_facts ->
@@ -1230,10 +1229,10 @@ val seeded_plan_label : seeded_plan -> string
 val seeded_swap : seeded_plan -> (seg_key * sketch_params) list -> seeded_plan
 (** [seeded_swap plan choices] (gh-ocannl-1664): [plan] with every segment a key of [choices] names
     -- by its first unit in the plan's own segmentation -- decided [Seeded_sketch] of the key's
-    parameters, under the key's structural digest. The split prelude, the segmentation, every other
-    decision and the narrow-storage admission are [plan]'s own, so the swapped plan's replay cuts
-    and schedules as [plan]'s does except on the named segments. [plan] itself where it has no
-    segmentation of its own. Exposed for tests. *)
+    parameters, under the key's structural digest. The split prelude, the segmentation and every
+    other decision are [plan]'s own, so the swapped plan's replay cuts and schedules as [plan]'s
+    does except on the named segments. [plan] itself where it has no segmentation of its own.
+    Exposed for tests. *)
 
 val seeded_swap_label :
   ?staff:(seg_key * sketch_params) list -> seeded_plan -> (seg_key * sketch_params) list -> string
@@ -2017,7 +2016,6 @@ module Make (D : Driver) : sig
     ?seed_gate:seed_gate ->
     ?min_serial:int ->
     ?reduction_sink:bool ->
-    ?seed_narrow:bool ->
     ?on_choice:(seeded_choice -> unit) ->
     D.ctx ->
     Ir.Indexing.unit_bindings ->
@@ -2048,7 +2046,6 @@ module Make (D : Driver) : sig
     ?seed_gate:seed_gate ->
     ?min_serial:int ->
     ?reduction_sink:bool ->
-    ?seed_narrow:bool ->
     ?report:(seeded_choice -> unit) ->
     D.ctx ->
     D.program ->
@@ -2080,13 +2077,9 @@ module Make (D : Driver) : sig
       seeded in every profile since gh-ocannl-2195 (executed per precision by
       test/operations/seeded_narrow_storage).
 
-      [seed_narrow] (default: config [gpu_default_seed_narrow_storage], false; true in the
-      [approximate] profile, pinned false in [reproducible]; gh-ocannl-1405) admits those widening
-      sites to the reduction sink too. A sunk one does not keep its result: localized below its
-      write loops, the accumulator is held wide across the whole reduction and rounds to storage
-      once where the default rounds after every step, so the result changes, towards the exact sum
-      -- which is why the admission is a numerics gate. {!model_default}'s numerics-preserving set
-      takes the widening sites as the seeding does.
+      Lowering sinks eligible narrow reductions before scheduling (gh-ocannl-2362), so the serial
+      rendering already rounds each such cell to storage once. {!model_default}'s
+      numerics-preserving set takes the widening sites as the seeding does.
 
       Before segmenting (on CUDA and HIP), the reductions {!seeded_split_sites} admits at
       [min_serial] (default: config [gpu_default_split_reduce_min_serial], 1024; 0 disables) are

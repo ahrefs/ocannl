@@ -1,7 +1,5 @@
 (* gh-ocannl-1405, gh-ocannl-2195, gh-ocannl-2362: the untuned CUDA/HIP default seeds the sites
-   whose accumulator precision is wider than their storage precision in every profile, and the
-   numerics gate [gpu_default_seed_narrow_storage] ([Autotune.seeded_default]'s [seed_narrow]) that
-   once admitted their reduction sink has nothing left to admit on lowered code.
+   whose accumulator precision is wider than their storage precision in every profile.
 
    Such a site is a bf16 gradient on CUDA and HIP (where [accum_prec] widens bf16 to f32), an f16
    one on CUDA and HIP under the default [fp16_arithmetic] (auto resolves wide there since
@@ -12,24 +10,8 @@
    promises, where it used to round once per batch row. A seeded contraction (the weight gradient)
    keeps that result bitwise: the sketch's [Privatize] mints its tile wide exactly where the
    default's serial rendering widens (one accumulator-width decision, gh-ocannl-1151), now wide. The
-   bias gradient reaches the seeded default already sunk, so the gate changes no decision and no
-   value.
-
-   Four parts. 1. Payloads: the [approximate] profile turns the gate on, and [reproducible] pins it
-   off, at its default (part 4 executes the unset default). 2. Structure, on every backend: the
-   seeding rule takes a narrow matmul output whatever the accumulator, and the plan derived for CUDA
-   under a widening [accum_prec] (bf16, f16, fp8) seeds the weight gradient, the gate on or off, and
-   sinks nothing more with it on. 3. Executed, per precision (bf16, f16, fp8): one dense layer with
-   narrow weight and bias gradients, the inputs NOT dyadic, compiled on the default pipeline and
-   through the seeded default, under the default arithmetic (fast math on, explicit FMAs) and under
-   the [reproducible] profile's (no contraction anywhere). Where the seeded default runs and
-   [accum_prec] widens the precision (the backend's own resolution), the weight gradient is seeded
-   and stays bitwise the default's; wherever [accum_prec] widens, every default weight-gradient cell
-   is within one rounding of the f64 reference. For bf16, a host per-step accumulation is further
-   than one rounding in some cell (the claim's power), the gate on leaves both gradients bitwise the
-   default's, and every default bias-gradient cell is within one rounding of the reference. 4.
-   Configuration: the key reaches the seeded default and [model_default] when no override is
-   passed. *)
+   bias gradient reaches the seeded default already sunk. Check both gradients before scheduling on
+   every host, then compare the executed gradients under default and reproducible arithmetic. *)
 
 (* cc-fp-contract: same-shape -- on cc both seeded and model defaults compile the plain default
    pipeline *)
@@ -42,16 +24,13 @@ module Tn = Ir.Tnode
 module LL = Ir.Low_level
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
-let key = "gpu_default_seed_narrow_storage"
 
-(* The two arithmetics the seeding's parity is executed under (part 3). [`Default]: the default
-   user's -- the GPU compilers' fast math on, as it defaults -- with every product accumulation an
-   explicit FMA ([fp_contract=true], as seeded_default pins it), so that the bitwise claims are
-   about summation order and rounding count, not the GPU compiler's per-kernel contraction.
-   [`Reproducible]: the [reproducible] profile's ([fp_contract=false], both fast-math keys off), no
-   contraction anywhere -- gh-ocannl-2195's contract. Stated key by key rather than through the
-   profile, which would also pin the gate under test; read per compile, so a later setting governs
-   the later compiles. *)
+(* The two arithmetics the seeding's parity is executed under. [`Default]: the default user's -- the
+   GPU compilers' fast math on, as it defaults -- with every product accumulation an explicit FMA
+   ([fp_contract=true], as seeded_default pins it), so that the bitwise claims are about summation
+   order and rounding count, not the GPU compiler's per-kernel contraction. [`Reproducible]: the
+   [reproducible] profile's ([fp_contract=false], both fast-math keys off), no contraction anywhere
+   -- gh-ocannl-2195's contract. *)
 let set_arithmetic arith =
   let fp_contract, fast_math =
     match arith with `Default -> ("true", "true") | `Reproducible -> ("false", "false")
@@ -69,20 +48,7 @@ let bf16 = Ir.Ops.bfloat16
 let precs = [ bf16; Ir.Ops.half; Ir.Ops.fp8 ]
 let name prec = Ir.Ops.prec_string prec
 
-(* {2 1. Payloads} *)
-
-let () =
-  let payload name =
-    Utils.parse_config_lines ~source:("profile " ^ name)
-      (String.split_lines (List.Assoc.find_exn Utils.profile_payloads name ~equal:String.equal))
-  in
-  let stated name = List.Assoc.find (payload name) key ~equal:String.equal in
-  p "the approximate profile turns the gate on"
-    (Option.equal String.equal (stated "approximate") (Some "true"));
-  p "the reproducible profile pins the gate off, its default"
-    (Option.equal String.equal (stated "reproducible") (Some "false"))
-
-(* {2 2. The seeding rule} *)
+(* The seeding rule. *)
 
 let scratch (o : LL.optimized) = LL.hermetic_copy o
 
@@ -111,7 +77,7 @@ let () =
        (Autotune.seeded_params ~limits:Ir.Backend_intf.no_hardware_limits ~min_reduction:1
           (scratch lowered)))
 
-(* {2 3. Executed: a dense layer with narrow gradients, per precision} *)
+(* A dense layer with narrow gradients, per precision. *)
 
 let nb = 4
 and ns = 64
@@ -218,11 +184,11 @@ let run l compile =
   Context.sync ctx;
   (Context.get_values ctx l.wgrad, Context.get_values ctx l.bgrad)
 
-let seeded ?seed_narrow l =
+let seeded l =
   let report = ref None in
   let values =
     run l (fun ctx comp bindings ->
-        Autotune.seeded_default ~min_reduction:128 ?seed_narrow
+        Autotune.seeded_default ~min_reduction:128
           ~report:(fun r -> report := Some r)
           ctx comp bindings)
   in
@@ -241,63 +207,39 @@ let census (r : Autotune.seeded_choice) =
       Printf.sprintf "u%d %s" at (Autotune.sketch_params_label p))
   @ List.map r.sd_sunk ~f:(fun (at, n) -> Printf.sprintf "u%d sunk %d" at n)
 
-(* The structural leg (gh-ocannl-1626): per-PR CI runs cc, where the claims gated on [widens_here]
-   below are skipped. Which segments the plan seeds and sinks is the seeded plan's decision, derived
-   on the host ([Autotune.seeded_plan]), so it is derived here for "cuda" whatever the host, on the
-   lowering this host captures, with [widen_of prec] standing in for CUDA's resolution (the
-   [widens_here] premise). The control: under an accumulator that does not widen, the gate changes
-   no decision, so the sink census moves with the premise, not with the flag alone. Runs before part
-   4 states the key. *)
+(* Even on cc, check the serial rendering's accumulator residency before scheduling and the plan
+   CUDA would derive under a widening accumulator. The raw batch-outer nests provide the control:
+   neither accumulator can be localized there. *)
 let () =
   List.iter layers ~f:(fun (prec, l) ->
       let opt = Context.lowered_for_decisions (Context.auto ()) l.comp Ir.Indexing.Empty in
-      let decisions ?seed_narrow accum_prec =
-        match
-          Autotune.seeded_plan ~min_reduction:128 ?seed_narrow ~facts:Ir.Backend_intf.cuda_facts
-            ~limits:Ir.Backend_intf.no_hardware_limits ~accum_prec ~static_indices:[] opt
-        with
-        | Some { Autotune.sp_segments = Some (_, ds); _ } ->
-            List.map ds ~f:(function
-              | Autotune.Seeded_sketch { params; _ } ->
-                  "sketch " ^ Autotune.sketch_params_label params
-              | Autotune.Seeded_sunk { swaps; _ } -> Printf.sprintf "sunk %d" swaps
-              | Autotune.Seeded_preset -> "preset")
-        | _ -> []
+      List.iter
+        [ ("weight", l.wgrad); ("bias", l.bgrad) ]
+        ~f:(fun (label, tn) ->
+          let widths = LL.serial_accum_widths ~serialized:(fun _ _ -> false) ~tn in
+          let localized (w : LL.serial_accum) = Option.is_some w.sa_level && w.sa_widens in
+          p_all
+            (Printf.sprintf "%s: lowering localizes the %s gradient before scheduling" l.tag label)
+            (widths opt.llc) ~f:localized;
+          p_none
+            (Printf.sprintf "%s: the raw %s gradient has no wide accumulator" l.tag label)
+            (widths opt.source) ~f:localized);
+      let plan =
+        Autotune.seeded_plan ~min_reduction:128 ~facts:Ir.Backend_intf.cuda_facts
+          ~limits:Ir.Backend_intf.no_hardware_limits ~accum_prec:(widen_of prec) ~static_indices:[]
+          opt
       in
-      let count prefix ds = List.count ds ~f:(String.is_prefix ~prefix) in
-      let sketches ds = List.filter ds ~f:(String.is_prefix ~prefix:"sketch") in
-      let widen = widen_of prec in
-      let off = decisions ~seed_narrow:false widen and on = decisions ~seed_narrow:true widen in
-      Stdio.eprintf "structural %s: off [%s] on [%s] (not part of the golden)\n%!" l.tag
-        (String.concat ~sep:"; " off) (String.concat ~sep:"; " on);
       pf
         "structural, %s: under a widening accumulator the plan derived for cuda seeds the weight \
-         gradient with the gate off"
+         gradient"
         l.tag
-        (count "sketch" off >= 1);
-      pf "structural, %s: the gate leaves the seeded sketches as they are" l.tag
-        (List.equal String.equal (sketches off) (sketches on));
-      pf
-        "structural, %s: the gate sinks nothing more, the optimizer having sunk the bias gradient \
-         (gh-ocannl-2362)"
-        l.tag
-        (count "sunk" off = count "sunk" on);
-      pf "structural, %s: with the key unset the plan decides as with the gate off" l.tag
-        (List.equal String.equal (decisions widen) off);
-      pf
-        "structural control, %s: under an accumulator that does not widen, the gate changes nothing"
-        l.tag
-        ((not (List.is_empty (decisions Fn.id)))
-        && List.equal String.equal
-             (decisions ~seed_narrow:true Fn.id)
-             (decisions ~seed_narrow:false Fn.id)))
+        (Option.exists (Ll_test.seeded_census plan) ~f:(fun c -> c.sketched > 0)))
 
-(* The seeding's parity, per precision, the gate off (its default): where [accum_prec] widens the
-   precision the weight gradient is seeded, and both gradients are bitwise the default pipeline's
-   everywhere. Where it widens, the default rounds each weight-gradient cell once (gh-ocannl-2362):
-   within one rounding of the f64 reference, which a per-step narrowing is not (the host controls
-   below, per precision), so a seeded schedule narrowing at more points (a storage-width tile) would
-   differ. *)
+(* The seeding's parity, per precision: where [accum_prec] widens the precision the weight gradient
+   is seeded, and both gradients are bitwise the default pipeline's everywhere. Where it widens, the
+   default rounds each weight-gradient cell once (gh-ocannl-2362): within one rounding of the f64
+   reference, which a per-step narrowing is not (the host controls below, per precision), so a
+   seeded schedule narrowing at more points (a storage-width tile) would differ. *)
 
 (* Whether this backend's own resolution widens [prec]: then the default narrows once. *)
 let accum_widens prec =
@@ -316,28 +258,27 @@ let parity ~arith =
       let widens = widens_here prec in
       Stdio.eprintf "seeded_narrow_storage: %s widens=%b on %s (not part of the golden)\n%!" (tag l)
         widens backend_name;
-      let ((w_default, b_default) as default) = run l Context.compile in
-      let (w_off, b_off), r_off = seeded ~seed_narrow:false l in
-      List.iter (census r_off) ~f:(fun line ->
-          Stdio.eprintf "%s, gate off: %s (not part of the golden)\n" (tag l) line);
+      let w_default, b_default = run l Context.compile in
+      let (w_seeded, b_seeded), report = seeded l in
+      List.iter (census report) ~f:(fun line ->
+          Stdio.eprintf "%s: %s (not part of the golden)\n" (tag l) line);
       p_exists
         (tag l ^ ": the weight gradient is not trivially zero")
         (Array.to_list w_default)
         ~f:(fun v -> Float.(abs v > 1e-3));
       Verdict.gated ~when_:widens ~on:backend_name
-        (Printf.sprintf
-           "where accum_prec widens %s, with the gate off the weight gradient is seeded" (tag l))
-        (not (List.is_empty r_off.sd_seeded));
+        (Printf.sprintf "where accum_prec widens %s, the weight gradient is seeded" (tag l))
+        (not (List.is_empty report.sd_seeded));
       Verdict.gated ~when_:widens ~on:backend_name
         (Printf.sprintf
            "where accum_prec widens %s, the seeded routine compiles without falling back" (tag l))
-        (not r_off.sd_fell_back);
+        (not report.sd_fell_back);
       p_all2
-        (tag l ^ ": with the gate off the weight gradient is bitwise the default pipeline's")
-        w_off w_default ~f:bitwise;
+        (tag l ^ ": the weight gradient is bitwise the default pipeline's")
+        w_seeded w_default ~f:bitwise;
       p_all2
-        (tag l ^ ": with the gate off the bias gradient is bitwise the default pipeline's")
-        b_off b_default ~f:bitwise;
+        (tag l ^ ": the bias gradient is bitwise the default pipeline's")
+        b_seeded b_default ~f:bitwise;
       (let label =
          Printf.sprintf
            "where accum_prec widens %s, every default weight-gradient cell is within one %s \
@@ -349,11 +290,9 @@ let parity ~arith =
          ~f:(fun (got, want) -> Verdict.within label got want ~tol:(one_rounding prec)));
       Stdio.eprintf "%s abs error vs f64: weight %g, bias %g (not part of the golden)\n%!" (tag l)
         (error w_default wgrad_ref) (error b_default bgrad_ref);
-      (prec, (l, default, r_off)))
+      (prec, (l, w_default, b_default)))
 
-let (_ : (Ir.Ops.prec * (layer * (float array * float array) * Autotune.seeded_choice)) list) =
-  parity ~arith:`Default
-
+let (_ : (Ir.Ops.prec * (layer * float array * float array)) list) = parity ~arith:`Default
 let defaults = parity ~arith:`Reproducible
 
 (* Cells narrowed to [prec] after every batch row, as the default did before gh-ocannl-2362: f32
@@ -382,28 +321,9 @@ let () =
         (List.zip_exn (Array.to_list steps) (Array.to_list (wgrad_at prec)))
         ~f:(fun (g, r) -> Float.(abs (g -. r) > one_rounding prec r)))
 
-(* The gate, on bf16: the bias gradient arrives sunk, so the gate changes nothing. *)
+(* The bias gradient also rounds once. *)
 let () =
-  let l, (w_default, b_default), r_off =
-    List.Assoc.find_exn defaults bf16 ~equal:Ir.Ops.equal_prec
-  in
-  let narrow_here = widens_here bf16 in
-  let (w_on, b_on), r_on = seeded ~seed_narrow:true l in
-  List.iter (census r_on) ~f:(fun line ->
-      Stdio.eprintf "admitted: %s (not part of the golden)\n" line);
-  Verdict.gated ~when_:narrow_here ~on:backend_name
-    "where accum_prec widens bf16, the gate changes neither what the seeded default sinks nor what \
-     it seeds"
-    (List.equal String.equal (census r_off) (census r_on));
-  Verdict.gated ~when_:narrow_here ~on:backend_name
-    "where accum_prec widens bf16, the admitted routine compiles without falling back"
-    (not r_on.sd_fell_back);
-  Stdio.eprintf "abs error vs f64: weight default %g; bias default %g (not part of the golden)\n%!"
-    (error w_default wgrad_ref) (error b_default bgrad_ref);
-  p_all2 "with the gate on the seeded weight gradient is bitwise the default pipeline's" w_on
-    w_default ~f:bitwise;
-  p_all2 "with the gate on the bias gradient is bitwise the default pipeline's" b_on b_default
-    ~f:bitwise;
+  let l, w_default, b_default = List.Assoc.find_exn defaults bf16 ~equal:Ir.Ops.equal_prec in
   (let label =
      "where accum_prec widens bf16, every default bias-gradient cell is within one bf16 rounding \
       of the reference (narrowed once)"
@@ -418,43 +338,15 @@ let () =
      from the reference (the claims' power)"
     (List.zip_exn (Array.to_list b_steps) (Array.to_list bgrad_ref))
     ~f:(fun (g, r) -> Float.(abs (g -. r) > one_rounding bf16 r));
-  (* {2 4. The configuration key} Unset (the test config does not state it), the seeded default
-     decides as with the gate off; stated true, as with it on. *)
-  let _, r_unset = seeded l in
-  Verdict.gated ~when_:narrow_here ~on:backend_name
-    "where accum_prec widens bf16, with the key unset the seeded default decides as with the gate \
-     off"
-    (List.equal String.equal (census r_unset) (census r_off));
-  Unix.putenv ("OCANNL_" ^ String.uppercase key) "true";
-  let _, r_keyed = seeded l in
-  Verdict.gated ~when_:narrow_here ~on:backend_name
-    "where accum_prec widens bf16, the key stated true decides what the gate decides"
-    ((not (List.is_empty (census r_on))) && List.equal String.equal (census r_keyed) (census r_on));
-  (* Under the configured [auto] gate, for the record: the ranking prices a launch at its fill
-     (gh-ocannl-1479), which on a device it leaves idle can decline the contraction's sketch, and
-     the weight gradient then ships as the default lowers it, already sunk (gh-ocannl-2362). *)
-  let auto_report = ref None in
-  ignore
-    (run l (fun ctx comp bindings ->
-         Autotune.seeded_default ~report:(fun r -> auto_report := Some r) ctx comp bindings)
-      : float array * float array);
-  Option.iter !auto_report ~f:(fun r ->
-      List.iter (census r) ~f:(fun line ->
-          Stdio.eprintf "auto gate, key true: %s (not part of the golden)\n" line));
-  (* [model_default] starts from the seeded plan under the configured gate, and its
-     numerics-preserving set admits the narrow contraction as the seeding does: whichever scalar
-     blocktile it picks, the weight gradient keeps the default's narrowing points. The seeding
-     threshold is pinned to the one the seeded runs above use, under which the plan seeds the
-     contraction: under [auto] whether it does depends on the device's launch fill, and where it
-     does not, the plan sinks the weight gradient and the model's incumbent rounds it once, as the
-     bias's (gh-ocannl-1599's triage). *)
+  (* Compare the model with the same threshold as the seeded runs: under [auto] whether the plan
+     seeds the contraction depends on the device's launch fill. *)
   Unix.putenv "OCANNL_GPU_DEFAULT_SKETCH_MIN_REDUCTION" "128";
   let w_model, _ =
     run l (fun ctx comp bindings ->
         Autotune.model_default
           ~report:(fun (c : Autotune.model_choice) ->
-            Stdio.eprintf "model pick with the key true: %s (not part of the golden)\n%!" c.mc_label)
+            Stdio.eprintf "model pick: %s (not part of the golden)\n%!" c.mc_label)
           ctx comp bindings)
   in
-  p_all2 "with the key true the model's weight gradient is bitwise the default pipeline's" w_model
-    w_default ~f:bitwise
+  p_all2 "the model's weight gradient is bitwise the default pipeline's" w_model w_default
+    ~f:bitwise

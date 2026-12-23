@@ -139,23 +139,13 @@ let () =
     (Autotune.reduction_sink ~accum_prec:(fun _ -> Ir.Ops.single) opt);
   p "the same bf16 accumulator kept at its storage precision is sunk (the control)"
     (not (List.is_empty (Autotune.reduction_sink ~accum_prec:Fn.id opt)));
-  (* gh-ocannl-1405: the narrow-storage admission takes it under the widening accumulator too, with
-     the chain it takes at storage-width accumulation -- the admission changes which statements
-     qualify, not the interchange. *)
-  p "admitted, the widened bf16 accumulator is sunk by the chain it gets at its storage precision"
-    (let admitted =
-       Autotune.reduction_sink ~admit_narrow:true ~accum_prec:(fun _ -> Ir.Ops.single) opt
-     in
-     let render sched = Sexp.to_string (Sched.sexp_of_schedule sched) in
-     (not (List.is_empty admitted))
-     && String.equal (render admitted) (render (Autotune.reduction_sink ~accum_prec:Fn.id opt)));
-  (* gh-ocannl-1741: [Ll_test.schedule_op_lines], the debugging print of an op list -- the admitted
-     chain and a [Privatize] targeting a node, which prints as its label and id rather than the
-     node's record. The lines go to stderr: their fresh symbols' numbering is no part of the
-     claim. *)
+  (* gh-ocannl-1741: [Ll_test.schedule_op_lines], the debugging print of an op list -- the
+     storage-width chain and a [Privatize] targeting a node, which prints as its label and id rather
+     than the node's record. The lines go to stderr: their fresh symbols' numbering is no part of
+     the claim. *)
   let target = node "rs_ops_target" in
   let sched =
-    Autotune.reduction_sink ~admit_narrow:true ~accum_prec:(fun _ -> Ir.Ops.single) opt
+    Autotune.reduction_sink ~accum_prec:Fn.id opt
     @ [ Sched.Privatize { target; over = Ll_test.sym (); acc_prec = Ir.Ops.single } ]
   in
   let shown = Ll_test.schedule_op_lines sched in
@@ -244,8 +234,8 @@ let sunk ?reduction_sink () =
 let () =
   let opt = Context.lowered_for_decisions (Context.auto ()) comp Ir.Indexing.Empty in
   let open Ir.Backend_intf in
-  let plan ?(min_reduction = 0) ?min_serial ?seed_narrow ~facts reduction_sink =
-    Autotune.seeded_plan ~min_reduction ?min_serial ?seed_narrow ~reduction_sink ~facts
+  let plan ?(min_reduction = 0) ?min_serial ~facts reduction_sink =
+    Autotune.seeded_plan ~min_reduction ?min_serial ~reduction_sink ~facts
       ~limits:no_hardware_limits ~accum_prec:Fn.id ~static_indices:[] opt
   in
   let census ?(facts = cuda_facts) ?min_serial reduction_sink =
@@ -256,12 +246,12 @@ let () =
   p "structural: the untuned Metal plan sinks a segment without sketching or splitting"
     (Option.exists (census ~facts:metal_facts true) ~f:(fun c ->
          c.Ll_test.sunk >= 1 && c.sketched = 0 && List.is_empty c.split));
-  p "structural: Metal still only sinks with sketching and narrow admission requested"
+  p "structural: Metal still only sinks with sketching requested"
     (let digest = Option.map ~f:Autotune.seeded_plan_digest in
      let ordinary = digest (plan ~facts:metal_facts true) in
      Option.exists ordinary ~f:(fun d ->
          Option.equal String.equal (Some d)
-           (digest (plan ~facts:metal_facts ~min_reduction:1 ~min_serial:0 ~seed_narrow:true true))));
+           (digest (plan ~facts:metal_facts ~min_reduction:1 ~min_serial:0 true))));
   p "structural control: Metal with the sink and split off derives no plan"
     (Option.is_none (census ~facts:metal_facts ~min_serial:0 false));
   p "structural control: for cuda with the sink off nothing is sunk"

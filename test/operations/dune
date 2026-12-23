@@ -18053,12 +18053,8 @@
 ; gh-ocannl-1405, gh-ocannl-2195, gh-ocannl-2362: the untuned CUDA/HIP default seeds narrow-storage
 ; sites (bf16, f16 and fp8 gradients whose accumulator the backend widens to f32) in every profile;
 ; the optimizer has sunk their batch reductions, so the default narrows each cell once (within one
-; rounding of an f64 reference), the seeded weight gradient and both gradients under
-; gpu_default_seed_narrow_storage are bitwise the default pipeline's, per precision, and the gate
-; changes no decision; the approximate profile turns it on and reproducible pins it off. The seeding
-; threshold and both arithmetics (the default's with explicit FMAs, and reproducible's with no
-; contraction) are pinned in the source, the gate is passed explicitly before the source states the
-; key itself, so the golden is backend-uniform.
+; rounding of an f64 reference). Both seeded gradients are bitwise the default pipeline's under
+; default arithmetic with explicit FMAs and reproducible arithmetic with no contraction.
 
 (test
  (name seeded_narrow_storage)

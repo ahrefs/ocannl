@@ -265,10 +265,7 @@ val detect_matmul_canonical :
     family keeps its segments. Exposed for tests. *)
 
 val reduction_sink :
-  ?admit_narrow:bool ->
-  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
-  Ir.Low_level.optimized ->
-  Ir.Schedule.schedule
+  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) -> Ir.Low_level.optimized -> Ir.Schedule.schedule
 (** The interchange {!Autotune.seeded_default} gives a segment it does not seed (gh-ocannl-1348):
     for each perfectly nested serial accumulation whose reduction loops (those absent from the
     accumulator's index map) enclose a write loop, the adjacent-[Swap] chain of
@@ -278,11 +275,8 @@ val reduction_sink :
     Statement by statement, each chain kept only when every [Swap] is [Op_legal] after the chains
     kept before it. A statement qualifies only when every write loop owns an accumulator axis as a
     plain iterator (so the interchange keeps each cell's summation order: values are unchanged
-    bitwise) and its storage precision is its own accumulator precision under [accum_prec] -- or,
-    with [admit_narrow] (default [false]; {!Autotune.seeded_default}'s [seed_narrow],
-    gh-ocannl-1405), also where [accum_prec] widens it: the summation order is still kept, but the
-    cell then rounds to its storage once rather than after every step. Empty where nothing
-    qualifies. Exposed for tests. *)
+    bitwise) and its storage precision is its own accumulator precision under [accum_prec]. Empty
+    where nothing qualifies. Exposed for tests. *)
 
 type conv_axis = {
   cx_o : Ir.Indexing.symbol;  (** Output spatial symbol (a plain iterator of the output). *)

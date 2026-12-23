@@ -411,17 +411,6 @@ let config_key_registry : config_key_group list =
       {
         component = Codegen;
         why =
-          "a numerics gate on the seeded untuned plan (gh-ocannl-1405): it admits narrow-storage \
-           sites, and a sunk narrow reduction rounds to storage once where the default rounds \
-           every step, so a winner crowned from that plan is not the default regime's answer and \
-           must not replay under it; AGENTS.md's numerics-gate rule. Hashed into the codegen tag \
-           on CUDA and HIP, where the plan runs, when on";
-        keys = plain [ "gpu_default_seed_narrow_storage" ];
-      };
-    Keyed_keys
-      {
-        component = Codegen;
-        why =
           "a numerics gate on the untimed seeded model's tensorized matmul candidates \
            (gh-ocannl-1663), whose reduction can round differently from the scalar seed. The \
            policy enters the CUDA/HIP cache identity when off, preserving existing keys at the \
@@ -1669,10 +1658,6 @@ prefix_scan=false
 # from the routine alone, but they reassociate long sums into a tree over blocks, which this
 # profile keeps serial.
 gpu_default_split_reduce_min_serial=0
-# The untuned GPU default's narrow-storage admission (gh-ocannl-1405) at its default, off: a sunk
-# narrow-storage reduction keeps its accumulator wide across the whole reduction, where the default
-# pipeline rounds it to storage after every step, so admitting one changes its result.
-gpu_default_seed_narrow_storage=false
 |}
 
 let performance_profile_payload =
@@ -1773,12 +1758,6 @@ fp_finite_math=true
 # does not), so `performance` leaves it alone. Two flips: each costs a full search, so this
 # bounds the extra cost at two searches per arm while still exercising the refinement.
 tune_inline_flips=2
-# The untuned CUDA/HIP default also sinks the sites whose accumulator is wider than their storage
-# (gh-ocannl-1405): a bf16 gradient on CUDA, fp8 on CUDA and HIP, f16 where fp16_arithmetic is auto
-# or false (and on HIP, under this payload's floored prefer_narrow too). It
-# seeds them in every profile (gh-ocannl-2195), since a seeded one keeps its result; a sunk one (a
-# bias gradient) keeps its summation order but rounds to storage once instead of after every step.
-gpu_default_seed_narrow_storage=true
 # The GPU compilers' fast math and Metal's contraction pin (gh-ocannl-1710, gh-ocannl-1779,
 # gh-ocannl-2406), stated at the values they already default to: the `reproducible` profile
 # turns them off, and stating them here makes an explicit `cuda_fast_math=false`,
