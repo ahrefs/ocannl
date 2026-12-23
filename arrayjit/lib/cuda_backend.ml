@@ -88,6 +88,24 @@ module Slab = struct
   let with_pools f = Stdlib.Mutex.protect pools_mutex f
   let on_invalidate_merge_slab : (device -> unit) ref = ref (fun _ -> ())
 
+  (* The removed entry owns the pointer exclusively across the driver call. A refusal clears the
+     binding's flag, whereas a hook raising after success leaves it set. Restore only the table
+     entry: for a replaced merge slab the location, capacity, writer and graphs remain invalid, so
+     the next copy retries replacement before use. *)
+  let free_removed ((device_id, pool_id) as key) ((ptr, _) as entry) =
+    try
+      let artifact = Resource_fault_injection.Pool { device_id; pool_id; constant = None } in
+      Resource_fault_injection.hit ~artifact Gpu_slab_before_free;
+      Cu.Deviceptr.mem_free ptr;
+      Resource_fault_injection.hit ~artifact Gpu_slab_freed
+    with exn ->
+      let bt = Stdlib.Printexc.get_raw_backtrace () in
+      if not (Cu.Deviceptr.is_freed ptr) then
+        (* A concurrent install wins. Never replace its live mapping with the old pointer, whose
+           binding finalizer can then retry the free. *)
+        with_pools (fun () -> ignore (Hashtbl.add pools ~key ~data:entry : [ `Ok | `Duplicate ]));
+      Stdlib.Printexc.raise_with_backtrace exn bt
+
   let alloc_pool (device : device) ~pool_id ~size_in_bytes =
     set_ctx device.dev.primary_context;
     let key = (device.device_id, pool_id) in
@@ -110,7 +128,7 @@ module Slab = struct
               else Hashtbl.remove pools key);
           old)
     in
-    Option.iter old ~f:(fun (old, _) -> Cu.Deviceptr.mem_free old);
+    Option.iter old ~f:(free_removed key);
     if is_merge_slab then
       Resource_fault_injection.hit
         ~artifact:(Merge_slab { device_id = device.device_id; size_in_bytes })
@@ -147,15 +165,10 @@ module Slab = struct
     Some
       (fun (device : device) ~pool_id ->
         let key = (device.device_id, pool_id) in
-        (* The entry leaves the table before the driver frees its slab, so no other domain resolves
-           a slab being freed, nor a second [free_pool] frees it twice. It stays out whatever the
-           free does: cudajit's [mem_free] marks the handle freed before the native call and runs
-           the driver hook after it, so once attempted the handle is dead to the binding -- a
-           refused free cannot be retried through it, and a hook raising after a successful free
-           leaves nothing live. A [finalize] retry then finds no entry and frees nothing. *)
-        Option.iter
-          (with_pools (fun () -> Hashtbl.find_and_remove pools key))
-          ~f:(fun (ptr, _) -> Cu.Deviceptr.mem_free ptr))
+        (* Remove before freeing so nobody resolves or frees an in-flight slab. On refusal
+           [finalize] retains the id and retries the restored entry. [free_pools_continuing] has no
+           retry owner: a refused slab stays counted in [used_memory]. *)
+        Option.iter (with_pools (fun () -> Hashtbl.find_and_remove pools key)) ~f:(free_removed key))
 
   let has_pool (device : device) ~pool_id =
     with_pools (fun () -> Hashtbl.mem pools (device.device_id, pool_id))

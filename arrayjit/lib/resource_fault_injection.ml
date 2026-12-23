@@ -49,6 +49,8 @@ type point =
   | Merge_slab_before_allocate
   | Finalize_before_await
   | Finalize_before_free
+  | Gpu_slab_before_free
+  | Gpu_slab_freed
   | Schedule_cache_before_lock
   | Schedule_cache_before_regime_commit
   | Schedule_cache_before_commit
@@ -89,8 +91,8 @@ let phase_of_point = function
   | Link_after_delta | Link_batch_before_segment ->
       Before_commit
   | Schedule_cache_before_replay | Autotune_before_winner_replay -> Before_replay
-  | Delta_unwind_before_free | Finalize_before_free -> Before_free
-  | Cuda_scratch_freed | Hip_mapped_memory_after_release -> After_free
+  | Delta_unwind_before_free | Finalize_before_free | Gpu_slab_before_free -> Before_free
+  | Gpu_slab_freed | Cuda_scratch_freed | Hip_mapped_memory_after_release -> After_free
   | Run_before_launch | Gpu_launch_before_submit | Gpu_launch_backoff_before_mem_query ->
       Before_launch
   | Graph_capture_begin -> Capture_begin
@@ -108,7 +110,8 @@ let is_async_sync_point = function
   | Delta_pool_before_allocate | Delta_pool_allocated | Delta_unwind_before_free | Link_after_delta
   | Link_batch_before_segment | Transfer_pool_before_allocate | Transfer_pool_allocated
   | From_host_before_copy | To_host_before_copy | Merge_slab_before_allocate | Finalize_before_free
-  | Schedule_cache_before_lock | Schedule_cache_before_regime_commit | Schedule_cache_before_commit
+  | Gpu_slab_before_free | Gpu_slab_freed | Schedule_cache_before_lock
+  | Schedule_cache_before_regime_commit | Schedule_cache_before_commit
   | Schedule_cache_before_replay | Autotune_before_winner_replay | Run_before_launch
   | Cuda_scratch_allocated | Cuda_scratch_freed | Graph_capture_begin | Graph_capture_launch
   | Graph_capture_end | Graph_capture_instantiate | Graph_capture_replay | Graph_exec_before_destroy

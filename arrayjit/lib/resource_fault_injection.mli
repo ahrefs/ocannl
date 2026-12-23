@@ -68,6 +68,8 @@ type point =
   | Merge_slab_before_allocate
   | Finalize_before_await
   | Finalize_before_free
+  | Gpu_slab_before_free
+  | Gpu_slab_freed
   | Schedule_cache_before_lock
   | Schedule_cache_before_regime_commit
   | Schedule_cache_before_commit

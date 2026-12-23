@@ -6,6 +6,6 @@
 # `opam pin add --subpath` commands). Drop this note once opam-repository merges them.
 pin-depends: [
   ["notty-community.dev" "git+https://github.com/lukstafi/notty-community.git#cbaed607b574b7a990c6620fe6ca2ed743068588"]
-  ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0.9.0.1"]
-  ["hipjit.dev" "git+https://github.com/lukstafi/ocaml-hipjit.git#0.3.0.3"]
+  ["cudajit.dev" "git+https://github.com/lukstafi/ocaml-cudajit.git#0d4c26521a23f37815d00448e1b9103da26a9425"]
+  ["hipjit.dev" "git+https://github.com/lukstafi/ocaml-hipjit.git#bc00a2b480ee7cdf0d4d24d84f4dacd75dafe416"]
 ]

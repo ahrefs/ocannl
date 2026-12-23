@@ -114,6 +114,26 @@ let () =
     (s_before.has_slab && s_before.has_location
     && s_before.capacity = small_n * 4
     && s_before.has_writer);
+  let gpu_leg = Verdict.leg ~when_:on_cuda_or_hip ~on:backend () in
+  let exception Free_error in
+  in_leg ~leg:gpu_leg "gpu merge slab: refused free retains only the old allocation" (fun label ->
+      let before = Context.get_used_memory ctx0 in
+      let refused =
+        match
+          FI.with_callback
+            (function FI.Gpu_slab_before_free -> raise Free_error | _ -> ())
+            ~f:(fun () ->
+              Context.copy ~into_merge_buffer:Ir.Backend_intf.Copy ~src:m_src ~dst:m_dst
+                large_t.Tensor.value)
+        with
+        | _ -> false
+        | exception Free_error -> true
+      in
+      let state = Context.merge_slab_state m_dst in
+      p label
+        (refused && state.has_slab && (not state.has_location) && state.capacity = 0
+       && (not state.has_writer)
+        && Context.get_used_memory ctx0 = before));
   let seen_merge_artifact = ref None in
   let callback_state = ref None in
   let grow_failed =
@@ -169,6 +189,40 @@ let () =
   let ac_after_merge = AC.snapshot () in
   p "merge slab: releasing compiled and upload parents leaves zero live working pools"
     (ac_after_merge.AC.live_working_pools = ac_before_merge.AC.live_working_pools);
+
+  (* One upload owns exactly one slab. Count attempts inside the table removal, since
+     [Finalize_before_free] and the census also see retries that find no entry. *)
+  let check_free fault ~retry label =
+    let before = Context.get_used_memory ctx0 in
+    let ctx = Context.set_values (Context.auto ()) small_t.Tensor.value small_vals in
+    let allocated = Context.get_used_memory ctx0 in
+    let attempts = ref 0 and successes = ref 0 in
+    let release ~inject =
+      FI.with_callback
+        (fun point ->
+          (match point with
+          | FI.Gpu_slab_before_free -> Int.incr attempts
+          | FI.Gpu_slab_freed -> Int.incr successes
+          | _ -> ());
+          if inject && FI.equal_point point fault then raise Free_error)
+        ~f:(fun () -> Context.release ctx)
+    in
+    let raised = match release ~inject:true with () -> false | exception Free_error -> true in
+    let held = Context.get_used_memory ctx0 in
+    release ~inject:false;
+    let after_retry = Context.get_used_memory ctx0 in
+    release ~inject:false;
+    p label
+      (raised && allocated > before
+      && (held = if retry then allocated else before)
+      && after_retry = before
+      && (!attempts = if retry then 2 else 1)
+      && !successes = 1)
+  in
+  in_leg ~leg:gpu_leg "gpu finalize: refused free stays counted and succeeds once on retry"
+    (check_free FI.Gpu_slab_before_free ~retry:true);
+  in_leg ~leg:gpu_leg "gpu finalize: exception after free leaves nothing to retry"
+    (check_free FI.Gpu_slab_freed ~retry:false);
 
   (* --- 2. Shared leg: partial-batch link cleanup (2-segment routine failing at segment 1) --- *)
   let seg_vals = Array.init 16 ~f:(fun i -> Float.of_int (i - 6)) in
@@ -369,9 +423,7 @@ let () =
       && not (Utils.debug_log_from_routines ()))
   in
   let gpu_graph_leg =
-    Verdict.sub_leg
-      (Verdict.leg ~when_:on_cuda_or_hip ~on:backend ())
-      ~when_:capture_on ~aggregation:`Environment
+    Verdict.sub_leg gpu_leg ~when_:capture_on ~aggregation:`Environment
       ~on:"graph capture off (gpu_graph_capture=false or routine logging)"
   in
 
