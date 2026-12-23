@@ -813,13 +813,15 @@ files.
 
 ## Operand preflight and concatenation projections
 
-- The checks that read only a step's spec and captures are `tensor/einsum_refusals.ml`, below
-  `Shape`: an entry point takes the parsed slots and an opaque error trace, so a check there cannot
-  come to depend on a shape. `Shape.propagate_shapes` calls them. The slot readers they share with
-  elaboration (`slot_names`, `concat_labels`, `anonymize_placeholders`) are `tensor/einsum_slots.ml`.
+- Forcing a step's cached parse is what `propagate_shapes` does first: `Shape.einsum_of_spec` parses
+  and renames placeholders (`Einsum_slots.anonymize_placeholders`), and `Shape.parse_einsum_step`
+  checks the operand count. The checks that then read only the parsed slots and the captures are
+  `tensor/einsum_refusals.ml`, below `Shape`: an entry point takes the slots and an opaque error
+  trace, so a check there cannot come to depend on a shape. The slot readers they share with
+  elaboration (`slot_names`, `concat_labels`) are `tensor/einsum_slots.ml`.
 - Operand-count, dimension/row name-clash and missing-capture errors precede registration
-  (gh-ocannl-2162):
-  `refuse_invalid_einsum_spec` checks operand count, dimension/row name clashes and every capture
+  (gh-ocannl-2162): the parse above refuses the first, and
+  `Einsum_refusals.refuse_invalid_einsum_spec` checks dimension/row name clashes and every capture
   label from the parsed slots in `propagate_shapes`. The same preflight validates affine
   coefficients, offsets and explicit padding, and rejects empty concat components (gh-ocannl-2206),
   sharing pure checks with elaboration and preserving their messages. It reads parsed axes only:
