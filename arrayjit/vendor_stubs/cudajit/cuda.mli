@@ -448,8 +448,17 @@ module Deviceptr : sig
       {{:https://stackoverflow.com/questions/70767180/cumemallocing-memory-in-one-cuda-context-and-freeing-it-in-another-why-does}
        without needing to set the proper context}. *)
 
+  val is_freed : t -> bool
+  (** [is_freed ptr] reads the binding's flag. It is true while a free is in progress and stays true
+      on success, even if {!cuda_call_hook} raises. With exclusive access, a caller catching an
+      exception from {!mem_free} can retry if the flag is false. This snapshot neither synchronizes
+      concurrent access nor checks whether the driver still owns the allocation. *)
+
   val mem_free : t -> unit
-  (** Double-freeing is prevented by a flag: multiple calls on the same [Deviceptr.t] are safe. See
+  (** While a free is in progress or after it succeeds, another free returns immediately and
+      operations checking the handle raise {!Use_after_free}. On a non-success status the flag is
+      cleared before {!cuda_call_hook} runs, allowing a later call or the allocation's finalizer to
+      retry. Finalizer errors are ignored. See
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MEM.html#group__cuda__mem_1ga89b3f154e17cc89b6eea277dbdf5c93a}
        cuMemFree}. *)
 
@@ -844,7 +853,12 @@ module Stream : sig
       instead freed with
       {{:https://docs.nvidia.com/cuda/cuda-driver-api/cuda_driver_api/group__CUDA__MEM.html#group__cuda__mem_1ga89b3f154e17cc89b6eea277dbdf5c93a}
        cuMemFree} once the stream has been drained: immediately if it already has been, otherwise by
-      {!destroy} after its synchronization. *)
+      {!destroy} after its synchronization.
+
+      Both the asynchronous call and the immediate synchronous fallback follow the retry and
+      concurrency rules of {!Deviceptr.mem_free}. A successful enqueue leaves {!Deviceptr.is_freed}
+      true. A pointer handed to {!destroy} for deferred freeing also stays marked freed, even if the
+      later driver call fails. *)
 
   val memcpy_H_to_D_unsafe :
     dst:Deviceptr.t -> src:unit Ctypes.ptr -> size_in_bytes:int -> t -> unit

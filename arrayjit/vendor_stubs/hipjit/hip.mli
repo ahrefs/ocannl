@@ -311,10 +311,19 @@ module Deviceptr : sig
   val string_of : t -> string
 
   val mem_alloc : size_in_bytes:int -> t
-  (** The memory is freed when the result is garbage-collected, if it isn't already freed. *)
+  (** The finalizer attempts to free the memory if it hasn't already been freed. It ignores
+      exceptions from the free, including driver errors and exceptions from {!hip_call_hook}. *)
+
+  val is_freed : t -> bool
+  (** [is_freed ptr] reads the binding's flag. It is true while a free is in progress and stays
+      true on success, even if {!hip_call_hook} raises. With exclusive access, a caller catching
+      an exception from {!mem_free} can retry if the flag is false. This snapshot neither
+      synchronizes concurrent access nor checks whether HIP still owns the allocation. *)
 
   val mem_free : t -> unit
-  (** Idempotent: does nothing if the memory was already freed. *)
+  (** While a free is in progress or after it succeeds, another free returns immediately and
+      operations checking the handle raise {!Use_after_free}. A non-success status clears the
+      flag before {!hip_call_hook} runs, allowing a later call or the finalizer to retry. *)
 
   val alloc_and_memcpy : ('a, 'b, 'c) Bigarray.Genarray.t -> t
   (** Combines {!mem_alloc} and {!memcpy_H_to_D}. *)
@@ -513,11 +522,12 @@ module Stream : sig
 
   val mem_alloc : t -> size_in_bytes:int -> Deviceptr.t
   (** Stream-ordered allocation ([hipMallocAsync]); requires
-      {!Device.attributes.memory_pools_supported}. The memory is freed (stream-ordered) when the
-      result is garbage-collected, if it isn't already freed. *)
+      {!Device.attributes.memory_pools_supported}. The finalizer attempts a stream-ordered free
+      and ignores exceptions as in {!Deviceptr.mem_alloc}. *)
 
   val mem_free : t -> Deviceptr.t -> unit
-  (** Stream-ordered free; idempotent. *)
+  (** Stream-ordered free with the retry and concurrency rules of {!Deviceptr.mem_free}.
+      A successful enqueue leaves {!Deviceptr.is_freed} true. *)
 
   val memcpy_H_to_D :
     ?host_offset:int ->
