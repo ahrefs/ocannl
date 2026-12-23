@@ -133,7 +133,6 @@
   rewrites
   ordered_tally
   calibration
-  cost_model
   schedule_space
   parallel_chains
   hardware_gate
@@ -144,6 +143,8 @@
   task
   device_description_types
   device_description
+  tile_mma_loads
+  cost_model
   backend_intf
   backend_impl
   compiler_options
