@@ -352,16 +352,23 @@ let parallel_grid_safe ~is_local ~syntax ~private_bytes_cap ~sym ~grid_range
         Error (Grid_private_over_cap { private_bytes = !private_bytes; cap })
     | None -> Ok (List.rev !privatized, !ptr_aliased, !shared, !private_bytes)
 
-(* An outermost [Grid] loop: a statement of the kernel, not a symbol, since several may bind one. *)
+type first_index = First_index of int [@@unboxed]
+type last_index = Last_index of int [@@unboxed]
+
+(* An outermost [Grid] loop: a statement of the kernel, not a symbol, since several may bind one. No
+   two fields have the same type, so exchanging any two is a type error: a crossed pair of bounds,
+   or the loop's work estimated from its body alone, would misjudge the loop silently. *)
 type occurrence = {
-  id : int;  (** Its position in program order. *)
-  stmt : Low_level.t;  (** The whole loop, whose work one launch amortizes. *)
   index : Indexing.symbol;
-  from_ : int;
-  to_ : int;
+  from_ : first_index;
+  to_ : last_index;
   body : Low_level.t;
+  updates : int Lazy.t;  (** One launch's estimated work, saturating at the launch floor. *)
   repeated : bool;  (** Whether an enclosing loop launches it more than once. *)
+  mutable site : grid_site option;  (** The decision, for a loop of two or more iterations. *)
 }
+
+let multi_trip { from_ = First_index from_; to_ = Last_index to_; _ } = to_ > from_
 
 (* The outermost [Grid] loops safe to render in parallel, with each symbol's privatized locals and
    (under [`Dispatch]) the pointer-aliased function-scope locals. Nested [Grid] loops render
@@ -391,13 +398,20 @@ let collect ~is_local ~syntax ~min_updates ~private_bytes_cap ~record (llc : Low
   let aliases = ref (Set.empty (module Tn)) in
   let floor = min_updates in
   let occs_rev = ref [] in
-  let next_id = ref 0 in
   let rec collect_occs ~repeated (llc : Low_level.t) =
     match llc with
     | Low_level.For_loop { axis = Grid; index; from_; to_; body; _ } ->
-        let id = !next_id in
-        Int.incr next_id;
-        occs_rev := { id; stmt = llc; index; from_; to_; body; repeated } :: !occs_rev
+        occs_rev :=
+          {
+            index;
+            from_ = First_index from_;
+            to_ = Last_index to_;
+            body;
+            updates = lazy (Cost_model.fork_join_updates ~cap:floor llc);
+            repeated;
+            site = None;
+          }
+          :: !occs_rev
     | For_loop { from_; to_; body; _ } -> collect_occs ~repeated:(repeated || to_ > from_) body
     | If { body; _ } -> collect_occs ~repeated body
     | Seq (a, b) ->
@@ -407,7 +421,6 @@ let collect ~is_local ~syntax ~min_updates ~private_bytes_cap ~record (llc : Low
   in
   collect_occs ~repeated:false llc;
   let occs = List.rev !occs_rev in
-  let site_by_occ = Array.create ~len:!next_id None in
   let group_order_rev = ref [] in
   let groups = Hashtbl.create (module Indexing.Symbol) in
   List.iter occs ~f:(fun ({ index; _ } as occ) ->
@@ -415,14 +428,14 @@ let collect ~is_local ~syntax ~min_updates ~private_bytes_cap ~record (llc : Low
       Hashtbl.add_multi groups ~key:index ~data:occ);
   List.iter (List.rev !group_order_rev) ~f:(fun sym ->
       let group_occs = List.rev (Hashtbl.find_exn groups sym) in
-      if List.exists group_occs ~f:(fun { from_; to_; _ } -> to_ > from_) then (
+      if List.exists group_occs ~f:multi_trip then (
         let group_counts : int Hashtbl.M(Int).t = Hashtbl.create (module Int) in
         List.iter group_occs ~f:(fun { body; _ } ->
             iter_local_accesses body
               ~access:(fun ~write:_ ~kind:_ tn _ ->
                 if is_local tn then Hashtbl.incr group_counts tn.Tn.uid)
               ~on_stmt:(fun _ -> ()));
-        let eval_occ ~force_privatize { from_; to_; body; _ } =
+        let eval_occ ~force_privatize { from_ = First_index from_; to_ = Last_index to_; body; _ } =
           if from_ <> 0 || to_ < from_ then Error (Grid_offset_range { from_; to_ })
           else
             parallel_grid_safe ~is_local ~syntax ~private_bytes_cap ~sym ~grid_range:(from_, to_)
@@ -462,21 +475,19 @@ let collect ~is_local ~syntax ~min_updates ~private_bytes_cap ~record (llc : Low
             let max_updates =
               if floor <= 0 then 0
               else
-                List.fold group_occs ~init:0 ~f:(fun acc { stmt; from_; to_; _ } ->
-                    if to_ > from_ then Int.max acc (Cost_model.fork_join_updates ~cap:floor stmt)
-                    else acc)
+                List.fold group_occs ~init:0 ~f:(fun acc occ ->
+                    if multi_trip occ then Int.max acc (Lazy.force occ.updates) else acc)
             in
             if floor > 0 && max_updates < floor then
-              List.iter results ~f:(fun ({ id; stmt; from_; to_; _ }, _) ->
-                  if to_ > from_ then
-                    let updates = Cost_model.fork_join_updates ~cap:floor stmt in
-                    site_by_occ.(id) <-
-                      Some (Grid_serial (Grid_below_min_updates { updates; floor })))
+              List.iter results ~f:(fun (occ, _) ->
+                  if multi_trip occ then
+                    let updates = Lazy.force occ.updates in
+                    occ.site <- Some (Grid_serial (Grid_below_min_updates { updates; floor })))
             else (
               syms := Set.add !syms sym;
               let seen_priv = Hash_set.create (module Int) in
               let merged_priv_rev = ref [] in
-              List.iter results ~f:(fun ({ id; from_; to_; _ }, r) ->
+              List.iter results ~f:(fun (occ, r) ->
                   match r with
                   | Ok (priv, ptr_aliased, _, private_bytes) ->
                       List.iter priv ~f:(fun tn ->
@@ -484,16 +495,16 @@ let collect ~is_local ~syntax ~min_updates ~private_bytes_cap ~record (llc : Low
                             Hash_set.add seen_priv tn.Tn.uid;
                             merged_priv_rev := tn :: !merged_priv_rev));
                       aliases := List.fold ptr_aliased ~init:!aliases ~f:Set.add;
-                      if to_ > from_ then site_by_occ.(id) <- Some (Grid_pool { private_bytes })
+                      if multi_trip occ then occ.site <- Some (Grid_pool { private_bytes })
                   | Error _ -> assert false);
               let merged_priv = List.rev !merged_priv_rev in
               if not (List.is_empty merged_priv) then
                 privs := Map.set !privs ~key:sym ~data:merged_priv)
         | Some first_why ->
-            List.iter results ~f:(fun ({ id; from_; to_; _ }, r) ->
-                if to_ > from_ then
+            List.iter results ~f:(fun (occ, r) ->
+                if multi_trip occ then
                   let why = match r with Error why -> why | Ok _ -> first_why in
-                  site_by_occ.(id) <- Some (Grid_serial why))));
-  List.iter occs ~f:(fun { id; index; repeated; _ } ->
-      Option.iter site_by_occ.(id) ~f:(record ~repeated index));
+                  occ.site <- Some (Grid_serial why))));
+  List.iter occs ~f:(fun { index; repeated; site; _ } ->
+      Option.iter site ~f:(record ~repeated index));
   (!syms, !privs, !aliases)

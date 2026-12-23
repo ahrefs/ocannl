@@ -2252,7 +2252,7 @@ files.
 - **Negative zero is what breaks a "bitwise equal to the scalar twin" claim** (gh-ocannl-615). Two
   spellings normalized it, both fixed but both easy to reintroduce: a scalar-to-vector splat written
   `((vtyp){0} + x)` returns `+0.0` for `x = -0.0` (IEEE `(+0.0) + (-0.0) = +0.0`), so use
-  `vec_splat` — `x - (vtyp){0}`, the exact identity on every input; and a float constant
+  `Vector_spelling.vec_splat` — an initializer of `lanes` copies of `x`; and a float constant
   printed with `%.16g` alone comes out as the C *integer* literal `-0`, i.e. `+0.0` once cast, so
   print through `C_syntax.c_float_literal`. Neither shows up in ordinary parity tests: `Float.equal`
   reports `-0. = +0.`, and a divergence in the sign of a zero product only survives into a result
