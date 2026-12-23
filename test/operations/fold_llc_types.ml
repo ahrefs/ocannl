@@ -1008,7 +1008,7 @@ let case_arg1_arg2_projections () =
         in
         let x, y, v, out, llc_a, llc_b = build tag in
         let ctx = LL.empty_optimize_ctx () in
-        let o_a = optimize_in ctx ~name:(tag ^ "_a") llc_a in
+        let o_a, o_a_next = optimize_chain ctx ~name:(tag ^ "_a") llc_a in
         p (label ^ ": routine A defers v") (known_virtual o_a v);
         p
           (label ^ ": stored template retains mentions_rng_conversion")
@@ -1016,7 +1016,7 @@ let case_arg1_arg2_projections () =
              (template_count o_a.LL.optimize_ctx v ~f:LL.mentions_rng_conversion)
              ~default:0
           > 0);
-        let o_b = optimize_in o_a.LL.optimize_ctx ~name:(tag ^ "_b") llc_b in
+        let o_b = optimize_in o_a_next ~name:(tag ^ "_b") llc_b in
         check_half_pin label ~target:out o_b;
         let got =
           execute ~name:(tag ^ "_b") o_b ~seed:[ (x, sx); (y, sy); (out, blank dim) ] ~read:[ out ]
@@ -1025,8 +1025,8 @@ let case_arg1_arg2_projections () =
         let xm, ym, vm, outm, llc_am, llc_bm = build (tag ^ "m") in
         materialize vm;
         let ctx_m = LL.empty_optimize_ctx () in
-        let o_am = optimize_in ctx_m ~name:(tag ^ "m_a") llc_am in
-        let o_bm = optimize_in o_am.LL.optimize_ctx ~name:(tag ^ "m_b") llc_bm in
+        let o_am, o_am_next = optimize_chain ctx_m ~name:(tag ^ "m_a") llc_am in
+        let o_bm = optimize_in o_am_next ~name:(tag ^ "m_b") llc_bm in
         let after_am = run ~name:(tag ^ "m_a") o_am ~seed:[ (xm, sx); (ym, sy) ] in
         let got_m =
           execute ~ctx:after_am ~name:(tag ^ "m_b") o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]

@@ -221,12 +221,14 @@ let () =
   let ctr = node "chr_ctr_w" in
   Ll_test.materialize ctr;
   let lctx = LL.empty_optimize_ctx () in
-  let o_fill = Ll_test.optimize_in lctx ~materialized:[ ctr ] ~name:"chr_fill" (fill ctr) in
+  let o_fill, o_fill_next =
+    Ll_test.optimize_chain lctx ~materialized:[ ctr ] ~name:"chr_fill" (fill ctr)
+  in
   let c_fill, r_fill = Ll_test.link ~ctx:base ~name:"chr_fill" o_fill in
   pf "chr_written_elsewhere: the filler does not read the counter"
     (not (Set.mem r_fill.Context.inputs ctr));
   let o_bump =
-    Ll_test.optimize_in o_fill.LL.optimize_ctx ~materialized:[ ctr ] ~name:"chr_bump_w" (bump ctr)
+    Ll_test.optimize_in o_fill_next ~materialized:[ ctr ] ~name:"chr_bump_w" (bump ctr)
   in
   let c_bump, r_bump = Ll_test.link ~ctx:c_fill ~name:"chr_bump_w" o_bump in
   (* The filler's returned context is dropped: [c_bump] never learns from it that the counter was
@@ -270,10 +272,12 @@ let () =
   let ctr = node "chr_ctr_rb" in
   Ll_test.materialize ctr;
   let lctx = LL.empty_optimize_ctx () in
-  let o_fill = Ll_test.optimize_in lctx ~materialized:[ ctr ] ~name:"chr_fill_rb" (fill ctr) in
+  let o_fill, o_fill_next =
+    Ll_test.optimize_chain lctx ~materialized:[ ctr ] ~name:"chr_fill_rb" (fill ctr)
+  in
   let c_fill, r_fill = Ll_test.link ~ctx:base ~name:"chr_fill_rb" o_fill in
   let o_bump =
-    Ll_test.optimize_in o_fill.LL.optimize_ctx ~materialized:[ ctr ] ~name:"chr_bump_rb" (bump ctr)
+    Ll_test.optimize_in o_fill_next ~materialized:[ ctr ] ~name:"chr_bump_rb" (bump ctr)
   in
   let c_bump, r_bump = Ll_test.link ~ctx:c_fill ~name:"chr_bump_rb" o_bump in
   ignore (Context.run c_fill r_fill : Context.t);

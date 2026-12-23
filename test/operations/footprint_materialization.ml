@@ -275,10 +275,9 @@ let case_inherited () =
   materialize o;
   materialize og;
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_inh_producer" (big_reduction a) in
+  let producer, ctx = optimize_chain ctx ~name:"fp_inh_producer" (big_reduction a) in
   p "inherited: the producer routine commits the node virtual with an empty schedule"
     (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
-  let ctx = producer.LL.optimize_ctx in
   let i = sym () in
   let consumer =
     optimize_in ctx ~name:"fp_inh_consumer"
@@ -510,9 +509,8 @@ let case_inherited_recurrence () =
   let a = mk "ar" and o = mk ~dims:[| n |] "or" in
   materialize o;
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_rec_producer" (big_reduction_over o a) in
+  let producer, ctx = optimize_chain ctx ~name:"fp_rec_producer" (big_reduction_over o a) in
   p "recurrence: the producer routine leaves the node virtual" (known_virtual producer a);
-  let ctx = producer.LL.optimize_ctx in
   Hash_set.add ctx.LL.footprint_preferences a;
   let i' = sym () in
   let consumer =
@@ -536,11 +534,13 @@ let case_inherited_operand () =
   materialize o;
   materialize x;
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_operand_producer" (big_reduction_over x a) in
+  let producer, producer_next =
+    optimize_chain ctx ~name:"fp_operand_producer" (big_reduction_over x a)
+  in
   p "inherited-operand: the producer routine leaves the node virtual" (known_virtual producer a);
   let i' = sym () in
   let consumer =
-    optimize_in producer.LL.optimize_ctx ~name:"fp_operand_consumer"
+    optimize_in producer_next ~name:"fp_operand_consumer"
       (loop i' (set o [| iter i' |] (get a [| iter i'; iter i' |])))
   in
   p "inherited-operand: the consumer footprint-scopes the inherited node"
@@ -962,7 +962,7 @@ let case_inherited_reader_writes_local () =
                            (get a [| iter i; iter j |])
                            (add (LL.Get_local l) (add (tag i j) (mul (c 100.) (embed k)))))))))))
   in
-  let producer = optimize_in ctx ~name:"fp_irl_producer" producer in
+  let producer, producer_next = optimize_chain ctx ~name:"fp_irl_producer" producer in
   p "inherited-local: the producer routine leaves the node virtual" (known_virtual producer a);
   let i' = sym () in
   let consumer =
@@ -974,7 +974,7 @@ let case_inherited_reader_writes_local () =
                (LL.Set_local (l, add (LL.Get_local l) (c 1.)))
                (set o [| iter i' |] (get a [| iter i'; iter i' |])))))
   in
-  let consumer = optimize_in producer.LL.optimize_ctx ~name:"fp_irl_consumer" consumer in
+  let consumer = optimize_in producer_next ~name:"fp_irl_consumer" consumer in
   p_empty "inherited-local: the reader writes a local, so no scratch"
     ~over:(Map.keys consumer.LL.traced_store)
     (scratches consumer);
@@ -1004,14 +1004,14 @@ let case_inherited_template_read_only () =
             (add (get x [| iter i |]) (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_iro_producer" producer_llc in
+  let producer, producer_next = optimize_chain ctx ~name:"fp_iro_producer" producer_llc in
   p "inherited-ro: the producer routine commits the node virtual with an empty schedule"
     (known_virtual producer a && match producer.LL.llc with LL.Noop -> true | _ -> false);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer = optimize_in producer.LL.optimize_ctx ~name:"fp_iro_consumer" consumer_llc in
+  let consumer = optimize_in producer_next ~name:"fp_iro_consumer" consumer_llc in
   p "inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer)"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
@@ -1061,13 +1061,13 @@ let case_inherited_virtual_operand () =
     loop i (loop j (set a [| iter i; iter j |] (add v_scope (add (get y [| iter j |]) (tag i j)))))
   in
   let ctx = LL.empty_optimize_ctx () in
-  let producer = optimize_in ctx ~name:"fp_ivo_producer" producer_llc in
+  let producer, producer_next = optimize_chain ctx ~name:"fp_ivo_producer" producer_llc in
   p "inherited-virt-op: the producer leaves the node virtual" (known_virtual producer a);
   let i' = sym () and j' = sym () in
   let consumer_llc =
     loop i' (loop j' (set o [| iter i'; iter j' |] (add (get a [| iter i'; iter i' |]) (embed j'))))
   in
-  let consumer = optimize_in producer.LL.optimize_ctx ~name:"fp_ivo_consumer" consumer_llc in
+  let consumer = optimize_in producer_next ~name:"fp_ivo_consumer" consumer_llc in
   p "inherited-virt-op: the consumer footprints the inherited node"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
