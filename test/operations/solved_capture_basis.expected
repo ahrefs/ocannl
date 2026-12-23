@@ -80,13 +80,13 @@ r^o = 2_rgb, 1_rgb ⊑ r, 2_default ⊑ o, r first: r = 1_rgb, o = 1_bcast_if_1
 r^o = 2_default under 1_rgb bounds, o the window's output, r first: solves: true
 r^o = 2_default under 1_rgb bounds, o the window's output, r first: r = 1_bcast_if_1, o = 1_bcast_if_1, k = 1_default
 r * x = 1, r^o = 2_default, 1_rgb ⊑ o, x ⊑ o, r first: solves: true
-r * x = 1, r^o = 2_default, 1_rgb ⊑ o, x ⊑ o, r first: r = 1_default, x = 1_bcast_if_1, o = 1_bcast_if_1
+r * x = 1, r^o = 2_default, 1_rgb ⊑ o, x ⊑ o, r first: r = 1_bcast_if_1, x = 1_bcast_if_1, o = 1_bcast_if_1
 r^o = 2_rgb, 1_rgb ⊑ r, 2_default ⊑ o, r second: solves: true
 r^o = 2_rgb, 1_rgb ⊑ r, 2_default ⊑ o, r second: r = 1_rgb, o = 1_bcast_if_1
 r^o = 2_default under 1_rgb bounds, o the window's output, r second: solves: true
 r^o = 2_default under 1_rgb bounds, o the window's output, r second: r = 1_bcast_if_1, o = 1_bcast_if_1, k = 1_default
 r * x = 1, r^o = 2_default, 1_rgb ⊑ o, x ⊑ o, r second: solves: true
-r * x = 1, r^o = 2_default, 1_rgb ⊑ o, x ⊑ o, r second: r = 1_default, x = 1_bcast_if_1, o = 1_bcast_if_1
+r * x = 1, r^o = 2_default, 1_rgb ⊑ o, x ⊑ o, r second: r = 1_bcast_if_1, x = 1_bcast_if_1, o = 1_bcast_if_1
 2*o<+k over a plain kernel into i, i's total first: solves: true
 2*o<+k over a plain kernel into i, i's total first: i = 1_default, o = 1_default
 r^o = 2_rgb, 1_rgb ⊑ r, w ⊑ o, w set to 2, r first: solves: true
@@ -101,8 +101,8 @@ shared factor: r = 1_bcast_if_1, o = 1_bcast_if_1, k = 1_default
 [o; q], [r], r^o = 2, w ⊑ o, w^q = 3, [o; q]'s total first: r = 1_default, o = 1_bcast_if_1, q = 1_bcast_if_1, w = 2_default
 [o; q], [r], r^o = 2, w ⊑ o, w^q = 3: solves: true
 [o; q], [r], r^o = 2, w ⊑ o, w^q = 3: every order gives the same answer: true
-[o; q], [r; a; b], r^o = 2, w ⊑ o, w^q = 3, [r; a; b]'s total first: r = 1_default, o = 1_bcast_if_1, q = 1_bcast_if_1, w = 2_default, a = 1_bcast_if_1, b = 1_bcast_if_1
-[o; q], [r; a; b], r^o = 2, w ⊑ o, w^q = 3, [o; q]'s total first: r = 1_default, o = 1_bcast_if_1, q = 1_bcast_if_1, w = 2_default, a = 1_bcast_if_1, b = 1_bcast_if_1
+[o; q], [r; a; b], r^o = 2, w ⊑ o, w^q = 3, [r; a; b]'s total first: r = 1_bcast_if_1, o = 1_bcast_if_1, q = 1_bcast_if_1, w = 2_default, a = 1_bcast_if_1, b = 1_bcast_if_1
+[o; q], [r; a; b], r^o = 2, w ⊑ o, w^q = 3, [o; q]'s total first: r = 1_bcast_if_1, o = 1_bcast_if_1, q = 1_bcast_if_1, w = 2_default, a = 1_bcast_if_1, b = 1_bcast_if_1
 [o; q], [r; a; b], r^o = 2, w ⊑ o, w^q = 3: solves: true
 [o; q], [r; a; b], r^o = 2, w ⊑ o, w^q = 3: every order gives the same answer: true
 [k], then [r; o; k] under the concatenation and the window: solves: true
@@ -110,7 +110,7 @@ earlier [k]: r = 1_bcast_if_1, o = 1_bcast_if_1, k = 1_default
 [x], then [x; k]: solves: true
 [x], then [x; k]: x = 1_bcast_if_1, k = 1_bcast_if_1
 [a; b], a^k = 2, then [k; r]: solves: true
-[a; b], a^k = 2, then [k; r]: a = 1_bcast_if_1, b = 1_bcast_if_1, k = 1_default, r = 1_default
+[a; b], a^k = 2, then [k; r]: a = 1_bcast_if_1, b = 1_bcast_if_1, k = 1_bcast_if_1, r = 1_bcast_if_1
 [x], [x; k], then [r; o; k] under the concatenation and the window: solves: true
 [x], [x; k], [r; o; k]: r = 1_bcast_if_1, o = 1_bcast_if_1, k = 1_default
 one total over r, o, k under the concatenation and the window, [r; o; k]: r = 1_bcast_if_1, o = 1_bcast_if_1, k = 1_default
@@ -133,18 +133,23 @@ a repeated or aliased factor takes the top: true
 [x] and [x; k], as pinned above: x = 1_bcast_if_1, k = 1_bcast_if_1
 [x] and [x; k], reversed: x = 1_bcast_if_1, k = 1_bcast_if_1
 [x] and [x; k]: every order gives the same answer: true
-[a; b], a^k = 2, [k; r], as pinned above: a = 1_bcast_if_1, b = 1_bcast_if_1, k = 1_default, r = 1_default
-[a; b], a^k = 2, [k; r], reversed: a = 1_bcast_if_1, b = 1_bcast_if_1, k = 1_default, r = 1_default
+[a; b], a^k = 2, [k; r], as pinned above: a = 1_bcast_if_1, b = 1_bcast_if_1, k = 1_bcast_if_1, r = 1_bcast_if_1
+[a; b], a^k = 2, [k; r], reversed: a = 1_bcast_if_1, b = 1_bcast_if_1, k = 1_bcast_if_1, r = 1_bcast_if_1
 [a; b], a^k = 2, [k; r]: every order gives the same answer: true
 r * o = 1, r^o = 2_rgb, 2_default bounds both: Stage1 holds a size claim on each of r and o: true
 r * o = 1, r^o = 2_rgb, 2_default bounds both, [r; o]: refused: solved dimensions for axis: different bases
 r * o = 1, r^o = 2_rgb, 2_default bounds both, [o; r]: refused: solved dimensions for axis: different bases
 r * o = 1, r^o = 2_rgb, 2_default bounds both: every order is refused: true
 r * o = 1, r^o = 2_rgb, 2_default bounds both: every order gives the same answer: true
-[r], [o], r^o = 2_default under 1_rgb bounds, [r] first: refused: dimension comparison for axis: different bases
-[r], [o], r^o = 2_default under 1_rgb bounds, [o] first: refused: dimension comparison for axis: different bases
-[r], [o], r^o = 2_default under 1_rgb bounds: every order is refused: true
-[r], [o], r^o = 2_default under 1_rgb bounds: every order gives the same answer: true
+[r], [o], r^o = 2_default under 1_rgb bounds, [r] first: r = 1_bcast_if_1, o = 1_bcast_if_1
+[r], [o], r^o = 2_default under 1_rgb bounds, [o] first: r = 1_bcast_if_1, o = 1_bcast_if_1
+[r], [o], r^o = 2_default under 1_rgb bounds: both orders give r = o = 1_bcast_if_1: true
+[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t, r first: refused: dimension comparison for axis: mismatch
+[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t, t first: refused: dimension comparison for axis: mismatch
+[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t: both orders refuse without backtracking: true
+[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t, o given, r first: r = 1_rgb, o = 1_bcast_if_1, t = 1_bcast_if_1
+[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t, o given, t first: r = 1_rgb, o = 1_bcast_if_1, t = 1_bcast_if_1
+[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t: stating o's top first leaves the named unit to r: true
 a total of 3 over [v] and a strict v = 3_rgb, the total first: refused: solved dimensions for axis: different bases
 a total of 3 over [v] and a strict v = 3_rgb, the data first: v = 3_rgb
 the total first: refused, as intended: true

@@ -946,6 +946,249 @@ let () =
     run ~init
       ([ (Row.Stage4, cs); (Row.Stage4, [ close vars ]) ] @ List.map closing ~f:(fun s -> (s, [])))
   in
+  Verdict.case "concat tag choices wait for registration (gh-ocannl-3000)" (fun () ->
+      let pad v = Row.Concat [ Var v; dim0 ] and single v = Row.Concat [ Var v ] in
+      let pair x y = eq (pad x) (pad y) in
+      let plain n = tagged n Row.default_basis in
+      let refused = function Error _ -> true | Ok _ -> false in
+      let every ~min name mk = p_all ~min name (all_orders_and_batched ~mk) ~f:Fn.id in
+      p_all ~min:112 "neutral pairs preserve mixed zero and unit tags in every order"
+        (List.concat_map
+           [ (single, single); (pad, pad); (single, pad); (pad, single) ]
+           ~f:(fun (left, right) ->
+             List.concat_map
+               [ (0, bcast0); (1, bcast1) ]
+               ~f:(fun (n, b) ->
+                 List.concat_map [ true; false ] ~f:(fun flip ->
+                     all_orders_and_batched ~mk:(fun () ->
+                         let x = Row.get_var () and y = Row.get_var () in
+                         let lhs = left x and rhs = right y in
+                         let a, c = if flip then (x, y) else (y, x) in
+                         ( env_with ~emptiable:(if n = 0 then [ x; y ] else []) (),
+                           [ eq lhs rhs; eq (Var a) b; eq (Var c) (plain n) ],
+                           function
+                           | Ok ([], env) ->
+                               var_is env a n Row.bcast_if_1 && var_is env c n Row.default_basis
+                               && dim_is (subst_axis env lhs) n Row.default_basis
+                               && dim_is (subst_axis env rhs) n Row.default_basis
+                           | _ -> false ))))))
+        ~f:Fn.id;
+      p_all ~min:14 "neutral pairs still refuse distinct claims"
+        (List.concat_map
+           [ (1, "rgb"); (2, Row.bcast_if_1) ]
+           ~f:(fun (n, basis) ->
+             all_orders_and_batched ~mk:(fun () ->
+                 let x = Row.get_var () and y = Row.get_var () in
+                 let other = tagged n basis in
+                 (Row.empty_env, [ pair x y; eq (Var x) other; eq (Var y) (plain n) ], refused))))
+        ~f:Fn.id;
+      p "a lone neutral pair waits at Stage 1 and links at Stage 2"
+        (let x = Row.get_var () and y = Row.get_var () in
+         match run [ (Row.Stage1, [ pair x y ]) ] with
+         | Ok (([ _ ] as pending), env) -> (
+             match run ~init:env [ (Row.Stage2, pending) ] with
+             | Ok ([], env) -> Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
+             | _ -> false)
+         | _ -> false);
+      every ~min:3 "a unit sum accepts a later broadcast tag" (fun () ->
+          let x = Row.get_var () in
+          ( Row.empty_env,
+            [ eq (pad x) (plain 1); eq (Var x) bcast1 ],
+            function Ok ([], env) -> var_is env x 1 Row.bcast_if_1 | _ -> false ));
+      every ~min:7 "a solved broadcast unit on either side preserves the other broadcast unit"
+        (fun () ->
+          let x = Row.get_var () and y = Row.get_var () in
+          ( Row.empty_env,
+            [ eq (Var x) bcast1; pair y x; eq (Var y) bcast1 ],
+            function
+            | Ok ([], env) -> var_is env x 1 Row.bcast_if_1 && var_is env y 1 Row.bcast_if_1
+            | _ -> false ));
+      every ~min:7
+        "unit tags settle before pairing, with broadcast fallback only on the bounded side"
+        (fun () ->
+          let x = Row.get_var () and y = Row.get_var () in
+          ( Row.empty_env,
+            [ pair x y; eq (pad y) (plain 1); ineq (plain 4) (Var x) ],
+            function
+            | Ok ([], env) -> var_is env x 1 Row.bcast_if_1 && var_is env y 1 Row.default_basis
+            | _ -> false ));
+      every ~min:7 "empty permission crosses a chain before a stated zero consumes its middle"
+        (fun () ->
+          let x = Row.get_var () and y = Row.get_var () and z = Row.get_var () in
+          ( env_with ~emptiable:[ x ] (),
+            [ eq (Var y) dim0; pair y z; pair x y ],
+            function
+            | Ok ([], env) ->
+                var_is env x 0 Row.default_basis && var_is env y 0 Row.default_basis
+                && var_is env z 0 Row.default_basis
+            | _ -> false ));
+      every ~min:7 "a required middle component blocks empty permission through closing" (fun () ->
+          let x = Row.get_var () and y = Row.get_var () and z = Row.get_var () in
+          ( env_with ~emptiable:[ x ] ~non_zero:[ y ] (),
+            [ eq (Var y) dim0; pair y z; pair x y ],
+            function
+            | Error _ -> true
+            | Ok (pending, env) ->
+                (not (Set.mem (Row.emptiable_vars env) y))
+                && refused (through_closing ~init:env ~vars:[ x; y; z ] pending) ));
+      every ~min:3 "a named zero sum forces its sole empty component's tag" (fun () ->
+          let x = Row.get_var () and y = Row.get_var () in
+          ( env_with ~emptiable:[ x ] (),
+            [ pair x y; eq (Var x) rgb0 ],
+            function Ok ([], env) -> var_is env x 0 "rgb" && var_is env y 0 "rgb" | _ -> false ));
+      let named k = Row.Concat [ Var k; rgb0 ] in
+      every ~min:3 "a forced named zero precedes an optional zero default" (fun () ->
+          let x = Row.get_var () in
+          ( env_with ~emptiable:[ x ] (),
+            [ eq (named x) rgb0; eq (pad x) rgb0 ],
+            function Ok ([], env) -> var_is env x 0 "rgb" | _ -> false ));
+      p_all ~min:6 "a rigid symbolic component links across neutral padding in either order"
+        (List.concat_map [ true; false ] ~f:(fun flip ->
+             all_orders_and_batched ~mk:(fun () ->
+                 let x = Row.get_var () and y = Row.get_var () in
+                 let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+                 let rigid = Row.get_sym_dim sym in
+                 let c = if flip then eq (pad y) (single x) else eq (single x) (pad y) in
+                 ( Row.empty_env,
+                   [ c; eq (Var x) rigid ],
+                   function
+                   | Ok ([], env) -> Row.equal_dim (subst_axis env (Var y)) rigid
+                   | _ -> false ))))
+        ~f:Fn.id;
+      every ~min:3 "a cancelled component supplies the missing named claim" (fun () ->
+          let k = Row.get_var () in
+          ( Row.empty_env,
+            [ eq (named k) (pad k); eq (Var k) (tagged 4 "rgb") ],
+            function Ok ([], env) -> var_is env k 4 "rgb" | _ -> false ));
+      every ~min:7 "zero residual keeps the cancelled component's claim" (fun () ->
+          let k = Row.get_var () and u = Row.get_var () in
+          ( env_with ~emptiable:[ u ] (),
+            [
+              eq (Row.Concat [ Var k; Var u; plain 2 ]) (Row.Concat [ Var k; plain 2 ]);
+              eq (Var k) (tagged 4 "rgb");
+              eq (Var u) rgb0;
+            ],
+            function Ok ([], env) -> var_is env k 4 "rgb" && var_is env u 0 "rgb" | _ -> false ));
+      let extra k u zero = Row.Concat [ Var k; Var u; zero ] in
+      p_all ~min:4 "one-sided zero residual waits through settlement for the cancelled basis"
+        (List.cartesian_product [ true; false ] [ true; false ])
+        ~f:(fun (claim_left, compatible) ->
+          let k = Row.get_var () and u = Row.get_var () in
+          let c =
+            if claim_left then eq (extra k u rgb0) (pad k) else eq (named k) (extra k u dim0)
+          in
+          let init = env_with ~emptiable:[ u ] () in
+          match run ~init [ (Row.Stage1, [ c ]); (Row.Stage2, []) ] with
+          | Ok (([ _ ] as pending), env) ->
+              let size = if compatible then tagged 4 "rgb" else plain 4 in
+              let result =
+                run ~init:env [ (Row.Stage3, pending @ [ eq (Var k) size; eq (Var u) dim0 ]) ]
+              in
+              if compatible then match result with Ok ([], _) -> true | _ -> false
+              else refused result
+          | _ -> false);
+      p "distinct named claims refuse immediately and demote a speculative bound"
+        (let k = Row.get_var () and u = Row.get_var () and v = Row.get_var () in
+         let a = extra k u rgb0 and b = Row.Concat [ Var k; tagged 0 "hsv" ] in
+         let init = env_with ~emptiable:[ u ] () in
+         refused (run ~init [ (Row.Stage1, [ eq a b ]) ])
+         &&
+         match run ~init [ (Row.Stage1, [ ineq a (Var v); ineq b (Var v) ]) ] with
+         | Ok ([], env) -> var_is env v 1 Row.bcast_if_1
+         | _ -> false);
+      every ~min:3
+        "a cancelled named component rejects a conflicting basis in either order and batched"
+        (fun () ->
+          let k = Row.get_var () and u = Row.get_var () in
+          ( env_with ~emptiable:[ u ] (),
+            [ eq (extra k u rgb0) (named k); eq (Var k) (tagged 4 "hsv") ],
+            refused ));
+      p_all ~min:2 "a Stage 4 batch checks the cancelled named component in either order"
+        [ true; false ] ~f:(fun first ->
+          let k = Row.get_var () and u = Row.get_var () in
+          let init = env_with ~emptiable:[ u ] () in
+          let c = eq (extra k u rgb0) (named k) and size = eq (Var k) (tagged 4 "hsv") in
+          refused (run ~init [ (Row.Stage4, if first then [ size; c ] else [ c; size ]) ]));
+      p "zero settlement retains the named equation for a late conflict"
+        (let k = Row.get_var () and u = Row.get_var () in
+         let init = env_with ~emptiable:[ u ] () in
+         match run ~init [ (Row.Stage1, [ eq (extra k u rgb0) (named k) ]); (Row.Stage2, []) ] with
+         | Ok (([ _ ] as pending), env) ->
+             var_is env u 0 Row.default_basis
+             && refused (run ~init:env [ (Row.Stage3, pending @ [ eq (Var k) (tagged 4 "hsv") ]) ])
+         | _ -> false);
+      (* The shared k must stay open during the trial. The cancelled remainder alone shows that the
+         longer bound cannot equal the shorter one, even though both claim rgb. *)
+      let impossible_zero make_component () =
+        let k = Row.get_var () and v = Row.get_var () in
+        let component, outputs = make_component () in
+        let rgb3 = tagged 3 "rgb" in
+        let bound parts = ineq (Row.Concat (Var k :: parts)) (Var v) in
+        ( Row.empty_env,
+          [ bound [ component; rgb3 ]; bound [ rgb3 ] ],
+          function
+          | Ok ([], env) when Option.is_none (Row.get_dim_from_env env k) -> (
+              match through_closing ~init:env ~vars:(k :: v :: outputs) [] with
+              | Ok ([], env) -> var_is env v 1 Row.bcast_if_1
+              | _ -> false)
+          | _ -> false )
+      in
+      every ~min:3 "a rigid zero residual demotes matching named bounds through closing"
+        (impossible_zero (fun () ->
+             let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+             (Row.get_sym_dim sym, [])));
+      every ~min:3 "an impossible window residual demotes matching named bounds through closing"
+        (impossible_zero (fun () ->
+             let o = Row.get_var () in
+             (window ~kernel:(plain 3) (Var o), [ o ])));
+      (* Positive padding still takes the eager nested-stacking path after cancellation. *)
+      p "a residual pair after cancelling 2 still links eagerly"
+        (let solve ~first =
+           let x = Row.get_var () and y = Row.get_var () in
+           let sum v = Row.Concat [ Var v; plain 2 ] in
+           let c = eq (sum x) (sum y) in
+           let sizes = [ eq (Var x) (plain 1); eq (Var y) bcast1 ] in
+           run
+             (List.map
+                (if first then c :: sizes else sizes @ [ c ])
+                ~f:(fun c -> (Row.Stage1, [ c ])))
+         in
+         refused (solve ~first:true)
+         && match solve ~first:false with Ok ([], _) -> true | _ -> false);
+      every ~min:7 "incompatible named and plain bounds demote in every order" (fun () ->
+          let k = Row.get_var () and v = Row.get_var () in
+          ( Row.empty_env,
+            [ ineq (named k) (Var v); ineq (pad k) (Var v); eq (Var k) (plain 4) ],
+            function Ok ([], env) -> var_is env v 1 Row.bcast_if_1 | _ -> false ));
+      every ~min:7 "unit sum and size four bounds demote in every order" (fun () ->
+          let x = Row.get_var () and v = Row.get_var () in
+          ( Row.empty_env,
+            [ eq (pad x) (plain 1); ineq (pad x) (Var v); ineq (plain 4) (Var v) ],
+            function
+            | Ok ([], env) -> var_is env x 1 Row.default_basis && var_is env v 1 Row.bcast_if_1
+            | _ -> false ));
+      p_all ~min:50 "zero-residual bounds keep a shared claim or demote conflicting sums"
+        (List.concat_map [ true; false ] ~f:(fun compatible ->
+             all_orders_and_batched ~mk:(fun () ->
+                 let k = Row.get_var () and u = Row.get_var () and v = Row.get_var () in
+                 Row.add_resolve_at_use_dim v;
+                 let size = if compatible then tagged 4 "rgb" else plain 4 in
+                 ( env_with ~emptiable:[ u ] (),
+                   [
+                     ineq (extra k u rgb0) (Var v);
+                     ineq (pad k) (Var v);
+                     eq (Var k) size;
+                     eq (Var u) dim0;
+                   ],
+                   function
+                   | Ok ([], env) -> (
+                       match through_closing ~init:env ~vars:[ v ] [] with
+                       | Ok ([], env) ->
+                           if compatible then var_is env v 4 "rgb"
+                           else var_is env v 1 Row.bcast_if_1
+                       | _ -> false)
+                   | _ -> false ))))
+        ~f:Fn.id);
   Verdict.case "open Concat preserved across substitution (gh-ocannl-2948)" (fun () ->
       (* Latent master counterexample: [y; z] <= v with z = 0_default and y in {0_(bcast_if_1),
          1_(bcast_if_1), 0_rgb} in both sizing orders, batched, and answer-first replay. *)
@@ -1226,8 +1469,8 @@ let () =
           match run ~init steps with Error _ -> true | Ok _ -> false);
 
       (* Additional structural controls: open singleton preserved until concrete, distinct-var [x] =
-         [y; 0] preserves sum semantics at 0_bcast and 1_bcast, closed boundary for mixed claim-free
-         pairs (matching origin/master), conflicting named zero + positive component refused. *)
+         [y; 0] preserves sum semantics at 0_bcast and 1_bcast, conflicting named zero + positive
+         component refused. *)
       p "open singleton Concat [a] stays Concat [b] under a = b and folds 1_bcast -> 1_default"
         (let a = Row.get_var () and b = Row.get_var () in
          let single = Row.Concat [ Var a ] in
@@ -1286,24 +1529,6 @@ let () =
               && dim_is (subst_axis env lhs) 1 Row.default_basis
               && dim_is (subst_axis env rhs) 1 Row.default_basis
           | _ -> false);
-      p_all ~min:8
-        "closed boundary: [x] = [y; 0] equation-first refuses mixed claim-free pairs \
-         (1_default/1_bcast, 0_default/0_bcast) in both orientations and size orders"
-        (List.cartesian_product
-           (List.cartesian_product [ false; true ] [ false; true ])
-           [ (false, tagged 1 Row.default_basis, bcast1); (true, dim0, bcast0) ])
-        ~f:(fun ((flip_eq, x_first), (emp, vx, vy)) ->
-          let x = Row.get_var () and y = Row.get_var () in
-          let init = if emp then env_with ~emptiable:[ x; y ] () else Row.empty_env in
-          let lhs = Row.Concat [ Var x ] and rhs = Row.Concat [ Var y; dim0 ] in
-          let c_eq = if flip_eq then eq rhs lhs else eq lhs rhs in
-          let ex = eq (Var x) vx and ey = eq (Var y) vy in
-          let seq = if x_first then [ c_eq; ex; ey ] else [ c_eq; ey; ex ] in
-          let batches =
-            List.map seq ~f:(fun c -> (Row.Stage1, [ c ]))
-            @ [ (Row.Stage2, []); (Row.Stage3, []); (Row.Stage4, []) ]
-          in
-          match run ~init batches with Error _ -> true | Ok _ -> false);
       p_all ~min:2 "conflicting named zero and positive component [x; y] = [0_rgb; 4_hsv] refuses"
         [ false; true ] ~f:(fun y_first ->
           let x = Row.get_var () and y = Row.get_var () and v = Row.get_var () in

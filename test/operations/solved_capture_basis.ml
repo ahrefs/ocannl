@@ -907,9 +907,10 @@ let () =
           ]
       in
       p_all ~min:2 (label ^ ": every order is refused") outcomes ~f:is_refused;
-      same_answer label outcomes;
-      (* Boundary: [r^o = 2_default] under [1_rgb] bounds with the product split into two totals,
-         one per factor, needs both tops committed together across two deductions. *)
+      same_answer label outcomes);
+  case "gh-ocannl-3000: separate unit totals can choose their tops in turn" (fun () ->
+      (* The first top leaves a unit residual. Its default tag used to be committed before the
+         second total could choose its own top. *)
       let label = "[r], [o], r^o = 2_default under 1_rgb bounds" in
       let split first second : Row.constraint_ list list =
         [
@@ -929,8 +930,56 @@ let () =
             ("[o] first", function [ r; o ] -> split o r | _ -> assert false);
           ]
       in
-      p_all ~min:2 (label ^ ": every order is refused") outcomes ~f:is_refused;
-      same_answer label outcomes);
+      let top = "1_" ^ Row.bcast_if_1 in
+      p_all ~min:2
+        (label ^ ": both orders give r = o = 1_bcast_if_1")
+        outcomes
+        ~f:(Outcome.equal (Solved [ top; top ])));
+  case "gh-ocannl-2787: a later decision cannot undo an earlier default" (fun () ->
+      (* The first singleton's default leaves o and t to supply the named claim. Both need the top,
+         so the later decision fails. Giving o its top first lets the search bind t and leave the
+         named unit to r. *)
+      let label = "[r], [o], [t], r^o^t = 3_rgb, 2_default bounds o and t" in
+      let system ~reverse ~pin = function
+        | [ r; o; t ] ->
+            let totals =
+              List.map
+                (if reverse then [ t; o; r ] else [ r; o; t ])
+                ~f:(fun v -> [ total_1 [ Var v ] ])
+            in
+            let given : Row.constraint_ list list =
+              if pin then [ [ Dim_eq { d1 = Var o; d2 = Row.get_bcast_dim ~d:1 (); origin = [] } ] ]
+              else []
+            in
+            given @ totals
+            @ [
+                [
+                  Row.Dim_eq
+                    {
+                      d1 = Concat [ Var r; Var o; Var t ];
+                      d2 = Row.get_dim ~d:3 ~basis:"rgb" ();
+                      origin = [];
+                    };
+                  bound (plain 2) o;
+                  bound (plain 2) t;
+                ];
+              ]
+        | _ -> assert false
+      in
+      let orders ~pin =
+        in_orders
+          (if pin then label ^ ", o given" else label)
+          ~names:[ "r"; "o"; "t" ]
+          [ ("r first", system ~reverse:false ~pin); ("t first", system ~reverse:true ~pin) ]
+      in
+      p_all ~min:2
+        (label ^ ": both orders refuse without backtracking")
+        (orders ~pin:false) ~f:is_refused;
+      let top = "1_" ^ Row.bcast_if_1 in
+      p_all ~min:2
+        (label ^ ": stating o's top first leaves the named unit to r")
+        (orders ~pin:true)
+        ~f:(Outcome.equal (Solved [ "1_rgb"; top; top ])));
   case "a quotient above 1 commits its default at once: an intended refusal" (fun () ->
       (* gh-ocannl-2787: a total of 3 over one factor binds [3_default] when it is deduced, so a
          strict [3_rgb] arriving later is refused, and arriving first it is accepted. Held instead,
