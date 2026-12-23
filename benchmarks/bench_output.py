@@ -883,9 +883,9 @@ def seeded_default(text):
 # still print (test_cells.py's ProgressCommandTest holds them).
 
 PROGRESS_PREFIXES = {
-    "autotune-progress: ": ("arrayjit/lib/autotune.ml", '"autotune-progress: wall_s='),
+    "autotune-progress: ": ("arrayjit/lib/autotune_timing.ml", '"autotune-progress: wall_s='),
     "autotune-crown: ": ("arrayjit/lib/autotune.ml", '"autotune-crown: routine='),
-    "autotune: ": ("arrayjit/lib/autotune.ml", '"autotune: %s'),
+    "autotune: ": ("arrayjit/lib/autotune_timing.ml", '"autotune: %s'),
     "tune_placements: ": ("lib/placement_tuning.ml", '"tune_placements: %s'),
     "bench: ": ("benchmarks/runners/ocannl/bench_harness.ml", '"bench: '),
 }

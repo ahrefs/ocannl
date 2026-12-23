@@ -1075,7 +1075,7 @@
 # of its total, the elapsed time and how much of it went to candidate compiles and to timing
 # windows, and the best time so far -- so a search killed inside a candidate names it. Unlike
 # autotune_log it adds no work to the search. The line format is documented at
-# `Autotune.progressf` (arrayjit/lib/autotune.mli). benchmarks/orchestrate.py turns it on for its
+# `Autotune.progressf` (arrayjit/lib/autotune_timing.mli). benchmarks/orchestrate.py turns it on for its
 # tuned cells. Read once per process; `~progress` on `Autotune.tune` or `Train.tune_placements`
 # overrides it for that call.
 #autotune_progress=false
