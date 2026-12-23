@@ -166,8 +166,11 @@ DEFAULT_WEIGHT=1
 # libgomp's default spin dealt one shard 37 CPU-minutes and the other 44.
 # Shared dependencies are left out. Units under 2s weigh DEFAULT_WEIGHT; the
 # 272 of them averaged 0.4s. The three units sweep_harness was split into
-# (gh-ocannl-2994) share its measured 186 here and its 411 below by their
-# wall-clock on macbook-pro, until a refresh measures them.
+# (gh-ocannl-2994) are estimates until a refresh measures them. They share its
+# measured 186 as its parts shared one serial run on macbook-pro: 559 s, of
+# which 315 s remote, 234 s integration and 10 s aggregators. Of its 411 wall
+# seconds below, sweep_harness takes the same share; sweep_remote takes 150 and
+# not 231, since its mutants now run three at a time.
 WEIGHTS='
 autotune_staffed_singles 312
 flip_abandonment 269

@@ -424,7 +424,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   (40 s `prepush --list` + 530 s `dune build -j 4`, before record reads), beside 1170 s for
   `tools/test-harnesses.sh --jobs 4 --timings` (load 8.0->13.0; `tools/test-affected-tests.sh`
   559 s) — 1894 s combined, exceeding the 1800 s bound by 94 s (and staging#2486 took 1713 s on
-  `tuf-amd-linux`). Accordingly, a two-parent merge whose changed paths reach EVERY member of
+  `tuf-amd-linux`). Splitting the sweep shell tests (gh-ocannl-2994) took that tests tier from
+  453 s to 207 s on `rog-nv-linux`, at loads 11 and 19. Accordingly, a two-parent merge whose changed paths reach EVERY member of
   `tools/test-harnesses.sh --list` (such as `scripts/harness-support.sh` or `tools/opam-env.sh`),
   with any unreached scripts covered, the base side not having modified `tools/test-harnesses.sh`,
   and Git confirming every manifest member exists in both `HEAD` and `HEAD^2`,
