@@ -1,5 +1,4 @@
 loss products and partial sums are f32-exact: true
-cold: not every schedule-cache store was refused: true
 cold: both arms searched, and the A/B winner, arm B, shipped un-replayed: true
 cold: the searched winner's shipped routine is one compile, from its saved form: true
 cold: no search replayed a cached schedule: true
@@ -27,6 +26,8 @@ deferred: it computes the cold output bit for bit: true
 refused relink: the device refused the relink's allocation once: true
 refused relink: the untuned default shipped in the schedule's place: true
 refused relink: the untuned default computes the cold output bit for bit: true
+deferred hits: not every schedule store was refused: true
+deferred hits: not every placement store was refused: true
 compiled code: it holds no working bytes before its link: true
 compiled code: nor after its routine is released: true
 deferred_hit_compiles: done

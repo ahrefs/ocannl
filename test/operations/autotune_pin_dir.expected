@@ -61,4 +61,5 @@ the pin directory: the children's stores were not all refused: true
 the ordinary directory: the controls' stores were not all refused: true
 the budget pin directory: the recording child's stores were not all refused: true
 the uncut pin directory: the recording child's stores were not all refused: true
-the legs' directory: the in-process legs' stores were not all refused: true
+the legs' directory: not every schedule store was refused: true
+the legs' directory: not every placement store was refused: true

@@ -49,11 +49,12 @@
    (nothing is keyed), waived where one of the operations it rests on was refused -- its own run's
    stores, replays and the lookups that verify them, children's included (each child reports its
    operations) -- and judged otherwise; a placement A/B's claims rest on the kind of entry they
-   read, its schedule pins or its placement decision. One unwaived check per directory, over its two
-   or more real store attempts and gated on its producers' identities, keeps a refusal that persists
-   there from making those a permanent skip. The directories are private to this process and its
-   children, which run one at a time: every handle a cache operation opens is closed when it
-   returns, so no other process holds an entry while a leg clears its directory. *)
+   read, its schedule pins or its placement decision. An unwaived check per directory (per kind for
+   the in-process legs), over its two or more real store attempts and gated on its producers'
+   identities, keeps a refusal that persists there from making those a permanent skip. The
+   directories are private to this process and its children, which run one at a time: every handle a
+   cache operation opens is closed when it returns, so no other process holds an entry while a leg
+   clears its directory. *)
 
 open Base
 open Stdio
@@ -72,7 +73,7 @@ let uncut_pin_dir = "autotune_cache_pin_dir_uncut"
 let gpu_legs_dir = "autotune_cache_pin_dir_gpu_legs"
 
 (* The in-process legs share one pin directory, each starting from it cleared, so their real stores
-   form one group the unwaived store check judges. *)
+   are judged together by kind. *)
 let legs_dir = "autotune_cache_pin_dir_legs"
 let pin_env = "OCANNL_AUTOTUNE_PIN_DIR"
 
@@ -604,10 +605,28 @@ let base_ctx = Context.cpu ()
 let base_snap = Cache_plant_ctx.snapshot base_ctx
 let keyed = Cache_plant_ctx.keyed base_snap
 
+(* Charge the writers where they run. A waiver can cite the same planted entry in several legs, and
+   a nested recording also reaches its enclosing recorder. *)
+let leg_schedules = Cache_plant.store_ledger ()
+let leg_placements = Cache_plant.store_ledger ()
+
+let schedule_producer ~bound producer =
+  Cache_plant.charge leg_schedules ~dir:legs_dir ~bound (Cache_plant.only `Schedule producer);
+  producer
+
+let searched (r : Autotune.report) = match r.outcome with Autotune.Searched -> true | _ -> false
+
+let placement_producer ~reports ~records ~keyed ios =
+  let producer = { Cache_plant.keyed; ios } in
+  Cache_plant.charge leg_placements ~dir:legs_dir ~bound:(Bool.to_int records)
+    (Cache_plant.only `Placement producer);
+  schedule_producer ~bound:(List.count reports ~f:searched) producer
+
 (* Planting and lookup under the routine's own key; each call site names its directory as a
    literal-bound constant, so the cache-directory scan can check it. *)
 let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir canon =
   Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir base_snap canon
+  |> schedule_producer ~bound:1
 
 (* An entry's schedule as a report's [best_schedule] spells it: the prelude, then each segment's. *)
 let flat_saved (e : SC.entry) =
@@ -618,20 +637,19 @@ let pin_key = Cache_plant_ctx.key base_snap canon
 
 (* The in-process legs rest their claims on their own producers (each producer's observed timing
    identity and cache operations), the lookups that verify a result among them; their real stores,
-   all in [legs_dir], are judged together by the unwaived check at the end of the file. *)
-let leg_ios = ref []
+   all in [legs_dir], are judged by kind at the end of the file. *)
 let all_ios producers = List.concat_map producers ~f:(fun (p : Cache_plant.producer) -> p.ios)
 
-let producer_of_observed (o : Scripted_search.observed) =
-  { Cache_plant.keyed = o.identity; ios = o.ios }
+let producer_of_observed ?(can_publish = true) (o : Scripted_search.observed) =
+  schedule_producer
+    ~bound:(Bool.to_int (can_publish && searched o.report))
+    { Cache_plant.keyed = o.identity; ios = o.ios }
 
 let key_producer ios = { Cache_plant.keyed; ios }
 
 let in_process ~reset run =
   reset ();
-  let ((_, producers) as result) = run () in
-  leg_ios := !leg_ios @ all_ios producers;
-  result
+  run ()
 
 let leg_claim producers label b = Cache_plant.rests_on producers label b
 
@@ -1124,7 +1142,7 @@ let () =
                   Option.map (SC.lookup_placements ~dir:legs_dir ~key:(Some k)) ~f:(fun e -> (k, e))
               | _ -> None)
         in
-        let reports = ref [] in
+        let reports = ref [] and records = ref false in
         let ((raised, ios), record), balanced =
           counted "strict pinned placement replay" (fun () ->
               Scripted_search.scripted
@@ -1137,6 +1155,7 @@ let () =
                         match
                           Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~inline_flips:0
                             ~report:(fun r -> reports := r :: !reports)
+                            ~on_ship:(fun s -> records := not s.Train.ship_replayed)
                             root loss comp Ir.Indexing.Empty
                         with
                         | ctx, _ ->
@@ -1180,10 +1199,10 @@ let () =
               sched_kept ),
             balanced ),
           [
-            { Cache_plant.keyed = rec_keyed; ios = rec_ios };
+            placement_producer ~reports:!rec_reports ~records:true ~keyed:rec_keyed rec_ios;
             planted;
             { Cache_plant.keyed = rec_keyed; ios = verify_before };
-            { Cache_plant.keyed = replay_keyed; ios };
+            placement_producer ~reports:!reports ~records:!records ~keyed:replay_keyed ios;
             { Cache_plant.keyed = rec_keyed && keyed; ios = verify_after };
           ] ))
   in
@@ -1243,7 +1262,7 @@ let () =
               | [] -> failwith "placements (unmeasured arm): tune_placements delivered no report")
         in
         ( (s.Train.ship_arm, committed `Placement legs_dir ios),
-          [ { Cache_plant.keyed = unm_keyed; ios } ] ))
+          [ placement_producer ~reports:!unm_reports ~records:false ~keyed:unm_keyed ios ] ))
   in
   leg_claim unm_producers
     "placements (unmeasured arm): a cut chain over an unmeasured arm records no placement decision"
@@ -1339,7 +1358,10 @@ let () =
               | [] -> failwith "placements (keep-first race): tune_placements delivered no report")
         in
         ( (s.Train.ship_arm, loser_stores, Option.map stored ~f:(fun e -> e.SC.decision)),
-          [ { Cache_plant.keyed = kf_keyed; ios = ios @ verify } ] ))
+          [
+            (* The competing writer is keyed by the shipping report. The loser keeps its entry. *)
+            placement_producer ~reports:!kf_reports ~records:true ~keyed:kf_keyed (ios @ verify);
+          ] ))
   in
   leg_claim kf_producers
     "placements (keep-first race): a competing valid decision committed before persist stays"
@@ -1363,7 +1385,8 @@ let () =
         let stored, verify =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
-        ((o, !refused, stored), [ producer_of_observed o; key_producer verify ]))
+        (* The search reports [Searched], but its failed validation prevents publication. *)
+        ((o, !refused, stored), [ producer_of_observed ~can_publish:false o; key_producer verify ]))
   in
   let ios = all_ios producers in
   (* The refusal hits the validating replay before publication; the shipped replay after it is not
@@ -1504,7 +1527,11 @@ let () =
             !refused,
             raised,
             Observing.shipped_substitute deferred ),
-          [ { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } ] ))
+          [
+            schedule_producer
+              ~bound:(Bool.to_int (Option.exists !report ~f:searched))
+              { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios };
+          ] ))
   in
   let ios = all_ios producers in
   leg_claim producers
@@ -1862,9 +1889,9 @@ let () =
       Cache_plant.not_every_store_refused ~expected:gpu_keyed label
         (List.filter !gpu_leg_ios ~f:(fun (io : SC.cache_io) -> String.equal io.dir gpu_legs_dir)))
 
-(* --- The unwaived store checks, one per directory: of the real store attempts there -- two or more
-   each -- not every one was refused. A refusal that persists in a directory fails here instead of
-   only skipping the claims resting on it. --- *)
+(* --- The unwaived store checks: of the real store attempts there -- two or more each -- not every
+   one was refused. A refusal that persists in a directory fails here instead of only skipping the
+   claims resting on it. --- *)
 
 let () =
   Cache_plant.judge_stores child_stores ~dir:pin_dir
@@ -1875,6 +1902,7 @@ let () =
     "the budget pin directory: the recording child's stores were not all refused";
   Cache_plant.judge_stores child_stores ~dir:uncut_pin_dir
     "the uncut pin directory: the recording child's stores were not all refused";
-  Cache_plant.not_every_store_refused ~expected:keyed
-    "the legs' directory: the in-process legs' stores were not all refused"
-    (List.filter !leg_ios ~f:(fun (io : SC.cache_io) -> String.equal io.dir legs_dir))
+  Cache_plant.judge_stores leg_schedules ~dir:legs_dir
+    "the legs' directory: not every schedule store was refused";
+  Cache_plant.judge_stores leg_placements ~dir:legs_dir
+    "the legs' directory: not every placement store was refused"
