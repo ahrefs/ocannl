@@ -7061,12 +7061,18 @@ module C_syntax (Raw : C_syntax_config) = struct
     ph_touched_idents : string list;
   }
 
-  let shared_total_elems ctx tn =
-    Tn.num_elems tn
-    *
-    match Map.find ctx.current_pipelined tn with
-    | Some { Low_level.pt_depth; _ } -> pt_depth
-    | None -> 1
+  let shared_total_elems ~pipelined tn =
+    let elems = Tn.num_elems tn in
+    match Map.find pipelined tn with
+    | None -> elems
+    | Some { Low_level.pt_depth; _ } -> (
+        match Indexing.Checked.Int.mul ~lo:0 elems pt_depth with
+        | Some n -> n
+        | None ->
+            let name = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn) in
+            raise
+            @@ Utils.User_error
+                 [%string "Tensor node %{name}: pipelined shared element count overflows int"])
 
   (* Step 1: malformed-IR exit gates, Stage A schedule legality ({!Schedule.check_entry}), and
      [collapse_exact_scopes]. *)
@@ -7392,7 +7398,8 @@ module C_syntax (Raw : C_syntax_config) = struct
         List.filter_map declared ~f:(fun (tn, _) ->
             if Set.mem ctx.current_workgroup_shared tn then
               let total_bytes =
-                shared_total_elems ctx tn * Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)
+                local_decl_bytes ~workgroup_shared:ctx.current_workgroup_shared
+                  ~pipelined:ctx.current_pipelined tn
               in
               Some (string (shared_poison_line ~ident:(get_ident tn) ~total_bytes))
             else None)
@@ -7464,7 +7471,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let open PPrint in
     let { sp_heap = heap; sp_scratch_arrays = scratch_arrays; _ } = storage_plan in
     let shared_decl tn =
-      let total_elems = shared_total_elems ctx tn in
+      let total_elems = shared_total_elems ~pipelined:ctx.current_pipelined tn in
       let typ = B.typ_of_prec @@ Lazy.force tn.storage_prec in
       match B.shared_decl_prefix with
       | Some prefix ->

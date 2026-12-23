@@ -1,6 +1,7 @@
-(* Overflow-checked byte arithmetic outside [Tnode] (ahrefs/ocannl#2952): -
-   [Backends.size_in_bytes_of] (exercised through [Backends.score_footprint]),
-   [Backends.plan_arena_offsets], and [Backends.plan_pool_segments]; -
+(* Synthetic sizes only, no device allocations (gh-ocannl-3005). Upload slots and link floors use
+   the pure planners. Grid decisions use the renderer's own analysis. Overflow-checked byte
+   arithmetic outside [Tnode] (ahrefs/ocannl#2952): - [Backends.size_in_bytes_of] (exercised through
+   [Backends.score_footprint]), [Backends.plan_arena_offsets], and [Backends.plan_pool_segments]; -
    [C_syntax.C_syntax.heap_locals] (default [?bytes] and [used + b] stack-budget fold) and
    [C_syntax.C_syntax.local_decl_bytes] (non-shared and pipelined shared-tile byte sizing); -
    [Cost_model.analyze], [Cost_model.total_bytes], [Cost_model.completion_floor],
@@ -95,7 +96,61 @@ let () =
       expect_user_error ~what:"Backends.score_footprint refuses segmented sum overflow"
         ~substrings:[ "Backends.score_footprint"; "overflows int" ] (fun () ->
           Backends.score_footprint ~facts:BI.cc_facts ~limits:BI.no_hardware_limits
-            ~static_indices:[] opt_segs));
+            ~static_indices:[] opt_segs);
+      let floor ?(dedicated = []) ?(eligible = []) ?(cliques = []) ?(kept = []) () =
+        Backends.plan_floor_bytes ~dedicated ~eligible ~cliques ~kept
+      in
+      let both = [ bk_seg1; bk_seg2 ] in
+      let refuse what f =
+        expect_user_error ~what ~substrings:[ "Backends.floor_layout"; "overflows int" ] f
+      in
+      refuse "floor refuses an overflowing clique" (floor ~eligible:both ~cliques:[ both ]);
+      refuse "floor refuses overflowing dedicated plus shared"
+        (floor ~dedicated:[ bk_seg1 ] ~eligible:[ bk_seg2 ]);
+      refuse "floor refuses overflowing constants" (floor ~kept:both);
+      let tail = make_node ~name:"tail" ~prec:Ops.byte [| m - half_m - 16 |] in
+      let working, _, overlap = floor ~eligible:[ bk_seg1; tail ] () in
+      p "floor preserves exact overlap at the aggregate limit"
+        (working = half_m + 16 && overlap = m - working);
+
+      let fits =
+        match floor ~eligible:both () with
+        | working, _, overlap -> working = half_m + 16 && overlap = working
+        | exception Utils.User_error _ -> false
+      in
+      p "floor preserves representable overlap past the aggregate limit" fits;
+      let third = make_node ~name:"third" ~prec:Ops.byte [| half_m + 16 |] in
+      refuse "floor refuses overflowing overlap" (floor ~eligible:(third :: both));
+
+      let arena arena_pool_id tenant bump capacity : BI.upload_arena =
+        { arena_pool_id; capacity; tenants = [ { tenant; tenant_offset = 0; bump } ] }
+      in
+      let ctx_buffers =
+        Map.of_alist_exn
+          (module Tn)
+          [
+            (bk_seg1, { BI.pool_id = 1; offset = 0 });
+            (bk_seg2, { BI.pool_id = 2; offset = 0 });
+            (third, { BI.pool_id = 3; offset = 0 });
+          ]
+      in
+      let upload arenas size = Backends.plan_upload ~cap:m ~ctx_buffers arenas (size, 32) in
+      let full = arena 1 bk_seg1 m m and aligned = arena 1 bk_seg1 (m - 31) m in
+      let allocates_cap arenas size =
+        match upload arenas size with `Allocate n -> n = m | `Extend _ -> false
+      in
+      p "upload refuses an overflowing alignment and caps growth" (allocates_cap [ full ] 1);
+      p "upload refuses an overflowing bump" (allocates_cap [ aligned ] 32);
+      p "upload accepts a bump ending at max_int"
+        (match upload [ aligned ] 31 with
+        | `Extend (_, offset, bump) -> offset = m - 31 && bump = m
+        | _ -> false);
+      (* Three full arenas wrap to a positive aligned total. A negative wrap would be caught by
+         alignment even if the capacity fold were unchecked. *)
+      let held = m - 31 in
+      let full id tn = arena id tn held held in
+      p "upload caps overflowing held capacities"
+        (allocates_cap [ full 1 bk_seg1; full 2 bk_seg2; full 3 third ] 1));
 
   let over_half = half_m + 16 in
   p "precondition: (half_m + 16) + (half_m + 32) wraps negative in plain int"
@@ -171,6 +226,31 @@ let () =
       let huge_overflow = make_node ~prec:Ops.single ~name:"cs_huge_overflow" [| half_m |] in
       let znode = make_node ~prec:Ops.double ~name:"cs_zero_peer" [| m; 0 |] in
       p "precondition: 16 + Int.max_value wraps below routine_stack_locals_bytes" (16 + m <= budget);
+      let grid body =
+        let sites = ref [] in
+        let _ =
+          Ir.Parallel_grid.collect
+            ~is_local:(fun _ -> true)
+            ~syntax:`Openmp ~min_updates:0
+            ~private_bytes_cap:(lazy m)
+            ~record:(fun ~repeated:_ _ site -> sites := site :: !sites)
+            (loop_n ~axis:LL.Grid (sym ()) 2 body)
+        in
+        List.hd_exn !sites
+      in
+      let over_cap body =
+        match grid body with
+        | Ir.C_syntax.Grid_serial (Grid_private_over_cap { private_bytes; cap }) ->
+            private_bytes = m && cap = m
+        | _ -> false
+      in
+      p "Grid admits an exact max_int footprint"
+        (match grid (zero huge_valid) with
+        | Ir.C_syntax.Grid_pool { private_bytes } -> private_bytes = m
+        | _ -> false);
+      p "Grid declines per-node byte overflow" (over_cap (zero huge_overflow));
+      p "Grid declines aggregate overflow at max_int cap"
+        (over_cap (seq (zero huge_valid) (zero small)));
       let heap = Heap_syntax.heap_locals ~budget [ small; huge_valid ] in
       p "heap_locals: sum overflow spills huge_valid to heap and keeps small on stack"
         (Set.mem heap huge_valid && not (Set.mem heap small));
@@ -186,6 +266,18 @@ let () =
       let pipe_tile = make_node ~prec:Ops.byte ~name:"cs_pipe_tile" [| half_m + 1 |] in
       let wg_shared = Set.singleton (module Tn) pipe_tile in
       let pipelined = Map.singleton (module Tn) pipe_tile { LL.pt_depth = 2; pt_rotor = sym () } in
+      expect_user_error ~what:"shared declaration refuses pipeline element overflow"
+        ~substrings:[ "cs_pipe_tile"; "element count"; "overflows int" ] (fun () ->
+          Heap_syntax.shared_total_elems ~pipelined pipe_tile);
+      (* The stack-only renderer skips heap planning. Only the poison calculation checks the shared
+         bytes, since the element count fits. *)
+      let poison = make_node ~prec:Ops.single ~name:"cs_poison" [| half_m + 16 |] in
+      Tn.update_memory_mode poison Tn.Local (Site "99:test-setup");
+      let proc = optimize_pure ~name:"poison_overflow" (zero poison) in
+      let proc = { proc with LL.workgroup_shared = Set.singleton (module Tn) poison } in
+      expect_user_error ~what:"wrap_main refuses shared poison byte overflow"
+        ~substrings:[ "cs_poison"; "byte size"; "overflows int" ] (fun () ->
+          Stack_only_syntax.compile_proc ~name:"poison_overflow" [] proc);
       expect_user_error ~what:"local_decl_bytes refuses pipelined shared tile byte overflow"
         ~substrings:[ "cs_pipe_tile"; "pipelined workgroup-shared byte size"; "overflows int" ]
         (fun () ->
@@ -201,6 +293,81 @@ let () =
 
   Stdio.printf "\n=== Cost_model: analyze, completion_floor, reuse_traffic ===\n";
   with_large_models true (fun () ->
+      (* The loop box wraps to 60, but the four visits to each byte are a fiber, not four distinct
+         cells. A saturated box divided by four also undercounts. *)
+      let width = half_m + 16 in
+      let src = make_node ~prec:Ops.byte ~name:"cm_box" [| width |] in
+      let dst = make_node ~prec:Ops.byte ~name:"cm_box_out" [| 1 |] in
+      let outer = sym () and inner = sym () in
+      let nest =
+        loop_n outer 4 (loop_n inner width (set dst [| fixed 0 |] (get src [| iter inner |])))
+      in
+      let bytes = (CM.analyze nest).read_bytes in
+      let reuse = CM.reuse_traffic ~is_global:(fun _ -> true) nest in
+      let requested = List.Assoc.find_exn reuse.ru_requested src ~equal:Tn.equal in
+      if bytes <> width || requested <> width then
+        Stdio.eprintf "loop box: analyzed %d requested %d expected %d\n" bytes requested width;
+      p "analyze covers the inner width of an overflowing loop box" (bytes = width);
+      p "reuse covers the inner width of an overflowing loop box" (requested = width);
+
+      let read = List.Assoc.find_exn (CM.analyze nest).per_node src ~equal:Tn.equal in
+      p "loop box fallback is approximate" read.fp_approx;
+      (* Overlapping runs and windows keep addresses in bounds, but their loose image bounds
+         overflow even though the loop boxes themselves fit. *)
+      let vec = make_node ~prec:Ops.byte ~name:"cm_vec" [| width + 3 |] in
+      let runs =
+        loop_n inner width
+          (set_from_vec ~length:4 ~vec_unop:Ops.Uint4x32_to_prec_uniform vec
+             [| iter inner |]
+             (LL.Constant 0., Ops.uint4x32))
+      in
+      p "vector image times run length cannot wrap" ((CM.analyze runs).write_bytes = width + 3);
+      let cols = quarter_m + 2 in
+      let table = make_node ~prec:Ops.byte ~name:"cm_gather" [| 3; cols |] in
+      let window =
+        gather ~tn:table
+          ~idcs:[| fixed 0; aff [ (1, outer); (1, inner) ] 0 |]
+          ~dyn_axis:0
+          ~dyn_value:(LL.Constant 0., iprec ())
+      in
+      let windows = loop_n outer 2 (loop_n inner (cols - 1) (set_at dst (fixed 0) window)) in
+      p "dynamic image times rows cannot wrap" ((CM.analyze windows).read_bytes = 3 * cols);
+
+      (* Even when all products fit, the coordinate bounds must cover a byte image above max_int /
+         4. The window and the vector runs each touch one continuous interval, so the meeting bounds
+         must give its exact length. *)
+      let w = m / 3 in
+      let line = make_node ~prec:Ops.byte ~name:"cm_line" [| w + 1 |] in
+      let slide = aff [ (1, outer); (1, inner) ] 0 in
+      let read = loop_n outer 2 (loop_n inner w (set_at dst (fixed 0) (get line [| slide |]))) in
+      let footprint node code =
+        List.Assoc.find_exn (CM.analyze code).per_node node ~equal:Tn.equal
+      in
+      let fp = footprint line read in
+      p "large overlapping window has the exact read count"
+        (fp.fp_read_bytes = w + 1 && not fp.fp_approx);
+      let write =
+        loop_n inner w
+          (set_from_vec ~length:2 ~vec_unop:Ops.Uint4x32_to_prec_uniform line
+             [| iter inner |]
+             (LL.Constant 0., Ops.uint4x32))
+      in
+      let fp = footprint line write in
+      p "large overlapping vector runs have the exact write count"
+        (fp.fp_write_bytes = w + 1 && not fp.fp_approx);
+      let one_row = make_node ~prec:Ops.byte ~name:"cm_one_row" [| 1; cols |] in
+      let get_row =
+        gather ~tn:one_row
+          ~idcs:[| fixed 0; slide |]
+          ~dyn_axis:0
+          ~dyn_value:(LL.Constant 0., iprec ())
+      in
+      let read = loop_n outer 2 (loop_n inner (cols - 1) (set_at dst (fixed 0) get_row)) in
+      let reuse = CM.reuse_traffic ~is_global:(fun _ -> true) read in
+      p "large dynamic gather charges every column"
+        ((CM.analyze read).read_bytes = cols
+        && List.Assoc.find_exn reuse.ru_requested one_row ~equal:Tn.equal = cols);
+
       (* 1. Single node with byte-size overflow refused across analyze, completion_floor,
          reuse_traffic. *)
       let cm_overflow = make_node ~prec:Ops.single ~name:"cm_overflow_node" [| half_m |] in
@@ -586,6 +753,22 @@ let () =
     let after = Nd.get_used_memory () in
     p (what ^ ": used_memory unchanged") (after = before)
   in
+  (* Both products would match a positive payload of 60 bytes. A closed descriptor ensures even the
+     unchecked path cannot actually map it. *)
+  let ic = Stdlib.open_in_bin "ocannl_config" in
+  Stdlib.close_in ic;
+  let counts = Nd.ingestion_counts () in
+  let ingest prec dims =
+    Nd.ingest_payload ~debug:"overflow" prec ~dims ~byte_offset:0 ~nbytes:60 ic
+  in
+  expect_user_error ~what:"ingest rejects a wrapped element count"
+    ~substrings:[ "Ndarray.ingest_payload"; "element count"; "overflows int" ] (fun () ->
+      ingest Ops.byte [| 4; half_m + 16 |]);
+  expect_user_error ~what:"ingest rejects a wrapped byte count"
+    ~substrings:[ "Ndarray.ingest_payload"; "byte size"; "overflows int" ] (fun () ->
+      ingest Ops.single [| half_m + 16 |]);
+  p "ingest refuses before counting a mapping or decoding"
+    (Stdlib.( = ) counts (Nd.ingestion_counts ()));
   check_nd_refused ~what:"Ndarray.create_array refuses element-count overflow" ~debug:"nd_wrap_elem"
     ~substrings:[ "element count"; "overflows int" ] (fun () ->
       Nd.create_array ~debug:"nd_wrap_elem" Ops.single ~dims:wrap_zero_dims ~padding:None);

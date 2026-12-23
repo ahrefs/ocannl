@@ -56,15 +56,18 @@ let access_cells ?(fixed = fun (_ : Idx.symbol) -> false) (a : Tn.t Affine.acces
       | Affine.Known _ -> false)
   in
   let concat = Idx.Index_vec.exists a.a_map ~f:(function Idx.Concat _ -> true | _ -> false) in
-  if a.a_whole then (node_cells, a.a_guarded)
-  else if concat then (node_cells, true)
-  else if not (Affine.loops_live a.a_loops) then (0, true)
-  else
+  let exception Overflow in
+  let count () =
+    let checked = function Some n -> n | None -> Stdlib.raise_notrace Overflow in
+    let module C = Idx.Checked.Int in
     let domain =
       List.filter_map (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, (lo, hi)) ->
-          if fixed s then None else Some (s, max 0 (hi - lo + 1)))
+          if fixed s then None else Some (s, checked (C.add (checked (C.sub hi lo)) 1)))
     in
-    let box = List.fold domain ~init:1 ~f:(fun acc (_, w) -> acc * w) in
+    (* Every live width is positive, so checking the box first also bounds the subset product in
+       [fiber_cardinality]. Saturating before division would undercount even a representable
+       image. *)
+    let box = checked (C.product ~lo:1 (List.map domain ~f:snd)) in
     let image, exact_image =
       match Affine.fiber_cardinality ~domain a.a_map with
       | `Exact f -> (box / max 1 f, not uninterpretable)
@@ -81,11 +84,11 @@ let access_cells ?(fixed = fun (_ : Idx.symbol) -> false) (a : Tn.t Affine.acces
         let vd = Affine.view ?dyn_axis:a.a_dyn_axis ~dims a.a_map in
         let rows =
           Array.fold vd ~init:1 ~f:(fun n -> function
-            | Affine.Unknown { size; _ } -> n * size
+            | Affine.Unknown { size; _ } -> checked (C.mul ~lo:0 n size)
             | Affine.Known _ -> n)
         in
         let range_ub = Affine.image_cardinality_ub ~domain vd in
-        (min node_cells (min box (min (image * rows) range_ub)), true)
+        (min node_cells (min box (min (checked (C.mul ~lo:0 image rows)) range_ub)), true)
     | None when a.a_vec_last ->
         (* Each map instance is the base of a run along the minor axis. When the base image is exact
            and the runs are provably pairwise disjoint ({!Affine.vec_runs_disjoint}), the product is
@@ -98,7 +101,7 @@ let access_cells ?(fixed = fun (_ : Idx.symbol) -> false) (a : Tn.t Affine.acces
         let len = max 1 a.a_vec_len in
         let v = Affine.view ~dims a.a_map in
         let range_ub = Affine.image_cardinality_ub ~range ~run:len ~domain v in
-        let ub = min node_cells (min (image * len) range_ub) in
+        let ub = min node_cells (min (checked (C.mul ~lo:0 image len)) range_ub) in
         let met =
           (not uninterpretable) && Affine.image_cardinality_lb ~range ~run:len ~domain v >= ub
         in
@@ -118,6 +121,11 @@ let access_cells ?(fixed = fun (_ : Idx.symbol) -> false) (a : Tn.t Affine.acces
         let v = Affine.view ~dims a.a_map in
         let ub = min node_cells (min image (Affine.image_cardinality_ub ~domain v)) in
         (ub, a.a_guarded || Affine.image_cardinality_lb ~domain v < ub)
+  in
+  if a.a_whole then (node_cells, a.a_guarded)
+  else if concat then (node_cells, true)
+  else if not (Affine.loops_live a.a_loops) then (0, true)
+  else try count () with Overflow -> (node_cells, true)
 
 (* Same-node accesses whose images provably share no cell: the union of their images is then the sum
    of their cardinalities. *)

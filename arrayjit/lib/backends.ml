@@ -12,6 +12,11 @@ let _get_local_debug_runtime = Utils.get_local_debug_runtime
 (* export OCANNL_LOG_LEVEL_BACKENDS=9 to enable debugging into the log_files/ directory. *)
 [%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_BACKENDS"]
 
+let checked_bump ~cap ~align ~size bump =
+  Option.bind (Schedule.checked_align_up ~align bump) ~f:(fun offset ->
+      Option.map (Indexing.Checked.Int.add ~lo:0 ~hi:cap offset size) ~f:(fun end_off ->
+          (offset, end_off)))
+
 (* gh-ocannl-344: pure planner for the pool allocator. Lays out a sequence of [(size, alignment)]
    allocations (in order) into one or more pools so that no pool's bumped extent exceeds [cap] bytes
    -- the per-pool 4 GB ceiling for uint32 offsets when [large_models = false]. Returns, per input
@@ -40,12 +45,7 @@ let plan_pool_segments ~(cap : int) ~(what : string) ~(debug_name : int -> strin
                   "%s: tensor node %s needs %d bytes, over the %d-byte per-pool cap; set \
                    large_models=true for uint64 offsets"
                   what (debug_name i) size cap);
-        let fits_in_current =
-          Option.bind (Schedule.checked_align_up ~align !bump) ~f:(fun offset ->
-              Option.map (Indexing.Checked.Int.add ~lo:0 ~hi:cap offset size) ~f:(fun end_off ->
-                  (offset, end_off)))
-        in
-        match fits_in_current with
+        match checked_bump ~cap ~align ~size !bump with
         | Some (offset, end_off) ->
             bump := end_off;
             (!seg, offset)
@@ -449,6 +449,72 @@ let layout_items group = List.map group ~f:(fun (key, _) -> layout_item key)
    whatever their spans. *)
 let alias_class (key : Tn.t) = Ops.prec_string (Lazy.force key.Tn.storage_prec)
 
+let plan_upload ~cap ~ctx_buffers arenas (size, align) =
+  let holds = Backend_intf.holds_tenant ctx_buffers in
+  let extend (a : upload_arena) =
+    let last = List.hd_exn a.tenants in
+    if holds a last then
+      Option.map (checked_bump ~cap:a.capacity ~align ~size last.bump) ~f:(fun (offset, bump) ->
+          (a, offset, bump))
+    else None
+  in
+  match List.find_map arenas ~f:extend with
+  | Some slot -> `Extend slot
+  | None when size >= cap -> `Allocate size
+  | None ->
+      (* Only arenas held by this value count toward growth (gh-ocannl-1204). Overflow of the
+         speculative target means it already exceeds the cap. *)
+      let minted =
+        List.fold arenas ~init:(Some 0) ~f:(fun total (a : upload_arena) ->
+            if List.exists a.tenants ~f:(holds a) then
+              Option.bind total ~f:(Indexing.Checked.Int.add ~lo:0 ~hi:cap a.capacity)
+            else total)
+      in
+      let target = Option.bind minted ~f:(Schedule.checked_align_up ~align) in
+      `Allocate (min cap (max size (Option.value target ~default:cap)))
+
+let checked_add_footprint ~what a b =
+  match Indexing.Checked.Int.add a b with
+  | Some total -> total
+  | None ->
+      raise
+      @@ Utils.User_error
+           (Printf.sprintf "%s: total footprint byte size (%d + %d) overflows int" what a b)
+
+let floor_sum ?(init = 0) nodes =
+  List.fold nodes ~init ~f:(fun total tn ->
+      checked_add_footprint ~what:"Backends.floor_layout" total (size_in_bytes_of tn))
+
+let plan_floor_bytes ~dedicated ~eligible ~cliques ~kept =
+  let add = checked_add_footprint ~what:"Backends.floor_layout" in
+  let eligible_set = Set.of_list (module Tn) eligible in
+  let class_weights nodes =
+    Map.of_alist_fold
+      (module String)
+      (List.map nodes ~f:(fun tn -> (alias_class tn, size_in_bytes_of tn)))
+      ~init:0 ~f:add
+  in
+  let largest =
+    Map.of_alist_fold
+      (module String)
+      (List.map eligible ~f:(fun tn -> (alias_class tn, size_in_bytes_of tn)))
+      ~init:0 ~f:Int.max
+  in
+  let bounds =
+    List.fold cliques ~init:largest ~f:(fun bounds clique ->
+        Map.fold
+          (class_weights (List.filter clique ~f:(Set.mem eligible_set)))
+          ~init:bounds
+          ~f:(fun ~key ~data bounds ->
+            Map.update bounds key ~f:(fun old -> max data (Option.value old ~default:0))))
+  in
+  let shared_bytes = Map.fold bounds ~init:0 ~f:(fun ~key:_ ~data acc -> add acc data) in
+  (* The eligible subtotal can overflow even when both the reservation and the overlap fit. Starting
+     at the negative reservation keeps every partial sum between that starting value and the
+     overlap. *)
+  let overlap = floor_sum ~init:(-shared_bytes) eligible in
+  (add (floor_sum dedicated) shared_bytes, floor_sum kept, overlap)
+
 (* The [plan_arena_offsets] input for a layout group under the given live [spans] (gh-ocannl-489):
    liveness-disjoint same-precision nodes may overlap. *)
 let arena_items ~spans group =
@@ -484,15 +550,7 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
   let store = fold_segment_stores ~into:lowered segments in
   let working, constants = partition_layout_groups ~lowered ~store () in
   let cap = pool_cap () in
-  let checked_add_footprint a b =
-    match Indexing.Checked.Int.add ~lo:0 a b with
-    | Some total -> total
-    | None ->
-        raise
-        @@ Utils.User_error
-             (Printf.sprintf
-                "Backends.score_footprint: total footprint byte size (%d + %d) overflows int" a b)
-  in
+  let checked_add_footprint = checked_add_footprint ~what:"Backends.score_footprint" in
   let bump ~what group =
     let _, segment_sizes =
       plan_pool_segments ~cap ~what
@@ -733,36 +791,17 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     let device = ctx.device in
     let arenas = ctx.upload_arenas in
     let size_in_bytes, align = layout_item tn in
-    let align_up off = (off + align - 1) / align * align in
-    let holds_tenant = Backend_intf.holds_tenant ctx.ctx_buffers in
-    let fits (a : Backend_intf.upload_arena) =
-      let last = List.hd_exn a.tenants in
-      align_up last.bump + size_in_bytes <= a.capacity && holds_tenant a last
-    in
-    match List.find arenas.arenas ~f:fits with
-    | Some a ->
+    match
+      plan_upload ~cap:(pool_cap ()) ~ctx_buffers:ctx.ctx_buffers arenas.arenas
+        (size_in_bytes, align)
+    with
+    | `Extend (a, offset, bump) ->
         let before = a.tenants in
-        let offset = align_up (List.hd_exn before).bump in
-        let appended =
-          { Backend_intf.tenant = tn; tenant_offset = offset; bump = offset + size_in_bytes }
-          :: before
-        in
+        let appended = { Backend_intf.tenant = tn; tenant_offset = offset; bump } :: before in
         a.tenants <- appended;
         let release () = if phys_equal a.tenants appended then a.tenants <- before in
         ({ pool_id = a.arena_pool_id; offset }, release)
-    | None ->
-        let cap = pool_cap () in
-        (* gh-ocannl-1204: only the arenas this value holds a tenant of. A sibling's arenas are
-           shared lineage state but can never be extended from here, so counting them doubled each
-           simultaneously held fork's arena over the last. *)
-        let holds (a : Backend_intf.upload_arena) = List.exists a.tenants ~f:(holds_tenant a) in
-        let minted =
-          List.sum (module Int) arenas.arenas ~f:(fun a -> if holds a then a.capacity else 0)
-        in
-        let capacity =
-          if size_in_bytes >= cap then size_in_bytes
-          else min cap (max size_in_bytes (align_up minted))
-        in
+    | `Allocate capacity ->
         let pool_id = device.next_pool_id in
         device.next_pool_id <- pool_id + 1;
         let allocate size_in_bytes =
@@ -1851,31 +1890,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     in
     let dedicated = List.filter floor.dedicated ~f:missing
     and eligible = List.filter floor.eligible ~f:missing in
-    let eligible_set = Set.of_list (module Tn) eligible in
-    let class_weights nodes =
-      Map.of_alist_fold
-        (module String)
-        (List.map nodes ~f:(fun tn -> (alias_class tn, size_in_bytes_of tn)))
-        ~init:0 ~f:( + )
-    in
-    let largest =
-      Map.of_alist_fold
-        (module String)
-        (List.map eligible ~f:(fun tn -> (alias_class tn, size_in_bytes_of tn)))
-        ~init:0 ~f:Int.max
-    in
-    let bounds =
-      List.fold floor.cliques ~init:largest ~f:(fun bounds clique ->
-          Map.fold
-            (class_weights (List.filter clique ~f:(Set.mem eligible_set)))
-            ~init:bounds
-            ~f:(fun ~key ~data bounds ->
-              Map.update bounds key ~f:(fun old -> max data (Option.value old ~default:0))))
-    in
-    let shared_bytes = Map.sum (module Int) bounds ~f:Fn.id in
-    let sum = List.sum (module Int) ~f:size_in_bytes_of in
     let kept = List.filter floor.kept ~f:fresh in
-    let working_bytes = sum dedicated + shared_bytes and constant_bytes = sum kept in
+    let working_bytes, constant_bytes, overlap_bytes =
+      plan_floor_bytes ~dedicated ~eligible ~cliques:floor.cliques ~kept
+    in
     (* One request per group, cut only at the per-pool cap: with the cap a page multiple, the
        requests' page-rounded total is the floor's rounded up, never above the rounded total of a
        candidate's pools, which hold at least the floor's bytes. *)
@@ -1894,9 +1912,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
         lf_working_bytes = working_bytes;
         lf_constant_bytes = constant_bytes;
         lf_pools = List.sum (module Int) groups ~f:(fun (_, p) -> List.length p);
-        lf_off_device_bytes = sum (List.filter floor.off ~f:missing);
-        lf_replaceable_bytes = sum (List.filter floor.replaceable ~f:fresh);
-        lf_overlap_bytes = sum eligible - shared_bytes;
+        lf_off_device_bytes = floor_sum (List.filter floor.off ~f:missing);
+        lf_replaceable_bytes = floor_sum (List.filter floor.replaceable ~f:fresh);
+        lf_overlap_bytes = overlap_bytes;
       },
       groups )
 
