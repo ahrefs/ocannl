@@ -1683,3 +1683,12 @@ let calibrate_and_time_with_retry_observer ~hopeless_against ~prior_depth ~on_re
    before a batch -- abandoning the call with nothing dispatched past the last synchronized
    batch. *)
 exception Timing_stopped
+
+(* [Printexc] names an exception by the module that defines it, and the timing trace's [raised]
+   records carry that text: the two cuts keep printing as {!Autotune}'s, which is how a caller
+   spells them. *)
+let () =
+  Stdlib.Printexc.register_printer (function
+    | Timing_hopeless _ -> Some "Autotune_core__Autotune.Timing_hopeless(_)"
+    | Timing_stopped -> Some "Autotune_core__Autotune.Timing_stopped"
+    | _ -> None)
