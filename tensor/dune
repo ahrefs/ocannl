@@ -37,11 +37,12 @@
   arrayjit.ir
   arrayjit.context
   pprint)
- ; The per-module tracing gates ppx_minidebug reads while PREPROCESSING row.ml, shape.ml and
- ; tensor.ml, so that `OCANNL_LOG_LEVEL_ROW=9 dune build ...` re-preprocesses them instead of
- ; returning the stripped modules built without it (gh-ocannl-628).
+ ; The per-module tracing gates ppx_minidebug reads while PREPROCESSING row.ml, row_proj.ml,
+ ; shape.ml and tensor.ml, so that `OCANNL_LOG_LEVEL_ROW=9 dune build ...` re-preprocesses them
+ ; instead of returning the stripped modules built without it (gh-ocannl-628).
  (preprocessor_deps
   (env_var OCANNL_LOG_LEVEL_ROW)
+  (env_var OCANNL_LOG_LEVEL_ROW_PROJ)
   (env_var OCANNL_LOG_LEVEL_SHAPE)
   (env_var OCANNL_LOG_LEVEL_TENSOR))
  (preprocess
@@ -55,7 +56,7 @@
    ppx_variants_conv
    ppx_ocannl
    ppx_minidebug))
- (modules PrintBox_utils session row shape tensor operation)
+ (modules PrintBox_utils session row row_proj shape tensor operation)
  ; A node the frontend creates is open inference work that a rewind discards, so it is created only
  ; through Tensor's recording constructor: here the Tnode creators' `frontend_unrecorded` alert is an
  ; error, which that constructor alone waives (the root dune silences the alert everywhere else).

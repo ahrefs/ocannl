@@ -31,7 +31,7 @@ August 2026; regenerate them with the companion program below if they drift.
               │
               ▼          Context.compile ctx comp bindings
               ▼
- 2.  Shape inference completes; projections derived        tensor/shape.ml, row.ml
+ 2.  Shape inference completes; projections derived        tensor/shape.ml, row.ml, row_proj.ml
      (forced by lowering through the lazy in Accum_op)
               │
               ▼
@@ -252,7 +252,7 @@ reduce to: build a comp as above, then call `Context.compile` — the door to ev
 ## Stage 2: shape inference completes, projections appear
 
 *Code: `tensor/shape.ml` (`propagate_shapes`, `finish_inference`, `derive_projections`),
-`tensor/row.ml` (the solver); consumed via `arrayjit/lib/indexing.ml`.*
+`tensor/row.ml` (the solver), `tensor/row_proj.ml` (projection inference); consumed via `arrayjit/lib/indexing.ml`.*
 
 While tensors were being constructed, each operation eagerly registered its shape constraints
 (`Shape.propagate_shapes`, called from `Tensor.make_projections`, which serves both `Tensor.op`

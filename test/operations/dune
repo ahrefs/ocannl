@@ -698,8 +698,9 @@
  (libraries base stdio arrayjit.ir arrayjit.verdict))
 
 (test
- ; ocannl-backend: none -- builds a projection environment by hand through Row.solve_proj_equations
- ; and indexes window axes with Row.get_dim_index; there is no lowering and no context in the run.
+ ; ocannl-backend: none -- builds a projection environment by hand through
+ ; Row_proj.solve_proj_equations and indexes window axes with Row_proj.get_dim_index; there is no
+ ; lowering and no context in the run.
  (name affine_dim_index_kernel)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -15124,7 +15125,7 @@
 
 (test
  ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
- ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ ; Row_proj.solve_proj_equations; there is no lowering and no context in the run.
  (name proj_index_alike)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -15133,7 +15134,7 @@
 
 (test
  ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
- ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ ; Row_proj.solve_proj_equations; there is no lowering and no context in the run.
  (name proj_shift_target)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -15142,7 +15143,7 @@
 
 (test
  ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
- ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ ; Row_proj.solve_proj_equations; there is no lowering and no context in the run.
  (name proj_strided_total)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -15151,7 +15152,7 @@
 
 (test
  ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
- ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ ; Row_proj.solve_proj_equations; there is no lowering and no context in the run.
  (name proj_var_cycle)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -15160,7 +15161,7 @@
 
 (test
  ; ocannl-backend: cc -- builds Row constraints by hand and solves their projection equations with
- ; Row.solve_proj_equations; its executed cases name their Context.cpu ().
+ ; Row_proj.solve_proj_equations; its executed cases name their Context.cpu ().
  (name proj_window_verify)
  (package neural_nets_lib)
  (deps ocannl_config)
@@ -18397,6 +18398,7 @@
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__PrintBox_utils.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
+  %{lib:neural_nets_lib.tensor:ocannl_tensor__Row_proj.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
@@ -18746,7 +18748,7 @@
 
 (test
  ; ocannl-backend: none -- builds Row constraints by hand and solves their projection equations with
- ; Row.solve_proj_equations; there is no lowering and no context in the run.
+ ; Row_proj.solve_proj_equations; there is no lowering and no context in the run.
  (name site_tag_projection)
  (package neural_nets_lib)
  (deps ocannl_config)

@@ -1,15 +1,15 @@
-(* gh-ocannl-1790: [Row.solve_proj_equations] bound a projection variable to whatever projection an
-   equation paired it with, without looking at what that projection already reached through the
-   bindings. Two equations stating one equality in both directions ([a = b], [b = a]) bound [a] to
-   [b] and [b] to [a]; an equation whose other side held the variable inside a window ([v = 2*v]),
-   directly or through another variable, bound [v] under itself. Every reader follows bindings
-   without a visited set, so the solver's own deferred passes, [Row.get_proj_index] and
-   [Row.get_dim_index] then looped forever (or recursed until the stack ran out).
+(* gh-ocannl-1790: [Row_proj.solve_proj_equations] bound a projection variable to whatever
+   projection an equation paired it with, without looking at what that projection already reached
+   through the bindings. Two equations stating one equality in both directions ([a = b], [b = a])
+   bound [a] to [b] and [b] to [a]; an equation whose other side held the variable inside a window
+   ([v = 2*v]), directly or through another variable, bound [v] under itself. Every reader follows
+   bindings without a visited set, so the solver's own deferred passes, [Row_proj.get_proj_index]
+   and [Row_proj.get_dim_index] then looped forever (or recursed until the stack ran out).
 
    The solver now binds a variable to the projection its partner resolves to: an equation that
    already holds through the bindings is dropped, and one under which the variable would occur in
    its own projection is refused with a [Shape_error] naming the variables of the cycle. So the
-   bindings stay acyclic. [Row.get_dim_index]'s [assert false] for an iterated axis without a
+   bindings stay acyclic. [Row_proj.get_dim_index]'s [assert false] for an iterated axis without a
    projection id is a [Shape_error] too: every route through [Shape] freshens the projection ids of
    the step's shapes first, so only a hand-built call reaches it.
 
@@ -23,6 +23,7 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 
 let x_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_790_001
 let var name : Row.dim = Var (Row.get_var ~name ())
@@ -31,8 +32,8 @@ let strided over : Row.dim = Affine { stride = 2; over; conv = None; stride_offs
 
 let solve constraints =
   let constraints = (Terminal_dim (false, x_dim, []) : Row.Minted.t) :: constraints in
-  let eqs = Row.get_proj_equations constraints Row.dim_map_empty Row.empty_env in
-  Row.solve_proj_equations eqs ~resolved_padding:[]
+  let eqs = Row_proj.get_proj_equations constraints Row.dim_map_empty Row.empty_env in
+  Row_proj.solve_proj_equations eqs ~resolved_padding:[]
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
@@ -43,7 +44,7 @@ let resolves label constraints ~a ~b =
       let indices =
         Bounded_run.run label (fun () ->
             let env = solve constraints in
-            List.map [ x_dim; a; b ] ~f:(Row.get_dim_index env))
+            List.map [ x_dim; a; b ] ~f:(Row_proj.get_dim_index env))
       in
       match indices with
       | [ x; ia; ib ] ->
@@ -58,7 +59,7 @@ let refuses label constraints ~indexed ~names =
       match
         Bounded_run.run label (fun () ->
             let env = solve constraints in
-            Row.get_dim_index env indexed)
+            Row_proj.get_dim_index env indexed)
       with
       | i ->
           Stdio.eprintf "%s: indexed as %s\n" label (index_to_string i);
@@ -89,4 +90,16 @@ let () =
      ~names:[ "the projection variable v"; "(through w)" ]);
   (* gh-ocannl-1790's second half: an iterated axis the projection environment never saw. *)
   refuses "an iterated axis without a projection id" [] ~indexed:(Row.get_default_dim ~d:5 ())
-    ~names:[ "projection id"; "d=5" ]
+    ~names:[ "projection id"; "d=5" ];
+  (* The refusals above carry the projections in their trace; [Row]'s printer, the one a direct
+     caller has, renders them though their type is [Row_proj]'s. *)
+  let v = var "v" in
+  case "a refused projection through Row.sexp_of_error_trace" (fun () ->
+      match solve [ eq v (strided v) ] with
+      | _ -> p "a refused projection through Row.sexp_of_error_trace: refused" false
+      | exception Row.Shape_error (_, trace) ->
+          let rendered = Sexp.to_string (Sexp.List (List.map trace ~f:Row.sexp_of_error_trace)) in
+          Stdio.eprintf "rendered trace: %s (not part of the golden)\n" rendered;
+          p_all "a refused projection through Row.sexp_of_error_trace: names the window it refuses"
+            [ "Projection_mismatch"; "Conv_input"; "stride 2" ] ~f:(fun part ->
+              String.is_substring rendered ~substring:part))

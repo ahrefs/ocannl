@@ -1,6 +1,6 @@
 (* Clamped-window lowering for padded max-family pooling (gh-ocannl-504): a padded ([=]-mode) window
    spec whose accumulation identity is non-finite (max / tropical) demands NO margins on its
-   operand. Shape inference skips the margin registration ([Row.solve_proj_equations]'s
+   operand. Shape inference skips the margin registration ([Row_proj.solve_proj_equations]'s
    [clamp_padded]), and the assignments lowering clamps the window to the operand's valid range with
    range guards — a scalar [Where] falling back to the accumulation identity on gathered reads, a
    statement [If] on a scatter's write target — so an out-of-range window position contributes the

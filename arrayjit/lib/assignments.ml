@@ -699,7 +699,7 @@ let apply_padding_offset (tn : Tn.t) (idcs : Indexing.Index_vec.t) : Indexing.In
 let is_padded tn = Option.is_some (Tn.get_padding tn)
 
 (* gh-504 clamped windows: a padded ([=]-mode) max-family window spec registers no margin demand
-   (see [Row.solve_proj_equations]'s [clamp_padded]), so its semantic indices can escape the
+   (see [Row_proj.solve_proj_equations]'s [clamp_padded]), so its semantic indices can escape the
    operand's valid region; the clamp is rendered here as a range guard on the accumulation statement
    — an out-of-range position contributes the accumulation identity, which is the same as not
    visiting it. [index_interval] bounds a semantic index over the loop ranges of its symbols;

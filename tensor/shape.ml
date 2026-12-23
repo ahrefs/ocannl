@@ -1753,8 +1753,8 @@ let check_capture_labels ~(spec : einsum_spec) ~dim_var_env ~row_var_env ~error_
     solved value, a size: the closed shapes carry every axis's extent except the split of a
     concatenated axis into components, so a middle extraction ([p^o^q => o]) could not re-solve
     without it (gh-ocannl-1656). [derive_projections] gives these constraints to its
-    projection-local solve only, never to [Row.get_proj_equations] -- a size equates no index (and a
-    dimension-1 value there would pin the axis to [Fixed_idx 0]). *)
+    projection-local solve only, never to [Row_proj.get_proj_equations] -- a size equates no index
+    (and a dimension-1 value there would pin the axis to [Fixed_idx 0]). *)
 let bind_delayed_vars_to_envs ~for_projections ~spec ~dim_var_env ~row_var_env ~error_shapes
     dim_refs =
   check_capture_labels ~spec ~dim_var_env ~row_var_env ~error_shapes dim_refs;
@@ -2449,8 +2449,9 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
 
 (* The constraints binding the step's captures ({!bind_delayed_vars_to_envs}), then the step's own.
    The captures are for a solver only: under [for_projections] they are sizes, which must never
-   reach [Row.get_proj_equations], and the lists' types keep them apart, not an origin tag a solve
-   could trim (gh-ocannl-2043, gh-ocannl-2717). A solve that takes both takes the captures first. *)
+   reach [Row_proj.get_proj_equations], and the lists' types keep them apart, not an origin tag a
+   solve could trim (gh-ocannl-2043, gh-ocannl-2717). A solve that takes both takes the captures
+   first. *)
 let%debug4_sexp get_inequalities ~for_projections
     ({ shape = cur_sh; logic; result_prec; parsed_einsum; _ } as _upd : update_step) :
     proj_axis_env * zero_permissions * Row.constraint_ list * Row.Minted.t list =
@@ -3652,7 +3653,7 @@ let fresh_proj_ids update =
   let no_padding = Ir.Ops.{ left = 0; right = 0 } in
   (* For a tensor node whose padding lazy is already forced (its buffer layout is committed),
      register the TNODE's padding (zeros when unpadded) as resolved for every axis, so that
-     [Row.solve_proj_equations] rejects later demands exceeding it (a forced-at-[None] node
+     [Row_proj.solve_proj_equations] rejects later demands exceeding it (a forced-at-[None] node
      registering nothing would silently lose the halo; see [check_and_update_padding]), together
      with the node's name and whether it committed at creation, so the refusal names the operand and
      the remedy that applies (gh-ocannl-2041). Uncommitted shapes register nothing: each step
@@ -3668,7 +3669,7 @@ let fresh_proj_ids update =
         (match d with
         | Row.Dim { proj_id = Some proj_id; _ } | Row.Sym { sym_proj_id = Some proj_id; _ } ->
             resolved_padding :=
-              (proj_id, Row.{ padding = p; operand; at_creation }) :: !resolved_padding
+              (proj_id, Row_proj.{ padding = p; operand; at_creation }) :: !resolved_padding
         | _ -> ());
         i + 1)
   in
@@ -3862,13 +3863,14 @@ type product_inventory = {
       affects performance of naive backends).
     - Solver-recorded compound-projection constituents (notably unary convolution kernels and concat
       components) whose iterator symbols are not yet present. *)
-let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : product_inventory =
+let%debug4_sexp product_inventory (proj_env : Row_proj.proj_env) (shapes : t list) :
+    product_inventory =
   let all_dims : Row.dim list = List.concat_map ~f:dims_of_shape shapes in
   (* Pass 1: shape-derived product projections. Note: the ordering affects performance of naive
      backends. *)
   let all_product_projs : (Row.proj_id * int * Idx.symbol) list =
     Utils.unique_keep_first ~equal:(fun (p, _, _) (q, _, _) -> Row.equal_proj_id p q)
-    @@ List.filter_map all_dims ~f:(Row.get_product_proj proj_env)
+    @@ List.filter_map all_dims ~f:(Row_proj.get_product_proj proj_env)
   in
   (* Deduplicate by iterator symbol. When Conv_input with d=1 over dimension is used, multiple
      proj_ids can share the same iterator (e.g., input height and kernel height). We keep the first
@@ -3889,7 +3891,9 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
       List.filter_map all_dims ~f:(fun dim ->
           match dim with
           | Row.Sym { sym; _ } ->
-              let iter = Option.map (Row.get_product_proj proj_env dim) ~f:(fun (_, _, s) -> s) in
+              let iter =
+                Option.map (Row_proj.get_product_proj proj_env dim) ~f:(fun (_, _, s) -> s)
+              in
               Some (iter, sym)
           | _ -> None)
       |> List.dedup_and_sort ~compare:[%compare: Idx.symbol option * Idx.static_symbol]
@@ -3912,7 +3916,7 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
      axes. This covers every symbol of [concat_groups] below: the solver builds an [Idx.Concat] only
      from the iterators of components it has recorded as product dimensions. *)
   let all_product_dim_entries =
-    Row.product_dim_iterators proj_env
+    Row_proj.product_dim_iterators proj_env
     |> Utils.unique_keep_first ~equal:(fun (_, _, s1) (_, _, s2) -> Idx.equal_symbol s1 s2)
   in
   let with_solver_iterators =
@@ -3924,20 +3928,20 @@ let%debug4_sexp product_inventory (proj_env : Row.proj_env) (shapes : t list) : 
   let product_indices : Idx.axis_index list =
     List.filter_map all_dims ~f:(fun dim ->
         match dim with
-        | Row.Concat _ -> Some (Row.get_dim_index proj_env dim)
+        | Row.Concat _ -> Some (Row_proj.get_dim_index proj_env dim)
         | Dim { proj_id = Some _; _ } -> (
-            match Row.get_product_proj proj_env dim with
-            | Some _ -> Some (Row.get_dim_index proj_env dim)
+            match Row_proj.get_product_proj proj_env dim with
+            | Some _ -> Some (Row_proj.get_dim_index proj_env dim)
             | None -> (
                 (* Also check if dim's projection maps to Idx.Concat *)
                 try
-                  match Row.get_dim_index proj_env dim with
+                  match Row_proj.get_dim_index proj_env dim with
                   | Idx.Concat _ as idx -> Some idx
                   | _ -> None
                 with _ -> None))
         | _ -> (
-            match Row.get_product_proj proj_env dim with
-            | Some _ -> Some (Row.get_dim_index proj_env dim)
+            match Row_proj.get_product_proj proj_env dim with
+            | Some _ -> Some (Row_proj.get_dim_index proj_env dim)
             | None -> None))
   in
   let concat_groups : Idx.symbol list list =
@@ -4036,8 +4040,8 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   in
   (* As minted, not as solved: [get_inequalities] provides indexing information that is lost after
      substitution. *)
-  let proj_eqs : Row.proj_equation list =
-    Row.get_proj_equations
+  let proj_eqs : Row_proj.proj_equation list =
+    Row_proj.get_proj_equations
       ?spec:(Option.map parsed_einsum ~f:(fun p -> spec_text (spec_of_parsed p)))
       (terminal_rows_for_inputs @ minted)
       proj_axis_env local_env
@@ -4054,7 +4058,9 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   let clamp_padded =
     match update_step.neutral_elem with Some v -> not (Float.is_finite v) | None -> false
   in
-  let proj_env : Row.proj_env = Row.solve_proj_equations ~clamp_padded ~resolved_padding proj_eqs in
+  let proj_env : Row_proj.proj_env =
+    Row_proj.solve_proj_equations ~clamp_padded ~resolved_padding proj_eqs
+  in
   let lhs = update_step.shape in
   let lhs_dims = to_dims_impl lhs in
   let rhs_dims = Array.of_list_map ~f:to_dims_impl rhs in
@@ -4063,7 +4069,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   in
   let product_components : Idx.component array = concat_components ~concat_groups ~iterators in
   let indices_of_sh (sh : t) =
-    Array.of_list_map ~f:(Row.get_dim_index proj_env) (dims_of_shape sh)
+    Array.of_list_map ~f:(Row_proj.get_dim_index proj_env) (dims_of_shape sh)
   in
   (* Extract padding from proj_env and set the padding fields on shapes *)
   let update_padding old_padding new_padding =
@@ -4079,7 +4085,7 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
       List.mapi (row.beg_dims @ row.dims) ~f:(fun i d ->
           update_padding
             (Option.map old_padding ~f:(fun p -> p.(i)))
-            (Row.get_dim_padding proj_env d))
+            (Row_proj.get_dim_padding proj_env d))
     in
     (* Only return Some if at least one dimension has non-zero padding *)
     if List.for_all paddings ~f:(fun p -> p.left = 0 && p.right = 0) then None
@@ -4097,11 +4103,12 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
       ~output:(Option.first_some output sh.output_padding)
   in
   (* Whether THIS step demands nonzero padding on [sh] — i.e. actually reads (rhs) or writes (lhs)
-     the margins. [Row.get_dim_padding] only reports the current operation's inferred padding. *)
+     the margins. [Row_proj.get_dim_padding] only reports the current operation's inferred
+     padding. *)
   let step_touches_margins (sh : t) : bool =
     List.exists [ sh.batch; sh.output; sh.input ] ~f:(fun row ->
         List.exists (row.Row.beg_dims @ row.Row.dims) ~f:(fun d ->
-            match Row.get_dim_padding proj_env d with
+            match Row_proj.get_dim_padding proj_env d with
             | Some Ir.Ops.{ left; right } -> left > 0 || right > 0
             | None -> false))
   in
@@ -4484,7 +4491,7 @@ let refuse_unsized_kernels (parsed : parsed_einsum_step) =
     ~f:(fun name ->
       let v = Row.get_var ~name () in
       raise
-      @@ Row.unsized_kernel_error ~spec:(spec_text einsum_spec) ~use_padding:true v (Row.Var v))
+      @@ Row_proj.unsized_kernel_error ~spec:(spec_text einsum_spec) ~use_padding:true v (Row.Var v))
 
 (** The concatenations of a spec that have no meaning, whatever the shapes (gh-ocannl-2017). A
     concatenated axis is one axis of alternatives: a position lies in one segment, and an integer

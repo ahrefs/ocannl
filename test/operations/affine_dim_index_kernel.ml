@@ -1,9 +1,9 @@
-(* gh-ocannl-1734: [Row.get_dim_index] on a window axis whose kernel the row holds as a variable.
-   [Row.dim_to_proj] read the kernel's extent (which sizes a padded window's margins) off the dim as
-   given, and asserted it was a solved [Dim]: a variable kernel died with [Assert_failure]. It now
-   reads a variable through the projection environment, the way [Row.get_proj_index] reads one, and
-   refuses a kernel that environment does not size with the same [Shape_error] that
-   [Row.get_proj_equations] raises for one.
+(* gh-ocannl-1734: [Row_proj.get_dim_index] on a window axis whose kernel the row holds as a
+   variable. [Row_proj.dim_to_proj] read the kernel's extent (which sizes a padded window's margins)
+   off the dim as given, and asserted it was a solved [Dim]: a variable kernel died with
+   [Assert_failure]. It now reads a variable through the projection environment, the way
+   [Row_proj.get_proj_index] reads one, and refuses a kernel that environment does not size with the
+   same [Shape_error] that [Row_proj.get_proj_equations] raises for one.
 
    No route through [Shape] is known to reach this with a variable kernel: every shape dim goes
    through [get_proj_equations] first, which sizes or refuses the kernel, and a closed shape's
@@ -16,6 +16,7 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 
 let over_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_734_001
 let kernel_dim = Row.For_testing.default_dim_with_proj_id ~d:4 ~proj_id:1_734_002
@@ -38,13 +39,13 @@ let proj_env () =
       Dim_eq { d1 = Var k; d2 = kernel_dim; origin = [] };
     ]
   in
-  let eqs = Row.get_proj_equations constraints Row.dim_map_empty Row.empty_env in
-  Row.solve_proj_equations eqs ~resolved_padding:[]
+  let eqs = Row_proj.get_proj_equations constraints Row.dim_map_empty Row.empty_env in
+  Row_proj.solve_proj_equations eqs ~resolved_padding:[]
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
 let index env dim =
-  match Row.get_dim_index env dim with
+  match Row_proj.get_dim_index env dim with
   | i -> Ok i
   | exception Row.Shape_error (msg, _) -> Error ("Shape_error: " ^ msg)
   | exception e -> Error (Stdlib.Printexc.to_string e)

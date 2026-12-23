@@ -1,7 +1,7 @@
-(* gh-ocannl-2716, gh-ocannl-2717: [Row.get_proj_equations] turns a minted strided total -- the rows
-   hold [coeff * var] elements -- into the stride [coeff] over [var]'s counter, and refuses rows an
-   unclosed environment leaves open. A single open row variable used to lose its [beg_dims] and its
-   [Row_var] in silence, and two or more ended in an assertion.
+(* gh-ocannl-2716, gh-ocannl-2717: [Row_proj.get_proj_equations] turns a minted strided total -- the
+   rows hold [coeff * var] elements -- into the stride [coeff] over [var]'s counter, and refuses
+   rows an unclosed environment leaves open. A single open row variable used to lose its [beg_dims]
+   and its [Row_var] in silence, and two or more ended in an assertion.
 
    No route through [Shape] reaches the refusal: projection derivation closes the environment
    through Stage 7 and refuses unsolved constraints first. So the cases build the total by hand, as
@@ -12,6 +12,7 @@ open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 module Idx = Ir.Indexing
+module Row_proj = Ocannl.Row_proj
 
 (* The one axis of the open-row cases. *)
 let x_dim = Row.For_testing.default_dim_with_proj_id ~d:6 ~proj_id:2_636_001
@@ -42,7 +43,7 @@ let equations ~rows ~coeff ~extra_eqs =
         origin = [];
       }
   in
-  Row.get_proj_equations [ total ] Row.dim_map_empty env
+  Row_proj.get_proj_equations [ total ] Row.dim_map_empty env
 
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
@@ -77,10 +78,10 @@ let () =
         [ Row_eq { r1; r2 = solved1; origin = [] }; Row_eq { r1 = r2; r2 = solved2; origin = [] } ]
       in
       let eqs = equations ~rows:(Two_rows (r1, r2)) ~coeff:2 ~extra_eqs in
-      let env = Row.solve_proj_equations eqs ~resolved_padding:[] in
-      let iz = Row.get_dim_index env z_dim
-      and iy = Row.get_dim_index env y_dim
-      and iv = Row.get_dim_index env v_dim in
+      let env = Row_proj.solve_proj_equations eqs ~resolved_padding:[] in
+      let iz = Row_proj.get_dim_index env z_dim
+      and iy = Row_proj.get_dim_index env y_dim
+      and iv = Row_proj.get_dim_index env v_dim in
       Stdio.eprintf "solved row vars: z=%s, y=%s, v=%s (not part of the golden)\n"
         (index_to_string iz) (index_to_string iy) (index_to_string iv);
       p "two solved row variables: inner axis z indexes with stride 2 over v's iterator"

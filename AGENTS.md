@@ -224,5 +224,5 @@ agents without skill support read the files directly. In brief:
 
 - New primitive ops: `arrayjit/lib/ops.ml` (+ `Ir.Ops`), wired into `tensor/operation.ml`
 - New tensor convenience functions: `tensor/operation.ml` (use `%cd` for forward/backprop)
-- Shape/projection changes: `tensor/shape.ml`, `tensor/row.ml`, `arrayjit/lib/indexing.ml`
+- Shape/projection changes: `tensor/shape.ml`, `tensor/row.ml`, `tensor/row_proj.ml`, `arrayjit/lib/indexing.ml`
 - Algebraic rewrites over raw lowered code (pattern-directed substitutions that change the computation, each behind its own config key): a member of the `arrayjit/lib/rewrites.ml` tier (lowering-and-analysis.md); `online_softmax.ml` is the exemplar, design record `docs/design/gh-ocannl-483.md`
