@@ -1361,6 +1361,75 @@ type operand_census = {
   oc_barriers : context_count list;
 }
 
+(* The guards a staging copy's value sits behind, or [None] where [sc] is not a plain read of an
+   unstaged node. *)
+let rec staging_guards ~is_staged (sc : Low_level.scalar_t) =
+  match sc with
+  | Low_level.Get (src, _) when not (is_staged src) -> Some []
+  | Unop (Ops.Identity, (a, _)) -> staging_guards ~is_staged a
+  | Round_read (r, _) -> staging_guards ~is_staged (Low_level.scalar_of_read r)
+  | Ternop (Ops.Where, (cond, _), (a, _), (Constant _, _))
+  | Ternop (Ops.Where, (cond, _), (Constant _, _), (a, _)) ->
+      Option.map (staging_guards ~is_staged a) ~f:(List.cons cond)
+  | _ -> None
+
+(* The iterations an enclosing loop from 0 still runs, as the guards around the walk admit them. *)
+type admitted_iterations = { ai_count : int; ai_workgroup : bool }
+
+(* The iterations an [i < c] guard admits per index, where [i] is an enclosing loop's index from 0
+   -- at most what the enclosing guards already admit of it ([env] maps each such index to its
+   count, its extent where unguarded); [None] for any other guard. *)
+let rec admitted env (cond : Low_level.scalar_t) =
+  match cond with
+  | Low_level.Binop (Ops.Cmplt, (Embed_index (Idx.Iterator s), _), (Constant c, _)) -> (
+      match List.Assoc.find env s ~equal:Idx.equal_symbol with
+      | Some current when Float.is_integer c ->
+          let ai_count = Int.clamp_exn (Float.to_int c) ~min:0 ~max:current.ai_count in
+          Some [ (s, { current with ai_count }) ]
+      | _ -> None)
+  | Binop (Ops.And, (a, _), (b, _)) -> (
+      match Option.map2 (admitted env a) (admitted env b) ~f:( @ ) with
+      (* One index bounded twice in one conjunction: taken. *)
+      | Some fs when List.contains_dup fs ~compare:(fun (s1, _) (s2, _) -> Idx.compare_symbol s1 s2)
+        ->
+          None
+      | r -> r)
+  | _ -> None
+
+(* Where {!operand_census}'s traversal stands. [cw_wg_scale] tracks [cw_scale] without shrinking for
+   [Workgroup] [i < c] guards (gh-ocannl-2280): [Serial] and [Grid] bounds shrink both, while a
+   [Workgroup] partition guard leaves [cw_wg_scale - cw_scale] workgroup lanes idle across the phase
+   barrier. [cw_barrier_trips] tracks enclosing non-[Workgroup] trips ([Grid], [Serial],
+   [Scan_loop]) so explicit [Workgroup_barrier] executions scale by launch [block_threads]
+   independently of 2D/3D workgroup decomposition or whether a barrier sits inside or beside
+   [Workgroup] loops (gh-ocannl-2516). *)
+type census_walk = {
+  cw_ctx : par_ctx;
+  cw_scale : int;
+  cw_wg_scale : int;
+  cw_barrier_trips : int;
+  cw_env : (Idx.symbol * admitted_iterations) list;
+  cw_guards : Low_level.scalar_arg list;
+  cw_localized : chain_target option;
+      (** The accumulator an enclosing serial reduction holds in a register. *)
+  cw_seen : (int * Idx.Index_vec.t) Hash_set.t;
+      (** The staged cells this straight-line body has read. *)
+}
+
+(* [w] narrowed to the iterations [bounds] admit. [cw_scale] carries each guarded index's count as
+   [cw_env] has it -- its extent, or what an enclosing guard admits of it -- so replacing that count
+   with the new one is exact, and nested guards on one index compose as their minimum. *)
+let restrict_walk w bounds =
+  List.fold bounds ~init:w ~f:(fun w (s, admitted) ->
+      let current = (List.Assoc.find_exn w.cw_env s ~equal:Idx.equal_symbol).ai_count in
+      let rescale scale = if current > 0 then scale / current * admitted.ai_count else scale in
+      {
+        w with
+        cw_scale = rescale w.cw_scale;
+        cw_wg_scale = (if admitted.ai_workgroup then w.cw_wg_scale else rescale w.cw_wg_scale);
+        cw_env = List.Assoc.add w.cw_env s admitted ~equal:Idx.equal_symbol;
+      })
+
 let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
     =
   let module Access = Low_level.Access_fold in
@@ -1405,153 +1474,113 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
         scan_implicit = Skip;
       }
     in
-    (* The copy pays for its source read once. A fringe condition is evaluated separately. *)
-    let rec staging_guards (sc : Low_level.scalar_t) =
-      match sc with
-      | Low_level.Get (src, _) when not (is_staged src) -> Some []
-      | Unop (Ops.Identity, (a, _)) -> staging_guards a
-      | Round_read (r, _) -> staging_guards (Low_level.scalar_of_read r)
-      | Ternop (Ops.Where, (cond, _), (a, _), (Constant _, _))
-      | Ternop (Ops.Where, (cond, _), (Constant _, _), (a, _)) ->
-          Option.map (staging_guards a) ~f:(List.cons cond)
-      | _ -> None
-    in
     let bytes scale tn =
       Float.of_int scale *. Float.of_int (Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec))
     in
-    (* The iterations an [i < c] guard admits, as (index, admitted, is_workgroup), where [i] is an
-       enclosing loop's index from 0 -- at most what the enclosing guards already admit of it ([env]
-       maps each such index to (count, is_workgroup), its extent where unguarded); [None] for any
-       other guard. *)
-    let rec admitted env (cond : Low_level.scalar_t) =
-      match cond with
-      | Low_level.Binop (Ops.Cmplt, (Embed_index (Idx.Iterator s), _), (Constant c, _)) -> (
-          match List.Assoc.find env s ~equal:Idx.equal_symbol with
-          | Some (current, is_wg) when Float.is_integer c ->
-              Some [ (s, Int.clamp_exn (Float.to_int c) ~min:0 ~max:current, is_wg) ]
-          | _ -> None)
-      | Binop (Ops.And, (a, _), (b, _)) -> (
-          match Option.map2 (admitted env a) (admitted env b) ~f:( @ ) with
-          (* One index bounded twice in one conjunction: taken. *)
-          | Some fs
-            when List.contains_dup fs ~compare:(fun (s1, _, _) (s2, _, _) ->
-                     Idx.compare_symbol s1 s2) ->
-              None
-          | r -> r)
-      | _ -> None
-    in
-    (* [wg_scale] tracks [scale] without shrinking for [Workgroup] [i < c] guards (gh-ocannl-2280):
-       [Serial] and [Grid] bounds shrink both, while a [Workgroup] partition guard leaves [wg_scale
-       - scale] workgroup lanes idle across the phase barrier. [barrier_trips] tracks enclosing
-       non-[Workgroup] trips ([Grid], [Serial], [Scan_loop]) so explicit [Workgroup_barrier]
-       executions scale by launch [block_threads] independently of 2D/3D workgroup decomposition or
-       whether a barrier sits inside or beside [Workgroup] loops (gh-ocannl-2516). *)
-    let rec go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen (c : Low_level.t)
-        =
+    let rec go w (c : Low_level.t) =
       match c with
       | Low_level.Seq (a, b) ->
-          go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen a;
-          go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen b
+          go w a;
+          go w b
       | For_loop { index; from_; to_; body; axis } ->
           let extent = max 0 (to_ - from_ + 1) in
           let hardware = Low_level.hardware_kind_of_axis axis in
-          let ctx =
+          let ctx = w.cw_ctx in
+          let cw_ctx =
             match hardware with
             | Some `Grid -> { ctx with pc_blocks = ctx.pc_blocks * extent }
             | Some `Workgroup -> { ctx with pc_threads = ctx.pc_threads * extent }
             | None -> ctx
           in
           let is_wg = match hardware with Some `Workgroup -> true | _ -> false in
-          let env = if from_ = 0 then (index, (extent, is_wg)) :: env else env in
-          let localized =
-            match (direct, localized, hardware) with
+          let cw_env =
+            if from_ = 0 then (index, { ai_count = extent; ai_workgroup = is_wg }) :: w.cw_env
+            else w.cw_env
+          in
+          let cw_localized =
+            match (direct, w.cw_localized, hardware) with
             | Some _, None, None -> (
                 (* Ask the renderer's serial peel rule before suppressing repeated reads of its
                    register-held accumulator. Hardware levels keep their scheduled reads. *)
                 match
                   Low_level.decide_accum_width
                     ~extra_level:(fun _ _ -> false)
-                    ~dominating_guards:guards ~loop_ranges:(Lazy.force loop_ranges) ~index ~from_
-                    ~to_ body
+                    ~dominating_guards:w.cw_guards ~loop_ranges:(Lazy.force loop_ranges) ~index
+                    ~from_ ~to_ body
                 with
                 | Accum_base { tn; idcs; pinned = None; base = `Update _; _ } ->
                     Some (Chain_cell (tn, idcs))
                 | _ -> None)
-            | _ -> localized
+            | _, localized, _ -> localized
           in
-          let next_barrier_trips =
-            if is_wg then if extent = 0 then 0 else barrier_trips else barrier_trips * extent
+          let cw_barrier_trips =
+            if is_wg then if extent = 0 then 0 else w.cw_barrier_trips
+            else w.cw_barrier_trips * extent
           in
-          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent)
-            ~barrier_trips:next_barrier_trips ~env ~guards ~localized ~seen:(fresh ()) body
+          go
+            {
+              w with
+              cw_ctx;
+              cw_scale = w.cw_scale * extent;
+              cw_wg_scale = w.cw_wg_scale * extent;
+              cw_barrier_trips;
+              cw_env;
+              cw_localized;
+              cw_seen = fresh ();
+            }
+            body
       | Scan_loop { from_; to_; body; carried; _ } ->
           let extent = max 0 (to_ - from_ + 1) in
-          List.iter carried ~f:(fun c ->
-              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ c.Low_level.init ]);
-          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent)
-            ~barrier_trips:(barrier_trips * extent) ~env ~guards ~localized ~seen:(fresh ()) body
-      | If { cond = (cond, _) as condition; body } -> (
-          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ cond ];
-          (* [scale] carries each guarded index's count as [env] has it -- its extent, or what an
-             enclosing guard admits of it -- so replacing that count with the new one is exact, and
-             nested guards on one index compose as their minimum. [wg_scale] shrinks only for
-             non-[Workgroup] bounds. *)
-          let guards = condition :: guards in
-          match admitted env cond with
-          | Some bounds ->
-              let scale, wg_scale, env =
-                List.fold bounds ~init:(scale, wg_scale, env)
-                  ~f:(fun (scale, wg_scale, env) (s, n, is_wg) ->
-                    let current, _ = List.Assoc.find_exn env s ~equal:Idx.equal_symbol in
-                    let next_scale = if current > 0 then scale / current * n else scale in
-                    let next_wg_scale =
-                      if is_wg then wg_scale
-                      else if current > 0 then wg_scale / current * n
-                      else wg_scale
-                    in
-                    ( next_scale,
-                      next_wg_scale,
-                      List.Assoc.add env s (n, is_wg) ~equal:Idx.equal_symbol ))
-              in
-              go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen body
-          | None -> go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen body)
+          List.iter carried ~f:(fun c -> reads w [ c.Low_level.init ]);
+          go
+            {
+              w with
+              cw_scale = w.cw_scale * extent;
+              cw_wg_scale = w.cw_wg_scale * extent;
+              cw_barrier_trips = w.cw_barrier_trips * extent;
+              cw_seen = fresh ();
+            }
+            body
+      | If { cond = (cond, _) as condition; body } ->
+          reads w [ cond ];
+          let bounds = Option.value (admitted w.cw_env cond) ~default:[] in
+          go (restrict_walk { w with cw_guards = condition :: w.cw_guards } bounds) body
       | Workgroup_barrier -> (
           match barrier_tally with
-          | Some (add_barriers, _) when barrier_trips > 0 ->
+          | Some (add_barriers, _) when w.cw_barrier_trips > 0 ->
               let threads = Lazy.force launch_block_threads in
               add_barriers
-                { pc_blocks = ctx.pc_blocks; pc_threads = threads }
-                (Float.of_int barrier_trips *. Float.of_int threads)
+                { w.cw_ctx with pc_threads = threads }
+                (Float.of_int w.cw_barrier_trips *. Float.of_int threads)
           | _ -> ())
       | Set { tn; llsc; _ } -> (
-          match if is_staged tn then staging_guards llsc else None with
+          match if is_staged tn then staging_guards ~is_staged llsc else None with
           | Some staged_guards ->
-              add_staged ctx (bytes scale tn);
-              if wg_scale > scale then add_idle ctx (bytes (wg_scale - scale) tn);
-              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen staged_guards
-          | None ->
-              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen ?self:localized [ llsc ]
-          )
-      | Set_local (_, llsc) | Set_from_vec { arg = llsc, _; _ } ->
-          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ llsc ]
-      | Set_dynamic { dyn_value = index, _; llsc; _ } ->
-          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ index; llsc ]
+              add_staged w.cw_ctx (bytes w.cw_scale tn);
+              if w.cw_wg_scale > w.cw_scale then
+                add_idle w.cw_ctx (bytes (w.cw_wg_scale - w.cw_scale) tn);
+              reads w staged_guards
+          | None -> reads w ?self:w.cw_localized [ llsc ])
+      | Set_local (_, llsc) | Set_from_vec { arg = llsc, _; _ } -> reads w [ llsc ]
+      | Set_dynamic { dyn_value = index, _; llsc; _ } -> reads w [ index; llsc ]
       | _ -> ()
-    and reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen ?self roots =
+    and reads w ?self roots =
       if Option.is_some direct || Option.is_some shared_tally then
         let add_direct =
           match direct with
           | Some (is_global, (add_direct, _)) ->
-              fun tn -> if scale > 0 && is_global tn then add_direct ctx (bytes scale tn)
+              fun tn ->
+                if w.cw_scale > 0 && is_global tn then add_direct w.cw_ctx (bytes w.cw_scale tn)
           | None -> fun _ -> ()
         in
         let add_shared =
           match shared_tally with
           | Some (add_shared, _) ->
               fun tn idcs ->
-                if scale > 0 && is_staged tn && not (Hash_set.mem seen (tn.Tn.id, idcs)) then (
-                  Hash_set.add seen (tn.Tn.id, idcs);
-                  add_shared ctx (Float.of_int scale))
+                let cell = (tn.Tn.id, idcs) in
+                if w.cw_scale > 0 && is_staged tn && not (Hash_set.mem w.cw_seen cell) then (
+                  Hash_set.add w.cw_seen cell;
+                  add_shared w.cw_ctx (Float.of_int w.cw_scale))
           | None -> fun _ _ -> ()
         in
         (* The renderer emits a scope ID once per statement or scan initializer. The census counts
@@ -1568,16 +1597,25 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
               let emitted = Lazy.force emitted in
               if not (Hash_set.mem emitted id) then (
                 Hash_set.add emitted id;
-                go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized:None
-                  ~seen:(fresh ()) body)
+                go { w with cw_localized = None; cw_seen = fresh () } body)
           | _ -> ());
           Access.Continue ()
         in
         let hooks = { (Access.hooks ()) with scalar } in
         List.iter roots ~f:(fun sc -> Access.fold_scalar ~policy:scalar_policy ~hooks ~init:() sc)
     in
-    go ~ctx:top_ctx ~scale:1 ~wg_scale:1 ~barrier_trips:1 ~env:[] ~guards:[] ~localized:None
-      ~seen:(fresh ()) code;
+    go
+      {
+        cw_ctx = top_ctx;
+        cw_scale = 1;
+        cw_wg_scale = 1;
+        cw_barrier_trips = 1;
+        cw_env = [];
+        cw_guards = [];
+        cw_localized = None;
+        cw_seen = fresh ();
+      }
+      code;
     {
       oc_staged = staged ();
       oc_idle = idle ();
@@ -1704,190 +1742,235 @@ let span_union_bytes (spans : (int * int) array) =
           reach := Some stop);
   !total
 
-let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_global
-    (code : Low_level.t) : transactions =
-  let code = without_tile_mma code in
-  let lane_width = max 1 lane_width and sector = max 1 sector in
+let interval_width (lo, hi) = max 0 (hi - lo + 1)
+
+(* Row-major flat strides of the view's coordinates. *)
+let view_strides view =
+  let n = Array.length view in
+  let st = Array.create ~len:n 1 in
+  for i = n - 2 downto 0 do
+    let size =
+      match view.(i + 1) with Affine.Known { size; _ } | Affine.Unknown { size; _ } -> size
+    in
+    st.(i) <- st.(i + 1) * max 1 size
+  done;
+  st
+
+(* A symbol's flat cell stride in the access's address. *)
+let flat_stride view ~strides s =
+  Array.foldi view ~init:0 ~f:(fun i acc -> function
+    | Affine.Unknown _ -> acc
+    | Affine.Known { terms; _ } ->
+        List.fold terms ~init:acc ~f:(fun acc (c, s') ->
+            if Idx.equal_symbol s s' then acc + (c * strides.(i)) else acc))
+
+(* The access's flat cell address where each symbol [s] stands at [value s]. *)
+let flat_address view ~strides ~value =
+  Array.foldi view ~init:0 ~f:(fun i acc -> function
+    | Affine.Unknown _ -> acc
+    | Affine.Known { terms; offset; _ } ->
+        let v = List.fold terms ~init:offset ~f:(fun v (c, s) -> v + (c * value s)) in
+        acc + (v * strides.(i)))
+
+(* What one lane reads back to back: the serial loops nested inside every hardware loop. A lane
+   issues their iterations back to back, so the sectors one over-fetches serve the next from L1, and
+   they are counted as one footprint with the lane group's, not one instruction at a time. Those
+   that walk the lane's cells contiguously (each stride the extent the previous ones cover) fold
+   into one byte span per lane; the innermost others are enumerated while the lane group's footprint
+   stays within [transaction_tile_bytes]. *)
+type lane_run = {
+  lr_folded : Idx.symbol list;
+  lr_cells : int;  (** The contiguous cells the folded loops walk. *)
+  lr_tile : (Idx.symbol * (int * int)) list;  (** The enumerated loops. *)
+}
+
+(* [inner]: the serial loops inside every hardware loop, innermost first. [vec_cells]: the cells one
+   instance of the access covers. *)
+let lane_run ~lane_width ~elt ~vec_cells ~stride inner =
+  let lr_folded, lr_cells =
+    let by_stride =
+      List.sort inner ~compare:(fun (s1, _) (s2, _) ->
+          Int.compare (Int.abs (stride s1)) (Int.abs (stride s2)))
+    in
+    let rec fold acc cells = function
+      | (s, r) :: rest when interval_width r > 1 && stride s = cells ->
+          fold (s :: acc) (cells * interval_width r) rest
+      | (s, r) :: rest when interval_width r <= 1 -> fold (s :: acc) cells rest
+      | _ -> (acc, cells)
+    in
+    fold [] vec_cells by_stride
+  in
+  let lr_tile =
+    let rec keep acc cells = function
+      | (s, _) :: rest when List.mem lr_folded s ~equal:Idx.equal_symbol -> keep acc cells rest
+      | (s, r) :: rest
+        when lane_width * cells * interval_width r * lr_cells * elt <= transaction_tile_bytes ->
+          keep ((s, r) :: acc) (cells * interval_width r) rest
+      | _ -> acc
+    in
+    keep [] 1 inner
+  in
+  { lr_folded; lr_cells; lr_tile }
+
+let in_lane_run run s =
+  List.mem run.lr_folded s ~equal:Idx.equal_symbol
+  || List.Assoc.mem run.lr_tile s ~equal:Idx.equal_symbol
+
+(* Every point of the enumerated tile's box, as symbol values. *)
+let tile_points tile =
+  List.fold tile ~init:[ [] ] ~f:(fun points (s, ((lo, _) as r)) ->
+      List.concat_map points ~f:(fun pt ->
+          List.init (interval_width r) ~f:(fun i -> (s, lo + i) :: pt)))
+
+(* The byte offsets within a sector an access starts at, over the iterations of the symbols that
+   neither a lane nor its run binds ([fixed]): the multiples of the residue step, the gcd of the
+   sector and the varying byte stride of each such symbol. A symbol in several coordinates moves
+   them together, so its stride is its summed flat one ([x[k, k + w]] steps by one row plus one
+   cell), never each coordinate's on its own. *)
+let sector_residues view ~sector ~elt ~stride ~loops ~fixed =
+  let symbols =
+    Array.fold view ~init:[] ~f:(fun acc -> function
+      | Affine.Unknown _ -> acc
+      | Affine.Known { terms; _ } ->
+          List.fold terms ~init:acc ~f:(fun acc (_, s) ->
+              if List.mem acc s ~equal:Idx.equal_symbol then acc else s :: acc))
+  in
+  let step =
+    List.fold symbols ~init:sector ~f:(fun g s ->
+        let varies =
+          match Affine.Loop_chain.find loops s with Some r -> interval_width r > 1 | None -> true
+        in
+        if varies && not (fixed s) then gcd g (Int.abs (stride s * elt)) else g)
+  in
+  let step = if step <= 0 then sector else step in
+  List.init (sector / step) ~f:(fun i -> i * step)
+
+(* The launch block as {!access_transactions} asks about it. *)
+type thread_block = {
+  tb_threads : int;
+  tb_coord : int -> int -> int;
+      (** Each linear thread's coordinate per workgroup slot, [.x] fastest. *)
+  tb_axis : Idx.symbol -> ([ `Grid | `Workgroup ] * int) option;
+      (** A hardware loop's kind and slot; [None] for a serial loop. *)
+}
+
+let thread_block (code : Low_level.t) =
   let hw = Hashtbl.create (module Idx.Symbol) in
   List.iter (Low_level.hardware_axes code) ~f:(fun (h : Low_level.hardware_axis_info) ->
       Hashtbl.set hw ~key:h.ha_index ~data:(h.ha_kind, h.ha_slot));
   let block = (Low_level.launch_dims code).Low_level.block in
-  let block_threads = max 1 (Array.fold block ~init:1 ~f:( * )) in
-  (* Each linear thread's coordinate per workgroup slot, [.x] fastest. *)
-  let coord =
-    let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
-    fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1)
+  let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
+  {
+    tb_threads = max 1 (Array.fold block ~init:1 ~f:( * ));
+    tb_coord = (fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1));
+    tb_axis = Hashtbl.find hw;
+  }
+
+(* One access's share of {!memory_transactions}: its parallel context and excess sectors over the
+   launch, and whether its address map was known. *)
+let access_transactions ~sector ~lane_width (block : thread_block) (a : Tn.t Affine.access) =
+  let elt = Ops.prec_in_bytes (Lazy.force a.a_tn.Tn.storage_prec) in
+  let view = Affine.view ?dyn_axis:a.a_dyn_axis ~dims:(Lazy.force a.a_tn.Tn.dims) a.a_map in
+  let known =
+    Array.for_all view ~f:(function Affine.Known _ -> true | Affine.Unknown _ -> false)
   in
-  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
-  let uncovered = ref 0 in
-  List.iter (Low_level.affine_accesses code) ~f:(fun (a : Tn.t Affine.access) ->
-      if is_global a.a_tn && not a.a_whole then (
-        let width (lo, hi) = max 0 (hi - lo + 1) in
-        let elt = Ops.prec_in_bytes (Lazy.force a.a_tn.Tn.storage_prec) in
-        let dims = Lazy.force a.a_tn.Tn.dims in
-        let view = Affine.view ?dyn_axis:a.a_dyn_axis ~dims a.a_map in
-        let known =
-          Array.for_all view ~f:(function Affine.Known _ -> true | Affine.Unknown _ -> false)
-        in
-        (* Row-major flat strides of the view's coordinates. *)
-        let strides =
-          let n = Array.length view in
-          let st = Array.create ~len:n 1 in
-          for i = n - 2 downto 0 do
-            let size =
-              match view.(i + 1) with
-              | Affine.Known { size; _ } | Affine.Unknown { size; _ } -> size
-            in
-            st.(i) <- st.(i + 1) * max 1 size
-          done;
-          st
-        in
-        (* A symbol's flat cell stride in the access's address. *)
-        let flat_stride s =
-          Array.foldi view ~init:0 ~f:(fun i acc -> function
-            | Affine.Unknown _ -> acc
-            | Affine.Known { terms; _ } ->
-                List.fold terms ~init:acc ~f:(fun acc (c, s') ->
-                    if Idx.equal_symbol s s' then acc + (c * strides.(i)) else acc))
-        in
-        (* The per-lane run: the serial loops nested inside every hardware loop. A lane issues their
-           iterations back to back, so the sectors one over-fetches serve the next from L1, and they
-           are counted as one footprint with the lane group's, not one instruction at a time. Those
-           that walk the lane's cells contiguously (each stride the extent the previous ones cover)
-           fold into one byte span per lane; the innermost others are enumerated while the lane
-           group's footprint stays within [transaction_tile_bytes]. *)
-        let inner =
-          if not known then []
-          else
-            List.rev (Affine.Loop_chain.to_alist a.a_loops)
-            |> List.take_while ~f:(fun (s, _) -> not (Hashtbl.mem hw s))
-        in
-        let run0 = if a.a_vec_last then max 1 a.a_vec_len else 1 in
-        let folded, run =
-          let by_stride =
-            List.sort inner ~compare:(fun (s1, _) (s2, _) ->
-                Int.compare (Int.abs (flat_stride s1)) (Int.abs (flat_stride s2)))
+  let strides = view_strides view in
+  let stride = flat_stride view ~strides in
+  let loops = Affine.Loop_chain.to_alist a.a_loops in
+  let run =
+    lane_run ~lane_width ~elt ~stride
+      ~vec_cells:(if a.a_vec_last then max 1 a.a_vec_len else 1)
+      (if known then
+         List.take_while (List.rev loops) ~f:(fun (s, _) -> Option.is_none (block.tb_axis s))
+       else [])
+  in
+  let blocks = ref 1 and threads = ref 1 and serial = ref 1 and lanes = ref [] in
+  List.iter loops ~f:(fun (s, r) ->
+      match block.tb_axis s with
+      | Some (`Grid, _) -> blocks := !blocks * interval_width r
+      | Some (`Workgroup, slot) ->
+          threads := !threads * interval_width r;
+          lanes := (s, slot, r) :: !lanes
+      | None -> if not (in_lane_run run s) then serial := !serial * interval_width r);
+  let lanes = !lanes in
+  let active l =
+    List.for_all lanes ~f:(fun (_, slot, (lo, hi)) ->
+        let c = block.tb_coord l slot in
+        lo <= c && c <= hi)
+  in
+  let excess =
+    if not known then
+      (* One sector per active lane: an estimate, reported uncovered. *)
+      let groups = (block.tb_threads + lane_width - 1) / lane_width in
+      List.sum
+        (module Float)
+        (List.init groups ~f:Fn.id)
+        ~f:(fun g ->
+          let n =
+            List.count
+              (List.init lane_width ~f:(fun i -> (g * lane_width) + i))
+              ~f:(fun l -> l < block.tb_threads && active l)
           in
-          let rec fold acc cells = function
-            | (s, r) :: rest when width r > 1 && flat_stride s = cells ->
-                fold (s :: acc) (cells * width r) rest
-            | (s, r) :: rest when width r <= 1 -> fold (s :: acc) cells rest
-            | _ -> (acc, cells)
-          in
-          fold [] run0 by_stride
-        in
-        let is_folded s = List.exists folded ~f:(Idx.equal_symbol s) in
-        let tile =
-          let rec keep acc cells = function
-            | (s, _) :: rest when is_folded s -> keep acc cells rest
-            | (s, r) :: rest when lane_width * cells * width r * run * elt <= transaction_tile_bytes
-              ->
-                keep ((s, r) :: acc) (cells * width r) rest
-            | _ -> acc
-          in
-          keep [] 1 inner
-        in
-        let in_tile s = is_folded s || List.exists tile ~f:(fun (s', _) -> Idx.equal_symbol s s') in
-        let blocks = ref 1 and threads = ref 1 and serial = ref 1 and lanes = ref [] in
-        List.iter (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, r) ->
-            match Hashtbl.find hw s with
-            | Some (`Grid, _) -> blocks := !blocks * width r
-            | Some (`Workgroup, slot) ->
-                threads := !threads * width r;
-                lanes := (s, slot, r) :: !lanes
-            | None -> if not (in_tile s) then serial := !serial * width r);
-        let lanes = !lanes in
-        (* Every point of the enumerated tile's box, as symbol values. *)
-        let tile_points =
-          List.fold tile ~init:[ [] ] ~f:(fun points (s, (lo, hi)) ->
-              List.concat_map points ~f:(fun pt ->
-                  List.init (max 0 (hi - lo + 1)) ~f:(fun i -> (s, lo + i) :: pt)))
-        in
-        let active l =
-          List.for_all lanes ~f:(fun (_, slot, (lo, hi)) ->
-              let c = coord l slot in
-              lo <= c && c <= hi)
-        in
-        let is_lane s = List.exists lanes ~f:(fun (s', _, _) -> Idx.equal_symbol s s') in
-        let lane_value l s =
-          List.find_map lanes ~f:(fun (s', slot, _) ->
-              if Idx.equal_symbol s s' then Some (coord l slot) else None)
-        in
-        (* The residue step: the gcd of the sector and the varying byte stride of every symbol
-           neither a lane's nor the run's. A symbol in several coordinates moves them together, so
-           its stride is its summed flat one ([x[k, k + w]] steps by one row plus one cell), never
-           each coordinate's on its own. *)
-        let step =
-          let symbols =
-            Array.fold view ~init:[] ~f:(fun acc -> function
-              | Affine.Unknown _ -> acc
-              | Affine.Known { terms; _ } ->
-                  List.fold terms ~init:acc ~f:(fun acc (_, s) ->
-                      if List.mem acc s ~equal:Idx.equal_symbol then acc else s :: acc))
-          in
-          List.fold symbols ~init:sector ~f:(fun g s ->
-              let varies =
-                match Affine.Loop_chain.find a.a_loops s with Some r -> width r > 1 | None -> true
-              in
-              if varies && not (is_lane s || in_tile s) then gcd g (Int.abs (flat_stride s * elt))
-              else g)
-        in
-        let step = if step <= 0 then sector else step in
-        let residues = List.init (sector / step) ~f:(fun i -> i * step) in
-        (* A symbol neither a lane's nor enumerated sits at its loop's first iteration: a folded
-           run's span starts there (a [Schedule.Partition] segment keeps absolute ranges), and for a
-           symbol in the residue step, any base is a multiple of that step and so only permutes the
-           residues averaged over. *)
-        let address l pt =
-          let value s =
+          let compact = ((n * run.lr_cells * elt) + sector - 1) / sector in
+          Float.of_int (max 0 (n - compact)))
+    else
+      let lane_value l s =
+        List.find_map lanes ~f:(fun (s', slot, _) ->
+            if Idx.equal_symbol s s' then Some (block.tb_coord l slot) else None)
+      in
+      (* A symbol neither a lane's nor enumerated sits at its loop's first iteration: a folded run's
+         span starts there (a [Schedule.Partition] segment keeps absolute ranges), and for a symbol
+         in the residue step, any base is a multiple of that step and so only permutes the residues
+         averaged over. *)
+      let address l pt =
+        flat_address view ~strides ~value:(fun s ->
             match lane_value l s with
             | Some v -> v
             | None -> (
                 match List.Assoc.find pt s ~equal:Idx.equal_symbol with
                 | Some v -> v
                 | None -> (
-                    match Affine.Loop_chain.find a.a_loops s with Some (lo, _) -> lo | None -> 0))
-          in
-          Array.foldi view ~init:0 ~f:(fun i acc -> function
-            | Affine.Unknown _ -> acc
-            | Affine.Known { terms; offset; _ } ->
-                let v = List.fold terms ~init:offset ~f:(fun v (c, s) -> v + (c * value s)) in
-                acc + (v * strides.(i)))
+                    match Affine.Loop_chain.find a.a_loops s with Some (lo, _) -> lo | None -> 0)))
+      in
+      (* gh-ocannl-1600 (after gh-ocannl-1661): the block's lane groups together -- the
+         multiprocessor's L1 serves a sector one group over-fetches to the sibling group reading its
+         other half, as it serves a lane's next iteration. *)
+      let points = tile_points run.lr_tile in
+      let spans =
+        Array.of_list
+          (List.concat_map
+             (List.filter (List.init block.tb_threads ~f:Fn.id) ~f:active)
+             ~f:(fun l -> List.map points ~f:(fun pt -> (address l pt * elt, run.lr_cells * elt))))
+      in
+      if Array.is_empty spans then 0.
+      else (
+        Array.sort spans ~compare:(fun (a, _) (b, _) -> Int.compare a b);
+        let compact = (span_union_bytes spans + sector - 1) / sector in
+        let residues =
+          sector_residues view ~sector ~elt ~stride ~loops:a.a_loops ~fixed:(fun s ->
+              in_lane_run run s || List.exists lanes ~f:(fun (s', _, _) -> Idx.equal_symbol s s'))
         in
-        let groups = (block_threads + lane_width - 1) / lane_width in
-        let excess = ref 0. in
-        (if not known then
-           for g = 0 to groups - 1 do
-             let n =
-               List.count
-                 (List.init lane_width ~f:(fun i -> (g * lane_width) + i))
-                 ~f:(fun l -> l < block_threads && active l)
-             in
-             (* One sector per active lane: an estimate, reported uncovered. *)
-             let compact = ((n * run * elt) + sector - 1) / sector in
-             excess := !excess +. Float.of_int (max 0 (n - compact))
-           done
-         else
-           (* gh-ocannl-1600 (after gh-ocannl-1661): the block's lane groups together -- the
-              multiprocessor's L1 serves a sector one group over-fetches to the sibling group
-              reading its other half, as it serves a lane's next iteration. *)
-           let spans =
-             Array.of_list
-               (List.concat_map
-                  (List.filter (List.init block_threads ~f:Fn.id) ~f:active)
-                  ~f:(fun l -> List.map tile_points ~f:(fun pt -> (address l pt * elt, run * elt))))
-           in
-           if Array.length spans > 0 then (
-             Array.sort spans ~compare:(fun (a, _) (b, _) -> Int.compare a b);
-             let compact = (span_union_bytes spans + sector - 1) / sector in
-             let total =
-               List.sum (module Int) residues ~f:(fun shift -> span_sectors ~sector ~shift spans)
-             in
-             let avg = Float.of_int total /. Float.of_int (List.length residues) in
-             excess := Float.max 0. (avg -. Float.of_int compact)));
-        let executions = Float.of_int (!blocks * !serial) in
+        let total =
+          List.sum (module Int) residues ~f:(fun shift -> span_sectors ~sector ~shift spans)
+        in
+        let avg = Float.of_int total /. Float.of_int (List.length residues) in
+        Float.max 0. (avg -. Float.of_int compact))
+  in
+  let executions = Float.of_int (!blocks * !serial) in
+  ((!blocks, !threads), executions *. excess, known)
+
+let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_global
+    (code : Low_level.t) : transactions =
+  let code = without_tile_mma code in
+  let lane_width = max 1 lane_width and sector = max 1 sector in
+  let block = thread_block code in
+  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
+  let uncovered = ref 0 in
+  List.iter (Low_level.affine_accesses code) ~f:(fun (a : Tn.t Affine.access) ->
+      if is_global a.a_tn && not a.a_whole then (
+        let context, excess, known = access_transactions ~sector ~lane_width block a in
         if not known then Int.incr uncovered;
-        add (!blocks, !threads) (executions *. !excess)));
+        add context excess));
   {
     tx_excess = totals ~f:(fun (b, t) count -> { cx_blocks = b; cx_threads = t; cx_count = count });
     tx_uncovered = !uncovered;
