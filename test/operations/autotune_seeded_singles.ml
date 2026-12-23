@@ -166,11 +166,9 @@ let () =
         List.concat_map seeds ~f:(fun (key, _, params) ->
             List.map params ~f:(fun params -> (key, params)))
       in
-      p_all "a swap keeps the plan's split prelude, segmentation and admission" swaps
-        ~f:(fun choice ->
+      p_all "a swap keeps the plan's split prelude and segmentation" swaps ~f:(fun choice ->
           let swapped = Autotune.seeded_swap plan [ choice ] in
           phys_equal swapped.sp_split plan.sp_split
-          && Bool.equal swapped.sp_admit_narrow plan.sp_admit_narrow
           &&
           match swapped.sp_segments with
           | Some (s, _) -> phys_equal s segmentation

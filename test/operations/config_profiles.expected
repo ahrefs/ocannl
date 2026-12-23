@@ -52,7 +52,6 @@ Profile "reproducible" sets:
   winograd_conv=false
   prefix_scan=false
   gpu_default_split_reduce_min_serial=0
-  gpu_default_seed_narrow_storage=false
 
 Profile "performance" sets:
   autotune_search=true
@@ -85,7 +84,6 @@ Profile "approximate" sets:
   fp_reassociate=true
   fp_finite_math=true
   tune_inline_flips=2
-  gpu_default_seed_narrow_storage=true
   cuda_fast_math=true
   hip_fast_math=true
   metal_fp_contract=auto

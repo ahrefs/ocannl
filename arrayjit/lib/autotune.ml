@@ -4272,11 +4272,7 @@ let seeded_plan_digest (plan : seeded_plan) =
               "sketch " ^ digest ^ " " ^ Sexp.to_string_mach (sexp_of_sketch_params params)
           | Seeded_sunk { digest; swaps } -> Printf.sprintf "sunk %s %d" digest swaps)
   in
-  (* gh-ocannl-1405: the replay re-derives each sunk segment's chain under the plan's narrow-storage
-     admission, so the admission is part of what the plan means; rendered only when on, so every
-     digest that predates the key is unchanged. *)
-  let narrow = if plan.sp_admit_narrow then [ "admit narrow storage" ] else [] in
-  Stdlib.Digest.to_hex (Stdlib.Digest.string (String.concat ~sep:"\n" (split @ segments @ narrow)))
+  Stdlib.Digest.to_hex (Stdlib.Digest.string (String.concat ~sep:"\n" (split @ segments)))
 
 let seeded_plan_label (plan : seeded_plan) =
   let count f = function None -> 0 | Some (_, segs) -> List.count segs ~f in
@@ -4419,8 +4415,8 @@ let seeded_fission_replay ~plan ~schedule ~scatter_packets ~limits ~static_indic
 (* gh-ocannl-1348: a segment no sketch takes gets its accumulations' reduction loops sunk below
    their write loops, then the default preset of the interchanged code: the number of [Swap]s and
    the schedule, or [None] where nothing sinks. *)
-let seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices seg =
-  match reduction_sink ~admit_narrow ~accum_prec seg with
+let seeded_sunk_schedule ~limits ~accum_prec ~static_indices seg =
+  match reduction_sink ~accum_prec seg with
   | [] -> None
   | swaps ->
       Option.map
@@ -4438,8 +4434,8 @@ let seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices seg =
    timing of the default pipeline under the single's label. Post-replay parallel validation stays
    outside this fallback, matching the original [match ... | exception] boundary: a validation
    failure on applied segments is not caught as a replay fallback. *)
-let seeded_replay_fission ?(fallback = true) ~scatter_packets ~limits ~accum_prec ~admit_narrow
-    ~static_indices segments (opt : LL.optimized) :
+let seeded_replay_fission ?(fallback = true) ~scatter_packets ~limits ~accum_prec ~static_indices
+    segments (opt : LL.optimized) :
     ((Sched.segmentation * Sched.fission_segment list) * bool, Sched.refusal) Result.t =
   let default () =
     Result.map
@@ -4458,10 +4454,7 @@ let seeded_replay_fission ?(fallback = true) ~scatter_packets ~limits ~accum_pre
         | Seeded_sketch { digest = d; params = p } when String.equal d (digest seg) ->
             Result.map (sketch_schedule ~accum_prec ~p seg) ~f:Option.some
         | Seeded_sunk { digest = d; _ } when String.equal d (digest seg) ->
-            Ok
-              (Option.map
-                 (seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices seg)
-                 ~f:snd)
+            Ok (Option.map (seeded_sunk_schedule ~limits ~accum_prec ~static_indices seg) ~f:snd)
         | Seeded_preset | Seeded_sketch _ | Seeded_sunk _ -> Ok None
       in
       match seeded_fission_replay ~plan ~schedule ~scatter_packets ~limits ~static_indices opt with
@@ -5625,21 +5618,6 @@ let seeded_default_gate ~limits =
    seed below their write loops ({!reduction_sink}). *)
 let reduction_sink_enabled () = Utils.registered_flag ~arg_name:"gpu_default_reduction_sink"
 
-(* gh-ocannl-1405: whether the untuned plan's reduction sink, and only the sink, also takes the
-   sites whose accumulator precision widens their storage precision (a bf16 weight gradient on CUDA,
-   fp8 on CUDA and HIP, and since gh-ocannl-2195 f16 on CUDA and HIP under the default
-   [fp16_arithmetic]). Sinking one changes its result: the sunk reduction's accumulator is localized
-   below its write loops, where code generation widens it, so it rounds to storage once instead of
-   after every row -- an accuracy gain that changes the result, hence a numerics gate: off by
-   default, on in the [approximate] profile, pinned off in [reproducible]. The seeding takes those
-   sites in every profile (gh-ocannl-2195): the sketch's [Privatize] mints its tile wide only where
-   the default's serial rendering widens too, by the one accumulator-width decision both ask
-   ([Low_level.decide_accum_width], gh-ocannl-1151), so a seeded site keeps the default's narrowing
-   points and summation order (executed per precision, test/operations/ seeded_narrow_storage). The
-   key's name predates that split. *)
-let seed_narrow_storage_enabled () =
-  Utils.get_global_flag ~default:false ~arg_name:"gpu_default_seed_narrow_storage"
-
 let seeded_geometries =
   [ (64, 64, 8, 4, 4); (32, 32, 8, 4, 4); (32, 32, 16, 2, 2); (16, 16, 8, 2, 2); (16, 16, 8, 4, 4) ]
 
@@ -6065,8 +6043,8 @@ let no_seeded_choice =
 
 (* Resolve each component only on backends that use it, so a malformed CUDA/HIP threshold cannot
    break the sink-only Metal compile. *)
-let seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink:sink_override ?seed_narrow
-    ~facts ~configured_gate () =
+let seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink:sink_override ~facts
+    ~configured_gate () =
   let gate () =
     if not (seeded_default_backend facts) then Min_reduction 0
     else
@@ -6087,10 +6065,6 @@ let seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink:sink_o
     reduction_sink_backend facts
     && Option.value_or_thunk sink_override ~default:reduction_sink_enabled
   in
-  let admit_narrow () =
-    seeded_default_backend facts
-    && Option.value_or_thunk seed_narrow ~default:seed_narrow_storage_enabled
-  in
   if
     (not
        (seeded_default_backend facts || reduction_sink_backend facts || seeded_split_backend facts))
@@ -6098,7 +6072,7 @@ let seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink:sink_o
     || (not (Sched.default_pipeline_fissions ()))
     || (gate_off () && min_serial () <= 0 && not (sink_enabled ()))
   then None
-  else Some (gate (), min_serial (), sink_enabled (), admit_narrow ())
+  else Some (gate (), min_serial (), sink_enabled ())
 
 (* The split reductions first, whole-routine and before any segmentation, as the search's [F_split]
    seeds apply them: the partials edge each split mints is what fission cuts the two passes apart
@@ -6241,8 +6215,7 @@ let seeded_segment_params ~capabilities ~limits ~accum_prec ~static_indices ~gat
        pre)
 
 let seeded_decisions ?memo ?(print_census = true) ~facts ~scatter_packets ~capabilities ~limits
-    ~accum_prec ~admit_narrow ~static_indices ~gate ~ranked_below ~sink_enabled (opt : LL.optimized)
-    =
+    ~accum_prec ~static_indices ~gate ~ranked_below ~sink_enabled (opt : LL.optimized) =
   let keep_mapping = Sched.fission_keep_mapping ~is_gpu:true ~limits in
   let digest ~with_placements seg =
     SC.digest (SC.canonicalize ~static_indices ~with_placements seg)
@@ -6304,7 +6277,7 @@ let seeded_decisions ?memo ?(print_census = true) ~facts ~scatter_packets ~capab
     | `Zeros | `Solo -> None
     | `Normal when not sink_enabled -> None
     | `Normal -> (
-        match seeded_sunk_schedule ~limits ~accum_prec ~admit_narrow ~static_indices pre with
+        match seeded_sunk_schedule ~limits ~accum_prec ~static_indices pre with
         | None -> None
         | Some (n_swaps, sched) -> (
             match Sched.apply_classified ~static_indices sched (LL.hermetic_copy pre) with
@@ -6398,40 +6371,34 @@ let seeded_plan_choice (plan : seeded_plan) =
       }
 
 (* The splits alone: the plan before any per-segment decision, and where none is taken. *)
-let unsegmented_plan ~admit_narrow split =
-  {
-    sp_split = split;
-    sp_segments = None;
-    sp_refined = 0;
-    sp_start = None;
-    sp_admit_narrow = admit_narrow;
-  }
+let unsegmented_plan split =
+  { sp_split = split; sp_segments = None; sp_refined = 0; sp_start = None }
 
 (* The plan on [opt], the routine [split] was applied to. *)
 let seeded_plan_on ?memo ?print_census ~facts ~scatter_packets ~capabilities ~limits ~accum_prec
-    ~admit_narrow ~static_indices ~gate ~ranked_below ~sink_enabled ~split opt =
+    ~static_indices ~gate ~ranked_below ~sink_enabled ~split opt =
   match
     seeded_decisions ?memo ?print_census ~facts ~scatter_packets ~capabilities ~limits ~accum_prec
-      ~admit_narrow ~static_indices ~gate ~ranked_below ~sink_enabled opt
+      ~static_indices ~gate ~ranked_below ~sink_enabled opt
   with
-  | None -> unsegmented_plan ~admit_narrow split
+  | None -> unsegmented_plan split
   | Some (segmentation, segs, refined) ->
       {
-        (unsegmented_plan ~admit_narrow split) with
+        (unsegmented_plan split) with
         sp_segments = Some (segmentation, segs);
         sp_refined = refined;
       }
 
-let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow ?memo
+let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?memo
     ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~facts ~limits ~accum_prec
     ~static_indices (opt : LL.optimized) =
   match
-    seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow ~facts
+    seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink ~facts
       ~configured_gate:(fun () -> seeded_default_gate ~limits)
       ()
   with
   | None -> None
-  | Some (gate, min_serial, sink_enabled, admit_narrow) -> (
+  | Some (gate, min_serial, sink_enabled) -> (
       (* Hermetic, prelude included: deriving the plan must leave the caller's lowering as it
          was. *)
       let scatter_packets = Sched.scatter_packets_enabled ~facts in
@@ -6447,7 +6414,7 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
             ]
       in
       match
-        seeded_plan_on ?memo ~facts ~scatter_packets ~capabilities ~limits ~accum_prec ~admit_narrow
+        seeded_plan_on ?memo ~facts ~scatter_packets ~capabilities ~limits ~accum_prec
           ~static_indices ~gate ~ranked_below ~sink_enabled ~split opt
       with
       | { sp_split = []; sp_segments = None; _ } ->
@@ -6481,8 +6448,8 @@ let seeded_plan ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narr
                       Some
                         {
                           (seeded_plan_on ~memo ~print_census:false ~facts ~scatter_packets
-                             ~capabilities ~limits ~accum_prec ~admit_narrow ~static_indices ~gate
-                             ~ranked_below ~sink_enabled ~split split_opt)
+                             ~capabilities ~limits ~accum_prec ~static_indices ~gate ~ranked_below
+                             ~sink_enabled ~split split_opt)
                           with
                           sp_start = Some start;
                         });
@@ -6506,16 +6473,15 @@ let seeded_resplit ?memo (plan : seeded_plan) split (opt : LL.optimized) =
    [model_default], which starts from it (gh-ocannl-1253). [seeding] is {!seeded_settings}'s
    answer. *)
 let seeded_apply_with ~validate ?(on_choice = fun (_ : seeded_choice) -> ()) ~capabilities ~facts
-    ~limits ~accum_prec ~static_indices ~seeding:(gate, min_serial, sink_enabled, admit_narrow)
+    ~limits ~accum_prec ~static_indices ~seeding:(gate, min_serial, sink_enabled)
     (opt : LL.optimized) =
   let open Result_syntax in
   let t0 = Unix.gettimeofday () in
   let scatter_packets = Sched.scatter_packets_enabled ~facts in
   let opt, split = seeded_split ~facts ~min_serial ~static_indices opt in
-  on_choice (seeded_plan_choice (unsegmented_plan ~admit_narrow split));
+  on_choice (seeded_plan_choice (unsegmented_plan split));
   let plan =
-    seeded_plan_on ~facts ~scatter_packets ~capabilities ~limits ~accum_prec ~admit_narrow
-      ~static_indices ~gate
+    seeded_plan_on ~facts ~scatter_packets ~capabilities ~limits ~accum_prec ~static_indices ~gate
       ~ranked_below:(seeded_ranker ~capabilities ~limits ~static_indices)
       ~sink_enabled ~split opt
   in
@@ -6524,8 +6490,7 @@ let seeded_apply_with ~validate ?(on_choice = fun (_ : seeded_choice) -> ()) ~ca
   logf "seeded_default: plan derived in %.3f s" (Unix.gettimeofday () -. t0);
   logf "seeded_default: gate %s" (seed_gate_diagnostic_tag ~facts gate);
   let* (_, tuples), applied =
-    seeded_replay_fission ~scatter_packets ~limits ~accum_prec ~admit_narrow ~static_indices
-      plan.sp_segments opt
+    seeded_replay_fission ~scatter_packets ~limits ~accum_prec ~static_indices plan.sp_segments opt
   in
   let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
   let+ posts = if applied then validate posts else Ok posts in
@@ -6606,7 +6571,7 @@ let model_incumbent ~capabilities ~facts ~limits ~static_indices ~untuned opt =
    untuned plan. On a hermetic copy unless [~hermetic:false]. *)
 let model_split_prelude ?(hermetic = true) ~facts ~static_indices ~untuned (opt : LL.optimized) =
   match untuned with
-  | Some (_, min_serial, _, _) ->
+  | Some (_, min_serial, _) ->
       fst
         (seeded_split ~facts ~min_serial ~static_indices
            (if hermetic then LL.hermetic_copy opt else opt))
@@ -8289,10 +8254,10 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
              was enumerated under both, and carries them as data. The preset flavors keep the
              untuned pipeline's coarse cuts and separate zero, with the default pipeline's
              placements (statement-crossing [Local]s promoted on GPU). *)
-          let run_seeded ~fallback ~admit_narrow segments =
+          let run_seeded ~fallback segments =
             let+ ((_, tuples) as segmented), applied =
-              seeded_replay_fission ~fallback ~scatter_packets ~limits ~accum_prec ~admit_narrow
-                ~static_indices segments opt
+              seeded_replay_fission ~fallback ~scatter_packets ~limits ~accum_prec ~static_indices
+                segments opt
             in
             if applied then
               ignore
@@ -8306,9 +8271,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             | F_seeded plan ->
                 (* The untuned compile's own replay, so the candidate is the step it ships, its
                    fallback to the default segments included. *)
-                let+ segmented, applied =
-                  run_seeded ~fallback:true ~admit_narrow:plan.sp_admit_narrow plan.sp_segments
-                in
+                let+ segmented, applied = run_seeded ~fallback:true plan.sp_segments in
                 if Option.is_some plan.sp_segments && not applied then
                   logf "%s: the plan's segments did not apply; compiled the default segments"
                     candidate;
@@ -8317,15 +8280,12 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                 (* gh-ocannl-1664: the same replay of the swapped plan, without its fallback: a swap
                    that does not apply is this single's decline. *)
                 let+ segmented, _ =
-                  run_seeded ~fallback:false ~admit_narrow:plan.sp_admit_narrow
-                    (seeded_swap plan (entries @ staff)).sp_segments
+                  run_seeded ~fallback:false (seeded_swap plan (entries @ staff)).sp_segments
                 in
                 segmented
             | F_resplit { plan; _ } ->
                 (* gh-ocannl-1697: the re-derived plan's replay, likewise without the fallback. *)
-                let+ segmented, _ =
-                  run_seeded ~fallback:false ~admit_narrow:plan.sp_admit_narrow plan.sp_segments
-                in
+                let+ segmented, _ = run_seeded ~fallback:false plan.sp_segments in
                 segmented
             | F_preset { block_size; privatize; config_thresholds } ->
                 let preset seg =
@@ -9500,11 +9460,11 @@ module Make (D : Driver) = struct
             (Option.value_exn on_unrecovered) classified
         | Error failure -> Outcome.raise_failure failure)
 
-  let seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow
+  let seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink
       ?(on_choice = fun (_ : seeded_choice) -> ()) ctx bindings =
     let facts = D.backend_facts ctx in
     match
-      seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow ~facts
+      seeded_settings ?min_reduction ?seed_gate ?min_serial ?reduction_sink ~facts
         ~configured_gate:(fun () -> seeded_default_gate ~limits:(D.hardware_limits ctx))
         ()
     with
@@ -9570,12 +9530,12 @@ module Make (D : Driver) = struct
   let report_or_release ?(what = "a compile its report failed on") ~report result =
     check_or_release ~what ~check:report result
 
-  let seeded_default ?name ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow
-      ?report ctx comp bindings =
+  let seeded_default ?name ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?report ctx comp
+      bindings =
     let choice = ref no_seeded_choice in
     let emit () = Option.iter report ~f:(fun f -> f !choice) in
     match
-      seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink ?seed_narrow
+      seeded_transform ?min_reduction ?seed_gate ?min_serial ?reduction_sink
         ~on_choice:(fun c -> choice := c)
         ctx bindings
     with

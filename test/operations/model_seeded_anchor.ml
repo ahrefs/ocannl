@@ -61,8 +61,7 @@ let auto_gate_configured =
 
 (* What the configured gate resolved to here: [auto]'s ranking ([Autotune.Ranked]), on CUDA or
    HIP. *)
-let ranked_gate_here =
-  match seeding_here with Some (Autotune.Ranked _, _, _, _) -> true | _ -> false
+let ranked_gate_here = match seeding_here with Some (Autotune.Ranked _, _, _) -> true | _ -> false
 
 (* Full mantissas: [k / 1009 - 1/2] over a stride coprime to 1009. *)
 let values ~n ~stride =
@@ -278,8 +277,8 @@ let () =
   Stdio.eprintf "seeding gate here: %s (not part of the golden)\n"
     (match seeding_here with
     | None -> "none"
-    | Some (Autotune.Ranked _, _, _, _) -> "ranked"
-    | Some (Autotune.Min_reduction t, _, _, _) -> Printf.sprintf "threshold %d" t);
+    | Some (Autotune.Ranked _, _, _) -> "ranked"
+    | Some (Autotune.Min_reduction t, _, _) -> Printf.sprintf "threshold %d" t);
   let count_leg =
     Verdict.leg
       ~aggregation:(if counted then `Environment else `Backend)

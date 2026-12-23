@@ -864,12 +864,11 @@ files.
   staging#2010 resolved f16 wide (52.4 against 10.4 ms, 0 against 99 of 353 segments seeded). Only
   the sink changes numerics: the sunk accumulator sits below its write loops, where code generation
   widens it, and rounds once (a bf16 bias gradient's total error vs f64 went 1.80 → 0.088).
-  `gpu_default_seed_narrow_storage` (the `approximate` profile's; the name predates the split)
-  admits widening sites to the sink only, threaded as `seed_narrow`/`admit_narrow` and recorded in
-  the plan (`sp_admit_narrow`): the replay re-derives a sunk segment's chain, so a replay under a
-  different admission would sink different statements. Under `approximate` it bites on CUDA bf16 and
-  on fp8; HIP's bf16 and both backends' f16 are narrow there (`bf16_arithmetic=true`,
-  `fp16_arithmetic=true`). Pinned by `test/operations/seeded_narrow_storage`.
+  Since gh-ocannl-2362 lowering sinks eligible narrow reductions before scheduling on every
+  backend. The scheduler leaves widening sites alone. Removing the redundant admission
+  (gh-ocannl-1634) leaves the default cache keys and saved schedules intact. The seeded plan
+  lives only in memory, and a fissioned winner stores the resolved per-segment schedules.
+  Entries with the former opt-in codegen tag simply miss.
 - **The untuned default keeps scalar blocktiles at f32-accumulating narrow sites by measured
   boundary** (gh-ocannl-2360). Follow-up to gh-ocannl-1663: a prototype admitting staged untwinned
   GPU MMA leaves (`32x32x32`, `16x32x32`, `32x32x16`) in `Autotune.seeded_default` at

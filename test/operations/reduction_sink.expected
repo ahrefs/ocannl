@@ -7,11 +7,10 @@ an overwrite (no self-read) is not an accumulation and is left alone: true
 the optimizer has already sunk the bf16 accumulator: no chain, even at storage precision: true
 a bf16 accumulator its backend widens to f32 is left alone: true
 the same bf16 accumulator kept at its storage precision is sunk (the control): true
-admitted, the widened bf16 accumulator is sunk by the chain it gets at its storage precision: true
 schedule_op_lines prints one line per op, a node as its label#id and never its record: true
 structural: for cuda the untuned plan sinks a segment with the seeding off, seeding none: true
 structural: the untuned Metal plan sinks a segment without sketching or splitting: true
-structural: Metal still only sinks with sketching and narrow admission requested: true
+structural: Metal still only sinks with sketching requested: true
 structural control: Metal with the sink and split off derives no plan: true
 structural control: for cuda with the sink off nothing is sunk: true
 structural control: for cc no plan is derived: true

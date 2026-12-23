@@ -1260,10 +1260,6 @@ and seeded_plan = {
   sp_start : seeded_start option;
       (** The plan's decision rule, as {!val-seeded_plan} derives it; [None] in the plans the
           untuned compile builds for itself. *)
-  sp_admit_narrow : bool;
-      (** Whether the plan was decided admitting narrow-storage sites to the reduction sink
-          ({!Autotune.seeded_default}'s [seed_narrow], gh-ocannl-1405); its replay re-derives each
-          sunk segment's chain under the same admission. *)
 }
 (** The seeded untuned plan as a replayable value (gh-ocannl-1388): what {!Autotune.seeded_default}
     decides for one lowering. {!Autotune.tune} derives it on its base lowering and seeds it as its

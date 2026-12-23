@@ -271,16 +271,14 @@ val codegen_tag :
     [Context.codegen_capabilities]: a required argument, so no key-minting site can default to a
     resolution codegen does not use.
 
-    Beyond the four layers, four regime markers enter the tag only away from the regime the keys
+    Beyond the four layers, three regime markers enter the tag only away from the regime the keys
     predating them were minted under, so those keys are unchanged:
     - [zero-elision], on a backend whose [facts] bind a hardware grid
       ({!Ir.Backend_intf.binds_hardware_grid}) with [gpu_elide_covered_zeros] on: the elision
       rewrites a GPU routine's timed kernel list after its transform (gh-ocannl-1257); a CPU
       backend's kernels never depend on it.
-    - [seed-narrow-storage], on a backend that seeds its untuned default
-      ([Ir.Backend_intf.backend_facts.seeds_untuned_default]) with [gpu_default_seed_narrow_storage]
-      on (gh-ocannl-1405).
-    - [no-model-default-tensorize], on such a backend with [model_default_tensorize] off
+    - [no-model-default-tensorize], on a backend that seeds its untuned default
+      ([Ir.Backend_intf.backend_facts.seeds_untuned_default]) with [model_default_tensorize] off
       (gh-ocannl-1663).
     - [forced-tile-mma-decline], on any backend while the test-only forced decline
       ({!Utils.tile_mma_decline_forced}) holds: every tensorized candidate then renders as its
