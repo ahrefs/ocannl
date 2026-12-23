@@ -19,17 +19,18 @@
    on every preset here ([schedule_cache_device] makes the same claim on the running backend's own
    limits; this scan holds no backend).
 
-   No [Untimed] field is read outside [backend_intf.ml] (record literals SET them; a field access or
-   a binding record pattern READS), the accessor [Backend_intf.untimed_limits] is referenced only
-   from [autotune.ml], and inside [autotune.ml] no top-level definition [Autotune.tune] reaches
-   references one that (transitively) reaches the accessor -- past two sanctions: the seeded plan,
-   wherever a definition [tune] reaches that names the plan's digest calls it, and the seeded
-   transform only where the search-less fallback spells it, the fallback called only from
-   search-less branches or a path marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its
-   section below states the forms it reads). The codegen-stage modules are thereby covered by the
-   first rule. The reach is a call graph over [autotune.ml]'s top-level bindings and modules by
-   name, which over-approximates (a local shadowing a top-level name adds an edge), so it can refuse
-   wrongly but not pass wrongly within the file; other modules cannot reach the fields at all.
+   No [Untimed] field is read outside [device_description.ml] (record literals SET them; a field
+   access or a binding record pattern READS), the accessor [Backend_intf.untimed_limits] is
+   referenced only from [autotune.ml], and inside [autotune.ml] no top-level definition
+   [Autotune.tune] reaches references one that (transitively) reaches the accessor -- past two
+   sanctions: the seeded plan, wherever a definition [tune] reaches that names the plan's digest
+   calls it, and the seeded transform only where the search-less fallback spells it, the fallback
+   called only from search-less branches or a path marked as not searching (gh-ocannl-1491,
+   gh-ocannl-1570; its section below states the forms it reads). The codegen-stage modules are
+   thereby covered by the first rule. The reach is a call graph over [autotune.ml]'s top-level
+   bindings and modules by name, which over-approximates (a local shadowing a top-level name adds an
+   edge), so it can refuse wrongly but not pass wrongly within the file; other modules cannot reach
+   the fields at all.
 
    The scan rules are pure functions over source text, run on synthetic violations and their nearest
    honest neighbours before the repository. *)
@@ -457,7 +458,7 @@ let field_reads ~fields (source : string) : string list =
   List.rev !found
 
 (* Sorted, deduplicated fields from [fields] read inside the top-level value binding [binding_name]
-   of [source] (e.g. [untimed_limits] or [reporting_limits] in [backend_intf.ml]). *)
+   of [source] (e.g. [untimed_limits] or [reporting_limits] in [device_description.ml]). *)
 let binding_field_reads ~binding_name ~fields (source : string) : string list =
   let found = ref [] in
   let last = Test_scan.Ocaml_source.last_opt in
@@ -1429,11 +1430,11 @@ let () =
   let base path = Stdlib.Filename.basename path in
   let read path = In_channel.read_all path in
   let is_lib path = String.is_substring path ~substring:"arrayjit/lib/" in
-  let backend_intf =
-    List.find sources ~f:(fun f -> is_lib f && String.equal (base f) "backend_intf.ml")
+  let device_description =
+    List.find sources ~f:(fun f -> is_lib f && String.equal (base f) "device_description.ml")
   in
-  p "the scan reads backend_intf.ml" (Option.is_some backend_intf);
-  Option.iter backend_intf ~f:(fun f ->
+  p "the scan reads device_description.ml" (Option.is_some device_description);
+  Option.iter device_description ~f:(fun f ->
       let source = read f in
       let untimed_reads = binding_field_reads ~binding_name:accessor ~fields:all_fields source in
       let reporting_reads =
@@ -1462,16 +1463,18 @@ let () =
       in
       p "the Key, Untimed and Reporting projections partition hardware_limits pairwise-disjointly"
         disjoint);
-  let outside_intf =
-    List.filter sources ~f:(fun f -> not (String.equal (base f) "backend_intf.ml"))
+  let outside_description =
+    List.filter sources ~f:(fun f -> not (String.equal (base f) "device_description.ml"))
   in
-  p_all ~min:20 "no source but backend_intf.ml reads an Untimed field" outside_intf ~f:(fun f ->
+  p_all ~min:20 "no source but device_description.ml reads an Untimed field" outside_description
+    ~f:(fun f ->
       match field_reads ~fields:untimed_fields (read f) with
       | [] -> true
       | reads ->
           eprintf "%s reads %s\n" f (String.concat ~sep:", " reads);
           false);
-  p_all ~min:20 "no source but backend_intf.ml reads a Reporting field" outside_intf ~f:(fun f ->
+  p_all ~min:20 "no source but device_description.ml reads a Reporting field" outside_description
+    ~f:(fun f ->
       match field_reads ~fields:reporting_fields (read f) with
       | [] -> true
       | reads ->
@@ -1479,13 +1482,13 @@ let () =
           false);
   let is_core_autotune f = String.is_suffix f ~suffix:"arrayjit/lib/autotune.ml" in
   p_all ~min:20 "only autotune.ml references the Untimed accessor"
-    (List.filter outside_intf ~f:(Fn.non is_core_autotune))
+    (List.filter outside_description ~f:(Fn.non is_core_autotune))
     ~f:(fun f ->
       let ok = not (references ~name:accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f accessor;
       ok);
   p_all ~min:20 "only autotune.ml references the Reporting accessor"
-    (List.filter outside_intf ~f:(Fn.non is_core_autotune))
+    (List.filter outside_description ~f:(Fn.non is_core_autotune))
     ~f:(fun f ->
       let ok = not (references ~name:reporting_accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f reporting_accessor;

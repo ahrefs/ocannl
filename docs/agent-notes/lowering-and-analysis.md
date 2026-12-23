@@ -309,7 +309,8 @@ files.
   on first use, so stating them at runtime (`Utils.state_config`) after first use does not move them. Caches with an
   identity of their own still state their own extra inputs (the analysis cache's
   `inline_complex_computations`, the cc probe cache's compiler/arch/simd settings).
-- The device description is classified per FIELD the same way (gh-ocannl-1253):
+- The device description (`device_description.ml`, its types in `device_description_types.ml`,
+  re-exported by `Backend_intf`) is classified per FIELD the same way (gh-ocannl-1253):
   `Backend_intf.limits_key` destructures the whole `hardware_limits` record with no `; _`,
   copying each `Key` field (read by schedule construction, codegen or timing) into
   `Limits_key.t` and binding each `Untimed` one (read only by the untimed choosers) to `_`, and

@@ -137,6 +137,8 @@
   serial_workgroup
   assignments
   task
+  device_description_types
+  device_description
   backend_intf
   backend_impl
   compiler_options

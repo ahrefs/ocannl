@@ -372,7 +372,7 @@ defect:
   accumulates in f32 registers (strictly better rounding than the scalar fallback it replaces, which
   rounded to bf16 per term), and transposed operands are supported — every fragment element is
   gathered through an explicit `(row, col)` address, so `ta`/`tb` only swap that address.
-- **Seeding (`backend_intf.ml`, `autotune.ml`).** `mma_format_tiles` is keyed on the
+- **Seeding (`device_description_types.ml`, `autotune.ml`).** `mma_format_tiles` is keyed on the
   `(a, b, accumulator)` format triple rather than the operand pair, and `mma_tile_for_precisions`
   takes `~d_prec` (`mma_acc_format_of_prec`: the accumulator admits no policy choice — f32 storage
   accumulates as `Mma_f32` even under the tf32 policy, which truncates only multiplicands). Each
