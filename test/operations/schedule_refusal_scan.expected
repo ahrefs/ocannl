@@ -1,16 +1,23 @@
-control: a bare invalid_arg before the bound leaves 1 unmarked site(s): true
-control: a qualified Stdlib.invalid_arg leaves 1 unmarked site(s): true
-control: a failwith leaves 1 unmarked site(s): true
-control: a Printf.ksprintf failwith leaves 1 unmarked site(s): true
-control: a raised Invalid_argument leaves 1 unmarked site(s): true
-control: a raised Failure leaves 1 unmarked site(s): true
+control: raise-free apply_classified: no unmarked raises through apply_classified + with_fission_state + fission_segmented + fission_replay: true
+control: apply_classified detects every spelling in op: true
+control: apply_classified detects every spelling in apply_classified: true
+control: apply_classified detects every spelling in with_fission_state: true
+control: apply_classified detects every spelling in fission_segmented: true
+control: apply_classified detects every spelling in fission_replay: true
+control: missing apply_classified is refused: true
+control: missing with_fission_state is refused: true
+control: missing fission_segmented is refused: true
+control: missing fission_replay is refused: true
+control: raise-free sketch_schedule: no unmarked raises through sketch_schedule: true
+control: sketch_schedule detects every spelling in op: true
+control: sketch_schedule detects every spelling in sketch_schedule: true
+control: missing sketch_schedule is refused: true
+control: refuse must precede the entry point: true
+control: empty source is refused: true
 control: a marked site leaves 0 unmarked site(s): true
 control: two sites under one marker leaves 1 unmarked site(s): true
 control: a marker beyond the window leaves 1 unmarked site(s): true
-control: a site after the bound leaves 0 unmarked site(s): true
 control: a comment naming invalid_arg leaves 0 unmarked site(s): true
-control: a source without the bound is refused: true
-schedule.ml: every untyped raise bound before apply_classified carries its own invariant marker: true
-schedule.ml binds refuse, the typed alternative, before apply_classified: true
-sketch_families.ml: every untyped raise bound before sketch_schedule carries its own invariant marker: true
-sketch_families.ml binds refuse, the typed alternative, before sketch_schedule: true
+control: raising wrappers outside the region: no unmarked raises through apply_classified + with_fission_state + fission_segmented + fission_replay: true
+schedule.ml: no unmarked raises through apply_classified + with_fission_state + fission_segmented + fission_replay: true
+sketch_families.ml: no unmarked raises through sketch_schedule: true
