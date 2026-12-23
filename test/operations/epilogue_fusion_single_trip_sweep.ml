@@ -17,8 +17,9 @@
    the instance: on each site below, the fused twin of EVERY whole-routine seed the search would
    propose ([Autotune.search_seeding]'s [ss_whole], sketch and coalesced, each seed's flag-flipped
    twin) is compiled and run. These twins probe fusion independently of the family tree's
-   fused-flavor preconditions. Every admitted twin must equal the untuned two-kernel run; every
-   other one must be refused typed (a crash is not a quiet exclusion from the population).
+   fused-flavor preconditions. Every plain block-tile twin must run (gh-ocannl-3009). Tensorized
+   twins may decline with a typed refusal. Every admitted twin must equal the untuned two-kernel
+   run. This checks admission of the seeds offered, not the size of the seed menu.
 
    The sites are chosen for their single-trip producers: one full k block and an edge (the k-split,
    batched as in transformer_names and not), four full blocks and an edge, k exactly one block (a
@@ -199,8 +200,13 @@ let sweep ?(admits_partitioned = false) tag build =
     | `Withheld aggregation -> (false, Some aggregation)
   in
   let claim label xs ~f = gated_all ?aggregation ~when_ ~on:backend_name label xs ~f in
-  claim (tag ^ ": every fused twin swept runs or is refused typed") twins ~f:(fun t ->
-      match t.outcome with Ran _ | Refused _ -> true | Crashed _ -> false);
+  (* Quantify over the whole sweep: some sites have only tensorized seeds, and a refusal must remain
+     visible even when another twin keeps the bitwise comparison nonempty. *)
+  claim (tag ^ ": every plain block-tile twin runs and only tensorized twins may decline") twins
+    ~f:(fun t ->
+      match (t.pipeline, t.outcome) with
+      | _, Ran _ | (Cpu_packed | Tensorized), Refused _ -> true
+      | Plain_block_tile, Refused _ | _, Crashed _ -> false);
   claim (tag ^ ": every admitted fused twin equals the unfused reference bitwise") ran
     ~f:(fun got -> Array.equal Float.equal got want);
   (* gh-ocannl-1733: a k-split's last segment, a loop starting above 0, is the last writer of the
