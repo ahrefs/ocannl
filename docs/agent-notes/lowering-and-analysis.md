@@ -875,7 +875,7 @@ files.
   `-inf` -- `cc_backend_fast_math` (in the same `approximate` profile) is a finite-math licence
   under which the C compiler folds such a comparison, which turned masked-prefix rows into NaN,
   and a comparison against the lowest finite value misclassifies that value itself; the
-  recurrence instead floors the running max at `Online_softmax.lowest_finite` where it is
+  recurrence instead floors the running max at `Online_softmax_core.lowest_finite` where it is
   subtracted, so `-inf` never meets itself -- and no formulation survives finite-math-only
   anyway (a probe showed clang mis-evaluating `exp(-inf - floor)` at a peeled first iteration),
   so `cc_backend_fast_math` now takes `-ffinite-math-only` back, and the test is rerun under the
@@ -884,15 +884,19 @@ files.
   ungated inside `simplify_llc`, now the `Fp_algebra` member) reassociates it into `(l + m) - m`,
   which cancels catastrophically (the generated C was the evidence; gh-ocannl-998).
 - **`Online_softmax`'s third shape fuses the attention backward** (gh-ocannl-1002, gate
-  `online_softmax_backward`; `find_backward`): it anchors on the normalizer found in the SAME pass
-  (a backward lowered alone declines), so it cannot be a later fixpoint round. Traps: (a) the visit
+  `online_softmax_backward`; `Online_softmax_backward.find_backward`): it anchors on the normalizer
+  found in the SAME pass (a backward lowered alone declines), so it cannot be a later fixpoint
+  round. It and the block fold below live in files of their own, each a `find_` returning a match
+  record and an emission from that record, over the vocabulary in `Online_softmax_core`; the three
+  are private modules of `ir`, because minting the backward's `dp` marker is a license that only
+  `Online_softmax.dprob_local`, behind its gate, may hand out. Traps: (a) the visit
   cap exempts a read in a `Set` at its own write position but counts one in a `Set_local`, so the
   scan plus the fused nests reading one node materialize it -- the dQ, dK and dV nests read `e`,
   `n` and the scores' reduction, one counted visit each; (b) a symbol bound by two sibling loops makes the routine
   uncacheable (`analysis_digest`), so mint one per loop; (c) Base's `Float.max_value` is infinity
   (`max_finite_value` is not): the forward's f64 floor was `-inf` until the f64 test here ran.
 - **`Online_softmax`'s fourth shape is the single-pass block fold** (gh-ocannl-1003, key
-  `online_softmax_block`; `find_fold`): one scan per row over key blocks, the block's scores and
+  `online_softmax_block`; `Online_softmax_fold.find_fold`): one scan per row over key blocks, the block's scores and
   the row's output numerator in minted tiles the body updates in place. Traps: (a) it cannot sit
   where the two-pass scan does -- the lowering computes `V` after the softmax chain -- so it goes at
   the value pass, and the elementwise definitions between the max and the value pass that read the
