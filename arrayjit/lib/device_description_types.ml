@@ -179,6 +179,7 @@ type mp_residency_limits = {
   mp_warp_size : int option; [@sexp.option]
   mp_workgroup_memory_bytes : int;
   mp_workgroup_memory_reserve_bytes : int;
+  mp_integrated : bool; [@sexp_drop_default.equal] [@default false]
 }
 [@@deriving compare, sexp_of]
 (** Physical per-multiprocessor (SM / WGP / CU) workgroup-residency geometry (gh-ocannl-2518): the
@@ -191,7 +192,8 @@ type mp_residency_limits = {
     hardware unit (SM on CUDA, WGP on RDNA3/4 wave32 HIP, CU on CDNA wave64 HIP). Distinct from the
     [Untimed] cost-model advisories ([multiprocessors], [max_resident_threads],
     [workgroup_bytes_per_multiprocessor]), which may be unset or overridden for ranking calibration
-    without altering the seed space. *)
+    without altering the seed space. [mp_integrated] keeps the memory model with the device whose
+    residency it qualifies for bank-padding sibling selection (gh-ocannl-2576). *)
 
 type hip_device_residency_query = {
   hip_gcn_arch_name : string;
@@ -199,6 +201,7 @@ type hip_device_residency_query = {
   hip_multiprocessor_count : int;
   hip_max_threads_per_multiprocessor : int;
   hip_shared_mem_per_multiprocessor : int;
+  hip_integrated : bool;
 }
 (** Raw HIP device attributes needed to classify one device's physical LDS accounting unit
     independently of MMA support (gh-ocannl-2518). *)

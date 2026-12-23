@@ -82,6 +82,7 @@ let full =
           mp_warp_size = Some 32;
           mp_workgroup_memory_bytes = 102400;
           mp_workgroup_memory_reserve_bytes = 1024;
+          mp_integrated = false;
         };
       ];
     max_thread_private_bytes = Some 4096;
@@ -147,8 +148,8 @@ let full =
     codegen_tag = Some "tag";
   }
 
-(* One change per field, each to a value the field cannot already hold in [full] -- two for the
-   vector file, one per component. *)
+(* Each toggle sets a value different from [full]. The vector file and workgroup residency have
+   independent components that must move the key on their own. *)
 let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
   [
     ("max_bound_pools", fun l -> { l with max_bound_pools = Some 7 });
@@ -167,8 +168,17 @@ let toggles : (string * (BI.hardware_limits -> BI.hardware_limits)) list =
                 mp_warp_size = Some 32;
                 mp_workgroup_memory_bytes = 131072;
                 mp_workgroup_memory_reserve_bytes = 0;
+                mp_integrated = false;
               };
             ];
+        } );
+    (* Identical occupancy limits can seed different nopad menus on integrated and discrete GPUs. *)
+    ( "workgroup_residency",
+      fun l ->
+        {
+          l with
+          workgroup_residency =
+            List.map l.workgroup_residency ~f:(fun mp -> { mp with mp_integrated = true });
         } );
     ("max_thread_private_bytes", fun l -> { l with max_thread_private_bytes = Some 1 });
     ("max_workgroup_dims", fun l -> { l with max_workgroup_dims = Some (1, 1, 1) });
@@ -349,6 +359,7 @@ let presets =
               mp_warp_size = Some 32;
               mp_workgroup_memory_bytes = 102400;
               mp_workgroup_memory_reserve_bytes = 1024;
+              mp_integrated = false;
             };
           ];
         max_workgroup_dims = Some (1024, 1024, 64);

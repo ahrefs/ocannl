@@ -2682,6 +2682,7 @@ extern "C" __global__ void ocannl_timing_phase(unsigned int* ids) {
                {
                  Backend_intf.hip_gcn_arch_name = a.gcn_arch_name;
                  hip_warp_size = a.warp_size;
+                 hip_integrated = a.integrated;
                  hip_multiprocessor_count = a.multiprocessor_count;
                  hip_max_threads_per_multiprocessor = a.max_threads_per_multiprocessor;
                  hip_shared_mem_per_multiprocessor = a.shared_mem_per_multiprocessor;

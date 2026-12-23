@@ -108,6 +108,7 @@ let () =
               mp_warp_size = Some 32;
               mp_workgroup_memory_bytes = 102400;
               mp_workgroup_memory_reserve_bytes = 1024;
+              mp_integrated = false;
             };
           ];
       }

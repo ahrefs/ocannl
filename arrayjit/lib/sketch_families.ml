@@ -2062,49 +2062,28 @@ let gpu_stage_padded_minor ~prec ~no_bank_pad minor_extent =
   if no_bank_pad then minor_extent
   else Option.value (gpu_stage_bank_pad_stride ~prec minor_extent) ~default:minor_extent
 
-(* gh-ocannl-2518: whether +16 B bank padding lowers the effective integer workgroups-per-MP
-   residency floor on a launch whose grid actually saturates the padded residency. Accounting for
-   warp-rounded thread occupancy keeps thread-bound shallow-K tiles (e.g. 64x64x8, 32x32x8, 16x16x8)
-   out of the trigger, and requiring [grid_blocks > mp_count * res_padded] keeps under-subscribed
-   launches (e.g. outproj b8, 64 blocks on 16 WGPs / 46 SMs) on their padded leaf. When true,
-   [blocktile_child] emits a [" nopad"] sibling alongside the padded leaf so [Autotune] and
-   [model_default] can choose per device and geometry rather than regressing CUDA 64x64x32 /
-   64x64x64 or HIP deep-K tiles where conflict-free stores beat the extra resident workgroup. *)
+(* gh-ocannl-2518 / gh-ocannl-2576: one device must both saturate padded residency and gain enough
+   resident workgroups to justify timing the unpadded sibling. At fixed workgroup size the relative
+   gain in resident warps is the same. Keep integrated devices' full menu: the discrete measurements
+   do not cover their memory path. *)
 let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~grid_blocks
-    ~wg_threads ~unpadded_bytes ~padded_bytes : bool =
+    ~wg_threads ~unpadded_bytes ~padded_bytes ~min_gain : bool =
   if padded_bytes <= unpadded_bytes || unpadded_bytes <= 0 || wg_threads <= 0 || grid_blocks <= 0
   then false
   else
-    List.exists limits.Ir.Backend_intf.workgroup_residency
-      ~f:(fun
-          {
-            mp_count;
-            mp_max_threads;
-            mp_max_blocks;
-            mp_warp_size;
-            mp_workgroup_memory_bytes;
-            mp_workgroup_memory_reserve_bytes;
-          }
-        ->
+    List.exists limits.workgroup_residency ~f:(fun mp ->
         let blocks_for bytes =
-          Ir.Backend_intf.resident_blocks_per_mp
-            ?simdgroup_width:limits.Ir.Backend_intf.simdgroup_width ~workgroup_bytes:bytes
-            ~wg_threads
-            {
-              mp_count;
-              mp_max_threads;
-              mp_max_blocks;
-              mp_warp_size;
-              mp_workgroup_memory_bytes;
-              mp_workgroup_memory_reserve_bytes;
-            }
+          Ir.Backend_intf.resident_blocks_per_mp ?simdgroup_width:limits.simdgroup_width
+            ~workgroup_bytes:bytes ~wg_threads mp
         in
         match (blocks_for unpadded_bytes, blocks_for padded_bytes) with
         | Some res_unpadded, Some res_padded ->
-            let blocks_per_mp = grid_blocks / mp_count in
+            let blocks_per_mp = grid_blocks / mp.mp_count in
             res_padded > 0 && res_padded < res_unpadded
             && (blocks_per_mp > res_padded
-               || (blocks_per_mp = res_padded && grid_blocks % mp_count > 0))
+               || (blocks_per_mp = res_padded && grid_blocks % mp.mp_count > 0))
+            && (mp.mp_integrated
+               || Float.(of_int Int.(res_unpadded - res_padded) / of_int res_padded >= min_gain))
         | _ -> false)
 
 (* gh-ocannl-1842 / gh-ocannl-2516: when a GPU scalar blocktile has [bk < bn/tn] dividing [bn/tn]
@@ -4164,8 +4143,11 @@ let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) :
                               List.fold (matmul_batch_loops site) ~init:base_blocks
                                 ~f:(fun acc (_, n) -> sat_mul acc (Int.max 1 n))
                         in
+                        (* Narrow outproj losers gain at most 1/3, CUDA's deep-K winners 1/2. At
+                           width 64 even 1/7 wins on discrete HIP (64x64x32). *)
+                        let min_gain = if bn < 64 then 0.4 else 0. in
                         if
-                          bank_pad_drops_residency_tier ~limits ~grid_blocks ~wg_threads
+                          bank_pad_drops_residency_tier ~min_gain ~limits ~grid_blocks ~wg_threads
                             ~unpadded_bytes:unpadded ~padded_bytes:padded
                         then
                           subt (fun () ->
