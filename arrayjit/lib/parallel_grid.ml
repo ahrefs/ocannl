@@ -227,7 +227,7 @@ let parallel_grid_safe ~is_local ~syntax ~private_bytes_cap ~sym ~grid_range
   else
     let privatized = ref [] and ptr_aliased = ref [] and shared = ref (Set.empty (module Tn)) in
     let failed = ref None in
-    let private_bytes = ref 0 in
+    let private_bytes = ref (Some 0) in
     (* The box environment for the affine conflict query: the Grid loop itself plus every loop bound
        under its body. Loops enclosing the Grid loop are shared across chunks (chunks of one
        dispatch execute under the same outer-iteration values, with a join before the next), which
@@ -339,18 +339,21 @@ let parallel_grid_safe ~is_local ~syntax ~private_bytes_cap ~sym ~grid_range
               false)
             else (
               private_bytes :=
-                !private_bytes
-                + Tn.num_elems info.gl_tn
-                  * Ops.prec_in_bytes (Lazy.force info.gl_tn.Tn.storage_prec);
+                Option.bind !private_bytes ~f:(fun total ->
+                    Option.bind
+                      (Tn.checked_size_in_bytes_peek info.gl_tn)
+                      ~f:(Indexing.Checked.Int.add ~lo:0 total));
               privatized := info.gl_tn :: !privatized;
               true))
     in
     let cap = Lazy.force private_bytes_cap in
-    match !failed with
-    | Some why -> Error why
-    | None when !private_bytes > cap ->
-        Error (Grid_private_over_cap { private_bytes = !private_bytes; cap })
-    | None -> Ok (List.rev !privatized, !ptr_aliased, !shared, !private_bytes)
+    match (!failed, !private_bytes) with
+    | Some why, _ -> Error why
+    | None, Some bytes when bytes <= cap -> Ok (List.rev !privatized, !ptr_aliased, !shared, bytes)
+    | None, bytes ->
+        (* Saturate only the diagnostic: even a maximum cap cannot fit an overflow. *)
+        Error
+          (Grid_private_over_cap { private_bytes = Option.value bytes ~default:Int.max_value; cap })
 
 type first_index = First_index of int [@@unboxed]
 type last_index = Last_index of int [@@unboxed]

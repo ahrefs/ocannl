@@ -266,8 +266,8 @@ type grid_serial_reason =
           covering write (it fails the privatization rule). *)
   | Grid_private_over_cap of { private_bytes : int; cap : int }
       (** Every local the loop needs privatized could be, but their combined per-chunk footprint
-          [private_bytes] exceeds [cap], the resolved [cc_grid_private_bytes_cap]
-          ({!Ir.C_syntax.per_chunk_private_bytes_cap}). *)
+          exceeds [cap], the resolved [cc_grid_private_bytes_cap]. The reported [private_bytes]
+          saturates at [Int.max_value] on overflow ({!Ir.C_syntax.per_chunk_private_bytes_cap}). *)
   | Grid_below_min_updates of { updates : int; floor : int }
       (** The launch's estimated scalar updates ({!Ir.C_syntax.grid_update_count}, saturating at
           [floor]) fall below [floor], the resolved [cc_grid_min_updates] (for a multi-occurrence

@@ -28,6 +28,25 @@ val plan_arena_offsets :
     (callers fall back to {!plan_pool_segments}). Exposed for unit testing the coloring with
     synthetic sizes. *)
 
+val plan_upload :
+  cap:int ->
+  ctx_buffers:Ir.Backend_intf.ctx_buffers ->
+  Ir.Backend_intf.upload_arena list ->
+  int * int ->
+  [ `Extend of Ir.Backend_intf.upload_arena * int * int | `Allocate of int ]
+(** First fit for an upload [(size, alignment)], returning the arena, offset and new bump, or the
+    capacity to allocate. Growth is capped even when the held capacities overflow. *)
+
+val plan_floor_bytes :
+  dedicated:Ir.Tnode.t list ->
+  eligible:Ir.Tnode.t list ->
+  cliques:Ir.Tnode.t list list ->
+  kept:Ir.Tnode.t list ->
+  int * int * int
+(** Working, constant and overlapping bytes of the missing nodes in a link floor. Raises
+    {!Utils.User_error} on byte-count overflow. Like {!plan_upload}, exposed for testing synthetic
+    layouts without allocating the pools. *)
+
 val score_footprint :
   facts:Ir.Backend_intf.backend_facts ->
   limits:Ir.Backend_intf.hardware_limits ->

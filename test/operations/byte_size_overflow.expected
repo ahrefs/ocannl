@@ -2,6 +2,16 @@
 Backends.score_footprint refuses byte-overflow node: refused with User_error: true
 Backends.score_footprint: zero-extent with max_int peer has 0 working bytes: true
 Backends.score_footprint refuses segmented sum overflow: refused with User_error: true
+floor refuses an overflowing clique: refused with User_error: true
+floor refuses overflowing dedicated plus shared: refused with User_error: true
+floor refuses overflowing constants: refused with User_error: true
+floor preserves exact overlap at the aggregate limit: true
+floor preserves representable overlap past the aggregate limit: true
+floor refuses overflowing overlap: refused with User_error: true
+upload refuses an overflowing alignment and caps growth: true
+upload refuses an overflowing bump: true
+upload accepts a bump ending at max_int: true
+upload caps overflowing held capacities: true
 precondition: (half_m + 16) + (half_m + 32) wraps negative in plain int: true
 plan_arena_offsets: conflicting items whose sum overflows int return None: true
 plan_arena_offsets: align_up overflow near max_int returns None: true
@@ -14,15 +24,26 @@ plan_pool_segments refuses negative byte size: refused with User_error: true
 
 === C_syntax: heap_locals and local_decl_bytes ===
 precondition: 16 + Int.max_value wraps below routine_stack_locals_bytes: true
+Grid admits an exact max_int footprint: true
+Grid declines per-node byte overflow: true
+Grid declines aggregate overflow at max_int cap: true
 heap_locals: sum overflow spills huge_valid to heap and keeps small on stack: true
 heap_locals default bytes refuses byte-overflow node: refused with User_error: true
 heap_locals: zero-extent with max_int peer fits on stack (0 bytes): true
 heap_locals: disabled on backend without heap_local_arrays: true
+shared declaration refuses pipeline element overflow: refused with User_error: true
+shared declaration fits while poison bytes overflow: true
+shared poison refuses pipeline byte overflow: refused with User_error: true
 local_decl_bytes refuses pipelined shared tile byte overflow: refused with User_error: true
 local_decl_bytes refuses non-shared byte-overflow node: refused with User_error: true
 local_decl_bytes: zero-extent with max_int peer returns 0: true
 
 === Cost_model: analyze, completion_floor, reuse_traffic ===
+analyze covers the inner width of an overflowing loop box: true
+reuse covers the inner width of an overflowing loop box: true
+loop box fallback is approximate: true
+vector image times run length cannot wrap: true
+dynamic image times rows cannot wrap: true
 Cost_model.analyze refuses byte-overflow node: refused with User_error: true
 Cost_model.completion_floor refuses byte-overflow node: refused with User_error: true
 Cost_model.reuse_traffic refuses byte-overflow node: refused with User_error: true
@@ -63,6 +84,9 @@ check_hardware_limits refuses thread_private sum overflow: refused with User_err
 thread_private_bytes: zero-extent with max_int peer returns 0: true
 
 === Ndarray: create_array and init_array ===
+ingest rejects a wrapped element count: refused with User_error: true
+ingest rejects a wrapped byte count: refused with User_error: true
+ingest refuses before counting a mapping or decoding: true
 Ndarray.create_array refuses element-count overflow: refused with User_error: true
 Ndarray.create_array refuses element-count overflow: used_memory unchanged: true
 Ndarray.init_array refuses element-count overflow: refused with User_error: true

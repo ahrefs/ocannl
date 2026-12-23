@@ -263,6 +263,10 @@ module C_syntax (_ : C_syntax_config) : sig
   val peel_census_enabled : render_ctx -> bool ref
   (** The context's peel-census switch; exposed for [test_render_context]'s white-box checks. *)
 
+  val shared_total_elems : pipelined:Low_level.pipelined_tile Map.M(Tnode).t -> Tnode.t -> int
+  (** Element count of a shared declaration including pipeline copies. Raises {!Utils.User_error} on
+      overflow. Exposed for white-box unit checks. *)
+
   val local_decl_bytes :
     workgroup_shared:Set.M(Tnode).t ->
     pipelined:Low_level.pipelined_tile Map.M(Tnode).t ->

@@ -1161,11 +1161,11 @@ let ingestion_counts () = (Atomic.get mapped_count, Atomic.get decoded_count)
 
 let ingest_payload ?padding ?(mmap = true) ~(debug : string) (prec : Ops.prec) ~(dims : int array)
     ~(byte_offset : int) ~(nbytes : int) (ic : Stdlib.in_channel) =
-  let numel = Array.fold dims ~init:1 ~f:( * ) in
+  let _, buffer_bytes = checked_array_sizes ~what:"Ndarray.ingest_payload" ~debug prec dims in
   if
     mmap && Option.is_none padding
     && (not (Array.is_empty dims))
-    && nbytes = numel * Ops.prec_in_bytes prec
+    && nbytes = buffer_bytes
     && mappable_file_region ~prec ~byte_offset ~nbytes
   then begin
     Atomic.incr mapped_count;

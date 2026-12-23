@@ -357,6 +357,10 @@ val check_valid : t -> unit
 
 val num_elems : t -> int
 
+val checked_size_in_bytes_peek : t -> int option
+(** Like {!size_in_bytes_peek}, returning [None] for an unrepresentable size so a budget check can
+    decline a placement. *)
+
 val size_in_bytes_peek : t -> int
 (** [tn]'s size in bytes at its storage precision: its element count times the storage width,
     computed on each call with checked integer arithmetic from the node's [dims] (padded, so its
