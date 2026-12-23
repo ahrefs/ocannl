@@ -2015,9 +2015,16 @@ let () =
   full "opaque statement"
     (LL.specialize_proc ctx
        (LL.analyze_proc [] (B.seq raw (LL.Staged_compilation (fun () -> PPrint.empty)))));
-  full "uninitialized accumulator"
-    (LL.specialize_proc ctx
-       (LL.analyze_proc [] (LL.unflat_lines [ def; store ~accumulate:true; use ])));
+  let with_store label stmt =
+    full label (LL.specialize_proc ctx (LL.analyze_proc [] (LL.unflat_lines [ def; stmt; use ])))
+  in
+  with_store "uninitialized accumulator" (store ~accumulate:true);
+  with_store "guarded store" (B.if_ (B.get x [| B.fixed 0 |]) (store ~accumulate:false));
+  with_store "scan store"
+    (row (fun i ->
+         let j = B.sym () in
+         B.scan ~upto:(width - 1) j ~carried:[]
+           (B.set stored [| i; B.iter j |] (B.add_own (B.get u [| i |]) (B.embed j)))));
   let seed = [ (x, Array.init n ~f:(fun i -> Float.of_int ((10 * i) + 1))); (y, B.blank n) ] in
   let result name o = List.hd_exn (B.execute ~name o ~seed ~read:[ y ]) in
   let reference =

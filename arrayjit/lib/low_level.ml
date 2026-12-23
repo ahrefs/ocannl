@@ -14943,7 +14943,7 @@ let live_read_query (code : t) : Tn.t -> bool =
 (* gh-ocannl-2959: a rewrite may bypass a setter that must remain available for replay. Only visits
    discount its reads. In particular, coverage and capture still see every setter. Cache the edges
    with the analysis, never the roots that depend on the incoming lineage. *)
-let visit_counts_query static_indices ~reads_covered (accs : Tn.t Affine.access list)
+let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.access list)
     (effs : Tn.t Affine.statement_effect list) =
   let all = lazy (read_multiplicity_query static_indices accs) in
   let opaque =
@@ -14951,6 +14951,16 @@ let visit_counts_query static_indices ~reads_covered (accs : Tn.t Affine.access 
   in
   let inputs = Hashtbl.create (module Tn) in
   let roots = Hash_set.create (module Tn) in
+  (* [check_and_store_virtual] refuses guarded and scan-carried setters (142, 148) even when no
+     other statement reads their targets. *)
+  fold_statement_positions llc ~init:() ~statement:(fun ctx () stmt ->
+      if not ctx.live then Prune ()
+      else
+        match stmt with
+        | If { body; _ } | Scan_loop { body; _ } ->
+            Set.iter (statement_writers (Set.empty (module Tn)) body) ~f:(Hash_set.add roots);
+            Prune ()
+        | _ -> Continue ());
   (* [affine_relations] emits the RHS before its write. In reverse, the last outer write therefore
      owns a read exactly when it encloses it, even through an inlined scope. A guard, scan init or
      standalone local assignment has no such owner. *)
@@ -15037,7 +15047,8 @@ let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc
         lazy (footprint_eligibility_query static_indices (Lazy.force accs) (Lazy.force effs));
       an_reads_covered = reads_covered;
       an_visit_counts =
-        lazy (visit_counts_query static_indices ~reads_covered (Lazy.force accs) (Lazy.force effs));
+        lazy
+          (visit_counts_query static_indices llc ~reads_covered (Lazy.force accs) (Lazy.force effs));
       an_affine_replay_cap =
         lazy (affine_replay_cap_query ~static_indices ~live_accesses:live_accs (Lazy.force accs));
       an_live_reads = lazy (live_read_query (Lazy.force live));

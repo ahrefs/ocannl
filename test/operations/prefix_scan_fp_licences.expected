@@ -434,6 +434,8 @@ on-device P: placement and flip cost match all visits: true
 inherited reader of P: placement and flip cost match all visits: true
 opaque statement: placement and flip cost match all visits: true
 uninitialized accumulator: placement and flip cost match all visits: true
+guarded store: placement and flip cost match all visits: true
+scan store: placement and flip cost match all visits: true
 dead P: output equals materialized execution: true
 placed P: output equals materialized execution: true
 inherited P: output equals materialized execution: true
