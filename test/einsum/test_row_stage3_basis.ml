@@ -3,9 +3,9 @@ open Ocannl.Operation.DSL_modules
 open Verdict.Claims
 
 (* gh-ocannl-2949: Stage 3 defaults in [eliminate_row_constraint] ([site:55] and [site:56]) preserve
-   a matching named basis through a pass-level fixpoint-release phase in [solve_inequalities].
-   Boundary: the fixpoint-release gate covers [Rows_constr] only ([close_row_terminal] and
-   [process_shape_row] pass [Allow_no_glb_default]).
+   a matching named basis through a pass-level fixpoint-release phase in [solve_inequalities]. The
+   same release protects [Terminal_row] and [Shape_row], including the unbounded [keep_axis]
+   preference (gh-ocannl-3001).
 
    Exercises every case under both [unify_row] retry placements (normal retry-first and moved
    retry-last) as well as end-to-end [Row.Row_eq]: 1. Direct named-basis GLB ([beg_dims], trailing
@@ -20,8 +20,7 @@ open Verdict.Claims
    bare totals via standalone [Rows_constr], [Terminal_row], and Stage7 [Shape_row]; pre-installed
    [6_rgb] GLB on [Shape_row]; open [beg_dims]-only GLB boundary controls; conflicting named caps
    ([6_rgb] vs [6_xyz]) still refusing; mixed-split and nonempty-prefix suffix truncation; and all
-   six [Terminal_row]/[Shape_row] owner-parity instances verifying identical behaviour to
-   [origin/master]. *)
+   six [Terminal_row]/[Shape_row] owner-parity instances under queued and installed bounds. *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -684,235 +683,102 @@ let () =
       in
       pf "truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], %s) -> [6(rgb)]" order_desc ok3);
 
-  (* 7f. Owner-parity controls from gh-ocannl-2949, with 4a and 4b agreeing (gh-ocannl-3002). 1.
-     close_row_terminal + wider concrete GLB [2; 6_default] queued after Terminal_row. 2.
-     close_row_terminal + pre-installed compatible full GLB [1; 6_rgb] + Row_eq(v, [1; 6_rgb]). 3.
-     close_row_terminal + truncated unresolved mixed-split [x]<>[] & []<>[x] (both queued and
-     pre-installed). 4. process_shape_row + mixed-split closed [6_default]<>[] & []<>[6_default]
-     (both queued and pre-installed). 5. process_shape_row empty-GLB shortcut on unrelated totals
-     with pre-installed [6]<>[] & []<>[6] (Num_elems 1 keep_axis=true, Num_elems 6 / [x],
-     Range_elems { lo = 1; hi = 4 }). 6. process_shape_row + unresolved [x] GLB queued after
-     Shape_row (Stage6a..Stage7). *)
-  (let v = Row.get_row_var () in
-   let _, env =
-     Row.solve_inequalities ~stage:Stage1
-       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
-       Row.empty_env
-   in
-   let ok =
-     match
-       Row.solve_inequalities ~stage:Stage3
-         [
-           Row.Terminal_row (false, open_row v, origin);
-           Row.Row_ineq
-             {
-               res = closed_row ~dims:[ dim_default 2; dim_default 6 ] ();
-               opnd = open_row v;
-               origin;
-             };
-         ]
-         env
-     with
-     | [], env -> is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p "owner parity 1/6: Stage3 Terminal_row + queued [2; 6_default] -> [6(default)]" ok);
+  (* 7f. gh-ocannl-3001: only the arrival of the bounds differs. Each leg must solve the expected
+     row (including basis and rank), any observed factor, and leave no residue. *)
+  let parity ?(after = []) ?(constr = fun _ -> total_elems 6) ?(equate = false) ?factor owner label
+      bounds expected =
+    List.iter [ `Queued; `Installed ] ~f:(fun order ->
+        let v = Row.get_row_var () and x = Row.get_var () in
+        let r = open_row v in
+        let stage, job =
+          match owner with
+          | `Terminal -> (Row.Stage3, Row.Terminal_row (false, r, origin))
+          | `Shape -> (Row.Stage6a, Row.Shape_row (r, origin))
+        in
+        let caps = bounds x in
+        let jobs = List.map caps ~f:(fun res -> Row.Row_ineq { res; opnd = r; origin }) in
+        let installed, queued =
+          match order with `Queued -> ([], jobs) | `Installed -> (jobs, [])
+        in
+        let eqs = if equate then [ Row.Row_eq { r1 = r; r2 = List.hd_exn caps; origin } ] else [] in
+        let run () =
+          let pending, env =
+            Row.solve_inequalities ~stage:Stage1
+              (Row.Rows_constr { r = One_row r; constr = constr x; origin } :: installed)
+              Row.empty_env
+          in
+          List.fold after
+            ~init:(Row.solve_inequalities ~stage (job :: (queued @ eqs @ pending)) env)
+            ~f:(fun (pending, env) stage -> Row.solve_inequalities ~stage pending env)
+        in
+        let ok =
+          match run () with
+          | [], env ->
+              String.equal (row_dims_str env v) expected
+              && Option.for_all factor ~f:(String.equal (dim_str env x))
+          | _ | (exception Row.Shape_error _) -> false
+        in
+        pf "owner parity %s (%s) -> %s%s" label
+          (match order with `Queued -> "queued" | `Installed -> "installed")
+          expected
+          (Option.value_map factor ~default:"" ~f:(fun d -> ", x=" ^ d))
+          ok)
+  in
+  let full dims _ = [ closed_row ~dims () ] in
+  let mixed d = [ closed_row ~beg_dims:[ d ] (); closed_row ~dims:[ d ] () ] in
+  let mixed_six _ = mixed (dim_default 6) in
+  let mixed_var x = mixed (Row.Var x) in
+  let six = "[6(default)]" in
+  parity `Terminal "1 Terminal_row [2; 6]" (full [ dim_default 2; dim_default 6 ]) six;
+  let compatible = full [ dim_default 1; dim_rgb 6 ] in
+  parity ~equate:true `Terminal "2 Terminal_row [1; 6_rgb] with equality" compatible
+    "[1(default); 6(rgb)]";
+  parity `Terminal "2 Terminal_row [1; 6_rgb] alone" compatible "[1(default); 6(rgb)]";
+  parity `Terminal "2 Terminal_row [2; 3]"
+    (full [ dim_default 2; dim_default 3 ])
+    "[2(default); 3(default)]";
+  parity `Terminal "2 Terminal_row [x; 3]"
+    (fun x -> full [ Row.Var x; dim_default 3 ] x)
+    "[2(default); 3(default)]";
+  parity ~factor:"6(default)" `Terminal "3 Terminal_row mixed [x]" mixed_var six;
+  parity `Terminal "3 Terminal_row truncated prefix"
+    (fun _ ->
+      let prefix = [ dim_default 2 ] in
+      [
+        closed_row ~beg_dims:(prefix @ [ dim_rgb 6 ]) ();
+        closed_row ~beg_dims:prefix ~dims:[ dim_rgb 6 ] ();
+      ])
+    "[6(rgb)]";
+  parity `Shape "4 Shape_row mixed [6]" mixed_six six;
+  parity ~factor:"6(default)" `Shape "4 Shape_row mixed [x]" mixed_var six;
+  parity
+    ~constr:(fun _ -> Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = true })
+    `Shape "5a Shape_row mixed [6] unit keep_axis" mixed_six "[]";
+  parity
+    ~constr:(fun x ->
+      Total_elems { numerator = Num_elems 6; divided_by = [ x ]; keep_axis = false })
+    ~factor:"6(default)" `Shape "5b Shape_row mixed [6] quotient" mixed_six "[]";
+  parity
+    ~constr:(fun _ ->
+      Total_elems { numerator = Range_elems { lo = 1; hi = 4 }; divided_by = []; keep_axis = false })
+    `Shape "5c Shape_row mixed [6] range" mixed_six "[]";
+  parity ~after:[ Stage6b; Stage7 ] ~factor:"6(default)" `Shape "6 Shape_row [x]"
+    (fun x -> full [ Row.Var x ] x)
+    six;
+  parity `Terminal "named Terminal_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
+  parity `Shape "named Shape_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
 
-  (let v = Row.get_row_var () in
-   let glb_row = closed_row ~dims:[ dim_default 1; dim_rgb 6 ] () in
-   let _, env =
-     Row.solve_inequalities ~stage:Stage1
-       [
-         Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin };
-         Row.Row_ineq { res = glb_row; opnd = open_row v; origin };
-       ]
-       Row.empty_env
-   in
-   let ok =
-     match
-       Row.solve_inequalities ~stage:Stage3
-         [
-           Row.Terminal_row (false, open_row v, origin);
-           Row.Row_eq { r1 = open_row v; r2 = glb_row; origin };
-         ]
-         env
-     with
-     | [], env -> String.equal (row_dims_str env v) "[1(default); 6(rgb)]"
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p
-     "owner parity 2/6: Stage3 Terminal_row + pre-installed [1; 6_rgb] + Row_eq -> [1(default); \
-      6(rgb)]"
-     ok);
-
-  (let v = Row.get_row_var () and x = Row.get_var () in
-   let _, env =
-     Row.solve_inequalities ~stage:Stage1
-       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
-       Row.empty_env
-   in
-   let ok_queued =
-     match
-       Row.solve_inequalities ~stage:Stage3
-         [
-           Row.Terminal_row (false, open_row v, origin);
-           Row.Row_ineq { res = closed_row ~beg_dims:[ Row.Var x ] (); opnd = open_row v; origin };
-           Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
-         ]
-         env
-     with
-     | [], env ->
-         is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
-         && String.equal (dim_str env x) "6(default)"
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p
-     "owner parity 3a/6: Stage3 Terminal_row + queued [x]<>[] & []<>[x] -> [6(default)], \
-      x=6(default)"
-     ok_queued;
-   let v2 = Row.get_row_var () and x2 = Row.get_var () in
-   let _, env2 =
-     Row.solve_inequalities ~stage:Stage1
-       [
-         Row.Rows_constr { r = One_row (open_row v2); constr = total_elems 6; origin };
-         Row.Row_ineq { res = closed_row ~beg_dims:[ Row.Var x2 ] (); opnd = open_row v2; origin };
-         Row.Row_ineq { res = closed_row ~dims:[ Row.Var x2 ] (); opnd = open_row v2; origin };
-       ]
-       Row.empty_env
-   in
-   let refused_pre =
-     match
-       Row.solve_inequalities ~stage:Stage3 [ Row.Terminal_row (false, open_row v2, origin) ] env2
-     with
-     | exception Row.Shape_error _ -> true
-     | _ -> false
-   in
-   p "owner parity 3b/6: Stage3 Terminal_row + pre-installed [x]<>[] & []<>[x] refuses" refused_pre);
-
-  (let v = Row.get_row_var () in
-   let _, env =
-     Row.solve_inequalities ~stage:Stage1
-       [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
-       Row.empty_env
-   in
-   let ok_queued =
-     match
-       Row.solve_inequalities ~stage:Stage6a
-         [
-           Row.Shape_row (open_row v, origin);
-           Row.Row_ineq
-             { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v; origin };
-           Row.Row_ineq { res = closed_row ~dims:[ dim_default 6 ] (); opnd = open_row v; origin };
-         ]
-         env
-     with
-     | [], env -> is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p "owner parity 4a/6: Stage6a Shape_row + queued [6]<>[] & []<>[6] -> [6(default)]" ok_queued;
-   let v2 = Row.get_row_var () in
-   let _, env2 =
-     Row.solve_inequalities ~stage:Stage1
-       [
-         Row.Rows_constr { r = One_row (open_row v2); constr = total_elems 6; origin };
-         Row.Row_ineq
-           { res = closed_row ~beg_dims:[ dim_default 6 ] (); opnd = open_row v2; origin };
-         Row.Row_ineq { res = closed_row ~dims:[ dim_default 6 ] (); opnd = open_row v2; origin };
-       ]
-       Row.empty_env
-   in
-   let ok_pre =
-     match Row.solve_inequalities ~stage:Stage6a [ Row.Shape_row (open_row v2, origin) ] env2 with
-     | [], env -> is_singleton_with_basis env v2 ~d:6 ~basis:Row.default_basis
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p "owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] -> [6(default)]" ok_pre);
-
-  (let run_mixed_empty_shortcut ?(axis = dim_default 6) constr =
-     let v = Row.get_row_var () in
-     let _, env =
-       Row.solve_inequalities ~stage:Stage1
-         [
-           Row.Rows_constr { r = One_row (open_row v); constr; origin };
-           Row.Row_ineq { res = closed_row ~beg_dims:[ axis ] (); opnd = open_row v; origin };
-           Row.Row_ineq { res = closed_row ~dims:[ axis ] (); opnd = open_row v; origin };
-         ]
-         Row.empty_env
-     in
-     (v, Row.solve_inequalities ~stage:Stage6a [ Row.Shape_row (open_row v, origin) ] env)
-   in
-   let x = Row.get_var () in
-   let solved =
-     match run_mixed_empty_shortcut ~axis:(Row.Var x) (total_elems 6) with
-     | v, ([], env) ->
-         is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
-         && String.equal (dim_str env x) "6(default)"
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p "Stage6a Shape_row + pre-installed [x]<>[] & []<>[x] -> [6(default)], x=6(default)" solved;
-   let refused =
-     match run_mixed_empty_shortcut (total_elems 5) with
-     | exception Row.Shape_error _ -> true
-     | _ -> false
-   in
-   p "Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5" refused;
-   let ok_5a =
-     match
-       run_mixed_empty_shortcut
-         (Row.Total_elems { numerator = Num_elems 1; divided_by = []; keep_axis = true })
-     with
-     | v, ([], env) -> String.equal (row_dims_str env v) "[]"
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p "owner parity 5a/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 1 (keep_axis) -> []"
-     ok_5a;
-   let x = Row.get_var () in
-   let ok_5b =
-     match
-       run_mixed_empty_shortcut
-         (Row.Total_elems { numerator = Num_elems 6; divided_by = [ x ]; keep_axis = false })
-     with
-     | v, ([], env) ->
-         String.equal (row_dims_str env v) "[]" && String.equal (dim_str env x) "6(default)"
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p
-     "owner parity 5b/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 6 / [x] -> [], \
-      x=6(default)"
-     ok_5b;
-   let ok_5c =
-     match
-       run_mixed_empty_shortcut
-         (Row.Total_elems
-            { numerator = Range_elems { lo = 1; hi = 4 }; divided_by = []; keep_axis = false })
-     with
-     | v, ([], env) -> String.equal (row_dims_str env v) "[]"
-     | _ | (exception Row.Shape_error _) -> false
-   in
-   p "owner parity 5c/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Range_elems [1..4] -> []" ok_5c);
-
-  let v = Row.get_row_var () and x = Row.get_var () in
+  let v = Row.get_row_var () in
+  let r = open_row v in
   let _, env =
     Row.solve_inequalities ~stage:Stage1
-      [ Row.Rows_constr { r = One_row (open_row v); constr = total_elems 6; origin } ]
+      (Row.Rows_constr { r = One_row r; constr = total_elems 5; origin }
+      :: List.map (mixed_six ()) ~f:(fun res -> Row.Row_ineq { res; opnd = r; origin }))
       Row.empty_env
   in
-  let ok =
-    match
-      let pending, env =
-        Row.solve_inequalities ~stage:Stage6a
-          [
-            Row.Shape_row (open_row v, origin);
-            Row.Row_ineq { res = closed_row ~dims:[ Row.Var x ] (); opnd = open_row v; origin };
-          ]
-          env
-      in
-      List.fold [ Row.Stage6b; Stage7 ] ~init:(pending, env) ~f:(fun (pending, env) stage ->
-          Row.solve_inequalities ~stage pending env)
-    with
-    | [], env ->
-        is_singleton_with_basis env v ~d:6 ~basis:Row.default_basis
-        && String.equal (dim_str env x) "6(default)"
-    | _ | (exception Row.Shape_error _) -> false
+  let refused =
+    match Row.solve_inequalities ~stage:Stage6a [ Row.Shape_row (r, origin) ] env with
+    | exception Row.Shape_error _ -> true
+    | _ -> false
   in
-  p "owner parity 6/6: Stage6a..Stage7 Shape_row + queued [x] -> [6(default)], x=6(default)" ok
+  p "Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5" refused

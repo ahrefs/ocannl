@@ -43,15 +43,34 @@ truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], total-first) -> [6(rgb)]: true
 truncated prefix ([6_rgb; 6_default]<>[] & [6_rgb]<>[6_default], bounds-first) -> [6(default)]: true
 truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], bounds-first) -> [6(rgb)]: true
 truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], bounds-first) -> [6(rgb)]: true
-owner parity 1/6: Stage3 Terminal_row + queued [2; 6_default] -> [6(default)]: true
-owner parity 2/6: Stage3 Terminal_row + pre-installed [1; 6_rgb] + Row_eq -> [1(default); 6(rgb)]: true
-owner parity 3a/6: Stage3 Terminal_row + queued [x]<>[] & []<>[x] -> [6(default)], x=6(default): true
-owner parity 3b/6: Stage3 Terminal_row + pre-installed [x]<>[] & []<>[x] refuses: true
-owner parity 4a/6: Stage6a Shape_row + queued [6]<>[] & []<>[6] -> [6(default)]: true
-owner parity 4b/6: Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] -> [6(default)]: true
-Stage6a Shape_row + pre-installed [x]<>[] & []<>[x] -> [6(default)], x=6(default): true
+owner parity 1 Terminal_row [2; 6] (queued) -> [6(default)]: true
+owner parity 1 Terminal_row [2; 6] (installed) -> [6(default)]: true
+owner parity 2 Terminal_row [1; 6_rgb] with equality (queued) -> [1(default); 6(rgb)]: true
+owner parity 2 Terminal_row [1; 6_rgb] with equality (installed) -> [1(default); 6(rgb)]: true
+owner parity 2 Terminal_row [1; 6_rgb] alone (queued) -> [1(default); 6(rgb)]: true
+owner parity 2 Terminal_row [1; 6_rgb] alone (installed) -> [1(default); 6(rgb)]: true
+owner parity 2 Terminal_row [2; 3] (queued) -> [2(default); 3(default)]: true
+owner parity 2 Terminal_row [2; 3] (installed) -> [2(default); 3(default)]: true
+owner parity 2 Terminal_row [x; 3] (queued) -> [2(default); 3(default)]: true
+owner parity 2 Terminal_row [x; 3] (installed) -> [2(default); 3(default)]: true
+owner parity 3 Terminal_row mixed [x] (queued) -> [6(default)], x=6(default): true
+owner parity 3 Terminal_row mixed [x] (installed) -> [6(default)], x=6(default): true
+owner parity 3 Terminal_row truncated prefix (queued) -> [6(rgb)]: true
+owner parity 3 Terminal_row truncated prefix (installed) -> [6(rgb)]: true
+owner parity 4 Shape_row mixed [6] (queued) -> [6(default)]: true
+owner parity 4 Shape_row mixed [6] (installed) -> [6(default)]: true
+owner parity 4 Shape_row mixed [x] (queued) -> [6(default)], x=6(default): true
+owner parity 4 Shape_row mixed [x] (installed) -> [6(default)], x=6(default): true
+owner parity 5a Shape_row mixed [6] unit keep_axis (queued) -> []: true
+owner parity 5a Shape_row mixed [6] unit keep_axis (installed) -> []: true
+owner parity 5b Shape_row mixed [6] quotient (queued) -> [], x=6(default): true
+owner parity 5b Shape_row mixed [6] quotient (installed) -> [], x=6(default): true
+owner parity 5c Shape_row mixed [6] range (queued) -> []: true
+owner parity 5c Shape_row mixed [6] range (installed) -> []: true
+owner parity 6 Shape_row [x] (queued) -> [6(default)], x=6(default): true
+owner parity 6 Shape_row [x] (installed) -> [6(default)], x=6(default): true
+owner parity named Terminal_row [6_rgb] (queued) -> [6(rgb)]: true
+owner parity named Terminal_row [6_rgb] (installed) -> [6(rgb)]: true
+owner parity named Shape_row [6_rgb] (queued) -> [6(rgb)]: true
+owner parity named Shape_row [6_rgb] (installed) -> [6(rgb)]: true
 Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5: true
-owner parity 5a/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 1 (keep_axis) -> []: true
-owner parity 5b/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Num_elems 6 / [x] -> [], x=6(default): true
-owner parity 5c/6: Stage6a Shape_row + [6]<>[] & []<>[6] with Range_elems [1..4] -> []: true
-owner parity 6/6: Stage6a..Stage7 Shape_row + queued [x] -> [6(default)], x=6(default): true

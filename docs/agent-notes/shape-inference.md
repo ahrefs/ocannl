@@ -1016,11 +1016,11 @@ files.
 - `eliminate_row_constraint`'s Stage 3 singleton defaults (`site:55` for `glb = None`, `site:56`
   for a matching `Some glb`, gh-ocannl-2949) preserve a matching trailing GLB dimension's basis
   uniformly (`get_dim ~d ~basis ~site ()`) through a pass-level fixpoint-release tier in
-  `solve_inequalities`'s `finish_pass`. **Boundary: the gate covers `Rows_constr` only** —
-  `close_row_terminal` and `process_shape_row` pass `Allow_no_glb_default`, leaving their
-  pre-existing `glb = Some _` vs `Total_elems` dispatch and same-pass owner-before-`Row_ineq`
-  ordering unchanged (deferred to a follow-up). While the gate is closed (`Defer_no_glb_default`),
-  `site:55` sets the pass-local deferral flag and returns `Waiting_for_glb v` so
+  `solve_inequalities`'s `finish_pass`. The gate covers `Rows_constr`, `Terminal_row` and
+  `Shape_row` (gh-ocannl-3001). It also delays the unbounded unit-axis preference (`site:60`):
+  a queued bound is shape information and can permit the empty shortcut. While the gate is
+  closed (`Defer_no_glb_default`), a default sets the pass-local flag and returns
+  `Waiting_for_glb v`. Each owner keeps one retry, even a final-stage `Shape_row`.
   `eliminate_rows_constraint` re-emits a single `Rows_constr` (ordered before `other_eqs` on
   `flatten_now`) rather than falling through to `keep_constr ()` (which drops an unchanged
   `On_var` retry). Once ordinary worklist passes, top claims, and held default sizes settle — and
@@ -1033,14 +1033,17 @@ files.
   drops the flat suffix of a non-empty closed stored GLB (empty `closing_flanks = (0, 0)` or a
   nonempty retained prefix `closing_flanks = (l, 0)`), `Truncated` carries the original closed
   bound so elimination can join its last axis with settled `held_caps`. Inherited hints can
-  shorten the candidate further, but only the direct bound supplies dropped axes. For an
-  undivided non-unit `Num_elems`, `process_shape_row` sends a truncated empty candidate to
-  elimination when the joined last axis matches the total or no rigid last axis is known
-  (gh-ocannl-3002, owner parity 4a/4b). The latter defaults the singleton and can solve the
-  dropped variable. A rigid mismatch still refuses. A genuine rank-0 cap `[]` and the unit, divisor and range
-  cases keep the shortcut. Pinned under both `unify_row`
-  retry orders (alongside all six `Terminal_row`/`Shape_row` owner-parity controls) in
-  `test/einsum/test_row_stage3_basis`.
+  shorten the candidate further, but only the direct bound supplies dropped axes.
+  Where either owner would take a closed candidate (terminal role closure or the shape's
+  empty shortcut), `total_overrides_candidate` sends it to elimination only if its known
+  product contradicts an undivided non-unit fixed total and a singleton can take that total.
+  For 6, keep the rank of `[1; 6_rgb]` or `[x; 3]`, but take `[6_rgb]` from `[2; 6_rgb]`.
+  With a dropped suffix, the joined last axis must match or be unknown (gh-ocannl-3002).
+  A genuine rank-zero cap and a rigid mismatch still reach the bound check. A single
+  unresolved variable under `Shape_row` can take the fixed total through the pending-bound
+  path. This covers bounds queued after the owner in the same solve, leaving later stages,
+  general divisor guesses and packed-draw ordering alone. Both arrival orders and both
+  `unify_row` retry placements are pinned in `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes
