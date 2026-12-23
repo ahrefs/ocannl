@@ -514,9 +514,9 @@ let with_decode_fault fault body =
   Stdlib.Domain.DLS.set decode_fault fault;
   Exn.protect ~f:body ~finally:(fun () -> Stdlib.Domain.DLS.set decode_fault previous)
 
-(* Only the two lookups refuse, so an [Error] is always the entry's fault; anything raised here is a
-   bug and escapes. An op's references are resolved before its builder mints a symbol, the last
-   operand first: with several stale, that one is reported. *)
+(* Only the two lookups refuse, so an [Error] is always the entry's fault; anything raised here
+   escapes to the caller's boundary. An op's references are resolved before its builder mints a
+   symbol, the last operand first: with several stale, that one is reported. *)
 let of_saved canonical (saved : saved_schedule) :
     (Schedule.schedule * registry, Schedule.refusal) Result.t =
   let ( let* ) r f = Result.bind r ~f in

@@ -321,9 +321,11 @@ let exception_of_cause cause =
       Invalid_argument (detail_of_cause cause)
 
 (* The one judgment of a typed cause, raised ([protect]) or returned ([protect_result]). An
-   uncontainable one is rendered into the public exception, as {!fatal_of_classified} does. *)
+   uncontainable one is rendered into the public exception, as {!fatal_of_classified} does. Only
+   that one takes a [backtrace]: a search declines candidates in bulk. *)
 let failure_of_cause ?candidate ~backtrace phase cause =
   if uncontainable phase cause then
+    let backtrace = backtrace () in
     Fatal { exn = exception_of_cause cause; backtrace; phase; candidate; cause = Some cause }
   else Classified { phase; cause; execution_effect = No_device_writes }
 
@@ -332,8 +334,8 @@ let protect ?strict ~classify_backend ~provenance ~phase ?candidate f =
   match f () with
   | result -> Ok result
   | exception Cause_at (cause_phase, cause) ->
-      let backtrace = Stdlib.Printexc.get_raw_backtrace () in
-      Error (failure_of_cause ?candidate ~backtrace cause_phase cause)
+      Error
+        (failure_of_cause ?candidate ~backtrace:Stdlib.Printexc.get_raw_backtrace cause_phase cause)
   | exception Raised_at (raised_phase, exn, backtrace) ->
       Error
         (classify_raw ~strict ~classify_backend ~provenance ~phase:raised_phase ~candidate exn
@@ -346,7 +348,8 @@ let protect_result ?strict ~classify_backend ~provenance ~phase ?candidate f =
   match protect ?strict ~classify_backend ~provenance ~phase ?candidate f with
   | Ok (Ok result) -> Ok result
   | Ok (Error cause) ->
-      Error (failure_of_cause ?candidate ~backtrace:(Stdlib.Printexc.get_callstack 16) phase cause)
+      let backtrace () = Stdlib.Printexc.get_callstack 16 in
+      Error (failure_of_cause ?candidate ~backtrace phase cause)
   | Error failure -> Error failure
 
 let tag phase f =

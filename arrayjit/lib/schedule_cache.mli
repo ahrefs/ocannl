@@ -222,8 +222,8 @@ val of_saved :
     [Error (Illegal_schedule { check = "Schedule_cache.of_saved"; _ })]
     ([check = "Schedule_cache.tn_of_ref"] for a tensor-node index, as {!tn_of_ref}): a typed
     refusal, so a cache replay declines into a re-search instead of ending [Autotune.tune] under
-    strict failure classification (gh-ocannl-1242). An exception is a bug in the decoder, never a
-    refusal of the entry (gh-ocannl-3027). *)
+    strict failure classification (gh-ocannl-1242). Only these two lookups give an [Error]; an
+    exception escapes to the caller's boundary, which judges it as any other (gh-ocannl-3027). *)
 
 val with_decode_fault : (saved_optop -> unit) -> (unit -> 'a) -> 'a
 (** Test seam, as {!Schedule.with_transform_fault}: runs the body with the fault called on each op

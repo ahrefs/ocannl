@@ -268,6 +268,36 @@ let () =
         | exception exn -> phys_equal exn injected);
       claimf "the decoder is itself again after %s" label (decodes ()))
 
+(* Outside the decoder those exceptions meet the compile's boundary, which judges them as it judges
+   any transform's: under strict classification the untyped one is fatal, the typed one a
+   decline. *)
+let () =
+  let replay injected =
+    SC.with_decode_fault
+      (fun _ -> raise injected)
+      (fun () ->
+        Context.compile_lowered_outcome
+          ~lowered_transform:(fun opt ->
+            Result.map
+              (SC.of_saved canon [ SC.Retype { axis = SC.Base 0; ty = LL.Serial } ])
+              ~f:(fun _ -> [ opt ]))
+          ~provenance:Outcome.Cache_replay base_ctx
+          (Context.lower ~name:"replay_fault" base_ctx comp Ir.Indexing.Empty))
+  in
+  let bug = Invalid_argument "injected decoder bug" in
+  claim "an untyped exception in a replay's decoder is fatal at the compile's boundary"
+    (match replay bug with
+    | Error (Outcome.Fatal { exn; phase = Outcome.Transform; cause = None; _ }) ->
+        phys_equal exn bug
+    | Ok _ | Error _ -> false);
+  let cause = Outcome.Unsupported { feature = "injected"; detail = "injected" } in
+  claim "a typed cause raised in a replay's decoder is a decline at the compile's boundary"
+    (match replay (Outcome.Cause_at (Outcome.Transform, cause)) with
+    | Error (Outcome.Classified classified) ->
+        Outcome.equal_classified_cause classified
+          { phase = Outcome.Transform; cause; execution_effect = Outcome.No_device_writes }
+    | Ok _ | Error _ -> false)
+
 let () =
   (* --- 1. A whole-routine winner with a dangling minted-symbol reference. --- *)
   let dangling = [ SC.Swap { outer = SC.Minted (0, SC.Split_outer); inner = SC.Base 0 } ] in
@@ -414,31 +444,6 @@ let () =
     (Option.equal Poly.equal r.Autotune.baseline_refusal (Some Autotune.Refused_unreadable));
   replay_claim producers "a refused baseline window leaves the baseline untimed"
     (not (baseline_timed r));
-  (* --- 5. gh-ocannl-3027: a decoder bug met while replaying a sound entry ends the call; it is
-     neither the entry's refusal nor a miss. --- *)
-  let planted_p = plant ~saved:[ SC.Retype { axis = SC.Base 0; ty = LL.Serial } ] ~segments:None in
-  let report = ref None in
-  let (raised, observed), ios =
-    SC.recording_cache_io (fun () ->
-        Scripted_search.with_observed_identity (fun () ->
-            match
-              SC.with_decode_fault
-                (fun _ -> invalid_arg "injected decoder bug")
-                (fun () ->
-                  Observing.tune ~search:true ~name:"replay_refusal" ~beam_width:1 ~rounds:0
-                    ~repeats:1 ~cache_dir ~log:false ~progress:false
-                    ~report:(fun r -> report := Some r)
-                    (Context.cpu ()) comp Ir.Indexing.Empty)
-            with
-            | _ -> false
-            | exception Invalid_argument msg -> String.equal msg "injected decoder bug"))
-  in
-  replay_claim
-    [ planted_p; { Cache_plant.keyed = Option.value_exn ~here:[%here] observed; ios } ]
-    "a decoder bug under a cache replay propagates as the search's failure"
-    (raised
-    && Option.exists !report ~f:(fun (r : Autotune.report) ->
-        outcome_is "pre-search-failure" r && Option.is_none r.cache_replay_refusal));
   (* A keyed plant always attempts its store. *)
   Cache_plant.not_every_store_refused ~expected:cache_available
     "not every planted entry's store was refused" !planted
