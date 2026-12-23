@@ -64,6 +64,7 @@
   einsum_slots
   einsum_refusals
   registration_stats
+  shape_display
   shape
   tensor
   operation)
