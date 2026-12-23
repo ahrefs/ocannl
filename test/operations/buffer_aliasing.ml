@@ -19,14 +19,18 @@
    miscolored interval corrupts values — this catches it), the loss stays host-readable (the
    observation intent [Train.grad_update] declares), and the step's working footprint shrinks.
 
+   3b. A virtual parent forces [@|] to copy. With dedicated storage the slice is [Stored]. When a
+   later writer reuses its bytes, the query reports [Unobservable_aliased] and the host read is
+   refused (gh-ocannl-3007).
+
    4. An observable virtual result replays a non-observable buffer after the routine runs
    (gh-ocannl-2461). A separately stored virtual component extends that buffer's lifetime, while a
    materialized component shields it (gh-ocannl-2493).
 
    The [buffer_aliasing] gate is flipped via the environment between sections; the config is read
    afresh at each compile. Printed facts are booleans/PASS lines so the expected output stays
-   backend-stable (byte sizes and which exact pairs share differ between statement-granularity CPU
-   and segment-granularity GPU liveness). *)
+   backend-stable. Byte sizes and sharing pairs can differ between CPU statements and GPU segments.
+   The slice and replay cases cut at each producer to keep the same disjoint lifetimes. *)
 
 open Base
 open Stdio
@@ -267,13 +271,10 @@ let () =
      and segment-granularity (GPU) planners. *)
   p "train: footprint reduced" (train_mem_on < train_mem_off)
 
-(* A cut at each producer gives the GPU planner the same disjoint lifetimes as cc. *)
 let cut_producers o =
   let module LL = Ir.Low_level in
   List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
 
-(* gh-ocannl-3007: a virtual parent forces [@|] to copy. Those bytes can still be reused after the
-   slice's last reader, so owning a buffer alone cannot justify [Stored]. *)
 let () =
   let width = 16 in
   let exact = Array.equal Float.equal in
@@ -306,7 +307,7 @@ let () =
     let location = Context.buffer_location ctx in
     pf "%s: copying slice %s the later writer's storage" name
       (if aliasing then "shares" else "is separate from")
-      (Option.is_some (Tn.slice_of slice)
+      (Tn.is_slice slice
       && (not (Tn.is_alias slice))
       &&
       match (location slice, location slice_late.Tensor.value) with
