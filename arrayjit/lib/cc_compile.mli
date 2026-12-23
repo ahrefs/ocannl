@@ -25,9 +25,11 @@ val compile_source : name:string -> part:string -> string list -> library
     temporaries. A file the debug-file and library-output settings keep in [build_files/] is not a
     temporary.
 
-    A compile, link or load the toolchain rejects is raised as a [Schedule_outcome.Cause_at], except
-    a header the compiler could not open, which is a [Failure]. Any other exception propagates as it
-    is, such as the [Sys_error] of a source file that cannot be created or written. *)
+    A compile, link or load the toolchain rejects is raised as a [Schedule_outcome.Cause_at]. A
+    header the compiler could not open is a [Failure] instead, unless the diagnosis of a failed
+    compile finds that the configuration rejects even a trivial kernel, as when a flag setting names
+    the header. Any other exception propagates as it is, such as the [Sys_error] of a source file
+    that cannot be created or written. *)
 
 val translation_units_compiled : unit -> int
 
