@@ -257,7 +257,8 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
     let privatized_tiles = ref proc.privatized_tiles in
     let placements = ref proc.optimize_ctx.placements in
     let is_private_local tn =
-      (not (Set.mem proc.workgroup_shared tn)) && Tn.Placements.is_local_peek !placements tn
+      (not (Set.mem proc.workgroup_shared tn))
+      && Tn.equal_decision (Tn.Placements.seal_node !placements tn) Tn.Local
     in
     let place_local tn =
       placements := Tn.Placements.update !placements tn Tn.Local (Site "678:serial-wg-lowering")

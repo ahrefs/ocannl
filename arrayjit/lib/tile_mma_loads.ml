@@ -6,8 +6,11 @@ module Tn = Tnode
    when its placement is [Local], device otherwise. *)
 let node_space (opt : Low_level.optimized) (tn : Tn.t) =
   if Set.mem opt.Low_level.workgroup_shared tn then `Shared
-  else if Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn then
-    `Thread
+  else if
+    Tn.equal_decision
+      (Tn.Placements.seal_node opt.Low_level.optimize_ctx.Low_level.placements tn)
+      Tn.Local
+  then `Thread
   else `Device
 
 (* A [Tile_mma]'s operations per execution, before its lane group shares them. *)

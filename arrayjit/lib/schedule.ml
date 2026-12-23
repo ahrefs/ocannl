@@ -7410,7 +7410,7 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
                   Tn.Debug_name.pp (Tn.debug_name tn)))
         else v
       else
-        let is_mat = Tn.Placements.is_materialized_peek plc tn in
+        let is_mat = Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device in
         (* Proven violation: an unguarded, interpretable write of a materialized node whose map
            provably avoids some parallel symbol of extent > 1 — every iteration of that loop
            rewrites the same cells of genuinely shared memory. *)
@@ -8017,7 +8017,7 @@ let facts_bind_axis (facts : Backend_intf.legality_facts) = function
 let thread_storage_peek ~(workgroup_shared : Set.M(Tn).t) (plc : Tn.Placements.open_) (tn : Tn.t) :
     Low_level.thread_storage =
   if Set.mem workgroup_shared tn then `Shared
-  else if Tn.Placements.is_materialized_peek plc tn then `Device
+  else if Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device then `Device
   else `Thread
 
 let format_binding_race ~site ~tn ~idcs ~reason =
@@ -9238,7 +9238,8 @@ let summarize_stmt plc (stmt : Low_level.t) : stmt_summary option =
             | _ -> raise Opaque_stmt)
         | Zero_write tn ->
             writes := Set.add !writes tn;
-            if top && Tn.Placements.is_materialized_peek plc tn then top_zero := Some tn
+            if top && Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device then
+              top_zero := Some tn
         | Indexed_write (tn, _) | Dynamic_write tn -> writes := Set.add !writes tn);
         fold_stmt_children ~stmt:(code ~top:false) ~scalar ~init:() llc
   and scalar () (llsc : scalar_t) =
@@ -9426,7 +9427,7 @@ let merge_segs ~kind (a : (derived_unit_analysis, derived_segment_state) segment
    annotator retains the finer per-thread-privacy analysis for those (and simply declines to
    annotate when it fails). *)
 let mat_conflict plc seg (s : stmt_summary) =
-  let mat tn = Tn.Placements.is_materialized_peek plc tn in
+  let mat tn = Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device in
   let hits w touched = Set.exists w ~f:(fun tn -> mat tn && Set.mem touched tn) in
   hits seg.g_state.gs_writes (Set.union s.s_reads s.s_writes)
   || hits s.s_writes (Set.union seg.g_state.gs_reads seg.g_state.gs_writes)
@@ -9801,7 +9802,9 @@ let group_units ?max_chain ~arity_cuts ~fold_zeros ?mapping ~zero_sched (opt : L
      round 2): the zero then shares the serial unit's fate instead of the preceding segment's. *)
   let scratch_zero (u : _ funit) =
     match List.concat_map u.f_stmts ~f:Low_level.nonempty_stmts with
-    | [ Low_level.Zero_out tn ] when not (Tn.Placements.is_materialized_peek plc tn) -> Some tn
+    | [ Low_level.Zero_out tn ]
+      when not (Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device) ->
+        Some tn
     | _ -> None
   in
   let touches tn ~reads ~writes = Set.mem reads tn || Set.mem writes tn in
@@ -10160,7 +10163,7 @@ let statement_crossing_promotions plc (stmts : Low_level.t list) : promotion lis
               match Tn.Placements.get plc tn with
               | Some ((Virtual | Effectively_constant | On_device), _) -> false
               | Some ((Local | Never_virtual), _) | None ->
-                  not (Tn.Placements.is_materialized_peek plc tn)
+                  not (Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device)
             in
             Option.some_if (eligible && crossing tn i && not (is_pinned plc pr)) pr))
   |> List.dedup_and_sort ~compare:(fun a b -> Tn.compare a.pr_node b.pr_node)
@@ -10309,7 +10312,7 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
           || (not (Indexing.equal_axis_index (Indexing.Index_vec.get idcs dyn_axis) (Fixed_idx 0)))
           || (not (Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ops.single))
           || (not (independent tn))
-          || not (Tn.Placements.is_materialized_peek plc tn)
+          || not (Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device)
         then raise Decline;
         let rows = dims.(dyn_axis) in
         let outer = List.rev outer_rev in

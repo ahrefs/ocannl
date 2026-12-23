@@ -616,7 +616,7 @@ let privatize_proposals (post : LL.optimized) : (Ir.Tnode.t * Idx.symbol) list =
     | LL.If { body; _ } -> walk stack body
     | LL.For_loop { index; from_; body; axis; _ } -> walk ((index, from_, axis, body) :: stack) body
     | LL.Set { tn; idcs; llsc; _ }
-      when Ir.Tnode.Placements.is_materialized_peek plc tn
+      when Ir.Tnode.equal_decision (Ir.Tnode.Placements.seal_node plc tn) Ir.Tnode.On_device
            && List.exists (collect_gets llsc) ~f:(fun (t, i) ->
                phys_equal t tn && Idx.Index_vec.equal i idcs) ->
         List.find (List.rev stack) ~f:(fun (index, from_, axis, body) ->

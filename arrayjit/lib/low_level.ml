@@ -6012,7 +6012,7 @@ let%track7_sexp inline_computation ~fresh_symbol ?on_inherited_unservable ~call_
 let replay_reads_local_buffer plc computations ~self components =
   let seen = Hash_set.create (module Tnode) in
   let rec reads_local tn =
-    Tn.Placements.is_local_peek plc tn
+    Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.Local
     || (not (Tn.Placements.known_non_virtual plc tn))
        && (not (Hash_set.mem seen tn))
        &&
@@ -15377,7 +15377,10 @@ let hosted_constant_inits_to_link_time (plc : Tn.Placements.open_) (traced_store
   fold ~policy:structural ~hooks ~init:() llc;
   let hosted =
     Hashtbl.fold candidates ~init:[] ~f:(fun ~key:tn ~data:ok acc ->
-        if ok && Hash_set.mem reads tn && Tn.Placements.is_materialized_peek plc tn then tn :: acc
+        if
+          ok && Hash_set.mem reads tn
+          && Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device
+        then tn :: acc
         else acc)
   in
   if List.is_empty hosted then (llc, traced_store)

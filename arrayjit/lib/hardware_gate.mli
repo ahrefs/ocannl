@@ -119,7 +119,7 @@ val workgroup_memory_bytes :
 
 val thread_private_bytes : Low_level.optimized -> int
 (** The per-work-item scratch bytes the kernel will declare (gh-ocannl-1313): one function-scope
-    array per node of its traced store that settles [Local] ({!Tnode.Placements.is_local_peek}),
+    array per node of its traced store that resolves to [Local] ({!Tnode.Placements.seal_node}),
     sized at its storage precision, workgroup-shared tiles excepted. Settles no placement; sizes a
     node by {!Tnode.size_in_bytes_peek}, from the dims and storage precision every backend's codegen
     of the kernel reads too, and raises {!Utils.User_error} (naming the node) if the running total

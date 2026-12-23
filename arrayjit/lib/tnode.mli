@@ -705,16 +705,6 @@ module Placements : sig
       and everything derived from it is hypothetical: {!commit}, {!join_segments}, {!seal} and
       {!val-table} refuse it with [Invalid_argument], so it cannot reach a compiled routine. *)
 
-  val is_materialized_peek : open_ -> node -> bool
-  (** Pure counterpart of {!is_materialized_force}: predicts its answer without writing the table.
-  *)
-
-  val is_local_peek : open_ -> node -> bool
-  (** Pure: whether the forcing family settles [tn] as [Local] — routine-scoped scratch, which
-      codegen declares as a function-scope array (the nodes neither {!is_virtual_force} nor
-      {!is_materialized_force} claims). An undecided node settles [Virtual] or, observable,
-      [On_device]; [Never_virtual] goes the way {!default_to_most_local} sends it. *)
-
   val known_not_materialized : open_ -> node -> bool
   val known_constant : open_ -> node -> bool
   val known_non_virtual : open_ -> node -> bool

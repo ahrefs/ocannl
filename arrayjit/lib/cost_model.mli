@@ -289,7 +289,7 @@ type reuse = {
 
 val global_in : Low_level.optimized -> Tnode.t -> bool
 (** Whether a node lives in global memory under the specialization's placements: neither [Local]
-    (thread-private scratch, {!Tnode.Placements.is_local_peek}) nor a workgroup-shared tile. *)
+    (thread-private scratch, by {!Tnode.Placements.seal_node}) nor a workgroup-shared tile. *)
 
 val private_in : Low_level.optimized -> Tnode.t -> bool
 (** Whether a node is per-thread under the specialization's placements: [Local] and not a

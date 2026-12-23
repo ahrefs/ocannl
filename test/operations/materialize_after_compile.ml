@@ -50,7 +50,10 @@ let () =
       ctx comp Ir.Indexing.Empty
   in
   p "A-arm lineage decides the intermediate virtual (not materialized)"
-    (not (Tn.Placements.is_materialized_peek (Context.placements ctx_a) mc.Tensor.value));
+    (not
+       (Tn.equal_decision
+          (Tn.Placements.seal_node (Context.placements ctx_a) mc.Tensor.value)
+          Tn.On_device));
   p "intermediate intent still unspecified after the A-arm compile"
     (Tn.mode_is_unspecified mc.Tensor.value);
   (* Arm B: a [decide_materialized] sibling materializes for real. *)
@@ -60,7 +63,9 @@ let () =
     Context.compile (Context.decide_materialized ctx !embedded) comp Ir.Indexing.Empty
   in
   p "B-arm lineage materializes the intermediate"
-    (Tn.Placements.is_materialized_peek (Context.placements ctx_b) mc.Tensor.value);
+    (Tn.equal_decision
+       (Tn.Placements.seal_node (Context.placements ctx_b) mc.Tensor.value)
+       Tn.On_device);
   p "intermediate intent still unspecified after the B-arm compile"
     (Tn.mode_is_unspecified mc.Tensor.value);
   p "the parent context is unaffected by the B-arm's decisions"

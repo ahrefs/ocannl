@@ -1680,8 +1680,8 @@ val check_resolved :
     workgroup-barrier serialization, with any pool-parallel [Grid] loops supplied in [bindings] or
     [parallel_grid]). Walks [Seq], [If] (pushing its condition onto dominating guards), [For_loop]
     (recursing into the body unless a collective owns the loop), and [Scan_loop.body]; does not
-    enter [Tile_mma.fallback] or [Local_scope] bodies. Side-effect free: uses
-    {!Tnode.Placements.is_materialized_peek} and leaves placements and traced records untouched. *)
+    enter [Tile_mma.fallback] or [Local_scope] bodies. Side-effect free: reads
+    {!Tnode.Placements.seal_node} and leaves placements and traced records untouched. *)
 
 (** Opaque attestation that a kernel passed finished-kernel legality under a specific
     {!Backend_intf.type-legality_facts}. Exposes no mutable IR, placement table, or traced store.

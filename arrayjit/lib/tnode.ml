@@ -1270,23 +1270,6 @@ module Placements = struct
       (module Comp)
       [ keys o.inherited.decisions; keys o.proposals; keys o.never_virtual ]
 
-  let is_materialized_peek p tn =
-    match get p tn with
-    | None -> assert false
-    | Some ((Virtual | Local), _) -> false
-    | Some (On_device, _) -> true
-    | Some (Effectively_constant, _) -> false
-    | Some (Never_virtual, _) -> (
-        is_observable tn
-        || match most_local_materialized_mode tn with On_device -> true | _ -> false)
-
-  let is_local_peek p tn =
-    match get p tn with
-    | Some (Local, _) -> true
-    | Some (Never_virtual, _) ->
-        (not (is_observable tn)) && equal_memory_mode (most_local_materialized_mode tn) Local
-    | None | Some ((Virtual | Effectively_constant | On_device), _) -> false
-
   let known_not_materialized p tn =
     match get p tn with Some ((Virtual | Local), _) -> true | _ -> false
 

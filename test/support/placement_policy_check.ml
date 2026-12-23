@@ -1,8 +1,8 @@
 (* Differential policy-equivalence helper for ahrefs/ocannl#1000 Slice 3 (row Y1a): verifies that
    [Tnode.Placements.seal_node] and [Tnode.Placements.seal] agree with the forcing readers over a
-   [Tnode.Placements.table] ([is_virtual_force] -> [is_materialized_force], [is_in_context_force],
-   and the pure [is_local_peek]) on concrete 3-way decisions, and with [default_to_most_local] on
-   both decisions and [Refined] provenance, without changing the [open_] either starts from. *)
+   [Tnode.Placements.table] ([is_virtual_force] -> [is_materialized_force], [is_in_context_force])
+   on concrete 3-way decisions, and with [default_to_most_local] on both decisions and [Refined]
+   provenance, without changing the [open_] either starts from. *)
 
 open Base
 open Verdict.Claims
@@ -78,7 +78,6 @@ let check_node ~label ~(plc : Tn.Placements.open_) ~(sealed : Tn.Placements.seal
   in
   let p_ctx = Tn.Placements.table plc in
   let is_in_ctx = Tn.Placements.is_in_context_force p_ctx tn test_prov in
-  let is_local_p = Tn.Placements.is_local_peek plc tn in
   let p_default = Tn.Placements.table plc in
   Tn.Placements.default_to_most_local p_default tn test_prov;
   let default_dec, default_prov =
@@ -99,7 +98,6 @@ let check_node ~label ~(plc : Tn.Placements.open_) ~(sealed : Tn.Placements.seal
     && Tn.equal_provenance sealed_prov default_prov
     && Bool.equal is_virt (Tn.equal_decision sn Tn.Virtual)
     && Bool.equal is_mat (Tn.equal_decision sn Tn.On_device)
-    && Bool.equal is_local_p (Tn.equal_decision sn Tn.Local)
     && Bool.equal is_in_ctx ((not (Tn.is_alias tn)) && Tn.equal_decision sn Tn.On_device)
   in
   if not ok then

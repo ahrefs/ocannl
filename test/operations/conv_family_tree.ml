@@ -317,9 +317,13 @@ let () =
   p
     "expanded_zeros: premise: the standalone conv output is materialized, the tailed intermediate \
      is local"
-    (Ir.Tnode.Placements.is_materialized_peek masked.LL.optimize_ctx.LL.placements site.Autotune.c_d
-    && Ir.Tnode.Placements.is_local_peek tailed.LL.optimize_ctx.LL.placements
-         tailed_site.Autotune.c_d);
+    (Ir.Tnode.equal_decision
+       (Ir.Tnode.Placements.seal_node masked.LL.optimize_ctx.LL.placements site.Autotune.c_d)
+       Ir.Tnode.On_device
+    && Ir.Tnode.equal_decision
+         (Ir.Tnode.Placements.seal_node tailed.LL.optimize_ctx.LL.placements
+            tailed_site.Autotune.c_d)
+         Ir.Tnode.Local);
   p "expanded_zeros: a materialized Zero_out bails without expanded_zeros and aligns with it"
     (Option.is_none (Sched.aligned_chains ~max_chain:4 masked)
     &&

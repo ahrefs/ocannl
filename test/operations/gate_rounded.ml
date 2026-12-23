@@ -103,7 +103,7 @@ let run arm name =
       let gate = get r.gate in
       p
         (name ^ " expected binary32 mask allocation")
-        (N.Placements.is_materialized_peek plc r.gate
+        (N.equal_decision (N.Placements.seal_node plc r.gate) N.On_device
         && Context.mem ctx r.gate
         && Array.length gate = cells
         && N.size_in_bytes_peek r.gate = 4 * cells);

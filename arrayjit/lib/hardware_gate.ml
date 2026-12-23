@@ -306,7 +306,10 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
 let thread_private_bytes (opt : Low_level.optimized) : int =
   let plc = opt.optimize_ctx.placements in
   Map.fold opt.traced_store ~init:0 ~f:(fun ~key:tn ~data:_ acc ->
-      if Tn.Placements.is_local_peek plc tn && not (Set.mem opt.workgroup_shared tn) then
+      if
+        Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.Local
+        && not (Set.mem opt.workgroup_shared tn)
+      then
         let tn_bytes = Tn.size_in_bytes_peek tn in
         match Indexing.Checked.Int.add ~lo:0 acc tn_bytes with
         | Some total -> total

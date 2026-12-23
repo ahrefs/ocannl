@@ -1,7 +1,7 @@
 (* ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy-equivalence suite comparing
    [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through the pre-Slice-7 intent adapter)
-   against legacy forcing ([is_virtual_force] -> [is_materialized_force], [is_in_context_force],
-   [is_local_peek], and [default_to_most_local] for both decisions and [Refined] provenance).
+   against legacy forcing ([is_virtual_force] -> [is_materialized_force], [is_in_context_force], and
+   [default_to_most_local] for both decisions and [Refined] provenance).
 
    Covers: 1. Multi-pattern compiled corpus visiting every reachable legacy placement state
    ([Virtual], [Never_virtual] small and large, [On_device], [Effectively_constant], [None]),
@@ -250,10 +250,8 @@ let () =
         | _ -> false);
       let table = Tn.Placements.table o in
       Tn.Placements.default_to_most_local table c_small prov_a;
-      p "direct open_: the peeks and the forcing readers resolve it On_device too"
-        (Tn.Placements.is_materialized_peek o c_small
-        && (not (Tn.Placements.is_local_peek o c_small))
-        && Tn.Placements.is_materialized_force table c_small prov_a);
+      p "direct open_: the forcing readers resolve it On_device too"
+        (Tn.Placements.is_materialized_force table c_small prov_a);
       (* The join of a routine's segments carries the constraint as it was proposed: recorded any
          other way it no longer yields to the declaration, and the node resolves Local. *)
       let only_node = Set.singleton (module Tn) c_small in

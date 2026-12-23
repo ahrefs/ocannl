@@ -1011,7 +1011,10 @@ let () =
            let d = site.Autotune.c_d in
            seeds := Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits seg;
            folded_local :=
-             (not (Ir.Tnode.Placements.is_materialized_peek seg.LL.optimize_ctx.LL.placements d))
+             (not
+                (Ir.Tnode.equal_decision
+                   (Ir.Tnode.Placements.seal_node seg.LL.optimize_ctx.LL.placements d)
+                   Ir.Tnode.On_device))
              && List.exists (LL.flat_lines [ seg.LL.llc ]) ~f:(function
                | LL.Zero_out _ -> false
                | stmt -> Option.exists (LL.zero_initializer_target stmt) ~f:(Ir.Tnode.equal d))
@@ -1083,7 +1086,10 @@ let () =
          Option.map (Autotune.detect_conv seg.LL.llc) ~f:(fun site ->
              let d = site.Autotune.c_d in
              ( seg,
-               (not (Ir.Tnode.Placements.is_materialized_peek seg.LL.optimize_ctx.LL.placements d))
+               (not
+                  (Ir.Tnode.equal_decision
+                     (Ir.Tnode.Placements.seal_node seg.LL.optimize_ctx.LL.placements d)
+                     Ir.Tnode.On_device))
                && List.exists (LL.flat_lines [ seg.LL.llc ]) ~f:(function
                  | LL.Zero_out _ -> false
                  | stmt -> Option.exists (LL.zero_initializer_target stmt) ~f:(Ir.Tnode.equal d)) )))

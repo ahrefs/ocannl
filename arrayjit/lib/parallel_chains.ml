@@ -84,13 +84,14 @@ let scan_accesses plc ~local_syms (llc : Low_level.t) : access list =
     | Opaque_effect | Sync_effect | Cooperative_write _ -> raise Bail
     | Zero_write tn ->
         (* Zeroing per-thread scratch is safe: each thread zeroes its own copy. *)
-        if Tn.Placements.is_materialized_peek plc tn then raise Bail
+        if Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device then raise Bail
     | Structural -> (
         match llc with
         | For_loop { axis; _ } when not (equal_axis_type axis Serial) -> raise Bail
         | _ -> ())
     | Indexed_write (tn, _) | Dynamic_write tn -> (
-        if depth > 0 && Tn.Placements.is_materialized_peek plc tn then raise Bail;
+        if depth > 0 && Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device then
+          raise Bail;
         match llc with
         | Set { idcs; llsc; _ } -> add ~write:true ~val_syms:(scalar_syms llsc) tn idcs
         | Set_dynamic { idcs; dyn_axis; dyn_value = v, _; llsc; _ } ->
@@ -278,7 +279,7 @@ let nest_chain ~plc ~lanes ~preamble_reductions ~shared_locals ~select_chain ~ma
   let open Low_level in
   let mat_writes =
     List.filter n.n_accesses ~f:(fun a ->
-        a.a_write && Tn.Placements.is_materialized_peek plc a.a_tn)
+        a.a_write && Tn.equal_decision (Tn.Placements.seal_node plc a.a_tn) Tn.On_device)
   in
   let owned_writes =
     if shared_locals && List.is_empty mat_writes then
@@ -357,7 +358,9 @@ let nest_hazards ~plc (n : nest_info) (syms : Indexing.symbol list) : unit =
       let accs = List.rev reversed in
       let written = List.exists accs ~f:(fun a -> a.a_write) in
       if written then
-        let is_mat = Tn.Placements.is_materialized_peek plc (List.hd_exn accs).a_tn in
+        let is_mat =
+          Tn.equal_decision (Tn.Placements.seal_node plc (List.hd_exn accs).a_tn) Tn.On_device
+        in
         let chain_relevant =
           List.exists accs ~f:(fun a ->
               Indexing.Index_vec.exists a.a_idcs ~f:(Indexing.axis_index_mentions_any syms))
@@ -428,8 +431,10 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
   let plc = opt.optimize_ctx.placements in
   let nests, bare = split_nests plc opt.llc in
   (* Bare materialized writes cannot be covered by annotated loops. *)
-  if List.exists bare ~f:(fun a -> a.a_write && Tn.Placements.is_materialized_peek plc a.a_tn) then
-    raise Bail;
+  if
+    List.exists bare ~f:(fun a ->
+        a.a_write && Tn.equal_decision (Tn.Placements.seal_node plc a.a_tn) Tn.On_device)
+  then raise Bail;
   (* Chains: per nest, the outermost (up to [max_chain]) Serial path loops whose index occurs as a
      plain [Iterator] component in every materialized write vector of the nest. *)
   let chains =
@@ -494,7 +499,9 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
               if
                 (List.exists accs_i ~f:(fun a -> a.a_write)
                 || List.exists accs_j ~f:(fun a -> a.a_write))
-                && (Tn.Placements.is_materialized_peek plc (List.hd_exn accs_i).a_tn
+                && (Tn.equal_decision
+                      (Tn.Placements.seal_node plc (List.hd_exn accs_i).a_tn)
+                      Tn.On_device
                    || writes_mention accs_i full_syms.(i)
                    || writes_mention accs_j full_syms.(j))
               then edges := (i, j, uid) :: !edges)
@@ -579,7 +586,9 @@ let analyze_parallel_chains ?(max_chain = 2) ?(select_chain = Fn.id) ?(lanes = f
     let edge_aligned ~l (i, j, uid) =
       let accs_i = Hashtbl.find_multi group_tbls.(i) uid
       and accs_j = Hashtbl.find_multi group_tbls.(j) uid in
-      let is_mat = Tn.Placements.is_materialized_peek plc (List.hd_exn accs_i).a_tn in
+      let is_mat =
+        Tn.equal_decision (Tn.Placements.seal_node plc (List.hd_exn accs_i).a_tn) Tn.On_device
+      in
       let pair_aligned = if is_mat then pair_aligned_query else pair_aligned_procedural in
       (* Per-thread copies of statement-crossing scratch: a consumer thread's copy holds its own
          chunk's last value, while the serial reference holds the last chunk's — they coincide only
@@ -705,7 +714,7 @@ let crosscheck_scratch_containment (opt : Low_level.optimized) (chains : chain_l
         let accs = List.rev accs in
         let tn = (List.hd_exn accs).Affine.a_tn in
         if
-          (not (Tn.Placements.is_materialized_peek plc tn))
+          (not (Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device))
           && List.exists accs ~f:(fun a -> a.Affine.a_write)
           && not (List.exists accs ~f:(fun a -> Option.is_some a.Affine.a_dyn_axis))
         then
@@ -788,7 +797,7 @@ let aligned_chains ?max_chain ?(expanded_zeros = []) (opt : Low_level.optimized)
       let rec drop (llc : Low_level.t) =
         match llc with
         | Low_level.Zero_out tn
-          when Tn.Placements.is_materialized_peek plc tn
+          when Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device
                && List.exists expanded_zeros ~f:(Tn.equal tn) ->
             Low_level.Noop
         | Low_level.Seq (a, b) -> Low_level.Seq (drop a, drop b)

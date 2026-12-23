@@ -1118,7 +1118,7 @@ let print_census ?promote_locals ~backend ~limits ~static_indices opt =
     code stmt;
     let tn_s tn =
       Stdlib.Format.asprintf "%a%s(%d)" Tn.Debug_name.pp (Tn.debug_name tn)
-        (if Tn.Placements.is_materialized_peek plc tn then "!" else "~")
+        (if Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device then "!" else "~")
         (Tn.num_elems tn)
     in
     let loops_s =
