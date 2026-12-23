@@ -105,6 +105,12 @@ let timing_identity_case ~frame_name =
       | Some _ -> ()
       | None -> failwith "timing_identity returned None")
 
+(* [Atomic_file]'s functions that allocate in a publication, each swept by a case of its own. A
+   refused publication never reaches [publish_staged]. *)
+let publish_frames = [ "write_all"; "open_staging"; "publish_staged" ]
+let publish_refused_frames = [ "write_all"; "open_staging" ]
+let publish_case ~case frame = case ^ ":" ^ frame
+
 let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
   (* A frame of any of the cc backend's modules, all of them [Context]'s. *)
   let cc_frame = String.is_substring ~substring:"Context__Cc_" in
@@ -123,26 +129,15 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
            || String.is_substring frame ~substring:"Stdlib__String"
            || String.is_substring frame ~substring:"Stdlib__Stdlib")
   in
-  let in_cached_probe_publish frames =
+  (* The allocations [cached_probe] makes in one function of [Atomic_file]. One function per case: a
+     stale name empties its case, where in a list it would only thin the sweep. *)
+  let in_cached_probe_atomic_file name frames =
     match before_frame "Cc_toolchain.cached_probe" frames with
     | None -> false
     | Some [] -> false
     | Some (frame :: _ as inner) ->
         (not (List.exists inner ~f:cc_frame))
-        && (String.is_substring frame ~substring:"Utils__Atomic_file.write_all"
-           || String.is_substring frame ~substring:"Utils__Atomic_file.with_channel"
-           || String.is_substring frame ~substring:"Utils__Atomic_file.open_staging"
-           || String.is_substring frame ~substring:"Utils__Atomic_file.publish_staged")
-  in
-  let in_cached_probe_cleanup_stale frames =
-    match before_frame "Cc_toolchain.cached_probe" frames with
-    | None -> false
-    | Some [] -> false
-    | Some (frame :: _ as inner) ->
-        (not (List.exists inner ~f:cc_frame))
-        && (String.is_substring frame ~substring:"Utils__Atomic_file.cleanup_stale"
-           || String.is_substring frame ~substring:"Utils__Atomic_file.sweep"
-           || String.is_substring frame ~substring:"Utils__Atomic_file.remove_quietly")
+        && String.is_substring frame ~substring:("Utils__Atomic_file." ^ name)
   in
   let has_published_probe_entry probe_dir =
     if not (Stdlib.Sys.file_exists probe_dir && Stdlib.Sys.is_directory probe_dir) then false
@@ -192,13 +187,7 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         let uninterrupted outcome =
           Result.is_ok outcome && not (Stdlib.Sys.file_exists stale_path)
         in
-        Sweep.fresh_case ~within:in_cached_probe_cleanup_stale ~uninterrupted (fun () ->
-            ignore (Cc_backend.compiler_command () : string)) );
-    ( "cached-probe-miss-publish",
-      fun () ->
-        let probe_dir = probe_cache_dir_for_temp_dir (Stdlib.Filename.get_temp_dir_name ()) in
-        let uninterrupted outcome = Result.is_ok outcome && has_published_probe_entry probe_dir in
-        Sweep.fresh_case ~within:in_cached_probe_publish ~uninterrupted (fun () ->
+        Sweep.fresh_case ~within:(in_cached_probe_atomic_file "sweep") ~uninterrupted (fun () ->
             ignore (Cc_backend.compiler_command () : string)) );
     ( "cached-probe-warm",
       fun () ->
@@ -216,18 +205,6 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         Sweep.fresh_case ~within:in_cached_probe_read ~uninterrupted (fun () ->
             returned := Cc_backend.compiler_command ()) );
-    ( "cached-probe-publish-refused",
-      fun () ->
-        let probe_dir = probe_cache_dir_for_temp_dir (Stdlib.Filename.get_temp_dir_name ()) in
-        (* Verify publication was genuinely refused (the directory remains empty) rather than
-           succeeding under root/CAP_DAC_OVERRIDE; [in_cached_probe_publish] guarantees at least one
-           allocation inside [Atomic_file.write_all] was reached. *)
-        let uninterrupted outcome =
-          Result.is_ok outcome && Stdlib.Sys.file_exists probe_dir
-          && Array.is_empty (Stdlib.Sys.readdir probe_dir)
-        in
-        Sweep.fresh_case ~within:in_cached_probe_publish ~uninterrupted (fun () ->
-            ignore (Cc_backend.compiler_command () : string)) );
     ( "probe-compiles",
       fun () ->
         let after = make_temp_dir_clean () in
@@ -343,6 +320,25 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         make_failed_compile_case ~within );
   ]
+  @ List.map publish_frames ~f:(fun name ->
+      ( publish_case ~case:"cached-probe-miss-publish" name,
+        fun () ->
+          let probe_dir = probe_cache_dir_for_temp_dir (Stdlib.Filename.get_temp_dir_name ()) in
+          let uninterrupted outcome = Result.is_ok outcome && has_published_probe_entry probe_dir in
+          Sweep.fresh_case ~within:(in_cached_probe_atomic_file name) ~uninterrupted (fun () ->
+              ignore (Cc_backend.compiler_command () : string)) ))
+  @ List.map publish_refused_frames ~f:(fun name ->
+      ( publish_case ~case:"cached-probe-publish-refused" name,
+        fun () ->
+          let probe_dir = probe_cache_dir_for_temp_dir (Stdlib.Filename.get_temp_dir_name ()) in
+          (* Verify publication was genuinely refused (the directory remains empty) rather than
+             succeeding under root/CAP_DAC_OVERRIDE. *)
+          let uninterrupted outcome =
+            Result.is_ok outcome && Stdlib.Sys.file_exists probe_dir
+            && Array.is_empty (Stdlib.Sys.readdir probe_dir)
+          in
+          Sweep.fresh_case ~within:(in_cached_probe_atomic_file name) ~uninterrupted (fun () ->
+              ignore (Cc_backend.compiler_command () : string)) ))
 
 let openmp_linkage_probe_tag = "probe-shared-openmp-linkage"
 
@@ -513,8 +509,11 @@ let run_fresh_cc_sweeps parent =
   claim_fresh ~site:"cc cached_probe (cleanup_stale_once)" ~check_clean:false
     ~with_child_env:stale_probe_tmp ~extra_args:compiler_probe_args
     ~case:"cached-probe-cleanup-stale";
-  claim_fresh ~site:"cc cached_probe (miss and publish)" ~check_clean:false
-    ~with_child_env:fresh_tmp ~extra_args:compiler_probe_args ~case:"cached-probe-miss-publish";
+  List.iter publish_frames ~f:(fun name ->
+      claim_fresh
+        ~site:(Printf.sprintf "cc cached_probe (miss and publish, %s)" name)
+        ~check_clean:false ~with_child_env:fresh_tmp ~extra_args:compiler_probe_args
+        ~case:(publish_case ~case:"cached-probe-miss-publish" name));
   with_fresh_dir ~parent (fun warmed_dir ->
       let warm_env = Some (Sweep.temp_dir_env warmed_dir) in
       let warmed =
@@ -546,21 +545,22 @@ let run_fresh_cc_sweeps parent =
       claim_fresh ~site:"cc cached_probe (hit)" ~check_clean:false
         ~with_child_env:(fun f -> f warm_env)
         ~extra_args:compiler_probe_args ~case:"cached-probe-hit");
-  let ro_result =
-    lazy
-      (let r =
-         Sweep.run_fresh ~with_child_env:readonly_probe_tmp ~extra_args:compiler_probe_args
-           ~case:"cached-probe-publish-refused" ()
-       in
-       Sweep.report_fresh "cc cached_probe (publish refused)" r;
-       r)
-  in
-  in_leg ~leg:readonly_dir_leg
-    "cc cached_probe (publish refused): uninterrupted, the call takes its expected branch"
-    (fun label -> p label (Lazy.force ro_result).Sweep.branch_ok);
-  in_leg ~leg:readonly_dir_leg
-    "cc cached_probe (publish refused): a Break at each of its sampled allocations escapes"
-    (fun label -> p label (Sweep.fresh_escapes (Lazy.force ro_result)));
+  List.iter publish_refused_frames ~f:(fun name ->
+      let site = Printf.sprintf "cc cached_probe (publish refused, %s)" name in
+      let result =
+        lazy
+          (let r =
+             Sweep.run_fresh ~with_child_env:readonly_probe_tmp ~extra_args:compiler_probe_args
+               ~case:(publish_case ~case:"cached-probe-publish-refused" name)
+               ()
+           in
+           Sweep.report_fresh site r;
+           r)
+      in
+      in_legf ~leg:readonly_dir_leg "%s: uninterrupted, the call takes its expected branch" site
+        (fun label -> p label (Lazy.force result).Sweep.branch_ok);
+      in_legf ~leg:readonly_dir_leg "%s: a Break at each of its sampled allocations escapes" site
+        (fun label -> p label (Sweep.fresh_escapes (Lazy.force result))));
   claim_fresh ~site:"cc probe_compiles (arch_flags)" ~check_clean:true ~with_child_env:fresh_tmp
     ~extra_args:
       [

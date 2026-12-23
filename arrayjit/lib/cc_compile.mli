@@ -15,9 +15,19 @@ type library = {
 val compile_source : name:string -> part:string -> string list -> library
 (** [compile_source ~name ~part sources] builds [sources] -- one translation unit, or several linked
     into one library (gh-ocannl-1603) -- under the artifact name [name ^ part], and loads the
-    result. It leaves no temporary file or compiler process behind, however it ends
-    (gh-ocannl-2850). A failure is raised as a [Schedule_outcome.Cause_at], except a header the
-    compiler could not open, which is a [Failure]. *)
+    result.
+
+    However it ends, an exception or a [Sys.Break] included, it reaps every compiler process it was
+    handed and tries to remove every temporary file it acquired (gh-ocannl-2850). Two things outlive
+    it: a compiler whose spawn a [Sys.Break] interrupts before the standard library returns its
+    channel ([Unix.open_process_out]), and, on Windows, the library file of a successful load, which
+    cannot be deleted while mapped and waits for the unload or for a later process's sweep of stale
+    temporaries. A file the debug-file and library-output settings keep in [build_files/] is not a
+    temporary.
+
+    A compile, link or load the toolchain rejects is raised as a [Schedule_outcome.Cause_at], except
+    a header the compiler could not open, which is a [Failure]. Any other exception propagates as it
+    is, such as the [Sys_error] of a source file that cannot be created or written. *)
 
 val translation_units_compiled : unit -> int
 

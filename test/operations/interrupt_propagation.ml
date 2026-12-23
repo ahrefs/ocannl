@@ -200,18 +200,11 @@ let () =
       in
       SC.store ~dir:cache_dir ~key:(Some "seed") seed;
       ignore (SC.lookup ~dir:cache_dir ~key:(Some "probe") : SC.entry option);
-      let cleanup_frames frames =
-        match frames with
-        | frame :: _ ->
-            String.is_substring frame ~substring:"Schedule_cache."
-            || String.is_substring frame ~substring:"Stdlib__Fun."
-            || String.is_substring frame ~substring:"Stdlib__Mutex."
-            || String.is_substring frame ~substring:"Base__Exn."
-            || String.is_substring frame ~substring:"Utils.with_acquired"
-            || String.is_substring frame ~substring:"Utils.protect_cleanup"
-            || String.is_substring frame ~substring:"Utils.finish_cleanup"
-        | [] -> false
-      in
+      (* One name anywhere on the stack, so the sweep covers what the cache calls -- the cleanup
+         combinators among it, were one to start allocating -- and a name that has gone stale leaves
+         no point at all, which [Sweep.escapes] refuses. *)
+      let under name frames = List.exists frames ~f:(String.is_substring ~substring:name) in
+      let in_cache = under "Schedule_cache." in
       let lock_raises expected = function
         | Error (Failure msg) -> String.equal msg expected
         | Ok () | Error _ -> false
@@ -242,8 +235,8 @@ let () =
               (function FI.Schedule_cache_before_lock -> raise (Failure msg) | _ -> ())
               ~f:op
           in
-          let points, uninterrupted = Sweep.count ~within:cleanup_frames call in
-          let result = Sweep.run ~within:cleanup_frames ~points ~after call in
+          let points, uninterrupted = Sweep.count ~within:in_cache call in
+          let result = Sweep.run ~within:in_cache ~points ~after call in
           Sweep.report site result;
           p (branch_claim site) (lock_raises msg uninterrupted);
           p (escape_claim site) (Sweep.escapes result);
@@ -252,11 +245,7 @@ let () =
             (fun label -> p label (!fd_leaks = 0)));
       let rec_site = "schedule cache recording_cache_io" in
       let rec_msg = "gh2850 injected recording failure" in
-      let in_recording frames =
-        cleanup_frames frames
-        || List.exists frames ~f:(fun f ->
-            String.is_substring f ~substring:"Schedule_cache.recording_cache_io")
-      in
+      let in_recording = under "Schedule_cache.recording_cache_io" in
       let rec_call () =
         ignore (SC.recording_cache_io (fun () -> raise (Failure rec_msg)) : unit * SC.cache_io list)
       in
