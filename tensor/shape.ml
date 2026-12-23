@@ -3973,101 +3973,7 @@ let apply_env_step ~closure env update_step =
   iter_shapes update_step ~f:(apply_env_t env);
   update_delayed_var_refs ~closure env update_step
 
-(* Registration statistics, for attributing construction cost (gh-ocannl-1752). *)
-type registration_counts = {
-  checked_applications : int;
-  inline_registrations : int;
-  instantiated_constraints : int;
-  instantiated_solutions : int;
-  instantiated_boundary : int;
-  inline_constraints : int;
-  closures : int;
-  closure_constraints : int;
-  rank_search_visits : int;
-  dim_cycle_visits : int;
-  subst_visits : int;
-  row_visit_emissions : int;
-}
-[@@deriving sexp_of]
-
-let zero_counts =
-  {
-    checked_applications = 0;
-    inline_registrations = 0;
-    instantiated_constraints = 0;
-    instantiated_solutions = 0;
-    instantiated_boundary = 0;
-    inline_constraints = 0;
-    closures = 0;
-    closure_constraints = 0;
-    rank_search_visits = 0;
-    dim_cycle_visits = 0;
-    subst_visits = 0;
-    row_visit_emissions = 0;
-  }
-
-(* Not session state -- registration statistics. *)
-let counts = ref zero_counts
-
-let registration_counts () =
-  {
-    !counts with
-    rank_search_visits = Row.rank_search_visits ();
-    dim_cycle_visits = Row.dim_cycle_visits ();
-    subst_visits = Row.subst_visits ();
-    row_visit_emissions = Row.row_visit_emissions ();
-  }
-
-let reset_registration_counts () =
-  counts := zero_counts;
-  Row.reset_rank_search_visits ();
-  Row.reset_dim_cycle_visits ();
-  Row.reset_subst_visits ();
-  Row.reset_row_visit_emissions ()
-
-(* Where shape-registration time goes (gh-ocannl-1752), process-wide since the last reset. *)
-type registration_times = {
-  tracing_s : float;
-  instantiation_s : float;
-  inline_steps_s : float;
-  closure_s : float;
-}
-[@@deriving sexp_of]
-
-let zero_times = { tracing_s = 0.; instantiation_s = 0.; inline_steps_s = 0.; closure_s = 0. }
-
-(* Not session state -- registration timings. *)
-let times = ref zero_times
-let registration_times () = !times
-let reset_registration_times () = times := zero_times
-
-type phase = [ `Tracing | `Instantiation | `Inline_step | `Closure ]
-
-let add_time (phase : phase) dt =
-  let t = !times in
-  times :=
-    match phase with
-    | `Tracing -> { t with tracing_s = t.tracing_s +. dt }
-    | `Instantiation -> { t with instantiation_s = t.instantiation_s +. dt }
-    | `Inline_step -> { t with inline_steps_s = t.inline_steps_s +. dt }
-    | `Closure -> { t with closure_s = t.closure_s +. dt }
-
-(* Nested timed phases (an instantiation inside a closure built mid-construction, say) are charged
-   to the innermost only: the outer phase's clock pauses meanwhile. Not session state --
-   registration timings. *)
-let timing_paused = ref 0.
-
-let timed (phase : phase) f =
-  let started = Mtime_clock.counter () in
-  let paused0 = !timing_paused in
-  Exn.protect ~f ~finally:(fun () ->
-      let total = Mtime.Span.to_float_ns (Mtime_clock.count started) /. 1e9 in
-      let inner = !timing_paused -. paused0 in
-      add_time phase (total -. inner);
-      timing_paused := paused0 +. total)
-
-let note_checked_application () =
-  counts := { !counts with checked_applications = !counts.checked_applications + 1 }
+include Registration_stats
 
 (* Before anything is written: a step over a shape a rewind discarded (an operand, a [%cd] source or
    target retained across it) is refused, and taints nothing. *)
@@ -4092,7 +3998,7 @@ let propagate_inline (update_step : update_step) : unit =
          %{exn_summary exn}"])
     (fun () ->
       if not (tracing_in_progress ()) then
-        counts := { !counts with inline_registrations = !counts.inline_registrations + 1 };
+        Counter.update (fun c -> { c with inline_registrations = c.inline_registrations + 1 });
       (* Allow the derivation of constraints to depend on the shapes (currently, only Batch_slice
          does). *)
       iter_shapes update_step ~f:(apply_env_t (Session.get state));
@@ -4103,8 +4009,8 @@ let propagate_inline (update_step : update_step) : unit =
       Session.set active_update_steps (update_step :: Session.get active_update_steps);
       Session.set active_constraints (ineqs @ Session.get active_constraints);
       if not (tracing_in_progress ()) then
-        counts :=
-          { !counts with inline_constraints = !counts.inline_constraints + List.length ineqs };
+        Counter.update (fun c ->
+            { c with inline_constraints = c.inline_constraints + List.length ineqs });
       let ineqs', env =
         Row.solve_inequalities ~stage:Row.Stage1 ~discardable_vars ~emptiable_vars ~non_zero_vars
           ineqs (Session.get state)
@@ -4175,13 +4081,12 @@ module For_testing = struct
 end
 
 let%debug4_sexp finish_inference_body (() : unit) : unit =
-  counts :=
-    {
-      !counts with
-      closures = !counts.closures + 1;
-      closure_constraints =
-        !counts.closure_constraints + List.length (Session.get active_constraints);
-    };
+  Counter.update (fun c ->
+      {
+        c with
+        closures = c.closures + 1;
+        closure_constraints = c.closure_constraints + List.length (Session.get active_constraints);
+      });
   let unsolved =
     List.filter (Session.get active_constraints) ~f:(function
       | Terminal_row (true, _, _) -> true
@@ -5609,16 +5514,16 @@ module Scheme = struct
           List.iter s.unmarked_unused ~f:unmark_unused;
           if not (sabotaged No_marks) then Row.add_marks rn s.marks;
           Session.set active_constraints (List.rev_append all (Session.get active_constraints));
-          (let c = !counts and n = List.length constraints in
-           counts :=
-             {
-               c with
-               instantiated_constraints = c.instantiated_constraints + n - s.num_solutions;
-               instantiated_solutions = c.instantiated_solutions + s.num_solutions;
-               instantiated_boundary =
-                 c.instantiated_boundary + List.length boundary + List.length anchors
-                 + List.length ref_constraints;
-             });
+          (let n = List.length constraints in
+           Counter.update (fun c ->
+               {
+                 c with
+                 instantiated_constraints = c.instantiated_constraints + n - s.num_solutions;
+                 instantiated_solutions = c.instantiated_solutions + s.num_solutions;
+                 instantiated_boundary =
+                   c.instantiated_boundary + List.length boundary + List.length anchors
+                   + List.length ref_constraints;
+               }));
           Session.set active_instances
             ({ inst_shapes; inst_rows; inst_refs } :: Session.get active_instances);
           let _, env =

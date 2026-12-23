@@ -63,6 +63,7 @@
   row_proj
   einsum_slots
   einsum_refusals
+  registration_stats
   shape
   tensor
   operation)
