@@ -137,13 +137,14 @@ val operand_loads :
   tb:bool ->
   a:Backend_intf.mma_operand_place ->
   b:Backend_intf.mma_operand_place ->
-  bool * bool
-(** {!arm_ldmatrix_operands} of the scope's arm ({!resolve_arm}) over each operand's
-    {!ldmatrix_eligible}: which operands an accepted call loads with [ldmatrix]. The backend's
+  Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+(** How an accepted call loads each operand: whole fragments under a wmma arm; under an inline-PTX
+    arm, [ldmatrix] where {!arm_ldmatrix_operands} of the scope's arm ({!resolve_arm}) over each
+    operand's {!ldmatrix_eligible} says so, else per-lane gathers. The backend's
     [C_syntax_config.mma_operand_loads], so the rendering census and
     {!Backend_intf.codegen_capabilities.mma_operand_loads} — what the cost model's load tie-break
-    reads (gh-ocannl-1254) — both answer with the emission's own rule. [(false, false)] for a triple
-    with no arm. *)
+    reads (gh-ocannl-1254) — both answer with the emission's own rule. A triple with no arm answers
+    {!Backend_intf.gathered_operands}. *)
 
 val operand_fragments :
   cc:int ->

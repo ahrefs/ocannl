@@ -191,11 +191,12 @@ let k_loop_lines ~ab_typ ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k =
    hooks share [k_loop_lines]. *)
 let operand_fragments ~a_prec ~b_prec ~d_prec ~scope:_ =
   Option.map (mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun _ ->
-      { Backend_intf.mf_tile = (tile, tile, tile); mf_reloads = false; mf_fragment_loads = true })
+      { Backend_intf.mf_tile = (tile, tile, tile); mf_reloads = false })
 
 (* No [ldmatrix] analogue: [accepts] declines a swizzled operand, and every load [k_loop_lines]
    emits is a whole-fragment [load_matrix_sync]. *)
-let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ = (false, false)
+let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
+  (Backend_intf.Fragment_load, Backend_intf.Fragment_load)
 
 (* gh-ocannl-1092: advisory dense matrix-unit peaks for the benchmark report's kernel %peak column
    (reporting-only; never feeds autotune ranking or bound pruning). On RDNA3/RDNA3.5 wave32 (gfx1102

@@ -117,9 +117,10 @@ val operand_loads :
   tb:bool ->
   a:Backend_intf.mma_operand_place ->
   b:Backend_intf.mma_operand_place ->
-  bool * bool
-(** [(false, false)]: no [ldmatrix] analogue — {!accepts} declines a swizzled operand, and every
-    load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The backend's
+  Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+(** [(Fragment_load, Fragment_load)]: no [ldmatrix] analogue — {!accepts} declines a swizzled
+    operand, and every load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The answer
+    describes accepted calls, and is the same for precisions with no arm. The backend's
     [C_syntax_config.mma_operand_loads]. *)
 
 val mma_peak_f16 : Backend_intf.mma_peak

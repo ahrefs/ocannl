@@ -15462,6 +15462,14 @@
   (pps ppx_here ppx_ocannl)))
 
 (test
+ ; ocannl-backend: none -- links arrayjit.ir alone and calls the registered pricer on built IR.
+ (name recompute_pricer_linkage)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules recompute_pricer_linkage)
+ (libraries base arrayjit.ir arrayjit.verdict arrayjit.ll_builders))
+
+(test
  (name reduction_accumulator_residency)
  (package neural_nets_lib)
  (deps

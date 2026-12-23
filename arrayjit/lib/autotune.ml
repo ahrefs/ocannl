@@ -2196,7 +2196,7 @@ let analyze_calibration ~peak_flops ~peak_memory_bandwidth (opts : LL.optimized 
    the rows, so it carries on. Only I/O failure is expected: [Exn.Finally] is the write and the
    closing flush both failing that way, and anything else in either position propagates. *)
 let append_calibration_row file row =
-  let line = CM.Calibration.to_line row ^ "\n" in
+  let line = Ir.Calibration.to_line row ^ "\n" in
   try
     Stdio.Out_channel.with_file file ~append:true ~f:(fun oc ->
         Stdio.Out_channel.output_string oc line)
@@ -2214,7 +2214,7 @@ let append_calibration ~file ~backend ~routine ~label ~digest ~measured_ms ~admi
     (flops, bytes, opaque, flops_approx, bytes_approx, model_ms, kernels) =
   append_calibration_row file
     {
-      CM.Calibration.backend;
+      Ir.Calibration.backend;
       digest = dshort digest;
       routine;
       label;
@@ -2236,7 +2236,7 @@ let emit_calibration_unchecked ~backend ~device ~limits ~routine ~label ~digest 
   (* Everything this emits names the computation as well as the candidate (gh-ocannl-635): a process
      tunes several routines, and a row (or a stderr line, or a fit witness quoting one) saying only
      [W_preset[bs=512]] cannot be traced back to the kernel it measured. *)
-  let named = CM.Calibration.qualified ~routine ~label in
+  let named = Ir.Calibration.qualified ~routine ~label in
   let peak_flops, peak_memory_bandwidth = envelope ~limits in
   let have_envelope = Option.is_some peak_flops || Option.is_some peak_memory_bandwidth in
   if log_enabled () || (not (String.is_empty file)) || have_envelope then (

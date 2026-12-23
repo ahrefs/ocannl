@@ -121,10 +121,10 @@ val codegen_capabilities_fingerprint : codegen_capabilities -> string
     until it is rendered (warning 9).
 
     [mma_operand_loads], [mma_accepts] and [mma_operand_fragments] are not rendered either
-    (gh-ocannl-1254): which operands load through [ldmatrix], and how often, is a fixed function of
-    the arm, which the [mma] row below already renders, and of each operand's transposition, space
-    and layout, which are the schedule's own content and so already in its canonical digest.
-    Rendering them would add no discrimination, only re-tunes.
+    (gh-ocannl-1254): how each operand loads, and how often, is a fixed function of the arm, which
+    the [mma] row below already renders, and of each operand's transposition, space and layout,
+    which are the schedule's own content and so already in its canonical digest. Rendering them
+    would add no discrimination, only re-tunes.
 
     The fields deliberately not rendered are [mma_kernel_workgroup_bytes],
     [workgroup_allocation_alignment], [workgroup_start_alignment], [workgroup_reporting_granule],

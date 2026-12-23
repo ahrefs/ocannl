@@ -1,6 +1,7 @@
 open Base
 module Idx = Indexing
 module Tn = Tnode
+include Tile_mma_loads
 
 (* Analytic cost model, extraction half (gh-ocannl-491 task 1). See cost_model.mli for the
    approximation contract — every count here is an upper bound (exactness tracked per node) except
@@ -288,26 +289,6 @@ let access_uncertainty ~open_placement (code : Low_level.t) =
   let any_uncertain tn = Hashtbl.mem dead tn in
   (read_uncertain, any_uncertain)
 
-(* An insertion-ordered tally into the empty [tbl]: [add key x] starts [key]'s total at [first x] or
-   folds [x] into it with [combine]; [totals ~f] maps [f key total] over the keys in first-[add]
-   order, applying [f] from the last key back. *)
-let ordered_tally tbl ~first ~combine =
-  let order = ref [] in
-  let add key x =
-    Hashtbl.update tbl key ~f:(function
-      | Some total -> combine total x
-      | None ->
-          order := key :: !order;
-          first x)
-  in
-  let totals ~f = List.rev_map !order ~f:(fun key -> f key (Hashtbl.find_exn tbl key)) in
-  (add, totals)
-
-(* An [ordered_tally] grouping values in their [add] order. *)
-let ordered_groups tbl =
-  let add, totals = ordered_tally tbl ~first:(fun x -> [ x ]) ~combine:(fun xs x -> x :: xs) in
-  (add, fun ~f -> totals ~f:(fun key xs -> f key (List.rev xs)))
-
 (* Saturating non-negative byte arithmetic for aggregate cost-model sums and cross-block traffic
    products: negative operands clamp to 0 (so a dead-loop count never reads as overflow), while
    positive overflow saturates at [Int.max_value] rather than wrapping negative and reading as
@@ -330,7 +311,7 @@ let footprints ~read_uncertain ~any_uncertain (accesses : Tn.t Affine.access lis
      to execute as listed ({!access_uncertainty}): a conditionally-evaluated read (a [Where] arm, a
      gated right operand) or any dead-loop access may touch fewer cells than its image, so its
      direction stays an upper bound. *)
-  let add, groups = ordered_groups (Hashtbl.create (module Tn)) in
+  let add, groups = Ordered_tally.groups (Hashtbl.create (module Tn)) in
   List.iter accesses ~f:(fun a -> add a.a_tn a);
   groups ~f:(fun tn accs ->
       let writes, reads = List.partition_tf accs ~f:(fun a -> a.Affine.a_write) in
@@ -588,9 +569,6 @@ let carrier_chains ~is_private ~carrier (body : Low_level.t) =
    form; the select is one. A precision-preserving [Unop] is free: it renders as its operand. *)
 let ternop_ops = function Ops.FMA | Ops.Mul3 -> 2 | Ops.Where -> 1
 let unop_ops = function Ops.Identity -> 0 | _ -> 1
-
-(* A [Tile_mma]'s operations per execution, before its lane group shares them. *)
-let tile_mma_ops ~m ~n ~k = 2 * m * n * k
 
 (* The op census {!analyze} charges, shared with {!launch_contexts}: [on_ops ctx ~tile ops] is
    called once per op-carrying statement of the statement tree with its parallel context, whether it
@@ -1013,14 +991,6 @@ type reuse = {
 }
 [@@deriving sexp_of]
 
-(* Where a node lives once scheduled: workgroup-shared when the schedule placed it there, per-thread
-   when its placement is [Local], device otherwise. *)
-let node_space (opt : Low_level.optimized) (tn : Tn.t) =
-  if Set.mem opt.Low_level.workgroup_shared tn then `Shared
-  else if Tn.Placements.is_local_peek opt.Low_level.optimize_ctx.Low_level.placements tn then
-    `Thread
-  else `Device
-
 let global_in opt tn = match node_space opt tn with `Device -> true | `Shared | `Thread -> false
 
 (* gh-ocannl-1639: a per-thread node -- routine-local and not workgroup-shared -- whose cells an
@@ -1230,7 +1200,7 @@ type launch_context = {
 [@@deriving sexp_of]
 
 let launch_contexts ?(is_private = fun _ -> false) (code : Low_level.t) : launch_context list =
-  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( + ) in
+  let add, totals = Ordered_tally.tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( + ) in
   let _, _, _ =
     op_census ~is_private code ~on_ops:(fun ctx ~tile ~chains ops ->
         add (ctx.pc_blocks, ctx.pc_threads, tile, chains) ops)
@@ -1295,7 +1265,7 @@ let fill_contexts (fm : fill_model) (contexts : launch_context list) =
   let credited c =
     match c.lc_chains with Some n when n >= 1 && n < fm.fm_chains -> Some n | _ -> None
   in
-  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( + ) in
+  let add, totals = Ordered_tally.tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( + ) in
   List.iter contexts ~f:(fun c ->
       add (c.lc_blocks, c.lc_threads, c.lc_tile_mma, credited c) c.lc_ops);
   totals ~f:(fun (b, t, tile, chains) ops ->
@@ -1369,6 +1339,75 @@ type operand_census = {
   oc_barriers : context_count list;
 }
 
+(* The guards a staging copy's value sits behind, or [None] where [sc] is not a plain read of an
+   unstaged node. *)
+let rec staging_guards ~is_staged (sc : Low_level.scalar_t) =
+  match sc with
+  | Low_level.Get (src, _) when not (is_staged src) -> Some []
+  | Unop (Ops.Identity, (a, _)) -> staging_guards ~is_staged a
+  | Round_read (r, _) -> staging_guards ~is_staged (Low_level.scalar_of_read r)
+  | Ternop (Ops.Where, (cond, _), (a, _), (Constant _, _))
+  | Ternop (Ops.Where, (cond, _), (Constant _, _), (a, _)) ->
+      Option.map (staging_guards ~is_staged a) ~f:(List.cons cond)
+  | _ -> None
+
+(* The iterations an enclosing loop from 0 still runs, as the guards around the walk admit them. *)
+type admitted_iterations = { ai_count : int; ai_workgroup : bool }
+
+(* The iterations an [i < c] guard admits per index, where [i] is an enclosing loop's index from 0
+   -- at most what the enclosing guards already admit of it ([env] maps each such index to its
+   count, its extent where unguarded); [None] for any other guard. *)
+let rec admitted env (cond : Low_level.scalar_t) =
+  match cond with
+  | Low_level.Binop (Ops.Cmplt, (Embed_index (Idx.Iterator s), _), (Constant c, _)) -> (
+      match List.Assoc.find env s ~equal:Idx.equal_symbol with
+      | Some current when Float.is_integer c ->
+          let ai_count = Int.clamp_exn (Float.to_int c) ~min:0 ~max:current.ai_count in
+          Some [ (s, { current with ai_count }) ]
+      | _ -> None)
+  | Binop (Ops.And, (a, _), (b, _)) -> (
+      match Option.map2 (admitted env a) (admitted env b) ~f:( @ ) with
+      (* One index bounded twice in one conjunction: taken. *)
+      | Some fs when List.contains_dup fs ~compare:(fun (s1, _) (s2, _) -> Idx.compare_symbol s1 s2)
+        ->
+          None
+      | r -> r)
+  | _ -> None
+
+(* Where {!operand_census}'s traversal stands. [cw_wg_scale] tracks [cw_scale] without shrinking for
+   [Workgroup] [i < c] guards (gh-ocannl-2280): [Serial] and [Grid] bounds shrink both, while a
+   [Workgroup] partition guard leaves [cw_wg_scale - cw_scale] workgroup lanes idle across the phase
+   barrier. [cw_barrier_trips] tracks enclosing non-[Workgroup] trips ([Grid], [Serial],
+   [Scan_loop]) so explicit [Workgroup_barrier] executions scale by launch [block_threads]
+   independently of 2D/3D workgroup decomposition or whether a barrier sits inside or beside
+   [Workgroup] loops (gh-ocannl-2516). *)
+type census_walk = {
+  cw_ctx : par_ctx;
+  cw_scale : int;
+  cw_wg_scale : int;
+  cw_barrier_trips : int;
+  cw_env : (Idx.symbol * admitted_iterations) list;
+  cw_guards : Low_level.scalar_arg list;
+  cw_localized : chain_target option;
+      (** The accumulator an enclosing serial reduction holds in a register. *)
+  cw_seen : (int * Idx.Index_vec.t) Hash_set.t;
+      (** The staged cells this straight-line body has read. *)
+}
+
+(* [w] narrowed to the iterations [bounds] admit. [cw_scale] carries each guarded index's count as
+   [cw_env] has it -- its extent, or what an enclosing guard admits of it -- so replacing that count
+   with the new one is exact, and nested guards on one index compose as their minimum. *)
+let restrict_walk w bounds =
+  List.fold bounds ~init:w ~f:(fun w (s, admitted) ->
+      let current = (List.Assoc.find_exn w.cw_env s ~equal:Idx.equal_symbol).ai_count in
+      let rescale scale = if current > 0 then scale / current * admitted.ai_count else scale in
+      {
+        w with
+        cw_scale = rescale w.cw_scale;
+        cw_wg_scale = (if admitted.ai_workgroup then w.cw_wg_scale else rescale w.cw_wg_scale);
+        cw_env = List.Assoc.add w.cw_env s admitted ~equal:Idx.equal_symbol;
+      })
+
 let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (code : Low_level.t)
     =
   let module Access = Low_level.Access_fold in
@@ -1386,7 +1425,7 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
     { oc_staged = []; oc_idle = []; oc_direct = []; oc_shared = []; oc_barriers = [] }
   else
     let tally () =
-      let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
+      let add, totals = Ordered_tally.tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
       let add (ctx : par_ctx) count = add (ctx.pc_blocks, ctx.pc_threads) count in
       let contexts () =
         totals ~f:(fun (b, t) count -> { cx_blocks = b; cx_threads = t; cx_count = count })
@@ -1413,153 +1452,113 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
         scan_implicit = Skip;
       }
     in
-    (* The copy pays for its source read once. A fringe condition is evaluated separately. *)
-    let rec staging_guards (sc : Low_level.scalar_t) =
-      match sc with
-      | Low_level.Get (src, _) when not (is_staged src) -> Some []
-      | Unop (Ops.Identity, (a, _)) -> staging_guards a
-      | Round_read (r, _) -> staging_guards (Low_level.scalar_of_read r)
-      | Ternop (Ops.Where, (cond, _), (a, _), (Constant _, _))
-      | Ternop (Ops.Where, (cond, _), (Constant _, _), (a, _)) ->
-          Option.map (staging_guards a) ~f:(List.cons cond)
-      | _ -> None
-    in
     let bytes scale tn =
       Float.of_int scale *. Float.of_int (Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec))
     in
-    (* The iterations an [i < c] guard admits, as (index, admitted, is_workgroup), where [i] is an
-       enclosing loop's index from 0 -- at most what the enclosing guards already admit of it ([env]
-       maps each such index to (count, is_workgroup), its extent where unguarded); [None] for any
-       other guard. *)
-    let rec admitted env (cond : Low_level.scalar_t) =
-      match cond with
-      | Low_level.Binop (Ops.Cmplt, (Embed_index (Idx.Iterator s), _), (Constant c, _)) -> (
-          match List.Assoc.find env s ~equal:Idx.equal_symbol with
-          | Some (current, is_wg) when Float.is_integer c ->
-              Some [ (s, Int.clamp_exn (Float.to_int c) ~min:0 ~max:current, is_wg) ]
-          | _ -> None)
-      | Binop (Ops.And, (a, _), (b, _)) -> (
-          match Option.map2 (admitted env a) (admitted env b) ~f:( @ ) with
-          (* One index bounded twice in one conjunction: taken. *)
-          | Some fs
-            when List.contains_dup fs ~compare:(fun (s1, _, _) (s2, _, _) ->
-                     Idx.compare_symbol s1 s2) ->
-              None
-          | r -> r)
-      | _ -> None
-    in
-    (* [wg_scale] tracks [scale] without shrinking for [Workgroup] [i < c] guards (gh-ocannl-2280):
-       [Serial] and [Grid] bounds shrink both, while a [Workgroup] partition guard leaves [wg_scale
-       - scale] workgroup lanes idle across the phase barrier. [barrier_trips] tracks enclosing
-       non-[Workgroup] trips ([Grid], [Serial], [Scan_loop]) so explicit [Workgroup_barrier]
-       executions scale by launch [block_threads] independently of 2D/3D workgroup decomposition or
-       whether a barrier sits inside or beside [Workgroup] loops (gh-ocannl-2516). *)
-    let rec go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen (c : Low_level.t)
-        =
+    let rec go w (c : Low_level.t) =
       match c with
       | Low_level.Seq (a, b) ->
-          go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen a;
-          go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen b
+          go w a;
+          go w b
       | For_loop { index; from_; to_; body; axis } ->
           let extent = max 0 (to_ - from_ + 1) in
           let hardware = Low_level.hardware_kind_of_axis axis in
-          let ctx =
+          let ctx = w.cw_ctx in
+          let cw_ctx =
             match hardware with
             | Some `Grid -> { ctx with pc_blocks = ctx.pc_blocks * extent }
             | Some `Workgroup -> { ctx with pc_threads = ctx.pc_threads * extent }
             | None -> ctx
           in
           let is_wg = match hardware with Some `Workgroup -> true | _ -> false in
-          let env = if from_ = 0 then (index, (extent, is_wg)) :: env else env in
-          let localized =
-            match (direct, localized, hardware) with
+          let cw_env =
+            if from_ = 0 then (index, { ai_count = extent; ai_workgroup = is_wg }) :: w.cw_env
+            else w.cw_env
+          in
+          let cw_localized =
+            match (direct, w.cw_localized, hardware) with
             | Some _, None, None -> (
                 (* Ask the renderer's serial peel rule before suppressing repeated reads of its
                    register-held accumulator. Hardware levels keep their scheduled reads. *)
                 match
                   Low_level.decide_accum_width
                     ~extra_level:(fun _ _ -> false)
-                    ~dominating_guards:guards ~loop_ranges:(Lazy.force loop_ranges) ~index ~from_
-                    ~to_ body
+                    ~dominating_guards:w.cw_guards ~loop_ranges:(Lazy.force loop_ranges) ~index
+                    ~from_ ~to_ body
                 with
                 | Accum_base { tn; idcs; pinned = None; base = `Update _; _ } ->
                     Some (Chain_cell (tn, idcs))
                 | _ -> None)
-            | _ -> localized
+            | _, localized, _ -> localized
           in
-          let next_barrier_trips =
-            if is_wg then if extent = 0 then 0 else barrier_trips else barrier_trips * extent
+          let cw_barrier_trips =
+            if is_wg then if extent = 0 then 0 else w.cw_barrier_trips
+            else w.cw_barrier_trips * extent
           in
-          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent)
-            ~barrier_trips:next_barrier_trips ~env ~guards ~localized ~seen:(fresh ()) body
+          go
+            {
+              w with
+              cw_ctx;
+              cw_scale = w.cw_scale * extent;
+              cw_wg_scale = w.cw_wg_scale * extent;
+              cw_barrier_trips;
+              cw_env;
+              cw_localized;
+              cw_seen = fresh ();
+            }
+            body
       | Scan_loop { from_; to_; body; carried; _ } ->
           let extent = max 0 (to_ - from_ + 1) in
-          List.iter carried ~f:(fun c ->
-              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ c.Low_level.init ]);
-          go ~ctx ~scale:(scale * extent) ~wg_scale:(wg_scale * extent)
-            ~barrier_trips:(barrier_trips * extent) ~env ~guards ~localized ~seen:(fresh ()) body
-      | If { cond = (cond, _) as condition; body } -> (
-          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ cond ];
-          (* [scale] carries each guarded index's count as [env] has it -- its extent, or what an
-             enclosing guard admits of it -- so replacing that count with the new one is exact, and
-             nested guards on one index compose as their minimum. [wg_scale] shrinks only for
-             non-[Workgroup] bounds. *)
-          let guards = condition :: guards in
-          match admitted env cond with
-          | Some bounds ->
-              let scale, wg_scale, env =
-                List.fold bounds ~init:(scale, wg_scale, env)
-                  ~f:(fun (scale, wg_scale, env) (s, n, is_wg) ->
-                    let current, _ = List.Assoc.find_exn env s ~equal:Idx.equal_symbol in
-                    let next_scale = if current > 0 then scale / current * n else scale in
-                    let next_wg_scale =
-                      if is_wg then wg_scale
-                      else if current > 0 then wg_scale / current * n
-                      else wg_scale
-                    in
-                    ( next_scale,
-                      next_wg_scale,
-                      List.Assoc.add env s (n, is_wg) ~equal:Idx.equal_symbol ))
-              in
-              go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen body
-          | None -> go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized ~seen body)
+          List.iter carried ~f:(fun c -> reads w [ c.Low_level.init ]);
+          go
+            {
+              w with
+              cw_scale = w.cw_scale * extent;
+              cw_wg_scale = w.cw_wg_scale * extent;
+              cw_barrier_trips = w.cw_barrier_trips * extent;
+              cw_seen = fresh ();
+            }
+            body
+      | If { cond = (cond, _) as condition; body } ->
+          reads w [ cond ];
+          let bounds = Option.value (admitted w.cw_env cond) ~default:[] in
+          go (restrict_walk { w with cw_guards = condition :: w.cw_guards } bounds) body
       | Workgroup_barrier -> (
           match barrier_tally with
-          | Some (add_barriers, _) when barrier_trips > 0 ->
+          | Some (add_barriers, _) when w.cw_barrier_trips > 0 ->
               let threads = Lazy.force launch_block_threads in
               add_barriers
-                { pc_blocks = ctx.pc_blocks; pc_threads = threads }
-                (Float.of_int barrier_trips *. Float.of_int threads)
+                { w.cw_ctx with pc_threads = threads }
+                (Float.of_int w.cw_barrier_trips *. Float.of_int threads)
           | _ -> ())
       | Set { tn; llsc; _ } -> (
-          match if is_staged tn then staging_guards llsc else None with
+          match if is_staged tn then staging_guards ~is_staged llsc else None with
           | Some staged_guards ->
-              add_staged ctx (bytes scale tn);
-              if wg_scale > scale then add_idle ctx (bytes (wg_scale - scale) tn);
-              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen staged_guards
-          | None ->
-              reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen ?self:localized [ llsc ]
-          )
-      | Set_local (_, llsc) | Set_from_vec { arg = llsc, _; _ } ->
-          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ llsc ]
-      | Set_dynamic { dyn_value = index, _; llsc; _ } ->
-          reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen [ index; llsc ]
+              add_staged w.cw_ctx (bytes w.cw_scale tn);
+              if w.cw_wg_scale > w.cw_scale then
+                add_idle w.cw_ctx (bytes (w.cw_wg_scale - w.cw_scale) tn);
+              reads w staged_guards
+          | None -> reads w ?self:w.cw_localized [ llsc ])
+      | Set_local (_, llsc) | Set_from_vec { arg = llsc, _; _ } -> reads w [ llsc ]
+      | Set_dynamic { dyn_value = index, _; llsc; _ } -> reads w [ index; llsc ]
       | _ -> ()
-    and reads ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~seen ?self roots =
+    and reads w ?self roots =
       if Option.is_some direct || Option.is_some shared_tally then
         let add_direct =
           match direct with
           | Some (is_global, (add_direct, _)) ->
-              fun tn -> if scale > 0 && is_global tn then add_direct ctx (bytes scale tn)
+              fun tn ->
+                if w.cw_scale > 0 && is_global tn then add_direct w.cw_ctx (bytes w.cw_scale tn)
           | None -> fun _ -> ()
         in
         let add_shared =
           match shared_tally with
           | Some (add_shared, _) ->
               fun tn idcs ->
-                if scale > 0 && is_staged tn && not (Hash_set.mem seen (tn.Tn.id, idcs)) then (
-                  Hash_set.add seen (tn.Tn.id, idcs);
-                  add_shared ctx (Float.of_int scale))
+                let cell = (tn.Tn.id, idcs) in
+                if w.cw_scale > 0 && is_staged tn && not (Hash_set.mem w.cw_seen cell) then (
+                  Hash_set.add w.cw_seen cell;
+                  add_shared w.cw_ctx (Float.of_int w.cw_scale))
           | None -> fun _ _ -> ()
         in
         (* The renderer emits a scope ID once per statement or scan initializer. The census counts
@@ -1576,16 +1575,25 @@ let operand_census ?is_global ?(shared = false) ?(barriers = false) ~is_staged (
               let emitted = Lazy.force emitted in
               if not (Hash_set.mem emitted id) then (
                 Hash_set.add emitted id;
-                go ~ctx ~scale ~wg_scale ~barrier_trips ~env ~guards ~localized:None
-                  ~seen:(fresh ()) body)
+                go { w with cw_localized = None; cw_seen = fresh () } body)
           | _ -> ());
           Access.Continue ()
         in
         let hooks = { (Access.hooks ()) with scalar } in
         List.iter roots ~f:(fun sc -> Access.fold_scalar ~policy:scalar_policy ~hooks ~init:() sc)
     in
-    go ~ctx:top_ctx ~scale:1 ~wg_scale:1 ~barrier_trips:1 ~env:[] ~guards:[] ~localized:None
-      ~seen:(fresh ()) code;
+    go
+      {
+        cw_ctx = top_ctx;
+        cw_scale = 1;
+        cw_wg_scale = 1;
+        cw_barrier_trips = 1;
+        cw_env = [];
+        cw_guards = [];
+        cw_localized = None;
+        cw_seen = fresh ();
+      }
+      code;
     {
       oc_staged = staged ();
       oc_idle = idle ();
@@ -1712,190 +1720,235 @@ let span_union_bytes (spans : (int * int) array) =
           reach := Some stop);
   !total
 
-let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_global
-    (code : Low_level.t) : transactions =
-  let code = without_tile_mma code in
-  let lane_width = max 1 lane_width and sector = max 1 sector in
+let interval_width (lo, hi) = max 0 (hi - lo + 1)
+
+(* Row-major flat strides of the view's coordinates. *)
+let view_strides view =
+  let n = Array.length view in
+  let st = Array.create ~len:n 1 in
+  for i = n - 2 downto 0 do
+    let size =
+      match view.(i + 1) with Affine.Known { size; _ } | Affine.Unknown { size; _ } -> size
+    in
+    st.(i) <- st.(i + 1) * max 1 size
+  done;
+  st
+
+(* A symbol's flat cell stride in the access's address. *)
+let flat_stride view ~strides s =
+  Array.foldi view ~init:0 ~f:(fun i acc -> function
+    | Affine.Unknown _ -> acc
+    | Affine.Known { terms; _ } ->
+        List.fold terms ~init:acc ~f:(fun acc (c, s') ->
+            if Idx.equal_symbol s s' then acc + (c * strides.(i)) else acc))
+
+(* The access's flat cell address where each symbol [s] stands at [value s]. *)
+let flat_address view ~strides ~value =
+  Array.foldi view ~init:0 ~f:(fun i acc -> function
+    | Affine.Unknown _ -> acc
+    | Affine.Known { terms; offset; _ } ->
+        let v = List.fold terms ~init:offset ~f:(fun v (c, s) -> v + (c * value s)) in
+        acc + (v * strides.(i)))
+
+(* What one lane reads back to back: the serial loops nested inside every hardware loop. A lane
+   issues their iterations back to back, so the sectors one over-fetches serve the next from L1, and
+   they are counted as one footprint with the lane group's, not one instruction at a time. Those
+   that walk the lane's cells contiguously (each stride the extent the previous ones cover) fold
+   into one byte span per lane; the innermost others are enumerated while the lane group's footprint
+   stays within [transaction_tile_bytes]. *)
+type lane_run = {
+  lr_folded : Idx.symbol list;
+  lr_cells : int;  (** The contiguous cells the folded loops walk. *)
+  lr_tile : (Idx.symbol * (int * int)) list;  (** The enumerated loops. *)
+}
+
+(* [inner]: the serial loops inside every hardware loop, innermost first. [vec_cells]: the cells one
+   instance of the access covers. *)
+let lane_run ~lane_width ~elt ~vec_cells ~stride inner =
+  let lr_folded, lr_cells =
+    let by_stride =
+      List.sort inner ~compare:(fun (s1, _) (s2, _) ->
+          Int.compare (Int.abs (stride s1)) (Int.abs (stride s2)))
+    in
+    let rec fold acc cells = function
+      | (s, r) :: rest when interval_width r > 1 && stride s = cells ->
+          fold (s :: acc) (cells * interval_width r) rest
+      | (s, r) :: rest when interval_width r <= 1 -> fold (s :: acc) cells rest
+      | _ -> (acc, cells)
+    in
+    fold [] vec_cells by_stride
+  in
+  let lr_tile =
+    let rec keep acc cells = function
+      | (s, _) :: rest when List.mem lr_folded s ~equal:Idx.equal_symbol -> keep acc cells rest
+      | (s, r) :: rest
+        when lane_width * cells * interval_width r * lr_cells * elt <= transaction_tile_bytes ->
+          keep ((s, r) :: acc) (cells * interval_width r) rest
+      | _ -> acc
+    in
+    keep [] 1 inner
+  in
+  { lr_folded; lr_cells; lr_tile }
+
+let in_lane_run run s =
+  List.mem run.lr_folded s ~equal:Idx.equal_symbol
+  || List.Assoc.mem run.lr_tile s ~equal:Idx.equal_symbol
+
+(* Every point of the enumerated tile's box, as symbol values. *)
+let tile_points tile =
+  List.fold tile ~init:[ [] ] ~f:(fun points (s, ((lo, _) as r)) ->
+      List.concat_map points ~f:(fun pt ->
+          List.init (interval_width r) ~f:(fun i -> (s, lo + i) :: pt)))
+
+(* The byte offsets within a sector an access starts at, over the iterations of the symbols that
+   neither a lane nor its run binds ([fixed]): the multiples of the residue step, the gcd of the
+   sector and the varying byte stride of each such symbol. A symbol in several coordinates moves
+   them together, so its stride is its summed flat one ([x[k, k + w]] steps by one row plus one
+   cell), never each coordinate's on its own. *)
+let sector_residues view ~sector ~elt ~stride ~loops ~fixed =
+  let symbols =
+    Array.fold view ~init:[] ~f:(fun acc -> function
+      | Affine.Unknown _ -> acc
+      | Affine.Known { terms; _ } ->
+          List.fold terms ~init:acc ~f:(fun acc (_, s) ->
+              if List.mem acc s ~equal:Idx.equal_symbol then acc else s :: acc))
+  in
+  let step =
+    List.fold symbols ~init:sector ~f:(fun g s ->
+        let varies =
+          match Affine.Loop_chain.find loops s with Some r -> interval_width r > 1 | None -> true
+        in
+        if varies && not (fixed s) then gcd g (Int.abs (stride s * elt)) else g)
+  in
+  let step = if step <= 0 then sector else step in
+  List.init (sector / step) ~f:(fun i -> i * step)
+
+(* The launch block as {!access_transactions} asks about it. *)
+type thread_block = {
+  tb_threads : int;
+  tb_coord : int -> int -> int;
+      (** Each linear thread's coordinate per workgroup slot, [.x] fastest. *)
+  tb_axis : Idx.symbol -> ([ `Grid | `Workgroup ] * int) option;
+      (** A hardware loop's kind and slot; [None] for a serial loop. *)
+}
+
+let thread_block (code : Low_level.t) =
   let hw = Hashtbl.create (module Idx.Symbol) in
   List.iter (Low_level.hardware_axes code) ~f:(fun (h : Low_level.hardware_axis_info) ->
       Hashtbl.set hw ~key:h.ha_index ~data:(h.ha_kind, h.ha_slot));
   let block = (Low_level.launch_dims code).Low_level.block in
-  let block_threads = max 1 (Array.fold block ~init:1 ~f:( * )) in
-  (* Each linear thread's coordinate per workgroup slot, [.x] fastest. *)
-  let coord =
-    let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
-    fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1)
+  let b0 = max 1 block.(0) and b1 = max 1 block.(1) in
+  {
+    tb_threads = max 1 (Array.fold block ~init:1 ~f:( * ));
+    tb_coord = (fun l slot -> match slot with 0 -> l % b0 | 1 -> l / b0 % b1 | _ -> l / (b0 * b1));
+    tb_axis = Hashtbl.find hw;
+  }
+
+(* One access's share of {!memory_transactions}: its parallel context and excess sectors over the
+   launch, and whether its address map was known. *)
+let access_transactions ~sector ~lane_width (block : thread_block) (a : Tn.t Affine.access) =
+  let elt = Ops.prec_in_bytes (Lazy.force a.a_tn.Tn.storage_prec) in
+  let view = Affine.view ?dyn_axis:a.a_dyn_axis ~dims:(Lazy.force a.a_tn.Tn.dims) a.a_map in
+  let known =
+    Array.for_all view ~f:(function Affine.Known _ -> true | Affine.Unknown _ -> false)
   in
-  let add, totals = ordered_tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
-  let uncovered = ref 0 in
-  List.iter (Low_level.affine_accesses code) ~f:(fun (a : Tn.t Affine.access) ->
-      if is_global a.a_tn && not a.a_whole then (
-        let width (lo, hi) = max 0 (hi - lo + 1) in
-        let elt = Ops.prec_in_bytes (Lazy.force a.a_tn.Tn.storage_prec) in
-        let dims = Lazy.force a.a_tn.Tn.dims in
-        let view = Affine.view ?dyn_axis:a.a_dyn_axis ~dims a.a_map in
-        let known =
-          Array.for_all view ~f:(function Affine.Known _ -> true | Affine.Unknown _ -> false)
-        in
-        (* Row-major flat strides of the view's coordinates. *)
-        let strides =
-          let n = Array.length view in
-          let st = Array.create ~len:n 1 in
-          for i = n - 2 downto 0 do
-            let size =
-              match view.(i + 1) with
-              | Affine.Known { size; _ } | Affine.Unknown { size; _ } -> size
-            in
-            st.(i) <- st.(i + 1) * max 1 size
-          done;
-          st
-        in
-        (* A symbol's flat cell stride in the access's address. *)
-        let flat_stride s =
-          Array.foldi view ~init:0 ~f:(fun i acc -> function
-            | Affine.Unknown _ -> acc
-            | Affine.Known { terms; _ } ->
-                List.fold terms ~init:acc ~f:(fun acc (c, s') ->
-                    if Idx.equal_symbol s s' then acc + (c * strides.(i)) else acc))
-        in
-        (* The per-lane run: the serial loops nested inside every hardware loop. A lane issues their
-           iterations back to back, so the sectors one over-fetches serve the next from L1, and they
-           are counted as one footprint with the lane group's, not one instruction at a time. Those
-           that walk the lane's cells contiguously (each stride the extent the previous ones cover)
-           fold into one byte span per lane; the innermost others are enumerated while the lane
-           group's footprint stays within [transaction_tile_bytes]. *)
-        let inner =
-          if not known then []
-          else
-            List.rev (Affine.Loop_chain.to_alist a.a_loops)
-            |> List.take_while ~f:(fun (s, _) -> not (Hashtbl.mem hw s))
-        in
-        let run0 = if a.a_vec_last then max 1 a.a_vec_len else 1 in
-        let folded, run =
-          let by_stride =
-            List.sort inner ~compare:(fun (s1, _) (s2, _) ->
-                Int.compare (Int.abs (flat_stride s1)) (Int.abs (flat_stride s2)))
+  let strides = view_strides view in
+  let stride = flat_stride view ~strides in
+  let loops = Affine.Loop_chain.to_alist a.a_loops in
+  let run =
+    lane_run ~lane_width ~elt ~stride
+      ~vec_cells:(if a.a_vec_last then max 1 a.a_vec_len else 1)
+      (if known then
+         List.take_while (List.rev loops) ~f:(fun (s, _) -> Option.is_none (block.tb_axis s))
+       else [])
+  in
+  let blocks = ref 1 and threads = ref 1 and serial = ref 1 and lanes = ref [] in
+  List.iter loops ~f:(fun (s, r) ->
+      match block.tb_axis s with
+      | Some (`Grid, _) -> blocks := !blocks * interval_width r
+      | Some (`Workgroup, slot) ->
+          threads := !threads * interval_width r;
+          lanes := (s, slot, r) :: !lanes
+      | None -> if not (in_lane_run run s) then serial := !serial * interval_width r);
+  let lanes = !lanes in
+  let active l =
+    List.for_all lanes ~f:(fun (_, slot, (lo, hi)) ->
+        let c = block.tb_coord l slot in
+        lo <= c && c <= hi)
+  in
+  let excess =
+    if not known then
+      (* One sector per active lane: an estimate, reported uncovered. *)
+      let groups = (block.tb_threads + lane_width - 1) / lane_width in
+      List.sum
+        (module Float)
+        (List.init groups ~f:Fn.id)
+        ~f:(fun g ->
+          let n =
+            List.count
+              (List.init lane_width ~f:(fun i -> (g * lane_width) + i))
+              ~f:(fun l -> l < block.tb_threads && active l)
           in
-          let rec fold acc cells = function
-            | (s, r) :: rest when width r > 1 && flat_stride s = cells ->
-                fold (s :: acc) (cells * width r) rest
-            | (s, r) :: rest when width r <= 1 -> fold (s :: acc) cells rest
-            | _ -> (acc, cells)
-          in
-          fold [] run0 by_stride
-        in
-        let is_folded s = List.exists folded ~f:(Idx.equal_symbol s) in
-        let tile =
-          let rec keep acc cells = function
-            | (s, _) :: rest when is_folded s -> keep acc cells rest
-            | (s, r) :: rest when lane_width * cells * width r * run * elt <= transaction_tile_bytes
-              ->
-                keep ((s, r) :: acc) (cells * width r) rest
-            | _ -> acc
-          in
-          keep [] 1 inner
-        in
-        let in_tile s = is_folded s || List.exists tile ~f:(fun (s', _) -> Idx.equal_symbol s s') in
-        let blocks = ref 1 and threads = ref 1 and serial = ref 1 and lanes = ref [] in
-        List.iter (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, r) ->
-            match Hashtbl.find hw s with
-            | Some (`Grid, _) -> blocks := !blocks * width r
-            | Some (`Workgroup, slot) ->
-                threads := !threads * width r;
-                lanes := (s, slot, r) :: !lanes
-            | None -> if not (in_tile s) then serial := !serial * width r);
-        let lanes = !lanes in
-        (* Every point of the enumerated tile's box, as symbol values. *)
-        let tile_points =
-          List.fold tile ~init:[ [] ] ~f:(fun points (s, (lo, hi)) ->
-              List.concat_map points ~f:(fun pt ->
-                  List.init (max 0 (hi - lo + 1)) ~f:(fun i -> (s, lo + i) :: pt)))
-        in
-        let active l =
-          List.for_all lanes ~f:(fun (_, slot, (lo, hi)) ->
-              let c = coord l slot in
-              lo <= c && c <= hi)
-        in
-        let is_lane s = List.exists lanes ~f:(fun (s', _, _) -> Idx.equal_symbol s s') in
-        let lane_value l s =
-          List.find_map lanes ~f:(fun (s', slot, _) ->
-              if Idx.equal_symbol s s' then Some (coord l slot) else None)
-        in
-        (* The residue step: the gcd of the sector and the varying byte stride of every symbol
-           neither a lane's nor the run's. A symbol in several coordinates moves them together, so
-           its stride is its summed flat one ([x[k, k + w]] steps by one row plus one cell), never
-           each coordinate's on its own. *)
-        let step =
-          let symbols =
-            Array.fold view ~init:[] ~f:(fun acc -> function
-              | Affine.Unknown _ -> acc
-              | Affine.Known { terms; _ } ->
-                  List.fold terms ~init:acc ~f:(fun acc (_, s) ->
-                      if List.mem acc s ~equal:Idx.equal_symbol then acc else s :: acc))
-          in
-          List.fold symbols ~init:sector ~f:(fun g s ->
-              let varies =
-                match Affine.Loop_chain.find a.a_loops s with Some r -> width r > 1 | None -> true
-              in
-              if varies && not (is_lane s || in_tile s) then gcd g (Int.abs (flat_stride s * elt))
-              else g)
-        in
-        let step = if step <= 0 then sector else step in
-        let residues = List.init (sector / step) ~f:(fun i -> i * step) in
-        (* A symbol neither a lane's nor enumerated sits at its loop's first iteration: a folded
-           run's span starts there (a [Schedule.Partition] segment keeps absolute ranges), and for a
-           symbol in the residue step, any base is a multiple of that step and so only permutes the
-           residues averaged over. *)
-        let address l pt =
-          let value s =
+          let compact = ((n * run.lr_cells * elt) + sector - 1) / sector in
+          Float.of_int (max 0 (n - compact)))
+    else
+      let lane_value l s =
+        List.find_map lanes ~f:(fun (s', slot, _) ->
+            if Idx.equal_symbol s s' then Some (block.tb_coord l slot) else None)
+      in
+      (* A symbol neither a lane's nor enumerated sits at its loop's first iteration: a folded run's
+         span starts there (a [Schedule.Partition] segment keeps absolute ranges), and for a symbol
+         in the residue step, any base is a multiple of that step and so only permutes the residues
+         averaged over. *)
+      let address l pt =
+        flat_address view ~strides ~value:(fun s ->
             match lane_value l s with
             | Some v -> v
             | None -> (
                 match List.Assoc.find pt s ~equal:Idx.equal_symbol with
                 | Some v -> v
                 | None -> (
-                    match Affine.Loop_chain.find a.a_loops s with Some (lo, _) -> lo | None -> 0))
-          in
-          Array.foldi view ~init:0 ~f:(fun i acc -> function
-            | Affine.Unknown _ -> acc
-            | Affine.Known { terms; offset; _ } ->
-                let v = List.fold terms ~init:offset ~f:(fun v (c, s) -> v + (c * value s)) in
-                acc + (v * strides.(i)))
+                    match Affine.Loop_chain.find a.a_loops s with Some (lo, _) -> lo | None -> 0)))
+      in
+      (* gh-ocannl-1600 (after gh-ocannl-1661): the block's lane groups together -- the
+         multiprocessor's L1 serves a sector one group over-fetches to the sibling group reading its
+         other half, as it serves a lane's next iteration. *)
+      let points = tile_points run.lr_tile in
+      let spans =
+        Array.of_list
+          (List.concat_map
+             (List.filter (List.init block.tb_threads ~f:Fn.id) ~f:active)
+             ~f:(fun l -> List.map points ~f:(fun pt -> (address l pt * elt, run.lr_cells * elt))))
+      in
+      if Array.is_empty spans then 0.
+      else (
+        Array.sort spans ~compare:(fun (a, _) (b, _) -> Int.compare a b);
+        let compact = (span_union_bytes spans + sector - 1) / sector in
+        let residues =
+          sector_residues view ~sector ~elt ~stride ~loops:a.a_loops ~fixed:(fun s ->
+              in_lane_run run s || List.exists lanes ~f:(fun (s', _, _) -> Idx.equal_symbol s s'))
         in
-        let groups = (block_threads + lane_width - 1) / lane_width in
-        let excess = ref 0. in
-        (if not known then
-           for g = 0 to groups - 1 do
-             let n =
-               List.count
-                 (List.init lane_width ~f:(fun i -> (g * lane_width) + i))
-                 ~f:(fun l -> l < block_threads && active l)
-             in
-             (* One sector per active lane: an estimate, reported uncovered. *)
-             let compact = ((n * run * elt) + sector - 1) / sector in
-             excess := !excess +. Float.of_int (max 0 (n - compact))
-           done
-         else
-           (* gh-ocannl-1600 (after gh-ocannl-1661): the block's lane groups together -- the
-              multiprocessor's L1 serves a sector one group over-fetches to the sibling group
-              reading its other half, as it serves a lane's next iteration. *)
-           let spans =
-             Array.of_list
-               (List.concat_map
-                  (List.filter (List.init block_threads ~f:Fn.id) ~f:active)
-                  ~f:(fun l -> List.map tile_points ~f:(fun pt -> (address l pt * elt, run * elt))))
-           in
-           if Array.length spans > 0 then (
-             Array.sort spans ~compare:(fun (a, _) (b, _) -> Int.compare a b);
-             let compact = (span_union_bytes spans + sector - 1) / sector in
-             let total =
-               List.sum (module Int) residues ~f:(fun shift -> span_sectors ~sector ~shift spans)
-             in
-             let avg = Float.of_int total /. Float.of_int (List.length residues) in
-             excess := Float.max 0. (avg -. Float.of_int compact)));
-        let executions = Float.of_int (!blocks * !serial) in
+        let total =
+          List.sum (module Int) residues ~f:(fun shift -> span_sectors ~sector ~shift spans)
+        in
+        let avg = Float.of_int total /. Float.of_int (List.length residues) in
+        Float.max 0. (avg -. Float.of_int compact))
+  in
+  let executions = Float.of_int (!blocks * !serial) in
+  ((!blocks, !threads), executions *. excess, known)
+
+let memory_transactions ?(sector = transaction_sector_bytes) ~lane_width ~is_global
+    (code : Low_level.t) : transactions =
+  let code = without_tile_mma code in
+  let lane_width = max 1 lane_width and sector = max 1 sector in
+  let block = thread_block code in
+  let add, totals = Ordered_tally.tally (Hashtbl.Poly.create ()) ~first:Fn.id ~combine:( +. ) in
+  let uncovered = ref 0 in
+  List.iter (Low_level.affine_accesses code) ~f:(fun (a : Tn.t Affine.access) ->
+      if is_global a.a_tn && not a.a_whole then (
+        let context, excess, known = access_transactions ~sector ~lane_width block a in
         if not known then Int.incr uncovered;
-        add (!blocks, !threads) (executions *. !excess)));
+        add context excess));
   {
     tx_excess = totals ~f:(fun (b, t) count -> { cx_blocks = b; cx_threads = t; cx_count = count });
     tx_uncovered = !uncovered;
@@ -2226,276 +2279,6 @@ let ranking_seconds_of { compute; memory } : float option =
   | [] -> None
   | l -> Some (List.reduce_exn l ~f:Float.max)
 
-(* {2 Tile-MMA operand loads — gh-ocannl-1254}
-
-   Not a priced term: a count the untimed choosers break exact ranking ties with. Twins that differ
-   only in a staged tile's physical layout touch the same cells with the same operations, so every
-   score above ties them; what differs is how many instructions a lane issues to bring the operand
-   tiles into registers, which the backend's own load rule decides. *)
-
-type operand_load =
-  | Ldmatrix of { lane_bytes : int }
-  | Fragment_load
-  | Gather of { elt_bytes : int }
-[@@deriving sexp_of, equal]
-
-(* A [Tile_mma] operand's space and layout as the renderer classifies them: its {!node_space};
-   [`Swizzled_b128] for a [Swizzle_b128] entry of [optimized.swizzled]. *)
-let operand_place (opt : Low_level.optimized) (tn : Tn.t) : Backend_intf.mma_operand_place =
-  let space = node_space opt tn in
-  let layout =
-    match Map.find opt.Low_level.swizzled tn with
-    | Some Low_level.Swizzle_b128 -> `Swizzled_b128
-    | Some Low_level.Swizzle_elem | None -> `Plain
-  in
-  (space, layout)
-
-let operand_load_instructions ~lanes ~elements ~elt_bytes = function
-  (* One matrix load delivers [lane_bytes] to each lane; a partial one still costs an
-     instruction. *)
-  | Ldmatrix { lane_bytes } ->
-      ((elements * elt_bytes) + (lane_bytes * lanes) - 1) / (lane_bytes * lanes)
-  (* One cooperative load per fragment ([nvcuda::wmma::load_matrix_sync]). *)
-  | Fragment_load -> 1
-  (* One load per element a lane gathers, whatever its width. *)
-  | Gather _ -> (elements + lanes - 1) / lanes
-
-(* One execution of an accepted statement, per lane: per intrinsic tile [(tm, tn, tk)] of the arm's
-   own description, the emission loads [a] fragments ([tm x tk]) and [b] fragments ([tk x tn]): once
-   per reduction step each, reused across the other's free axis, or -- where the arm reloads -- for
-   every tile of that axis too. [a]'s [ldmatrix] form is [.x4] (16 bytes per lane), [b]'s [.x2] (8
-   bytes per lane), in every inline-PTX arm; an arm whose fragments load whole ([mf_fragment_loads]:
-   wmma, [simdgroup_load], rocWMMA) issues one load per fragment. Extents the tile does not divide
-   (the arm declines them) have no count. *)
-let statement_operand_load_forms (fragments : Backend_intf.mma_fragments) ~ldmatrix:(a_ldm, b_ldm)
-    ~a_prec ~b_prec ~lanes ~m ~n ~k =
-  let { Backend_intf.mf_tile = tm, tn, tk; mf_reloads; mf_fragment_loads } = fragments in
-  if tm > 0 && tn > 0 && tk > 0 && m % tm = 0 && n % tn = 0 && k % tk = 0 then
-    let mt = m / tm and nt = n / tn and kt = k / tk in
-    let a_frags, b_frags =
-      if mf_reloads then (mt * nt * kt, mt * nt * kt) else (mt * kt, nt * kt)
-    in
-    let loads prec ldm ~lane_bytes ~elements ~frags =
-      let elt_bytes = Ops.prec_in_bytes prec in
-      let form =
-        if ldm then Ldmatrix { lane_bytes }
-        else if mf_fragment_loads then Fragment_load
-        else Gather { elt_bytes }
-      in
-      (form, frags * operand_load_instructions ~lanes:(max 1 lanes) ~elements ~elt_bytes form)
-    in
-    Some
-      ( loads a_prec a_ldm ~lane_bytes:16 ~elements:(tm * tk) ~frags:a_frags,
-        loads b_prec b_ldm ~lane_bytes:8 ~elements:(tk * tn) ~frags:b_frags )
-  else None
-
-let statement_operand_loads fragments ~ldmatrix ~a_prec ~b_prec ~lanes ~m ~n ~k =
-  Option.map (statement_operand_load_forms fragments ~ldmatrix ~a_prec ~b_prec ~lanes ~m ~n ~k)
-    ~f:(fun ((_, a), (_, b)) -> (a, b))
-
-(* Every [Tile_mma] statement the statement walk reaches, with its executions per lane group ([scale
-   / lanes]), lanes and emission scope -- [None] where the renderer's layouts or the backend's hook
-   decline it, so its scalar fallback renders. Shared by the operand-load count and the accepted
-   tile-MMA work the ranking score prices at the matrix units' rate (gh-ocannl-1442). *)
-type mma_site = {
-  ms_stmt : Low_level.t;
-  ms_scale : int;
-  ms_lanes : int;
-  ms_scope :
-    (Backend_intf.mma_emission_scope
-    * Backend_intf.mma_operand_place
-    * Backend_intf.mma_operand_place)
-    option;
-}
-
-let tile_mma_scopes ~(capabilities : Backend_intf.codegen_capabilities) (opt : Low_level.optimized)
-    : mma_site list =
-  let prec tn = Lazy.force tn.Tn.storage_prec in
-  let layout tn ~ld ~idcs =
-    Low_level.mma_operand_layout
-      (Map.find opt.Low_level.swizzled tn)
-      ~ld ~idcs ~dims:(Lazy.force tn.Tn.dims)
-  in
-  (* An operand as the hooks receive it: its leading dimension, space and layout — or nothing, where
-     the renderer declines the layout before any hook (the scalar fallback renders). *)
-  let operand tn ~ld ~idcs =
-    match layout tn ~ld ~idcs with
-    | `Decline _ -> None
-    | (`Plain | `Swizzled_b128) as layout -> Some (ld, (fst (operand_place opt tn), layout))
-  in
-  (* The persistent-fragment regions the renderer recognizes ([Low_level.fragment_region], its own
-     recognition), keyed by fragment: the backing target as the fragment scope addresses it, or
-     [None] where the target's layout declines the scope (the ordinary rendering follows). *)
-  let regions = Hashtbl.create (module Tn) in
-  let rec find_regions () (c : Low_level.t) =
-    match c with
-    (* A fragment region encloses a [Tile_mma]; its scalar fallback holds none. *)
-    | Low_level.Tile_mma _ -> ()
-    | other ->
-        (match Low_level.fragment_region other with
-        | Some r when Set.mem opt.Low_level.simdgroup_fragments r.Low_level.fr_fragment ->
-            Hashtbl.set regions ~key:r.fr_fragment
-              ~data:(operand r.fr_target ~ld:r.fr_target_ld ~idcs:r.fr_target_base)
-        | Some _ | None -> ());
-        Low_level.fold_stmt_children ~stmt:find_regions ~scalar:(fun () _ -> ()) ~init:() other
-  in
-  find_regions () opt.Low_level.llc;
-  let sites = ref [] in
-  let rec go ~scale ~env () (c : Low_level.t) =
-    match c with
-    | Low_level.For_loop { index; from_; to_; body; _ } | Scan_loop { index; from_; to_; body; _ }
-      ->
-        let extent = max 0 (to_ - from_ + 1) in
-        go ~scale:(scale * extent) ~env:((index, extent) :: env) () body
-    | Tile_mma
-        {
-          d = d_tn, d_idcs;
-          a = a_tn, a_idcs;
-          b = b_tn, b_idcs;
-          ta;
-          tb;
-          m;
-          n;
-          k;
-          ldd;
-          lda;
-          ldb;
-          lane;
-          _;
-        } ->
-        let lanes =
-          max 1 (List.Assoc.find env lane ~equal:Idx.equal_symbol |> Option.value ~default:1)
-        in
-        let a_prec = prec a_tn and b_prec = prec b_tn and d_prec = prec d_tn in
-        (* The emission scope and acceptance, both the renderer's and the backend hook's own
-           decisions, asked in the renderer's order. A recognized region of a marked fragment
-           renders in the fragment scope over its backing target when the hook accepts it there,
-           else as statements against the target; any other statement on its own, with its own
-           destination. A statement whose layouts or hooks decline renders scalar or register-tiled
-           code: nothing the arm description says applies to it. *)
-        let scope =
-          match
-            ( operand a_tn ~ld:lda ~idcs:a_idcs,
-              operand b_tn ~ld:ldb ~idcs:b_idcs,
-              operand d_tn ~ld:ldd ~idcs:d_idcs )
-          with
-          | Some a, Some b, own -> (
-              let accepts ~fragment_target ~d =
-                capabilities.mma_accepts ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k ~fragment_target
-                  ~d ~a ~b
-              in
-              let on_its_own =
-                Option.bind own ~f:(fun own ->
-                    Option.some_if
-                      (accepts ~fragment_target:None ~d:own)
-                      (Backend_intf.Mma_per_statement, snd a, snd b))
-              in
-              match Hashtbl.find regions d_tn with
-              | Some (Some target) ->
-                  let fragment_update =
-                    match own with
-                    | Some own -> accepts ~fragment_target:(Some target) ~d:own
-                    | None -> false
-                  in
-                  if fragment_update then Some (Backend_intf.Mma_fragment_scope, snd a, snd b)
-                  else
-                    Option.some_if
-                      (accepts ~fragment_target:None ~d:target)
-                      (Backend_intf.Mma_per_statement, snd a, snd b)
-              | Some None | None -> on_its_own)
-          | _ -> None
-        in
-        sites := { ms_stmt = c; ms_scale = scale; ms_lanes = lanes; ms_scope = scope } :: !sites
-    | other ->
-        Low_level.fold_stmt_children ~stmt:(go ~scale ~env) ~scalar:(fun () _ -> ()) ~init:() other
-  in
-  go ~scale:1 ~env:[] () opt.Low_level.llc;
-  List.rev !sites
-
-(* Per [Tile_mma] statement the walk reaches: its executions per lane group and, per operand, its
-   place, load form and per-lane instructions per execution -- [None] where the statement is
-   declined or its arm undescribed. The one description both the operand-load count and the
-   device-gather count (gh-ocannl-1495) read. *)
-let tile_mma_operand_forms ~(capabilities : Backend_intf.codegen_capabilities)
-    (opt : Low_level.optimized) =
-  let prec tn = Lazy.force tn.Tn.storage_prec in
-  List.map (tile_mma_scopes ~capabilities opt)
-    ~f:(fun { ms_stmt; ms_scale = scale; ms_lanes = lanes; ms_scope = scope } ->
-      match ms_stmt with
-      | Low_level.Tile_mma { d = d_tn, _; a = a_tn, _; b = b_tn, _; ta; tb; m; n; k; _ } -> (
-          let a_prec = prec a_tn and b_prec = prec b_tn and d_prec = prec d_tn in
-          let description =
-            Option.map scope ~f:(fun (scope, a_place, b_place) ->
-                ( (a_place, b_place),
-                  capabilities.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a:a_place
-                    ~b:b_place,
-                  capabilities.mma_operand_fragments ~a_prec ~b_prec ~d_prec ~scope ))
-          in
-          match description with
-          | Some ((a_place, b_place), ldmatrix, Some fragments) ->
-              Option.map
-                (statement_operand_load_forms fragments ~ldmatrix ~a_prec ~b_prec ~lanes ~m ~n ~k)
-                ~f:(fun ((a_form, a_loads), (b_form, b_loads)) ->
-                  (scale / lanes, [ (a_place, a_form, a_loads); (b_place, b_form, b_loads) ]))
-          | Some (_, _, None) | None -> None)
-      | _ -> None)
-
-let tile_mma_operand_loads ~capabilities opt =
-  List.map
-    (tile_mma_operand_forms ~capabilities opt)
-    ~f:
-      (Option.map ~f:(fun (executions, operands) ->
-           (executions, List.sum (module Int) operands ~f:(fun (_, _, loads) -> loads))))
-
-(* gh-ocannl-1495: the per-lane gathers a kernel's accepted [Tile_mma] statements issue straight
-   from device memory -- operands the arm gathers element by element ([Gather]) from a [`Device]
-   place -- in the operand-load count's unit. A declined or undescribed statement adds nothing: its
-   pricing is the score's as before. *)
-let device_operand_gathers ~capabilities opt =
-  List.sum
-    (module Int)
-    (tile_mma_operand_forms ~capabilities opt)
-    ~f:(function
-      | None -> 0
-      | Some (executions, operands) ->
-          executions
-          * List.sum
-              (module Int)
-              operands
-              ~f:(fun (((space, _) : Backend_intf.mma_operand_place), form, loads) ->
-                match (space, form) with `Device, Gather _ -> loads | _ -> 0))
-
-let accepted_tile_mma_flops ~capabilities (opt : Low_level.optimized) =
-  List.sum
-    (module Int)
-    (tile_mma_scopes ~capabilities opt)
-    ~f:(fun { ms_stmt; ms_scale; ms_lanes; ms_scope } ->
-      match (ms_stmt, ms_scope) with
-      | Low_level.Tile_mma { m; n; k; _ }, Some _ -> ms_scale / ms_lanes * tile_mma_ops ~m ~n ~k
-      | _ -> 0)
-
-type load_count = No_tile_mma | Undescribed | Loads of int [@@deriving sexp_of, equal]
-
-let combine_load_counts counts =
-  if List.exists counts ~f:(equal_load_count Undescribed) then Undescribed
-  else
-    match
-      List.filter_map counts ~f:(function Loads n -> Some n | No_tile_mma | Undescribed -> None)
-    with
-    | [] -> No_tile_mma
-    | ns -> Loads (List.sum (module Int) ns ~f:Fn.id)
-
-let operand_load_count ~capabilities opt =
-  match tile_mma_operand_loads ~capabilities opt with
-  | [] -> No_tile_mma
-  | sites when List.exists sites ~f:Option.is_none -> Undescribed
-  | sites ->
-      Loads
-        (List.sum
-           (module Int)
-           (List.filter_opt sites)
-           ~f:(fun (executions, loads) -> executions * loads))
-
 (* {2 The cost of one inlined computation — gh-ocannl-637 Part 2, gh-ocannl-1011}
 
    What a node costs to recompute at one read site, priced by the extraction above rather than by
@@ -2615,339 +2398,4 @@ let fork_join_updates ~cap (llc : Low_level.t) =
   in
   stmt llc
 
-module Calibration = struct
-  (* The calibration TSV schema and the envelope fitter over it (gh-ocannl-514 phase 0). This module
-     is the schema's single owner: rows are emitted through [to_line] (Autotune) and read back
-     through [of_line] (tools/fit_envelope.exe), so writer and reader cannot drift apart. *)
-
-  type admission = Admitted | Refused_unbatched | Refused_contended | Refused_unreadable
-  [@@deriving equal, enumerate]
-
-  let admission_name = function
-    | Admitted -> "admitted"
-    | Refused_unbatched -> "refused_unbatched"
-    | Refused_contended -> "refused_contended"
-    | Refused_unreadable -> "refused_unreadable"
-
-  (* A row's diagnostic sexp shows the admission as the TSV spells it. *)
-  let sexp_of_admission a = Sexp.Atom (admission_name a)
-
-  let admission_of_name s =
-    List.find all_of_admission ~f:(fun a -> String.equal (admission_name a) s)
-
-  type settle =
-    | Isolated_objective
-    | Single_estimate
-    | Singles_reach_target
-    | Singles_far_over_target
-    | Prior_depth
-    | Measured_batch
-    | Affine_projection
-    | Wall_scaled
-    | Cap_measured
-    | Cap_unresolved
-    | Budget_exhausted
-  [@@deriving equal, enumerate]
-
-  let settle_name = function
-    | Isolated_objective -> "isolated"
-    | Single_estimate -> "single_estimate"
-    | Singles_reach_target -> "singles_reach_target"
-    | Singles_far_over_target -> "singles_far_over_target"
-    | Prior_depth -> "prior_depth"
-    | Measured_batch -> "measured_batch"
-    | Affine_projection -> "affine_projection"
-    | Wall_scaled -> "wall_scaled"
-    | Cap_measured -> "cap_measured"
-    | Cap_unresolved -> "cap_unresolved"
-    | Budget_exhausted -> "budget_exhausted"
-
-  (* Like the admission, a row's diagnostic sexp shows the settle as the TSV spells it. *)
-  let sexp_of_settle s = Sexp.Atom (settle_name s)
-  let settle_of_name s = List.find all_of_settle ~f:(fun e -> String.equal (settle_name e) s)
-
-  type row = {
-    backend : string;
-    digest : string;
-    routine : string;
-        (** The tuned computation's name (gh-ocannl-635): the routine name the candidate compiles
-            derive from the comp's block comment, the same name its generated sources carry. It is
-            what makes a row — and every fit witness quoting one — say WHICH kernel demonstrated a
-            rate, rather than only which candidate of an unnamed computation. Empty for rows
-            recorded before the column existed (the 11-column schema), which stay fittable. *)
-    label : string;
-    measured_ms : float option;
-    model_ms : float option;
-    kernels : int;
-    flops : int;
-    bytes : int;
-    flops_approx : bool;
-    bytes_approx : bool;
-    opaque : bool;
-    admission : admission;
-    settle : settle option;
-  }
-  [@@deriving sexp_of]
-
-  let is_admitted r = equal_admission r.admission Admitted && Option.is_some r.measured_ms
-
-  (* Milliseconds are serialized FLOORED at the 6th decimal (not rounded to nearest): a stored time
-     never exceeds the true measurement, so constants fit from the file remain conservative with
-     respect to the original in-process measurement — round-to-nearest could round a short kernel's
-     time up by 0.5 ns, a 1e-4 relative error at 5 us, far above [report]'s 2e-6 bump. The floored
-     decimal survives the round-trip: [d /. 1e6] for integral [d] is within ~1e-11 of the decimal,
-     so ["%.6f"] prints [d] back exactly. *)
-  let floor6 v = Float.round_down (v *. 1e6) /. 1e6
-
-  (* The routine and label columns are the only free text in a row, hence the only place a stray tab
-     or newline could split one line into fragments no reader can parse. A name carrying one loses
-     the character, not the row. *)
-  let cell = String.map ~f:(function '\t' | '\n' | '\r' -> ' ' | c -> c)
-
-  let to_line r =
-    Printf.sprintf "%s\t%s\t%s\t%s\t%s\t%s\t%d\t%d\t%d\t%b\t%b\t%b\t%s\t%s" r.backend r.digest
-      (cell r.routine) (cell r.label)
-      (match r.measured_ms with Some ms -> Printf.sprintf "%.6f" (floor6 ms) | None -> "")
-      (match r.model_ms with Some m -> Printf.sprintf "%.6f" (floor6 m) | None -> "")
-      r.kernels r.flops r.bytes r.flops_approx r.bytes_approx r.opaque (admission_name r.admission)
-      (Option.value_map r.settle ~default:"" ~f:settle_name)
-
-  (* The Stdlib parsers accept what Base's do and raise only [Failure]: Base's wrappers re-raise
-     every exception, [Out_of_memory] and [Sys.Break] included, as a parse failure, which [of_line]
-     would read as a malformed row. *)
-  let parse_float = Stdlib.float_of_string
-  let parse_int = Stdlib.int_of_string
-
-  let parse_finite_float s =
-    let f = parse_float s in
-    if Float.is_finite f then f else invalid_arg "non-finite float"
-
-  let of_line line =
-    let build backend digest routine label measured model kernels flops bytes flops_approx
-        bytes_approx opaque admission settle =
-      try
-        let admission =
-          match admission with
-          | Some admission -> admission
-          | None -> invalid_arg "unrecognized admission"
-        in
-        let settle =
-          if String.is_empty settle then None
-          else
-            match settle_of_name settle with
-            | Some settle -> Some settle
-            | None -> invalid_arg "unrecognized settle"
-        in
-        let measured_ms =
-          match admission with
-          | Admitted ->
-              if String.is_empty measured then invalid_arg "missing measured_ms"
-              else Some (parse_finite_float measured)
-          | Refused_unbatched | Refused_contended | Refused_unreadable ->
-              if (not (String.is_empty measured)) || Option.is_none settle then
-                invalid_arg "invalid refused calibration row"
-              else None
-        in
-        let model_ms = if String.is_empty model then None else Some (parse_float model) in
-        Some
-          {
-            backend;
-            digest;
-            routine;
-            label;
-            measured_ms;
-            model_ms;
-            kernels = parse_int kernels;
-            flops = parse_int flops;
-            bytes = parse_int bytes;
-            flops_approx = Bool.of_string flops_approx;
-            bytes_approx = Bool.of_string bytes_approx;
-            opaque = Bool.of_string opaque;
-            admission;
-            settle;
-          }
-      with Invalid_argument _ | Failure _ -> None
-    in
-    match String.split line ~on:'\t' with
-    | [
-     backend;
-     digest;
-     routine;
-     label;
-     measured;
-     model;
-     kernels;
-     flops;
-     bytes;
-     flops_approx;
-     bytes_approx;
-     opaque;
-     admission;
-     settle;
-    ] ->
-        build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque (admission_of_name admission) settle
-    (* Rows recorded before the admission and settle columns (gh-ocannl-2523): all were admitted. *)
-    | [
-     backend;
-     digest;
-     routine;
-     label;
-     measured;
-     model;
-     kernels;
-     flops;
-     bytes;
-     flops_approx;
-     bytes_approx;
-     opaque;
-    ] ->
-        build backend digest routine label measured model kernels flops bytes flops_approx
-          bytes_approx opaque (Some Admitted) ""
-    (* Rows recorded before the routine column (gh-ocannl-635). Unlike the 9-column rows that
-       predate the approx flags, these carry everything a leg needs to prove its counts exact, so
-       they still fit — they just cannot name the computation they measured. *)
-    | [
-     backend;
-     digest;
-     label;
-     measured;
-     model;
-     kernels;
-     flops;
-     bytes;
-     flops_approx;
-     bytes_approx;
-     opaque;
-    ] ->
-        build backend digest "" label measured model kernels flops bytes flops_approx bytes_approx
-          opaque (Some Admitted) ""
-    | _ -> None
-
-  (* How a row names itself in a report: the tuned computation, then the candidate within it. *)
-  let qualified ~routine ~label = if String.is_empty routine then label else routine ^ "/" ^ label
-  let row_name r = qualified ~routine:r.routine ~label:r.label
-
-  type fit = {
-    fit_backend : string;
-    fit_rows : int;
-    fit_opaque : int;
-    fit_flops_approx : int;
-    fit_bytes_approx : int;
-    fit_multi_kernel : int;
-    fit_violations : int;
-    fit_fission_slack : (float * string) option;
-    fit_peak_flops : (float * string) option;
-    fit_peak_memory_bandwidth : (float * string) option;
-  }
-  [@@deriving sexp_of]
-
-  let fit rows =
-    (* Refused rows carry per-candidate attribution in the TSV and have no admitted measurement. *)
-    let rows = List.filter rows ~f:is_admitted in
-    let add, by_backend = ordered_groups (Hashtbl.create (module String)) in
-    List.iter rows ~f:(fun r -> add r.backend r);
-    by_backend ~f:(fun backend rows ->
-        (* Each leg fits from the rows where THAT leg's counts are exact (and non-opaque, positively
-           timed): guards-taken / union over-counting can "achieve" a counts/time ratio far above
-           any hardware peak, and letting it drive a maximum would inflate the envelope machine-wide
-           — but exactness is per leg (a multi-read footprint makes bytes approximate without
-           touching an exact op count), so a row feeds whichever legs it can prove. The fitted
-           constant per leg is the tightest sound one for those rows — [bound <= measured] needs
-           [peak >= counts/measured] on every row — so it is the maximum achieved [counts/time]. *)
-        let timed =
-          List.filter_map rows ~f:(fun r ->
-              match r.measured_ms with
-              | Some ms when (not r.opaque) && Float.(ms > 0.) -> Some (r, ms)
-              | _ -> None)
-        in
-        let leg ~exact count =
-          List.fold timed ~init:None ~f:(fun acc (r, ms) ->
-              let c = count r in
-              if (not (exact r)) || c <= 0 then acc
-              else
-                let rate = Float.of_int c /. (ms *. 1e-3) in
-                match acc with
-                | Some (best, _) when Float.(best >= rate) -> acc
-                | _ -> Some (rate, Printf.sprintf "%s (%s)" (row_name r) r.digest))
-        in
-        let peak_flops = leg ~exact:(fun r -> not r.flops_approx) (fun r -> r.flops) in
-        let peak_bandwidth = leg ~exact:(fun r -> not r.bytes_approx) (fun r -> r.bytes) in
-        (* Multi-kernel rows aggregate per-kernel counts, so the per-leg maxima above are necessary
-           for them but not sufficient: [summaries_roofline] sums per-kernel max-of-legs, which can
-           exceed the aggregate legs (a compute-bound + bandwidth-bound kernel mix approaches twice
-           either). The aggregate SUFFICIENT condition is [flops/peak_flops + bytes/peak_bandwidth
-           <= time] (max <= sum per kernel), so both legs are raised uniformly — preserving their
-           ratio — by the smallest slack that enforces it on every multi-kernel row. Raising peaks
-           is the safe direction: the bound stays a lower bound, only pruning weakens. With one leg
-           absent the bound degenerates to the other leg's aggregate, which the necessary maximum
-           already covers. *)
-        let fission_slack =
-          match (peak_flops, peak_bandwidth) with
-          | Some (pf, _), Some (pb, _) ->
-              List.fold timed ~init:None ~f:(fun acc (r, ms) ->
-                  (* Only fully-exact rows can force slack: an over-counted leg would inflate the
-                     aggregate sum, and with it both fitted constants. *)
-                  if r.kernels <= 1 || r.flops_approx || r.bytes_approx then acc
-                  else
-                    let t = ms *. 1e-3 in
-                    let sum = (Float.of_int r.flops /. pf) +. (Float.of_int r.bytes /. pb) in
-                    let s = sum /. t in
-                    match acc with
-                    | Some (best, _) when Float.(best >= s) -> acc
-                    | _ when Float.(s <= 1.) -> acc
-                    | _ -> Some (s, Printf.sprintf "%s (%s)" (row_name r) r.digest))
-          | _ -> None
-        in
-        let apply_slack =
-          match fission_slack with
-          | None -> fun p -> p
-          | Some (s, _) -> Option.map ~f:(fun (v, w) -> (v *. s, w))
-        in
-        {
-          fit_backend = backend;
-          fit_rows = List.length timed;
-          fit_opaque = List.count rows ~f:(fun r -> r.opaque);
-          fit_flops_approx = List.count timed ~f:(fun (r, _) -> r.flops_approx);
-          fit_bytes_approx = List.count timed ~f:(fun (r, _) -> r.bytes_approx);
-          fit_multi_kernel = List.count timed ~f:(fun (r, _) -> r.kernels > 1);
-          fit_violations =
-            (* Fully-exact rows only, matching the runtime warning: on a row with an approx leg the
-               exceedance may reflect over-counting, not an understated envelope, and this counter
-               prompts a refit. *)
-            List.count rows ~f:(fun r ->
-                match (r.model_ms, r.measured_ms) with
-                | Some m, Some ms ->
-                    Float.(m > ms) && (not r.flops_approx) && (not r.bytes_approx) && not r.opaque
-                | _ -> false);
-          fit_fission_slack = fission_slack;
-          fit_peak_flops = apply_slack peak_flops;
-          fit_peak_memory_bandwidth = apply_slack peak_bandwidth;
-        })
-
-  let report f =
-    let buf = Buffer.create 256 in
-    let addf fmt = Printf.ksprintf (Buffer.add_string buf) fmt in
-    addf
-      "# backend %s: %d timed row%s (%d opaque excluded, %d approx-flops / %d approx-bytes \
-       excluded per leg, %d multi-kernel), %d recorded bound violation%s\n"
-      f.fit_backend f.fit_rows
-      (if f.fit_rows = 1 then "" else "s")
-      f.fit_opaque f.fit_flops_approx f.fit_bytes_approx f.fit_multi_kernel f.fit_violations
-      (if f.fit_violations = 1 then "" else "s");
-    Option.iter f.fit_fission_slack ~f:(fun (s, witness) ->
-        addf "# fission slack %s applied to both legs, forced by multi-kernel row: %s\n"
-          (Ndarray.concise_float ~prec:6 s) witness);
-    let constant ~key ~leg = function
-      | None -> addf "# no scoreable row constrains %s\n" key
-      | Some (implied, witness) ->
-          addf "# %s-leg binding row: %s\n" leg witness;
-          (* [concise_float] truncates to [prec + 1] significant digits (relative error below
-             [10^-prec] toward zero); the bump keeps the printed constant at or above the implied
-             minimum, so the recorded rows satisfy the bound under the printed value too. *)
-          addf "%s=%s\n" key (Ndarray.concise_float ~prec:6 (implied *. (1. +. 2e-6)))
-    in
-    constant ~key:"model_peak_flops" ~leg:"compute" f.fit_peak_flops;
-    constant ~key:"model_peak_memory_bandwidth" ~leg:"memory" f.fit_peak_memory_bandwidth;
-    Buffer.contents buf
-end
+module Calibration = Calibration

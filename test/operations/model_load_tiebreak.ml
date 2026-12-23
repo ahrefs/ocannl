@@ -257,7 +257,8 @@ let score ~capabilities limits segs =
   List.fold segs ~init:(Some 0.) ~f:(fun acc o ->
       Option.map2 acc (rank ~capabilities limits o) ~f:Float.( + ))
 
-let no_ldmatrix_rule ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ = (false, false)
+let no_ldmatrix_rule ~a_prec ~b_prec ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
+  BI.gathered_operands ~a_prec ~b_prec
 
 let schedule p =
   Ir.Schedule.apply
@@ -647,10 +648,9 @@ let gather_claims ~tag ~(limits : BI.hardware_limits) ~(capabilities : BI.codege
   let whole_fragments =
     {
       capabilities with
-      mma_operand_fragments =
-        (fun ~a_prec ~b_prec ~d_prec ~scope ->
-          Option.map (capabilities.mma_operand_fragments ~a_prec ~b_prec ~d_prec ~scope)
-            ~f:(fun f -> { f with BI.mf_fragment_loads = true }));
+      mma_operand_loads =
+        (fun ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ ->
+          (BI.Fragment_load, BI.Fragment_load));
     }
   in
   claim "under an arm that loads whole fragments, no leaf has device gathers"
