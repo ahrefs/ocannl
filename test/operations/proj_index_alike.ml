@@ -34,7 +34,7 @@ let over = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_840_002
 let target = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_840_003
 let y = Row.For_testing.default_dim_with_proj_id ~d:2 ~proj_id:2_840_004
 let joined = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:2_840_005
-let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
+let eq d1 d2 : Row.Minted.t = Dim_eq { d1; d2; origin = [] }
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
 (* [over] solved to [Iterator s], and the stride-1 window over it equated to [target]. *)
@@ -56,7 +56,7 @@ let solve ~first ~second ~s constraints =
    the axis whose index the solution keeps, if any. *)
 type check = {
   name : string;
-  constraints : Row.dim -> Row.dim -> Row.constraint_ list;
+  constraints : Row.dim -> Row.dim -> Row.Minted.t list;
   read : Row.dim option;
   refusal : string;
 }

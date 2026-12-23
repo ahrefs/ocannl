@@ -349,6 +349,37 @@ type constraint_ =
   | Shape_row of t * constraint_origin list  (** A row of a shape of interest. *)
 [@@deriving compare, equal, sexp_of, variants]
 
+type row = t
+
+(** The constraints [Shape] mints for a step: what projection derivation reads
+    ({!get_proj_equations}). A total here is as minted, never one the solver derived, whose stride
+    would be a wrong index: no constructor holds a denominator, a divisor, a range or a size, and
+    nothing converts a {!constraint_} back (gh-ocannl-2717). *)
+module Minted : sig
+  type t =
+    | Dim_eq of { d1 : dim; d2 : dim; origin : constraint_origin list }
+    | Row_eq of { r1 : row; r2 : row; origin : constraint_origin list }
+    | Row_ineq of { res : row; opnd : row; origin : constraint_origin list }
+    | Dim_constr of { d : dim; constr : dim_constraint; origin : constraint_origin list }
+    | Exact of { r : row_group; dims : dim list; origin : constraint_origin list }
+        (** The rows, concatenated, have exactly these axes. *)
+    | Num_elems of { r : row_group; n : int; keep_axis : bool; origin : constraint_origin list }
+        (** The rows hold [n] elements; [keep_axis] as in {!Total_elems}. *)
+    | Strided_total of {
+        r : row_group;
+        coeff : int Utils.safe_lazy;
+        var : dim_var;
+        round_up : bool;
+        origin : constraint_origin list;
+      }  (** The rows hold [coeff * var] elements; [round_up] as in {!Strided_var}. *)
+    | Terminal_dim of bool * dim * constraint_origin list
+    | Terminal_row of bool * row * constraint_origin list
+  [@@deriving sexp_of]
+
+  val to_constraint : t -> constraint_
+  (** The same constraint for the solver. Shares [coeff] without forcing it. *)
+end
+
 type error_trace = ..
 
 type error_trace +=
@@ -513,7 +544,7 @@ val unsized_kernel_error : ?spec:string -> use_padding:bool -> dim_var -> dim ->
 
 val get_proj_equations :
   ?spec:string ->
-  constraint_ list ->
+  Minted.t list ->
   Ir.Indexing.axis_index dim_map ->
   environment ->
   proj_equation list

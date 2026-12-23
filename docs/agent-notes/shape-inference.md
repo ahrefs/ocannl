@@ -613,7 +613,7 @@ files.
   registrations: an operand of fixed size solves it at that step's Stage1 and exercises only the
   solved arm.
 - A capture reference publishes a bare size (`Ir.Indexing.variable_ref.solved_dim`), and projection
-  derivation re-solves each step with it (`get_inequalities ~projection_sizing`), re-emitted as
+  derivation re-solves each step with it (`get_inequalities ~for_projections:true`), re-emitted as
   `get_default_dim`: that refused every capture whose dimension solved to another tag, a free one
   (closed to `1_(bcast_if_1)`) or a named one (gh-ocannl-2033). `solve_with_sizing` adds those
   sizes only after a first Stage1 solve, dropping the ones the closed axes already fix at that
@@ -1405,9 +1405,10 @@ files.
   `merge_origins` may have trimmed it. Nothing reads them outside error text (the solver's fixpoint
   does not compare them: on 49 shape-heavy tests, 269k continuations, no pass had continued for an
   origin alone, at cap 0 or 20). Where inference must tell constraints apart, it keeps them in
-  separate lists or constructors: a capture's projection-local size goes to `get_inequalities
-  ~projection_sizing` (`Shape.capture_constraints`), never into the list `derive_projections`
-  hands `Row.get_proj_equations`, where it raises `to_proj: Dim without proj_id`
+  separate lists or constructors: `get_inequalities` returns a step's capture constraints apart
+  from the `Row.Minted.t` list `derive_projections` hands `Row.get_proj_equations`, whose type
+  (gh-ocannl-2717) has no size and no solver-derived total; there a size would raise
+  `to_proj: Dim without proj_id`
   (`concat_extraction`'s unary, block, binary and ternary cases each fail if their branch loses or
   misroutes the sizes, gh-ocannl-2043). The `-origins_cap_0` aliases (`concat_extraction`, `transformer_test`, `resnet_block`)
   rerun at cap 0 against the default run's golden; what cap 0 may move is error text

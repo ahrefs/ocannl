@@ -31,7 +31,7 @@ let window ~use_padding kernel : Row.dim =
     }
 
 let proj_env () =
-  let constraints : Row.constraint_ list =
+  let constraints : Row.Minted.t list =
     [
       Terminal_dim (false, over_dim, []);
       Terminal_dim (false, kernel_dim, []);
