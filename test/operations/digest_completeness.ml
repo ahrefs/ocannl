@@ -281,8 +281,9 @@ let () =
   (* Which keys, not how many: the tags below are the census, and its size is a tally every PR
      adding a codegen-read key moved (gh-ocannl-1046). The count goes to stderr, and the floor under
      it is asserted with check 3 below. *)
-  printf "Keys read at codegen (%s): tagged [read at codegen] below\n"
-    (String.concat ~sep:", " codegen_stage_modules);
+  (* One module per line, so that two PRs each adding a module do not conflict on one line. *)
+  printf "Keys read at codegen, tagged [read at codegen] below, in:\n";
+  List.iter codegen_stage_modules ~f:(printf "  %s\n");
   eprintf "Keys read at codegen: %d (not part of the golden).\n" (Set.length codegen_read);
   List.iter Utils.config_key_classification ~f:(fun (cls, why, keys) ->
       printf "\n%s -- %s\n" (class_name cls) why;
