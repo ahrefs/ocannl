@@ -215,162 +215,8 @@ let sym_dim_extent_exn { sym; _ } =
 let solved_dim_of_sym ({ sym = _; sym_basis; sym_proj_id } as sdim) =
   { d = sym_dim_extent_exn sdim; basis = sym_basis; proj_id = sym_proj_id; site = None }
 
-(* {2 Session bookkeeping (gh-ocannl-1301)}
-
-   The solver's part of the inference session ({!Session}): the cells below whose writes a failed
-   construction can leave behind -- the role claims, the per-variable marks, the parameter-output
-   checks, the rank graph and the template cache -- each counted, so every write through
-   [Session.set] advances the session's serial. A closure, a rewind and a session reset write them
-   through [Session]'s boundary writers. Substituting the current environment into a shape is
-   neutral and writes nothing. *)
-let session = Session.layer "Row"
-
-(* Static-symbol roles claimed since the last closure (gh-ocannl-1301). A role ([used_as_extent] /
-   [used_as_slice]) is a flag on a caller-retained symbol, so a construction that is later discarded
-   by [Tensor.rewind_to_last_closure] must not leave it set: claims are recorded here and committed
-   to the symbol by a successful [Shape.finish_inference] (nothing reads the flags before lowering,
-   which closes first), and dropped by a rewind. The conflict checks consult both. The flags are
-   private to [Ir.Indexing] (gh-ocannl-1624): the commit writes them through
-   [Ir.Indexing.commit_role], whose writer [Shape] holds and passes in. *)
-let pending_roles : (Ir.Indexing.static_symbol * [ `Extent | `Slice ]) list Session.cell =
-  Session.counted session "pending_roles" []
-
-let pending_role sym role =
-  List.exists (Session.get pending_roles) ~f:(fun (s, r) ->
-      phys_equal s sym && Poly.equal (r : [ `Extent | `Slice ]) role)
-
-let is_used_as_extent sym = sym.Ir.Indexing.used_as_extent || pending_role sym `Extent
-let is_used_as_slice sym = sym.Ir.Indexing.used_as_slice || pending_role sym `Slice
-
-let claim_symbol_role sym role =
-  let committed =
-    match role with
-    | `Extent -> sym.Ir.Indexing.used_as_extent
-    | `Slice -> sym.Ir.Indexing.used_as_slice
-  in
-  if not (committed || pending_role sym role) then
-    Session.set pending_roles ((sym, role) :: Session.get pending_roles)
-
-(* [commit_symbol_roles] and [drop_symbol_roles] live in [Boundary] below, beside the other raw
-   session boundaries of this file. *)
-
-(* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
-   during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
-let get_sym_dim ?(basis = default_basis) sym =
-  let sdim = { sym; sym_basis = basis; sym_proj_id = None } in
-  let extent = sym_dim_extent_exn sdim in
-  if extent < 1 then
-    raise
-    @@ Utils.User_error
-         (Printf.sprintf
-            "Row: static index %s used as a symbolic dimension has declared range %d; symbolic \
-             dimensions require a positive maximum extent"
-            (Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol)
-            extent);
-  (* The bound value of an extent symbol is a size in [0, range] (inclusive), not an index in [0,
-     range): switch the symbol's bind-time validation accordingly. A slice index validates strictly,
-     so a binding cannot be used as both. *)
-  if is_used_as_slice sym then
-    raise
-    @@ Utils.User_error
-         (Printf.sprintf
-            "Row: static index %s already slices a batch axis and cannot also be used as a \
-             symbolic dimension extent"
-            (Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol));
-  claim_symbol_role sym `Extent;
-  Sym sdim
-
 (* The reserved tags ([default], [bcast_if_1]) carry no naming claim. *)
 let is_reserved_basis b = String.equal b default_basis || String.equal b bcast_if_1
-
-(* The basis a valid window derives for its input from its extent's and its kernel's
-   (gh-ocannl-1968). [default] and the top [1_(bcast_if_1)] make no claim, and every other tag is an
-   atom, which includes [bcast_if_1] at any size but 1 (the inert atom of docs/shape_inference.md).
-   Two atoms must agree, an atom wins over a claim-free tag, and two claim-free tags stay [default]
-   unless both are the top. [None] is a conflict. *)
-let is_claim_free (s : solved_dim) =
-  String.equal s.basis default_basis || (String.equal s.basis bcast_if_1 && s.d = 1)
-
-(* A nonidentity stride derives no claim from a claim-free extent (gh-ocannl-2245). Unlike the
-   identity it changes the size, so copying the broadcast top's tag would turn that filler into an
-   atom. Atoms, including [bcast_if_1] above size 1, keep their claim. *)
-let stride_input_basis ~stride (extent : solved_dim) =
-  if stride = 1 || not (is_claim_free extent) then extent.basis else default_basis
-
-(* The claim a solved component makes in concatenation arithmetic (gh-ocannl-2191): none for
-   [default] and the broadcast top, as for windows, and none for an empty [0_(bcast_if_1)], the
-   segment a discarded component closes to; every other tag claims, [bcast_if_1] above size 1
-   included. The claims of a concatenated axis's components must agree, and the axis takes the one
-   claim, else [default]. *)
-let concat_claim (s : solved_dim) =
-  if is_claim_free s || (String.equal s.basis bcast_if_1 && s.d = 0) then None else Some s.basis
-
-let concat_claims (solved : solved_dim list) =
-  List.filter_map solved ~f:concat_claim |> List.dedup_and_sort ~compare:String.compare
-
-let window_input_basis ~(extent : solved_dim) ~(kernel : solved_dim) =
-  if String.equal extent.basis kernel.basis then Some extent.basis
-  else
-    match (is_claim_free extent, is_claim_free kernel) with
-    | true, true -> Some default_basis
-    | true, false -> Some kernel.basis
-    | false, true -> Some extent.basis
-    | false, false -> None
-
-(* The rule is not injective, so the tags of an unsolved output or kernel are what the rule says
-   they are: its candidates, filtered by the rule itself. Inverting it by hand is how the reverse
-   arm came to commit tags the forward arm refused. Besides the two tags in play only the claim-free
-   ones can map onto the input. Several survive only when a claim-free tag does, so [default] is
-   always among them: [input = F(default, kernel)] then, whichever window asks, so settling an open
-   window with it cannot contradict another one over the same output. *)
-let window_bases ~size ~tags ~derives =
-  List.dedup_and_sort ~compare:String.compare (default_basis :: bcast_if_1 :: tags)
-  |> List.filter ~f:(fun basis -> derives { d = size; basis; proj_id = None; site = None })
-
-let window_output_bases ~size ~(input : solved_dim) ~(kernel : solved_dim) =
-  window_bases ~size ~tags:[ input.basis; kernel.basis ] ~derives:(fun extent ->
-      Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
-
-let effective_kernel_span ~dilation ~kernel_size =
-  (* The effective kernel span with dilation is: 1 + (kernel_size - 1) * dilation This is the actual
-     range of input indices covered by the kernel. *)
-  1 + ((kernel_size - 1) * dilation)
-
-(* A stride-1 valid window of effective span 1 -- [input = 1 * (output - 1) + 1] -- is the identity
-   on its output extent, as a stride-1 padded window or a plain stride-1 affine is (a valid 1x1
-   conv, say). On a shape-scheme trace's unsolved extents it must collapse: kept, a residual add
-   equating its [over] with it reads as an occurs-check cycle (gh-ocannl-1820, where [unify_dim]'s
-   mixed padded/valid arm built one as a helper; [window_pair_equation] now equates the outputs
-   directly instead, gh-ocannl-1823). Collapsed, nothing is left to constrain the extent's basis
-   later, so the identity passes the basis through as it passes the size, over a solved extent too
-   (gh-ocannl-1824): deriving [window_input_basis] there turned the other reserved tag into the
-   kernel's, and acceptance depended on which side was solved first. A kernel carrying a named basis
-   still converts the extent, so its window is no identity and is left to the solved arms. *)
-let is_identity_window ~stride ~conv =
-  stride = 1
-  &&
-  match conv with
-  | None | Some { use_padding = true; _ } -> true
-  | Some { dilation = _; kernel = Dim k; use_padding = false } ->
-      (* For positive dilation, [1 + (k - 1) * dilation = 1] over Z iff [k = 1]. Checking [k.d = 1]
-         directly avoids 63-bit signed overflow when [(k - 1) * dilation] wraps to 0 (e.g. [k = -3],
-         [dilation = 1 lsl 61], gh-ocannl-2950). *)
-      k.d = 1 && is_reserved_basis k.basis
-  | Some
-      {
-        kernel = Var _ | Sym _ | Affine _ | Concat _ | Window_pair_offset _;
-        use_padding = false;
-        _;
-      } ->
-      false
-
-(* A kernel inferred from its window: a reserved tag can make the window the identity, whose input
-   is its extent's whatever the rule says. *)
-let window_kernel_bases ~stride ~dilation ~size ~(input : solved_dim) ~(extent : solved_dim) =
-  window_bases ~size ~tags:[ input.basis; extent.basis ] ~derives:(fun kernel ->
-      let conv = Some { dilation; kernel = Dim kernel; use_padding = false } in
-      if is_identity_window ~stride ~conv then String.equal extent.basis input.basis
-      else Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
 
 type print_style = Only_bases | Axis_size | Axis_number_and_size | Projection_and_size
 [@@deriving equal, compare, sexp]
@@ -1881,6 +1727,146 @@ let sexp_of_error_trace = function
 
 exception Shape_error of string * error_trace list [@@deriving sexp_of]
 
+type source = Direct | Equation | Res | Opnd [@@deriving equal, sexp]
+
+(* Which origins explain an error best (gh-ocannl-1903): those of the shape scheme being traced or
+   applied, innermost scheme first -- [Shape] pushes one predicate per scheme in progress. Not
+   session state -- the shape schemes in progress, restored by with_origin_focus's own finally. *)
+let origin_focus : (constraint_origin -> bool) list ref = ref []
+
+let with_origin_focus focus f =
+  let outer = !origin_focus in
+  origin_focus := focus :: outer;
+  Exn.protect ~f ~finally:(fun () -> origin_focus := outer)
+
+(* Stable: the origins of the innermost scheme in progress, then the next one's, ..., then the rest,
+   each group in its given order. *)
+let rank_origins origins =
+  match !origin_focus with
+  | [] -> origins
+  | focus ->
+      let unfocused = List.length focus in
+      let rank o =
+        Option.value_map ~default:unfocused ~f:fst (List.findi focus ~f:(fun _ p -> p o))
+      in
+      List.map origins ~f:(fun o -> (rank o, o))
+      |> List.stable_sort ~compare:(fun (r1, _) (r2, _) -> Int.compare r1 r2)
+      |> List.map ~f:snd
+
+let rec interleave l1 l2 =
+  match (l1, l2) with [], l | l, [] -> l | h1 :: t1, h2 :: t2 -> h1 :: h2 :: interleave t1 t2
+
+(* Read once per process: [merge_origins] runs at every merge of two constraints' origins, and a
+   lookup there shows in a deep graph's profile (gh-ocannl-1891). *)
+let max_origins = lazy (Utils.registered_int ~arg_name:"max_shape_error_origins")
+
+(* [o1] is the incoming constraint's origins, [o2] those an entry of the environment accumulated.
+   Both are in arrival order, each one's most direct first: interleaved, so that neither crowds the
+   other out, without duplicates, ranked by relevance, and capped -- the cap keeps the most relevant
+   (gh-ocannl-1903; before, each was sorted by its names, so the cap kept the alphabetically
+   first). *)
+let merge_origins o1 o2 =
+  let seen = ref [] in
+  let deduplicated =
+    List.filter (interleave o1 o2) ~f:(fun item ->
+        if List.mem !seen item ~equal:equal_constraint_origin then false
+        else (
+          seen := item :: !seen;
+          true))
+  in
+  List.take (rank_origins deduplicated) (Lazy.force max_origins)
+
+(* {2 Basis, window and concatenation arithmetic} *)
+
+(* The basis a valid window derives for its input from its extent's and its kernel's
+   (gh-ocannl-1968). [default] and the top [1_(bcast_if_1)] make no claim, and every other tag is an
+   atom, which includes [bcast_if_1] at any size but 1 (the inert atom of docs/shape_inference.md).
+   Two atoms must agree, an atom wins over a claim-free tag, and two claim-free tags stay [default]
+   unless both are the top. [None] is a conflict. *)
+let is_claim_free (s : solved_dim) =
+  String.equal s.basis default_basis || (String.equal s.basis bcast_if_1 && s.d = 1)
+
+(* A nonidentity stride derives no claim from a claim-free extent (gh-ocannl-2245). Unlike the
+   identity it changes the size, so copying the broadcast top's tag would turn that filler into an
+   atom. Atoms, including [bcast_if_1] above size 1, keep their claim. *)
+let stride_input_basis ~stride (extent : solved_dim) =
+  if stride = 1 || not (is_claim_free extent) then extent.basis else default_basis
+
+(* The claim a solved component makes in concatenation arithmetic (gh-ocannl-2191): none for
+   [default] and the broadcast top, as for windows, and none for an empty [0_(bcast_if_1)], the
+   segment a discarded component closes to; every other tag claims, [bcast_if_1] above size 1
+   included. The claims of a concatenated axis's components must agree, and the axis takes the one
+   claim, else [default]. *)
+let concat_claim (s : solved_dim) =
+  if is_claim_free s || (String.equal s.basis bcast_if_1 && s.d = 0) then None else Some s.basis
+
+let concat_claims (solved : solved_dim list) =
+  List.filter_map solved ~f:concat_claim |> List.dedup_and_sort ~compare:String.compare
+
+let window_input_basis ~(extent : solved_dim) ~(kernel : solved_dim) =
+  if String.equal extent.basis kernel.basis then Some extent.basis
+  else
+    match (is_claim_free extent, is_claim_free kernel) with
+    | true, true -> Some default_basis
+    | true, false -> Some kernel.basis
+    | false, true -> Some extent.basis
+    | false, false -> None
+
+(* The rule is not injective, so the tags of an unsolved output or kernel are what the rule says
+   they are: its candidates, filtered by the rule itself. Inverting it by hand is how the reverse
+   arm came to commit tags the forward arm refused. Besides the two tags in play only the claim-free
+   ones can map onto the input. Several survive only when a claim-free tag does, so [default] is
+   always among them: [input = F(default, kernel)] then, whichever window asks, so settling an open
+   window with it cannot contradict another one over the same output. *)
+let window_bases ~size ~tags ~derives =
+  List.dedup_and_sort ~compare:String.compare (default_basis :: bcast_if_1 :: tags)
+  |> List.filter ~f:(fun basis -> derives { d = size; basis; proj_id = None; site = None })
+
+let window_output_bases ~size ~(input : solved_dim) ~(kernel : solved_dim) =
+  window_bases ~size ~tags:[ input.basis; kernel.basis ] ~derives:(fun extent ->
+      Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
+
+let effective_kernel_span ~dilation ~kernel_size =
+  (* The effective kernel span with dilation is: 1 + (kernel_size - 1) * dilation This is the actual
+     range of input indices covered by the kernel. *)
+  1 + ((kernel_size - 1) * dilation)
+
+(* A stride-1 valid window of effective span 1 -- [input = 1 * (output - 1) + 1] -- is the identity
+   on its output extent, as a stride-1 padded window or a plain stride-1 affine is (a valid 1x1
+   conv, say). On a shape-scheme trace's unsolved extents it must collapse: kept, a residual add
+   equating its [over] with it reads as an occurs-check cycle (gh-ocannl-1820, where [unify_dim]'s
+   mixed padded/valid arm built one as a helper; [window_pair_equation] now equates the outputs
+   directly instead, gh-ocannl-1823). Collapsed, nothing is left to constrain the extent's basis
+   later, so the identity passes the basis through as it passes the size, over a solved extent too
+   (gh-ocannl-1824): deriving [window_input_basis] there turned the other reserved tag into the
+   kernel's, and acceptance depended on which side was solved first. A kernel carrying a named basis
+   still converts the extent, so its window is no identity and is left to the solved arms. *)
+let is_identity_window ~stride ~conv =
+  stride = 1
+  &&
+  match conv with
+  | None | Some { use_padding = true; _ } -> true
+  | Some { dilation = _; kernel = Dim k; use_padding = false } ->
+      (* For positive dilation, [1 + (k - 1) * dilation = 1] over Z iff [k = 1]. Checking [k.d = 1]
+         directly avoids 63-bit signed overflow when [(k - 1) * dilation] wraps to 0 (e.g. [k = -3],
+         [dilation = 1 lsl 61], gh-ocannl-2950). *)
+      k.d = 1 && is_reserved_basis k.basis
+  | Some
+      {
+        kernel = Var _ | Sym _ | Affine _ | Concat _ | Window_pair_offset _;
+        use_padding = false;
+        _;
+      } ->
+      false
+
+(* A kernel inferred from its window: a reserved tag can make the window the identity, whose input
+   is its extent's whatever the rule says. *)
+let window_kernel_bases ~stride ~dilation ~size ~(input : solved_dim) ~(extent : solved_dim) =
+  window_bases ~size ~tags:[ input.basis; extent.basis ] ~derives:(fun kernel ->
+      let conv = Some { dilation; kernel = Dim kernel; use_padding = false } in
+      if is_identity_window ~stride ~conv then String.equal extent.basis input.basis
+      else Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
+
 let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
   (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
 
@@ -1941,55 +1927,6 @@ let kernel_size_of_span ?trace ~window ~stride ~dilation ~kernel ~output_extent 
     Some kernel_size
 
 let concat_excess_msg = "concat: components exceed the concatenated size"
-
-type source = Direct | Equation | Res | Opnd [@@deriving equal, sexp]
-
-(* Which origins explain an error best (gh-ocannl-1903): those of the shape scheme being traced or
-   applied, innermost scheme first -- [Shape] pushes one predicate per scheme in progress. Not
-   session state -- the shape schemes in progress, restored by with_origin_focus's own finally. *)
-let origin_focus : (constraint_origin -> bool) list ref = ref []
-
-let with_origin_focus focus f =
-  let outer = !origin_focus in
-  origin_focus := focus :: outer;
-  Exn.protect ~f ~finally:(fun () -> origin_focus := outer)
-
-(* Stable: the origins of the innermost scheme in progress, then the next one's, ..., then the rest,
-   each group in its given order. *)
-let rank_origins origins =
-  match !origin_focus with
-  | [] -> origins
-  | focus ->
-      let unfocused = List.length focus in
-      let rank o =
-        Option.value_map ~default:unfocused ~f:fst (List.findi focus ~f:(fun _ p -> p o))
-      in
-      List.map origins ~f:(fun o -> (rank o, o))
-      |> List.stable_sort ~compare:(fun (r1, _) (r2, _) -> Int.compare r1 r2)
-      |> List.map ~f:snd
-
-let rec interleave l1 l2 =
-  match (l1, l2) with [], l | l, [] -> l | h1 :: t1, h2 :: t2 -> h1 :: h2 :: interleave t1 t2
-
-(* Read once per process: [merge_origins] runs at every merge of two constraints' origins, and a
-   lookup there shows in a deep graph's profile (gh-ocannl-1891). *)
-let max_origins = lazy (Utils.registered_int ~arg_name:"max_shape_error_origins")
-
-(* [o1] is the incoming constraint's origins, [o2] those an entry of the environment accumulated.
-   Both are in arrival order, each one's most direct first: interleaved, so that neither crowds the
-   other out, without duplicates, ranked by relevance, and capped -- the cap keeps the most relevant
-   (gh-ocannl-1903; before, each was sorted by its names, so the cap kept the alphabetically
-   first). *)
-let merge_origins o1 o2 =
-  let seen = ref [] in
-  let deduplicated =
-    List.filter (interleave o1 o2) ~f:(fun item ->
-        if List.mem !seen item ~equal:equal_constraint_origin then false
-        else (
-          seen := item :: !seen;
-          true))
-  in
-  List.take (rank_origins deduplicated) (Lazy.force max_origins)
 
 let rec dim_to_int_exn = function
   | Dim { d; _ } -> d
@@ -2062,6 +1999,63 @@ let zero_padded_single_of_concat dims =
 let zero_padded_var_of_concat dims =
   match zero_padded_single_of_concat dims with Some (Var v) -> Some v | _ -> None
 
+(* --- Arithmetic normalization for [Concat] strict equality (consumed by [unify_dim] below). A
+   concatenated axis denotes the SUM of its components, so two concats are equated arithmetically
+   (cancel common components, reduce solved [Dim]s, bind/defer the residual) rather than by
+   equal-arity structural matching. --- *)
+
+(* Whether [Concat dims] has a single [Var w] as its sole component outside neutral (claim-free)
+   zero-extent padding (gh-ocannl-2916, gh-ocannl-2948). [v] and [[v; 0_default]] share an extent
+   but can differ in basis (e.g. [0_(bcast_if_1)] or [1_(bcast_if_1)] folds to [default_basis]),
+   whereas [[x]] and [[y; 0_default]] share sum semantics via [x = y]. *)
+let neutral_zero_padded_var_of_concat dims =
+  match
+    List.filter (flatten_concat dims) ~f:(function
+      | Dim s when s.d = 0 && Option.is_none (concat_claim s) -> false
+      | _ -> true)
+  with
+  | [ Var w ] -> Some w
+  | _ -> None
+
+let is_zero_padded_var v dims =
+  Option.exists (neutral_zero_padded_var_of_concat dims) ~f:(equal_dim_var v)
+
+(* A self-bound ([v <= v] or a neutral zero-padded [[v; 0] <= v]) carries no independent sizing
+   target: closing [v] to it would emit a held self-equation without sizing [v] and leave [v]
+   unsolved. *)
+let non_self_glb v = function
+  | Some (Var w) when equal_dim_var v w -> None
+  | Some (Concat dims) when is_zero_padded_var v dims -> None
+  | glb -> glb
+
+(* Multiset cancellation of structurally-equal components from both sides. A solved component that
+   claims a tag stays: its claim belongs to both sides' bases, and cancelled away it would leave
+   [[u; 2_a] = [k; 2_a]] as [u = k], which says nothing of [a] (gh-ocannl-2191). Also reports
+   whether any non-[Dim] (open) component was cancelled, so callers retain basis checks that depend
+   on that component's eventual tag (gh-ocannl-2948). *)
+let cancel_common_dims (xs : dim list) (ys : dim list) : dim list * dim list * bool =
+  let kept_rev, ys, cancelled_open =
+    List.fold xs ~init:([], ys, false) ~f:(fun (kept, ys, cancelled_open) x ->
+        match x with
+        | Dim s when Option.is_some (concat_claim s) -> (x :: kept, ys, cancelled_open)
+        | _ -> (
+            match List.findi ys ~f:(fun _ y -> equal_dim x y) with
+            | Some (i, _) ->
+                let cancelled_open = cancelled_open || match x with Dim _ -> false | _ -> true in
+                (kept, List.filteri ys ~f:(fun j _ -> j <> i), cancelled_open)
+            | None -> (x :: kept, ys, cancelled_open)))
+  in
+  (List.rev kept_rev, ys, cancelled_open)
+
+(* Split components into solved [Dim]s and the rest (vars / affine / nested concat). *)
+let partition_solved_dims (dims : dim list) : solved_dim list * dim list =
+  List.partition_map dims ~f:(function Dim s -> Either.First s | d -> Either.Second d)
+
+(* The basis of solved components, by [sum_solved_components]'s rule: their one claim
+   ([concat_claim]), else [default]. [None] flags two distinct claims. *)
+let reduce_solved_basis (solved : solved_dim list) : string option =
+  match concat_claims solved with [] -> Some default_basis | [ b ] -> Some b | _ -> None
+
 let rec solved_extent_of_dim ?(check_valid_window = false) = function
   | Dim { d; _ } -> Some d
   | Sym s -> Some (sym_dim_extent_exn s)
@@ -2111,6 +2105,770 @@ let rec validate_valid_windows ?trace ?input_extent dim =
 let validate_valid_windows_in_row ?trace (r : row) =
   List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
   List.iter r.dims ~f:(validate_valid_windows ?trace)
+
+(* Two strided windows over one input extent, both in the valid form [input = stride * (output - 1)
+   + span]. A valid window's span is its effective kernel span; a padded window or a plain affine of
+   stride [s] reads [input = s * output], so its span is [s], not 1 (gh-ocannl-1823). With [s1 = k *
+   s2], [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] holds exactly when [o2 = k * (o1 - 1) +
+   (span1 - span2) / s2 + 1]: a valid helper window of stride [k] and span [(span1 - span2) / s2 +
+   1] over [o1], the identity when [k] and that span are both 1. Unless [s2] divides [span1 -
+   span2], no outputs satisfy it. When the reduced span is below 1 (a valid window wider than the
+   other side's span, e.g. [o2 = o1 - 2] or [o2 = 2 * (o1 - 1)]), the algebraic offset is encoded as
+   the solver-internal {!Window_pair_offset} rather than a valid [Affine] window so real valid
+   windows keep [kernel_size >= 1] unconditionally (gh-ocannl-2950).
+
+   Strides that do not divide each other (2 and 3) make neither output a function of the other: [2 *
+   o1 = 3 * o2] holds for every [o1 = 3 * k]. Such a pair waits for one side to be solved, and the
+   solved arms then decide it (gh-ocannl-1972). Solutions exist exactly when [gcd s1 s2] divides
+   [span1 - span2], the divisibility above when one stride divides the other, so a pair without any
+   is refused at once. Two symbolic outputs are rigid, so waiting would decide nothing: refused, as
+   a concat against a symbolic extent is. *)
+let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
+  let reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
+    let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
+    if stride = 1 && span = 1 then `Equate (o1, o2)
+    else if span < 1 then `Equate (o2, Window_pair_offset { stride; over = o1; span })
+    else
+      `Equate
+        ( o2,
+          Affine
+            {
+              stride;
+              over = o1;
+              conv = Some { dilation = 1; kernel = get_default_dim ~d:span (); use_padding = false };
+              stride_offset = 0;
+            } )
+  in
+  if (span1 - span2) % Utils.gcd s1 s2 <> 0 then
+    `Refuse
+      "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
+       divisor"
+  else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
+  else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
+  else
+    match (o1, o2) with
+    | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
+    | _ -> `Defer
+
+(* A window of [unify_dim]'s pair arms, as [(stride, span, output)]: a padded window or a plain
+   affine spans its stride, a valid window its effective kernel span, and a solver-internal
+   {!Window_pair_offset} its signed offset span. *)
+let pair_window = function
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      Some (stride, stride, over)
+  | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
+      Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
+  | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
+  | _ -> None
+
+(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
+   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
+   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
+   windows on the worklist. *)
+let rec window_minimum dim ~d_min =
+  match pair_window dim with
+  | Some (stride, span, over) when stride > 0 -> (
+      let minimum =
+        let open Int64 in
+        let delta = of_int d_min - of_int span and stride = of_int stride in
+        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
+        to_int (steps + 1L)
+      in
+      match (minimum, over) with
+      | Some n, Var v -> Some (v, n)
+      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
+      | _ -> None)
+  | _ -> None
+
+(* {2 Session bookkeeping (gh-ocannl-1301)}
+
+   The solver's part of the inference session ({!Session}): the cells below whose writes a failed
+   construction can leave behind -- the role claims, the per-variable marks, the parameter-output
+   checks, the rank graph and the template cache -- each counted, so every write through
+   [Session.set] advances the session's serial. A closure, a rewind and a session reset write them
+   through [Session]'s boundary writers. Substituting the current environment into a shape is
+   neutral and writes nothing. *)
+let session = Session.layer "Row"
+
+(* Static-symbol roles claimed since the last closure (gh-ocannl-1301). A role ([used_as_extent] /
+   [used_as_slice]) is a flag on a caller-retained symbol, so a construction that is later discarded
+   by [Tensor.rewind_to_last_closure] must not leave it set: claims are recorded here and committed
+   to the symbol by a successful [Shape.finish_inference] (nothing reads the flags before lowering,
+   which closes first), and dropped by a rewind. The conflict checks consult both. The flags are
+   private to [Ir.Indexing] (gh-ocannl-1624): the commit writes them through
+   [Ir.Indexing.commit_role], whose writer [Shape] holds and passes in. *)
+let pending_roles : (Ir.Indexing.static_symbol * [ `Extent | `Slice ]) list Session.cell =
+  Session.counted session "pending_roles" []
+
+let pending_role sym role =
+  List.exists (Session.get pending_roles) ~f:(fun (s, r) ->
+      phys_equal s sym && Poly.equal (r : [ `Extent | `Slice ]) role)
+
+let is_used_as_extent sym = sym.Ir.Indexing.used_as_extent || pending_role sym `Extent
+let is_used_as_slice sym = sym.Ir.Indexing.used_as_slice || pending_role sym `Slice
+
+let claim_symbol_role sym role =
+  let committed =
+    match role with
+    | `Extent -> sym.Ir.Indexing.used_as_extent
+    | `Slice -> sym.Ir.Indexing.used_as_slice
+  in
+  if not (committed || pending_role sym role) then
+    Session.set pending_roles ((sym, role) :: Session.get pending_roles)
+
+(* [commit_symbol_roles] and [drop_symbol_roles] live in [Boundary] below, beside the other raw
+   session boundaries of this file. *)
+
+(* Mint a symbolic dimension from a static-indexing symbol: a rigid constant equal only to itself
+   during shape inference. Requires a declared [static_range >= 1] (checked eagerly). *)
+let get_sym_dim ?(basis = default_basis) sym =
+  let sdim = { sym; sym_basis = basis; sym_proj_id = None } in
+  let extent = sym_dim_extent_exn sdim in
+  if extent < 1 then
+    raise
+    @@ Utils.User_error
+         (Printf.sprintf
+            "Row: static index %s used as a symbolic dimension has declared range %d; symbolic \
+             dimensions require a positive maximum extent"
+            (Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol)
+            extent);
+  (* The bound value of an extent symbol is a size in [0, range] (inclusive), not an index in [0,
+     range): switch the symbol's bind-time validation accordingly. A slice index validates strictly,
+     so a binding cannot be used as both. *)
+  if is_used_as_slice sym then
+    raise
+    @@ Utils.User_error
+         (Printf.sprintf
+            "Row: static index %s already slices a batch axis and cannot also be used as a \
+             symbolic dimension extent"
+            (Ir.Indexing.symbol_ident sym.Ir.Indexing.static_symbol));
+  claim_symbol_role sym `Extent;
+  Sym sdim
+
+(* gh-ocannl-544, dim-level counterpart of [resolve_at_use] (defined below): marked dimension
+   variables may close to the GLB of their use sites at stage 6+; unmarked, unconstrained ones are
+   guessed minimal instead (e.g. a learning-rate expression's axis meeting a single parameter shape
+   closes to 1 rather than widening to it). [At_least_dim] variables keep GLB closing regardless:
+   direct indexing is a dim-carrying use. *)
+let resolve_at_use_dim = Session.counted session "resolve_at_use_dim" (Set.empty (module Dim_var))
+
+(* Writes to the module-level inference sets count as session mutations (gh-ocannl-1301): they steer
+   later guessing and resolution of open variables, so a construction that failed after one must
+   taint. *)
+let add_resolve_at_use_dim v =
+  if not (Set.mem (Session.get resolve_at_use_dim) v) then
+    Session.set resolve_at_use_dim (Set.add (Session.get resolve_at_use_dim) v)
+
+let is_resolve_at_use_dim v =
+  refuse_retired_read ~table:"resolve_at_use_dim" v.Dim_var.id;
+  Set.mem (Session.get resolve_at_use_dim) v
+
+(* gh-ocannl-1656: dimension variables naming a component of a concatenated einsum axis. Closure
+   never guesses one to dimension 1: an unsized component is a real segment, not a broadcast, and a
+   guess silently picks which elements an extraction ([p^o => o]) or replacement ([a => a^b])
+   touches. A discardable component (a block spec's, guessed to 0) is exempt. *)
+let concat_component_vars =
+  Session.counted session "concat_component_vars" (Set.empty (module Dim_var))
+
+let add_concat_component v =
+  if not (Set.mem (Session.get concat_component_vars) v) then
+    Session.set concat_component_vars (Set.add (Session.get concat_component_vars) v)
+
+let safe_to_guess = Session.counted session "safe_to_guess" (Set.empty (module Row_var))
+
+let add_safe_to_guess v =
+  if not (Set.mem (Session.get safe_to_guess) v) then
+    Session.set safe_to_guess (Set.add (Session.get safe_to_guess) v)
+
+(* Parameter output rows have no omitted-row exception: unlike batch and input,
+   [Shape.axes_spec_to_dims_bio] always treats an output row as explicit. An initializer may
+   nevertheless unify it with its own omitted input row; that permission cannot size a parameter. *)
+let parameter_outputs = Session.counted session "parameter_outputs" []
+
+let register_parameter_output r origin =
+  match r.bcast with
+  | Broadcastable -> () (* Explicitly stated rank, including a scalar parameter. *)
+  | Row_var _ -> Session.set parameter_outputs ((r, origin) :: Session.get parameter_outputs)
+
+let used_in_spec_or_compose =
+  Session.counted session "used_in_spec_or_compose" (Set.empty (module Row_var))
+
+let used_in_pointwise = Session.counted session "used_in_pointwise" (Set.empty (module Row_var))
+
+let add_used_in_spec_or_compose v =
+  if not (Set.mem (Session.get used_in_spec_or_compose) v) then
+    Session.set used_in_spec_or_compose (Set.add (Session.get used_in_spec_or_compose) v)
+
+let add_used_in_pointwise v =
+  if not (Set.mem (Session.get used_in_pointwise) v) then
+    Session.set used_in_pointwise (Set.add (Session.get used_in_pointwise) v)
+
+(* gh-ocannl-544: row variables marked here are resolved by their use sites — at the final stages
+   they may close to the GLB of their use sites' rows, acquiring axes their own arguments do not
+   have. Unmarked (operation-result) variables close to an empty remainder instead: a use site must
+   not silently widen an operation's result row beyond its arguments'. Registered for terminal rows
+   (leaf tensors and parameters, from the [Terminal_row] dispatch), for parameter-initialization
+   cones ([Tensor.param] via [Shape.set_resolve_at_use]: the init expression's job is to fill the
+   parameter's shape, so its intermediates widen to it), and for explicit [stretch] wrappers.
+   Unification shares the mark between two row variables, and [unify_row] passes it from a solved
+   variable to the dimension variables of its value (gh-ocannl-2247). *)
+let resolve_at_use = Session.counted session "resolve_at_use" (Set.empty (module Row_var))
+
+let add_resolve_at_use v =
+  if not (Set.mem (Session.get resolve_at_use) v) then
+    Session.set resolve_at_use (Set.add (Session.get resolve_at_use) v)
+
+let is_resolve_at_use v =
+  refuse_retired_read ~table:"resolve_at_use" (row_var_id v);
+  Set.mem (Session.get resolve_at_use) v
+
+(* A pending crossing proves a rank equality but leaves the flank overlap to closing. Counting it as
+   an aligned bound during a closing guess would let the refuted-GLB fallback assign the entire
+   spatial flank to a statistic before that overlap settles (gh-ocannl-2985). *)
+type rank_source = Aligned | Pending_crossing [@@deriving equal]
+type rank_use = Check_cycle | Guess_closing
+
+let use_rank_edge use source =
+  match (use, source) with
+  | Guess_closing, Pending_crossing -> false
+  | Check_cycle, _ | Guess_closing, Aligned -> true
+
+(* Persistent rank-relation graph, global like [global_template_cache] (row variable ids are never
+   reused, so entries from unrelated inference problems are unreachable). An edge [v -> (w, k)] with
+   [k >= 0] records the entailed fact [rank v >= rank w + k]: from solving [v := <w> ++ k known
+   dims], from balanced shifted equalities (k = 0 in both directions), from equal-flank row
+   inequalities [<v>+flanks ⊑ <w>+flanks] (k = 0), and from the deficit (template) rule (k = the
+   rank deficit > 0). Such facts are never retracted, unlike the [Bounds_row] res/opnd adjacency
+   lists which drop entries when a variable is substituted away — mutually-growing row variables
+   ping-pong between the store and the in-flight constraint list, so divergence detection needs this
+   side table. *)
+let global_rank_edges : (row_var * int * rank_source) list Map.M(Row_var).t Session.cell =
+  Session.counted session "global_rank_edges" (Map.empty (module Row_var))
+
+(* gh-ocannl-1891: a potential per variable of the rank graph, kept so that every edge [v -> w] of
+   weight [k] has [p v >= p w + k]. Summed around a cycle, that bounds the cycle's total weight by
+   0, so holding it is a proof that no cycle is positive: an edge that already satisfies it needs no
+   search, however the variables tie, and one that does not moves only the variables that must move.
+   A forward build places each new variable next to its operand, so that is the rare case. *)
+let global_rank_potentials : int Map.M(Row_var).t Session.cell =
+  Session.counted session "global_rank_potentials" (Map.empty (module Row_var))
+
+(* The rank-cycle check's work counter (gh-ocannl-1802): the variables whose potentials it moved,
+   and the states a reference walk visited, since the last reset, reported by
+   [Shape.registration_counts]. Not session state -- a work counter of the rank-cycle check. *)
+let rank_search_visit_count = ref 0
+let rank_search_visits () = !rank_search_visit_count
+let reset_rank_search_visits () = rank_search_visit_count := 0
+
+(* The dimension-cycle search's work counter (gh-ocannl-1891): the variables it visited since the
+   last reset, reported by [Shape.registration_counts]. Not session state -- a work counter of the
+   dimension-cycle search. *)
+let dim_cycle_visit_count = ref 0
+let dim_cycle_visits () = !dim_cycle_visit_count
+let reset_dim_cycle_visits () = dim_cycle_visit_count := 0
+
+(* Not session state -- a test switch, set only around a test's own run. *)
+let unmemoized_cycle_search = ref false
+
+let with_unmemoized_cycle_search f =
+  unmemoized_cycle_search := true;
+  Exn.protect ~f ~finally:(fun () -> unmemoized_cycle_search := false)
+
+(* Not session state -- a test switch, set only around a test's own run. *)
+let unbounded_rank_search = ref false
+
+let with_unbounded_rank_search f =
+  unbounded_rank_search := true;
+  Exn.protect ~f ~finally:(fun () -> unbounded_rank_search := false)
+
+(* The potentials of a new edge's endpoints, placing a variable new to the graph so that the edge
+   holds. *)
+let rank_potentials v w k =
+  let potentials = Session.get global_rank_potentials in
+  let place v p =
+    Session.set global_rank_potentials (Map.set (Session.get global_rank_potentials) ~key:v ~data:p)
+  in
+  match (Map.find potentials v, Map.find potentials w) with
+  | Some pv, Some pw -> (pv, pw)
+  | Some pv, None ->
+      place w (pv - k);
+      (pv, pv - k)
+  | None, Some pw ->
+      place v (pw + k);
+      (pw + k, pw)
+  | None, None ->
+      place v k;
+      place w 0;
+      (k, 0)
+
+(* Restores [p v >= p w + k] for a new edge that breaks it by [delta], lowering [w] and what must
+   follow it, and returns [false], committing nothing, when the edge closes a positive cycle. A path
+   [w ~> v] of weight [s] holds [p w >= p v + s], so [delta = p w + k - p v] reaching [v] means [s +
+   k > 0], and a cycle of positive weight means it reaches [v]. How much of [delta] crosses an edge
+   [u -> x] is what its slack [p u - p x - k'] leaves: nonnegative, so taking the largest pending
+   amount first settles each variable once, as in Dijkstra's algorithm. *)
+let lower_rank_potentials use ~src:v ~dst:w ~delta () =
+  let potentials = ref (Session.get global_rank_potentials) in
+  let pending = Hashtbl.create (module Row_var) in
+  let settled = Hash_set.create (module Row_var) in
+  Hashtbl.set pending ~key:w ~data:delta;
+  let rec settle queue =
+    match Set.min_elt queue with
+    | None -> true
+    | Some ((neg_amount, u) as first) ->
+        let queue = Set.remove queue first in
+        let amount = -neg_amount in
+        if Hash_set.mem settled u || Hashtbl.find_exn pending u <> amount then settle queue
+        else if equal_row_var u v then false
+        else (
+          Hash_set.add settled u;
+          Int.incr rank_search_visit_count;
+          let pu = Map.find_exn !potentials u in
+          potentials := Map.set !potentials ~key:u ~data:(pu - amount);
+          settle
+            (List.fold
+               (Map.find_multi (Session.get global_rank_edges) u)
+               ~init:queue
+               ~f:(fun queue (x, k', source) ->
+                 if not (use_rank_edge use source) then queue
+                 else
+                   let crossing = amount - (pu - Map.find_exn !potentials x - k') in
+                   if
+                     crossing > 0
+                     && (not (Hash_set.mem settled x))
+                     && crossing > Option.value (Hashtbl.find pending x) ~default:0
+                   then (
+                     Hashtbl.set pending ~key:x ~data:crossing;
+                     Set.add queue (-crossing, x))
+                   else queue)))
+  in
+  let holds = settle (Set.Poly.singleton (-delta, w)) in
+  (match use with
+  | Check_cycle -> if holds then Session.set global_rank_potentials !potentials
+  | Guess_closing -> ());
+  holds
+
+(* The reference walk, for tests: would adding [rank v >= rank w + k] close a cycle of positive
+   total weight? A path [w ~> v] of total weight [s] entails [rank v >= rank v + s + k]:
+   contradiction iff [s + k > 0]. Stored weights are nonnegative, so for [k > 0] reachability
+   suffices, and for [k = 0] the path must contain a positive edge; DFS over (node,
+   still-needs-positive) states. *)
+let rank_cycle_walk use ~src:v ~dst:w k =
+  let visited_need = Hash_set.create (module Row_var) in
+  let visited_done = Hash_set.create (module Row_var) in
+  let rec dfs u need_positive =
+    (equal_row_var u v && not need_positive)
+    ||
+    let visited = if need_positive then visited_need else visited_done in
+    (not (Hash_set.mem visited u))
+    &&
+    (Hash_set.add visited u;
+     Int.incr rank_search_visit_count;
+     List.exists
+       (Map.find_multi (Session.get global_rank_edges) u)
+       ~f:(fun (u', k', source) -> use_rank_edge use source && dfs u' (need_positive && k' = 0)))
+  in
+  dfs w (k = 0)
+
+(* Record the entailed fact [rank v >= rank w + k]; raise if it makes the ranks unsatisfiable, which
+   would otherwise diverge by minting ever-fresh template variables (rank-cycle check, transitive
+   generalization of the one-step self-reference check). *)
+let add_rank_edge ?(source = Aligned) ~rows v w k =
+  refuse_retired_read ~table:"global_rank_edges" (row_var_id v);
+  refuse_retired_read ~table:"global_rank_edges" (row_var_id w);
+  if equal_row_var v w then (
+    if k > 0 then
+      raise @@ Shape_error ("Infinite number of axes by self-reference", [ Row_mismatch rows ]))
+  else
+    let edges = Map.find_multi (Session.get global_rank_edges) v in
+    (* Keep both justifications when they arise in either order. A later aligned edge counts for
+       closing even when a crossing already established the same rank fact. *)
+    if not (List.mem edges (w, k, source) ~equal:[%equal: row_var * int * rank_source]) then (
+      Session.note_mutation ();
+      let pv, pw = rank_potentials v w k in
+      let holds =
+        pv >= pw + k || lower_rank_potentials Check_cycle ~src:v ~dst:w ~delta:(pw + k - pv) ()
+      in
+      if !unbounded_rank_search && Bool.(rank_cycle_walk Check_cycle ~src:v ~dst:w k = holds) then
+        failwith "add_rank_edge: the potentials and the reference walk disagree on a rank cycle";
+      if not holds then
+        raise
+        @@ Shape_error
+             ("Infinite number of axes by rank cycle among row variables", [ Row_mismatch rows ]);
+      Session.set global_rank_edges
+        (Map.add_multi (Session.get global_rank_edges) ~key:v ~data:(w, k, source)))
+
+(* Is [rank v >= rank w + k] refuted by the aligned facts alone? Closing is a guess. A potential for
+   the full graph is also feasible on the subgraph. A read-only trial follows just those edges,
+   leaving pending overlaps to the balanced trial. A committed binding will still have to pass
+   Check_cycle over all facts. *)
+let rank_edge_refuted v w k =
+  refuse_retired_read ~table:"global_rank_potentials" (row_var_id v);
+  refuse_retired_read ~table:"global_rank_potentials" (row_var_id w);
+  let refuted =
+    if equal_row_var v w then k > 0
+    else
+      match
+        ( Map.find (Session.get global_rank_potentials) v,
+          Map.find (Session.get global_rank_potentials) w )
+      with
+      | Some pv, Some pw ->
+          pv < pw + k
+          && not (lower_rank_potentials Guess_closing ~src:v ~dst:w ~delta:(pw + k - pv) ())
+      | _ -> false
+  in
+  if
+    !unbounded_rank_search
+    && (not (equal_row_var v w))
+    && Bool.(rank_cycle_walk Guess_closing ~src:v ~dst:w k <> refuted)
+  then failwith "rank_edge_refuted: the potentials and the reference walk disagree";
+  refuted
+
+(* Closing [v] to a GLB is a choice, the widest reading of its use sites, so it yields to what is
+   known: a GLB over [..w..] with axes around it is out of reach of a [v] already bounded by [w],
+   however true the bound (a statistic [..c..] used by a tensor over [h, w, ..c..], gh-ocannl-1955).
+   Such a GLB says nothing about [v]'s rank, so closing [v] to it is no reading of it. Its trailing
+   flank still bounds [v]'s last axes, which a closing that must give [v] axes reads
+   ([eliminate_row_constraint], gh-ocannl-2035). *)
+let rank_refutes_glb v ({ beg_dims; dims; bcast; prov = _ } : t) =
+  match bcast with
+  | Row_var w -> rank_edge_refuted v w (List.length beg_dims + List.length dims)
+  | Broadcastable -> false
+
+let global_template_cache : (row_var * int * int, row_var) Map.Poly.t Session.cell =
+  Session.counted session "global_template_cache" Map.Poly.empty
+
+(* {2 The balanced-flank trial as a choice point (gh-ocannl-2154)}
+
+   The stage-6 trial of a balanced mixed-flank equation ([commit_least_overlap]) commits the least
+   overlap whose own consequences raise nothing, but a constraint later in the same closing can
+   still refute that overlap where a larger one holds. [solve_closing_stages] vets the choices by
+   replay: each trial a run reaches takes the next index, and starts its first fit at the floor the
+   run gives that index (0 when none); the overlap it commits is logged under the index. The index
+   and the log are part of [capture_globals], so every trial site that rolls its module-level
+   effects back (a refused overlap, a [fits] probe, a refused settle candidate, a demoted
+   [merge_by_equality]) takes the indices and log entries of the trials inside it back too: indices
+   name the trials of the path the run kept, and a discarded probe's trial is never a choice
+   (gh-ocannl-2154 review). Outside a [solve_closing_stages] there are no floors and the log is not
+   read. Not session state -- a solver pass's transient choice floors, set by
+   solve_closing_stages. *)
+let trial_floors : int Map.M(Int).t ref = ref (Map.empty (module Int))
+
+(* Not session state -- a solver pass's transient trial index, reset by solve_closing_stages. *)
+let trial_count = ref 0
+
+(* Not session state -- a solver pass's transient choice log, read by solve_closing_stages. *)
+let trial_log : (int * int) Map.M(Int).t ref = ref (Map.empty (module Int))
+
+(* Not session state -- a work counter of closing replays. *)
+let trial_replay_count = ref 0
+let trial_replays () = !trial_replay_count
+let reset_trial_replays () = trial_replay_count := 0
+
+(* {2 Checkpoint capture (gh-ocannl-903)}
+
+   A checkpoint captures the layer's cells ({!Session.capture}: every cell, by construction) and the
+   closing search's trial index and log, which every trial site that rolls the cells back takes back
+   too. Each is a persistent value, so a capture is a pointer copy. *)
+type globals = {
+  g_session : Session.snapshot;
+  g_trial_count : int;
+  g_trial_log : (int * int) Map.M(Int).t;
+}
+
+let capture_globals () =
+  { g_session = Session.capture session; g_trial_count = !trial_count; g_trial_log = !trial_log }
+
+(* Raw session boundaries of [Row] (gh-ocannl-2876): every uncounted write to [Row]'s cells lives
+   here, sealed behind [session_boundary] before the first in-file caller and re-exported with the
+   same alerts via [include Boundary]. No unalerted binding exists before this module, so deleting a
+   signature item or the [include] fails compilation rather than reopening an uncounted write. *)
+module Boundary : sig
+  val commit_symbol_roles :
+    commit:(Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> unit) -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val drop_symbol_roles : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val restore_globals : globals -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  val retire_closed_variables : unit -> unit
+  [@@alert
+    session_boundary
+      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+       restore makes one, waiving this alert where it is defined"]
+
+  module Restore : sig
+    val globals : globals -> unit
+    [@@alert
+      session_boundary
+        "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
+         restore makes one, waiving this alert where it is defined"]
+  end
+end = struct
+  [@@@alert "-session_boundary"]
+
+  (* Part of the commit: only a successful finish_inference calls it. *)
+  let commit_symbol_roles ~commit =
+    List.iter (Session.get pending_roles) ~f:(fun (sym, role) -> commit sym role);
+    Session.set_at_boundary pending_roles []
+
+  (* Part of a rewind or session reset, which clears the taint. *)
+  let drop_symbol_roles () = Session.set_at_boundary pending_roles []
+
+  (* Part of a rewind, or a trial's scoped restore: puts back the solver's inference sets as a
+     capture took them. *)
+  let restore_globals { g_session; g_trial_count; g_trial_log } =
+    Session.restore g_session;
+    trial_count := g_trial_count;
+    trial_log := g_trial_log
+
+  (* Part of the commit: only a successful closure or a session reset calls it, past every
+     reader. *)
+  let retire_closed_variables () =
+    if !uid >= reserved_uid_base then retired_reserved_floor := !uid
+    else (
+      retired_floor := !uid;
+      retired_reserved_floor := !reserved_uid);
+    Session.set_at_boundary resolve_at_use_dim dim_var_set_empty;
+    Session.set_at_boundary safe_to_guess row_var_set_empty;
+    Session.set_at_boundary parameter_outputs [];
+    Session.set_at_boundary used_in_spec_or_compose row_var_set_empty;
+    Session.set_at_boundary used_in_pointwise row_var_set_empty;
+    Session.set_at_boundary concat_component_vars dim_var_set_empty;
+    Session.set_at_boundary resolve_at_use row_var_set_empty;
+    Session.set_at_boundary global_rank_edges (Map.empty (module Row_var));
+    Session.set_at_boundary global_rank_potentials (Map.empty (module Row_var));
+    Session.set_at_boundary global_template_cache Map.Poly.empty
+
+  module Restore = struct
+    let globals = restore_globals
+  end
+end
+
+include Boundary
+
+let solver_census () =
+  [
+    ("pending_roles", List.length (Session.get pending_roles));
+    ("resolve_at_use_dim", Set.length (Session.get resolve_at_use_dim));
+    ("safe_to_guess", Set.length (Session.get safe_to_guess));
+    ("parameter_outputs", List.length (Session.get parameter_outputs));
+    ("used_in_spec_or_compose", Set.length (Session.get used_in_spec_or_compose));
+    ("used_in_pointwise", Set.length (Session.get used_in_pointwise));
+    ("concat_component_vars", Set.length (Session.get concat_component_vars));
+    ("resolve_at_use", Set.length (Session.get resolve_at_use));
+    ("global_rank_edges", Map.sum (module Int) (Session.get global_rank_edges) ~f:List.length);
+    ("global_rank_potentials", Map.length (Session.get global_rank_potentials));
+    ("global_template_cache", Map.length (Session.get global_template_cache));
+  ]
+
+(* The cells whose value differs (physically) from the capture's. The trial index and log are a
+   closing search's transient state, not inference state: they are not compared. *)
+let globals_differences { g_session; g_trial_count = _; g_trial_log = _ } =
+  Session.differences g_session
+
+(* {2 Shape-scheme support (gh-ocannl-404)}
+
+   A shape scheme is a trace's constraints read off the session before its rewind, renamed per
+   application. Variables of both kinds share one counter ([uid]), so "minted since the trace began"
+   is an id comparison. *)
+
+let var_mark () = !uid
+let discardable_vars env = env.discardable_vars
+let emptiable_vars env = env.emptiable_vars
+let non_zero_vars env = env.non_zero_vars
+
+type renaming = {
+  rn_dim : dim_var -> dim_var;
+  rn_row : row_var -> row_var;
+  rn_deduction : int -> int;
+}
+
+let make_renaming ~rn_dim ~rn_row =
+  (* Lazily allocated: schemes with no [Fallback_broadcast_top] claims allocate no table. *)
+  let deductions = ref None in
+  let rn_deduction d =
+    let tbl =
+      match !deductions with
+      | Some tbl -> tbl
+      | None ->
+          let tbl = Hashtbl.create (module Int) in
+          deductions := Some tbl;
+          tbl
+    in
+    Hashtbl.find_or_add tbl d ~default:next_deduction
+  in
+  { rn_dim; rn_row; rn_deduction }
+
+let rename_dim_var rn v = rn.rn_dim v
+let rename_row_var rn v = rn.rn_row v
+
+let rec rename_dim rn = function
+  | Var v -> Var (rn.rn_dim v)
+  | (Dim _ | Sym _) as d -> d
+  | Affine { stride; over; conv; stride_offset } ->
+      let conv = Option.map conv ~f:(fun c -> { c with kernel = rename_dim rn c.kernel }) in
+      Affine { stride; over = rename_dim rn over; conv; stride_offset }
+  | Concat dims -> Concat (List.map dims ~f:(rename_dim rn))
+  | Window_pair_offset { stride; over; span } ->
+      Window_pair_offset { stride; over = rename_dim rn over; span }
+
+let rename_row rn { beg_dims; dims; bcast; prov } =
+  {
+    beg_dims = List.map beg_dims ~f:(rename_dim rn);
+    dims = List.map dims ~f:(rename_dim rn);
+    bcast = (match bcast with Row_var v -> Row_var (rn.rn_row v) | Broadcastable -> Broadcastable);
+    prov;
+  }
+
+let rename_total_elems rn = function
+  | (Num_elems _ | Range_elems _) as n -> n
+  | Strided_var s -> Strided_var { s with var = rn.rn_dim s.var }
+
+let rename_row_constraint rn = function
+  | Unconstrained -> Unconstrained
+  | Total_elems { numerator; divided_by; keep_axis } ->
+      Total_elems
+        {
+          numerator = rename_total_elems rn numerator;
+          divided_by = List.map divided_by ~f:rn.rn_dim;
+          keep_axis;
+        }
+  | Exact dims -> Exact (List.map dims ~f:(rename_dim rn))
+
+let rename_size_fallback rn = function
+  | Fallback_default -> Fallback_default
+  | Fallback_broadcast_top { site; deduction; eager } ->
+      Fallback_broadcast_top { site; deduction = rn.rn_deduction deduction; eager }
+
+let rename_constraint rn = function
+  | Dim_size { dim; size; fallback; origin } ->
+      Dim_size
+        { dim = rename_dim rn dim; size; fallback = rename_size_fallback rn fallback; origin }
+  | Dim_eq { d1; d2; origin } -> Dim_eq { d1 = rename_dim rn d1; d2 = rename_dim rn d2; origin }
+  | Row_eq { r1; r2; origin } -> Row_eq { r1 = rename_row rn r1; r2 = rename_row rn r2; origin }
+  | Dim_ineq { res; opnd; from_; origin } ->
+      Dim_ineq { res = rename_dim rn res; opnd = rename_dim rn opnd; from_; origin }
+  | Row_ineq { res; opnd; origin } ->
+      Row_ineq { res = rename_row rn res; opnd = rename_row rn opnd; origin }
+  | Dim_constr { d; constr; origin } -> Dim_constr { d = rename_dim rn d; constr; origin }
+  | Rows_constr { r; constr; origin } ->
+      Rows_constr
+        { r = row_group_map r ~f:(rename_row rn); constr = rename_row_constraint rn constr; origin }
+  | Terminal_dim (b, d, origin) -> Terminal_dim (b, rename_dim rn d, origin)
+  | Terminal_row (b, r, origin) -> Terminal_row (b, rename_row rn r, origin)
+  | Shape_row (r, origin) -> Shape_row (rename_row rn r, origin)
+
+(* The variables of a value, collected through the renaming traversal: one owner for the
+   positions. *)
+let collect_vars ~f =
+  let dims = ref [] and rows = ref [] in
+  let rn =
+    {
+      rn_dim =
+        (fun v ->
+          dims := v :: !dims;
+          v);
+      rn_row =
+        (fun v ->
+          rows := v :: !rows;
+          v);
+      (* Identity on deduction stamps: collecting variables must not mint stamps. *)
+      rn_deduction = Fn.id;
+    }
+  in
+  f rn;
+  ( List.dedup_and_sort ~compare:compare_dim_var !dims,
+    List.dedup_and_sort ~compare:compare_row_var !rows )
+
+let constraint_vars c = collect_vars ~f:(fun rn -> ignore (rename_constraint rn c : constraint_))
+let row_vars r = collect_vars ~f:(fun rn -> ignore (rename_row rn r : t))
+
+let add_constraint_origin o = function
+  | Dim_size r -> Dim_size { r with origin = o :: r.origin }
+  | Dim_eq r -> Dim_eq { r with origin = o :: r.origin }
+  | Row_eq r -> Row_eq { r with origin = o :: r.origin }
+  | Dim_ineq r -> Dim_ineq { r with origin = o :: r.origin }
+  | Row_ineq r -> Row_ineq { r with origin = o :: r.origin }
+  | Dim_constr r -> Dim_constr { r with origin = o :: r.origin }
+  | Rows_constr r -> Rows_constr { r with origin = o :: r.origin }
+  | Terminal_dim (b, d, origin) -> Terminal_dim (b, d, o :: origin)
+  | Terminal_row (b, r, origin) -> Terminal_row (b, r, o :: origin)
+  | Shape_row (r, origin) -> Shape_row (r, o :: origin)
+
+let map_draw_coefficients ~f = function
+  | Rows_constr r -> Rows_constr { r with constr = map_draw_row_constraint ~f r.constr }
+  | c -> c
+
+(* Any other lazy coefficient is of unknown provenance: a scheme cannot tell what it reads. The
+   product ties of capture references are constants (a [Utils.safe_value]). *)
+let has_lazy_coefficient c =
+  let lazy_constr = function
+    | Total_elems { numerator = Strided_var { round_up = false; coeff; _ }; _ } ->
+        not (Utils.is_safe_val coeff)
+    | Total_elems _ | Unconstrained | Exact _ -> false
+  in
+  match c with Rows_constr { constr; _ } -> lazy_constr constr | _ -> false
+
+(* The policy marks added since a capture: the solver's per-variable sets steer closure's guesses,
+   and a rewind takes the trace's additions back, so a scheme carries them. *)
+type marks = {
+  m_pending_roles : (Ir.Indexing.static_symbol * [ `Extent | `Slice ]) list;
+  m_resolve_at_use_dim : dim_var list;
+  m_safe_to_guess : row_var list;
+  m_parameter_outputs : (row * constraint_origin list) list;
+  m_used_in_spec_or_compose : row_var list;
+  m_used_in_pointwise : row_var list;
+  m_concat_component_vars : dim_var list;
+  m_resolve_at_use : row_var list;
+}
+
+let marks_since ?(parameter_is_used = fun _ -> true) (g : globals) =
+  let before cell = Session.find g.g_session cell in
+  let diff cell = Set.to_list (Set.diff (Session.get cell) (before cell)) in
+  let rec roles_since acc = function
+    | l when phys_equal l (before pending_roles) -> List.rev acc
+    | [] -> List.rev acc
+    | r :: rest -> roles_since (r :: acc) rest
+  in
+  {
+    m_pending_roles = roles_since [] (Session.get pending_roles);
+    m_resolve_at_use_dim = diff resolve_at_use_dim;
+    m_safe_to_guess = diff safe_to_guess;
+    m_parameter_outputs =
+      List.take (Session.get parameter_outputs)
+        (List.length (Session.get parameter_outputs) - List.length (before parameter_outputs))
+      |> List.filter ~f:(fun (r, _) -> parameter_is_used r);
+    m_used_in_spec_or_compose = diff used_in_spec_or_compose;
+    m_used_in_pointwise = diff used_in_pointwise;
+    m_concat_component_vars = diff concat_component_vars;
+    m_resolve_at_use = diff resolve_at_use;
+  }
+
+let add_marks rn m =
+  List.iter m.m_parameter_outputs ~f:(fun (r, origin) ->
+      register_parameter_output (rename_row rn r) origin);
+  List.iter m.m_pending_roles ~f:(fun (sym, role) -> claim_symbol_role sym role);
+  List.iter m.m_resolve_at_use_dim ~f:(fun v -> add_resolve_at_use_dim (rn.rn_dim v));
+  List.iter m.m_safe_to_guess ~f:(fun v -> add_safe_to_guess (rn.rn_row v));
+  List.iter m.m_used_in_spec_or_compose ~f:(fun v -> add_used_in_spec_or_compose (rn.rn_row v));
+  List.iter m.m_used_in_pointwise ~f:(fun v -> add_used_in_pointwise (rn.rn_row v));
+  List.iter m.m_concat_component_vars ~f:(fun v -> add_concat_component (rn.rn_dim v));
+  List.iter m.m_resolve_at_use ~f:(fun v -> add_resolve_at_use (rn.rn_row v))
+
+(* {2 Substitution and simplification} *)
 
 (* Pure structural substitution with no folding: [subst_dim] runs this over every solved variable in
    [env] before [simplify_dim] validates and folds, eliminating variable-ID order dependence when
@@ -3824,155 +4582,6 @@ let rec dim_var_occurs_in_dim (v : dim_var) (d : dim) : bool =
   | Concat dims -> List.exists dims ~f:(dim_var_occurs_in_dim v)
   | Window_pair_offset { over; _ } -> dim_var_occurs_in_dim v over
 
-(* --- Arithmetic normalization for [Concat] strict equality (consumed by [unify_dim] below). A
-   concatenated axis denotes the SUM of its components, so two concats are equated arithmetically
-   (cancel common components, reduce solved [Dim]s, bind/defer the residual) rather than by
-   equal-arity structural matching. --- *)
-
-(* Whether [Concat dims] has a single [Var w] as its sole component outside neutral (claim-free)
-   zero-extent padding (gh-ocannl-2916, gh-ocannl-2948). [v] and [[v; 0_default]] share an extent
-   but can differ in basis (e.g. [0_(bcast_if_1)] or [1_(bcast_if_1)] folds to [default_basis]),
-   whereas [[x]] and [[y; 0_default]] share sum semantics via [x = y]. *)
-let neutral_zero_padded_var_of_concat dims =
-  match
-    List.filter (flatten_concat dims) ~f:(function
-      | Dim s when s.d = 0 && Option.is_none (concat_claim s) -> false
-      | _ -> true)
-  with
-  | [ Var w ] -> Some w
-  | _ -> None
-
-let is_zero_padded_var v dims =
-  Option.exists (neutral_zero_padded_var_of_concat dims) ~f:(equal_dim_var v)
-
-(* A self-bound ([v <= v] or a neutral zero-padded [[v; 0] <= v]) carries no independent sizing
-   target: closing [v] to it would emit a held self-equation without sizing [v] and leave [v]
-   unsolved. *)
-let non_self_glb v = function
-  | Some (Var w) when equal_dim_var v w -> None
-  | Some (Concat dims) when is_zero_padded_var v dims -> None
-  | glb -> glb
-
-(* Multiset cancellation of structurally-equal components from both sides. A solved component that
-   claims a tag stays: its claim belongs to both sides' bases, and cancelled away it would leave
-   [[u; 2_a] = [k; 2_a]] as [u = k], which says nothing of [a] (gh-ocannl-2191). Also reports
-   whether any non-[Dim] (open) component was cancelled, so callers retain basis checks that depend
-   on that component's eventual tag (gh-ocannl-2948). *)
-let cancel_common_dims (xs : dim list) (ys : dim list) : dim list * dim list * bool =
-  let kept_rev, ys, cancelled_open =
-    List.fold xs ~init:([], ys, false) ~f:(fun (kept, ys, cancelled_open) x ->
-        match x with
-        | Dim s when Option.is_some (concat_claim s) -> (x :: kept, ys, cancelled_open)
-        | _ -> (
-            match List.findi ys ~f:(fun _ y -> equal_dim x y) with
-            | Some (i, _) ->
-                let cancelled_open = cancelled_open || match x with Dim _ -> false | _ -> true in
-                (kept, List.filteri ys ~f:(fun j _ -> j <> i), cancelled_open)
-            | None -> (x :: kept, ys, cancelled_open)))
-  in
-  (List.rev kept_rev, ys, cancelled_open)
-
-(* Split components into solved [Dim]s and the rest (vars / affine / nested concat). *)
-let partition_solved_dims (dims : dim list) : solved_dim list * dim list =
-  List.partition_map dims ~f:(function Dim s -> Either.First s | d -> Either.Second d)
-
-(* The basis of solved components, by [sum_solved_components]'s rule: their one claim
-   ([concat_claim]), else [default]. [None] flags two distinct claims. *)
-let reduce_solved_basis (solved : solved_dim list) : string option =
-  match concat_claims solved with [] -> Some default_basis | [ b ] -> Some b | _ -> None
-
-(* gh-ocannl-544, dim-level counterpart of [resolve_at_use] (defined below): marked dimension
-   variables may close to the GLB of their use sites at stage 6+; unmarked, unconstrained ones are
-   guessed minimal instead (e.g. a learning-rate expression's axis meeting a single parameter shape
-   closes to 1 rather than widening to it). [At_least_dim] variables keep GLB closing regardless:
-   direct indexing is a dim-carrying use. *)
-let resolve_at_use_dim = Session.counted session "resolve_at_use_dim" (Set.empty (module Dim_var))
-
-(* Writes to the module-level inference sets count as session mutations (gh-ocannl-1301): they steer
-   later guessing and resolution of open variables, so a construction that failed after one must
-   taint. *)
-let add_resolve_at_use_dim v =
-  if not (Set.mem (Session.get resolve_at_use_dim) v) then
-    Session.set resolve_at_use_dim (Set.add (Session.get resolve_at_use_dim) v)
-
-let is_resolve_at_use_dim v =
-  refuse_retired_read ~table:"resolve_at_use_dim" v.Dim_var.id;
-  Set.mem (Session.get resolve_at_use_dim) v
-
-(* Two strided windows over one input extent, both in the valid form [input = stride * (output - 1)
-   + span]. A valid window's span is its effective kernel span; a padded window or a plain affine of
-   stride [s] reads [input = s * output], so its span is [s], not 1 (gh-ocannl-1823). With [s1 = k *
-   s2], [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] holds exactly when [o2 = k * (o1 - 1) +
-   (span1 - span2) / s2 + 1]: a valid helper window of stride [k] and span [(span1 - span2) / s2 +
-   1] over [o1], the identity when [k] and that span are both 1. Unless [s2] divides [span1 -
-   span2], no outputs satisfy it. When the reduced span is below 1 (a valid window wider than the
-   other side's span, e.g. [o2 = o1 - 2] or [o2 = 2 * (o1 - 1)]), the algebraic offset is encoded as
-   the solver-internal {!Window_pair_offset} rather than a valid [Affine] window so real valid
-   windows keep [kernel_size >= 1] unconditionally (gh-ocannl-2950).
-
-   Strides that do not divide each other (2 and 3) make neither output a function of the other: [2 *
-   o1 = 3 * o2] holds for every [o1 = 3 * k]. Such a pair waits for one side to be solved, and the
-   solved arms then decide it (gh-ocannl-1972). Solutions exist exactly when [gcd s1 s2] divides
-   [span1 - span2], the divisibility above when one stride divides the other, so a pair without any
-   is refused at once. Two symbolic outputs are rigid, so waiting would decide nothing: refused, as
-   a concat against a symbolic extent is. *)
-let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
-  let reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
-    let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
-    if stride = 1 && span = 1 then `Equate (o1, o2)
-    else if span < 1 then `Equate (o2, Window_pair_offset { stride; over = o1; span })
-    else
-      `Equate
-        ( o2,
-          Affine
-            {
-              stride;
-              over = o1;
-              conv = Some { dilation = 1; kernel = get_default_dim ~d:span (); use_padding = false };
-              stride_offset = 0;
-            } )
-  in
-  if (span1 - span2) % Utils.gcd s1 s2 <> 0 then
-    `Refuse
-      "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
-       divisor"
-  else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
-  else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
-  else
-    match (o1, o2) with
-    | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
-    | _ -> `Defer
-
-(* A window of [unify_dim]'s pair arms, as [(stride, span, output)]: a padded window or a plain
-   affine spans its stride, a valid window its effective kernel span, and a solver-internal
-   {!Window_pair_offset} its signed offset span. *)
-let pair_window = function
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-      Some (stride, stride, over)
-  | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
-      Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
-  | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
-  | _ -> None
-
-(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
-   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
-   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
-   windows on the worklist. *)
-let rec window_minimum dim ~d_min =
-  match pair_window dim with
-  | Some (stride, span, over) when stride > 0 -> (
-      let minimum =
-        let open Int64 in
-        let delta = of_int d_min - of_int span and stride = of_int stride in
-        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
-        to_int (steps + 1L)
-      in
-      match (minimum, over) with
-      | Some n, Var v -> Some (v, n)
-      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
-      | _ -> None)
-  | _ -> None
-
 (* gh-ocannl-2040: a pair [window_pair_equation] defers, with both outputs open, that fails once the
    closing stages run. Nothing sized the extent or either output, so closing sized the outputs on
    their own, and the plain arms' [mismatch] or [incompatible stride] names neither window nor the
@@ -4195,15 +4804,11 @@ let visit_rows_for_row_solution env v ~value =
    open takes the first tag whose consequences [fits] accepts, and [settled] says one did
    (gh-ocannl-1968). With [merge_pairs], a window pair with both outputs open applies its size
    equation instead (gh-ocannl-2038); that pass comes only after no open tag would settle, since a
-   tag settled first can solve one output and leave the pair to the solved arms, which are exact.
-   [checkpoint] captures the module-level inference state and returns what puts it back
-   ([capture_globals]/[restore_globals], defined below [unify_dim]): a refused tag leaves no trace
-   (gh-ocannl-2129). *)
+   tag settled first can solve one output and leave the pair to the solved arms, which are exact. *)
 type settling = {
   mutable settled : bool;
   merge_pairs : bool;
   fits : constraint_ list -> environment -> bool;
-  checkpoint : unit -> unit -> unit;
 }
 
 (* Shared alias-class membership over [env.dims_mentioning]: true when [v]'s representative or a
@@ -4282,17 +4887,6 @@ let closure_guesses_empty env v = marked env env.discardable_vars v && not (is_n
    [stated_zero] and by concatenation arithmetic's zero residuals; unlike [closure_guesses_empty],
    it does not license closure to guess an unsized component to 0 (gh-ocannl-2418). *)
 let may_be_empty env v = marked env env.emptiable_vars v && not (is_non_zero env v)
-
-(* gh-ocannl-1656: dimension variables naming a component of a concatenated einsum axis. Closure
-   never guesses one to dimension 1: an unsized component is a real segment, not a broadcast, and a
-   guess silently picks which elements an extraction ([p^o => o]) or replacement ([a => a^b])
-   touches. A discardable component (a block spec's, guessed to 0) is exempt. *)
-let concat_component_vars =
-  Session.counted session "concat_component_vars" (Set.empty (module Dim_var))
-
-let add_concat_component v =
-  if not (Set.mem (Session.get concat_component_vars) v) then
-    Session.set concat_component_vars (Set.add (Session.get concat_component_vars) v)
 
 (* A component of a concatenated einsum axis, or a variable equated with one (gh-ocannl-2418). *)
 let is_concat_component env v =
@@ -4758,16 +5352,16 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
     | None -> ([ held ], env)
     | Some settling -> (
         let attempt ~vet basis =
-          let restore = settling.checkpoint () in
+          let saved = capture_globals () in
           match solve basis with
           | constrs, env'
             when (not (phys_equal env' env)) && ((not vet) || settling.fits constrs env') ->
               Some (constrs, env')
           | _ ->
-              restore ();
+              (Restore.globals [@alert "-session_boundary"]) saved;
               None
           | exception (Shape_error _ as e) when vet ->
-              restore ();
+              (Restore.globals [@alert "-session_boundary"]) saved;
               raise e
         in
         let rec first_fit = function
@@ -5003,22 +5597,6 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
 
 let drop_from_end l n = List.rev @@ List.drop (List.rev l) n
 let take_from_end (l : dim list) (n : int) : dim list = List.rev @@ List.take (List.rev l) n
-let safe_to_guess = Session.counted session "safe_to_guess" (Set.empty (module Row_var))
-
-let add_safe_to_guess v =
-  if not (Set.mem (Session.get safe_to_guess) v) then
-    Session.set safe_to_guess (Set.add (Session.get safe_to_guess) v)
-
-(* Parameter output rows have no omitted-row exception: unlike batch and input,
-   [Shape.axes_spec_to_dims_bio] always treats an output row as explicit. An initializer may
-   nevertheless unify it with its own omitted input row; that permission cannot size a parameter. *)
-let parameter_outputs = Session.counted session "parameter_outputs" []
-
-let register_parameter_output r origin =
-  match r.bcast with
-  | Broadcastable -> () (* Explicitly stated rank, including a scalar parameter. *)
-  | Row_var _ -> Session.set parameter_outputs ((r, origin) :: Session.get parameter_outputs)
-
 let kind_name = function `Batch -> "batch" | `Input -> "input" | `Output -> "output"
 
 let format_param_sites sites =
@@ -5057,19 +5635,6 @@ let check_parameter_outputs env =
         @@ hidden_dims_error (who ^ " closed empty")
              [ Constraint_failed (Terminal_row (true, r, origin)); Row_mismatch [ sized ] ])
 
-let used_in_spec_or_compose =
-  Session.counted session "used_in_spec_or_compose" (Set.empty (module Row_var))
-
-let used_in_pointwise = Session.counted session "used_in_pointwise" (Set.empty (module Row_var))
-
-let add_used_in_spec_or_compose v =
-  if not (Set.mem (Session.get used_in_spec_or_compose) v) then
-    Session.set used_in_spec_or_compose (Set.add (Session.get used_in_spec_or_compose) v)
-
-let add_used_in_pointwise v =
-  if not (Set.mem (Session.get used_in_pointwise) v) then
-    Session.set used_in_pointwise (Set.add (Session.get used_in_pointwise) v)
-
 (* Both marks read through aliases: a component equated with a fresh representative is still refused
    here ([is_concat_component]), while one whose class may be guessed to 0 ([closure_guesses_empty],
    [Block]'s discardable vars only) is exempt; structural emptiability alone does not license
@@ -5085,362 +5650,6 @@ let refuse_concat_component_guess env v =
               write its size as an integer component (e.g. 2^o => o), or pass the operation's \
               result dims explicitly"],
            [ Dim_mismatch [ Var v ] ] )
-
-(* gh-ocannl-544: row variables marked here are resolved by their use sites — at the final stages
-   they may close to the GLB of their use sites' rows, acquiring axes their own arguments do not
-   have. Unmarked (operation-result) variables close to an empty remainder instead: a use site must
-   not silently widen an operation's result row beyond its arguments'. Registered for terminal rows
-   (leaf tensors and parameters, from the [Terminal_row] dispatch), for parameter-initialization
-   cones ([Tensor.param] via [Shape.set_resolve_at_use]: the init expression's job is to fill the
-   parameter's shape, so its intermediates widen to it), and for explicit [stretch] wrappers.
-   Unification shares the mark between two row variables, and [unify_row] passes it from a solved
-   variable to the dimension variables of its value (gh-ocannl-2247). *)
-let resolve_at_use = Session.counted session "resolve_at_use" (Set.empty (module Row_var))
-
-let add_resolve_at_use v =
-  if not (Set.mem (Session.get resolve_at_use) v) then
-    Session.set resolve_at_use (Set.add (Session.get resolve_at_use) v)
-
-let is_resolve_at_use v =
-  refuse_retired_read ~table:"resolve_at_use" (row_var_id v);
-  Set.mem (Session.get resolve_at_use) v
-
-(* A pending crossing proves a rank equality but leaves the flank overlap to closing. Counting it as
-   an aligned bound during a closing guess would let the refuted-GLB fallback assign the entire
-   spatial flank to a statistic before that overlap settles (gh-ocannl-2985). *)
-type rank_source = Aligned | Pending_crossing [@@deriving equal]
-type rank_use = Check_cycle | Guess_closing
-
-let use_rank_edge use source =
-  match (use, source) with
-  | Guess_closing, Pending_crossing -> false
-  | Check_cycle, _ | Guess_closing, Aligned -> true
-
-(* Persistent rank-relation graph, global like [global_template_cache] (row variable ids are never
-   reused, so entries from unrelated inference problems are unreachable). An edge [v -> (w, k)] with
-   [k >= 0] records the entailed fact [rank v >= rank w + k]: from solving [v := <w> ++ k known
-   dims], from balanced shifted equalities (k = 0 in both directions), from equal-flank row
-   inequalities [<v>+flanks ⊑ <w>+flanks] (k = 0), and from the deficit (template) rule (k = the
-   rank deficit > 0). Such facts are never retracted, unlike the [Bounds_row] res/opnd adjacency
-   lists which drop entries when a variable is substituted away — mutually-growing row variables
-   ping-pong between the store and the in-flight constraint list, so divergence detection needs this
-   side table. *)
-let global_rank_edges : (row_var * int * rank_source) list Map.M(Row_var).t Session.cell =
-  Session.counted session "global_rank_edges" (Map.empty (module Row_var))
-
-(* gh-ocannl-1891: a potential per variable of the rank graph, kept so that every edge [v -> w] of
-   weight [k] has [p v >= p w + k]. Summed around a cycle, that bounds the cycle's total weight by
-   0, so holding it is a proof that no cycle is positive: an edge that already satisfies it needs no
-   search, however the variables tie, and one that does not moves only the variables that must move.
-   A forward build places each new variable next to its operand, so that is the rare case. *)
-let global_rank_potentials : int Map.M(Row_var).t Session.cell =
-  Session.counted session "global_rank_potentials" (Map.empty (module Row_var))
-
-(* The rank-cycle check's work counter (gh-ocannl-1802): the variables whose potentials it moved,
-   and the states a reference walk visited, since the last reset, reported by
-   [Shape.registration_counts]. Not session state -- a work counter of the rank-cycle check. *)
-let rank_search_visit_count = ref 0
-let rank_search_visits () = !rank_search_visit_count
-let reset_rank_search_visits () = rank_search_visit_count := 0
-
-(* The dimension-cycle search's work counter (gh-ocannl-1891): the variables it visited since the
-   last reset, reported by [Shape.registration_counts]. Not session state -- a work counter of the
-   dimension-cycle search. *)
-let dim_cycle_visit_count = ref 0
-let dim_cycle_visits () = !dim_cycle_visit_count
-let reset_dim_cycle_visits () = dim_cycle_visit_count := 0
-
-(* Not session state -- a test switch, set only around a test's own run. *)
-let unmemoized_cycle_search = ref false
-
-let with_unmemoized_cycle_search f =
-  unmemoized_cycle_search := true;
-  Exn.protect ~f ~finally:(fun () -> unmemoized_cycle_search := false)
-
-(* Not session state -- a test switch, set only around a test's own run. *)
-let unbounded_rank_search = ref false
-
-let with_unbounded_rank_search f =
-  unbounded_rank_search := true;
-  Exn.protect ~f ~finally:(fun () -> unbounded_rank_search := false)
-
-(* The potentials of a new edge's endpoints, placing a variable new to the graph so that the edge
-   holds. *)
-let rank_potentials v w k =
-  let potentials = Session.get global_rank_potentials in
-  let place v p =
-    Session.set global_rank_potentials (Map.set (Session.get global_rank_potentials) ~key:v ~data:p)
-  in
-  match (Map.find potentials v, Map.find potentials w) with
-  | Some pv, Some pw -> (pv, pw)
-  | Some pv, None ->
-      place w (pv - k);
-      (pv, pv - k)
-  | None, Some pw ->
-      place v (pw + k);
-      (pw + k, pw)
-  | None, None ->
-      place v k;
-      place w 0;
-      (k, 0)
-
-(* Restores [p v >= p w + k] for a new edge that breaks it by [delta], lowering [w] and what must
-   follow it, and returns [false], committing nothing, when the edge closes a positive cycle. A path
-   [w ~> v] of weight [s] holds [p w >= p v + s], so [delta = p w + k - p v] reaching [v] means [s +
-   k > 0], and a cycle of positive weight means it reaches [v]. How much of [delta] crosses an edge
-   [u -> x] is what its slack [p u - p x - k'] leaves: nonnegative, so taking the largest pending
-   amount first settles each variable once, as in Dijkstra's algorithm. *)
-let lower_rank_potentials use ~src:v ~dst:w ~delta () =
-  let potentials = ref (Session.get global_rank_potentials) in
-  let pending = Hashtbl.create (module Row_var) in
-  let settled = Hash_set.create (module Row_var) in
-  Hashtbl.set pending ~key:w ~data:delta;
-  let rec settle queue =
-    match Set.min_elt queue with
-    | None -> true
-    | Some ((neg_amount, u) as first) ->
-        let queue = Set.remove queue first in
-        let amount = -neg_amount in
-        if Hash_set.mem settled u || Hashtbl.find_exn pending u <> amount then settle queue
-        else if equal_row_var u v then false
-        else (
-          Hash_set.add settled u;
-          Int.incr rank_search_visit_count;
-          let pu = Map.find_exn !potentials u in
-          potentials := Map.set !potentials ~key:u ~data:(pu - amount);
-          settle
-            (List.fold
-               (Map.find_multi (Session.get global_rank_edges) u)
-               ~init:queue
-               ~f:(fun queue (x, k', source) ->
-                 if not (use_rank_edge use source) then queue
-                 else
-                   let crossing = amount - (pu - Map.find_exn !potentials x - k') in
-                   if
-                     crossing > 0
-                     && (not (Hash_set.mem settled x))
-                     && crossing > Option.value (Hashtbl.find pending x) ~default:0
-                   then (
-                     Hashtbl.set pending ~key:x ~data:crossing;
-                     Set.add queue (-crossing, x))
-                   else queue)))
-  in
-  let holds = settle (Set.Poly.singleton (-delta, w)) in
-  (match use with
-  | Check_cycle -> if holds then Session.set global_rank_potentials !potentials
-  | Guess_closing -> ());
-  holds
-
-(* The reference walk, for tests: would adding [rank v >= rank w + k] close a cycle of positive
-   total weight? A path [w ~> v] of total weight [s] entails [rank v >= rank v + s + k]:
-   contradiction iff [s + k > 0]. Stored weights are nonnegative, so for [k > 0] reachability
-   suffices, and for [k = 0] the path must contain a positive edge; DFS over (node,
-   still-needs-positive) states. *)
-let rank_cycle_walk use ~src:v ~dst:w k =
-  let visited_need = Hash_set.create (module Row_var) in
-  let visited_done = Hash_set.create (module Row_var) in
-  let rec dfs u need_positive =
-    (equal_row_var u v && not need_positive)
-    ||
-    let visited = if need_positive then visited_need else visited_done in
-    (not (Hash_set.mem visited u))
-    &&
-    (Hash_set.add visited u;
-     Int.incr rank_search_visit_count;
-     List.exists
-       (Map.find_multi (Session.get global_rank_edges) u)
-       ~f:(fun (u', k', source) -> use_rank_edge use source && dfs u' (need_positive && k' = 0)))
-  in
-  dfs w (k = 0)
-
-(* Record the entailed fact [rank v >= rank w + k]; raise if it makes the ranks unsatisfiable, which
-   would otherwise diverge by minting ever-fresh template variables (rank-cycle check, transitive
-   generalization of the one-step self-reference check). *)
-let add_rank_edge ?(source = Aligned) ~rows v w k =
-  refuse_retired_read ~table:"global_rank_edges" (row_var_id v);
-  refuse_retired_read ~table:"global_rank_edges" (row_var_id w);
-  if equal_row_var v w then (
-    if k > 0 then
-      raise @@ Shape_error ("Infinite number of axes by self-reference", [ Row_mismatch rows ]))
-  else
-    let edges = Map.find_multi (Session.get global_rank_edges) v in
-    (* Keep both justifications when they arise in either order. A later aligned edge counts for
-       closing even when a crossing already established the same rank fact. *)
-    if not (List.mem edges (w, k, source) ~equal:[%equal: row_var * int * rank_source]) then (
-      Session.note_mutation ();
-      let pv, pw = rank_potentials v w k in
-      let holds =
-        pv >= pw + k || lower_rank_potentials Check_cycle ~src:v ~dst:w ~delta:(pw + k - pv) ()
-      in
-      if !unbounded_rank_search && Bool.(rank_cycle_walk Check_cycle ~src:v ~dst:w k = holds) then
-        failwith "add_rank_edge: the potentials and the reference walk disagree on a rank cycle";
-      if not holds then
-        raise
-        @@ Shape_error
-             ("Infinite number of axes by rank cycle among row variables", [ Row_mismatch rows ]);
-      Session.set global_rank_edges
-        (Map.add_multi (Session.get global_rank_edges) ~key:v ~data:(w, k, source)))
-
-(* Is [rank v >= rank w + k] refuted by the aligned facts alone? Closing is a guess. A potential for
-   the full graph is also feasible on the subgraph. A read-only trial follows just those edges,
-   leaving pending overlaps to the balanced trial. A committed binding will still have to pass
-   Check_cycle over all facts. *)
-let rank_edge_refuted v w k =
-  refuse_retired_read ~table:"global_rank_potentials" (row_var_id v);
-  refuse_retired_read ~table:"global_rank_potentials" (row_var_id w);
-  let refuted =
-    if equal_row_var v w then k > 0
-    else
-      match
-        ( Map.find (Session.get global_rank_potentials) v,
-          Map.find (Session.get global_rank_potentials) w )
-      with
-      | Some pv, Some pw ->
-          pv < pw + k
-          && not (lower_rank_potentials Guess_closing ~src:v ~dst:w ~delta:(pw + k - pv) ())
-      | _ -> false
-  in
-  if
-    !unbounded_rank_search
-    && (not (equal_row_var v w))
-    && Bool.(rank_cycle_walk Guess_closing ~src:v ~dst:w k <> refuted)
-  then failwith "rank_edge_refuted: the potentials and the reference walk disagree";
-  refuted
-
-(* Closing [v] to a GLB is a choice, the widest reading of its use sites, so it yields to what is
-   known: a GLB over [..w..] with axes around it is out of reach of a [v] already bounded by [w],
-   however true the bound (a statistic [..c..] used by a tensor over [h, w, ..c..], gh-ocannl-1955).
-   Such a GLB says nothing about [v]'s rank, so closing [v] to it is no reading of it. Its trailing
-   flank still bounds [v]'s last axes, which a closing that must give [v] axes reads
-   ([eliminate_row_constraint], gh-ocannl-2035). *)
-let rank_refutes_glb v ({ beg_dims; dims; bcast; prov = _ } : t) =
-  match bcast with
-  | Row_var w -> rank_edge_refuted v w (List.length beg_dims + List.length dims)
-  | Broadcastable -> false
-
-let global_template_cache : (row_var * int * int, row_var) Map.Poly.t Session.cell =
-  Session.counted session "global_template_cache" Map.Poly.empty
-
-(* {2 The balanced-flank trial as a choice point (gh-ocannl-2154)}
-
-   The stage-6 trial of a balanced mixed-flank equation ([commit_least_overlap]) commits the least
-   overlap whose own consequences raise nothing, but a constraint later in the same closing can
-   still refute that overlap where a larger one holds. [solve_closing_stages] vets the choices by
-   replay: each trial a run reaches takes the next index, and starts its first fit at the floor the
-   run gives that index (0 when none); the overlap it commits is logged under the index. The index
-   and the log are part of [capture_globals], so every trial site that rolls its module-level
-   effects back (a refused overlap, a [fits] probe, a refused settle candidate, a demoted
-   [merge_by_equality]) takes the indices and log entries of the trials inside it back too: indices
-   name the trials of the path the run kept, and a discarded probe's trial is never a choice
-   (gh-ocannl-2154 review). Outside a [solve_closing_stages] there are no floors and the log is not
-   read. Not session state -- a solver pass's transient choice floors, set by
-   solve_closing_stages. *)
-let trial_floors : int Map.M(Int).t ref = ref (Map.empty (module Int))
-
-(* Not session state -- a solver pass's transient trial index, reset by solve_closing_stages. *)
-let trial_count = ref 0
-
-(* Not session state -- a solver pass's transient choice log, read by solve_closing_stages. *)
-let trial_log : (int * int) Map.M(Int).t ref = ref (Map.empty (module Int))
-
-(* Not session state -- a work counter of closing replays. *)
-let trial_replay_count = ref 0
-let trial_replays () = !trial_replay_count
-let reset_trial_replays () = trial_replay_count := 0
-
-(* {2 Checkpoint capture (gh-ocannl-903)}
-
-   A checkpoint captures the layer's cells ({!Session.capture}: every cell, by construction) and the
-   closing search's trial index and log, which every trial site that rolls the cells back takes back
-   too. Each is a persistent value, so a capture is a pointer copy. *)
-type globals = {
-  g_session : Session.snapshot;
-  g_trial_count : int;
-  g_trial_log : (int * int) Map.M(Int).t;
-}
-
-let capture_globals () =
-  { g_session = Session.capture session; g_trial_count = !trial_count; g_trial_log = !trial_log }
-
-(* Raw session boundaries of [Row] (gh-ocannl-2876): every uncounted write to [Row]'s cells lives
-   here, sealed behind [session_boundary] before the first in-file caller and re-exported with the
-   same alerts via [include Boundary]. No unalerted binding exists before this module, so deleting a
-   signature item or the [include] fails compilation rather than reopening an uncounted write. *)
-module Boundary : sig
-  val commit_symbol_roles :
-    commit:(Ir.Indexing.static_symbol -> [ `Extent | `Slice ] -> unit) -> unit
-  [@@alert
-    session_boundary
-      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
-       restore makes one, waiving this alert where it is defined"]
-
-  val drop_symbol_roles : unit -> unit
-  [@@alert
-    session_boundary
-      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
-       restore makes one, waiving this alert where it is defined"]
-
-  val restore_globals : globals -> unit
-  [@@alert
-    session_boundary
-      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
-       restore makes one, waiving this alert where it is defined"]
-
-  val retire_closed_variables : unit -> unit
-  [@@alert
-    session_boundary
-      "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
-       restore makes one, waiving this alert where it is defined"]
-
-  module Restore : sig
-    val globals : globals -> unit
-    [@@alert
-      session_boundary
-        "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
-         restore makes one, waiving this alert where it is defined"]
-  end
-end = struct
-  [@@@alert "-session_boundary"]
-
-  (* Part of the commit: only a successful finish_inference calls it. *)
-  let commit_symbol_roles ~commit =
-    List.iter (Session.get pending_roles) ~f:(fun (sym, role) -> commit sym role);
-    Session.set_at_boundary pending_roles []
-
-  (* Part of a rewind or session reset, which clears the taint. *)
-  let drop_symbol_roles () = Session.set_at_boundary pending_roles []
-
-  (* Part of a rewind, or a trial's scoped restore: puts back the solver's inference sets as a
-     capture took them. *)
-  let restore_globals { g_session; g_trial_count; g_trial_log } =
-    Session.restore g_session;
-    trial_count := g_trial_count;
-    trial_log := g_trial_log
-
-  (* Part of the commit: only a successful closure or a session reset calls it, past every
-     reader. *)
-  let retire_closed_variables () =
-    if !uid >= reserved_uid_base then retired_reserved_floor := !uid
-    else (
-      retired_floor := !uid;
-      retired_reserved_floor := !reserved_uid);
-    Session.set_at_boundary resolve_at_use_dim dim_var_set_empty;
-    Session.set_at_boundary safe_to_guess row_var_set_empty;
-    Session.set_at_boundary parameter_outputs [];
-    Session.set_at_boundary used_in_spec_or_compose row_var_set_empty;
-    Session.set_at_boundary used_in_pointwise row_var_set_empty;
-    Session.set_at_boundary concat_component_vars dim_var_set_empty;
-    Session.set_at_boundary resolve_at_use row_var_set_empty;
-    Session.set_at_boundary global_rank_edges (Map.empty (module Row_var));
-    Session.set_at_boundary global_rank_potentials (Map.empty (module Row_var));
-    Session.set_at_boundary global_template_cache Map.Poly.empty
-
-  module Restore = struct
-    let globals = restore_globals
-  end
-end
-
-include Boundary
 
 (* Solve [d1 = d2], putting what it leaves ahead of the accumulated constraints. *)
 let solve_dim_eq ~stage origin ~eq_origin (ineqs, env) (d1, d2) : constraint_ list * _ =
@@ -6090,217 +6299,6 @@ let%track5_sexp solve_dim_ineq ~(stage : stage) origin ~(res : dim) ~(opnd : dim
          [Sym] is a rigid atom equal only to itself. *)
       raise
       @@ Shape_error ("dimension comparison for axis: mismatch", [ Dim_mismatch [ res; opnd ] ])
-
-(* [retire_closed_variables] lives in [Boundary] above. *)
-
-let solver_census () =
-  [
-    ("pending_roles", List.length (Session.get pending_roles));
-    ("resolve_at_use_dim", Set.length (Session.get resolve_at_use_dim));
-    ("safe_to_guess", Set.length (Session.get safe_to_guess));
-    ("parameter_outputs", List.length (Session.get parameter_outputs));
-    ("used_in_spec_or_compose", Set.length (Session.get used_in_spec_or_compose));
-    ("used_in_pointwise", Set.length (Session.get used_in_pointwise));
-    ("concat_component_vars", Set.length (Session.get concat_component_vars));
-    ("resolve_at_use", Set.length (Session.get resolve_at_use));
-    ("global_rank_edges", Map.sum (module Int) (Session.get global_rank_edges) ~f:List.length);
-    ("global_rank_potentials", Map.length (Session.get global_rank_potentials));
-    ("global_template_cache", Map.length (Session.get global_template_cache));
-  ]
-
-(* The cells whose value differs (physically) from the capture's. The trial index and log are a
-   closing search's transient state, not inference state: they are not compared. *)
-let globals_differences { g_session; g_trial_count = _; g_trial_log = _ } =
-  Session.differences g_session
-
-(* {2 Shape-scheme support (gh-ocannl-404)}
-
-   A shape scheme is a trace's constraints read off the session before its rewind, renamed per
-   application. Variables of both kinds share one counter ([uid]), so "minted since the trace began"
-   is an id comparison. *)
-
-let var_mark () = !uid
-let discardable_vars env = env.discardable_vars
-let emptiable_vars env = env.emptiable_vars
-let non_zero_vars env = env.non_zero_vars
-
-type renaming = {
-  rn_dim : dim_var -> dim_var;
-  rn_row : row_var -> row_var;
-  rn_deduction : int -> int;
-}
-
-let make_renaming ~rn_dim ~rn_row =
-  (* Lazily allocated: schemes with no [Fallback_broadcast_top] claims allocate no table. *)
-  let deductions = ref None in
-  let rn_deduction d =
-    let tbl =
-      match !deductions with
-      | Some tbl -> tbl
-      | None ->
-          let tbl = Hashtbl.create (module Int) in
-          deductions := Some tbl;
-          tbl
-    in
-    Hashtbl.find_or_add tbl d ~default:next_deduction
-  in
-  { rn_dim; rn_row; rn_deduction }
-
-let rename_dim_var rn v = rn.rn_dim v
-let rename_row_var rn v = rn.rn_row v
-
-let rec rename_dim rn = function
-  | Var v -> Var (rn.rn_dim v)
-  | (Dim _ | Sym _) as d -> d
-  | Affine { stride; over; conv; stride_offset } ->
-      let conv = Option.map conv ~f:(fun c -> { c with kernel = rename_dim rn c.kernel }) in
-      Affine { stride; over = rename_dim rn over; conv; stride_offset }
-  | Concat dims -> Concat (List.map dims ~f:(rename_dim rn))
-  | Window_pair_offset { stride; over; span } ->
-      Window_pair_offset { stride; over = rename_dim rn over; span }
-
-let rename_row rn { beg_dims; dims; bcast; prov } =
-  {
-    beg_dims = List.map beg_dims ~f:(rename_dim rn);
-    dims = List.map dims ~f:(rename_dim rn);
-    bcast = (match bcast with Row_var v -> Row_var (rn.rn_row v) | Broadcastable -> Broadcastable);
-    prov;
-  }
-
-let rename_total_elems rn = function
-  | (Num_elems _ | Range_elems _) as n -> n
-  | Strided_var s -> Strided_var { s with var = rn.rn_dim s.var }
-
-let rename_row_constraint rn = function
-  | Unconstrained -> Unconstrained
-  | Total_elems { numerator; divided_by; keep_axis } ->
-      Total_elems
-        {
-          numerator = rename_total_elems rn numerator;
-          divided_by = List.map divided_by ~f:rn.rn_dim;
-          keep_axis;
-        }
-  | Exact dims -> Exact (List.map dims ~f:(rename_dim rn))
-
-let rename_size_fallback rn = function
-  | Fallback_default -> Fallback_default
-  | Fallback_broadcast_top { site; deduction; eager } ->
-      Fallback_broadcast_top { site; deduction = rn.rn_deduction deduction; eager }
-
-let rename_constraint rn = function
-  | Dim_size { dim; size; fallback; origin } ->
-      Dim_size
-        { dim = rename_dim rn dim; size; fallback = rename_size_fallback rn fallback; origin }
-  | Dim_eq { d1; d2; origin } -> Dim_eq { d1 = rename_dim rn d1; d2 = rename_dim rn d2; origin }
-  | Row_eq { r1; r2; origin } -> Row_eq { r1 = rename_row rn r1; r2 = rename_row rn r2; origin }
-  | Dim_ineq { res; opnd; from_; origin } ->
-      Dim_ineq { res = rename_dim rn res; opnd = rename_dim rn opnd; from_; origin }
-  | Row_ineq { res; opnd; origin } ->
-      Row_ineq { res = rename_row rn res; opnd = rename_row rn opnd; origin }
-  | Dim_constr { d; constr; origin } -> Dim_constr { d = rename_dim rn d; constr; origin }
-  | Rows_constr { r; constr; origin } ->
-      Rows_constr
-        { r = row_group_map r ~f:(rename_row rn); constr = rename_row_constraint rn constr; origin }
-  | Terminal_dim (b, d, origin) -> Terminal_dim (b, rename_dim rn d, origin)
-  | Terminal_row (b, r, origin) -> Terminal_row (b, rename_row rn r, origin)
-  | Shape_row (r, origin) -> Shape_row (rename_row rn r, origin)
-
-(* The variables of a value, collected through the renaming traversal: one owner for the
-   positions. *)
-let collect_vars ~f =
-  let dims = ref [] and rows = ref [] in
-  let rn =
-    {
-      rn_dim =
-        (fun v ->
-          dims := v :: !dims;
-          v);
-      rn_row =
-        (fun v ->
-          rows := v :: !rows;
-          v);
-      (* Identity on deduction stamps: collecting variables must not mint stamps. *)
-      rn_deduction = Fn.id;
-    }
-  in
-  f rn;
-  ( List.dedup_and_sort ~compare:compare_dim_var !dims,
-    List.dedup_and_sort ~compare:compare_row_var !rows )
-
-let constraint_vars c = collect_vars ~f:(fun rn -> ignore (rename_constraint rn c : constraint_))
-let row_vars r = collect_vars ~f:(fun rn -> ignore (rename_row rn r : t))
-
-let add_constraint_origin o = function
-  | Dim_size r -> Dim_size { r with origin = o :: r.origin }
-  | Dim_eq r -> Dim_eq { r with origin = o :: r.origin }
-  | Row_eq r -> Row_eq { r with origin = o :: r.origin }
-  | Dim_ineq r -> Dim_ineq { r with origin = o :: r.origin }
-  | Row_ineq r -> Row_ineq { r with origin = o :: r.origin }
-  | Dim_constr r -> Dim_constr { r with origin = o :: r.origin }
-  | Rows_constr r -> Rows_constr { r with origin = o :: r.origin }
-  | Terminal_dim (b, d, origin) -> Terminal_dim (b, d, o :: origin)
-  | Terminal_row (b, r, origin) -> Terminal_row (b, r, o :: origin)
-  | Shape_row (r, origin) -> Shape_row (r, o :: origin)
-
-let map_draw_coefficients ~f = function
-  | Rows_constr r -> Rows_constr { r with constr = map_draw_row_constraint ~f r.constr }
-  | c -> c
-
-(* Any other lazy coefficient is of unknown provenance: a scheme cannot tell what it reads. The
-   product ties of capture references are constants (a [Utils.safe_value]). *)
-let has_lazy_coefficient c =
-  let lazy_constr = function
-    | Total_elems { numerator = Strided_var { round_up = false; coeff; _ }; _ } ->
-        not (Utils.is_safe_val coeff)
-    | Total_elems _ | Unconstrained | Exact _ -> false
-  in
-  match c with Rows_constr { constr; _ } -> lazy_constr constr | _ -> false
-
-(* The policy marks added since a capture: the solver's per-variable sets steer closure's guesses,
-   and a rewind takes the trace's additions back, so a scheme carries them. *)
-type marks = {
-  m_pending_roles : (Ir.Indexing.static_symbol * [ `Extent | `Slice ]) list;
-  m_resolve_at_use_dim : dim_var list;
-  m_safe_to_guess : row_var list;
-  m_parameter_outputs : (row * constraint_origin list) list;
-  m_used_in_spec_or_compose : row_var list;
-  m_used_in_pointwise : row_var list;
-  m_concat_component_vars : dim_var list;
-  m_resolve_at_use : row_var list;
-}
-
-let marks_since ?(parameter_is_used = fun _ -> true) (g : globals) =
-  let before cell = Session.find g.g_session cell in
-  let diff cell = Set.to_list (Set.diff (Session.get cell) (before cell)) in
-  let rec roles_since acc = function
-    | l when phys_equal l (before pending_roles) -> List.rev acc
-    | [] -> List.rev acc
-    | r :: rest -> roles_since (r :: acc) rest
-  in
-  {
-    m_pending_roles = roles_since [] (Session.get pending_roles);
-    m_resolve_at_use_dim = diff resolve_at_use_dim;
-    m_safe_to_guess = diff safe_to_guess;
-    m_parameter_outputs =
-      List.take (Session.get parameter_outputs)
-        (List.length (Session.get parameter_outputs) - List.length (before parameter_outputs))
-      |> List.filter ~f:(fun (r, _) -> parameter_is_used r);
-    m_used_in_spec_or_compose = diff used_in_spec_or_compose;
-    m_used_in_pointwise = diff used_in_pointwise;
-    m_concat_component_vars = diff concat_component_vars;
-    m_resolve_at_use = diff resolve_at_use;
-  }
-
-let add_marks rn m =
-  List.iter m.m_parameter_outputs ~f:(fun (r, origin) ->
-      register_parameter_output (rename_row rn r) origin);
-  List.iter m.m_pending_roles ~f:(fun (sym, role) -> claim_symbol_role sym role);
-  List.iter m.m_resolve_at_use_dim ~f:(fun v -> add_resolve_at_use_dim (rn.rn_dim v));
-  List.iter m.m_safe_to_guess ~f:(fun v -> add_safe_to_guess (rn.rn_row v));
-  List.iter m.m_used_in_spec_or_compose ~f:(fun v -> add_used_in_spec_or_compose (rn.rn_row v));
-  List.iter m.m_used_in_pointwise ~f:(fun v -> add_used_in_pointwise (rn.rn_row v));
-  List.iter m.m_concat_component_vars ~f:(fun v -> add_concat_component (rn.rn_dim v));
-  List.iter m.m_resolve_at_use ~f:(fun v -> add_resolve_at_use (rn.rn_row v))
 
 let equal_modulo_proj (r1 : t) (r2 : t) =
   let rec erase = function
@@ -9474,17 +9472,15 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
     let rec settle_window ~merge_pairs kept = function
       | [] -> None
       | (Dim_eq { d1; d2; origin } as held) :: rest ->
-          let checkpoint () =
-            let saved = capture_globals () in
-            fun () -> (Restore.globals [@alert "-session_boundary"]) saved
-          in
           let fits constrs env =
-            let restore = checkpoint () in
-            Exn.protect ~finally:restore ~f:(fun () ->
+            let saved = capture_globals () in
+            Exn.protect
+              ~finally:(fun () -> (Restore.globals [@alert "-session_boundary"]) saved)
+              ~f:(fun () ->
                 match solve constrs env with _ -> true | exception Shape_error _ -> false)
           in
-          let settling = { settled = false; merge_pairs; fits; checkpoint } in
-          let restore = checkpoint () in
+          let settling = { settled = false; merge_pairs; fits } in
+          let saved = capture_globals () in
           let more, env =
             try unify_dim ~settling ~stage origin (d1, d2) env
             with Shape_error (s, trace) ->
@@ -9492,7 +9488,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           in
           if settling.settled then Some (List.rev_append kept (more @ rest), env)
           else (
-            restore ();
+            (Restore.globals [@alert "-session_boundary"]) saved;
             settle_window ~merge_pairs (held :: kept) rest)
       | held :: rest -> settle_window ~merge_pairs (held :: kept) rest
     in
