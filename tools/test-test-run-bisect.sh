@@ -63,9 +63,10 @@
 #      selector it runs them all, exiting 1 after a failed one, 2 after a
 #      refused one, and at once with an interrupted one's status
 #      (gh-ocannl-2002); a member that cannot list its legs refuses the
-#      selection. A command sourcing it runs the members of its own name; the
-#      affected harness's fails a selected --self-check in which no member
-#      checked a control (gh-ocannl-2994).
+#      selection, and a member list that ends in a failure the run. A command
+#      sourcing it runs the members of its own name; the affected harness's
+#      fails a selected --self-check in which no member checked a control
+#      (gh-ocannl-2994).
 
 . "$(cd "$(dirname "$0")" && pwd)/test-test-run-common.sh"
 
@@ -1074,6 +1075,7 @@ front_label="the one command runs the members holding a selected leg, each with 
 front_nc_label="negative control: without the selector's match, the member holding no selected leg runs too"
 front_all_label="with no selector every member runs: a failed one exits 1 after the rest, a refused one 2, an interrupted one ends the run"
 front_list_label="a member that cannot list its legs refuses a selection, and no member runs"
+front_manifest_label="a member list that ends in a failure refuses the run, and no member it printed runs"
 front_controls_label="the affected harness's command fails a selected --self-check only when no member checked a control"
 front_family_label="the affected harness's command, which sources it, runs that harness's members and not the runner's"
 front_run() { # [argv...]: sets front_rc, front_out, front_calls
@@ -1089,7 +1091,7 @@ cp "$HERE/test-test-run.sh" "$TMP/front/tools/" || { harness_abandon "no $HERE/t
 # The list the script asks, by the name it asks it under: read from the script,
 # never spelled here, where it would hand this member every edit of that list.
 local lister
-lister=$(sed -n 's/^done < <("${BASH:-bash}" "$here\/\([a-z-]*\.sh\)" --list)$/\1/p' "$HERE/test-test-run.sh")
+lister=$(sed -n 's/^manifest=$("${BASH:-bash}" "$here\/\([a-z-]*\.sh\)" --list) || {$/\1/p' "$HERE/test-test-run.sh")
 [ -n "$lister" ] || { harness_abandon "$HERE/test-test-run.sh reads its members from no script's --list"; return; }
 printf '%s\n' '#!/usr/bin/env bash' '[ "$*" = --list ] || exit 9' \
   'printf "%s\n" tools/test-other.sh tools/test-test-run-a.sh tools/test-test-run-b.sh tools/test-affected-tests-c.sh tools/test-affected-tests-d.sh' >"$TMP/front/tools/$lister"
@@ -1131,6 +1133,14 @@ mv "$TMP/front/legs" "$TMP/front/tools/test-test-run-a.sh.legs"
 { [ "$front_rc $front_calls" = "2 " ] && grep -qF 'test-test-run-a.sh --list-legs exited' <<<"$front_out"; } ||
   detail="exit $front_rc (want 2), ran: $front_calls; $front_out"
 if [ -z "$detail" ]; then report 0 "$front_list_label"; else report 1 "$front_list_label" "$detail"; fi
+detail=
+cp "$TMP/front/tools/$lister" "$TMP/front/lister"
+printf '%s\n' 'echo tools/test-test-run-a.sh' 'exit 1' >"$TMP/front/tools/$lister"
+front_run
+cp "$TMP/front/lister" "$TMP/front/tools/$lister"
+{ [ "$front_rc $front_calls" = "2 " ] && grep -qF -- '--list exited 1: nothing was run' <<<"$front_out"; } ||
+  detail="exit $front_rc (want 2), ran: $front_calls; $front_out"
+if [ -z "$detail" ]; then report 0 "$front_manifest_label"; else report 1 "$front_manifest_label" "$detail"; fi
 # Its name in two parts: only this leg reads it (the header's declaration).
 local front_command=test-affected-tests''.sh
 cp "$HERE/$front_command" "$TMP/front/tools/" || { harness_abandon "no $HERE/$front_command to copy"; return; }

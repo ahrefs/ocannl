@@ -29,8 +29,9 @@
 # name ($0) without its .sh (tools/test-affected-tests.sh, gh-ocannl-2994).
 #
 # Exit: 0 every member run passed; 1 one failed; 2 a usage error, a member
-# that refused its arguments or could not list its legs, or no member to run. HUP, INT and TERM in a
-# member stop the run and keep their status (129, 130, 143).
+# that refused its arguments or could not list its legs, a member list that
+# could not be read whole, or no member to run. HUP, INT and TERM in a member
+# stop the run and keep their status (129, 130, 143).
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 family=${0##*/} family=${family%.sh}
@@ -61,10 +62,16 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# A list cut short would pass for a shorter family.
+manifest=$("${BASH:-bash}" "$here/test-harnesses.sh" --list) || {
+  rc=$?
+  echo "${0##*/}: $here/test-harnesses.sh --list exited $rc: nothing was run" >&2
+  case $rc in 129|130|143) exit "$rc" ;; *) exit 2 ;; esac
+}
 members=()
 while IFS= read -r member; do
   case $member in tools/"$family"-*.sh) members+=("${member#tools/}") ;; esac
-done < <("${BASH:-bash}" "$here/test-harnesses.sh" --list)
+done <<<"$manifest"
 [ ${#members[@]} -gt 0 ] ||
   { echo "${0##*/}: $here/test-harnesses.sh --list names no tools/$family-NAME.sh" >&2; exit 2; }
 if [ "$list_members" = 1 ]; then
