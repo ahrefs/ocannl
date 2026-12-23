@@ -439,3 +439,5 @@ scan store: placement and flip cost match all visits: true
 dead P: output equals materialized execution: true
 placed P: output equals materialized execution: true
 inherited P: output equals materialized execution: true
+observable gradient: placement and flip cost match all visits: true
+observable gradient: output equals materialized execution: true
