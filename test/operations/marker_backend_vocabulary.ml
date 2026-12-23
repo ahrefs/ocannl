@@ -297,8 +297,8 @@ let exemptions =
       "the parse table: the one place a backend name is tested, reading the backend setting";
     e "arrayjit/lib/backends.ml" "backend_name" 5
       "the variant's inverse, for messages and cache keys";
-    e "arrayjit/lib/cc_backend.ml" "name" 1 "the backend's own name";
-    e "arrayjit/lib/cc_backend.ml" "compiler_command" 1
+    e "arrayjit/lib/cc_toolchain.ml" "name" 1 "the backend's own name";
+    e "arrayjit/lib/cc_toolchain.ml" "compiler_command" 1
       "not a backend name: the C compiler command [ocamlc -config] falls back to";
     e "arrayjit/lib/cuda_backend.ml" "name" 1 "the backend's own name";
     e "arrayjit/lib/cuda_backend_impl.missing.ml" "name" 1 "the placeholder's name";

@@ -668,7 +668,7 @@ configuration.
 - A backend's `C_syntax_config` binds what it inherits at `include Pure_C_config` time, and that has
   bitten three ways: emission code defined ABOVE the backend's `typ_of_prec` override captures
   Pure_C's C spelling (half renders as `HALF_T`); a module-level function whose name matches a config
-  field is shadowed by the include (hence `cc_backend.ml`'s `_setting` suffix convention); and
+  field is shadowed by the include (hence the `_setting` suffix of cc's resolvers); and
   overriding one member of a paired default (`compute_prec` without `accum_prec`) silently keeps the
   other's default pairing. Define overrides before the code that reads them, and restate both halves
   of a pair.
@@ -703,7 +703,7 @@ configuration.
   rendering against 0 of 10 interleaved runs with `none`.
 - Two plausible OCANNL-side causes were refuted before the platform was, and re-refuting them costs
   a suite run each. Unloading kernels is not it: with the `Gc.finalise` `Dl.dlclose` in
-  `cc_backend.ml`'s `c_compile_and_load` disabled, 5 of 8 runs still trapped. Nor is the trapping
+  `cc_compile.ml`'s `register` step disabled, 5 of 8 runs still trapped. Nor is the trapping
   kernel's indexing: under `--ocannl_output_dlls_in_build_directory=true` the cc backend keeps its
   compiled `.so` under the name the crash report prints (by default it unlinks the file once
   loaded, next bullet), so `objdump -d --disassemble-symbols=_<routine>` on that exact file shows
@@ -808,14 +808,14 @@ configuration.
   growing column of open-for-write artifact files names the writer.
 
 - A failed cc kernel compile blames the generated code only after a trivial kernel compiles under
-  the same command, flags and link flags (gh-ocannl-1350, `Cc_backend.toolchain_fault`,
+  the same command, flags and link flags (gh-ocannl-1350, `Cc_compile.toolchain_fault`,
   `test/operations/cc_toolchain_attribution`). When it does not, the failure is a
   `Backend_rejected` at `Schedule_outcome.toolchain_stage` with severity `Configuration`:
   uncontainable, since a toolchain that compiles nothing rejects every candidate alike, and
   rendered as `Utils.User_error`, never with `C_syntax.codegen_bug_claim`, and
   `C_syntax.attribute_routine_name_failure` passes it through untouched (a configuration-wide
   `-Werror` echoes the routine's declaration, which would otherwise read as a name collision). It names the setting
-  whose flag fails on its own (`Cc_backend.kernel_compiler_flag_settings` pairs each flag with its
+  whose flag fails on its own (`Cc_toolchain.kernel_compiler_flag_settings` pairs each flag with its
   setting), the compiler command when even the bare command fails, and every flag setting when
   only their combination does. Probing rather than matching compiler stderr keeps it independent of
   the compiler's wording; it runs only on a failure, once per process per configuration.

@@ -574,7 +574,8 @@ treats as a candidate decline. Performance, never correctness, is what's being s
 
 ## Stage 6: code generation
 
-*Code: `arrayjit/lib/c_syntax.ml` (the shared functor), `cc_backend.ml`,
+*Code: `arrayjit/lib/c_syntax.ml` (the shared functor), `cc_backend.ml` (which compiles
+and loads through `cc_compile.ml`),
 `cuda_backend.ml`, `hip_backend.ml`, `metal_backend.ml`, `builtins.c`/`builtins_*.ml`.*
 
 All current backends emit C-family text through the `C_syntax` functor, which turns

@@ -291,7 +291,8 @@ files.
   row and fails on `cc` before merge. Every compile of the probe runs under `Ir.Kernel_code_cache.with_cold_caches`
   (gh-ocannl-2478), so the traced compile and each flip miss the kernel cache and reach
   post-compile and split settings; this is pinned by `kernels_compiled > 0 && kernels_reused = 0`
-  and, on `cc`, by every per-compile oracle-class `cc_backend.ml` key outside `codegen_not_traced`
+  and, on `cc`, by every per-compile oracle-class key of cc's modules
+  (`Codegen_stage_modules.cc_modules`) outside `codegen_not_traced`
   being traced. `schedule_cache_key_continuity` (gh-ocannl-2522) pins the continuity half
   `cache_key_agreement` does not check: in clean child processes (`OCANNL_*` stripped,
   `no_config_file=true`), it holds its `keyed_defaults` table equal to

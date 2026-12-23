@@ -33,14 +33,15 @@
    ([Ir.Kernel_code_cache.with_cold_caches], gh-ocannl-2478) so both the traced compile and every
    flip execute the backend's full compile and post-compile path rather than hitting the kernel
    cache; the traced compile pins [kernels_compiled > 0 && kernels_reused = 0] on every backend, and
-   on [cc] every per-compile oracle-class key statically read in [cc_backend.ml] outside
-   [codegen_not_traced] must be traced. Because dynamic tracing sees only the running backend's
-   reads, stage 2 also cross-checks [emitted_flips] / [emitted_exemptions] / [codegen_not_traced] /
-   [settings_flips] statically against the same [Test_scan.Codegen_stage_modules.modules] set
-   [digest_completeness] scans (gh-ocannl-2440), so a new GPU-only codegen-stage read fails on cc
-   before merge rather than first turning a GPU loop red. [codegen_not_traced] stays disjoint from
-   [emitted_exemptions] and is refused if [compile_probe] ever traces one of its keys, so a
-   lazy/init-only exemption cannot silently weaken the dynamic flip oracle.
+   on [cc] every per-compile oracle-class key statically read in cc's modules
+   ([Codegen_stage_modules.cc_modules]) outside [codegen_not_traced] must be traced. Because dynamic
+   tracing sees only the running backend's reads, stage 2 also cross-checks [emitted_flips] /
+   [emitted_exemptions] / [codegen_not_traced] / [settings_flips] statically against the same
+   [Test_scan.Codegen_stage_modules.modules] set [digest_completeness] scans (gh-ocannl-2440), so a
+   new GPU-only codegen-stage read fails on cc before merge rather than first turning a GPU loop
+   red. [codegen_not_traced] stays disjoint from [emitted_exemptions] and is refused if
+   [compile_probe] ever traces one of its keys, so a lazy/init-only exemption cannot silently weaken
+   the dynamic flip oracle.
 
    Static cross-check boundary: reads the OCaml parse trees of [utils.ml] and every module in
    [Test_scan.Codegen_stage_modules.modules] (all required present in the rule's response file, with
@@ -230,7 +231,7 @@ let keyed_flips =
    too. And the codegen tag hashes the device description's Key-class projection
    ([Backend_intf.limits_key]), whose [worker_pool_tag] field is the very pool decision the pool
    component renders, and the cc tag hashes the parallel-grid chunk count, whose auto value is four
-   times the decided pool's width ([Cc_backend.parallel_grid_chunks_setting]) -- so a pool decision
+   times the decided pool's width ([Cc_pool.parallel_grid_chunks_setting]) -- so a pool decision
    that changes moves codegen too, by those two routes and no other, which the pool-class children
    pin exactly (rog-nv-linux, a hybrid Core Ultra 9 275HX, is where both showed). Each listed pair
    is one fact under two views, which partitions the cache no finer than the classified component
@@ -247,7 +248,7 @@ let unflippable =
       "the compatibility alias initializes Utils.settings.large_models when large_models is unset \
        -- varied at startup in child processes" );
     ( "cc_pool_core_class",
-      "resolved once, by the lazy [Cc_backend.pool_restriction] the first compile forces; the pool \
+      "resolved once, by the lazy [Cc_pool.pool_restriction] the first compile forces; the pool \
        tag it decides is what the component hashes -- varied in child processes, held to \
        separating exactly the pool decisions that differ and to moving codegen only through that \
        decision: its tag in the limits record, and the auto chunk count its width sets" );
@@ -374,7 +375,7 @@ let emitted_exemptions =
 let codegen_not_traced =
   [
     ( "cc_backend_probe_cache",
-      "read only inside module-level lazy toolchain probes (Cc_backend.cached_probe); memoizes \
+      "read only inside module-level lazy toolchain probes (Cc_toolchain.cached_probe); memoizes \
        probe results on disk without altering emitted source" );
     ( "cc_kernel_cache_mib",
       "resolved once by the module-level lazy Cc_backend.kernel_cache_capacity_bytes; bounds \
@@ -1177,19 +1178,22 @@ let () =
             key;
         in_class && at_codegen && untraced);
     let cc_backend_oracle_keys =
-      List.Assoc.find codegen_by_file "cc_backend.ml" ~equal:String.equal
-      |> Option.value ~default:(Set.empty (module String))
+      List.filter_map codegen_by_file ~f:(fun (base, keys) ->
+          Option.some_if
+            (List.mem Test_scan.Codegen_stage_modules.cc_modules base ~equal:String.equal)
+            keys)
+      |> Set.union_list (module String)
       |> Set.filter ~f:(fun key -> oracle_class key && not (not_traced key))
       |> Set.to_list
     in
     Verdict.gated_all ~when_:(String.equal backend "cc") ~on:backend ~min:5
-      "every per-compile oracle-class key read in cc_backend.ml is traced by compile_probe on cc"
+      "every per-compile oracle-class key read in cc's modules is traced by compile_probe on cc"
       cc_backend_oracle_keys ~f:(fun key ->
         let traced = Set.mem traced_reads key in
         if not traced then
           eprintf
-            "%s is read in cc_backend.ml outside codegen_not_traced, yet compile_probe on cc did \
-             not trace it\n"
+            "%s is read in one of cc's modules outside codegen_not_traced, yet compile_probe on cc \
+             did not trace it\n"
             key;
         traced);
     let flipped =
