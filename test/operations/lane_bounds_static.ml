@@ -351,7 +351,7 @@ let () =
       (Ll_test.loop_n i1 4 (Ll_test.set_at out_ok (Ll_test.iter i1) (lane_extract (mod_lane i1 4))))
   in
   let seg_bad =
-    Ll_test.optimize ~materialized:[ out_bad ] ~name:"lbs_fission_seg1"
+    Ll_test.optimize_in seg_ok.LL.optimize_ctx ~materialized:[ out_bad ] ~name:"lbs_fission_seg1"
       (Ll_test.loop_n i2 8
          (Ll_test.set_at out_bad (Ll_test.iter i2) (lane_extract (mod_lane i2 8))))
   in

@@ -776,7 +776,10 @@ let link ?ctx ?program ?bindings ?default_schedule ~name o =
     one traced store, where a node has one record (gh-ocannl-3012), so a node several [segments]
     share gets the first one's record in all of them. Each segment keeps its own code, node set,
     placements and companions. For a hand-built [lowered_transform] over
-    [Context.lowering_as_written] of the first segment. *)
+    [Context.lowering_as_written] of the first segment, whose placement is then the routine's: like
+    a fission's segments, the later ones have to start from it, so optimize them with {!optimize_in}
+    in the first one's [optimize_ctx]. One optimized in a lineage of its own lacks the placements of
+    the nodes it does not hold, and the join refuses it ({!Ir.Tnode.Placements.join_segments}). *)
 let stitch_segments (segments : LL.optimized list) : LL.optimized list =
   let stitch known (seg : LL.optimized) =
     let traced_store =

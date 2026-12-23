@@ -680,8 +680,9 @@ module Placements : sig
       segments whose stores hold a node must bring the same one for it; the join takes that entry as
       it is. Two entries are the same when they decide alike and constrain alike, a constraint that
       {!propose_never_virtual} proposed not being the same as one {!update} recorded, because they
-      can resolve a declared node differently. Provenances may differ: the first in segment order is
-      kept.
+      can resolve a declared node differently. Provenances may differ: an entry the holders bring
+      back as [into] has it keeps [into]'s provenance, and any other takes that of the first segment
+      holding the node.
 
       Against [into], a segment may give a node with no entry any entry, decide a node that is only
       constrained, and turn [Local] into [On_device]; a constraint [into] holds must come back
