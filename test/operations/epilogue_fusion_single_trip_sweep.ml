@@ -19,7 +19,8 @@
    twin) is compiled and run. These twins probe fusion independently of the family tree's
    fused-flavor preconditions. Every plain block-tile twin must run (gh-ocannl-3009). Tensorized
    twins may decline with a typed refusal. Every admitted twin must equal the untuned two-kernel
-   run. This checks admission of the seeds offered, not the size of the seed menu.
+   run. At least one plain block-tile twin must run across the sweep. Which sites offer that class
+   and how many seeds they offer can vary.
 
    The sites are chosen for their single-trip producers: one full k block and an edge (the k-split,
    batched as in transformer_names and not), four full blocks and an edge, k exactly one block (a
@@ -202,8 +203,7 @@ let sweep ?(admits_partitioned = false) tag build =
   let claim label xs ~f = gated_all ?aggregation ~when_ ~on:backend_name label xs ~f in
   (* Quantify over the whole sweep: some sites have only tensorized seeds, and a refusal must remain
      visible even when another twin keeps the bitwise comparison nonempty. *)
-  claim (tag ^ ": every plain block-tile twin runs and only tensorized twins may decline") twins
-    ~f:(fun t ->
+  claim (tag ^ ": no plain block-tile twin is refused and no twin crashes") twins ~f:(fun t ->
       match (t.pipeline, t.outcome) with
       | _, Ran _ | (Cpu_packed | Tensorized), Refused _ -> true
       | Plain_block_tile, Refused _ | _, Crashed _ -> false);
@@ -300,6 +300,8 @@ let () =
   sweep "conv3" (conv ~hw:11 ~ic:4 ~kw:3 ~oc:8 "conv3");
   (* A 1x1 window: the kernel loops are single-trip. *)
   sweep "conv1" (conv ~hw:8 ~ic:8 ~kw:1 ~oc:16 "conv1");
+  p_exists "the sweep runs a plain block-tile fused twin" !all_twins ~f:(fun t ->
+      Poly.equal t.pipeline Plain_block_tile && admitted t);
   (* The CPU packed seeds partition their padded k-block loop (gh-ocannl-1670), so on a C backend
      the sweep reaches Partition-carrying twins: the class this sweep exists for is in its
      population, admitted or refused. *)
