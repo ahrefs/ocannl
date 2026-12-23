@@ -14881,7 +14881,7 @@ type analysis_facts = {
   an_merge_node : Tnode.t option;
   an_reads_covered :
     (Tn.t -> [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ]) Lazy.t;
-  an_read_multiplicity : (Tn.t -> int) Lazy.t;
+  an_visit_counts : (optimize_ctx -> Tn.t -> int) Lazy.t;
   an_affine_replay_cap : (cap:int -> Tn.t -> bool) Lazy.t;
   an_footprint : (Tn.t -> footprint_eligibility) Lazy.t;
       (** gh-ocannl-616: decision-independent like the other metrics — which reads the footprint
@@ -14904,23 +14904,114 @@ type price_memo = {
 
 type analysis = { an_facts : analysis_facts; an_price_memo : price_memo }
 
-(* gh-ocannl-1620: the nodes [code] reads, through the traversal [trace_node_facts] uses (dead loops
-   and projections' discarded operands skipped, both [Where] arms and scope bodies visited) -- over
-   {!live_view}, the reads the emit walk keeps. *)
-let live_read_query (code : t) : Tn.t -> bool =
-  let read = Hash_set.create (module Tnode) in
+(* The traversal [trace_node_facts] uses: skip dead loops and discarded operands, but visit both
+   [Where] arms, scope bodies and scan initializers. *)
+let iter_live_reads code ~read ~opaque =
   let open Access_fold in
   let hooks =
     {
       (hooks ()) with
+      statement =
+        (fun _ () stmt ->
+          (match stmt with Staged_compilation _ -> opaque () | _ -> ());
+          Continue ());
       scalar =
         (fun _ () sc ->
-          (match sc with Get (tn, _) | Get_dynamic { tn; _ } -> Hash_set.add read tn | _ -> ());
+          (match sc with Get (tn, _) | Get_dynamic { tn; _ } -> read tn | _ -> ());
           Continue ());
     }
   in
-  fold ~policy:live ~hooks ~init:() code;
+  fold ~policy:live ~hooks ~init:() code
+
+let live_read_query (code : t) : Tn.t -> bool =
+  let read = Hash_set.create (module Tnode) in
+  iter_live_reads code ~read:(Hash_set.add read) ~opaque:ignore;
   Hash_set.mem read
+
+(* gh-ocannl-2959: a rewrite may bypass a setter that must remain available for replay. Only visits
+   discount its reads. In particular, coverage and capture still see every setter. Cache the edges
+   with the analysis, never the roots that depend on the incoming lineage. *)
+let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.access list)
+    (effs : Tn.t Affine.statement_effect list) =
+  let all = lazy (read_multiplicity_query static_indices accs) in
+  let opaque =
+    List.exists effs ~f:(fun e ->
+        match e.Affine.e_kind with
+        | Staged -> true
+        | Local_write _ | Local_read _ | Local_declare _ | Scope_body | Barrier | Mma | Merge_read _
+          ->
+            false)
+  in
+  let inputs = Hashtbl.create (module Tn) in
+  let roots = Hash_set.create (module Tn) in
+  (* [check_and_store_virtual] refuses guarded and scan-carried setters (142, 148) even when no
+     other statement reads their targets. *)
+  fold_statement_positions llc ~init:() ~statement:(fun ctx () stmt ->
+      if not ctx.live then Prune ()
+      else
+        match stmt with
+        | If { body; _ } | Scan_loop { body; _ } ->
+            Set.iter (statement_writers (Set.empty (module Tn)) body) ~f:(Hash_set.add roots);
+            Prune ()
+        | _ -> Continue ());
+  (* [affine_relations] emits the RHS before its write. In reverse, the last outer write therefore
+     owns a read exactly when it encloses it, even through an inlined scope. A guard, scan init or
+     standalone local assignment has no such owner. *)
+  let next_write = ref None in
+  let reads =
+    List.fold_right accs ~init:[] ~f:(fun (a : Tn.t Affine.access) reads ->
+        if Option.is_some a.a_dyn_axis then Hash_set.add roots a.a_tn;
+        if a.a_write then (
+          if not (Affine.in_scope_body a.a_path) then next_write := Some a;
+          reads)
+        else
+          let owner =
+            match !next_write with
+            | Some w when Affine.within_statement ~write:w.a_path a.a_path ->
+                Hashtbl.add_multi inputs ~key:w.a_tn ~data:a.a_tn;
+                Some w.a_tn
+            | _ ->
+                Hash_set.add roots a.a_tn;
+                None
+          in
+          (owner, a) :: reads)
+  in
+  fun (ctx : optimize_ctx) ->
+    if opaque || Hashtbl.is_empty inputs then Lazy.force all
+    else
+      let live = Hash_set.create (module Tn) in
+      let todo = Queue.create () in
+      let mark tn =
+        if Hashtbl.mem inputs tn && not (Hash_set.mem live tn) then (
+          Hash_set.add live tn;
+          Queue.enqueue todo tn)
+      in
+      Hash_set.iter roots ~f:mark;
+      Hashtbl.iter_keys inputs ~f:(fun tn ->
+          (* Uncovered state (e.g. an accumulation without an init) is placed on device
+             independently of visits by [decide_per_node_caps]. *)
+          if
+            Tn.Placements.known_non_virtual ctx.placements tn
+            || (not (Tn.Placements.known_virtual ctx.placements tn))
+               &&
+               match (Lazy.force reads_covered) tn with
+               | `Covered -> false
+               | `Covered_rmw_exempt _ | `Unknown _ -> true
+          then mark tn);
+      let staged = ref false in
+      Map.iter ctx.computations
+        ~f:
+          (List.iter ~f:(fun (_, body) ->
+               iter_live_reads body ~read:mark ~opaque:(fun () -> staged := true)));
+      while not (Queue.is_empty todo) do
+        List.iter (Hashtbl.find_exn inputs (Queue.dequeue_exn todo)) ~f:mark
+      done;
+      if !staged || Hash_set.length live = Hashtbl.length inputs then Lazy.force all
+      else
+        read_multiplicity_query static_indices
+          (List.filter_map reads ~f:(function
+            | None, a -> Some a
+            | Some tn, a -> Option.some_if (Hash_set.mem live tn) a))
 
 (* Decision-independent analysis of a lowered routine (gh-555 step 1): the structural facts pass,
    the lazily-materialized affine metrics, and the written-bounds pinning — everything
@@ -14934,6 +15025,8 @@ let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc
      facts the decisions actually consult get computed (gh-554). *)
   let rels = lazy (affine_relations llc) in
   let accs = lazy (drop_dead_loop_accesses (fst (Lazy.force rels))) in
+  let effs = lazy (drop_dead_loop_effects (snd (Lazy.force rels))) in
+  let reads_covered = lazy (reads_covered_query static_indices (Lazy.force accs)) in
   let live = lazy (live_view static_indices llc) in
   let live_accs = lazy (drop_dead_loop_accesses (affine_accesses (Lazy.force live))) in
   let an_facts =
@@ -14944,11 +15037,11 @@ let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc
       an_reverse_node_map = reverse_node_map;
       an_merge_node = merge_node;
       an_footprint =
+        lazy (footprint_eligibility_query static_indices (Lazy.force accs) (Lazy.force effs));
+      an_reads_covered = reads_covered;
+      an_visit_counts =
         lazy
-          (footprint_eligibility_query static_indices (Lazy.force accs)
-             (drop_dead_loop_effects (snd (Lazy.force rels))));
-      an_reads_covered = lazy (reads_covered_query static_indices (Lazy.force accs));
-      an_read_multiplicity = lazy (read_multiplicity_query static_indices (Lazy.force accs));
+          (visit_counts_query static_indices llc ~reads_covered (Lazy.force accs) (Lazy.force effs));
       an_affine_replay_cap =
         lazy (affine_replay_cap_query ~static_indices ~live_accesses:live_accs (Lazy.force accs));
       an_live_reads = lazy (live_read_query (Lazy.force live));
@@ -16583,9 +16676,9 @@ let memoized_recompute_price (price_memo : price_memo) ~pricer ~static_indices ~
    {!specialize_proc}: cleanup has committed the surviving virtual candidates, and the
    backend-compile finalization ([default_to_most_local]) has not yet rewritten the cap
    provenances. *)
-let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an_facts : analysis_facts)
-    ~(price_memo : price_memo) ~traced_store ~walked_placements ~footprint_scoped
-    ~footprint_retracted ~live_local ~program_position : flip_candidate list =
+let compute_flip_candidates ~read_multiplicity ~(input_ctx : optimize_ctx)
+    ~(an_facts : analysis_facts) ~(price_memo : price_memo) ~traced_store ~walked_placements
+    ~footprint_scoped ~footprint_retracted ~live_local ~program_position : flip_candidate list =
   let static_indices = an_facts.an_static_indices in
   let plc = input_ctx.placements in
   (* gh-ocannl-1777: equal-cost candidates are ordered by where the raw lowered code first touches
@@ -16679,7 +16772,7 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an_facts : analysis_fa
             let flips =
               if traced.has_assignment then flips else List.filter flips ~f:(equal_reading `Inline)
             in
-            let mult = max 1 ((Lazy.force an_facts.an_read_multiplicity) tn) in
+            let mult = max 1 ((Lazy.force read_multiplicity) tn) in
             (* One recompute per node, whichever alternatives it prices. *)
             let modeled = lazy (price tn) in
             let alternative fa_flip =
@@ -16781,9 +16874,12 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   (* gh-ocannl-1777, gh-ocannl-1877: where the raw lowered code first touches each node -- the order
      of the fan-in pass's traversal, and of equal-cost flip candidates below. *)
   let program_position = lazy (first_access_positions an_facts.an_llc) in
+  (* Both the cap and flip pricing use the same pre-decision roots, even if the first demand for the
+     query comes after cleanup. *)
+  let read_multiplicity = lazy ((Lazy.force an_facts.an_visit_counts) input_ctx) in
   let traced_store, input_ctx =
     decide_placements ~blends_value_selects input_ctx traced_store
-      ~reads_covered:an_facts.an_reads_covered ~read_multiplicity:an_facts.an_read_multiplicity
+      ~reads_covered:an_facts.an_reads_covered ~read_multiplicity
       ~affine_replay_cap:an_facts.an_affine_replay_cap ~footprint:an_facts.an_footprint
       ~footprint_scoped ~tentative_constexpr ~live_local ~program_position
   in
@@ -16830,8 +16926,9 @@ let%diagn2_sexp specialize_proc ?(blends_value_selects = false) ?(accum_prec = F
   | Noop -> [%log "routine optimized to an empty schedule: every target virtualized (gh-611)"]
   | _ -> ());
   let flip_candidates =
-    compute_flip_candidates ~input_ctx:optim_ctx ~an_facts ~price_memo:an_price_memo ~traced_store
-      ~walked_placements ~footprint_scoped ~footprint_retracted ~live_local ~program_position
+    compute_flip_candidates ~read_multiplicity ~input_ctx:optim_ctx ~an_facts
+      ~price_memo:an_price_memo ~traced_store ~walked_placements ~footprint_scoped
+      ~footprint_retracted ~live_local ~program_position
   in
   let optimize_ctx = optim_ctx in
   {
