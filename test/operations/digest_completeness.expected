@@ -5,20 +5,20 @@ each exempted placement-shaping or untimed-model key is still within tune's reac
 Sources scanned: arrayjit/autotune, arrayjit/lib, benchmarks/runners/ocannl, bin, lib, tensor, tools
 Cache-key components (Schedule_cache.key_components): digest, backend, numerics, codegen, pool, device, timing
 Keys read at codegen, tagged [read at codegen] below, in:
-  c_syntax.ml
-  c_identifiers.ml
-  codegen_probes.ml
-  source_tokens.ml
-  vector_spelling.ml
-  parallel_grid.ml
-  cc_backend.ml
-  cuda_backend.ml
-  cuda_like_config.ml
-  cuda_mma.ml
-  hip_backend.ml
-  metal_backend.ml
-  schedule_cache.ml
-  serial_workgroup.ml
+c_syntax.ml
+c_identifiers.ml
+codegen_probes.ml
+source_tokens.ml
+vector_spelling.ml
+parallel_grid.ml
+cc_backend.ml
+cuda_backend.ml
+cuda_like_config.ml
+cuda_mma.ml
+hip_backend.ml
+metal_backend.ml
+schedule_cache.ml
+serial_workgroup.ml
 
 aggregate -- picks the values other keys take; each of those carries its own classification
   no_config_file
