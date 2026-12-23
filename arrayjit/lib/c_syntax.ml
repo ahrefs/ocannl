@@ -1453,7 +1453,7 @@ type render_ctx = {
   mma_scope_census : string list ref;
   mma_emitted_census : emitted_mma list ref;
   mma_census_enabled : bool;
-  current_placements : Tn.Placements.t;
+  current_placements : Tn.Placements.table;
       (** Set by [create_render_ctx]: the per-compilation-lineage placement resolution
           (docs/design/context-scoped-memory-modes.md). Codegen both consults and settles placements
           here -- never on the tnode. *)
@@ -5889,7 +5889,8 @@ module C_syntax (Raw : C_syntax_config) = struct
                               than assert independence. *)
                            not
                              (Schedule.equal_op_verdict Schedule.Op_legal
-                                (Schedule.loop_iterations_independent ~plc:ctx.current_placements
+                                (Schedule.loop_iterations_independent
+                                   ~plc:(Tn.Placements.settled ctx.current_placements)
                                    (Low_level.For_loop { index = i; from_; to_; body; axis }))) ->
                         (serial_loop ctx ~render loop) ()
                     | lines ->
@@ -6797,7 +6798,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     } =
       proc
     in
-    let placements = optimize_ctx.Low_level.placements in
+    let placements = Tn.Placements.table optimize_ctx.Low_level.placements in
     let touched_tns = Low_level.touched_tns_in_order llc in
     let store_order = store_order ~touched_tns ~traced_store in
     let lane_selected_writes = Low_level.lane_selected_writes llc in
@@ -6946,7 +6947,7 @@ module C_syntax (Raw : C_syntax_config) = struct
         then ("Ctx", true)
         else if Tn.Placements.is_materialized_force plc tn (Site "335:kernel-param-global") then
           ("Global", true)
-        else if Tn.Placements.known_not_materialized plc tn then ("Local", false)
+        else if Tn.Placements.(known_not_materialized (settled plc)) tn then ("Local", false)
         else assert false
       in
       Tn.add_backend_info tn (Sexp.Atom backend_info);

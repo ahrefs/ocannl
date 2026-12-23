@@ -84,7 +84,7 @@ files.
 - Scratch (`Local`, a function-scope array on the C backends) is where the CPU preset and fission
   part from the GPU reading (gh-ocannl-1343). A whole-node `Zero_out` of scratch conflicts with
   nothing, so greedy grouping used to take it into the PRECEDING segment and cut before its
-  accumulation; the node then crossed the boundary, `promote_crossing` made it `On_device`, and the
+  accumulation; the node then crossed the boundary, fission's promotion made it `On_device`, and the
   promoted zero -- a bare materialized write -- bailed BOTH segments, which coalesced serial. In
   mlp_bn_names the batch-norm statistics' zeros serialized the first layer's 1000x200x30 matmul that
   way. `group_units` now lets such a zero join a segment only when the unit accumulating into its
@@ -325,9 +325,10 @@ files.
   candidate then zeroed thread-local storage in one kernel and loaded uninitialized shared
   storage into its WMMA accumulator in the next. The pinned depth-two replay failed on rog;
   the same transforms with the product explicitly on-device matched the unscheduled reference.
-  `promote_crossing` now settles the device placement before per-segment schedules run, including
-  during replay. A product initialized and used within one kernel can still stay shared.
-  `tf32_fissioned_epilogue` pins both the crossing's placement and the executed values.
+  Fission (`Schedule.crossing_promotions`) now settles the device placement before per-segment
+  schedules run, including during replay. A product initialized and used within one kernel can
+  still stay shared. `tf32_fissioned_epilogue` pins both the crossing's placement and the executed
+  values.
 - A whole-routine sketch expands its own site's whole-node zero with the site's geometry
   (`zero_geometry` for matmuls; `conv_zero_geometry` for the GPU conv leg, gh-ocannl-503), which is
   the nest and geometry the fold above gives the per-cell zero. So where one fission segment holds
@@ -944,15 +945,14 @@ files.
   layer-norm parameter gradients and the loss sum, at 32768 rows each. Each split launches
   32768 first-pass threads, where the default ran one thread per parameter. The b8 step's
   parameter gradients reduce over `b, s` with `b = 8` outermost; the next bullet is how they became
-  sites (`bench_gpt_diag` `BENCH_SR_SITES=1` lists the sites and the verdicts). Two traps. The prelude must run
-  on a copy of the traced store only, with the compile's own placement table (as the search's
-  `Context.rebase_lowering` does); on a fully hermetic copy the partials nodes never reach the placements the
-  link reads, and the compile dies in `Tnode.Placements.is_materialized_force`. And unlike the
-  seeded sketches the split changes results: it reassociates those sums into a fixed balanced tree
-  over blocks chosen from the routine alone, as gh-ocannl-1124's cooperative all-reduces do in the
-  default plan and the tuner's own split-reduce candidates do under the default
-  `autotune_search=true` (`test/operations/seeded_split_reduce` holds it to an f64 reference). The
-  `reproducible` profile pins the key at 0, keeping its sums serial.
+  sites (`bench_gpt_diag` `BENCH_SR_SITES=1` lists the sites and the verdicts). Two traps. The
+  compile must take the prelude's returned `optimize_ctx` along with its code (as the search's
+  `Context.rebase_lowering` does): the partials nodes' placements are in that value only. And
+  unlike the seeded sketches the split changes results: it reassociates those sums into a fixed
+  balanced tree over blocks chosen from the routine alone, as gh-ocannl-1124's cooperative
+  all-reduces do in the default plan and the tuner's own split-reduce candidates do under the
+  default `autotune_search=true` (`test/operations/seeded_split_reduce` holds it to an f64
+  reference). The `reproducible` profile pins the key at 0, keeping its sums serial.
 - **A split's first pass runs its block loop outside the cell loops** (gh-ocannl-1412,
   `sr_block_hoist`, appended to `Autotune.split_reduce_prelude`). `Split_reduce` puts the block
   loop where the reduction loop was, BELOW the cell loops its pinning rule requires:
@@ -2279,8 +2279,8 @@ files.
   `Result.t` directly rather than catching exceptions; `Schedule.fission_segmented`,
   `Schedule.fission_replay`, `Autotune.tuner_fission`, `Autotune.tuner_fission_replay`,
   `Autotune.sketch_segmentation`, and `Autotune.sketch_replay` return `Result.t` with
-  `with_fission_state` rolling back registered promotions on `Error` as well as on exceptions
-  (`fission_callback_rollback`). A refused candidate reaches its `Outcome.failure` as a value too
+  the caller's placements as they were on `Error` as on exceptions: promotions are applied to a
+  returned value (`fission_callback_rollback`). A refused candidate reaches its `Outcome.failure` as a value too
   (gh-ocannl-3027): `Context.compile_outcome`, `compile_lowered_outcome` and
   `Autotune.compile_advisory` take a `Backend_intf.lowered_transform`, which returns its refusal,
   and `Schedule_outcome.protect_result` gives it the failure the raised cause would have had. Only
@@ -3751,7 +3751,7 @@ files.
   one lineage but wrong across two: with `?timing_ctx` materializing a node the caller leaves
   virtual, a whole-routine winner emitted code reading an undeclared buffer (a classified decline
   on cc, an unclassified `Failure` on Metal) and a fissioned one raised
-  `promote_local_to_device: … is virtual`, fatal under strict classification. Before the cache and
+  an exception over the virtual node (now `Schedule.fission: … is virtual or constant`), fatal under strict classification. Before the cache and
   the search, `tune` lowers the routine analysis-only (`Context.lowered_for_decisions`) in BOTH the
   caller's and the timing context and compares their `lineage_identity` (autotune.ml): the code with
   loop binders canonically numbered and every tensor node anchored to its actual id

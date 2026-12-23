@@ -524,10 +524,10 @@ loops map onto hardware. That is the schedule layer, a
 decisions are never re-run, but schedule transforms do adjust memory in schedule-owned
 ways — staging and split reductions mint fresh scratch/partials nodes (populating
 `workgroup_shared`, `simdgroup_fragments`), and fission promotes a `Local` node whose live
-range crosses a kernel cut to `On_device` (`Placements.promote_local_to_device`, the one
-sanctioned placement override). When no explicit transform is given —
-our example's case — `Schedule.maybe_default_schedules` applies the default annotators plus
-kernel fission:
+range crosses a kernel cut to `On_device` (a `Placements.propose` that revises this
+compile's own decision; a `Local` an earlier routine of the lineage committed is refused).
+When no explicit transform is given — our example's case —
+`Schedule.maybe_default_schedules` applies the default annotators plus kernel fission:
 
 - **Default GPU/CPU presets**: for each loop nest whose parallelism is provable from the code
   (every materialized write covered by the loop index; conservative race analysis, backed by

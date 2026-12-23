@@ -72,7 +72,7 @@ the sole home of the default policy, these peeks must also retire (§2.2).
 
 ### 1.2 Fission override, rollback, and phase-order evidence
 
-- **Sanctioned promotion and rollback:** `Placements.promote_local_to_device` has one production
+- **Sanctioned promotion and rollback (as audited; retired by Slice 4):** `Placements.promote_local_to_device` has one production
   call at `schedule.ml:10147` (`record_and_promote`, reached from `promote_crossing` at `10164` and
   `promote_statement_crossing_locals` at `10244`), plus 1 test (`test/operations/virtual_chain_fanin.ml:2902`).
   Its undo machinery (`raw_entry` at `schedule.ml:10145`, `low_level.ml:15844`, 4 test sites;
@@ -692,10 +692,18 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      `tnode.{mli,ml}` alongside persistent `optimize_ctx` (`computations`, `alias_candidates`), with
      compatibility adapters reading existing `memory_mode_intent` and `observable`. Pin policy
      equivalence and sibling isolation.
-4. **Slice 4 (Y1b): thread `open_` through specialization, cleanup, scheduling, and fission.**
+4. **Slice 4 (Y1b, landed): thread `open_` through specialization, cleanup, scheduling, and fission.**
    - *Goal:* Thread `open_` through `Low_level.specialize_proc` / `cleanup_virtual_llc` and
      `Schedule` transforms / fission; replace `promote_local_to_device`, `raw_entry`,
      `unsafe_restore`, and `with_fission_state`'s rollback ref with pure `open_` returns.
+   - *As landed:* `optimize_ctx.placements` is the persistent `open_`. `Placements.update` keeps the
+     strict lattice, `propose` revises a proposal of this compile and refuses an inherited
+     decision, and `Backends.link` `commit`s the proposals for the child lineage. Until Slice 6
+     seals the candidate, `Backends.compile_lowered` joins the segments' placements (they must agree on every
+     node they hold: `Placements.join_segments` merges nothing) and settles
+     every traced node (`Placements.settle`, which also records a placement the node only declares,
+     so the link makes it final) before alias planning and codegen, so the forcing readers run on
+     private `Placements.table`s and record nothing a caller needs back.
 5. **Slice 5 (Y5c): delete `copy_optimize_ctx` and `hermetic_copy`.**
    - *Goal:* Remove all remaining `copy_optimize_ctx` (14 non-test / 39 test) and `hermetic_copy`
      (36 non-test / 79 test) calls once `traced_store` and `optimize_ctx` are persistent; update
@@ -709,6 +717,8 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      `Schedule_cache.canonicalize` / `canonicalize_source` to sealed decisions and bump
      `cache_regime_version`; update `provenance_tag_inventory.expected` and extend
      `shape_private_compile_control`.
+   - *Also:* have the `lowered_transform` return only what each segment added to the routine's
+     placement, so that the agreement `Placements.join_segments` checks (Slice 4) holds by type.
 7. **Slice 7 (Y1d): `Tnode.kind`, shape-closure `Kind_cell`, and immutable `slice_of` / `zero_valid`.**
    - *Goal:* Add `Tnode.kind`, `Kind_cell` (sealed exclusively at shape closure), and immutable
      `slice_of` and `zero_valid` on `Tnode.t`; delete mutable `context_owned`, `host_constant`,

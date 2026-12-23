@@ -218,9 +218,9 @@ module Validated : sig
 end
 ```
 
-- **No mutable handle escapes:** `Low_level.optimized` still carries a mutable
-  `optimize_ctx.placements` table (`Tn.Placements.t`, mutated in place by passes such as
-  `Schedule.with_fission_state`) and references `Tnode.t` nodes whose lazy shape/precision fields
+- **No mutable handle escapes:** `Low_level.optimized`'s `optimize_ctx.placements` is a persistent
+  `Tn.Placements.open_` since Slice 4 of #1000 (no pass mutates it), but the record still
+  references `Tnode.t` nodes whose lazy shape/precision fields
   (`Tn.dims`, `Tn.storage_prec`, etc.) and remaining mutable fields are inventoried in
   [gh-ocannl-1000.md](gh-ocannl-1000.md) §6. By contrast, lowered IR index vectors (`Set.idcs`,
   `Set_dynamic.idcs`, `Set_from_vec.idcs`, `Tile_mma` operand indices, `Local_scope.orig_indices`,
@@ -299,9 +299,10 @@ candidate declines. `Schedule.apply` preserves its public `Invalid_argument` con
 `lukstafi/ocannl-staging#2930`, merge `7cc191769`)**, `Schedule.fission_segmented`,
 `Schedule.fission_replay`, `Autotune.tuner_fission`, `Autotune.tuner_fission_replay`,
 `Autotune.sketch_segmentation`, `Autotune.sketch_replay`, and their fallible callbacks (`~preset`,
-`~schedule`, `~sketch`) also return `Result.t`, with `with_fission_state` restoring registered
-placement promotions on `Error` as well as on raised exceptions (including asynchronous
-interrupts). Since `#3027` a refusal also crosses the compile entries that return an outcome as a
+`~schedule`, `~sketch`) also return `Result.t`. A refusal or a raised exception (asynchronous
+interrupts included) leaves the caller's placements as they were: fission returns its promotions as
+values, so nothing is restored (Slice 4 of #1000). Since `#3027` a refusal also crosses the compile
+entries that return an outcome as a
 value, so `Schedule.or_raise_transform` stays strictly in raising wrappers: the library's
 (`fission_scheduled`, `maybe_default_schedules`, `Schedule_cache.tn_of_ref`,
 `pinned_sketch_transform`, `model_explain_of`), `lib/`, `bin/`, `benchmarks/`, and tests.
@@ -343,8 +344,7 @@ checks, `assert false`, `Match_failure`, `1 / 0`, and exceptions from lower modu
 a search catches transform bugs rather than counting them as declines (with `Schedule_outcome.classify_raw`'s
 narrow `Cache_replay` exception containing an unwrapped `Assert_failure` or `Stack_overflow` to
 evict a stale cache entry). Blanket exception conversion is unsuitable for the same reason:
-`Schedule_outcome.protect` distinguishes classified causes from raw exceptions, and
-`Schedule.with_fission_state` rolls back placements on both `Error` and exceptions. Note also
+`Schedule_outcome.protect` distinguishes classified causes from raw exceptions. Note also
 that `Schedule_outcome.protect` turns a containable raised `Schedule_outcome.Cause_at (Transform,
 ...)` into `Classified`, so a direct `raise (Cause_at ...)` before the bound bypasses `Result.t`
 typing without aborting search, whereas an unmarked `invalid_arg` is fatal.

@@ -98,10 +98,10 @@ let run ~name ~local ~first_id =
       }
   in
   let optimized = optimize_scoped ~name ~materialized ~raw (body scatter) in
-  let output =
-    Ll_test.execute ~name optimized ~seed:[ (src, values); (indices, ids) ] ~read:[ dst ]
-  in
-  (List.hd_exn output, known_local optimized scratch)
+  Ll_test.execute_then ~name optimized
+    ~seed:[ (src, values); (indices, ids) ]
+    ~read:[ dst ]
+    (fun ctx _ output -> (List.hd_exn output, linked_local ctx scratch))
 
 let () =
   let ctx = Context.auto () in

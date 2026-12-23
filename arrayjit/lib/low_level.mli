@@ -735,7 +735,7 @@ type replay_facts = {
           that stored the computation. *)
 }
 
-val replay_facts : ?placements:Tnode.Placements.t -> self:Tnode.t -> t -> replay_facts
+val replay_facts : ?placements:Tnode.Placements.open_ -> self:Tnode.t -> t -> replay_facts
 (** gh-ocannl-777: what one replay of a stored computation of [self] reads, for
     [Context.observability]. Only the statements the inliner's instantiation keeps are visited —
     loops (a dead one replays nothing), [self]'s own setters, scope-local assignments — so the
@@ -1562,7 +1562,7 @@ val validate_guarded_reads :
     Raises [Invalid_argument], prefixed with [site]. Applied at both ends of the pipeline, like
     {!validate_scope_bodies}. The full boundary is at the implementation. *)
 
-val validate_scan_loops : Tnode.Placements.t -> t -> unit
+val validate_scan_loops : Tnode.Placements.open_ -> t -> unit
 (** gh-ocannl-696: the well-formedness contract of {!t.Scan_loop} -- one state node DECLARED virtual
     per carried pair, ids pairwise distinct across the list, inits free of carried state and of the
     scan's own index, each [next] written exactly once as a top-level body statement and read only
@@ -1683,7 +1683,7 @@ val parallel_violation :
   ?warp_size:int ->
   ?reassociable:(Tnode.t -> bool) ->
   ?fork_join:bool ->
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   t ->
   parallel_violation option
 (** The predicate form of {!validate_parallel}: [None] when the code passes every rule listed there,
@@ -1695,7 +1695,7 @@ val validate_parallel :
   ?warp_size:int ->
   ?reassociable:(Tnode.t -> bool) ->
   ?fork_join:bool ->
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   t ->
   unit
 (** Backend-independent well-formedness of hardware annotations (axis-types proposal §2); a no-op
@@ -1734,7 +1734,7 @@ val validate_parallel_classified :
   warp_size:int ->
   reassociable:(Tnode.t -> bool) ->
   fork_join:bool ->
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   t ->
   unit
 (** Internal backend-facing variant of {!validate_parallel}: raises the violation
@@ -1930,11 +1930,16 @@ type optimize_ctx = {
           Persistent since ahrefs/ocannl#1000 Slice 3 (row Y5b): {!optimize} and {!specialize_proc}
           never mutate the incoming [computations] map; callers obtain successor computations from
           the returned {!optimized.optimize_ctx}. *)
-  placements : Tnode.Placements.t;
+  placements : Tnode.Placements.open_;
       (** Per-compilation-lineage memory-mode resolution
           (docs/design/context-scoped-memory-modes.md): the pipeline's placement decisions (Virtual
           / Local / On_device) land here, seeded by and never written back to the tnodes' declared
-          intent ({!Tnode.field-memory_mode_intent}). *)
+          intent ({!Tnode.field-memory_mode_intent}).
+
+          Persistent since ahrefs/ocannl#1000 Slice 4 (row Y1b): a pass, a schedule transform and
+          kernel fission each return the state holding what they decided and leave the one they were
+          given as it was, so a candidate that is dropped needs no rollback. A routine that follows
+          another in a lineage must be given the state the first one returned. *)
   alias_candidates : Tnode.t_set;
       (** gh-ocannl-489 liveness-based buffer aliasing: nodes the memory planner may place at
           overlapping byte ranges within the routine's working pool (decided per compile, before
@@ -1964,12 +1969,12 @@ type optimize_ctx = {
 val empty_optimize_ctx : unit -> optimize_ctx
 
 val copy_optimize_ctx : optimize_ctx -> optimize_ctx
-(** A shallow-copy fork of the remaining mutable lineage tables ([placements], [inline_preferences],
-    [footprint_preferences]), sharing the persistent {!field-computations} and
-    {!field-alias_candidates} collections in O(1): the copy sees everything decided so far; its
-    later mutations are invisible to the original and to sibling copies. Backend [compile] forks the
-    incoming context's [optimize_ctx] through this, so sibling candidate compiles from one frontier
-    are hermetic. *)
+(** A shallow-copy fork of the remaining mutable lineage tables ([inline_preferences],
+    [footprint_preferences]), sharing the persistent {!field-computations}, {!field-placements} and
+    {!field-alias_candidates} in O(1): the copy sees everything decided so far; its later mutations
+    are invisible to the original and to sibling copies. Backend [compile] forks the incoming
+    context's [optimize_ctx] through this, so sibling candidate compiles from one frontier are
+    hermetic. *)
 
 (** {2 The placement provenances this module reads back}
 
@@ -1989,18 +1994,24 @@ val cap_provenance_setting : Tnode.provenance -> string option
     remedy a diagnostic advising materialization cannot otherwise mention (gh-ocannl-609). Every cap
     has a key: a policy prior nobody can change is not a prior. *)
 
-val decide_materialized : ?provenance:Tnode.provenance -> optimize_ctx -> Tnode.t list -> unit
+val decide_materialized :
+  ?provenance:Tnode.provenance -> optimize_ctx -> Tnode.t list -> optimize_ctx
 (** Records an [On_device] decision for each node this lineage has not already resolved otherwise —
     the "materialize this node" move of the placement lattice, and the [Materialize] half of the
     inlining decision vector. Nodes already resolved to [Virtual] / [Local] / [Effectively_constant]
     keep their resolution: decisions are final within a lineage, since already-compiled routines
-    depend on them.
+    depend on them. The argument is unchanged; the result holds the decisions as revisable
+    proposals.
 
-    [Context.decide_materialized] is the context-level form (it forks the lineage first) and is what
-    ordinary [Assignments] callers want. This raw form serves the paths holding an [optimize_ctx]
-    directly: the analyze-only entry points, and hand-built [optimize] calls in tests — for which no
-    context-level form can work, since the as-written seam replaces the context's lineage state with
-    the optimized record's own [optimize_ctx]. *)
+    [Context.decide_materialized] is the context-level form (it also commits the decisions,
+    {!Tnode.Placements.commit}) and is what ordinary [Assignments] callers want. This raw form
+    serves the paths holding an [optimize_ctx] directly: the analyze-only entry points, and
+    hand-built [optimize] calls in tests — for which no context-level form can work, since the
+    as-written seam replaces the context's lineage state with the optimized record's own
+    [optimize_ctx]. *)
+
+val place : optimize_ctx -> Tnode.t -> Tnode.memory_mode -> Tnode.provenance -> optimize_ctx
+(** The context with {!Tnode.Placements.update} applied to its {!field-placements}. *)
 
 val prefer_inline : optimize_ctx -> Tnode.t list -> unit
 (** Records the [Inline] preference (gh-555) for the nodes, withdrawing any [Footprint] preference
@@ -2099,7 +2110,7 @@ type flip_candidate = {
 
 val recompute_pricer :
   (static_indices:Indexing.static_symbol list ->
-  (Tnode.t -> (Tnode.Placements.t * (Indexing.Index_vec.t option * t) list, string) Result.t) ->
+  (Tnode.t -> (Tnode.Placements.open_ * (Indexing.Index_vec.t option * t) list, string) Result.t) ->
   Tnode.t ->
   int option)
   ref
@@ -2110,29 +2121,30 @@ val recompute_pricer :
     [specialize_proc] supplies the world: a node's stored computations under the placements as the
     routine's walk left them (before cleanup commits its own reading), or, for a node a heuristic
     cap materialized before the walk, the computations the walk itself stores when it is not
-    materialized — the walk re-run over the node's raw setter statements in a scratch copy of the
-    lineage — with the placements that re-run left. Every reading prices that one instantiation,
-    replayed by the inliner at a synthetic read ({!instantiate_at_synthetic_read}), so the guards it
-    emits, its binding choices and the pipeline's rewrites are in the priced code. Exact for the
-    most general in-bounds reader; what a particular reader folds away (a constant substituted for
-    an index, a sub-image collapsing a loop) or shares (sibling readers whose instantiations
-    [hoist_cross_statement_cse] merges) only lowers what executes, so the product with the per-cell
-    read multiplicity is a bound in the same sense the traced proxy's is. [Cost_model] registers it
-    at module initialization; the default prices nothing, so every candidate carries the traced
-    proxy. A pricer must be pure and consume only the candidate node's world. [specialize_proc]
-    resolves and validates each node's private world once per compile, also deciding [fa_refused].
-    Its scalar price is memoized across specializations sharing an [analysis], keyed by the resolved
-    computations, effective placements and node facts, and current static domains. Replacing the
-    registered function invalidates its prices. The memo retains no world tables. *)
+    materialized — the walk re-run over the node's raw setter statements, with the node's own
+    decision withdrawn — with the placements that re-run returned. Every reading prices that one
+    instantiation, replayed by the inliner at a synthetic read ({!instantiate_at_synthetic_read}),
+    so the guards it emits, its binding choices and the pipeline's rewrites are in the priced code.
+    Exact for the most general in-bounds reader; what a particular reader folds away (a constant
+    substituted for an index, a sub-image collapsing a loop) or shares (sibling readers whose
+    instantiations [hoist_cross_statement_cse] merges) only lowers what executes, so the product
+    with the per-cell read multiplicity is a bound in the same sense the traced proxy's is.
+    [Cost_model] registers it at module initialization; the default prices nothing, so every
+    candidate carries the traced proxy. A pricer must be pure and consume only the candidate node's
+    world. [specialize_proc] resolves and validates each node's private world once per compile, also
+    deciding [fa_refused]. Its scalar price is memoized across specializations sharing an
+    [analysis], keyed by the resolved computations, effective placements and node facts, and current
+    static domains. Replacing the registered function invalidates its prices. The memo retains no
+    worlds. *)
 
 val post_virtualization_pipeline :
   ?retractable_observable_scopes:Set.M(Scope_id).t ->
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   traced_store ->
   input_scopes:Set.M(Scope_id).t ->
   static_indices:Indexing.static_symbol list ->
   t ->
-  t * traced_store
+  t * traced_store * Tnode.Placements.open_
 (** gh-ocannl-1011: the passes virtualized code receives in [specialize_proc], in order —
     [cleanup_virtual_llc] (placement commitments; a scope over a node committed non-virtual after
     the scope was minted, or listed in [retractable_observable_scopes] for a post-final-write
@@ -2141,10 +2153,10 @@ val post_virtualization_pipeline :
     {!type-traced_store}), {!rewrite_one_hot_reductions}, {!sink_narrow_reduction_loops},
     {!eliminate_common_subexpressions} and {!hoist_cross_statement_cse}. One function, so the
     routine and the flip-candidate pricer's synthetic instantiation cannot receive different
-    pipelines. Commits placements in the given table. *)
+    pipelines. Returns the placements with cleanup's own added. *)
 
 val instantiate_at_synthetic_read :
-  placements:Tnode.Placements.t ->
+  placements:Tnode.Placements.open_ ->
   static_indices:Indexing.static_symbol list ->
   Tnode.t ->
   (Indexing.Index_vec.t option * t) list ->
@@ -2152,7 +2164,7 @@ val instantiate_at_synthetic_read :
 (** gh-ocannl-1011: the code ONE read of the node executes — the given computations (a stored
     template list, newest first) instantiated by [inline_computation]'s own core at a synthetic read
     site, wrapped as the scope a reader's statement carries ([Set_local] of it), and put through
-    {!post_virtualization_pipeline}, all on a copy of [placements] in which the node is virtual. The
+    {!post_virtualization_pipeline}, all on the [placements] revised to make the node virtual. The
     read site is the most general in-bounds reader: a fresh symbol per axis, ranging over the axis,
     except where every value-carrying computation writes the same position free of non-static
     symbols (a fixed slice, a static index — the only position such a component can serve).
@@ -2257,9 +2269,8 @@ val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
     [opt] is left as it was: a fork of the lineage state ({!copy_optimize_ctx}), sharing the
     persistent {!type-traced_store} in O(1) (whose {!traced_array} records are immutable values
     since ahrefs/ocannl#1000 Slice 2 / row Y5a). [~optimize_ctx] replaces the fork by the context
-    given, shared, for a caller that holds its own fork or wants the transform's placement writes.
-    Row Y5 of gh-ocannl-2666 (persistent [optimize_ctx], Slice 5) retires this copy once
-    [optimize_ctx] itself becomes persistent. *)
+    given, shared, for a caller that holds its own fork. Row Y5 of gh-ocannl-2666 (persistent
+    [optimize_ctx], Slice 5) retires this copy once [optimize_ctx] itself becomes persistent. *)
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)
@@ -2323,8 +2334,8 @@ val optimize :
     {!store_source_printer} (minted once over the batch with trailing ["__"] reserved), while
     keeping any explicit non-blank [debug] text verbatim.
 
-    Updated stored computations are returned functionally on the resulting {!optimized.optimize_ctx}
-    rather than mutated into the incoming [optimize_ctx]. *)
+    Updated stored computations and placements are returned functionally on the resulting
+    {!optimized.optimize_ctx} rather than mutated into the incoming [optimize_ctx]. *)
 
 type analysis
 (** Decision-independent analysis of a lowered routine (gh-555 step 1): the structural per-node
@@ -2347,12 +2358,11 @@ val specialize_proc :
     {!optimize}: the analysis keeps both charges, so one analysis serves either), virtualization,
     cleanup, simplification and CSE. Cheap to replay per candidate over one shared [analysis]
     (gh-555): sibling calls with hermetic [optimize_ctx] forks (see [copy_optimize_ctx]) produce
-    hermetic [optimized] results — both the persistent traced store and the persistent
-    [computations] map are shared in O(1) and updated functionally on the returned
-    {!optimized.optimize_ctx}. *)
+    hermetic [optimized] results — the persistent traced store, [computations] and [placements] are
+    shared in O(1) and updated functionally on the returned {!optimized.optimize_ctx}. *)
 
 val validate_virtualization_decision_coverage :
-  ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.t -> t -> unit
+  ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.open_ -> t -> unit
 (** The gh-ocannl-805 seam assertion run after virtualization and before cleanup: without mutating
     placements, verifies that every tensor-buffer read ([Get] / [Get_dynamic]) in a statement
     cleanup will keep — including reads inside a kept inlined [Local_scope] body — names a node with
@@ -2704,7 +2714,7 @@ val sink_narrow_reduction_loops : t -> t
 val widen_narrow_scatters :
   accum_prec:(Ops.prec -> Ops.prec) ->
   ?static_indices:Indexing.static_symbol list ->
-  Tnode.Placements.t ->
+  Tnode.Placements.open_ ->
   traced_store ->
   t ->
   t * traced_store

@@ -79,7 +79,7 @@ let scratch_tn =
 let scratch_segment ~src ~col_sums (forms : LL.optimized list) : LL.optimized =
   let first = List.hd_exn forms in
   let scratch = Lazy.force scratch_tn in
-  Tn.Placements.update first.LL.optimize_ctx.LL.placements scratch Tn.Local (Site "999:test-setup");
+  let optimize_ctx = LL.place first.LL.optimize_ctx scratch Tn.Local (Site "999:test-setup") in
   let traced_store =
     List.fold [ src; col_sums ]
       ~init:(Map.empty (module Tn))
@@ -100,7 +100,7 @@ let scratch_segment ~src ~col_sums (forms : LL.optimized list) : LL.optimized =
       (B.set col_sums [| B.iter j |] (B.get scratch [| B.aff [ (-1, y) ] (scratch_floats - 1) |]))
   in
   let llc = B.loop_n ~axis:LL.Grid j side (B.seq fill drain) in
-  { first with LL.llc; traced_store }
+  { first with LL.llc; traced_store; optimize_ctx }
 
 let binds_hardware (opt : LL.optimized) = not (List.is_empty (LL.hardware_axes opt.LL.llc))
 

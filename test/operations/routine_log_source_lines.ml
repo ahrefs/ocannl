@@ -445,7 +445,8 @@ let () =
     in
     let seg_only_b =
       opt (fun () ->
-          Ll_test.optimize ~materialized:[ seg_src; dup_b ] ~name:seg1_name
+          Ll_test.optimize_in seg_both.LL.optimize_ctx ~materialized:[ seg_src; dup_b ]
+            ~name:seg1_name
             (Ll_test.loop_n s1 n
                (Ll_test.set dup_b
                   [| Ll_test.iter s1 |]
@@ -505,7 +506,8 @@ let () =
   in
   let seg_split_b =
     with_routine_logging false (fun () ->
-        Ll_test.optimize ~materialized:[ seg_src; split_b ] ~name:"rlsl_split_b"
+        Ll_test.optimize_in seg_split_a.LL.optimize_ctx ~materialized:[ seg_src; split_b ]
+          ~name:"rlsl_split_b"
           (Ll_test.loop_n sp1 n
              (Ll_test.set split_b
                 [| Ll_test.iter sp1 |]
@@ -607,7 +609,8 @@ let () =
        in
        let seg1 =
          with_routine_logging false (fun () ->
-             Ll_test.optimize ~materialized:[ wg_out ] ~name:"rlsl_wg_sibling"
+             Ll_test.optimize_in seg0.LL.optimize_ctx ~materialized:[ wg_out ]
+               ~name:"rlsl_wg_sibling"
                (Ll_test.loop_n wg_i n
                   (Ll_test.set_at wg_out (Ll_test.iter wg_i)
                      (Ll_test.add (Ll_test.get wg_out [| Ll_test.iter wg_i |]) (Ll_test.c 17.)))))

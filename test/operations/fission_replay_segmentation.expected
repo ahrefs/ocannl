@@ -48,10 +48,11 @@ under the raised threshold the folded replay emits identical code, with search d
 8: replay preserves adjacent unscheduled segments without re-coalescing: true
 8 (control): succeeding replay with promote_locals promotes the crossing Local: true
 8 (control): succeeding replay without promote_locals promotes the crossing Local: true
+8: a succeeding replay leaves the placements it was given as they were: true
 8: a misfit replay restores pre-promoted Local placements on raise: true
 8: a failing segment schedule restores crossing-promoted Local placements on raise: true
-8: interrupt during promote_statement_crossing_locals restores placements: true
-8: interrupt during promote_crossing restores placements: true
+8: interrupt while collecting the statement-crossing promotions leaves placements: true
+8: interrupt during the crossing promotions leaves placements: true
 9 (control): deriving a single-unit routine runs analyze_parallel_chains in collect_units: true
 9 (premise): multi-segment derivation produces zeros, normal and solo segments: true
 9: multi-segment replay never calls analyze_parallel_chains: true

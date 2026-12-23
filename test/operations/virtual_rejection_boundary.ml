@@ -1101,8 +1101,8 @@ let inherited_guard_fallback () =
       let xm, outm, llc_a, llc_b = program "_mat" in
       materialize xm;
       let ctx = Ir.Low_level.empty_optimize_ctx () in
-      let o_a = optimize_in ctx ~name:(label ^ "_ma") llc_a in
-      let o_b = optimize_in o_a.LL.optimize_ctx ~name:(label ^ "_mb") llc_b in
+      let o_a, o_a_next = optimize_chain ctx ~name:(label ^ "_ma") llc_a in
+      let o_b = optimize_in o_a_next ~name:(label ^ "_mb") llc_b in
       let after_a =
         run ~name:(label ^ "_ma") o_a ~seed:[ (xm, Array.init 9 ~f:(fun i -> 101. +. fl i)) ]
       in
@@ -1111,13 +1111,13 @@ let inherited_guard_fallback () =
     p (label ^ ": the materialized twin computes the stated values") (same reference [ expected ]);
     let x, out, llc_a, llc_b = program "" in
     let ctx = Ir.Low_level.empty_optimize_ctx () in
-    let o_a = optimize_in ctx ~name:(label ^ "_a") llc_a in
+    let o_a, o_a_next = optimize_chain ctx ~name:(label ^ "_a") llc_a in
     p (label ^ ": routine A defers the node") (known_virtual o_a x);
     let run_b o_b =
       let after_a = run ~name:(label ^ "_a") o_a ~seed:[] in
       execute ~ctx:after_a ~name:(label ^ "_b") o_b ~seed:[ (out, blank_out) ] ~read:[ out ]
     in
-    match optimize_in o_a.LL.optimize_ctx ~name:(label ^ "_b") llc_b with
+    match optimize_in o_a_next ~name:(label ^ "_b") llc_b with
     | o_b when zeroed ->
         p (label ^ ": routine B inlines the template") (count_get o_b x = 0);
         p (label ^ ": executed values are the materialized twin's") (same (run_b o_b) reference)
@@ -1883,10 +1883,14 @@ let virtual_store_refusal () =
     let label = if committed then "committed" else "declared" in
     let x = mk (label ^ "_store_x") in
     let ctx = Ir.Low_level.empty_optimize_ctx () in
-    if committed then
-      (* Seed a lineage decision without declaring the node itself virtual. *)
-      Ir.Tnode.Placements.update ctx.placements x Virtual (Site "40:scalar-constexpr")
-    else virtualize x;
+    let ctx =
+      if committed then
+        (* Seed a lineage decision without declaring the node itself virtual. *)
+        Ir.Low_level.place ctx x Virtual (Site "40:scalar-constexpr")
+      else (
+        virtualize x;
+        ctx)
+    in
     let decided_by = if committed then "40:scalar-constexpr" else "99:test-setup" in
     let k = sym () and j = sym () in
     let llc =

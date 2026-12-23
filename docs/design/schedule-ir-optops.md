@@ -401,7 +401,7 @@ at launch end:
   position and the segment start overlaps the definition's reads; otherwise the
   offending segment range merges back and runs serially (today's behavior).
 - **`Local`-placed scratch** whose accesses split across segments is promoted to
-  `On_device` (`Tnode.Placements.promote_local_to_device`) — sound because `Local` is
+  `On_device` (`Tnode.Placements.propose` on the segment's returned placements) — sound because `Local` is
   always a compiler decision premised on single-kernel lifetime, and fission runs
   before any consumer of the decision (codegen parameter lists, context allocation)
   reads it. This in particular unlocks inference-mode chains whose unobservable hidden

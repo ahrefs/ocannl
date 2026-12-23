@@ -100,8 +100,8 @@ let phase1 () =
   List.iter [ ix; iy; io ] ~f:materialize;
   let inh_ctx = LL.empty_optimize_ctx () in
   let i = sym () and j = sym () in
-  let inh_prod =
-    Ll_test.optimize_in inh_ctx ~name:"ac_inh_prod"
+  let _, inh_ctx =
+    Ll_test.optimize_chain inh_ctx ~name:"ac_inh_prod"
       (Ll_test.loop_n i 4
          (Ll_test.loop_n j 4
             (Ll_test.set ia
@@ -110,7 +110,6 @@ let phase1 () =
                   (Ll_test.get ix [| iter i |])
                   (Ll_test.add (Ll_test.get iy [| iter j |]) (Ll_test.tag i j))))))
   in
-  let inh_ctx = inh_prod.LL.optimize_ctx in
   let build_consumer () =
     let i' = sym () and j' = sym () in
     Ll_test.loop_n i' 4
@@ -163,7 +162,7 @@ let phase1 () =
   in
   let run_mat_arm ~ia ~build_c name =
     let ctx = LL.empty_optimize_ctx () in
-    LL.decide_materialized ctx [ ia ];
+    let ctx = LL.decide_materialized ctx [ ia ] in
     Ll_test.optimize_in ctx ~name (build_c ())
   in
   let mk_opposite_fixture first_id =
@@ -174,8 +173,8 @@ let phase1 () =
     List.iter [ x; y; o ] ~f:materialize;
     let ia_ctx = LL.empty_optimize_ctx () in
     let i = sym () and j = sym () in
-    let ia_prod =
-      Ll_test.optimize_in ia_ctx ~name:"ac_opp_prod"
+    let _, ia_ctx =
+      Ll_test.optimize_chain ia_ctx ~name:"ac_opp_prod"
         (Ll_test.loop_n i 4
            (Ll_test.loop_n j 4
               (Ll_test.set a
@@ -184,7 +183,6 @@ let phase1 () =
                     (Ll_test.get x [| iter i |])
                     (Ll_test.add (Ll_test.get y [| iter j |]) (Ll_test.tag i j))))))
     in
-    let ia_ctx = ia_prod.LL.optimize_ctx in
     let build_c () =
       let i' = sym () and j' = sym () in
       Ll_test.loop_n i' 4
@@ -265,7 +263,12 @@ let phase1 () =
      forked. *)
   let hc = LL.hermetic_copy m1 in
   let probe_tn = Ll_test.node_factory ~first_id:3490 ~dims:[| 1 |] () "ac_hc_probe" in
-  Tn.Placements.update hc.LL.optimize_ctx.placements probe_tn Tn.Local (Site "999:test-setup");
+  let hc =
+    {
+      hc with
+      LL.optimize_ctx = LL.place hc.LL.optimize_ctx probe_tn Tn.Local (Site "999:test-setup");
+    }
+  in
   p "hermetic_copy shares persistent traced_store physically while forking placements"
     (phys_equal hc.LL.traced_store m1.LL.traced_store
     && Option.is_some (Tn.Placements.get hc.LL.optimize_ctx.placements probe_tn)
@@ -286,8 +289,8 @@ let phase1 () =
   Ll_test.virtualize dl_w;
   let dl_ctx = LL.empty_optimize_ctx () in
   let i_vw = sym () in
-  let dl_prod =
-    Ll_test.optimize_in dl_ctx ~name:"ac_dl_vw_prod"
+  let _, dl_ctx =
+    Ll_test.optimize_chain dl_ctx ~name:"ac_dl_vw_prod"
       (loop i_vw
          (seq
             (set i_vw dl_w (Ll_test.add (get i_vw dl_x) (c 1.)))
@@ -295,7 +298,6 @@ let phase1 () =
                (set i_vw dl_v (Ll_test.add (get i_vw dl_x) (c 2.)))
                (set i_vw dl_w (Ll_test.add (get i_vw dl_w) (get i_vw dl_v))))))
   in
-  let dl_ctx = dl_prod.LL.optimize_ctx in
   let i_live = sym () and i_dead = sym () in
   let dl_llc =
     seq

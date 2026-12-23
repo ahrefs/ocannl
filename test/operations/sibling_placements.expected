@@ -1,17 +1,17 @@
 sibling_a (pre-forcing): node domain is non-empty: true
 sibling_a (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-sibling_a (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+sibling_a (pre-forcing): source placement entries and peek answers are untouched: true
 sibling_b (pre-forcing): node domain is non-empty: true
 sibling_b (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-sibling_b (pre-forcing): source legacy placements table and open_ peek answers are untouched: true
+sibling_b (pre-forcing): source placement entries and peek answers are untouched: true
 sibling_a (pre-forcing): domain visits legacy state Virtual: true
 sibling_b (pre-forcing): domain visits legacy state Never_virtual: true
 sibling_a (post-compile): node domain is non-empty: true
 sibling_a (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-sibling_a (post-compile): source legacy placements table and open_ peek answers are untouched: true
+sibling_a (post-compile): source placement entries and peek answers are untouched: true
 sibling_b (post-compile): node domain is non-empty: true
 sibling_b (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-sibling_b (post-compile): source legacy placements table and open_ peek answers are untouched: true
+sibling_b (post-compile): source placement entries and peek answers are untouched: true
 lineage A virtualized x: true
 lineage B kept x non-virtual: true
 x declared intent untouched: true
@@ -31,5 +31,20 @@ Y1a: Never_virtual constraint persists across concrete revisions in both orderin
 Y1a: proposing Local for an observable node returns Observable_cannot_be_local: true
 Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent and preserves original provenance: true
 Y1a: decided_exn raises Invalid_argument on absent node: true
+Y1b: update returns the updated value and leaves its argument as it was: true
+Y1b: a committed Local is refused a promotion naming who placed it, a proposed one is not: true
+Y1b: commit leaves an unresolved Never_virtual open for a later compile to place: true
+Y1b: a world with a decision withdrawn cannot become a routine's placement: true
+Y1b: joined segments keep what each decided of the nodes it holds: true
+Y1b: segments placing a node they both hold differently are refused by name: true
+Y1b: a segment inlining a node another one requires stored is refused, in either order: true
+Y1b: a joined Never_virtual still refuses Virtual after the concrete placement beside it: true
+Y1b: segments bringing different entries for a node they hold are refused, in either order: true
+Y1b: a segment that lost the routine's constraint is refused: true
+Y1b: a change to a node the segment does not hold is refused, not dropped: true
+Y1b: a segment that does not hold a node may carry what the holder decided, or what it was given: true
+Y1b: settle records a declared placement with the provenance of the declaration: true
+Y1b: a declared Local is promotable until it is settled and committed: true
+Y1b: a segment of another lineage is refused: true
 Y5b: copy_optimize_ctx shares persistent computations and alias_candidates in O(1): true
 Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map: true

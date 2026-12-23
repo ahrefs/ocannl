@@ -126,7 +126,7 @@ val canonicalize :
     binder/tensor-node numbering is identical either way. [static_indices] must be the same list the
     code was lowered with ({!Indexing.bound_symbols} of the compile's bindings). *)
 
-val lineage_tag : Tnode.Placements.t -> Low_level.optimize_ctx -> Tnode.t -> string
+val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}
     renders it for its own [lineage]: the node's effective placement (a prior decision, or the
     declared intent {!Tnode.Placements.get} falls back to), whether that placement is a heuristic
@@ -139,7 +139,7 @@ val lineage_tag : Tnode.Placements.t -> Low_level.optimize_ctx -> Tnode.t -> str
 val canonicalize_source :
   ?static_indices:Indexing.static_symbol list ->
   ?node_tag:(Tnode.t -> string) ->
-  lineage:Tnode.Placements.t ->
+  lineage:Tnode.Placements.open_ ->
   Low_level.optimized ->
   canonical
 (** The identity of the placement {e decision problem} the lowering answered (gh-ocannl-786): the

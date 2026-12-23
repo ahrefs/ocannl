@@ -196,7 +196,10 @@ let () =
 
   (* The relationship: what codegen actually declares. A real link settles the placements by the
      forcing family, so the arrays in the emitted source are its verdict, read beside the peek's. *)
-  let _ctx, _routine = link ~name:"tpg_kernel" opt in
+  let _linked, linked_opt =
+    link_finalized ~placements:[ small; big; observed ] ~name:"tpg_kernel" opt
+  in
+  let settled = linked_opt.LL.optimize_ctx.placements in
   let source = Generated.read "tpg_kernel" in
   let count, bytes = declared_arrays source in
   if outlined then
@@ -205,9 +208,9 @@ let () =
   p "codegen: the declared arrays add up to the estimate" (bytes = estimate);
   p "codegen: one array per counted node" (count = 2);
   p "codegen: the forcing family settled the peek's two as Local and the other two On_device"
-    (known_local opt small
-    && Tn.Placements.is_materialized_peek plc big
-    && Tn.Placements.is_materialized_peek plc observed);
+    (known_local linked_opt small
+    && Tn.Placements.peek settled big |> Option.equal Tn.equal_decision (Some Tn.On_device)
+    && Tn.Placements.peek settled observed |> Option.equal Tn.equal_decision (Some Tn.On_device));
   (* Only check admission here. A launch near the device's backing limit needs an idle GPU. *)
   let label = "CUDA: a 1 MiB private array reaches codegen without a compiler cap" in
   if String.equal backend_name "cuda" then

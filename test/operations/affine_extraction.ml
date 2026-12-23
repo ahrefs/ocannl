@@ -606,7 +606,7 @@ let () =
             (B.get p_ [| B.iter i13 |])))
   in
   LL.validate_scope_bodies scan_in_arm;
-  LL.validate_scan_loops (Tn.Placements.create ()) scan_in_arm;
+  LL.validate_scan_loops Tn.Placements.empty scan_in_arm;
   let _, arm_effs = LL.affine_relations scan_in_arm in
   let arm_local_reads =
     List.filter_map arm_effs ~f:(fun (e : Tn.t Aff.statement_effect) ->

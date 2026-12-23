@@ -533,11 +533,10 @@ let with_virtualize_settings settings f =
 (** [optimize_in ctx ~name llc] runs the backends' own pipeline ([analyze_proc] ->
     [specialize_proc]: structural facts -> placements -> [virtual_llc] -> cleanup -> simplify -> CSE
     -> hoist) over hand-built code. Updated stored computations are returned functionally on the
-    resulting [o.LL.optimize_ctx] (ahrefs/ocannl#1000 Slice 3: [computations] is persistent, while
-    [placements] still mutates in place until Slice 4), so a follow-on routine in the same lineage
-    must pass [o.LL.optimize_ctx] rather than the stale input [ctx]. This is the cross-routine
-    counterpart of {!optimize}: use it when the case under test is a lineage transition rather than
-    one isolated routine.
+    resulting [o.LL.optimize_ctx], and so are the placements: [ctx] is unchanged
+    (ahrefs/ocannl#1000), so a follow-on routine in the same lineage must be given the successor
+    state. {!optimize_chain} returns it beside the code; use that form when the case under test is a
+    lineage transition, and this one for a routine nothing follows.
 
     [~materialized] pre-decides those nodes' placement in the lineage state the optimization reads,
     which is what {!Context.decide_materialized} does for the [Assignments] pipeline — and the only
@@ -568,7 +567,9 @@ let with_virtualize_settings settings f =
     [codegen_text_inventory], so those fixtures emit no extra [.ll] files into [build_files/]. *)
 let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_selects ?accum_prec
     ?(dump = true) (ctx : LL.optimize_ctx) ~name llc : LL.optimized =
-  LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx materialized;
+  let ctx =
+    LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx materialized
+  in
   let unoptim_ll_source, ll_source =
     if dump then
       ( Utils.output_to_build_file ~suffix:"-unoptimized" ~extension:".ll" name,
@@ -577,6 +578,28 @@ let optimize_in ?(materialized = []) ?(static_indices = []) ?blends_value_select
   in
   LL.optimize ?blends_value_selects ?accum_prec ctx ~unoptim_ll_source ~ll_source ~name
     static_indices llc
+
+(** [optimize_chain ctx ~name llc] is {!optimize_in} for a routine another one follows: the code,
+    and the lineage state the next routine starts from. A caller that drops the successor does not
+    type. The state is as a compile leaves it, before any link: placements are revisable proposals,
+    and a retained computation can still be undecided. After a link, the next routine starts from
+    {!linked_state}. *)
+let optimize_chain ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ctx ~name
+    llc : LL.optimized * LL.optimize_ctx =
+  let o =
+    optimize_in ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ctx ~name llc
+  in
+  (o, o.LL.optimize_ctx)
+
+(** The entry a placement value holds for [tn] (inherited or proposed), leaving out what [tn] only
+    declares. *)
+let placement_entry plc tn =
+  if Set.mem (Tn.Placements.nodes plc) tn then Tn.Placements.get plc tn else None
+
+(** [place_all ctx nodes mode] is [ctx] with every node of [nodes] placed [mode]: the seeded lineage
+    states and hand-built records of the tests. *)
+let place_all ?(provenance = Tn.Site "49:test-setup") ctx nodes mode =
+  List.fold nodes ~init:ctx ~f:(fun ctx tn -> LL.place ctx tn mode provenance)
 
 (** [optimize ~name llc] is {!optimize_in} in a fresh lineage. *)
 let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?dump ~name llc =
@@ -636,13 +659,22 @@ let known_virtual (o : LL.optimized) tn =
 let known_non_virtual (o : LL.optimized) tn =
   Tn.Placements.known_non_virtual o.LL.optimize_ctx.placements tn
 
-(** Whether backend compilation finalized [tn] to routine-scoped [Local] scratch. Unlike
-    {!Ir.Tnode.Placements.known_not_materialized}, this excludes [Virtual], so a post-finalization
-    test cannot accidentally pin the wrong arm of a guard shared by both placements. *)
+(** Whether [o] already places [tn] as routine-scoped [Local] scratch: decided by a pass or a
+    schedule, or by the link [o] was returned from ({!link_finalized}). Unlike
+    {!Ir.Tnode.Placements.known_not_materialized}, this excludes [Virtual], so a test cannot
+    accidentally pin the wrong arm of a guard shared by both placements. *)
 let known_local (o : LL.optimized) tn =
-  match Tn.Placements.raw_entry o.LL.optimize_ctx.placements tn with
-  | Some (Local, _) -> true
-  | _ -> false
+  match placement_entry o.LL.optimize_ctx.placements tn with Some (Local, _) -> true | _ -> false
+
+(** The lineage state a routine following [o] starts from once [o] is linked: [ctx] is the context
+    its link or run returned, whose placements are the finalized ones. *)
+let linked_state ctx (o : LL.optimized) : LL.optimize_ctx =
+  { (LL.copy_optimize_ctx o.LL.optimize_ctx) with placements = Context.placements ctx }
+
+(** Whether the routine linked into [ctx] holds [tn] as [Local] scratch: {!known_local} of what the
+    link settled, which the record handed to it does not show. *)
+let linked_local ctx tn =
+  match placement_entry (Context.placements ctx) tn with Some (Local, _) -> true | _ -> false
 
 (** The [Non_virtual] tag the virtualizer recorded for [tn], as the LEADING component of its
     placement's provenance.
@@ -744,7 +776,10 @@ let link ?ctx ?program ?bindings ?default_schedule ~name o =
     one traced store, where a node has one record (gh-ocannl-3012), so a node several [segments]
     share gets the first one's record in all of them. Each segment keeps its own code, node set,
     placements and companions. For a hand-built [lowered_transform] over
-    [Context.lowering_as_written] of the first segment. *)
+    [Context.lowering_as_written] of the first segment, whose placement is then the routine's: like
+    a fission's segments, the later ones have to start from it, so optimize them with {!optimize_in}
+    in the first one's [optimize_ctx]. One optimized in a lineage of its own lacks the placements of
+    the nodes it does not hold, and the join refuses it ({!Ir.Tnode.Placements.join_segments}). *)
 let stitch_segments (segments : LL.optimized list) : LL.optimized list =
   let stitch known (seg : LL.optimized) =
     let traced_store =
@@ -759,12 +794,13 @@ let stitch_segments (segments : LL.optimized list) : LL.optimized list =
 (** [link_finalized ~placements ~name o] links through the real backend, then checks that every
     requested node has left the undecided placement classes. Backend code generation is the
     supported finalization step: it resolves a retained [Never_virtual] computation to [Local] (or
-    [On_device]) in [o]'s shared lineage, making that settled decision visible to a later
-    {!optimize_in} call. The returned pair can be passed to {!run_linked} when the producer itself
-    also needs an executed leg.
+    [On_device]), and linking commits what the routine depends on. Returned with the linked pair,
+    which can be passed to {!run_linked} when the producer itself also needs an executed leg, is [o]
+    carrying the linked context's placements: its [optimize_ctx] is the lineage state a later
+    {!optimize_in} call continues from. [o] itself still says what it said before the link.
 
-    This deliberately does not seed the placements table by hand: overwriting a committed entry
-    would bypass the provenance/conflict checks whose behavior the lineage test is meant to cover.
+    This deliberately does not place the nodes by hand, which would bypass the provenance/conflict
+    checks whose behavior the lineage test is meant to cover.
 
     Ownership: on normal return the caller owns the returned linked context and is responsible for
     releasing it; if validation raises, the linked context is released before re-raising. *)
@@ -773,13 +809,14 @@ let link_finalized ?ctx ?program ~placements ~name (o : LL.optimized) =
   Context_test.release_on_raise
     (fun () -> linked_ctx)
     (fun () ->
+      let o = { o with LL.optimize_ctx = linked_state linked_ctx o } in
       List.iter placements ~f:(fun tn ->
           if Tn.Placements.mode_is_unspecified o.LL.optimize_ctx.placements tn then
             raise
               (Invalid_argument
                  (Stdlib.Format.asprintf "Ll_test.link_finalized: backend compile left %a undecided"
                     Tn.Debug_name.pp (Tn.debug_name tn))));
-      linked)
+      (linked, o))
 
 (** [unowned_copy ?name c] is [c]'s program without its tensor metadata (gh-ocannl-1741): the same
     assignments and embedded nodes, no [owned] or [requires] fragments, and with them none of the
@@ -976,17 +1013,11 @@ let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero
 let run ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed =
   fst (run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed)
 
-(** {!execute}, also returning the compiled routine's mma census ([Context.routine.mma],
-    gh-ocannl-1283). A schedule that requests tensorization and declines at codegen renders its
-    scalar fallback, which computes the same values: parity alone cannot tell the two apart, so a
-    claim about an executed TENSORIZED candidate requires {!rendered_tensorized} of this census
-    beside its values.
-
-    Every node in [read] must be [Context.Stored] in the executed context (gh-ocannl-2452).
-    [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and missing outcomes
-    ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error] diagnostics. *)
-let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
-    ~(read : Tn.t list) =
+(** {!execute}, handing [f] the executed context, the routine and the values read, before the
+    context is released: for a test that also asks what the link settled ({!linked_local}) or chains
+    another routine ({!linked_state}, a value that outlives the context). *)
+let execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
+    ~(read : Tn.t list) f =
   let ctx, routine = run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed in
   Context_test.owning
     (fun () -> ctx)
@@ -1024,7 +1055,20 @@ let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : L
                  (Option.value (Context.observability_tag obs) ~default:"unreadable"))
       in
       List.iter read ~f:check_stored;
-      (List.map read ~f:(Context.get_values ctx), routine.Context.mma))
+      f ctx routine (List.map read ~f:(Context.get_values ctx)))
+
+(** {!execute}, also returning the compiled routine's mma census ([Context.routine.mma],
+    gh-ocannl-1283). A schedule that requests tensorization and declines at codegen renders its
+    scalar fallback, which computes the same values: parity alone cannot tell the two apart, so a
+    claim about an executed TENSORIZED candidate requires {!rendered_tensorized} of this census
+    beside its values.
+
+    Every node in [read] must be [Context.Stored] in the executed context (gh-ocannl-2452).
+    [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and missing outcomes
+    ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error] diagnostics. *)
+let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read =
+  execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read
+    (fun _ routine values -> (values, routine.Context.mma))
 
 (** {!run}, then read back [read] in order. Same materialization requirement, on both lists —
     enforced on [read] by {!execute_with_census}, which refuses [Virtual] and [Host_init] nodes
@@ -1563,11 +1607,11 @@ let look_alike ~id (tn : Tn.t) =
 
 (** [substitute_optimized ~from ~to_ o] is [o] with {!substitute} applied to its code, in a copy
     that carries [from]'s per-node records over to [to_] as well: its traced-store entry and its
-    placement (both forked first, so [o] is untouched). What a transform reads off those records
-    about the node is then what it read about [from], and the program differs from [o] by the node's
-    IDENTITY alone. The identity sets ([simdgroup_fragments], [masked_fragments], ...) are left
-    naming [from]: they are the records an identity-keyed recognizer consults, so a control enrols
-    [to_] in one explicitly when it wants the positive arm. *)
+    placement ([o] is untouched). What a transform reads off those records about the node is then
+    what it read about [from], and the program differs from [o] by the node's IDENTITY alone. The
+    identity sets ([simdgroup_fragments], [masked_fragments], ...) are left naming [from]: they are
+    the records an identity-keyed recognizer consults, so a control enrols [to_] in one explicitly
+    when it wants the positive arm. *)
 let substitute_optimized ~(from : Tn.t) ~(to_ : Tn.t) (o : LL.optimized) : LL.optimized =
   let traced_store =
     match Map.find o.LL.traced_store from with
@@ -1575,9 +1619,11 @@ let substitute_optimized ~(from : Tn.t) ~(to_ : Tn.t) (o : LL.optimized) : LL.op
     | None -> o.LL.traced_store
   in
   let optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx in
-  let placements = optimize_ctx.LL.placements in
-  Option.iter (Tn.Placements.get placements from) ~f:(fun (mode, provenance) ->
-      Tn.Placements.update placements to_ mode provenance);
+  let optimize_ctx =
+    match Tn.Placements.get optimize_ctx.LL.placements from with
+    | Some (mode, provenance) -> LL.place optimize_ctx to_ mode provenance
+    | None -> optimize_ctx
+  in
   { o with llc = substitute ~from ~to_ o.LL.llc; traced_store; optimize_ctx }
 
 let count f =

@@ -1771,7 +1771,7 @@ module type Driver = sig
   val backend_name : ctx -> string
   val ordinal : ctx -> int
   val get_used_memory : ctx -> int
-  val placements : ctx -> Ir.Tnode.Placements.t
+  val placements : ctx -> Ir.Tnode.Placements.open_
   val inherits_computation : ctx -> Ir.Tnode.t -> bool
 
   val decide_readings :

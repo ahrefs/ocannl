@@ -179,11 +179,13 @@ let () =
 let freshening_row name ~arity ~rhs =
   let self = mk name in
   let cell = [| fixed 0 |] in
-  let placements = Ir.Tnode.Placements.create () in
+  let operands = List.init arity ~f:(fun k -> mk (name ^ Int.to_string k)) in
+  let placements =
+    List.fold operands ~init:Ir.Tnode.Placements.empty ~f:(fun plc tn ->
+        Ir.Tnode.Placements.update plc tn Virtual Scope_local)
+  in
   let args =
-    List.init arity ~f:(fun k ->
-        let tn = mk (name ^ Int.to_string k) in
-        Ir.Tnode.Placements.update placements tn Virtual Scope_local;
+    List.mapi operands ~f:(fun k tn ->
         let id = LL.get_scope tn in
         let i = sym () in
         scope_of ~orig_indices:cell id

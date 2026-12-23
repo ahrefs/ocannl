@@ -45,7 +45,7 @@ let show ctx name (t : Tensor.t) =
   Option.iter (Context.explain_observability ctx t.value o) ~f:(printf "  %s\n")
 
 let snapshot ctx =
-  ( Sexp.to_string (Tn.Placements.sexp_of_t (Context.placements ctx)),
+  ( Sexp.to_string (Tn.Placements.sexp_of_open_ (Context.placements ctx)),
     Context.stored_component_total ctx,
     Context.backend_compiles () )
 

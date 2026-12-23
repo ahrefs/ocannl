@@ -497,9 +497,14 @@ let straight_line () =
         if compensate then Ll_test.substitute_optimized ~from:a ~to_:(node "lf_replacement") base
         else base
       in
-      Tn.Placements.unsafe_restore post.optimize_ctx.placements a
-        (Some (Local, Site "1615:test-mutant"));
-      Ok [ post ]
+      let placements =
+        match
+          Tn.Placements.propose post.optimize_ctx.placements a Local (Site "1615:test-mutant")
+        with
+        | Ok placements -> placements
+        | Error refusal -> failwith (Sexp.to_string (Tn.Placements.sexp_of_refusal refusal))
+      in
+      Ok [ { post with optimize_ctx = { post.optimize_ctx with placements } } ]
     in
     let result, hits =
       count_hits (fun () ->

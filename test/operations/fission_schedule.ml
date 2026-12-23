@@ -141,11 +141,12 @@ let for_over ?(extent = 4096) sym body =
   LL.For_loop { index = sym; from_ = 0; to_ = extent - 1; body; axis = LL.Serial }
 
 let hand_built ~stmts ~tns_on_device ~tns_local =
-  let optimize_ctx = LL.empty_optimize_ctx () in
-  let plc = optimize_ctx.LL.placements in
-  List.iter tns_on_device ~f:(fun tn ->
-      Tn.Placements.update plc tn Tn.On_device (Site "49:test-setup"));
-  List.iter tns_local ~f:(fun tn -> Tn.Placements.update plc tn Tn.Local (Site "49:test-setup"));
+  let place tns mode ctx =
+    List.fold tns ~init:ctx ~f:(fun ctx tn -> LL.place ctx tn mode (Site "49:test-setup"))
+  in
+  let optimize_ctx =
+    LL.empty_optimize_ctx () |> place tns_on_device Tn.On_device |> place tns_local Tn.Local
+  in
   let traced_store =
     List.fold (tns_on_device @ tns_local)
       ~init:(Map.empty (module Tn))
@@ -293,8 +294,8 @@ let () =
   in
   p "promotion: two segments, both annotated"
     (List.length segs = 2 && List.for_all segs ~f:annotated);
-  p "promotion: stranded Local scratch promoted to On_device"
-    (Tn.Placements.is_materialized_peek plc d)
+  p_all "promotion: stranded Local scratch promoted to On_device" segs ~f:(fun seg ->
+      Tn.Placements.is_materialized_peek seg.LL.optimize_ctx.LL.placements d)
 
 (* --- 5. Structural, hand-built: the aligned cross-nest rule. Analysis for the metal backend;
    [annotated]/[grid_axes] inspect the emitted hardware loops. --- *)

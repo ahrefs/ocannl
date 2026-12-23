@@ -40,7 +40,7 @@ let make_node ?(prec = Ops.single) ~name dims =
 
 let optimize_pure ?(materialized = []) ~name llc =
   let ctx = LL.empty_optimize_ctx () in
-  LL.decide_materialized ~provenance:(Tn.Site "99:test-setup") ctx materialized;
+  let ctx = LL.decide_materialized ~provenance:(Tn.Site "99:test-setup") ctx materialized in
   LL.optimize ctx ~unoptim_ll_source:None ~ll_source:None ~name [] llc
 
 let expect_user_error ~what ~substrings f =

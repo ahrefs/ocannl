@@ -83,14 +83,16 @@ let flops_exact = function Some r -> not r.CM.rc_flops_approx | None -> false
 
 (* A bounded work witness: the same analysis is specialized six times, then a fresh analysis
    supplies the independent cold oracle. Surface equality alone would pass without the memo. *)
-let price_replay ~name ~self ~materialized ?(static_indices = []) ?(extra = fun _ _ _ _ _ -> ()) llc
-    =
+let price_replay ~name ~self ~materialized ?refused ?(static_indices = [])
+    ?(extra = fun _ _ _ _ _ -> ()) llc =
   let original = !LL.recompute_pricer and calls = ref 0 in
-  let worlds = ref [] in
+  let worlds = ref [] and refusals = ref [] in
   let counting ~static_indices world tn =
     if Tn.equal tn self then (
       Int.incr calls;
-      match world tn with Ok (plc, _) -> worlds := plc :: !worlds | Error _ -> ());
+      match world tn with
+      | Ok (plc, _) -> worlds := plc :: !worlds
+      | Error reason -> refusals := reason :: !refusals);
     original ~static_indices world tn
   in
   let surface o =
@@ -102,7 +104,7 @@ let price_replay ~name ~self ~materialized ?(static_indices = []) ?(extra = fun 
   let equal = Poly.equal in
   let run an =
     let ctx = LL.empty_optimize_ctx () in
-    LL.decide_materialized ctx materialized;
+    let ctx = LL.decide_materialized ctx materialized in
     LL.specialize_proc ctx an
   in
   LL.recompute_pricer := counting;
@@ -111,13 +113,25 @@ let price_replay ~name ~self ~materialized ?(static_indices = []) ?(extra = fun 
     ~f:(fun () ->
       let an = LL.analyze_proc static_indices llc in
       let first = run an in
-      let placements = Sexp.to_string (Tn.Placements.sexp_of_t first.LL.optimize_ctx.placements) in
-      List.iter !worlds ~f:(fun plc ->
-          Tn.Placements.unsafe_restore plc self (Some (Tn.Local, Tn.Site "589:test-ll-materialize")));
-      p
-        (name ^ ": mutating a resolved world leaves its caller's placements intact")
-        (String.equal placements
-           (Sexp.to_string (Tn.Placements.sexp_of_t first.LL.optimize_ctx.placements)));
+      let given = first.LL.optimize_ctx.placements in
+      let printed plc = Sexp.to_string (Tn.Placements.sexp_of_open_ plc) in
+      let before = printed given in
+      (match refused with
+      | None ->
+          p_all (name ^ ": revising a resolved world succeeds and leaves its caller's value intact")
+            !worlds ~f:(fun plc ->
+              let revision : Tn.decision =
+                match Tn.Placements.peek plc self with Some On_device -> Local | _ -> On_device
+              in
+              match Tn.Placements.propose plc self revision (Tn.Site "589:test-ll-materialize") with
+              | Ok revised ->
+                  Option.equal Tn.equal_decision (Tn.Placements.peek revised self) (Some revision)
+                  && (not (Tn.Placements.equal revised plc))
+                  && String.equal before (printed given)
+              | Error _ -> false)
+      | Some reason ->
+          p_all (name ^ ": the pricer is given no world, only the refusal") !refusals
+            ~f:(fun given -> List.is_empty !worlds && String.equal given reason));
       let again = List.init 5 ~f:(fun _ -> run an) in
       p (name ^ ": six specializations invoke the pricer once") (!calls = 1);
       p_all (name ^ ": warm surfaces preserve price and refusal") again ~f:(fun o ->
@@ -536,14 +550,16 @@ let () =
     | None -> false);
   (* Pricing is side-effect free: the lineage's placements are untouched, and no symbol is drawn
      from the counter generated code is numbered by. *)
-  let placements_before = Sexp.to_string (Tn.Placements.sexp_of_t o.LL.optimize_ctx.placements) in
+  let placements_before =
+    Sexp.to_string (Tn.Placements.sexp_of_open_ o.LL.optimize_ctx.placements)
+  in
   let (Idx.Symbol before) = Idx.get_symbol () in
   ignore (Cost_model_fixtures.recompute_cost o.LL.optimize_ctx x2 : CM.recompute option);
   let (Idx.Symbol after) = Idx.get_symbol () in
   p "pricing draws no symbol from the global counter" (after = before + 1);
   p "pricing leaves the lineage's placements untouched"
     (String.equal placements_before
-       (Sexp.to_string (Tn.Placements.sexp_of_t o.LL.optimize_ctx.placements)))
+       (Sexp.to_string (Tn.Placements.sexp_of_open_ o.LL.optimize_ctx.placements)))
 
 (* The ordering witness: a = p + q + r (fan-in 3, two adds) and b = sin(sin(sin(sin(p)))) (fan-in 1,
    four ops), both consumed once. The proxy ranks a above b (3 > 1), the model b above a (4 > 2). *)
@@ -903,7 +919,9 @@ let () =
     ~extra:(fun an run surface first calls ->
       let before = !calls in
       let ctx = LL.empty_optimize_ctx () in
-      LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx [ input; out ];
+      let ctx =
+        LL.decide_materialized ~provenance:(Tn.Site "589:test-ll-materialize") ctx [ input; out ]
+      in
       let changed = LL.specialize_proc ctx an in
       p "same computations under a different producer placement entry miss the memo"
         (!calls = before + 1 && Poly.equal (surface first) (surface changed));
@@ -925,7 +943,7 @@ let () =
       let before = !calls in
       let run an =
         let ctx = LL.empty_optimize_ctx () in
-        LL.decide_materialized ctx [ b; input; out ];
+        let ctx = LL.decide_materialized ctx [ b; input; out ] in
         LL.specialize_proc ctx an
       in
       let changed = run an in
@@ -952,6 +970,7 @@ let () =
                (add (get f [| fixed 0; fixed 0 |]) (get f [| fixed 0; iter u |])))))
   in
   price_replay ~name:"refused read" ~self:f ~materialized:[ input; output ]
+    ~refused:"13:call-site-index-mismatch"
     ~extra:(fun _ _ surface first _ ->
       p "memoized refusal remains a proxy with the actual call-site mismatch"
         (match surface first with

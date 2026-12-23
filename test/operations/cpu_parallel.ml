@@ -203,8 +203,9 @@ let () =
         ~padding:(lazy None)
         ()
     in
-    Ir.Tnode.Placements.update opt.LL.optimize_ctx.LL.placements scratch Ir.Tnode.Local
-      (Site "999:test-setup");
+    let optimize_ctx =
+      LL.place opt.LL.optimize_ctx scratch Ir.Tnode.Local (Site "999:test-setup")
+    in
     let traced_store =
       Map.add_exn opt.LL.traced_store ~key:scratch ~data:(LL.default_traced_array scratch)
     in
@@ -241,7 +242,7 @@ let () =
           body = LL.For_loop { index = x; from_ = 0; to_ = k - 1; axis = LL.Serial; body };
         }
     in
-    { opt with llc; traced_store }
+    { opt with llc; traced_store; optimize_ctx }
   in
   let got_hz = run_mm ~name:"cpu_par_hazard" ~transform:hazard_transform hz in
   (* Per (i, x): scratch[x] := ma[i, x] then out[i, x] := scratch[0], so every row of the output

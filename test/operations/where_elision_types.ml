@@ -248,11 +248,11 @@ let case_int32_where () =
   in
   let x, y, z, v, out, llc_a, llc_b = build_deferred "wet_i32_def" in
   let ctx = LL.empty_optimize_ctx () in
-  let o_a = optimize_in ctx ~name:"wet_i32_def_a" llc_a in
+  let o_a, o_a_next = optimize_chain ctx ~name:"wet_i32_def_a" llc_a in
   p "int32 deferred where: routine A defers v" (known_virtual o_a v);
   p "int32 deferred where: stored template keeps sin z"
     (Option.value (template_count o_a.LL.optimize_ctx v ~f:is_sin) ~default:0 > 0);
-  let o_b = optimize_in o_a.LL.optimize_ctx ~name:"wet_i32_def_b" llc_b in
+  let o_b = optimize_in o_a_next ~name:"wet_i32_def_b" llc_b in
   let got =
     execute ~name:"wet_i32_def_b" o_b
       ~seed:[ (x, sx); (y, sy); (z, sz); (out, blank dim) ]
@@ -262,8 +262,8 @@ let case_int32_where () =
   let xm, ym, zm, vm, outm, llc_am, llc_bm = build_deferred "wet_i32_defm" in
   materialize vm;
   let ctx_m = LL.empty_optimize_ctx () in
-  let o_am = optimize_in ctx_m ~name:"wet_i32_defm_a" llc_am in
-  let o_bm = optimize_in o_am.LL.optimize_ctx ~name:"wet_i32_defm_b" llc_bm in
+  let o_am, o_am_next = optimize_chain ctx_m ~name:"wet_i32_defm_a" llc_am in
+  let o_bm = optimize_in o_am_next ~name:"wet_i32_defm_b" llc_bm in
   let after_am = run ~name:"wet_i32_defm_a" o_am ~seed:[ (xm, sx); (ym, sy); (zm, sz) ] in
   let got_m =
     execute ~ctx:after_am ~name:"wet_i32_defm_b" o_bm ~seed:[ (outm, blank dim) ] ~read:[ outm ]
@@ -287,12 +287,12 @@ let case_int32_where () =
   in
   let llc_cb = loop_n s2 dim (set outc [| iter s2 |] (get vc [| iter s2 |])) in
   let ctx_c = LL.empty_optimize_ctx () in
-  let o_ca = optimize_in ctx_c ~name:"wet_i32_ctrl_a" llc_ca in
+  let o_ca, o_ca_next = optimize_chain ctx_c ~name:"wet_i32_ctrl_a" llc_ca in
   p "int32 float-kept control: routine A defers v" (known_virtual o_ca vc);
   p "int32 float-kept control: dead sin z is elided from template"
     (Option.equal Int.equal (template_count o_ca.LL.optimize_ctx vc ~f:(read_of zc)) (Some 0)
     && Option.equal Int.equal (template_count o_ca.LL.optimize_ctx vc ~f:is_sin) (Some 0));
-  let o_cb = optimize_in o_ca.LL.optimize_ctx ~name:"wet_i32_ctrl_b" llc_cb in
+  let o_cb = optimize_in o_ca_next ~name:"wet_i32_ctrl_b" llc_cb in
   p "int32 float-kept control: z is not an input of routine B" (not (Set.mem (inputs o_cb) zc))
 
 let case_half_where () =
@@ -776,8 +776,8 @@ let case_one_pass_nested_gates () =
       List.iter [ msrc; ell; z; out ] ~f:materialize;
       let ctx = LL.empty_optimize_ctx () in
       let s1 = sym () in
-      let o_a =
-        optimize_in ctx ~name:(tag ^ "_a")
+      let o_a, o_a_next =
+        optimize_chain ctx ~name:(tag ^ "_a")
           (loop_n s1 dim
              (set v [| iter s1 |] (LL.Get_merge_buffer (msrc, Idx.Index_vec.singleton (iter s1)))))
       in
@@ -793,7 +793,7 @@ let case_one_pass_nested_gates () =
       in
       let llc_b = loop_n s2 dim (set out at (add_own (get ell at) gated)) in
       match
-        try Ok (optimize_in o_a.LL.optimize_ctx ~name:(tag ^ "_b") llc_b)
+        try Ok (optimize_in o_a_next ~name:(tag ^ "_b") llc_b)
         with Utils.User_error msg -> Error msg
       with
       | Error msg -> p (label ^ ": routine B compiles legally (refused: " ^ msg ^ ")") false
@@ -836,14 +836,14 @@ let case_one_pass_nested_gates () =
       let tag = "wet_d2_" ^ prec_label in
       let gx, z, ell, v, out, llc_a, llc_b = build tag in
       let ctx = LL.empty_optimize_ctx () in
-      let o_a = optimize_in ctx ~name:(tag ^ "_a") llc_a in
+      let o_a, o_a_next = optimize_chain ctx ~name:(tag ^ "_a") llc_a in
       let label = Printf.sprintf "deferred depth-2 gate (%s)" prec_label in
       p (label ^ ": routine A defers v") (known_virtual o_a v);
       p
         (label ^ ": stored template elides gx and z")
         (Option.equal Int.equal (template_count o_a.LL.optimize_ctx v ~f:(read_of gx)) (Some 0)
         && Option.equal Int.equal (template_count o_a.LL.optimize_ctx v ~f:(read_of z)) (Some 0));
-      let o_b = optimize_in o_a.LL.optimize_ctx ~name:(tag ^ "_b") llc_b in
+      let o_b = optimize_in o_a_next ~name:(tag ^ "_b") llc_b in
       let ins_b = inputs o_b in
       let no_dead_inputs = (not (Set.mem ins_b gx)) && not (Set.mem ins_b z) in
       p (label ^ ": neither gx nor z is an input of routine B") no_dead_inputs;
@@ -857,8 +857,8 @@ let case_one_pass_nested_gates () =
           let gxm, zm, ellm, vm, outm, llc_am, llc_bm = build (tag ^ "_m") in
           materialize vm;
           let ctx_m = LL.empty_optimize_ctx () in
-          let o_am = optimize_in ctx_m ~name:(tag ^ "_ma") llc_am in
-          let o_bm = optimize_in o_am.LL.optimize_ctx ~name:(tag ^ "_mb") llc_bm in
+          let o_am, o_am_next = optimize_chain ctx_m ~name:(tag ^ "_ma") llc_am in
+          let o_bm = optimize_in o_am_next ~name:(tag ^ "_mb") llc_bm in
           let after_am =
             run ~name:(tag ^ "_ma") o_am ~seed:[ (ellm, ell_vals); (gxm, gx_vals); (zm, z_vals) ]
           in

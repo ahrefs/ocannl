@@ -77,9 +77,12 @@ let () =
      node's placement class in a copied optimize_ctx changes the canonical digest. *)
   let opt = Option.value_exn !opt_a in
   let d1 = SC.digest (SC.canonicalize opt) in
-  let flipped_ctx = LL.copy_optimize_ctx opt.LL.optimize_ctx in
-  Tn.Placements.unsafe_restore flipped_ctx.LL.placements mc.Tensor.value
-    (Some (Tn.On_device, Tn.Site "999:test-setup"));
+  let flipped_ctx =
+    let ctx = opt.LL.optimize_ctx in
+    LL.place
+      { ctx with placements = Tn.Placements.withdraw ctx.placements mc.Tensor.value }
+      mc.Tensor.value Tn.On_device (Tn.Site "999:test-setup")
+  in
   let d2 = SC.digest (SC.canonicalize { opt with LL.optimize_ctx = flipped_ctx }) in
   p "canonical digest distinguishes placement classes" (not (String.equal d1 d2));
   (* Intent-level strengthening (the "materialized" benchmark variant) stays legal afterwards: it

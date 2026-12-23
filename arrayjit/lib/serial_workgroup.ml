@@ -239,8 +239,6 @@ type replicated = {
    placement read and update of the lowering is in this step. *)
 let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scopes ~cell_reduce_loops
     (proc : optimized) : replicated =
-  let placements = Tn.Placements.copy proc.optimize_ctx.placements in
-  let proc = { proc with optimize_ctx = { proc.optimize_ctx with placements } } in
   let wg_body = proc.llc in
   if workgroup_threads slots <= 1 || not (has_sync wg_body) then
     { rep_proc = proc; rep_fragment_scopes = fragment_scopes; rep_minted_tns = [] }
@@ -257,10 +255,12 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
     let simdgroup_fragments = ref proc.simdgroup_fragments in
     let masked_fragments = ref proc.masked_fragments in
     let privatized_tiles = ref proc.privatized_tiles in
+    let placements = ref proc.optimize_ctx.placements in
     let is_private_local tn =
-      (not (Set.mem proc.workgroup_shared tn))
-      && (not (Tn.Placements.is_virtual_force placements tn (Site "678:serial-wg-lowering")))
-      && not (Tn.Placements.is_materialized_force placements tn (Site "678:serial-wg-lowering"))
+      (not (Set.mem proc.workgroup_shared tn)) && Tn.Placements.is_local_peek !placements tn
+    in
+    let place_local tn =
+      placements := Tn.Placements.update !placements tn Tn.Local (Site "678:serial-wg-lowering")
     in
     let touched_private = ref [] in
     let seen_private = Hash_set.create (module Int) in
@@ -289,7 +289,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
             ()
         in
         record_minted rep;
-        Tn.Placements.update placements rep Tn.Local (Site "678:serial-wg-lowering");
+        place_local rep;
         let orig_traced = Map.find !traced_store tn in
         let rep_traced =
           match orig_traced with
@@ -322,7 +322,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
             ()
         in
         record_minted tn;
-        Tn.Placements.update placements tn Tn.Local (Site "678:serial-wg-lowering");
+        place_local tn;
         traced_store := Map.add_exn !traced_store ~key:tn ~data:(default_traced_array tn);
         Hashtbl.set promoted_locals ~key:id ~data:tn)
     in
@@ -367,7 +367,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
               ()
           in
           record_minted tn;
-          Tn.Placements.update placements tn Tn.Local (Site "678:serial-wg-lowering");
+          place_local tn;
           traced_store := Map.add_exn !traced_store ~key:tn ~data:(default_traced_array tn);
           rounding_temps := (prec, tn) :: !rounding_temps;
           tn
@@ -644,6 +644,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
       rep_proc =
         {
           proc with
+          optimize_ctx = { proc.optimize_ctx with placements = !placements };
           traced_store = !traced_store;
           llc;
           simdgroup_fragments = !simdgroup_fragments;

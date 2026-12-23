@@ -316,7 +316,7 @@ let () =
     let i = sym () in
     let stmts = twin_stmts i in
     let body = if with_staged then seq stmts staged else stmts in
-    Sched.loop_iterations_independent ~plc:(Ir.Tnode.Placements.create ())
+    Sched.loop_iterations_independent ~plc:Ir.Tnode.Placements.empty
       (loop_n ~axis:LL.Vectorized i n body)
   in
   p "independent twin is proven independent"

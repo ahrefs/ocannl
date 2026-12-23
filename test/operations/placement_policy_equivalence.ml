@@ -1,8 +1,7 @@
 (* ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy-equivalence suite comparing
-   [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through [open_of_legacy] and the
-   pre-Slice-7 intent adapter) against legacy forcing ([is_virtual_force] ->
-   [is_materialized_force], [is_in_context_force], [is_local_peek], and [default_to_most_local] for
-   both decisions and [Refined] provenance).
+   [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through the pre-Slice-7 intent adapter)
+   against legacy forcing ([is_virtual_force] -> [is_materialized_force], [is_in_context_force],
+   [is_local_peek], and [default_to_most_local] for both decisions and [Refined] provenance).
 
    Covers: 1. Multi-pattern compiled corpus visiting every reachable legacy placement state
    ([Virtual], [Never_virtual] small and large, [On_device], [Effectively_constant], [None]),
@@ -10,8 +9,8 @@
    arm of the single internal resolver ([resolve_node] / [legacy_intent_of_node]), including
    [Effectively_constant] + observable, [Effectively_constant] + [Proposed_never_virtual],
    [Never_virtual] + observable / small / large / disabled stack threshold, [None] + observable /
-   unobserved, table-over-intent precedence, inherited overrides, and [open_of_legacy] rejection of
-   table-level [Effectively_constant]. *)
+   unobserved, entry-over-intent precedence, inherited overrides, and [update]'s rejection of an
+   [Effectively_constant] entry. *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -128,24 +127,23 @@ let () =
         ~nodes:dom_cap ();
       PPC.check_state_present ~label:"cap-materialized corpus (pre-forcing)" ~plc:plc_cap
         ~nodes:dom_cap ~state:`Never_virtual "Never_virtual";
-      let open_cap = Tn.Placements.open_of_legacy plc_cap in
       p "cap corpus: small unobserved Never_virtual resolves Local"
-        (Tn.equal_decision (Tn.Placements.seal_node open_cap small_cap) Tn.Local);
+        (Tn.equal_decision (Tn.Placements.seal_node plc_cap small_cap) Tn.Local);
       p "cap corpus: small observable Never_virtual resolves On_device"
-        (Tn.equal_decision (Tn.Placements.seal_node open_cap small_cap_obs) Tn.On_device);
+        (Tn.equal_decision (Tn.Placements.seal_node plc_cap small_cap_obs) Tn.On_device);
       p "cap corpus: large unobserved Never_virtual resolves On_device"
-        (Tn.equal_decision (Tn.Placements.seal_node open_cap large_cap) Tn.On_device))
+        (Tn.equal_decision (Tn.Placements.seal_node plc_cap large_cap) Tn.On_device))
 
 (* 2. Exhaustive synthetic resolver matrix covering every arm of [resolve_node] and
    [legacy_intent_of_node]. *)
 let () =
   let cases = ref [] in
-  let plc = Tn.Placements.create () in
+  let entries = ref Tn.Placements.empty in
   let add_node ~label ?dims ?(obs = false) ?intent ?table () =
     let tn = mk ?dims label in
     if obs then Tn.set_observable tn;
     Option.iter intent ~f:(fun m -> Tn.update_memory_mode tn m prov_a);
-    Option.iter table ~f:(fun m -> Tn.Placements.update plc tn m prov_b);
+    Option.iter table ~f:(fun m -> entries := Tn.Placements.update !entries tn m prov_b);
     cases := tn :: !cases;
     tn
   in
@@ -185,9 +183,9 @@ let () =
     add_node ~label:"m_tnv_l_u" ~dims:[| 4096 |] ~obs:false ~table:Tn.Never_virtual ()
   in
   (* Table Never_virtual recorded before declared intent is later strengthened to On_device: legacy
-     Placements.get gives table entries precedence over tn.memory_mode_intent, so open_of_legacy
-     must still resolve through the table Never_virtual arm (Local at threshold=256) with refined
-     table provenance. *)
+     Placements.get gives an entry precedence over tn.memory_mode_intent, so the resolver must still
+     resolve through the table Never_virtual arm (Local at threshold=256) with refined table
+     provenance. *)
   let n_tbl_nv_then_dev =
     add_node ~label:"m_tnv_then_dev" ~dims:[| 4 |] ~obs:false ~table:Tn.Never_virtual ()
   in
@@ -199,22 +197,21 @@ let () =
   let _n_tbl_virt_o = add_node ~label:"m_tvirt_o" ~dims:[| 4 |] ~obs:true ~table:Tn.Virtual () in
   let _n_tbl_loc_u = add_node ~label:"m_tloc_u" ~dims:[| 4 |] ~obs:false ~table:Tn.Local () in
   let _n_tbl_dev_u = add_node ~label:"m_tdev_u" ~dims:[| 4 |] ~obs:false ~table:Tn.On_device () in
-  let nodes = Set.of_list (module Tn) !cases in
+  let nodes = Set.of_list (module Tn) !cases and plc = !entries in
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "256") ]
     (fun () ->
       PPC.check_placements ~label:"synthetic matrix (threshold=256)" ~plc ~nodes ();
-      let open_ = Tn.Placements.open_of_legacy plc in
       p "matrix: Effectively_constant stays Virtual even when observable"
-        (Tn.equal_decision (Tn.Placements.seal_node open_ n_const_u) Tn.Virtual
-        && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_o) Tn.Virtual);
+        (Tn.equal_decision (Tn.Placements.seal_node plc n_const_u) Tn.Virtual
+        && Tn.equal_decision (Tn.Placements.seal_node plc n_const_o) Tn.Virtual);
       p "matrix: Effectively_constant + Never_virtual (and table On_device) resolves On_device"
-        (Tn.equal_decision (Tn.Placements.seal_node open_ n_const_nv) Tn.On_device
-        && Tn.equal_decision (Tn.Placements.seal_node open_ n_const_dev) Tn.On_device);
+        (Tn.equal_decision (Tn.Placements.seal_node plc n_const_nv) Tn.On_device
+        && Tn.equal_decision (Tn.Placements.seal_node plc n_const_dev) Tn.On_device);
       p
         "matrix: legacy table Never_virtual keeps precedence over later On_device intent (resolves \
          Local)"
-        (Tn.equal_decision (Tn.Placements.seal_node open_ n_tbl_nv_then_dev) Tn.Local));
+        (Tn.equal_decision (Tn.Placements.seal_node plc n_tbl_nv_then_dev) Tn.Local));
   (* Disabled stack threshold (= 0): large Never_virtual resolves Local. *)
   Utils.with_stated_config
     [ ("stack_threshold_in_bytes", "0") ]
@@ -250,13 +247,59 @@ let () =
         &&
         match Tn.Placements.decided s c_small with
         | Some (Tn.On_device, prov) -> Tn.equal_provenance prov (Tn.Refined (prov_b, prov_a))
-        | _ -> false));
+        | _ -> false);
+      let table = Tn.Placements.table o in
+      Tn.Placements.default_to_most_local table c_small prov_a;
+      p "direct open_: the peeks and the forcing readers resolve it On_device too"
+        (Tn.Placements.is_materialized_peek o c_small
+        && (not (Tn.Placements.is_local_peek o c_small))
+        && Tn.Placements.is_materialized_force table c_small prov_a);
+      (* The join of a routine's segments carries the constraint as it was proposed: recorded any
+         other way it no longer yields to the declaration, and the node resolves Local. *)
+      let only_node = Set.singleton (module Tn) c_small in
+      p_all "direct open_: a join of segments resolves it On_device too, whichever holds the node"
+        [
+          [ (o, only_node); (Tn.Placements.empty, Set.empty (module Tn)) ];
+          [ (Tn.Placements.empty, Set.empty (module Tn)); (o, only_node) ];
+          [ (o, only_node); (o, only_node) ];
+        ]
+        ~f:(fun segments ->
+          let joined = Tn.Placements.join_segments ~into:Tn.Placements.empty segments in
+          let settled = Tn.Placements.settle joined only_node prov_a in
+          Tn.equal_decision (Tn.Placements.seal_node joined c_small) Tn.On_device
+          && Option.equal Tn.equal_decision (Tn.Placements.peek settled c_small) (Some Tn.On_device));
+      (* A constraint recorded before the declaration was strengthened keeps its precedence over it;
+         one proposed after yields to it. The origin decides storage, so it cannot follow the order
+         of the segments. *)
+      let split = mk ~dims:[| 4 |] "m_nv_origins" in
+      let recorded = Tn.Placements.update Tn.Placements.empty split Tn.Never_virtual prov_a in
+      Tn.update_memory_mode split Tn.On_device prov_a;
+      let proposed =
+        match Tn.Placements.propose_never_virtual Tn.Placements.empty split prov_b with
+        | Ok o -> o
+        | Error _ -> failwith "unexpected refusal"
+      in
+      p "premise: a recorded Never_virtual and a proposed one place the same node differently"
+        (Tn.equal_decision (Tn.Placements.seal_node recorded split) Tn.Local
+        && Tn.equal_decision (Tn.Placements.seal_node proposed split) Tn.On_device);
+      let only_split = Set.singleton (module Tn) split in
+      p_all "a join refuses the pair by name, in either order and against the routine's own entry"
+        [
+          (Tn.Placements.empty, [ recorded; proposed ]);
+          (Tn.Placements.empty, [ proposed; recorded ]);
+          (recorded, [ proposed ]);
+          (proposed, [ recorded ]);
+        ]
+        ~f:(fun (into, segments) ->
+          match
+            Tn.Placements.join_segments ~into (List.map segments ~f:(fun seg -> (seg, only_split)))
+          with
+          | _ -> false
+          | exception Invalid_argument msg -> String.is_substring msg ~substring:"m_nv_origins"));
 
-  (* open_of_legacy rejects unexpected Effectively_constant directly in legacy table. *)
-  let bad_plc = Tn.Placements.create () in
+  (* [Effectively_constant] is declared intent only, never a placement entry. *)
   let bad_tn = mk ~dims:[| 4 |] "m_bad_const_tbl" in
-  Tn.Placements.update bad_plc bad_tn Tn.Effectively_constant prov_a;
-  p "open_of_legacy rejects unexpected Effectively_constant entry in placements table"
-    (match Tn.Placements.open_of_legacy bad_plc with
+  p "update rejects an Effectively_constant entry"
+    (match Tn.Placements.update Tn.Placements.empty bad_tn Tn.Effectively_constant prov_a with
     | _ -> false
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"Effectively_constant")
