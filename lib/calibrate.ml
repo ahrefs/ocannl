@@ -68,6 +68,37 @@ let stream ?(elems = 1 lsl 26) ?repeats ctx =
               raise
                 (Utils.User_error (Printf.sprintf "Calibrate.stream: no tuning report for %s" name))))
 
+(* What the three sweeps below share: the contraction they time, its compile, and the timing. *)
+
+let contraction ~tag ~k ~m ~n =
+  let cyc len modulus stride =
+    Array.init len ~f:(fun c -> Float.of_int (1 + (c % modulus)) *. stride)
+  in
+  let dy = NTDSL.ndarray (cyc (k * m) 7 0.25) ~label:[ tag ^ "_dy" ] ~output_dims:[ k; m ] () in
+  let x = NTDSL.ndarray (cyc (k * n) 5 0.125) ~label:[ tag ^ "_x" ] ~output_dims:[ k; n ] () in
+  let%op dw = dy +* "ko; ki => oi" x in
+  Train.set_materialized dw.Tensor.value;
+  dw
+
+(* [f] on the compiled [dw], whose context is released on every exit. *)
+let with_compiled ~tag ~lowered_transform ctx dw ~f =
+  let name = tag ^ "_wgrad" in
+  let comp = named name (Train.forward dw) in
+  let run_ctx, routine = Context.compile ~name ~lowered_transform ctx comp Idx.Empty in
+  Exn.protect ~finally:(fun () -> Context.release run_ctx) ~f:(fun () -> f run_ctx routine)
+
+(* The fastest of [repeats] runs, after an untimed one. *)
+let best_run_ms ~repeats run_ctx routine =
+  let run () = Context.sync (Context.run run_ctx routine) in
+  run ();
+  let best = ref Float.infinity in
+  for _ = 1 to repeats do
+    let t0 = Mtime_clock.counter () in
+    run ();
+    best := Float.min !best (elapsed_ms t0)
+  done;
+  !best
+
 type ws_point = {
   wp_k : int;
   wp_loops : int list;
@@ -86,9 +117,6 @@ let working_set ?(m = 256) ?(n = 1024)
   let facts = Context.backend_facts ctx in
   let limits = Context.hardware_limits ctx in
   let _capacity, max_resident_threads = Autotune.ranking_capacity ~limits in
-  let cyc len modulus stride =
-    Array.init len ~f:(fun c -> Float.of_int (1 + (c % modulus)) *. stride)
-  in
   List.map ks ~f:(fun k ->
       let tag = Printf.sprintf "ws_k%d" k in
       (* A forward-ordered contraction: its output's loops outermost, the reduction innermost
@@ -96,10 +124,7 @@ let working_set ?(m = 256) ?(n = 1024)
          outside. The sweep is self-consistent either way -- the bytes it charges are read off the
          very kernel it times -- and the fitted constants predicted the backprop-ordered
          [bench_wgrad] kernel within 13% on both HIP boxes (ahrefs/ocannl#1253). *)
-      let dy = NTDSL.ndarray (cyc (k * m) 7 0.25) ~label:[ tag ^ "_dy" ] ~output_dims:[ k; m ] () in
-      let x = NTDSL.ndarray (cyc (k * n) 5 0.125) ~label:[ tag ^ "_x" ] ~output_dims:[ k; n ] () in
-      let%op dw = dy +* "ko; ki => oi" x in
-      Train.set_materialized dw.Tensor.value;
+      let dw = contraction ~tag ~k ~m ~n in
       let loops = ref [] in
       let lowered_transform opt =
         (let rec writes = function
@@ -116,13 +141,7 @@ let working_set ?(m = 256) ?(n = 1024)
              if List.is_empty !loops && writes stmt then loops := nest [] stmt));
         Ir.Schedule.maybe_default_schedules ~facts ~limits ~static_indices:[] opt
       in
-      let comp = named (tag ^ "_wgrad") (Train.forward dw) in
-      let run_ctx, routine =
-        Context.compile ~name:(tag ^ "_wgrad") ~lowered_transform ctx comp Idx.Empty
-      in
-      Exn.protect
-        ~finally:(fun () -> Context.release run_ctx)
-        ~f:(fun () ->
+      with_compiled ~tag ~lowered_transform ctx dw ~f:(fun run_ctx routine ->
           (* No capacity: the per-block charge alone, without a spilling one-block nest's serial
              re-reads (gh-ocannl-1633), which depend on the capacity this sweep fits. *)
           let reuse_of (o : Ir.Low_level.optimized) =
@@ -155,22 +174,13 @@ let working_set ?(m = 256) ?(n = 1024)
                   0,
                   None )
           in
-          let ctx' = Context.run run_ctx routine in
-          Context.sync ctx';
-          let best = ref Float.infinity in
-          for _ = 1 to repeats do
-            let t0 = Mtime_clock.counter () in
-            let ctx' = Context.run run_ctx routine in
-            Context.sync ctx';
-            best := Float.min !best (elapsed_ms t0)
-          done;
           {
             wp_k = k;
             wp_loops = !loops;
             wp_working_set = r.Ir.Cost_model.ru_working_set_bytes;
             wp_requested = requested r;
             wp_distinct = distinct;
-            wp_ms = !best;
+            wp_ms = best_run_ms ~repeats run_ctx routine;
             wp_rank_ms = Option.map scores ~f:fst;
             wp_bound_ms = Option.map scores ~f:snd;
           }))
@@ -256,15 +266,9 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
   if m <= 0 || n <= 0 || repeats <= 0 || List.exists ks ~f:(fun k -> k <= 0) then
     raise (Utils.User_error "Calibrate.issue_sweep: extents and repeats must be positive");
   let limits = Context.hardware_limits ctx in
-  let cyc len modulus stride =
-    Array.init len ~f:(fun c -> Float.of_int (1 + (c % modulus)) *. stride)
-  in
   List.map ks ~f:(fun k ->
       let tag = Printf.sprintf "ir_k%d" k in
-      let dy = NTDSL.ndarray (cyc (k * m) 7 0.25) ~label:[ tag ^ "_dy" ] ~output_dims:[ k; m ] () in
-      let x = NTDSL.ndarray (cyc (k * n) 5 0.125) ~label:[ tag ^ "_x" ] ~output_dims:[ k; n ] () in
-      let%op dw = dy +* "ko; ki => oi" x in
-      Train.set_materialized dw.Tensor.value;
+      let dw = contraction ~tag ~k ~m ~n in
       let choice = ref None in
       (* The seeded sketch at threshold 32, with the split and the reduction sink off: the
          one-kernel register-blocktiled contraction whose issue rate the ranking score prices,
@@ -284,13 +288,7 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
                      and HIP only, with automatic scheduling and fission on)"
                     (Context.backend_name ctx)))
       in
-      let comp = named (tag ^ "_wgrad") (Train.forward dw) in
-      let run_ctx, routine =
-        Context.compile ~name:(tag ^ "_wgrad") ~lowered_transform ctx comp Idx.Empty
-      in
-      Exn.protect
-        ~finally:(fun () -> Context.release run_ctx)
-        ~f:(fun () ->
+      with_compiled ~tag ~lowered_transform ctx dw ~f:(fun run_ctx routine ->
           (match !choice with
           | Some c when (not (List.is_empty c.Autotune.sd_seeded)) && not c.Autotune.sd_fell_back ->
               ()
@@ -320,21 +318,12 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
                     o.Ir.Low_level.llc )
             | None -> (0, 0, None, [])
           in
-          let ctx' = Context.run run_ctx routine in
-          Context.sync ctx';
-          let best = ref Float.infinity in
-          for _ = 1 to repeats do
-            let t0 = Mtime_clock.counter () in
-            let ctx' = Context.run run_ctx routine in
-            Context.sync ctx';
-            best := Float.min !best (elapsed_ms t0)
-          done;
           {
             ip_k = k;
             ip_scalar_ops = scalar;
             ip_mma_ops = mma;
             ip_kernels = List.length routine.Context.segments;
-            ip_ms = !best;
+            ip_ms = best_run_ms ~repeats run_ctx routine;
             ip_rank_ms = Option.map scores ~f:fst;
             ip_bound_ms = Option.map scores ~f:snd;
             ip_contexts = contexts;
@@ -419,9 +408,6 @@ let launch_sweep ?(geometries = default_launch_geometries) ?(sizes = default_lau
   then
     raise
       (Utils.User_error "Calibrate.launch_sweep: extents, geometries and repeats must be positive");
-  let cyc len modulus stride =
-    Array.init len ~f:(fun c -> Float.of_int (1 + (c % modulus)) *. stride)
-  in
   List.concat_map geometries ~f:(fun (bm, bn, bk, tm, tn) ->
       let geometry = Printf.sprintf "%dx%dx%d/%dx%d" bm bn bk tm tn in
       List.filter_map sizes ~f:(fun size ->
@@ -440,20 +426,7 @@ let launch_sweep ?(geometries = default_launch_geometries) ?(sizes = default_lau
               !p
             in
             let tag = Printf.sprintf "fl_%dx%d_s%d_k%d" bm bn size k in
-            let dy =
-              NTDSL.ndarray
-                (cyc (k * size) 7 0.25)
-                ~label:[ tag ^ "_dy" ]
-                ~output_dims:[ k; size ] ()
-            in
-            let x =
-              NTDSL.ndarray
-                (cyc (k * size) 5 0.125)
-                ~label:[ tag ^ "_x" ]
-                ~output_dims:[ k; size ] ()
-            in
-            let%op dw = dy +* "ko; ki => oi" x in
-            Train.set_materialized dw.Tensor.value;
+            let dw = contraction ~tag ~k ~m:size ~n:size in
             let lowered_transform =
               Autotune.pinned_sketch_transform
                 ~select:(fun p ->
@@ -461,13 +434,7 @@ let launch_sweep ?(geometries = default_launch_geometries) ?(sizes = default_lau
                   && p.sk_tn = tn && not p.sk_batch_grid)
                 ctx Idx.Empty
             in
-            let comp = named (tag ^ "_wgrad") (Train.forward dw) in
-            let run_ctx, routine =
-              Context.compile ~name:(tag ^ "_wgrad") ~lowered_transform ctx comp Idx.Empty
-            in
-            Exn.protect
-              ~finally:(fun () -> Context.release run_ctx)
-              ~f:(fun () ->
+            with_compiled ~tag ~lowered_transform ctx dw ~f:(fun run_ctx routine ->
                 let contexts =
                   (* The shipped kernels' contexts together: the zero nest's, if any, has no
                      operations and is absent. *)
@@ -475,15 +442,6 @@ let launch_sweep ?(geometries = default_launch_geometries) ?(sizes = default_lau
                       Ir.Cost_model.launch_contexts ~is_private:(Ir.Cost_model.private_in o)
                         o.Ir.Low_level.llc)
                 in
-                let ctx' = Context.run run_ctx routine in
-                Context.sync ctx';
-                let best = ref Float.infinity in
-                for _ = 1 to repeats do
-                  let t0 = Mtime_clock.counter () in
-                  let ctx' = Context.run run_ctx routine in
-                  Context.sync ctx';
-                  best := Float.min !best (elapsed_ms t0)
-                done;
                 Some
                   {
                     lp_geometry = geometry;
@@ -491,7 +449,7 @@ let launch_sweep ?(geometries = default_launch_geometries) ?(sizes = default_lau
                     lp_n = size;
                     lp_k = k;
                     lp_contexts = contexts;
-                    lp_ms = !best;
+                    lp_ms = best_run_ms ~repeats run_ctx routine;
                   })))
 
 type fill_form = Capped | Uncapped
