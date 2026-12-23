@@ -136,11 +136,6 @@ val fold_tile_role : Tnode.t -> [ `Scores | `Numerator ] option
     role recorded at the minting (gh-ocannl-1722) -- not the node's namespace or label, which are
     display names any client could reproduce, like {!reassociable_local}'s. *)
 
-val reset : unit -> unit
-(** Drops the memoized scope-local nodes (the tier's session-reset hook; also run ahead of an
-    accessibility snapshot). Sibling lowerings of one program mint the same nodes, which is what
-    keeps them on one analysis-cache key; a reset only makes the next lowering mint afresh. *)
-
 val rewrite : ?auto_block:int -> Low_level.t -> Low_level.t
 (** The pass over raw lowered code (no gate: the tier consults {!enabled}). Eligible normalizer
     patterns are rewritten; an observation refusal keeps its site composed. The minted scope-local

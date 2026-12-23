@@ -29,9 +29,6 @@ type rewrite = {
   name : string;  (** The config key that gates it, or the keys when several do. *)
   enabled : unit -> bool;
   apply : target -> Low_level.t -> Low_level.t;
-  reset : unit -> unit;
-      (** Drops whatever the member retains across lowerings (memoized nodes, say): the
-          session-reset hook, run by [Tensor.unsafe_reinitialize] through {!val-reset}. *)
   retained : unit -> int;
       (** How many entries the member's tables hold now. Whatever a member keeps about a node is
           keyed by that node ({!Tnode.Weak_table}), so a session's rewrite state goes with the
@@ -48,7 +45,9 @@ val tier : rewrite list
 val max_rounds : int
 
 val reset : unit -> unit
-(** Every member's [reset], for the session-reset boundary. *)
+(** Drops every member's memo of minted nodes, for the session-reset boundary
+    ([Tensor.unsafe_reinitialize]). It is {!Rewrite_kit.Minted.reset_all}: a member's memo registers
+    itself by being made. *)
 
 val retained : unit -> (string * int) list
 (** Every member's [retained], by name: a diagnostic. *)

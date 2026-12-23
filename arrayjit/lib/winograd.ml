@@ -5,14 +5,12 @@ open Base
 module LL = Low_level
 module Tn = Tnode
 module Idx = Indexing
+open Lowered_nests
+open Rewrite_kit
 
-let override : bool option ref = ref None
-let set_enabled b = override := b
-
-let enabled () =
-  match !override with
-  | Some b -> b
-  | None -> Utils.get_global_flag ~default:false ~arg_name:"winograd_conv"
+let gate = Gate.make (fun () -> Utils.get_global_flag ~default:false ~arg_name:"winograd_conv")
+let set_enabled b = Gate.set gate b
+let enabled () = Gate.enabled gate
 
 (* {1 The transform matrices}
 
@@ -33,53 +31,39 @@ let a_t = [| [| 1.; 1.; 1.; 0. |]; [| 0.; 1.; -1.; -1. |] |]
    [Never_virtual]: inlined, [V] would be re-transformed once per output channel and [M] once per
    inverse-transform term. Whether a node is routine scratch or a buffer is the placements' call. *)
 
-(* Its own namespace, apart from [Online_softmax]'s ["rewrite"]: each module numbers its nodes from
-   0, and [Tnode.find_namespaced] and the name-only identifiers key on the (namespace, id) pair. *)
-let namespace = "winograd"
 let provenance = Tn.Site "505:winograd-transform"
 
-let fresh_id =
-  let c = ref (-1) in
-  fun () ->
-    Int.incr c;
-    !c
+(* The key is the whole site -- the matched statement's nodes and index maps, its loop domains --
+   plus the role, so two statements that differ in any of those never share a buffer; the nest's
+   loop symbols, which every lowering mints afresh, enter it by their position in the nest
+   (alpha-normalized). *)
+module Minted = Minted.Make (struct
+  let own_namespace = "winograd"
 
-(* Sibling lowerings of one program (placement arms, autotune candidates) must mint the SAME nodes,
-   or the analysis cache, which keys nodes by identity, misses on every one of them. The key is the
-   whole site -- the matched statement's nodes and index maps, its loop domains -- plus the role, so
-   two statements that differ in any of those never share a buffer; the nest's loop symbols, which
-   every lowering mints afresh, enter it by their position in the nest (alpha-normalized). The
-   entries of a site go with the source node they were minted [like] (gh-ocannl-1859), and are
-   cleared with the other node-retaining caches: ahead of an accessibility snapshot, and at a
-   session reset through the tier's [Rewrites.reset]. *)
-let minted : (string, Tn.t) Hashtbl.t Tn.Weak_table.t = Tn.Weak_table.create 16
-let reset () = Tn.Weak_table.reset minted
-let () = Tn.register_before_accessibility_snapshot reset
+  module Key = String
+end)
+
+let reset = Minted.reset
 
 (* The identities this module minted, by role: the membership is the marker, which no public field
    of a node can forge. Keyed by the node, so it lasts as long as the node. *)
 let roles : [ `Kernel | `Input | `Product ] Tn.Weak_table.t = Tn.Weak_table.create 16
 let minted_role (tn : Tn.t) = Tn.Weak_table.find_opt roles tn
-let retained () = Tn.live_entries minted + Tn.live_entries roles
+let retained () = Minted.retained () + Tn.live_entries roles
 
 let mint ~site_key ~role ~(like : Tn.t) prec dims =
   let role_label =
     match role with `Kernel -> "wino_u" | `Input -> "wino_v" | `Product -> "wino_m"
   in
-  Hashtbl.find_or_add
-    (Tn.memo_bucket minted like ~create:(fun () -> Hashtbl.create (module String)))
-    (role_label ^ "|" ^ site_key)
-    ~default:(fun () ->
-      let tn =
-        Tn.create ~namespace (Tn.Specified prec) ~id:(fresh_id ())
-          ~label:(Tn.Label.cons role_label like.Tn.label)
-          ~unpadded_dims:(lazy dims)
-          ~padding:(lazy None)
-          ()
-      in
-      Tn.update_memory_mode tn Tn.Never_virtual provenance;
-      Tn.Weak_table.replace roles tn role;
-      tn)
+  let tn =
+    Minted.mint ~memory_mode:(Tn.Never_virtual, provenance) ~like
+      ~key:(role_label ^ "|" ^ site_key)
+      ~label:role_label
+      ~dims:(lazy dims)
+      prec
+  in
+  Tn.Weak_table.replace roles tn role;
+  tn
 
 (* {1 Recognition}
 
@@ -88,23 +72,9 @@ let mint ~site_key ~role ~(like : Tn.t) prec dims =
    or the [FMA] form), where [a] reads the input at two axes [o + k] -- an output iterator plus a
    window iterator -- and [b] reads the kernel at the window iterators. *)
 
-let ( let* ) x f = Option.bind x ~f
-
-(* Every extracted loop starts at 0 with a positive, representable extent [to_ + 1]; an unchecked
+(* Every loop of a site starts at 0 with a positive, representable extent [to_ + 1]; an unchecked
    [to_ + 1] at [to_ = max_int] wraps to [min_int] and would mint negative-dimension buffers. *)
-type loop = { index : Idx.symbol; to_ : int; extent : int }
-
-let nest_of (stmt : LL.t) =
-  let rec go loops = function
-    | LL.For_loop { index; from_; to_; body; axis = LL.Serial } ->
-        if from_ <> 0 then None
-        else
-          let* extent = Idx.Checked.Int.add ~lo:0 to_ 1 in
-          go ({ index; to_; extent } :: loops) body
-    | LL.Set { tn; idcs; llsc; _ } -> Some (List.rev loops, tn, idcs, llsc)
-    | _ -> None
-  in
-  go [] stmt
+let loop_extent (l : loop) = if l.from_ <> 0 then None else Idx.Checked.Int.add ~lo:0 l.to_ 1
 
 (* One spatial axis of the conv: the output iterator [o] (extent [n_o]), the window iterator [k]
    (which the kernel reads plainly), and the axis of [a] reading [o + k]. *)
@@ -112,6 +82,7 @@ type conv_axis = { o : Idx.symbol; n_o : int; k : Idx.symbol; a_axis : int }
 
 type site = {
   loops : loop list;
+  extents : (Idx.symbol * int) list;  (** Each loop's {!loop_extent}, in the order of [loops]. *)
   d : Tn.t;
   di : Idx.Index_vec.t;
   a : Tn.t;
@@ -177,7 +148,8 @@ let match_rhs ~d ~di (llsc : LL.scalar_t) =
             Some (LL.Ternop (Ops.FMA, x, y, dd)) )
   | _ -> None
 
-let mentions s (idcs : Idx.Index_vec.t) =
+(* How many axes read [s], affinely or plainly. *)
+let occurrences s (idcs : Idx.Index_vec.t) =
   Idx.Index_vec.count idcs ~f:(Idx.axis_index_mentions_symbol s)
 
 let plain_at s (idcs : Idx.Index_vec.t) =
@@ -186,13 +158,14 @@ let plain_at s (idcs : Idx.Index_vec.t) =
     | _ -> None)
 
 let find_site (stmt : LL.t) : site option =
-  let* loops, d, di, llsc = nest_of stmt in
-  let* (a0, ai0), (b0, bi0), rebuild = match_rhs ~d ~di llsc in
-  let loop_syms = List.map loops ~f:(fun l -> l.index) in
-  let is_loop s = List.mem loop_syms s ~equal:Idx.equal_symbol in
-  let extent s =
-    List.find_map loops ~f:(fun l -> if Idx.equal_symbol l.index s then Some l.extent else None)
+  let* (n : nest) = nest_of stmt in
+  let loops = n.loops and d = n.tn and di = n.idcs in
+  let* extents =
+    List.map loops ~f:(fun l -> Option.map (loop_extent l) ~f:(fun n -> (l.index, n))) |> Option.all
   in
+  let* (a0, ai0), (b0, bi0), rebuild = match_rhs ~d ~di n.llsc in
+  let loop_syms = List.map loops ~f:(fun l -> l.index) in
+  let extent s = List.Assoc.find extents s ~equal:Idx.equal_symbol in
   (* The conv components of an index map: axes [o + k] with unit coefficients and offset 0. *)
   let conv_components idcs =
     Idx.Index_vec.to_list idcs
@@ -244,13 +217,13 @@ let find_site (stmt : LL.t) : site option =
      once in [a] (its conv axis) and once in [b] (plainly). *)
   let separable =
     List.for_all [ h; w ] ~f:(fun cx ->
-        mentions cx.o di = 1
+        occurrences cx.o di = 1
         && Option.is_some (plain_at cx.o di)
-        && mentions cx.o ai = 1
-        && mentions cx.o bi = 0
-        && mentions cx.k di = 0
-        && mentions cx.k ai = 1
-        && mentions cx.k bi = 1)
+        && occurrences cx.o ai = 1
+        && occurrences cx.o bi = 0
+        && occurrences cx.k di = 0
+        && occurrences cx.k ai = 1
+        && occurrences cx.k bi = 1)
     && (not (Idx.equal_symbol h.o w.o))
     && not (Idx.equal_symbol h.k w.k)
   in
@@ -266,7 +239,8 @@ let find_site (stmt : LL.t) : site option =
        channel (in [a] and [b]) or a batch axis (in [d] and [a]); every symbol occurs at most once
        per map; and a symbol not bound by the nest (a static index) never enters [b]. *)
     let no_dups l = not (List.contains_dup l ~compare:Idx.compare_symbol) in
-    no_dups d_o && no_dups a_o && no_dups b_o && List.for_all b_o ~f:is_loop
+    no_dups d_o && no_dups a_o && no_dups b_o
+    && List.for_all b_o ~f:(is_loop n)
     && List.for_all loop_syms ~f:(fun s ->
         is_special s
         || (mem d_o s && mem b_o s && not (mem a_o s))
@@ -309,7 +283,7 @@ let find_site (stmt : LL.t) : site option =
              canon_idx bi,
              List.map loops ~f:(fun l -> l.to_) ))
     in
-    Some { loops; d; di; a; ai; b; bi; prec; h; w; ic; rebuild; key }
+    Some { loops; extents; d; di; a; ai; b; bi; prec; h; w; ic; rebuild; key }
   else None
 
 (* {1 Emission} *)
@@ -357,21 +331,14 @@ let lin_comb prec (terms : (float * LL.scalar_t) list) : LL.scalar_t =
           else LL.Binop (Ops.Add, (acc, prec), (scaled c x, prec)))
 
 let seq_of = LL.unflat_lines
-
-(* Loops in the given order around [body], each over [0, n - 1]. *)
-let nest_around (loops : (Idx.symbol * int) list) body =
-  List.fold_right loops ~init:body ~f:(fun (index, n) body ->
-      LL.For_loop { index; from_ = 0; to_ = n - 1; body; axis = LL.Serial })
+let loop_over index n : loop = { index; from_ = 0; to_ = n - 1 }
 
 let rewrite_site (s : site) : LL.t option =
   let subst_idx =
     Option.value (Stdlib.Domain.DLS.get For_testing.subst_idx_hook) ~default:subst_idx
   in
   let p = s.prec in
-  let ext sym =
-    List.find_map_exn s.loops ~f:(fun l ->
-        if Idx.equal_symbol l.index sym then Some l.extent else None)
-  in
+  let ext sym = List.Assoc.find_exn s.extents sym ~equal:Idx.equal_symbol in
   let nth = s.h.n_o / 2 and ntw = s.w.n_o / 2 in
   let is_o sym = Idx.equal_symbol sym s.h.o || Idx.equal_symbol sym s.w.o in
   let is_k sym = Idx.equal_symbol sym s.h.k || Idx.equal_symbol sym s.w.k in
@@ -409,7 +376,7 @@ let rewrite_site (s : site) : LL.t option =
   in
   let loops_of fm axes =
     List.map axes ~f:(fun sym ->
-        (List.Assoc.find_exn fm sym ~equal:Idx.equal_symbol, tiled_ext sym))
+        loop_over (List.Assoc.find_exn fm sym ~equal:Idx.equal_symbol) (tiled_ext sym))
   in
   let fix i = Idx.Fixed_idx i in
   let set tn idcs llsc = LL.Set { tn; idcs; llsc; debug = "" } in
@@ -432,9 +399,7 @@ let rewrite_site (s : site) : LL.t option =
       |> Option.all
     in
     let loops = loops_of fm (in_order u_axes) in
-    Some
-      (fun u ->
-        nest_around loops (seq_of (List.map entries ~f:(fun (uidx, rhs) -> set u uidx rhs))))
+    Some (fun u -> wrap loops (seq_of (List.map entries ~f:(fun (uidx, rhs) -> set u uidx rhs))))
   in
   (* 2. The input transform [V = B^T x B], per 4x4 tile at [(2 th, 2 tw)]. *)
   let* mk_input =
@@ -465,9 +430,7 @@ let rewrite_site (s : site) : LL.t option =
       |> Option.all
     in
     let loops = loops_of fm (in_order v_axes) in
-    Some
-      (fun v ->
-        nest_around loops (seq_of (List.map entries ~f:(fun (vidx, rhs) -> set v vidx rhs))))
+    Some (fun v -> wrap loops (seq_of (List.map entries ~f:(fun (vidx, rhs) -> set v vidx rhs))))
   in
   (* 3. The 16 per-position contractions over the reduction channel: the write loops in [d]'s axis
      order (so the output channel, [d]'s minor axis, is the innermost write loop), the reduction
@@ -480,12 +443,12 @@ let rewrite_site (s : site) : LL.t option =
     let mi = node_idx fm ~xi:xi_i ~nu:nu_i m_axes in
     let vi = node_idx fm ~xi:xi_i ~nu:nu_i v_axes in
     let ui = node_idx fm ~xi:xi_i ~nu:nu_i u_axes in
-    let loops = (xi, 4) :: (nu, 4) :: loops_of fm (m_axes @ [ s.ic ]) in
+    let loops = loop_over xi 4 :: loop_over nu 4 :: loops_of fm (m_axes @ [ s.ic ]) in
     fun u v m ->
       let rhs =
         LL.Binop (Ops.Add, (get m mi, p), (LL.Binop (Ops.Mul, (get v vi, p), (get u ui, p)), p))
       in
-      seq_of [ LL.Zero_out m; nest_around loops (set m mi rhs) ]
+      seq_of [ LL.Zero_out m; wrap loops (set m mi rhs) ]
   in
   (* 4. The inverse transform [Y = A^T M A] into each 2x2 output tile, accumulated into [d] so its
      prior contents (the zeroing ahead of the nest, or anything else) keep their meaning. *)
@@ -520,7 +483,7 @@ let rewrite_site (s : site) : LL.t option =
               let terms = List.map m_reads ~f:(fun (c, midx) -> (c, get m midx)) in
               set s.d di (LL.Binop (Ops.Add, (get s.d di, p), (lin_comb p terms, p))))
         in
-        nest_around loops (seq_of body))
+        wrap loops (seq_of body))
   in
   (* 5. Odd output extents: the last row, then the last column of the rows above it, in the direct
      form -- the original statement over fresh symbols and restricted ranges, disjoint strips. *)
@@ -531,15 +494,16 @@ let rewrite_site (s : site) : LL.t option =
     let* di = f s.di in
     let* rhs = s.rebuild f in
     let body = set s.d di rhs in
-    Some
-      (List.fold_right s.loops ~init:body ~f:(fun l body ->
-           let index = List.Assoc.find_exn fm l.index ~equal:Idx.equal_symbol in
-           let from_, to_ =
-             if Idx.equal_symbol l.index s.h.o then h_range
-             else if Idx.equal_symbol l.index s.w.o then w_range
-             else (0, l.to_)
-           in
-           LL.For_loop { index; from_; to_; body; axis = LL.Serial }))
+    let strip_loop (l : loop) : loop =
+      let index = List.Assoc.find_exn fm l.index ~equal:Idx.equal_symbol in
+      let from_, to_ =
+        if Idx.equal_symbol l.index s.h.o then h_range
+        else if Idx.equal_symbol l.index s.w.o then w_range
+        else (0, l.to_)
+      in
+      { index; from_; to_ }
+    in
+    Some (wrap (List.map s.loops ~f:strip_loop) body)
   in
   let* strips =
     Option.all
@@ -552,7 +516,7 @@ let rewrite_site (s : site) : LL.t option =
       else [])
   in
   (* Mint transformed buffers only after every substitution has succeeded, so a declined site leaves
-     no entries in [minted] or [roles]. *)
+     no entries in the memo or [roles]. *)
   let u = mint ~site_key:s.key ~role:`Kernel ~like:s.b p (dims u_axes) in
   let v = mint ~site_key:s.key ~role:`Input ~like:s.a p (dims v_axes) in
   let m = mint ~site_key:s.key ~role:`Product ~like:s.d p (dims m_axes) in

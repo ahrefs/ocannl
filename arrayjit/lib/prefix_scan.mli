@@ -123,12 +123,6 @@ val state_owner : Tnode.t -> int option
 (** The uid of the target node a carried state accumulates into, when the node is a state this
     module minted. *)
 
-val reset : unit -> unit
-(** Drops the memoized state nodes (the tier's session-reset hook; also run ahead of an
-    accessibility snapshot). Sibling lowerings of one program mint the same nodes, keyed by the
-    matched site -- the target, the match's ordinal among the scans into it, the precision -- which
-    keeps them on one analysis-cache key. *)
-
 val rewrite : Low_level.t -> Low_level.t
 (** The pass over raw lowered code (no gate: the tier consults {!enabled}). Every eligible nest is
     rewritten in place; a routine without one is returned as is. Idempotent: a scan is not a nest.

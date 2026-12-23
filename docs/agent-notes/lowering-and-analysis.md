@@ -862,7 +862,10 @@ files.
   gh-ocannl-1859), a memo by the source node it was minted for and a marker by the minted node, so a
   session's rewrite state goes with the graphs it drops and code holding a node keeps its marker
   through a memo reset; `retained` is the census, and it plateaus with the analysis cache's window
-  rather than draining until that cache is cleared. Two traps from writing the first member: (a) relate nests through the axes of the nodes they
+  rather than draining until that cache is cleared. A member mints through `Rewrite_kit`:
+  `Minted.Make` gives it a namespace, ids and a memo already registered with the tier's reset, and
+  `Gate.make` takes the configuration read as a thunk, its key literal spelled in the member, where
+  the config scans look for it. Two traps from writing the first member: (a) relate nests through the axes of the nodes they
   share (a role signature per node), never through loop symbols -- every nest mints its own, and
   the reduced iterator is not reliably innermost; (b) do not force a chain virtual to make the
   `[seq, seq]` buffers disappear -- a lineage decision binds every later routine, and the composed

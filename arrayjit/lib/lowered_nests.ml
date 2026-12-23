@@ -178,6 +178,33 @@ let routine_of (llc : LL.t) : routine =
 let writers r tn = Hashtbl.find_multi r.writers tn |> List.sort ~compare:Int.compare
 let reads_at r pos = r.reads.(pos)
 
+let readers r tn =
+  List.filter (List.range 0 (Array.length r.stmts)) ~f:(fun pos -> Set.mem r.reads.(pos) tn)
+
+(* The positions reading [tn] other than the statements writing it (an accumulation reads its own
+   target). *)
+let outside_readers r tn =
+  let ws = writers r tn in
+  List.filter (readers r tn) ~f:(fun pos -> not (List.mem ws pos ~equal:Int.equal))
+
+let target_of r pos =
+  match (r.stmts.(pos), r.nests.(pos)) with
+  | LL.Zero_out tn, _ -> Some tn
+  | _, Some n -> Some n.tn
+  | _ -> None
+
+(* [tn]'s writers are a zeroing followed by accumulating nests: its value is the sum of their
+   contributions, [(zeroing, [(position, nest, contribution)])]. *)
+let accumulated r tn =
+  match writers r tn with
+  | z :: accs when match r.stmts.(z) with LL.Zero_out tn' -> Tn.equal tn tn' | _ -> false ->
+      List.map accs ~f:(fun pos ->
+          let* n = r.nests.(pos) in
+          match reduction n with Some (Ops.Add, rhs) -> Some (pos, n, rhs) | _ -> None)
+      |> Option.all
+      |> Option.map ~f:(fun accs -> (z, accs))
+  | _ -> None
+
 (* The one pointwise nest defining [tn], if it is defined exactly once and elementwise. *)
 let definition r tn =
   match writers r tn with
