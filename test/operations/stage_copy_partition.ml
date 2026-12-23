@@ -141,6 +141,14 @@ let unit_coeff_on sym = function
       List.exists symbols ~f:(fun (c, s) -> c = 1 && Ir.Indexing.equal_symbol sym s)
   | Ir.Indexing.Fixed_idx _ | Ir.Indexing.Sub_axis | Ir.Indexing.Concat _ -> false
 
+let unit_on_src_minor_reads syms ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
+  LL.affine_accesses post.LL.llc
+  |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
+      if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
+        let minor = Ir.Indexing.Index_vec.get a.a_map (Ir.Indexing.Index_vec.length a.a_map - 1) in
+        Some (List.exists syms ~f:(fun s -> unit_coeff_on s minor))
+      else None)
+
 let wg_unit_on_src_minor_reads ?slot ~(source : Ir.Tnode.t) (post : LL.optimized) : bool list =
   let wg_syms =
     LL.hardware_axes post.LL.llc
@@ -148,12 +156,7 @@ let wg_unit_on_src_minor_reads ?slot ~(source : Ir.Tnode.t) (post : LL.optimized
         let slot_ok = match slot with None -> true | Some s -> Int.equal a.LL.ha_slot s in
         if Poly.equal a.LL.ha_kind `Workgroup && slot_ok then Some a.LL.ha_index else None)
   in
-  LL.affine_accesses post.LL.llc
-  |> List.filter_map ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
-      if (not a.a_write) && (not a.a_whole) && Ir.Tnode.equal a.a_tn source then
-        let minor = Ir.Indexing.Index_vec.get a.a_map (Ir.Indexing.Index_vec.length a.a_map - 1) in
-        Some (List.exists wg_syms ~f:(fun s -> unit_coeff_on s minor))
-      else None)
+  unit_on_src_minor_reads wg_syms ~source post
 
 let slot0_unit_on_src_minor_reads = wg_unit_on_src_minor_reads ~slot:0
 
@@ -1202,3 +1205,89 @@ let () =
     (fun label ->
       p_close label (run_sibling ~routine_name:"scp_2516_par_64x8" p_64x8_out) want ~tol:(fun _ ->
           1e-3))
+
+(* gh-ocannl-2577: the greedy dense walk runs out of divisors at slot 2. Keep the guarded four-cell
+   x load: both guard-free orders measured slower on discrete HIP. *)
+let () =
+  let k = 32 and n = 64 in
+  let operand label modulus =
+    let values =
+      Array.init (k * n)
+        ~f:(Ll_test.cycle_flat ~dims:[| k; n |] ~modulus ~offset:1. ~stride:(1. /. 1024.))
+    in
+    NTDSL.ndarray values ~label:[ label ] ~output_dims:[ k; n ] ()
+  in
+  (* Every k tile differs. The dyadic sums have numerators at most 32 * 251 * 2048 < 2^24, so exact
+     comparison also works on f32. *)
+  let dy = operand "scp_2577_dy" 251 and x = operand "scp_2577_x" 2048 in
+  let%op dw = dy +* "ko; ki => oi" x in
+  Train.set_materialized dw.Tensor.value;
+  let comp = named "scp_2577_wgrad" (Train.forward dw) in
+  let base = Ll_test.captured_lowering ~name:"scp_2577_capture" comp in
+  let limits =
+    {
+      Ir.Backend_intf.no_hardware_limits with
+      max_threads_per_workgroup = Some 1024;
+      max_workgroup_memory_bytes = Some 49152;
+      max_workgroup_dims = Some (1024, 1024, 64);
+    }
+  in
+  let leaf =
+    Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits base
+    |> List.find_exn ~f:(fun p ->
+        Autotune.scalar_blocktile p && p.sk_bm = 64 && p.sk_bn = 64 && p.sk_bk = 8 && p.sk_tm = 4
+        && p.sk_tn = 4 && not p.sk_no_bank_pad)
+  in
+  let transform opt =
+    Sched.apply
+      (Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:leaf opt))
+      opt
+  in
+  let post = transform base in
+  p "gh2577: wgrad 64x64x8/4x4 launches an (8, 2, 16) workgroup"
+    (Array.equal Int.equal (LL.launch_dims post.llc).block [| 8; 2; 16 |]);
+  let guards = ref [] in
+  Ll_test.walk post.llc ~on_stmt:(function
+    | LL.If { cond = c, _; body } -> guards := (c, body) :: !guards
+    | _ -> ());
+  let copy_steps = ref [] in
+  p "gh2577: the only guard is slot 2 < 8 on x, leaving dy unguarded"
+    (match !guards with
+    | [ (LL.Binop (Cmplt, (Embed_index (Iterator t), _), (Constant 8., _)), body) ] ->
+        let reads = ref [] in
+        Ll_test.walk body
+          ~on_get:(fun tn -> reads := tn :: !reads)
+          ~on_stmt:(function
+            | LL.For_loop { axis = Serial; index; from_ = 0; to_ = 3; _ } ->
+                copy_steps := index :: !copy_steps
+            | _ -> ());
+        List.equal Ir.Tnode.equal !reads [ x.Tensor.value ]
+        && List.exists (LL.hardware_axes post.llc) ~f:(fun a ->
+            Poly.equal a.ha_kind `Workgroup && a.ha_slot = 2
+            && Ir.Indexing.equal_symbol a.ha_index t)
+    | _ -> false);
+  p_all "gh2577: each active thread loads four adjacent spatial cells of x"
+    (unit_on_src_minor_reads !copy_steps ~source:x.Tensor.value post)
+    ~f:Fn.id;
+  p_all "gh2577: slot 1 has unit stride on the spatial axis of dy"
+    (wg_unit_on_src_minor_reads ~slot:1 ~source:dy.Tensor.value post)
+    ~f:Fn.id;
+  let stores = Ll_test.tile_store_partitions ~tiles:post.workgroup_shared post.llc in
+  p_all ~min:2 "gh2577: both wgrad stores use all three workgroup axes" stores
+    ~f:(fun (n_wg, named_all) -> n_wg = 3 && named_all);
+  let gpu_leg = Verdict.leg ~when_:has_shared ~on:backend_name () in
+  in_leg ~leg:gpu_leg "gh2577: staged wgrad matches materialized unstaged execution" (fun label ->
+      let run name f =
+        let ctx, routine =
+          Context.compile ~name
+            ~lowered_transform:(fun o -> [ f o ])
+            (Context.auto ()) comp Ir.Indexing.Empty
+        in
+        let ctx =
+          Context.set_values ctx dw.Tensor.value
+            (Array.init (n * n) ~f:(fun i -> Float.of_int (1000 + i)))
+        in
+        Context.get_values (Context.run ctx routine) dw.Tensor.value
+      in
+      let want = run "scp_2577_serial" Fn.id in
+      p_close label (run "scp_2577_staged" transform) want ~tol:(fun _ -> 0.))

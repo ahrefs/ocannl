@@ -120,3 +120,9 @@ gh2516: outproj b256 64x64x8/4x4 bgrid partitions both tile stores across 3 WG l
 gh2516: outproj b256 64x64x8/4x4 bgrid maps slot 0 unit-stride on w minor axis: true
 gh2516: outproj b256 64x64x8/4x4 bgrid maps slot 0 unit-stride on x minor axis: true
 gh2516: executed 64x64x8/4x4 bgrid 3D-split parity outproj fixture matches serial reference: true
+gh2577: wgrad 64x64x8/4x4 launches an (8, 2, 16) workgroup: true
+gh2577: the only guard is slot 2 < 8 on x, leaving dy unguarded: true
+gh2577: each active thread loads four adjacent spatial cells of x: true
+gh2577: slot 1 has unit stride on the spatial axis of dy: true
+gh2577: both wgrad stores use all three workgroup axes: true
+gh2577: staged wgrad matches materialized unstaged execution: true
