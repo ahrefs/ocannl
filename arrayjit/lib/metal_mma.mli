@@ -101,7 +101,8 @@ val operand_loads :
     [Metal_backend.C_syntax_config]'s members of the same names, given what only the backend knows:
     [typ_of_prec], its type spelling, and [mma_available], whether the devices have
     [simdgroup_matrix]. The latter is a function because answering it opens the devices: it is asked
-    only about a call everything else accepts. *)
+    only once the precisions, extents, layouts and the [a] and [b] spaces are accepted; the
+    destination's space is judged after it. *)
 
 val mma_kernel_prologue :
   typ_of_prec:(Ops.prec -> string) ->
