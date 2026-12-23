@@ -117,10 +117,10 @@ val operand_loads :
   tb:bool ->
   a:Backend_intf.mma_operand_place ->
   b:Backend_intf.mma_operand_place ->
-  bool * bool
-(** [(false, false)]: no [ldmatrix] analogue — {!accepts} declines a swizzled operand, and every
-    load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The backend's
-    [C_syntax_config.mma_operand_loads]. *)
+  Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+(** [(Fragment_load, Fragment_load)]: no [ldmatrix] analogue — {!accepts} declines a swizzled
+    operand, and every load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The
+    backend's [C_syntax_config.mma_operand_loads]. *)
 
 val mma_peak_f16 : Backend_intf.mma_peak
 (** Advisory dense RDNA3 WMMA peak for FP16 operands (gh-ocannl-1092), reporting-only. *)

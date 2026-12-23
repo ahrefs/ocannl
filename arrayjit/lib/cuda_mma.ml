@@ -337,11 +337,21 @@ let ldmatrix_eligible : Backend_intf.mma_operand_place -> bool = function
   | (`Shared | `Device | `Thread), (`Plain | `Swizzled_b128) -> false
 
 (* The emission scope's arm: the census reads it off the statement's destination, the cost model off
-   the schedule's simdgroup fragments. *)
+   the schedule's simdgroup fragments. An [ldmatrix.xN] fills [N] 4-byte registers per lane: every
+   inline-PTX arm that issues one takes A through [.x4] and B through [.x2] ([a_regs] and [b_regs]
+   in {!inline_ptx_statement_lines}). *)
 let operand_loads ~cc ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b =
   match resolve_arm ~cc ~a_prec ~b_prec ~d_prec ~scope with
-  | None -> (false, false)
-  | Some arm -> arm_ldmatrix_operands arm ~ta ~tb ~a:(ldmatrix_eligible a) ~b:(ldmatrix_eligible b)
+  | None -> (Backend_intf.Gather, Backend_intf.Gather)
+  | Some (Wmma _) -> (Fragment_load, Fragment_load)
+  | Some (Inline_ptx _ as arm) ->
+      let load ~registers ldmatrix : Backend_intf.mma_operand_load =
+        if ldmatrix then Ldmatrix { lane_bytes = 4 * registers } else Gather
+      in
+      let a_ldm, b_ldm =
+        arm_ldmatrix_operands arm ~ta ~tb ~a:(ldmatrix_eligible a) ~b:(ldmatrix_eligible b)
+      in
+      (load ~registers:4 a_ldm, load ~registers:2 b_ldm)
 
 (* The inline-PTX bodies load an [a] and a [b] fragment inside their [__mi x __ni x __ki] loops, so
    each is reloaded for every tile of the other's free axis; wmma loads its B row of fragments and
@@ -352,13 +362,7 @@ let arm_reloads_operands = function Inline_ptx _ -> true | Wmma _ -> false
 
 let operand_fragments ~cc ~a_prec ~b_prec ~d_prec ~scope =
   Option.map (resolve_arm ~cc ~a_prec ~b_prec ~d_prec ~scope) ~f:(fun arm ->
-      {
-        Backend_intf.mf_tile = arm_tile arm;
-        mf_reloads = arm_reloads_operands arm;
-        (* wmma's opaque fragments load whole through [load_matrix_sync]; the inline-PTX arms gather
-           per lane. *)
-        mf_fragment_loads = (match arm with Wmma _ -> true | Inline_ptx _ -> false);
-      })
+      { Backend_intf.mf_tile = arm_tile arm; mf_reloads = arm_reloads_operands arm })
 
 (* Shared by statement and scope for the inline-PTX arms: the intrinsic divides the block, the
    device meets the arm's floor, and every operand is plain or shared-swizzled, the latter only for

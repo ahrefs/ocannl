@@ -931,14 +931,13 @@ module type C_syntax_config = sig
       tb:bool ->
       a:Backend_intf.mma_operand_place ->
       b:Backend_intf.mma_operand_place ->
-      bool * bool
-    (** Which of an accepted {!mma_syntax} call's [a] and [b] operands load through a
-        warp-cooperative matrix load ([ldmatrix]) rather than per-lane gathers. Shared-swizzled
+      Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
+    (** How an accepted {!mma_syntax} call loads its [a] and its [b] operand. Shared-swizzled
         operands can also use byte gathers, so layout alone cannot establish [ldmatrix] emission:
         derive it from the rule the emission itself applies. Read twice, so the two cannot drift: by
-        the rendering census ([Mma_intrinsics_ldmatrix] when either is [true]) and, published as
-        {!Backend_intf.codegen_capabilities.mma_operand_loads}, by the cost model's load tie-break
-        (gh-ocannl-1254). Backends without that instruction inherit [(false, false)]. *)
+        the rendering census ([Mma_intrinsics_ldmatrix] when either is an [Ldmatrix]) and, published
+        as {!Backend_intf.codegen_capabilities.mma_operand_loads}, by the cost model's load
+        tie-break (gh-ocannl-1254). Backends without mma arms inherit [(Gather, Gather)]. *)
 
     val mma_operand_fragments :
       a_prec:Ops.prec ->

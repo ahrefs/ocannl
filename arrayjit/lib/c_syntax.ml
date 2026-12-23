@@ -1025,7 +1025,10 @@ struct
   (* No tile-MMA units on plain C backends: [Tile_mma] renders its scalar fallback under the [lane
      == 0] guard. *)
   let mma_syntax = None
-  let mma_operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ = (false, false)
+
+  let mma_operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
+    (Backend_intf.Gather, Backend_intf.Gather)
+
   let mma_operand_fragments ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ = None
   let mma_arm ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ = None
   let mma_fragment_syntax = None
@@ -4413,11 +4416,10 @@ module C_syntax (Raw : C_syntax_config) = struct
                 in
                 let uses_ldmatrix =
                   match (place a_src, place b_src) with
-                  | Some a, Some b ->
-                      let a_ldm, b_ldm =
-                        B.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b
-                      in
-                      a_ldm || b_ldm
+                  | Some a, Some b -> (
+                      match B.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b with
+                      | Backend_intf.Ldmatrix _, _ | _, Backend_intf.Ldmatrix _ -> true
+                      | (Fragment_load | Gather), (Fragment_load | Gather) -> false)
                   | _ -> false
                 in
                 record (if uses_ldmatrix then Mma_intrinsics_ldmatrix else Mma_intrinsics);

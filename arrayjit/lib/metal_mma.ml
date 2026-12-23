@@ -165,12 +165,13 @@ let k_loop_lines ~a_frag ~b_frag ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k =
    both emission scopes, whose hooks share [k_loop_lines]. *)
 let operand_fragments ~a_prec ~b_prec ~d_prec ~scope:_ =
   Option.map (mma_accumulator ~d_prec ~a_prec ~b_prec) ~f:(fun _ ->
-      { Backend_intf.mf_tile = (tile, tile, tile); mf_reloads = false; mf_fragment_loads = true })
+      { Backend_intf.mf_tile = (tile, tile, tile); mf_reloads = false })
 
 (* [simdgroup_load] takes a plain pointer and leading dimension; the hooks decline a swizzled
    operand (gh-ocannl-481 item 3, D2) and every load [k_loop_lines] emits is that whole-fragment
    call, so no operand of an accepted call loads through a swizzle-aware matrix load. *)
-let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ = (false, false)
+let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
+  (Backend_intf.Fragment_load, Backend_intf.Fragment_load)
 
 (* --- MSL text of the hooks --- *)
 

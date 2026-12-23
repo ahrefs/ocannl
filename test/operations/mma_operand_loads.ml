@@ -104,15 +104,20 @@ let format_of = function
 
 let has src s = String.is_substring src ~substring:s
 
+let through_ldmatrix (a, b) =
+  let is = function BI.Ldmatrix _ -> true | BI.Fragment_load | BI.Gather -> false in
+  (is a, is b)
+
 (* One leg: what the capability answers for the staged operands' places, against the [ldmatrix]
    forms and census the compiled kernel carries. *)
 let leg ~tag ~a ~b ~d_prec ?(bm = 16) ?(bk = 16) ?(ta = false) ?(tb = false) ~swz_a ~swz_b () =
   let a_prec = Lazy.force a.Tensor.value.Tn.storage_prec
   and b_prec = Lazy.force b.Tensor.value.Tn.storage_prec in
   let promised =
-    caps.BI.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope:BI.Mma_per_statement ~ta ~tb
-      ~a:(`Shared, layout swz_a)
-      ~b:(`Shared, layout swz_b)
+    through_ldmatrix
+      (caps.BI.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope:BI.Mma_per_statement ~ta ~tb
+         ~a:(`Shared, layout swz_a)
+         ~b:(`Shared, layout swz_b))
   in
   let label =
     Printf.sprintf "%s: the kernel loads through ldmatrix exactly the operands the capability names"
@@ -164,9 +169,10 @@ let leg ~tag ~a ~b ~d_prec ?(bm = 16) ?(bk = 16) ?(ta = false) ?(tb = false) ~sw
       List.fold Ir.Cuda_mma.all_of_arm ~init:0 ~f:(fun top arm ->
           Int.max top (Ir.Cuda_mma.arm_floor arm))
     in
-    Ir.Cuda_mma.operand_loads ~cc ~a_prec ~b_prec ~d_prec ~scope:BI.Mma_per_statement ~ta ~tb
-      ~a:(`Shared, layout swz_a)
-      ~b:(`Shared, layout swz_b)
+    through_ldmatrix
+      (Ir.Cuda_mma.operand_loads ~cc ~a_prec ~b_prec ~d_prec ~scope:BI.Mma_per_statement ~ta ~tb
+         ~a:(`Shared, layout swz_a)
+         ~b:(`Shared, layout swz_b))
   in
   (promised, cuda)
 
@@ -240,8 +246,9 @@ let () =
                         List.concat_map places ~f:(fun a ->
                             List.map places ~f:(fun b ->
                                 ( (a, b),
-                                  caps.BI.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb
-                                    ~a ~b ))))))))
+                                  through_ldmatrix
+                                    (caps.BI.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta
+                                       ~tb ~a ~b) ))))))))
   in
   let eligible (place : BI.mma_operand_place) = Poly.equal place (`Shared, `Swizzled_b128) in
   p_all "only a swizzled shared operand is ever loaded through ldmatrix" all_cases

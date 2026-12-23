@@ -13,12 +13,6 @@ let node_space (opt : Low_level.optimized) (tn : Tn.t) =
 (* A [Tile_mma]'s operations per execution, before its lane group shares them. *)
 let tile_mma_ops ~m ~n ~k = 2 * m * n * k
 
-type operand_load =
-  | Ldmatrix of { lane_bytes : int }
-  | Fragment_load
-  | Gather of { elt_bytes : int }
-[@@deriving sexp_of, equal]
-
 (* A [Tile_mma] operand's space and layout as the renderer classifies them: its {!node_space};
    [`Swizzled_b128] for a [Swizzle_b128] entry of [optimized.swizzled]. *)
 let operand_place (opt : Low_level.optimized) (tn : Tn.t) : Device_description.mma_operand_place =
@@ -30,7 +24,8 @@ let operand_place (opt : Low_level.optimized) (tn : Tn.t) : Device_description.m
   in
   (space, layout)
 
-let operand_load_instructions ~lanes ~elements ~elt_bytes = function
+let operand_load_instructions ~lanes ~elements ~elt_bytes :
+    Device_description.mma_operand_load -> int = function
   (* One matrix load delivers [lane_bytes] to each lane; a partial one still costs an
      instruction. *)
   | Ldmatrix { lane_bytes } ->
@@ -38,40 +33,29 @@ let operand_load_instructions ~lanes ~elements ~elt_bytes = function
   (* One cooperative load per fragment ([nvcuda::wmma::load_matrix_sync]). *)
   | Fragment_load -> 1
   (* One load per element a lane gathers, whatever its width. *)
-  | Gather _ -> (elements + lanes - 1) / lanes
+  | Gather -> (elements + lanes - 1) / lanes
 
 (* One execution of an accepted statement, per lane: per intrinsic tile [(tm, tn, tk)] of the arm's
    own description, the emission loads [a] fragments ([tm x tk]) and [b] fragments ([tk x tn]): once
    per reduction step each, reused across the other's free axis, or -- where the arm reloads -- for
-   every tile of that axis too. [a]'s [ldmatrix] form is [.x4] (16 bytes per lane), [b]'s [.x2] (8
-   bytes per lane), in every inline-PTX arm; an arm whose fragments load whole ([mf_fragment_loads]:
-   wmma, [simdgroup_load], rocWMMA) issues one load per fragment. Extents the tile does not divide
-   (the arm declines them) have no count. *)
-let statement_operand_load_forms (fragments : Device_description.mma_fragments)
-    ~ldmatrix:(a_ldm, b_ldm) ~a_prec ~b_prec ~lanes ~m ~n ~k =
-  let { Device_description.mf_tile = tm, tn, tk; mf_reloads; mf_fragment_loads } = fragments in
+   every tile of that axis too. Extents the tile does not divide (the arm declines them) have no
+   count. *)
+let statement_operand_loads (fragments : Device_description.mma_fragments) ~loads:(a_load, b_load)
+    ~a_prec ~b_prec ~lanes ~m ~n ~k =
+  let { Device_description.mf_tile = tm, tn, tk; mf_reloads } = fragments in
   if tm > 0 && tn > 0 && tk > 0 && m % tm = 0 && n % tn = 0 && k % tk = 0 then
     let mt = m / tm and nt = n / tn and kt = k / tk in
     let a_frags, b_frags =
       if mf_reloads then (mt * nt * kt, mt * nt * kt) else (mt * kt, nt * kt)
     in
-    let loads prec ldm ~lane_bytes ~elements ~frags =
-      let elt_bytes = Ops.prec_in_bytes prec in
-      let form =
-        if ldm then Ldmatrix { lane_bytes }
-        else if mf_fragment_loads then Fragment_load
-        else Gather { elt_bytes }
-      in
-      (form, frags * operand_load_instructions ~lanes:(max 1 lanes) ~elements ~elt_bytes form)
+    let instructions load prec ~elements =
+      operand_load_instructions ~lanes:(max 1 lanes) ~elements ~elt_bytes:(Ops.prec_in_bytes prec)
+        load
     in
     Some
-      ( loads a_prec a_ldm ~lane_bytes:16 ~elements:(tm * tk) ~frags:a_frags,
-        loads b_prec b_ldm ~lane_bytes:8 ~elements:(tk * tn) ~frags:b_frags )
+      ( a_frags * instructions a_load a_prec ~elements:(tm * tk),
+        b_frags * instructions b_load b_prec ~elements:(tk * tn) )
   else None
-
-let statement_operand_loads fragments ~ldmatrix ~a_prec ~b_prec ~lanes ~m ~n ~k =
-  Option.map (statement_operand_load_forms fragments ~ldmatrix ~a_prec ~b_prec ~lanes ~m ~n ~k)
-    ~f:(fun ((_, a), (_, b)) -> (a, b))
 
 (* Every [Tile_mma] statement the statement walk reaches, with its executions per lane group ([scale
    / lanes]), lanes and emission scope -- [None] where the renderer's layouts or the backend's hook
@@ -212,11 +196,10 @@ let tile_mma_operand_forms ~(capabilities : Device_description.codegen_capabilit
                   capabilities.mma_operand_fragments ~a_prec ~b_prec ~d_prec ~scope ))
           in
           match description with
-          | Some ((a_place, b_place), ldmatrix, Some fragments) ->
-              Option.map
-                (statement_operand_load_forms fragments ~ldmatrix ~a_prec ~b_prec ~lanes ~m ~n ~k)
-                ~f:(fun ((a_form, a_loads), (b_form, b_loads)) ->
-                  (scale / lanes, [ (a_place, a_form, a_loads); (b_place, b_form, b_loads) ]))
+          | Some ((a_place, b_place), ((a_load, b_load) as loads), Some fragments) ->
+              Option.map (statement_operand_loads fragments ~loads ~a_prec ~b_prec ~lanes ~m ~n ~k)
+                ~f:(fun (a_count, b_count) ->
+                  (scale / lanes, [ (a_place, a_load, a_count); (b_place, b_load, b_count) ]))
           | Some (_, _, None) | None -> None)
       | _ -> None)
 
@@ -243,7 +226,7 @@ let device_operand_gathers ~capabilities opt =
               (module Int)
               operands
               ~f:(fun (((space, _) : Device_description.mma_operand_place), form, loads) ->
-                match (space, form) with `Device, Gather _ -> loads | _ -> 0))
+                match (space, form) with `Device, Device_description.Gather -> loads | _ -> 0))
 
 let accepted_tile_mma_flops ~capabilities (opt : Low_level.optimized) =
   List.sum

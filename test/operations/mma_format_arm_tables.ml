@@ -30,11 +30,11 @@
    operand loads counted as each lane executes them: the reads of [__mma_ap] or [__mma_bp], weighted
    by their enclosing loop extents (an element gather reads its pointer once per element, an
    [ldmatrix] address or a whole-fragment load once). The count must be the cost model's for that
-   statement under the backend's own description -- [mma_operand_loads] for the [ldmatrix] choice --
-   so a renderer that starts reloading a fragment, or a description whose tile, reload,
-   whole-fragment or [ldmatrix] flag drifts from the loop, disagrees here with no device. The
-   counter reads line-shaped forms only: one loop header ([for (...; __x < N; ...) {]), closing
-   brace or statement per line, as the renderers emit them. *)
+   statement under the backend's own description -- [mma_operand_loads] for the load forms -- so a
+   renderer that starts reloading a fragment, or a description whose tile, reload, whole-fragment or
+   [ldmatrix] flag drifts from the loop, disagrees here with no device. The counter reads
+   line-shaped forms only: one loop header ([for (...; __x < N; ...) {]), closing brace or statement
+   per line, as the renderers emit them. *)
 
 open Base
 open Verdict.Claims
@@ -69,7 +69,7 @@ type table = {
     tb:bool ->
     a:BI.mma_operand_place ->
     b:BI.mma_operand_place ->
-    bool * bool;
+    BI.mma_operand_load * BI.mma_operand_load;
       (** The backend's [mma_operand_loads]. *)
   k_loop :
     a_prec:Ir.Ops.prec ->
@@ -304,13 +304,11 @@ let counted table ~scope (a_prec, b_prec, d_prec) =
                   List.concat_map places ~f:(fun a ->
                       List.map places ~f:(fun b ->
                           let m = mt * tm and n = nt * tn and k = kt * tk in
-                          let ((a_ldm, b_ldm) as ldmatrix) =
-                            table.loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b
-                          in
+                          let loads = table.loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b in
                           let agrees =
                             Option.map (render ~ta ~tb ~a ~b ~m ~n ~k) ~f:(fun lines ->
                                 let model =
-                                  Ir.Cost_model.statement_operand_loads fragments ~ldmatrix ~a_prec
+                                  Ir.Cost_model.statement_operand_loads fragments ~loads ~a_prec
                                     ~b_prec ~lanes:(lanes table) ~m ~n ~k
                                 in
                                 let got = executed_loads lines in
@@ -332,7 +330,13 @@ let counted table ~scope (a_prec, b_prec, d_prec) =
                                    (show got ~default:"unbalanced") (show model ~default:"none");
                                  false))
                           in
-                          { ldmatrix = a_ldm || b_ldm; agrees })))))
+                          {
+                            ldmatrix =
+                              (match loads with
+                              | BI.Ldmatrix _, _ | _, BI.Ldmatrix _ -> true
+                              | (Fragment_load | Gather), (Fragment_load | Gather) -> false);
+                            agrees;
+                          })))))
   | _ -> []
 
 let rows table =

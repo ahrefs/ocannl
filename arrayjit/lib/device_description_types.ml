@@ -652,6 +652,17 @@ type mma_operand_place = [ `Device | `Shared | `Thread ] * [ `Plain | `Swizzled_
     per-thread array) and its physical layout ([`Swizzled_b128] for a [Low_level.Swizzle_b128]
     staged tile). What {!codegen_capabilities.mma_operand_loads} decides the load path by. *)
 
+(** How an mma arm's emission brings an operand's fragments into registers. *)
+type mma_operand_load =
+  | Ldmatrix of { lane_bytes : int }
+      (** A warp-cooperative matrix load ([ldmatrix] on CUDA) delivering [lane_bytes] to each lane
+          per instruction. *)
+  | Fragment_load
+      (** A whole fragment loaded by one cooperative call (CUDA's wmma and rocWMMA's
+          [load_matrix_sync], Metal's [simdgroup_load]). *)
+  | Gather  (** Per-lane gathers, one load per element. *)
+[@@deriving sexp_of]
+
 type mma_fragments = {
   mf_tile : int * int * int;
       (** The intrinsic tile [(tm, tn, tk)] the arm emits: an [a] fragment is [tm x tk], a [b]
@@ -661,10 +672,6 @@ type mma_fragments = {
           reloaded for every tile of the other operand's free axis (CUDA's inline-PTX arms);
           [false]: each fragment loads once per reduction step and is reused across that axis
           (CUDA's wmma arms). *)
-  mf_fragment_loads : bool;
-      (** [true]: each fragment not loaded through [ldmatrix] comes in whole, by one cooperative
-          matrix load (CUDA's wmma [load_matrix_sync]); [false]: by per-lane element gathers (the
-          inline-PTX arms). *)
 }
 (** An mma arm's fragment structure, as its emission loops load operands (gh-ocannl-1254). *)
 
@@ -730,15 +737,14 @@ type codegen_capabilities = {
     tb:bool ->
     a:mma_operand_place ->
     b:mma_operand_place ->
-    bool * bool;
-      (** Which of the [a] and [b] operands the backend's mma arm for these storage precisions, in
-          this emission scope, loads with a warp-cooperative matrix load ([ldmatrix] on CUDA) rather
-          than per-lane gathers, given each operand's place and whether it is stored transposed
+    mma_operand_load * mma_operand_load;
+      (** How the backend's mma arm for these storage precisions, in this emission scope, loads the
+          [a] and the [b] operand, given each operand's place and whether it is stored transposed
           (gh-ocannl-1254). The very rule the emission and its rendering census apply (CUDA:
           [Cuda_mma.operand_loads] over [Cuda_mma.arm_ldmatrix_operands]), so a cost model reading
           it reads the decision the kernel makes. Like {!field-mma_arm}, only the arm- and
           operand-level choice: a call the hook declines on extents or the device renders the scalar
-          fallback whatever this says. [(false, false)] on a backend without such a load. *)
+          fallback whatever this says. [(Gather, Gather)] where there is no arm. *)
   mma_accepts :
     d_prec:Ops.prec ->
     a_prec:Ops.prec ->

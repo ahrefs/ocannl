@@ -13,16 +13,16 @@
     workgroup-shared, per-thread ([Local]) or device, and its [optimized.swizzled] layout — by that
     rule. The count, per execution of the statement (the enclosing loop extents over its lane
     extent), is per lane: an [ldmatrix] operand costs one instruction per [lane_bytes] it delivers
-    to each lane — 16 for [a], CUDA's emitted [.x4] form, and 8 for [b], its [.x2] form — a fragment
-    the arm loads whole (wmma's and rocWMMA's [load_matrix_sync], Metal's [simdgroup_load]) one
-    load, a gathered one one load per element (fp8 gathers bytes, the 16-bit arms 16-bit halves, f32
-    32-bit words) — counted per intrinsic fragment of the arm's own tile, with the reloads its loop
-    nest repeats ({!Device_description.mma_fragments}), since ties fall between geometries too. Only
-    a backend that describes its arms counts at all (CUDA, Metal and HIP; gh-ocannl-1456). A
-    statement whose accumulator the schedule marked in [optimized.simdgroup_fragments] is counted in
-    the fragment scope where the backend's hook accepts it there as an update-only call, and every
-    other statement per statement where the hook accepts it with its destination's own place
-    ([mma_accepts], the hook itself); a statement the hook declines both ways has no count. *)
+    to each lane, a fragment the arm loads whole (wmma's and rocWMMA's [load_matrix_sync], Metal's
+    [simdgroup_load]) one load, a gathered one one load per element (fp8 gathers bytes, the 16-bit
+    arms 16-bit halves, f32 32-bit words) — counted per intrinsic fragment of the arm's own tile,
+    with the reloads its loop nest repeats ({!Device_description.mma_fragments}), since ties fall
+    between geometries too. Only a backend that describes its arms counts at all (CUDA, Metal and
+    HIP; gh-ocannl-1456). A statement whose accumulator the schedule marked in
+    [optimized.simdgroup_fragments] is counted in the fragment scope where the backend's hook
+    accepts it there as an update-only call, and every other statement per statement where the hook
+    accepts it with its destination's own place ([mma_accepts], the hook itself); a statement the
+    hook declines both ways has no count. *)
 
 open Base
 
@@ -34,18 +34,9 @@ val tile_mma_ops : m:int -> n:int -> k:int -> int
 (** A [Tile_mma]'s operations per execution, before its lane group shares them: [2*m*n*k], a
     multiply-add being two. *)
 
-type operand_load =
-  | Ldmatrix of { lane_bytes : int }
-      (** A warp-cooperative matrix load ([ldmatrix] on CUDA) delivering [lane_bytes] to each lane
-          per instruction. *)
-  | Fragment_load
-      (** A whole fragment loaded by one cooperative call (CUDA's wmma [load_matrix_sync]). *)
-  | Gather of { elt_bytes : int }  (** Per-lane gathers of [elt_bytes]-wide elements. *)
-[@@deriving sexp_of, equal]
-
 val statement_operand_loads :
   Device_description.mma_fragments ->
-  ldmatrix:bool * bool ->
+  loads:Device_description.mma_operand_load * Device_description.mma_operand_load ->
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   lanes:int ->
@@ -54,8 +45,8 @@ val statement_operand_loads :
   k:int ->
   (int * int) option
 (** The per-lane load instructions ONE execution of an accepted [m x n x k] statement issues for its
-    [a] and [b] operands, under an arm's fragment structure and its [ldmatrix] answer for each
-    operand ({!Device_description.codegen_capabilities.mma_operand_loads}) — the per-statement term
+    [a] and [b] operands, under an arm's fragment structure and its load form for each operand
+    ({!Device_description.codegen_capabilities.mma_operand_loads}) — the per-statement term
     {!operand_load_count} sums over executions. [None] where the arm's tile does not divide the
     extents. Exposed so a backend's description can be checked against the loop nest its hook
     renders ([test/operations/mma_format_arm_tables], gh-ocannl-1456). Test-only export: no library
