@@ -4,8 +4,8 @@ open Verdict.Claims
 
 (* gh-ocannl-2949: Stage 3 defaults in [eliminate_row_constraint] ([site:55] and [site:56]) preserve
    a matching named basis through a pass-level fixpoint-release phase in [solve_inequalities]. The
-   same release protects [Terminal_row] and [Shape_row], including the unbounded [keep_axis]
-   preference (gh-ocannl-3001). Terminal ranges keep their arrival-dependent closure.
+   same release protects fixed totals in [Terminal_row] and [Shape_row], including the unbounded
+   [keep_axis] preference (gh-ocannl-3001). Ranges keep their arrival-dependent closure.
 
    Exercises every case under both [unify_row] retry placements (normal retry-first and moved
    retry-last) as well as end-to-end [Row.Row_eq]: 1. Direct named-basis GLB ([beg_dims], trailing
@@ -20,7 +20,7 @@ open Verdict.Claims
    bare totals via standalone [Rows_constr], [Terminal_row], and Stage7 [Shape_row]; pre-installed
    [6_rgb] GLB on [Shape_row]; open [beg_dims]-only GLB boundary controls; conflicting named caps
    ([6_rgb] vs [6_xyz]) still refusing; mixed-split and nonempty-prefix suffix truncation; and all
-   six [Terminal_row]/[Shape_row] owner-parity instances under queued and installed bounds. *)
+   six [Terminal_row]/[Shape_row] cases, including the range boundary in 5c. *)
 
 let origin : Row.constraint_origin list = []
 let dim_default d = Row.get_default_dim ~d ()
@@ -735,13 +735,6 @@ let () =
   parity `Terminal "1 Terminal_row [2; x; 6]"
     (fun x -> full [ dim_default 2; Row.Var x; dim_default 6 ] x)
     six;
-  let range lo hi _ =
-    Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
-  in
-  parity ~constr:(range 5 7) `Shape "1 Shape_row [6_rgb] range 5..7" (full [ dim_rgb 6 ]) "[6(rgb)]";
-  parity ~constr:(range 5 7) `Shape "1 Shape_row [2; 6] range 5..7"
-    (full [ dim_default 2; dim_default 6 ])
-    six;
   let unknown_tail x = [ closed_row ~dims:[ dim_default 2; Row.Var x ] () ] in
   parity `Terminal "1 Terminal_row [2; x] total 6" unknown_tail "[2(default); 3(default)]";
   parity ~factor:"6(default)" `Shape "1 Shape_row [2; x] total 6" unknown_tail six;
@@ -786,12 +779,50 @@ let () =
     ~constr:(fun x ->
       Total_elems { numerator = Num_elems 6; divided_by = [ x ]; keep_axis = false })
     ~factor:"6(default)" `Shape "5b Shape_row mixed [6] quotient" mixed_six "[]";
-  parity ~constr:(range 1 4) `Shape "5c Shape_row mixed [6] range" mixed_six "[]";
   parity ~after:[ Stage6b; Stage7 ] ~factor:"6(default)" `Shape "6 Shape_row [x]"
     (fun x -> full [ Row.Var x ] x)
     six;
   parity `Terminal "named Terminal_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
   parity `Shape "named Shape_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
+
+  (* 7g. Ranges keep the old arrival order. A shape with no installed bound spends the endpoint
+     immediately. Reapplying Rows_constr must still allow the second cap to force a unit axis before
+     Shape_row closes the row. *)
+  let range lo hi _ =
+    Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
+  in
+  let range_case label expected run =
+    let v = Row.get_row_var () in
+    let r = open_row v in
+    let total = Row.Rows_constr { r = One_row r; constr = range 1 4 (); origin } in
+    let cap res = Row.Row_ineq { res; opnd = r; origin } in
+    let shape = Row.Shape_row (r, origin) in
+    let step stage jobs (pending, env) = Row.solve_inequalities ~stage (jobs @ pending) env in
+    let start caps = step Stage1 (total :: List.map caps ~f:cap) ([], Row.empty_env) in
+    let ok =
+      match run start step shape total cap with
+      | [], env -> Option.exists expected ~f:(String.equal (row_dims_str env v))
+      | _ -> false
+      | exception Row.Shape_error _ -> Option.is_none expected
+    in
+    pf "range 1..4 %s -> %s" label (Option.value expected ~default:"refused") ok
+  in
+  let single d = closed_row ~dims:[ dim_default d ] () in
+  range_case "5c Shape_row mixed [6] queued" None (fun start step shape _ cap ->
+      start [] |> step Stage6a (shape :: List.map (mixed_six ()) ~f:cap));
+  range_case "5c Shape_row mixed [6] installed" (Some "[]") (fun start step shape _ _ ->
+      start (mixed_six ()) |> step Stage6a [ shape ]);
+  let unit = Some "[1(bcast_if_1)]" in
+  range_case "Rows_constr [2] then late [3]" unit (fun start step shape total cap ->
+      start [ single 2 ]
+      |> step Stage3 [ total ]
+      |> step Stage4 [ cap (single 3) ]
+      |> step Stage6a [ shape ]);
+  range_case "Rows_constr [2] and [3] installed" unit (fun start step shape total _ ->
+      start [ single 2; single 3 ]
+      |> step Stage3 [ total ] |> step Stage4 [] |> step Stage6a [ shape ]);
+  range_case "Rows_constr [1] keeps rank" (Some "[1(default)]") (fun start step shape total _ ->
+      start [ single 1 ] |> step Stage5 [ total ] |> step Stage6a [ shape ]);
 
   (* As in finish_inference_body, expose the terminal's own axes to Shape_row only after stage 3. A
      bound on the use site's x may first arrive with that Shape_row. *)

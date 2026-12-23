@@ -1016,8 +1016,9 @@ files.
 - `eliminate_row_constraint`'s Stage 3 singleton defaults (`site:55` for `glb = None`, `site:56`
   for a matching `Some glb`, gh-ocannl-2949) preserve a matching trailing GLB dimension's basis
   uniformly (`get_dim ~d ~basis ~site ()`) through a pass-level fixpoint-release tier in
-  `solve_inequalities`'s `finish_pass`. The gate covers `Rows_constr`, `Terminal_row` and
-  `Shape_row` (gh-ocannl-3001). It also delays unbounded unit defaults (scalar or `site:60`):
+  `solve_inequalities`'s `finish_pass`. For fixed totals all three callers of the shared
+  elimination path wait for release, including `Rows_constr`, `Terminal_row` and `Shape_row`
+  (gh-ocannl-3001). This includes unbounded unit defaults (scalar or `site:60`):
   a queued bound is shape information and can permit the empty shortcut. While the gate is
   closed (`Defer_no_glb_default`), a default sets the pass-local flag and returns
   `Waiting_for_glb v`. Each owner keeps one retry, even a final-stage `Shape_row`.
@@ -1042,17 +1043,19 @@ files.
   plain unknown with unit quotient takes a broadcastable 1 so later bounds remain possible.
   Generic `Shape_row` elimination still takes a singleton for an unknown trailing axis even
   when the cap is feasible. For total 6 and `[2; x]` it gives `[6]` in both orders, while
-  `Terminal_row` gives `[2; 3]`. A shape can also take an in-range rigid singleton
-  (`[6_rgb]` or `[2; 6_rgb]` for 5..7). A range containing 1 allows the empty shortcut.
-  **Terminal ranges keep their old order dependence** (`Terminal_range`). An installed cap
-  closes by role, while a queued cap can arrive after the upper endpoint is spent. With
-  `[2; x]`, x bounded by 3 and range 1..3, the queued singleton works but rank two fails.
+  `Terminal_row` gives `[2; 3]`.
   With a dropped suffix, the joined last axis must match or be unknown (gh-ocannl-3002).
   A genuine rank-zero cap and a rigid mismatch still reach the bound check. An unknown
   trailing variable can take the singleton at release. This covers bounds queued after
   the owner in the same solve, leaving general divisor guesses and packed-draw ordering
-  alone. Both arrival orders and both
-  `unify_row` retry placements are pinned in `test/einsum/test_row_stage3_basis`.
+  alone.
+  **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
+  `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
+  before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and
+  `[]◇[6]` gives `[]` with both installed but refuses when they follow `Shape_row`.
+  Reapplying `Rows_constr` with an installed `[2]` leaves room for a later `[3]`
+  to force a broadcast unit. Both arrival orders and both `unify_row` retry
+  placements are pinned in `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes
