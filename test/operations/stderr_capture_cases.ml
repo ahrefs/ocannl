@@ -9,8 +9,8 @@
    hardest here: in process, nested inside a second capture that sees what the first wrote back, and
    in a child whose uncaught exception must reach its real stderr AFTER the captured text.
 
-   The reader's contract is the line format [arrayjit/lib/autotune.mli] documents: [wall_s] and
-   [event] first, bare words or OCaml-quoted values, and [None] for anything else. *)
+   The reader's contract is the line format [arrayjit/lib/autotune_timing.mli] documents: [wall_s]
+   and [event] first, bare words or OCaml-quoted values, and [None] for anything else. *)
 
 open Base
 open Verdict.Claims

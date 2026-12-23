@@ -3185,7 +3185,7 @@ files.
   one whose deeper probes stalled keeps its deepest clean batch, and one whose single launch owed
   it a batch but that measured none within the target first takes ONE rescue probe at the
   shallowest over-target batch projected linearly to 80% of the target, floored at depth 2
-  (`rescue_depth` in `autotune.ml`, gh-ocannl-2061). The margin projects a 26-launch probe at
+  (`rescue_depth` in `autotune_timing.ml`, gh-ocannl-2061). The margin projects a 26-launch probe at
   10.3 ms to depth 20, giving it room for shared-device noise where depth 25 still read over
   10 ms. The rescue's measured minimum must fit the full target. `autotune_timing_modes` pins
   both the recovered window and refusal when every batched depth exceeds the target. If a fit
@@ -4211,8 +4211,13 @@ files.
   rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
   without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
 - **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
-  `autotune.ml`, `autotune_types.ml`, `seeded_memo.ml` and `sketch_families.ml`) does not list
+  `autotune.ml`, `autotune_timing.ml`, `autotune_types.ml`, `seeded_memo.ml` and `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
   helpers fails `dune build @check` with `Unbound module Context`. Only `arrayjit.autotune`
   (`arrayjit/autotune/`, holding `Context_driver` and `include Make (Context_driver)`) depends on
   `context`.
+- **The timing instrument is `autotune_timing.ml`** (gh-ocannl-2666, row G15): calibration, window
+  policy, admission, the observers, the `Seam` type, the diagnostic streams and `exclusive_search`,
+  with a device present only as a `batch` function. `Autotune` includes it, so callers spell
+  `Autotune.x`. What only the search consumes is exported below its interface's `(**/**)`. A seam on
+  the search rather than on a timing window is made in `autotune.ml`.

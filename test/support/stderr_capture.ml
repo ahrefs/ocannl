@@ -68,7 +68,8 @@ let lines ?temp_dir ?echo f =
   let result, text = capture ?temp_dir ?echo f in
   (result, String.split_lines text)
 
-(** The tuner's progress lines, as [arrayjit/lib/autotune.mli] documents them (gh-ocannl-1061):
+(** The tuner's progress lines, as [arrayjit/lib/autotune_timing.mli] documents them
+    (gh-ocannl-1061):
 
     {v autotune-progress: wall_s=<s> event=<event> <key>=<value> ... v}
 

@@ -548,7 +548,7 @@ reused. The runner exits before tuning, compiling the benchmark step, or timing 
   `--ocannl_autotune_progress=true`: the tuner writes `autotune-progress:` lines (search and
   phase starts, the arms and flips of the placement search, and a line as each candidate attempt
   starts naming it, with its ordinal of the phase's total, compile vs timing seconds so far and
-  the best time so far; format at `Autotune.progressf` in `arrayjit/lib/autotune.mli`), which is how a search
+  the best time so far; format at `Autotune.progressf` in `arrayjit/lib/autotune_timing.mli`), which is how a search
   pass that timed out still states its cost. Combined with
   `OCANNL_AUTOTUNE_LOG=true` it makes the seeded-vs-timed mma and split-reduce counts, the
   `FAILED` blocker breakdown and the split-reduce evictions fall out of the sweep's own search

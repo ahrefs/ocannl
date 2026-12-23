@@ -383,7 +383,13 @@
  (name autotune_core)
  (public_name arrayjit.autotune_core)
  (libraries base stdio unix mtime mtime.clock.os utils ir)
- (modules autotune_core autotune autotune_types seeded_memo sketch_families)
+ (modules
+  autotune_core
+  autotune
+  autotune_timing
+  autotune_types
+  seeded_memo
+  sketch_families)
  ; Private: outside the library [Autotune.seeded_memo] stays abstract under every path.
  (private_modules seeded_memo)
  (preprocess

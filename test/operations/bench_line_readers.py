@@ -337,8 +337,10 @@ print(f"injected run raised records (not part of the golden): {len(raised)}", fi
 # gh-ocannl-2330: a window cut as hopeless, or stopped by the budget, is unranked, not a failure.
 # Each run makes exactly one -- `trace-cut` on a scripted clock, `trace-stop` on a virtual budget
 # clock -- and prints that candidate's label off the exception its observer was handed.
-for run, verb, exn in (("trace_cut", "cut", "Timing_hopeless"),
+for run, verb, exn in (("trace_cut", "cut", "Timing_hopeless(_)"),
                        ("trace_stop", "stopped", "Timing_stopped")):
+    # The whole field: the text must not follow the exception's declaration to another module.
+    printed = "Autotune_core__Autotune." + exn
     err = captured(run, "log")
     lines = [re.fullmatch(verb + r': "((?:[^"\\]|\\.)*)"', line)
              for line in captured(run, "out").splitlines()]
@@ -352,9 +354,9 @@ for run, verb, exn in (("trace_cut", "cut", "Timing_hopeless"),
           file=sys.stderr)
     claim(f"the {verb} run {verb} exactly one candidate's window, not the baseline's",
           len(labels) == 1 and labels[0] != "baseline", repr(labels))
-    claim(f"its one raised record is that window, unranked, naming {exn}",
+    claim(f"its one raised record is that window, unranked, naming {exn.removesuffix('(_)')}",
           [(r["kind"], r["label"], r["phase"]) for r in raised] == [("unranked", labels[0], None)]
-          and exn in raised[0]["exception"], f"{labels}; {trace_detail}")
+          and raised[0]["exception"] == printed, f"{labels}; {trace_detail}")
     # The window's wall is measured, so it is bounded on both sides, never printed here: past
     # zero (its validation was timed) and within the trace's own wall.
     claim(f"the {verb} run's summary reads complete, with one unranked window and its wall",
