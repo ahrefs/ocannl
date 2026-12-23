@@ -208,11 +208,11 @@ let stand_in =
     simdgroup_width = Some 32;
     peak_flops = Some 1.5e13;
     peak_memory_bandwidth = Some 8.0e12;
-    issue_rate = Some 3.4e12;
+    issue_rate = Some 8.2e12;
     multiprocessors = Some 46;
     fill_threads = Some 256;
     transaction_rate = Some 1.0e12;
-    staged_copy_rate = Some 1.0e12;
+    staged_copy_rate = Some 1.6e12;
   }
 
 let () =

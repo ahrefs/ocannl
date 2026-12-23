@@ -2434,13 +2434,14 @@ end = struct
               split threshold); the fit put the capacity near 13 GB. *)
            cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
            cache_bandwidth = Some 1.8e12;
-           (* gh-ocannl-1442: the ranking score's own rates, below the envelope's ceilings, from
-              benchmarks/gh1253_cells.sh on the RTX 5070 Ti of rog-nv (2026-10-21, 46d84231): the
-              STREAM triad's 603 GB/s, and the seeded register-blocktiled sketch's 3.44e12 scalar
-              operations/s (its 512 x 512 sweep), which predicted the seeded weight gradient at b1,
-              b8 and b256 within 0.87-1.17x. One device's rates for the class, like the cache tier's
-              above: override per machine with model_dram_bandwidth / model_issue_rate. *)
-           issue_rate = Some 3.4e12;
+           (* gh-ocannl-2574: after gh-ocannl-1661 partitioned the staging copies, the seeded 512 x
+              512 sweep on rog-nv's RTX 5070 Ti Laptop (2026-12-23, 346e4017) gives 8.193e12 ops/s
+              over eight extents (max relative residual 0.048). The launch sweep still fits 256
+              threads/SM (max residual 0.195) and STREAM gives 604 GB/s. Refit copy and barrier
+              costs with issue: changing issue alone loses a decided pair at outproj b256. See
+              training-and-performance.md for the joint fit. Overridable by model_issue_rate and
+              model_dram_bandwidth. *)
+           issue_rate = Some 8.2e12;
            dram_bandwidth = Some 6.0e11;
            (* gh-ocannl-1495: the tile-MMA rate and the device-gather rate, fitted
               (benchmarks/gh1442_agreement.py --fit-mma) on the gh-ocannl-1190 fp8 site
@@ -2480,9 +2481,8 @@ end = struct
               there rises 50.0 -> 58.3% over 7.9e11-1.6e12, everywhere else unchanged. Since the
               count takes a block's lane groups together (after gh-ocannl-1661's partitioned copies,
               whose sibling warps read the halves of the same sectors), no candidate at those cells
-              carries excess, so the rate is inert there; it stays as fitted. No coalesced layouts
-              here regardless: no occupancy capacity (below). Overridable by
-              model_transaction_rate. *)
+              carries excess. At fp8mm the gh-ocannl-2574 refit keeps this rate inside the best
+              agreement plateau. Overridable by model_transaction_rate. *)
            transaction_rate = Some 1.0e12;
            device_wavefronts =
              Backend_intf.device_wavefronts_of_warp_sizes
@@ -2494,19 +2494,12 @@ end = struct
               slower than the fastest leaf), so the coalesced layouts enter model_default through
               the copy rate instead. Overridable by model_workgroup_bytes_per_multiprocessor. *)
            workgroup_bytes_per_multiprocessor = None;
-           (* gh-ocannl-1821: the staged-copy rate, fitted on the gh-ocannl-1479 cells' timings on
-              rog-nv's RTX 5070 Ti (gh-ocannl-1600's M1 window, b36a8d66, five replicates per leaf;
-              benchmarks/gh1821_geometry_fit.py) together with the launch tail it switches on: the
-              copies' volume orders the 64-, 32- and 16-wide staged block tiles as measured
-              (within-cell R^2 0.71 alone, against 0.007 for the k-step count), and the tail keeps
-              the b8 cells -- 64 blocks of a 64-wide tile over 46 SMs -- on the 32-wide tiles that
-              measured faster there. Under both, the admitted+coalesced argmin is the fastest leaf
-              at outproj and qkv b256 (against 1.48x and 1.24x slower) and an uncoalesced leaf at
-              b8, agreement rising at every cell; any rate in 5e11-8e12 B/s does the same. One
-              device's constant for the class, over issue_rate above (refit both together); read by
-              model_default's ranking, not the auto seeding gate. Overridable by
-              model_staged_copy_rate. *)
-           staged_copy_rate = Some 1.0e12;
+           (* gh-ocannl-1821/2574: bytes/s for staged copies, including the launch tail. The auto
+              gate also prices direct reads at this rate. Joint fit on rog-nv's RTX 5070 Ti Laptop
+              (2026-12-23, 346e4017), with the barrier rate below: qkv b8 goes from 6 to 3
+              misordered pairs out of 113 on median times, with the same winning sketch. Overridable
+              by model_staged_copy_rate. *)
+           staged_copy_rate = Some 1.6e12;
            (* gh-ocannl-2280: unset on CUDA -- guarded 64x64x8/4x4 leaves run faster on rog (L2
               traffic dominates, gh-ocannl-1821). Overridable by model_staged_idle_rate. *)
            staged_idle_rate = None;
@@ -2519,19 +2512,15 @@ end = struct
               rises at every cell (mean 81% -> 96%) across 1.3e12-3.2e12 loads/s, about half the
               shared memory's 5.5e12 cells/s. Within that plateau the rate is where the saturated
               pairs' ratios fit best (mean |log error| 0.08 at 2.5e12, 0.12 at its log-midpoint
-              2e12; the minimum, 0.06 at 4e12, is past the plateau). staged_copy_rate's plateau
-              beside it (5e11-6.3e12 B/s) keeps 1e12. Overridable by model_shared_load_rate and
-              model_fill_lane_width. *)
+              2e12; the minimum, 0.06 at 4e12, is past the plateau). The gh-ocannl-2574 joint fit
+              retains this rate. Overridable by model_shared_load_rate and model_fill_lane_width. *)
            shared_load_rate = Some 2.5e12;
            fill_lane_width = Some warp;
-           (* gh-ocannl-2516: explicit workgroup-barrier rate, fitted on the exclusive gh-1479
-              window on rog-nv's RTX 5070 Ti (benchmarks/gh1600_txn_fit.py --barrier-rate sweep)
-              beside the shared-memory saturation occupancy cap. Separates 64x64x64/4x4 bgrid coal-k
-              (4.2e6 thread-barriers, 0.442 ms) from guard-free 64x64x8/4x4 bgrid (3.39e7
-              thread-barriers, 0.558 ms) at outproj b256 and raises agreement across qkv b256 (93.1
-              -> 96.1%), outproj b8 (84.5 -> 92.0%), and outproj b256 (83.0 -> 93.3%). Overridable
-              by model_barrier_rate. *)
-           barrier_rate = Some 1.5e11;
+           (* gh-ocannl-2516/2574: thread-barriers/s. Joint fit on rog-nv's RTX 5070 Ti Laptop
+              (2026-12-23, 346e4017) cuts outproj b8's median-time ordering errors from 26 to 23 of
+              412 and preserves 198/203 correct at b256. The smaller barrier count still favours
+              64x64x64/4x4 coal-k over 64x64x8/4x4 there. Overridable by model_barrier_rate. *)
+           barrier_rate = Some 2.5e11;
            (* gh-ocannl-1092: advisory per-format dense tensor-core peaks (reporting-only, never
               feeds autotune ranking or bound pruning), gated by attached devices' minimum compute
               capability via [Cuda_mma.mma_peaks]. *)

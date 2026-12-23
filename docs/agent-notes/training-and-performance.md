@@ -369,6 +369,25 @@ files.
   operand-load count orders that top pair wrongly, so pricing all of it is not the staging term
   either; pricing its device-gather part is (gh-ocannl-1495, above).
 
+- **CUDA joint refit after partitioned copies** (gh-ocannl-2574, 2026-12-23, rog-nv RTX 5070
+  Ti Laptop, discrete, `346e40179f97216f93bcdd45467026879d954f55`). The eight-point 512²
+  sweep gave 8.193e12 ops/s (max relative residual 0.048) with the same 256 threads/SM.
+  At 8.2e12 alone outproj b256 loses a pair (198 to 197 of 203). Fit staged bytes, excess
+  shared loads and thread-barriers together at 1.6e12, 2.5e12 and 2.5e11 per second.
+  The 32-byte transaction term moves only fp8mm here, where 1e12 stays on the best plateau.
+  Keep STREAM at 6e11 B/s (604 GB/s measured). These are ranking rates: the scalar sweep
+  already includes staging, so adding delivery costs can overpredict absolute kernel time.
+
+  Replay `gh1253_cells.sh cuda` with `RANK_ONLY=1 TIME_REPEATS=7`, wgrad, qkv and outproj
+  at b8 and b256 and fp8mm. Over pairs separated by more than 10%, the median-time score
+  (`gh1600_txn_fit.py`) gains 3 pairs at qkv b8 (110/113), 3 at outproj b8 (389/412) and
+  1 at fp8mm (46/50). The other four counts and all seven admitted+coalesced picks hold.
+  The fastest-reading check (`gh1442_agreement.py`) gains 3, 3 and 2 respectively. A stable
+  pick can still miss the fastest leaf: at outproj b8, 32x32x32 coal-k trails 64x64x32
+  coal-k by 9.9% against 0.5% spread. This fails the transaction tool's absolute coalesced
+  check even with zero excess transactions. Disabling the rate can also change the anchor
+  by removing coalesced candidates. Check the seeded plan before reusing its timing.
+
 ## Launch, layout and occupancy terms
 
 - **The score prices how a scalar blocktile's work is LAUNCHED, not how it is laid out**
@@ -469,9 +488,9 @@ files.
   per-thread source bytes filled in their own launch context. The copy-only score stopped seeding
   `model_seeded_anchor`'s two-matmul chain on CUDA; its CUDA claim pins both seeds now
   (gh-ocannl-2306).
-  The leaf ranker still uses the staged volume from the fit. CUDA ships 1e12 B/s
-  (any of 5e11-8e12 does the same at M1); the admitted+coalesced argmin is then the fastest leaf at
-  outproj and qkv b256 and an uncoalesced leaf at b8. On discrete RDNA wave32 HIP (tuf, RX 7700S,
+  The leaf ranker still uses the staged volume from the fit. CUDA ships 1.6e12 B/s
+  (gh-ocannl-2574). At M1 any of 5e11-8e12 gave the fastest leaf at outproj and qkv b256
+  and an uncoalesced leaf at b8. On discrete RDNA wave32 HIP (tuf, RX 7700S,
   2026-11-27 exclusive 5-rep window; gh-ocannl-2280), `Cost_model.operand_census`
   also reports `oc_idle`: the
   bytes refused by `Workgroup` `i < c` partition guards enclosing staged copies (`Serial` and `Grid`
@@ -498,7 +517,7 @@ files.
   `Untimed`, outside the schedule-cache key). This separates `64x64x8/4x4` from larger-`bk`
   `coal-k` leaves even after lifting the single-axis restriction in
   `Sketch_families.gpu_blocktile_split_wg_x` (giving multi-axis `outproj 64x64x8/4x4` the guard-free
-  3D `(8, 2, 16)` workgroup). CUDA ships `barrier_rate = 1.5e11` alongside a shared-memory
+  3D `(8, 2, 16)` workgroup). CUDA ships `barrier_rate = 2.5e11` alongside a shared-memory
   saturation occupancy cap (both steady-state and wave-tail quantization across resident waves) when
   `workgroup_bytes_per_multiprocessor = None` (preventing low-occupancy `32x32x128/4x4` and 2-wave
   `32x32x64/4x4` from beating 1-wave `32x32x32/4x4` at `outproj b8`), and discrete RDNA wave32 HIP
@@ -560,7 +579,7 @@ files.
   ratios fit best -- an edge of the plateau is fine when it is that minimum. On rog no argmin of the five cells
   moves and agreement rises at every cell; on tuf the outproj argmins leave the plain
   `32x32x16/2x2` leaf (2.3x/3.3x slow, tied with the 4x4 bgrid leaf and first in listing order)
-  for `32x32x8/4x4 bgrid`. The copy rate's plateau beside the new term still holds 1e12 (5e11-6.3e12
+  for `32x32x8/4x4 bgrid`. The copy rate's plateau in that fit included 1e12 (5e11-6.3e12
   at the CUDA rate). Traps: (a) at the five timed gh-1479 CUDA sketch/preset pairs, all eight
   combinations of direct deduplication, shared-load pricing at the leaf rate, and lane widths 1
   and 32 gave the same scores. The sketches use the 4x4 calibration tile, both schedules launch
