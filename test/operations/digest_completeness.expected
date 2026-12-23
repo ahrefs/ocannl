@@ -17,6 +17,7 @@ cuda_like_config.ml
 cuda_mma.ml
 hip_backend.ml
 metal_backend.ml
+metal_runner.ml
 schedule_cache.ml
 serial_workgroup.ml
 

@@ -1,6 +1,6 @@
-; `arrayjit/lib/metal_backend.ml` compiled against the `metal` stand-in one directory up
-; (`arrayjit/vendor_stubs/dune` describes the arrangement). One library per genuine stanza, each
-; with its stanza's preprocessing and libraries, `metal_stub` in place of `metal` and
+; `arrayjit/lib/metal_backend.ml` and `metal_runner.ml` compiled against the `metal` stand-in one
+; directory up (`arrayjit/vendor_stubs/dune` describes the arrangement). One library per genuine
+; stanza, each with its stanza's preprocessing and libraries, `metal_stub` in place of `metal` and
 ; `metal.runtime`: `metal_math_api_runtime` (its own optional library in `arrayjit/lib/dune`), the
 ; `metal_backend` library over it, and the `select` arm `arrayjit.context` compiles.
 ; `test/operations/vendor_stub_arms_scan` refuses a library here that the genuine stanza does not
@@ -9,6 +9,9 @@
 
 (copy_files#
  (files ../../../lib/metal_backend.{ml,mli}))
+
+(copy_files#
+ (files ../../../lib/metal_runner.{ml,mli}))
 
 (copy_files#
  (files ../../../lib/metal_backend_impl.mli))
@@ -34,7 +37,7 @@
 (library
  (name metal_backend_stub_check)
  (wrapped false)
- (modules metal_backend)
+ (modules metal_backend metal_runner)
  (preprocessor_deps
   (env_var OCANNL_LOG_LEVEL_METAL_BACKEND))
  (libraries

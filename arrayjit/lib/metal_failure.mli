@@ -72,7 +72,7 @@ module For_testing : sig
   type status = Pending | Error of string option
 
   val with_reap_status : (what:string -> status option) -> f:(unit -> 'a) -> 'a
-  (** Scoped, domain-local command-buffer observation seam for [Metal_backend.reap]. The callback
+  (** Scoped, domain-local command-buffer observation seam for [Metal_runner.reap]. The callback
       sees the tracked work's name. [None] reads the real driver status; [Some Pending] retains the
       buffer until a later observation; [Some (Error error)] substitutes status [Error] and its
       optional error text. Install before submission with [Pending], then switch to [Error] at the

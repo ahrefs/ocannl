@@ -540,7 +540,7 @@ files.
   device's state, so a text match alone would charge the hang to every later candidate.
 - The report path also has a deterministic test (gh-ocannl-2139): `metal_reap_failure` submits a
   finite kernel under `Metal_failure.For_testing.with_reap_status`, which substitutes its observed
-  status and error in `Metal_backend.reap`. The seam is installed before submission: `Pending`
+  status and error in `Metal_runner.reap`. The seam is installed before submission: `Pending`
   keeps post-launch writer-event bookkeeping from reaping a fast kernel, then `Error` exercises the
   explicit wait. The domain-local callback is scoped and restored on exception;
   it changes no real command buffer, and the failure it produces stays latched on the runner.

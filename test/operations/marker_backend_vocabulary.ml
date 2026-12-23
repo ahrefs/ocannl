@@ -306,10 +306,10 @@ let exemptions =
     e "arrayjit/lib/hip_backend.ml" "()" 1
       "reads the backend setting at inline-test init, to open the driver only when HIP is selected";
     e "arrayjit/lib/hip_backend_impl.missing.ml" "name" 1 "the placeholder's name";
-    e "arrayjit/lib/metal_backend.ml" "name" 1 "the backend's own name";
     e "arrayjit/lib/metal_backend.ml" "vendor_routine_idents" 1
       "not a backend name: [metal] is a name the Metal headers declare, which a node may not take";
     e "arrayjit/lib/metal_backend_impl.missing.ml" "name" 1 "the placeholder's name";
+    e "arrayjit/lib/metal_runner.ml" "name" 1 "the backend's own name";
     e "arrayjit/lib/context.ml" "cuda" 1 "the named constructor of a CUDA context";
     e "arrayjit/lib/context.ml" "hip" 1 "the named constructor of a HIP context";
     e "arrayjit/lib/context.ml" "metal" 1 "the named constructor of a Metal context";
