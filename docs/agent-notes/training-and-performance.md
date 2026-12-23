@@ -371,7 +371,7 @@ files.
 
 - **CUDA joint refit after partitioned copies** (gh-ocannl-2574, 2026-12-23, rog-nv RTX 5070
   Ti Laptop, discrete, `346e40179f97216f93bcdd45467026879d954f55`). The eight-point 512²
-  sweep gave 8.193e12 ops/s (max relative residual 0.048) with the same 256 threads/SM.
+  fitting sweep gave 8.193e12 ops/s (max relative residual 0.048) with the same 256 threads/SM.
   At 8.2e12 alone outproj b256 loses a pair (198 to 197 of 203). Fit staged bytes, excess
   shared loads and thread-barriers together at 1.6e12, 2.5e12 and 2.5e11 per second.
   The 32-byte transaction term moves only fp8mm here, where 1e12 stays on the best plateau.
@@ -379,7 +379,8 @@ files.
   already includes staging, so adding delivery costs can overpredict absolute kernel time.
 
   Replay `gh1253_cells.sh cuda` with `RANK_ONLY=1 TIME_REPEATS=7`, wgrad, qkv and outproj
-  at b8 and b256 and fp8mm. Over pairs separated by more than 10%, the median-time score
+  at b8 and b256 and fp8mm. On the fitting sample, over pairs separated by more than
+  10%, the median-time score
   (`gh1600_txn_fit.py`) gains 3 pairs at qkv b8 (110/113), 3 at outproj b8 (389/412) and
   1 at fp8mm (46/50). The other four counts and all seven admitted+coalesced picks hold.
   The fastest-reading check (`gh1442_agreement.py`) gains 3, 3 and 2 respectively. A stable
@@ -387,6 +388,42 @@ files.
   coal-k by 9.9% against 0.5% spread. This fails the transaction tool's absolute coalesced
   check even with zero excess transactions. Disabling the rate can also change the anchor
   by removing coalesced candidates. Check the seeded plan before reusing its timing.
+
+**Independent verification** on the same discrete GPU, clean
+`1430e693001823f847ea53c36a53f150d468872a`, with the fitted rates frozen. The sweep
+gave 8.311e12 ops/s (max relative residual 0.041) and 256 threads/SM (0.194).
+Each of 107 joined candidates had seven readings. Correctly ordered pairs below use
+the same timings for master, issue alone and the joint fit, in that order. Ties lose.
+Spread is p90/p10 for the fastest admitted candidate, including coalesced leaves.
+
+| Site | Median | Fastest reading | Spread |
+|---|---:|---:|---:|
+| wgrad b8 | 12 / 12 / 12 of 12 | 12 / 12 / 12 of 12 | 1.006 |
+| wgrad b256 | 13 / 13 / 13 of 14 | 13 / 13 / 13 of 14 | 1.008 |
+| qkv b8 | 107 / 107 / 110 of 113 | 109 / 109 / 112 of 115 | 1.013 |
+| qkv b256 | 73 / 73 / 73 of 74 | 78 / 78 / 78 of 78 | 1.013 |
+| outproj b8 | 384 / — / 387 of 411 | 384 / — / 387 of 411 | 1.003 |
+| outproj b256 | 197 / 196 / 197 of 202 | 199 / 198 / 199 of 205 | 1.032 |
+| fp8mm | 45 / 45 / 46 of 50 | 45 / 45 / 46 of 50 | 1.002 |
+
+Issue alone changes the outproj b8 seed. Excluding the incumbent from all three
+arms gives 361 / 361 / 363 of 385 for both statistics. The joint fit preserves all
+seven admitted+coalesced picks and compiled `auto` decisions. Both master
+and the joint fit fail the absolute coalesced check at outproj b8
+(10.1% behind the fastest against 0.3% spread) and, unexpectedly,
+b256 (3.6% against 3.2%). At b256 both choose 64x64x64 coal-k over 64x64x32.
+Keep transaction pricing on for agreement. The driver's `notxn` listing changes
+the seed to a non-coalesced leaf before rescoring, so its seeded score can describe
+a different plan from the timed incumbent.
+
+All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inputs`
+(READY, 9 items). The ranking runs exited 1 on the absolute checks above.
+
+| Sample | Request | Record |
+|---|---|---|
+| Fit, calibration | `wave-20261222p-ocannl-t2574-rog-nv-linux-1` | `/home/lukstafi/wave-scratch/wave-20261222p-ocannl/t2574/runs/calibration-1` |
+| Fit, ranking | `wave-20261222p-ocannl-t2574-rog-nv-linux-2` | `/home/lukstafi/wave-scratch/wave-20261222p-ocannl/t2574/runs/ranking-1` |
+| Verification | `wave-20261222p-ocannl-t2574-rog-nv-linux-6` | `/home/lukstafi/wave-scratch/wave-20261222p-ocannl/t2574/runs/acceptance-1` |
 
 ## Launch, layout and occupancy terms
 
