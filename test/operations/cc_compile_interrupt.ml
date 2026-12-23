@@ -3,13 +3,14 @@
    behind.
 
    In-process sweeps (in a private temp directory): - Single-unit and split multi-unit
-   whole-pipeline sweeps over every sampled allocation of [compile_source] and [c_compile_and_load],
-   proving temp-file ownership from source creation through library load (sources, objects, logs,
-   and the linked library). On POSIX, where [unlink] succeeds while a library is still mapped, a C
-   constructor/destructor witness also verifies every interrupted single-unit compile after
-   [Dl.dlopen] calls [Dl.dlclose]. - Split multi-unit sweeps at every sampled allocation inside
-   [Unix.open_process_out] (a compiler starting) and [Unix.close_process_out] (one being reaped),
-   proving every started compiler is reaped and no temporary file is left behind.
+   whole-pipeline sweeps over every sampled allocation of [compile_source] and the steps of
+   [c_compile_and_load] (the module [Cc_backend.Compile_steps]), proving temp-file ownership from
+   source creation through library load (sources, objects, logs, and the linked library). On POSIX,
+   where [unlink] succeeds while a library is still mapped, a C constructor/destructor witness also
+   verifies every interrupted single-unit compile after [Dl.dlopen] calls [Dl.dlclose]. - Split
+   multi-unit sweeps at every sampled allocation inside [Unix.open_process_out] (a compiler
+   starting) and [Unix.close_process_out] (one being reaped), proving every started compiler is
+   reaped and no temporary file is left behind.
 
    Fresh-process sweeps (one child process per sampled allocation, via [Interrupt_sweep.run_fresh]):
    - Process-lifetime lazy cc probes ([probe_cache_dir], [probe_compiles], [target_fingerprint] dump
@@ -243,7 +244,9 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         let uninterrupted outcome =
           let fallback_tag =
-            Cc_backend.codegen_tag_with ~probed_target_fp:"no-target-fingerprint" ()
+            Cc_backend.codegen_tag
+              ~probes:{ Cc_backend.no_probes with target_fp = Some "no-target-fingerprint" }
+              ()
           in
           Result.is_ok outcome && not (String.equal !tag fallback_tag)
         in
@@ -264,7 +267,9 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         let uninterrupted outcome =
           let fallback_tag =
-            Cc_backend.codegen_tag_with ~probed_target_fp:"no-target-fingerprint" ()
+            Cc_backend.codegen_tag
+              ~probes:{ Cc_backend.no_probes with target_fp = Some "no-target-fingerprint" }
+              ()
           in
           Result.is_ok outcome && not (String.equal !tag fallback_tag)
         in
@@ -316,7 +321,7 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
     ( "failed-compile-log-read",
       fun () ->
         let within frames =
-          match before_frame "Cc_backend.c_compile_and_load" frames with
+          match before_frame "Cc_backend.Compile_steps.classify_failure" frames with
           | None -> false
           | Some (frame :: _) ->
               String.is_substring frame ~substring:"Stdio__In_channel"
@@ -792,7 +797,8 @@ let run directory witness_dir =
     | frame :: _ ->
         String.is_substring frame ~substring:"Cc_backend.compile_source"
         || String.is_substring frame ~substring:"Cc_backend.c_compile_and_load"
-        || String.is_substring frame ~substring:"Cc_backend.compilation_copy"
+        || String.is_substring frame ~substring:"Cc_backend.Compile_steps."
+        || String.is_substring frame ~substring:"Cc_backend.own_file"
         || String.is_substring frame ~substring:"Cc_backend.load_retrying_signing_refusal"
     | [] -> false
   in

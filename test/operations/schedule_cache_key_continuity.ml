@@ -20,7 +20,7 @@
    capabilities)] -- the [cuda] and [hip] profiles with their backends' structured toolchain
    signatures, the [cc], [cc-pool] and [metal] ones with a synthetic atom (a fixture choice: Metal
    observes an atom, while cc's own signature, a list of observations, is not pinned here) --
-   invoking the production [Cc_backend.codegen_tag_with], [Cuda_like_config.Cuda.codegen_tag],
+   invoking the production [Cc_backend.codegen_tag], [Cuda_like_config.Cuda.codegen_tag],
    [Cuda_like_config.Hip.codegen_tag], and [Compiler_options.metal_regime_tag] builders. Any gate
    added to [Schedule_cache.codegen_tag], [numerics_tag], [objective_tag], [Cc_backend.codegen_tag],
    [Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag],
@@ -449,7 +449,7 @@ type synthetic_profile = {
 }
 
 (* Fixed native hybrid host topology (2 P-cores + 2 E-cores, unpinned) fed through the production
-   [Cc_backend.pool_decision_with] and [Cc_backend.codegen_tag_with] so [cc_pool_core_class] and
+   [Cc_backend.pool_decision] and [Cc_backend.codegen_tag] so [cc_pool_core_class] and
    [Cpu_topology.decide_pool_restriction] drive both [worker_pool_tag] and auto [cc_parallel_chunks]
    together (gh-ocannl-2522). *)
 let synthetic_hybrid_topology : Context.Cc_backend.probed_pool_topology =
@@ -467,16 +467,29 @@ let synthetic_hybrid_topology : Context.Cc_backend.probed_pool_topology =
 (* Production CPU tag builder with fixed host/toolchain probe results injected inside each resolver
    so the [cc] and [cc-pool] profiles execute the real [Cc_backend.codegen_tag] configuration
    resolution deterministically on every host (gh-ocannl-2522). *)
-let synthetic_cc_tag ?(probed_fma_chain = "") ~probed_parallel_grid () =
-  Context.Cc_backend.codegen_tag_with ~probed_compiler:"synthetic-cc"
-    ~probed_target_fp:"synthetic-target" ~probed_arch:"-march=synthetic" ~probed_simd:""
-    ~probed_fma_chain ~probed_avx512:false ~probed_native_vector_file:(16, 16)
-    ~probed_fp16:`Promoted ~probed_parallel_grid ~probed_pool_topology:synthetic_hybrid_topology
-    ~omp_env:(fun _ -> None)
-    ()
+let synthetic_probes ?(fma_chain = "") ~parallel_grid () : Context.Cc_backend.probes =
+  {
+    compiler = Some "synthetic-cc";
+    target_fp = Some "synthetic-target";
+    arch = Some "-march=synthetic";
+    simd = Some "";
+    fma_chain = Some fma_chain;
+    avx512 = Some false;
+    native_vector_file = Some (16, 16);
+    fp16 = Some `Promoted;
+    parallel_grid = Some parallel_grid;
+    pool_topology = Some synthetic_hybrid_topology;
+    omp_env = Some (fun _ -> None);
+  }
+
+let synthetic_cc_tag ?fma_chain ~parallel_grid () =
+  Context.Cc_backend.codegen_tag ~probes:(synthetic_probes ?fma_chain ~parallel_grid ()) ()
+
+let synthetic_pool_decision () =
+  Context.Cc_backend.pool_decision ~probes:(synthetic_probes ~parallel_grid:`Openmp ()) ()
 
 (* Six synthetic profiles exercising [Schedule_cache] together with the production CPU and GPU tag
-   builders ([Cc_backend.pool_decision_with], [Cc_backend.codegen_tag_with],
+   builders ([Cc_backend.pool_decision], [Cc_backend.codegen_tag],
    [Cuda_like_config.Cuda.codegen_tag], [Cuda_like_config.Hip.codegen_tag], and
    [Compiler_options.metal_regime_tag]) on every host, including CPU-only CI. *)
 let synthetic_profiles : synthetic_profile list =
@@ -490,7 +503,7 @@ let synthetic_profiles : synthetic_profile list =
         (fun () ->
           {
             BI.no_hardware_limits with
-            codegen_tag = Some (synthetic_cc_tag ~probed_parallel_grid:`None ());
+            codegen_tag = Some (synthetic_cc_tag ~parallel_grid:`None ());
           });
     };
     {
@@ -500,14 +513,11 @@ let synthetic_profiles : synthetic_profile list =
       timing_identity = synthetic_timing_identity;
       limits =
         (fun () ->
-          let pool =
-            Context.Cc_backend.pool_decision_with ~probed_parallel_grid:`Openmp
-              ~probed_pool_topology:synthetic_hybrid_topology ()
-          in
+          let pool = synthetic_pool_decision () in
           {
             BI.no_hardware_limits with
             worker_pool_tag = Some pool.Utils.Cpu_topology.pool_tag;
-            codegen_tag = Some (synthetic_cc_tag ~probed_parallel_grid:`Openmp ());
+            codegen_tag = Some (synthetic_cc_tag ~parallel_grid:`Openmp ());
           });
     };
     {
@@ -893,15 +903,12 @@ let run_child_synthetic () =
           printf "synthetic-off-default\t%s\t%b\n" key ok
       | Live_only_per_lookup _ | Startup_alias _ | Startup_lazy _ | Parameter -> ());
   (* Production CPU and GPU tag builders and pure helpers at clean built-in defaults. *)
-  let cc_pool_decision =
-    Context.Cc_backend.pool_decision_with ~probed_parallel_grid:`Openmp
-      ~probed_pool_topology:synthetic_hybrid_topology ()
-  in
-  let cc_serial_tag = synthetic_cc_tag ~probed_parallel_grid:`None () in
+  let cc_pool_decision = synthetic_pool_decision () in
+  let cc_serial_tag = synthetic_cc_tag ~parallel_grid:`None () in
   let cc_gcc_fma_tag =
-    synthetic_cc_tag ~probed_fma_chain:"--param=avoid-fma-max-bits=0" ~probed_parallel_grid:`None ()
+    synthetic_cc_tag ~fma_chain:"--param=avoid-fma-max-bits=0" ~parallel_grid:`None ()
   in
-  let cc_openmp_tag = synthetic_cc_tag ~probed_parallel_grid:`Openmp () in
+  let cc_openmp_tag = synthetic_cc_tag ~parallel_grid:`Openmp () in
   let cuda_tag = CLC.Cuda.codegen_tag () in
   let hip_plain_tag = CLC.Hip.codegen_tag ~target_archs:[] () in
   let hip_gfx1102_tag = CLC.Hip.codegen_tag ~target_archs:[ "gfx1102" ] () in

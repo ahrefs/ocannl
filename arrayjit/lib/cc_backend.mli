@@ -1,6 +1,36 @@
 include Ir.Backend_impl.Lowered_no_device_backend
 
-val compiler_command : unit -> string
+type probed_pool_topology = {
+  classes : Utils.Cpu_topology.core_class list;
+  hypervisor : [ `Yes | `No | `Unknown ];
+  effective : int;
+  affinity_mask : int64 option;
+}
+(** Raw host CPU topology facts, the {!probes.pool_topology} answer. *)
+
+type probes = {
+  compiler : string option;
+  target_fp : string option;
+  arch : string option;
+  simd : string option;
+  fma_chain : string option;
+  avx512 : bool option;
+  native_vector_file : (int * int) option;
+  fp16 : [ `None | `Promoted | `Native ] option;
+  parallel_grid : [ `None | `Dispatch | `Openmp ] option;
+  pool_topology : probed_pool_topology option;
+  omp_env : (string -> string option) option;
+}
+(** Fixed answers to the host and toolchain probes, and to the OpenMP runtime's environment, for the
+    resolvers below that take [?probes]. A field stands in only where its resolver would probe:
+    every configuration read still happens, and a setting still wins over it. At [None] the resolver
+    probes. So a test runs the production resolution deterministically across hosts
+    (gh-ocannl-2522). *)
+
+val no_probes : probes
+(** Every field [None], the default of [?probes]. *)
+
+val compiler_command : ?probes:probes -> unit -> string
 (** The C compiler command this backend builds kernels with: [cc_backend_compiler_command] when set,
     else the toolchain's own C compiler as reported by [ocamlc -config]. Exposed for the
     generated-kernel census (gh-ocannl-650), which must compile the emitted sources with the SAME
@@ -13,7 +43,7 @@ val kernel_compiler_flags : unit -> string
     [test/operations/bridge_arm_coverage] (gh-ocannl-1145), which preprocesses retained kernel
     sources under exactly these flags to read which storage-bridge arm each one compiled into. *)
 
-val contraction_off : unit -> bool
+val contraction_off : ?probes:probes -> unit -> bool
 (** Whether the kernel compile pins contraction off ([cc_backend_fp_contract=off], placed after any
     [-ffast-math]; {!Ir.Compiler_options.clang_contraction_off} over the flags in compile order):
     the cc [C_syntax_config.compiler_contraction_off] (gh-ocannl-1457). *)
@@ -36,17 +66,17 @@ val pool_parallel_grid : unit -> bool
     bound grid axis means on cc (gh-ocannl-959): a binding the legality check judges where this
     holds, a serial loop where it does not. *)
 
-val vector_bytes_setting : unit -> int
+val vector_bytes_setting : ?probes:probes -> unit -> int
 (** The vector register width in bytes for the explicit SIMD renderings (config [cc_vector_bytes];
     auto-probed when unset). Read by {!vector_file_setting}, and alone wherever only the width
     matters. *)
 
-val auto_vector_bytes : unit -> int
+val auto_vector_bytes : ?probes:probes -> unit -> int
 (** What {!vector_bytes_setting} answers when [cc_vector_bytes] is unset: the widest vector the
     configured target holds (64 with AVX-512 F/BW/VL, 32 with AVX2, else 16). Exposed for
     [test/operations/bridge_arm_coverage], which forces every width up to this one. *)
 
-val vector_file_setting : unit -> Ir.Vector_file.t
+val vector_file_setting : ?probes:probes -> unit -> Ir.Vector_file.t
 (** The vector register file of the explicit SIMD renderings, width and count as one value
     (gh-ocannl-1399): the {!vector_bytes_setting} width, and how many registers of that width the
     kernels' target has (config [cc_vector_registers]; auto-probed when unset) -- the native file's
@@ -72,43 +102,11 @@ val timing_identity : unit -> Ir.Backend_intf.timing_identity option
     and content digest (gh-ocannl-1026), each when available. Executable provenance retains the
     probe cache's path/size/mtime contract, so an opaque wrapper's compiler is not fingerprinted. *)
 
-type probed_pool_topology = {
-  classes : Utils.Cpu_topology.core_class list;
-  hypervisor : [ `Yes | `No | `Unknown ];
-  effective : int;
-  affinity_mask : int64 option;
-}
-(** Raw host CPU topology facts fed into {!pool_decision_with} and {!codegen_tag_with} so continuity
-    tests exercise [cc_pool_core_class] and {!Utils.Cpu_topology.decide_pool_restriction}
-    deterministically across hosts (gh-ocannl-2522). *)
-
-val pool_decision_with :
-  ?probed_parallel_grid:[ `None | `Dispatch | `Openmp ] ->
-  ?probed_pool_topology:probed_pool_topology ->
-  unit ->
-  Utils.Cpu_topology.pool_decision
+val pool_decision : ?probes:probes -> unit -> Utils.Cpu_topology.pool_decision
 (** The production pool-uniformity decision (reading [cc_pool_core_class] and [cc_parallel_grid])
-    without applying OS process-affinity restrictions, using optional fixed topology facts. *)
+    without applying OS process-affinity restrictions. *)
 
-val codegen_tag_with :
-  ?probed_compiler:string ->
-  ?probed_target_fp:string ->
-  ?probed_arch:string ->
-  ?probed_simd:string ->
-  ?probed_fma_chain:string ->
-  ?probed_avx512:bool ->
-  ?probed_native_vector_file:int * int ->
-  ?probed_fp16:[ `None | `Promoted | `Native ] ->
-  ?probed_parallel_grid:[ `None | `Dispatch | `Openmp ] ->
-  ?probed_pool_topology:probed_pool_topology ->
-  ?omp_env:(string -> string option) ->
-  unit ->
-  string
-(** {!codegen_tag} with optional fixed host/toolchain probe results injected inside each resolver so
-    continuity tests execute the exact production CPU configuration resolution deterministically
-    across hosts without bypassing any config read (gh-ocannl-2522). *)
-
-val codegen_tag : unit -> string
+val codegen_tag : ?probes:probes -> unit -> string
 (** A short digest of this backend's resolved codegen configuration: the compiler command and its
     flags, the vector width, the fp16-arithmetic support, the parallel-grid syntax and chunking, and
     the per-chunk privatization cap. Exposed for [Schedulers.cpu_mma_limits]'s

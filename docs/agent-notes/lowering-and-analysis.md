@@ -297,7 +297,7 @@ files.
   `no_config_file=true`), it holds its `keyed_defaults` table equal to
   `Utils.config_key_classification`'s `Keyed` class, compares six synthetic backend fact profiles
   (`cc`, `cc-pool`, `metal`, `cuda`, `hip`, `hip-gfx1102`, calling production
-  `Cc_backend.codegen_tag_with`, `Cuda_like_config.Cuda.codegen_tag`,
+  `Cc_backend.codegen_tag`, `Cuda_like_config.Cuda.codegen_tag`,
   `Cuda_like_config.Hip.codegen_tag` and `Compiler_options.metal_regime_tag`) against an independent
   baseline, checks explicit-default invariance (individually, behind parent gates, and per
   startup/lazy key) and off-default discrimination on both synthetic and live-backend keys, and runs
