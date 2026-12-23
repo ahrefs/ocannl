@@ -14982,10 +14982,13 @@ let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.acc
       in
       Hash_set.iter roots ~f:mark;
       Hashtbl.iter_keys inputs ~f:(fun tn ->
-          (* Uncovered state (e.g. an accumulation without an init) is placed on device
+          (* Observable outputs such as parameter gradients may still get a buffer after
+             specialization starts. Their definitions must count even without a local reader.
+             Uncovered state (e.g. an accumulation without an init) is placed on device
              independently of visits by [decide_per_node_caps]. *)
           if
-            Tn.Placements.known_non_virtual ctx.placements tn
+            Tn.is_observable tn
+            || Tn.Placements.known_non_virtual ctx.placements tn
             || (not (Tn.Placements.known_virtual ctx.placements tn))
                &&
                match (Lazy.force reads_covered) tn with
@@ -15005,7 +15008,10 @@ let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.acc
         read_multiplicity_query static_indices
           (List.filter_map reads ~f:(function
             | None, a -> Some a
-            | Some tn, a -> Option.some_if (Hash_set.mem live tn) a))
+            | Some tn, a ->
+                (* Discount visits to other producers only. A reduction's own visits decide whether
+                   it gets a buffer before a later routine can inherit it. *)
+                Option.some_if (Tn.equal tn a.a_tn || Hash_set.mem live tn) a))
 
 (* Decision-independent analysis of a lowered routine (gh-555 step 1): the structural facts pass,
    the lazily-materialized affine metrics, and the written-bounds pinning — everything

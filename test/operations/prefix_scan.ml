@@ -2033,4 +2033,16 @@ let () =
       p_all2
         (label ^ " P: output equals materialized execution")
         (result ("ps_visits_" ^ label) o)
-        reference ~f:Float.equal)
+        reference ~f:Float.equal);
+  (* gh-ocannl-3037: as with a query gradient feeding a weight gradient, [u] has a second reader
+     whose result is observable but has no placement yet. Reuse the bypassed analysis so the only
+     new fact at specialization is observability. *)
+  Tn.set_observable stored;
+  let observable = LL.specialize_proc ctx analysis in
+  full "observable gradient" observable;
+  let gradient name o = List.hd_exn (B.execute ~name o ~seed ~read:[ stored ]) in
+  p_all2 "observable gradient: output equals materialized execution"
+    (gradient "ps_visits_observable" observable)
+    (gradient "ps_visits_gradient_reference"
+       (LL.specialize_proc (LL.decide_materialized ctx [ u; stored ]) analysis))
+    ~f:Float.equal
