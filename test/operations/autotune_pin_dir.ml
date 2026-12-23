@@ -640,9 +640,9 @@ let pin_key = Cache_plant_ctx.key base_snap canon
    all in [legs_dir], are judged by kind at the end of the file. *)
 let all_ios producers = List.concat_map producers ~f:(fun (p : Cache_plant.producer) -> p.ios)
 
-let producer_of_observed (o : Scripted_search.observed) =
+let producer_of_observed ?(can_publish = true) (o : Scripted_search.observed) =
   schedule_producer
-    ~bound:(Bool.to_int (searched o.report))
+    ~bound:(Bool.to_int (can_publish && searched o.report))
     { Cache_plant.keyed = o.identity; ios = o.ios }
 
 let key_producer ios = { Cache_plant.keyed; ios }
@@ -1385,7 +1385,8 @@ let () =
         let stored, verify =
           SC.recording_cache_io (fun () -> SC.lookup ~dir:legs_dir ~key:pin_key)
         in
-        ((o, !refused, stored), [ producer_of_observed o; key_producer verify ]))
+        (* The search reports [Searched], but its failed validation prevents publication. *)
+        ((o, !refused, stored), [ producer_of_observed ~can_publish:false o; key_producer verify ]))
   in
   let ios = all_ios producers in
   (* The refusal hits the validating replay before publication; the shipped replay after it is not

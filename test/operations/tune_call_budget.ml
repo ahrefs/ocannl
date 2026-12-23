@@ -348,7 +348,10 @@ let () =
         in
         (pair, ordinary))
   in
-  (* A refused lookup also compares both arms, without ever seeing the cut pin. *)
+  (* A plain miss and a refused lookup both compare the arms without seeing a cut pin. *)
+  let recorded_cut =
+    Option.exists pinned_stopped_entry ~f:(fun e -> e.SC.call_budget_stopped_flips)
+  in
   let read_placement =
     List.exists (Cache_plant.of_kind `Placement ordinary_ios) ~f:(fun (io : SC.cache_io) ->
         match io.op with SC.Lookup -> not (Cache_plant.refused io) | SC.Store -> false)
@@ -376,8 +379,7 @@ let () =
   p_empty "pinned stopped: the call's budget stopped the flips before any"
     ~over:pinned_stopped.searches (flips pinned_stopped);
   Cache_plant.unless_unkeyed ~identity:pinned_stopped.keyed
-    "pinned stopped: recorded with call_budget_stopped_flips = true"
-    (Option.exists pinned_stopped_entry ~f:(fun e -> e.SC.call_budget_stopped_flips));
+    "pinned stopped: recorded with call_budget_stopped_flips = true" recorded_cut;
   Cache_plant.unless_unkeyed
     ~identity:(pinned_stopped.keyed && after_pinned_stopped.keyed)
     "pinned stopped: an unbudgeted pinned call replays the cut decision and its schedule"
@@ -385,7 +387,7 @@ let () =
   Cache_plant.unless_unkeyed
     ~identity:(pinned_stopped.keyed && ordinary_after_pinned.keyed)
     "pinned stopped: an ordinary unpinned call ignores the cut placement entry"
-    (read_placement
+    (recorded_cut && read_placement
     && (not ordinary_after_pinned.replayed)
     && List.length (arms ordinary_after_pinned) = 2);
   p_exists "pinned tight: at least one arm search was cut by its share" pinned_tight.searches
