@@ -184,7 +184,9 @@ files.
   nothing it did not touch; prunes read-only entries the final code never touches (phantom
   inputs of deferral-only routines) while KEEPING entries that record a raw write even when
   unaccessed — out-of-contract probes (gh-ocannl-584 scope writes, `affine_extraction.ml`) check
-  raw decision-level facts, so the prune must stay no wider than the phantom-input genre; and
+  raw decision-level facts, so the prune must stay no wider than the phantom-input genre; keeps
+  the committed-virtual nodes the raw code mentions (`compute_flip_candidates` reads an inherited
+  footprint-scoped node's entry); and
   drops a raw-declared merge node whose read was deferred away (linking would otherwise demand a
   transfer never consumed). Merge splices are rejected at CONSUMPTION time, not post-hoc:
   `virtual_llc` snapshots which inherited computations read a merge buffer at entry (before the
@@ -192,6 +194,11 @@ files.
   code cannot distinguish a legitimate same-routine inlining of the declared merge read from a
   cross-routine splice whose consumer declares the SAME source, which would silently rebind the
   read to the consumer's transfer; `reconcile_traced_store` keeps a mismatch check as backstop.
+  Absence means something (gh-ocannl-3011): `virtual_llc` adds no entry when it meets a node
+  (the footprint scratch, which it mints, apart), so a virtual node only a replayed template
+  mentions has none, while a raw access without one is a broken invariant and raises. Hence the
+  pricing re-walk (`walked_computations`), which walks raw code, takes the raw analysis' store and
+  not the reconciled one.
   The bookkeeping refuses nothing about inherited `Local` scratch: a spliced read of one that the
   routine never mentions would land as a fresh `read_only` entry over uninitialized scratch, so
   `refuse_uncovered_local_reads` judges those reads on the final code first (gh-ocannl-1646,

@@ -940,6 +940,7 @@ arrayjit/test/test_cc_emulated_half.ml [as-written lowering; run by @arrayjit/te
 arrayjit/test/test_context_test_census.ml [as-written lowering; run by @arrayjit/test/runtest-test_context_test_census]
 test/operations/accum_max_one_extent.ml [through Ll_test.execute; run by @test/operations/runtest-accum_max_one_extent]
 test/operations/accum_width.ml [staged callback; through Ll_test.execute; run by @test/operations/runtest-accum_width]
+test/operations/analysis_cache.ml [through Ll_test.execute; run by @test/operations/runtest-analysis_cache]
 test/operations/autotune_grid_record.ml [through Ll_test.link; run by @test/operations/runtest-autotune_grid_record]
 test/operations/autotune_timing_modes.ml [through Ll_test.link; run by @test/operations/runtest-autotune_timing_modes]
 test/operations/back_to_back_runs.ml [as-written lowering; run by @test/operations/runtest-back_to_back_runs]
@@ -1108,6 +1109,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @arrayjit/test/runtest-test_context_test_census
 @test/operations/runtest-accum_max_one_extent
 @test/operations/runtest-accum_width
+@test/operations/runtest-analysis_cache
 @test/operations/runtest-autotune_grid_record
 @test/operations/runtest-autotune_timing_modes
 @test/operations/runtest-back_to_back_runs

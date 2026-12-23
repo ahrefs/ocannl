@@ -266,12 +266,10 @@ let phase1 () =
     (phys_equal hc.LL.traced_store m1.LL.traced_store
     && Option.is_some (Tn.Placements.get hc.LL.optimize_ctx.placements probe_tn)
     && Option.is_none (Tn.Placements.get m1.LL.optimize_ctx.placements probe_tn));
-  (* Dead-loop-only unregistered read and nested inherited known_virtual reference parity
-     (ensure_node): virtual_llc drops dead loops (keeping dl_dead absent from traced_store and
-     inputs), while a shared-loop template for dl_w retaining a raw Read_get of later candidate dl_v
-     (initialized before dl_w's second setter) hits close_replay_scalar -> ensure_node in the
-     consumer routine, registering dl_v flagless in traced_store (retained by
-     reconcile_traced_store, absent from inputs). *)
+  (* gh-ocannl-3011: the consumer's store holds the nodes its own code mentions, not those only a
+     replayed template does. [dl_w]'s template keeps a raw read of the later candidate [dl_v]
+     (initialized before [dl_w]'s second setter), so the consumer replays [dl_v] without naming it;
+     [dl_dead] is read only in a loop the virtualizer drops. *)
   let dl_x = mk "ac_dl_x"
   and dl_dead = mk "ac_dl_dead"
   and dl_v = mk "ac_dl_v"
@@ -280,37 +278,81 @@ let phase1 () =
   List.iter [ dl_x; dl_o ] ~f:materialize;
   Ll_test.virtualize dl_v;
   Ll_test.virtualize dl_w;
-  let dl_ctx = LL.empty_optimize_ctx () in
-  let i_vw = sym () in
-  let _, dl_ctx =
-    Ll_test.optimize_chain dl_ctx ~name:"ac_dl_vw_prod"
-      (loop i_vw
+  let dl_producer ~v ~w =
+    let i = sym () in
+    loop i
+      (seq
+         (set i w (Ll_test.add (get i dl_x) (c 1.)))
          (seq
-            (set i_vw dl_w (Ll_test.add (get i_vw dl_x) (c 1.)))
-            (seq
-               (set i_vw dl_v (Ll_test.add (get i_vw dl_x) (c 2.)))
-               (set i_vw dl_w (Ll_test.add (get i_vw dl_w) (get i_vw dl_v))))))
+            (set i v (Ll_test.add (get i dl_x) (c 2.)))
+            (set i w (Ll_test.add (get i w) (get i v)))))
   in
-  let i_live = sym () and i_dead = sym () in
-  let dl_llc =
+  let dl_consumer ~w =
+    let i_live = sym () and i_dead = sym () in
     seq
-      (loop i_live (set i_live dl_o (get i_live dl_w)))
+      (loop i_live (set i_live dl_o (get i_live w)))
       (Ll_test.loop ~upto:(-1) i_dead (set i_dead dl_o (get i_dead dl_dead)))
   in
-  let dl_opt = Ll_test.optimize_in dl_ctx ~name:"ac_dl_cons" dl_llc in
-  let dl_inputs, _ = fst (LL.input_and_output_nodes dl_opt) in
-  p
-    "dead-loop unregistered read and inherited virtual reference keep flagless parity in \
-     traced_store"
-    ((not (Map.mem dl_opt.LL.traced_store dl_dead))
-    && Option.exists (Map.find dl_opt.LL.traced_store dl_v) ~f:(fun t ->
-        (not t.LL.read_only) && (not t.LL.has_assignment) && not t.LL.read_before_write)
-    && Option.exists (Map.find dl_opt.LL.traced_store dl_w) ~f:(fun t ->
-        (not t.LL.has_assignment) && not t.LL.read_before_write)
-    && (not (Set.mem dl_inputs dl_dead))
-    && (not (Set.mem dl_inputs dl_v))
-    && (not (Set.mem dl_inputs dl_w))
-    && Set.mem dl_inputs dl_x);
+  let _, dl_ctx =
+    Ll_test.optimize_chain (LL.empty_optimize_ctx ()) ~name:"ac_dl_vw_prod"
+      (dl_producer ~v:dl_v ~w:dl_w)
+  in
+  p "the inherited template reads the virtual node the consumer does not mention"
+    (List.exists (Map.find_multi dl_ctx.LL.computations dl_w) ~f:(fun (_, body) ->
+         Ll_test.count_scalar body ~f:(function LL.Get (tn, _) -> Tn.equal tn dl_v | _ -> false)
+         > 0));
+  let dl_opt = Ll_test.optimize_in dl_ctx ~name:"ac_dl_cons" (dl_consumer ~w:dl_w) in
+  let dl_inputs, dl_outputs = fst (LL.input_and_output_nodes dl_opt) in
+  let dl_entry = Map.find dl_opt.LL.traced_store in
+  p_all "a node only a replayed template or a dropped loop mentions has no traced_store entry"
+    [ dl_v; dl_dead ] ~f:(fun tn -> Option.is_none (dl_entry tn) && not (Set.mem dl_inputs tn));
+  p "an inherited virtual node the routine reads keeps its raw entry and is no input"
+    (Option.exists (dl_entry dl_w) ~f:(fun t -> t.LL.read_by_other && not t.LL.has_assignment)
+    && not (Set.mem dl_inputs dl_w));
+  p "the replayed template's leaf is a read-only input"
+    (Option.exists (dl_entry dl_x) ~f:(fun t -> t.LL.read_only)
+    && Set.mem dl_inputs dl_x && Set.mem dl_outputs dl_o);
+  let dl_xs = [| 2.; 5.; 11. |] in
+  let dl_run ~name o =
+    Ll_test.execute ~name o ~seed:[ (dl_x, dl_xs); (dl_o, Ll_test.blank 3) ] ~read:[ dl_o ]
+  in
+  let dl_got = dl_run ~name:"ac_dl_cons" dl_opt in
+  let dl_mv = mk "ac_dl_mv" and dl_mw = mk "ac_dl_mw" in
+  let dl_mat =
+    Ll_test.optimize ~materialized:[ dl_mv; dl_mw ] ~name:"ac_dl_mat"
+      (seq (dl_producer ~v:dl_mv ~w:dl_mw) (dl_consumer ~w:dl_mw))
+  in
+  p "the replayed consumer computes 2x + 3, as its materialized run does"
+    (Ll_test.same dl_got [ Array.map dl_xs ~f:(fun x -> (2. *. x) +. 3.) ]
+    && Ll_test.same dl_got (dl_run ~name:"ac_dl_mat" dl_mat));
+  (* gh-ocannl-3011: pricing the inline flip of the capped [rw_a] walks its raw loop again, and with
+     it the setter of the unread sibling [rw_v]. The final code dropped that setter, and with it the
+     only read of [rw_z]: the re-walk must not take the missing entry for a refusal. *)
+  let rw_x = mk "ac_rw_x"
+  and rw_z = mk "ac_rw_z"
+  and rw_v = mk "ac_rw_v"
+  and rw_a = mk "ac_rw_a"
+  and rw_o = mk "ac_rw_o" in
+  List.iter [ rw_x; rw_z; rw_o ] ~f:materialize;
+  let rw_opt =
+    let i = sym () and r = sym () and j = sym () in
+    Ll_test.optimize ~name:"ac_rw"
+      (seq
+         (loop i
+            (seq
+               (set i rw_v (Ll_test.add (get i rw_z) (c 1.)))
+               (seq
+                  (set i rw_a (c 0.))
+                  (Ll_test.loop_n r 20 (set i rw_a (Ll_test.add (get i rw_a) (get i rw_x)))))))
+         (loop j (set j rw_o (get j rw_a))))
+  in
+  p "a raw read the final code dropped refuses no inline flip"
+    (Ll_test.known_non_virtual rw_opt rw_a
+    && (not (Map.mem rw_opt.LL.traced_store rw_z))
+    && List.exists rw_opt.LL.flip_candidates ~f:(fun fc ->
+        Tn.equal fc.LL.fc_tn rw_a
+        && List.exists fc.LL.fc_alternatives ~f:(fun fa ->
+            LL.equal_reading fa.LL.fa_flip `Inline && Option.is_none fa.LL.fa_refused)));
   (* Get_merge_buffer analysis reuse keeps the merge source out of traced_store and unplaced. *)
   let msrc = mk "ac_msrc" and mout = mk "ac_mout" in
   materialize mout;
