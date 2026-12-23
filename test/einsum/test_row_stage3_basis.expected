@@ -45,6 +45,20 @@ truncated prefix ([2; 6_rgb]<>[] & [2]<>[6_rgb], bounds-first) -> [6(rgb)]: true
 truncated prefix ([x; 6_rgb]<>[] & [x]<>[6_rgb], bounds-first) -> [6(rgb)]: true
 owner parity 1 Terminal_row [2; 6] (queued) -> [6(default)]: true
 owner parity 1 Terminal_row [2; 6] (installed) -> [6(default)]: true
+owner parity 1 Terminal_row [2; x; 6] (queued) -> [6(default)]: true
+owner parity 1 Terminal_row [2; x; 6] (installed) -> [6(default)]: true
+owner parity 1 Terminal_row [2; 6] range 5..6 (queued) -> [6(default)]: true
+owner parity 1 Terminal_row [2; 6] range 5..6 (installed) -> [6(default)]: true
+owner parity 1 Terminal_row [2; 6_rgb] range 5..7 (queued) -> [6(rgb)]: true
+owner parity 1 Terminal_row [2; 6_rgb] range 5..7 (installed) -> [6(rgb)]: true
+owner parity 1 Shape_row [2; 6] range 5..7 (queued) -> [6(default)]: true
+owner parity 1 Shape_row [2; 6] range 5..7 (installed) -> [6(default)]: true
+owner parity 1 Terminal_row [2; x] range 5..7 (queued) -> [2(default); 3(default)]: true
+owner parity 1 Terminal_row [2; x] range 5..7 (installed) -> [2(default); 3(default)]: true
+owner parity 1 Terminal_row [2; x] total 3 (queued) -> [3(default)], x=3(default): true
+owner parity 1 Terminal_row [2; x] total 3 (installed) -> [3(default)], x=3(default): true
+owner parity 1 Shape_row [1] unit (queued) -> [1(default)]: true
+owner parity 1 Shape_row [1] unit (installed) -> [1(default)]: true
 owner parity 2 Terminal_row [1; 6_rgb] with equality (queued) -> [1(default); 6(rgb)]: true
 owner parity 2 Terminal_row [1; 6_rgb] with equality (installed) -> [1(default); 6(rgb)]: true
 owner parity 2 Terminal_row [1; 6_rgb] alone (queued) -> [1(default); 6(rgb)]: true

@@ -1035,14 +1035,18 @@ files.
   bound so elimination can join its last axis with settled `held_caps`. Inherited hints can
   shorten the candidate further, but only the direct bound supplies dropped axes.
   Where either owner would take a closed candidate (terminal role closure or the shape's
-  empty shortcut), `total_overrides_candidate` sends it to elimination only if its known
-  product contradicts an undivided non-unit fixed total and a singleton can take that total.
-  For 6, keep the rank of `[1; 6_rgb]` or `[x; 3]`, but take `[6_rgb]` from `[2; 6_rgb]`.
+  empty shortcut), `closing_total` prefers a singleton only if no completion of the candidate
+  can satisfy the undivided total and its trailing evidence supplies a valid singleton.
+  `total_elems_divide` checks the known product even with factors open. For 6, keep the rank
+  of `[1; 6_rgb]` or `[x; 3]`, but take `[6_rgb]` from `[2; x; 6_rgb]`. A rigid axis inside a
+  range works too (`[2; 6_rgb]` for 5..7). A terminal with one plain variable and a feasible
+  range takes the top of the reduced range for its own axis at release, since the closed-row
+  range check cannot solve it. A range containing 1 still allows the empty shortcut.
   With a dropped suffix, the joined last axis must match or be unknown (gh-ocannl-3002).
-  A genuine rank-zero cap and a rigid mismatch still reach the bound check. A single
-  unresolved variable under `Shape_row` can take the fixed total through the pending-bound
-  path. This covers bounds queued after the owner in the same solve, leaving later stages,
-  general divisor guesses and packed-draw ordering alone. Both arrival orders and both
+  A genuine rank-zero cap and a rigid mismatch still reach the bound check. An unknown
+  trailing variable can take the singleton at release. This covers bounds queued after
+  the owner in the same solve, leaving general divisor guesses and packed-draw ordering
+  alone. Both arrival orders and both
   `unify_row` retry placements are pinned in `test/einsum/test_row_stage3_basis`.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in

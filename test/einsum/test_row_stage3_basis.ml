@@ -730,6 +730,32 @@ let () =
   let mixed_var x = mixed (Row.Var x) in
   let six = "[6(default)]" in
   parity `Terminal "1 Terminal_row [2; 6]" (full [ dim_default 2; dim_default 6 ]) six;
+  parity `Terminal "1 Terminal_row [2; x; 6]"
+    (fun x -> full [ dim_default 2; Row.Var x; dim_default 6 ] x)
+    six;
+  let range lo hi _ =
+    Row.Total_elems { numerator = Range_elems { lo; hi }; divided_by = []; keep_axis = false }
+  in
+  parity ~constr:(range 5 6) `Terminal "1 Terminal_row [2; 6] range 5..6"
+    (full [ dim_default 2; dim_default 6 ])
+    six;
+  parity ~constr:(range 5 7) `Terminal "1 Terminal_row [2; 6_rgb] range 5..7"
+    (full [ dim_default 2; dim_rgb 6 ])
+    "[6(rgb)]";
+  parity ~constr:(range 5 7) `Shape "1 Shape_row [2; 6] range 5..7"
+    (full [ dim_default 2; dim_default 6 ])
+    six;
+  let unknown_tail x = [ closed_row ~dims:[ dim_default 2; Row.Var x ] () ] in
+  parity ~constr:(range 5 7) `Terminal "1 Terminal_row [2; x] range 5..7" unknown_tail
+    "[2(default); 3(default)]";
+  parity
+    ~constr:(fun _ -> total_elems 3)
+    ~factor:"3(default)" `Terminal "1 Terminal_row [2; x] total 3" unknown_tail "[3(default)]";
+  parity
+    ~constr:(fun _ -> total_elems 1)
+    `Shape "1 Shape_row [1] unit"
+    (full [ dim_default 1 ])
+    "[1(default)]";
   let compatible = full [ dim_default 1; dim_rgb 6 ] in
   parity ~equate:true `Terminal "2 Terminal_row [1; 6_rgb] with equality" compatible
     "[1(default); 6(rgb)]";
@@ -758,10 +784,7 @@ let () =
     ~constr:(fun x ->
       Total_elems { numerator = Num_elems 6; divided_by = [ x ]; keep_axis = false })
     ~factor:"6(default)" `Shape "5b Shape_row mixed [6] quotient" mixed_six "[]";
-  parity
-    ~constr:(fun _ ->
-      Total_elems { numerator = Range_elems { lo = 1; hi = 4 }; divided_by = []; keep_axis = false })
-    `Shape "5c Shape_row mixed [6] range" mixed_six "[]";
+  parity ~constr:(range 1 4) `Shape "5c Shape_row mixed [6] range" mixed_six "[]";
   parity ~after:[ Stage6b; Stage7 ] ~factor:"6(default)" `Shape "6 Shape_row [x]"
     (fun x -> full [ Row.Var x ] x)
     six;
