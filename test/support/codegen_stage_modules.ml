@@ -15,11 +15,13 @@
 let modules =
   [
     "c_syntax.ml";
-    (* The modules [c_syntax.ml] includes: they read no key today, and one read there would be as
-       invisible to the digest as one read in [c_syntax.ml]. *)
+    (* The modules split out of [c_syntax.ml]: they read no key today, and one read there would be
+       as invisible to the digest as one read in [c_syntax.ml]. *)
     "c_identifiers.ml";
     "codegen_probes.ml";
     "source_tokens.ml";
+    "vector_spelling.ml";
+    "parallel_grid.ml";
     "cc_backend.ml";
     "cuda_backend.ml";
     "cuda_like_config.ml";

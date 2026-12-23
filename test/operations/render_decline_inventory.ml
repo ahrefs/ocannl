@@ -78,9 +78,18 @@ module Ast_traverse = Ppxlib.Ast_traverse
 
 let render_phase = "Backend_codegen"
 
-(* [c_syntax.ml] and the modules it includes, which run while a kernel is rendered or its compile's
-   failure is read. *)
-let renderer_files = [ "c_syntax.ml"; "c_identifiers.ml"; "codegen_probes.ml"; "source_tokens.ml" ]
+(* [c_syntax.ml] and the modules split out of it, which run while a kernel is rendered or its
+   compile's failure is read. *)
+let renderer_files =
+  [
+    "c_syntax.ml";
+    "c_identifiers.ml";
+    "codegen_probes.ml";
+    "source_tokens.ml";
+    "vector_spelling.ml";
+    "parallel_grid.ml";
+  ]
+
 let section_title = "Render-time typed declines"
 let section_heading = "## " ^ section_title
 let oracle_file = "schedule.ml"

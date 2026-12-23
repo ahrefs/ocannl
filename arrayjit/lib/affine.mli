@@ -3,7 +3,7 @@
     Loop nests are generated from einsum projections, so every access in optimized [Low_level.t]
     code carries its affine index map ([Indexing.Index_vec.t]) natively. This module is the query
     engine over those maps: the procedural schedule-legality analyses (the default annotator's
-    per-nest hazard agreement rule, the cross-nest alignment rule, [C_syntax.parallel_grid_safe]'s
+    per-nest hazard agreement rule, the cross-nest alignment rule, the renderer's [Parallel_grid]
     shared rule, the covering checks) are conservative special cases of the decision procedures
     here, and are being re-derived as queries — one implementation of "is this access pattern
     race-free" instead of three.
@@ -286,7 +286,7 @@ val covers_box : range:(Indexing.symbol -> (int * int) option) -> coord array ->
     Requirements: each symbol used at most once across the view; per coordinate, a zero-based
     full-extent iterator, a mixed-radix affine combination of zero-based symbols whose radix chain
     exactly composes to the coordinate's size, or [0] on a unit-size coordinate. Generalizes (and is
-    checked against) the procedural per-axis rule of [C_syntax.first_access_standalone_covering]. *)
+    checked against) the procedural per-axis rule of [first_access_standalone_covering]. *)
 
 val union_covers_box :
   ?max_boxes:int ->

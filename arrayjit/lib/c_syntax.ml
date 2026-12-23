@@ -20,10 +20,6 @@ module Tn = Tnode
     generated source starts there ([Test_utils.Generated.main_logic]). *)
 let main_logic_marker = "/* Main logic. */"
 
-(* The C compound statement every emitted block takes: [{], then [doc] indented by two on the
-   following lines, then [}] on a line of its own. *)
-let brace_block doc = PPrint.(lbrace ^^ nest 2 (hardline ^^ doc) ^^ hardline ^^ rbrace)
-
 (* [doc] preceded by the local definitions it reads, when there are any. *)
 let after_local_defs local_defs doc =
   if PPrint.is_empty local_defs then doc else PPrint.(local_defs ^^ hardline ^^ doc)
@@ -1801,365 +1797,9 @@ let log_conversion spec = String.tr ~target:'%' ~replacement:log_conversion_mark
 let log_format_of_debug doc =
   String.tr ~target:log_conversion_marker ~replacement:'%' (log_literal (doc_to_string doc))
 
-(* {3 Vector-extension accumulator grids (gh-ocannl-468 / gh-ocannl-469)}
-
-   Emission helpers for grids of vector-register accumulators in the [`Vec_extensions] style. The
-   SIMD reduction rendering of [Vectorized] accumulation loops (gh-ocannl-468; ggml's
-   [ggml_vec_dot_f32] pattern) uses a 1×N grid — N independent accumulator chains folded at loop
-   exit — and the register-tiled [Tile_mma] micro-kernel (gh-ocannl-469) will hold its C-tile as an
-   RM×RN grid of vector registers across the fused k-loop. *)
-
-(* Broadcast the scalar VARIABLE [src] across every lane of [vtyp], as an initializer holding
-   [lanes] copies of it. The vector extensions splat a scalar operand of a binary operator but have
-   no cast or intrinsic form that does it, and the two arithmetic spellings that look like they
-   would both change bits the scalar twin keeps — while a remainder loop and the serial fallback
-   consume the element itself, so the rendering's BITWISE-equality promise covers every input, not
-   merely the well-behaved ones:
-
-   - [((vtyp){0} + x)] normalizes a negative-zero [x] to [+0.0], since IEEE-754 has [(+0.0) + (-0.0)
-   = +0.0] (gh-ocannl-615); - [(x - (vtyp){0})], its replacement, is the identity on both zeros —
-   but it is still ARITHMETIC, so it quiets a signaling NaN: verified as [0x7f800001 -> 0x7fc00001]
-   under gcc [-fsignaling-nans], and by inspection at clang [-O0]. That it usually survives is only
-   the optimizer folding the subtraction into a broadcast because nothing requires it to respect
-   sNaN — the same "the compiler will probably do the right thing" dependency that [vec_fma_builtin]
-   refuses for [a * b + c] (Codex P2 on PR #360).
-
-   An initializer performs no arithmetic — each lane is a copy — so it preserves every bit pattern
-   unconditionally. Taking a variable rather than an expression is what keeps that cheap: the
-   callers bind the scalar once (the operand can be a memory load under a [convert_precision]
-   wrapper), so the [lanes] repetitions below are repetitions of an identifier. *)
-let vec_splat ~vtyp ~lanes src =
-  let open PPrint in
-  string
-    (Printf.sprintf "(%s){%s}" vtyp (String.concat ~sep:", " (List.init lanes ~f:(fun _ -> src))))
-
 (* Called where a rendering past its last bail-out declares its [vec_ext_typ]. *)
 let note_vector_width ctx ~prec ~lanes =
   ctx.widest_vector_bytes := Int.max !(ctx.widest_vector_bytes) (lanes * Ops.prec_in_bytes prec)
-
-(* {4 Convert-on-load / convert-on-store for narrow storage (gh-ocannl-517)}
-
-   A node stored at a narrow float precision but computed in f32 ({!C_syntax_config.compute_prec})
-   reaches a vector register through a conversion. The lane geometry is keyed off the {e compute}
-   vector — [lanes] f32 elements, so the narrow side is a half-width vector of [lanes] elements —
-   which is the whole point: converting per lane inside the loop body would keep the loop scalar and
-   give back the traffic win.
-
-   [vec_bridge] returns the [load]/[store] statement builders for one (storage, compute) pair. It is
-   the identity memcpy when they coincide (the pre-gh-517 f32/f64 path, unchanged byte for byte at
-   full width; a partial vector crosses lane by lane, gh-ocannl-1071, and so do a bf16 or fp16 one's
-   storage bits, gh-ocannl-1102), and otherwise:
-
-   - bf16 is the top 16 bits of an f32, so widening is a zero-extend and a shift, and narrowing is
-   [single_to_bfloat16]'s round-to-nearest-even done with vector arithmetic — bitwise what the
-   scalar path computes, by construction. - fp16 converts in one instruction on [_Float16] targets.
-   Whether the type exists is a C-preprocessor fact the renderer cannot see (gh-ocannl-516's design
-   problem), so both arms are emitted under [#if HAS_NATIVE_FLOAT16]. Only the conversion is
-   duplicated, never the arithmetic, so this stays a few lines rather than a second copy of the
-   kernel body. - everything else (fp8), and every fallback arm, converts per lane through the
-   backend's own [convert_precision] — the scalar path's conversion, so parity is not something to
-   verify — while the arithmetic around it stays vectorized. *)
-
-let vec_typedef_doc ~ctyp ~name ~bytes =
-  PPrint.string (Printf.sprintf "typedef %s %s __attribute__((vector_size(%d)));" ctyp name bytes)
-
-(* The auxiliary typedefs a bridge registered, in name order: a hash table's traversal order would
-   make the emitted source depend on hashing, and generated sources are snapshot-compared. *)
-let registered_typedefs tbl =
-  Hashtbl.to_alist tbl
-  |> List.sort ~compare:(fun (a, _) (b, _) -> String.compare a b)
-  |> List.map ~f:snd
-
-(* The [lanes]-lane integer vectors a bf16 widening works in -- the storage bits, and the f32 bits
-   they shift into -- registered with the kernel's typedefs; their names, as [(u16, u32)]. *)
-let bf16_bit_typedefs ~lanes ~need_typedef =
-  let u16 = Printf.sprintf "ocannl_vec%du16" lanes in
-  let u32 = Printf.sprintf "ocannl_vec%du32" lanes in
-  need_typedef u16 (vec_typedef_doc ~ctyp:"unsigned short" ~name:u16 ~bytes:(lanes * 2));
-  need_typedef u32 (vec_typedef_doc ~ctyp:"uint32_t" ~name:u32 ~bytes:(lanes * 4));
-  (u16, u32)
-
-(* The names of a [rows]×[cols] grid of vector accumulator registers. *)
-let vec_acc_grid ~prefix ~rows ~cols : string array array =
-  Array.init rows ~f:(fun r -> Array.init cols ~f:(fun c -> Printf.sprintf "%s_%d_%d__" prefix r c))
-
-(* The target builtins spelling a WHOLE-VECTOR [fmax]/[fmin] for this (compute precision, lane
-   count), in the shape and with the guard discipline of {!vec_fma_builtin} next door: an arm here
-   is preferred over the portable mask blend below, and a compiler that spells it differently falls
-   through to that blend rather than failing to compile.
-
-   Only aarch64 has one. gcc's internal NEON [fmax]/[fmin] builtins render as a single [FMAXNM] /
-   [FMINNM], which is IEEE 754 [maxNum]/[minNum] and therefore exactly C's [fmax]/[fmin] -- [fmaxnm
-   v0.4s, v0.4s, v1.4s] against the blend's compare, or and bit-select. gcc's NaN- propagating
-   [FMAX] is a DIFFERENT builtin ([__builtin_aarch64_fmax_nan*]), so the naming does not silently
-   hand back the wrong one. x86 has no counterpart worth an arm: the [__builtin_ia32_maxps] family
-   and clang's [__builtin_elementwise_max] both return their second operand when either is NaN,
-   which is not what [fmax] means, and the blend already compiles to the two packed instructions
-   those would be.
-
-   The fp16 arm exists at every [-march]: [__has_builtin(__builtin_aarch64_fmaxv8hf)] is 1 even
-   under plain [armv8-a], where the instruction is unavailable, so it takes the same
-   [__ARM_FEATURE_FP16_VECTOR_ARITHMETIC] guard the fp16 FMA arm does. It is also the arm that
-   MATTERS: gcc scalarizes a 16-bit vector COMPARISON on aarch64, so the blend that costs three
-   vector instructions at f32/f64 is scalar code at fp16 (measured in section "Min-max and FMA
-   lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md) -- the one cell of
-   [test/operations/cc_march_census]'s matrix this arm exists to close. *)
-let vec_minmax_builtin ~prec ~lanes ~op : (string * (dst:string -> src:string -> string)) list =
-  let name = match op with Ops.Max -> "fmax" | _ -> "fmin" in
-  let builtin suffix = Printf.sprintf "__builtin_aarch64_%s%s" name suffix in
-  let neon suffix =
-    ( Printf.sprintf "defined(__aarch64__) && __has_builtin(%s)" (builtin suffix),
-      fun ~dst ~src -> Printf.sprintf "%s = %s(%s, %s);" dst (builtin suffix) dst src )
-  in
-  (* Typed in [__fp16], a distinct type from the [_Float16] the emitted vectors carry, so the arm
-     casts both ways through a block-local typedef -- the same shape [neon_half_render] uses for the
-     fp16 FMA builtin, and for the same reason (gh-ocannl-621). *)
-  let neon_half suffix ~bytes =
-    ( Printf.sprintf
-        "HAS_NATIVE_FLOAT16 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && __has_builtin(%s)"
-        (builtin suffix),
-      fun ~dst ~src ->
-        Printf.sprintf
-          "{ typedef __fp16 ocannl_hfv__ __attribute__((vector_size(%d))); %s = \
-           (__typeof__(%s))%s((ocannl_hfv__)%s, (ocannl_hfv__)%s); }"
-          bytes dst dst (builtin suffix) dst src )
-  in
-  match (prec, lanes) with
-  | Ops.Single_prec _, 4 -> [ neon "v4sf" ]
-  | Ops.Double_prec _, 2 -> [ neon "v2df" ]
-  | Ops.Half_prec _, 8 -> [ neon_half "v8hf" ~bytes:16 ]
-  | _ -> []
-
-(** The portable whole-vector [Max]/[Min] accumulator update [dst = op(dst, src)] that
-    [vec_acc_combine] renders where no target builtin arm applies: a packed compare OR'd with
-    [src]'s NaN test, then a bitwise select, so a NaN lane of [src] preserves [dst], as
-    [fmax]/[fmin] do, and the vectorized and serial renderings agree. *)
-let vec_minmax_blend ~prec ~op ~dst ~src =
-  let cmp =
-    match op with Ops.Max -> ">=" | Ops.Min -> "<=" | _ -> invalid_arg "vec_minmax_blend"
-  in
-  (* clang 18 folds a floating self-comparison of widened fp16 back onto the half lanes and
-     scalarizes it without AVX512-FP16 (gh-ocannl-1157). Inspect the f32 magnitude bits instead:
-     they exceed infinity exactly for a NaN. The comparison's signed integer vector type is also the
-     bit-cast type; masking the sign keeps the integer comparison nonnegative. *)
-  let nan =
-    match prec with
-    | Ops.Single_prec _ ->
-        Printf.sprintf "(((__typeof__(%s %s %s))%s & 0x7fffffff) > 0x7f800000)" dst cmp src src
-    | _ -> Printf.sprintf "(%s != %s)" src src
-  in
-  Printf.sprintf
-    "{ __typeof__(%s %s %s) ocannl_m__ = (%s %s %s) | %s; %s = (__typeof__(%s))((ocannl_m__ & \
-     (__typeof__(ocannl_m__))%s) | (~ocannl_m__ & (__typeof__(ocannl_m__))%s)); }"
-    dst cmp src dst cmp src nan dst dst dst src
-
-(* [dst = op(dst, src)] on whole vector registers ([src] must also name a register): vector infix
-   arithmetic for the ring operators, a COMPARE-AND-SELECT for [Max]/[Min] -- never a per-lane loop
-   calling the scalar [fmaxf]/[fminf], which under the default numerics (no [-ffinite-math-only])
-   gcc compiles to a libm call per lane (gh-ocannl-649; the census: section "Min-max and FMA
-   lowering diagnostics" of docs/agent-notes/backend-precision-and-simd.md). Look for CALLS before
-   reasoning about allocation: an opaque call cannot be vectorized at any grid size.
-
-   The faithful whole-vector form is the C definition of [fmax] written out: [fmax(a, b)] is [a]
-   when [a >= b] or when [b] is NaN, and [b] otherwise. GNU C vector comparisons yield an
-   all-ones/all-zeros integer vector of the element width, so the select is a mask blend
-   ({!vec_minmax_blend}), spelled through [__typeof__] so that no auxiliary typedef has to be
-   registered, preceded by a target builtin arm where one exists ({!vec_minmax_builtin}). It
-   implements what C specifies of [fmax]/[fmin]: the larger (smaller) operand, the non-NaN one when
-   exactly one is NaN, a NaN when both are. It agrees with glibc bitwise everywhere except the two
-   cases C leaves UNSPECIFIED: which of [+0]/[-0] a tie returns, and which payload a both-NaN pair
-   returns. Both are order-dependent under a [Vectorized] retype regardless -- splitting the fold
-   into [chains * lanes] independent chains already changes which of several equal-comparing
-   operands reaches the final combine -- so neither is a behaviour this could preserve if it tried.
-
-   Two deviations that ARE real, and are accepted rather than unnoticed. A SIGNALING NaN differs in
-   both value and flag: glibc's [fmax] propagates it, this selects the numeric operand. It is
-   reachable, contrary to what this comment claimed until gh-ocannl-649 review round 1 -- an OCaml
-   float carries whatever payload it was built with and [Ndarray.set_from_float] stores it into a
-   [Float64] bigarray unnarrowed, so no conversion quiets it on the way to an f64 kernel. And
-   [>=]/[<=] are SIGNALING comparisons (C's relational operators are, unlike [!=]), so a quiet NaN
-   raises [FE_INVALID] here where [fmax] would not. Neither is chased because GNU C has no quiet
-   whole-vector comparison to chase them with -- x86's quiet predicate is reachable only through
-   per-width [__builtin_ia32_cmp*] arms carrying an [_CMP_*_OQ] immediate, and the aarch64 arm above
-   sidesteps the question entirely since [FMAXNM] does not signal -- and because a kernel runs with
-   FP traps disabled, where a raised flag nothing reads costs nothing. A build that enables
-   invalid-operation trapping and feeds NaNs to a [Max] reduction is the case this would hurt; it
-   does not exist here, and this note is what makes it findable if it comes to.
-
-   Only float precisions reach here at all ([vector_prec_ok]: f32, f64, and fp16 where the target
-   has native 16-bit arithmetic), so the blend never has to mean anything on an integer vector.
-   [test/operations/cpu_simd_reduction] executes the NaN case, which no structural check can see. *)
-let vec_acc_combine ~prec ~lanes ~op ~dst ~src =
-  match op with
-  | Ops.Add | Ops.Sub | Ops.Mul | Ops.Div ->
-      let inf = match op with Ops.Add -> " + " | Sub -> " - " | Mul -> " * " | _ -> " / " in
-      PPrint.string (Printf.sprintf "%s = %s%s%s;" dst dst inf src)
-  | Ops.Max | Ops.Min -> (
-      let open PPrint in
-      let blend = string (vec_minmax_blend ~prec ~op ~dst ~src) in
-      match vec_minmax_builtin ~prec ~lanes ~op with
-      | [] -> blend
-      | arms ->
-          let first = ref true in
-          let chain =
-            List.map arms ~f:(fun (guard, render) ->
-                let kw = if !first then "#if " else "#elif " in
-                first := false;
-                string (kw ^ guard) ^^ hardline ^^ string (render ~dst ~src) ^^ hardline)
-            |> concat
-          in
-          chain ^^ string "#else" ^^ hardline ^^ blend ^^ hardline ^^ string "#endif")
-  | _ -> invalid_arg "C_syntax.vec_acc_combine: not an accumulation operator"
-
-(* The target builtins spelling a WHOLE-VECTOR fused multiply-add for this (compute precision, lane
-   count), most preferred first: each is the preprocessor condition under which the arm exists,
-   paired with a rendering of the statement [dst = fma(a, b, dst)]. Empty where nothing is known;
-   the guards within one entry are mutually exclusive, so the list becomes a chain of [#elif]s.
-
-   Why this table exists at all: gcc has no generic vector [fma] builtin (clang's
-   [__builtin_elementwise_fma], the first arm of [vec_acc_fma], is a clang extension), so on gcc the
-   accumulator update falls to the per-lane loop, which gcc mis-compiles in two distinct ways
-   (gh-ocannl-614, gh-ocannl-621): it SPILLS the C-tile at -O3, the lane subscripting itself being
-   the cause, while ANY form reaching gcc as one vector operation costs the -O2 instruction count at
-   -O3; or it SCALARIZES, SLP not reassembling the lane loop, so one lanes-wide FMA becomes [lanes]
-   scalar ones with no spill to give it away. The per-width census and the throughput it costs:
-   section "SIMD operations and rounding" of docs/agent-notes/backend-precision-and-simd.md.
-
-   Which is why these are builtins and not the obvious [dst = a * b + dst]: that reaches gcc as one
-   vector operation too, and allocates perfectly, but it is only MAYBE contracted into an FMA —
-   under [cc_backend_fp_contract=off] it measurably is not (a mul and an add, two roundings,
-   verified against these builtins), and then each accumulator UPDATE in the vector body would round
-   twice where the serial remainder and the serial fallback round once. Be precise about which
-   promise that breaks: it is not whole-result bit equality, which never held for a reduction
-   anyway. Vector accumulation reassociates -- [vec_acc_grid_fold] folds the register grid into one
-   accumulator and [vec_acc_lane_fold] then chains that vector's lanes into a scalar, so the lanes
-   accumulate independently and are combined at the end, a different summation order from the serial
-   fallback's (which is why the [reproducible] profile pins [cc_vector_bytes=0]). What the three
-   paths do promise each other is the rounding of each individual UPDATE: an FMA rounds once, and
-   all three spell that same single-rounded operation, so they differ by summation order alone and
-   not by the semantics of each step. Every builtin here is fused by definition, so that per-update
-   promise holds under every flag; each was checked to render exactly one fused instruction at
-   [-ffp-contract=off], computing [a * b + dst]. The masked forms are spelled the way gcc's own
-   [<immintrin.h>] spells them: with an all-ones mask and [_MM_FROUND_CUR_DIRECTION] (= 4, i.e. obey
-   MXCSR rather than an embedded rounding mode) these calls are character for character what
-   [_mm512_fmadd_ps], [_mm512_fmadd_pd], [_mm_fmadd_ph], [_mm256_fmadd_ph] and [_mm512_fmadd_ph]
-   expand to, so their semantics are the ISA's rather than something inferred here.
-
-   The AVX-512, AVX512-FP16 and aarch64 rows carry a second guard the AVX/AVX2 rows do not:
-   [__has_builtin], which on gcc tracks the enabled target features exactly. It cannot catch a wrong
-   signature — that is what the compile checks are for — but it turns "this compiler spells it
-   differently" into a fall-through to the per-lane arm rather than a failed kernel compile. The
-   cost is that a gcc older than 10, which has no [__has_builtin], takes the per-lane arm at those
-   widths (the prelude shims the macro to 0). Which rows have run on which hardware, and what checks
-   the rest: sections "Assembly census and compiler differences" and "SIMD widths and narrow-storage
-   performance" of the same note. *)
-let vec_fma_builtin ~prec ~lanes : (string * (dst:string -> a:string -> b:string -> string)) list =
-  let call name extra ~dst ~a ~b = Printf.sprintf "%s = %s(%s, %s, %s%s);" dst name a b dst extra in
-  let has name = Printf.sprintf "__has_builtin(%s)" name in
-  (* [__FMA__] is x86-only, so these arms self-select away on every other target. The AVX/AVX2
-     widths are the shipped, hardware-measured ones (gh-ocannl-614). *)
-  let x86 name = ("defined(__FMA__)", call name "") in
-  (* AVX-512F: the 512-bit forms take an all-ones write mask and a rounding mode
-     ([_MM_FROUND_CUR_DIRECTION] = 4). [__mmask16]/[__mmask8] are [<immintrin.h>] names for plain
-     integer types, which is what a kernel writes — it includes no intrinsics header. *)
-  let avx512 name mask =
-    ( Printf.sprintf "defined(__AVX512F__) && %s" (has name),
-      call name (Printf.sprintf ", (%s)-1, 4" mask) )
-  in
-  (* AVX512-FP16: the VL (128/256-bit) forms take a mask and no rounding argument, the 512-bit one
-     takes both. *)
-  let avx512fp16 ?(vl = true) ?(round = false) name mask =
-    ( Printf.sprintf "HAS_NATIVE_FLOAT16 && defined(__AVX512FP16__)%s && %s"
-        (if vl then " && defined(__AVX512VL__)" else "")
-        (has name),
-      call name (Printf.sprintf ", (%s)-1%s" mask (if round then ", 4" else "")) )
-  in
-  (* aarch64: gcc's internal NEON [fma] builtins. Undocumented, which is the whole reason for the
-     [__has_builtin] guard — [<arm_neon.h>]'s [vfmaq_f32] would be the documented spelling but the
-     header cannot be included (its native vector typedefs collide with the emitted pack-struct
-     typedefs; see [Builtins_cc.includes]). Inline [fmla] asm was the other candidate and censused
-     three instructions per k step worse, so the builtin wins on both counts. *)
-  let neon name =
-    ( Printf.sprintf "defined(__aarch64__) && defined(__ARM_FEATURE_FMA) && %s" (has name),
-      call name "" )
-  in
-  (* The fp16 NEON builtin is typed in [__fp16], a DISTINCT type from the [_Float16] the emitted
-     vectors carry, so its arm casts both ways through a block-local typedef rather than being a
-     plain call. (The f32/f64 builtins take the element types the emission already uses.) *)
-  let neon_half_render name ~bytes ~dst ~a ~b =
-    Printf.sprintf
-      "{ typedef __fp16 ocannl_hfv__ __attribute__((vector_size(%d))); %s = \
-       (__typeof__(%s))%s((ocannl_hfv__)%s, (ocannl_hfv__)%s, (ocannl_hfv__)%s); }"
-      bytes dst dst name a b dst
-  in
-  let neon_half name ~bytes =
-    ( Printf.sprintf "HAS_NATIVE_FLOAT16 && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && %s"
-        (has name),
-      neon_half_render name ~bytes )
-  in
-  match (prec, lanes) with
-  | Ops.Single_prec _, 4 -> [ x86 "__builtin_ia32_vfmaddps"; neon "__builtin_aarch64_fmav4sf" ]
-  | Ops.Single_prec _, 8 -> [ x86 "__builtin_ia32_vfmaddps256" ]
-  | Ops.Single_prec _, 16 -> [ avx512 "__builtin_ia32_vfmaddps512_mask" "unsigned short" ]
-  | Ops.Double_prec _, 2 -> [ x86 "__builtin_ia32_vfmaddpd"; neon "__builtin_aarch64_fmav2df" ]
-  | Ops.Double_prec _, 4 -> [ x86 "__builtin_ia32_vfmaddpd256" ]
-  | Ops.Double_prec _, 8 -> [ avx512 "__builtin_ia32_vfmaddpd512_mask" "unsigned char" ]
-  | Ops.Half_prec _, 8 ->
-      [
-        avx512fp16 "__builtin_ia32_vfmaddph128_mask" "unsigned char";
-        neon_half "__builtin_aarch64_fmav8hf" ~bytes:16;
-      ]
-  | Ops.Half_prec _, 16 -> [ avx512fp16 "__builtin_ia32_vfmaddph256_mask" "unsigned short" ]
-  | Ops.Half_prec _, 32 ->
-      [ avx512fp16 ~vl:false ~round:true "__builtin_ia32_vfmaddph512_mask" "unsigned int" ]
-  | _ -> []
-
-(* [dst = fma(a, b, dst)] elementwise-fused on vector registers (single rounding, matching the
-   scalar path's [fmaf]/[fma]): clang's [__builtin_elementwise_fma] where available, else the
-   target's whole-vector builtins ({!vec_fma_builtin}), else the per-lane fused loop. *)
-let vec_acc_fma ~prec ~lanes ~dst ~a ~b =
-  let open PPrint in
-  (* At fp16 the per-lane fallback must be the *same* fused multiply-add the scalar path emits, or
-     the arms of the [#if] -- and the vector rendering and its serial remainder -- would round
-     differently: promoting to [fmaf] rounds at float and again at fp16, while a native fp16 FMA
-     rounds once. [OCANNL_HALF_FMA] switches on the same target facts as the arms below (clang's
-     elementwise builtin, then a native [__builtin_fmaf16]), so every configuration agrees by
-     construction (gh-ocannl-516, gh-ocannl-621). *)
-  let fma_fn =
-    match prec with
-    | Ops.Double_prec _ -> "fma"
-    | Ops.Half_prec _ -> "OCANNL_HALF_FMA"
-    | _ -> "fmaf"
-  in
-  let builtin_arms =
-    vec_fma_builtin ~prec ~lanes
-    |> List.map ~f:(fun (guard, render) ->
-        string ("#elif " ^ guard) ^^ hardline ^^ string (render ~dst ~a ~b) ^^ hardline)
-    |> concat
-  in
-  string "#if OCANNL_HAS_ELEMENTWISE_FMA"
-  ^^ hardline
-  ^^ string (Printf.sprintf "%s = __builtin_elementwise_fma(%s, %s, %s);" dst a b dst)
-  ^^ hardline ^^ builtin_arms ^^ string "#else" ^^ hardline
-  ^^ string
-       (Printf.sprintf
-          "for (int ocannl_l__ = 0; ocannl_l__ < %d; ++ocannl_l__) %s[ocannl_l__] = \
-           %s(%s[ocannl_l__], %s[ocannl_l__], %s[ocannl_l__]);"
-          lanes dst fma_fn a b dst)
-  ^^ hardline ^^ string "#endif"
-
-(* [dst = dst + a * b] on vector registers, UNFUSED (gh-ocannl-1457): the register tile's update
-   under a compile that pins contraction off, where the scalar fallback and the serial loop it
-   stands for round the product and the sum separately and the compiler may not fuse either. *)
-let vec_acc_muladd ~prec:_ ~lanes:_ ~dst ~a ~b =
-  PPrint.string (Printf.sprintf "%s = %s + %s * %s;" dst dst a b)
-
-(* Fold every register of the grid into [grid.(0).(0)] (a statement list; empty for a 1×1 grid). *)
-let vec_acc_grid_fold ~prec ~lanes ~op (grid : string array array) : PPrint.document list =
-  let dst = grid.(0).(0) in
-  Array.concat_map grid ~f:Fn.id |> Array.to_list
-  |> List.filter ~f:(fun s -> not (String.equal s dst))
-  |> List.map ~f:(fun src -> vec_acc_combine ~prec ~lanes ~op ~dst ~src)
 
 (* The hardware-axis entry of the loop over [i] in this render, if the loop is
    hardware-annotated. *)
@@ -2321,154 +1961,6 @@ let declinef ctx fmt =
       if Lazy.force log_declines then
         Stdlib.Printf.eprintf "declined: %s: %s\n%!" ctx.current_kernel_name s)
     fmt
-
-(* Shared traversal for the pool-parallel Grid analyses below: fires [access] for every tensor-node
-   access event in program order (a [Set]'s right-hand side fires before its write). [Tile_mma] is
-   traversed through its scalar [fallback]: every rendering of the statement (intrinsics, register
-   tiling, lane-0 fallback) touches exactly the fallback's tensors over the fallback's index ranges,
-   so the fallback IS the statement's access footprint. [on_stmt] observes the statement-level
-   events the locals analysis keys on (opaque statements, scope declarations). [kind] tells the
-   affine queries how to interpret the index vector: [`Whole] for accesses whose cells are not
-   statically known ([Zero_out]'s every-cell write, data-dependent [Set_dynamic]/[Get_dynamic]
-   slots, fired with empty indices), [`Vec length] for vectorized writes whose index vector is the
-   base of a [length]-cell run ({!Affine.vec_view}). *)
-let iter_local_accesses ~access ~on_stmt (root : Low_level.t) : unit =
-  let rec go () (llc : Low_level.t) =
-    match llc with
-    | Low_level.Staged_compilation _ | Workgroup_barrier -> on_stmt `Opaque
-    | Scan_loop { carried; body; _ } ->
-        (* The carried pair is declared by the construct itself, so under a pool-rendered [Grid]
-           body it is per-chunk storage like a [Declare_local] there. *)
-        List.iter carried ~f:(fun c ->
-            on_stmt (`Declare_local c.Low_level.prev);
-            on_stmt (`Declare_local c.Low_level.next);
-            go_sc () c.Low_level.init);
-        go () body
-    | Zero_out tn -> access ~write:true ~kind:`Whole tn Indexing.Index_vec.empty
-    | Set { tn; idcs; _ } ->
-        descend llc;
-        access ~write:true ~kind:`Exact tn idcs
-    | Set_dynamic { tn; _ } ->
-        descend llc;
-        access ~write:true ~kind:`Whole tn Indexing.Index_vec.empty
-    | Set_from_vec { tn; idcs; length; _ } ->
-        descend llc;
-        access ~write:true ~kind:(`Vec length) tn idcs
-    | Set_local (id, _) ->
-        on_stmt (`Set_local id);
-        descend llc
-    | Declare_local { id; _ } -> on_stmt (`Declare_local id)
-    (* Exhaustive on statement effects so a new constructor forces a Grid-safety decision while
-       shared child descent stays in [fold_stmt_children]. *)
-    | Noop | Comment _ | Seq _ | For_loop _ | If _ | Tile_mma _ -> descend llc
-  and go_sc () (llsc : Low_level.scalar_t) =
-    (match llsc with
-    | Local_scope { id; _ } -> on_stmt (`Declare_local id)
-    | Get (tn, idcs) -> access ~write:false ~kind:`Exact tn idcs
-    | Get_dynamic { tn; _ } -> access ~write:false ~kind:`Whole tn Indexing.Index_vec.empty
-    (* Exhaustive on scalar buffer reads so a new read form cannot slip past
-       [parallel_grid_safe]. *)
-    | Get_local _ | Get_merge_buffer _ | Round_read _ | Constant _ | Constant_bits _ | Embed_index _
-    | Unop _ | Binop _ | Ternop _ ->
-        ());
-    Low_level.fold_scalar_children ~stmt:go ~scalar:go_sc ~init:() llsc
-  and descend llc = Low_level.fold_stmt_children ~stmt:go ~scalar:go_sc ~init:() llc in
-  go () root
-
-(* Per-local access info under a candidate pool-parallel Grid loop's body. *)
-type grid_local_info = {
-  gl_tn : Tn.t;
-  mutable gl_written : bool;
-  mutable gl_accs : (bool * [ `Exact | `Whole | `Vec of int ] * Indexing.Index_vec.t) list;
-  mutable gl_count : int;
-}
-
-(* The privatization rule's write-dominance check: whether [tn]'s FIRST access (program order) under
-   [body] is a standalone covering write — a [Zero_out], or an unguarded [Set] nest that rewrites
-   the whole array and COMPLETES before any other access to [tn] executes. The completion
-   requirement is structural (Codex P2 on PR #159): the covering [Set]'s per-axis coverage may only
-   use loops that enclose NO other access to [tn] — descending from the body root, a loop stays
-   usable while every access to [tn] in scope sits inside one child statement, and once siblings
-   share the level (e.g. the pack nest followed by its consumer), the loops collected so far are
-   discarded and coverage must come from the write's own nest. A write like [for x { tmp[x] = ..;
-   use tmp[y] }] therefore declines: its only coverage loop [x] also interleaves the reads, which
-   under per-chunk storage would observe missing prior iterations at chunk boundaries. Coverage per
-   axis: a fresh usable-loop symbol of matching extent, or a mixed-radix affine combination of such
-   symbols, each symbol used once across the index vector — the nest then enumerates every cell.
-   Extra enclosing usable loops merely repeat the covering nest (required non-degenerate, or the
-   write never executes).
-
-   One guarded form is admitted (gh-ocannl-2568): [Schedule.lane0_loop]'s exact whole-workgroup
-   initializer [for lane = 0..w-1 (Workgroup) { if (lane == 0) inner }] (with [w >= 1] and no
-   sibling statement beside the [If]). This rule is consulted only by cc's pool Grid gate
-   ([parallel_grid_safe]), where a [Workgroup] loop runs serially inside each chunk: [lane = 0]
-   executes [inner] once before any following statement, and the other lanes do nothing. [inner] is
-   judged with [lane] fixed at [0] for destination-index coverage and WITHOUT adding [lane] to the
-   usable loops, so a write indexed by [lane] cannot claim the loop's extent. Every other [If] stays
-   non-covering. *)
-let first_access_standalone_covering (tn : Tn.t) (body : Low_level.t) : bool =
-  let count_accesses (llc : Low_level.t) =
-    let c = ref 0 in
-    iter_local_accesses llc
-      ~access:(fun ~write:_ ~kind:_ tn2 _ -> if tn2.Tn.uid = tn.Tn.uid then Int.incr c)
-      ~on_stmt:(fun _ -> ());
-    !c
-  in
-  let touches llc = count_accesses llc > 0 in
-  let dims = Lazy.force tn.Tn.dims in
-  (* Coverage by affine query ({!Affine.covers_box}): the nest enumerates every cell exactly once.
-     Only the usable [loops] participate as the box environment — coverage through a loop that
-     interleaves other accesses to [tn] must not count (see the completion requirement above).
-     [fixed_zero] holds lane symbols fixed at [0] by a recognised [Schedule.lane0_loop] guard; they
-     are substituted to [Fixed_idx 0] rather than added to [loops]. *)
-  let covering ~loops ~fixed_zero (idcs : Indexing.Index_vec.t) =
-    let idcs =
-      match fixed_zero with
-      | [] -> idcs
-      | syms ->
-          Indexing.Index_vec.map idcs ~f:(fun idx ->
-              List.fold syms ~init:idx ~f:(fun acc s ->
-                  Indexing.subst_symbol s ~by:(Indexing.Fixed_idx 0) acc))
-    in
-    let range s =
-      List.find_map loops ~f:(fun (s', from_, to_) ->
-          if Indexing.equal_symbol s s' then Some (from_, to_) else None)
-    in
-    Affine.covers_box ~range (Affine.view ~dims idcs)
-  in
-  let rec stmt (llc : Low_level.t) ~loops ~fixed_zero =
-    match llc with
-    | Low_level.Seq _ -> level (Low_level.flat_lines [ llc ]) ~loops ~fixed_zero
-    | For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } when to_ >= 0 -> (
-        match Low_level.nonempty_stmts body with
-        | [ If { cond = cond, _; body = inner } ] when Low_level.is_lane0_guard lane cond ->
-            level (Low_level.flat_lines [ inner ]) ~loops ~fixed_zero:(lane :: fixed_zero)
-        | _ -> level (Low_level.flat_lines [ body ]) ~loops:((lane, 0, to_) :: loops) ~fixed_zero)
-    | For_loop { index; from_; to_; body; _ } ->
-        to_ >= from_
-        && level (Low_level.flat_lines [ body ]) ~loops:((index, from_, to_) :: loops) ~fixed_zero
-    | Zero_out tn2 -> tn2.Tn.uid = tn.Tn.uid
-    | Set { tn = tn2; idcs; _ } ->
-        (* [count_accesses = 1]: the write itself, so the right-hand side does not read [tn] (a
-           read-modify-write is not a covering first access). *)
-        tn2.Tn.uid = tn.Tn.uid && count_accesses llc = 1 && covering ~loops ~fixed_zero idcs
-    (* Every [If] other than [Schedule.lane0_loop] above is guarded (partial coverage);
-       dynamic/vector writes, [Tile_mma] operand traffic and a scan's serial trajectory are
-       conservatively never covering. *)
-    | Noop | Comment _ | Staged_compilation _ | Workgroup_barrier | If _ | Set_dynamic _
-    | Set_from_vec _ | Set_local _ | Declare_local _ | Tile_mma _ | Scan_loop _ ->
-        false
-  and level stmts ~loops ~fixed_zero =
-    match List.filter stmts ~f:touches with
-    | [] -> false
-    | [ only ] -> stmt only ~loops ~fixed_zero
-    | first :: _ :: _ ->
-        (* Later siblings access [tn] too: they run after [first] completes, but the loops collected
-           so far re-run them interleaved with [first] — coverage must come from [first]'s own
-           nest. *)
-        stmt first ~loops:[] ~fixed_zero
-  in
-  level (Low_level.flat_lines [ body ]) ~loops:[] ~fixed_zero:[]
 
 (* The heap form of {!local_array_decl}. *)
 let heap_local_decl ~typ ~ident ~zero_init (tn : Tn.t) : PPrint.document =
@@ -2716,6 +2208,106 @@ let store_order ~touched_tns ~(traced_store : Low_level.traced_store) =
   in
   (touched, untouched)
 
+(* --- Shared analysis for the explicit-SIMD ([Vectorized]) and warp-shuffle ([Workgroup_reduce])
+   renderings below. --- *)
+
+let mentions_comp ({ i; _ } : loop_ctx) = Indexing.axis_index_mentions_symbol i
+
+(** The peel census (gh-ocannl-733) records what this site DECIDED, not merely what it rendered.
+    Only accumulating levels are censused: elsewhere localization was never a question, and the
+    entries would drown the reductions. *)
+let record_peel_site ctx loop site =
+  if loop.censusing then ctx.peel_census := (ctx.current_kernel_name, site) :: !(ctx.peel_census)
+
+(** The localized rendering re-renders the peeled levels INSIDE the scope it just minted, and those
+    re-visits refuse (the base is a [Set_local] by then) — censusing them would report refusals for
+    levels that localized. Collection is suspended for the recursive render, and nothing genuine
+    hides behind that: the peel descends single-statement levels down to the accumulation base, so
+    the scope body holds no other site. *)
+let without_census ctx f =
+  let saved = !(ctx.peel_census_enabled) in
+  ctx.peel_census_enabled := false;
+  Exn.protect ~f ~finally:(fun () -> ctx.peel_census_enabled := saved)
+
+(** The single accumulation statement at THIS level, as the warp-shuffle and SIMD renderings need
+    it: the peel reached a raw update with no level or guard in between. *)
+let statement_accumulation (decision : accum_width) : statement_accum option =
+  match decision with
+  | Accum_base
+      { tn; idcs; base = `Update llsc; verdict = { levels = 1; guards = [] } as verdict; pinned; _ }
+    ->
+      Option.map (Low_level.accum_update_parts ~tn ~idcs llsc) ~f:(fun (op, contrib) ->
+          {
+            sa_tn = tn;
+            sa_idcs = idcs;
+            sa_op = op;
+            sa_contrib = contrib;
+            sa_verdict = verdict;
+            sa_pinned = pinned;
+          })
+  | Accum_base _ | Accum_not_a_nest _ -> None
+
+(** What a rendering that took the statement records: the width DECISION, not the form. *)
+let width_site (sa : statement_accum) =
+  match sa.sa_pinned with None -> Peel_ceded sa.sa_verdict | Some skip -> Peel_not_attempted skip
+
+let rec scalar_mentions loop (llsc : Low_level.scalar_t) =
+  match llsc with
+  (* Scope-local bodies could bind or mention the index in statement position; conservatively
+     ineligible. *)
+  | Low_level.Local_scope _ | Get_local _ -> raise Vectorization_declined
+  | other ->
+      Low_level.exists_scalar_children
+        ~stmt:(fun _ -> false)
+        ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
+
+let contiguous ({ i; _ } as loop) idcs =
+  let n = Indexing.Index_vec.length idcs in
+  n > 0
+  && Indexing.Index_vec.for_alli idcs ~f:(fun p idx -> p = n - 1 || not ((mentions_comp loop) idx))
+  &&
+  match Indexing.Index_vec.get idcs (n - 1) with
+  | Indexing.Iterator s -> Indexing.equal_symbol s i
+  | Indexing.Affine { symbols; _ } ->
+      List.for_all symbols ~f:(fun (c, s) -> (not (Indexing.equal_symbol s i)) || c = 1)
+      && List.count symbols ~f:(fun (_, s) -> Indexing.equal_symbol s i) = 1
+  | _ -> false
+
+let check_read ~written tn idcs =
+  match Hashtbl.find written tn.Tn.uid with
+  | Some w_idcs -> if not (Indexing.Index_vec.equal w_idcs idcs) then raise Vectorization_declined
+  | None -> ()
+
+let rec no_written_reads ~written (llsc : Low_level.scalar_t) =
+  let check_node tn = if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined in
+  match llsc with
+  | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) -> check_node tn
+  | Get_dynamic { tn; dyn_value = idx, _; _ } ->
+      check_node tn;
+      no_written_reads ~written idx
+  | Local_scope _ | Get_local _ -> raise Vectorization_declined
+  | Constant _ | Constant_bits _ | Embed_index _ -> ()
+  | (Round_read _ | Unop _ | Binop _ | Ternop _) as other ->
+      Low_level.fold_scalar_children
+        ~stmt:(fun () _ -> ())
+        ~scalar:(fun () sc -> no_written_reads ~written sc)
+        ~init:() other
+
+type loop_render = {
+  stmt : render_ctx -> in_loop:bool -> Low_level.t -> PPrint.document;
+  scalar : render_ctx -> Ops.prec -> Low_level.scalar_t -> local_def list * PPrint.document;
+}
+
+let uniform_scalar ctx ~scalar ~written prec llsc =
+  let open PPrint in
+  (* Uniform across lanes: a read of a stored node cannot equal its (index-mentioning) store vector,
+     so reject those; then render as a plain scalar (vector-scalar arithmetic splats; in the packed
+     style the scalar participates per lane). *)
+  no_written_reads ~written llsc;
+  let local_defs, sdoc = scalar ctx prec llsc in
+  if has_definitions local_defs then raise Vectorization_declined;
+  parens sdoc
+
 module C_syntax (Raw : C_syntax_config) = struct
   module B = struct
     include Raw
@@ -2738,7 +2330,7 @@ module C_syntax (Raw : C_syntax_config) = struct
   type nonrec render_ctx = render_ctx
 
   let doc_to_string = doc_to_string
-  let vec_acc_fma = vec_acc_fma
+  let vec_acc_fma = Vector_spelling.vec_acc_fma
 
   (* The backend's renderings must implement the operand-evaluation contract that
      [Low_level.affine_accesses] and both [Cost_model] walks read off {!Ops.binop_conditionality} /
@@ -2994,7 +2586,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let rec avoid s = if Hash_set.mem routine_ident_table s then avoid (s ^ "__") else s in
     avoid sanitized
 
-  let packed_lanes prec = B.vector_file.bytes / Ops.prec_in_bytes prec
+  module Vec = Vector_spelling.Make (B)
 
   (* gh-ocannl-1338: this dialect's half of a {!routine_name_probe}; the backend supplies its
      prelude and compiler. *)
@@ -3004,7 +2596,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           if (not B.supports_f64) && Ops.equal_prec prec Ops.double then []
           else
             let widths =
-              [ Ops.vec_unop_lanes prec; packed_lanes prec ]
+              [ Ops.vec_unop_lanes prec; Vec.packed_lanes prec ]
               |> List.dedup_and_sort ~compare:Int.compare
             in
             B.typ_of_prec prec
@@ -3878,224 +3470,6 @@ module C_syntax (Raw : C_syntax_config) = struct
 
   let pp_scope_id id = PPrint.string (scope_local_ident id)
 
-  (* The vector-extension typedef shared by the explicit-SIMD renderings: [lanes] elements of the
-     compute precision (f32, f64, or -- where the target has native 16-bit arithmetic, gh-ocannl-516
-     -- fp16, whose element type [HALF_T] is [_Float16] exactly when that probe passed). *)
-  let vec_ext_typ ~prec ~lanes =
-    let vtyp =
-      Printf.sprintf "ocannl_vec%d%s" lanes
-        (match prec with Ops.Double_prec _ -> "d" | Ops.Half_prec _ -> "h" | _ -> "f")
-    in
-    ( vtyp,
-      PPrint.string
-        (Printf.sprintf "typedef %s %s __attribute__((vector_size(%d)));" (B.typ_of_prec prec) vtyp
-           (lanes * Ops.prec_in_bytes prec)) )
-
-  (* The widest vector this loop can fill, [None] where even the narrowest cannot: see
-     {!Backend_intf.simd_lanes_for} for why the width degrades per loop instead of being one number
-     per machine, and for what the floor protects. *)
-  let vec_lanes_for ~prec ~extent =
-    simd_lanes_for ~vector_bytes:B.vector_file.bytes ~elt_bytes:(Ops.prec_in_bytes prec) ~extent
-
-  (* The [`Packed_struct] rendering's own gate (gh-ocannl-1295). It does no vector arithmetic: it
-     moves whole [vector_bytes] packs and computes every lane as a scalar, so the SIMD-arithmetic
-     predicate [vector_prec_ok] is not its question. Its question is whether a pack type of the full
-     width exists ([vec_typ_of_prec], the owner of that fact, asked through {!dialect_probe}: its
-     refusal declines, its bug propagates; every one the gate admits is declared 16-byte aligned in
-     the backend's builtins) and whether the packs are the nodes' own cells: a float precision that
-     is the storage precision of every store target, as [lane_expr] requires of every load. A
-     storage/compute seam (Metal's fp8, stored as a byte and computed in f32) declines here rather
-     than reinterpreting a byte buffer as a [float4_t]. *)
-  let packed_prec_ok ~store_precs prec =
-    (match prec with
-      | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Single_prec _ | Ops.Double_prec _ -> true
-      | _ -> false)
-    && packed_lanes prec >= 2
-    && List.for_all store_precs ~f:(Ops.equal_prec prec)
-    && Option.is_some (dialect_probe (fun () -> B.vec_typ_of_prec ~length:(packed_lanes prec) prec))
-
-  (* [mem] is an element access document ([x[offset]]); [&x[offset]] is the base of the narrow run
-     it starts. The conversions themselves are backend builtins ([OCANNL_VEC_WIDEN_BFLOAT16] and
-     friends in {!Builtins_cc}) rather than inline preprocessor arms, so a kernel body stays one
-     line per load. A widening at an x86 register's width calls that width's macro
-     ({!vec_widen_macro}, gh-ocannl-1072): gcc lowers the portable [__builtin_convertvector]
-     spelling through general-purpose registers and the stack inside the register tile's k-loop. An
-     fp16 narrowing does the same ({!vec_narrow_macro}, gh-ocannl-1101): gcc converts the portable
-     spelling one lane at a time. *)
-  let vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef =
-    let open PPrint in
-    let base mem = string "&" ^^ mem in
-    let call fn args = string (fn ^ "(") ^^ separate (string ", ") args ^^ string ");" in
-    let widen_macro () = Option.value_exn (vec_widen_macro ~store_prec ~prec ~lanes) in
-    let narrow_macro () = Option.value_exn (vec_narrow_macro ~store_prec ~prec ~lanes) in
-    (* [~width] is the number of VALID lanes, [lanes] for a whole vector. A PARTIAL vector -- the
-       register tiling's last column group, gh-ocannl-620 -- is zeroed, so its lanes past [width]
-       hold 0 rather than whatever the register held, and only [width] elements cross the memory
-       boundary in either direction: nothing past the extent is read or written. At full width every
-       spelling below is the pre-gh-620 one, byte for byte. *)
-    let declare ~width dst =
-      string (if width < lanes then vtyp ^ " " ^ dst ^ " = {0};" else vtyp ^ " " ^ dst ^ ";")
-    in
-    let per_lane_load ~width ~dst ~mem =
-      let pre, post = B.convert_precision ~from:store_prec ~to_:prec in
-      string
-        (Printf.sprintf "for (int ocannl_l__ = 0; ocannl_l__ < %d; ++ocannl_l__) %s[ocannl_l__] = "
-           width dst)
-      ^^ string pre
-      ^^ parens (base mem)
-      ^^ string "[ocannl_l__]" ^^ string post ^^ semi
-    in
-    let per_lane_store ~width ~src ~mem =
-      let pre, post = B.convert_precision ~from:prec ~to_:store_prec in
-      string (Printf.sprintf "for (int ocannl_l__ = 0; ocannl_l__ < %d; ++ocannl_l__) " width)
-      ^^ parens (base mem)
-      ^^ string "[ocannl_l__] = " ^^ string pre
-      ^^ string (Printf.sprintf "%s[ocannl_l__]" src)
-      ^^ string post ^^ semi
-    in
-    let lane ~mem l = parens (base mem) ^^ string (Printf.sprintf "[%d]" l) in
-    if Ops.equal_prec store_prec prec then
-      (* A partial vector crosses lane by lane: an initializer naming its [width] elements (the
-         lanes it omits are zero, as C specifies for an aggregate initializer) and one element store
-         per lane. The whole-vector [__builtin_memcpy] at a byte count short of the vector
-         (gh-ocannl-1071) made gcc materialize the zeroed register in a stack slot and copy the row
-         into it, on every k step of the register tile's column tail; and a vector whose address
-         [memcpy] takes lives in memory for the whole k-loop, so the width-counted store of a
-         partial accumulator kept its register on the stack too. gcc builds the lane initializer
-         with loads and inserts, and the per-lane stores with extracts, in registers; clang lowers
-         either form in registers. *)
-      ( (fun ~width ~dst ~mem ->
-          if width < lanes then
-            string (vtyp ^ " " ^ dst ^ " = {")
-            ^^ nest 2 (flow (comma ^^ break 1) (List.init width ~f:(fun l -> lane ~mem l)))
-            ^^ string "};"
-          else
-            declare ~width dst ^^ hardline
-            ^^ string ("__builtin_memcpy(&" ^ dst ^ ", &")
-            ^^ mem
-            ^^ string (", sizeof(" ^ dst ^ "));")),
-        fun ~width ~src ~mem ->
-          if width < lanes then
-            separate hardline
-              (List.init width ~f:(fun l ->
-                   lane ~mem l ^^ string (Printf.sprintf " = %s[%d];" src l)))
-          else
-            string "__builtin_memcpy(&" ^^ mem
-            ^^ string (Printf.sprintf ", &%s, sizeof(%s));" src src) )
-    else
-      (* A PARTIAL vector of 16-bit storage crosses lane by lane too, for the identity arm's reason
-         (gh-ocannl-1102): the bridges' width-counted [__builtin_memcpy] between the storage run and
-         a zeroed vector made gcc build the vector in a stack slot on every k step of the register
-         tile's column tail, and round-trip the narrowed accumulator through one at its store. So
-         the storage bits are staged in a whole [lanes]-lane vector, built by a lane initializer
-         (its lanes past [width] are zero) and stored by per-lane extracts, and the bridge converts
-         that whole vector: a copy between two whole vectors is a register move. The staging lanes
-         are 16-bit integers whatever the storage type is, reached through a [may_alias] pointer:
-         where [HALF_T] is [_Float16], gcc moved each extracted [_Float16] lane through a stack slot
-         of its own at [-march=sapphirerapids]. The bridge itself is handed a vector of the storage
-         type ([conv], where that is not the staging type), bit-cast from or to the staging one as a
-         whole, so a fallback arm that reads or writes it element by element accesses [HALF_T]s as
-         [HALF_T]s. Each staging vector lives in a block of its own, so any number of them share one
-         name. *)
-      let elt = B.typ_of_prec store_prec in
-      let pv, pc = partial_staging_idents in
-      let staging ?conv () =
-        Option.iter conv ~f:(fun c ->
-            need_typedef c (vec_typedef_doc ~ctyp:elt ~name:c ~bytes:(lanes * 2)));
-        let u16 = Printf.sprintf "ocannl_vec%du16" lanes in
-        need_typedef u16 (vec_typedef_doc ~ctyp:"unsigned short" ~name:u16 ~bytes:(lanes * 2));
-        need_typedef "ocannl_u16_alias"
-          (string "typedef unsigned short ocannl_u16_alias __attribute__((may_alias));");
-        u16
-      in
-      let bits_lane ~qual ~mem l =
-        parens (string (Printf.sprintf "(%socannl_u16_alias *)" qual) ^^ base mem)
-        ^^ string (Printf.sprintf "[%d]" l)
-      in
-      let block stmts = brace_block (separate hardline stmts) in
-      let bridge ?conv ~widen ~narrow () =
-        let bridged ~qual =
-          string (Printf.sprintf "(%s%s *)&%s" qual elt (if Option.is_some conv then pc else pv))
-        in
-        ( (fun ~width ~dst ~mem ->
-            if width < lanes then
-              let u16 = staging ?conv () in
-              declare ~width:lanes dst ^^ hardline
-              ^^ block
-                   ((string (Printf.sprintf "%s %s = {" u16 pv)
-                    ^^ nest 2
-                         (flow
-                            (comma ^^ break 1)
-                            (List.init width ~f:(bits_lane ~qual:"const " ~mem)))
-                    ^^ string "};")
-                    :: Option.to_list
-                         (Option.map conv ~f:(fun c ->
-                              string (Printf.sprintf "%s %s = (%s)%s;" c pc c pv)))
-                   @ [ widen ~dst (bridged ~qual:"const ") ])
-            else declare ~width dst ^^ hardline ^^ widen ~dst (base mem)),
-          fun ~width ~src ~mem ->
-            if width < lanes then
-              let u16 = staging ?conv () in
-              let lanes_out =
-                List.init width ~f:(fun l ->
-                    bits_lane ~qual:"" ~mem l ^^ string (Printf.sprintf " = %s[%d];" pv l))
-              in
-              block
-                (match conv with
-                | None ->
-                    string (Printf.sprintf "%s %s;" u16 pv)
-                    :: narrow ~src (bridged ~qual:"")
-                    :: lanes_out
-                | Some c ->
-                    string (Printf.sprintf "%s %s;" c pc)
-                    :: narrow ~src (bridged ~qual:"")
-                    :: string (Printf.sprintf "%s %s = (%s)%s;" u16 pv u16 pc)
-                    :: lanes_out)
-            else narrow ~src (base mem) )
-      in
-      match store_prec with
-      | Ops.Bfloat16_prec _ ->
-          let u16, u32 = bf16_bit_typedefs ~lanes ~need_typedef in
-          let args = [ string u16; string u32; OCaml.int lanes ] in
-          bridge
-            ~widen:(fun ~dst src -> call (widen_macro ()) (args @ [ string dst; src ]))
-            ~narrow:(fun ~src dst -> call (narrow_macro ()) (args @ [ dst; string src ]))
-            ()
-      | Ops.Half_prec _ ->
-          let h = Printf.sprintf "ocannl_vec%dh" lanes in
-          (* [_Float16] exists only where the C preprocessor says so, and this typedef is the one
-             place that needs the type name itself rather than a macro argument. *)
-          need_typedef h
-            (string "#if HAS_NATIVE_FLOAT16" ^^ hardline
-            ^^ vec_typedef_doc ~ctyp:"_Float16" ~name:h ~bytes:(lanes * 2)
-            ^^ hardline ^^ string "#endif");
-          (* The storage-typed vector a partial column's bits are bit-cast to and from. *)
-          bridge
-            ~conv:(Printf.sprintf "ocannl_vec%dhs" lanes)
-            ~widen:(fun ~dst src ->
-              call (widen_macro ()) [ string vtyp; string h; OCaml.int lanes; string dst; src ])
-            ~narrow:(fun ~src dst ->
-              call (narrow_macro ()) [ string h; OCaml.int lanes; dst; string src ])
-            ()
-      | _ ->
-          (* fp8 and any other narrow format: the arithmetic still vectorizes, only the conversion
-             is per lane -- through the scalar path's own conversion, so parity is by
-             construction. *)
-          ( (fun ~width ~dst ~mem ->
-              declare ~width dst ^^ hardline ^^ per_lane_load ~width ~dst ~mem),
-            fun ~width ~src ~mem -> per_lane_store ~width ~src ~mem )
-
-  (* Horizontal reduction of one vector register into the fresh scalar [out] (a statement list): a
-     linear lane chain through the scalar combine — per-element semantics identical to the serial
-     loop's. *)
-  let vec_acc_lane_fold ~prec ~lanes ~op ~vname ~out : PPrint.document list =
-    let open PPrint in
-    string (Printf.sprintf "%s %s = %s[0];" (B.typ_of_prec prec) out vname)
-    :: List.init (lanes - 1) ~f:(fun l ->
-        string (out ^ " = ")
-        ^^ B.binop_syntax prec op (string out) (string (Printf.sprintf "%s[%d]" vname (l + 1)))
-        ^^ semi)
-
   (* The register a hardware-annotated loop binds, if this backend has one for its slot. Grid slots
      [>= 2] fold onto the hardware [.z] register (gh-ocannl-643, the [Low_level] hardware-axis
      section comment), so the backend is only ever asked for slots it names ([0..2]). The one place
@@ -4207,236 +3581,15 @@ module C_syntax (Raw : C_syntax_config) = struct
     in
     decl ^^ hardline ^^ log_doc ^^ hardline ^^ store
 
-  (* Whether the body of an outermost [Grid] loop over [sym] tolerates its iterations being
-     partitioned into chunks that execute on parallel CPU threads. Materialized accesses are the
-     annotating pass's obligation: the default CPU preset proves the loop's own iterations
-     independent ({!Schedule.default_cpu}'s per-nest hazard analysis over exactly this symbol), and
-     the renderer's store-separation check ([refuse_unseparated_thread_write]) refuses a store this
-     loop does not separate. Across statements nothing needs proving: nests execute as separate
-     parallel loops with a join in between, and code outside [Grid] loops runs once on the calling
-     thread — the fork-join model [validate_parallel ~fork_join] encodes (gh-ocannl-1458). The
-     hazards are the stack arrays of [Local]-placement nodes: on GPU each thread gets a private
-     copy, so a GPU-valid kernel may legally write them grid-invariantly (identical values per
-     iteration) -- under one shared function-scope array that is a data race. A local written under
-     the loop must satisfy one of:
-
-     - Shared rule: every access to it (read or write) mentions [sym], and all accesses agree on
-     every index component that mentions [sym] -- the same agreement rule as the default annotator's
-     hazard analysis (mere mention is not enough, e.g. a stencil write [tmp[i]] + read [tmp[i-1]]
-     both mention [sym] but reach across iterations). Distinct iterations then touch disjoint cells
-     of one function-scope array. - Privatization rule: ALL of the node's accesses in the kernel sit
-     inside the outermost [Grid] loops binding [sym] (gh-ocannl-2324: [Schedule.Partition] and
-     [full_block_split] copy a [Grid] loop body without renaming its symbol), and in each such loop
-     body accessing the node, its first access per iteration is a standalone covering write -- a
-     whole-array rewrite that completes before any other access to it executes (the write-dominance
-     check of [first_access_standalone_covering]) -- so no value flows between iterations or across
-     sibling loops and each chunk can own a block-scope copy. This is what in-kernel packing [Stage]
-     tiles and statement-site masked fragments satisfy (gh-ocannl-469, gh-ocannl-2324). Locals in
-     [force_privatize] were privatized by a sibling loop binding [sym] and therefore have no
-     function-scope declaration: they must pass the privatization rule here too instead of taking
-     the shared rule. The combined per-chunk footprint of every privatized local in this loop is
-     capped by [per_chunk_private_bytes_cap], checked once the whole footprint is known, so a
-     decline states it (gh-ocannl-1668).
-
-     Under [`Dispatch] (the blocks extension), a block cannot refer to a declaration with an array
-     type at all -- even read-only -- but it captures pointers by value, so every non-privatized
-     local accessed under the loop is recorded for a pointer-alias declaration
-     ([current_local_ptr_alias]). [Set_local] scope locals must have their declaration within the
-     loop body (block scope = per-chunk storage). Opaque statements and barriers disqualify.
-
-     Returns [Ok (privatized, ptr_aliased, shared, private_bytes)] when the loop can render in
-     parallel, and otherwise the first rule that failed. *)
-  let parallel_grid_safe ctx ~sym ~grid_range ~(global_counts : int Hashtbl.M(Int).t)
-      ~(group_counts : int Hashtbl.M(Int).t) ~(force_privatize : Set.M(Tn).t) (body : Low_level.t) :
-      (Tn.t list * Tn.t list * Set.M(Tn).t * int, grid_serial_reason) Result.t =
-    let mentions_comp = Indexing.axis_index_mentions_symbol sym in
-    let loop_ident = Indexing.symbol_ident sym in
-    let locals : grid_local_info Hashtbl.M(Int).t = Hashtbl.create (module Int) in
-    (* The locals in the order the body first accesses them, latest first. They are judged in that
-       order, and the privatized ones returned in it: the chunk's declarations, which of two
-       equal-sized tiles keeps the stack ({!heap_locals}) and the first refusal are then the
-       program's, where the table's order follows the nodes' uids, hence how many nodes the session
-       minted before (gh-ocannl-1877). *)
-    let locals_rev = ref [] in
-    (* Keyed by the full scope id -- node and integer, the identity the rendered C name carries. *)
-    let declared_scopes = Hash_set.create (module Low_level.Scope_id) in
-    let ok = ref true in
-    let opaque = ref false in
-    let access ~write ~kind tn idcs =
-      if (is_local ctx) tn then (
-        let info =
-          Hashtbl.find_or_add locals tn.Tn.uid ~default:(fun () ->
-              let info = { gl_tn = tn; gl_written = false; gl_accs = []; gl_count = 0 } in
-              locals_rev := info :: !locals_rev;
-              info)
-        in
-        info.gl_count <- info.gl_count + 1;
-        info.gl_written <- info.gl_written || write;
-        info.gl_accs <- (write, kind, idcs) :: info.gl_accs)
-    in
-    iter_local_accesses body ~access ~on_stmt:(function
-      | `Opaque ->
-          ok := false;
-          opaque := true
-      | `Declare_local id -> Hash_set.add declared_scopes id
-      | `Set_local id -> if not (Hash_set.mem declared_scopes id) then ok := false);
-    if not !ok then Error (if !opaque then Grid_opaque_body else Grid_scope_local_escapes)
-    else
-      let privatized = ref [] and ptr_aliased = ref [] and shared = ref (Set.empty (module Tn)) in
-      let failed = ref None in
-      let private_bytes = ref 0 in
-      (* The box environment for the affine conflict query: the Grid loop itself plus every loop
-         bound under its body. Loops enclosing the Grid loop are shared across chunks (chunks of one
-         dispatch execute under the same outer-iteration values, with a join before the next), which
-         is exactly the query's treatment of unlisted symbols. *)
-      let env = Affine.Loop_ranges.bind (Low_level.loop_ranges body) sym grid_range in
-      let range = Affine.Loop_ranges.find env in
-      let dup = Affine.Loop_ranges.mem env in
-      (* Stops at the first local no rule admits, which records why in [failed]. *)
-      let (_all_admitted : bool) =
-        List.for_all (List.rev !locals_rev) ~f:(fun info ->
-            (* The legacy procedural shared rule (every access mentions [sym] and all accesses agree
-               on every mentioning component), kept for [legality_crosscheck]. *)
-            let procedural_shared_ok () =
-              (not info.gl_written)
-              ||
-              let maps = List.map info.gl_accs ~f:(fun (_, _, m) -> m) in
-              List.for_all maps ~f:(fun idcs -> Indexing.Index_vec.exists idcs ~f:mentions_comp)
-              &&
-              let rank =
-                List.fold maps ~init:0 ~f:(fun m a -> max m (Indexing.Index_vec.length a))
-              in
-              let agree = ref true in
-              for p = 0 to rank - 1 do
-                let comps =
-                  List.map maps ~f:(fun a ->
-                      if p < Indexing.Index_vec.length a then Indexing.Index_vec.get a p
-                      else Indexing.Fixed_idx 0)
-                in
-                if List.exists comps ~f:mentions_comp then
-                  match comps with
-                  | [] -> ()
-                  | c0 :: rest ->
-                      if not (List.for_all rest ~f:(Indexing.equal_axis_index c0)) then
-                        agree := false
-              done;
-              !agree
-            in
-            (* Shared rule by affine query: chunks share one function-scope array, so every access
-               pair involving a write must have its conflicts confined to a single chunk of [sym]
-               ([Same_thread]) or be disjoint outright — which also admits patterns the agreement
-               rule could only decline (constant-offset or strided-disjoint cells). *)
-            let shared_ok =
-              (not (Set.mem force_privatize info.gl_tn))
-              && ((not info.gl_written)
-                 ||
-                 (* The coordinate view (gh-ocannl-1162): a vector store's run is stated to the
-                    view, never written into the map as a placeholder. *)
-                 let dims = Lazy.force info.gl_tn.Tn.dims in
-                 let interp (kind, idcs) =
-                   match kind with
-                   | `Whole -> None
-                   | `Exact -> Some (Affine.view ~dims idcs)
-                   | `Vec length ->
-                       if Indexing.Index_vec.is_empty idcs then None
-                       else Some (Affine.view ~range ~vec:(Affine.Run length) ~dims idcs)
-                 in
-                 let witness = ref "" in
-                 let q =
-                   List.for_all info.gl_accs ~f:(fun (wx, kx, mx) ->
-                       List.for_all info.gl_accs ~f:(fun (wy, ky, my) ->
-                           (not (wx || wy))
-                           ||
-                           match (interp (kx, mx), interp (ky, my)) with
-                           | Some l, Some r -> (
-                               match
-                                 Affine.pair_conflict ~left_range:range ~right_range:range
-                                   ~dup_left:dup ~dup_right:dup
-                                   ~pairs:[ (sym, sym) ]
-                                   ~left:l ~right:r
-                               with
-                               | Affine.Disjoint | Affine.Same_thread -> true
-                               | Affine.Cross_thread wit ->
-                                   witness := wit;
-                                   false)
-                           | _ ->
-                               witness := "statically unknown cells (whole-node or dynamic access)";
-                               false))
-                 in
-                 Affine.crosscheck ~site:"cc pool-parallel shared rule"
-                   ~context:(fun () ->
-                     Stdlib.Format.asprintf "%a under Grid loop %s" Tn.Debug_name.pp
-                       (Tn.debug_name info.gl_tn) loop_ident)
-                   ~procedural_safe:procedural_shared_ok ~query_safe:q ~witness:!witness;
-                 q)
-            in
-            if shared_ok then (
-              shared := Set.add !shared info.gl_tn;
-              (match B.parallel_grid_syntax with
-              | `Dispatch -> ptr_aliased := info.gl_tn :: !ptr_aliased
-              | `Openmp | `None -> ());
-              true)
-            else
-              let all_inside =
-                match
-                  ( Hashtbl.find global_counts info.gl_tn.Tn.uid,
-                    Hashtbl.find group_counts info.gl_tn.Tn.uid )
-                with
-                | Some total, Some in_group -> total = in_group
-                | _ -> false
-              in
-              if not all_inside then (
-                failed :=
-                  Some
-                    (Grid_local_accessed_outside
-                       (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name info.gl_tn)));
-                false)
-              else if not (first_access_standalone_covering info.gl_tn body) then (
-                failed :=
-                  Some
-                    (Grid_local_not_covering
-                       (Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name info.gl_tn)));
-                false)
-              else (
-                private_bytes :=
-                  !private_bytes
-                  + Tn.num_elems info.gl_tn
-                    * Ops.prec_in_bytes (Lazy.force info.gl_tn.Tn.storage_prec);
-                privatized := info.gl_tn :: !privatized;
-                true))
-      in
-      let cap = Lazy.force per_chunk_private_bytes_cap in
-      match !failed with
-      | Some why -> Error why
-      | None when !private_bytes > cap ->
-          Error (Grid_private_over_cap { private_bytes = !private_bytes; cap })
-      | None -> Ok (List.rev !privatized, !ptr_aliased, !shared, !private_bytes)
-
-  (* The outermost [Grid] loops safe to render in parallel, with each symbol's privatized locals and
-     (under [`Dispatch]) the pointer-aliased function-scope locals. Nested [Grid] loops render
-     serially inside a chunk (still correct: write coverage holds per grid index). Runtime kernel
-     logging writes to a shared FILE, so parallel rendering is skipped under
-     [debug_log_from_routines]. Every outermost [Grid] loop of two or more iterations the pool gate
-     reaches is recorded in the Grid census, with the rule that kept it serial if one did
-     (gh-ocannl-1668).
-
-     All outermost [Grid] loops binding one index symbol are judged as one unit (gh-ocannl-2324):
-     [Schedule.Partition] and [full_block_split] duplicate a [Grid] loop body without renaming its
-     symbol, and a privatized local is omitted from function-scope declarations, so either every
-     occurrence binding the symbol renders on the pool (each declaring its own chunk-private copy)
-     or none does. Soundness and per-chunk footprint checks hold per occurrence; the launch floor
-     holds for the group when at least one multi-trip occurrence reaches [cc_grid_min_updates], so a
-     smaller sibling (e.g. a non-epilogue [k_full] segment or an asymmetric [full_block_split] copy)
-     cannot serialize a sibling that clears the floor. *)
-  let collect_parallel_grid ctx (llc : Low_level.t) :
-      Set.M(Indexing.Symbol).t * Tn.t list Map.M(Indexing.Symbol).t * Set.M(Tn).t =
-    let empty =
-      (Set.empty (module Indexing.Symbol), Map.empty (module Indexing.Symbol), Set.empty (module Tn))
-    in
+  (* The outermost [Grid] loops this compile renders on the pool, judged by {!Parallel_grid.collect}
+     and recorded in the Grid census. Runtime kernel logging writes to a shared FILE, so parallel
+     rendering is skipped under [debug_log_from_routines]. *)
+  let collect_parallel_grid ctx (llc : Low_level.t) =
     if
       Poly.equal B.parallel_grid_syntax `None
       || B.parallel_grid_chunks <= 1 || Utils.debug_log_from_routines ()
-    then empty
+    then
+      (Set.empty (module Indexing.Symbol), Map.empty (module Indexing.Symbol), Set.empty (module Tn))
     else (
       ctx.grid_pool_available := true;
       let record ~repeated index site =
@@ -4451,125 +3604,9 @@ module C_syntax (Raw : C_syntax_config) = struct
             { kernel = ctx.current_kernel_name; loop = Indexing.symbol_ident index; site }
             :: !(ctx.grid_census)
       in
-      (* Whole-kernel access counts per local, so [parallel_grid_safe] can tell when a local's
-         accesses all sit inside the outermost [Grid] loops binding one symbol (the privatization
-         rule). Same traversal, so the counts are comparable by construction. *)
-      let global_counts : int Hashtbl.M(Int).t = Hashtbl.create (module Int) in
-      iter_local_accesses llc
-        ~access:(fun ~write:_ ~kind:_ tn _ ->
-          if (is_local ctx) tn then Hashtbl.incr global_counts tn.Tn.uid)
-        ~on_stmt:(fun _ -> ());
-      let syms = ref (Set.empty (module Indexing.Symbol)) in
-      let privs = ref (Map.empty (module Indexing.Symbol)) in
-      let aliases = ref (Set.empty (module Tn)) in
-      let floor = grid_min_updates () in
-      let occs_rev = ref [] in
-      let next_id = ref 0 in
-      let rec collect_occs ~repeated (llc : Low_level.t) =
-        match llc with
-        | Low_level.For_loop { axis = Grid; index; from_; to_; body; _ } ->
-            let id = !next_id in
-            Int.incr next_id;
-            occs_rev := (id, llc, index, from_, to_, body, repeated) :: !occs_rev
-        | For_loop { from_; to_; body; _ } -> collect_occs ~repeated:(repeated || to_ > from_) body
-        | If { body; _ } -> collect_occs ~repeated body
-        | Seq (a, b) ->
-            collect_occs ~repeated a;
-            collect_occs ~repeated b
-        | _ -> ()
-      in
-      collect_occs ~repeated:false llc;
-      let occs = List.rev !occs_rev in
-      let site_by_occ = Array.create ~len:!next_id None in
-      let group_order_rev = ref [] in
-      let groups = Hashtbl.create (module Indexing.Symbol) in
-      List.iter occs ~f:(fun ((_, _, index, _, _, _, _) as occ) ->
-          if not (Hashtbl.mem groups index) then group_order_rev := index :: !group_order_rev;
-          Hashtbl.add_multi groups ~key:index ~data:occ);
-      List.iter (List.rev !group_order_rev) ~f:(fun sym ->
-          let group_occs = List.rev (Hashtbl.find_exn groups sym) in
-          if List.exists group_occs ~f:(fun (_, _, _, from_, to_, _, _) -> to_ > from_) then (
-            let group_counts : int Hashtbl.M(Int).t = Hashtbl.create (module Int) in
-            List.iter group_occs ~f:(fun (_, _, _, _, _, body, _) ->
-                iter_local_accesses body
-                  ~access:(fun ~write:_ ~kind:_ tn _ ->
-                    if (is_local ctx) tn then Hashtbl.incr group_counts tn.Tn.uid)
-                  ~on_stmt:(fun _ -> ()));
-            let eval_occ ~force_privatize (_, _, _, from_, to_, body, _) =
-              if from_ <> 0 || to_ < from_ then Error (Grid_offset_range { from_; to_ })
-              else
-                (parallel_grid_safe ctx) ~sym ~grid_range:(from_, to_) ~global_counts ~group_counts
-                  ~force_privatize body
-            in
-            let results =
-              List.map group_occs ~f:(fun occ ->
-                  (occ, eval_occ ~force_privatize:(Set.empty (module Tn)) occ))
-            in
-            (* Cross-occurrence consistency: any local privatized by one occurrence leaves
-               function-scope declarations, so every sibling occurrence accessing it must also
-               privatize it (standalone covering write, counted in its chunk footprint). *)
-            let results =
-              if List.for_all results ~f:(fun (_, r) -> Result.is_ok r) then
-                let group_priv =
-                  List.fold results
-                    ~init:(Set.empty (module Tn))
-                    ~f:(fun acc (_, r) ->
-                      match r with
-                      | Ok (priv, _, _, _) -> List.fold priv ~init:acc ~f:Set.add
-                      | Error _ -> acc)
-                in
-                if Set.is_empty group_priv then results
-                else
-                  List.map results ~f:(fun (occ, r) ->
-                      match r with
-                      | Ok (_, _, shared, _) when not (Set.is_empty (Set.inter shared group_priv))
-                        ->
-                          (occ, eval_occ ~force_privatize:group_priv occ)
-                      | _ -> (occ, r))
-              else results
-            in
-            match
-              List.find_map results ~f:(fun (_, r) ->
-                  match r with Error why -> Some why | Ok _ -> None)
-            with
-            | None ->
-                let max_updates =
-                  if floor <= 0 then 0
-                  else
-                    List.fold group_occs ~init:0 ~f:(fun acc (_, stmt, _, from_, to_, _, _) ->
-                        if to_ > from_ then Int.max acc (grid_update_count ~cap:floor stmt) else acc)
-                in
-                if floor > 0 && max_updates < floor then
-                  List.iter results ~f:(fun ((id, stmt, _, from_, to_, _, _), _) ->
-                      if to_ > from_ then
-                        let updates = grid_update_count ~cap:floor stmt in
-                        site_by_occ.(id) <-
-                          Some (Grid_serial (Grid_below_min_updates { updates; floor })))
-                else (
-                  syms := Set.add !syms sym;
-                  let seen_priv = Hash_set.create (module Int) in
-                  let merged_priv_rev = ref [] in
-                  List.iter results ~f:(fun ((id, _, _, from_, to_, _, _), r) ->
-                      match r with
-                      | Ok (priv, ptr_aliased, _, private_bytes) ->
-                          List.iter priv ~f:(fun tn ->
-                              if not (Hash_set.mem seen_priv tn.Tn.uid) then (
-                                Hash_set.add seen_priv tn.Tn.uid;
-                                merged_priv_rev := tn :: !merged_priv_rev));
-                          aliases := List.fold ptr_aliased ~init:!aliases ~f:Set.add;
-                          if to_ > from_ then site_by_occ.(id) <- Some (Grid_pool { private_bytes })
-                      | Error _ -> assert false);
-                  let merged_priv = List.rev !merged_priv_rev in
-                  if not (List.is_empty merged_priv) then
-                    privs := Map.set !privs ~key:sym ~data:merged_priv)
-            | Some first_why ->
-                List.iter results ~f:(fun ((id, _, _, from_, to_, _, _), r) ->
-                    if to_ > from_ then
-                      let why = match r with Error why -> why | Ok _ -> first_why in
-                      site_by_occ.(id) <- Some (Grid_serial why))));
-      List.iter occs ~f:(fun (id, _, index, _, _, _, repeated) ->
-          Option.iter site_by_occ.(id) ~f:(record ~repeated index));
-      (!syms, !privs, !aliases))
+      Parallel_grid.collect ~is_local:(is_local ctx) ~syntax:B.parallel_grid_syntax
+        ~min_updates:(grid_min_updates ()) ~private_bytes_cap:per_chunk_private_bytes_cap ~record
+        llc)
 
   let local_decl_bytes ~workgroup_shared ~pipelined (tn : Tn.t) : int =
     if not (Set.mem workgroup_shared tn) then Tn.size_in_bytes_peek tn
@@ -5008,7 +4045,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let { Register_tile.m_full; n_full; tail_widths } = Register_tile.coverage ~m ~n geometry in
     let bw = rn * lanes in
     let m_tail = m - m_full and n_tail = n - n_full in
-    let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+    let vtyp, typedef_doc = Vec.vec_ext_typ ~prec ~lanes in
     let ctyp = B.typ_of_prec prec in
     let it = B.loop_index_type in
     let _, (d_ptr, ldd, _, _) = operand ldd d in
@@ -5039,7 +4076,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           let pack_types =
             match a_store_prec with
             | Ops.Bfloat16_prec _ ->
-                let u16, u32 = bf16_bit_typedefs ~lanes ~need_typedef in
+                let u16, u32 = Vector_spelling.bf16_bit_typedefs ~lanes ~need_typedef in
                 [ u16; u32; vtyp ]
             | _ -> [ vtyp ]
           in
@@ -5063,8 +4100,10 @@ module C_syntax (Raw : C_syntax_config) = struct
           in
           (pack_call, binding))
     in
-    let d_load, d_store = vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef in
-    let b_load, _ = vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
+    let d_load, d_store =
+      Vec.vec_bridge ~store_prec:d_store_prec ~prec ~lanes ~vtyp ~need_typedef
+    in
+    let b_load, _ = Vec.vec_bridge ~store_prec:b_store_prec ~prec ~lanes ~vtyp ~need_typedef in
     let stmts = separate hardline in
     (* The column groups of one tile pass: (offset from the pass's first column, valid lanes). A
        full pass is [rn] whole vectors; the column tail (gh-ocannl-620) is the leftover columns as
@@ -5078,7 +4117,7 @@ module C_syntax (Raw : C_syntax_config) = struct
        stores at exit. The row band and the column tail are this same emitter at a smaller grid, so
        every edge is a register tile too, never scalar code. *)
     let pass ~rows ~i ~cols ~j =
-      let grid = vec_acc_grid ~prefix:"tmma_c" ~rows ~cols:(List.length cols) in
+      let grid = Vector_spelling.vec_acc_grid ~prefix:"tmma_c" ~rows ~cols:(List.length cols) in
       let d_mem r off =
         string (Printf.sprintf "tmma_d__[(%s + %d) * %d + %s + %d]" i r ldd j off)
       in
@@ -5104,10 +4143,11 @@ module C_syntax (Raw : C_syntax_config) = struct
                  @ (string (Printf.sprintf "%s tmma_as_%d__ = %s;" ctyp r a_scalar)
                    ^^ hardline
                    ^^ string (Printf.sprintf "%s tmma_a_%d__ = " vtyp r)
-                   ^^ vec_splat ~vtyp ~lanes (Printf.sprintf "tmma_as_%d__" r)
+                   ^^ Vector_spelling.vec_splat ~vtyp ~lanes (Printf.sprintf "tmma_as_%d__" r)
                    ^^ semi)
                    :: List.mapi cols ~f:(fun c _ ->
-                       (if fused then vec_acc_fma else vec_acc_muladd)
+                       (if fused then Vector_spelling.vec_acc_fma
+                        else Vector_spelling.vec_acc_muladd)
                          ~prec ~lanes
                          ~dst:grid.(r).(c)
                          ~a:(Printf.sprintf "tmma_a_%d__" r) ~b:(Printf.sprintf "tmma_b_%d__" c))))
@@ -5149,7 +4189,7 @@ module C_syntax (Raw : C_syntax_config) = struct
        else [ brace_block (stmts (band ~rows:m_tail ~i:(Int.to_string m_full))) ])
     in
     let body =
-      (typedef_doc :: registered_typedefs extra_typedefs)
+      (typedef_doc :: Vector_spelling.registered_typedefs extra_typedefs)
       @ [
           (* Operand pointers keep their storage element type -- the bridges and the scalar
              conversions cross to the compute precision at each access. *)
@@ -5403,11 +4443,6 @@ module C_syntax (Raw : C_syntax_config) = struct
                 (declinef ctx) "Tile_mma intrinsics declined by the backend hook: %s" (describe ());
                 fallback_or_tiled ()))
 
-  (* --- Shared analysis for the explicit-SIMD ([Vectorized]) and warp-shuffle ([Workgroup_reduce])
-     renderings below. --- *)
-
-  let mentions_comp ({ i; _ } : loop_ctx) = Indexing.axis_index_mentions_symbol i
-
   (* --- The accumulator-width decision of this level (gh-ocannl-754), shared by the warp-shuffle
      ([Workgroup_reduce]), SIMD-grid ([Vectorized]) and localizing-serial renderings below. ONE
      analysis: {!Low_level.peel_accum_nest} over the level's body, then the declines the serial
@@ -5430,22 +4465,6 @@ module C_syntax (Raw : C_syntax_config) = struct
         | None -> false)
     | _ -> false
 
-  (** The peel census (gh-ocannl-733) records what this site DECIDED, not merely what it rendered.
-      Only accumulating levels are censused: elsewhere localization was never a question, and the
-      entries would drown the reductions. *)
-  let record_peel_site ctx loop site =
-    if loop.censusing then ctx.peel_census := (ctx.current_kernel_name, site) :: !(ctx.peel_census)
-
-  (** The localized rendering re-renders the peeled levels INSIDE the scope it just minted, and
-      those re-visits refuse (the base is a [Set_local] by then) — censusing them would report
-      refusals for levels that localized. Collection is suspended for the recursive render, and
-      nothing genuine hides behind that: the peel descends single-statement levels down to the
-      accumulation base, so the scope body holds no other site. *)
-  let without_census ctx f =
-    let saved = !(ctx.peel_census_enabled) in
-    ctx.peel_census_enabled := false;
-    Exn.protect ~f ~finally:(fun () -> ctx.peel_census_enabled := saved)
-
   (** [?body]: the warp-shuffle rendering asks about the body with its synthetic launch guard
       stripped, which is vacuous with respect to the level's own iteration space. *)
   let decide_accum_width ctx ({ i; from_; to_; body; _ } : loop_ctx) ?(body = body) () : accum_width
@@ -5467,30 +4486,6 @@ module C_syntax (Raw : C_syntax_config) = struct
         let verdict = { levels = levels + 1; guards } in
         Accum_base { tn; idcs; base; debug; rebuild; verdict; pinned }
 
-  (** The single accumulation statement at THIS level, as the warp-shuffle and SIMD renderings need
-      it: the peel reached a raw update with no level or guard in between. *)
-  let statement_accumulation (decision : accum_width) : statement_accum option =
-    match decision with
-    | Accum_base
-        {
-          tn;
-          idcs;
-          base = `Update llsc;
-          verdict = { levels = 1; guards = [] } as verdict;
-          pinned;
-          _;
-        } ->
-        Option.map (Low_level.accum_update_parts ~tn ~idcs llsc) ~f:(fun (op, contrib) ->
-            {
-              sa_tn = tn;
-              sa_idcs = idcs;
-              sa_op = op;
-              sa_contrib = contrib;
-              sa_verdict = verdict;
-              sa_pinned = pinned;
-            })
-    | Accum_base _ | Accum_not_a_nest _ -> None
-
   (** Whether a rendering that holds a statement's accumulator at the residency may take it even
       though the decision pinned it to storage: only where the residency IS the storage width, so
       there is no width to change — at f32/f64 storage, and on every backend that does not widen
@@ -5499,60 +4494,6 @@ module C_syntax (Raw : C_syntax_config) = struct
   let residency_is_storage tn =
     let store_prec = Lazy.force tn.Tn.storage_prec in
     Ops.equal_prec (acc_prec store_prec) store_prec
-
-  (** What a rendering that took the statement records: the width DECISION, not the form. *)
-  let width_site (sa : statement_accum) =
-    match sa.sa_pinned with
-    | None -> Peel_ceded sa.sa_verdict
-    | Some skip -> Peel_not_attempted skip
-
-  let rec scalar_mentions loop (llsc : Low_level.scalar_t) =
-    match llsc with
-    (* Scope-local bodies could bind or mention the index in statement position; conservatively
-       ineligible. *)
-    | Low_level.Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | other ->
-        Low_level.exists_scalar_children
-          ~stmt:(fun _ -> false)
-          ~scalar:(scalar_mentions loop) ~idx:(mentions_comp loop) other
-
-  let contiguous ({ i; _ } as loop) idcs =
-    let n = Indexing.Index_vec.length idcs in
-    n > 0
-    && Indexing.Index_vec.for_alli idcs ~f:(fun p idx ->
-        p = n - 1 || not ((mentions_comp loop) idx))
-    &&
-    match Indexing.Index_vec.get idcs (n - 1) with
-    | Indexing.Iterator s -> Indexing.equal_symbol s i
-    | Indexing.Affine { symbols; _ } ->
-        List.for_all symbols ~f:(fun (c, s) -> (not (Indexing.equal_symbol s i)) || c = 1)
-        && List.count symbols ~f:(fun (_, s) -> Indexing.equal_symbol s i) = 1
-    | _ -> false
-
-  let check_read ~written tn idcs =
-    match Hashtbl.find written tn.Tn.uid with
-    | Some w_idcs -> if not (Indexing.Index_vec.equal w_idcs idcs) then raise Vectorization_declined
-    | None -> ()
-
-  let rec no_written_reads ~written (llsc : Low_level.scalar_t) =
-    let check_node tn = if Hashtbl.mem written tn.Tn.uid then raise Vectorization_declined in
-    match llsc with
-    | Low_level.Get (tn, _) | Get_merge_buffer (tn, _) -> check_node tn
-    | Get_dynamic { tn; dyn_value = idx, _; _ } ->
-        check_node tn;
-        no_written_reads ~written idx
-    | Local_scope _ | Get_local _ -> raise Vectorization_declined
-    | Constant _ | Constant_bits _ | Embed_index _ -> ()
-    | (Round_read _ | Unop _ | Binop _ | Ternop _) as other ->
-        Low_level.fold_scalar_children
-          ~stmt:(fun () _ -> ())
-          ~scalar:(fun () sc -> no_written_reads ~written sc)
-          ~init:() other
-
-  type loop_render = {
-    stmt : render_ctx -> in_loop:bool -> Low_level.t -> PPrint.document;
-    scalar : render_ctx -> Ops.prec -> Low_level.scalar_t -> local_def list * PPrint.document;
-  }
 
   let body_doc ctx ~render ({ i; body; _ } : loop_ctx) ?(body = body) () =
     let open PPrint in
@@ -5720,7 +4661,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           | None -> []
           | Some all_priv ->
               let body_locals = Hash_set.create (module Int) in
-              iter_local_accesses loop.body
+              Parallel_grid.iter_local_accesses loop.body
                 ~access:(fun ~write:_ ~kind:_ tn _ -> Hash_set.add body_locals tn.Tn.uid)
                 ~on_stmt:(fun _ -> ());
               List.filter all_priv ~f:(fun tn -> Hash_set.mem body_locals tn.Tn.uid)
@@ -5766,16 +4707,6 @@ module C_syntax (Raw : C_syntax_config) = struct
             ^^ brace_block (decls ^^ hardline ^^ inner)
         | `None -> assert false)
 
-  let uniform_scalar ctx ~scalar ~written prec llsc =
-    let open PPrint in
-    (* Uniform across lanes: a read of a stored node cannot equal its (index-mentioning) store
-       vector, so reject those; then render as a plain scalar (vector-scalar arithmetic splats; in
-       the packed style the scalar participates per lane). *)
-    no_written_reads ~written llsc;
-    let local_defs, sdoc = scalar ctx prec llsc in
-    if has_definitions local_defs then raise Vectorization_declined;
-    parens sdoc
-
   (* The [`Vec_extensions] expression renderer shared by the elementwise ([try_vectorize]) and
      reduction ([try_vectorize_reduce]) renderings. Emitted binding statements accumulate through
      [emit]; [written] maps written nodes to their store index vectors — every read of a written
@@ -5792,7 +4723,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       let name = fresh "vget" in
       let offset = pp_array_offset (idcs, Lazy.force tn.Tn.dims) in
       let store_prec = Lazy.force tn.Tn.storage_prec in
-      let load, _store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+      let load, _store = Vec.vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
       emit (load ~width:lanes ~dst:name ~mem:(string (get_ident tn) ^^ brackets offset));
       name
     in
@@ -5817,7 +4748,7 @@ module C_syntax (Raw : C_syntax_config) = struct
             if not (Ops.equal_prec (comp_prec (Lazy.force tn.Tn.storage_prec)) prec) then
               raise Vectorization_declined;
             let held = fresh "vround" and rounded = fresh "vget" in
-            let load, store = vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
+            let load, store = Vec.vec_bridge ~store_prec:t ~prec ~lanes ~vtyp ~need_typedef in
             let mem = string held ^^ string "[0]" in
             emit (string (Printf.sprintf "%s %s[%d];" (B.typ_of_prec t) held lanes));
             emit (store ~width:lanes ~src:(vload tn idcs) ~mem);
@@ -5853,7 +4784,7 @@ module C_syntax (Raw : C_syntax_config) = struct
             let nc = bind c pc in
             let nr = fresh "vfma" in
             emit (string (vtyp ^ " " ^ nr ^ " = ") ^^ string nc ^^ semi);
-            emit (vec_acc_fma ~prec ~lanes ~dst:nr ~a:na ~b:nb);
+            emit (Vector_spelling.vec_acc_fma ~prec ~lanes ~dst:nr ~a:na ~b:nb);
             string nr
         | Unop (Ops.Identity, (a, pa)) -> vec_expr a pa
         | Unop (Ops.Neg, (a, pa)) -> parens (string "-" ^^ vec_expr a pa)
@@ -5872,7 +4803,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           (string (B.typ_of_prec prec ^ " " ^ sname ^ " = ")
           ^^ (uniform_scalar ctx ~scalar) ~written prec llsc
           ^^ semi);
-        vec_splat ~vtyp ~lanes sname
+        Vector_spelling.vec_splat ~vtyp ~lanes sname
     in
     (vec_expr, vec_operand)
 
@@ -5880,7 +4811,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let open PPrint in
     let extra_typedefs = Hashtbl.create (module String) in
     let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
-    let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+    let vtyp, typedef_doc = Vec.vec_ext_typ ~prec ~lanes in
     let _vec_expr, vec_operand =
       (vec_ext_machinery ctx ~scalar loop) ~prec ~lanes ~vtyp ~written ~emit ~fresh ~need_typedef
     in
@@ -5892,14 +4823,15 @@ module C_syntax (Raw : C_syntax_config) = struct
           let vname = fresh "vset" in
           emit (string (vtyp ^ " " ^ vname ^ " = ") ^^ rhs ^^ semi);
           let store_prec = Lazy.force tn.Tn.storage_prec in
-          let _load, store = vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
+          let _load, store = Vec.vec_bridge ~store_prec ~prec ~lanes ~vtyp ~need_typedef in
           emit
             (store ~width:lanes ~src:vname
                ~mem:
                  (string (get_ident tn) ^^ brackets (pp_array_offset (idcs, Lazy.force tn.Tn.dims))));
           (tn, llsc, emitted_reads))
     in
-    ( separate hardline (typedef_doc :: registered_typedefs extra_typedefs) ^^ hardline,
+    ( separate hardline (typedef_doc :: Vector_spelling.registered_typedefs extra_typedefs)
+      ^^ hardline,
       recorded_sets )
 
   (* GPU 128-bit packed loads/stores (gh-ocannl-463; llm.c's Packed128): the backend's aligned pack
@@ -6055,15 +4987,15 @@ module C_syntax (Raw : C_syntax_config) = struct
             match B.vector_style with
             | `Vec_extensions -> (
                 if not (B.vector_prec_ok prec) then raise Vectorization_declined;
-                match vec_lanes_for ~prec ~extent with
+                match Vec.vec_lanes_for ~prec ~extent with
                 | Some l -> l
                 | None -> raise Vectorization_declined)
             | `Packed_struct ->
                 let store_precs =
                   List.map sets ~f:(fun (tn, _, _) -> Lazy.force tn.Tn.storage_prec)
                 in
-                if not (packed_prec_ok ~store_precs prec) then raise Vectorization_declined;
-                let lanes = packed_lanes prec in
+                if not (Vec.packed_prec_ok ~store_precs prec) then raise Vectorization_declined;
+                let lanes = Vec.packed_lanes prec in
                 if extent < lanes then raise Vectorization_declined;
                 lanes
           in
@@ -6209,7 +5141,7 @@ module C_syntax (Raw : C_syntax_config) = struct
           in
           let chains = simd_reduce_chains ~lanes ~extent in
           let step = chains * lanes in
-          let vtyp, typedef_doc = vec_ext_typ ~prec ~lanes in
+          let vtyp, typedef_doc = Vec.vec_ext_typ ~prec ~lanes in
           let extra_typedefs = Hashtbl.create (module String) in
           let need_typedef name doc = Hashtbl.set extra_typedefs ~key:name ~data:doc in
           (* The accumulator is not vector-loaded ([contrib] cannot touch it, per the recognizer),
@@ -6259,7 +5191,7 @@ module C_syntax (Raw : C_syntax_config) = struct
               | _ -> llsc
           in
           let ivar = symbol_ident i in
-          let grid = vec_acc_grid ~prefix:("vred_" ^ ivar) ~rows:1 ~cols:chains in
+          let grid = Vector_spelling.vec_acc_grid ~prefix:("vred_" ^ ivar) ~rows:1 ~cols:chains in
           let acc_regs = grid.(0) in
           let (init_docs, update_docs, folds, tail_body, store), emitted_reads =
             let render_body () =
@@ -6284,14 +5216,14 @@ module C_syntax (Raw : C_syntax_config) = struct
                       in
                       let na = bind a pa in
                       let nb = bind b pb in
-                      emit (vec_acc_fma ~prec ~lanes ~dst:name ~a:na ~b:nb)
+                      emit (Vector_spelling.vec_acc_fma ~prec ~lanes ~dst:name ~a:na ~b:nb)
                   | _ ->
                       let nm = fresh "vsrc" in
                       emit
                         (string (vtyp ^ " " ^ nm ^ " = ")
                         ^^ vec_operand (shift ~by:(c * lanes) contrib) prec
                         ^^ semi);
-                      emit (vec_acc_combine ~prec ~lanes ~op ~dst:name ~src:nm));
+                      emit (Vector_spelling.vec_acc_combine ~prec ~lanes ~op ~dst:name ~src:nm));
               let update_docs = take () in
               let total = "vred_total_" ^ ivar ^ "__" in
               (* The accumulator cell itself stays at its storage precision: the fold reads it
@@ -6303,8 +5235,8 @@ module C_syntax (Raw : C_syntax_config) = struct
                  and then narrow again per tail step, splitting this rendering from the widened
                  serial baseline on exactly the non-dividing extents. *)
               let folds =
-                vec_acc_grid_fold ~prec ~lanes ~op grid
-                @ vec_acc_lane_fold ~prec ~lanes ~op ~vname:acc_regs.(0) ~out:total
+                Vector_spelling.vec_acc_grid_fold ~prec ~lanes ~op grid
+                @ Vec.vec_acc_lane_fold ~prec ~lanes ~op ~vname:acc_regs.(0) ~out:total
               in
               let tail_roots, tail_defs, tail_update =
                 match (op, contrib) with
@@ -6383,7 +5315,8 @@ module C_syntax (Raw : C_syntax_config) = struct
                       chains lanes (B.typ_of_prec prec))
                  ^^ nest 2
                       (hardline
-                      ^^ separate hardline (typedef_doc :: registered_typedefs extra_typedefs)
+                      ^^ separate hardline
+                           (typedef_doc :: Vector_spelling.registered_typedefs extra_typedefs)
                       ^^ hardline ^^ simd_counter_decl ivar ^^ hardline
                       ^^ separate hardline init_docs ^^ hardline
                       ^^ string

@@ -643,7 +643,7 @@
 #cc_pool_core_class=auto
 
 # Byte cap on the combined footprint of the per-chunk privatized tiles of one pool-parallel Grid
-# loop (block-scope arrays, one copy per chunk; see the privatization rule in c_syntax.ml's
+# loop (block-scope arrays, one copy per chunk; see the privatization rule in parallel_grid.ml's
 # parallel_grid_safe). A loop whose privatized locals exceed the cap renders serial instead (log
 # with schedule_log_declines). The default, 262144 (256KB), is also the stack budget of a chunk's
 # tiles: within it they live on the pool worker's stack (libdispatch's default is 512KB), and
@@ -1951,7 +1951,7 @@
 # part number.
 # For FLOATING-POINT precisions this is a cost of CORRECTNESS, not a defect -- but be precise about
 # WHICH promise is at stake, because it is not whole-result bit equality. A vectorized reduction
-# already reassociates: `C_syntax.vec_acc_grid_fold` folds the register grid into one accumulator
+# already reassociates: `vec_acc_grid_fold` folds the register grid into one accumulator
 # and `vec_acc_lane_fold` then chains that vector's lanes into a scalar, so the lanes accumulate
 # independently and are combined at the end -- a different summation order from the serial
 # fallback's. (That is also why the `reproducible` profile pins cc_vector_bytes=0, to keep the

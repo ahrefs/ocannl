@@ -148,6 +148,8 @@
   c_identifiers
   codegen_probes
   source_tokens
+  vector_spelling
+  parallel_grid
   c_syntax
   vendor_idents_cuda
   vendor_idents_hip
