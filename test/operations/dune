@@ -17641,10 +17641,8 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-1323, gh-ocannl-1463: every untyped raise schedule application can reach in schedule.ml
-; carries its own `(* invariant: ... *)` marker; a precondition refusal returns `Error` through
-; `refuse`. The scan remains active until OCaml's raise surface is typed (docs/design/gh-ocannl-1463.md §6.2).
-; gh-ocannl-1390: the same rule one level up, for the sketch builder in sketch_families.ml.
+; gh-ocannl-3025: scan through apply_classified and sketch_schedule, plus the named fission
+; bindings. Each matched raise needs its own invariant marker (gh-ocannl-1463 §§6.2–6.3).
 
 (test
  ; ocannl-backend: none -- parses schedule.ml and sketch_families.ml and opens no backend.
@@ -17658,11 +17656,7 @@
   (run
    %{test}
    ../../arrayjit/lib/schedule.ml
-   apply_classified
-   refuse
-   ../../arrayjit/lib/sketch_families.ml
-   sketch_schedule
-   refuse))
+   ../../arrayjit/lib/sketch_families.ml))
  (modules schedule_refusal_scan)
  (libraries base stdio ppxlib test_scan arrayjit.verdict))
 

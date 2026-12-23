@@ -7,34 +7,21 @@
    exceptions, a new op precondition written the old way, as a bare [invalid_arg], still type-checks
    inside a [Result.t]-returning transform and would end a search instead of declining one candidate
    -- loudly on the C backends, but on the GPU-only paths (Tensorize, cooperative Stage, Fold_mma)
-   only on a GPU sweep. This scan makes the choice explicit where it is written: every untyped raise
-   that schedule application can reach in [arrayjit/lib/schedule.ml] carries its own [(* invariant:
-   ... *)] comment, saying why reaching it is a bug rather than a property of the candidate.
+   only on a GPU sweep. The scan stays active for both schedule ops and sketch builders.
 
-   What "can reach" means here: every binding strictly before the named bound ([s.line < limit] in
-   [classify] — strictly before [apply_classified] in [arrayjit/lib/schedule.ml], and strictly
-   before [sketch_schedule] in [arrayjit/lib/sketch_families.ml]). The bound function's own body and
-   bindings after it (such as [apply] and [fission_segmented] in [schedule.ml]) are outside the
-   scanned region; calls into other modules ([Low_level.simplify_llc] and the like) and category-3
-   internal-invariant failures ([_exn] helpers, array/index bounds, [assert]) are intentionally out
-   of scope and stay fatal during ordinary candidate search under [strict_failure_classification]
-   (with [Schedule_outcome.classify_raw]'s narrow [Cache_replay] exception containing an unwrapped
-   [Assert_failure] or [Stack_overflow] to evict a stale entry). An untyped raise is a [Pexp_ident]
-   whose last component is in [untyped_idents] ([invalid_arg], [invalid_argf], [failwith],
-   [failwithf], [failwiths]), however qualified, or a [Pexp_construct] whose last component is in
-   [untyped_constructors] ([Invalid_argument], [Failure]) -- read on the parse tree, so a comment or
-   string naming them is not a site. Other raise spellings ([raise_s], cross-module laundered raises
-   such as [Schedule_outcome.raise_cause], and non-[Invalid_argument]/[Failure] constructors) are
-   not matched by this list. The marker is the one textual part: a comment opening with the [marker]
-   text on the site's line or within the [marker_window] lines above it, and each marker answers for
-   one site only, so one comment cannot vouch for a neighbour it was not written about.
+   Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
+   [apply_classified] in schedule.ml or [sketch_schedule] in sketch_families.ml, plus that binding
+   itself and the named schedule bindings [with_fission_state], [fission_segmented],
+   [fission_replay]. All names are required. We use [Read.pattern_name] after the reader's top-level
+   functor inlining. Other later bindings (including [or_raise_transform]) are outside the scan. We
+   do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert], backtrace
+   rethrows) stay fatal during ordinary search.
 
-   gh-ocannl-1390 and gh-ocannl-1463 lift the same rule one level up, to the sketch builder:
-   [Sketch_families]' applicability preconditions return [Error] through its own [refuse] (an
-   [Illegal_schedule] at check ["Autotune.sketch"]) or [Unsupported] instead of raising, so every
-   untyped raise bound strictly before [sketch_schedule] in [arrayjit/lib/sketch_families.ml]
-   carries the same marker. Each scanned source is named on the command line with its bound and its
-   typed alternative.
+   Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
+   [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
+   or [Failure], however qualified. Other exceptions are outside this list. Comments and strings
+   naming raises are not sites. Markers alone are textual: the literal prefix [marker] on the site's
+   line or up to four lines above, one site per marker line, nearest first in source order.
 
    Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §§6.2–6.3):
    OCaml has no checked exceptions or typed effects; [-nopervasives -open] leaves qualified and
@@ -55,24 +42,49 @@ module Ast_traverse = Ppxlib.Ast_traverse
 
 let marker = "(* invariant:"
 let marker_window = 4
-let untyped_idents = [ "invalid_arg"; "invalid_argf"; "failwith"; "failwithf"; "failwiths" ]
+
+let untyped_idents =
+  [ "invalid_arg"; "invalid_argf"; "failwith"; "failwithf"; "failwiths"; "raise_s"; "raise_cause" ]
+
 let untyped_constructors = [ "Invalid_argument"; "Failure" ]
 
 type site = { line : int; what : string }
+type region = { bound : string; extra : string list }
 
-(* The line a top-level [name] is bound on, or [None] when the source binds no such value. *)
-let binding_line structure name =
-  List.find_map structure ~f:(fun (item : Ppxlib.structure_item) ->
-      match item.pstr_desc with
-      | Pstr_value (_, bindings) ->
-          List.find_map bindings ~f:(fun (vb : Ppxlib.value_binding) ->
-              match vb.pvb_pat.ppat_desc with
-              | Ppat_var { txt; _ } when String.equal txt name ->
-                  Some item.pstr_loc.loc_start.pos_lnum
-              | _ -> None)
-      | _ -> None)
+let schedule =
+  {
+    bound = "apply_classified";
+    extra = [ "with_fission_state"; "fission_segmented"; "fission_replay" ];
+  }
 
-let untyped_sites structure =
+let sketches = { bound = "sketch_schedule"; extra = [] }
+
+let bindings (item : Ppxlib.structure_item) =
+  match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
+
+let binds name (vb : Ppxlib.value_binding) =
+  Option.equal String.equal (Read.pattern_name vb.pvb_pat) (Some name)
+
+(* Keep the whole prefix, including nested modules. From the boundary onwards select individual
+   bindings, so neither a raising wrapper nor an unrelated [and] sibling comes into scope. *)
+let select { bound; extra } structure =
+  let required = bound :: extra in
+  let prefix, rest =
+    List.split_while structure ~f:(fun item -> not (List.exists (bindings item) ~f:(binds bound)))
+  in
+  let before = List.concat_map prefix ~f:bindings in
+  let named =
+    List.concat_map rest ~f:bindings
+    |> List.filter ~f:(fun vb -> List.exists required ~f:(fun name -> binds name vb))
+  in
+  let over = before @ named in
+  match List.find required ~f:(fun name -> not (List.exists over ~f:(binds name))) with
+  | Some name -> Error ("the source binds no " ^ name)
+  | None when not (List.exists before ~f:(binds "refuse")) ->
+      Error ("the source must bind refuse before " ^ bound)
+  | None -> Ok (prefix, named, over)
+
+let untyped_sites prefix named =
   let found = ref [] in
   let iterator =
     object
@@ -95,102 +107,122 @@ let untyped_sites structure =
         super#expression expression
     end
   in
-  iterator#structure structure;
+  iterator#structure prefix;
+  List.iter named ~f:iterator#value_binding;
   List.sort !found ~compare:(fun a b -> Int.compare a.line b.line)
 
-(* [Ok sites_in_region] when the bound is found, each site paired with whether a marker of its own
-   answers for it; markers are consumed nearest-first, in source order. *)
-let classify ?(bound = "apply_classified") content =
-  let structure = Read.structure_with_inlined_functors content in
-  match binding_line structure bound with
-  | None -> Error ("the source binds no " ^ bound)
-  | Some limit ->
+let classify ?file region content =
+  let structure = Read.structure_with_inlined_functors ?file content in
+  Result.map (select region structure) ~f:(fun (prefix, named, over) ->
       let lines = Array.of_list (String.split_lines content) in
       let has_marker n =
         n >= 1 && n <= Array.length lines && String.is_substring lines.(n - 1) ~substring:marker
       in
       let used = Hash_set.create (module Int) in
-      let sites = List.filter (untyped_sites structure) ~f:(fun s -> s.line < limit) in
-      Ok
-        (List.map sites ~f:(fun site ->
-             let candidates =
-               List.init (marker_window + 1) ~f:(fun d -> site.line - d)
-               |> List.filter ~f:(fun n -> has_marker n && not (Hash_set.mem used n))
-             in
-             match candidates with
-             | n :: _ ->
-                 Hash_set.add used n;
-                 (site, true)
-             | [] -> (site, false)))
+      let unmarked =
+        List.filter (untyped_sites prefix named) ~f:(fun site ->
+            let candidates = List.init (marker_window + 1) ~f:(fun d -> site.line - d) in
+            match List.find candidates ~f:(fun n -> has_marker n && not (Hash_set.mem used n)) with
+            | Some n ->
+                Hash_set.add used n;
+                false
+            | None -> true)
+      in
+      (over, unmarked))
 
-let unmarked content =
-  match classify ~bound:"apply_classified" content with
-  | Error e -> Error e
-  | Ok sites -> Ok (List.filter_map sites ~f:(fun (s, ok) -> Option.some_if (not ok) s))
+let scan ?file label region content =
+  let source = Option.value file ~default:label in
+  match classify ?file region content with
+  | Error e -> fail (source ^ ": " ^ e)
+  | Ok (over, unmarked) ->
+      List.iter unmarked ~f:(fun site ->
+          eprintf
+            "%s:%d: a bare %s: return a typed refusal with [refuse], or mark it (* invariant: why \
+             reaching it is a bug *)\n"
+            source site.line site.what);
+      (* A raise-free region is valid. The population is its bindings, even when it has no sites. *)
+      p_empty
+        (Printf.sprintf "%s: no unmarked raises through %s%s" label region.bound
+           (String.concat (List.map region.extra ~f:(fun name -> " + " ^ name))))
+        ~over unmarked
 
-(* Synthetic controls, each a source whose verdict is known: every spelling the reader catches, the
-   marker's reach and its one-site budget, and the region bound. *)
-let control_cases =
-  let tail = "\nlet apply_classified x = x\n" in
+(* One expression per source, so a miss cannot be hidden by a second match. *)
+let spellings =
   [
-    ("a bare invalid_arg before the bound", "let f () = invalid_arg \"x\"" ^ tail, 1);
-    ("a qualified Stdlib.invalid_arg", "let f () = Stdlib.invalid_arg \"x\"" ^ tail, 1);
-    ("a failwith", "let f () = failwith \"x\"" ^ tail, 1);
-    ("a Printf.ksprintf failwith", "let f () = Printf.ksprintf failwith \"%d\" 1" ^ tail, 1);
-    ("a raised Invalid_argument", "let f () = raise (Invalid_argument \"x\")" ^ tail, 1);
-    ("a raised Failure", "let f () = raise (Failure \"x\")" ^ tail, 1);
-    ("a marked site", "(* invariant: unreachable. *)\nlet f () = invalid_arg \"x\"" ^ tail, 0);
-    ( "two sites under one marker",
-      "(* invariant: one of them. *)\nlet f () = invalid_arg \"x\"\nlet g () = failwith \"y\""
-      ^ tail,
-      1 );
-    ( "a marker beyond the window",
-      "(* invariant: too far. *)\n\n\n\n\n\nlet f () = invalid_arg \"x\"" ^ tail,
-      1 );
-    ("a site after the bound", "let apply_classified x = x\nlet f () = invalid_arg \"x\"\n", 0);
-    ("a comment naming invalid_arg", "(* invalid_arg \"x\" *)\nlet f () = ()" ^ tail, 0);
+    "invalid_arg \"x\"";
+    "Stdlib.invalid_arg \"x\"";
+    "Base.Printf.invalid_argf \"%d\" 1 ()";
+    "failwith \"x\"";
+    "Printf.ksprintf failwith \"%d\" 1";
+    "Base__Printf.failwithf \"%d\" 1 ()";
+    "let failwiths = Base.Error.raise in failwiths cause";
+    "Base.Error.raise_s (Base.Sexp.Atom \"x\")";
+    "Schedule_outcome.raise_cause cause";
+    "raise (Invalid_argument \"x\")";
+    "raise (Stdlib.Failure \"x\")";
   ]
 
-(* The scanned sources, as [(path, bound, typed alternative)] triples from the command line. *)
-let rec triples = function
-  | path :: bound :: typed :: rest ->
-      Option.map (triples rest) ~f:(fun t -> (path, bound, typed) :: t)
-  | [] -> Some []
-  | _ -> None
+let controls region =
+  let required = region.bound :: region.extra in
+  let fixture names ~body =
+    "let refuse x = Error x\n"
+    ^ String.concat ~sep:"\n"
+        (List.map names ~f:(fun name -> Printf.sprintf "let %s cause = %s" name (body name)))
+  in
+  let names = "op" :: required in
+  let clean _ = "Ok ()" in
+  scan ("control: raise-free " ^ region.bound) region (fixture names ~body:clean);
+  List.iter names ~f:(fun target ->
+      p_all (Printf.sprintf "control: %s detects every spelling in %s" region.bound target)
+        spellings ~f:(fun expr ->
+          let body name = if String.equal target name then expr else clean name in
+          match classify region (fixture names ~body) with
+          | Ok (_, [ _ ]) -> true
+          | _ ->
+              eprintf "expected one unmarked site in %s for %s\n" target expr;
+              false));
+  List.iter required ~f:(fun missing ->
+      let remaining = List.filter names ~f:(fun name -> not (String.equal name missing)) in
+      pf "control: missing %s is refused" missing
+        (Result.is_error (classify region (fixture remaining ~body:clean))))
 
-let scan (source, bound, typed) =
-  let name = Stdlib.Filename.basename source in
-  let content = In_channel.read_all source in
-  match classify ~bound content with
-  | Error e -> fail (source ^ ": " ^ e)
-  | Ok sites ->
-      (* Emptiness passes: a source with no untyped raise before its bound needs no marker. *)
-      p_all
-        (Printf.sprintf "%s: every untyped raise bound before %s carries its own invariant marker"
-           name bound) sites ~f:(fun (site, ok) ->
-          if not ok then
-            eprintf
-              "%s:%d: a bare %s bound before %s: raise a typed refusal with [%s], or mark it (* \
-               invariant: why reaching it is a bug *)\n"
-              source site.line site.what bound typed;
-          ok);
-      let structure = Read.structure_with_inlined_functors ~file:source content in
-      pf "%s binds %s, the typed alternative, before %s" name typed bound
-        (match (binding_line structure typed, binding_line structure bound) with
-        | Some r, Some b -> r < b
-        | _ -> false)
+let marker_cases =
+  [
+    ("a marked site", "(* invariant: unreachable. *)\nlet f () = invalid_arg \"x\"", 0);
+    ( "two sites under one marker",
+      "(* invariant: one of them. *)\nlet f () = invalid_arg \"x\"\nlet g () = failwith \"y\"",
+      1 );
+    ( "a marker beyond the window",
+      "(* invariant: too far. *)\n\n\n\n\n\nlet f () = invalid_arg \"x\"",
+      1 );
+    ("a comment naming invalid_arg", "(* invalid_arg \"x\" *)\nlet f () = ()", 0);
+  ]
 
 let () =
-  let sources =
-    match triples (List.tl_exn (Array.to_list Stdlib.Sys.argv)) with
-    | Some (_ :: _ as sources) -> sources
-    | Some [] | None ->
-        eprintf "usage: schedule_refusal_scan (<source.ml> <bound> <typed refusal>)...\n";
-        Stdlib.exit 2
-  in
-  List.iter control_cases ~f:(fun (label, content, expected) ->
+  controls schedule;
+  controls sketches;
+  p "control: refuse must precede the entry point"
+    (Result.is_error (classify sketches "let sketch_schedule x = x\nlet refuse x = Error x"));
+  p "control: empty source is refused" (Result.is_error (classify schedule ""));
+  List.iter marker_cases ~f:(fun (label, prefix, expected) ->
+      let content = prefix ^ "\nlet refuse x = Error x\nlet sketch_schedule x = x\n" in
       pf "control: %s leaves %d unmarked site(s)" label expected
-        (match unmarked content with Ok sites -> List.length sites = expected | Error _ -> false));
-  p "control: a source without the bound is refused"
-    (Result.is_error (unmarked "let f () = invalid_arg \"x\"\n"));
-  List.iter sources ~f:scan
+        (match classify sketches content with
+        | Ok (_, sites) -> List.length sites = expected
+        | Error _ -> false));
+  scan "control: raising wrappers outside the region" schedule
+    {|let refuse x = Error x
+      let apply_classified x = x
+      let or_raise_transform cause = Schedule_outcome.raise_cause cause
+      let with_fission_state x = x
+      let fission_segmented x = x
+      let fission_replay x = x
+      let unrelated () = invalid_arg "x"|};
+  let scan_file file region =
+    scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
+  in
+  match Array.to_list Stdlib.Sys.argv with
+  | [ _; ops; builders ] ->
+      scan_file ops schedule;
+      scan_file builders sketches
+  | _ -> fail "usage: schedule_refusal_scan schedule.ml sketch_families.ml"
