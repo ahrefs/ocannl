@@ -4363,7 +4363,8 @@ let neutral_concat_pair xs ys =
   Option.both (endpoint xs) (endpoint ys)
 
 (* Equal sums need equal claims, but [default] and [bcast_if_1] fold alike at 0 and 1. Let each
-   variable take its own tag before using strict pairing as a fallback. *)
+   variable take its own tag first. The [merge_pairs] tier links both open window outputs and
+   neutral concat pairs only after the individual tag choices are exhausted. *)
 let claim_pair ~unify_dim ?settling ~stage origin ~held env x y =
   if equal_dim_var x y then ([], env)
   else
@@ -4404,15 +4405,15 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
      conflict. Even after sizing an empty segment we still owe the original check: [k; u; 0_rgb] =
      [k; 0_rgb] cannot admit [k = 4_hsv]. *)
   let one_side dims sum basis =
-    let reduce () = unify_dim ?settling ~stage origin (Concat dims, get_dim ~d:sum ~basis ()) env in
+    (* Check the residual even when the original sum must wait. An impossible zero (a rigid symbol
+       or a window with a positive minimum) must still make a GLB trial demote. *)
+    let more, env' =
+      unify_dim ?settling ~stage origin (Concat dims, get_dim ~d:sum ~basis ()) env
+    in
     if not (cancelled_zero && (defers_concat_tags ~stage || (same_basis && named basis_x))) then
-      reduce ()
-    else
-      match settling with
-      | Some s when same_basis ->
-          let more, env' = reduce () in
-          if s.settled then (held :: more, env') else ([ held ], env)
-      | _ -> ([ held ], env)
+      (more, env')
+    else if phys_equal env' env then ([ held ], env)
+    else (held :: more, env')
   in
   match (rest_x, rest_y) with
   | ([], _ | _, []) when cancelled_zero && defers_concat_tags ~stage && not same_basis ->

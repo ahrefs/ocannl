@@ -1117,6 +1117,44 @@ let () =
              var_is env u 0 Row.default_basis
              && refused (run ~init:env [ (Row.Stage3, pending @ [ eq (Var k) (tagged 4 "hsv") ]) ])
          | _ -> false);
+      (* The shared k must stay open during the trial. The cancelled remainder alone shows that the
+         longer bound cannot equal the shorter one, even though both claim rgb. *)
+      let impossible_zero make_component () =
+        let k = Row.get_var () and v = Row.get_var () in
+        let component, outputs = make_component () in
+        let rgb3 = tagged 3 "rgb" in
+        let bound parts = ineq (Row.Concat (Var k :: parts)) (Var v) in
+        ( Row.empty_env,
+          [ bound [ component; rgb3 ]; bound [ rgb3 ] ],
+          function
+          | Ok ([], env) when Option.is_none (Row.get_dim_from_env env k) -> (
+              match through_closing ~init:env ~vars:(k :: v :: outputs) [] with
+              | Ok ([], env) -> var_is env v 1 Row.bcast_if_1
+              | _ -> false)
+          | _ -> false )
+      in
+      every ~min:3 "a rigid zero residual demotes matching named bounds through closing"
+        (impossible_zero (fun () ->
+             let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+             (Row.get_sym_dim sym, [])));
+      every ~min:3 "an impossible window residual demotes matching named bounds through closing"
+        (impossible_zero (fun () ->
+             let o = Row.get_var () in
+             (window ~kernel:(plain 3) (Var o), [ o ])));
+      (* Positive padding still takes the eager nested-stacking path after cancellation. *)
+      p "a residual pair after cancelling 2 still links eagerly"
+        (let solve ~first =
+           let x = Row.get_var () and y = Row.get_var () in
+           let sum v = Row.Concat [ Var v; plain 2 ] in
+           let c = eq (sum x) (sum y) in
+           let sizes = [ eq (Var x) (plain 1); eq (Var y) bcast1 ] in
+           run
+             (List.map
+                (if first then c :: sizes else sizes @ [ c ])
+                ~f:(fun c -> (Row.Stage1, [ c ])))
+         in
+         refused (solve ~first:true)
+         && match solve ~first:false with Ok ([], _) -> true | _ -> false);
       every ~min:7 "incompatible named and plain bounds demote in every order" (fun () ->
           let k = Row.get_var () and v = Row.get_var () in
           ( Row.empty_env,

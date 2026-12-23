@@ -268,11 +268,15 @@ files.
     stated zero can consume the middle of a chain. Required nonzero variables block propagation.
     Stage 2/3 fixpoints settle individual tags first (a unit residual tries `default`, then
     `bcast_if_1`), then link still-open pairs. Each successful choice binds a variable.
+    Pairing after cancelling a positive size or an open component is still eager for nested
+    stacking. For `[u; 2] = [w; 2]` with `u = 1_default` and `w = 1_bcast_if_1`, the equation
+    first links u and w and refuses the mixed tags, while sizes first succeeds.
     The new holds end at the Stage 4 GLB commit threshold. Inspecting a trial's returned
     constraints would miss `[x; 0] = 1_default` elsewhere on the worklist when the trial
     unifying `[x; 0]` with 4 binds `x` outright.
     An open component cancelled at equal solved sizes can supply a missing claim on either
-    side. Hold the equation while that choice is open. After sizing an empty segment, recheck
+    side. Hold the equation while that choice is open. With matching claims, check the residual
+    immediately so an impossible zero still demotes a GLB trial. After sizing an empty segment, recheck
     the original sum so `[k; u; 0_rgb] = [k; 0_rgb]` still refuses `k = 4_hsv`. The existing
     matching-name hold waits for substitution at every stage.
     Closing readers (`eliminate_dim_entry`, `close_dim_terminal`,
