@@ -1,7 +1,7 @@
-(** Metal's [simdgroup_matrix] tables as pure functions of storage precisions and the numerics
-    policy: the one combination resolver both [Metal_backend] mma hooks consult, the arm table it
-    publishes ({!Backend_intf.codegen_capabilities.mma_arm}), and the capability descriptor
-    ({!Backend_intf.mma_capability}) autotune seeds from.
+(** Metal's [simdgroup_matrix] tables and text as pure functions of storage precisions and the
+    numerics policy: the one combination resolver both mma hooks consult, the arm table
+    [Metal_backend] publishes ({!Backend_intf.codegen_capabilities.mma_arm}), the capability
+    descriptor ({!Backend_intf.mma_capability}) autotune seeds from, and the MSL the hooks render.
 
     They live here, outside the [metal]-gated [Metal_backend], so they are tested wherever OCANNL
     builds, with no device ([test/operations/mma_format_arm_tables], gh-ocannl-1246). The backend
@@ -95,3 +95,56 @@ val operand_loads :
 (** [(false, false)]: Metal has no [ldmatrix] analogue — the hooks decline a swizzled operand, and
     every load {!k_loop_lines} emits is a whole-fragment [simdgroup_load]. The backend's
     [C_syntax_config.mma_operand_loads]. *)
+
+(** {1 The hooks' text}
+
+    [Metal_backend.C_syntax_config]'s members of the same names, given what only the backend knows:
+    [typ_of_prec], its type spelling, and [mma_available], whether the devices have
+    [simdgroup_matrix]. The latter is a function because answering it opens the devices: it is asked
+    only about a call everything else accepts. *)
+
+val mma_kernel_prologue :
+  typ_of_prec:(Ops.prec -> string) ->
+  workgroup_threads:int ->
+  triples:(Ops.prec * Ops.prec * Ops.prec) list ->
+  string list
+(** The [threadgroup] scratch the converted destination boundary stages through (gh-ocannl-2372),
+    where some [(d, a, b)] triple converts. *)
+
+val mma_kernel_workgroup_bytes :
+  workgroup_threads:int -> triples:(Ops.prec * Ops.prec * Ops.prec) list -> int
+(** The bytes {!mma_kernel_prologue} declares. *)
+
+val mma_syntax :
+  typ_of_prec:(Ops.prec -> string) ->
+  mma_available:(unit -> bool) ->
+  d_prec:Ops.prec ->
+  a_prec:Ops.prec ->
+  b_prec:Ops.prec ->
+  ta:bool ->
+  tb:bool ->
+  m:int ->
+  n:int ->
+  k:int ->
+  d:C_syntax_intf.mma_operand ->
+  a:C_syntax_intf.mma_source ->
+  b:C_syntax_intf.mma_source ->
+  C_syntax_intf.mma_emission option
+(** One [Tile_mma] statement: self-contained, or update-only into a resident [`Fragment]. *)
+
+val mma_fragment_syntax :
+  typ_of_prec:(Ops.prec -> string) ->
+  mma_available:(unit -> bool) ->
+  d_prec:Ops.prec ->
+  a_prec:Ops.prec ->
+  b_prec:Ops.prec ->
+  m:int ->
+  n:int ->
+  k:int ->
+  fragment:string ->
+  target:C_syntax_intf.mma_operand ->
+  a:C_syntax_intf.mma_source ->
+  b:C_syntax_intf.mma_source ->
+  body:(unit -> PPrint.document) ->
+  PPrint.document option
+(** The fragment array resident across the reduction [body] renders (gh-ocannl-480). *)

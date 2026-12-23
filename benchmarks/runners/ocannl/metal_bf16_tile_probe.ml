@@ -97,7 +97,7 @@ type table_form = Loop | Unroll_pragma | Constant_index
 
 (* How the accumulator meets the destination. [Direct]: zero fragments, [simdgroup_store] into an
    output of the accumulator's own type. [Table]: the codegen's converted boundary, verbatim in
-   shape ([Metal_backend.mma_d_boundary_lines], gh-ocannl-837/923): the kernel zeroes its bf16
+   shape ([Metal_mma.mma_d_boundary_lines], gh-ocannl-837/923): the kernel zeroes its bf16
    destination tile, loads it into the float fragments elementwise through [thread_elements()] and
    the [ocannl_mma_rc8] coordinate table, and stores back the same way. [Scratch]: the same
    destination and conversion, staged through a 64-float threadgroup scratch with

@@ -29,6 +29,7 @@ let modules =
     "cuda_mma.ml";
     "hip_backend.ml";
     "metal_backend.ml";
+    "metal_mma.ml";
     "metal_runner.ml";
     "schedule_cache.ml";
     "serial_workgroup.ml";

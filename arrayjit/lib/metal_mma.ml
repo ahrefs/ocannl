@@ -43,15 +43,14 @@ let fp16_accum_wide () =
   Numerics.fp16_accum_wide ~auto_wide:fp16_auto_wide ~narrow_floored:fp16_narrow_floored ()
 
 (* The one combination resolver both MMA hooks consult: the precision a storage triple's accumulator
-   fragment resides at, every fragment type then following from its precision ([Metal_backend]'s
-   [mma_fragment_types]); its [mma_d_boundary_lines] converts at the destination boundary exactly
-   where the accumulator's and the destination's differ. Arms and [capability]'s STORAGE triples
-   must correspond: an advertised triple with no arm makes autotune time seeds that render the
-   scalar fallback, and an arm with no triple is never seeded.
-   [test/operations/mma_format_arm_tables] checks the correspondence as a pure query, under every
-   numerics policy (gh-ocannl-1246); [schedule_mma_matmul]'s format-triple leg ties it to the
-   rendering on the device. [mma_arm] publishes this table to the schedule cache's identity
-   (gh-ocannl-1153). *)
+   fragment resides at, every fragment type then following from its precision
+   ([mma_fragment_types]); [mma_d_boundary_lines] converts at the destination boundary exactly where
+   the accumulator's and the destination's differ. Arms and [capability]'s STORAGE triples must
+   correspond: an advertised triple with no arm makes autotune time seeds that render the scalar
+   fallback, and an arm with no triple is never seeded. [test/operations/mma_format_arm_tables]
+   checks the correspondence as a pure query, under every numerics policy (gh-ocannl-1246);
+   [schedule_mma_matmul]'s format-triple leg ties it to the rendering on the device. [mma_arm]
+   publishes this table to the schedule cache's identity (gh-ocannl-1153). *)
 let mma_accumulator ~d_prec ~a_prec ~b_prec =
   match (a_prec, b_prec, d_prec) with
   | Ops.Single_prec _, Ops.Single_prec _, Ops.Single_prec _ -> Some Ops.single
@@ -172,3 +171,242 @@ let operand_fragments ~a_prec ~b_prec ~d_prec ~scope:_ =
    operand (gh-ocannl-481 item 3, D2) and every load [k_loop_lines] emits is that whole-fragment
    call, so no operand of an accepted call loads through a swizzle-aware matrix load. *)
 let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ = (false, false)
+
+(* --- MSL text of the hooks --- *)
+
+open PPrint
+
+let simdgroup_fragment = function
+  | Ops.Single_prec _ -> "simdgroup_float8x8"
+  | Ops.Half_prec _ -> "simdgroup_half8x8"
+  | Ops.Bfloat16_prec _ -> "simdgroup_bfloat8x8"
+  | prec -> invalid_arg ("Metal_mma.simdgroup_fragment: " ^ Ops.prec_string prec)
+
+(* [(accumulator, a, b, destination)] fragment types of [mma_accumulator]'s arm. *)
+let mma_fragment_types ~d_prec ~a_prec ~b_prec =
+  Option.map (mma_accumulator ~d_prec ~a_prec ~b_prec) ~f:(fun acc_prec ->
+      ( simdgroup_fragment acc_prec,
+        simdgroup_fragment a_prec,
+        simdgroup_fragment b_prec,
+        simdgroup_fragment d_prec ))
+
+(* gh-ocannl-2372: stage the converted destination boundary through a per-simdgroup 8x8 [float]
+   scratch in [threadgroup] memory rather than elementwise [thread_elements()] through a coordinate
+   table (gh-ocannl-1075). Each simdgroup owns 64 [float]s (256 B) indexed by [ocannl_simdgroup],
+   and its 32 lanes widen/narrow their two cells via [ocannl_simd_lane] between
+   [simdgroup_barrier(mem_flags::mem_threadgroup)] pairs around [simdgroup_load]/[simdgroup_store].
+   That keeps the accumulator out of [thread_elements()] while preserving the exact
+   [(float)]/[(half)]/[(bfloat)] conversions, and requires no kernel-prologue initialization because
+   every cell is written before it is read. One array per kernel serves every converted scope in
+   sequence (gh-ocannl-1255). *)
+let mma_d_scratch_tile_elems = tile * tile
+let mma_d_scratch_prec = Ops.single
+let mma_simd_width = capability.mma_simd_width
+
+(* Whether the destination boundary converts: the accumulator fragment type differs from the
+   destination's. The one predicate behind the scratch, the boundary lines and the estimate. *)
+let mma_d_converts ~acc_frag ~d_frag = not (String.equal acc_frag d_frag)
+
+let triple_converts (d_prec, a_prec, b_prec) =
+  match mma_fragment_types ~d_prec ~a_prec ~b_prec with
+  | Some (acc_frag, _, _, d_frag) -> mma_d_converts ~acc_frag ~d_frag
+  | None -> false
+
+let mma_d_scratch_elems ~workgroup_threads ~triples =
+  if not (List.exists triples ~f:triple_converts) then 0
+  else
+    let simdgroups = Int.max 1 ((workgroup_threads + mma_simd_width - 1) / mma_simd_width) in
+    simdgroups * mma_d_scratch_tile_elems
+
+let mma_kernel_prologue ~typ_of_prec ~workgroup_threads ~triples =
+  let elems = mma_d_scratch_elems ~workgroup_threads ~triples in
+  if elems = 0 then []
+  else
+    let typ = typ_of_prec mma_d_scratch_prec in
+    [
+      Printf.sprintf "threadgroup %s ocannl_mma_dscr[%d];" typ elems;
+      Printf.sprintf "threadgroup %s *__mma_dscr = ocannl_mma_dscr + ocannl_simdgroup * %d;" typ
+        mma_d_scratch_tile_elems;
+    ]
+
+(* The scratch's bytes, for the schedule-level shared-memory estimate (gh-ocannl-1205,
+   gh-ocannl-2372): the same predicate and sizing helper as [mma_kernel_prologue], once per kernel
+   (gh-ocannl-1255) and scaled by the workgroup's simdgroup count. *)
+let mma_kernel_workgroup_bytes ~workgroup_threads ~triples =
+  mma_d_scratch_elems ~workgroup_threads ~triples * Ops.prec_in_bytes mma_d_scratch_prec
+
+let mma_d_boundary_lines ~dir ~acc_frag ~d_frag ~acc ~ldd ~mt ~nt =
+  let ptr = Printf.sprintf "__mma_dp + __mi * %d * %d + __ni * %d" tile ldd tile in
+  let frag = Printf.sprintf "%s[__mi][__ni]" acc in
+  let inner =
+    if not (mma_d_converts ~acc_frag ~d_frag) then
+      [
+        (match dir with
+        | `Load -> Printf.sprintf "simdgroup_load(%s, %s, (ulong)%d);" frag ptr ldd
+        | `Store -> Printf.sprintf "simdgroup_store(%s, %s, (ulong)%d);" frag ptr ldd);
+      ]
+    else
+      let d_elem =
+        match d_frag with
+        | "simdgroup_half8x8" -> "half"
+        | "simdgroup_bfloat8x8" -> "bfloat"
+        | _ -> invalid_arg ("Metal_mma.mma_d_boundary_lines: unconverted " ^ d_frag)
+      in
+      let cell = Printf.sprintf "(%s)[(__e >> 3) * %d + (__e & 7)]" ptr ldd in
+      let loop body =
+        Printf.sprintf "  for (int __e = (int)ocannl_simd_lane; __e < %d; __e += %d) %s"
+          mma_d_scratch_tile_elems mma_simd_width body
+      in
+      let sg_barrier = "  simdgroup_barrier(mem_flags::mem_threadgroup);" in
+      [ "{ /* simdgroup converted d boundary: staged via ocannl_mma_dscr */" ]
+      @ (match dir with
+        | `Load ->
+            [
+              loop (Printf.sprintf "__mma_dscr[__e] = (float)%s;" cell);
+              sg_barrier;
+              Printf.sprintf "  simdgroup_load(%s, __mma_dscr, (ulong)%d);" frag tile;
+              sg_barrier;
+            ]
+        | `Store ->
+            [
+              Printf.sprintf "  simdgroup_store(%s, __mma_dscr, (ulong)%d);" frag tile;
+              sg_barrier;
+              loop (Printf.sprintf "%s = (%s)__mma_dscr[__e];" cell d_elem);
+              sg_barrier;
+            ])
+      @ [ "}" ]
+  in
+  [
+    Printf.sprintf "for (int __mi = 0; __mi < %d; ++__mi) {" mt;
+    Printf.sprintf "  for (int __ni = 0; __ni < %d; ++__ni) {" nt;
+  ]
+  @ List.map inner ~f:(fun line -> "    " ^ line)
+  @ [ "  }"; "}" ]
+
+let mma_address_space = function
+  | `Device -> Some "device"
+  | `Shared -> Some "threadgroup"
+  | `Thread | `Fragment _ -> None
+
+(* All three emission paths load A and B with [simdgroup_load]. The update-only path already has a
+   destination fragment, while the other two also load/store D at the boundary. *)
+let mma_tile_fragments ~mma_available ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout
+    ~a:(a_space, a_layout) ~b:(b_space, b_layout) =
+  (* Metal has no [ldmatrix]-style load for swizzled storage (gh-ocannl-481). *)
+  match (d_layout, a_layout, b_layout, mma_address_space a_space, mma_address_space b_space) with
+  | `Plain, `Plain, `Plain, Some a_as, Some b_as when m % tile = 0 && n % tile = 0 && k % tile = 0
+    ->
+      Option.bind (mma_fragment_types ~d_prec ~a_prec ~b_prec) ~f:(fun types ->
+          Option.some_if (mma_available ()) (types, a_as, b_as))
+  | _ -> None
+
+(* Cooperative tile-MMA emission for [Low_level.Tile_mma] via MSL [simdgroup_matrix]
+   (docs/design/tensorize-mma.md §4): fragment blocks of 8×8 tiles held jointly by the 32-thread
+   simdgroup, loaded with [simdgroup_load] straight from [device] memory or [threadgroup] tiles
+   (i.e. out of [Stage]'s shared staging), accumulated with [simdgroup_multiply_accumulate], stored
+   once at the end — the accumulator fragments are resident across the whole [k] extent of the block
+   statement. Transposed-stored operands ([ta]/[tb]) load with [simdgroup_load]'s [transpose_matrix]
+   flag and swapped tile-offset arithmetic. Declines (fallback path) on: a precision combination
+   [mma_fragment_types] does not resolve, extents not multiples of 8, thread-space (stack-array)
+   operands (not loadable by [simdgroup_load]), and devices below the Apple7 family. *)
+let mma_syntax ~typ_of_prec ~mma_available ~d_prec ~a_prec ~b_prec ~ta ~tb ~m ~n ~k
+    ~d:(d_ptr, ldd, d_space, d_layout) ~a:(lda, a_space, a_layout) ~b:(ldb, b_space, b_layout) =
+  let fragments =
+    mma_tile_fragments ~mma_available ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout
+      ~a:(a_space, a_layout) ~b:(b_space, b_layout)
+  in
+  match (fragments, d_space) with
+  | Some ((_acc_frag, a_frag, b_frag, _d_frag), a_as, b_as), `Fragment fragment ->
+      let ptr_decl name aspace elem ptr =
+        string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
+      in
+      let body_lines = k_loop_lines ~a_frag ~b_frag ~acc:fragment ~ta ~tb ~lda ~ldb ~m ~n ~k in
+      let body ~a_ptr ~b_ptr =
+        ptr_decl "__mma_ap" (Printf.sprintf "const %s" a_as) (typ_of_prec a_prec) a_ptr
+        ^^ hardline
+        ^^ ptr_decl "__mma_bp" (Printf.sprintf "const %s" b_as) (typ_of_prec b_prec) b_ptr
+        ^^ hardline
+        ^^ separate_map hardline string body_lines
+      in
+      Some
+        (fun ~a_ptr ~b_ptr ->
+          group
+            (string (Printf.sprintf "{ /* tile_mma fragment update %dx%dx%d */" m n k)
+            ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
+            ^^ hardline
+            ^^ string "threadgroup_barrier(mem_flags::mem_threadgroup);"
+            ^^ hardline ^^ rbrace))
+  | _ -> (
+      match (fragments, mma_address_space d_space) with
+      | Some ((acc_frag, a_frag, b_frag, d_frag), a_as, b_as), Some d_as ->
+          let mt = m / tile and nt = n / tile in
+          let ptr_decl name aspace elem ptr =
+            string (Printf.sprintf "%s %s *%s = " aspace elem name) ^^ ptr ^^ semi
+          in
+          (* Bracketing barriers: sibling statements (zeroing of [d], cooperative staging) execute
+             lane-partitioned, so the fragment loads must observe the other lanes' writes, and later
+             statements the stores. Uniform per the barrier-strength validation. *)
+          let barrier =
+            "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);"
+          in
+          let body_lines =
+            [ barrier; Printf.sprintf "%s __mma_acc[%d][%d];" acc_frag mt nt ]
+            @ mma_d_boundary_lines ~dir:`Load ~acc_frag ~d_frag ~acc:"__mma_acc" ~ldd ~mt ~nt
+            @ k_loop_lines ~a_frag ~b_frag ~acc:"__mma_acc" ~ta ~tb ~lda ~ldb ~m ~n ~k
+            @ mma_d_boundary_lines ~dir:`Store ~acc_frag ~d_frag ~acc:"__mma_acc" ~ldd ~mt ~nt
+            @ [ barrier ]
+          in
+          let body ~a_ptr ~b_ptr =
+            ptr_decl "__mma_dp" d_as (typ_of_prec d_prec) d_ptr
+            ^^ hardline
+            ^^ ptr_decl "__mma_ap" (Printf.sprintf "const %s" a_as) (typ_of_prec a_prec) a_ptr
+            ^^ hardline
+            ^^ ptr_decl "__mma_bp" (Printf.sprintf "const %s" b_as) (typ_of_prec b_prec) b_ptr
+            ^^ hardline
+            ^^ separate_map hardline string body_lines
+          in
+          Some
+            (fun ~a_ptr ~b_ptr ->
+              group
+                (string (Printf.sprintf "{ /* tile_mma %dx%dx%d */" m n k)
+                ^^ nest 2 (hardline ^^ body ~a_ptr ~b_ptr)
+                ^^ hardline ^^ rbrace))
+      | _ -> None)
+
+(* Cross-[k_o] accumulator residency (gh-ocannl-480): one marked local tile becomes a
+   simdgroup-fragment array whose load/store bracket the whole serial reduction. The nested
+   [Tile_mma] calls see [`Fragment fragment] and therefore emit update-only MMA steps. *)
+let mma_fragment_syntax ~typ_of_prec ~mma_available ~d_prec ~a_prec ~b_prec ~m ~n ~k ~fragment
+    ~target:(d_ptr, ldd, d_space, d_layout) ~a:(_, a_space, a_layout) ~b:(_, b_space, b_layout)
+    ~body =
+  let fragments =
+    mma_tile_fragments ~mma_available ~d_prec ~a_prec ~b_prec ~m ~n ~k ~d_layout
+      ~a:(a_space, a_layout) ~b:(b_space, b_layout)
+  in
+  match (fragments, mma_address_space d_space) with
+  | Some ((acc_frag, _a_frag, _b_frag, d_frag), _, _), Some d_as ->
+      let mt = m / tile and nt = n / tile in
+      let barrier = "threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device);" in
+      let lines_before =
+        [ barrier; Printf.sprintf "%s %s[%d][%d];" acc_frag fragment mt nt ]
+        @ mma_d_boundary_lines ~dir:`Load ~acc_frag ~d_frag ~acc:fragment ~ldd ~mt ~nt
+        @ [ "/* simdgroup fragment reduction body begins */" ]
+      in
+      let lines_after =
+        [ "/* simdgroup fragment reduction body ends */" ]
+        @ mma_d_boundary_lines ~dir:`Store ~acc_frag ~d_frag ~acc:fragment ~ldd ~mt ~nt
+        @ [ barrier ]
+      in
+      let d_decl =
+        string (Printf.sprintf "%s %s *__mma_dp = " d_as (typ_of_prec d_prec)) ^^ d_ptr ^^ semi
+      in
+      Some
+        (group
+           (string (Printf.sprintf "{ /* simdgroup fragment %dx%d across k_o */" m n)
+           ^^ nest 2
+                (hardline ^^ d_decl ^^ hardline
+                ^^ separate_map hardline string lines_before
+                ^^ hardline ^^ body () ^^ hardline
+                ^^ separate_map hardline string lines_after)
+           ^^ hardline ^^ rbrace))
+  | _ -> None
