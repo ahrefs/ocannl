@@ -135,7 +135,7 @@ let rec map_scalar_impl ?(local = fun _ -> None) ?has_get
       Some (LL.Ternop (op, a, b, c), ca || cb || cc)
   | LL.Local_scope _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> None
 
-let map_scalar ?local ~idx ~get s = map_scalar_impl ?local ~idx ~get s
+let map_scalar ~idx ~get s = map_scalar_impl ~idx ~get s
 
 (* The rewrite's view of a routine: its top-level statements, their nests, and the census -- who
    writes what, what each statement reads, and which statements hold code the census cannot see --
@@ -392,7 +392,37 @@ let unfold r ~stop ~before (s : LL.scalar_t) : unfolded option =
   | Some expr -> Some { bindings = List.rev !bindings; expr; defs = List.rev !defs }
   | None | (exception Unfold_blocked) -> None
 
+let unfolded_reads (u : unfolded) =
+  let reads = ref [] in
+  let collect s =
+    map_scalar_impl
+      ~local:(fun id -> Some (LL.Get_local id))
+      ~idx:Option.some
+      ~get:(fun tn i ->
+        reads := (tn, i) :: !reads;
+        None)
+      s
+  in
+  let* _ = List.map u.bindings ~f:(fun b -> collect b.rhs) |> Option.all in
+  let* _ = collect u.expr in
+  Some !reads
+
+let bind_shared (u : unfolded) ~fresh ~idx ~get =
+  let locals = List.map u.bindings ~f:(fun b -> (b.id.scope_id, fresh b.id)) in
+  let local (id : LL.scope_id) =
+    List.Assoc.find locals ~equal:Int.equal id.scope_id |> Option.map ~f:(fun l -> LL.Get_local l)
+  in
+  let instantiate s = Option.map (map_scalar_impl ~local ~idx ~get s) ~f:fst in
+  let* stmts =
+    List.map2_exn u.bindings locals ~f:(fun b (_, id) ->
+        let* rhs = instantiate b.rhs in
+        Some [ LL.Declare_local { id; needs_init = false }; LL.Set_local (id, rhs) ])
+    |> Option.all
+  in
+  let* expr = instantiate u.expr in
+  Some (List.concat stmts, expr)
+
 (* {2 Index arithmetic} *)
 
-let subst_scalar ?local ?(get = fun _ _ -> None) sub s =
-  Option.map (map_scalar ?local ~idx:(Idx.subst_affine sub) ~get s) ~f:fst
+let subst_scalar ?(get = fun _ _ -> None) sub s =
+  Option.map (map_scalar ~idx:(Idx.subst_affine sub) ~get s) ~f:fst

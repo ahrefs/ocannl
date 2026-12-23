@@ -38,14 +38,12 @@ val pointwise : nest -> bool
 (** An elementwise definition: the value reads no cell of its own target. *)
 
 val map_scalar :
-  ?local:(Low_level.scope_id -> Low_level.scalar_t option) ->
   idx:(Indexing.axis_index -> Indexing.axis_index option) ->
   get:(Tnode.t -> Indexing.Index_vec.t -> Low_level.scalar_t option) ->
   Low_level.scalar_t ->
   (Low_level.scalar_t * bool) option
-(** The expression with every index rewritten by [idx], every read [get] answers replaced, and (when
-    [local] is provided) every local read [local] answers replaced, and whether any read was
-    replaced. A scope, dynamic, merge-buffer or unhandled local read declines. *)
+(** The expression with every index rewritten by [idx] and every read [get] answers replaced, and
+    whether any read was replaced. A scope, local, dynamic or merge-buffer read declines. *)
 
 (** {1 Routines} *)
 
@@ -111,10 +109,23 @@ val unfold : routine -> stop:Tnode.t list -> before:int -> Low_level.scalar_t ->
     [(pos, subscripts)] pair is unfolded once into [bindings], so unfolding terminates in linear
     time per distinct [(pos, subscripts)] without a depth cap or dropping shared intermediates. *)
 
+val unfolded_reads : unfolded -> (Tnode.t * Indexing.Index_vec.t) list option
+(** The node reads left in the bindings and the expression, the last one first, repeats included. *)
+
+val bind_shared :
+  unfolded ->
+  fresh:(Low_level.scope_id -> Low_level.scope_id) ->
+  idx:(Indexing.axis_index -> Indexing.axis_index option) ->
+  get:(Tnode.t -> Indexing.Index_vec.t -> Low_level.scalar_t option) ->
+  (Low_level.t list * Low_level.scalar_t) option
+(** The code of an unfolded expression: the statements declaring and setting one scope local per
+    binding, in the bindings' order, and the expression reading them. [fresh] names the local a
+    placeholder stands for (called once per binding, in order, before anything is instantiated);
+    [idx] and [get] instantiate the right-hand sides and the expression as in {!map_scalar}. *)
+
 (** {1 Index arithmetic} *)
 
 val subst_scalar :
-  ?local:(Low_level.scope_id -> Low_level.scalar_t option) ->
   ?get:(Tnode.t -> Indexing.Index_vec.t -> Low_level.scalar_t option) ->
   (Indexing.symbol -> Indexing.axis_index option) ->
   Low_level.scalar_t ->
