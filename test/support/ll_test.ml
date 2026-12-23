@@ -1010,17 +1010,11 @@ let run_routine ?ctx ?program ?(bindings = Idx.Empty) ?(launch = []) ?fresh_zero
 let run ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed =
   fst (run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed)
 
-(** {!execute}, also returning the compiled routine's mma census ([Context.routine.mma],
-    gh-ocannl-1283). A schedule that requests tensorization and declines at codegen renders its
-    scalar fallback, which computes the same values: parity alone cannot tell the two apart, so a
-    claim about an executed TENSORIZED candidate requires {!rendered_tensorized} of this census
-    beside its values.
-
-    Every node in [read] must be [Context.Stored] in the executed context (gh-ocannl-2452).
-    [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and missing outcomes
-    ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error] diagnostics. *)
-let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
-    ~(read : Tn.t list) =
+(** {!execute}, handing [f] the executed context, the routine and the values read, before the
+    context is released: for a test that also asks what the link settled ({!linked_local}) or chains
+    another routine ({!linked_state}, a value that outlives the context). *)
+let execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : LL.optimized) ~seed
+    ~(read : Tn.t list) f =
   let ctx, routine = run_routine ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed in
   Context_test.owning
     (fun () -> ctx)
@@ -1058,7 +1052,20 @@ let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name (o : L
                  (Option.value (Context.observability_tag obs) ~default:"unreadable"))
       in
       List.iter read ~f:check_stored;
-      (List.map read ~f:(Context.get_values ctx), routine.Context.mma))
+      f ctx routine (List.map read ~f:(Context.get_values ctx)))
+
+(** {!execute}, also returning the compiled routine's mma census ([Context.routine.mma],
+    gh-ocannl-1283). A schedule that requests tensorization and declines at codegen renders its
+    scalar fallback, which computes the same values: parity alone cannot tell the two apart, so a
+    claim about an executed TENSORIZED candidate requires {!rendered_tensorized} of this census
+    beside its values.
+
+    Every node in [read] must be [Context.Stored] in the executed context (gh-ocannl-2452).
+    [Recomputable] and [Host_init] raise [Invalid_argument]. Unobservable and missing outcomes
+    ([Local], aliased, slice view, etc.) keep [Context.get_values]'s [User_error] diagnostics. *)
+let execute_with_census ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read =
+  execute_then ?ctx ?program ?bindings ?launch ?fresh_zero ~name o ~seed ~read
+    (fun _ routine values -> (values, routine.Context.mma))
 
 (** {!run}, then read back [read] in order. Same materialization requirement, on both lists —
     enforced on [read] by {!execute_with_census}, which refuses [Virtual] and [Host_init] nodes

@@ -375,7 +375,8 @@ let () =
       refused_naming inlined (fun () ->
           Tn.Placements.join_segments ~into:u2
             (List.map segs ~f:(fun seg -> (seg, store [ inlined ])))));
-  (* One node can carry a constraint and a decision: the join drops neither. *)
+  (* One node can carry a constraint and a decision: the join takes both, and never combines them
+     from two segments. *)
   let both = y1b "both" in
   let constrained = ok_exn (Tn.Placements.propose_never_virtual u2 both prov_a) in
   let constrained_local = ok_exn (Tn.Placements.propose constrained both Tn.Local prov_b) in
@@ -383,8 +384,7 @@ let () =
   p_all "Y1b: a joined Never_virtual still refuses Virtual after the concrete placement beside it"
     [
       (u2, [ constrained_local ]);
-      (u2, [ constrained; seg_local ]);
-      (u2, [ seg_local; constrained ]);
+      (u2, [ constrained_local; constrained_local ]);
       (constrained, [ constrained_local ]);
     ]
     ~f:(fun (into, segs) ->
@@ -395,11 +395,30 @@ let () =
       && is_incompat_nv (Tn.Placements.propose joined both Tn.Virtual prov_b)
       && Result.is_ok (Tn.Placements.propose joined both Tn.On_device prov_b));
   let seg_inlining = Tn.Placements.update u2 both Tn.Virtual prov_b in
-  p_all "Y1b: a Virtual segment is refused beside a constraint that a concrete placement covers"
-    [ [ constrained_local; seg_inlining ]; [ seg_inlining; constrained_local ] ]
-    ~f:(fun segs ->
-      refused_naming both (fun () ->
-          Tn.Placements.join_segments ~into:u2 (List.map segs ~f:(fun seg -> (seg, store [ both ])))));
+  let joins ~into segs = Tn.Placements.join_segments ~into segs in
+  p_all "Y1b: segments bringing different entries for a node they hold are refused, in either order"
+    [ (constrained_local, seg_inlining); (constrained, seg_local); (constrained_local, seg_local) ]
+    ~f:(fun (a, b) ->
+      List.for_all
+        [ [ a; b ]; [ b; a ] ]
+        ~f:(fun segs ->
+          refused_naming both (fun () ->
+              joins ~into:u2 (List.map segs ~f:(fun seg -> (seg, store [ both ]))))));
+  p "Y1b: a segment that lost the routine's constraint is refused"
+    (refused_naming both (fun () -> joins ~into:constrained [ (seg_local, store [ both ]) ]));
+  p_all "Y1b: a change to a node the segment does not hold is refused, not dropped"
+    [
+      [ (seg_local, store []) ];
+      [ (seg_local, store []); (seg_inlining, store [ both ]) ];
+      [ (seg_inlining, store [ both ]); (seg_local, store []) ];
+    ]
+    ~f:(fun segs -> refused_naming both (fun () -> joins ~into:u2 segs));
+  p
+    "Y1b: a segment that does not hold a node may carry what the holder decided, or what it was \
+     given"
+    (decided_as
+       (joins ~into:u2 [ (seg_local, store []); (seg_local, store [ both ]); (u2, store []) ])
+       both Tn.Local);
   (* Settling records what a node only declares, so that a commit makes it final. *)
   let declared d label =
     let tn = y1b label in

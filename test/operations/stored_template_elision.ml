@@ -1317,7 +1317,12 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
         | Some ((_, body) as b), Some a ->
             (not (phys_equal b a)) && count_scalar ~f:(read_of v) body > 0
         | _ -> false);
-      let got = execute ~name:("sts_" ^ tag ^ "_b") o_b ~seed:seed_b ~read:[ out ] in
+      let got, ctx =
+        execute_then
+          ~name:("sts_" ^ tag ^ "_b")
+          o_b ~seed:seed_b ~read:[ out ]
+          (fun ctx _ values -> (values, linked_state ctx o_b))
+      in
       p_all2
         (label ^ ": out executes to its expected values")
         (List.hd_exn got) expected ~f:Float.equal;
@@ -1327,7 +1332,7 @@ let case_carried_accepted ?b_w_code ?(then_uncovered = false) ~label ~tag ~w_cod
       p_all2
         (label ^ ": the reading agrees with the materialized one")
         (List.hd_exn got) (List.hd_exn got_m) ~f:Float.equal;
-      if then_uncovered then later_uncovered_replay ~label ~tag o_b.LL.optimize_ctx ~w
+      if then_uncovered then later_uncovered_replay ~label ~tag ctx ~w
 
 let case_carried_refused ?(w_code = loop_w) ~label ~tag ~b_code () =
   let ctx, _, _, v, w, x = carried_scratch ~label ~tag ~w_code ~read_w:loop_read_w () in
@@ -1508,11 +1513,17 @@ let case_new_dependency () =
         (label ^ ": B keeps w virtual and stored its template, reading v")
         (known_virtual o_b w
         && Option.value (template_count o_b.LL.optimize_ctx w ~f:(read_of v)) ~default:0 > 0);
-      let after_b = run ~name:("sts_" ^ tag ^ "_b") o_b ~seed:[ (x, x_vals); (outb, blank dim) ] in
-      let ctx = linked_state after_b o_b in
+      let got_b, ctx =
+        execute_then
+          ~name:("sts_" ^ tag ^ "_b")
+          o_b
+          ~seed:[ (x, x_vals); (outb, blank dim) ]
+          ~read:[ outb ]
+          (fun ctx _ values -> (List.hd_exn values, linked_state ctx o_b))
+      in
       p_all2
         (label ^ ": B computes from its own v")
-        (Context.get_values after_b outb)
+        got_b
         (Array.map2_exn local_vals x_vals ~f:( +. ))
         ~f:Float.equal;
       let out = mk (tag ^ "outc") in
@@ -1530,15 +1541,20 @@ let case_new_dependency () =
           p
             (label ^ ": a covering later routine compiles, v routine-local and no input")
             (known_local o_c v && not (Set.mem (inputs o_c) v));
-          let after_c =
-            run ~name:("sts_" ^ tag ^ "_c") o_c ~seed:[ (x, x_vals); (out, blank dim) ]
+          let got, ctx =
+            execute_then
+              ~name:("sts_" ^ tag ^ "_c")
+              o_c
+              ~seed:[ (x, x_vals); (out, blank dim) ]
+              ~read:[ out ]
+              (fun ctx _ values -> (List.hd_exn values, linked_state ctx o_c))
           in
           p_all2
             (label ^ ": the covering later routine computes from its own v")
-            (Context.get_values after_c out)
+            got
             (Array.init dim ~f:(fun i -> 700. +. Float.of_int i +. x_vals.(i)))
             ~f:Float.equal;
-          later_uncovered_replay ~label ~tag (linked_state after_c o_c) ~w)
+          later_uncovered_replay ~label ~tag ctx ~w)
 
 let () =
   case_merge ();

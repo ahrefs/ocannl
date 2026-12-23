@@ -674,13 +674,22 @@ module Placements : sig
   val join_segments : into:open_ -> (open_ * t_set) list -> open_
   (** The one placement of a routine cut into kernels, from the placements its segments were
       scheduled to and the nodes each segment's store holds. Every segment starts from [into]'s
-      inherited decisions. A segment may place a node it minted, and settle one that [into] leaves
-      undecided, [Never_virtual] or [Local]. The segments whose stores hold a node decide it; one
-      that only carries the entry it was given has no say. Raises [Invalid_argument] naming the node
-      where two such segments, or a segment and [into], place it differently, a [Virtual] beside a
-      [Never_virtual] included. A [Never_virtual] constraint is joined beside the decision, so it
-      still binds a later {!propose}. Provenances are not compared: the first in segment order is
-      kept. *)
+      inherited decisions.
+
+      Nothing is merged. An entry is a decision, a [Never_virtual] constraint or both, and all the
+      segments whose stores hold a node must bring the same one for it; the join takes that entry as
+      it is. Two entries are the same when they decide alike and constrain alike, a constraint that
+      {!propose_never_virtual} proposed not being the same as one {!update} recorded, because they
+      can resolve a declared node differently. Provenances may differ: the first in segment order is
+      kept.
+
+      Against [into], a segment may give a node with no entry any entry, decide a node that is only
+      constrained, and turn [Local] into [On_device]; a constraint [into] holds must come back
+      unchanged. A segment that does not hold a node carries either [into]'s entry for it or the one
+      the holders agreed on, so a node no segment holds keeps [into]'s entry.
+
+      Any other difference raises [Invalid_argument] naming the node, whatever the order of the
+      segments: no change a segment made is dropped. *)
 
   val settle : open_ -> t_set -> provenance -> open_
   (** The placement a routine over [nodes] is generated and linked with: every one of them holds a

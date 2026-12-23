@@ -699,7 +699,8 @@ type, seal, and digest contracts are validated before churning ~300 test files.
    - *As landed:* `optimize_ctx.placements` is the persistent `open_`. `Placements.update` keeps the
      strict lattice, `propose` revises a proposal of this compile and refuses an inherited
      decision, and `Backends.link` `commit`s the proposals for the child lineage. Until Slice 6
-     seals the candidate, `Backends.compile_lowered` joins the segments' placements and settles
+     seals the candidate, `Backends.compile_lowered` joins the segments' placements (they must agree on every
+     node they hold: `Placements.join_segments` merges nothing) and settles
      every traced node (`Placements.settle`, which also records a placement the node only declares,
      so the link makes it final) before alias planning and codegen, so the forcing readers run on
      private `Placements.table`s and record nothing a caller needs back.
@@ -716,6 +717,8 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      `Schedule_cache.canonicalize` / `canonicalize_source` to sealed decisions and bump
      `cache_regime_version`; update `provenance_tag_inventory.expected` and extend
      `shape_private_compile_control`.
+   - *Also:* have the `lowered_transform` return only what each segment added to the routine's
+     placement, so that the agreement `Placements.join_segments` checks (Slice 4) holds by type.
 7. **Slice 7 (Y1d): `Tnode.kind`, shape-closure `Kind_cell`, and immutable `slice_of` / `zero_valid`.**
    - *Goal:* Add `Tnode.kind`, `Kind_cell` (sealed exclusively at shape closure), and immutable
      `slice_of` and `zero_valid` on `Tnode.t`; delete mutable `context_owned`, `host_constant`,

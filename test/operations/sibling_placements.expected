@@ -39,7 +39,10 @@ Y1b: joined segments keep what each decided of the nodes it holds: true
 Y1b: segments placing a node they both hold differently are refused by name: true
 Y1b: a segment inlining a node another one requires stored is refused, in either order: true
 Y1b: a joined Never_virtual still refuses Virtual after the concrete placement beside it: true
-Y1b: a Virtual segment is refused beside a constraint that a concrete placement covers: true
+Y1b: segments bringing different entries for a node they hold are refused, in either order: true
+Y1b: a segment that lost the routine's constraint is refused: true
+Y1b: a change to a node the segment does not hold is refused, not dropped: true
+Y1b: a segment that does not hold a node may carry what the holder decided, or what it was given: true
 Y1b: settle records a declared placement with the provenance of the declaration: true
 Y1b: a declared Local is promotable until it is settled and committed: true
 Y1b: a segment of another lineage is refused: true

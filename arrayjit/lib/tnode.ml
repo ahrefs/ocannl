@@ -1169,9 +1169,10 @@ module Placements = struct
 
   let equal_entry (d1, p1) (d2, p2) = equal_decision d1 d2 && equal_provenance p1 p2
 
-  let equal_constraint (p1, (o1 : nv_origin)) (p2, (o2 : nv_origin)) =
-    equal_provenance p1 p2
-    && match (o1, o2) with Fresh, Fresh | Updated, Updated -> true | _ -> false
+  let equal_origin (o1 : nv_origin) (o2 : nv_origin) =
+    match (o1, o2) with Fresh, Fresh | Updated, Updated -> true | _ -> false
+
+  let equal_constraint (p1, o1) (p2, o2) = equal_provenance p1 p2 && equal_origin o1 o2
 
   let equal (a : open_) (b : open_) =
     phys_equal a b
@@ -1182,10 +1183,23 @@ module Placements = struct
 
   let join_segments ~(into : open_) (segments : (open_ * t_set) list) : open_ =
     refuse_hypothetical ~op:"join_segments" into;
+    let describe (decision, constraint_) =
+      let shown = Option.value_map ~default:[] in
+      match
+        shown decision ~f:(fun (d, prov) -> [ debug_memory_mode (Some (mode_of_decision d, prov)) ])
+        @ shown constraint_ ~f:(fun (prov, (origin : nv_origin)) ->
+            [
+              (match origin with Fresh -> "proposed " | Updated -> "recorded ")
+              ^ debug_memory_mode (Some (Never_virtual, prov));
+            ])
+      with
+      | [] -> "undecided"
+      | parts -> String.concat ~sep:" with " parts
+    in
     let conflict tn a b =
       invalid_arg
         ("Tnode.Placements.join_segments: segments of one routine place " ^ debug_name tn
-       ^ " differently: " ^ debug_memory_mode a ^ " and " ^ debug_memory_mode b)
+       ^ " differently: " ^ describe a ^ " and " ^ describe b)
     in
     let changed =
       List.fold segments
@@ -1208,52 +1222,47 @@ module Placements = struct
           Sequence.fold ~init:acc ~f:add
             (Map.symmetric_diff into.never_virtual seg.never_virtual ~data_equal:equal_constraint))
     in
+    let same (d1, c1) (d2, c2) =
+      Option.equal (fun (a, _) (b, _) -> equal_decision a b) d1 d2
+      && Option.equal (fun (_, a) (_, b) -> equal_origin a b) c1 c2
+    in
+    (* Nothing is merged: the segments holding a node must bring the same entry, which is taken
+       whole. Every part of an entry decides storage, so a rule combining two that differ would have
+       to know them all. *)
     Set.fold changed ~init:into ~f:(fun acc tn ->
         if Map.mem into.inherited.decisions tn then acc
         else
-          let decision o = Map.find o.proposals tn
-          and constrained o = Map.find o.never_virtual tn in
-          let shown_decision = Option.map ~f:(fun (d, prov) -> (mode_of_decision d, prov)) in
-          let shown_constraint = Option.map ~f:(fun (prov, _) -> (Never_virtual, prov)) in
-          (* A segment holding the node decides it. The others only carry what they were given. *)
-          let parts =
-            let holders, bystanders =
-              List.partition_map segments ~f:(fun (seg, store) ->
-                  if Set.mem store tn then First seg else Second seg)
+          let entry_of o = (Map.find o.proposals tn, Map.find o.never_virtual tn) in
+          let given = entry_of into in
+          let holders, others =
+            List.partition_map segments ~f:(fun (seg, store) ->
+                if Set.mem store tn then First (entry_of seg) else Second (entry_of seg))
+          in
+          let agreed = List.hd holders |> Option.value ~default:given in
+          List.iter holders ~f:(fun e -> if not (same agreed e) then conflict tn agreed e);
+          List.iter others ~f:(fun e ->
+              if not (same agreed e || same given e) then conflict tn agreed e);
+          if same given agreed then acc
+          else
+            let revises =
+              match (given, agreed) with
+              | (None, None), _ -> true
+              | (d1, c1), (d2, c2) -> (
+                  same (None, c1) (None, c2)
+                  &&
+                  match (d1, d2) with
+                  | None, Some _ | Some ((Local : decision), _), Some ((On_device : decision), _) ->
+                      true
+                  | _ -> false)
             in
-            let enters o = Option.is_some (decision o) || Option.is_some (constrained o) in
-            if List.exists holders ~f:enters then holders else bystanders
-          in
-          (* The decision and the constraint are joined apart: one node can carry both, and the
-             constraint outlives the decision ({!propose}). *)
-          let placed =
-            List.fold parts ~init:None ~f:(fun placed seg ->
-                match (placed, decision seg) with
-                | None, d | d, None -> d
-                | Some (d1, _), Some (d2, _) when equal_decision d1 d2 -> placed
-                | d1, d2 -> conflict tn (shown_decision d1) (shown_decision d2))
-          in
-          let decided =
-            match (decision into, placed) with
-            | original, None -> original
-            | None, placed -> placed
-            | Some ((Local : decision), _), Some (((Local : decision) | On_device), _) -> placed
-            | (Some (d1, _) as original), Some (d2, _) when equal_decision d1 d2 -> original
-            | original, placed -> conflict tn (shown_decision original) (shown_decision placed)
-          in
-          let constraint_ =
-            Option.first_some (List.find_map parts ~f:constrained) (constrained into)
-          in
-          (match (decided, constraint_) with
-          | Some ((Virtual : decision), _), Some _ ->
-              conflict tn (shown_decision decided) (shown_constraint constraint_)
-          | _ -> ());
-          let store m = Option.value_map ~default:m ~f:(fun data -> Map.set m ~key:tn ~data) in
-          {
-            acc with
-            proposals = store acc.proposals decided;
-            never_virtual = store acc.never_virtual constraint_;
-          })
+            if not revises then conflict tn given agreed;
+            let store m = Option.value_map ~default:m ~f:(fun data -> Map.set m ~key:tn ~data) in
+            let decision, constraint_ = agreed in
+            {
+              acc with
+              proposals = store acc.proposals decision;
+              never_virtual = store acc.never_virtual constraint_;
+            })
 
   let nodes (o : open_) : t_set =
     let keys m = Set.of_list (module Comp) (Map.keys m) in

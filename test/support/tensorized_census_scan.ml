@@ -113,6 +113,7 @@ let forms =
       [
         ("execute", Execution);
         ("execute_fp8", Execution);
+        ("execute_then", Execution);
         ("execute_with_census", Execution);
         ("run", Execution);
         ("run_linked", Execution);

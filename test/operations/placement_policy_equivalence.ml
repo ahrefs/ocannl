@@ -261,13 +261,41 @@ let () =
         [
           [ (o, only_node); (Tn.Placements.empty, Set.empty (module Tn)) ];
           [ (Tn.Placements.empty, Set.empty (module Tn)); (o, only_node) ];
-          [ (o, Set.empty (module Tn)) ];
+          [ (o, only_node); (o, only_node) ];
         ]
         ~f:(fun segments ->
           let joined = Tn.Placements.join_segments ~into:Tn.Placements.empty segments in
           let settled = Tn.Placements.settle joined only_node prov_a in
           Tn.equal_decision (Tn.Placements.seal_node joined c_small) Tn.On_device
-          && Option.equal Tn.equal_decision (Tn.Placements.peek settled c_small) (Some Tn.On_device)));
+          && Option.equal Tn.equal_decision (Tn.Placements.peek settled c_small) (Some Tn.On_device));
+      (* A constraint recorded before the declaration was strengthened keeps its precedence over it;
+         one proposed after yields to it. The origin decides storage, so it cannot follow the order
+         of the segments. *)
+      let split = mk ~dims:[| 4 |] "m_nv_origins" in
+      let recorded = Tn.Placements.update Tn.Placements.empty split Tn.Never_virtual prov_a in
+      Tn.update_memory_mode split Tn.On_device prov_a;
+      let proposed =
+        match Tn.Placements.propose_never_virtual Tn.Placements.empty split prov_b with
+        | Ok o -> o
+        | Error _ -> failwith "unexpected refusal"
+      in
+      p "premise: a recorded Never_virtual and a proposed one place the same node differently"
+        (Tn.equal_decision (Tn.Placements.seal_node recorded split) Tn.Local
+        && Tn.equal_decision (Tn.Placements.seal_node proposed split) Tn.On_device);
+      let only_split = Set.singleton (module Tn) split in
+      p_all "a join refuses the pair by name, in either order and against the routine's own entry"
+        [
+          (Tn.Placements.empty, [ recorded; proposed ]);
+          (Tn.Placements.empty, [ proposed; recorded ]);
+          (recorded, [ proposed ]);
+          (proposed, [ recorded ]);
+        ]
+        ~f:(fun (into, segments) ->
+          match
+            Tn.Placements.join_segments ~into (List.map segments ~f:(fun seg -> (seg, only_split)))
+          with
+          | _ -> false
+          | exception Invalid_argument msg -> String.is_substring msg ~substring:"m_nv_origins"));
 
   (* [Effectively_constant] is declared intent only, never a placement entry. *)
   let bad_tn = mk ~dims:[| 4 |] "m_bad_const_tbl" in
