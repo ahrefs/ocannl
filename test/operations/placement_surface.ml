@@ -78,10 +78,10 @@ let enablement_fixture =
   let%op total = tsum + dsum in
   let comp = named "ps" (Train.forward total) in
   let ctx = Context.auto () in
-  (* gh-ocannl-1430: on cc the surface segments its mma sites as cc's own seeders do, so it reads
-     neither GPU lane key -- stated unparsable here, either would refuse the call naming itself. It
-     comes first in the process: [gpu_fission_keep_mapping] is a process-lifetime lazy, which the
-     synthetic GPU limits below force at its default. *)
+  (* gh-ocannl-1430: on cc the surface uses the seeders' cc mapping policy, so it reads neither GPU
+     lane key -- stated unparsable here, either would refuse the call naming itself. It comes first
+     in the process: [gpu_fission_keep_mapping] is a process-lifetime lazy, which the synthetic GPU
+     limits below force at its default. *)
   let gpu_lane_keys =
     [ ("gpu_fission_keep_mapping", "sideways"); ("gpu_serial_lanes", "sideways") ]
   in
@@ -229,7 +229,7 @@ let enablement_fixture =
   p "committing mc on top does not lower it either" (ge f2 f1);
   p "the two commitments strictly raise the floor"
     (match (f2, f0) with Some f2, Some f0 -> Float.(f2 > f0) | _ -> false);
-  (comp, mc.Tensor.value)
+  (comp, Set.of_list (module Tn) [ ma.Tensor.value; mbs.Tensor.value; mc.Tensor.value ])
 
 (* A covering zero for [w2.grad] starts in the shared gradient initialization block
    (gh-ocannl-1985). Sinking lets the GPU sketch segmentation fold that zero into the
@@ -237,7 +237,7 @@ let enablement_fixture =
    unannotated segments. The independent forward computation provides an all-materialized-only site
    so both sets have a member to preserve when the weight gradient's zero sinks. *)
 let () =
-  let forward, enabled_matmul = enablement_fixture in
+  let forward, expected_enablement = enablement_fixture in
   let n = 32 in
   let x =
     NTDSL.init ~l:"xs" ~prec:Ir.Ops.single ~b:[ n ] ~o:[ n ]
@@ -246,6 +246,9 @@ let () =
   in
   let%op w1 = { w1; o = [ n ] } in
   let%op matmul = w1 * x in
+  let expected_disablement =
+    Set.of_list (module Tn) [ w1.Tensor.value; x.Tensor.value; matmul.Tensor.value ]
+  in
   let%op h = relu matmul in
   let%op w2 = { w2; o = [ n ] } in
   let%op y = exp (w2 * h) in
@@ -315,15 +318,17 @@ let () =
                "preparation moves the covering zero into the w2.grad matmul segment under the gate")
             (Option.equal Bool.equal (matmul_has_cover prepared_allmat) (Some aliasing));
           p
-            (tag "the weight-gradient matmul is outside both prior sets")
-            (not (Set.mem prepared_en w2_grad || Set.mem prepared_dis w2_grad));
+            (tag "the coalesced prior intentionally excludes w2.grad from both sets")
+            (not (Set.mem surface.ps_enablement w2_grad || Set.mem surface.ps_disablement w2_grad));
           p
             (tag "the surface's enablement is the same on the bare and prepared lowerings")
             (Set.equal en prepared_en && Set.equal surface.ps_enablement prepared_en);
           p
-            (tag "the forward fixture's matmul participates in enablement")
-            (Set.mem en enabled_matmul);
-          p (tag "the forward matmul participates in disablement") (Set.mem dis matmul.Tensor.value);
+            (tag "only the operands and result of ma * mbs form the enablement set")
+            (Set.equal surface.ps_enablement expected_enablement);
+          p
+            (tag "only the operands and result of w1 * x form the disablement set")
+            (Set.equal surface.ps_disablement expected_disablement);
           p
             (tag "the surface's disablement is the same on the bare and prepared lowerings")
             (Set.equal dis prepared_dis && Set.equal surface.ps_disablement prepared_dis)))

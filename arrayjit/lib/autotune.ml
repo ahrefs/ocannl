@@ -3269,17 +3269,14 @@ let menu ?(admits = fun (_ : SC.saved_optop) -> true) ~is_cpu ~is_gpu
     [Cost_model.completion_floor] on the all-materialized specialization — the bound that
     differentiates placement commitments, where the family levels' floor is schedule-invariant). *)
 
-(* The mma-eligible matmul sites of a lowering, seen the way the seeders see them: whole-routine and
-   per-fission-segment (the [F_sketch] granularity — [fission_scheduled] with empty per-segment
-   schedules, since only the pre-schedule segment slices are consulted). Fission not applying
-   degrades to the whole-routine site; a classified rejection degrades likewise rather than failing
-   the caller (the classification is a ranking input, not a legality fact).
+(* Keep the placement prior's empty presets (gh-ocannl-2411). Adjacent unannotated segments
+   coalesce, so this probe can miss matmuls that [sketch_segmentation] exposes after preparation. On
+   gpt2_mini_train b8 CUDA, ranking on those extra sites left the depth-two model choice unchanged
+   at tf32 and displaced the faster single cast materialization at bf16.
 
-   Segmented as THIS backend's seeders segment ([tune]'s [F_sketch] flavor and [model_default] pass
-   [Sched.fission_keep_mapping ~is_gpu]): cc advertises an [mma] descriptor too, and segmenting it
-   the GPU way both judged its sites on a segmentation its own families never see and read the GPU
-   lane keys ([gpu_fission_keep_mapping], [gpu_serial_lanes]) on a backend whose searches never read
-   them (gh-ocannl-1430, raised on gh-ocannl-1331). *)
+   Share the backend's mapping policy even here. cc also advertises [mma] and must not read
+   [gpu_fission_keep_mapping] or [gpu_serial_lanes] (gh-ocannl-1430). A classified fission rejection
+   falls back to whole-routine detection because this is only a ranking hint. *)
 let mma_eligible_sites ~is_gpu ~(limits : Ir.Backend_intf.hardware_limits) ~static_indices
     (opt : LL.optimized) : matmul_site list =
   match limits.Ir.Backend_intf.mma with
