@@ -1314,30 +1314,17 @@ end = struct
      its key is its own, so the partition changes neither what a kernel computes nor what it keys
      as. Module loads stay where they were: lazy and serial, per program and context
      ([module_of]). *)
-  let non_negative_int ~key value =
-    match Int.of_string_opt (String.strip value) with
-    | Some n when n >= 0 -> n
-    | _ ->
-        raise
-        @@ Utils.User_error
-             (Printf.sprintf "%s must be a non-negative integer; found: %s" key value)
-
   let compile_split () : Kernel_code_cache.split =
     match Kernel_code_cache.current_split_override () with
     | Some split -> split
     | None ->
         let max_programs =
-          match
-            String.lowercase
-              (String.strip
-                 (Utils.get_global_arg ~default:"auto" ~arg_name:"cuda_compile_programs"))
-          with
-          | "auto" -> Int.min 8 (Stdlib.Domain.recommended_domain_count ())
-          | value -> non_negative_int ~key:"cuda_compile_programs" value
+          Utils.registered_keyword ~arg_name:"cuda_compile_programs"
+            ~expected:"auto or a non-negative integer" ~parse:Utils.parse_compile_count
         in
         let min_kernels =
-          non_negative_int ~key:"cuda_compile_program_min_kernels"
-            (Utils.get_global_arg ~default:"16" ~arg_name:"cuda_compile_program_min_kernels")
+          Utils.check_non_negative_int ~key:"cuda_compile_program_min_kernels"
+            (Utils.registered_int ~arg_name:"cuda_compile_program_min_kernels")
         in
         { max_programs; min_kernels }
 

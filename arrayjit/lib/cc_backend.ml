@@ -975,13 +975,6 @@ let cpu_model =
    only. *)
 type split_settings = { part_weight : int; jobs : int; unit_min_bytes : int }
 
-let non_negative_int ~key value =
-  match Int.of_string_opt (String.strip value) with
-  | Some n when n >= 0 -> n
-  | _ ->
-      raise
-      @@ Utils.User_error (Printf.sprintf "%s must be a non-negative integer; found: %s" key value)
-
 (* gh-ocannl-1867: whether a [_uniform_lane] call's lane operand is bound-checked at run time
    ([Builtins_cc]'s [OCANNL_CHECKED_LANE], which aborts). It changes the kernel text, so the cache
    key hashes it ([codegen_tag]). *)
@@ -996,24 +989,20 @@ let part_weight_setting () =
   match !split_override with
   | Some split -> split.part_weight
   | None ->
-      non_negative_int ~key:"cc_kernel_part_weight"
-        (Utils.get_global_arg ~default:"256" ~arg_name:"cc_kernel_part_weight")
+      Utils.check_non_negative_int ~key:"cc_kernel_part_weight"
+        (Utils.registered_int ~arg_name:"cc_kernel_part_weight")
 
 let split_settings () =
   match !split_override with
   | Some split -> split
   | None ->
       let jobs =
-        match
-          String.lowercase
-            (String.strip (Utils.get_global_arg ~default:"auto" ~arg_name:"cc_compile_jobs"))
-        with
-        | "auto" -> Int.min 8 (Stdlib.Domain.recommended_domain_count ())
-        | value -> non_negative_int ~key:"cc_compile_jobs" value
+        Utils.registered_keyword ~arg_name:"cc_compile_jobs"
+          ~expected:"auto or a non-negative integer" ~parse:Utils.parse_compile_count
       in
       let unit_min_bytes =
-        non_negative_int ~key:"cc_compile_unit_min_bytes"
-          (Utils.get_global_arg ~default:"65536" ~arg_name:"cc_compile_unit_min_bytes")
+        Utils.check_non_negative_int ~key:"cc_compile_unit_min_bytes"
+          (Utils.registered_int ~arg_name:"cc_compile_unit_min_bytes")
       in
       let jobs = if String.equal Sys.os_type "Unix" then Int.max 1 jobs else 1 in
       { part_weight = part_weight_setting (); jobs; unit_min_bytes }
