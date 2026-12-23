@@ -2144,6 +2144,28 @@ struct
     let opening, closing = Ops.c_convert_precision ~from:Ops.single ~to_:prec in
     PPrint.(string opening ^^ float_result ^^ string closing)
 
+  (* gh-ocannl-516: a narrow precision's operators compute in [float]: how an operand is widened and
+     how the result is narrowed back; [None] for a precision computed as it is. A half operand goes
+     through [HALF_TO_FP], the *identity* on a native [_Float16] target, but the result is narrowed
+     with [FLOAT_TO_HALF], not with [FP_TO_HALF], its identity counterpart: that would leave the f32
+     result of a library call ([expf], [sqrtf], [fmaxf]) at f32 -- and C's usual arithmetic
+     conversions then keep every enclosing operator at f32 too, all the way to the store. The
+     fp16-arithmetic policy promises fp16 intermediates, 10-bit mantissa and a 65504 ceiling
+     included, so the narrowing has to be a real cast. A no-op where the ring operators already
+     compute in [_Float16], and unchanged on the emulated path, where both macros are
+     [float_to_half_emulated]. *)
+  let single_bridge prec =
+    let bridge (opening, closing) =
+      Some
+        ( (fun operand -> PPrint.(string opening ^^ operand ^^ string closing)),
+          narrow_from_single prec )
+    in
+    match prec with
+    | Ops.Half_prec _ -> bridge ("HALF_TO_FP(", ")")
+    | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ ->
+        bridge (Ops.c_convert_precision ~from:prec ~to_:Ops.single)
+    | _ -> None
+
   (* Software-encoded narrow floats store raw bits (and [half] does too where [_Float16] is
      unavailable), so [-0.0] is non-zero as an integer bit pattern; decode before any C truth test
      (gh-ocannl-2868). *)
@@ -2177,40 +2199,10 @@ struct
           (parens
              (string ("(" ^ typ_of_prec prec ^ ")") ^^ base_ternop_syntax Ops.single op v1 v2 v3))
     | _ -> (
-        match prec with
-        | Ops.Bfloat16_prec _ ->
-            (* For BFloat16, perform operations in float precision *)
-            let open PPrint in
-            let float_v1 = string "bfloat16_to_single(" ^^ v1 ^^ string ")" in
-            let float_v2 = string "bfloat16_to_single(" ^^ v2 ^^ string ")" in
-            let float_v3 = string "bfloat16_to_single(" ^^ v3 ^^ string ")" in
-            narrow_from_single prec (base_ternop_syntax Ops.single op float_v1 float_v2 float_v3)
-        | Ops.Half_prec _ ->
-            (* For Half, perform operations in float precision on non-native systems *)
-            let open PPrint in
-            let float_v1 = string "HALF_TO_FP(" ^^ v1 ^^ string ")" in
-            let float_v2 = string "HALF_TO_FP(" ^^ v2 ^^ string ")" in
-            let float_v3 = string "HALF_TO_FP(" ^^ v3 ^^ string ")" in
-            (* [FLOAT_TO_HALF], not [FP_TO_HALF]: the latter is the *identity* on a native
-               [_Float16] target, which would leave the f32 result of a library call ([expf],
-               [sqrtf], [fmaxf]) at f32 -- and C's usual arithmetic conversions then keep every
-               enclosing operator at f32 too, all the way to the store. The fp16-arithmetic policy
-               promises fp16 intermediates, 10-bit mantissa and a 65504 ceiling included, so the
-               narrowing has to be a real cast (gh-ocannl-516 review). A no-op where the ring
-               operators already compute in [_Float16], and unchanged on the emulated path, where
-               both macros are [float_to_half_emulated]. Same reasoning at the two [FLOAT_TO_HALF]
-               sites below. *)
-            string "FLOAT_TO_HALF("
-            ^^ base_ternop_syntax Ops.single op float_v1 float_v2 float_v3
-            ^^ string ")"
-        | Ops.Fp8_prec _ ->
-            (* For FP8, perform operations in float precision *)
-            let open PPrint in
-            let float_v1 = string "fp8_to_single(" ^^ v1 ^^ string ")" in
-            let float_v2 = string "fp8_to_single(" ^^ v2 ^^ string ")" in
-            let float_v3 = string "fp8_to_single(" ^^ v3 ^^ string ")" in
-            narrow_from_single prec (base_ternop_syntax Ops.single op float_v1 float_v2 float_v3)
-        | _ -> base_ternop_syntax prec op v1 v2 v3)
+        match single_bridge prec with
+        | Some (widen, narrow) ->
+            narrow (base_ternop_syntax Ops.single op (widen v1) (widen v2) (widen v3))
+        | None -> base_ternop_syntax prec op v1 v2 v3)
 
   let binop_syntax prec op v1 v2 =
     match op with
@@ -2234,53 +2226,17 @@ struct
         in
         C_syntax.rng_binop_syntax ~backend:"CC" ~call prec op v1 v2
     | _ -> (
-        match prec with
-        | Ops.Bfloat16_prec _ ->
-            (* For BFloat16, perform all operations in float precision *)
-            let open PPrint in
-            let float_v1 = string "bfloat16_to_single(" ^^ v1 ^^ string ")" in
-            let float_v2 = string "bfloat16_to_single(" ^^ v2 ^^ string ")" in
-            let op_prefix, op_infix, op_suffix = Ops.binop_c_syntax Ops.single op in
-            let float_result =
-              group
-                (string op_prefix ^^ float_v1 ^^ string op_infix
-                ^^ ifflat (space ^^ float_v2) (nest 2 (break 1 ^^ float_v2))
-                ^^ string op_suffix)
-            in
-            narrow_from_single prec float_result
-        | Ops.Fp8_prec _ ->
-            (* For FP8, perform all operations in float precision *)
-            let open PPrint in
-            let float_v1 = string "fp8_to_single(" ^^ v1 ^^ string ")" in
-            let float_v2 = string "fp8_to_single(" ^^ v2 ^^ string ")" in
-            let op_prefix, op_infix, op_suffix = Ops.binop_c_syntax Ops.single op in
-            let float_result =
-              group
-                (string op_prefix ^^ float_v1 ^^ string op_infix
-                ^^ ifflat (space ^^ float_v2) (nest 2 (break 1 ^^ float_v2))
-                ^^ string op_suffix)
-            in
-            narrow_from_single prec float_result
-        | Ops.Half_prec _ ->
-            (* For Half, perform all operations in float precision on non-native systems *)
-            let open PPrint in
-            let float_v1 = string "HALF_TO_FP(" ^^ v1 ^^ string ")" in
-            let float_v2 = string "HALF_TO_FP(" ^^ v2 ^^ string ")" in
-            let op_prefix, op_infix, op_suffix = Ops.binop_c_syntax Ops.single op in
-            let float_result =
-              group
-                (string op_prefix ^^ float_v1 ^^ string op_infix
-                ^^ ifflat (space ^^ float_v2) (nest 2 (break 1 ^^ float_v2))
-                ^^ string op_suffix)
-            in
-            string "FLOAT_TO_HALF(" ^^ float_result ^^ string ")"
-        | _ ->
-            let op_prefix, op_infix, op_suffix = Ops.binop_c_syntax prec op in
-            let open PPrint in
-            group
-              (string op_prefix ^^ v1 ^^ string op_infix
-              ^^ ifflat (space ^^ v2) (nest 2 (break 1 ^^ v2))
-              ^^ string op_suffix))
+        let infix prec v1 v2 =
+          let op_prefix, op_infix, op_suffix = Ops.binop_c_syntax prec op in
+          let open PPrint in
+          group
+            (string op_prefix ^^ v1 ^^ string op_infix
+            ^^ ifflat (space ^^ v2) (nest 2 (break 1 ^^ v2))
+            ^^ string op_suffix)
+        in
+        match single_bridge prec with
+        | Some (widen, narrow) -> narrow (infix Ops.single (widen v1) (widen v2))
+        | None -> infix prec v1 v2)
 
   (* gh-ocannl-1622: a value select renders as a GNU statement expression that evaluates both arms
      into [__auto_type] locals before selecting between them. The arms are then plain values, so the
@@ -2334,42 +2290,16 @@ struct
     else Ops.unop_c_syntax prec op
 
   let unop_syntax prec op v =
-    match op with
-    | Ops.Uint4x32_to_prec_uniform1 ->
-        (* Heterogeneous op: the argument is uint4x32 whatever the result precision, so the
-           per-precision float-bridging below must not wrap it (e.g. [fp8_to_single] on a uint4x32_t
-           would not even compile); the builtin already returns the result precision's storage
-           type. *)
-        let op_prefix, op_suffix = cc_unop_c_syntax prec op in
-        let open PPrint in
-        group (string op_prefix ^^ v ^^ string op_suffix)
-    | _ -> (
-        match prec with
-        | Ops.Bfloat16_prec _ ->
-            (* For BFloat16, perform operations in float precision *)
-            let open PPrint in
-            let float_v = string "bfloat16_to_single(" ^^ v ^^ string ")" in
-            let op_prefix, op_suffix = cc_unop_c_syntax Ops.single op in
-            let float_result = group (string op_prefix ^^ float_v ^^ string op_suffix) in
-            narrow_from_single prec float_result
-        | Ops.Fp8_prec _ ->
-            (* For FP8, perform operations in float precision *)
-            let open PPrint in
-            let float_v = string "fp8_to_single(" ^^ v ^^ string ")" in
-            let op_prefix, op_suffix = cc_unop_c_syntax Ops.single op in
-            let float_result = group (string op_prefix ^^ float_v ^^ string op_suffix) in
-            narrow_from_single prec float_result
-        | Ops.Half_prec _ ->
-            (* For Half, perform operations in float precision on non-native systems *)
-            let open PPrint in
-            let float_v = string "HALF_TO_FP(" ^^ v ^^ string ")" in
-            let op_prefix, op_suffix = cc_unop_c_syntax Ops.single op in
-            let float_result = group (string op_prefix ^^ float_v ^^ string op_suffix) in
-            string "FLOAT_TO_HALF(" ^^ float_result ^^ string ")"
-        | _ ->
-            let op_prefix, op_suffix = cc_unop_c_syntax prec op in
-            let open PPrint in
-            group (string op_prefix ^^ v ^^ string op_suffix))
+    let call prec v =
+      let op_prefix, op_suffix = cc_unop_c_syntax prec op in
+      PPrint.(group (string op_prefix ^^ v ^^ string op_suffix))
+    in
+    match (op, single_bridge prec) with
+    (* Heterogeneous op: the argument is uint4x32 whatever the result precision, so the float bridge
+       must not wrap it (e.g. [fp8_to_single] on a uint4x32_t would not even compile); the builtin
+       already returns the result precision's storage type. *)
+    | Ops.Uint4x32_to_prec_uniform1, _ | _, None -> call prec v
+    | _, Some (widen, narrow) -> narrow (call Ops.single (widen v))
 end
 
 let codegen_capabilities () =
