@@ -1116,9 +1116,8 @@ files.
 - **Every trial solve keeps its module-level effects exactly when it keeps its environment**
   (gh-ocannl-2129). The trial sites: the mixed-flank overlaps above; `solve_dim_ineq`'s
   `merge_by_equality`, rolled back on a refusal (demotion) and on a postponement below stage 4,
-  which drops `env'`; `settle_open`'s refused candidates, through the `settling` record's
-  `checkpoint` (`settle_open` sits inside `unify_dim`, above `capture_globals`); the `fits` probe,
-  whose environment is always discarded; and `settle_window`'s equation that settled nothing. A
+  which drops `env'`; `settle_open`'s refused candidates; the `fits` probe, whose environment is
+  always discarded; and `settle_window`'s equation that settled nothing. A
   leak is silent: a mark shared inside a refused trial closes a bound variable to its GLB (7)
   instead of 1. `test/einsum/test_trial_rollback` pins it on a refused overlap (`[a; e; 3].<v> =
   <v2>.[b; f; 5]`, whose k = 0 shares `a`'s mark with `b` before `3 = 5` refuses); since
