@@ -2509,10 +2509,17 @@ files.
   selects the same fission mapping policy as the backend's seeders
   (`Sched.fission_keep_mapping ~is_gpu`), so cc reads neither `gpu_fission_keep_mapping` nor
   `gpu_serial_lanes` there (gh-ocannl-1430).
-  The prior's empty presets coalesce the unannotated segments back into the whole lowering.
-  The `placement_surface` test pins bare/prepared prior equality under both settings of
-  `buffer_aliasing`. The GPU sketch segmentation moves a covering zero into its weight gradient's
-  matmul segment, and the prior's enablement and disablement sets agree (gh-ocannl-1985).
+  **The mapping policy is shared, the segmentation differs** (gh-ocannl-2411). The prior
+  probes the bare lowerings with empty presets, which let adjacent segments coalesce. With
+  `buffer_aliasing`, preparation sinks the covering zero into the GPU sketch segment for
+  `w2.grad`. The `placement_surface` test pins the exact prior sets on bare and prepared
+  lowerings with aliasing on and off. Both intentionally omit that gradient (gh-ocannl-1985).
+  On `gpt2_mini_train` b8 with aliasing, CUDA and Metal (M4 Max) went from one eligible
+  all-materialized bf16 site to 83 under the search presets. Keep the coalesced prior.
+  At depth two on CUDA both rankings' model scores favored keeping the default placements
+  at tf32. At bf16 the prior favored materializing one query weight cast. The sketch ranking
+  favored two FFN casts together, slower than that single cast and the default in median
+  queued step time with either aliasing setting. Metal had coverage measurements only.
 - **A structural twin of a lost flip is skipped without a budget slot** (gh-ocannl-1274). The
   identity is `placement_surface`'s `ps_twin_identity`: every top-level statement of the raw
   program (`optimized.source`, where an inlined node is still present) that sets or reads the
