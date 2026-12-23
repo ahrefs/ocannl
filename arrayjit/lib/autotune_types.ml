@@ -273,7 +273,7 @@ type timing_result = {
 (** Which exit of the calibration chose the depth, before the post-calibration bounds
     ({!batch_decision}'s [bounded_from], [fallback_from], [rescue]) adjusted it. *)
 
-type batch_settle = Ir.Cost_model.Calibration.settle =
+type batch_settle = Ir.Calibration.settle =
   | Isolated_objective  (** {!Isolated}: no calibration, depth 1. *)
   | Single_estimate  (** The cc/Metal policy: the synchronized singles' estimate alone. *)
   | Singles_reach_target
@@ -299,7 +299,7 @@ type batch_settle = Ir.Cost_model.Calibration.settle =
     first of [unbatched], an unreadable reading, [contended] that holds
     ({!Autotune.timing_admission}). *)
 
-type batch_admission = Ir.Cost_model.Calibration.admission =
+type batch_admission = Ir.Calibration.admission =
   | Admitted
   | Refused_unbatched
   | Refused_contended

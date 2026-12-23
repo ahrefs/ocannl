@@ -131,6 +131,8 @@
   prefix_scan
   fp_algebra
   rewrites
+  ordered_tally
+  calibration
   cost_model
   schedule_space
   parallel_chains

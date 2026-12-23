@@ -121,8 +121,8 @@ let timing_of_setting s =
            { key = "autotune_timing"; value = s; expected = SC.timing_objective_expected })
 
 let configured_timing () = timing_of_objective (SC.configured_timing_objective ())
-let batch_settle_name = Ir.Cost_model.Calibration.settle_name
-let batch_admission_name = Ir.Cost_model.Calibration.admission_name
+let batch_settle_name = Ir.Calibration.settle_name
+let batch_admission_name = Ir.Calibration.admission_name
 
 (* The one admission verdict for a timing window, naming the cause of a refusal (gh-ocannl-1517). An
    unreadable reading is named before contention: a non-positive minimum is also the dispersion
