@@ -4462,8 +4462,8 @@ let propagate_inline (update_step : update_step) : unit =
    used by the time an einsum branch runs (gh-ocannl-1983, gh-ocannl-2042). The step's spec and
    captures decide them, not its shapes, so they need no reasoning about what an application or a
    consumer of the result can supply. A trace runs the body, so a shape scheme reports them at the
-   definition. Every step is registered through [propagate_shapes] ([Tensor.register_update_step]),
-   so projection derivation never meets a step these refuse. *)
+   definition. Only [propagate_shapes] registers a step, and [get_projections] refuses one it did
+   not register, so projection derivation never meets a step these refuse. *)
 
 (* Read parsed axes only: check names, affine parameters and empty concat components without
    building rows, which would itself write the solver's used-in-spec and safe-to-guess sets. No
@@ -5167,21 +5167,36 @@ let refuse_stale_projections (step : update_step) (projections : Idx.projections
 
 let get_projections (update_step : update_step) : Idx.projections =
   check_step_live update_step;
+  let registered = List.mem (Session.get active_update_steps) update_step ~equal:phys_equal in
   let projections =
     match update_step.unsafe_projections with
-    | Some projections
-      when not (List.mem (Session.get active_update_steps) update_step ~equal:phys_equal) ->
+    | Some projections when not registered ->
         (* Committed by an earlier closure. *)
         projections
+    | None when not registered ->
+        (* gh-ocannl-3010: deriving here would bypass the refusals [propagate_shapes] runs, and
+           closing first would commit the session's other open work. A propagation that failed
+           before registering its step tainted the session, which is then the reason to report. *)
+        check_untainted ();
+        raise
+        @@ Row.Shape_error
+             ( [%string
+                 "get_projections: the update step of #%{update_step.shape.id#Int} \
+                  %{update_step.shape.debug_name} is not registered in the current inference \
+                  session; call Shape.propagate_shapes on it first"],
+               [ Shape_mismatch [ update_step.shape ] ] )
     | _ -> (
         finish_for_read ~step:update_step update_step.shape;
         match update_step.unsafe_projections with
         | Some projections -> projections
         | None ->
-            (* This shouldn't happen if finish_inference is working correctly, but derive
-               projections just in case *)
-            derive_projections update_step;
-            Option.value_exn update_step.unsafe_projections)
+            raise
+            @@ Row.Shape_error
+                 ( [%string
+                     "get_projections: internal invariant violation: finish_inference left the \
+                      registered update step of #%{update_step.shape.id#Int} \
+                      %{update_step.shape.debug_name} without projections"],
+                   [ Shape_mismatch [ update_step.shape ] ] ))
   in
   refuse_stale_projections update_step projections;
   projections
