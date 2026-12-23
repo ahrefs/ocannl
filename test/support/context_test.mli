@@ -8,7 +8,7 @@
 val release_quietly : Context.t -> unit
 (** Releases [ctx] on an unwinding path: a release failure that does not satisfy
     {!Ir.Schedule_outcome.must_propagate} is logged to stderr rather than replacing the failure
-    being unwound (the rule of [Train.release_on_raise]). *)
+    being unwound (the rule of [Placement_tuning.release_on_raise]). *)
 
 val owning : (unit -> Context.t) -> (unit -> 'a) -> 'a
 (** [owning held f] runs [f ()], then releases [held ()] whether [f] returned or raised. On normal

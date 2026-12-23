@@ -79,3 +79,25 @@ tune_placements, report: nothing the call minted is left: true
 tune_placements, every arm failing: the caller sees the fault: true
 tune_placements, every arm failing: the caller's context still works: true
 tune_placements, every arm failing: nothing the call minted is left: true
+tune_placements, on_ship and the release after it: the caller sees the fault: true
+tune_placements, on_ship and the release after it: the caller's context still works: true
+tune_placements, on_ship and the release after it: a release failed: true
+tune_placements, every arm and the releases after them: the caller sees the fault: true
+tune_placements, every arm and the releases after them: the caller's context still works: true
+tune_placements, every arm and the releases after them: a release failed: true
+a held context handed over by a queue: the caller sees the right failure: true
+it was read once: true
+a held context handed over by a queue: the caller's context still works: true
+a held context handed over by a queue: nothing the call minted is left: true
+a held context that cannot be read: the caller sees the right failure: true
+its failure was logged: true
+a held context that cannot be read: the caller's context still works: true
+a held context that cannot be read: nothing the call minted is left: true
+a log that raises: the caller sees the right failure: true
+a log that raises: the log was called once: true
+a log that raises: the caller's context still works: true
+a log that raises: nothing the call minted is left: true
+a log interrupted by the user: the caller sees the right failure: true
+a log interrupted by the user: the log was called once: true
+a log interrupted by the user: the caller's context still works: true
+a log interrupted by the user: nothing the call minted is left: true

@@ -286,7 +286,7 @@ let () =
     | _ -> false);
   p "the second call replayed a search"
     (List.exists !outcomes ~f:(function Autotune.Cache_replay -> true | _ -> false));
-  let tune_raising name f =
+  let tune_raising ?(releases = true) name f =
     let before = read () in
     let root = Context.auto () in
     let (t : Tensor.t), comp = tunable () in
@@ -296,7 +296,7 @@ let () =
       (Option.exists seen ~f:(String.is_substring ~substring:fault));
     p (name ^ ": the caller's context still works") (still_usable root);
     Context.release root;
-    back_at name before
+    if releases then back_at name before
   in
   tune_raising "tune_placements, on_ship" (fun root t comp ->
       tune ~on_ship:(fun _ -> failwith fault) root t comp);
@@ -313,4 +313,89 @@ let () =
   tune_raising "tune_placements, every arm failing" (fun root t comp ->
       FI.with_callback
         (fun seen -> if FI.equal_point seen Link_after_delta then failwith fault)
-        ~f:(fun () -> tune root t comp))
+        ~f:(fun () -> tune root t comp));
+  (* The same failures with the releases they cause failing too: the caller still sees the first
+     one. What such a release leaves live no caller can reach, so these cases read no census. *)
+  let tune_raising_twice name f =
+    let failed_releases = ref 0 and armed = ref false in
+    tune_raising ~releases:false name (fun root t comp ->
+        FI.with_callback
+          (function
+            | FI.Finalize_before_await when !armed ->
+                Int.incr failed_releases;
+                failwith "injected release failure"
+            | Link_after_delta when !armed -> failwith fault
+            | _ -> ())
+          ~f:(fun () -> f ~arm:(fun () -> armed := true) root t comp));
+    p (name ^ ": a release failed") (!failed_releases > 0)
+  in
+  tune_raising_twice "tune_placements, on_ship and the release after it" (fun ~arm root t comp ->
+      tune
+        ~on_ship:(fun _ ->
+          arm ();
+          failwith fault)
+        root t comp);
+  tune_raising_twice "tune_placements, every arm and the releases after them"
+    (fun ~arm root t comp ->
+      arm ();
+      tune root t comp)
+
+(* {1 Placement_tuning.release_on_raise}
+
+   The shared helper, given callbacks that would let its cleanup displace the failure it serves. *)
+
+let () =
+  let guarded name ~held ?log ?(sees = String.is_substring ~substring:fault) check =
+    let before = read () in
+    let root = Context.auto () in
+    let (t : Tensor.t), _ = graph () in
+    let child = Context.decide_materialized root [ t.value ] in
+    let seen =
+      match
+        Placement_tuning.release_on_raise ?log ~caller:root ~what:"the release" (held ~root ~child)
+          (fun () -> failwith fault)
+      with
+      | () -> None
+      | exception exn -> Some (Exn.to_string exn)
+    in
+    p (name ^ ": the caller sees the right failure") (Option.exists seen ~f:sees);
+    check ();
+    p (name ^ ": the caller's context still works") (still_usable root);
+    Context.release child;
+    Context.release root;
+    back_at name before
+  in
+  let pending = Queue.create () in
+  guarded "a held context handed over by a queue"
+    ~held:(fun ~root ~child ->
+      Queue.enqueue_all pending [ child; root ];
+      fun () -> Queue.dequeue_exn pending)
+    (fun () -> p "it was read once" (Queue.length pending = 1));
+  let logged = ref [] in
+  guarded "a held context that cannot be read"
+    ~held:(fun ~root:_ ~child:_ () -> failwith "injected reading failure")
+    ~log:(fun line -> logged := line :: !logged)
+    (fun () ->
+      p_exists "its failure was logged" !logged ~f:(String.is_prefix ~prefix:"the release failed: "));
+  let failing_once child =
+    let failed = ref false in
+    Context.add_release_hook child (fun () ->
+        if not !failed then (
+          failed := true;
+          failwith "injected release failure"))
+  in
+  let raising_log name ?sees exn =
+    let calls = ref 0 in
+    guarded name ?sees
+      ~held:(fun ~root:_ ~child ->
+        failing_once child;
+        fun () -> child)
+      ~log:(fun _ ->
+        Int.incr calls;
+        raise exn)
+      (fun () -> p (name ^ ": the log was called once") (!calls = 1))
+  in
+  raising_log "a log that raises" (Failure "injected logging failure");
+  raising_log "a log interrupted by the user"
+    ~sees:(String.equal (Exn.to_string Stdlib.Sys.Break))
+    Stdlib.Sys.Break
