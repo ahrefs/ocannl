@@ -631,8 +631,8 @@ let () =
           Float.of_int (1 + row) *. if k = 0 then 1. else (4. *. odd) -. 2.)
   in
   let run_narrow_parity ~name ~prec ~rws ~delta_shift ~scale ~inclusive ?(payload_shift = 0) ?copies
-      ?doubled_source ?(materialize_stored = true) ?(raise_max_visits = false) ?(prelude = [])
-      ~operand ~check_rewritten ?(check_optimized = fun _ _ -> ()) () =
+      ?doubled_source ?(materialize_stored = true) ?(prelude = []) ~operand ~check_rewritten
+      ?(check_optimized = fun _ _ -> ()) () =
     let sig_bits = Ir.Ops.significand_bits prec in
     let delta = Float.ldexp 1. (-(sig_bits + delta_shift)) in
     let width = n + payload_shift in
@@ -662,21 +662,10 @@ let () =
                 && Array.equal Int.equal (Lazy.force a.a_tn.Tn.dims) (Lazy.force v.Tn.dims))
                 a.a_tn)
     in
-    let run_scan () = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
     let _, composed =
       B.optimize_and_execute ~materialized:stored ~name:(name ^ "_comp") llc ~seed ~read:[ y ]
     in
-    let o, scanned =
-      if raise_max_visits then
-        (* The unread [P] nest stays in raw code so split routines and inherited computations can
-           still observe or replay it; excluding its dead reads from [Low_level] visit counting is
-           deferred to a follow-up sequenced after #1000 Slice 2 (ahrefs/ocannl#2959). Lift
-           [max_visits] here so the undecided [u] inlines into the minted scope. *)
-        Ll_test.with_virtualize_settings
-          { (Ll_test.virtualize_settings_snapshot ()) with max_visits = n + 2 }
-          run_scan
-      else run_scan ()
-    in
+    let o, scanned = B.optimize_and_execute ~name:(name ^ "_scan") rewritten ~seed ~read:[ y ] in
     let composed = List.hd_exn composed and scanned = List.hd_exn scanned in
     let by_rows xs =
       Array.concat
@@ -718,7 +707,7 @@ let () =
         if not inclusive then
           pf "%s: the exclusive step is guarded at the scan's end" name (guarded_steps rewritten = 1))
       ~check_optimized:(fun o _ ->
-        if (not materialize_stored) && rws = 1 then
+        if not materialize_stored then
           pf "%s: the rewritten routine writes no n x n node" name
             (Set.is_empty (square_writes o.LL.llc)))
       ()
@@ -777,9 +766,9 @@ let () =
      ulp of [3 * whole], so both native-narrow and f32-then-narrow round to [3 * whole], while the
      unrounded f32 sum accumulates [n * 3 * delta], several ulps off. *)
   let narrow_computed ~name ~prec ?(rws = 2) ?doubled_source ?(inclusive = true)
-      ?(payload_shift = 0) ?(materialize_stored = true) ?(raise_max_visits = false) () =
+      ?(payload_shift = 0) ?(materialize_stored = true) () =
     run_narrow_parity ~name ~prec ~rws ~delta_shift:2 ~scale:3. ~inclusive ~payload_shift
-      ?doubled_source ~materialize_stored ~raise_max_visits
+      ?doubled_source ~materialize_stored
       ~operand:(fun mask v -> B.where_own mask (B.mul_own v (B.c 3.)) (B.c 0.))
       ~check_rewritten:(fun rewritten ->
         pf "%s: the scan wraps its computed payload in a narrow %s scope" name
@@ -788,7 +777,7 @@ let () =
         if not inclusive then
           pf "%s: the exclusive step is guarded at the scan's end" name (guarded_steps rewritten = 1))
       ~check_optimized:(fun o doubled_tn ->
-        if (not materialize_stored) && rws = 1 then
+        if not materialize_stored then
           pf "%s: the rewritten routine writes no n x n node" name
             (Set.is_empty (square_writes o.LL.llc));
         Option.iter doubled_tn ~f:(fun u ->
@@ -805,8 +794,7 @@ let () =
     ~prec:Ir.Ops.half ~rws:1 ~doubled_source:`Virtual ~materialize_stored:false ();
   narrow_computed
     ~name:"ps_narrow_f16_computed_undecided (computed payload over undecided f32 source)"
-    ~prec:Ir.Ops.half ~rws:1 ~doubled_source:`Undecided ~materialize_stored:false
-    ~raise_max_visits:true ();
+    ~prec:Ir.Ops.half ~rws:1 ~doubled_source:`Undecided ~materialize_stored:false ();
   narrow_computed ~name:"ps_narrow_f16_computed_exclusive (exclusive computed f16 payload)"
     ~prec:Ir.Ops.half ~rws:1 ~inclusive:false ~materialize_stored:false ();
   narrow_computed
@@ -1602,19 +1590,19 @@ let () =
      (build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:true
         ~p_operand:(fun v -> B.mul_own v (B.c 3.))
         ());
-   (* Unforced [P] over one row: both forward and gate become scans and no n x n buffer is written
-      ([rws = 2] waits for the deferred visit-count exclusion follow-up after #1000 Slice 2,
-      ahrefs/ocannl#2959). *)
+   (* The dead gate chain must not charge the shared mask once per row. *)
    let llc_unforced, v_u, g_u, t_u =
-     build_gate ~rws:1 ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:false
+     build_gate ~rws ~chain_prec:Ir.Ops.half ~v_prec:Ir.Ops.single ~materialize_forward:false
        ~p_operand:(fun v -> B.mul_own v (B.c 3.))
        ()
    in
-   let _, o_u, _, _ =
-     run_gate ~name:"gg_computed_unforced" ~rws:1 ~v_adjust llc_unforced (v_u, g_u, t_u)
+   let _, o_u, composed, scanned =
+     run_gate ~name:"gg_computed_unforced" ~rws ~v_adjust llc_unforced (v_u, g_u, t_u)
    in
    p "gg_computed_payload (unforced P): rewritten writes no n x n node"
      (Set.is_empty (square_writes o_u.LL.llc));
+   p_all2 "gg_computed_payload (unforced P): rewritten equals composed bitwise" scanned composed
+     ~f:Float.equal;
    (* Intervening write to [v] between the forward and the gate: [quiet] catches [v] inside
       [Round_read] and declines the gate. *)
    left_composed ~v_adjust
@@ -1956,3 +1944,90 @@ let () =
   p_all2 "split_inherited_local_p: rewritten y equals host cumsum" scan_y want_y ~f:Float.equal;
   p_all2 "split_inherited_local_p: rewritten out observes C's covered Local P" scan_out want_out
     ~f:Float.equal
+
+(* {1 Leg 10: the visit cost of a bypassed store (gh-ocannl-2959)}
+
+   Leg 9's inherited readers also have a placement for P. Isolate the two roots here by specializing
+   one analysis with each fact separately. The rank change makes the single surviving read a visit
+   even with the same-position exemption. *)
+let () =
+  printf "--- leg 10: visits after bypassing a store ---\n";
+  let width = 3 in
+  let mk = B.node_factory ~first_id:179950 ~dims:[| n |] () in
+  let x = mk "x" and u = mk "u" and y = mk ~dims:[| n; 1 |] "y" in
+  let matrix = [| n; width |] in
+  let stored = mk ~dims:matrix "stored" and reader = mk ~dims:matrix "reader" in
+  List.iter [ x; y ] ~f:B.materialize;
+  let row f =
+    let i = B.sym () in
+    B.loop_n i n (f (B.iter i))
+  in
+  let cells f =
+    row (fun i ->
+        let j = B.sym () in
+        B.loop_n j width (f i j [| i; B.iter j |]))
+  in
+  let def =
+    row (fun i ->
+        let v = B.get x [| i |] in
+        B.set_at u i (B.add_own v v))
+  in
+  let use = row (fun i -> B.set y [| i; B.fixed 0 |] (B.get u [| i |])) in
+  let store ~accumulate =
+    cells (fun i j at ->
+        let value = B.add_own (B.get u [| i |]) (B.embed j) in
+        B.set stored at (if accumulate then B.add_own (B.get stored at) value else value))
+  in
+  let raw = LL.unflat_lines [ def; store ~accumulate:false; use ] in
+  let analysis = LL.analyze_proc [] raw in
+  let ctx = LL.empty_optimize_ctx () in
+  let cost (o : LL.optimized) =
+    List.find_map o.flip_candidates ~f:(fun fc ->
+        match fc.LL.fc_alternatives with
+        | [ fa ] when Tn.equal fc.fc_tn u -> Some fa.fa_recompute_cost
+        | _ -> None)
+  in
+  let single = LL.specialize_proc ctx (LL.analyze_proc [] (B.seq def use)) in
+  let dead = LL.specialize_proc ctx analysis in
+  p "bypassed P: placement and flip cost match one live read"
+    (B.known_virtual dead u
+    && Option.is_some (cost single)
+    && Option.equal Int.equal (cost dead) (cost single));
+  let full label o =
+    p
+      (label ^ ": placement and flip cost match all visits")
+      (B.known_non_virtual o u
+      &&
+      match (cost single, cost o) with
+      | Some one, Some all -> one > 0 && all = (width + 1) * one
+      | _ -> false)
+  in
+  let placed = LL.specialize_proc (LL.decide_materialized ctx [ stored ]) analysis in
+  full "on-device P" placed;
+  (* Import only the stored reader, so P's placement in its original lineage cannot independently
+     pin its producer. *)
+  let _, prior =
+    B.optimize_chain ctx ~name:"ps_visits_prior"
+      (cells (fun _ _ at -> B.set reader at (B.get stored at)))
+  in
+  let inherited = LL.specialize_proc { ctx with computations = prior.computations } analysis in
+  full "inherited reader of P" inherited;
+  full "opaque statement"
+    (LL.specialize_proc ctx
+       (LL.analyze_proc [] (B.seq raw (LL.Staged_compilation (fun () -> PPrint.empty)))));
+  full "uninitialized accumulator"
+    (LL.specialize_proc ctx
+       (LL.analyze_proc [] (LL.unflat_lines [ def; store ~accumulate:true; use ])));
+  let seed = [ (x, Array.init n ~f:(fun i -> Float.of_int ((10 * i) + 1))); (y, B.blank n) ] in
+  let result name o = List.hd_exn (B.execute ~name o ~seed ~read:[ y ]) in
+  let reference =
+    result "ps_visits_materialized"
+      (LL.specialize_proc (LL.decide_materialized ctx [ u; stored ]) analysis)
+  in
+  List.iter
+    [ ("dead", dead); ("placed", placed); ("inherited", inherited) ]
+    ~f:(fun (label, o) ->
+      p_all2
+        (label ^ " P: output equals materialized execution")
+        (result ("ps_visits_" ^ label) o)
+        reference ~f:Float.equal)

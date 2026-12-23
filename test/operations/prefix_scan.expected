@@ -132,6 +132,7 @@ ps_narrow_f16_exclusive_shifted (stored narrow where(r < q, v[r + 1], 0)): the r
 ps_narrow_f16_computed (a computed, materialized f32 source): the rewrite emits one scan: true
 ps_narrow_f16_computed (a computed, materialized f32 source): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_computed (a computed, materialized f32 source): the scan survives optimization: true
+ps_narrow_f16_computed (a computed, materialized f32 source): the rewritten routine writes no n x n node: true
 ps_narrow_f16_computed (a computed, materialized f32 source): rewritten equals the composed execution bitwise: true
 ps_narrow_f16_computed (a computed, materialized f32 source): rewritten equals the host oracle: true
 ps_narrow_f16_computed (a computed, materialized f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -139,6 +140,7 @@ ps_narrow_f16_computed (a computed, materialized f32 source): the rewrite is ide
 ps_narrow_f16_virtual (a computed, virtual f32 source): the rewrite emits one scan: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): the scan survives optimization: true
+ps_narrow_f16_virtual (a computed, virtual f32 source): the rewritten routine writes no n x n node: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): rewritten equals the composed execution bitwise: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): rewritten equals the host oracle: true
 ps_narrow_f16_virtual (a computed, virtual f32 source): the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -146,6 +148,7 @@ ps_narrow_f16_virtual (a computed, virtual f32 source): the rewrite is idempoten
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the rewrite emits one scan: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the scan reads the payload rounded to half, once: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the scan survives optimization: true
+ps_narrow_f16_undecided (a computed f32 source nobody placed): the rewritten routine writes no n x n node: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): rewritten equals the composed execution bitwise: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): rewritten equals the host oracle: true
 ps_narrow_f16_undecided (a computed f32 source nobody placed): the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -163,6 +166,7 @@ ps_narrow_f16_computed_expr: the rewrite is idempotent: true
 ps_narrow_f16_computed_rows: the rewrite emits one scan: true
 ps_narrow_f16_computed_rows: the scan wraps its computed payload in a narrow half scope: true
 ps_narrow_f16_computed_rows: the scan survives optimization: true
+ps_narrow_f16_computed_rows: the rewritten routine writes no n x n node: true
 ps_narrow_f16_computed_rows: rewritten equals the composed execution bitwise: true
 ps_narrow_f16_computed_rows: rewritten equals the host oracle: true
 ps_narrow_f16_computed_rows: the unrounded payloads' sum is more than half an ulp off somewhere: true
@@ -365,6 +369,7 @@ gg_computed_payload (computed f16 payload in forward and gate): rewritten equals
 gg_computed_payload (computed f16 payload in forward and gate): rewritten equals the tie-rule oracle: true
 gg_computed_payload (computed f16 payload in forward and gate): the rewrite is idempotent: true
 gg_computed_payload (unforced P): rewritten writes no n x n node: true
+gg_computed_payload (unforced P): rewritten equals composed bitwise: true
 gg_wide_payload_overwritten (intervening write to v between forward and gate): the gate is left composed: true
 gg_wide_payload_overwritten (intervening write to v between forward and gate): rewritten equals the composed execution bitwise: true
 gg_row_from_i (the gate reads the forward's row at the input position): the gate is left composed: true
@@ -423,3 +428,12 @@ split_inherited_local_p: rewritten y equals composed bitwise: true
 split_inherited_local_p: rewritten out equals composed bitwise: true
 split_inherited_local_p: rewritten y equals host cumsum: true
 split_inherited_local_p: rewritten out observes C's covered Local P: true
+--- leg 10: visits after bypassing a store ---
+bypassed P: placement and flip cost match one live read: true
+on-device P: placement and flip cost match all visits: true
+inherited reader of P: placement and flip cost match all visits: true
+opaque statement: placement and flip cost match all visits: true
+uninitialized accumulator: placement and flip cost match all visits: true
+dead P: output equals materialized execution: true
+placed P: output equals materialized execution: true
+inherited P: output equals materialized execution: true
