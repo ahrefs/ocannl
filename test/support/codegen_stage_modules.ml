@@ -12,6 +12,11 @@
     oracle values in [emitted_flips] or a documented exemption in [emitted_exemptions] /
     [codegen_not_traced], even when that backend is not running; gh-ocannl-2440). *)
 
+(** The cc backend's own modules: [cc_backend.ml] and those it is built on. A new one that reads a
+    key goes here. *)
+let cc_modules =
+  [ "cc_toolchain.ml"; "cc_pool.ml"; "cc_identity.ml"; "cc_compile.ml"; "cc_backend.ml" ]
+
 let modules =
   [
     "c_syntax.ml";
@@ -22,15 +27,17 @@ let modules =
     "source_tokens.ml";
     "vector_spelling.ml";
     "parallel_grid.ml";
-    "cc_backend.ml";
-    "cuda_backend.ml";
-    "cuda_like_config.ml";
-    (* CUDA's arm tables and descriptor, extracted from cuda_backend.ml (gh-ocannl-1214). *)
-    "cuda_mma.ml";
-    "hip_backend.ml";
-    "metal_backend.ml";
-    "metal_mma.ml";
-    "metal_runner.ml";
-    "schedule_cache.ml";
-    "serial_workgroup.ml";
   ]
+  @ cc_modules
+  @ [
+      "cuda_backend.ml";
+      "cuda_like_config.ml";
+      (* CUDA's arm tables and descriptor, extracted from cuda_backend.ml (gh-ocannl-1214). *)
+      "cuda_mma.ml";
+      "hip_backend.ml";
+      "metal_backend.ml";
+      "metal_mma.ml";
+      "metal_runner.ml";
+      "schedule_cache.ml";
+      "serial_workgroup.ml";
+    ]

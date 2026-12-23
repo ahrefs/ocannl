@@ -1,0 +1,42 @@
+(** Compiles rendered C into a shared library and loads it, and says why where either fails: the
+    generated code, the toolchain's configuration, or the host.
+
+    A value {!Cc_backend} re-exports is documented there. *)
+
+type library = {
+  lib : Dl.library;
+  libname : string;
+  bytes : int;
+      (** The library file's size as compiled, its weight in the kernel code cache (gh-ocannl-1525).
+      *)
+}
+[@@deriving sexp_of]
+
+val compile_source : name:string -> part:string -> string list -> library
+(** [compile_source ~name ~part sources] builds [sources] -- one translation unit, or several linked
+    into one library (gh-ocannl-1603) -- under the artifact name [name ^ part], and loads the
+    result. It leaves no temporary file or compiler process behind, however it ends
+    (gh-ocannl-2850). A failure is raised as a [Schedule_outcome.Cause_at], except a header the
+    compiler could not open, which is a [Failure]. *)
+
+val translation_units_compiled : unit -> int
+
+val compile_failure_detail :
+  exit_code:int -> source_note:string -> command:string -> compiler_output:string -> string
+
+type load_refusal = Load_defect | Code_signing_refusal | Library_missing
+[@@deriving sexp_of, equal]
+
+val classify_load_refusal : library_present:bool -> string -> load_refusal
+val load_refusal_severity : load_refusal -> Ir.Schedule_outcome.severity
+
+type 'lib load_outcome =
+  | Loaded of 'lib
+  | Loaded_on_retry of { lib : 'lib; first_dlerror : string }
+  | Refused of { refusal : load_refusal; dlerror : string; first_dlerror : string option }
+
+val load_retrying_signing_refusal :
+  load:(unit -> ('lib, string) Result.t) ->
+  pause:(unit -> unit) ->
+  library_present:(unit -> bool) ->
+  'lib load_outcome

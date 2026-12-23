@@ -4044,7 +4044,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   OCaml allocation, while a C allocation's callback runs at the next such point. The raise of an
   exception from C is one, since it runs the pending actions first. So a fixture can put a point
   inside a cleanup that allocates nothing by making a C call there fail: `interrupt_propagation`
-  hands `Cc_backend.with_temporaries` a directory that `remove` refuses. Function entries and loop
+  hands `Cc_toolchain.with_temporaries` a directory that `remove` refuses. Function entries and loop
   back-edges poll too but are not swept, so a handler whose body neither allocates nor raises from C
   is invisible to the sweep.
 - `~within` narrows the count to the allocations whose call stack satisfies a predicate (innermost
@@ -4052,9 +4052,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   swept without re-running the call once per allocation of the rest. A closure's allocations carry
   the closure's own frame name, `M.f.(fun)` (a named local function: `M.f.g`), as the innermost
   frame: both allocating the closure value inside `f` and allocating in its body. A predicate on
-  the innermost frame naming `M.f` (an exact name, where `interrupt_propagation`'s `"Cc_backend."`
-  test takes a module prefix) misses them all. `Interrupt_sweep.in_function` is a whole-stack
-  predicate instead (`List.exists` over every frame), so it still selects a closure allocation
+  the innermost frame naming `M.f` (an exact name, where `interrupt_propagation`'s `"Cc_toolchain."`
+  test takes a module prefix) misses them all. A predicate that lists several names claims each one
+  matched, as `cc_compile_interrupt` does for the compile pipeline: a function renamed or moved to
+  another module otherwise drops out of the sweep with every other claim still true.
+  `Interrupt_sweep.in_function` is a whole-stack predicate instead (`List.exists` over every frame), so it still selects a closure allocation
   whenever `M.f`'s own frame is further down the stack: a closure `f` calls through another
   function (`M.f.(fun) < Stdlib__List.iter < M.f`). It misses the allocation of the closure value
   itself, and a local function's body the compiler inlined into `f`, which a native probe shows with
@@ -4079,8 +4081,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   relabels an interrupt. A cleanup that first builds its list of removal closures (a `List.map`) can
   be cut the same way. Use the shared non-allocating helpers `Utils.with_acquired`,
   `Utils.protect_cleanup`, and `Utils.finish_cleanup` (or `Stdlib.Mutex.protect` for mutexes), as
-  `Cc_backend.compile_source`/`with_temporaries`/`remove_slots` and `Schedule_cache` do: each
-  temporary's slot is allocated before the temporary exists, removals run from those slots with each
+  `Cc_compile.compile_source`, `Cc_toolchain.with_temporaries`/`remove_slots` and `Schedule_cache`
+  do: each temporary's slot is allocated before the temporary exists, removals run from those slots with each
   slot emptied once done, and an interrupted removal finishes the pending ones before re-raising.
 - `Unix.open_process_out` has one window no caller can close: after it has spawned the child and
   before it returns the channel (`Unix.open_proc.(fun)`'s registration, `Stdlib__Hashtbl.add`), a
@@ -5555,7 +5557,8 @@ replacement for the fleet reservation or `tools/test-run.sh` wrapper.
   header (grep the job log for `File "`), never simply the last test to print: dune keeps running
   the other rules after a failure, and a test's chatty stderr can land last on a step whose only
   red is far earlier (gh-ocannl-1271).
-- The first shard of the Ubuntu/OCaml 5.5 main suite preprocesses `cc_backend.ml` with
+- The first shard of the Ubuntu/OCaml 5.5 main suite preprocesses cc's traced modules
+  (`cc_backend.ml`, `cc_compile.ml`) with
   `OCANNL_LOG_LEVEL_CC_BACKEND=3` and builds both `@check` and
   `@test/operations/runtest-cc_backend_trace_name` in that environment. The focused runtime test
   executes one cc routine and checks the bare result inside its `work` trace against the compiled
@@ -8763,9 +8766,13 @@ box.
 - `autotune_timing.ml`: `autotune_log`, `autotune_progress`.
 - `c_syntax.ml`: `cc_grid_private_bytes_cap`, `schedule_log_declines`.
 - `context.ml`: `debug_fill_fresh_outputs`.
-- `cc_backend.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`,
-  `cc_backend_probe_cache`, `cc_backend_simd_flags`, `cc_kernel_cache_mib`, `cc_parallel_grid`,
-  `cc_pool_core_class`.
+- `cc_backend.ml`: `cc_kernel_cache_mib`.
+- `cc_identity.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`,
+  `cc_backend_probe_cache`, `cc_backend_simd_flags`.
+- `cc_pool.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`, `cc_backend_probe_cache`,
+  `cc_backend_simd_flags`, `cc_parallel_grid`, `cc_pool_core_class`.
+- `cc_toolchain.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`,
+  `cc_backend_probe_cache`, `cc_backend_simd_flags`.
 - `cuda_backend.ml`: `cuda_kernel_cache_mib`.
 - `hip_backend.ml`: `hip_kernel_cache_mib`, `hip_scratch_validation`.
 - `low_level.ml`: `inline_complex_computations`, `inline_scalar_constexprs`,

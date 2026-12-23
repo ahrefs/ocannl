@@ -1,6 +1,7 @@
 single-unit compile pipeline: uninterrupted, the compile succeeds: true
 single-unit compile pipeline: a Break at each of its sampled allocations escapes the compile: true
 single-unit compile pipeline: every interrupted compile left no file behind: true
+single-unit compile pipeline: every listed function was interrupted at least once: true
 single-unit compile pipeline: every interrupted compile after dlopen closed its loaded handle: true
 a compiler starting: uninterrupted, the compile succeeds: true
 a compiler starting: a Break at each of its sampled allocations escapes the compile: true
@@ -11,6 +12,7 @@ a compiler being reaped: every interrupted compile reaped its compilers and left
 split compile pipeline: uninterrupted, the compile succeeds: true
 split compile pipeline: a Break at each of its sampled allocations escapes the compile: true
 split compile pipeline: every interrupted compile reaped its compilers and left no file, the process the standard library had not yet handed back aside: true
+split compile pipeline: every listed function was interrupted at least once: true
 the compiles were split into several translation units: true
 cc probe_cache_dir (missing parent): uninterrupted, the call takes its expected branch: true
 cc probe_cache_dir (missing parent): a Break at each of its sampled allocations escapes: true
@@ -35,6 +37,9 @@ cc target_fingerprint (read): every interrupted child left no temporary file beh
 cc timing_identity (cpu_model): uninterrupted, the call takes its expected branch: true
 cc timing_identity (cpu_model): a Break at each of its sampled allocations escapes: true
 cc timing_identity (cpu_model): every interrupted child left no temporary file behind: true
+cc timing_identity (its own frame): uninterrupted, the call takes its expected branch: true
+cc timing_identity (its own frame): a Break at each of its sampled allocations escapes: true
+cc timing_identity (its own frame): every interrupted child left no temporary file behind: true
 cc probe_openmp_provider (outer): uninterrupted, the call takes its expected branch: true
 cc probe_openmp_provider (outer): a Break at each of its sampled allocations escapes: true
 cc probe_openmp_provider (outer): every interrupted child left no temporary file behind (Windows mapped OpenMP DLL aside): true

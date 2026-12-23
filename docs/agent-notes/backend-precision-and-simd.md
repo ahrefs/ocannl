@@ -430,7 +430,7 @@ files.
   (two roundings), while the register tile's explicit FMA rounds once; clang has no such heuristic
   and fuses both. Packed `rounds:0` seeds therefore matched the serial loop on a Mac and missed it
   by an ulp on rog and minix, and `transformer_names`' samples moved with whichever seed won the
-  timing. `Cc_backend.fp_contract_flag` now adds `--param=avoid-fma-max-bits=0` (probed: clang
+  timing. `Cc_toolchain.fp_contract_flag` now adds `--param=avoid-fma-max-bits=0` (probed: clang
   rejects it under `-Werror`) to every contraction mode but `off`, so contraction follows the
   expression alone, as under clang (the parameter is in the codegen tag, so gcc boxes re-key).
   `schedule_pad` pins packed = serial bitwise on non-dyadic operands for every packing shape. Under
@@ -2796,8 +2796,8 @@ files.
   `bdver1` column is unfiled work, and until it exists the FMA4 claims in this note rest on the
   hand probes recorded here rather than on the suite.
 - **Reading the backend's own compile command: use `OCANNL_LOG_LEVEL_CC_BACKEND=3` or higher and a
-  text backend** (gh-ocannl-753, gh-ocannl-823). `cc_backend.ml` logs its exact invocation as
-  `[%log3 "command", _cmdline]`, which is the direct answer to "what flags did my kernel actually
+  text backend** (gh-ocannl-753, gh-ocannl-823). `cc_compile.ml` logs its exact invocation as
+  `[%log3 "command", command]`, which is the direct answer to "what flags did my kernel actually
   compile with". Three things stand between you and it, all established by running them. The gate is
   a PREPROCESSING one (`[%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_CC_BACKEND"]`,
   declared as a `preprocessor_deps` `env_var` in `arrayjit/lib/dune`), so a runtime `log_level`

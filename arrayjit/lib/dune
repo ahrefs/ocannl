@@ -359,6 +359,10 @@
    ppx_variants_conv
    ppx_minidebug))
  (modules
+  cc_toolchain
+  cc_pool
+  cc_identity
+  cc_compile
   cc_backend
   cuda_backend_impl
   hip_backend_impl

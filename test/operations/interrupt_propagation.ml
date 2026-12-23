@@ -129,11 +129,11 @@ let () =
   Unix.rmdir dangling_dir;
   Unix.rmdir dir
 
-(* --- the cc probes' temporaries ([Cc_backend.with_temporaries]) --- *)
+(* --- the cc probes' temporaries ([Cc_toolchain.with_temporaries]) --- *)
 
 (* Three entries: two files, and between them a directory, which the cleanup's [remove] refuses --
    the raise of that refusal from C is a point inside the cleanup itself. Swept: the allocations the
-   cc backend's own code makes, acquiring the slots and cleaning up. After every interrupted run
+   cc toolchain's own code makes, acquiring the slots and cleaning up. After every interrupted run
    both files must be gone. *)
 let () =
   let dir = scratch_dir "ocannl_interrupt_temps_" in
@@ -160,12 +160,12 @@ let () =
         if Stdlib.Sys.file_exists (path name) then Stdlib.Sys.remove (path name));
     gone
   in
-  let backend_code = function
-    | frame :: _ -> String.is_substring frame ~substring:"Cc_backend."
+  let toolchain_code = function
+    | frame :: _ -> String.is_substring frame ~substring:"Cc_toolchain."
     | [] -> false
   in
   let result =
-    Sweep.run ~within:backend_code ~after:files_gone (fun () ->
+    Sweep.run ~within:toolchain_code ~after:files_gone (fun () ->
         Context.Cc_backend.with_temporaries acquire)
   in
   Sweep.report "cc temporaries" result;

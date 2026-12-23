@@ -4,7 +4,7 @@
 
    In-process sweeps (in a private temp directory): - Single-unit and split multi-unit
    whole-pipeline sweeps over every sampled allocation of [compile_source] and the steps of
-   [c_compile_and_load] (the module [Cc_backend.Compile_steps]), proving temp-file ownership from
+   [c_compile_and_load] (the module [Cc_compile.Compile_steps]), proving temp-file ownership from
    source creation through library load (sources, objects, logs, and the linked library). On POSIX,
    where [unlink] succeeds while a library is still mapped, a C constructor/destructor witness also
    verifies every interrupted single-unit compile after [Dl.dlopen] calls [Dl.dlclose]. - Split
@@ -92,13 +92,28 @@ let make_failed_compile_case ~within =
         (Context.compile ~name:"irq_fail_probe" ctx comp Ir.Indexing.Empty
           : Context.t * Context.routine))
 
+(* One innermost frame name per case: a name that matches no allocation leaves its own case without
+   a point, which [Sweep.fresh_escapes] refuses. *)
+let timing_identity_case ~frame_name =
+  let after = make_temp_dir_clean () in
+  let within = function
+    | frame :: _ -> String.is_substring frame ~substring:frame_name
+    | [] -> false
+  in
+  Sweep.fresh_case ~within ~after ~uninterrupted:Result.is_ok (fun () ->
+      match Cc_backend.timing_identity () with
+      | Some _ -> ()
+      | None -> failwith "timing_identity returned None")
+
 let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
+  (* A frame of any of the cc backend's modules, all of them [Context]'s. *)
+  let cc_frame = String.is_substring ~substring:"Context__Cc_" in
   let in_cached_probe_read frames =
-    match before_frame "Cc_backend.cached_probe" frames with
+    match before_frame "Cc_toolchain.cached_probe" frames with
     | None -> false
     | Some [] -> false
     | Some (frame :: _ as inner) ->
-        (not (List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Cc_backend.")))
+        (not (List.exists inner ~f:cc_frame))
         && (not (List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Atomic_file")))
         && (String.is_substring frame ~substring:"Stdio__In_channel"
            || String.is_substring frame ~substring:"Stdlib__In_channel"
@@ -109,22 +124,22 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
            || String.is_substring frame ~substring:"Stdlib__Stdlib")
   in
   let in_cached_probe_publish frames =
-    match before_frame "Cc_backend.cached_probe" frames with
+    match before_frame "Cc_toolchain.cached_probe" frames with
     | None -> false
     | Some [] -> false
     | Some (frame :: _ as inner) ->
-        (not (List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Cc_backend.")))
+        (not (List.exists inner ~f:cc_frame))
         && (String.is_substring frame ~substring:"Utils__Atomic_file.write_all"
            || String.is_substring frame ~substring:"Utils__Atomic_file.with_channel"
            || String.is_substring frame ~substring:"Utils__Atomic_file.open_staging"
            || String.is_substring frame ~substring:"Utils__Atomic_file.publish_staged")
   in
   let in_cached_probe_cleanup_stale frames =
-    match before_frame "Cc_backend.cached_probe" frames with
+    match before_frame "Cc_toolchain.cached_probe" frames with
     | None -> false
     | Some [] -> false
     | Some (frame :: _ as inner) ->
-        (not (List.exists inner ~f:(fun f -> String.is_substring f ~substring:"Cc_backend.")))
+        (not (List.exists inner ~f:cc_frame))
         && (String.is_substring frame ~substring:"Utils__Atomic_file.cleanup_stale"
            || String.is_substring frame ~substring:"Utils__Atomic_file.sweep"
            || String.is_substring frame ~substring:"Utils__Atomic_file.remove_quietly")
@@ -217,12 +232,11 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
       fun () ->
         let after = make_temp_dir_clean () in
         let within frames =
-          match before_frame "Cc_backend.probe_compiles" frames with
+          match before_frame "Cc_toolchain.probe_compiles" frames with
           | None -> false
           | Some [] -> true
           | Some (frame :: _) ->
-              String.is_substring frame ~substring:"Cc_backend.probe_compiles"
-              || String.is_substring frame ~substring:"Stdio__Out_channel"
+              String.is_substring frame ~substring:"Stdio__Out_channel"
               || String.is_substring frame ~substring:"Stdlib__Filename"
               || String.is_substring frame ~substring:"Stdlib__Printf"
         in
@@ -233,7 +247,7 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         let after = make_temp_dir_clean () in
         let tag = ref "" in
         let within frames =
-          match before_frame "Cc_backend.target_fingerprint" frames with
+          match before_frame "Cc_identity.target_fingerprint" frames with
           | None -> false
           | Some [] -> false
           | Some (frame :: _) ->
@@ -257,7 +271,7 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         let after = make_temp_dir_clean () in
         let tag = ref "" in
         let within frames =
-          match before_frame "Cc_backend.target_fingerprint" frames with
+          match before_frame "Cc_identity.target_fingerprint" frames with
           | None -> false
           | Some [] -> false
           | Some (frame :: _) ->
@@ -275,29 +289,17 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         Sweep.fresh_case ~within ~after ~uninterrupted (fun () -> tag := Cc_backend.codegen_tag ())
     );
-    ( "timing-identity",
-      fun () ->
-        let after = make_temp_dir_clean () in
-        let within = function
-          | frame :: _ ->
-              String.is_substring frame ~substring:"Cc_backend.cpu_model"
-              || String.is_substring frame ~substring:"Cc_backend.timing_identity"
-          | [] -> false
-        in
-        Sweep.fresh_case ~within ~after ~uninterrupted:Result.is_ok (fun () ->
-            match Cc_backend.timing_identity () with
-            | Some _ -> ()
-            | None -> failwith "timing_identity returned None") );
+    ("timing-identity-cpu-model", fun () -> timing_identity_case ~frame_name:"Cc_identity.cpu_model");
+    ("timing-identity", fun () -> timing_identity_case ~frame_name:"Cc_identity.timing_identity");
     ( "probe-openmp-provider-outer",
       fun () ->
         let concrete = ref false in
         let within frames =
-          match before_frame "Cc_backend.probe_openmp_provider" frames with
+          match before_frame "Cc_identity.probe_openmp_provider" frames with
           | None -> false
           | Some [] -> true
           | Some (frame :: _) ->
-              String.is_substring frame ~substring:"Cc_backend.probe_openmp_provider"
-              || String.is_substring frame ~substring:"Stdio__Out_channel"
+              String.is_substring frame ~substring:"Stdio__Out_channel"
               || String.is_substring frame ~substring:"Stdlib__Printf"
               || String.is_substring frame ~substring:"Stdlib__Filename"
         in
@@ -308,7 +310,7 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
       fun () ->
         let observed = ref false in
         let within frames =
-          match before_frame "Cc_backend.probe_openmp_provider" frames with
+          match before_frame "Cc_identity.probe_openmp_provider" frames with
           | None -> false
           | Some [] -> false
           | Some (frame :: _ as inner) ->
@@ -321,7 +323,7 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
     ( "failed-compile-log-read",
       fun () ->
         let within frames =
-          match before_frame "Cc_backend.Compile_steps.classify_failure" frames with
+          match before_frame "Cc_compile.Compile_steps.classify_failure" frames with
           | None -> false
           | Some (frame :: _) ->
               String.is_substring frame ~substring:"Stdio__In_channel"
@@ -332,12 +334,11 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
     ( "post-failure-diagnosis",
       fun () ->
         let within frames =
-          match before_frame "Cc_backend.probe_kernel_toolchain" frames with
+          match before_frame "Cc_compile.probe_kernel_toolchain" frames with
           | None -> false
           | Some [] -> true
           | Some (frame :: _) ->
-              String.is_substring frame ~substring:"Cc_backend.probe_kernel_toolchain"
-              || String.is_substring frame ~substring:"Stdio__In_channel"
+              String.is_substring frame ~substring:"Stdio__In_channel"
               || String.is_substring frame ~substring:"Stdlib__In_channel"
         in
         make_failed_compile_case ~within );
@@ -584,16 +585,19 @@ let run_fresh_cc_sweeps parent =
     ~extra_args:fp_args ~case:"target-fingerprint-dump";
   claim_fresh ~site:"cc target_fingerprint (read)" ~check_clean:true ~with_child_env:fresh_tmp
     ~extra_args:fp_args ~case:"target-fingerprint-read";
+  let timing_identity_args =
+    [
+      "--ocannl_cc_backend_probe_cache=false";
+      "--ocannl_cc_backend_arch_flags=none";
+      "--ocannl_cc_backend_simd_flags=none";
+      "--ocannl_cc_parallel_grid=none";
+      "--ocannl_cc_backend_fp_contract=off";
+    ]
+  in
   claim_fresh ~site:"cc timing_identity (cpu_model)" ~check_clean:true ~with_child_env:fresh_tmp
-    ~extra_args:
-      [
-        "--ocannl_cc_backend_probe_cache=false";
-        "--ocannl_cc_backend_arch_flags=none";
-        "--ocannl_cc_backend_simd_flags=none";
-        "--ocannl_cc_parallel_grid=none";
-        "--ocannl_cc_backend_fp_contract=off";
-      ]
-    ~case:"timing-identity";
+    ~extra_args:timing_identity_args ~case:"timing-identity-cpu-model";
+  claim_fresh ~site:"cc timing_identity (its own frame)" ~check_clean:true ~with_child_env:fresh_tmp
+    ~extra_args:timing_identity_args ~case:"timing-identity";
   let openmp_args =
     [
       "--ocannl_cc_backend_probe_cache=false";
@@ -742,6 +746,16 @@ static void __attribute__((destructor)) ocannl_gh2850_on_unload(void) {
 #endif
 |}
 
+(* The functions a compile allocates in, by the name of their innermost frame. [c_compile_and_load]
+   only calls the steps and allocates nothing itself. *)
+let pipeline_frames =
+  [
+    "Cc_compile.compile_source";
+    "Cc_compile.Compile_steps.";
+    "Cc_compile.own_file";
+    "Cc_compile.load_retrying_signing_refusal";
+  ]
+
 let run directory witness_dir =
   let ctx = Context.cpu () in
   let x = TDSL.range 16 in
@@ -795,14 +809,25 @@ let run directory witness_dir =
   and reaping = sweep (Sweep.in_function "Unix.close_process_out") in
   let in_compile_pipeline = function
     | frame :: _ ->
-        String.is_substring frame ~substring:"Cc_backend.compile_source"
-        || String.is_substring frame ~substring:"Cc_backend.c_compile_and_load"
-        || String.is_substring frame ~substring:"Cc_backend.Compile_steps."
-        || String.is_substring frame ~substring:"Cc_backend.own_file"
-        || String.is_substring frame ~substring:"Cc_backend.load_retrying_signing_refusal"
+        List.exists pipeline_frames ~f:(fun name -> String.is_substring frame ~substring:name)
     | [] -> false
   in
-  let split_pipeline = sweep in_compile_pipeline in
+  let split_fired = ref [] and single_fired = ref [] in
+  let recording fired after ~fired_at =
+    Option.iter (List.hd fired_at) ~f:(fun frame -> fired := frame :: !fired);
+    after ~fired_at
+  in
+  (* A listed name that matches nothing -- its function renamed, or moved to another module -- only
+     thins the sweep, whose other claims stay true over what is left. *)
+  let claim_every_name_swept ~fired label =
+    p_all label pipeline_frames ~f:(fun name ->
+        let hits = List.count !fired ~f:(String.is_substring ~substring:name) in
+        Stdio.eprintf "%s: %d at %s (not part of the golden)\n%!" label hits name;
+        hits > 0)
+  in
+  let split_pipeline =
+    lazy (Sweep.run ~within:in_compile_pipeline ~after:(recording split_fired clean) compile)
+  in
   let witness_h = Stdlib.Filename.concat witness_dir "load_witness.h" in
   let witness_log = Stdlib.Filename.concat witness_dir "load_witness.log" in
   let base_compiler = Cc_backend.compiler_command () in
@@ -843,7 +868,11 @@ let run directory witness_dir =
       if loads <> unloads then Int.incr unmatched_loads);
     List.is_empty added
   in
-  let single_pipeline = Sweep.run ~within:in_compile_pipeline ~after:single_clean single_compile in
+  let single_pipeline =
+    Sweep.run ~within:in_compile_pipeline
+      ~after:(recording single_fired single_clean)
+      single_compile
+  in
   Sweep.report "single-unit compile pipeline" single_pipeline;
   if not Stdlib.Sys.win32 then
     Stdio.eprintf
@@ -857,6 +886,8 @@ let run directory witness_dir =
     (Sweep.escapes single_pipeline);
   p "single-unit compile pipeline: every interrupted compile left no file behind"
     (single_pipeline.Sweep.unclean = 0);
+  claim_every_name_swept ~fired:single_fired
+    "single-unit compile pipeline: every listed function was interrupted at least once";
   in_leg ~leg:posix_load_witness_leg
     "single-unit compile pipeline: every interrupted compile after dlopen closed its loaded handle"
     (fun label -> p label (!total_loads > 0 && !unmatched_loads = 0));
@@ -878,6 +909,10 @@ let run directory witness_dir =
         "%s: every interrupted compile reaped its compilers and left no file, the process the \
          standard library had not yet handed back aside"
         what (fun label -> p label ((Lazy.force result).Sweep.unclean = 0)));
+  in_leg ~leg:split_leg
+    "split compile pipeline: every listed function was interrupted at least once" (fun label ->
+      ignore (Lazy.force split_pipeline : _ Sweep.t);
+      claim_every_name_swept ~fired:split_fired label);
   in_leg ~leg:split_leg "the compiles were split into several translation units" (fun label ->
       p label (Cc_backend.translation_units_compiled () - units_before >= 2));
   if not Stdlib.Sys.win32 then

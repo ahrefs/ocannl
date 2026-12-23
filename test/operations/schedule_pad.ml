@@ -365,8 +365,8 @@ let () =
    a tenth and of a third, cycled over prime moduli). The register tile spells its update as an
    explicit FMA; the serial loop's [acc + a * b] is the C compiler's to contract, and gcc's x86
    tunings used to decline exactly this loop-carried chain while clang fused it, so the seeds agreed
-   with the serial loop on a Mac and missed it by an ulp on Linux ([Cc_backend.fp_contract_flag] now
-   turns that heuristic off). Under [cc_backend_fp_contract=off] the tile renders its update
+   with the serial loop on a Mac and missed it by an ulp on Linux ([Cc_toolchain.fp_contract_flag]
+   now turns that heuristic off). Under [cc_backend_fp_contract=off] the tile renders its update
    unfused, as the serial loop computes it (gh-ocannl-1457), so the claim holds there too; under
    [on] with a gcc before 14, or on a target without an FMA, nothing contracts the serial loop while
    the tile fuses, so the claim is skipped there: a bitwise claim there needs [fp_contract=true]
