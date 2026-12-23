@@ -1408,7 +1408,7 @@ let einsum_slot_spec_to_dims_bio ?(fixed_index = `Pin_var) ~spec_text ~sh_id ~ro
         let d = Row.Var var in
         proj_env_update := Map.add_exn !proj_env_update ~key:var ~data:(Idx.Fixed_idx i);
         extras :=
-          Row.Dim_constr
+          Row.Minted.Dim_constr
             {
               d;
               constr = At_least_dim { d_min = i + 1; sites = [ { spec = spec_text; kind } ] };
@@ -1541,25 +1541,15 @@ let previous_of (r : delayed_var_ref) =
 (* A row's product equals a dimension: a dimension/row tie between capture references. Its
    coefficient is a constant, which a shape-scheme trace can carry (gh-ocannl-1890). *)
 let product_tie ~origin row_var dim_var =
-  Row.Rows_constr
-    {
-      r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
-      constr =
-        Total_elems
-          {
-            numerator =
-              Strided_var
-                {
-                  coeff = Utils.safe_value "capture_product_tie" 1;
-                  var = dim_var;
-                  denom = 1;
-                  round_up = false;
-                };
-            divided_by = [];
-            keep_axis = false;
-          };
-      origin;
-    }
+  Row.Minted.to_constraint
+  @@ Strided_total
+       {
+         r = One_row (Row.get_row_for_var Row.empty_provenance row_var);
+         coeff = Utils.safe_value "capture_product_tie" 1;
+         var = dim_var;
+         round_up = false;
+         origin;
+       }
 
 (* A number supplied by a setter or a row product claims only a size. A dimension's published
    solution also carries its basis, and equality must keep that claim. *)
@@ -1760,11 +1750,11 @@ let check_capture_labels ~(spec : einsum_spec) ~dim_var_env ~row_var_env ~error_
     and a row binding is [Row_eq]-tied to the carried row instead.
 
     Projection derivation emits no tie and no row constraint, but it does emit a dim binding's
-    solved value, a size ({!capture_constraints} keeps it apart): the closed shapes carry every
-    axis's extent except the split of a concatenated axis into components, so a middle extraction
-    ([p^o^q => o]) could not re-solve without it (gh-ocannl-1656). [derive_projections] gives these
-    constraints to its projection-local solve only, never to [Row.get_proj_equations] -- a size
-    equates no index (and a dimension-1 value there would pin the axis to [Fixed_idx 0]). *)
+    solved value, a size: the closed shapes carry every axis's extent except the split of a
+    concatenated axis into components, so a middle extraction ([p^o^q => o]) could not re-solve
+    without it (gh-ocannl-1656). [derive_projections] gives these constraints to its
+    projection-local solve only, never to [Row.get_proj_equations] -- a size equates no index (and a
+    dimension-1 value there would pin the axis to [Fixed_idx 0]). *)
 let bind_delayed_vars_to_envs ~for_projections ~spec ~dim_var_env ~row_var_env ~error_shapes
     dim_refs =
   check_capture_labels ~spec ~dim_var_env ~row_var_env ~error_shapes dim_refs;
@@ -1785,23 +1775,6 @@ let bind_delayed_vars_to_envs ~for_projections ~spec ~dim_var_env ~row_var_env ~
           match Hashtbl.find row_var_env label with
           | Some var -> bind_ref ~for_projections ~error_shapes delayed_ref (`Row var)
           | None -> assert false))
-
-(* The constraints binding an operation's capture references ({!bind_delayed_vars_to_envs}).
-   Projection derivation passes [projection_sizing], and its bindings -- sizes for its local solve
-   only, which must never reach [Row.get_proj_equations] -- go there instead of into the step's
-   constraint list: the separation is the list a constraint is in, not an origin tag a solve could
-   trim (gh-ocannl-2043). *)
-let capture_constraints ?projection_sizing ~spec ~dim_var_env ~row_var_env ~error_shapes dim_refs =
-  let for_projections = Option.is_some projection_sizing in
-  let bound =
-    bind_delayed_vars_to_envs ~for_projections ~spec ~dim_var_env ~row_var_env ~error_shapes
-      dim_refs
-  in
-  match projection_sizing with
-  | None -> bound
-  | Some sizing ->
-      sizing := !sizing @ bound;
-      []
 
 (** Refuses a padded ([=+]) window in the result slot of an einsum spec (gh-ocannl-1550). A padded
     window on the result would be a padded transposed convolution: the result's index is the affine
@@ -1948,7 +1921,7 @@ let spec_row_eq ~spec ~spec_side ~operation (sh : t) kind spec_row =
     | `Lhs -> (spec_row, sh_row, spec, sh.debug_name)
     | `Rhs -> (sh_row, spec_row, sh.debug_name, spec)
   in
-  Row.Row_eq
+  Row.Minted.Row_eq
     {
       r1;
       r2;
@@ -1966,8 +1939,9 @@ let spec_row_eq ~spec ~spec_side ~operation (sh : t) kind spec_row =
     [arg_label_prefix] is the prefix for RHS [Row_eq] origins; the index (1-based) is appended,
     yielding e.g. ["Broadcast ARGUMENT 1"]. [error_shapes] is the shape list for error context.
 
-    Returns [(proj_env, emptiable_vars, non_zero_vars, inequalities)]. *)
-let einsum_n_constraints ?projection_sizing ~(spec : einsum_spec)
+    Returns [(proj_env, emptiable_vars, non_zero_vars, captures, inequalities)], the first list as
+    in [get_inequalities]. *)
+let einsum_n_constraints ~for_projections ~(spec : einsum_spec)
     ~(rhs_slots : (parsed_axis_labels * t) list) ~(cur_sh : t) ~ls_lhs ~dim_refs ~result_label
     ~arg_label_prefix ~(error_shapes : t list) ?(lhs_constraints_first = false) () =
   let row_var_env = Hashtbl.create (module String) in
@@ -1987,9 +1961,9 @@ let einsum_n_constraints ?projection_sizing ~(spec : einsum_spec)
   in
   check_dim_row_var_name_clash ~spec ~error_trace:[ Shape_mismatch error_shapes ] dim_var_env
     row_var_env;
-  let extras_dim_refs =
-    capture_constraints ?projection_sizing ~spec:einsum_spec ~dim_var_env ~row_var_env ~error_shapes
-      dim_refs
+  let captures =
+    bind_delayed_vars_to_envs ~for_projections ~spec:einsum_spec ~dim_var_env ~row_var_env
+      ~error_shapes dim_refs
   in
   let proj_env =
     let combine ~key:_ _ _ = assert false in
@@ -2012,7 +1986,7 @@ let einsum_n_constraints ?projection_sizing ~(spec : einsum_spec)
     if lhs_constraints_first then lhs_constraints @ rhs_constraints
     else rhs_constraints @ lhs_constraints
   in
-  (proj_env, emptiable_vars, non_zero_vars, extras_dim_refs @ extras_lhs @ ordered_constraints)
+  (proj_env, emptiable_vars, non_zero_vars, captures, extras_lhs @ ordered_constraints)
 
 let unused_shapes = Session.counted session "unused_shapes" (Set.empty (module Int))
 
@@ -2042,8 +2016,8 @@ let no_empties =
 
 let state = Session.fingerprinted session "state" Row.empty_env
 
-let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_einsum_step) :
-    proj_axis_env * zero_permissions * Row.constraint_ list =
+let einsum_step_inequalities ~for_projections ~(cur_sh : t) (parsed : parsed_einsum_step) :
+    proj_axis_env * zero_permissions * Row.constraint_ list * Row.Minted.t list =
   let open Row in
   match parsed with
   | Parsed_permute { spec = einsum_spec; dim_refs; ls_rhs; ls_lhs; sh } ->
@@ -2063,8 +2037,8 @@ let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_e
       check_dim_row_var_name_clash ~spec
         ~error_trace:[ Shape_mismatch [ cur_sh; sh ] ]
         dim_var_env row_var_env;
-      let extras_dim_refs =
-        capture_constraints ?projection_sizing ~spec:einsum_spec ~dim_var_env ~row_var_env
+      let captures =
+        bind_delayed_vars_to_envs ~for_projections ~spec:einsum_spec ~dim_var_env ~row_var_env
           ~error_shapes:[ cur_sh; sh ] dim_refs
       in
       let proj_env =
@@ -2079,7 +2053,8 @@ let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_e
       let eq_arg = spec_row_eq ~spec ~spec_side:`Lhs ~operation:"Permute ARGUMENT" sh in
       ( proj_env,
         { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
-        extras_dim_refs @ extras_rhs @ extras_lhs
+        captures,
+        extras_rhs @ extras_lhs
         @ [
             eq_res `Batch b_lhs;
             eq_arg `Batch b_rhs;
@@ -2094,8 +2069,8 @@ let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_e
       add_var_used_in_spec_or_compose cur_sh.input.bcast;
       add_var_used_in_spec_or_compose sh1.input.bcast;
       add_var_used_in_spec_or_compose sh2.input.bcast;
-      let proj_env, emptiable_vars, non_zero_vars, inequalities =
-        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
+      let proj_env, emptiable_vars, non_zero_vars, captures, inequalities =
+        einsum_n_constraints ~for_projections ~spec:einsum_spec
           ~rhs_slots:[ (ls_rhs1, sh1); (ls_rhs2, sh2) ]
           ~cur_sh ~ls_lhs ~dim_refs ~result_label:"Broadcast RESULT"
           ~arg_label_prefix:"Broadcast ARGUMENT" ~error_shapes:[ cur_sh; sh1; sh2 ]
@@ -2103,18 +2078,22 @@ let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_e
       in
       ( proj_env,
         { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
+        captures,
         inequalities )
   | Parsed_block { spec = einsum_spec; delayed_vars; rhs_slots; ls_lhs } ->
       let rhses = List.map rhs_slots ~f:snd in
       List.iter rhses ~f:(fun sh -> unmark_unused sh.id);
       add_var_used_in_spec_or_compose cur_sh.input.bcast;
       List.iter rhses ~f:(fun sh -> add_var_used_in_spec_or_compose sh.input.bcast);
-      let proj_env, emptiable_vars, non_zero_vars, inequalities =
-        einsum_n_constraints ?projection_sizing ~spec:einsum_spec ~rhs_slots ~cur_sh ~ls_lhs
+      let proj_env, emptiable_vars, non_zero_vars, captures, inequalities =
+        einsum_n_constraints ~for_projections ~spec:einsum_spec ~rhs_slots ~cur_sh ~ls_lhs
           ~dim_refs:delayed_vars ~result_label:"Block RESULT" ~arg_label_prefix:"Block ARGUMENT"
           ~error_shapes:(cur_sh :: rhses) ()
       in
-      (proj_env, { discardable_vars = emptiable_vars; emptiable_vars; non_zero_vars }, inequalities)
+      ( proj_env,
+        { discardable_vars = emptiable_vars; emptiable_vars; non_zero_vars },
+        captures,
+        inequalities )
   | Parsed_einsum_tern
       { spec = einsum_spec; dim_refs; ls_rhs1; ls_rhs2; ls_rhs3; ls_lhs; sh1; sh2; sh3 } ->
       unmark_unused sh1.id;
@@ -2124,19 +2103,21 @@ let einsum_step_inequalities ?projection_sizing ~(cur_sh : t) (parsed : parsed_e
       add_var_used_in_spec_or_compose sh1.input.bcast;
       add_var_used_in_spec_or_compose sh2.input.bcast;
       add_var_used_in_spec_or_compose sh3.input.bcast;
-      let proj_env, emptiable_vars, non_zero_vars, inequalities =
-        einsum_n_constraints ?projection_sizing ~spec:einsum_spec
+      let proj_env, emptiable_vars, non_zero_vars, captures, inequalities =
+        einsum_n_constraints ~for_projections ~spec:einsum_spec
           ~rhs_slots:[ (ls_rhs1, sh1); (ls_rhs2, sh2); (ls_rhs3, sh3) ]
           ~cur_sh ~ls_lhs ~dim_refs ~result_label:"Broadcast RESULT"
           ~arg_label_prefix:"Broadcast ARGUMENT" ~error_shapes:[ cur_sh; sh1; sh2; sh3 ] ()
       in
       ( proj_env,
         { discardable_vars = dim_var_set_empty; emptiable_vars; non_zero_vars },
+        captures,
         inequalities )
 
 let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
-    proj_axis_env * zero_permissions * Row.constraint_ list =
+    proj_axis_env * zero_permissions * Row.Minted.t list =
   let open Row in
+  let open Row.Minted in
   let defaults ineqs = (dim_map_empty, no_empties, ineqs) in
   let ineq ?(res_sh = cur_sh) lhs_kind opnd_sh rhs_kind operation =
     Row_ineq
@@ -2173,22 +2154,29 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
     ]
   in
   let rows_of_shape sh = Row.Three_rows (sh.batch, sh.output, sh.input) in
-  let whole_shape_constr ~rhs_name ~operation constr =
-    Rows_constr
+  let whole_shape_origin ~rhs_name ~operation =
+    [
+      {
+        lhs_name = cur_sh.debug_name;
+        lhs_kind = `Batch;
+        rhs_name;
+        rhs_kind = `Output;
+        operation = Some operation;
+      };
+    ]
+  in
+  let whole_shape_total ~rhs_name ~keep_axis n =
+    Num_elems
       {
         r = rows_of_shape cur_sh;
-        constr;
-        origin =
-          [
-            {
-              lhs_name = cur_sh.debug_name;
-              lhs_kind = `Batch;
-              rhs_name;
-              rhs_kind = `Output;
-              operation = Some operation;
-            };
-          ];
+        n;
+        keep_axis;
+        origin = whole_shape_origin ~rhs_name ~operation:"Total_elems";
       }
+  in
+  let whole_shape_exact ~rhs_name dims =
+    Exact
+      { r = rows_of_shape cur_sh; dims; origin = whole_shape_origin ~rhs_name ~operation:"Exact" }
   in
   match logic with
   | Terminal { is_param; logic = Fetch Range_over_offsets } -> defaults @@ mark_terminal ~is_param
@@ -2196,16 +2184,11 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
       defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Constant_bits _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Data (Reshape nd) } ->
+      (* [keep_axis]: a 1-element reshape prefers keeping a single dim-1 axis over collapsing to a
+         scalar when nothing else constrains the rows (gh-460). *)
       defaults
-      @@ whole_shape_constr ~rhs_name:"Reshape" ~operation:"Total_elems"
-           (* [keep_axis]: a 1-element reshape prefers keeping a single dim-1 axis over collapsing
-              to a scalar when nothing else constrains the rows (gh-460). *)
-           (Total_elems
-              {
-                numerator = Num_elems (Array.fold (Ir.Ndarray.dims nd) ~init:1 ~f:( * ));
-                divided_by = [];
-                keep_axis = true;
-              })
+      @@ whole_shape_total ~rhs_name:"Reshape" ~keep_axis:true
+           (Array.fold (Ir.Ndarray.dims nd) ~init:1 ~f:( * ))
          :: mark_terminal ~is_param
   | Terminal { is_param; logic = Data (Keep_shape_no_padding nd) } ->
       (* FIXME: constrain padding to "not padded". *)
@@ -2213,11 +2196,10 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
       @@ (if for_projections then []
           else
             [
-              whole_shape_constr ~rhs_name:"Keep_shape_no_padding" ~operation:"Exact"
-                (Exact
-                   (Ir.Ndarray.dims nd
-                   |> Array.map ~f:(fun d -> get_default_dim ~d ())
-                   |> Array.to_list));
+              whole_shape_exact ~rhs_name:"Keep_shape_no_padding"
+                (Ir.Ndarray.dims nd
+                |> Array.map ~f:(fun d -> get_default_dim ~d ())
+                |> Array.to_list);
             ])
       @ mark_terminal ~is_param
   | Terminal { is_param; logic = Data (Padded { data; padding; padded_value }) } ->
@@ -2226,28 +2208,25 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
       @@ (if for_projections then []
           else
             [
-              whole_shape_constr ~rhs_name:"Padded" ~operation:"Exact"
-                (Exact
-                   (* The ndarray is padded as given: the shape's (logical) dims exclude the
-                      margins. The committed widths and neutral element themselves are enforced
-                      against later demands via the tnode's forced padding lazy (see
-                      [fresh_proj_ids]). *)
-                   (Ir.Ndarray.dims data
-                   |> Array.mapi ~f:(fun i d ->
-                       let d =
-                         if i < Array.length padding then
-                           d - padding.(i).Ir.Ops.left - padding.(i).Ir.Ops.right
-                         else d
-                       in
-                       get_default_dim ~d ())
-                   |> Array.to_list));
+              whole_shape_exact ~rhs_name:"Padded"
+                (* The ndarray is padded as given: the shape's (logical) dims exclude the margins.
+                   The committed widths and neutral element themselves are enforced against later
+                   demands via the tnode's forced padding lazy (see [fresh_proj_ids]). *)
+                (Ir.Ndarray.dims data
+                |> Array.mapi ~f:(fun i d ->
+                    let d =
+                      if i < Array.length padding then
+                        d - padding.(i).Ir.Ops.left - padding.(i).Ir.Ops.right
+                      else d
+                    in
+                    get_default_dim ~d ())
+                |> Array.to_list);
             ])
       @ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Constant_fill values) } ->
       let len = Array.length values in
       defaults
-      @@ whole_shape_constr ~rhs_name:"Constant_fill" ~operation:"Total_elems"
-           (Total_elems { numerator = Num_elems len; divided_by = []; keep_axis = false })
+      @@ whole_shape_total ~rhs_name:"Constant_fill" ~keep_axis:false len
          :: mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Embed_symbol _) } -> defaults @@ mark_terminal ~is_param
   | Terminal { is_param; logic = Fetch (Embed_dim _) } -> defaults @@ mark_terminal ~is_param
@@ -2428,10 +2407,10 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
       in
       defaults
       @@ [
-           Rows_constr
+           Exact
              {
                r = rows_of_shape sh;
-               constr = Row.Exact [ Var var ];
+               dims = [ Var var ];
                origin =
                  [
                    {
@@ -2443,19 +2422,15 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
                    };
                  ];
              };
-           Rows_constr
+           Strided_total
              {
                r = rows_of_shape cur_sh;
-               constr =
-                 Total_elems
-                   {
-                     (* [round_up]: the result total need not be a multiple of [coeff]; the counter
-                        gets [ceil(total / coeff)] blocks and the last block is consumed partially
-                        (tail-peeled in [Assignments] lowering). *)
-                     numerator = Row.Strided_var { coeff; var; denom = 1; round_up = true };
-                     divided_by = [];
-                     keep_axis = false;
-                   };
+               coeff;
+               var;
+               (* The result total need not be a multiple of [coeff]; the counter gets [ceil(total /
+                  coeff)] blocks and the last block is consumed partially (tail-peeled in
+                  [Assignments] lowering). *)
+               round_up = true;
                origin =
                  [
                    {
@@ -2472,19 +2447,23 @@ let non_einsum_inequalities ~for_projections ~(cur_sh : t) ~result_prec logic :
       (* [parsed_einsum] is [Some _] for every einsum-family logic. *)
       assert false
 
-(* [projection_sizing]: given by {!derive_projections} only, the one way to ask for its constraints;
-   the step's capture sizes are added there and are absent from the result
-   ({!capture_constraints}). *)
-let%debug4_sexp get_inequalities ?projection_sizing
+(* The constraints binding the step's captures ({!bind_delayed_vars_to_envs}), then the step's own.
+   The captures are for a solver only: under [for_projections] they are sizes, which must never
+   reach [Row.get_proj_equations], and the lists' types keep them apart, not an origin tag a solve
+   could trim (gh-ocannl-2043, gh-ocannl-2717). A solve that takes both takes the captures first. *)
+let%debug4_sexp get_inequalities ~for_projections
     ({ shape = cur_sh; logic; result_prec; parsed_einsum; _ } as _upd : update_step) :
-    proj_axis_env * zero_permissions * Row.constraint_ list =
-  let for_projections = Option.is_some projection_sizing in
+    proj_axis_env * zero_permissions * Row.constraint_ list * Row.Minted.t list =
   unmark_unused cur_sh.id;
   let _debug_cur_sh : t = cur_sh in
   let _debug_logic : logic = logic in
   match Lazy.force parsed_einsum with
-  | Some parsed -> einsum_step_inequalities ?projection_sizing ~cur_sh parsed
-  | None -> non_einsum_inequalities ~for_projections ~cur_sh ~result_prec logic
+  | Some parsed -> einsum_step_inequalities ~for_projections ~cur_sh parsed
+  | None ->
+      let proj_axis_env, zero_perms, minted =
+        non_einsum_inequalities ~for_projections ~cur_sh ~result_prec logic
+      in
+      (proj_axis_env, zero_perms, [], minted)
 
 (* Depth of tensor-operation constructions in progress: [Tensor.op] raises it around its [op_asn]
    (see [with_construction_window]). While it is positive, finalizing inference is refused at the
@@ -3149,7 +3128,9 @@ let product_space_shape ~(shape : t) ~(logic : logic) : t =
       einsum_slot_spec_to_dims_bio ~spec_text:spec ~sh_id:sh.id ~row_var_env ~dim_var_env ls
     in
     let eq = spec_row_eq ~spec ~spec_side:`Lhs ~operation:label sh in
-    constraints := extras @ [ eq `Batch b; eq `Input i; eq `Output o ] @ !constraints;
+    constraints :=
+      List.map ~f:Row.Minted.to_constraint (extras @ [ eq `Batch b; eq `Input i; eq `Output o ])
+      @ !constraints;
     bio
   in
   let bio_rhs_list =
@@ -3843,11 +3824,10 @@ let merge_dealiased_padding copies =
       if Option.is_none orig.padding_elem then set_padding_elem orig copy.padding_elem)
 
 (* The Stage1 solve of projection derivation, its capture sizes [sizing] last (gh-ocannl-2033). A
-   size ({!capture_constraints}) stands in for what the operation's closed axes leave open, the
-   split of a concatenated axis or a padded window's kernel, and makes no basis claim: where the
-   axes already fix the variable at that size it is dropped, so the tag they carry stands -- the
-   broadcast top a free capture closed to, a named tag an operand gave it. A different size still
-   meets them, and is refused there. *)
+   size stands in for what the operation's closed axes leave open, the split of a concatenated axis
+   or a padded window's kernel, and makes no basis claim: where the axes already fix the variable at
+   that size it is dropped, so the tag they carry stands -- the broadcast top a free capture closed
+   to, a named tag an operand gave it. A different size still meets them, and is refused there. *)
 let solve_with_sizing ~zero_perms:{ discardable_vars; emptiable_vars; non_zero_vars } ~sizing ineqs
     =
   let unsolved, env =
@@ -4026,15 +4006,16 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   let parsed_einsum = Lazy.force update_step.parsed_einsum in
   let resolved_padding = fresh_proj_ids update_step in
   let _debug_update_step : update_step = update_step in
-  let sizing = ref [] in
-  let (proj_axis_env, zero_perms, ineqs) : proj_axis_env * zero_permissions * Row.constraint_ list =
-    get_inequalities ~projection_sizing:sizing update_step
+  let proj_axis_env, zero_perms, sizing, minted =
+    get_inequalities ~for_projections:true update_step
   in
   (* We need to solve the equations/inequalities one last time because of fresh row variables
      potentially generated by [get_inequalities]. Since the variables in the shapes must be
      substituted-out at this point, the global state is already an empty env, but in principle we
      want to only find a local solution to not contaminate projections across operations. *)
-  let unsolved, local_env = solve_with_sizing ~zero_perms ~sizing:!sizing ineqs in
+  let unsolved, local_env =
+    solve_with_sizing ~zero_perms ~sizing (List.map minted ~f:Row.Minted.to_constraint)
+  in
   let unsolved, local_env = Row.solve_inequalities ~stage:Stage2 unsolved local_env in
   let unsolved, local_env = Row.solve_inequalities ~stage:Stage3 unsolved local_env in
   let unsolved, local_env = Row.solve_inequalities ~stage:Stage4 unsolved local_env in
@@ -4048,17 +4029,17 @@ let%debug4_sexp derive_projections (update_step : update_step) : unit =
   let terminal_rows_for_inputs =
     List.concat_map rhs ~f:(fun sh ->
         [
-          Row.Terminal_row (false, sh.batch, []);
-          Row.Terminal_row (false, sh.input, []);
-          Row.Terminal_row (false, sh.output, []);
+          Row.Minted.Terminal_row (false, sh.batch, []);
+          Row.Minted.Terminal_row (false, sh.input, []);
+          Row.Minted.Terminal_row (false, sh.output, []);
         ])
   in
-  (* Important: ineqs must not be substituted / solved before getting proj_equations, because
-     get_inequalities provides indexing information that is lost after substitution. *)
+  (* As minted, not as solved: [get_inequalities] provides indexing information that is lost after
+     substitution. *)
   let proj_eqs : Row.proj_equation list =
     Row.get_proj_equations
       ?spec:(Option.map parsed_einsum ~f:(fun p -> spec_text (spec_of_parsed p)))
-      (terminal_rows_for_inputs @ ineqs)
+      (terminal_rows_for_inputs @ minted)
       proj_axis_env local_env
   in
   (* resolved_padding is passed for verification only - to check that operation padding doesn't
@@ -4441,9 +4422,10 @@ let propagate_inline (update_step : update_step) : unit =
       (* Allow the derivation of constraints to depend on the shapes (currently, only Batch_slice
          does). *)
       iter_shapes update_step ~f:(apply_env_t (Session.get state));
-      let _, { discardable_vars; emptiable_vars; non_zero_vars }, ineqs =
-        get_inequalities update_step
+      let _, { discardable_vars; emptiable_vars; non_zero_vars }, captures, minted =
+        get_inequalities ~for_projections:false update_step
       in
+      let ineqs = captures @ List.map minted ~f:Row.Minted.to_constraint in
       Session.set active_update_steps (update_step :: Session.get active_update_steps);
       Session.set active_constraints (ineqs @ Session.get active_constraints);
       if not (tracing_in_progress ()) then

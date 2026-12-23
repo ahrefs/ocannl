@@ -696,7 +696,7 @@ let () =
         try
           ignore
             (Row.get_proj_equations
-               [ Row.Terminal_dim (false, composite_win, []) ]
+               [ Row.Minted.Terminal_dim (false, composite_win, []) ]
                Row.dim_map_empty Row.empty_env
               : Row.proj_equation list);
           false
@@ -731,7 +731,7 @@ let () =
         let y = Row.get_var ~name:"y" () in
         let eqs =
           Row.get_proj_equations
-            [ Row.Dim_eq { d1 = Var y; d2 = rhs; origin = [] } ]
+            [ Row.Minted.Dim_eq { d1 = Var y; d2 = rhs; origin = [] } ]
             Row.dim_map_empty Row.empty_env
         in
         let penv = Row.solve_proj_equations eqs ~resolved_padding:[] in
@@ -776,7 +776,7 @@ let () =
       let o_fresh = List.hd_exn o_row.dims in
       let eqs =
         Row.get_proj_equations
-          [ Row.Terminal_dim (false, o_fresh, []) ]
+          [ Row.Minted.Terminal_dim (false, o_fresh, []) ]
           Row.dim_map_empty Row.empty_env
       in
       let proj_env1 = Row.solve_proj_equations eqs ~resolved_padding:[] in

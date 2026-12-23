@@ -46,7 +46,7 @@ let derive ?(constraints = []) ~terminals vars dims =
   let constraints =
     List.map
       (terminals @ List.map vars ~f:(fun v -> Row.Var v))
-      ~f:(fun d -> (Terminal_dim (false, d, []) : Row.constraint_))
+      ~f:(fun d -> (Terminal_dim (false, d, []) : Row.Minted.t))
     @ constraints
   in
   let eqs = Row.get_proj_equations constraints Row.dim_map_empty env in

@@ -81,7 +81,10 @@ where `P` is the projection-axis environment, `Z` is the pair of zero-permission
 sets (`discardable_vars`, allowed for closure to guess `0` under block semantics,
 and `emptiable_vars`, allowed to bind a stated or forced `0` across einsum-family
 and block specs, with `discardable_vars ⊆ emptiable_vars`), and `Phi` is the
-generated shape-constraint list. `get_inequalities` implements this judgment.
+generated shape-constraint list. `get_inequalities` implements this judgment,
+returning `Phi` in two parts: the constraints binding the step's captures, for a
+solver only, and the step's own as `Row.Minted.t`, which projection inference
+also reads.
 
 ## 2. Rows Generated from Specs
 

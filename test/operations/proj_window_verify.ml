@@ -39,7 +39,7 @@ let target_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_00
 let outer_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_004
 let outermost_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_889_005
 let var name = Row.get_var ~name ()
-let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
+let eq d1 d2 : Row.Minted.t = Dim_eq { d1; d2; origin = [] }
 
 let window ?(offset = 0) stride over : Row.dim =
   Affine { stride; over; conv = None; stride_offset = offset }
@@ -48,7 +48,7 @@ let kernel_window stride over dilation kernel : Row.dim =
   Affine { stride; over; conv = Some { dilation; kernel; use_padding = false }; stride_offset = 0 }
 
 let solve ?(solved = []) constraints =
-  let constraints = (Terminal_dim (false, x_dim, []) : Row.constraint_) :: constraints in
+  let constraints = (Terminal_dim (false, x_dim, []) : Row.Minted.t) :: constraints in
   let proj_axis_env =
     List.fold solved ~init:Row.dim_map_empty ~f:(fun env (v, idx) ->
         Map.add_exn env ~key:v ~data:idx)

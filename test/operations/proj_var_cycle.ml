@@ -26,11 +26,11 @@ module Idx = Ir.Indexing
 
 let x_dim = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:1_790_001
 let var name : Row.dim = Var (Row.get_var ~name ())
-let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
+let eq d1 d2 : Row.Minted.t = Dim_eq { d1; d2; origin = [] }
 let strided over : Row.dim = Affine { stride = 2; over; conv = None; stride_offset = 0 }
 
 let solve constraints =
-  let constraints = (Terminal_dim (false, x_dim, []) : Row.constraint_) :: constraints in
+  let constraints = (Terminal_dim (false, x_dim, []) : Row.Minted.t) :: constraints in
   let eqs = Row.get_proj_equations constraints Row.dim_map_empty Row.empty_env in
   Row.solve_proj_equations eqs ~resolved_padding:[]
 

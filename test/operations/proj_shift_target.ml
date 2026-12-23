@@ -28,7 +28,7 @@ module Idx = Ir.Indexing
 let named = Row.For_testing.default_dim_with_proj_id ~d:3 ~proj_id:2_803_001
 let unnamed = Row.For_testing.default_dim_with_proj_id ~d:2 ~proj_id:2_803_002
 let target = Row.For_testing.default_dim_with_proj_id ~d:5 ~proj_id:2_803_003
-let eq d1 d2 : Row.constraint_ = Dim_eq { d1; d2; origin = [] }
+let eq d1 d2 : Row.Minted.t = Dim_eq { d1; d2; origin = [] }
 let index_to_string i = Sexp.to_string_hum (Idx.sexp_of_axis_index i)
 
 (* [target = components], with [named] solved to [Iterator s] and [target] to [existing]. *)
