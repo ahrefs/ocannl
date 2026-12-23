@@ -3,10 +3,9 @@
 
    [Schedule_cache.of_saved] replays a saved schedule against this process's canonical form. A
    reference the form cannot resolve -- a symbol minted by an op the schedule does not have, a
-   tensor-node index past the routine's nodes -- used to raise a bare [Invalid_argument], and under
-   the default [strict_failure_classification] an untyped exception inside a candidate compile is
-   FATAL, cache-replay provenance included: one bad file ended the call instead of re-searching. It
-   now returns a typed [Illegal_schedule] refusal, the shape gh-ocannl-1164 gave a drifted fission
+   tensor-node index past the routine's nodes -- used to raise a bare [Invalid_argument], which
+   under the default [strict_failure_classification] ended the call instead of re-searching. It now
+   returns a typed [Illegal_schedule] refusal, the shape gh-ocannl-1164 gave a drifted fission
    replay.
 
    The test plants two corrupt entries under the key the routine's own lowering derives, decodable
@@ -268,9 +267,7 @@ let () =
         | exception exn -> phys_equal exn injected);
       claimf "the decoder is itself again after %s" label (decodes ()))
 
-(* Outside the decoder those exceptions meet the compile's boundary, which judges them as it judges
-   any transform's: under strict classification the untyped one is fatal, the typed one a
-   decline. *)
+(* What the compile's boundary makes of those two exceptions; [Schedule_outcome] owns the policy. *)
 let () =
   let replay injected =
     SC.with_decode_fault
@@ -285,13 +282,14 @@ let () =
           (Context.lower ~name:"replay_fault" base_ctx comp Ir.Indexing.Empty))
   in
   let bug = Invalid_argument "injected decoder bug" in
-  claim "an untyped exception in a replay's decoder is fatal at the compile's boundary"
+  claim "an [Invalid_argument] in a replay's decoder is fatal at the compile's boundary"
     (match replay bug with
     | Error (Outcome.Fatal { exn; phase = Outcome.Transform; cause = None; _ }) ->
         phys_equal exn bug
     | Ok _ | Error _ -> false);
   let cause = Outcome.Unsupported { feature = "injected"; detail = "injected" } in
-  claim "a typed cause raised in a replay's decoder is a decline at the compile's boundary"
+  claim
+    "a typed [Transform] cause raised in a replay's decoder is a decline at the compile's boundary"
     (match replay (Outcome.Cause_at (Outcome.Transform, cause)) with
     | Error (Outcome.Classified classified) ->
         Outcome.equal_classified_cause classified

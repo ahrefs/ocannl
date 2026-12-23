@@ -3656,17 +3656,15 @@ files.
   { check = "Schedule_cache.of_saved" | "Schedule_cache.tn_of_ref" })` on a dangling symbol
   reference or an out-of-range node index, so a stale or corrupt
   `W_saved` entry or split-reduce prelude declines into a re-search instead of ending `tune`. Only
-  those two lookups become an `Error` (gh-ocannl-3027). An exception raised in the decoder escapes
-  `of_saved` to the compile's boundary, which judges it as any other: an untyped one is fatal under
-  `strict_failure_classification`, a typed `Cause_at (Transform, _)` is still a decline
-  (`SC.with_decode_fault` injects either). The
+  those two lookups become an `Error` (gh-ocannl-3027); an exception raised in the decoder escapes
+  `of_saved` (`SC.with_decode_fault` injects one), and `Schedule_outcome.protect` decides what
+  becomes of it. The
   report names the cause in `cache_replay_refusal` (outside `declines`, which counts candidates);
   `autotune_replay_refusal` plants both entries. The line between converting and keeping: a raise
   whose trigger is the entry (or the program) is a refusal; one that only a bug of the search's own
-  builders can reach stays untyped and fatal — `SC.to_saved` (it serializes a schedule built
+  builders can reach stays untyped — `SC.to_saved` (it serializes a schedule built
   against the very canonical form it resolves through), the `map2_exn`/`zip_exn` pairings of one
-  fission's outputs, "the transform was not invoked". A replay failure that is NOT typed is still
-  fatal under strict classification, on `Cache_replay` provenance too, so a new decodable-but-wrong
+  fission's outputs, "the transform was not invoked". A new decodable-but-wrong
   field must be checked where it is read, typed.
 - **`Train.tune_placements` persists its decision beside the schedule entries** (gh-ocannl-786,
   `Schedule_cache.store_placements` / `lookup_placements`, same directory, lock, regime stamp and
