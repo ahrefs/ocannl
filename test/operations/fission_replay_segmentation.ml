@@ -745,6 +745,12 @@ let () =
     Sexp.to_string (Ir.Tnode.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)
   in
   let two_solo = [ (`Solo, 2); (`Solo, 1) ] in
+  let before_replays = placements_text base_opt in
+  (* Read after each replay, so that each answers for its own. *)
+  let placements_kept () =
+    Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+    && String.equal before_replays (placements_text base_opt)
+  in
   p "8 (premise): the statement-crossing intermediate starts Local"
     (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2);
   (* Adjacent unscheduled segments (both returning [Some []]) must not coalesce on replay, and both
@@ -763,6 +769,7 @@ let () =
          ~zero_sched:(fun _ -> [])
          ~static_indices:[] base_opt)
   in
+  let kept_pre = placements_kept () in
   p "8: replay preserves adjacent unscheduled segments without re-coalescing"
     (Sched.equal_segmentation replayed_pre two_solo && List.length tuples_pre = 2);
   p "8 (control): succeeding replay with promote_locals promotes the crossing Local"
@@ -775,10 +782,11 @@ let () =
          ~zero_sched:(fun _ -> [])
          ~static_indices:[] base_opt)
   in
+  let kept_cross = placements_kept () in
   p "8 (control): succeeding replay without promote_locals promotes the crossing Local"
     (on_device_in_segments tuples_cross mid && on_device_in_segments tuples_cross mid2);
   p_all "8: a succeeding replay leaves the placements it was given as they were"
-    [ base_opt; base_opt ] ~f:(fun o -> Ll_test.known_local o mid && Ll_test.known_local o mid2);
+    [ kept_pre; kept_cross ] ~f:Fn.id;
   (* A refusal: misfit plan after the statement-crossing promotions. *)
   let before_misfit = placements_text base_opt in
   let misfit_refused =

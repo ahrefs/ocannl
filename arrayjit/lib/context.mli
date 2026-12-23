@@ -301,9 +301,11 @@ val compile :
 
 type lowering
 (** A lowering: the optimized code of one routine, its name and bindings, and what its program asks
-    of the context the routine is linked on. A value: {!compile_lowered} leaves it as it was -- what
-    codegen settles is in the code returned -- so one lowering can be compiled any number of times,
-    which is how a search compiles its one lowering for every candidate (gh-ocannl-1526). *)
+    of the context the routine is linked on. Its {!Ir.Low_level.type-optimize_ctx} and
+    {!Ir.Low_level.type-traced_store} are persistent: what a {!compile_lowered} settles is in the
+    code it returns, so one lowering can be compiled any number of times, which is how a search
+    compiles its one lowering for every candidate (gh-ocannl-1526). The tensor nodes it references
+    are shared, and their own metadata (value bounds, backend info) is not part of that. *)
 
 type code
 (** Compiled code, not yet linked: the backend's code and the rendering censuses its codegen

@@ -712,8 +712,9 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      `prefer_footprint` return the updated context; they join `open_.requests` with Slice 9's
      request type, as §5.1 has it. No adapter kept a copy: the forcing readers' `Placements.table`s
      (Slice 4) are built where a reader runs and never held in an `optimize_ctx`.
-     `Context.copy_lowering` went too, a lowering being a value. `Context.same_lineage_state` still
-     compares the preference sets physically, so a compile or decision that records nothing shares
+     `Context.copy_lowering` went too, as a lowering's state and traced records are persistent (the
+     `Tnode.t` values it references stay shared, with mutable metadata).
+     `Context.same_lineage_state` still compares the preference sets physically, so a compile or decision that records nothing shares
      its parent's lineage state, where the copy used to make it foreign; it compares
      `alias_candidates` too, which that copy had covered for.
 6. **Slice 6 (Y1c): seal at backend/tuner/cache boundaries, delete forcing readers & peeks, switch digests.**

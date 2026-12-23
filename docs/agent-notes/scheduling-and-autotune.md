@@ -3776,9 +3776,13 @@ files.
 - **A search lowers its routine once; every candidate compiles that lowering**
   (gh-ocannl-1526, staged by gh-ocannl-852). `tune` calls `D.lower_outcome` once and holds the
   `lowering`; the base the candidates derive their code from, every candidate compile and a winner
-  compiled into `search_ctx` itself all take that one value -- nothing in a lowering is mutable
-  (ahrefs/ocannl#1000 Slice 5), so none of them can change it -- and everything downstream (sink, transform, zero elision, alias planning, codegen,
-  `from_prior_context`, link) runs as on a fresh lowering. Its traps:
+  compiled into `search_ctx` itself all take that one lowering. Its `optimize_ctx` and traced records
+  are persistent (ahrefs/ocannl#1000 Slice 5), so none of them can change those, and everything
+  downstream (sink, transform, zero elision, alias planning, codegen, `from_prior_context`, link)
+  runs as on a fresh lowering. Its traps:
+  - The nodes a lowering references are still shared and mutable: codegen adds to
+    `Tn.backend_info`, and a link proposes value bounds on host-initialized nodes (the drift
+    below).
   - What a compile settles (codegen's placements, `plan_alias_spans`' `alias_candidates`) is in the
     code it returns, and reaches a later routine only through the linked context.
     `autotune_lowering_reuse` pins that the held lowering fingerprints the same at the end of a

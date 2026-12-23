@@ -782,10 +782,10 @@ type lowering = {
           every other compile's kernel list goes through. *)
 }
 [@@deriving sexp_of]
-(** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered}
-    consumes it without changing it: the placements codegen settles and alias planning decides
-    extend the lineage state of the code it returns, so one lowering can be compiled any number of
-    times. *)
+(** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered} leaves
+    its lineage state and traced records as they were: the placements codegen settles and the
+    candidates alias planning finds are in the code it returns, so one lowering can be compiled any
+    number of times. *)
 
 type lowered_transform =
   Low_level.optimized -> (Low_level.optimized list, Schedule_outcome.cause) Result.t
