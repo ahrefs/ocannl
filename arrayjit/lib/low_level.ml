@@ -14947,7 +14947,12 @@ let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.acc
     (effs : Tn.t Affine.statement_effect list) =
   let all = lazy (read_multiplicity_query static_indices accs) in
   let opaque =
-    List.exists effs ~f:(fun e -> match e.Affine.e_kind with Staged -> true | _ -> false)
+    List.exists effs ~f:(fun e ->
+        match e.Affine.e_kind with
+        | Staged -> true
+        | Local_write _ | Local_read _ | Local_declare _ | Scope_body | Barrier | Mma | Merge_read _
+          ->
+            false)
   in
   let inputs = Hashtbl.create (module Tn) in
   let roots = Hash_set.create (module Tn) in
