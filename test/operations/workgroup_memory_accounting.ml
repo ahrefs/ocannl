@@ -38,7 +38,6 @@ let () =
 
 let () = Generated.init ~backend_name
 let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 
 (* The workgroup-shared bytes of the [wred_partials_*] arrays a generated kernel declares. An
    element type other than float/double reads as an impossible count, so the claim fails. *)
@@ -215,7 +214,7 @@ let lowering name t =
   let _ctx, _routine =
     Context.compile ~name
       ~lowered_transform:(fun opt ->
-        captured := Some (scratch opt);
+        captured := Some opt;
         [ opt ])
       ctx (Train.forward t) Ir.Indexing.Empty
   in
@@ -245,18 +244,17 @@ let conv_leg ~what opt =
   let seeds cap =
     List.filter
       (Autotune.sketch_seed_params ~capabilities:standin ~is_gpu:true ~is_cpu:false
-         ~limits:(f16_limits cap) (scratch opt))
+         ~limits:(f16_limits cap) opt)
       ~f:(fun p -> p.Autotune.sk_gpu)
   in
   let accum_prec = (Context.codegen_capabilities (Context.auto ())).accum_prec in
   let built p =
-    let o = scratch opt in
-    Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p o)) o
+    Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p opt)) opt
   in
   let mixed =
     match
       Autotune.seeding_census ~capabilities:standin ~is_gpu:true ~is_cpu:false
-        ~limits:(f16_limits None) (scratch opt)
+        ~limits:(f16_limits None) opt
     with
     | { sc_family = Autotune.Seeding_conv { site; _ }; _ } ->
         let prec tn = Lazy.force tn.Tn.storage_prec in
@@ -348,15 +346,15 @@ let () =
 (* === 3. Every family's seeds (gh-ocannl-1530). ===
 
    The two-boundary check above, over the matmul family's seeds and the coalesced branch's beside
-   the conv family's: each GPU seed, built on a scratch copy and read by the gate's own estimate, is
-   kept at a limit of exactly that estimate (no over-charge drops it) and, where the estimate is
-   positive, refused one byte below it (no under-charge proposes a kernel the gate refuses). Seeds
-   are judged on synthetic GPU limits advertising an f32 tile with pipelining depth 2 and a swizzled
-   staged layout, so the staged, tensorized, depth, swizzle and [Fuse_epilogue] twins all seed on
-   every host, and under two stand-in capabilities: Metal-like rounding with no tile-MMA scratch,
-   and the same with a positive per-kernel scratch for any tile-MMA kernel, so the scratch term is
-   charged where the gate charges it. [compiled_workgroup_bytes] holds the estimate to what the
-   device compiler allocates. *)
+   the conv family's: each GPU seed, built and read by the gate's own estimate, is kept at a limit
+   of exactly that estimate (no over-charge drops it) and, where the estimate is positive, refused
+   one byte below it (no under-charge proposes a kernel the gate refuses). Seeds are judged on
+   synthetic GPU limits advertising an f32 tile with pipelining depth 2 and a swizzled staged
+   layout, so the staged, tensorized, depth, swizzle and [Fuse_epilogue] twins all seed on every
+   host, and under two stand-in capabilities: Metal-like rounding with no tile-MMA scratch, and the
+   same with a positive per-kernel scratch for any tile-MMA kernel, so the scratch term is charged
+   where the gate charges it. [compiled_workgroup_bytes] holds the estimate to what the device
+   compiler allocates. *)
 
 let synthetic_limits cap =
   let f32 = Ir.Backend_intf.Mma_f32 in
@@ -391,19 +389,16 @@ let family_leg ~what ~capabilities opt =
     Hashtbl.find_or_add seeding cap ~default:(fun () ->
         let limits = synthetic_limits cap in
         List.filter
-          (Autotune.sketch_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-             (scratch opt)
-          @ Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits
-              (scratch opt))
+          (Autotune.sketch_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits opt
+          @ Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits opt)
           ~f:(fun p -> p.Autotune.sk_gpu))
   in
   let judged =
     List.map (seeds None) ~f:(fun seed ->
-        let o = scratch opt in
         let built =
           Sched.apply
-            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:seed o))
-            o
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:seed opt))
+            opt
         in
         { seed; estimate = Sched.workgroup_memory_bytes ~capabilities built; built })
   in

@@ -90,9 +90,6 @@ let chain ~materialized () =
   Train.set_materialized y2.Tensor.value;
   Train.forward (fst (layer 3 w3 y2))
 
-(* A hermetic copy: fission promotes placements of the record it is given. *)
-let copy (o : LL.optimized) = LL.hermetic_copy o
-
 (* The segmentation the tuner enumerates its per-segment seeds under -- its fission settings and
    aggressive presets -- with each segment's structural and placement-aware pre-schedule digests. *)
 let enumerate comp =
@@ -100,7 +97,7 @@ let enumerate comp =
   let ctx, _routine =
     Context.compile
       ~lowered_transform:(fun opt ->
-        captured := Some (copy opt);
+        captured := Some opt;
         [ opt ])
       (Context.auto ()) comp Ir.Indexing.Empty
   in
@@ -116,7 +113,7 @@ let enumerate comp =
       (Sched.fission_segmented ~promote_locals:is_gpu ~fold_zeros:true
          ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
          ~preset:(fun o -> Ok (preset o))
-         ~zero_sched ~static_indices:[] (copy base))
+         ~zero_sched ~static_indices:[] base)
   in
   List.map tuples ~f:(fun (kind, pre, _, _) ->
       let digest with_placements = SC.digest (SC.canonicalize ~with_placements pre) in

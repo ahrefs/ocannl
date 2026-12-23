@@ -50,8 +50,6 @@ let name prec = Ir.Ops.prec_string prec
 
 (* The seeding rule. *)
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
-
 (* [accum_prec] widening [prec] to f32, as CUDA's resolution does. *)
 let widen_of prec p = if Ir.Ops.equal_prec p prec then Ir.Ops.single else p
 
@@ -74,8 +72,7 @@ let () =
   in
   p "the seeding rule seeds a bf16 matmul output, whatever its accumulator precision"
     (Option.is_some
-       (Autotune.seeded_params ~limits:Ir.Backend_intf.no_hardware_limits ~min_reduction:1
-          (scratch lowered)))
+       (Autotune.seeded_params ~limits:Ir.Backend_intf.no_hardware_limits ~min_reduction:1 lowered))
 
 (* A dense layer with narrow gradients, per precision. *)
 

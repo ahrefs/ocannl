@@ -1501,10 +1501,6 @@ let dominant_kernel_budget_s () =
     wall time. *)
 let kernel_table_enabled () = env_flag "BENCH_KERNEL_TABLE"
 
-(** A shipped segment, copied before it is compiled again: the codegen settles placements in the
-    record it is handed, and the routine's own IR is not this instrument's to mutate. *)
-let scratch_segment (seg : Ir.Low_level.optimized) = Ir.Low_level.hermetic_copy seg
-
 (** The segment order of the compiled step, shared by its census and timing instruments. *)
 let shipped_kernels routines =
   List.concat_map routines ~f:(fun (routine : Context.routine) ->
@@ -1526,7 +1522,7 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
          ~provenance:Ir.Schedule_outcome.User_schedule ctx
          (Context.lowering_as_written
             ~name:(Printf.sprintf "%s__kernel%d" shipped.Context.name i)
-            ~bindings (scratch_segment seg)))
+            ~bindings seg))
       ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.User_schedule)
   in
   (bind, compile)
@@ -2635,7 +2631,6 @@ let run_self_test ?(out = Stdio.stdout) ?checkpoint_out ?(leg = self_test_leg) ?
 let print_site_census ~limits ~static_indices opt =
   let module LL = Ir.Low_level in
   let module Sched = Ir.Schedule in
-  let scratch (o : LL.optimized) = LL.hermetic_copy o in
   let rec nest (llc : LL.t) depth =
     match llc with
     | LL.For_loop { body; _ } -> (
@@ -2680,7 +2675,7 @@ let print_site_census ~limits ~static_indices opt =
     match
       Sched.fission_segmented ~promote_locals:true ~arity_cuts ~fold_zeros
         ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits)
-        ~preset ~zero_sched ~static_indices (scratch opt)
+        ~preset ~zero_sched ~static_indices opt
     with
     | Error c ->
         Stdio.printf "site census [%s]: fission refused (%s)\n" label
@@ -2712,8 +2707,7 @@ let print_site_census ~limits ~static_indices opt =
                           let alone_site =
                             (not is_site)
                             && Option.is_some
-                                 (Autotune.detect_matmul_canonical
-                                    { (scratch pre) with LL.llc = stmt })
+                                 (Autotune.detect_matmul_canonical { pre with LL.llc = stmt })
                           in
                           if alone_site then Int.incr alone;
                           Stdlib.Format.asprintf "%a%s(%d,d%d)" Tn.Debug_name.pp (Tn.debug_name tn)

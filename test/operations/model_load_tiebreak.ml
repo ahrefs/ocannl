@@ -194,7 +194,6 @@ let stand_in =
   }
 
 let base = Ll_test.optimize ~name:"mlt_mm" (matmul ())
-let hermetic (o : LL.optimized) = LL.hermetic_copy o
 
 (* The tile-MMA work the backend's hook accepts: what the score prices at the matrix units' rate
    (gh-ocannl-1442), the rest at the scalar issue rate. *)
@@ -262,8 +261,8 @@ let no_ldmatrix_rule ~a_prec ~b_prec ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
 
 let schedule p =
   Ir.Schedule.apply
-    (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic base)))
-    (hermetic base)
+    (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base))
+    base
 
 let is_staged_plain_twin (p : Autotune.sketch_params) =
   p.Autotune.sk_mma && Option.is_none p.Autotune.sk_swizzle

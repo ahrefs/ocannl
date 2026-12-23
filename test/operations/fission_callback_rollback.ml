@@ -73,7 +73,6 @@ let build_fixture () =
 
 let () =
   let base_opt, mid, mid2, i1, i2, i3 = build_fixture () in
-  let copy () = LL.hermetic_copy base_opt in
   let three_normal : Sched.segmentation = [ (`Normal, 1); (`Normal, 1); (`Normal, 1) ] in
   let unroll axis = [ Sched.Retype { axis; ty = LL.Unrolled } ] in
 
@@ -81,42 +80,38 @@ let () =
   p "premise: both statement-crossing intermediates start Local"
     (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2);
 
-  let ok_pre = copy () in
   let ok_pre_res =
     Sched.fission_replay ~promote_locals:true ~plan:three_normal
       ~schedule:(fun _ _ -> Ok (Some []))
       ~preset:(fun _ -> Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] ok_pre
+      ~static_indices:[] base_opt
   in
   p "control: succeeding fission_replay with promote_locals:true promotes both crossing locals"
     (on_device_in_segments ok_pre_res mid && on_device_in_segments ok_pre_res mid2);
 
-  let ok_cross = copy () in
   let ok_cross_res =
     Sched.fission_replay ~promote_locals:false ~plan:three_normal
       ~schedule:(fun _ _ -> Ok (Some []))
       ~preset:(fun _ -> Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] ok_cross
+      ~static_indices:[] base_opt
   in
   p "control: succeeding fission_replay with promote_locals:false promotes both crossing locals"
     (on_device_in_segments ok_cross_res mid && on_device_in_segments ok_cross_res mid2);
 
-  let ok_seg = copy () in
   let ok_seg_res =
     Sched.fission_segmented ~promote_locals:true
       ~preset:(fun o ->
         match Ll_test.nest_paths o.LL.llc with (outer :: _) :: _ -> Ok (unroll outer) | _ -> Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] ok_seg
+      ~static_indices:[] base_opt
   in
   p "control: succeeding fission_segmented with promote_locals:true promotes both crossing locals"
     (on_device_in_segments ok_seg_res mid && on_device_in_segments ok_seg_res mid2);
 
   (* --- 1. fission_replay callback Error after the statement-crossing promotions --- *)
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   let saw_promoted = ref false and visited_seg2 = ref false and preset_called = ref false in
   let err_pre =
     Sched.fission_replay ~promote_locals:true ~plan:three_normal
@@ -135,7 +130,7 @@ let () =
         preset_called := true;
         Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] opt
+      ~static_indices:[] base_opt
   in
   p "fission_replay (promote_locals:true): callback Error observes promotion before rollback"
     !saw_promoted;
@@ -148,11 +143,11 @@ let () =
        | _ -> false)
     && (not !visited_seg2) && not !preset_called);
   p "fission_replay (promote_locals:true): callback Error restores exact placement table"
-    (Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
+    (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+   && same_placements before base_opt);
 
   (* --- 2. fission_replay callback Error after the crossing promotions --- *)
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   let saw_promoted = ref false and visited_seg2 = ref false and preset_called = ref false in
   let err_cross =
     Sched.fission_replay ~promote_locals:false ~plan:three_normal
@@ -171,7 +166,7 @@ let () =
         preset_called := true;
         Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] opt
+      ~static_indices:[] base_opt
   in
   p "fission_replay (promote_locals:false): callback Error observes promotion before rollback"
     !saw_promoted;
@@ -184,11 +179,11 @@ let () =
        | _ -> false)
     && (not !visited_seg2) && not !preset_called);
   p "fission_replay (promote_locals:false): callback Error restores exact placement table"
-    (Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
+    (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+   && same_placements before base_opt);
 
   (* --- 3. fission_segmented ~preset Error after promotion --- *)
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   let calls = ref 0 and saw_promoted = ref false in
   let err_preset =
     Sched.fission_segmented ~promote_locals:true
@@ -202,7 +197,7 @@ let () =
           | (outer :: _) :: _ -> Ok (unroll outer)
           | _ -> Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] opt
+      ~static_indices:[] base_opt
   in
   p "fission_segmented: preset Error observes promotion before rollback" !saw_promoted;
   p "fission_segmented: preset Error returns exact refusal"
@@ -211,11 +206,11 @@ let () =
         true
     | _ -> false);
   p "fission_segmented: preset Error restores exact placement table"
-    (Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
+    (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+   && same_placements before base_opt);
 
   (* --- 4. finalize_segments apply_classified Error after surviving promotions --- *)
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   (* The fault hook sees an op, not the code, so the promotions are read where the segments are
      scheduled, before any op is applied. *)
   let applied_ops = ref 0 and saw_promoted = ref false and scheduled_promoted = ref false in
@@ -239,7 +234,7 @@ let () =
             | _ -> Ok (Some (unroll i3)))
           ~preset:(fun _ -> Ok [])
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] opt)
+          ~static_indices:[] base_opt)
   in
   p "finalize_segments: transform Error observes surviving promotion before rollback" !saw_promoted;
   p "finalize_segments: transform Error returns exact refusal and short-circuits later segments"
@@ -251,24 +246,25 @@ let () =
        | _ -> false)
     && !applied_ops = 2);
   p "finalize_segments: transform Error restores exact placement table"
-    (Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
+    (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+   && same_placements before base_opt);
 
   (* --- 5. Misfit plan Error after the statement-crossing promotions --- *)
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   let err_misfit =
     Sched.fission_replay ~promote_locals:true ~plan:[]
       ~schedule:(fun _ _ -> Ok None)
       ~preset:(fun _ -> Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] opt
+      ~static_indices:[] base_opt
   in
   p "misfit plan: returns Illegal_schedule under Schedule.fission_segmented and restores placements"
     ((match err_misfit with
        | Error (Outcome.Illegal_schedule { check = "Schedule.fission_segmented"; detail }) ->
            String.is_substring detail ~substring:"does not cover"
        | _ -> false)
-    && Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
+    && Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+    && same_placements before base_opt);
 
   (* --- 6. Autotune.sketch_replay + Autotune.tuner_fission_replay with ~sketch Error --- *)
   let _, ref_tuples =
@@ -306,8 +302,7 @@ let () =
       sk_no_bank_pad = false;
     }
   in
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   let saw_promoted = ref false and preset_on_seg1 = ref false in
   let plan, schedule =
     Autotune.sketch_replay ~static_indices:[]
@@ -326,7 +321,7 @@ let () =
         let d = SC.digest (SC.canonicalize ~static_indices:[] ~with_placements:false seg) in
         if String.equal d seg1_key.key_digest then preset_on_seg1 := true;
         Ok [])
-      ~static_indices:[] opt
+      ~static_indices:[] base_opt
   in
   p "sketch_replay + tuner_fission_replay: ~sketch Error observes promotion and skips preset"
     (!saw_promoted && not !preset_on_seg1);
@@ -337,12 +332,12 @@ let () =
               { check = "Autotune.sketch"; detail = "injected sketch refusal" }) ->
            true
        | _ -> false)
-    && Ll_test.known_local opt mid && Ll_test.known_local opt mid2 && same_placements before opt);
+    && Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+    && same_placements before base_opt);
 
   (* --- 7. Untyped exception propagates, restores placements, and stays Fatal under F3 --- *)
   let injected = "injected fission callback bug (gh-ocannl-1463)" in
-  let opt = copy () in
-  let before = snapshot opt in
+  let before = snapshot base_opt in
   let saw_promoted = ref false in
   let exn_propagated =
     match
@@ -354,21 +349,20 @@ let () =
           else Ok (Some []))
         ~preset:(fun _ -> Ok [])
         ~zero_sched:(fun _ -> [])
-        ~static_indices:[] opt
+        ~static_indices:[] base_opt
     with
     | _ -> false
     | exception Invalid_argument msg -> String.equal msg injected
   in
   p "untyped exception: propagates untyped, observes promotion, and restores exact placement table"
-    (exn_propagated && !saw_promoted && Ll_test.known_local opt mid && Ll_test.known_local opt mid2
-   && same_placements before opt);
+    (exn_propagated && !saw_promoted && Ll_test.known_local base_opt mid
+   && Ll_test.known_local base_opt mid2 && same_placements before base_opt);
 
   let protect f =
     Outcome.protect ~strict:true
       ~classify_backend:(fun _ _ -> None)
       ~provenance:Outcome.Candidate ~phase:Outcome.Transform f
   in
-  let opt_f3 = copy () in
   let f3_untyped =
     protect (fun () ->
         Sched.or_raise_transform
@@ -376,9 +370,8 @@ let () =
              ~schedule:(fun i _ -> if i = 1 then invalid_arg injected else Ok (Some []))
              ~preset:(fun _ -> Ok [])
              ~zero_sched:(fun _ -> [])
-             ~static_indices:[] opt_f3))
+             ~static_indices:[] base_opt))
   in
-  let opt_f3_err = copy () in
   let f3_typed =
     protect (fun () ->
         Sched.or_raise_transform
@@ -391,7 +384,7 @@ let () =
                else Ok (Some []))
              ~preset:(fun _ -> Ok [])
              ~zero_sched:(fun _ -> [])
-             ~static_indices:[] opt_f3_err))
+             ~static_indices:[] base_opt))
   in
   p "F3 (strict): untyped callback exception stays Fatal while callback Error is Classified"
     ((match f3_untyped with
@@ -423,7 +416,7 @@ let () =
       "Ir__Schedule.promote_and_schedule";
     ]
   in
-  let cur = ref (copy ()) in
+  let cur = ref base_opt in
   let before_sweep = ref (snapshot !cur) in
   let rollback_points = ref 0 in
   let rollback_sweep =
@@ -433,9 +426,8 @@ let () =
         Ll_test.known_local !cur mid && Ll_test.known_local !cur mid2
         && same_placements !before_sweep !cur)
       (fun () ->
-        let opt = copy () in
-        cur := opt;
-        before_sweep := snapshot opt;
+        cur := base_opt;
+        before_sweep := snapshot base_opt;
         Sched.fission_replay ~promote_locals:true ~plan:three_normal
           ~schedule:(fun i _ ->
             if i = 1 then
@@ -445,7 +437,7 @@ let () =
             else Ok (Some []))
           ~preset:(fun _ -> Ok [])
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] opt)
+          ~static_indices:[] base_opt)
   in
   Interrupt_sweep.report "interrupt during Error-path rollback" rollback_sweep;
   p "interrupt during Error-path rollback escapes cleanly and restores exact placement table"
@@ -475,7 +467,7 @@ let () =
         Ok (Some []))
       ~preset:(fun _ -> Ok [])
       ~zero_sched:(fun _ -> [])
-      ~static_indices:[] (copy ())
+      ~static_indices:[] base_opt
   in
   p "a local whose accesses one segment holds is scheduled as promoted but stays Local"
     (!partial_seen && on_device_in_segments partial mid
@@ -510,9 +502,7 @@ let () =
     in
     (ctx, linked)
   in
-  let inheriting =
-    { (copy ()) with LL.optimize_ctx = LL.copy_optimize_ctx linked_opt.LL.optimize_ctx }
-  in
+  let inheriting = { base_opt with LL.optimize_ctx = linked_opt.LL.optimize_ctx } in
   p "premise: the producer's link committed both locals"
     (keeps_local inheriting mid
     && Result.is_error

@@ -82,8 +82,8 @@ let b = TDSL.ndarray bv ~label:[ "b" ] ~output_dims:[ k; m ] ()
 let%op c = a +* "ik;kj=>ij" b
 let comp = Train.forward c
 
-(* The base lowering [tune] replays against, captured hermetically (codegen decides the remaining
-   placements into the table the captured record shares), and the key its entry lives under. *)
+(* The base lowering [tune] replays against, as the transform receives it, and the key its entry
+   lives under. *)
 let base_ctx = Context.cpu ()
 
 let canon =
@@ -91,7 +91,7 @@ let canon =
   let _ctx, _routine =
     Context.compile
       ~lowered_transform:(fun opt ->
-        captured := Some (LL.hermetic_copy opt);
+        captured := Some opt;
         [ opt ])
       (Context.cpu ()) comp Ir.Indexing.Empty
   in

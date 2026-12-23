@@ -101,8 +101,6 @@ let save_file ~path fixture =
   Out_channel.with_file ~binary:true path ~f:(fun oc ->
       Out_channel.output_string oc (to_sexp_string fixture))
 
-let hermetic_copy (opt : LL.optimized) : LL.optimized = LL.hermetic_copy opt
-
 let saved_optop_name : SC.saved_optop -> string = function
   | SC.Split _ -> "Split"
   | Swap _ -> "Swap"
@@ -453,7 +451,7 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
       with Anchor_refusal err -> Error err)
 
 let validate ~is_gpu ~limits ?(static_indices = []) fixture opt =
-  Result.map (apply_fixture ~is_gpu ~limits ~static_indices fixture (hermetic_copy opt)) ~f:ignore
+  Result.map (apply_fixture ~is_gpu ~limits ~static_indices fixture opt) ~f:ignore
 
 let replay ~is_gpu ~limits ?(static_indices = []) fixture opt =
   match validate ~is_gpu ~limits ~static_indices fixture opt with

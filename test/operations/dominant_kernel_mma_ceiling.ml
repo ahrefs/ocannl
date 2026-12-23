@@ -551,12 +551,11 @@ let () =
         |> List.filter ~f:(fun (s : Autotune.sketch_params) -> s.sk_mma)
       in
       let try_seed (s : Autotune.sketch_params) =
-        let copy = Ir.Low_level.hermetic_copy opt in
         try
           let sched =
-            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:s copy)
+            Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:s opt)
           in
-          let out = Ir.Schedule.apply sched copy in
+          let out = Ir.Schedule.apply sched opt in
           Some out
         with _ -> None
       in

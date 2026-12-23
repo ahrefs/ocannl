@@ -52,7 +52,6 @@ let gpu_capable =
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 let rows = 8
 let oc = 64
 
@@ -82,7 +81,7 @@ let whole_lowering () =
   ignore
     (Context.compile
        ~lowered_transform:(fun opt ->
-         captured := Some (scratch opt);
+         captured := Some opt;
          [ opt ])
        (Context.auto ())
        (named "ptp_probe" (Train.forward (make_merged "ptp_p")))

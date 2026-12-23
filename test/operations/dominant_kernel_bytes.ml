@@ -59,15 +59,13 @@ let limits =
   }
 
 let base = Ll_test.optimize ~name:"dkb_wgrad" (wgrad ())
-let hermetic (o : LL.optimized) = LL.hermetic_copy o
-let scheduled sched = Sched.apply sched (hermetic base)
-let untiled = scheduled (Sched.default_gpu ~limits (hermetic base))
+let scheduled sched = Sched.apply sched base
+let untiled = scheduled (Sched.default_gpu ~limits base)
 
 let applied q =
   match
-    Result.bind
-      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q (hermetic base))
-      ~f:(fun sched -> Sched.apply_classified sched (hermetic base))
+    Result.bind (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q base) ~f:(fun sched ->
+        Sched.apply_classified sched base)
   with
   | Ok o -> Some o
   | Error _ -> None

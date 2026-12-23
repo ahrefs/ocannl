@@ -1061,12 +1061,11 @@ val schedule_legality :
   Low_level.optimized ->
   schedule ->
   (optop * op_verdict) list
-(** Per-op verdicts, each against the code with the preceding ops applied (on a hermetic copy —
-    checking never mutates the argument). Stops after a proven-illegal op or a refused application;
-    an op whose application is refused reports [Op_illegal] with the refusal. Any other exception
-    propagates: it is a transform bug, not a verdict (gh-ocannl-1323). So does {!apply}'s refusal of
-    an impure entry program (gh-ocannl-2314), raised before any op is probed: the routine's fault,
-    charged to no op. *)
+(** Per-op verdicts, each against the code with the preceding ops applied (the argument is
+    unchanged). Stops after a proven-illegal op or a refused application; an op whose application is
+    refused reports [Op_illegal] with the refusal. Any other exception propagates: it is a transform
+    bug, not a verdict (gh-ocannl-1323). So does {!apply}'s refusal of an impure entry program
+    (gh-ocannl-2314), raised before any op is probed: the routine's fault, charged to no op. *)
 
 val aligned_chains :
   ?max_chain:int ->
@@ -1240,9 +1239,8 @@ val channel_vectors : base:schedule -> Low_level.optimized -> schedule
     (each cell keeps its terms in order), a packing [Stage] of the [oc] operand channel-minor at the
     routine root (skipped when it is channel-minor already), a [Privatize] of the destination over
     the outermost reduction loop at its storage precision, and [oc] retyped [Vectorized]. Bitwise
-    identical to the scalar-chain rendering. A site whose ops do not apply after [base] (on a
-    scratch copy of the store) is left out, and so is everything when the sites do not apply
-    together. *)
+    identical to the scalar-chain rendering. A site whose ops do not apply after [base] is left out,
+    and so is everything when the sites do not apply together. *)
 
 val cpu_preset : ?min_work:int -> Low_level.optimized -> schedule
 (** The default CPU preset: {!default_cpu}, followed, under config [cpu_schedule_channel_vectors]

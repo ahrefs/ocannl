@@ -858,7 +858,7 @@ let () =
   let got_hw, census_hw =
     compile_mma_with_census
       ~inspect:(fun opt ->
-        wide_opt := Some (Ll_test.hermetic_copy opt);
+        wide_opt := Some opt;
         let ctx = Context.auto () in
         let limits = Context.hardware_limits ctx in
         let seeds = Autotune.sketch_seed_params ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt in
@@ -1230,7 +1230,7 @@ let () =
   let got_bw, census_bw =
     compile_mma_with_census
       ~inspect:(fun opt ->
-        bw_opt := Some (Ll_test.hermetic_copy opt);
+        bw_opt := Some opt;
         let limits = Context.hardware_limits (Context.auto ()) in
         let seeds = Autotune.sketch_seed_params ~is_gpu:on_gpu ~is_cpu:(not on_gpu) ~limits opt in
         let has_mma_with predicate =

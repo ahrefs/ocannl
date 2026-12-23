@@ -76,9 +76,8 @@ let resident = 8192
 (* The within-capacity tier: a cache 10x faster than DRAM, as the HIP boxes measured. *)
 let cache = 10. *. peak_memory_bandwidth
 let base = Ll_test.optimize ~name:"cmr_wgrad" (wgrad ())
-let hermetic (o : LL.optimized) = LL.hermetic_copy o
-let scheduled sched = Sched.apply sched (hermetic base)
-let untiled = scheduled (Sched.default_gpu ~limits (hermetic base))
+let scheduled sched = Sched.apply sched base
+let untiled = scheduled (Sched.default_gpu ~limits base)
 
 let requested (o : LL.optimized) =
   let r = CM.reuse_traffic ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc in
@@ -135,9 +134,8 @@ let scalar_blocktiles =
 
 let applied q =
   match
-    Result.bind
-      (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q (hermetic base))
-      ~f:(fun sched -> Sched.apply_classified sched (hermetic base))
+    Result.bind (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q base) ~f:(fun sched ->
+        Sched.apply_classified sched base)
   with
   | Ok o -> Some o
   | Error _ -> None
@@ -525,7 +523,7 @@ let () =
              copy_rate;
            })
       ~facts:Ir.Backend_intf.cuda_facts ~limits:rated_limits ~accum_prec:Fn.id ~static_indices:[]
-      (hermetic base)
+      base
     |> Option.bind ~f:(fun plan -> plan.Autotune.sp_start)
     |> Option.map ~f:(fun start -> start.Autotune.gate_tag)
   in
@@ -555,7 +553,6 @@ let () =
    bytes. Past a loop's iteration footprint, a read invariant along it is re-read once per
    iteration: x along o, dy along i, dw along k. *)
 let () =
-  let serial = hermetic base in
   let interchanged =
     let o = Ll_test.sym () and i = Ll_test.sym () and k = Ll_test.sym () in
     Ll_test.optimize ~name:"cmr_wgrad_io"
@@ -583,23 +580,22 @@ let () =
   let nest = bytes dy + bytes x + bytes dw in
   let show (ws, a, b, c) = Printf.sprintf "ws=%d dy=%d x=%d dw=%d" ws a b c in
   List.iter [ None; Some nest; Some 600_000; Some 65_536; Some 1_024; Some 8 ] ~f:(fun c ->
-      Stdio.eprintf "serial wgrad, capacity %s: %s (not part of the golden)\n"
+      Stdio.eprintf "base wgrad, capacity %s: %s (not part of the golden)\n"
         (Option.value_map c ~default:"none" ~f:Int.to_string)
-        (show (req ?cache_capacity_bytes:c serial)));
+        (show (req ?cache_capacity_bytes:c base)));
   let eq4 (a, b, c, d) (a', b', c', d') = a = a' && b = b' && c = c' && d = d' in
-  p "serial: with no capacity a one-block nest requests its distinct bytes"
-    (eq4 (req serial) distinct);
-  p "serial: at capacity (the nest's bytes) it requests its distinct bytes"
-    (eq4 (req ~cache_capacity_bytes:nest serial) distinct);
-  p "serial: past capacity, where every loop's iteration fits, it requests its distinct bytes"
-    (eq4 (req ~cache_capacity_bytes:600_000 serial) distinct);
-  p "serial: past an o-iteration, x is re-read once per o; dy and dw are kept"
-    (eq4 (req ~cache_capacity_bytes:65_536 serial) (nest, bytes dy, bytes x * nm, bytes dw));
-  p "serial: past an i-iteration, dy is re-read once per i as well"
-    (eq4 (req ~cache_capacity_bytes:1_024 serial) (nest, bytes dy * nn, bytes x * nm, bytes dw));
-  p "serial: past a k-iteration, the accumulator is re-read once per k as well"
-    (eq4 (req ~cache_capacity_bytes:8 serial) (nest, bytes dy * nn, bytes x * nm, bytes dw * nk));
-  p "serial: the loop interchange (i, o, k) moves the re-read from x to dy"
+  p "base: with no capacity a one-block nest requests its distinct bytes" (eq4 (req base) distinct);
+  p "base: at capacity (the nest's bytes) it requests its distinct bytes"
+    (eq4 (req ~cache_capacity_bytes:nest base) distinct);
+  p "base: past capacity, where every loop's iteration fits, it requests its distinct bytes"
+    (eq4 (req ~cache_capacity_bytes:600_000 base) distinct);
+  p "base: past an o-iteration, x is re-read once per o; dy and dw are kept"
+    (eq4 (req ~cache_capacity_bytes:65_536 base) (nest, bytes dy, bytes x * nm, bytes dw));
+  p "base: past an i-iteration, dy is re-read once per i as well"
+    (eq4 (req ~cache_capacity_bytes:1_024 base) (nest, bytes dy * nn, bytes x * nm, bytes dw));
+  p "base: past a k-iteration, the accumulator is re-read once per k as well"
+    (eq4 (req ~cache_capacity_bytes:8 base) (nest, bytes dy * nn, bytes x * nm, bytes dw * nk));
+  p "base: the loop interchange (i, o, k) moves the re-read from x to dy"
     (eq4 (req ~cache_capacity_bytes:65_536 interchanged) (nest, bytes dy * nn, bytes x, bytes dw));
   (* A read every loop indexes streams: nothing is re-read however small the cache. *)
   let src = node ~dims:[| nm; nn |] "cmr_src" and dst = node ~dims:[| nm; nn |] "cmr_dst" in
@@ -610,7 +606,7 @@ let () =
       (Ll_test.loop_n o nm
          (Ll_test.loop_n i nn (Ll_test.set dst [| it o; it i |] (Ll_test.get src [| it o; it i |]))))
   in
-  p "serial: a read every loop indexes is never re-read"
+  p "base: a read every loop indexes is never re-read"
     (let r =
        CM.reuse_traffic ~cache_capacity_bytes:0 ~is_global:(CM.global_in streaming) streaming.LL.llc
      in
@@ -626,16 +622,16 @@ let () =
     Cost_model_fixtures.ranking_seconds ~peak_flops:1e30 ~peak_memory_bandwidth:1. ~rates
       ~max_resident_threads:resident ~is_global:(CM.global_in o) o.LL.llc
   in
-  let total = CM.total_bytes (CM.analyze serial.LL.llc) in
-  p "serial: past an o-iteration the score charges x's re-reads"
+  let total = CM.total_bytes (CM.analyze base.LL.llc) in
+  p "base: past an o-iteration the score charges x's re-reads"
     (Option.equal Float.equal
-       (unit_rank ~cache_capacity_bytes:65_536 serial)
+       (unit_rank ~cache_capacity_bytes:65_536 base)
        (Some (Float.of_int (total + (bytes x * (nm - 1))))));
-  p "serial: the score with no capacity is analyze's distinct bytes"
-    (Option.equal Float.equal (unit_rank serial) (Some (Float.of_int total)));
+  p "base: the score with no capacity is analyze's distinct bytes"
+    (Option.equal Float.equal (unit_rank base) (Some (Float.of_int total)));
   let capacities = [ 0; 8; 1_024; 65_536; 600_000; nest; 2 * nest ] in
-  p_all "serial: raising the capacity never raises the score"
-    (List.concat_map [ serial; interchanged ] ~f:(fun o ->
+  p_all "base: raising the capacity never raises the score"
+    (List.concat_map [ base; interchanged ] ~f:(fun o ->
          List.map
            (List.zip_exn (List.drop_last_exn capacities) (List.tl_exn capacities))
            ~f:(fun (lo, hi) -> (o, lo, hi))))
@@ -644,12 +640,11 @@ let () =
       && le
            (rank ~cache_capacity_bytes:hi ~cache_bandwidth:cache o)
            (rank ~cache_capacity_bytes:lo ~cache_bandwidth:cache o));
-  p_all "serial: completion_floor <= analyze <= the score, at every capacity" capacities
-    ~f:(fun c ->
-      le floor_bound (bound_of serial) && le (bound_of serial) (rank ~cache_capacity_bytes:c serial));
+  p_all "base: completion_floor <= analyze <= the score, at every capacity" capacities ~f:(fun c ->
+      le floor_bound (bound_of base) && le (bound_of base) (rank ~cache_capacity_bytes:c base));
   (* The descent is the one-block nest's: the Grid plans' charge does not move with it. *)
   let plans = untiled :: List.filter_map scalar_blocktiles ~f:applied in
-  p_all ~min:2 "a Grid plan's requested bytes do not depend on the serial re-read charge" plans
+  p_all ~min:2 "a Grid plan's requested bytes do not depend on the base re-read charge" plans
     ~f:(fun o ->
       let charge ?cache_capacity_bytes () =
         (CM.reuse_traffic ?cache_capacity_bytes ~max_resident_threads:resident
@@ -699,7 +694,7 @@ let () =
                          (Ll_test.get cx [| it k; it i |], Ll_test.single),
                          (Ll_test.get cdw [| it o; it i |], Ll_test.single) ))))))
     in
-    Sched.apply (Sched.default_cpu ~min_work:0 (hermetic raw)) raw
+    Sched.apply (Sched.default_cpu ~min_work:0 raw) raw
   in
   (* One row's block reads a column of [dy] and all of [x]. *)
   let per_block = (ck + (ck * cn)) * elt in

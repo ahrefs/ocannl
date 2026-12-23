@@ -1845,10 +1845,8 @@ let () =
      && Option.is_none p_tn.Tn.memory_mode_intent);
    let llc_b = build_consumer_routine ~first_id:179810 ~p_tn ~v_def ~v_in ~y ~out in
    let rewritten_b = Prefix_scan.rewrite llc_b in
-   let o_comp = B.optimize_in (LL.copy_optimize_ctx o_a_next) ~name:"ps_split_od_comp" llc_b in
-   let o_scan =
-     B.optimize_in (LL.copy_optimize_ctx o_a_next) ~name:"ps_split_od_scan" rewritten_b
-   in
+   let o_comp = B.optimize_in o_a_next ~name:"ps_split_od_comp" llc_b in
+   let o_scan = B.optimize_in o_a_next ~name:"ps_split_od_scan" rewritten_b in
    let seed = [ (p_tn, p_old); (v_in, pay); (y, B.blank len); (out, B.blank (len * len)) ] in
    let comp_res = B.execute ~name:"ps_split_od_comp" o_comp ~seed ~read:[ y; out ] in
    let scan_res = B.execute ~name:"ps_split_od_scan" o_scan ~seed ~read:[ y; out ] in
@@ -1939,10 +1937,8 @@ let () =
     (B.known_virtual o_b v_def);
   let llc_c = build_consumer_routine ~first_id:179870 ~p_tn ~v_def ~v_in ~y ~out:out_c in
   let rewritten_c = Prefix_scan.rewrite llc_c in
-  let o_comp = B.optimize_in (LL.copy_optimize_ctx o_b_next) ~name:"ps_split_loc_comp" llc_c in
-  let o_scan =
-    B.optimize_in (LL.copy_optimize_ctx o_b_next) ~name:"ps_split_loc_scan" rewritten_c
-  in
+  let o_comp = B.optimize_in o_b_next ~name:"ps_split_loc_comp" llc_c in
+  let o_scan = B.optimize_in o_b_next ~name:"ps_split_loc_scan" rewritten_c in
   let seed = [ (v_in, pay); (y, B.blank len); (out_c, B.blank (len * len)) ] in
   let comp_res = B.execute ~name:"ps_split_loc_comp" o_comp ~seed ~read:[ y; out_c ] in
   let scan_res = B.execute ~name:"ps_split_loc_scan" o_scan ~seed ~read:[ y; out_c ] in

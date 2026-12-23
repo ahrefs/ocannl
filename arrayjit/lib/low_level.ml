@@ -1768,10 +1768,6 @@ let empty_optimize_ctx () =
     footprint_preferences = Set.empty (module Tnode);
   }
 
-let copy_optimize_ctx
-    { computations; placements; alias_candidates; inline_preferences; footprint_preferences } =
-  { computations; placements; alias_candidates; inline_preferences; footprint_preferences }
-
 let decide_materialized ?(provenance = Tn.Site "31:decide-materialized") (optim_ctx : optimize_ctx)
     tns =
   let placements =
@@ -1852,14 +1848,6 @@ type optimized = {
   source : t;
 }
 [@@deriving sexp_of]
-
-(* Persistent [traced_store] is shared in O(1); [optimize_ctx] stays forked until Slice 5. *)
-let hermetic_copy ?optimize_ctx (opt : optimized) : optimized =
-  {
-    opt with
-    optimize_ctx =
-      Option.value_or_thunk optimize_ctx ~default:(fun () -> copy_optimize_ctx opt.optimize_ctx);
-  }
 
 type footprint = {
   fp_total : int;
@@ -16418,7 +16406,7 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
   | stmts -> (
       let scratch =
         {
-          (copy_optimize_ctx ctx) with
+          ctx with
           placements = Tn.Placements.withdraw placements self;
           computations = Map.remove ctx.computations self;
         }
@@ -16451,10 +16439,10 @@ let walked_computations ~(ctx : optimize_ctx) ~placements ~traced_store ~reverse
    fresh symbol ranging over the axis (so the interval folds any reader spanning the axis gets are
    taken, and none a narrower reader would add), except where every value-carrying computation
    writes the same position free of non-static symbols (a fixed slice, a static index), which is the
-   only position a reader can be served at. Side-effect free: everything is decided on a copy of
-   [placements] in which [self] is virtual — the reading being priced — and the symbols and scope
-   ids are {!pricing_symbol}'s and {!pricing_scope}'s. [Error] carries the rejection code where the
-   inliner or the pipeline refuses the read. *)
+   only position a reader can be served at. Side-effect free: everything is decided on [placements]
+   in which [self] is virtual — the reading being priced — and the symbols and scope ids are
+   {!pricing_symbol}'s and {!pricing_scope}'s. [Error] carries the rejection code where the inliner
+   or the pipeline refuses the read. *)
 let instantiate_at_synthetic_read ~(placements : Tn.Placements.open_) ~static_indices (self : Tn.t)
     (computations : (Indexing.Index_vec.t option * t) list) : (t, string) Result.t =
   let statics = Indexing.statics_set static_indices in
@@ -16739,9 +16727,9 @@ let compute_flip_candidates ~(input_ctx : optimize_ctx) ~(an_facts : analysis_fa
 
 (* Re-box the root constructor of [an_facts.an_llc] once per specialization so that [phys_equal
    seg.source into.source] identifies segments projected from the SAME specialization (through
-   [hermetic_copy], [Schedule.segment_optimized], etc.) and stays [false] across two distinct
-   [specialize_proc] invocations even when both hit [analysis_cache] (where [an_facts.an_llc] is
-   shared while each specialization allocates its own reconciled [traced_array] records). *)
+   [Schedule.segment_optimized], etc.) and stays [false] across two distinct [specialize_proc]
+   invocations even when both hit [analysis_cache] (where [an_facts.an_llc] is shared while each
+   specialization allocates its own reconciled [traced_array] records). *)
 let fresh_source_root = function
   | (Noop | Workgroup_barrier) as c -> c
   | Comment s -> Comment s

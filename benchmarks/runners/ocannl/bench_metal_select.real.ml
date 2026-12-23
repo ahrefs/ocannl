@@ -358,8 +358,7 @@ let compile ~root ~blend work =
           (Context.compile_lowered
              ~lowered_transform:(fun segment -> [ segment ])
              root
-             (Context.lowering_as_written ~name:work.name
-                (Bench_harness.scratch_segment work.segment))))
+             (Context.lowering_as_written ~name:work.name work.segment)))
   in
   match sources with
   | [ source ] -> ((ctx, routine), source)
@@ -920,8 +919,7 @@ let compare_step ~dry ~step_segments ~calls step =
                                 (Context.compile_lowered
                                    ~lowered_transform:(fun s -> [ s ])
                                    ctx
-                                   (Context.lowering_as_written ~name:seg_name
-                                      (Bench_harness.scratch_segment seg))))
+                                   (Context.lowering_as_written ~name:seg_name seg)))
                         in
                         ((c, r), String.concat ~sep:"\n" srcs)
                       in

@@ -1968,14 +1968,6 @@ type optimize_ctx = {
 
 val empty_optimize_ctx : unit -> optimize_ctx
 
-val copy_optimize_ctx : optimize_ctx -> optimize_ctx
-(** A shallow-copy fork of the remaining mutable lineage tables ([inline_preferences],
-    [footprint_preferences]), sharing the persistent {!field-computations}, {!field-placements} and
-    {!field-alias_candidates} in O(1): the copy sees everything decided so far; its later mutations
-    are invisible to the original and to sibling copies. Backend [compile] forks the incoming
-    context's [optimize_ctx] through this, so sibling candidate compiles from one frontier are
-    hermetic. *)
-
 (** {2 The placement provenances this module reads back}
 
     The tags some code interrogates are {!Tnode.provenance} constructors, so both functions below
@@ -2264,14 +2256,6 @@ type optimized = {
 }
 [@@deriving sexp_of]
 
-val hermetic_copy : ?optimize_ctx:optimize_ctx -> optimized -> optimized
-(** The copy a schedule probe, a legality check or a tuner exploration runs transforms on, so that
-    [opt] is left as it was: a fork of the lineage state ({!copy_optimize_ctx}), sharing the
-    persistent {!type-traced_store} in O(1) (whose {!traced_array} records are immutable values
-    since ahrefs/ocannl#1000 Slice 2 / row Y5a). [~optimize_ctx] replaces the fork by the context
-    given, shared, for a caller that holds its own fork. Row Y5 of gh-ocannl-2666 (persistent
-    [optimize_ctx], Slice 5) retires this copy once [optimize_ctx] itself becomes persistent. *)
-
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)
   fp_working : int;
@@ -2357,9 +2341,9 @@ val specialize_proc :
     given lineage's placements and inline preferences, and the backend's select rendering as in
     {!optimize}: the analysis keeps both charges, so one analysis serves either), virtualization,
     cleanup, simplification and CSE. Cheap to replay per candidate over one shared [analysis]
-    (gh-555): sibling calls with hermetic [optimize_ctx] forks (see [copy_optimize_ctx]) produce
-    hermetic [optimized] results — the persistent traced store, [computations] and [placements] are
-    shared in O(1) and updated functionally on the returned {!optimized.optimize_ctx}. *)
+    (gh-555): sibling calls from one [optimize_ctx] produce independent [optimized] results — the
+    persistent traced store, [computations] and [placements] are shared in O(1) and updated
+    functionally on the returned {!optimized.optimize_ctx}. *)
 
 val validate_virtualization_decision_coverage :
   ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.open_ -> t -> unit

@@ -122,11 +122,10 @@ let seeds_of ~limits (lowering : LL.optimized) =
   List.map sps ~f:(fun sp ->
       let label = Autotune.sketch_params_label sp in
       let applied =
-        let o = Ll_test.hermetic_copy lowering in
         match
           Sched.apply
-            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp o))
-            o
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp lowering))
+            lowering
         with
         | applied -> Some applied
         | exception exn ->

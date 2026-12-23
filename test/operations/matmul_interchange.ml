@@ -224,8 +224,6 @@ let fwd_build () =
                       (Ll_test.get w [| it o; it i |])
                       (Ll_test.get y [| it b; it s; it o |])))))))
 
-let hermetic (o : LL.optimized) = LL.hermetic_copy o
-
 (* A synthetic f32 mma capability makes the tensorized GPU branch seedable machine-independently, as
    in schedule_contraction_nest: interchanged sites reach [mma_eligible_sites] and the tensorized
    pipelines like any other, so their schedules are pinned structurally on every backend. *)
@@ -283,10 +281,10 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
       p (tag ^ ": m_k is the innermost contraction loop") (site.Autotune.m_nk = nk);
       p
         (tag ^ ": the prefix replayed on the original code is the code the site was detected on")
-        (String.equal (digest (Sched.apply prefix (hermetic o))) (digest swapped));
+        (String.equal (digest (Sched.apply prefix o)) (digest swapped));
       (* The interchange alone reorders whole cells' sequences, never one cell's: executed bitwise
          against the host reference on every backend. *)
-      let interchanged = Sched.apply prefix (hermetic o) in
+      let interchanged = Sched.apply prefix o in
       (match execute ~name:("mi_" ^ tag ^ "_swapped") interchanged c with
       | Some (got, _) ->
           p
@@ -336,7 +334,7 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
                 (SC.of_saved (SC.canonicalize fresh)
                    (SC.saved_schedule_of_sexp (SC.sexp_of_saved_schedule saved)))
             in
-            (digest (Sched.apply s (hermetic o)), digest (Sched.apply replayed (hermetic fresh)))
+            (digest (Sched.apply s o), digest (Sched.apply replayed fresh))
           with
           | a, b -> String.equal a b
           | exception exn ->
@@ -350,7 +348,7 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
         Stdio.eprintf "%s: executing %d %s seeds on %s\n%!" tag (List.length seeds) what
           backend_name;
         List.mapi seeds ~f:(fun n q ->
-            match Sched.apply (sched q) (hermetic o) with
+            match Sched.apply (sched q) o with
             | scheduled -> execute ~name:(Printf.sprintf "mi_%s_%s%d" tag what n) scheduled c
             | exception exn ->
                 Stdio.eprintf "%s/%s: construct FAILED: %s\n" tag what (Exn.to_string exn);

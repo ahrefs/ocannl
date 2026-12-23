@@ -1083,11 +1083,9 @@ end
 
 let%track6_sexp lower_assignments ~(facts : backend_facts) ~limits ~accum_prec optim_ctx ?name
     bindings asgns =
-  (* Fork the lineage state (computations and placements) so this compile's decisions do not leak
-     into the incoming context or into sibling compiles from the same context
-     (docs/design/context-scoped-memory-modes.md). The forked state travels with the code and
-     reaches the child context at link time. *)
-  let optim_ctx = Low_level.copy_optimize_ctx optim_ctx in
+  (* The lineage state is a value: this compile's decisions extend it in the code returned, which
+     carries them to the child context at link time, and reach neither the incoming context nor its
+     sibling compiles (docs/design/context-scoped-memory-modes.md). *)
   let name : string =
     Option.value_or_thunk name ~default:(fun () -> Assignments.get_name_exn asgns)
   in

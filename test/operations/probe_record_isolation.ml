@@ -146,7 +146,7 @@ let () =
           let prelude = Autotune.split_reduce_prelude [ (site, 32) ] in
           ignore (Sched.schedule_legality opt prelude : (Sched.optop * Sched.op_verdict) list);
           List.iter prelude ~f:(fun op -> ignore (Sched.op_legality opt op : Sched.op_verdict));
-          [ Sched.apply prelude (LL.hermetic_copy opt) ])
+          [ Sched.apply prelude opt ])
 
 (* Leg 2: [schedule_split_reduce]'s embedding fixture; its gradient is a [Set_dynamic] scatter. *)
 let vocab = 5
@@ -194,7 +194,7 @@ let () =
       ignore (Sched.split_reduce_hoist opt op : Ir.Indexing.symbol list);
       ignore (Sched.op_legality opt op : Sched.op_verdict);
       ignore (Sched.schedule_legality opt [ op ] : (Sched.optop * Sched.op_verdict) list);
-      [ Sched.apply [ op ] (LL.hermetic_copy opt) ])
+      [ Sched.apply [ op ] opt ])
 
 (* Leg 3: [frozen_master_pack]'s panel shape: a materialized host-initialized constant read by a
    pointwise op, its loop split by 16 and the inner loop the tile loop of a hoisted stage. *)
@@ -236,10 +236,9 @@ let () =
       unmoved "hoisted stage: schedule_legality of the split and the stage" opt (fun o ->
           ignore
             (Sched.schedule_legality o [ split; stage ] : (Sched.optop * Sched.op_verdict) list));
-      unmoved "hoisted stage: op_legality of the stage over the split"
-        (Sched.apply [ split ] (LL.hermetic_copy opt))
+      unmoved "hoisted stage: op_legality of the stage over the split" (Sched.apply [ split ] opt)
         (fun o -> ignore (Sched.op_legality o stage : Sched.op_verdict));
-      [ Sched.apply [ split; stage ] (LL.hermetic_copy opt) ])
+      [ Sched.apply [ split; stage ] opt ])
 
 (* Leg 4: [autotune_seeded_singles]'s scatter fixture: an embedding gradient selected by uint32 ids,
    sized for the row-owned rewrite (32 to 1024 channels, at least 32 rows and 128 tokens). *)
@@ -291,7 +290,7 @@ let () =
                  ~preset:(fun o -> Ok (Sched.default_gpu ~limits o))
                  ~zero_sched:(Sched.zero_expansion ~limits)
                  ~static_indices:(Ir.Indexing.bound_symbols Ir.Indexing.Empty)
-                 (LL.hermetic_copy opt))
+                 opt)
           in
           List.concat_map tuples ~f:(fun (_, pre, _, post) -> [ pre; post ])))
 
@@ -323,9 +322,7 @@ let () =
   in
   Ir.Tnode.update_memory_mode unsettled Ir.Tnode.Never_virtual (Site "999:test-setup");
   let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
-  let grid_opt =
-    Sched.apply [ Sched.Retype { axis = loop_sym; ty = LL.Grid } ] (LL.hermetic_copy opt)
-  in
+  let grid_opt = Sched.apply [ Sched.Retype { axis = loop_sym; ty = LL.Grid } ] opt in
   let callback_ran = ref false in
   let with_staged =
     {

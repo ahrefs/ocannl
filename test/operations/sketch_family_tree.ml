@@ -347,8 +347,6 @@ let traffic_pins name ~limits ~elt_bytes ~m_extent ~n_extent tree opt =
    minted nodes (staged tiles, the accumulator fragment) carry at least the path's increment, and at
    every prefix of the path, the root included, the schedule-invariant floor plus the prefix's
    increment stays within the leaf's analyzed bytes. *)
-let scratch (o : LL.optimized) = LL.hermetic_copy o
-
 let soundness_pins name ~limits tree (opt : LL.optimized) =
   let inc = Autotune.sketch_path_traffic_floor ~limits opt in
   let floor = Ir.Cost_model.completion_floor opt.LL.llc in
@@ -361,7 +359,7 @@ let soundness_pins name ~limits tree (opt : LL.optimized) =
         match
           Ir.Schedule.apply
             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt))
-            (scratch opt)
+            opt
         with
         | post -> Some (path, p, Ir.Cost_model.analyze post.LL.llc)
         | exception _ -> None)
@@ -403,7 +401,7 @@ let fragment_pins ?(contracting = true) ?(scratching = false) name ~m_extent ~n_
         match
           Ir.Schedule.apply
             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt))
-            (scratch opt)
+            opt
         with
         | post -> First (path, p, post, Ir.Cost_model.analyze post.LL.llc)
         | exception _ -> Second p)
@@ -523,7 +521,7 @@ let pick_audit ?(is_gpu = false) name ~limits (opt : LL.optimized) =
         match
           Ir.Schedule.apply
             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p opt))
-            (scratch opt)
+            opt
         with
         | post -> score [ post ]
         | exception _ -> None

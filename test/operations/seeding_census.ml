@@ -26,7 +26,6 @@ open Verdict.Claims
 module LL = Ir.Low_level
 module Sched = Ir.Schedule
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 let gpu_limits = Ll_test.f32_mma_limits
 
 (* A device whose only tile takes f16 operands: an f32 site has no tile. *)
@@ -116,7 +115,7 @@ let lowering name t =
   let _ctx, _routine =
     Context.compile ~name
       ~lowered_transform:(fun opt ->
-        captured := Some (scratch opt);
+        captured := Some opt;
         [ opt ])
       ctx (Train.forward t) Ir.Indexing.Empty
   in
@@ -206,7 +205,7 @@ let () =
          ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits:gpu_limits)
          ~preset:(fun seg -> Ok (Sched.default_gpu ~min_parallel:1 ~limits:gpu_limits seg))
          ~zero_sched:(Sched.zero_expansion ~limits:gpu_limits)
-         ~static_indices:[] (scratch opt))
+         ~static_indices:[] opt)
     |> snd
     |> List.map ~f:(fun (_, pre, _, _) -> pre)
   in
@@ -255,7 +254,7 @@ let () =
          ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:true ~limits:gpu_limits)
          ~preset:(fun seg -> Ok (Sched.default_gpu ~min_parallel:1 ~limits:gpu_limits seg))
          ~zero_sched:(Sched.zero_expansion ~limits:gpu_limits)
-         ~static_indices:[] (scratch opt))
+         ~static_indices:[] opt)
     |> snd
     |> List.map ~f:(fun (_, pre, _, _) -> pre)
   in

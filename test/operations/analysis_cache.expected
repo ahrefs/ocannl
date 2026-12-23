@@ -14,7 +14,7 @@ opposite placement arms share one raw analysis in virtual-then-materialized orde
 opposite placement arms share one raw analysis in materialized-then-virtual order: true
 opposite placement arms diverge in residual IR, placements, traced_store and interface: true
 prior-arm traced_store snapshots are unchanged by opposing specializations and match cold runs: true
-hermetic_copy shares persistent traced_store physically while forking placements: true
+a placement added to a derived state shares the traced_store and leaves the original's alone: true
 dead-loop unregistered read and inherited virtual reference keep flagless parity in traced_store: true
 merge-buffer first compile misses: true
 merge-buffer alpha-variant sibling hits: true

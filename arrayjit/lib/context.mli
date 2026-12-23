@@ -412,11 +412,10 @@ val lower_outcome :
 
 val copy_lowering : lowering -> lowering
 (** A private copy of a lowering for one {!compile_lowered}: the same program, admission, name,
-    bindings, and shared persistent {!Ir.Low_level.type-traced_store} (O(1)), with a fresh fork of
-    the mutable lineage state ({!Ir.Low_level.copy_optimize_ctx}), so that nothing a compile of the
-    copy settles reaches the lowering copied from or another copy. How a search compiles its one
-    lowering for every candidate (gh-ocannl-1526); the copy is timed as lowering cost
-    ({!Ir.Compile_cost.time_lower}). *)
+    bindings, and shared persistent {!Ir.Low_level.type-traced_store} (O(1)), and the same lineage
+    state, so that nothing a compile of the copy settles reaches the lowering copied from or another
+    copy. How a search compiles its one lowering for every candidate (gh-ocannl-1526); the copy is
+    timed as lowering cost ({!Ir.Compile_cost.time_lower}). *)
 
 val rebase_lowering : base:Ir.Low_level.optimized -> lowering -> lowering
 (** [rebase_lowering ~base lowering] compiles [base]'s code where [lowering] would have compiled its

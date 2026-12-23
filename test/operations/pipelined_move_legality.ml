@@ -131,8 +131,6 @@ let inner_move s =
   let op, _, _ = Sched.split ~axis:s.j ~factor:2 ~outer:LL.Serial ~inner:LL.Serial in
   op
 
-let hermetic (opt : LL.optimized) : LL.optimized = LL.hermetic_copy opt
-
 let violation_matches expect (v : Sched.pipeline_violation option) =
   match (expect, v) with
   | Refused_read_outside, Some (Sched.Read_outside_rotor _) -> true
@@ -182,13 +180,13 @@ let () =
   let mb = TDSL.ndarray mbv ~label:[ "mb" ] ~input_dims:[ n ] ~output_dims:[ n ] () in
 
   (* The serial twin: the reference values, and (via the transform) the lowered code the structural
-     legs schedule — captured unscheduled, hermetically, so each leg applies its own copy. *)
+     legs schedule — captured unscheduled. *)
   let%op mc0 = ma * mb in
   let lowered = ref None in
   let ctx_s, routine_s =
     Context.compile
       ~lowered_transform:(fun opt ->
-        lowered := Some (hermetic opt);
+        lowered := Some opt;
         [ opt ])
       (Context.auto ())
       (named "pml_serial" (Train.forward mc0))
@@ -202,9 +200,10 @@ let () =
 
   (* --- The structural legs (every backend). --- *)
   let base ~tensorize =
-    let opt = hermetic lowered in
-    let schedule, s = staged_schedule ~tensorize ~ma:ma.Tensor.value ~mb:mb.Tensor.value ~out opt in
-    (schedule, s, Sched.apply schedule (hermetic opt))
+    let schedule, s =
+      staged_schedule ~tensorize ~ma:ma.Tensor.value ~mb:mb.Tensor.value ~out lowered
+    in
+    (schedule, s, Sched.apply schedule lowered)
   in
   let schedule, s, applied = base ~tensorize:true in
   p "the base records both tiles pipelined at depth 2 with k_o as rotor"
@@ -215,13 +214,13 @@ let () =
     (Option.is_none (Sched.pipeline_violation applied));
   p_all "each move's applied IR has exactly its expected violation (or none)" moves
     ~f:(fun (_, expect, mk) ->
-      violation_matches expect (Sched.pipeline_violation (Sched.apply [ mk s ] (hermetic applied))));
+      violation_matches expect (Sched.pipeline_violation (Sched.apply [ mk s ] applied)));
   p "the fixtures' violations exercise every pipeline_violation reason"
     (let exercised =
        List.dedup_and_sort ~compare:String.compare
          (List.filter_map moves ~f:(fun (_, _, mk) ->
               Option.map ~f:Sched.Variants_of_pipeline_violation.to_name
-                (Sched.pipeline_violation (Sched.apply [ mk s ] (hermetic applied)))))
+                (Sched.pipeline_violation (Sched.apply [ mk s ] applied))))
      in
      Stdio.eprintf "reasons: [%s]; exercised by the fixtures: [%s]\n%!"
        (String.concat ~sep:"; " reasons)
@@ -230,27 +229,24 @@ let () =
   p_all "op_legality refuses each fixture move with its violation's message, admits the legal one"
     moves ~f:(fun (_, _, mk) ->
       verdict_states
-        (Sched.pipeline_violation (Sched.apply [ mk s ] (hermetic applied)))
+        (Sched.pipeline_violation (Sched.apply [ mk s ] applied))
         (Sched.op_legality applied (mk s)));
   (* Seeding's walk: the whole chain from the unscheduled code, the move last. A refused move is the
      chain's last verdict and the only illegal one (the base schedule itself is not refused). *)
   p_all "schedule_legality refuses exactly the fixture move at its own position" moves
     ~f:(fun (_, expect, mk) ->
-      let verdicts = Sched.schedule_legality (hermetic lowered) (schedule @ [ mk s ]) in
+      let verdicts = Sched.schedule_legality lowered (schedule @ [ mk s ]) in
       List.length verdicts = List.length schedule + 1
       && List.for_all (List.drop_last_exn verdicts) ~f:(fun (_, v) ->
           match v with Sched.Op_illegal _ -> false | _ -> true)
       &&
-      let violation =
-        Sched.pipeline_violation (Sched.apply (schedule @ [ mk s ]) (hermetic lowered))
-      in
+      let violation = Sched.pipeline_violation (Sched.apply (schedule @ [ mk s ]) lowered) in
       violation_matches expect violation && verdict_states violation (snd (List.last_exn verdicts)));
   (* Inside the staging scope, before Tensorize: splitting a compute loop keeps every read of both
      tiles under k_o. *)
   (let _, s_plain, applied_plain = base ~tensorize:false in
    p "a split inside the staging scope keeps the invariant and is admitted"
-     (Option.is_none
-        (Sched.pipeline_violation (Sched.apply [ inner_move s_plain ] (hermetic applied_plain)))
+     (Option.is_none (Sched.pipeline_violation (Sched.apply [ inner_move s_plain ] applied_plain))
      && verdict_states None (Sched.op_legality applied_plain (inner_move s_plain))));
 
   (* The control, on synthesized violations rather than the corpus: the decline matcher accepts a
@@ -282,7 +278,7 @@ let () =
           ~out:mcm.Tensor.value opt
       in
       let applied = Sched.apply (schedule @ [ mk s ]) opt in
-      compiled_ir := Some (hermetic applied);
+      compiled_ir := Some applied;
       applied
     in
     let outcome =

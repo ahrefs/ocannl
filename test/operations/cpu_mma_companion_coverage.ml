@@ -71,7 +71,6 @@ let cpu_limits =
     simd_vector = { Ir.Vector_file.bytes = 32; registers = 16 };
   }
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 let seeding opt = Autotune.family_seeding ~is_gpu:false ~is_cpu:true ~limits:cpu_limits opt
 let seeds opt = snd (seeding opt)
 
@@ -110,8 +109,7 @@ let site_writes opt (t : Tensor.t) =
   | Autotune.Seeding_conv _ | Autotune.Seeding_none -> false
 
 let applied opt sp =
-  let s = scratch opt in
-  Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s)) s
+  Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp opt)) opt
 
 (* Whether a seed's schedule constructs, applies and passes [validate_parallel] in the given mode;
    with [~loud] a failure goes to stderr. *)
@@ -164,9 +162,7 @@ let grid_loops_writing (llc : LL.t) tn =
 
 (* The geometry the default CPU preset gives [tn]'s writers, as [cpu_companion_geometry] asks it:
    the relationship every flavor's companion is pinned to, derived, not restated. *)
-let preset_grid opt tn =
-  let s = scratch opt in
-  grid_loops_writing (Sched.apply (Sched.default_cpu s) s).LL.llc tn
+let preset_grid opt tn = grid_loops_writing (Sched.apply (Sched.default_cpu opt) opt).LL.llc tn
 
 (* A seed gives the companion [tn] exactly the preset's geometry, a non-empty one. *)
 let takes_preset_geometry opt tn sp =
@@ -440,7 +436,7 @@ let () =
   p_none "tail64: no fused seed retypes a loop of the tail its fusion relocates" fused
     ~f:(fun (_, sp) ->
       List.exists
-        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp (scratch opt)))
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
         ~f:(function
           | Sched.Retype { axis; _ } -> List.mem tail_loops axis ~equal:Ir.Indexing.equal_symbol
           | _ -> false));

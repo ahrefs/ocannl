@@ -53,7 +53,6 @@ let cpu_limits =
     simd_vector = { Ir.Vector_file.bytes = 32; registers = 16 };
   }
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 let label sp = Autotune.sketch_params_label sp
 let seeding opt = Autotune.family_seeding ~is_gpu:false ~is_cpu:true ~limits:cpu_limits opt
 
@@ -90,9 +89,10 @@ type verdict = Valid | Fuse_refused of string | Other_refused of string
 (* The cc compile path's gate: the schedule applies, and the result passes fork-join validation. *)
 let judge opt sp =
   match
-    let s = scratch opt in
     let post =
-      Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s)) s
+      Sched.apply
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
+        opt
     in
     LL.validate_parallel ~reassociable:Ir.Online_softmax.reassociable_local ~fork_join:true
       post.LL.optimize_ctx.placements post.LL.llc

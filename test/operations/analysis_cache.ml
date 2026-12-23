@@ -119,13 +119,11 @@ let phase1 () =
             (Ll_test.add (Ll_test.get ia [| iter i'; iter i' |]) (Ll_test.embed j'))))
   in
   let inh1, h8, m8 =
-    delta (fun () ->
-        Ll_test.optimize_in (LL.copy_optimize_ctx inh_ctx) ~name:"ac_inh_cons1" (build_consumer ()))
+    delta (fun () -> Ll_test.optimize_in inh_ctx ~name:"ac_inh_cons1" (build_consumer ()))
   in
   p "inherited-template consumer first compile misses" (Poly.equal (h8, m8) (`Hits 0, `Misses 1));
   let inh2, h9, m9 =
-    delta (fun () ->
-        Ll_test.optimize_in (LL.copy_optimize_ctx inh_ctx) ~name:"ac_inh_cons2" (build_consumer ()))
+    delta (fun () -> Ll_test.optimize_in inh_ctx ~name:"ac_inh_cons2" (build_consumer ()))
   in
   p "inherited-template alpha-variant sibling hits" (Poly.equal (h9, m9) (`Hits 1, `Misses 0));
   p_all "inherited-template sibling specializations both reconcile unmentioned inputs read_only"
@@ -157,9 +155,7 @@ let phase1 () =
           (String.concat ~sep:", " diff));
     (not (List.is_empty fa)) && List.equal String.equal diff []
   in
-  let run_virtual_arm ~ia_ctx ~build_c name =
-    Ll_test.optimize_in (LL.copy_optimize_ctx ia_ctx) ~name (build_c ())
-  in
+  let run_virtual_arm ~ia_ctx ~build_c name = Ll_test.optimize_in ia_ctx ~name (build_c ()) in
   let run_mat_arm ~ia ~build_c name =
     let ctx = LL.empty_optimize_ctx () in
     let ctx = LL.decide_materialized ctx [ ia ] in
@@ -226,7 +222,7 @@ let phase1 () =
     && Poly.equal (hv2, mv2) (`Hits 1, `Misses 0)
     && Poly.equal (hm2_2, mm2_2) (`Hits 1, `Misses 0));
   let virtual_arm_ok ~a ~x ~y o =
-    let inputs, _ = fst (LL.input_and_output_nodes (LL.hermetic_copy o)) in
+    let inputs, _ = fst (LL.input_and_output_nodes o) in
     let is_ro_input tn =
       Option.exists (Map.find o.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
       && Set.mem inputs tn
@@ -236,7 +232,7 @@ let phase1 () =
     && is_ro_input x && is_ro_input y
   in
   let mat_arm_ok ~a ~x ~y o =
-    let inputs, _ = fst (LL.input_and_output_nodes (LL.hermetic_copy o)) in
+    let inputs, _ = fst (LL.input_and_output_nodes o) in
     let is_absent tn = (not (Map.mem o.LL.traced_store tn)) && not (Set.mem inputs tn) in
     Ll_test.count_get o a > 0
     && Tn.Placements.known_non_virtual o.LL.optimize_ctx.placements a
@@ -259,17 +255,14 @@ let phase1 () =
     && arm_equal ~known:known2 m2 m2_again
     && arm_equal ~known:known2 m2 m2_cold
     && arm_equal ~known:known2 v2 v2_cold);
-  (* Persistent traced_store is shared physically across hermetic_copy while placements stay
-     forked. *)
-  let hc = LL.hermetic_copy m1 in
   let probe_tn = Ll_test.node_factory ~first_id:3490 ~dims:[| 1 |] () "ac_hc_probe" in
   let hc =
     {
-      hc with
-      LL.optimize_ctx = LL.place hc.LL.optimize_ctx probe_tn Tn.Local (Site "999:test-setup");
+      m1 with
+      LL.optimize_ctx = LL.place m1.LL.optimize_ctx probe_tn Tn.Local (Site "999:test-setup");
     }
   in
-  p "hermetic_copy shares persistent traced_store physically while forking placements"
+  p "a placement added to a derived state shares the traced_store and leaves the original's alone"
     (phys_equal hc.LL.traced_store m1.LL.traced_store
     && Option.is_some (Tn.Placements.get hc.LL.optimize_ctx.placements probe_tn)
     && Option.is_none (Tn.Placements.get m1.LL.optimize_ctx.placements probe_tn));
@@ -304,7 +297,7 @@ let phase1 () =
       (loop i_live (set i_live dl_o (get i_live dl_w)))
       (Ll_test.loop ~upto:(-1) i_dead (set i_dead dl_o (get i_dead dl_dead)))
   in
-  let dl_opt = Ll_test.optimize_in (LL.copy_optimize_ctx dl_ctx) ~name:"ac_dl_cons" dl_llc in
+  let dl_opt = Ll_test.optimize_in dl_ctx ~name:"ac_dl_cons" dl_llc in
   let dl_inputs, _ = fst (LL.input_and_output_nodes dl_opt) in
   p
     "dead-loop unregistered read and inherited virtual reference keep flagless parity in \

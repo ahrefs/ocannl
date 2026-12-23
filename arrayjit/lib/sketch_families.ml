@@ -1334,7 +1334,7 @@ let matmul_interchange (opt : LL.optimized) : (Sched.schedule * LL.optimized * m
     ~f:(fun stmt ->
       match candidate stmt with
       | Some ops when legal ops -> (
-          match Sched.apply_classified ops (LL.hermetic_copy opt) with
+          match Sched.apply_classified ops opt with
           | Ok swapped ->
               Option.map (detect_matmul swapped.LL.llc) ~f:(fun site -> (ops, swapped, site))
           | Error _ -> None)
@@ -3396,29 +3396,28 @@ let family_schedule ~accum_prec ~p (opt : LL.optimized) : (Sched.schedule, Sched
    extent [h * e]. That is [Coalesce_contraction]. It leaves every output coordinate alone, so the
    zeroing nest is not coalesced: [d]'s cells are the same cells.
 
-   A coalesced site is a different lowering, so it is prepared once, hermetically, and the family is
-   enumerated over the prepared code: [coalesced] returns the structural prefix and the code it
-   produces. The prefix is a function of the site alone. For the columns, [Coalesce (last m_bi,
-   m_j)], preceded, where [d]'s whole-node [Zero_out] shares the routine, by its expansion with the
-   zeroing nest's own last two loops coalesced alike, and where a covering per-cell zero nest of [d]
-   shares it (the folded zero of a GPU fission segment, gh-ocannl-1175), by that nest's coalescing:
-   either way the zeroing takes the merged chain's geometry as an ordinary companion
-   ([companion_geometry]), where an uncoalesced one would keep the old chain. For the contraction,
-   the one [Coalesce], prepared by [coalesce_reduction_pair] — the preparation the split-reduce
-   sites of a two-loop reduction band share (gh-ocannl-1414), so a k-split of the merged loop
-   composes with this prefix. Whether a prefix applies is the op's own verdict, probed: a per-head
-   operand, a padded inner axis, a weight storing the pair apart ([w[h, j, e]]) or any other access
-   shape declines there, and no coalesced seed exists. The prepared code is then RE-DETECTED, and a
-   contraction prefix is kept only where the re-detected site is the expected one: the merged loop
-   as [m_k], of extent the pair's product, with the pair removed from [m_ko] and the output roles
-   unchanged. *)
+   A coalesced site is a different lowering, so it is prepared once, and the family is enumerated
+   over the prepared code: [coalesced] returns the structural prefix and the code it produces. The
+   prefix is a function of the site alone. For the columns, [Coalesce (last m_bi, m_j)], preceded,
+   where [d]'s whole-node [Zero_out] shares the routine, by its expansion with the zeroing nest's
+   own last two loops coalesced alike, and where a covering per-cell zero nest of [d] shares it (the
+   folded zero of a GPU fission segment, gh-ocannl-1175), by that nest's coalescing: either way the
+   zeroing takes the merged chain's geometry as an ordinary companion ([companion_geometry]), where
+   an uncoalesced one would keep the old chain. For the contraction, the one [Coalesce], prepared by
+   [coalesce_reduction_pair] — the preparation the split-reduce sites of a two-loop reduction band
+   share (gh-ocannl-1414), so a k-split of the merged loop composes with this prefix. Whether a
+   prefix applies is the op's own verdict, probed: a per-head operand, a padded inner axis, a weight
+   storing the pair apart ([w[h, j, e]]) or any other access shape declines there, and no coalesced
+   seed exists. The prepared code is then RE-DETECTED, and a contraction prefix is kept only where
+   the re-detected site is the expected one: the merged loop as [m_k], of extent the pair's product,
+   with the pair removed from [m_ko] and the output roles unchanged. *)
 
 (* gh-ocannl-1414: the reduction pair [(outer, inner)] of [opt] merged into one loop, as the merged
-   loop's fresh symbol and the coalesced code (on a hermetic copy), or [None] where [Sched.Coalesce]
-   declines -- the pair is not a perfect nest of two [Serial] loops, or some access does not read it
-   as two adjacent plain iterators over unpadded axes. The op's own recognizer decides, as for the
-   split. Shared by the split-reduce sites ({!Autotune.split_reduce_sites}) and the contraction
-   layout ([coalesced], gh-ocannl-1279), so the two prepare one pair identically. *)
+   loop's fresh symbol and the coalesced code, or [None] where [Sched.Coalesce] declines -- the pair
+   is not a perfect nest of two [Serial] loops, or some access does not read it as two adjacent
+   plain iterators over unpadded axes. The op's own recognizer decides, as for the split. Shared by
+   the split-reduce sites ({!Autotune.split_reduce_sites}) and the contraction layout ([coalesced],
+   gh-ocannl-1279), so the two prepare one pair identically. *)
 let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~inner :
     (Idx.symbol * LL.optimized) option =
   let op, merged = Sched.coalesce ~outer ~inner in
@@ -3426,8 +3425,7 @@ let coalesce_reduction_pair ?(static_indices = []) (opt : LL.optimized) ~outer ~
   match Sched.op_legality opt op with
   | Sched.Op_illegal _ | Sched.Op_unknown _ -> None
   | Sched.Op_legal -> (
-      let hermetic = LL.hermetic_copy opt in
-      match Sched.apply_classified ~static_indices [ op ] hermetic with
+      match Sched.apply_classified ~static_indices [ op ] opt with
       | Ok coalesced -> Some (merged, coalesced)
       | Error _ -> None)
 
@@ -3487,8 +3485,7 @@ let coalesced_at_site ~layout (site : matmul_site option) (opt : LL.optimized) =
                       | _ -> [])
               in
               let prefix = zero_ops @ [ fst (Sched.coalesce ~outer:h ~inner:site.m_j) ] in
-              let hermetic = LL.hermetic_copy opt in
-              match Sched.apply_classified prefix hermetic with
+              match Sched.apply_classified prefix opt with
               | Error _ -> None
               | Ok prepared -> Some (prefix, prepared, None))))
 

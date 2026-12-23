@@ -100,11 +100,10 @@ let () =
   p "base lowerings agree across sibling roots"
     (String.equal (SC.digest canon_ctx) (SC.digest canon_scratch));
   let limits = Context.hardware_limits ctx in
-  let copy (opt : LL.optimized) = LL.hermetic_copy opt in
   let untuned opt =
     Sched.maybe_default_schedules
       ~facts:(Context.backend_facts_of_name backend_name)
-      ~limits ~static_indices (copy opt)
+      ~limits ~static_indices opt
   in
   let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name) in
   let is_cpu = Ir.Backend_intf.renders_on_host_pool (Context.backend_facts_of_name backend_name) in
@@ -118,7 +117,7 @@ let () =
     List.map
       (Sched.fission_scheduled ~promote_locals:is_gpu
          ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
-         ~preset ~zero_sched ~static_indices (copy opt))
+         ~preset ~zero_sched ~static_indices opt)
       ~f:(fun (_, _, _, post) -> post)
   in
   let digests posts =

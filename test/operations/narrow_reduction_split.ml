@@ -74,14 +74,12 @@ let () =
   Utils.with_stated_config [ ("gpu_schedule_min_parallel", "64") ] @@ fun () ->
   let grad, comp, _ = narrow in
   let opt = Ll_test.captured_lowering ~name:"nrs_capture_long" comp in
-  let plain = pipeline (Ll_test.hermetic_copy opt) in
+  let plain = pipeline opt in
   let accumulates seg = writes grad seg && Option.is_none (LL.zero_fill_target seg.LL.llc) in
   p_exists "the ordinary Metal preset leaves the narrow bias accumulation on one thread" plain
     ~f:(fun seg -> accumulates seg && launch_threads seg = 1);
   let lower_threshold =
-    Utils.with_stated_config
-      [ ("gpu_schedule_min_parallel", "32") ]
-      (fun () -> pipeline (Ll_test.hermetic_copy opt))
+    Utils.with_stated_config [ ("gpu_schedule_min_parallel", "32") ] (fun () -> pipeline opt)
   in
   p_exists "at the lower mapping threshold the ordinary preset maps the bias channels"
     lower_threshold ~f:(fun seg -> accumulates seg && launch_threads seg = channels);

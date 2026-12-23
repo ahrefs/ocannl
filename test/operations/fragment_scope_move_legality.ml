@@ -62,7 +62,6 @@ let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let hermetic (opt : LL.optimized) : LL.optimized = LL.hermetic_copy opt
 let n = 64
 let bm = 16
 let simd_width = 32
@@ -279,7 +278,7 @@ let () =
     | Error (SO.Fatal { exn; _ }) -> Error (Exn.to_string exn)
   in
   (* Per base: the serial reference values, and (via the transform) the lowered code the structural
-     legs schedule — captured unscheduled, hermetically, so each leg applies its own copy. *)
+     legs schedule — captured unscheduled. *)
   let prepared =
     List.map bases ~f:(fun base ->
         let t = base.b_tensor () in
@@ -287,7 +286,7 @@ let () =
         let reference =
           values t
             (compile ("fsm_serial_" ^ base.b_name) t ~transform:(fun opt ->
-                 lowered := Some (hermetic opt);
+                 lowered := Some opt;
                  opt))
         in
         (base, t, Option.value_exn !lowered, fst (Result.ok_or_failwith reference)))
@@ -295,8 +294,8 @@ let () =
   p_all "each serial reference is not all zeros" prepared ~f:(fun (_, _, _, got) ->
       Array.exists got ~f:(fun v -> Float.(v <> 0.)));
   let applied_base (base, t, lowered, _) =
-    let schedule, s = base.b_schedule ~out:t.Tensor.value (hermetic lowered) in
-    (schedule, s, Sched.apply schedule (hermetic lowered))
+    let schedule, s = base.b_schedule ~out:t.Tensor.value lowered in
+    (schedule, s, Sched.apply schedule lowered)
   in
   p_all "each base marks a simdgroup fragment and has no fragment-scope violation" prepared
     ~f:(fun prep ->
@@ -309,9 +308,7 @@ let () =
         List.map base.b_moves ~f:(fun (label, expect, move) ->
             (prep, label, expect, schedule, applied, move, move_op move s applied)))
   in
-  let violations_after applied op =
-    Sched.fragment_scope_violations (Sched.apply [ op ] (hermetic applied))
-  in
+  let violations_after applied op = Sched.fragment_scope_violations (Sched.apply [ op ] applied) in
   p_all "each move's applied IR has exactly its expected violations (or none)" fixtures
     ~f:(fun (_, label, expect, _, applied, _, op) ->
       let vs = violations_after applied op in
@@ -342,7 +339,7 @@ let () =
   in
   p_all "schedule_legality refuses exactly the refused fixtures, at their own position" seedable
     ~f:(fun ((_, _, lowered, _), _, expect, schedule, applied, _, op) ->
-      let verdicts = Sched.schedule_legality (hermetic lowered) (schedule @ [ op ]) in
+      let verdicts = Sched.schedule_legality lowered (schedule @ [ op ]) in
       List.length verdicts = List.length schedule + 1
       && List.for_all (List.drop_last_exn verdicts) ~f:(fun (_, v) ->
           match v with Sched.Op_illegal _ -> false | _ -> true)
@@ -382,7 +379,7 @@ let () =
               | None -> base_applied
               | Some move -> Sched.apply [ move_op move s base_applied ] base_applied
             in
-            compiled_ir := Some (hermetic applied);
+            compiled_ir := Some applied;
             applied
           in
           let outcome = values t (compile ~transform ("fsm_move" ^ Int.to_string idx) t) in

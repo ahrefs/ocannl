@@ -150,11 +150,11 @@ val lower_assignments :
   'a Ir.Indexing.bindings ->
   Ir.Assignments.t ->
   string * Ir.Low_level.optimized
-(** The lowering itself, as {!lower} runs it: forks the lineage state
-    ([Low_level.copy_optimize_ctx], so the compile's decisions stay hermetic), derives the routine
-    name, wires the debug-file callbacks, and runs [Assignments.lower]. Exposed for analyze-only
-    consumers (gh-560: {!Context.decision_surface}) that read the optimized code's decision surface
-    without backend codegen. [limits], [facts], and [accum_prec] are required so every backend-aware
+(** The lowering itself, as {!lower} runs it: optimizes from the given lineage state, which is a
+    value, so the compile's decisions reach only the code it returns; derives the routine name,
+    wires the debug-file callbacks, and runs [Assignments.lower]. Exposed for analyze-only consumers
+    (gh-560: {!Context.decision_surface}) that read the optimized code's decision surface without
+    backend codegen. [limits], [facts], and [accum_prec] are required so every backend-aware
     lowering resolves device-dependent rewrites, the inline fan-in guard's charge of a value select
     ([select_blend_policy], gh-ocannl-1775), and narrow-scatter accumulation residency
     (gh-ocannl-2444) from the same facts as compilation. *)

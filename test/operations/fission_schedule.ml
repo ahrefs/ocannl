@@ -458,14 +458,11 @@ let () =
   (* The sketch candidates' segmentation, which folds each reduction's zero (gh-ocannl-1175); the
      untuned default ([fold_zeros:false]) keeps it separate. *)
   let segments ?(fold_zeros = true) ~arity_cuts opt =
-    (* A hermetic copy per query: [promote_locals] mutates the lowering's placements, and the modes
-       must not observe each other's surviving promotions. *)
-    let scratch = LL.hermetic_copy opt in
     let limits = Ir.Backend_intf.no_hardware_limits in
     Sched.fission_scheduled ~promote_locals:true ~arity_cuts ~fold_zeros
       ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
       ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
-      ~static_indices:[] scratch
+      ~static_indices:[] opt
   in
   let seg_kinds tuples = List.map tuples ~f:(fun (kind, _, _, _) -> kind) in
   let b = 4 and n = 32 and m = 64 and k = 16 in

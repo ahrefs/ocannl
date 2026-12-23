@@ -30,10 +30,10 @@ let has_sub ~sub res =
 (* Every refusal's [Schedule.apply] exception text agrees byte-for-byte with [apply_classified]'s
    [Error] detail. *)
 let agrees_with_apply sched opt =
-  match Sched.apply_classified sched (LL.hermetic_copy opt) with
+  match Sched.apply_classified sched opt with
   | Ok _ -> false
   | Error cause -> (
-      match Sched.apply sched (LL.hermetic_copy opt) with
+      match Sched.apply sched opt with
       | _ -> false
       | exception Invalid_argument msg -> String.equal msg (Outcome.detail_of_cause cause))
 

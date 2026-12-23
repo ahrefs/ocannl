@@ -455,14 +455,8 @@ let () =
            (Tn.Placements.join_segments ~into:u2 [ (linked, store [ b_loc ]) ]
              : Tn.Placements.open_)));
 
-  (* ahrefs/ocannl#1000 Slice 3 (Y5b): persistent optimize_ctx.computations sibling isolation and
-     O(1) sharing in copy_optimize_ctx. *)
+  (* ahrefs/ocannl#1000 Slice 3 (Y5b): persistent optimize_ctx.computations sibling isolation. *)
   let module LL = Ir.Low_level in
-  let base_octx = LL.empty_optimize_ctx () in
-  let copied_octx = LL.copy_optimize_ctx base_octx in
-  p "Y5b: copy_optimize_ctx shares persistent computations and alias_candidates in O(1)"
-    (phys_equal base_octx.LL.computations copied_octx.LL.computations
-    && phys_equal base_octx.LL.alias_candidates copied_octx.LL.alias_candidates);
   let y5_src = mk ~dims:[| n |] "y5_src" in
   let y5_x = mk ~dims:[| n |] "y5_x" in
   let y5_out = mk ~dims:[| n |] "y5_out" in

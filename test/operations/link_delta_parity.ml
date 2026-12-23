@@ -510,7 +510,7 @@ let straight_line () =
       count_hits (fun () ->
           Result.bind
             (Context.compile_lowered_outcome ~lowered_transform ~provenance:SO.Candidate ctx
-               (Context.lowering_as_written ~name (Ll_test.hermetic_copy opt)))
+               (Context.lowering_as_written ~name opt))
             ~f:(Context.link_outcome ~provenance:SO.Candidate))
     in
     match result with
@@ -541,7 +541,7 @@ let straight_line () =
             Result.bind
               (Context.compile_lowered_outcome ~lowered_transform:enable_aliasing
                  ~provenance:SO.Cache_replay ctx
-                 (Context.lowering_as_written ~name:"lf_link_deficit" (Ll_test.hermetic_copy opt)))
+                 (Context.lowering_as_written ~name:"lf_link_deficit" opt))
               ~f:(Context.link_outcome ~provenance:SO.Cache_replay)))
   in
   p "a compiled byte deficit on replay fails before allocation"

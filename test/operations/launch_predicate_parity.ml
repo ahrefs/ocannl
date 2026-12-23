@@ -378,9 +378,7 @@ let () =
     |> List.filter ~f:(fun q -> q.Autotune.sk_gpu && q.Autotune.sk_conv)
   in
   let apply_conv pre q =
-    Sched.apply
-      (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q pre))
-      (LL.hermetic_copy pre)
+    Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q pre)) pre
   in
   let valid_conv pre q =
     match apply_conv pre q with

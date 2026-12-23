@@ -232,7 +232,7 @@ let () =
     let probe_opt =
       match pre_sched with
       | None -> optimize_scoped ~materialized:[ d; out ] ~name:(prefix ^ "_fused") ~raw:llc llc
-      | Some _ -> LL.hermetic_copy base_opt
+      | Some _ -> base_opt
     in
     let res =
       Sched.apply_classified [ Sched.Fuse_epilogue { target = d; shared = false } ] probe_opt
@@ -262,7 +262,7 @@ let () =
       | Error _ -> (
           match pre_sched with
           | None -> optimize_scoped ~materialized:[ d; out ] ~name:(prefix ^ "_cand") ~raw:llc llc
-          | Some _ -> LL.hermetic_copy base_opt)
+          | Some _ -> base_opt)
     in
     p_all2
       (label ^ ": attempted fusion preserves unfused values")

@@ -181,17 +181,16 @@ let () =
           ~f:(fun sp -> not (List.mem offered sp ~equal:Poly.equal))
     | Autotune.Seeding_none -> []
   in
-  let hermetic (o : LL.optimized) = LL.hermetic_copy o in
   let has_site (o : LL.optimized) =
     match fst (seeding o) with Autotune.Seeding_none -> false | _ -> true
   in
-  (* The tuner's segmentation of [o] under its [`Search] presets, on a hermetic copy, and the index
-     of the first segment a family claims. *)
+  (* The tuner's segmentation of [o] under its [`Search] presets, and the index of the first segment
+     a family claims. *)
   let segmentation o =
     let plan, segs =
       Ir.Schedule.or_raise_transform
         (Autotune.sketch_segmentation ~presets:`Search ~is_gpu:false ~is_cpu:true ~limits
-           ~static_indices:[] (hermetic o))
+           ~static_indices:[] o)
     in
     match List.findi segs ~f:(fun _ (_, pre, _, _) -> has_site pre) with
     | Some (i, (_, pre, _, _)) -> (plan, i, pre)

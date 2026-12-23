@@ -133,7 +133,6 @@ let () =
   p_empty "structural control: min_serial=0 splits none of the LayerNorm reduction sites on Metal"
     ~over:candidates
     (split_sites ~facts:metal_facts ~min_serial:0);
-  let copy_opt (o : LL.optimized) = LL.hermetic_copy o in
   let metal_plan =
     Autotune.seeded_plan ~min_serial:1024 ~reduction_sink:true ~facts:metal_facts
       ~limits:no_hardware_limits ~accum_prec:Fn.id ~static_indices:[] opt
@@ -145,9 +144,7 @@ let () =
   let metal_split_segs =
     let split_opt =
       Sched.or_raise_transform
-        (Sched.apply_classified ~static_indices:[]
-           (Autotune.split_reduce_prelude metal_sites)
-           (copy_opt opt))
+        (Sched.apply_classified ~static_indices:[] (Autotune.split_reduce_prelude metal_sites) opt)
     in
     Sched.maybe_default_schedules ~facts:metal_facts ~limits:no_hardware_limits ~static_indices:[]
       split_opt
@@ -162,7 +159,7 @@ let () =
        ~f:(is_grid_block ~grid:[ 32; 1; 1 ] ~block:[ 256; 1; 1 ]));
   let metal_unsplit_segs =
     Sched.maybe_default_schedules ~facts:metal_facts ~limits:no_hardware_limits ~static_indices:[]
-      (copy_opt opt)
+      opt
   in
   p "structural control: unsplit Metal schedule keeps gamma.grad and beta.grad in one workgroup"
     (Option.exists
