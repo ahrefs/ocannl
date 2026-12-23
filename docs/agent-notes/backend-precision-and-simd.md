@@ -2797,7 +2797,7 @@ files.
   hand probes recorded here rather than on the suite.
 - **Reading the backend's own compile command: use `OCANNL_LOG_LEVEL_CC_BACKEND=3` or higher and a
   text backend** (gh-ocannl-753, gh-ocannl-823). `cc_compile.ml` logs its exact invocation as
-  `[%log3 "command", command]`, which is the direct answer to "what flags did my kernel actually
+  `[%log3 "command", _command]`, which is the direct answer to "what flags did my kernel actually
   compile with". Three things stand between you and it, all established by running them. The gate is
   a PREPROCESSING one (`[%%global_debug_log_level_from_env_var "OCANNL_LOG_LEVEL_CC_BACKEND"]`,
   declared as a `preprocessor_deps` `env_var` in `arrayjit/lib/dune`), so a runtime `log_level`

@@ -318,7 +318,8 @@ module Compile_steps = struct
 
   let%track7_sexp compile_whole owned ~library source =
     let log = temp_file owned ".log" in
-    let command : string =
+    (* Underscored for a build that traces this scope but not its locals. *)
+    let _command : string =
       (* Quoted for the same reason as the probes': these paths sit under the build or the system
          temp directory, either of which can contain whitespace, and an unquoted one splits into
          arguments and fails every compile with a "this is a bug in OCANNL" report against a command
@@ -332,11 +333,11 @@ module Compile_steps = struct
         (Stdlib.Filename.quote !log)
     in
     (* Debug: log the command if debugging is enabled *)
-    [%log3 "command", command];
-    let exit_code : int = Stdlib.Sys.command command in
+    [%log3 "command", _command];
+    let _exit_code : int = Stdlib.Sys.command _command in
     (* The compiler was the source's only reader: without debug files nothing else needs it. *)
     remove_temporaries [ source ];
-    { exit_code; command; log; source_note = source_note source }
+    { exit_code = _exit_code; command = _command; log; source_note = source_note source }
 
   (* gh-ocannl-1603: several translation units, each compiled to an object by its own compiler
      process, all at once, then linked into the one library. Everything a process needs is prepared
