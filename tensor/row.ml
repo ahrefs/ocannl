@@ -283,95 +283,6 @@ let get_sym_dim ?(basis = default_basis) sym =
 (* The reserved tags ([default], [bcast_if_1]) carry no naming claim. *)
 let is_reserved_basis b = String.equal b default_basis || String.equal b bcast_if_1
 
-(* The basis a valid window derives for its input from its extent's and its kernel's
-   (gh-ocannl-1968). [default] and the top [1_(bcast_if_1)] make no claim, and every other tag is an
-   atom, which includes [bcast_if_1] at any size but 1 (the inert atom of docs/shape_inference.md).
-   Two atoms must agree, an atom wins over a claim-free tag, and two claim-free tags stay [default]
-   unless both are the top. [None] is a conflict. *)
-let is_claim_free (s : solved_dim) =
-  String.equal s.basis default_basis || (String.equal s.basis bcast_if_1 && s.d = 1)
-
-(* A nonidentity stride derives no claim from a claim-free extent (gh-ocannl-2245). Unlike the
-   identity it changes the size, so copying the broadcast top's tag would turn that filler into an
-   atom. Atoms, including [bcast_if_1] above size 1, keep their claim. *)
-let stride_input_basis ~stride (extent : solved_dim) =
-  if stride = 1 || not (is_claim_free extent) then extent.basis else default_basis
-
-(* The claim a solved component makes in concatenation arithmetic (gh-ocannl-2191): none for
-   [default] and the broadcast top, as for windows, and none for an empty [0_(bcast_if_1)], the
-   segment a discarded component closes to; every other tag claims, [bcast_if_1] above size 1
-   included. The claims of a concatenated axis's components must agree, and the axis takes the one
-   claim, else [default]. *)
-let concat_claim (s : solved_dim) =
-  if is_claim_free s || (String.equal s.basis bcast_if_1 && s.d = 0) then None else Some s.basis
-
-let concat_claims (solved : solved_dim list) =
-  List.filter_map solved ~f:concat_claim |> List.dedup_and_sort ~compare:String.compare
-
-let window_input_basis ~(extent : solved_dim) ~(kernel : solved_dim) =
-  if String.equal extent.basis kernel.basis then Some extent.basis
-  else
-    match (is_claim_free extent, is_claim_free kernel) with
-    | true, true -> Some default_basis
-    | true, false -> Some kernel.basis
-    | false, true -> Some extent.basis
-    | false, false -> None
-
-(* The rule is not injective, so the tags of an unsolved output or kernel are what the rule says
-   they are: its candidates, filtered by the rule itself. Inverting it by hand is how the reverse
-   arm came to commit tags the forward arm refused. Besides the two tags in play only the claim-free
-   ones can map onto the input. Several survive only when a claim-free tag does, so [default] is
-   always among them: [input = F(default, kernel)] then, whichever window asks, so settling an open
-   window with it cannot contradict another one over the same output. *)
-let window_bases ~size ~tags ~derives =
-  List.dedup_and_sort ~compare:String.compare (default_basis :: bcast_if_1 :: tags)
-  |> List.filter ~f:(fun basis -> derives { d = size; basis; proj_id = None; site = None })
-
-let window_output_bases ~size ~(input : solved_dim) ~(kernel : solved_dim) =
-  window_bases ~size ~tags:[ input.basis; kernel.basis ] ~derives:(fun extent ->
-      Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
-
-let effective_kernel_span ~dilation ~kernel_size =
-  (* The effective kernel span with dilation is: 1 + (kernel_size - 1) * dilation This is the actual
-     range of input indices covered by the kernel. *)
-  1 + ((kernel_size - 1) * dilation)
-
-(* A stride-1 valid window of effective span 1 -- [input = 1 * (output - 1) + 1] -- is the identity
-   on its output extent, as a stride-1 padded window or a plain stride-1 affine is (a valid 1x1
-   conv, say). On a shape-scheme trace's unsolved extents it must collapse: kept, a residual add
-   equating its [over] with it reads as an occurs-check cycle (gh-ocannl-1820, where [unify_dim]'s
-   mixed padded/valid arm built one as a helper; [window_pair_equation] now equates the outputs
-   directly instead, gh-ocannl-1823). Collapsed, nothing is left to constrain the extent's basis
-   later, so the identity passes the basis through as it passes the size, over a solved extent too
-   (gh-ocannl-1824): deriving [window_input_basis] there turned the other reserved tag into the
-   kernel's, and acceptance depended on which side was solved first. A kernel carrying a named basis
-   still converts the extent, so its window is no identity and is left to the solved arms. *)
-let is_identity_window ~stride ~conv =
-  stride = 1
-  &&
-  match conv with
-  | None | Some { use_padding = true; _ } -> true
-  | Some { dilation = _; kernel = Dim k; use_padding = false } ->
-      (* For positive dilation, [1 + (k - 1) * dilation = 1] over Z iff [k = 1]. Checking [k.d = 1]
-         directly avoids 63-bit signed overflow when [(k - 1) * dilation] wraps to 0 (e.g. [k = -3],
-         [dilation = 1 lsl 61], gh-ocannl-2950). *)
-      k.d = 1 && is_reserved_basis k.basis
-  | Some
-      {
-        kernel = Var _ | Sym _ | Affine _ | Concat _ | Window_pair_offset _;
-        use_padding = false;
-        _;
-      } ->
-      false
-
-(* A kernel inferred from its window: a reserved tag can make the window the identity, whose input
-   is its extent's whatever the rule says. *)
-let window_kernel_bases ~stride ~dilation ~size ~(input : solved_dim) ~(extent : solved_dim) =
-  window_bases ~size ~tags:[ input.basis; extent.basis ] ~derives:(fun kernel ->
-      let conv = Some { dilation; kernel = Dim kernel; use_padding = false } in
-      if is_identity_window ~stride ~conv then String.equal extent.basis input.basis
-      else Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
-
 type print_style = Only_bases | Axis_size | Axis_number_and_size | Projection_and_size
 [@@deriving equal, compare, sexp]
 
@@ -1881,6 +1792,146 @@ let sexp_of_error_trace = function
 
 exception Shape_error of string * error_trace list [@@deriving sexp_of]
 
+type source = Direct | Equation | Res | Opnd [@@deriving equal, sexp]
+
+(* Which origins explain an error best (gh-ocannl-1903): those of the shape scheme being traced or
+   applied, innermost scheme first -- [Shape] pushes one predicate per scheme in progress. Not
+   session state -- the shape schemes in progress, restored by with_origin_focus's own finally. *)
+let origin_focus : (constraint_origin -> bool) list ref = ref []
+
+let with_origin_focus focus f =
+  let outer = !origin_focus in
+  origin_focus := focus :: outer;
+  Exn.protect ~f ~finally:(fun () -> origin_focus := outer)
+
+(* Stable: the origins of the innermost scheme in progress, then the next one's, ..., then the rest,
+   each group in its given order. *)
+let rank_origins origins =
+  match !origin_focus with
+  | [] -> origins
+  | focus ->
+      let unfocused = List.length focus in
+      let rank o =
+        Option.value_map ~default:unfocused ~f:fst (List.findi focus ~f:(fun _ p -> p o))
+      in
+      List.map origins ~f:(fun o -> (rank o, o))
+      |> List.stable_sort ~compare:(fun (r1, _) (r2, _) -> Int.compare r1 r2)
+      |> List.map ~f:snd
+
+let rec interleave l1 l2 =
+  match (l1, l2) with [], l | l, [] -> l | h1 :: t1, h2 :: t2 -> h1 :: h2 :: interleave t1 t2
+
+(* Read once per process: [merge_origins] runs at every merge of two constraints' origins, and a
+   lookup there shows in a deep graph's profile (gh-ocannl-1891). *)
+let max_origins = lazy (Utils.registered_int ~arg_name:"max_shape_error_origins")
+
+(* [o1] is the incoming constraint's origins, [o2] those an entry of the environment accumulated.
+   Both are in arrival order, each one's most direct first: interleaved, so that neither crowds the
+   other out, without duplicates, ranked by relevance, and capped -- the cap keeps the most relevant
+   (gh-ocannl-1903; before, each was sorted by its names, so the cap kept the alphabetically
+   first). *)
+let merge_origins o1 o2 =
+  let seen = ref [] in
+  let deduplicated =
+    List.filter (interleave o1 o2) ~f:(fun item ->
+        if List.mem !seen item ~equal:equal_constraint_origin then false
+        else (
+          seen := item :: !seen;
+          true))
+  in
+  List.take (rank_origins deduplicated) (Lazy.force max_origins)
+
+(* {2 Basis, window and concatenation arithmetic} *)
+
+(* The basis a valid window derives for its input from its extent's and its kernel's
+   (gh-ocannl-1968). [default] and the top [1_(bcast_if_1)] make no claim, and every other tag is an
+   atom, which includes [bcast_if_1] at any size but 1 (the inert atom of docs/shape_inference.md).
+   Two atoms must agree, an atom wins over a claim-free tag, and two claim-free tags stay [default]
+   unless both are the top. [None] is a conflict. *)
+let is_claim_free (s : solved_dim) =
+  String.equal s.basis default_basis || (String.equal s.basis bcast_if_1 && s.d = 1)
+
+(* A nonidentity stride derives no claim from a claim-free extent (gh-ocannl-2245). Unlike the
+   identity it changes the size, so copying the broadcast top's tag would turn that filler into an
+   atom. Atoms, including [bcast_if_1] above size 1, keep their claim. *)
+let stride_input_basis ~stride (extent : solved_dim) =
+  if stride = 1 || not (is_claim_free extent) then extent.basis else default_basis
+
+(* The claim a solved component makes in concatenation arithmetic (gh-ocannl-2191): none for
+   [default] and the broadcast top, as for windows, and none for an empty [0_(bcast_if_1)], the
+   segment a discarded component closes to; every other tag claims, [bcast_if_1] above size 1
+   included. The claims of a concatenated axis's components must agree, and the axis takes the one
+   claim, else [default]. *)
+let concat_claim (s : solved_dim) =
+  if is_claim_free s || (String.equal s.basis bcast_if_1 && s.d = 0) then None else Some s.basis
+
+let concat_claims (solved : solved_dim list) =
+  List.filter_map solved ~f:concat_claim |> List.dedup_and_sort ~compare:String.compare
+
+let window_input_basis ~(extent : solved_dim) ~(kernel : solved_dim) =
+  if String.equal extent.basis kernel.basis then Some extent.basis
+  else
+    match (is_claim_free extent, is_claim_free kernel) with
+    | true, true -> Some default_basis
+    | true, false -> Some kernel.basis
+    | false, true -> Some extent.basis
+    | false, false -> None
+
+(* The rule is not injective, so the tags of an unsolved output or kernel are what the rule says
+   they are: its candidates, filtered by the rule itself. Inverting it by hand is how the reverse
+   arm came to commit tags the forward arm refused. Besides the two tags in play only the claim-free
+   ones can map onto the input. Several survive only when a claim-free tag does, so [default] is
+   always among them: [input = F(default, kernel)] then, whichever window asks, so settling an open
+   window with it cannot contradict another one over the same output. *)
+let window_bases ~size ~tags ~derives =
+  List.dedup_and_sort ~compare:String.compare (default_basis :: bcast_if_1 :: tags)
+  |> List.filter ~f:(fun basis -> derives { d = size; basis; proj_id = None; site = None })
+
+let window_output_bases ~size ~(input : solved_dim) ~(kernel : solved_dim) =
+  window_bases ~size ~tags:[ input.basis; kernel.basis ] ~derives:(fun extent ->
+      Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
+
+let effective_kernel_span ~dilation ~kernel_size =
+  (* The effective kernel span with dilation is: 1 + (kernel_size - 1) * dilation This is the actual
+     range of input indices covered by the kernel. *)
+  1 + ((kernel_size - 1) * dilation)
+
+(* A stride-1 valid window of effective span 1 -- [input = 1 * (output - 1) + 1] -- is the identity
+   on its output extent, as a stride-1 padded window or a plain stride-1 affine is (a valid 1x1
+   conv, say). On a shape-scheme trace's unsolved extents it must collapse: kept, a residual add
+   equating its [over] with it reads as an occurs-check cycle (gh-ocannl-1820, where [unify_dim]'s
+   mixed padded/valid arm built one as a helper; [window_pair_equation] now equates the outputs
+   directly instead, gh-ocannl-1823). Collapsed, nothing is left to constrain the extent's basis
+   later, so the identity passes the basis through as it passes the size, over a solved extent too
+   (gh-ocannl-1824): deriving [window_input_basis] there turned the other reserved tag into the
+   kernel's, and acceptance depended on which side was solved first. A kernel carrying a named basis
+   still converts the extent, so its window is no identity and is left to the solved arms. *)
+let is_identity_window ~stride ~conv =
+  stride = 1
+  &&
+  match conv with
+  | None | Some { use_padding = true; _ } -> true
+  | Some { dilation = _; kernel = Dim k; use_padding = false } ->
+      (* For positive dilation, [1 + (k - 1) * dilation = 1] over Z iff [k = 1]. Checking [k.d = 1]
+         directly avoids 63-bit signed overflow when [(k - 1) * dilation] wraps to 0 (e.g. [k = -3],
+         [dilation = 1 lsl 61], gh-ocannl-2950). *)
+      k.d = 1 && is_reserved_basis k.basis
+  | Some
+      {
+        kernel = Var _ | Sym _ | Affine _ | Concat _ | Window_pair_offset _;
+        use_padding = false;
+        _;
+      } ->
+      false
+
+(* A kernel inferred from its window: a reserved tag can make the window the identity, whose input
+   is its extent's whatever the rule says. *)
+let window_kernel_bases ~stride ~dilation ~size ~(input : solved_dim) ~(extent : solved_dim) =
+  window_bases ~size ~tags:[ input.basis; extent.basis ] ~derives:(fun kernel ->
+      let conv = Some { dilation; kernel = Dim kernel; use_padding = false } in
+      if is_identity_window ~stride ~conv then String.equal extent.basis input.basis
+      else Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
+
 let valid_window_extent ~stride ~dilation ~out_d ~kernel_size =
   (stride * (out_d - 1)) + effective_kernel_span ~dilation ~kernel_size
 
@@ -1941,55 +1992,6 @@ let kernel_size_of_span ?trace ~window ~stride ~dilation ~kernel ~output_extent 
     Some kernel_size
 
 let concat_excess_msg = "concat: components exceed the concatenated size"
-
-type source = Direct | Equation | Res | Opnd [@@deriving equal, sexp]
-
-(* Which origins explain an error best (gh-ocannl-1903): those of the shape scheme being traced or
-   applied, innermost scheme first -- [Shape] pushes one predicate per scheme in progress. Not
-   session state -- the shape schemes in progress, restored by with_origin_focus's own finally. *)
-let origin_focus : (constraint_origin -> bool) list ref = ref []
-
-let with_origin_focus focus f =
-  let outer = !origin_focus in
-  origin_focus := focus :: outer;
-  Exn.protect ~f ~finally:(fun () -> origin_focus := outer)
-
-(* Stable: the origins of the innermost scheme in progress, then the next one's, ..., then the rest,
-   each group in its given order. *)
-let rank_origins origins =
-  match !origin_focus with
-  | [] -> origins
-  | focus ->
-      let unfocused = List.length focus in
-      let rank o =
-        Option.value_map ~default:unfocused ~f:fst (List.findi focus ~f:(fun _ p -> p o))
-      in
-      List.map origins ~f:(fun o -> (rank o, o))
-      |> List.stable_sort ~compare:(fun (r1, _) (r2, _) -> Int.compare r1 r2)
-      |> List.map ~f:snd
-
-let rec interleave l1 l2 =
-  match (l1, l2) with [], l | l, [] -> l | h1 :: t1, h2 :: t2 -> h1 :: h2 :: interleave t1 t2
-
-(* Read once per process: [merge_origins] runs at every merge of two constraints' origins, and a
-   lookup there shows in a deep graph's profile (gh-ocannl-1891). *)
-let max_origins = lazy (Utils.registered_int ~arg_name:"max_shape_error_origins")
-
-(* [o1] is the incoming constraint's origins, [o2] those an entry of the environment accumulated.
-   Both are in arrival order, each one's most direct first: interleaved, so that neither crowds the
-   other out, without duplicates, ranked by relevance, and capped -- the cap keeps the most relevant
-   (gh-ocannl-1903; before, each was sorted by its names, so the cap kept the alphabetically
-   first). *)
-let merge_origins o1 o2 =
-  let seen = ref [] in
-  let deduplicated =
-    List.filter (interleave o1 o2) ~f:(fun item ->
-        if List.mem !seen item ~equal:equal_constraint_origin then false
-        else (
-          seen := item :: !seen;
-          true))
-  in
-  List.take (rank_origins deduplicated) (Lazy.force max_origins)
 
 let rec dim_to_int_exn = function
   | Dim { d; _ } -> d
@@ -2062,6 +2064,63 @@ let zero_padded_single_of_concat dims =
 let zero_padded_var_of_concat dims =
   match zero_padded_single_of_concat dims with Some (Var v) -> Some v | _ -> None
 
+(* --- Arithmetic normalization for [Concat] strict equality (consumed by [unify_dim] below). A
+   concatenated axis denotes the SUM of its components, so two concats are equated arithmetically
+   (cancel common components, reduce solved [Dim]s, bind/defer the residual) rather than by
+   equal-arity structural matching. --- *)
+
+(* Whether [Concat dims] has a single [Var w] as its sole component outside neutral (claim-free)
+   zero-extent padding (gh-ocannl-2916, gh-ocannl-2948). [v] and [[v; 0_default]] share an extent
+   but can differ in basis (e.g. [0_(bcast_if_1)] or [1_(bcast_if_1)] folds to [default_basis]),
+   whereas [[x]] and [[y; 0_default]] share sum semantics via [x = y]. *)
+let neutral_zero_padded_var_of_concat dims =
+  match
+    List.filter (flatten_concat dims) ~f:(function
+      | Dim s when s.d = 0 && Option.is_none (concat_claim s) -> false
+      | _ -> true)
+  with
+  | [ Var w ] -> Some w
+  | _ -> None
+
+let is_zero_padded_var v dims =
+  Option.exists (neutral_zero_padded_var_of_concat dims) ~f:(equal_dim_var v)
+
+(* A self-bound ([v <= v] or a neutral zero-padded [[v; 0] <= v]) carries no independent sizing
+   target: closing [v] to it would emit a held self-equation without sizing [v] and leave [v]
+   unsolved. *)
+let non_self_glb v = function
+  | Some (Var w) when equal_dim_var v w -> None
+  | Some (Concat dims) when is_zero_padded_var v dims -> None
+  | glb -> glb
+
+(* Multiset cancellation of structurally-equal components from both sides. A solved component that
+   claims a tag stays: its claim belongs to both sides' bases, and cancelled away it would leave
+   [[u; 2_a] = [k; 2_a]] as [u = k], which says nothing of [a] (gh-ocannl-2191). Also reports
+   whether any non-[Dim] (open) component was cancelled, so callers retain basis checks that depend
+   on that component's eventual tag (gh-ocannl-2948). *)
+let cancel_common_dims (xs : dim list) (ys : dim list) : dim list * dim list * bool =
+  let kept_rev, ys, cancelled_open =
+    List.fold xs ~init:([], ys, false) ~f:(fun (kept, ys, cancelled_open) x ->
+        match x with
+        | Dim s when Option.is_some (concat_claim s) -> (x :: kept, ys, cancelled_open)
+        | _ -> (
+            match List.findi ys ~f:(fun _ y -> equal_dim x y) with
+            | Some (i, _) ->
+                let cancelled_open = cancelled_open || match x with Dim _ -> false | _ -> true in
+                (kept, List.filteri ys ~f:(fun j _ -> j <> i), cancelled_open)
+            | None -> (x :: kept, ys, cancelled_open)))
+  in
+  (List.rev kept_rev, ys, cancelled_open)
+
+(* Split components into solved [Dim]s and the rest (vars / affine / nested concat). *)
+let partition_solved_dims (dims : dim list) : solved_dim list * dim list =
+  List.partition_map dims ~f:(function Dim s -> Either.First s | d -> Either.Second d)
+
+(* The basis of solved components, by [sum_solved_components]'s rule: their one claim
+   ([concat_claim]), else [default]. [None] flags two distinct claims. *)
+let reduce_solved_basis (solved : solved_dim list) : string option =
+  match concat_claims solved with [] -> Some default_basis | [ b ] -> Some b | _ -> None
+
 let rec solved_extent_of_dim ?(check_valid_window = false) = function
   | Dim { d; _ } -> Some d
   | Sym s -> Some (sym_dim_extent_exn s)
@@ -2111,6 +2170,82 @@ let rec validate_valid_windows ?trace ?input_extent dim =
 let validate_valid_windows_in_row ?trace (r : row) =
   List.iter r.beg_dims ~f:(validate_valid_windows ?trace);
   List.iter r.dims ~f:(validate_valid_windows ?trace)
+
+(* Two strided windows over one input extent, both in the valid form [input = stride * (output - 1)
+   + span]. A valid window's span is its effective kernel span; a padded window or a plain affine of
+   stride [s] reads [input = s * output], so its span is [s], not 1 (gh-ocannl-1823). With [s1 = k *
+   s2], [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] holds exactly when [o2 = k * (o1 - 1) +
+   (span1 - span2) / s2 + 1]: a valid helper window of stride [k] and span [(span1 - span2) / s2 +
+   1] over [o1], the identity when [k] and that span are both 1. Unless [s2] divides [span1 -
+   span2], no outputs satisfy it. When the reduced span is below 1 (a valid window wider than the
+   other side's span, e.g. [o2 = o1 - 2] or [o2 = 2 * (o1 - 1)]), the algebraic offset is encoded as
+   the solver-internal {!Window_pair_offset} rather than a valid [Affine] window so real valid
+   windows keep [kernel_size >= 1] unconditionally (gh-ocannl-2950).
+
+   Strides that do not divide each other (2 and 3) make neither output a function of the other: [2 *
+   o1 = 3 * o2] holds for every [o1 = 3 * k]. Such a pair waits for one side to be solved, and the
+   solved arms then decide it (gh-ocannl-1972). Solutions exist exactly when [gcd s1 s2] divides
+   [span1 - span2], the divisibility above when one stride divides the other, so a pair without any
+   is refused at once. Two symbolic outputs are rigid, so waiting would decide nothing: refused, as
+   a concat against a symbolic extent is. *)
+let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
+  let reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
+    let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
+    if stride = 1 && span = 1 then `Equate (o1, o2)
+    else if span < 1 then `Equate (o2, Window_pair_offset { stride; over = o1; span })
+    else
+      `Equate
+        ( o2,
+          Affine
+            {
+              stride;
+              over = o1;
+              conv = Some { dilation = 1; kernel = get_default_dim ~d:span (); use_padding = false };
+              stride_offset = 0;
+            } )
+  in
+  if (span1 - span2) % Utils.gcd s1 s2 <> 0 then
+    `Refuse
+      "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
+       divisor"
+  else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
+  else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
+  else
+    match (o1, o2) with
+    | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
+    | _ -> `Defer
+
+(* A window of [unify_dim]'s pair arms, as [(stride, span, output)]: a padded window or a plain
+   affine spans its stride, a valid window its effective kernel span, and a solver-internal
+   {!Window_pair_offset} its signed offset span. *)
+let pair_window = function
+  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
+      Some (stride, stride, over)
+  | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
+      Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
+  | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
+  | _ -> None
+
+(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
+   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
+   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
+   windows on the worklist. *)
+let rec window_minimum dim ~d_min =
+  match pair_window dim with
+  | Some (stride, span, over) when stride > 0 -> (
+      let minimum =
+        let open Int64 in
+        let delta = of_int d_min - of_int span and stride = of_int stride in
+        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
+        to_int (steps + 1L)
+      in
+      match (minimum, over) with
+      | Some n, Var v -> Some (v, n)
+      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
+      | _ -> None)
+  | _ -> None
+
+(* {2 Substitution and simplification} *)
 
 (* Pure structural substitution with no folding: [subst_dim] runs this over every solved variable in
    [env] before [simplify_dim] validates and folds, eliminating variable-ID order dependence when
@@ -3824,63 +3959,6 @@ let rec dim_var_occurs_in_dim (v : dim_var) (d : dim) : bool =
   | Concat dims -> List.exists dims ~f:(dim_var_occurs_in_dim v)
   | Window_pair_offset { over; _ } -> dim_var_occurs_in_dim v over
 
-(* --- Arithmetic normalization for [Concat] strict equality (consumed by [unify_dim] below). A
-   concatenated axis denotes the SUM of its components, so two concats are equated arithmetically
-   (cancel common components, reduce solved [Dim]s, bind/defer the residual) rather than by
-   equal-arity structural matching. --- *)
-
-(* Whether [Concat dims] has a single [Var w] as its sole component outside neutral (claim-free)
-   zero-extent padding (gh-ocannl-2916, gh-ocannl-2948). [v] and [[v; 0_default]] share an extent
-   but can differ in basis (e.g. [0_(bcast_if_1)] or [1_(bcast_if_1)] folds to [default_basis]),
-   whereas [[x]] and [[y; 0_default]] share sum semantics via [x = y]. *)
-let neutral_zero_padded_var_of_concat dims =
-  match
-    List.filter (flatten_concat dims) ~f:(function
-      | Dim s when s.d = 0 && Option.is_none (concat_claim s) -> false
-      | _ -> true)
-  with
-  | [ Var w ] -> Some w
-  | _ -> None
-
-let is_zero_padded_var v dims =
-  Option.exists (neutral_zero_padded_var_of_concat dims) ~f:(equal_dim_var v)
-
-(* A self-bound ([v <= v] or a neutral zero-padded [[v; 0] <= v]) carries no independent sizing
-   target: closing [v] to it would emit a held self-equation without sizing [v] and leave [v]
-   unsolved. *)
-let non_self_glb v = function
-  | Some (Var w) when equal_dim_var v w -> None
-  | Some (Concat dims) when is_zero_padded_var v dims -> None
-  | glb -> glb
-
-(* Multiset cancellation of structurally-equal components from both sides. A solved component that
-   claims a tag stays: its claim belongs to both sides' bases, and cancelled away it would leave
-   [[u; 2_a] = [k; 2_a]] as [u = k], which says nothing of [a] (gh-ocannl-2191). Also reports
-   whether any non-[Dim] (open) component was cancelled, so callers retain basis checks that depend
-   on that component's eventual tag (gh-ocannl-2948). *)
-let cancel_common_dims (xs : dim list) (ys : dim list) : dim list * dim list * bool =
-  let kept_rev, ys, cancelled_open =
-    List.fold xs ~init:([], ys, false) ~f:(fun (kept, ys, cancelled_open) x ->
-        match x with
-        | Dim s when Option.is_some (concat_claim s) -> (x :: kept, ys, cancelled_open)
-        | _ -> (
-            match List.findi ys ~f:(fun _ y -> equal_dim x y) with
-            | Some (i, _) ->
-                let cancelled_open = cancelled_open || match x with Dim _ -> false | _ -> true in
-                (kept, List.filteri ys ~f:(fun j _ -> j <> i), cancelled_open)
-            | None -> (x :: kept, ys, cancelled_open)))
-  in
-  (List.rev kept_rev, ys, cancelled_open)
-
-(* Split components into solved [Dim]s and the rest (vars / affine / nested concat). *)
-let partition_solved_dims (dims : dim list) : solved_dim list * dim list =
-  List.partition_map dims ~f:(function Dim s -> Either.First s | d -> Either.Second d)
-
-(* The basis of solved components, by [sum_solved_components]'s rule: their one claim
-   ([concat_claim]), else [default]. [None] flags two distinct claims. *)
-let reduce_solved_basis (solved : solved_dim list) : string option =
-  match concat_claims solved with [] -> Some default_basis | [ b ] -> Some b | _ -> None
-
 (* gh-ocannl-544, dim-level counterpart of [resolve_at_use] (defined below): marked dimension
    variables may close to the GLB of their use sites at stage 6+; unmarked, unconstrained ones are
    guessed minimal instead (e.g. a learning-rate expression's axis meeting a single parameter shape
@@ -3898,80 +3976,6 @@ let add_resolve_at_use_dim v =
 let is_resolve_at_use_dim v =
   refuse_retired_read ~table:"resolve_at_use_dim" v.Dim_var.id;
   Set.mem (Session.get resolve_at_use_dim) v
-
-(* Two strided windows over one input extent, both in the valid form [input = stride * (output - 1)
-   + span]. A valid window's span is its effective kernel span; a padded window or a plain affine of
-   stride [s] reads [input = s * output], so its span is [s], not 1 (gh-ocannl-1823). With [s1 = k *
-   s2], [s1 * (o1 - 1) + span1 = s2 * (o2 - 1) + span2] holds exactly when [o2 = k * (o1 - 1) +
-   (span1 - span2) / s2 + 1]: a valid helper window of stride [k] and span [(span1 - span2) / s2 +
-   1] over [o1], the identity when [k] and that span are both 1. Unless [s2] divides [span1 -
-   span2], no outputs satisfy it. When the reduced span is below 1 (a valid window wider than the
-   other side's span, e.g. [o2 = o1 - 2] or [o2 = 2 * (o1 - 1)]), the algebraic offset is encoded as
-   the solver-internal {!Window_pair_offset} rather than a valid [Affine] window so real valid
-   windows keep [kernel_size >= 1] unconditionally (gh-ocannl-2950).
-
-   Strides that do not divide each other (2 and 3) make neither output a function of the other: [2 *
-   o1 = 3 * o2] holds for every [o1 = 3 * k]. Such a pair waits for one side to be solved, and the
-   solved arms then decide it (gh-ocannl-1972). Solutions exist exactly when [gcd s1 s2] divides
-   [span1 - span2], the divisibility above when one stride divides the other, so a pair without any
-   is refused at once. Two symbolic outputs are rigid, so waiting would decide nothing: refused, as
-   a concat against a symbolic extent is. *)
-let window_pair_equation ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
-  let reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2 =
-    let stride = s1 / s2 and span = ((span1 - span2) / s2) + 1 in
-    if stride = 1 && span = 1 then `Equate (o1, o2)
-    else if span < 1 then `Equate (o2, Window_pair_offset { stride; over = o1; span })
-    else
-      `Equate
-        ( o2,
-          Affine
-            {
-              stride;
-              over = o1;
-              conv = Some { dilation = 1; kernel = get_default_dim ~d:span (); use_padding = false };
-              stride_offset = 0;
-            } )
-  in
-  if (span1 - span2) % Utils.gcd s1 s2 <> 0 then
-    `Refuse
-      "solved dimensions for axis: window spans differ by a non-multiple of the strides' common \
-       divisor"
-  else if s1 % s2 = 0 then reduce ~s1 ~span1 ~o1 ~s2 ~span2 ~o2
-  else if s2 % s1 = 0 then reduce ~s1:s2 ~span1:span2 ~o1:o2 ~s2:s1 ~span2:span1 ~o2:o1
-  else
-    match (o1, o2) with
-    | Sym _, Sym _ -> `Refuse "solved dimensions for axis: unresolvable strides"
-    | _ -> `Defer
-
-(* A window of [unify_dim]'s pair arms, as [(stride, span, output)]: a padded window or a plain
-   affine spans its stride, a valid window its effective kernel span, and a solver-internal
-   {!Window_pair_offset} its signed offset span. *)
-let pair_window = function
-  | Affine { stride; over; conv = None | Some { use_padding = true; _ }; _ } ->
-      Some (stride, stride, over)
-  | Affine { stride; over; conv = Some { dilation; kernel = Dim k; use_padding = false }; _ } ->
-      Some (stride, effective_kernel_span ~dilation ~kernel_size:k.d, over)
-  | Window_pair_offset { stride; over; span } -> Some (stride, span, over)
-  | _ -> None
-
-(* Invert [stride * (output - 1) + span >= d_min] through every known span before deciding whether
-   zero fits (gh-ocannl-3003). A signed span can make the difference exceed an int. Division
-   truncates towards zero, already the ceiling for a negative difference. Never put intermediate
-   windows on the worklist. *)
-let rec window_minimum dim ~d_min =
-  match pair_window dim with
-  | Some (stride, span, over) when stride > 0 -> (
-      let minimum =
-        let open Int64 in
-        let delta = of_int d_min - of_int span and stride = of_int stride in
-        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
-        to_int (steps + 1L)
-      in
-      match (minimum, over) with
-      | Some n, Var v -> Some (v, n)
-      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
-      | _ -> None)
-  | _ -> None
 
 (* gh-ocannl-2040: a pair [window_pair_equation] defers, with both outputs open, that fails once the
    closing stages run. Nothing sized the extent or either output, so closing sized the outputs on
