@@ -371,10 +371,6 @@ let window_kernel_bases ~stride ~dilation ~size ~(input : solved_dim) ~(extent :
       if is_identity_window ~stride ~conv then String.equal extent.basis input.basis
       else Option.equal String.equal (window_input_basis ~extent ~kernel) (Some input.basis))
 
-type 'a dim_hashtbl = 'a Hashtbl.M(Dim_var).t [@@deriving sexp]
-
-let dim_hashtbl () = Hashtbl.create (module Dim_var)
-
 type print_style = Only_bases | Axis_size | Axis_number_and_size | Projection_and_size
 [@@deriving equal, compare, sexp]
 
@@ -9921,7 +9917,7 @@ type committed_padding = { padding : axis_padding; operand : string; at_creation
 [@@deriving sexp_of]
 
 type proj_env = {
-  v_env : (dim_var, proj) Hashtbl.t;
+  v_env : proj dim_map;
   proj_to_index : proj_to_index;
   resolved_padding : committed_padding list Map.M(Proj_id).t;
       (** Every committed layout read through the class, one entry per locked operand axis. *)
@@ -10327,7 +10323,7 @@ let%track7_sexp get_proj_index (proj_env : proj_env) (proj : proj) : Idx.axis_in
         in
 
         Idx.affine ~symbols:!symbols ~offset
-    | Var v when Hashtbl.mem proj_env.v_env v -> loop (Hashtbl.find_exn proj_env.v_env v)
+    | Var v when Map.mem proj_env.v_env v -> loop (Map.find_exn proj_env.v_env v)
     | Var v ->
         raise
         @@ Shape_error
@@ -10368,7 +10364,7 @@ let rec dim_to_proj proj_env : dim -> proj = function
          same refusal as [get_proj_equations]'. *)
       let rec extent_of_proj : proj -> int option = function
         | Proj (_, { d; _ }) -> Some d
-        | Var v -> Option.bind (Hashtbl.find proj_env.v_env v) ~f:extent_of_proj
+        | Var v -> Option.bind (Map.find proj_env.v_env v) ~f:extent_of_proj
         (* A kernel pinned to one position: [to_proj] maps every extent-1 axis there. *)
         | Solved (Fixed_idx _) -> Some 1
         | Solved _ | Conv_input _ | Concat _ -> None
@@ -10439,8 +10435,8 @@ let get_dim_index proj_env =
                   id, so the projection environment never saw it: index the dims the projection \
                   equations were derived from (their ids come from Row.fresh_row_proj)"],
                [ Dim_mismatch [ dim ] ] )
-    | Var v when Hashtbl.mem proj_env.v_env v ->
-        get_proj_index proj_env @@ Hashtbl.find_exn proj_env.v_env v
+    | Var v when Map.mem proj_env.v_env v ->
+        get_proj_index proj_env @@ Map.find_exn proj_env.v_env v
     | Var v as dim ->
         raise
         @@ Shape_error
@@ -10462,7 +10458,7 @@ let get_dim_index proj_env =
    equation and resolving deferred iterated variables, [v_env] and [proj_classes] are final and no
    ref crosses into the later phases. *)
 type classified_proj_equations = {
-  v_env : (dim_var, proj) Hashtbl.t;
+  v_env : proj dim_map;
   proj_classes : proj_classes;
   p_solved : (proj_id * Idx.axis_index) list;
   p_conv_input : (proj_id * proj) list;
@@ -10475,7 +10471,7 @@ type classified_proj_equations = {
 [@@deriving sexp_of]
 
 let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_proj_equations =
-  let v_env = dim_hashtbl () in
+  let v_env = ref dim_map_empty in
   let p_solved = ref [] in
   let p_conv_input = ref [] in
   let verify_when_solved1 = ref [] in
@@ -10493,13 +10489,13 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
      through which [v] occurs in [p], a window's [over] and [kernel] included, if it does. Both
      terminate because the binding arm of [loop] keeps the bindings acyclic. *)
   let rec resolve = function
-    | Var v as p -> ( match Hashtbl.find v_env v with Some p -> resolve p | None -> p)
+    | Var v as p -> ( match Map.find !v_env v with Some p -> resolve p | None -> p)
     | p -> p
   in
   let rec occurrence v = function
     | Var w when equal_dim_var v w -> Some []
     | Var w ->
-        Option.bind (Hashtbl.find v_env w) ~f:(fun p ->
+        Option.bind (Map.find !v_env w) ~f:(fun p ->
             Option.map (occurrence v p) ~f:(fun chain -> w :: chain))
     | Conv_input { over; conv; _ } -> (
         match occurrence v over with
@@ -10566,7 +10562,7 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
         @@ Shape_error
              ("Conflicting indices for the same axis/projection", [ Index_mismatch [ idx1; idx2 ] ])
     | Proj_eq (Var v, p) | Proj_eq (p, Var v) -> (
-        match Hashtbl.find v_env v with
+        match Map.find !v_env v with
         | Some p2 -> loop (Proj_eq (p, p2))
         | None -> (
             match (resolve p, occurrence v p) with
@@ -10574,7 +10570,7 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
                 (* The equation already holds through the bindings ([b = a] after [a = b]): binding
                    [v] would close the chain into a cycle. *)
                 ()
-            | _, None -> Hashtbl.add_exn v_env ~key:v ~data:p
+            | _, None -> v_env := Map.add_exn !v_env ~key:v ~data:p
             | _, Some chain ->
                 (* [v] occurs inside a window of its own projection ([v = 2*v]), directly or through
                    the variables of [chain]: no binding can index it. *)
@@ -10597,7 +10593,7 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
         loop (Iterated over);
         loop (Iterated kernel)
     | Iterated (Var v) -> (
-        match Hashtbl.find v_env v with
+        match Map.find !v_env v with
         | None ->
             (* Defer: record that v needs iteration, will resolve after all equations processed *)
             iterated_vars := v :: !iterated_vars
@@ -10643,13 +10639,11 @@ let%debug4_sexp classify_proj_equations (eqs : proj_equation list) : classified_
   let pending_vars = !iterated_vars in
   iterated_vars := [];
   List.iter pending_vars ~f:(fun v ->
-      match Hashtbl.find v_env v with
-      | None -> no_proj_assigned v
-      | Some proj -> loop @@ Iterated proj);
+      match Map.find !v_env v with None -> no_proj_assigned v | Some proj -> loop @@ Iterated proj);
   (* Any variables added during the above iteration have no valid projection chain *)
   List.iter !iterated_vars ~f:no_proj_assigned;
   {
-    v_env;
+    v_env = !v_env;
     proj_classes = !proj_classes;
     p_solved = !p_solved;
     p_conv_input = !p_conv_input;
@@ -10689,7 +10683,7 @@ let%debug4_sexp assign_proj_indices ~(clamp_padded : bool)
     | Proj (pid, _) -> [ pid ]
     | Conv_input { over; conv; _ } -> (
         named over @ match conv with Some { kernel; _ } -> named kernel | None -> [])
-    | Var v -> ( match Hashtbl.find v_env v with Some p -> named p | None -> [])
+    | Var v -> ( match Map.find v_env v with Some p -> named p | None -> [])
     | Solved _ | Concat _ -> []
   in
   let named_reprs =
