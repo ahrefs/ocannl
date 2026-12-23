@@ -594,7 +594,7 @@ let canon =
   let ctx, _routine =
     Context.compile
       ~lowered_transform:(fun opt ->
-        captured := Some (LL.hermetic_copy opt);
+        captured := Some opt;
         [ opt ])
       (Context.cpu ()) (snd chain) Ir.Indexing.Empty
   in
@@ -1090,7 +1090,7 @@ let () =
           let ctx, _ =
             Context.compile
               ~lowered_transform:(fun opt ->
-                captured := Some (LL.hermetic_copy opt);
+                captured := Some opt;
                 [ opt ])
               (Context.cpu ()) comp Ir.Indexing.Empty
           in
@@ -1707,7 +1707,7 @@ let () =
       let ctx, _ =
         Context.compile
           ~lowered_transform:(fun opt ->
-            captured := Some (LL.hermetic_copy opt);
+            captured := Some opt;
             [ opt ])
           auto_ctx comp Ir.Indexing.Empty
       in

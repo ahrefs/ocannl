@@ -58,7 +58,8 @@ module Context : sig
 
   val compile : t -> unit -> unit -> t * routine
   val lower : t -> unit -> unit -> lowering
-  val copy_lowering : lowering -> lowering
+  val lowered : lowering -> hand_built
+  val rebase_lowering : base:hand_built -> lowering -> lowering
   val lowering_as_written : name:string -> ?program:unit -> hand_built -> lowering
   val compile_lowered : t -> lowering -> code
   val link : code -> t * routine

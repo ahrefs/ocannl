@@ -6997,10 +6997,8 @@ let probe_opt_op (opt : Low_level.optimized) (op : optop) : (Low_level.optimized
 let split_reduce_hoist (opt : Low_level.optimized) (op : optop) : Indexing.symbol list =
   match op with
   | Split_reduce { axis; target; num_blocks; block_index; inner_index; combine_indices } -> (
-      let hermetic = Low_level.hermetic_copy opt in
       match
-        apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices
-          hermetic
+        apply_split_reduce ~axis ~target ~num_blocks ~block_index ~inner_index ~combine_indices opt
       with
       | Ok (_ : Low_level.optimized) | Error (Split_reduce_refusal _) -> []
       | Error (Split_reduce_inner_cell syms) -> syms)
@@ -7563,12 +7561,12 @@ let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
             ~relations loop)
   | _ -> invalid_arg "Schedule.loop_iterations_independent: not a For_loop"
 
-(* [Stage] legality: apply the op on a hermetic copy — [apply_stage]'s precondition surface (source
-   unwritten and its staged reads statically through one index vector, tile loops
-   enclosing/occurring with positive coefficients, the shared-mode workgroup-slot coverage rule, the
-   hoisted/cooperative/swizzle contracts) is deterministic on the code, so a raising probe proves
-   the candidate compile's apply raises too: [Op_illegal] with no transcription drift. The minted
-   tile and its (key-weak) [Host_inits] entry become unreachable with the discarded copy.
+(* [Stage] legality: apply the op — [apply_stage]'s precondition surface (source unwritten and its
+   staged reads statically through one index vector, tile loops enclosing/occurring with positive
+   coefficients, the shared-mode workgroup-slot coverage rule, the hoisted/cooperative/swizzle
+   contracts) is deterministic on the code, so a raising probe proves the candidate compile's apply
+   raises too: [Op_illegal] with no transcription drift. The minted tile and its (key-weak)
+   [Host_inits] entry become unreachable with the discarded result.
 
    On success, the op's implicit contract — the staged tile covers the reads it replaces within the
    staging scope — is the containment query: every remapped read of the fresh tile must be covered
@@ -7582,8 +7580,7 @@ let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
    link-time host-side packing program — neither is modeled by the queries, so those report
    [Op_unknown] (never a rejection). *)
 let stage_legality ~shared ~hoisted (opt : Low_level.optimized) (op : optop) : op_verdict =
-  let hermetic = Low_level.hermetic_copy opt in
-  match probe_opt_op hermetic op with
+  match probe_opt_op opt op with
   | Error cause -> Op_illegal (Schedule_outcome.detail_of_cause cause)
   | Ok staged -> (
       if hoisted then
@@ -7840,8 +7837,7 @@ let scope_bodies_hold_loops (llc : Low_level.t) : bool =
 (* The scopes' invariants as one op verdict: [Some (Op_illegal _)] when [op], applied to [opt],
    leaves IR that violates one. Applicability itself stays the op's own arm's question ([None] on a
    raising apply). The op is applied once, unchecked, and all three invariants judge that one
-   result. Only [opt]'s store-mutating ops need the hermetic copy; the loop rewrites only rebuild
-   [llc].
+   result.
 
    The scope grammar (gh-ocannl-1467) comes first, judged as {!apply_opt_op} judges it — a violation
    of a kind absent from the input. This probe assumes entry purity (see {!op_legality}); the
@@ -7865,15 +7861,8 @@ let scope_verdict ?(static_indices = []) (opt : Low_level.optimized) (op : optop
   if not (pipelined || fragmented || privatized || scoped) then None
   else
     let before = if fragmented then fragment_scope_violations opt else [] in
-    let probe =
-      match op with
-      | Split _ | Swap _ | Retype _ | Unroll _ | Partition _ | Pad _ | Coalesce _ | Expand_zero _ ->
-          opt
-      | Stage _ | Privatize _ | Tensorize _ | Fold_mma _ | Fuse_epilogue _ | Split_reduce _ ->
-          Low_level.hermetic_copy opt
-    in
     match
-      apply_opt_op_unchecked ~app:(start_application ~static_indices opt.Low_level.llc) probe op
+      apply_opt_op_unchecked ~app:(start_application ~static_indices opt.Low_level.llc) opt op
     with
     | Error _ -> None
     | Ok applied -> (
@@ -8010,8 +7999,7 @@ let access_legality (opt : Low_level.optimized) (op : optop) : op_verdict =
          of accumulations): it mints no hardware annotation itself — the block loop's later
          annotation is race-free by construction (its index pins the partials row) and is checked as
          its own op — and the combine order is a fixed function of the schedule. *)
-      let hermetic = Low_level.hermetic_copy opt in
-      match probe_opt_op hermetic op with
+      match probe_opt_op opt op with
       | Error cause -> Op_illegal (Schedule_outcome.detail_of_cause cause)
       | Ok (_ : Low_level.optimized) -> Op_legal)
   | Privatize _ | Expand_zero _ | Fuse_epilogue _ | Fold_mma _ ->
@@ -8179,7 +8167,6 @@ let op_legality ?facts ?(static_indices = []) (opt : Low_level.optimized) (op : 
 
 let schedule_legality ?facts ?(static_indices = []) (opt : Low_level.optimized) (sched : schedule) :
     (optop * op_verdict) list =
-  let opt = Low_level.hermetic_copy opt in
   (* Applied the way {!apply_classified} applies it: an impure entry is refused before any op is
      probed (gh-ocannl-2314; untyped, so it propagates as the routine's fault rather than charging
      the first op with an [Op_illegal]), and every op sees the program the schedule started from as
@@ -8787,14 +8774,13 @@ let fold_mma_schedule ~(limits : Backend_intf.hardware_limits) (opt : Low_level.
   in
   let* () = Option.some_if ok () in
   let op, lane, block = fold_mma ~query:site.fs_query ~width in
-  (* The conditions above are predictions; the verdict is the transform's own. The op is applied on
-     a hermetic copy (the mint writes the placements and the traced store) and a refusal --
-     [tensorize_llc] declining a micro-kernel whose value operand the query substitution makes
-     lane-dependent, say -- keeps the scalar presets rather than failing the compile. The launch the
-     rewritten nest requests (every row loop a [Grid] axis) is read against the device's caps here,
-     for the same reason: a fold the driver would refuse is not a schedule to select. *)
-  let hermetic = Low_level.hermetic_copy opt in
-  match apply_fold_mma ~query:site.fs_query ~lane ~block ~width hermetic with
+  (* The conditions above are predictions; the verdict is the transform's own. The op is applied and
+     a refusal -- [tensorize_llc] declining a micro-kernel whose value operand the query
+     substitution makes lane-dependent, say -- keeps the scalar presets rather than failing the
+     compile. The launch the rewritten nest requests (every row loop a [Grid] axis) is read against
+     the device's caps here, for the same reason: a fold the driver would refuse is not a schedule
+     to select. *)
+  match apply_fold_mma ~query:site.fs_query ~lane ~block ~width opt with
   | Error _ -> None
   | Ok folded ->
       Option.some_if
@@ -9141,12 +9127,10 @@ let channel_vector_site ~written (stmt : Low_level.t) : schedule option =
    by an op's typed refusal. *)
 let channel_vectors ~(base : schedule) (opt : Low_level.optimized) : schedule =
   let written = written_nodes opt.llc in
-  (* On a scratch copy: [Stage] registers its tile in the traced store. *)
   let applies sched =
-    let scratch = Low_level.hermetic_copy opt in
     (* Only an op's typed refusal is a decline; anything else a transform raises is a bug and
        propagates (gh-ocannl-1323). *)
-    match apply_classified sched scratch with
+    match apply_classified sched opt with
     | Ok _ -> true
     | Error _ -> false
   in

@@ -424,7 +424,7 @@ let case_scatter_replay ~name ~height ~reading ~policy ~capped () =
   in
   let llc = seq prod consumer in
   let ctx = LL.empty_optimize_ctx () in
-  if Poly.equal policy `Prefer_inline then Hash_set.add ctx.LL.inline_preferences tgt;
+  let ctx = if Poly.equal policy `Prefer_inline then LL.prefer_inline ctx [ tgt ] else ctx in
   let ctx =
     if Poly.equal reading `Committed_observer then
       LL.place ctx matched Virtual (Site "99:test-setup")

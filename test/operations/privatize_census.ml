@@ -30,7 +30,6 @@ module Ll = Ll_test
 open Verdict.Claims
 
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
-let scratch (seg : LL.optimized) = LL.hermetic_copy seg
 
 let privatize_targets (sched : Sched.schedule) =
   List.filter_map sched ~f:(function Sched.Privatize { target; _ } -> Some target | _ -> None)
@@ -149,19 +148,18 @@ let census ~what ctx comp (opt : LL.optimized) =
             | targets ->
                 let a_where = where ^ " " ^ Autotune.sketch_params_label p in
                 let a_refusal =
-                  match Sched.apply_classified ~static_indices:[] sched (scratch seg) with
+                  match Sched.apply_classified ~static_indices:[] sched seg with
                   | Ok (_ : LL.optimized) -> None
                   | Error cause -> Some cause
                 in
                 sketch_seen := !sketch_seen @ [ { a_where; a_targets = targets; a_refusal } ]))
   in
-  seed_attempts ~where:(what ^ " whole") (scratch opt);
+  seed_attempts ~where:(what ^ " whole") opt;
   List.iter
     (Sched.fission_scheduled ~promote_locals:is_gpu ~arity_cuts:true ~fold_zeros:true ~preset
-       ~zero_sched ~static_indices:[] (scratch opt))
-    ~f:(fun (kind, seg, _, _) ->
+       ~zero_sched ~static_indices:[] opt) ~f:(fun (kind, seg, _, _) ->
       match kind with
-      | `Normal -> seed_attempts ~where:(what ^ " segment") (scratch seg)
+      | `Normal -> seed_attempts ~where:(what ^ " segment") seg
       | `Zeros | `Solo -> ());
   let log_attempts label attempts =
     let refused = List.filter attempts ~f:(fun a -> Option.is_some a.a_refusal) in

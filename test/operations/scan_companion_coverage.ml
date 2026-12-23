@@ -45,7 +45,6 @@ let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 
 (* The backend's accumulator residency, which a [Privatize] tile is minted at (gh-ocannl-1116). *)
 let accum_prec = Ll_test.backend_accum_prec
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 
 (* Synthetic GPU limits, so the structural legs are backend-independent: the shared stand-in
    ({!Ll_test.f32_mma_limits}, 8x8x8 f32 tiles, for the attention's scores) with one more format,
@@ -82,9 +81,8 @@ let fission ?(keep_mapping = true) ?(arity_cuts = false) ?preset ~limits opt =
 
 (* The [`Normal] segments' pre-schedule slices. *)
 let normal_segments ?keep_mapping ?arity_cuts ~limits opt =
-  List.filter_map
-    (fission ?keep_mapping ?arity_cuts ~limits (scratch opt))
-    ~f:(fun (kind, pre, _, _) -> match kind with `Normal -> Some pre | `Zeros | `Solo -> None)
+  List.filter_map (fission ?keep_mapping ?arity_cuts ~limits opt) ~f:(fun (kind, pre, _, _) ->
+      match kind with `Normal -> Some pre | `Zeros | `Solo -> None)
 
 let gpu_seeds ~limits seg = Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits seg
 
@@ -104,9 +102,10 @@ let site_segment ~limits ~is_site segs =
    goes to stderr. *)
 let validates ~label seg sp =
   match
-    let s = scratch seg in
     let post =
-      Sched.apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s)) s
+      Sched.apply
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp seg))
+        seg
     in
     LL.validate_parallel post.LL.optimize_ctx.placements post.LL.llc
   with
@@ -128,7 +127,7 @@ let lowering ~name comp =
      ignore
        (Context.compile ~name
           ~lowered_transform:(fun opt ->
-            captured := Some (scratch opt);
+            captured := Some opt;
             [ opt ])
           (Context.auto ()) comp Ir.Indexing.Empty)
    with _ -> ());

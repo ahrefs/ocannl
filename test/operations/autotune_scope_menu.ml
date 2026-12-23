@@ -55,8 +55,6 @@ let comp = named "smn" (Train.forward out)
 let nest_path (llc : LL.t) : Idx.symbol list =
   List.find_exn (Ll_test.nest_paths llc) ~f:(fun p -> List.length p = 5)
 
-let hermetic (o : LL.optimized) = LL.hermetic_copy o
-
 (* Synthetic CPU limits: a vector width so Vectorized retypes are proposed. *)
 let limits =
   {
@@ -103,8 +101,7 @@ let () =
   (* The control: the untransformed nest's statement-level innermost loop draws the Vectorized
      retype. *)
   let pre_menu =
-    Autotune.menu ~is_cpu:true ~is_gpu:false ~limits ~registry:(SC.base_registry pre_canon)
-      (hermetic pre)
+    Autotune.menu ~is_cpu:true ~is_gpu:false ~limits ~registry:(SC.base_registry pre_canon) pre
   in
   p "control: the untransformed nest proposes vectorizing its innermost loop"
     (List.exists pre_menu ~f:(function
@@ -114,7 +111,7 @@ let () =
      the accumulator scope and moves the r->s->t copies inside it. *)
   let unroll_q = [ Sched.Unroll { axis = q; materialize = true } ] in
   let saved_unroll, registry = SC.to_saved (SC.base_registry pre_canon) unroll_q in
-  let post = Sched.apply unroll_q (hermetic pre) in
+  let post = Sched.apply unroll_q pre in
   let menu = Autotune.menu ~is_cpu:true ~is_gpu:false ~limits ~registry post in
   let split_axis = function SC.Split { axis; _ } -> Some axis | _ -> None in
   let targets rf op =
@@ -190,7 +187,7 @@ let () =
      spanning both segment loops. *)
   let pt, segment_syms = Sched.partition ~axis:t ~breakpoints:[ nt / 2 ] in
   let saved_pt, pt_registry = SC.to_saved (SC.base_registry pre_canon) [ pt ] in
-  let pt_post = Sched.apply [ pt ] (hermetic pre) in
+  let pt_post = Sched.apply [ pt ] pre in
   let pt_menu = Autotune.menu ~is_cpu:true ~is_gpu:false ~limits ~registry:pt_registry pt_post in
   let seg1, seg2 = match segment_syms with [ a; b ] -> (a, b) | _ -> assert false in
   let rseg1 = Option.value_exn (SC.resolve pt_registry seg1) in

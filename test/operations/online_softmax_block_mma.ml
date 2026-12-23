@@ -261,7 +261,7 @@ let () =
   ignore
     (forward
        ~lowered_transform:(fun o ->
-         captured := Some (LL.hermetic_copy o);
+         captured := Some o;
          [ o ])
        ~execute:false ~name:"osbm_cap_capture" ~on:true ~block ~seq ~d_k ()
       : run);

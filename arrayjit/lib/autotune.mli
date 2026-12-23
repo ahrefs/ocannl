@@ -5,14 +5,14 @@ open Base
     (docs/design/schedule-ir-optops.md; the search-harness half of the OptOps port). {!Make.tune} is
     a drop-in replacement for {!Context.compile}: it compiles candidate schedules through the
     [?lowered_transform] seam, times each on the context's device, and returns the routine of the
-    fastest one. Every candidate (and the winner replay) derives from a hermetic copy of the {e one}
-    base lowering captured at the start — each candidate compile's own fresh lowering is ignored,
-    because timing runs settle tensor-node value bounds and later lowerings can fold guards or
-    re-segment fission differently, silently corrupting digest comparisons and replays. Winning
-    schedules are persisted, in the structurally-rebindable saved form of {!Ir.Schedule_cache}, to a
-    disk cache keyed by the code's canonical digest and the backend, so a re-run of the same program
-    skips the search (cross-process replay is guarded by digest equality against that process's own
-    base lowering).
+    fastest one. Every candidate (and the winner replay) derives from the {e one} base lowering
+    captured at the start — each candidate compile's own fresh lowering is ignored, because timing
+    runs settle tensor-node value bounds and later lowerings can fold guards or re-segment fission
+    differently, silently corrupting digest comparisons and replays. Winning schedules are
+    persisted, in the structurally-rebindable saved form of {!Ir.Schedule_cache}, to a disk cache
+    keyed by the code's canonical digest and the backend, so a re-run of the same program skips the
+    search (cross-process replay is guarded by digest equality against that process's own base
+    lowering).
 
     The candidate space:
 
@@ -262,10 +262,10 @@ val sketch_segmentation :
     leave a below-threshold nest unannotated, and fission coalesces adjacent unannotated segments
     back into one kernel, so at [`Config] a small routine's sites are never cut apart.
     {!tuner_fission} with the zero fold ([fold_zeros], gh-ocannl-1175) and {!segment_preset}'s
-    presets, derived on a hermetic copy of the argument, so its placements are left as they were.
-    The tuples' segments carry the copy's placements, promotions included. A test that needs the
-    tuner's per-segment view derives it here rather than restating these settings. Returns
-    [Error refusal] as {!Ir.Schedule.fission_segmented} does. *)
+    presets. The tuples' segments carry the segmentation's placements, promotions included; the
+    argument's are left as they were. A test that needs the tuner's per-segment view derives it here
+    rather than restating these settings. Returns [Error refusal] as
+    {!Ir.Schedule.fission_segmented} does. *)
 
 val search_seeding :
   ?census:(where:string -> Ir.Low_level.optimized -> unit) ->
@@ -327,13 +327,12 @@ val privatize_extension :
     accumulator detected in the schedule's application to the segment — [over] being the outermost
     enclosing [Serial] loop whose symbol the access vector does not mention and whose subtree
     contains no hardware-typed loop. Each proposal is validated by try-applying the grown schedule
-    against a hermetic copy of the segment (proposals violating the op's preconditions are dropped),
-    so the schedule returned always applies cleanly where the input schedule does. Returned beside
-    the proposals it dropped, in detection order. Where a search's privatized presets drop
-    proposals, they reach its report as [privatize_drops] (gh-ocannl-1438); this is where a census
-    of [Privatize]'s refusals on segments no search compiles reads them (gh-ocannl-1395:
-    [test/operations/privatize_census]). Empty when the input schedule itself does not apply.
-    Exposed for tests. *)
+    against the segment (proposals violating the op's preconditions are dropped), so the schedule
+    returned always applies cleanly where the input schedule does. Returned beside the proposals it
+    dropped, in detection order. Where a search's privatized presets drop proposals, they reach its
+    report as [privatize_drops] (gh-ocannl-1438); this is where a census of [Privatize]'s refusals
+    on segments no search compiles reads them (gh-ocannl-1395: [test/operations/privatize_census]).
+    Empty when the input schedule itself does not apply. Exposed for tests. *)
 
 val split_sites_label : ?staff:(sr_site * int) list -> (sr_site * int) list -> string
 (** The label of a split-reduce candidate ([F_split[...]]) over its [(site, num_blocks)] entries, in
@@ -568,13 +567,13 @@ val model_score :
   Ir.Schedule.schedule ->
   float option
 (** The analytic cost model's ranking score of a candidate schedule (gh-ocannl-491, the selection
-    half): {!Ir.Schedule.apply} on a hermetic copy, {!Ir.Cost_model.analyze}, then the roofline
-    lower-bound seconds under the envelope constants — [limits]' advisory [peak_flops] /
-    [peak_memory_bandwidth], each overridable by config [model_peak_flops] /
-    [model_peak_memory_bandwidth] (calibrated per-machine values beat the class constants). [None] —
-    no model coverage — when the schedule fails to apply, the code is opaque to the extraction (its
-    counts may under-estimate, so ranking on them could prune the true winner), or no envelope
-    constant is present. A ranking score, not a runtime prediction. Exposed for tests. *)
+    half): {!Ir.Schedule.apply}, {!Ir.Cost_model.analyze}, then the roofline lower-bound seconds
+    under the envelope constants — [limits]' advisory [peak_flops] / [peak_memory_bandwidth], each
+    overridable by config [model_peak_flops] / [model_peak_memory_bandwidth] (calibrated per-machine
+    values beat the class constants). [None] — no model coverage — when the schedule fails to apply,
+    the code is opaque to the extraction (its counts may under-estimate, so ranking on them could
+    prune the true winner), or no envelope constant is present. A ranking score, not a runtime
+    prediction. Exposed for tests. *)
 
 val envelope_legs :
   limits:Ir.Backend_intf.hardware_limits ->
@@ -1058,16 +1057,16 @@ val seeded_plan :
   static_indices:Ir.Indexing.static_symbol list ->
   Ir.Low_level.optimized ->
   seeded_plan option
-(** The plan {!Make.seeded_default} would compile [opt] under, derived on a hermetic copy; [None]
-    where that is the plain default pipeline (another backend, scheduling or fission off, the
-    thresholds at 0, or nothing to split, seed or sink). The optional arguments are
-    {!Make.seeded_default}'s, the [auto] gate included: {!Make.tune} seeds this plan first, and the
-    plan's {!seeded_plan_digest} joins the search trajectory's identity, so a gate steered by the
-    device description's [Untimed] capacity reaches the search only as the plan it resolved to
-    (gh-ocannl-1253). [capabilities] are the compiling context's, which {!seeded_params} prices
-    workgroup memory by — in the plan's segments and in its decision rule; {!Make.tune} passes its
-    context's, as the untuned compile does. [memo] (default: a fresh one) takes and records the
-    derivation's per-segment decisions; {!Make.tune} shares one with its {!seeded_resplit}s. *)
+(** The plan {!Make.seeded_default} would compile [opt] under; [None] where that is the plain
+    default pipeline (another backend, scheduling or fission off, the thresholds at 0, or nothing to
+    split, seed or sink). The optional arguments are {!Make.seeded_default}'s, the [auto] gate
+    included: {!Make.tune} seeds this plan first, and the plan's {!seeded_plan_digest} joins the
+    search trajectory's identity, so a gate steered by the device description's [Untimed] capacity
+    reaches the search only as the plan it resolved to (gh-ocannl-1253). [capabilities] are the
+    compiling context's, which {!seeded_params} prices workgroup memory by — in the plan's segments
+    and in its decision rule; {!Make.tune} passes its context's, as the untuned compile does. [memo]
+    (default: a fresh one) takes and records the derivation's per-segment decisions; {!Make.tune}
+    shares one with its {!seeded_resplit}s. *)
 
 val seeded_resplit :
   ?memo:seeded_memo ->
@@ -1076,14 +1075,14 @@ val seeded_resplit :
   Ir.Low_level.optimized ->
   seeded_plan option
 (** [seeded_resplit plan split opt] (gh-ocannl-1697): [plan] re-derived with [split] for its split
-    prelude -- the prelude applied to a hermetic copy of [opt], the lowering [plan] was derived on,
-    then the plan's decision rule over the split routine, exactly as {!val-seeded_plan} derived
-    [plan] (the rule is [plan]'s [sp_start], so the gate's device readings reach {!Make.tune} only
-    through the plan). A seeded split single is this with one site's choice changed: every segment
-    the change leaves alone is decided as [plan] decided it, by the same rule on the same code,
-    which [memo] (default: a fresh one) shares instead of probing again; it prints no seeding
-    census. [None] for a plan without a rule (one the untuned compile builds for itself) or where
-    the prelude does not apply. With [plan]'s own split it is [plan] again. Exposed for tests. *)
+    prelude -- the prelude applied to [opt], the lowering [plan] was derived on, then the plan's
+    decision rule over the split routine, exactly as {!val-seeded_plan} derived [plan] (the rule is
+    [plan]'s [sp_start], so the gate's device readings reach {!Make.tune} only through the plan). A
+    seeded split single is this with one site's choice changed: every segment the change leaves
+    alone is decided as [plan] decided it, by the same rule on the same code, which [memo] (default:
+    a fresh one) shares instead of probing again; it prints no seeding census. [None] for a plan
+    without a rule (one the untuned compile builds for itself) or where the prelude does not apply.
+    With [plan]'s own split it is [plan] again. Exposed for tests. *)
 
 val seeded_resplit_label : from:string -> sr_site -> int option -> string
 (** A seeded split single's label: [F_resplit[<site at its block count>; plan <prefix of from>]],
@@ -1126,13 +1125,13 @@ val seeded_single_seeds :
   Ir.Low_level.optimized ->
   segment_seeds list
 (** The seeded singles' menu before {!Make.tune}'s model pre-filter (gh-ocannl-1664): the keyed
-    segments of the plan's own segmentation, cut on a hermetic copy of the base lowering as an
-    [F_seeded] candidate cuts it -- the plan's split prelude applied whole-routine, then its
-    recorded segmentation replayed -- each with the seeds {!val-search_seeding} proposes for a
-    segment ({!sketch_seed_params} then {!coalesced_seed_params}); a segment with none is left out.
-    Keys are {!seg_key}s of that segmentation, so {!seeded_swap} finds their segments. Empty where
-    the plan has no segmentation of its own or it no longer applies. [census] as
-    {!val-search_seeding}'s, tagged [tune seeded segment <key tag>]. Exposed for tests. *)
+    segments of the plan's own segmentation, cut on the base lowering as an [F_seeded] candidate
+    cuts it -- the plan's split prelude applied whole-routine, then its recorded segmentation
+    replayed -- each with the seeds {!val-search_seeding} proposes for a segment
+    ({!sketch_seed_params} then {!coalesced_seed_params}); a segment with none is left out. Keys are
+    {!seg_key}s of that segmentation, so {!seeded_swap} finds their segments. Empty where the plan
+    has no segmentation of its own or it no longer applies. [census] as {!val-search_seeding}'s,
+    tagged [tune seeded segment <key tag>]. Exposed for tests. *)
 
 val refine_segments :
   coarse:(int * 'k * int * 'p) list ->

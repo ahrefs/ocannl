@@ -838,7 +838,7 @@ let () =
           Ir.Schedule.apply
             (Ir.Schedule.or_raise_transform
                (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp wg_base))
-            (Ir.Low_level.hermetic_copy ~optimize_ctx:wg_base.optimize_ctx wg_base)
+            wg_base
         in
         let census =
           Ir.Cost_model.operand_census ~is_staged:(Ir.Cost_model.staged_in post) post.llc

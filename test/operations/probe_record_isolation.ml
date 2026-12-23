@@ -1,34 +1,34 @@
-(* gh-ocannl-2625 (updated by ahrefs/ocannl#1000 Slice 2 / row Y5a): a schedule probe runs its
-   transform on {!Ir.Low_level.hermetic_copy}, which shares the persistent [traced_store] map and
-   its immutable [traced_array] records in O(1) while forking [optimize_ctx]. A schedule transform
-   returns an updated map adding only freshly minted nodes (enforced by [Map.add_exn] at creation
-   sites and [Backends.fold_segment_stores]), leaving the probed code's store and records untouched.
+(* gh-ocannl-2625 (updated by ahrefs/ocannl#1000 Slices 2 and 5 / row Y5): a schedule probe runs its
+   transform on the probed code itself, whose [traced_store] map, [traced_array] records and
+   [optimize_ctx] are all immutable. A schedule transform returns an updated map adding only freshly
+   minted nodes (enforced by [Map.add_exn] at creation sites and [Backends.fold_segment_stores]),
+   leaving the probed code's store and records untouched.
 
    Four legs over the three record-writing transforms of schedule.ml, each over code lowered as a
    compile would hand it to its transform, each snapshotting every traced record before its probes
    and reading them again after. The first runs the split-reduce search's probes over a bias
    gradient [for b, s, o: g[o] += dy[b,s,o]]: [Autotune.split_reduce_sites] (which runs the split
-   and its interchanges on hermetic copies), then [Sched.schedule_legality] and [Sched.op_legality]
-   over the site's prelude, and the prelude applied to a hermetic copy, which mints the partials'
-   record in the copy only. The second runs the probes of a [Split_reduce] of an embedding
-   gradient's scatter (the gh-466 form), which WRITES the record of the partials it mints
-   ([zeroed_out]): [Sched.split_reduce_hoist], [Sched.op_legality], [Sched.schedule_legality], and
-   the op applied to a hermetic copy. The third (gh-ocannl-2692) runs a hoisted [Stage] of a
-   host-initialized constant behind a [Split] of its loop, which WRITES the record of the packed
-   tile it mints ([read_only]): [Sched.schedule_legality] of the pair, [Sched.op_legality] of the
-   stage over the split applied to a hermetic copy (whose records are still the probed code's), and
-   the pair applied to a hermetic copy. The fourth (gh-ocannl-2692) runs the tuner's packetized
-   fission ([Sched.fission_segmented ~scatter_packets:true] under the GPU preset, on a hermetic
-   copy, as the autotuner's sketch derivation does) over an id-selected embedding scatter, whose
-   row-owned rewrite WRITES the record of the scatter mask it mints ([has_assignment],
-   [read_by_other], [is_accessing]).
+   and its interchanges), then [Sched.schedule_legality] and [Sched.op_legality] over the site's
+   prelude, and the prelude applied, which mints the partials' record in its result only. The second
+   runs the probes of a [Split_reduce] of an embedding gradient's scatter (the gh-466 form), which
+   WRITES the record of the partials it mints ([zeroed_out]): [Sched.split_reduce_hoist],
+   [Sched.op_legality], [Sched.schedule_legality], and the op applied. The third (gh-ocannl-2692)
+   runs a hoisted [Stage] of a host-initialized constant behind a [Split] of its loop, which WRITES
+   the record of the packed tile it mints ([read_only]): [Sched.schedule_legality] of the pair,
+   [Sched.op_legality] of the stage over the applied split (whose records are still the probed
+   code's), and the pair applied. The fourth (gh-ocannl-2692) runs the tuner's packetized fission
+   ([Sched.fission_segmented ~scatter_packets:true] under the GPU preset, as the autotuner's sketch
+   derivation does) over an id-selected embedding scatter, whose row-owned rewrite WRITES the record
+   of the scatter mask it mints ([has_assignment], [read_by_other], [is_accessing]).
 
-   Discriminating: each leg's applied copy holds its minted node's record, which the probed code
+   Discriminating: each leg's applied code holds its minted node's record, which the probed code
    does not, showing the fields its transform writes. Isolation: after the probes, the probed code's
    store holds the same nodes and every record reads as before them; a transform writing an existing
-   node's record would move one, through whichever copy it wrote. The verdicts the probes return are
-   not this test's business. Structural only: nothing here runs; the fourth leg schedules for a GPU
-   (the GPU preset under no hardware limits) whatever the backend. *)
+   node's record would move one. A sixth leg pins the same boundary for the [optimize_ctx] a compile
+   starts from: a preference, a placement or a computation recorded from it is in the context
+   returned, and the one it was recorded from is physically what it was. The verdicts the probes
+   return are not this test's business. Structural only: nothing here runs; the fourth leg schedules
+   for a GPU (the GPU preset under no hardware limits) whatever the backend. *)
 
 open Base
 open Ocannl
@@ -63,9 +63,9 @@ let records (store : LL.traced_store) =
 
 let labelled label (tn : Ir.Tnode.t) = Test_utils.Node_lookup.has_component tn label
 
-(* [probes opt] runs a leg's probes on [opt] and returns the code its transform(s) produced on
-   hermetic copies; [minted] is the label of the node the transform mints, how the claim names its
-   record, and what that record must show there. *)
+(* [probes opt] runs a leg's probes on [opt] and returns the code its transform(s) produced;
+   [minted] is the label of the node the transform mints, how the claim names its record, and what
+   that record must show there. *)
 let leg ~name ~minted:(label, what, minted_ok) (opt : LL.optimized) ~probes =
   let before = records opt.LL.traced_store in
   let applied : LL.optimized list = probes opt in
@@ -146,7 +146,7 @@ let () =
           let prelude = Autotune.split_reduce_prelude [ (site, 32) ] in
           ignore (Sched.schedule_legality opt prelude : (Sched.optop * Sched.op_verdict) list);
           List.iter prelude ~f:(fun op -> ignore (Sched.op_legality opt op : Sched.op_verdict));
-          [ Sched.apply prelude (LL.hermetic_copy opt) ])
+          [ Sched.apply prelude opt ])
 
 (* Leg 2: [schedule_split_reduce]'s embedding fixture; its gradient is a [Set_dynamic] scatter. *)
 let vocab = 5
@@ -194,7 +194,7 @@ let () =
       ignore (Sched.split_reduce_hoist opt op : Ir.Indexing.symbol list);
       ignore (Sched.op_legality opt op : Sched.op_verdict);
       ignore (Sched.schedule_legality opt [ op ] : (Sched.optop * Sched.op_verdict) list);
-      [ Sched.apply [ op ] (LL.hermetic_copy opt) ])
+      [ Sched.apply [ op ] opt ])
 
 (* Leg 3: [frozen_master_pack]'s panel shape: a materialized host-initialized constant read by a
    pointwise op, its loop split by 16 and the inner loop the tile loop of a hoisted stage. *)
@@ -236,10 +236,9 @@ let () =
       unmoved "hoisted stage: schedule_legality of the split and the stage" opt (fun o ->
           ignore
             (Sched.schedule_legality o [ split; stage ] : (Sched.optop * Sched.op_verdict) list));
-      unmoved "hoisted stage: op_legality of the stage over the split"
-        (Sched.apply [ split ] (LL.hermetic_copy opt))
+      unmoved "hoisted stage: op_legality of the stage over the split" (Sched.apply [ split ] opt)
         (fun o -> ignore (Sched.op_legality o stage : Sched.op_verdict));
-      [ Sched.apply [ split; stage ] (LL.hermetic_copy opt) ])
+      [ Sched.apply [ split; stage ] opt ])
 
 (* Leg 4: [autotune_seeded_singles]'s scatter fixture: an embedding gradient selected by uint32 ids,
    sized for the row-owned rewrite (32 to 1024 channels, at least 32 rows and 128 tokens). *)
@@ -291,7 +290,7 @@ let () =
                  ~preset:(fun o -> Ok (Sched.default_gpu ~limits o))
                  ~zero_sched:(Sched.zero_expansion ~limits)
                  ~static_indices:(Ir.Indexing.bound_symbols Ir.Indexing.Empty)
-                 (LL.hermetic_copy opt))
+                 opt)
           in
           List.concat_map tuples ~f:(fun (_, pre, _, post) -> [ pre; post ])))
 
@@ -323,9 +322,7 @@ let () =
   in
   Ir.Tnode.update_memory_mode unsettled Ir.Tnode.Never_virtual (Site "999:test-setup");
   let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
-  let grid_opt =
-    Sched.apply [ Sched.Retype { axis = loop_sym; ty = LL.Grid } ] (LL.hermetic_copy opt)
-  in
+  let grid_opt = Sched.apply [ Sched.Retype { axis = loop_sym; ty = LL.Grid } ] opt in
   let callback_ran = ref false in
   let with_staged =
     {
@@ -389,3 +386,67 @@ let () =
     && equal_pairs vbefore_records vafter_records
     && equal_pairs vbefore_placements vafter_placements
     && not !callback_ran)
+
+(* Leg 6 (ahrefs/ocannl#1000 Slice 5): what a probe records in an [optimize_ctx] is in the context
+   it gets back. One record holding an entry of every kind; from it, a preference of each kind, a
+   placement, and a lowering that stores a computation. The pattern names every field, so a field
+   added to the record has to be accounted for here. *)
+let () =
+  let node = Ll_test.node_factory ~first_id:262_500_100 ~dims:[| 4 |] () in
+  let x = node "pri_ox" and stored = node "pri_stored" and out = node "pri_oout" in
+  let inlined = node "pri_inlined" and footprint = node "pri_footprint" in
+  let fresh = node "pri_fresh" and later = node "pri_later" and later_out = node "pri_lout" in
+  (* [v] is computed for [o]'s one read of it, so its lowering stores [v]'s computation. *)
+  let store_and_read v o =
+    let i = Ll_test.sym () and j = Ll_test.sym () in
+    LL.Seq
+      ( Ll_test.loop_n i 4
+          (Ll_test.set v
+             [| Ll_test.iter i |]
+             (Ll_test.add (Ll_test.get x [| Ll_test.iter i |]) (Ll_test.c 1.))),
+        Ll_test.loop_n j 4 (Ll_test.set o [| Ll_test.iter j |] (Ll_test.get v [| Ll_test.iter j |]))
+      )
+  in
+  let lowered ctx ~name v o =
+    (Ll_test.optimize_in ctx ~materialized:[ x; o ] ~name (store_and_read v o)).LL.optimize_ctx
+  in
+  let start =
+    let ctx = lowered (LL.empty_optimize_ctx ()) ~name:"pri_octx_start" stored out in
+    let ctx = { ctx with LL.alias_candidates = Set.add ctx.LL.alias_candidates out } in
+    LL.prefer_footprint (LL.prefer_inline ctx [ inlined ]) [ footprint ]
+  in
+  let { LL.computations; placements; alias_candidates; inline_preferences; footprint_preferences } =
+    start
+  in
+  p "optimize_ctx: the record started from holds an entry of every kind"
+    (Map.mem computations stored
+    && Ir.Tnode.Placements.known_virtual placements stored
+    && Set.mem alias_candidates out
+    && Set.mem inline_preferences inlined
+    && Set.mem footprint_preferences footprint);
+  let contents () = Sexp.to_string (LL.sexp_of_optimize_ctx start) in
+  let before = contents () in
+  let inline = LL.prefer_inline start [ footprint ]
+  and footprinted = LL.prefer_footprint start [ inlined ]
+  and placed = LL.place start fresh Ir.Tnode.Local (Site "999:test-setup")
+  and compiled = lowered start ~name:"pri_octx_later" later later_out in
+  p "optimize_ctx: an inline preference is in the context returned, the footprint one withdrawn"
+    (Set.mem inline.LL.inline_preferences footprint
+    && Set.mem inline.LL.inline_preferences inlined
+    && not (Set.mem inline.LL.footprint_preferences footprint));
+  p "optimize_ctx: a footprint preference is in the context returned, the inline one withdrawn"
+    (Set.mem footprinted.LL.footprint_preferences inlined
+    && Set.mem footprinted.LL.footprint_preferences footprint
+    && not (Set.mem footprinted.LL.inline_preferences inlined));
+  p "optimize_ctx: a placement is in the context returned"
+    (Option.is_some (Ll_test.placement_entry placed.LL.placements fresh)
+    && Option.is_none (Ll_test.placement_entry placements fresh));
+  p "optimize_ctx: a stored computation is in the lowering's context"
+    (Map.mem compiled.LL.computations later && not (Map.mem computations later));
+  p "optimize_ctx: the record they all started from is physically and in content what it was"
+    (phys_equal start.LL.computations computations
+    && phys_equal start.LL.placements placements
+    && phys_equal start.LL.alias_candidates alias_candidates
+    && phys_equal start.LL.inline_preferences inline_preferences
+    && phys_equal start.LL.footprint_preferences footprint_preferences
+    && String.equal before (contents ()))

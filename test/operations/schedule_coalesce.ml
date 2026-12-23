@@ -905,7 +905,7 @@ let () =
   let segments =
     Sched.fission_scheduled ~promote_locals:true
       ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
-      ~zero_sched:(Sched.zero_expansion ~limits) ~static_indices:[] (LL.hermetic_copy opt)
+      ~zero_sched:(Sched.zero_expansion ~limits) ~static_indices:[] opt
   in
   p "fission: the routine fissions" (List.length segments > 1);
   p_exists
@@ -943,7 +943,7 @@ let () =
     Sched.fission_scheduled ~fold_zeros:true
       ~keep_mapping:(Sched.mapping_probe (Sched.default_gpu ~limits))
       ~preset:(Sched.default_gpu ~limits) ~zero_sched:(Sched.zero_expansion ~limits)
-      ~static_indices:[] (LL.hermetic_copy opt)
+      ~static_indices:[] opt
   in
   let folded =
     List.find_map segments ~f:(fun (kind, pre, _, _) ->
@@ -954,7 +954,7 @@ let () =
   p "folded: the segment's zero nest and site both coalesce" (Option.is_some folded);
   Option.iter folded ~f:(fun pre ->
       let seeds = Autotune.coalesced_seed_params ~is_gpu:true ~is_cpu:false ~limits pre in
-      let apply sched = Sched.apply sched (LL.hermetic_copy pre) in
+      let apply sched = Sched.apply sched pre in
       p_exists "folded: the branch seeds a column tile wider than one head" seeds ~f:(fun q ->
           q.Autotune.sk_bn > ee);
       p_all "folded: every coalesced schedule constructs and validates" seeds ~f:(fun q ->
@@ -1605,11 +1605,10 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
           | _ -> true)
       in
       let scheduled q =
-        let scratch = LL.hermetic_copy opt in
         match
           Sched.apply
-            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q scratch))
-            scratch
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt))
+            opt
         with
         | post -> (
             match LL.validate_parallel post.LL.optimize_ctx.placements post.LL.llc with

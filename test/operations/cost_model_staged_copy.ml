@@ -796,7 +796,6 @@ let () =
   let lowered =
     Context.lowered_for_decisions ~name:"scc_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
-  let hermetic (o : LL.optimized) = LL.hermetic_copy o in
   let capabilities = BI.no_codegen_capabilities in
   let leaves =
     (match Autotune.matmul_sketch_tree ~is_gpu:true ~is_cpu:false ~limits:stand_in lowered with
@@ -811,8 +810,8 @@ let () =
         match
           Ir.Schedule.apply
             (Ir.Schedule.or_raise_transform
-               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered)))
-            (hermetic lowered)
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp lowered))
+            lowered
         with
         | exception _ -> None
         | post ->
@@ -870,8 +869,8 @@ let () =
       let post =
         Ir.Schedule.apply
           (Ir.Schedule.or_raise_transform
-             (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic wg_lowered)))
-          (hermetic wg_lowered)
+             (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp wg_lowered))
+          wg_lowered
       in
       let census = CM.operand_census ~is_staged:(CM.staged_in post) post.LL.llc in
       let idle_bytes = List.sum (module Float) census.oc_idle ~f:(fun c -> c.CM.cx_count) in
@@ -881,9 +880,8 @@ let () =
   let barrier_total sp =
     let post =
       Ir.Schedule.apply
-        (Ir.Schedule.or_raise_transform
-           (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered)))
-        (hermetic lowered)
+        (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp lowered))
+        lowered
     in
     List.sum (module Float) (CMF.workgroup_barriers post.LL.llc) ~f:(fun b -> b.CM.cx_count)
   in

@@ -107,15 +107,13 @@ let static_indices = Ir.Indexing.bound_symbols Ir.Indexing.Empty
 
 (* === The structural part: the menu and the swap, on a plan derived for "cuda". === *)
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
-
 (* The routine's lowering as a compile's transform receives it. *)
 let lowering () =
   let captured = ref None in
   let _ctx, _routine =
     Context.compile ~name:"sw_lowering"
       ~lowered_transform:(fun opt ->
-        captured := Some (scratch opt);
+        captured := Some opt;
         [ opt ])
       (Context.auto ()) comp Ir.Indexing.Empty
   in
@@ -141,7 +139,7 @@ let () =
       p "a plan derived for cuda has a segmentation of its own" true;
       let seeds =
         Autotune.seeded_single_seeds ~capabilities:Ir.Backend_intf.no_codegen_capabilities
-          ~is_gpu:true ~is_cpu:false ~limits ~static_indices plan (scratch opt)
+          ~is_gpu:true ~is_cpu:false ~limits ~static_indices plan opt
       in
       let at = starts segmentation in
       let decision_at unit =
@@ -201,12 +199,12 @@ let () =
       (* gh-ocannl-1697: the seeded split singles -- the plan re-derived by its own rule over a
          split with one site's choice changed. *)
       let plan_digest = Autotune.seeded_plan_digest plan in
-      let resplit ?memo split = Autotune.seeded_resplit ?memo plan split (scratch opt) in
+      let resplit ?memo split = Autotune.seeded_resplit ?memo plan split opt in
       let digest_of = Option.map ~f:Autotune.seeded_plan_digest in
       p "re-deriving the plan with its own split reproduces it"
         (Option.equal String.equal (digest_of (resplit plan.sp_split)) (Some plan_digest));
       let same = Autotune.same_split_site in
-      let sites = Autotune.split_reduce_sites ~static_indices (scratch opt) in
+      let sites = Autotune.split_reduce_sites ~static_indices opt in
       p_exists "the plan splits a site of the fixture" plan.sp_split ~f:(fun (t, _) ->
           List.exists sites ~f:(same t));
       (* Every site at every other choice of the menu: a block count, or unsplit. *)
@@ -361,7 +359,7 @@ let () =
              ?keep_mapping:(Ir.Schedule.fission_keep_mapping ~is_gpu:true ~limits)
              ~preset:(fun o -> Ok (Ir.Schedule.default_gpu ~limits o))
              ~zero_sched:(Ir.Schedule.zero_expansion ~limits)
-             ~static_indices (scratch opt))
+             ~static_indices opt)
       in
       let packed_seg, packed_tuples = seg_of ~scatter_packets:true in
       let unpacked_seg, unpacked_tuples = seg_of ~scatter_packets:false in
@@ -392,7 +390,7 @@ let () =
             with_routine_logging true (fun () ->
                 ( Utils.debug_log_from_routines ()
                   && not (Ir.Schedule.scatter_packets_enabled ~facts:Ir.Backend_intf.cuda_facts),
-                  Autotune.seeded_resplit plan plan.sp_split (scratch opt) ))
+                  Autotune.seeded_resplit plan plan.sp_split opt ))
           in
           p
             "enabling routine logging between derivation and rederivation disables live scatter \

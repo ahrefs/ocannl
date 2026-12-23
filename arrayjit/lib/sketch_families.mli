@@ -771,8 +771,8 @@ val coalesce_prefix :
     kept only when the prepared code re-detects as the expected site — the merged loop as [m_k] over
     the pair's product, the pair gone from [m_ko], every output role unchanged. [None] when there is
     no such pair, or when the op declines (a per-head operand, a padded inner axis, a weight storing
-    the pair apart, any access not reading the pair as adjacent plain iterators) — probed on a
-    hermetic copy. Mints fresh symbols, which the returned ops carry. Exposed for tests. *)
+    the pair apart, any access not reading the pair as adjacent plain iterators) — probed. Mints
+    fresh symbols, which the returned ops carry. Exposed for tests. *)
 
 val bank_pad_drops_residency_tier :
   limits:Ir.Backend_intf.hardware_limits ->
@@ -1008,13 +1008,13 @@ val coalesce_reduction_pair :
   inner:Ir.Indexing.symbol ->
   (Ir.Indexing.symbol * Ir.Low_level.optimized) option
 (** gh-ocannl-1414: the loops [outer] and [inner] merged by a {!Ir.Schedule.optop.Coalesce}, as the
-    merged loop's fresh symbol and the coalesced code (built on a hermetic copy), or [None] where
-    the op declines: the pair is not a perfect nest of two [Serial] loops, or some access does not
-    read it as two adjacent plain iterators over unpadded axes. A split-reduce site it prepares
-    records the pair in [sr_coalesce], so the candidate's prelude replays the same op (under the
-    same merged symbol) before the split. The one preparation of a reduction pair: the split-reduce
-    sites of a two-loop band ([Autotune.split_reduce_sites]) and the contraction layout
-    ([Coalesce_contraction], gh-ocannl-1279) both prepare through it. *)
+    merged loop's fresh symbol and the coalesced code, or [None] where the op declines: the pair is
+    not a perfect nest of two [Serial] loops, or some access does not read it as two adjacent plain
+    iterators over unpadded axes. A split-reduce site it prepares records the pair in [sr_coalesce],
+    so the candidate's prelude replays the same op (under the same merged symbol) before the split.
+    The one preparation of a reduction pair: the split-reduce sites of a two-loop band
+    ([Autotune.split_reduce_sites]) and the contraction layout ([Coalesce_contraction],
+    gh-ocannl-1279) both prepare through it. *)
 
 val collect_gets : Ir.Low_level.scalar_t -> (Ir.Tnode.t * Ir.Indexing.Index_vec.t) list
 (** Collect ordinary reads through scalar arithmetic, retaining their index maps. Dynamic reads

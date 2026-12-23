@@ -130,14 +130,12 @@ let () =
     let opt = step_lowering () in
     let choice = ref None in
     H.print_site_census ~limits ~static_indices:[ batch_n ] opt;
-    (* What the untuned seeded default makes of it, on a copy: the census counts sites, this counts
-       the sketches actually seeded. *)
+    (* What the untuned seeded default makes of it: the census counts sites, this counts the
+       sketches actually seeded. *)
     (match Autotune.seeded_transform ~on_choice:(fun c -> choice := Some c) ctx bindings with
     | None -> Stdio.printf "seeded default: inactive here\n"
     | Some transform ->
-        ignore
-          (Ir.Schedule.or_raise_transform (transform (Ir.Low_level.hermetic_copy opt))
-            : Ir.Low_level.optimized list));
+        ignore (Ir.Schedule.or_raise_transform (transform opt) : Ir.Low_level.optimized list));
     Option.iter !choice ~f:(fun (c : Autotune.seeded_choice) ->
         Stdio.printf
           "seeded default: %d segments seeded, %d default segments refined, %d reductions split%s\n"

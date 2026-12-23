@@ -393,14 +393,13 @@ let () =
     List.filter (Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits opt) ~f:(fun p ->
         p.Autotune.sk_gpu && not p.Autotune.sk_epilogue)
   in
-  (* The fission segmentation, exactly as the autotuner's seed enumeration runs it (GPU pipeline;
-     hermetic copy per query — [promote_locals] mutates placements). *)
+  (* The fission segmentation, exactly as the autotuner's seed enumeration runs it (GPU
+     pipeline). *)
   let segments ~arity_cuts opt =
-    let scratch = LL.hermetic_copy opt in
     Sched.fission_scheduled ~promote_locals:true ~arity_cuts
       ~preset:(Sched.default_gpu ~min_parallel:1 ~limits)
       ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
-      ~static_indices:[] scratch
+      ~static_indices:[] opt
   in
   let normals tuples =
     List.filter_map tuples ~f:(fun (kind, pre, _, _) ->

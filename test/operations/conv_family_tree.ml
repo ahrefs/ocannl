@@ -61,15 +61,13 @@ module Sspace = Ir.Schedule_space
 module FD = Autotune.Family_decision
 module CM = Ir.Cost_model
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
-
 (* The routine's whole lowering, captured on its way through a compile. *)
 let lowering name t =
   let captured = ref None in
   let _ctx, _routine =
     Context.compile ~name
       ~lowered_transform:(fun opt ->
-        captured := Some (scratch opt);
+        captured := Some opt;
         [ opt ])
       (Context.auto ()) (Train.forward t) Ir.Indexing.Empty
   in
@@ -397,7 +395,7 @@ let () =
           match
             Sched.apply
               (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base))
-              (scratch base)
+              base
           with
           | post -> score [ post ]
           | exception _ -> None
@@ -573,7 +571,7 @@ let apply_leaf base p =
   match
     Sched.apply
       (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base))
-      (scratch base)
+      base
   with
   | post -> Some post
   | exception _ -> None
@@ -713,7 +711,7 @@ let narrow_windows ?(outer_only = false) (base : LL.optimized) =
     else List.map site.Autotune.c_axes ~f:(fun cx -> cx.Autotune.cx_k)
   in
   let window s = List.mem narrowed s ~equal:Ir.Indexing.equal_symbol in
-  { (scratch base) with LL.llc = Ll_test.single_trip_loops ~loops:window base.LL.llc }
+  { base with LL.llc = Ll_test.single_trip_loops ~loops:window base.LL.llc }
 
 let () =
   let narrow_cpu = { cpu_limits with Ir.Backend_intf.native_fp16_arithmetic = false } in
@@ -923,7 +921,7 @@ let real_site_pins name ~is_gpu ~limits ~target =
       Context.compile
         ~name:("cft_resnet_" ^ if is_gpu then "gpu" else "cpu")
         ~lowered_transform:(fun opt ->
-          captured := Some (scratch opt);
+          captured := Some opt;
           [ opt ])
         ctx (Train.forward y) Ir.Indexing.Empty
     in

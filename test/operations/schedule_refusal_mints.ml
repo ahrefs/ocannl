@@ -1,7 +1,6 @@
 (* gh-ocannl-2663, row G9 of gh-ocannl-2666; gh-ocannl-2852 (G9 remainder): a [Stage], [Privatize],
    [Fold_mma] or [Split_reduce] that refuses does so in its plan, before it mints anything, so a
-   refused op applied WITHOUT a hermetic copy leaves the caller's placements and traced store as
-   they were and consumes no tile id.
+   refused op leaves the caller's placements and traced store as they were and consumes no tile id.
 
    Every refused application below runs on the optimized record itself, through
    [Schedule.apply_classified], and is checked three ways: the refusal is the expected typed one;
@@ -281,15 +280,13 @@ let map_scan_body (opt : LL.optimized) ~f =
         scan ~from_ ~direction ~upto:to_ index ~carried (f body)
     | other -> LL.map_stmt_children ~stmt:go ~scalar:Fn.id other
   in
-  { (LL.hermetic_copy opt) with LL.llc = go opt.LL.llc }
+  { opt with LL.llc = go opt.LL.llc }
 
 let () =
   (* Positive control: the plain lowered fold applies [Fold_mma] and mints two shared tiles. *)
   let valid_opt, valid_op, q_tn, v_tn = fold_attention ~query_indexed_v:false ~name:"g9_fm_ok" in
   let before_tiles = tiles valid_opt in
-  let applied =
-    Sched.or_raise_transform (Sched.apply_classified [ valid_op ] (LL.hermetic_copy valid_opt))
-  in
+  let applied = Sched.or_raise_transform (Sched.apply_classified [ valid_op ] valid_opt) in
   let minted =
     List.filter (tiles applied) ~f:(fun tn -> not (List.mem before_tiles tn ~equal:Tn.equal))
   in

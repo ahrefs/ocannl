@@ -960,10 +960,8 @@ let observed_values ?(check_placement = false) ?(materialize = false)
       && not (Tn.is_observable tn));
     let folded =
       with_rewrite ~on:true (fun () ->
-          Ir.Assignments.lower
-            (LL.copy_optimize_ctx composed.LL.optimize_ctx)
-            ~unoptim_ll_source:None ~ll_source:None ~cd_source:None ~name:"osb_with_placement" []
-            comp.Ir.Assignments.asgns)
+          Ir.Assignments.lower composed.LL.optimize_ctx ~unoptim_ll_source:None ~ll_source:None
+            ~cd_source:None ~name:"osb_with_placement" [] comp.Ir.Assignments.asgns)
     in
     p "the fold fires with the visit-cap placement in the incoming lineage"
       (rewrites folded.LL.llc && not (Set.mem (written folded.LL.llc) tn)));

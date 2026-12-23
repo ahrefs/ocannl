@@ -216,10 +216,7 @@ let () =
       let prelude = Autotune.split_reduce_prelude [ (site, 32) ] in
       let saved, _ = SC.to_saved (SC.base_registry canon) prelude in
       let replayed, _ = Sched.or_raise_transform (SC.of_saved canon saved) in
-      let key sched =
-        let scratch = LL.hermetic_copy opt in
-        SC.digest (SC.canonicalize (Sched.apply sched scratch))
-      in
+      let key sched = SC.digest (SC.canonicalize (Sched.apply sched opt)) in
       p "the coalesced prelude round-trips through the cache's saved form"
         (String.equal (key prelude) (key replayed))
 

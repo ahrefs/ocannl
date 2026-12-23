@@ -429,9 +429,6 @@ let () =
    stored, as in gpt2_mini (treatment D1 of benchmarks/report-gh1002-fused-backward.md). *)
 let train_seq = 64
 
-(* A hermetic copy: fission promotes placements of the record it is given. *)
-let copy (o : LL.optimized) = LL.hermetic_copy o
-
 let train_step ~bwd =
   Tensor.unsafe_reinitialize ();
   Online_softmax.set_enabled (Some true);
@@ -464,14 +461,14 @@ let train_step ~bwd =
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty loss in
   (* The routine runs the run's own default pipeline at the run's own device limits, so a Metal or
      CUDA run executes [cut]'s geometry and a HIP run [admitted]'s (gh-ocannl-1167); its segments
-     are kept, and a copy of its lowering, taken before that pipeline promotes anything, is what the
-     GPU pipeline is asked about below. *)
+     are kept, and its lowering, as that pipeline received it, is what the GPU pipeline is asked
+     about below. *)
   let limits = Context.hardware_limits ctx in
   let captured = ref None and executed = ref [] in
   let ctx, routine =
     Context.compile
       ~lowered_transform:(fun o ->
-        captured := Some (copy o);
+        captured := Some o;
         let segments =
           S.maybe_default_schedules
             ~facts:(Context.backend_facts_of_name backend_name)
@@ -519,10 +516,9 @@ let computes stmt ~writes =
   List.exists accesses ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) -> not a.a_write)
   && List.exists accesses ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) -> a.a_write && writes a.a_tn)
 
-(* The GPU pipeline's segments, as their top-level statements, each run on a fresh copy of the
-   captured lowering. *)
+(* The GPU pipeline's segments, as their top-level statements, each run on the captured lowering. *)
 let gpu_segments ?(limits = cheap) (o : LL.optimized) =
-  S.maybe_default_schedules ~facts:Ir.Backend_intf.metal_facts ~limits ~static_indices:[] (copy o)
+  S.maybe_default_schedules ~facts:Ir.Backend_intf.metal_facts ~limits ~static_indices:[] o
   |> List.map ~f:(fun (seg : LL.optimized) -> LL.flat_lines [ seg.LL.llc ])
 
 (* The top-level statements of the GPU pipeline's segments that compute a node named by [writes]. *)
@@ -645,7 +641,7 @@ let () =
     S.fission_scheduled ~promote_locals:true
       ~keep_mapping:(S.mapping_probe (fun o -> S.default_gpu ~limits:costly o))
       ~preset:(fun o -> S.default_gpu ~limits:costly o)
-      ~zero_sched:(S.zero_expansion ~limits:costly) ~static_indices:[] (copy fused_opt)
+      ~zero_sched:(S.zero_expansion ~limits:costly) ~static_indices:[] fused_opt
     |> List.map ~f:(fun (_, _, _, (post : LL.optimized)) -> LL.flat_lines [ post.LL.llc ])
   in
   let with_dv = List.filter cut ~f:(List.exists ~f:(computes ~writes:writes_dv)) in
@@ -767,7 +763,7 @@ let () =
         S.fission_scheduled ~promote_locals:true
           ~keep_mapping:(S.mapping_probe (fun o -> S.default_gpu ~lanes:false ~limits:costly o))
           ~preset:(fun o -> S.default_gpu ~limits:costly o)
-          ~zero_sched:(S.zero_expansion ~limits:costly) ~static_indices:[] (copy case.opt)
+          ~zero_sched:(S.zero_expansion ~limits:costly) ~static_indices:[] case.opt
         |> List.map ~f:(fun (_, _, _, (post : LL.optimized)) -> LL.flat_lines [ post.LL.llc ])
       in
       p_exists (Printf.sprintf "%s, judged on the plain plans alone: one kernel holds both" what)

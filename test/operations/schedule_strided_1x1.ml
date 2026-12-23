@@ -238,11 +238,10 @@ let fission ?(target = device_target) ~arity_cuts ~preset opt =
   Sched.fission_scheduled ~promote_locals:(not target.is_cpu) ~arity_cuts ~preset ~zero_sched
     ~static_indices:[] opt
 
-(* The keyed segments of one segmentation, on a hermetic copy of the lowering; [None] when the
-   routine does not fission (the tuner then runs no per-segment flavor). *)
+(* The keyed segments of one segmentation of the lowering; [None] when the routine does not fission
+   (the tuner then runs no per-segment flavor). *)
 let segment_seeds ?target ~seeds_of ~arity_cuts (opt : LL.optimized) =
-  let scratch = LL.hermetic_copy opt in
-  match fission ?target ~arity_cuts ~preset:(default_preset ?target) scratch with
+  match fission ?target ~arity_cuts ~preset:(default_preset ?target) opt with
   | [] | [ _ ] -> None
   | tuples ->
       Some

@@ -275,9 +275,8 @@ let () =
   List.iter perms ~f:(fun (label, i, j, k) ->
       let op = fst (Sched.tensorize ~i ~j ~k ~simd_width:1 ()) in
       let verdict = Sched.op_legality mm_opt op in
-      let hermetic = LL.hermetic_copy mm_opt in
       let applies =
-        match Sched.apply [ op ] hermetic with
+        match Sched.apply [ op ] mm_opt with
         | (_ : LL.optimized) -> true
         | exception Invalid_argument _ -> false
       in

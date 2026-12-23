@@ -201,7 +201,6 @@ let () =
         Some (p, rank)
     | _ -> None
   in
-  let hermetic (o : LL.optimized) = LL.hermetic_copy o in
   (* Every coalesced leaf's rank, for the record. *)
   List.iter
     (Autotune.coalesced_seed_params ~capabilities ~is_gpu:true ~is_cpu:false ~limits:minix_like base)
@@ -209,9 +208,8 @@ let () =
       let rank =
         match
           Ir.Schedule.apply
-            (Ir.Schedule.or_raise_transform
-               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p (hermetic base)))
-            (hermetic base)
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p base))
+            base
         with
         | exception e -> "refused: " ^ Exn.to_string e
         | post ->
@@ -339,9 +337,8 @@ let () =
     | Some sp ->
         let post =
           Ir.Schedule.apply
-            (Ir.Schedule.or_raise_transform
-               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (LL.hermetic_copy base)))
-            (LL.hermetic_copy base)
+            (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp base))
+            base
         in
         let dims = LL.launch_dims post.LL.llc in
         let census =

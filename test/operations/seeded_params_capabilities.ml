@@ -28,7 +28,6 @@ module LL = Ir.Low_level
 module Sched = Ir.Schedule
 module SO = Ir.Schedule_outcome
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
 let standin = { Ir.Backend_intf.no_codegen_capabilities with workgroup_allocation_alignment = 12 }
 let limits_at cap = { Ir.Backend_intf.no_hardware_limits with max_workgroup_memory_bytes = cap }
 let accum_prec = Fn.id
@@ -50,7 +49,7 @@ let () =
       Ir.Indexing.Empty
   in
   let seeded ?capabilities cap =
-    Autotune.seeded_params ?capabilities ~limits:(limits_at cap) ~min_reduction:1 (scratch lowered)
+    Autotune.seeded_params ?capabilities ~limits:(limits_at cap) ~min_reduction:1 lowered
   in
   let unconstrained = seeded ~capabilities:standin None in
   p "the rule seeds the matmul with no workgroup-memory limit" (Option.is_some unconstrained);
@@ -60,10 +59,9 @@ let () =
       Stdio.eprintf "seeded_params_capabilities: seeded %s (not part of the golden)\n%!"
         (Autotune.sketch_params_label p0);
       let built =
-        let o = scratch lowered in
         Sched.apply
-          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p0 o))
-          o
+          (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:p0 lowered))
+          lowered
       in
       let est = Sched.workgroup_memory_bytes ~capabilities:standin built in
       let exact =
@@ -101,7 +99,7 @@ let () =
         && is_p0 (seeded (Some (est - 1))));
       let plan ?capabilities cap =
         Autotune.seeded_plan ~min_reduction:1 ?capabilities ~facts:Ir.Backend_intf.cuda_facts
-          ~limits:(limits_at cap) ~accum_prec ~static_indices:[] (scratch lowered)
+          ~limits:(limits_at cap) ~accum_prec ~static_indices:[] lowered
       in
       (* [None] where no plan is derived, so a refutation claim cannot pass vacuously. *)
       let plan_seeds ?capabilities cap =
@@ -122,8 +120,7 @@ let () =
         && yes (plan_seeds (est - 1)));
       let decides ?capabilities cap =
         match plan ?capabilities (Some cap) with
-        | Some { Autotune.sp_start = Some start; _ } ->
-            Some (is_p0 (start.decide (scratch lowered)))
+        | Some { Autotune.sp_start = Some start; _ } -> Some (is_p0 (start.decide lowered))
         | _ -> None
       in
       p

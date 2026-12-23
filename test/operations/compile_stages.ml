@@ -247,12 +247,13 @@ let () =
   in
   p "same placements with different persistent computations is refused as a foreign lineage"
     (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff lowering));
+  (* One field each: [LL.prefer_inline] would replace the other set too, withdrawing from it. *)
   let record_diff_inline_prefs =
     let octx = record.Ir.Low_level.optimize_ctx in
     {
       record with
       Ir.Low_level.optimize_ctx =
-        { octx with inline_preferences = Hash_set.copy octx.inline_preferences };
+        { octx with inline_preferences = Set.add octx.inline_preferences x.Tensor.value };
     }
   in
   let second_diff_inline =
@@ -267,7 +268,7 @@ let () =
     {
       record with
       Ir.Low_level.optimize_ctx =
-        { octx with footprint_preferences = Hash_set.copy octx.footprint_preferences };
+        { octx with footprint_preferences = Set.add octx.footprint_preferences x.Tensor.value };
     }
   in
   let second_diff_fp =
@@ -276,6 +277,39 @@ let () =
   in
   p "same placements and computations with different footprint_preferences is refused as foreign"
     (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff_fp lowering));
+  (* What a compile learned about overlapping buffers is part of the state: a lowering made before
+     it would link without it, and later codegen would declare those buffers [restrict]. *)
+  let record_diff_alias =
+    let octx = record.Ir.Low_level.optimize_ctx in
+    {
+      record with
+      Ir.Low_level.optimize_ctx =
+        { octx with alias_candidates = Set.add octx.alias_candidates x.Tensor.value };
+    }
+  in
+  let second_diff_alias =
+    link_as_written first
+      (Context.lowering_as_written ~name:"cst_shared_diff_alias" record_diff_alias)
+  in
+  p "same placements and computations with different alias_candidates is refused as foreign"
+    (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered second_diff_alias lowering));
+  (* A decision is recorded in the child it returns, so what is decided on a sibling is nothing to
+     the contexts that share the state the lowering was made from. *)
+  let compiles ctx =
+    match Context.compile_lowered ctx lowering with
+    | (_ : Context.code) -> true
+    | exception Invalid_argument _ -> false
+  in
+  let decided =
+    Context.decide_footprint (Context.decide_inline first [ x.Tensor.value ]) [ z.Tensor.value ]
+  in
+  p "after a decision on a sibling, a lowering compiles on its own context" (compiles first);
+  p "after a decision on a sibling, it compiles on another context of the same lineage state"
+    (compiles (link_as_written first (as_written "cst_shared_c")));
+  p "a sibling whose decision recorded nothing is of the same lineage state"
+    (compiles (Context.decide_inline first []));
+  p "the sibling that holds the decision is refused as foreign"
+    (refused_as ~f:is_foreign_lineage (fun () -> Context.compile_lowered decided lowering));
 
   (* ahrefs/ocannl#1000 Slice 3 (Y5b): with buffer_aliasing enabled, compiling an as_written
      lowering with alias-eligible intermediates leaves the input record's persistent

@@ -55,15 +55,12 @@ let limits =
     lane_scalar_recompute_cheap = true;
   }
 
-(* A hermetic copy: fission promotes placements of the record it is given. *)
-let copy (o : LL.optimized) = LL.hermetic_copy o
-
-(* The GPU pipeline's segments as (pre-schedule, scheduled) pairs, on a copy unless [in_place];
-   [keep] selects the schedule-aware merge rule ([Schedule.fission_keep_mapping], what the default
-   pipeline passes), otherwise the legality rules alone decide. [preamble_reduction] pins the lane
-   geometry's treatment of a preamble reduction in both the rule and the preset (the configured one
-   otherwise, which is what [Schedule.fission_keep_mapping] reads). *)
-let segments ?(in_place = false) ?preamble_reduction ~keep (o : LL.optimized) =
+(* The GPU pipeline's segments as (pre-schedule, scheduled) pairs; [keep] selects the schedule-aware
+   merge rule ([Schedule.fission_keep_mapping], what the default pipeline passes), otherwise the
+   legality rules alone decide. [preamble_reduction] pins the lane geometry's treatment of a
+   preamble reduction in both the rule and the preset (the configured one otherwise, which is what
+   [Schedule.fission_keep_mapping] reads). *)
+let segments ?preamble_reduction ~keep (o : LL.optimized) =
   let keep_mapping =
     match preamble_reduction with
     | None -> if keep then S.fission_keep_mapping ~is_gpu:true ~limits else None
@@ -72,8 +69,7 @@ let segments ?(in_place = false) ?preamble_reduction ~keep (o : LL.optimized) =
   in
   S.fission_scheduled ~promote_locals:true ?keep_mapping
     ~preset:(fun o -> S.default_gpu ~limits ?preamble_reduction o)
-    ~zero_sched:(S.zero_expansion ~limits) ~static_indices:[]
-    (if in_place then o else copy o)
+    ~zero_sched:(S.zero_expansion ~limits) ~static_indices:[] o
   |> List.map ~f:(fun (_, pre, _, post) -> (pre, post))
 
 let writes_named ~f stmt =
@@ -165,8 +161,8 @@ let check_mapping ~what ~target ?(lanes = false) ?(control = true) ?preamble_red
     (String.concat ~sep:" " (List.map merged ~f:(fun s -> Int.to_string (own_threads s))))
 
 (* One training step (gradients, then the SGD update) of [build ()]'s loss, compiled with
-   [transform] on the run's backend and (unless [run] is false) run once: the lowering (a copy taken
-   before the transform) and every trainable parameter's gradient and updated value. Every gradient
+   [transform] on the run's backend and (unless [run] is false) run once: the lowering (as the
+   transform received it) and every trainable parameter's gradient and updated value. Every gradient
    is prefilled with nonzero values before the run (gh-ocannl-1250): fresh buffers are already zero,
    so without it a gradient zero that never runs is invisible. *)
 let step ?(run = true) ~name ~build ~transform () =
@@ -186,7 +182,7 @@ let step ?(run = true) ~name ~build ~transform () =
   let ctx, routine =
     Context.compile ~name
       ~lowered_transform:(fun o ->
-        captured := Some (copy o);
+        captured := Some o;
         transform o)
       init
       (Ir.Assignments.sequence [ update; sgd ])
@@ -212,9 +208,9 @@ let lowering ~name ~build =
   let o, _, _ = step ~run:false ~name ~build ~transform:(fun o -> [ o ]) () in
   o
 
-(* As a compile's transform: in place, so the context allocates what the promotions made
-   materialized. *)
-let pipeline ~keep o = List.map (segments ~in_place:true ~keep o) ~f:snd
+(* As a compile's transform: the segments carry the promotions, so the context allocates what they
+   made materialized. *)
+let pipeline ~keep o = List.map (segments ~keep o) ~f:snd
 
 (* Executed parity of the schedule-aware step with the legality-only one: the same gradients and the
    same updated parameters. Both segmentations share fission's zero-run sort (gh-ocannl-1169), so
@@ -311,7 +307,7 @@ let zero_statements ~keep (o : LL.optimized) =
   let keep_mapping = if keep then S.fission_keep_mapping ~is_gpu:true ~limits else None in
   let segs =
     S.fission_scheduled ~promote_locals:true ?keep_mapping ~preset:(S.default_gpu ~limits)
-      ~zero_sched:(S.zero_expansion ~limits) ~static_indices:[] (copy o)
+      ~zero_sched:(S.zero_expansion ~limits) ~static_indices:[] o
     |> List.filter_map ~f:(function `Zeros, _, _, post -> Some post | _ -> None)
   in
   let written stmt =

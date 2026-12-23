@@ -151,11 +151,10 @@ let () =
   p_all "the optimized routine opens the positional table's bf16 gradient's cell loops first"
     (wpe_nests llc) ~f:(fun (_, n) -> outputs_first n)
 
-(* The tiles: the privatized preset over the whole routine, applied to a hermetic copy. *)
+(* The tiles: the privatized preset over the whole routine. *)
 let () =
-  let scratch = LL.hermetic_copy opt in
-  let sched = Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] [] scratch in
-  let applied = Sched.apply sched scratch in
+  let sched = Autotune_fixtures.extend_with_privatize ~accum_prec ~static_indices:[] [] opt in
+  let applied = Sched.apply sched opt in
   let written = Hash_set.create (module Tn) in
   Ll_test.walk applied.LL.llc ~on_stmt:(function
     | LL.Set { tn; _ } -> Hash_set.add written tn

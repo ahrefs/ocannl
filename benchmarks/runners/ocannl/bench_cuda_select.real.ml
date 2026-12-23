@@ -184,8 +184,7 @@ let compile ~root ~target ~blend work =
               (Context.compile_lowered
                  ~lowered_transform:(fun segment -> [ segment ])
                  root
-                 (Context.lowering_as_written ~name:work.name
-                    (Bench_harness.scratch_segment work.segment)))))
+                 (Context.lowering_as_written ~name:work.name work.segment))))
   in
   match (sources, ptx) with
   | [ source ], [ { Mma.device_cc; target = Some arch } ] ->

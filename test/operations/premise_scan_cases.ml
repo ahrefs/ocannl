@@ -169,14 +169,14 @@ let () =
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},
       false );
-    ( "a copy of a lowering cannot establish the compile's placement",
+    ( "a rebased lowering cannot establish the compile's placement",
       {ocaml|
 let () =
   let t = build () in
   let ctx = Context.auto () in
   let lowering = Context.lower ctx program () in
   Train.set_materialized t.Tensor.value;
-  let ctx, routine = Context.link (Context.compile_lowered ctx (Context.copy_lowering lowering)) in
+  let ctx, routine = Context.link (Context.compile_lowered ctx (Context.rebase_lowering ~base:(Context.lowered lowering) lowering)) in
   let ctx = Context.run ctx routine in
   check_reference (Context.get_values ctx t.Tensor.value)
 |ocaml},

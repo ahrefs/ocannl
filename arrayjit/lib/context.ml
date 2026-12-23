@@ -633,7 +633,7 @@ type lowering = {
       (** The program: lowered into [lw_stage] by [lower], or the one a hand-built lowering carries
           for its demand and lineage metadata ([Asgns.empty_comp] when it carries none). *)
   lw_admitted : (Ir.Low_level.optimize_ctx * compile_frontier) option;
-      (** Where [lower] admitted the program: the lineage state it forked, and the compilation
+      (** Where [lower] admitted the program: the lineage state it started from, and the compilation
           frontier the lineage rules were decided against. [compile_lowered] takes the lowering on
           that lineage only, and admits the program again where the frontier is another one (a
           hand-built lowering's link keeps its record's lineage state, so one lineage state can
@@ -1335,11 +1335,18 @@ let lacks_node_error ctx (comp : Asgns.comp) tn =
 
 let lineage_state ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) }
 
-let same_lineage_state (a : Ir.Low_level.optimize_ctx) (b : Ir.Low_level.optimize_ctx) =
-  (phys_equal a.placements b.placements || Tn.Placements.equal a.placements b.placements)
-  && phys_equal a.computations b.computations
-  && phys_equal a.inline_preferences b.inline_preferences
-  && phys_equal a.footprint_preferences b.footprint_preferences
+(* Every field is named, so that one added to the state cannot be left out: a lowering compiled
+   where a field differs would replace the context's value of it with its own. For
+   [alias_candidates] that would drop what keeps codegen from calling overlapping buffers
+   [restrict]. *)
+let same_lineage_state (a : Ir.Low_level.optimize_ctx)
+    ({ computations; placements; alias_candidates; inline_preferences; footprint_preferences } :
+      Ir.Low_level.optimize_ctx) =
+  (phys_equal a.placements placements || Tn.Placements.equal a.placements placements)
+  && phys_equal a.computations computations
+  && Set.equal a.alias_candidates alias_candidates
+  && phys_equal a.inline_preferences inline_preferences
+  && phys_equal a.footprint_preferences footprint_preferences
 
 let backend_classifier ctx =
   Backends.query ctx.wrapped
@@ -1518,19 +1525,9 @@ let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
 let lower ?name ctx comp bindings =
   raise_failed (lower_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
 
-(* A private copy for one compile: forks the mutable lineage state ({!Ir.Low_level.hermetic_copy},
-   sharing the persistent node registry in O(1)) so codegen's forced placements and alias planning
-   stay out of the lowering copied from and out of every sibling copy. The copy is still lowering
-   cost (gh-ocannl-1526), so it is timed as such. *)
-let copy_lowering (lowering : lowering) =
-  let o = lowering.lw_stage.BI.lw_lowered in
-  let lw_lowered = Ir.Compile_cost.time_lower (fun () -> Ir.Low_level.hermetic_copy o) in
-  { lowering with lw_stage = { lowering.lw_stage with BI.lw_lowered } }
-
-(* The fork is [lowering]'s own, moved rather than copied: the result replaces [lowering]. *)
 let rebase_lowering ~base (lowering : lowering) =
   let optimize_ctx = lowering.lw_stage.BI.lw_lowered.Ir.Low_level.optimize_ctx in
-  let lw_lowered = Ir.Low_level.hermetic_copy ~optimize_ctx base in
+  let lw_lowered = { base with Ir.Low_level.optimize_ctx } in
   { lowering with lw_stage = { lowering.lw_stage with BI.lw_lowered } }
 
 let lowering_as_written ~name ?(program = Asgns.empty_comp) ?(bindings = Idx.Empty) lowered =
@@ -3497,22 +3494,23 @@ let decide_lineage_materialized (optimize_ctx : Ir.Low_level.optimize_ctx) tns =
   let optimize_ctx = Ir.Low_level.decide_materialized optimize_ctx tns in
   { optimize_ctx with placements = Tn.Placements.commit optimize_ctx.placements }
 
+(* A whole decision vector recorded in one lineage state. *)
+let record_readings optimize_ctx (materialized, inline, footprint) =
+  let optimize_ctx = decide_lineage_materialized optimize_ctx materialized in
+  let optimize_ctx = Ir.Low_level.prefer_inline optimize_ctx inline in
+  Ir.Low_level.prefer_footprint optimize_ctx footprint
+
 (* gh-560: the analyze-only entry points — lowering and optimization without backend codegen or
-   linking. [Backends.lower_assignments] forks the lineage state itself, so the result is read off a
-   hermetic sibling: the argument context, its ledger and frontier are unaffected. With the analysis
-   cache (gh-560), a context that already compiled this routine (e.g. the tuner's arms) pays only
-   the [specialize_proc] replay here. *)
+   linking. The lineage state is a value: the argument context, its ledger and frontier are
+   unaffected. With the analysis cache (gh-560), a context that already compiled this routine (e.g.
+   the tuner's arms) pays only the [specialize_proc] replay here. *)
 let lowered_for_decisions ?name ?(materialized = []) ?(inline = []) ?(footprint = []) ?facts ?limits
     ?accum_prec ctx comp bindings =
   (* Lowering forces dims like a compile does: the same gate first. *)
   frontend_gate comp;
   let optim_ctx = Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx) } in
-  let optim_ctx = Ir.Low_level.copy_optimize_ctx optim_ctx in
-  (* The same decision recording as [decide_materialized] / [decide_inline] / [decide_footprint]
-     below, applied to the hermetic fork rather than a child context. *)
-  let optim_ctx = decide_lineage_materialized optim_ctx materialized in
-  Ir.Low_level.prefer_inline optim_ctx inline;
-  Ir.Low_level.prefer_footprint optim_ctx footprint;
+  (* The decisions [decide_readings] records in a child context, for this one lowering. *)
+  let optim_ctx = record_readings optim_ctx (materialized, inline, footprint) in
   let _name, (lowered : Ir.Low_level.optimized) =
     Backends.lower_assignments
       ~facts:(Option.value_or_thunk facts ~default:(fun () -> backend_facts ctx))
@@ -3528,8 +3526,8 @@ let lowered_transform_input = Backends.maybe_sink_zeros
 let decision_surface ?name ctx comp bindings =
   (lowered_for_decisions ?name ctx comp bindings).Ir.Low_level.flip_candidates
 
-(* The child a decision is recorded in: the lineage state forked exactly like a compile would, then
-   [record] in the fork, so the argument context and its other descendants are unaffected. *)
+(* The child a decision is recorded in: it carries [record]'s result, so the argument context and
+   its other descendants are unaffected. *)
 let decided ~fn ctx record =
   (* A child of a dead handle would inherit its freed buffer locations under a fresh, unset flag. *)
   check_live ~fn ctx;
@@ -3538,8 +3536,7 @@ let decided ~fn ctx record =
       {
         f =
           (fun (type d r e) ((module Backend) : (d, r, e) Backends.backend_module) bctx ->
-            let optimize_ctx = Ir.Low_level.copy_optimize_ctx bctx.BI.optimize_ctx in
-            (Backend.make_child ~optimize_ctx:(record optimize_ctx) bctx, ()));
+            (Backend.make_child ~optimize_ctx:(record bctx.BI.optimize_ctx) bctx, ()));
       }
   in
   derive ctx wrapped
@@ -3557,16 +3554,13 @@ let decide_materialized ctx tns =
    yet decided. Callers wanting the exemption to take effect fork a pre-compile sibling, as
    [Train.tune_placements] does. *)
 let decide_inline ctx tns =
-  decided ~fn:"decide_inline" ctx (fun optimize_ctx ->
-      Ir.Low_level.prefer_inline optimize_ctx tns;
-      optimize_ctx)
+  decided ~fn:"decide_inline" ctx (fun optimize_ctx -> Ir.Low_level.prefer_inline optimize_ctx tns)
 
 (* A preference like [decide_inline], for the same reasons: the footprint form is served per read
    site by the virtualizer, which may still decline one. *)
 let decide_footprint ctx tns =
   decided ~fn:"decide_footprint" ctx (fun optimize_ctx ->
-      Ir.Low_level.prefer_footprint optimize_ctx tns;
-      optimize_ctx)
+      Ir.Low_level.prefer_footprint optimize_ctx tns)
 
 let decide_reading ctx (reading : Ir.Low_level.reading) tns =
   match reading with
@@ -3580,7 +3574,4 @@ let decide_readings ?(skip_empty = true) ctx (materialized, inline, footprint) =
   if skip_empty && List.for_all [ materialized; inline; footprint ] ~f:List.is_empty then ctx
   else
     decided ~fn:"decide_readings" ctx (fun optimize_ctx ->
-        let optimize_ctx = decide_lineage_materialized optimize_ctx materialized in
-        Ir.Low_level.prefer_inline optimize_ctx inline;
-        Ir.Low_level.prefer_footprint optimize_ctx footprint;
-        optimize_ctx)
+        record_readings optimize_ctx (materialized, inline, footprint))

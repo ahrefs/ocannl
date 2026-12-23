@@ -99,9 +99,6 @@ let alpha_normalize src =
   go 0;
   Buffer.contents buf
 
-(* A hermetic copy: fission promotes placements of the record it is given. *)
-let copy (o : LL.optimized) = LL.hermetic_copy o
-
 let pre_digests tuples =
   List.map tuples ~f:(fun (_, pre, _, _) -> SC.digest (SC.canonicalize ~with_placements:false pre))
 
@@ -120,7 +117,7 @@ let lower comp =
   let _ctx, _routine =
     Context.compile
       ~lowered_transform:(fun opt ->
-        captured := Some (copy opt);
+        captured := Some opt;
         [ opt ])
       (Context.auto ()) comp Ir.Indexing.Empty
   in
@@ -145,7 +142,7 @@ let fission rut ?arity_cuts ?fold_zeros ?keep_mapping () =
   Sched.or_raise_transform
     (Sched.fission_segmented ~promote_locals:is_gpu ?arity_cuts ?fold_zeros ?keep_mapping
        ~preset:(fun o -> Ok (preset rut o))
-       ~zero_sched:(zero_sched rut) ~static_indices:[] (copy rut.base_opt))
+       ~zero_sched:(zero_sched rut) ~static_indices:[] rut.base_opt)
 
 (* A recorded segmentation is applied with empty schedules: these checks are about the cuts. *)
 let replay_fission rut ~plan () =
@@ -153,7 +150,7 @@ let replay_fission rut ~plan () =
     (Sched.fission_replay ~promote_locals:is_gpu ~plan
        ~schedule:(fun _ _ -> Ok (Some []))
        ~preset:(fun o -> Ok (preset rut o))
-       ~zero_sched:(zero_sched rut) ~static_indices:[] (copy rut.base_opt))
+       ~zero_sched:(zero_sched rut) ~static_indices:[] rut.base_opt)
 
 module Observing = Autotune.Make (Scripted_search.Driver)
 
@@ -263,7 +260,7 @@ let () =
       Sched.or_raise_transform
         (Sched.fission_segmented ~promote_locals:true ~arity_cuts:true
            ~preset:(fun o -> Ok (Sched.default_gpu ~min_parallel:1 ~limits:synthetic_limits o))
-           ~zero_sched:synthetic_zero_sched ~static_indices:[] (copy rut.base_opt))
+           ~zero_sched:synthetic_zero_sched ~static_indices:[] rut.base_opt)
     in
     (List.map (SC.save_segments segmentation tuples) ~f:fst, tuples)
   in
@@ -560,7 +557,7 @@ let () =
         Sched.fission_replay ~promote_locals:true ~plan:(SC.segmentation_of saved) ~schedule
           ~preset:(fun o -> Ok (Sched.default_gpu ~min_parallel:1 ~limits o))
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] (copy rut.base_opt)
+          ~static_indices:[] rut.base_opt
       with
       | Ok result -> Some result
       | Error _ -> None
@@ -748,12 +745,17 @@ let () =
     Sexp.to_string (Ir.Tnode.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)
   in
   let two_solo = [ (`Solo, 2); (`Solo, 1) ] in
+  let before_replays = placements_text base_opt in
+  (* Read after each replay, so that each answers for its own. *)
+  let placements_kept () =
+    Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
+    && String.equal before_replays (placements_text base_opt)
+  in
   p "8 (premise): the statement-crossing intermediate starts Local"
     (Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2);
   (* Adjacent unscheduled segments (both returning [Some []]) must not coalesce on replay, and both
      promotion routes (pre-promotion and crossing promotion) promote [mid] and [mid2] when replay
      succeeds. *)
-  let ok_pre = copy base_opt in
   let on_device_in_segments tuples tn =
     (not (List.is_empty tuples))
     && List.for_all tuples ~f:(fun (_kind, pre, _sched, post) ->
@@ -765,47 +767,45 @@ let () =
          ~schedule:(fun _ _ -> Ok (Some []))
          ~preset:(fun _ -> Ok [])
          ~zero_sched:(fun _ -> [])
-         ~static_indices:[] ok_pre)
+         ~static_indices:[] base_opt)
   in
+  let kept_pre = placements_kept () in
   p "8: replay preserves adjacent unscheduled segments without re-coalescing"
     (Sched.equal_segmentation replayed_pre two_solo && List.length tuples_pre = 2);
   p "8 (control): succeeding replay with promote_locals promotes the crossing Local"
     (on_device_in_segments tuples_pre mid && on_device_in_segments tuples_pre mid2);
-  let ok_cross = copy base_opt in
   let _, tuples_cross =
     Sched.or_raise_transform
       (Sched.fission_replay ~promote_locals:false ~plan:two_solo
          ~schedule:(fun _ _ -> Ok (Some []))
          ~preset:(fun _ -> Ok [])
          ~zero_sched:(fun _ -> [])
-         ~static_indices:[] ok_cross)
+         ~static_indices:[] base_opt)
   in
+  let kept_cross = placements_kept () in
   p "8 (control): succeeding replay without promote_locals promotes the crossing Local"
     (on_device_in_segments tuples_cross mid && on_device_in_segments tuples_cross mid2);
   p_all "8: a succeeding replay leaves the placements it was given as they were"
-    [ ok_pre; ok_cross ] ~f:(fun o -> Ll_test.known_local o mid && Ll_test.known_local o mid2);
+    [ kept_pre; kept_cross ] ~f:Fn.id;
   (* A refusal: misfit plan after the statement-crossing promotions. *)
-  let opt_misfit = copy base_opt in
-  let before_misfit = placements_text opt_misfit in
+  let before_misfit = placements_text base_opt in
   let misfit_refused =
     match
       Sched.fission_replay ~promote_locals:true ~plan:[]
         ~schedule:(fun _ _ -> Ok None)
         ~preset:(fun _ -> Ok [])
         ~zero_sched:(fun _ -> [])
-        ~static_indices:[] opt_misfit
+        ~static_indices:[] base_opt
     with
     | Error (Ir.Schedule_outcome.Illegal_schedule { check = "Schedule.fission_segmented"; _ }) ->
         true
     | Ok _ | Error _ -> false
   in
   p "8: a misfit replay restores pre-promoted Local placements on raise"
-    (misfit_refused
-    && Ll_test.known_local opt_misfit mid
-    && String.equal before_misfit (placements_text opt_misfit));
+    (misfit_refused && Ll_test.known_local base_opt mid
+    && String.equal before_misfit (placements_text base_opt));
   (* A callback Error and an exception: failing segment schedule after the crossing promotions. *)
-  let opt_fail = copy base_opt in
-  let before_fail = placements_text opt_fail in
+  let before_fail = placements_text base_opt in
   let saw_promoted_err = ref false in
   let schedule_err_failed =
     match
@@ -819,13 +819,12 @@ let () =
           else Ok (Some []))
         ~preset:(fun _ -> Ok [])
         ~zero_sched:(fun _ -> [])
-        ~static_indices:[] opt_fail
+        ~static_indices:[] base_opt
     with
     | Error (Ir.Schedule_outcome.Illegal_schedule { check = "test.replay_fail"; _ }) -> true
     | Ok _ | Error _ -> false
   in
-  let opt_fail_exn = copy base_opt in
-  let before_fail_exn = placements_text opt_fail_exn in
+  let before_fail_exn = placements_text base_opt in
   let saw_promoted_exn = ref false in
   let schedule_exn_failed =
     match
@@ -837,38 +836,36 @@ let () =
           else Ok (Some []))
         ~preset:(fun _ -> Ok [])
         ~zero_sched:(fun _ -> [])
-        ~static_indices:[] opt_fail_exn
+        ~static_indices:[] base_opt
     with
     | _ -> false
     | exception Invalid_argument msg -> String.equal msg "injected segment schedule exception"
   in
   p "8: a failing segment schedule restores crossing-promoted Local placements on raise"
-    (schedule_err_failed && !saw_promoted_err && Ll_test.known_local opt_fail mid
-    && String.equal before_fail (placements_text opt_fail)
-    && schedule_exn_failed && !saw_promoted_exn
-    && Ll_test.known_local opt_fail_exn mid
-    && String.equal before_fail_exn (placements_text opt_fail_exn));
+    (schedule_err_failed && !saw_promoted_err && Ll_test.known_local base_opt mid
+    && String.equal before_fail (placements_text base_opt)
+    && schedule_exn_failed && !saw_promoted_exn && Ll_test.known_local base_opt mid
+    && String.equal before_fail_exn (placements_text base_opt));
   (* Interrupt sweep across both promotion windows: an asynchronous [Sys.Break] at any allocation
      while either list of promotions is collected or applied must escape and leave placements
      identical to before the call. *)
   let sweep_promotion ~label ~promote_locals ~within =
-    let cur = ref (copy base_opt) in
+    let cur = ref base_opt in
     let before = ref (placements_text !cur) in
     let result =
       Interrupt_sweep.run ~within
         ~after:(fun ~fired_at:_ ->
           Ll_test.known_local !cur mid && String.equal !before (placements_text !cur))
         (fun () ->
-          let opt = copy base_opt in
-          cur := opt;
-          before := placements_text opt;
+          cur := base_opt;
+          before := placements_text base_opt;
           ignore
             (Sched.or_raise_transform
                (Sched.fission_replay ~promote_locals ~plan:two_solo
                   ~schedule:(fun _ _ -> Ok (Some []))
                   ~preset:(fun _ -> Ok [])
                   ~zero_sched:(fun _ -> [])
-                  ~static_indices:[] opt)
+                  ~static_indices:[] base_opt)
               : Sched.segmentation * _))
     in
     Interrupt_sweep.report label result;
@@ -954,7 +951,7 @@ let () =
         Sched.fission_segmented
           ~preset:(fun _ -> Ok [])
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] (copy single_opt))
+          ~static_indices:[] single_opt)
   in
   Stdio.eprintf
     "9 (control): derive single-unit analyze_parallel_chains allocs=%d (not part of the golden)\n%!"
@@ -969,7 +966,7 @@ let () =
       (Sched.fission_segmented
          ~preset:(fun o -> Ok (Sched.default_gpu ~min_parallel:1 ~limits o))
          ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
-         ~static_indices:[] (copy multi_opt))
+         ~static_indices:[] multi_opt)
   in
   p "9 (premise): multi-segment derivation produces zeros, normal and solo segments"
     (List.length derived_seg >= 3
@@ -982,7 +979,7 @@ let () =
           ~schedule:(fun _ _ -> Ok (Some []))
           ~preset:(fun _ -> Ok [])
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] (copy multi_opt))
+          ~static_indices:[] multi_opt)
   in
   let replay_fallback_allocs, replay_fallback_outcome =
     Interrupt_sweep.count ~within:in_chain_analysis (fun () ->
@@ -990,7 +987,7 @@ let () =
           ~schedule:(fun _ _ -> Ok None)
           ~preset:(fun _ -> Ok [])
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] (copy multi_opt))
+          ~static_indices:[] multi_opt)
   in
   Stdio.eprintf "9: multi replay allocs=%d, fallback replay allocs=%d (not part of the golden)\n%!"
     replay_multi_allocs replay_fallback_allocs;
@@ -1010,7 +1007,7 @@ let () =
       (Sched.fission_segmented ~fold_zeros:true
          ~preset:(fun o -> Ok (Sched.default_gpu ~min_parallel:1 ~limits o))
          ~zero_sched:(Sched.zero_expansion ~min_parallel:1 ~limits)
-         ~static_indices:[] (copy fold_opt))
+         ~static_indices:[] fold_opt)
   in
   let zero_expanded (pre : LL.optimized) =
     List.exists (LL.flat_lines [ pre.LL.llc ]) ~f:(function
@@ -1027,7 +1024,7 @@ let () =
           ~schedule:(fun _ _ -> Ok (Some []))
           ~preset:(fun _ -> Ok [])
           ~zero_sched:(fun _ -> [])
-          ~static_indices:[] (copy fold_opt))
+          ~static_indices:[] fold_opt)
   in
   Stdio.eprintf "9: folded-zero replay allocs=%d (not part of the golden)\n%!" replay_fold_allocs;
   p "9: folded-zero replay never calls analyze_parallel_chains" (replay_fold_allocs = 0);

@@ -84,8 +84,8 @@ let refuses_cleanly ~what ~bracket_id (opt : LL.optimized) op =
   p
     (what ^ ": no tile id was consumed")
     (match (before_id, after_id) with Some a, Some b -> b = a + 1 | _ -> false);
-  (* Keep legality/hoist probes outside the tile-id bracket: hermetic copies protect the caller's
-     table, not the process-wide tile counter if a probe were ever to mint. *)
+  (* Keep legality/hoist probes outside the tile-id bracket: persistence protects the caller's
+     placements, not the process-wide tile counter if a probe were ever to mint. *)
   p
     (what ^ ": op_legality reports Op_illegal")
     (match Sched.op_legality opt op with Sched.Op_illegal _ -> true | _ -> false);

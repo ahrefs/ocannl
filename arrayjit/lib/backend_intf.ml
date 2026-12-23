@@ -782,11 +782,10 @@ type lowering = {
           every other compile's kernel list goes through. *)
 }
 [@@deriving sexp_of]
-(** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered}
-    consumes it -- codegen settles placements and alias planning writes into its lineage state,
-    while the persistent [traced_store] is shared in O(1) -- so a caller compiling one lowering more
-    than once hands each compile a private lineage fork ({!Low_level.hermetic_copy} /
-    {!Low_level.copy_optimize_ctx}). *)
+(** A lowering: the stage between a program and its compiled code. {!Backend.compile_lowered} leaves
+    its lineage state and traced records as they were: the placements codegen settles and the
+    candidates alias planning finds are in the code it returns, so one lowering can be compiled any
+    number of times. *)
 
 type lowered_transform =
   Low_level.optimized -> (Low_level.optimized list, Schedule_outcome.cause) Result.t

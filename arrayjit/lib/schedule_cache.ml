@@ -331,8 +331,8 @@ let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
         ";"
         ^ Sexp.to_string (Tn.sexp_of_memory_mode m)
         ^ if LL.is_cap_provenance p then "/cap" else "")
-  ^ (if Hash_set.mem octx.LL.inline_preferences tn then ";i" else "")
-  ^ if Hash_set.mem octx.LL.footprint_preferences tn then ";f" else ""
+  ^ (if Set.mem octx.LL.inline_preferences tn then ";i" else "")
+  ^ if Set.mem octx.LL.footprint_preferences tn then ";f" else ""
 
 (* Nothing this specialization decided enters the decision problem's identity (gh-ocannl-786):
    [lineage] is the CONTEXT's placements table, not [opt]'s post-decision one, and the inline /

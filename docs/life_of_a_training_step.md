@@ -441,8 +441,8 @@ from the reading context (gh-ocannl-777), and `Context.observability` answers up
 compiling, whether a read can be served — and if not, why: the path to the `Local` node, the
 absent leaves, a launch index the stored computation depends on. `Train.printf` shows that reason
 in place of the value. Decisions land in
-`Placements` on the `optimize_ctx`, which is *forked per compile* (`copy_optimize_ctx` in
-`Backends.lower_assignments`): the same tensor can be virtual in one routine and on-device in
+`Placements` on the `optimize_ctx`, a persistent value each compile extends for itself (its result
+reaches the lineage when the routine is linked): the same tensor can be virtual in one routine and on-device in
 another.
 
 The optimized `.ll` for our example repays close reading:

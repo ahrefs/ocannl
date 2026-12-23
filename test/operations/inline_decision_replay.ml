@@ -57,7 +57,7 @@ let phase1 () =
   let an = LL.analyze_proc [] llc in
   let o_default = LL.specialize_proc (LL.empty_optimize_ctx ()) an in
   let ctx_inline = LL.empty_optimize_ctx () in
-  Hash_set.add ctx_inline.LL.inline_preferences prod;
+  let ctx_inline = LL.prefer_inline ctx_inline [ prod ] in
   let o_inline = LL.specialize_proc ctx_inline an in
   let o_replay = LL.specialize_proc (LL.empty_optimize_ctx ()) an in
   let plc o = o.LL.optimize_ctx.LL.placements in

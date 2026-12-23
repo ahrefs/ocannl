@@ -301,10 +301,11 @@ val compile :
 
 type lowering
 (** A lowering: the optimized code of one routine, its name and bindings, and what its program asks
-    of the context the routine is linked on. {!compile_lowered} consumes it -- codegen settles
-    placements in its lineage state while its {!Ir.Low_level.type-traced_store} and [optimize_ctx]'s
-    [computations] and [alias_candidates] are persistent -- so each lowering is compiled once;
-    compiling one program's lowering several times means compiling {!copy_lowering}s of it. *)
+    of the context the routine is linked on. Its {!Ir.Low_level.type-optimize_ctx} and
+    {!Ir.Low_level.type-traced_store} are persistent: what a {!compile_lowered} settles is in the
+    code it returns, so one lowering can be compiled any number of times, which is how a search
+    compiles its one lowering for every candidate (gh-ocannl-1526). The tensor nodes it references
+    are shared, and their own metadata (value bounds, backend info) is not part of that. *)
 
 type code
 (** Compiled code, not yet linked: the backend's code and the rendering censuses its codegen
@@ -410,20 +411,12 @@ val lower_outcome :
 (** Containment-aware form of {!lower}: a failure of the lowering itself is returned classified
     (phase [Lowering]); the admission refusals are raised. *)
 
-val copy_lowering : lowering -> lowering
-(** A private copy of a lowering for one {!compile_lowered}: the same program, admission, name,
-    bindings, and shared persistent {!Ir.Low_level.type-traced_store} (O(1)), with a fresh fork of
-    the mutable lineage state ({!Ir.Low_level.copy_optimize_ctx}), so that nothing a compile of the
-    copy settles reaches the lowering copied from or another copy. How a search compiles its one
-    lowering for every candidate (gh-ocannl-1526); the copy is timed as lowering cost
-    ({!Ir.Compile_cost.time_lower}). *)
-
 val rebase_lowering : base:Ir.Low_level.optimized -> lowering -> lowering
 (** [rebase_lowering ~base lowering] compiles [base]'s code where [lowering] would have compiled its
     own (gh-ocannl-3012): the result has every part of [base] but its lineage state, and the
-    program, admission, name, bindings, prior-context demand and lineage state of [lowering], which
-    it replaces (the state is moved, not copied). [base] is code as {!lowered} returns it, not as a
-    transform receives it: {!compile_lowered} sinks its zeros, and sinking twice can reorder them.
+    program, admission, name, bindings, prior-context demand and lineage state of [lowering]. [base]
+    is code as {!lowered} returns it, not as a transform receives it: {!compile_lowered} sinks its
+    zeros, and sinking twice can reorder them.
 
     The caller vouches that both lower the same program, up to what drifts between two lowerings of
     it (node value bounds); nothing here compares them. How a search compiles its base's code into

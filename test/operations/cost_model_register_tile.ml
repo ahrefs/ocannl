@@ -226,7 +226,6 @@ let () =
   let lowered =
     Context.lowered_for_decisions ~name:"crt_outproj" ctx (Train.forward d) Ir.Indexing.Empty
   in
-  let hermetic (o : LL.optimized) = LL.hermetic_copy o in
   let leaves =
     match Autotune.matmul_sketch_tree ~is_gpu:true ~is_cpu:false ~limits:stand_in lowered with
     | None -> []
@@ -238,8 +237,8 @@ let () =
         match
           Ir.Schedule.apply
             (Ir.Schedule.or_raise_transform
-               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp (hermetic lowered)))
-            (hermetic lowered)
+               (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:sp lowered))
+            lowered
         with
         | exception _ -> None
         | post ->

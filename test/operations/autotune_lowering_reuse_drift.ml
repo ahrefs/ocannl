@@ -1,23 +1,23 @@
 (* gh-ocannl-1526: under node-bounds drift, a search's candidates get the lineage state of the code
    they are rebased on -- the base's -- not that of a lowering taken after the drift.
 
-   A search lowers its routine once ([Context.lower_outcome]) and every candidate compiles a copy of
-   that lowering ([Context.copy_lowering]). The one way the inputs of that lowering change during a
-   search is a link proposing node value bounds: [Host_inits] uploads an index tensor and records
-   its scanned range, and a lowering taken after that folds the gather's in-range guard the base
-   kept (gh-ocannl-1614's drift). Every candidate's CODE is the base's either way; before
-   gh-ocannl-1526 its lineage fork came from a fresh lowering taken after the drift -- decided under
-   other code. A copy keeps the base's.
+   A search lowers its routine once ([Context.lower_outcome]) and every candidate compiles that
+   lowering. The one way the inputs of that lowering change during a search is a link proposing node
+   value bounds: [Host_inits] uploads an index tensor and records its scanned range, and a lowering
+   taken after that folds the gather's in-range guard the base kept (gh-ocannl-1614's drift). Every
+   candidate's CODE is the base's either way; before gh-ocannl-1526 its lineage fork came from a
+   fresh lowering taken after the drift -- decided under other code. The held lowering keeps the
+   base's.
 
    The fixture is [tune_warm_cache_key]'s embedding gather, tuned first in the process so that
    nothing has uploaded the ids before the cold search. The searches run over a driver that observes
    the search's lowerings and what each compile is handed ([Observed]). The cold leg is audited:
-   every copy a compile is handed is also compared with the lowering that compile would have made
-   then and there, and some such comparison differing is the precondition that makes the leg
-   non-vacuous (the drift happened mid-search). What every cold compile is handed is the routine as
-   lowered before the search (its base's inputs), not the program a lowering after the drift gives,
-   and the routine it ships computes the host reference. A second, warm search then lowers its base
-   AFTER the drift; a winner is stored for the blind lowering, so the call rebases on that
+   what each compile is handed is also compared with the lowering that compile would have made then
+   and there, and some such comparison differing is the precondition that makes the leg non-vacuous
+   (the drift happened mid-search). What every cold compile is handed is the routine as lowered
+   before the search (its base's inputs), not the program a lowering after the drift gives, and the
+   routine it ships computes the host reference. A second, warm search then lowers its base AFTER
+   the drift; a winner is stored for the blind lowering, so the call rebases on that
    (gh-ocannl-1614) and must hold the blind lowering from then on: what the warm replay's compile is
    handed is the blind lowering too, and the replayed routine computes the reference.
 
@@ -188,8 +188,8 @@ let () =
   p "cold: a link proposed the ids' bounds during the search"
     (Option.is_some (Ir.Tnode.bounds_candidate ids.Tensor.value));
   p_exists
-    "cold: the drift happened mid-search -- a copy differs from the lowering its compile would \
-     have made"
+    "cold: the drift happened mid-search -- what a compile was handed differs from the lowering it \
+     would have made"
     audits ~f:(fun differing -> not (List.is_empty differing));
   let blind = lowered_now ~blind:true and bounded = lowered_now ~blind:false in
   Option.iter (first_handed observed) ~f:(fun snap ->
@@ -303,8 +303,8 @@ let () =
     (not (String.equal (llc (sink base)) (llc (sink (sink base)))));
   p_all "cross-lineage: every transform received the base's code with its zeros sunk once"
     o.received ~f:(fun opt -> String.equal (llc opt) (llc (sink base)));
-  (* The same candidate twice: compiled in the search lineage from a copy of the held lowering, and
-     shipped into the caller's. *)
+  (* The same candidate twice: compiled in the search lineage from the held lowering, and shipped
+     into the caller's. *)
   let shipped_from, shipped = snd (List.hd_exn o.linked) in
   let searched =
     List.find_map (List.tl_exn o.linked) ~f:(fun (label, compiled) ->

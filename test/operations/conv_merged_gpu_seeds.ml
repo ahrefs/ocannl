@@ -54,8 +54,6 @@ let gpu_capable =
 let named name (comp : Asgns.comp) : Asgns.comp =
   { comp with asgns = Asgns.Block_comment (name, comp.asgns) }
 
-let scratch (o : LL.optimized) = LL.hermetic_copy o
-
 (* conv (row x row output, 8 in-channels, [oc] out-channels, 3x3 window) + relu + scale, with the
    conv output and the relu materialized like real convnet activations. *)
 let make_merged ?(oc = 16) ~rows tag =
@@ -96,7 +94,7 @@ let lowerings ?target ~name y =
   ignore
     (Context.compile
        ~lowered_transform:(fun opt ->
-         captured := Some (scratch opt);
+         captured := Some opt;
          [ opt ])
        (Context.auto ())
        (named name (Train.forward y))

@@ -88,8 +88,7 @@ let () =
   (* The structural leg (gh-ocannl-1626): per-PR CI runs cc, which advertises no GPU tile, so the
      executed claims below are skipped there. The bug they guard died before any device saw the
      code: at [LL.validate_parallel], on the host, against the scheduled IR. So the tensorized seeds
-     are proposed here at limits advertising an f32 8x8x8 matrix unit whatever the host, each
-     applied to a hermetic copy of the lowering this host captures and validated as the compile
+     are proposed here at limits advertising an f32 8x8x8 matrix unit whatever the host, each applied to the lowering this host captures and validated as the compile
      validates it. The control: advertising no matrix unit, no tensorized seed is proposed. *)
   (let synthetic_limits = Ll_test.f32_mma_limits in
    let opt = Ll_test.captured_lowering ~name:"mc_capture" comp in
@@ -102,11 +101,10 @@ let () =
       the parallel validation"
      (tensorized synthetic_limits) ~f:(fun sp ->
        match
-         let s = Ll_test.hermetic_copy opt in
          let post =
            Sched.apply
-             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp s))
-             s
+             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
+             opt
          in
          Ir.Low_level.validate_parallel post.Ir.Low_level.optimize_ctx.placements post.llc
        with

@@ -1954,7 +1954,7 @@ let phase7 () =
     fixture "exempt" ~first:[ 0; 1; 2; 3; 4 ] ~second:[ 5; 6; 7; 8 ] ~tail:(`Plain [])
   in
   let ctx = LL.empty_optimize_ctx () in
-  Hash_set.add ctx.LL.inline_preferences a;
+  let ctx = LL.prefer_inline ctx [ a ] in
   let o = optimize_in ctx ~name:"vcf_cycle_exempt" llc in
   p "cycle with an exempt member: it is charged the set and does not land"
     (fanin o a = 9 && not (on_cap o a));
@@ -2853,7 +2853,7 @@ let phase12 () =
     let mat = optimize ~materialized:[ a; b; c_ ] ~name:mat_name llc in
     let got_mat = execute ~name:mat_name mat ~seed:(seed out) ~read:[ c_; out ] in
     let opt_ctx = LL.empty_optimize_ctx () in
-    if inline then Hash_set.add opt_ctx.LL.inline_preferences c_;
+    let opt_ctx = if inline then LL.prefer_inline opt_ctx [ c_ ] else opt_ctx in
     let o = optimize_in opt_ctx ~name llc in
     let ctx = run ~name o ~seed:(seed out) in
     let what = "observed reduction over the exact-size concat (" ^ label ^ ")" in
@@ -2918,7 +2918,7 @@ let phase12 () =
    in
    let name = "vcf_sites_observed_late" in
    let opt_ctx = LL.empty_optimize_ctx () in
-   Hash_set.add opt_ctx.LL.inline_preferences a;
+   let opt_ctx = LL.prefer_inline opt_ctx [ a ] in
    let o = optimize_in opt_ctx ~name llc in
    (* Segment fission sees the reader as a crossing value. Its device placement must preserve the
       provenance that lets a later host replay keep the earlier capture. *)
@@ -2963,7 +2963,7 @@ let phase12 () =
    in
    let name = "vcf_sites_observed_late_shield" in
    let opt_ctx = LL.empty_optimize_ctx () in
-   List.iter [ a; bridge ] ~f:(Hash_set.add opt_ctx.LL.inline_preferences);
+   let opt_ctx = LL.prefer_inline opt_ctx [ a; bridge ] in
    let o = optimize_in opt_ctx ~name llc in
    let seeds = (s1, blank dim) :: (s2, blank dim) :: seed out in
    let ctx = run ~name o ~seed:seeds in
@@ -3059,7 +3059,7 @@ let phase12 () =
    observed_leg ~label:"_cap_off" ~what:"with the fan-in cap disabled" (LL.empty_optimize_ctx ());
    (LL.virtualize_settings ()).max_inline_fanin <- 3;
    let inline_ctx = LL.empty_optimize_ctx () in
-   Hash_set.add inline_ctx.LL.inline_preferences c_;
+   let inline_ctx = LL.prefer_inline inline_ctx [ c_ ] in
    observed_leg ~label:"_inline" ~what:"under an explicit Inline preference on the reader"
      inline_ctx;
    (* The guard overrides the one-hot selector exemption by the same argument as [Inline]: an

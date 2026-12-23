@@ -1,7 +1,7 @@
 setup: nothing had proposed the ids' bounds before the cold search: true
 cold: the call searched: true
 cold: a link proposed the ids' bounds during the search: true
-cold: the drift happened mid-search -- a copy differs from the lowering its compile would have made: true
+cold: the drift happened mid-search -- what a compile was handed differs from the lowering it would have made: true
 precondition: the routine lowers to two programs, blind and bounded: true
 cold: every compile was handed the base's lowering, the routine as lowered before the search: true
 cold: ... and not the program a lowering after the drift gives: true

@@ -669,7 +669,7 @@ let known_local (o : LL.optimized) tn =
 (** The lineage state a routine following [o] starts from once [o] is linked: [ctx] is the context
     its link or run returned, whose placements are the finalized ones. *)
 let linked_state ctx (o : LL.optimized) : LL.optimize_ctx =
-  { (LL.copy_optimize_ctx o.LL.optimize_ctx) with placements = Context.placements ctx }
+  { o.LL.optimize_ctx with placements = Context.placements ctx }
 
 (** Whether the routine linked into [ctx] holds [tn] as [Local] scratch: {!known_local} of what the
     link settled, which the record handed to it does not show. *)
@@ -1605,24 +1605,23 @@ let look_alike ~id (tn : Tn.t) =
     ~padding:(lazy padding)
     ()
 
-(** [substitute_optimized ~from ~to_ o] is [o] with {!substitute} applied to its code, in a copy
-    that carries [from]'s per-node records over to [to_] as well: its traced-store entry and its
-    placement ([o] is untouched). What a transform reads off those records about the node is then
-    what it read about [from], and the program differs from [o] by the node's IDENTITY alone. The
-    identity sets ([simdgroup_fragments], [masked_fragments], ...) are left naming [from]: they are
-    the records an identity-keyed recognizer consults, so a control enrols [to_] in one explicitly
-    when it wants the positive arm. *)
+(** [substitute_optimized ~from ~to_ o] is [o] with {!substitute} applied to its code, and [from]'s
+    per-node records carried over to [to_] as well: its traced-store entry and its placement ([o] is
+    untouched). What a transform reads off those records about the node is then what it read about
+    [from], and the program differs from [o] by the node's IDENTITY alone. The identity sets
+    ([simdgroup_fragments], [masked_fragments], ...) are left naming [from]: they are the records an
+    identity-keyed recognizer consults, so a control enrols [to_] in one explicitly when it wants
+    the positive arm. *)
 let substitute_optimized ~(from : Tn.t) ~(to_ : Tn.t) (o : LL.optimized) : LL.optimized =
   let traced_store =
     match Map.find o.LL.traced_store from with
     | Some traced -> Map.set o.LL.traced_store ~key:to_ ~data:traced
     | None -> o.LL.traced_store
   in
-  let optimize_ctx = LL.copy_optimize_ctx o.LL.optimize_ctx in
   let optimize_ctx =
-    match Tn.Placements.get optimize_ctx.LL.placements from with
-    | Some (mode, provenance) -> LL.place optimize_ctx to_ mode provenance
-    | None -> optimize_ctx
+    match Tn.Placements.get o.LL.optimize_ctx.placements from with
+    | Some (mode, provenance) -> LL.place o.LL.optimize_ctx to_ mode provenance
+    | None -> o.LL.optimize_ctx
   in
   { o with llc = substitute ~from ~to_ o.LL.llc; traced_store; optimize_ctx }
 
@@ -1965,16 +1964,15 @@ let synthetic_gpu ?(limits = Ir.Backend_intf.no_hardware_limits) () =
 
 (** [tuner_segments o]: the segmentation the tuner's per-segment sketch candidates are enumerated
     under ({!Autotune.sketch_segmentation} at {!Autotune.tune}'s [`Search] presets), and its
-    segments, on a hermetic copy of [o] — [o]'s own placements stay as they were. [target] defaults
-    to {!host_target}. *)
+    segments. [target] defaults to {!host_target}. *)
 let tuner_segments ?target ?arity_cuts ?(static_indices = []) o =
   let t = match target with Some t -> t | None -> host_target () in
   Ir.Schedule.or_raise_transform
     (Autotune.sketch_segmentation ?arity_cuts ~presets:`Search ~is_gpu:t.is_gpu ~is_cpu:t.is_cpu
        ~limits:t.limits ~static_indices o)
 
-(** {!tuner_segments} with the zero fold left out — the same pipeline and presets, on a copy of [o]:
-    the baseline a claim that the fold changes nothing else compares against. *)
+(** {!tuner_segments} with the zero fold left out — the same pipeline and presets: the baseline a
+    claim that the fold changes nothing else compares against. *)
 let tuner_segments_unfolded ?target ?(static_indices = []) o =
   let t = match target with Some t -> t | None -> host_target () in
   Ir.Schedule.or_raise_transform
@@ -1983,7 +1981,7 @@ let tuner_segments_unfolded ?target ?(static_indices = []) o =
          Ok
            (Autotune.segment_preset ~presets:`Search ~is_gpu:t.is_gpu ~is_cpu:t.is_cpu
               ~limits:t.limits seg))
-       ~static_indices (LL.hermetic_copy o))
+       ~static_indices o)
 
 (** [tuner_replay ~plan ~schedule o]: [plan] applied to [o] in place as a per-segment sketch
     candidate compiles it ({!Autotune.tuner_fission_replay}): the [i]th segment gets
@@ -2002,9 +2000,8 @@ let tuner_replay ?target ?(static_indices = []) ~plan ~schedule o =
        ~static_indices o)
 
 (** A [Context.compile ~lowered_transform] that compiles [o] as the tuner's per-segment candidates
-    do: {!tuner_segments} derived on a copy of the routine the transform receives, then
-    {!tuner_replay}ed on the routine itself under [schedule] (default: every segment its kind's
-    preset), one kernel per segment. *)
+    do: {!tuner_segments} derived from the routine the transform receives, then {!tuner_replay}ed on
+    it under [schedule] (default: every segment its kind's preset), one kernel per segment. *)
 let tuner_transform ?target ?arity_cuts ?static_indices ?(schedule = fun _ _ -> None) o =
   let plan, _ = tuner_segments ?target ?arity_cuts ?static_indices o in
   List.map
@@ -2034,21 +2031,17 @@ let seeded_census (plan : Autotune.seeded_plan option) =
         split = List.map plan.sp_split ~f:(fun (site, n) -> (site.Autotune.sr_target, n));
       })
 
-(** A hermetic copy of [o]: its traced store and optimize context copied, so a fission or a schedule
-    applied to the copy leaves [o]'s placements as they were. *)
-let hermetic_copy (o : LL.optimized) = LL.hermetic_copy o
-
-(** [captured_lowering comp]: a hermetic copy of the optimized lowering a compile of [comp] on a
-    fresh context hands its [lowered_transform], before any schedule -- what a structural leg
-    segments or schedules under a synthetic target (gh-ocannl-1626). The compile itself ships the
-    lowering unscheduled, so no GPU-scheduled code reaches the host's renderer. *)
+(** [captured_lowering comp]: the optimized lowering a compile of [comp] on a fresh context hands
+    its [lowered_transform], before any schedule -- what a structural leg segments or schedules
+    under a synthetic target (gh-ocannl-1626). The compile itself ships the lowering unscheduled, so
+    no GPU-scheduled code reaches the host's renderer. *)
 let captured_lowering ?name comp =
   let captured = ref None in
   Context_test.with_auto_root (fun root ->
       let ctx, _routine =
         Context.compile ?name
           ~lowered_transform:(fun o ->
-            captured := Some (hermetic_copy o);
+            captured := Some o;
             [ o ])
           root comp Ir.Indexing.Empty
       in

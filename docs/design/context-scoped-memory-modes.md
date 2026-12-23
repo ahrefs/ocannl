@@ -4,8 +4,8 @@
 **Status**: Implemented 2026-07-05 (core split). `Tnode.memory_mode` is now declared
 intent only (monotone, side-effect free to read; the tnode-level forcing family was
 removed); decisions land in `Tnode.Placements` tables riding `Low_level.optimize_ctx`,
-forked per backend `compile` (`Low_level.copy_optimize_ctx`) so sibling candidate
-compiles are hermetic. All pipeline force sites (low_level virtualizer, c_syntax
+forked per backend `compile` so sibling candidate compiles are hermetic (since
+`ahrefs/ocannl#1000` Slice 5 the record is a persistent value and there is nothing to fork). All pipeline force sites (low_level virtualizer, c_syntax
 codegen/`ptr_params` incl. the restrict/alias assert, `validate_parallel`, schedule
 tiles and peeks, backends allocation/verify, `Assignments.context_nodes` and slice-alias
 eligibility) resolve per-lineage; `Context.placements` exposes the resolution.

@@ -56,10 +56,6 @@ let gpu_seeds ~limits pre =
   Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits pre
   |> List.filter ~f:(fun q -> q.Autotune.sk_gpu)
 
-(* Schedule application registers scratch nodes and placements. Each prototype owns a copy, so
-   another prototype's scratch cannot leak into its interface or declarations. *)
-let apply schedule opt = Sched.apply schedule (LL.hermetic_copy opt)
-
 (* Every sketch the host GPU would seed for [pre], executed against the materialized run [want]
    under [matches]. Seeding reads the backend's tensor-unit formats and the numerics policy, so the
    population is the host's: tf32 seeds join CUDA's f32 site only under the approximate profile, and
@@ -84,7 +80,7 @@ let folded_seed_claims ~tag ~what ~pre ~out ~seed ~want ~matches =
   let results =
     List.mapi real ~f:(fun i q ->
         let o =
-          apply
+          Sched.apply
             (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q pre))
             pre
         in
@@ -151,7 +147,7 @@ let () =
       q.Autotune.sk_mma);
   p_all "qkv tiled and tensorized sketches construct and validate" seeds ~f:(fun seed ->
       match
-        apply
+        Sched.apply
           (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre))
           pre
       with
@@ -166,7 +162,7 @@ let () =
           false);
   p_exists "a tiled qkv sketch forwards zero into the private accumulator" seeds ~f:(fun seed ->
       let o =
-        apply
+        Sched.apply
           (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre))
           pre
       in
@@ -185,7 +181,7 @@ let () =
   let _, pre, _, _ = List.hd_exn parts in
   let site = Option.value_exn (Autotune.detect_matmul pre.LL.llc) in
   let tiled =
-    apply [ Sched.privatize ~accum_prec:Fn.id ~target:site.Autotune.m_d ~over:site.m_k ] pre
+    Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:site.Autotune.m_d ~over:site.m_k ] pre
   in
   p "private qkv accumulator opens from zero without output reads"
     (Ll_test.count_get tiled out.Tensor.value = 0);
@@ -203,7 +199,7 @@ let () =
         ~limits:Ir.Backend_intf.no_hardware_limits pre
       |> List.find_map ~f:(fun p ->
           let o =
-            apply
+            Sched.apply
               (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p pre))
               pre
           in
@@ -342,7 +338,7 @@ let () =
       List.exists seeds ~f:(fun q -> q.Autotune.sk_mma)
       && List.for_all seeds ~f:(fun seed ->
           match
-            apply
+            Sched.apply
               (Ir.Schedule.or_raise_transform
                  (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:seed pre))
               pre
@@ -385,7 +381,7 @@ let () =
   let update = set_at out (iter i) (add (get out [| iter i |]) (add (tag outer i) (tick k))) in
   let code = seq (zero out) (loop_n outer 3 (loop_n i 4 (loop_n k 5 update))) in
   let opt = optimize ~name:"zi_repeat_capture" code in
-  let priv = apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
+  let priv = Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
   p "an enclosing repeated-cell loop retains initialization and opening reads"
     (count_set priv out = 2 && count_get priv out = 1);
   let seed = [ (out, Array.create ~len:4 (-999.)) ] in
@@ -423,7 +419,7 @@ let () =
   let update = set out cell (add (get out cell) (add (tick i) (tick k))) in
   let program = seq shared_zero (seq (loop_n i 4 (loop_n k 5 update)) shared_zero) in
   let opt = optimize_scoped ~materialized:[ out ] ~name:"zi_reused_capture" ~raw:program program in
-  let priv = apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
+  let priv = Sched.apply [ Sched.privatize ~accum_prec:Fn.id ~target:out ~over:k ] opt in
   p "private zero forwarding removes only the proven initializer occurrence"
     (List.count (LL.flat_lines [ priv.LL.llc ]) ~f:(function
        | LL.Zero_out tn -> Ir.Tnode.equal tn out
@@ -475,7 +471,7 @@ let () =
     let schedule _ seg =
       Some (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p:q seg))
     in
-    match Ll_test.tuner_replay ~target ~plan ~schedule (LL.hermetic_copy opt) with
+    match Ll_test.tuner_replay ~target ~plan ~schedule opt with
     | _ -> `Applied
     | exception Ir.Schedule_outcome.Cause_at _ -> `Declined
     | exception exn ->
