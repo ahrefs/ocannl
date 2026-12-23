@@ -1375,7 +1375,9 @@ files.
   variables and reserved-range tensors (`n'1`) by first appearance, also inside the message text
   (`$<id>`, `n<id>`, `#<id>`); `shape_error_full_sexp=true` restores the raw sexp. Build every
   part in reading order with explicit `let`s: a `[%string]` or list literal evaluates its parts
-  back to front, which would name the variables right to left. A golden prints the rendering, not
+  back to front, which would name the variables right to left. The renderer is
+  `tensor/shape_error_text.ml`, below `Shape`, which hands it the shapes of a trace entry and calls
+  its `register_printers`; that call is what keeps the printers installed. A golden prints the rendering, not
   the sexp (`scheme_error_rendering` pins it with a reserved-id control).
   Two caught failures and a session reset retain their own text in `sexp_of_exn`, `Exn.to_string`
   and `Printexc.to_string` (`shape_error_converters`, gh-ocannl-2211). For a probe, match the caught

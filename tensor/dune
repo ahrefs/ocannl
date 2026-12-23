@@ -65,6 +65,7 @@
   einsum_refusals
   registration_stats
   shape_display
+  shape_error_text
   shape
   tensor
   operation)
