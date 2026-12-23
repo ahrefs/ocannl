@@ -93,14 +93,14 @@ let rog_like =
     peak_memory_bandwidth = Some 8.0e12;
     cache_capacity_bytes = Some (12 * 1024 * 1024 * 1024);
     cache_bandwidth = Some 1.8e12;
-    issue_rate = Some 3.4e12;
+    issue_rate = Some 8.2e12;
     dram_bandwidth = Some 6.0e11;
     max_resident_threads = Some (46 * 1536);
     multiprocessors = Some 46;
     fill_threads = Some 256;
     transaction_rate = Some 1.0e12;
-    staged_copy_rate = Some 1.0e12;
-    barrier_rate = Some 1.5e11;
+    staged_copy_rate = Some 1.6e12;
+    barrier_rate = Some 2.5e11;
   }
 
 let rog_without_copy_rate = { rog_like with staged_copy_rate = None; barrier_rate = None }
