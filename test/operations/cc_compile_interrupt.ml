@@ -244,7 +244,9 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         let uninterrupted outcome =
           let fallback_tag =
-            Cc_backend.codegen_tag_with ~probed_target_fp:"no-target-fingerprint" ()
+            Cc_backend.codegen_tag
+              ~probes:{ Cc_backend.no_probes with target_fp = Some "no-target-fingerprint" }
+              ()
           in
           Result.is_ok outcome && not (String.equal !tag fallback_tag)
         in
@@ -265,7 +267,9 @@ let fresh_cases : (string * (unit -> Sweep.fresh_case)) list =
         in
         let uninterrupted outcome =
           let fallback_tag =
-            Cc_backend.codegen_tag_with ~probed_target_fp:"no-target-fingerprint" ()
+            Cc_backend.codegen_tag
+              ~probes:{ Cc_backend.no_probes with target_fp = Some "no-target-fingerprint" }
+              ()
           in
           Result.is_ok outcome && not (String.equal !tag fallback_tag)
         in

@@ -120,9 +120,21 @@ let run_child mode extra =
           Printf.sprintf "noop virt_records=%d log_level=%d" virt_records Utils.settings.log_level)
   | "cc-codegen-tag" ->
       run_probe_action (fun () ->
-          Context.Cc_backend.codegen_tag_with ~probed_compiler:"cc" ~probed_target_fp:"fp"
-            ~probed_arch:"" ~probed_simd:"" ~probed_fma_chain:"" ~probed_avx512:false
-            ~probed_native_vector_file:(16, 16) ~probed_fp16:`None ~probed_parallel_grid:`None ())
+          Context.Cc_backend.codegen_tag
+            ~probes:
+              {
+                Context.Cc_backend.no_probes with
+                compiler = Some "cc";
+                target_fp = Some "fp";
+                arch = Some "";
+                simd = Some "";
+                fma_chain = Some "";
+                avx512 = Some false;
+                native_vector_file = Some (16, 16);
+                fp16 = Some `None;
+                parallel_grid = Some `None;
+              }
+            ())
   | "cc-vector-bytes" ->
       run_probe_action (fun () -> Int.to_string (Context.Cc_backend.vector_bytes_setting ()))
   | "cc-vector-registers" ->
