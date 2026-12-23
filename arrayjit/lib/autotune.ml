@@ -250,9 +250,23 @@ let finals_outranked r ~search_ms =
              search reading is [best_ms] -- or the report explains nothing. *)
           List.exists r.finals ~f:(fun c ->
               holds_crown c && Float.equal c.contender_search_ms r.best_ms)
-          && List.exists r.finals ~f:(fun c ->
-              Float.equal c.contender_search_ms search_ms
-              && Option.exists c.contender_finals_ms ~f:(fun f -> Float.(f >= crown_ms))))
+          && (List.exists r.finals ~f:(fun c ->
+                  Float.equal c.contender_search_ms search_ms
+                  && Option.exists c.contender_finals_ms ~f:(fun f -> Float.(f >= crown_ms)))
+             (* An extra winner can also trail an evicted entry in the search. Every ranked
+                contender had to read at least as fast as that entry and lose strictly in the
+                finals, since the last contender loses ties. *)
+             || r.finals_playoff_extra
+                && Float.(search_ms < r.best_ms)
+                &&
+                match List.rev r.finals with
+                | extra :: (_ :: _ as ranked) ->
+                    holds_crown extra
+                    && Float.equal extra.contender_search_ms r.best_ms
+                    && List.for_all ranked ~f:(fun c ->
+                        Float.(c.contender_search_ms <= search_ms)
+                        && Option.exists c.contender_finals_ms ~f:(fun f -> Float.(f > crown_ms)))
+                | _ -> false))
   | Finals_not_run | Finals_kept | Finals_inconclusive -> false
 
 (** The report of a [tune] call that never searched (config [autotune_search=false], gh-ocannl-559):
@@ -289,6 +303,7 @@ let no_search_report ~timing =
     rounds_run = 0;
     round_moves = [];
     finals = [];
+    finals_playoff_extra = false;
     finals_timed = 0;
     finals_admitted = 0;
     finals_outcome = Finals_not_run;
@@ -7282,6 +7297,7 @@ module Search_state_parts = struct
 
   type beam_finals_state = {
     mutable finals_record : finals_contender list;
+    mutable playoff_extra : bool;
     beam_finals_counts : finals_counts;
     mutable beam_finals_outcome : finals_outcome;
   }
@@ -7864,6 +7880,7 @@ module Search_state_parts = struct
               {
                 SC.outcome = beam_finals.beam_finals_outcome;
                 contenders = beam_finals.finals_record;
+                playoff_extra = beam_finals.playoff_extra;
               };
           (* gh-ocannl-2797: nonzero only in a pin directory, the one store that keeps a search with
              refused windows. *)
@@ -10135,6 +10152,7 @@ module Make (D : Driver) = struct
       beam_finals =
         {
           finals_record = [];
+          playoff_extra = false;
           beam_finals_counts = make_finals_counts ();
           beam_finals_outcome = Finals_not_run;
         };
@@ -10220,6 +10238,7 @@ module Make (D : Driver) = struct
       rounds_run = st.beam_rounds.n_rounds_run;
       round_moves = List.rev st.beam_rounds.recorded_round_moves;
       finals = st.beam_finals.finals_record;
+      finals_playoff_extra = st.beam_finals.playoff_extra;
       finals_timed = st.beam_finals.beam_finals_counts.fc_timed;
       finals_admitted = st.beam_finals.beam_finals_counts.fc_admitted;
       finals_outcome = st.beam_finals.beam_finals_outcome;
@@ -11076,6 +11095,7 @@ module Make (D : Driver) = struct
                  own times as the storing search's report did; the finals' window counts describe
                  this call, which timed none. An entry older than the record replays as finals that
                  did not run. *)
+              finals_playoff_extra = Option.exists entry.SC.finals ~f:(fun f -> f.SC.playoff_extra);
               finals = Option.value_map entry.SC.finals ~default:[] ~f:(fun f -> f.SC.contenders);
               finals_outcome =
                 Option.value_map entry.SC.finals ~default:Finals_not_run ~f:(fun f -> f.SC.outcome);
@@ -11992,8 +12012,8 @@ module Make (D : Driver) = struct
      this finals does; a window stops once the budget passes. Neither marks the search as cut.
      Returns each contender's admitted readings, in contender order; [counts] tracks the windows
      timed and admitted. *)
-  let finals_readings (env : search_env) (st : search_state) ~what ~(counts : finals_counts)
-      contenders =
+  let finals_readings ?(on_admitted = fun _ _ -> ()) (env : search_env) (st : search_state) ~what
+      ~(counts : finals_counts) contenders =
     let readings = Array.create ~len:(List.length contenders) [] in
     let digests = Array.of_list (List.map contenders ~f:(fun (_, _, d) -> d)) in
     let cut = ref false in
@@ -12033,7 +12053,8 @@ module Make (D : Driver) = struct
                       readings.(i) <- ms :: readings.(i);
                       logf "%s: %s: %.4f ms (digest %s)%s" what label ms (dshort c.digest_after)
                         (grid_timing_note (D.routine_grid c.routine));
-                      release_candidate st c
+                      release_candidate st c;
+                      on_admitted i c
                   | None ->
                       logf "%s: %s: NOT TIMED, %s (digest %s)" what label
                         (refusal_reason (timing_admission timing_result))
@@ -12061,12 +12082,12 @@ module Make (D : Driver) = struct
      [finals_contenders]' margin (config [autotune_finals_margin]) is a near tie, counted in
      [counts.fc_settled] and decided by a finals of the two -- [finals_readings] re-times both in
      adjacent windows under [what], and [finals_crown] decides, ties to the faster first reading
-     (the incumbent on equal readings): [`Finals (wins, finals_ms, other_ms)], the winner's finals
-     reading and the loser's. Outside the margin, with the margin off, under a spent budget or after
-     an inconclusive finals (a contender with no admitted reading), the readings decide, the
-     challenger winning only by reading faster: [`Readings (wins, why)], [why] the log's note on why
-     no finals decided. Either way the caller keeps the winner's search reading, as the beam finals'
-     crown does. *)
+     (the incumbent on equal readings): [`Finals (wins, finals_ms, other_ms, winner)], the winner's
+     finals reading, the loser's and the released winner (for the playoff's handoff). Outside the
+     margin, with the margin off, under a spent budget or after an inconclusive finals (a contender
+     with no admitted reading), the readings decide, the challenger winning only by reading faster:
+     [`Readings (wins, why)], [why] the log's note on why no finals decided. Either way the caller
+     keeps the winner's search reading, as the beam finals' crown does. *)
   let finals_settle (env : search_env) (st : search_state) ~what ~(counts : finals_counts)
       ~incumbent:(incumbent, incumbent_ms) ~challenger:(challenger, challenger_ms) =
     let by_readings why = `Readings (Float.(challenger_ms < incumbent_ms), why) in
@@ -12083,8 +12104,14 @@ module Make (D : Driver) = struct
         | `Incumbent -> Lazy.force incumbent
         | `Challenger -> Lazy.force challenger
       in
+      (* The playoff can start from a staffed single whose original handle has already left the
+         beam. An admitted recompile supplies its saved form without another compile. *)
+      let admitted = Array.create ~len:(List.length near) None in
       let readings =
-        finals_readings env st ~what ~counts (List.map near ~f:(fun (who, _) -> contender who))
+        finals_readings
+          ~on_admitted:(fun i c -> admitted.(i) <- Some c)
+          env st ~what ~counts
+          (List.map near ~f:(fun (who, _) -> contender who))
       in
       let paired = List.zip_exn near readings in
       match finals_crown paired with
@@ -12095,7 +12122,8 @@ module Make (D : Driver) = struct
                 if Poly.equal w who then None else List.min_elt rs ~compare:Float.compare)
             |> Option.value ~default:Float.nan
           in
-          `Finals (Poly.equal who `Challenger, finals_ms, other_ms))
+          let i, _ = List.findi_exn near ~f:(fun _ (w, _) -> Poly.equal w who) in
+          `Finals (Poly.equal who `Challenger, finals_ms, other_ms, Option.value_exn admitted.(i)))
 
   (* Phase 5 (sweepers): running-composite sweeps (coarse/fine sketch, split-reduce, and seeded
      split/segment sweeps) plus the single-phase dispatch (gh-ocannl-1138, gh-ocannl-1664,
@@ -12200,7 +12228,7 @@ module Make (D : Driver) = struct
                 ~challenger:(lazy (finals_contender st c_spec c_digest), ms)
             with
             | `Readings (wins, why) -> (wins, why)
-            | `Finals (wins, finals_ms, other_ms) ->
+            | `Finals (wins, finals_ms, other_ms, _) ->
                 let challenger_finals, incumbent_finals =
                   if wins then (finals_ms, other_ms) else (other_ms, finals_ms)
                 in
@@ -12587,15 +12615,15 @@ module Make (D : Driver) = struct
           alt_ms
           (if swap then "<" else ">=")
           incumbent_ms why;
-        swap
-    | `Finals (swap, finals_ms, other_ms) ->
+        (swap, None)
+    | `Finals (swap, finals_ms, other_ms, winner) ->
         logf
           "playoff: segment %s: %s in shared windows (%.4f ms against %.4f ms; %.4f ms and %.4f ms \
            in the search)"
           (seg_key_tag key)
           (if swap then "the alternate replaces the incumbent" else "the incumbent stays")
           finals_ms other_ms alt_ms incumbent_ms;
-        swap
+        (swap, Some winner)
 
   let run_recombination_and_playoff (env : search_env) (st : search_state)
       (seeds : seed_enumeration) (sweeps : sweep_results) =
@@ -12733,51 +12761,59 @@ module Make (D : Driver) = struct
         (List.filter_opt [ coarse_composite; fine_composite ])
         ~compare:(fun (_, _, a, _) (_, _, b, _) -> Float.compare a b)
     with
-    | _ when env.cfg.playoff_width = 0 -> ()
-    | None -> ()
+    | _ when env.cfg.playoff_width = 0 -> None
+    | None -> None
     | Some (entries, fine, ms, digest) ->
         progress_phase_begin env st Playoff None;
-        ignore
-          (List.fold entries ~init:(entries, ms, digest)
-             ~f:(fun ((incumbent, _, _) as state) (key, _) ->
-               let current = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
-               (* gh-ocannl-1138: a key whose staffed sweep ran against exactly this incumbent's
-                  other choices timed its contenders inside it already; re-timing them would compile
-                  the same code again. *)
-               let swept_here =
-                 Option.exists
-                   (List.Assoc.find
-                      (if fine then sweeps.sw_fine_swept_against else sweeps.sw_coarse_swept_against)
-                      ~equal:equal_seg_key key)
-                   ~f:(fun staff -> List.equal Poly.equal staff (without_seg_key key incumbent))
-               in
-               List.fold
-                 (if swept_here then []
-                  else
-                    playoff_contenders_state ~cfg:env.cfg st.fiss_sketch ~fine_ok:fine ~current key)
-                 ~init:state
-                 ~f:(fun ((incumbent, incumbent_ms, incumbent_digest) as state) p ->
-                   (* What [p] would replace: [current] until an earlier alternate of this key
-                      swapped in. *)
-                   let replaced = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
-                   let alternate =
-                     List.map incumbent ~f:(fun (k, q) ->
-                         if equal_seg_key k key then (k, p) else (k, q))
-                   in
-                   match try_composite env st seeds ~fine alternate with
-                   | None -> state
-                   | Some (_, _, alt_ms, alt_digest) ->
-                       if
-                         playoff_swaps env st seeds ~fine ~key ~incumbent ~incumbent_ms
-                           ~incumbent_digest ~alternate ~alt_ms ~alt_digest
-                       then (
-                         st.fiss_sketch.n_playoff_swaps <- st.fiss_sketch.n_playoff_swaps + 1;
-                         logf "playoff: segment %s: %s replaces %s" (seg_key_tag key)
-                           (spec_label (Whole (W_sketch p)))
-                           (spec_label (Whole (W_sketch replaced)));
-                         (alternate, alt_ms, alt_digest))
-                       else state))
-            : (seg_key * sketch_params) list * float * string option)
+        (* Keep the playoff digest separate from the released winner. A staffed incumbent must keep
+           playing under its explicit composite label across all challenges. *)
+        let _, search_ms, _, kept =
+          List.fold entries ~init:(entries, ms, digest, None)
+            ~f:(fun ((incumbent, _, _, _) as state) (key, _) ->
+              let current = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
+              (* gh-ocannl-1138: a key whose staffed sweep ran against exactly this incumbent's
+                 other choices timed its contenders inside it already; re-timing them would compile
+                 the same code again. *)
+              let swept_here =
+                Option.exists
+                  (List.Assoc.find
+                     (if fine then sweeps.sw_fine_swept_against else sweeps.sw_coarse_swept_against)
+                     ~equal:equal_seg_key key)
+                  ~f:(fun staff -> List.equal Poly.equal staff (without_seg_key key incumbent))
+              in
+              List.fold
+                (if swept_here then []
+                 else
+                   playoff_contenders_state ~cfg:env.cfg st.fiss_sketch ~fine_ok:fine ~current key)
+                ~init:state
+                ~f:(fun ((incumbent, incumbent_ms, incumbent_digest, kept) as state) p ->
+                  (* What [p] would replace: [current] until an earlier alternate of this key
+                     swapped in. *)
+                  let replaced = List.Assoc.find_exn incumbent ~equal:equal_seg_key key in
+                  let alternate =
+                    List.map incumbent ~f:(fun (k, q) ->
+                        if equal_seg_key k key then (k, p) else (k, q))
+                  in
+                  match try_composite env st seeds ~fine alternate with
+                  | None -> state
+                  | Some (_, _, alt_ms, alt_digest) ->
+                      let swap, winner =
+                        playoff_swaps env st seeds ~fine ~key ~incumbent ~incumbent_ms
+                          ~incumbent_digest ~alternate ~alt_ms ~alt_digest
+                      in
+                      if swap then (
+                        st.fiss_sketch.n_playoff_swaps <- st.fiss_sketch.n_playoff_swaps + 1;
+                        logf "playoff: segment %s: %s replaces %s" (seg_key_tag key)
+                          (spec_label (Whole (W_sketch p)))
+                          (spec_label (Whole (W_sketch replaced)));
+                        (alternate, alt_ms, alt_digest, winner))
+                      else (incumbent, incumbent_ms, incumbent_digest, Option.first_some winner kept)))
+        in
+        (* A staffed incumbent's explicit composite must reproduce the search window's digest and
+           reading before its saved form can stand for that window. *)
+        Option.bind kept ~f:(fun c ->
+            Option.bind (Hashtbl.find st.digests.timed_ms_by_digest c.digest_after) ~f:(fun ms ->
+                Option.some_if (Float.equal ms search_ms) (c, search_ms)))
 
   (* Phase 7 (rounds): iterative beam expansion, move enumeration/logging, round timing, and
      displacement tracking (gh-ocannl-1137, gh-ocannl-1229, gh-ocannl-1360, gh-ocannl-1527,
@@ -12946,7 +12982,7 @@ module Make (D : Driver) = struct
 
   (* Phase 8 (beam finals): re-time near-tie incumbents from the final beam and displaced pools
      together in adjacent windows and crown the finals winner (gh-ocannl-1635). *)
-  let run_beam_finals (env : search_env) (st : search_state) =
+  let run_beam_finals (env : search_env) (st : search_state) ~playoff_kept =
     (* gh-ocannl-1635: the beam finals ([finals_contenders]). The pool is every entry the search
        ranked as an incumbent: the final beam first, then [displaced], each entry once. Its
        contenders are recompiled from their saved forms -- every candidate's buffers went at its
@@ -12967,6 +13003,18 @@ module Make (D : Driver) = struct
     let contenders =
       finals_contenders ~margin:env.cfg.finals_margin ~width:env.cfg.beam_width finals_pool
     in
+    (* gh-ocannl-1698: append only to a finals that would already run. Starting one for a singleton
+       would cost four windows. Last place preserves the ranked entries' tie priority. *)
+    let contenders, playoff_extra =
+      match playoff_kept with
+      | Some (((winner : compiled), _) as entry)
+        when (not (List.is_empty contenders))
+             && not
+                  (List.exists contenders ~f:(fun (c, _) ->
+                       String.equal c.digest_after winner.digest_after)) ->
+          (contenders @ [ entry ], true)
+      | _ -> (contenders, false)
+    in
     let label_of (c : compiled) =
       Option.value
         (Hashtbl.find st.digests.label_by_digest c.digest_after)
@@ -12976,7 +13024,8 @@ module Make (D : Driver) = struct
       if not (budget_allows_finals env st) then
         logf "finals: skipped, the budget is spent (%d contender(s))" (List.length contenders)
       else (
-        logf "finals: %d contender(s) re-timed together: %s" (List.length contenders)
+        logf "finals: %d contender(s) re-timed together%s: %s" (List.length contenders)
+          (if playoff_extra then " (one extra from playoff)" else "")
           (String.concat ~sep:"; "
              (List.map contenders ~f:(fun (c, ms) ->
                   Printf.sprintf "%s %.4f ms (digest %s)" (label_of c) ms (dshort c.digest_after))));
@@ -12989,6 +13038,7 @@ module Make (D : Driver) = struct
                  (label_of c, spec_of_form c.form, Some c.digest_after)))
         in
         let scored = List.zip_exn contenders readings in
+        st.beam_finals.playoff_extra <- playoff_extra;
         st.beam_finals.finals_record <-
           List.map scored ~f:(fun ((c, ms), rs) ->
               {
@@ -13638,9 +13688,9 @@ module Make (D : Driver) = struct
             progress_phase_begin env st Seeds (Some seeds.se_total_candidates);
             List.iter seeds.se_pre_sweep_specs ~f:(run_seed env st);
             let sweeps = run_sweeps env st seed_inputs seeds in
-            run_recombination_and_playoff env st seeds sweeps;
+            let playoff_kept = run_recombination_and_playoff env st seeds sweeps in
             run_rounds env st;
-            run_beam_finals env st;
+            run_beam_finals env st ~playoff_kept;
             ship_search_result ~cache_dir env st ship_t
           in
           match

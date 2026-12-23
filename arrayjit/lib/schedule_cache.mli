@@ -343,7 +343,12 @@ type finals_contender = {
 [@@deriving sexp, equal]
 (** One beam-finals contender (gh-ocannl-1635), re-exported as [Autotune.finals_contender]. *)
 
-type finals_record = { outcome : finals_outcome; contenders : finals_contender list }
+type finals_record = {
+  outcome : finals_outcome;
+  contenders : finals_contender list;
+  playoff_extra : bool; [@sexp.bool]
+      (** The last contender used the composite playoff's extra place. Older searches had none. *)
+}
 [@@deriving sexp, equal]
 (** A search's beam finals as its cache entry keeps them (gh-ocannl-1725): the outcome and the
     contenders, in the order [Autotune.report.finals] lists them. *)
