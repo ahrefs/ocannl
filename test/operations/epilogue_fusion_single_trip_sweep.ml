@@ -73,10 +73,23 @@ type outcome =
           into): the candidate a search would have counted as declined. *)
   | Crashed of string  (** Any other exception: never a quiet exclusion from the population. *)
 
+(* [family_schedule] sends every non-MMA sketch through [Privatize]: its block-tile store-back is a
+   plain write. [ss_whole] has no untiled direct-accumulation seed. Keep CPU packed tiles separate:
+   flipping an unfused seed bypasses the family's partial-accumulation guard (gh-ocannl-1612). *)
+type pipeline = Plain_block_tile | Cpu_packed | Tensorized
+
+let pipeline (q : Autotune.sketch_params) =
+  if not q.sk_mma then Plain_block_tile
+  else if (not q.sk_gpu) && (not q.sk_conv) && q.sk_bk > 0 then Cpu_packed
+  else Tensorized
+
 type twin = {
+  pipeline : pipeline;
   partitioned : bool;  (** The twin's schedule carries a [Partition]. *)
   outcome : outcome;
 }
+
+let admitted t = match t.outcome with Ran _ -> true | Refused _ | Crashed _ -> false
 
 (* Every twin of every site, for the cross-site claims. *)
 let all_twins : twin list ref = ref []
@@ -147,7 +160,7 @@ let sweep ?(admits_partitioned = false) tag build =
         eprintf "%s: twin %s refused: %s (not part of the golden)\n%!" tag label (one_line msg)
     | Crashed msg ->
         eprintf "%s: twin %s CRASHED: %s (not part of the golden)\n%!" tag label (one_line msg));
-    { partitioned = !partitioned; outcome }
+    { pipeline = pipeline q; partitioned = !partitioned; outcome }
   in
   let twins = List.map twin_params ~f:run in
   let ran =
@@ -156,6 +169,16 @@ let sweep ?(admits_partitioned = false) tag build =
   eprintf "%s: %d twins swept, %d ran, %d partitioned (not part of the golden)\n%!" tag
     (List.length twins) (List.length ran)
     (List.count twins ~f:(fun t -> t.partitioned));
+  List.iter [ Plain_block_tile; Cpu_packed; Tensorized ] ~f:(fun kind ->
+      let name =
+        match kind with
+        | Plain_block_tile -> "plain block tile"
+        | Cpu_packed -> "CPU packed"
+        | Tensorized -> "tensorized"
+      in
+      let group = List.filter twins ~f:(fun t -> Poly.equal t.pipeline kind) in
+      eprintf "%s: %s: %d swept, %d ran (not part of the golden)\n%!" tag name (List.length group)
+        (List.count group ~f:admitted));
   all_twins := !all_twins @ twins;
   (* The convolution family seeds its GPU leg only through a tensorized pipeline (an advertised tile
      for its f32 operands: none on CUDA outside tf32, nor on HIP), so a site the seeder judges a
@@ -188,7 +211,7 @@ let sweep ?(admits_partitioned = false) tag build =
   if admits_partitioned then
     gated_exists ~when_:is_cpu ~on:backend_name
       (tag ^ ": a Partition-carrying fused twin is admitted") twins ~f:(fun t ->
-        t.partitioned && match t.outcome with Ran _ -> true | Refused _ | Crashed _ -> false)
+        t.partitioned && admitted t)
 
 (* A GEMM [z = x . w] over [b] batch rows ([b = 0]: unbatched) with an elementwise tail [z + pos],
    [pos] broadcast along the rows. Values: x in [0, 3] by quarters, w and pos small integers. *)
