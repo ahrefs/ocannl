@@ -25,6 +25,13 @@ chain: footprint reduced: true
 train: loss trajectory parity across buffer_aliasing: PASS
 train: loss decreased: true
 train: footprint reduced: true
+buffer_alias_slice_reference: copying slice is separate from the later writer's storage: true
+slice: dedicated storage is classified stored: true
+slice: host read returns the selected row: true
+buffer_alias_slice: copying slice shares the later writer's storage: true
+slice: reused storage is classified aliased at the slice: true
+slice: host read refuses the overwritten buffer: true
+slice: forward result matches the dedicated run and the closed form: true
 replay: the materialized reader matches the closed form: true
 replay: the forward result matches its materialized run and the closed form: true
 replay: unrelated intermediates still share storage: true

@@ -19,14 +19,18 @@
    miscolored interval corrupts values — this catches it), the loss stays host-readable (the
    observation intent [Train.grad_update] declares), and the step's working footprint shrinks.
 
+   3b. A virtual parent forces [@|] to copy. With dedicated storage the slice is [Stored]. When a
+   later writer reuses its bytes, the query reports [Unobservable_aliased] and the host read is
+   refused (gh-ocannl-3007).
+
    4. An observable virtual result replays a non-observable buffer after the routine runs
    (gh-ocannl-2461). A separately stored virtual component extends that buffer's lifetime, while a
    materialized component shields it (gh-ocannl-2493).
 
    The [buffer_aliasing] gate is flipped via the environment between sections; the config is read
    afresh at each compile. Printed facts are booleans/PASS lines so the expected output stays
-   backend-stable (byte sizes and which exact pairs share differ between statement-granularity CPU
-   and segment-granularity GPU liveness). *)
+   backend-stable. Byte sizes and sharing pairs can differ between CPU statements and GPU segments.
+   The slice and replay cases cut at each producer to keep the same disjoint lifetimes. *)
 
 open Base
 open Stdio
@@ -267,6 +271,70 @@ let () =
      and segment-granularity (GPU) planners. *)
   p "train: footprint reduced" (train_mem_on < train_mem_off)
 
+let cut_producers o =
+  let module LL = Ir.Low_level in
+  List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
+
+let () =
+  let width = 16 in
+  let exact = Array.equal Float.equal in
+  let expected bias = Array.init width ~f:(fun i -> Float.of_int (width + i) +. bias) in
+  let run ~name ~aliasing =
+    Unix.putenv "OCANNL_BUFFER_ALIASING" (Bool.to_string aliasing);
+    Tensor.unsafe_reinitialize ();
+    let batch, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
+    let slice_data =
+      NTDSL.init ~l:"slice_data" ~prec:Ir.Ops.single ~b:[ 2 ] ~o:[ width ]
+        ~f:(fun idx -> Float.of_int ((idx.(0) * width) + idx.(1)))
+        ()
+    in
+    let%op slice_parent = slice_data + 1 in
+    Train.set_virtual slice_parent.Tensor.value;
+    let%op copied = slice_parent @| batch in
+    let%op slice_reader = copied + 10 in
+    let%op slice_late = slice_reader + 20 in
+    let%op slice_out = slice_late + 40 in
+    List.iter [ copied; slice_reader; slice_late ] ~f:(fun t ->
+        Train.set_materialized t.Tensor.value);
+    Tn.set_observable slice_out.Tensor.value;
+    let ctx, routine =
+      Context.compile ~name ~lowered_transform:cut_producers (Context.auto ())
+        (Train.forward slice_out) bindings
+    in
+    IDX.find_exn routine.Context.bindings batch := 1;
+    let ctx = Context.run ctx routine in
+    let slice = copied.Tensor.value in
+    let location = Context.buffer_location ctx in
+    pf "%s: copying slice %s the later writer's storage" name
+      (if aliasing then "shares" else "is separate from")
+      (Tn.is_slice slice
+      && (not (Tn.is_alias slice))
+      &&
+      match (location slice, location slice_late.Tensor.value) with
+      | Some (pool, offset), Some (late_pool, late_offset) ->
+          Bool.equal aliasing (pool = late_pool && offset = late_offset)
+      | _ -> false);
+    if aliasing then (
+      p "slice: reused storage is classified aliased at the slice"
+        (match Context.observability ctx slice with
+        | Unobservable_aliased [ v ] -> Tn.equal v slice
+        | _ -> false);
+      p "slice: host read refuses the overwritten buffer"
+        (match Context.get_values ctx slice with
+        | _ -> false
+        | exception Utils.User_error msg -> String.is_substring msg ~substring:"buffer-aliased"))
+    else (
+      p "slice: dedicated storage is classified stored"
+        (match Context.observability ctx slice with Stored -> true | _ -> false);
+      p "slice: host read returns the selected row"
+        (exact (Context.get_values ctx slice) (expected 1.)));
+    Context.get_values ctx slice_out.Tensor.value
+  in
+  let reference = run ~name:"buffer_alias_slice_reference" ~aliasing:false in
+  let result = run ~name:"buffer_alias_slice" ~aliasing:true in
+  p "slice: forward result matches the dedicated run and the closed form"
+    (exact result reference && exact result (expected 71.))
+
 let () =
   let open Ll_test in
   let width = 16 in
@@ -306,13 +374,9 @@ let () =
     in
     let materialized = [ early; middle; late; last ] @ if stored then [ tap ] else [] in
     let lowered = optimize ~name ~materialized ~static_indices:(Idx.bound_symbols bindings) llc in
-    (* A cut at each producer gives the GPU planner the same disjoint lifetimes as cc. *)
-    let lowered_transform o =
-      List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
-    in
     let ctx, routine =
       Context.link
-        (Context.compile_lowered ~lowered_transform (Context.auto ())
+        (Context.compile_lowered ~lowered_transform:cut_producers (Context.auto ())
            (Context.lowering_as_written ~name ~bindings lowered))
     in
     Option.iter launch ~f:(fun (k, offset) -> Idx.find_exn routine.Context.bindings k := offset);
@@ -430,12 +494,9 @@ let () =
       reads tap dep;
       if not shield then p (name ^ ": the dependency is virtual") (known_virtual lowered dep);
       reads dep early);
-    let lowered_transform o =
-      List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
-    in
     let ctx, routine =
       Context.link
-        (Context.compile_lowered ~lowered_transform (Context.auto ())
+        (Context.compile_lowered ~lowered_transform:cut_producers (Context.auto ())
            (Context.lowering_as_written ~name lowered))
     in
     (Context.run ctx routine, early, dep, tap, out, tap_at_read)
