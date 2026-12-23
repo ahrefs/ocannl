@@ -307,7 +307,14 @@ toolchain tools/test-tuner-trace-parity.sh
 toolchain tools/test-comment-only-check.sh
 promotion tools/test-promote.sh
 promotion tools/test-promotion-record.sh
-promotion tools/test-affected-tests.sh
+promotion tools/test-affected-tests-repository.sh
+promotion tools/test-affected-tests-harness.sh
+promotion tools/test-affected-tests-sources.sh
+promotion tools/test-affected-tests-probe-controls.sh
+promotion tools/test-affected-tests-probe.sh
+promotion tools/test-affected-tests-runner.sh
+promotion tools/test-affected-tests-reader.sh
+promotion tools/test-affected-tests-backends.sh
 promotion tools/test-ci-failed-rules.sh
 HARNESS_LIST
 }

@@ -672,6 +672,7 @@ locale-guard positive control (guarded standalone script) is accepted: true
 locale-guard positive control (top-level export after helper definition) is accepted: true
 locale-guard positive control (harness initialized via harness_args) is accepted: true
 locale-guard positive control (harness initialized via test-test-run-common.sh) is accepted: true
+locale-guard positive control (harness initialized via test-affected-tests-common.sh) is accepted: true
 locale-guard positive control (locale-free bash script) is accepted: true
 locale-guard positive control (POSIX sh script is out of scope) is accepted: true
 locale-guard positive control (script outside tools/ is out of scope) is accepted: true
@@ -855,7 +856,24 @@ tools/sweep-unit-state.sh parses: true
 tools/sweep.sh parses: true
 tools/test-action-durations.sh uses the shared harness contract: true
 tools/test-action-durations.sh parses: true
-tools/test-affected-tests.sh uses the shared harness contract: true
+tools/test-affected-tests-backends.sh uses the shared harness contract: true
+tools/test-affected-tests-backends.sh parses: true
+tools/test-affected-tests-common.sh uses the shared harness contract: true
+tools/test-affected-tests-common.sh parses: true
+tools/test-affected-tests-harness.sh uses the shared harness contract: true
+tools/test-affected-tests-harness.sh parses: true
+tools/test-affected-tests-probe-controls.sh uses the shared harness contract: true
+tools/test-affected-tests-probe-controls.sh parses: true
+tools/test-affected-tests-probe.sh uses the shared harness contract: true
+tools/test-affected-tests-probe.sh parses: true
+tools/test-affected-tests-reader.sh uses the shared harness contract: true
+tools/test-affected-tests-reader.sh parses: true
+tools/test-affected-tests-repository.sh uses the shared harness contract: true
+tools/test-affected-tests-repository.sh parses: true
+tools/test-affected-tests-runner.sh uses the shared harness contract: true
+tools/test-affected-tests-runner.sh parses: true
+tools/test-affected-tests-sources.sh uses the shared harness contract: true
+tools/test-affected-tests-sources.sh parses: true
 tools/test-affected-tests.sh parses: true
 tools/test-ci-durations.sh uses the shared harness contract: true
 tools/test-ci-durations.sh parses: true

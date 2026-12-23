@@ -1447,6 +1447,23 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   is now the one command for a person: it runs every member, or with `--only` the members
   whose `--list-legs` shows a leg the selector matches, so `--only '^81:'` needs no member's
   name (leg 105 pins it); it takes no slot and is no member of the tier.
+- The harness of `tools/affected-tests.sh` is split the same way (gh-ocannl-2994):
+  `tools/test-affected-tests-NAME.sh` over `tools/test-affected-tests-common.sh`, run from one
+  command by `tools/test-affected-tests.sh`, which sources `tools/test-test-run.sh` and so runs
+  the family it is named for. As one file it took 506 s on macbook-pro, 208 of them in three legs
+  asking the reader about this repository once per path; its eight members take 165 s at
+  `--jobs 4` (none over 91 s, a shared box, not a measurement).
+  `reader` holds the reader without its probe (reach, verdict trailer, ranking, `--why`, git
+  forms, refusals) and `mutant anchor static checks`; `runner` what runs `tools/test-run.sh` or
+  the merge plan; `harness` harness reach on a dune-free fixture and the isolated test addition;
+  `sources` and `repository` harness reach over this repository's own files; `probe` the probe,
+  `probe-controls` its controls and fallback, sibling goldens and literal dependencies;
+  `backends` GPU gating, backend markers, sweep-driver lines and CROSS-CUTTING advice.
+  What the common file names, every member reaches, so it names only the reader and what every
+  fixture needs: `test-run.sh` is named by `runner` and handed to `stage_runner`, which is why
+  an edit of `tools/box-jobs.sh`, which the runner sources, reaches that member alone. An
+  expected advice line that spells a script the leg never reads is written in two parts
+  (`tools/test-run''.sh`). A new leg goes to the member that already names what it reads.
 - Leg 99 of `tools/test-test-run-last.sh` keeps the build blocked until its supervisor
   has died, then kills the build group (gh-ocannl-2303). The reverse order gives the
   supervisor time to record 137. Queued queries wait for the wrapper's ready marker
@@ -1592,7 +1609,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `tools/test-mutation-run.sh`, `tools/test-promote.sh`, `tools/test-machine-verify.sh`,
   `scripts/test-setup-ocaml-env.sh`, `tools/test-merge-build-check.sh`,
   `tools/test-merge-build-replay.sh`, `tools/test-row-trace-compact.sh`,
-  `tools/test-affected-tests.sh` and the two `benchmarks/test-*box*.sh`.
+  the members of `tools/test-affected-tests.sh` and the two `benchmarks/test-*box*.sh`.
 - **A leg that cannot go on ends itself, never the harness** (gh-ocannl-1374). Each leg of
   `tools/test-test-run.sh` is a function run by `harness_leg_run 'NAME' leg_N`; a check it cannot
   get past (an extraction or mutant that matched nothing, a fixture repository that will not

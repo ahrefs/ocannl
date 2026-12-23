@@ -5015,9 +5015,16 @@ end
 module Harness_contract = struct
   (* test-run.sh and test-harnesses.sh are production entrypoints, not fixture harnesses, and
      test-test-run.sh is the command that runs the members of test-run.sh's harness, with no leg of
-     its own (gh-ocannl-2002). Standalone harnesses outside the filename convention declare their
-     lifecycle explicitly; Dune actions use the function-only API. *)
-  let entrypoints = [ "tools/test-run.sh"; "tools/test-harnesses.sh"; "tools/test-test-run.sh" ]
+     its own (gh-ocannl-2002), as test-affected-tests.sh is for its harness. Standalone harnesses
+     outside the filename convention declare their lifecycle explicitly; Dune actions use the
+     function-only API. *)
+  let entrypoints =
+    [
+      "tools/test-run.sh";
+      "tools/test-harnesses.sh";
+      "tools/test-test-run.sh";
+      "tools/test-affected-tests.sh";
+    ]
 
   let member path text =
     String.is_suffix path ~suffix:".sh"
@@ -5602,9 +5609,10 @@ end
       ([#!/usr/bin/env bash], [#!/bin/bash], etc.). Non-Bash scripts ([#!/bin/sh], sourced files
       without a Bash shebang) and scripts outside [tools/*.sh] are outside this check.
     - {b Harness initialization:} an unconditional top-level statement before any conditional/loop
-      or locale assignment that sources [test-test-run-common.sh], or sources [harness-support.sh]
-      followed by an unconditional top-level [harness_args] call, is covered by [harness_args] and
-      needs no separate standalone guard.
+      or locale assignment that sources [test-test-run-common.sh] or
+      [test-affected-tests-common.sh], or sources [harness-support.sh] followed by an unconditional
+      top-level [harness_args] call, is covered by [harness_args] and needs no separate standalone
+      guard.
     - {b Locale assignments:} any shell command (top-level, inside compounds or functions, or inside
       [$(...)], backticks, process substitutions, or unquoted heredoc expansions) assigning one of
       [LC_ALL], [LC_CTYPE], [LC_COLLATE], [LC_NUMERIC], [LC_TIME], [LC_MESSAGES], or [LANG] via a
@@ -6035,7 +6043,7 @@ module Locale_guard = struct
           match C.command_argv ~split_redirections:true text with
           | ("." | "source") :: target :: _ -> (
               match sourced_target_basename target with
-              | "test-test-run-common.sh" -> Some `Common
+              | "test-test-run-common.sh" | "test-affected-tests-common.sh" -> Some `Common
               | "harness-support.sh" -> Some `Support
               | _ -> None)
           | "harness_args" :: _ -> Some `Harness_args
@@ -6150,6 +6158,12 @@ module Locale_guard = struct
         ( "harness initialized via test-test-run-common.sh",
           "tools/ok-common.sh",
           "#!/usr/bin/env bash\n. \"$HERE/test-test-run-common.sh\"\nLC_ALL=C sort /dev/null\n",
+          Harness );
+        ( "harness initialized via test-affected-tests-common.sh",
+          "tools/ok-affected-common.sh",
+          "#!/usr/bin/env bash\n\
+           . \"$HERE/test-affected-tests-common.sh\"\n\
+           LC_ALL=C sort /dev/null\n",
           Harness );
         ( "locale-free bash script",
           "tools/ok-no-locale.sh",

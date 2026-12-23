@@ -24,11 +24,17 @@
 # is what runs them beside one another (--jobs) and under a slot; this one is
 # for a person or an agent iterating on a leg, and takes none.
 #
+# A command of another harness split the same way sources this file: the
+# members run are the tools/NAME-*.sh of that list, NAME this command's own
+# name ($0) without its .sh (tools/test-affected-tests.sh, gh-ocannl-2994).
+#
 # Exit: 0 every member run passed; 1 one failed; 2 a usage error, a member
-# that refused its arguments, or no member to run. HUP, INT and TERM in a
-# member stop the run and keep their status (129, 130, 143).
+# that refused its arguments or could not list its legs, a member list that
+# could not be read whole, or no member to run. HUP, INT and TERM in a member
+# stop the run and keep their status (129, 130, 143).
 set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
+family=${0##*/} family=${family%.sh}
 only= only_set=0 list_members=0 subject_rev= revision_set=0
 argc=$# args=()
 while [ $# -gt 0 ]; do
@@ -56,12 +62,18 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+# A list cut short would pass for a shorter family.
+manifest=$("${BASH:-bash}" "$here/test-harnesses.sh" --list) || {
+  rc=$?
+  echo "${0##*/}: $here/test-harnesses.sh --list exited $rc: nothing was run" >&2
+  case $rc in 129|130|143) exit "$rc" ;; *) exit 2 ;; esac
+}
 members=()
 while IFS= read -r member; do
-  case $member in tools/test-test-run-*.sh) members+=("${member#tools/}") ;; esac
-done < <("${BASH:-bash}" "$here/test-harnesses.sh" --list)
+  case $member in tools/"$family"-*.sh) members+=("${member#tools/}") ;; esac
+done <<<"$manifest"
 [ ${#members[@]} -gt 0 ] ||
-  { echo "${0##*/}: $here/test-harnesses.sh --list names no tools/test-test-run-NAME.sh" >&2; exit 2; }
+  { echo "${0##*/}: $here/test-harnesses.sh --list names no tools/$family-NAME.sh" >&2; exit 2; }
 if [ "$list_members" = 1 ]; then
   [ "$argc" = 1 ] || { echo "${0##*/}: --members takes no other argument" >&2; exit 2; }
   printf 'tools/%s\n' "${members[@]}"
@@ -74,13 +86,19 @@ if [ "$only_set" = 1 ]; then
     { echo "${0##*/}: --only '$only' is not a non-empty extended regular expression" >&2; exit 2; }
   holding=()
   for member in "${members[@]}"; do
+    # The census comes from the harness. The selected runner is used when the
+    # leg runs. A member that cannot list its legs may hold the selected one.
+    legs=$(unset OCANNL_TOOL_HARNESS_SUBJECT; "${BASH:-bash}" "$here/$member" --list-legs) || {
+      rc=$?
+      echo "${0##*/}: tools/$member --list-legs exited $rc: nothing was run" >&2
+      case $rc in 129|130|143) exit "$rc" ;; *) exit 2 ;; esac
+    }
     while IFS= read -r leg; do
       case $leg in 'LEG  '*) ;; *) continue ;; esac
       [[ ${leg#LEG  } =~ $only ]] || continue
       holding+=("$member")
       break
-    # The census comes from the harness. The selected runner is used when the leg runs.
-    done < <(unset OCANNL_TOOL_HARNESS_SUBJECT; "${BASH:-bash}" "$here/$member" --list-legs 2>/dev/null)
+    done <<<"$legs"
   done
   [ ${#holding[@]} -gt 0 ] ||
     { echo "${0##*/}: --only '$only' selected no leg of any member (${members[*]}): nothing was tested" >&2; exit 2; }
