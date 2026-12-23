@@ -123,6 +123,9 @@
   low_level
   lowered_nests
   rewrite_kit
+  online_softmax_core
+  online_softmax_backward
+  online_softmax_fold
   online_softmax
   winograd
   prefix_scan
@@ -154,6 +157,12 @@
   hip_mma
   hip_limits
   hip_timing_phase)
+ ; Private: minting [Online_softmax]'s [dp] marker is the license to reassociate its reduction, so
+ ; outside the library the one way to it is [Online_softmax.dprob_local], which checks the gate.
+ (private_modules
+  online_softmax_core
+  online_softmax_backward
+  online_softmax_fold)
  (modes best))
 
 (library

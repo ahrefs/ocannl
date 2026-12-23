@@ -2,8 +2,8 @@
 
    Every recursion in [Lowered_nests.unfold], [Prefix_scan.eval] and [Prefix_scan.operand] follows a
    single writer at a strictly earlier statement position and already terminates without a numeric
-   depth cap; [Online_softmax.find_backward]'s gradient-link [chain] follows [outside_readers]
-   forward and terminates via a visited-node set rather than a fixed cap.
+   depth cap; [Online_softmax_backward.find_backward]'s gradient-link [chain] follows
+   [outside_readers] forward and terminates via a visited-node set rather than a fixed cap.
 
    Legs: 1. [Online_softmax] block fold ([Lowered_nests.unfold] at [find_fold]): (a) a 10-step
    elementwise mask chain built from 1D ranges unfolds all the way to the ranges so zero [seq, seq]
