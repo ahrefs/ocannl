@@ -1893,6 +1893,19 @@ type stage_splice =
   | Splice_anchor of Indexing.symbol  (** The start of the anchor's body. *)
   | Splice_pipelined of Indexing.symbol  (** The anchor, as the rotor of a pipelined stage. *)
 
+(* Positions refer to the copy loops, in source order for dense copies and [st_iterated] order
+   otherwise. The plan precedes allocation of their fresh symbols. *)
+type stage_fold =
+  | Bind_copy of int
+  | Divide_copy of { sf_loop : int; sf_width : int; sf_steps : int }
+  | Drop_copy of { sf_loop : int; sf_extent : int }
+  | Restrict_copy
+
+type stage_copy = {
+  sc_dense_axes : (int * int) list option;
+  sc_folds : (Indexing.symbol * stage_fold) list;
+}
+
 type stage_kernel = {
   sk_access : stage_access;
   sk_shared : bool;
@@ -1900,9 +1913,7 @@ type stage_kernel = {
   sk_swizzle : Low_level.swizzle_kind option;
   sk_pipeline_depth : int;
   sk_tile_dims : int array;  (** The tile's dims, the minor one padded by [pad_stride]. *)
-  sk_stage_axes : Low_level.hardware_axis_info list;  (** The kernel's hardware axes when shared. *)
-  sk_dense_copy : bool;
-  sk_in_scope : floop list;  (** The loops enclosing the staging point, outermost-first. *)
+  sk_copy : stage_copy;
   sk_splice : stage_splice;
 }
 
@@ -1951,6 +1962,52 @@ let stage_copy_candidate ~dense ~slot ~width loops =
       else
         List.filter loops ~f:(fun (_, e, f) -> (not f) && e <= width)
         |> List.max_elt ~compare:(fun (_, e1, _) (_, e2, _) -> Int.compare e1 e2)
+
+(* Workgroup slots consume copy loops innermost first. Dense copies can refold a quotient, but every
+   nontrivial slot must divide. When the greedy choice stalls, restart on the consumer's loops: a
+   guard can be faster than reassigning slot 0 (gh-ocannl-2577). *)
+let stage_copy_partition ~access ~cooperative ~dense_eligible threads =
+  let rec assign sc_dense_axes remaining folds = function
+    | [] -> { sc_dense_axes; sc_folds = List.rev folds }
+    | (t, from_, width, slot) :: rest -> (
+        let dense = Option.is_some sc_dense_axes in
+        if (not dense) && List.mem access.st_reused t ~equal:Indexing.equal_symbol then
+          assign sc_dense_axes remaining folds rest
+        else
+          let candidate =
+            if from_ = 0 && width > 1 then stage_copy_candidate ~dense ~slot ~width remaining
+            else None
+          in
+          match candidate with
+          | None when dense && (from_ <> 0 || width <> 1) -> fallback ()
+          | None -> assign sc_dense_axes remaining ((t, Restrict_copy) :: folds) rest
+          | Some (loop, extent, _) ->
+              let steps = extent / width in
+              let fold =
+                if extent % width <> 0 then Drop_copy { sf_loop = loop; sf_extent = extent }
+                else if dense && steps = 1 then Bind_copy loop
+                else Divide_copy { sf_loop = loop; sf_width = width; sf_steps = steps }
+              in
+              let remaining =
+                List.filter_map remaining ~f:(fun ((i, _, _) as entry) ->
+                    if i <> loop then Some entry
+                    else if dense && steps > 1 then Some (i, steps, true)
+                    else None)
+              in
+              assign sc_dense_axes remaining ((t, fold) :: folds) rest)
+  and fallback () =
+    let loops =
+      if Option.is_some cooperative then []
+      else List.mapi access.st_iterated ~f:(fun i s -> (i, stage_extent access s, false))
+    in
+    assign None loops [] threads
+  in
+  if dense_eligible then
+    let axes =
+      Array.to_list access.st_tile_axes |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
+    in
+    assign (Some axes) (List.mapi axes ~f:(fun i (_, e) -> (i, e, false))) [] threads
+  else fallback ()
 
 (* [Stage]'s judgment: every precondition of both arms, in the order the op has always checked them,
    and nothing minted -- no tile, no fresh symbol, no placement. *)
@@ -2442,8 +2499,8 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
       (not transposed_source_minor) || Option.is_some swizzle
       || tile_dims.(Array.length tile_dims - 1) * Ops.prec_in_bytes prec % 32 <> 0
     in
-    let dense_copy =
-      shared && Option.is_none cooperative && transposed_layout_ok
+    let dense_eligible =
+      shared && Option.is_none cooperative && transposed_layout_ok && Option.is_some lstar_depth
       && (not (List.is_empty reused))
       && Array.for_all decomp ~f:(fun (_, outer, _) ->
           List.for_all outer ~f:(fun (_, s) ->
@@ -2459,41 +2516,6 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
           |> List.fold ~init:(Some 1) ~f:(fun next (c, s) ->
               Option.bind next ~f:(fun n -> if c = n then Some (n * extent s) else None))
           |> Option.value_map ~default:false ~f:(Int.equal e))
-      (* Every in-scope workgroup axis must divide a remaining copy loop so no axis falls back to a
-         guard or representative thread. *)
-      && Option.value_map lstar_depth ~default:false ~f:(fun ld ->
-          let remaining =
-            ref
-              (Array.to_list tile_axes
-              |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
-              |> List.map ~f:(fun (a, e) -> (a, e, false)))
-          in
-          Array.to_list (Array.sub stack0 ~pos:0 ~len:(ld + 1))
-          |> List.rev
-          |> List.for_all ~f:(fun fl ->
-              match fl.axis with
-              | Workgroup | Workgroup_reduce -> (
-                  let w = fl.to_ - fl.from_ + 1 in
-                  if fl.from_ <> 0 || w < 1 then false
-                  else if w = 1 then true
-                  else
-                    let slot =
-                      List.find_exn stage_axes ~f:(fun a ->
-                          Poly.equal a.ha_kind `Workgroup
-                          && Indexing.equal_symbol a.ha_index fl.index)
-                      |> fun a -> a.ha_slot
-                    in
-                    match stage_copy_candidate ~dense:true ~slot ~width:w !remaining with
-                    | Some (a, e, _) when e % w = 0 ->
-                        let q = e / w in
-                        remaining :=
-                          List.filter_map !remaining ~f:(fun (b, eb, fb) ->
-                              if a <> b then Some (b, eb, fb)
-                              else if q > 1 then Some (b, q, true)
-                              else None);
-                        true
-                    | _ -> false)
-              | Serial | Grid | Vectorized | Unrolled -> true))
     in
     (* The splice target. With an anchor L* (an outer-part symbol or reused workgroup axis), the
        load nest goes at the start of L*'s body. A shared stage with no anchor (e.g. staging a
@@ -2527,6 +2549,21 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
           Array.to_list (Array.sub stack0 ~pos:0 ~len)
       | None -> []
     in
+    let threads =
+      if not shared then []
+      else
+        List.rev in_scope
+        |> List.filter_map ~f:(fun fl ->
+            match fl.axis with
+            | Workgroup | Workgroup_reduce ->
+                let axis =
+                  List.find_exn stage_axes ~f:(fun a ->
+                      Poly.equal a.ha_kind `Workgroup && Indexing.equal_symbol a.ha_index fl.index)
+                in
+                Some (fl.index, fl.from_, fl.to_ - fl.from_ + 1, axis.ha_slot)
+            | Serial | Grid | Vectorized | Unrolled -> None)
+    in
+    let copy = stage_copy_partition ~access ~cooperative ~dense_eligible threads in
     (* Every workgroup slot active in the kernel's launch must be either reused by this tile's
        cooperative load or bound by an enclosing loop at the staging point (restricted to [w == 0]
        below): hardware threads differing only in an uncovered slot would all execute the loads,
@@ -2542,14 +2579,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
           List.filter_map wg_axes ~f:(fun a -> if a.ha_extent > 1 then Some a.ha_slot else None)
           |> List.dedup_and_sort ~compare:Int.compare
         in
-        let covered =
-          List.filter_map in_scope ~f:(fun fl ->
-              match fl.axis with
-              | Workgroup | Workgroup_reduce ->
-                  List.find_map wg_axes ~f:(fun a ->
-                      if Indexing.equal_symbol a.ha_index fl.index then Some a.ha_slot else None)
-              | Serial | Grid | Unrolled | Vectorized -> None)
-        in
+        let covered = List.map threads ~f:(fun (_, _, _, slot) -> slot) in
         (* Cooperative staging covers slot 0 by construction: the fresh lane loop is the innermost
            Workgroup loop of the load nest, and extent agreement with the kernel's other slot-0
            loops is enforced downstream by [validate_parallel]'s barrier-strength uniformity. *)
@@ -2635,9 +2665,7 @@ let stage_plan ~source ~tile_loops ~shared ~cooperative ~hoisted ~swizzle ~pad_s
         sk_swizzle = swizzle;
         sk_pipeline_depth = pipeline_depth;
         sk_tile_dims = tile_dims;
-        sk_stage_axes = stage_axes;
-        sk_dense_copy = dense_copy;
-        sk_in_scope = in_scope;
+        sk_copy = copy;
         sk_splice = splice;
       }
 
@@ -2752,9 +2780,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
     sk_swizzle = swizzle;
     sk_pipeline_depth = pipeline_depth;
     sk_tile_dims = tile_dims;
-    sk_stage_axes = stage_axes;
-    sk_dense_copy = dense_copy;
-    sk_in_scope = in_scope;
+    sk_copy = copy;
     sk_splice = splice;
   } =
     kp
@@ -2766,7 +2792,6 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
     st_prec = prec;
     st_decomp = decomp;
     st_tile_axes = tile_axes;
-    st_reused = reused;
     st_iterated = iterated;
     _;
   } =
@@ -2775,36 +2800,35 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
   let extent = stage_extent access and tile_terms = stage_tile_terms decomp in
   let tile = new_tile (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims in
   let opt = place_local_tile opt tile site in
-  let copy_loops, load_src_idcs, tile_store_idcs, copy_reused =
-    if dense_copy then (
-      let axes = Array.map tile_axes ~f:(fun (a, e) -> (a, Indexing.get_symbol (), e)) in
-      let tiled_sym = Array.create ~len:(Indexing.Index_vec.length idcs0) None in
-      Array.iter axes ~f:(fun (a, q, _) -> tiled_sym.(a) <- Some q);
-      let source_idcs =
-        Indexing.Index_vec.mapi idcs0 ~f:(fun a idx ->
-            match tiled_sym.(a) with
-            | None -> idx
-            | Some q ->
-                let tp, outer, offset = decomp.(a) in
-                normalize_affine ~terms:((stage_compaction_factor tp, q) :: outer) ~offset)
-      in
-      ( Array.to_list axes
-        |> List.sort ~compare:(fun (a, _, _) (b, _, _) -> Int.compare a b)
-        |> List.map ~f:(fun (_, q, e) -> (q, e)),
-        source_idcs,
-        Indexing.Index_vec.of_array_map axes ~f:(fun (_, q, _) -> Indexing.Iterator q),
-        [] ))
-    else
-      let fresh = List.map iterated ~f:(fun s -> (s, Indexing.get_symbol ())) in
-      let load_sym s =
-        match List.Assoc.find fresh ~equal:Indexing.equal_symbol s with Some s' -> s' | None -> s
-      in
-      let subst_terms terms = List.map terms ~f:(fun (c, s) -> (c, load_sym s)) in
-      ( List.map fresh ~f:(fun (s, s') -> (s', extent s)),
-        Indexing.Index_vec.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym),
-        Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
-            normalize_affine ~terms:(subst_terms (tile_terms a)) ~offset:0),
-        reused )
+  let copy_loops, load_src_idcs, tile_store_idcs =
+    match copy.sc_dense_axes with
+    | Some dense_axes ->
+        let axes = Array.map tile_axes ~f:(fun (a, _) -> (a, Indexing.get_symbol ())) in
+        let tiled_sym = Array.create ~len:(Indexing.Index_vec.length idcs0) None in
+        Array.iter axes ~f:(fun (a, q) -> tiled_sym.(a) <- Some q);
+        let source_idcs =
+          Indexing.Index_vec.mapi idcs0 ~f:(fun a idx ->
+              match tiled_sym.(a) with
+              | None -> idx
+              | Some q ->
+                  let tp, outer, offset = decomp.(a) in
+                  normalize_affine ~terms:((stage_compaction_factor tp, q) :: outer) ~offset)
+        in
+        ( List.map dense_axes ~f:(fun (a, e) -> (Option.value_exn tiled_sym.(a), e)),
+          source_idcs,
+          Indexing.Index_vec.of_array_map axes ~f:(fun (_, q) -> Indexing.Iterator q) )
+    | None ->
+        let fresh = List.map iterated ~f:(fun s -> (s, Indexing.get_symbol ())) in
+        let load_sym s =
+          match List.Assoc.find fresh ~equal:Indexing.equal_symbol s with
+          | Some s' -> s'
+          | None -> s
+        in
+        let subst_terms terms = List.map terms ~f:(fun (c, s) -> (c, load_sym s)) in
+        ( List.map fresh ~f:(fun (s, s') -> (s', extent s)),
+          Indexing.Index_vec.map idcs0 ~f:(Indexing.rename_symbols ~f:load_sym),
+          Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
+              normalize_affine ~terms:(subst_terms (tile_terms a)) ~offset:0) )
   in
   let tile_read_idcs =
     Indexing.Index_vec.of_array_map tile_axes ~f:(fun (a, _) ->
@@ -2878,16 +2902,9 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
             For_loop { index = s; from_ = 0; to_ = ext' - 1; body; axis = Serial }
         | _ -> For_loop { index = s; from_ = 0; to_ = e - 1; body; axis = Serial })
   in
-  (* In-scope workgroup axes that do not participate in this tile would load redundantly. Each one
-     is folded into a serial copy loop of its own (gh-ocannl-1661), the [Divide_inner] /
-     [Drop_inner] partition of the lane-aware mode above with the axis's own threads as the lanes:
-     [s := w * s + t] over [e / w] steps when the axis extent [w] divides the loop's extent [e] (the
-     innermost such loop, so consecutive threads touch consecutive minor-axis elements), else [s :=
-     t] under [t < e] when [e <= w] (the longest such loop). Only an axis no remaining loop admits
-     keeps the representative-thread discipline: one thread ([t == 0]) loads for all. The
-     restriction it replaces serialized the whole copy onto one row of threads, whose few loads in
-     flight bound deep-K staged tiles (gh-ocannl-1661: 1.9x at gpt2_mini's outproj on CUDA). The
-     lane-aware mode keeps the restriction: its lane loop already partitions the copy. *)
+  (* Each division substitutes [s := width * s + t]. Applying a later division to the same loop
+     therefore leaves the earlier thread index in the low digits. Keep one-step fallback loops
+     intact, even though dense exact binds erase them. *)
   let restrict t body =
     If
       {
@@ -2905,82 +2922,42 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
     | stmt -> stmt
   in
   let load_nest =
-    if not shared then load_nest
-    else
-      let unfolded =
-        ref
-          (if Option.is_some cooperative then []
-           else List.map copy_loops ~f:(fun (s', e) -> (s', e, false)))
-      in
-      let axes = stage_axes in
-      (* Slots are assigned innermost-first by [hardware_axes]. Give slot 0 first choice of the
-         minor copy loop; higher slots take the remaining dividing loops, re-folding an
-         already-folded loop only when no untouched axis divides them (dense 3D workgroups). *)
-      List.fold (List.rev in_scope) ~init:load_nest ~f:(fun body fl ->
-          match fl.axis with
-          | (Workgroup | Workgroup_reduce)
-            when not (List.mem copy_reused fl.index ~equal:Indexing.equal_symbol) -> (
-              let t = fl.index and w = fl.to_ - fl.from_ + 1 in
-              let slot =
-                List.find_exn axes ~f:(fun a ->
-                    Poly.equal a.ha_kind `Workgroup && Indexing.equal_symbol a.ha_index t)
-                |> fun a -> a.ha_slot
-              in
-              let candidate = stage_copy_candidate ~dense:dense_copy ~slot ~width:w !unfolded in
-              let take s' =
-                unfolded :=
-                  List.filter !unfolded ~f:(fun (s'', _, _) -> not (Indexing.equal_symbol s' s''))
-              in
-              let replace s' q =
-                unfolded :=
-                  List.map !unfolded ~f:(fun (s'', e'', f'') ->
-                      if Indexing.equal_symbol s' s'' then (s'', q, true) else (s'', e'', f''))
-              in
-              match (fl.from_, candidate) with
-              | 0, Some (s', e, _) when w > 1 && e % w = 0 ->
-                  let q = e / w in
-                  if dense_copy && q = 1 then (
-                    take s';
-                    fold_copy_loop ~s'
-                      ~f:(fun cbody ->
-                        map_code
-                          ~fidx:(subst_axis_index ~sym:s' ~by:{ terms = [ (1, t) ]; offset = 0 })
-                          cbody)
-                      body)
-                  else (
-                    if dense_copy then replace s' q else take s';
-                    fold_copy_loop ~s'
-                      ~f:(fun cbody ->
-                        For_loop
-                          {
-                            index = s';
-                            from_ = 0;
-                            to_ = q - 1;
-                            axis = Serial;
-                            body =
-                              map_code
-                                ~fidx:
-                                  (subst_axis_index ~sym:s'
-                                     ~by:{ terms = [ (w, s'); (1, t) ]; offset = 0 })
-                                cbody;
-                          })
-                      body)
-              | 0, Some (s', e, _) when w > 1 ->
-                  take s';
-                  fold_copy_loop ~s'
-                    ~f:(fun cbody ->
-                      If
-                        {
-                          cond = (range_guard ~iprec (Indexing.Iterator t) e, iprec);
-                          body =
-                            map_code
-                              ~fidx:
-                                (subst_axis_index ~sym:s' ~by:{ terms = [ (1, t) ]; offset = 0 })
-                              cbody;
-                        })
-                    body
-              | _ -> restrict t body)
-          | _ -> body)
+    let loops = Array.of_list copy_loops in
+    List.fold copy.sc_folds ~init:load_nest ~f:(fun body (t, fold) ->
+        let bind loop ~f =
+          let s', _ = loops.(loop) in
+          fold_copy_loop ~s'
+            ~f:(fun cbody ->
+              f
+                (map_code
+                   ~fidx:(subst_axis_index ~sym:s' ~by:{ terms = [ (1, t) ]; offset = 0 })
+                   cbody))
+            body
+        in
+        match fold with
+        | Restrict_copy -> restrict t body
+        | Bind_copy loop -> bind loop ~f:Fn.id
+        | Drop_copy { sf_loop = loop; sf_extent = extent } ->
+            bind loop ~f:(fun body ->
+                If { cond = (range_guard ~iprec (Indexing.Iterator t) extent, iprec); body })
+        | Divide_copy { sf_loop = loop; sf_width = width; sf_steps = steps } ->
+            let s', _ = loops.(loop) in
+            fold_copy_loop ~s'
+              ~f:(fun cbody ->
+                For_loop
+                  {
+                    index = s';
+                    from_ = 0;
+                    to_ = steps - 1;
+                    axis = Serial;
+                    body =
+                      map_code
+                        ~fidx:
+                          (subst_axis_index ~sym:s'
+                             ~by:{ terms = [ (width, s'); (1, t) ]; offset = 0 })
+                        cbody;
+                  })
+              body)
   in
   (* The lane loop wraps the (possibly lane-restricted) load nest, including the [w == 0]
      restrictions along other in-scope workgroup axes; the barriers stay its siblings at the staging
