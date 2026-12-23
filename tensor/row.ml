@@ -4804,15 +4804,11 @@ let visit_rows_for_row_solution env v ~value =
    open takes the first tag whose consequences [fits] accepts, and [settled] says one did
    (gh-ocannl-1968). With [merge_pairs], a window pair with both outputs open applies its size
    equation instead (gh-ocannl-2038); that pass comes only after no open tag would settle, since a
-   tag settled first can solve one output and leave the pair to the solved arms, which are exact.
-   [checkpoint] captures the module-level inference state and returns what puts it back
-   ([capture_globals]/[restore_globals], defined below [unify_dim]): a refused tag leaves no trace
-   (gh-ocannl-2129). *)
+   tag settled first can solve one output and leave the pair to the solved arms, which are exact. *)
 type settling = {
   mutable settled : bool;
   merge_pairs : bool;
   fits : constraint_ list -> environment -> bool;
-  checkpoint : unit -> unit -> unit;
 }
 
 (* Shared alias-class membership over [env.dims_mentioning]: true when [v]'s representative or a
@@ -5356,16 +5352,16 @@ let%track6_sexp rec unify_dim ?settling ~stage origin (eq : dim * dim) env : con
     | None -> ([ held ], env)
     | Some settling -> (
         let attempt ~vet basis =
-          let restore = settling.checkpoint () in
+          let saved = capture_globals () in
           match solve basis with
           | constrs, env'
             when (not (phys_equal env' env)) && ((not vet) || settling.fits constrs env') ->
               Some (constrs, env')
           | _ ->
-              restore ();
+              (Restore.globals [@alert "-session_boundary"]) saved;
               None
           | exception (Shape_error _ as e) when vet ->
-              restore ();
+              (Restore.globals [@alert "-session_boundary"]) saved;
               raise e
         in
         let rec first_fit = function
@@ -9476,17 +9472,15 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
     let rec settle_window ~merge_pairs kept = function
       | [] -> None
       | (Dim_eq { d1; d2; origin } as held) :: rest ->
-          let checkpoint () =
-            let saved = capture_globals () in
-            fun () -> (Restore.globals [@alert "-session_boundary"]) saved
-          in
           let fits constrs env =
-            let restore = checkpoint () in
-            Exn.protect ~finally:restore ~f:(fun () ->
+            let saved = capture_globals () in
+            Exn.protect
+              ~finally:(fun () -> (Restore.globals [@alert "-session_boundary"]) saved)
+              ~f:(fun () ->
                 match solve constrs env with _ -> true | exception Shape_error _ -> false)
           in
-          let settling = { settled = false; merge_pairs; fits; checkpoint } in
-          let restore = checkpoint () in
+          let settling = { settled = false; merge_pairs; fits } in
+          let saved = capture_globals () in
           let more, env =
             try unify_dim ~settling ~stage origin (d1, d2) env
             with Shape_error (s, trace) ->
@@ -9494,7 +9488,7 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
           in
           if settling.settled then Some (List.rev_append kept (more @ rest), env)
           else (
-            restore ();
+            (Restore.globals [@alert "-session_boundary"]) saved;
             settle_window ~merge_pairs (held :: kept) rest)
       | held :: rest -> settle_window ~merge_pairs (held :: kept) rest
     in
