@@ -6848,7 +6848,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   `tools/test-merge-build-check.sh`'s `SYS_PATH`) carry the caller's active `bash` and `awk`
   shims in a private two-tool directory so isolated sub-calls stay under those pins without
   leaking toolchain binaries (gh-ocannl-2496).
-- On macOS, `runtest-sweep_components` puts system awk first in the driver's input PATH. Its
+- On macOS, `runtest-sweep_mawk_pin_probe` puts system awk first in the driver's input PATH. Its
   child runs the planted staging#2244 probe with a system-only PATH and with the driver's PATH.
   It checks for the exact BWK result (exit 0) and mawk defect (exit 1), so a lost symlink or
   subprocess PATH injection makes the alias fail.
@@ -6864,14 +6864,24 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   quoting its far-side text ships with -- in `tools/sweep-supervisor.sh` (gh-ocannl-1380), so a
   fixture or a live witness on a GPU box sources the shipped text instead of restating it or
   cutting it out of `tools/sweep.sh` with sed. Their caller-owned
-  variables and callback dependencies are listed at each file's head. `runtest-sweep_components`
-  exercises the sourced functions without running a sweep; `bash test/operations/sweep_components.sh
-  state` (also `lab`, `fleet`, `fingerprint`, `tokens`) isolates one fixture. The default runs all four plus broken
-  component controls; `runtest-sweep_harness` remains the integration check.
-  Its `sweep_remote_fixture.sh` local SSH mode executes the emitted commands with isolated
+  variables and callback dependencies are listed at each file's head. `runtest-sweep_components-COMPONENT`
+  (`lab`, `fleet`, `fingerprint`, `state`, `tokens`, `supervisor`) exercises the sourced functions
+  without running a sweep: one component's fixture and the broken components it must reject, over
+  that component's own tools. `bash test/operations/sweep_components.sh` runs them all. No alias
+  aggregates them: `tools/ci-shard.sh` deals every `runtest-*` alias of the directory as a unit, so
+  an aggregate would run its members again on another shard.
+  The sweep itself is tested by three rules (gh-ocannl-2994), each with an alias of its own so that
+  dune runs them beside one another. `runtest-sweep_aggregators` holds the contracts of the two
+  aggregators and the streak checker over records alone: seconds, and the alias to iterate on
+  (gh-ocannl-2603). `runtest-sweep_harness` is the integration check. `runtest-sweep_remote`
+  (`sweep_remote_fixture.sh`) executes the emitted remote commands with isolated
   homes and cloned repos: prep and real locks, boot-specific PATH and widths, collected kernel
-  evidence, guest-identity retries and serial reruns. The harness header audits unreachable
-  decisions; `sweep_harness.sh --remote-only` isolates these command-path fixtures.
+  evidence, guest-identity retries and serial reruns, then the mutants those cases must reject;
+  `sweep_remote.sh --no-controls` leaves the mutants out. The last two run nested sweeps over
+  `sweep_harness_fixture.sh`, and all three share `sweep_harness_common.sh`, whose ERR report names
+  the script and, for a line in a sourced file, that file. A case that runs no sweep goes to the
+  aggregators' script; there it does not wait for an integration run. The `sweep_harness.sh` header
+  audits unreachable decisions.
   `runtest-sweep_leg_scripts` runs the real diagnostic wrappers against stubbed Dune.
   The integration fixtures generate their diagnostic stand-ins at the swept ref, so edits to the
   real wrappers reach the focused alias.
@@ -7888,7 +7898,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   however spawned — writes into, or truncates, the action's file (a child is the parent's
   fixture, and `cc_march_census`'s emit children relaunch its executable from the directory of
   the action that spawned them). A process that is not Verdict-linked must unset it before running a
-  Verdict-linked fixture (`sweep_harness.sh`, beside its `OCANNL_BACKEND` neutralization). A record kind the
+  Verdict-linked fixture (`sweep_harness_common.sh`). A record kind the
   aggregator does not judge (`OCANNL_TOOL_VERDICT_<KIND>`: a hatched claim's `BYPASS` and `CHECKED`
   records and an instrument's `MEASURE`, gh-ocannl-996, which `tools/aggregate-bypasses.sh` reads
   instead, or a newer Verdict's) passes through it, so a bypassed claim -- which executed -- never
@@ -8094,7 +8104,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   buys dependency tracking, never insulation. A test that CONSTRUCTS a child environment — a fixture
   driving a script, a harness nesting a tool — must therefore neutralize what the launcher exported
   rather than only adding to it; otherwise it reads the launcher's backend and is green everywhere
-  except inside the sweep, the one place its verdict gates anything. `test/operations/sweep_harness.sh`
+  except inside the sweep, the one place its verdict gates anything. `test/operations/sweep_harness_fixture.sh`
   is the worked example (gh-ocannl-893): the nested sweep's environment is built with
   `env -u OCANNL_BACKEND -u OCANNL_TOOL_SWEEP_CAP -u OCANNL_TOOL_SWEEP_CONTEXT_CAP` (every
   sweep knob added since is pinned there explicitly, `OCANNL_TOOL_SWEEP_JOBS` included), and one

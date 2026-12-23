@@ -230,9 +230,10 @@ let executable path =
 
 let () =
   let check_mawk_only = Array.length Sys.argv = 2 && String.equal Sys.argv.(1) "--check-mawk" in
-  if (not check_mawk_only) && Array.length Sys.argv <> 2 && Array.length Sys.argv <> 5 then (
+  if (not check_mawk_only) && not (List.mem (Array.length Sys.argv) [ 2; 3; 5 ]) then (
     prerr_endline
-      "usage: sweep_harness_driver (--check-mawk | HARNESS [SWEEP AGGREGATE_SKIPS VERDICT_PROBE])";
+      "usage: sweep_harness_driver (--check-mawk | HARNESS [ARG | SWEEP AGGREGATE_SKIPS \
+       VERDICT_PROBE])";
     exit 2);
   check_resolution ();
   let stat_kind path = try Some (Unix.stat path).st_kind with Unix.Unix_error _ -> None in
@@ -286,7 +287,8 @@ let () =
     |> Ir.Compiler_options.render
   in
   let argv =
-    if Array.length Sys.argv = 2 then [| bash; Sys.argv.(1) |]
+    if Array.length Sys.argv <= 3 then
+      Array.append [| bash |] (Array.sub Sys.argv 1 (Array.length Sys.argv - 1))
     else
       [|
         bash;
