@@ -17,8 +17,10 @@
    the instance: on each site below, the fused twin of EVERY whole-routine seed the search would
    propose ([Autotune.search_seeding]'s [ss_whole], sketch and coalesced, each seed's flag-flipped
    twin) is compiled and run. These twins probe fusion independently of the family tree's
-   fused-flavor preconditions. Every admitted twin must equal the untuned two-kernel run; every
-   other one must be refused typed (a crash is not a quiet exclusion from the population).
+   fused-flavor preconditions. Every plain block-tile twin must run (gh-ocannl-3009). Tensorized
+   twins may decline with a typed refusal. Every admitted twin must equal the untuned two-kernel
+   run. At least one plain block-tile twin must run across the sweep. Which sites offer that class
+   and how many seeds they offer can vary.
 
    The sites are chosen for their single-trip producers: one full k block and an edge (the k-split,
    batched as in transformer_names and not), four full blocks and an edge, k exactly one block (a
@@ -73,10 +75,23 @@ type outcome =
           into): the candidate a search would have counted as declined. *)
   | Crashed of string  (** Any other exception: never a quiet exclusion from the population. *)
 
+(* [family_schedule] sends every non-MMA sketch through [Privatize]: its block-tile store-back is a
+   plain write. [ss_whole] has no untiled direct-accumulation seed. Keep CPU packed tiles separate:
+   flipping an unfused seed bypasses the family's partial-accumulation guard (gh-ocannl-1612). *)
+type pipeline = Plain_block_tile | Cpu_packed | Tensorized
+
+let pipeline (q : Autotune.sketch_params) =
+  if not q.sk_mma then Plain_block_tile
+  else if (not q.sk_gpu) && (not q.sk_conv) && q.sk_bk > 0 then Cpu_packed
+  else Tensorized
+
 type twin = {
+  pipeline : pipeline;
   partitioned : bool;  (** The twin's schedule carries a [Partition]. *)
   outcome : outcome;
 }
+
+let admitted t = match t.outcome with Ran _ -> true | Refused _ | Crashed _ -> false
 
 (* Every twin of every site, for the cross-site claims. *)
 let all_twins : twin list ref = ref []
@@ -147,7 +162,7 @@ let sweep ?(admits_partitioned = false) tag build =
         eprintf "%s: twin %s refused: %s (not part of the golden)\n%!" tag label (one_line msg)
     | Crashed msg ->
         eprintf "%s: twin %s CRASHED: %s (not part of the golden)\n%!" tag label (one_line msg));
-    { partitioned = !partitioned; outcome }
+    { pipeline = pipeline q; partitioned = !partitioned; outcome }
   in
   let twins = List.map twin_params ~f:run in
   let ran =
@@ -156,6 +171,16 @@ let sweep ?(admits_partitioned = false) tag build =
   eprintf "%s: %d twins swept, %d ran, %d partitioned (not part of the golden)\n%!" tag
     (List.length twins) (List.length ran)
     (List.count twins ~f:(fun t -> t.partitioned));
+  List.iter [ Plain_block_tile; Cpu_packed; Tensorized ] ~f:(fun kind ->
+      let name =
+        match kind with
+        | Plain_block_tile -> "plain block tile"
+        | Cpu_packed -> "CPU packed"
+        | Tensorized -> "tensorized"
+      in
+      let group = List.filter twins ~f:(fun t -> Poly.equal t.pipeline kind) in
+      eprintf "%s: %s: %d swept, %d ran (not part of the golden)\n%!" tag name (List.length group)
+        (List.count group ~f:admitted));
   all_twins := !all_twins @ twins;
   (* The convolution family seeds its GPU leg only through a tensorized pipeline (an advertised tile
      for its f32 operands: none on CUDA outside tf32, nor on HIP), so a site the seeder judges a
@@ -176,8 +201,12 @@ let sweep ?(admits_partitioned = false) tag build =
     | `Withheld aggregation -> (false, Some aggregation)
   in
   let claim label xs ~f = gated_all ?aggregation ~when_ ~on:backend_name label xs ~f in
-  claim (tag ^ ": every fused twin swept runs or is refused typed") twins ~f:(fun t ->
-      match t.outcome with Ran _ | Refused _ -> true | Crashed _ -> false);
+  (* Quantify over the whole sweep: some sites have only tensorized seeds, and a refusal must remain
+     visible even when another twin keeps the bitwise comparison nonempty. *)
+  claim (tag ^ ": no plain block-tile twin is refused and no twin crashes") twins ~f:(fun t ->
+      match (t.pipeline, t.outcome) with
+      | _, Ran _ | (Cpu_packed | Tensorized), Refused _ -> true
+      | Plain_block_tile, Refused _ | _, Crashed _ -> false);
   claim (tag ^ ": every admitted fused twin equals the unfused reference bitwise") ran
     ~f:(fun got -> Array.equal Float.equal got want);
   (* gh-ocannl-1733: a k-split's last segment, a loop starting above 0, is the last writer of the
@@ -188,7 +217,7 @@ let sweep ?(admits_partitioned = false) tag build =
   if admits_partitioned then
     gated_exists ~when_:is_cpu ~on:backend_name
       (tag ^ ": a Partition-carrying fused twin is admitted") twins ~f:(fun t ->
-        t.partitioned && match t.outcome with Ran _ -> true | Refused _ | Crashed _ -> false)
+        t.partitioned && admitted t)
 
 (* A GEMM [z = x . w] over [b] batch rows ([b = 0]: unbatched) with an elementwise tail [z + pos],
    [pos] broadcast along the rows. Values: x in [0, 3] by quarters, w and pos small integers. *)
@@ -271,6 +300,8 @@ let () =
   sweep "conv3" (conv ~hw:11 ~ic:4 ~kw:3 ~oc:8 "conv3");
   (* A 1x1 window: the kernel loops are single-trip. *)
   sweep "conv1" (conv ~hw:8 ~ic:8 ~kw:1 ~oc:16 "conv1");
+  p_exists "the sweep runs a plain block-tile fused twin" !all_twins ~f:(fun t ->
+      Poly.equal t.pipeline Plain_block_tile && admitted t);
   (* The CPU packed seeds partition their padded k-block loop (gh-ocannl-1670), so on a C backend
      the sweep reaches Partition-carrying twins: the class this sweep exists for is in its
      population, admitted or refused. *)
