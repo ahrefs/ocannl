@@ -31,10 +31,11 @@
    by their enclosing loop extents (an element gather reads its pointer once per element, an
    [ldmatrix] address or a whole-fragment load once). The count must be the cost model's for that
    statement under the backend's own description -- [mma_operand_loads] for the load forms -- so a
-   renderer that starts reloading a fragment, or a description whose tile, reload, whole-fragment or
-   [ldmatrix] flag drifts from the loop, disagrees here with no device. The counter reads
-   line-shaped forms only: one loop header ([for (...; __x < N; ...) {]), closing brace or statement
-   per line, as the renderers emit them. *)
+   renderer that starts reloading a fragment, or a description whose tile, reload or load form
+   drifts from the loop, disagrees here with no device. An [ldmatrix] operand's bytes per lane are
+   also compared with the registers its instruction fills. The counter reads line-shaped forms only:
+   one loop header ([for (...; __x < N; ...) {]), closing brace or statement per line, as the
+   renderers emit them. *)
 
 open Base
 open Verdict.Claims
@@ -286,6 +287,25 @@ let executed_loads lines =
   | Some ([], a, b) -> Some (a, b)
   | Some _ | None -> None
 
+(* Whether each operand's description names the matrix load the loop renders for it: an
+   [ldmatrix.xN] into that operand's registers fills [N] 4-byte ones per lane, and no other form
+   issues one. *)
+let ldmatrix_widths_agree lines (a_load, b_load) =
+  let rendered ~into =
+    List.find_map lines ~f:(fun line ->
+        if String.is_substring line ~substring:into then
+          Option.bind (String.substr_index line ~pattern:"ldmatrix.sync.aligned.m8n8.x")
+            ~f:(fun at -> Char.get_digit line.[at + String.length "ldmatrix.sync.aligned.m8n8.x"])
+        else None)
+  in
+  let agrees (load : Ir.Cost_model.operand_load) ~into =
+    match (load, rendered ~into) with
+    | Ldmatrix { lane_bytes }, Some registers -> lane_bytes = 4 * registers
+    | (Fragment_load | Gather _), None -> true
+    | Ldmatrix _, None | (Fragment_load | Gather _), Some _ -> false
+  in
+  agrees a_load ~into:"(__mma_a0)" && agrees b_load ~into:"(__mma_b0)"
+
 let lanes table = Option.value_map table.mma ~default:1 ~f:(fun mma -> mma.BI.mma_simd_width)
 
 (* Several tile multiples per axis, so a reload across a free axis or a tile drift changes the
@@ -319,7 +339,7 @@ let counted table ~scope (a_prec, b_prec, d_prec) =
                                   match l with `Plain -> "plain" | `Swizzled_b128 -> "swizzled"
                                 in
                                 Option.equal (fun (a, b) (a', b') -> a = a' && b = b') model got
-                                && Option.is_some got
+                                && Option.is_some got && ldmatrix_widths_agree lines loads
                                 ||
                                 (Stdio.eprintf
                                    "%s %s %dx%dx%d ta %b tb %b a %s b %s: rendered loads %s, cost \
@@ -334,7 +354,7 @@ let counted table ~scope (a_prec, b_prec, d_prec) =
                             ldmatrix =
                               (match loads with
                               | BI.Ldmatrix _, _ | _, BI.Ldmatrix _ -> true
-                              | (Fragment_load | Gather), (Fragment_load | Gather) -> false);
+                              | (Fragment_load | Gather _), (Fragment_load | Gather _) -> false);
                             agrees;
                           })))))
   | _ -> []

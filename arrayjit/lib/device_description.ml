@@ -167,7 +167,8 @@ let no_codegen_capabilities =
     compiler_contraction_off = (fun () -> false);
     mma_arm = (fun ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ -> None);
     mma_operand_loads =
-      (fun ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ -> (Gather, Gather));
+      (fun ~a_prec ~b_prec ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ ->
+        gathered_operands ~a_prec ~b_prec);
     mma_accepts =
       (fun ~d_prec:_
         ~a_prec:_

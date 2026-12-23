@@ -34,9 +34,17 @@ val tile_mma_ops : m:int -> n:int -> k:int -> int
 (** A [Tile_mma]'s operations per execution, before its lane group shares them: [2*m*n*k], a
     multiply-add being two. *)
 
+(** How an arm's emission brings one operand's fragments into registers:
+    {!Device_description.mma_operand_load}, the form a backend's rule answers in. *)
+type operand_load = Device_description.mma_operand_load =
+  | Ldmatrix of { lane_bytes : int }
+  | Fragment_load
+  | Gather of { elt_bytes : int }
+[@@deriving sexp_of, equal]
+
 val statement_operand_loads :
   Device_description.mma_fragments ->
-  loads:Device_description.mma_operand_load * Device_description.mma_operand_load ->
+  loads:operand_load * operand_load ->
   a_prec:Ops.prec ->
   b_prec:Ops.prec ->
   lanes:int ->

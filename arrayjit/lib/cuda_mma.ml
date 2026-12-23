@@ -336,22 +336,31 @@ let ldmatrix_eligible : Backend_intf.mma_operand_place -> bool = function
   | `Shared, `Swizzled_b128 -> true
   | (`Shared | `Device | `Thread), (`Plain | `Swizzled_b128) -> false
 
+(* The 4-byte registers holding one lane's share of an inline-PTX arm's A and B fragments, in the
+   order [mma.sync] takes them. {!inline_ptx_statement_lines} declares, loads and passes exactly
+   these; an operand loaded by [ldmatrix] arrives through one instruction that fills them all. *)
+let inline_ptx_operand_registers inline =
+  let registers operand count = List.init count ~f:(Printf.sprintf "__mma_%s%d" operand) in
+  match inline with
+  | Fp8_m16n8k32 | M16n8k16 _ -> (registers "a" 4, registers "b" 2)
+  | M16n8k8_f16 -> (registers "a" 2, registers "b" 1)
+
 (* The emission scope's arm: the census reads it off the statement's destination, the cost model off
-   the schedule's simdgroup fragments. An [ldmatrix.xN] fills [N] 4-byte registers per lane: every
-   inline-PTX arm that issues one takes A through [.x4] and B through [.x2] ([a_regs] and [b_regs]
-   in {!inline_ptx_statement_lines}). *)
+   the schedule's simdgroup fragments. *)
 let operand_loads ~cc ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b =
   match resolve_arm ~cc ~a_prec ~b_prec ~d_prec ~scope with
-  | None -> (Backend_intf.Gather, Backend_intf.Gather)
+  | None -> Backend_intf.gathered_operands ~a_prec ~b_prec
   | Some (Wmma _) -> (Fragment_load, Fragment_load)
-  | Some (Inline_ptx _ as arm) ->
-      let load ~registers ldmatrix : Backend_intf.mma_operand_load =
-        if ldmatrix then Ldmatrix { lane_bytes = 4 * registers } else Gather
+  | Some (Inline_ptx inline as arm) ->
+      let load registers gather ldmatrix : Backend_intf.mma_operand_load =
+        if ldmatrix then Ldmatrix { lane_bytes = 4 * List.length registers } else gather
       in
+      let a_regs, b_regs = inline_ptx_operand_registers inline in
+      let a_gather, b_gather = Backend_intf.gathered_operands ~a_prec ~b_prec in
       let a_ldm, b_ldm =
         arm_ldmatrix_operands arm ~ta ~tb ~a:(ldmatrix_eligible a) ~b:(ldmatrix_eligible b)
       in
-      (load ~registers:4 a_ldm, load ~registers:2 b_ldm)
+      (load a_regs a_gather a_ldm, load b_regs b_gather b_ldm)
 
 (* The inline-PTX bodies load an [a] and a [b] fragment inside their [__mi x __ni x __ki] loops, so
    each is reloaded for every tile of the other's free axis; wmma loads its B row of fragments and
@@ -553,8 +562,7 @@ let inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda ~ld
       (either ~fragment:"fragment update " ~statement:"")
       m n k (arm_marker arm) suffix (ldm_tag ~a:a_ldm ~b:b_ldm)
   in
-  let a_regs = [ "__mma_a0"; "__mma_a1"; "__mma_a2"; "__mma_a3" ] in
-  let b_regs = [ "__mma_b0"; "__mma_b1" ] in
+  let a_regs, b_regs = inline_ptx_operand_registers inline in
   (* The 16-bit arms' one body, over the element [kind] and the instruction's [k] [depth]. *)
   let sixteen_bit ~kind ~depth =
     (* Raw [mma.sync] with the architecturally-defined per-lane fragment layouts of m16n8k16 (PTX
@@ -592,11 +600,6 @@ let inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda ~ld
        staged tiles for the next serial iteration's cooperative loads. *)
     let { ms_as_ushort = as_ushort; ms_infix = instr_elt; _ } = m16n8k16_spelling kind in
     let halves = List.range 0 (depth / 8) in
-    let a_regs =
-      List.concat_map halves ~f:(fun h ->
-          [ Printf.sprintf "__mma_a%d" (2 * h); Printf.sprintf "__mma_a%d" ((2 * h) + 1) ])
-    in
-    let b_regs = List.map halves ~f:(Printf.sprintf "__mma_b%d") in
     (* Address of logical element (row, col) in an operand stored under its own leading dimension,
        transposed or not. *)
     let elem_at ~ld ~transposed ~row ~col =

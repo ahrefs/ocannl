@@ -937,7 +937,8 @@ module type C_syntax_config = sig
         derive it from the rule the emission itself applies. Read twice, so the two cannot drift: by
         the rendering census ([Mma_intrinsics_ldmatrix] when either is an [Ldmatrix]) and, published
         as {!Backend_intf.codegen_capabilities.mma_operand_loads}, by the cost model's load
-        tie-break (gh-ocannl-1254). Backends without mma arms inherit [(Gather, Gather)]. *)
+        tie-break (gh-ocannl-1254). Backends without mma arms inherit
+        {!Backend_intf.gathered_operands}. *)
 
     val mma_operand_fragments :
       a_prec:Ops.prec ->

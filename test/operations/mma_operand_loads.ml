@@ -105,7 +105,7 @@ let format_of = function
 let has src s = String.is_substring src ~substring:s
 
 let through_ldmatrix (a, b) =
-  let is = function BI.Ldmatrix _ -> true | BI.Fragment_load | BI.Gather -> false in
+  let is = function BI.Ldmatrix _ -> true | BI.Fragment_load | BI.Gather _ -> false in
   (is a, is b)
 
 (* One leg: what the capability answers for the staged operands' places, against the [ldmatrix]

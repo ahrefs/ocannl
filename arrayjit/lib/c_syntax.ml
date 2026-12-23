@@ -1026,8 +1026,8 @@ struct
      == 0] guard. *)
   let mma_syntax = None
 
-  let mma_operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
-    (Backend_intf.Gather, Backend_intf.Gather)
+  let mma_operand_loads ~a_prec ~b_prec ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
+    Backend_intf.gathered_operands ~a_prec ~b_prec
 
   let mma_operand_fragments ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ = None
   let mma_arm ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ = None
@@ -4419,7 +4419,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                   | Some a, Some b -> (
                       match B.mma_operand_loads ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b with
                       | Backend_intf.Ldmatrix _, _ | _, Backend_intf.Ldmatrix _ -> true
-                      | (Fragment_load | Gather), (Fragment_load | Gather) -> false)
+                      | (Fragment_load | Gather _), (Fragment_load | Gather _) -> false)
                   | _ -> false
                 in
                 record (if uses_ldmatrix then Mma_intrinsics_ldmatrix else Mma_intrinsics);

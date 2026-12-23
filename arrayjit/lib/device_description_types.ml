@@ -660,8 +660,14 @@ type mma_operand_load =
   | Fragment_load
       (** A whole fragment loaded by one cooperative call (CUDA's wmma and rocWMMA's
           [load_matrix_sync], Metal's [simdgroup_load]). *)
-  | Gather  (** Per-lane gathers, one load per element. *)
+  | Gather of { elt_bytes : int }  (** Per-lane gathers, one load per [elt_bytes]-wide element. *)
 [@@deriving sexp_of]
+
+(* Both operands gathered element by element, each at its own storage width: what a backend without
+   mma arms answers {!codegen_capabilities.mma_operand_loads} with. *)
+let gathered_operands ~a_prec ~b_prec =
+  let gather prec = Gather { elt_bytes = Ops.prec_in_bytes prec } in
+  (gather a_prec, gather b_prec)
 
 type mma_fragments = {
   mf_tile : int * int * int;
@@ -744,7 +750,9 @@ type codegen_capabilities = {
           [Cuda_mma.operand_loads] over [Cuda_mma.arm_ldmatrix_operands]), so a cost model reading
           it reads the decision the kernel makes. Like {!field-mma_arm}, only the arm- and
           operand-level choice: a call the hook declines on extents or the device renders the scalar
-          fallback whatever this says. [(Gather, Gather)] where there is no arm. *)
+          fallback whatever this says. Meaningful only for precisions that resolve to an arm: a
+          backend without mma arms answers {!gathered_operands}, one whose arms load every operand
+          the same way may answer that for any precisions, arm or not. *)
   mma_accepts :
     d_prec:Ops.prec ->
     a_prec:Ops.prec ->

@@ -257,8 +257,8 @@ let score ~capabilities limits segs =
   List.fold segs ~init:(Some 0.) ~f:(fun acc o ->
       Option.map2 acc (rank ~capabilities limits o) ~f:Float.( + ))
 
-let no_ldmatrix_rule ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
-  (BI.Gather, BI.Gather)
+let no_ldmatrix_rule ~a_prec ~b_prec ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
+  BI.gathered_operands ~a_prec ~b_prec
 
 let schedule p =
   Ir.Schedule.apply

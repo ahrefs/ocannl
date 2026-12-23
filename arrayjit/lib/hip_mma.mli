@@ -119,8 +119,9 @@ val operand_loads :
   b:Backend_intf.mma_operand_place ->
   Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
 (** [(Fragment_load, Fragment_load)]: no [ldmatrix] analogue — {!accepts} declines a swizzled
-    operand, and every load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The
-    backend's [C_syntax_config.mma_operand_loads]. *)
+    operand, and every load {!k_loop_lines} emits is a whole-fragment [load_matrix_sync]. The answer
+    describes accepted calls, and is the same for precisions with no arm. The backend's
+    [C_syntax_config.mma_operand_loads]. *)
 
 val mma_peak_f16 : Backend_intf.mma_peak
 (** Advisory dense RDNA3 WMMA peak for FP16 operands (gh-ocannl-1092), reporting-only. *)

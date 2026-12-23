@@ -24,8 +24,13 @@ let operand_place (opt : Low_level.optimized) (tn : Tn.t) : Device_description.m
   in
   (space, layout)
 
-let operand_load_instructions ~lanes ~elements ~elt_bytes :
-    Device_description.mma_operand_load -> int = function
+type operand_load = Device_description.mma_operand_load =
+  | Ldmatrix of { lane_bytes : int }
+  | Fragment_load
+  | Gather of { elt_bytes : int }
+[@@deriving sexp_of, equal]
+
+let operand_load_instructions ~lanes ~elements ~elt_bytes = function
   (* One matrix load delivers [lane_bytes] to each lane; a partial one still costs an
      instruction. *)
   | Ldmatrix { lane_bytes } ->
@@ -33,7 +38,7 @@ let operand_load_instructions ~lanes ~elements ~elt_bytes :
   (* One cooperative load per fragment ([nvcuda::wmma::load_matrix_sync]). *)
   | Fragment_load -> 1
   (* One load per element a lane gathers, whatever its width. *)
-  | Gather -> (elements + lanes - 1) / lanes
+  | Gather _ -> (elements + lanes - 1) / lanes
 
 (* One execution of an accepted statement, per lane: per intrinsic tile [(tm, tn, tk)] of the arm's
    own description, the emission loads [a] fragments ([tm x tk]) and [b] fragments ([tk x tn]): once
@@ -226,7 +231,7 @@ let device_operand_gathers ~capabilities opt =
               (module Int)
               operands
               ~f:(fun (((space, _) : Device_description.mma_operand_place), form, loads) ->
-                match (space, form) with `Device, Device_description.Gather -> loads | _ -> 0))
+                match (space, form) with `Device, Gather _ -> loads | _ -> 0))
 
 let accepted_tile_mma_flops ~capabilities (opt : Low_level.optimized) =
   List.sum

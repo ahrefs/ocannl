@@ -94,7 +94,8 @@ val operand_loads :
   Backend_intf.mma_operand_load * Backend_intf.mma_operand_load
 (** [(Fragment_load, Fragment_load)]: Metal has no [ldmatrix] analogue — the hooks decline a
     swizzled operand, and every load {!k_loop_lines} emits is a whole-fragment [simdgroup_load]. The
-    backend's [C_syntax_config.mma_operand_loads]. *)
+    answer describes accepted calls, and is the same for precisions with no arm. The backend's
+    [C_syntax_config.mma_operand_loads]. *)
 
 (** {1 The hooks' text}
 

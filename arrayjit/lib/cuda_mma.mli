@@ -143,8 +143,8 @@ val operand_loads :
     operand's {!ldmatrix_eligible} says so, else per-lane gathers. The backend's
     [C_syntax_config.mma_operand_loads], so the rendering census and
     {!Backend_intf.codegen_capabilities.mma_operand_loads} — what the cost model's load tie-break
-    reads (gh-ocannl-1254) — both answer with the emission's own rule. [(Gather, Gather)] for a
-    triple with no arm. *)
+    reads (gh-ocannl-1254) — both answer with the emission's own rule. A triple with no arm answers
+    {!Backend_intf.gathered_operands}. *)
 
 val operand_fragments :
   cc:int ->
