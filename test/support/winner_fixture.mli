@@ -16,10 +16,10 @@
     tensor-node index [n]) and never loop extents or tensor labels, so an extracted fixture carries
     no external names for them. {!validate} therefore gives a positional-plus-structural guarantee:
     segmentation coverage, [`Zeros] segment kind coherence, unambiguous resolution of every
-    referenced axis and tensor-node ordinal, and live op preconditions. It cannot
-    detect a lowering change that swaps two structurally compatible loops or tensor nodes while
-    leaving every op legal; regression tests pinning a winner should pair replay with structural
-    and/or value assertions (placement, MMA census, output parity).
+    referenced axis and tensor-node ordinal, and live op preconditions. It cannot detect a lowering
+    change that swaps two structurally compatible loops or tensor nodes while leaving every op
+    legal; regression tests pinning a winner should pair replay with structural and/or value
+    assertions (placement, MMA census, output parity).
 
     {2 Accepted input boundary (fail-closed)}
 
@@ -111,9 +111,9 @@ val replay :
   t ->
   Ir.Low_level.optimized ->
   (Ir.Low_level.optimized list, anchor_error) Result.t
-(** Runs {!validate} on [opt] first, then replays [fixture] onto [opt] through
-    the production prelude / {!Autotune.tuner_fission} pipeline, returning the scheduled kernel
-    list. Leaves [opt] untouched when validation fails. *)
+(** Runs {!validate} on [opt] first, then replays [fixture] onto [opt] through the production
+    prelude / {!Autotune.tuner_fission} pipeline, returning the scheduled kernel list. Leaves [opt]
+    untouched when validation fails. *)
 
 val replay_exn :
   is_gpu:bool ->

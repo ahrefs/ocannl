@@ -388,8 +388,7 @@ let phase2 () =
   in
   let fb_l1 = fb_lower "ac_fb_1" and fb_l2 = fb_lower "ac_fb_2" in
   let fb_o1 = Context.lowered fb_l1 and fb_o2 = Context.lowered fb_l2 in
-  let held () = Context.copy_lowering fb_l1 and independent () = Context.copy_lowering fb_l2 in
-  let rebased () = Context.rebase_lowering ~base:fb_o1 (independent ()) in
+  let rebased = Context.rebase_lowering ~base:fb_o1 fb_l2 in
   let slices (o : LL.optimized) =
     List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun stmt -> { o with LL.llc = stmt })
   in
@@ -406,17 +405,16 @@ let phase2 () =
   in
   p "the fold-back fixture has several segments and two lowerings that share no source"
     (List.length (slices fb_o1) >= 2 && not (phys_equal fb_o1.LL.source fb_o2.LL.source));
-  p "a segment that changes an entry is refused on a copy of the lowering"
-    (refused (held ()) with_changed_entry);
+  p "a segment that changes an entry is refused on the lowering" (refused fb_l1 with_changed_entry);
   p "a segment that changes an entry is refused on a rebased lowering"
-    (refused (rebased ()) with_changed_entry);
+    (refused rebased with_changed_entry);
   p "a segment that changes an entry is refused when its transform replaced the source"
-    (refused (held ()) (fun o ->
+    (refused fb_l1 (fun o ->
          List.map (with_changed_entry o) ~f:(fun seg -> { seg with LL.source = fb_o2.LL.source })));
   let minted = mk "ac_fb_minted" in
   materialize minted;
   p "two segments that add a node under two records are refused"
-    (refused (held ()) (fun o ->
+    (refused fb_l1 (fun o ->
          List.map (slices o) ~f:(fun seg ->
              {
                seg with
@@ -426,10 +424,9 @@ let phase2 () =
   let base_segments (o : LL.optimized) =
     slices { fb_o1 with LL.optimize_ctx = o.LL.optimize_ctx }
   in
-  p "the base's segments are refused on an independent lowering"
-    (refused (independent ()) base_segments);
+  p "the base's segments are refused on an independent lowering" (refused fb_l2 base_segments);
   let fb_ctx, fb_routine =
-    Context.link (Context.compile_lowered ~lowered_transform:base_segments fb_root (rebased ()))
+    Context.link (Context.compile_lowered ~lowered_transform:base_segments fb_root rebased)
   in
   p_all2 "the base's segments compile and compute on a lowering rebased on it"
     (Context.get_values (Context.run fb_ctx fb_routine) fb_y.Tensor.value)

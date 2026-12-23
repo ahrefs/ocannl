@@ -24,7 +24,7 @@ decision_surface shares the analysis too: true
 decision_surface matches the capture compile's flip candidates: true
 decision_surface reports a nonempty surface here: true
 the fold-back fixture has several segments and two lowerings that share no source: true
-a segment that changes an entry is refused on a copy of the lowering: true
+a segment that changes an entry is refused on the lowering: true
 a segment that changes an entry is refused on a rebased lowering: true
 a segment that changes an entry is refused when its transform replaced the source: true
 two segments that add a node under two records are refused: true

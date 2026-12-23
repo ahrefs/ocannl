@@ -1518,9 +1518,6 @@ let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
 let lower ?name ctx comp bindings =
   raise_failed (lower_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
 
-(* A lowering is a value, so its copy is itself. *)
-let copy_lowering (lowering : lowering) = lowering
-
 let rebase_lowering ~base (lowering : lowering) =
   let optimize_ctx = lowering.lw_stage.BI.lw_lowered.Ir.Low_level.optimize_ctx in
   let lw_lowered = { base with Ir.Low_level.optimize_ctx } in

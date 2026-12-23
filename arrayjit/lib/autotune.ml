@@ -7549,7 +7549,7 @@ module Make (D : Driver) = struct
     let staged lowered_transform =
       let lowering =
         match lowering with
-        | Some held -> Ok (D.copy_lowering held)
+        | Some held -> Ok held
         | None -> D.lower_outcome ?name ~provenance ~candidate ctx comp bindings
       in
       match lowering with
@@ -8786,7 +8786,7 @@ module Make (D : Driver) = struct
             ~provenance:Outcome.Candidate ~phase:Outcome.Transform ~candidate:"baseline" (fun () ->
               (* The work the base compile's transform did, which stays in the transform bucket of
                  the stage's cost and of [report.compile_cost]. *)
-              let unsunk = D.lowered (D.copy_lowering held) in
+              let unsunk = D.lowered held in
               let opt = D.lowered_transform_input unsunk in
               Ir.Compile_cost.time_transform (fun () ->
                   Seam.get on_candidate_attempt "baseline";
@@ -8941,7 +8941,7 @@ module Make (D : Driver) = struct
       | Ok blind ->
           (* Prepared as [lower_base] prepares its own: what a transform receives, which is the form
              the key a cold call stored its winner under names. *)
-          let blind_unsunk = D.lowered (D.copy_lowering blind) in
+          let blind_unsunk = D.lowered blind in
           let blind_opt = D.lowered_transform_input blind_unsunk in
           let blind_canon = SC.canonicalize ~static_indices blind_opt in
           let blind_digest = SC.digest blind_canon in

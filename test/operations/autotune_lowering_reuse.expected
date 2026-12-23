@@ -1,8 +1,8 @@
 audited: the search compiled at least three candidates: true
 audited: the search lowered its routine once: true
 audited: the base stage's record times its lowering and its preparation: true
-audited: every candidate compile was handed a copy of that lowering, and the audit saw every one: true
-audited: every copy equals a fresh lowering of the routine, section by section: true
+audited: every candidate compile reused that lowering, and the audit saw every one: true
+audited: what every compile was handed equals a fresh lowering of the routine, section by section: true
 audited: the search holds its lowering: true
 the fingerprint is non-vacuous: the lineage places a node virtual: true
 the fingerprint is non-vacuous: the lineage stores a computation: true
@@ -12,14 +12,14 @@ the fingerprint discriminates a dropped inline preference: true
 the fingerprint discriminates a toggled traced flag: true
 isolation: the held lowering is unchanged from the base stage to the end of the search: true
 audited: the shipped routine takes the reference step: true
-reusing: every compile was handed a copy of the one lowering, the winner's into the search's own context included: true
+reusing: every compile reused the one lowering, the winner's into the search's own context included: true
 reusing: fewer fresh lowerings (analysis-cache lookups) than compiled candidates: true
 reusing: the shipped routine takes the reference step: true
-control: with copies lowering afresh, a fresh lowering per compiled candidate: true
+control: with each reuse lowering afresh, a fresh lowering per compiled candidate: true
 control: the shipped routine takes the reference step: true
 parity: at least three distinct candidates to crown: true
 parity: each crowned candidate ships the segments the fresh-lowering control ships, and takes the reference step: true
-ownership: copies of a lowering serve the context it was lowered on: true
+ownership: a lowering compiles, and compiles again, on the context it was lowered on: true
 ownership: a compile from another context is refused: true
-timing_ctx: the candidates compiled copies of the search's lowering, the winner compiled into the caller's lineage a lowering of its own: true
+timing_ctx: the candidates reused the search's lowering, the winner compiled into the caller's lineage a lowering of its own: true
 timing_ctx: the shipped routine takes the reference step: true
