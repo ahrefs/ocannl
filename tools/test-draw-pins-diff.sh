@@ -24,7 +24,8 @@
 # is pinned and the ambient settings removed on both sides, and a mutant that does not pin is
 # refused by the reader check. Leg 6 refuses what is no verdict, exit 2. Leg 7: a dirty checkout
 # is refused unless --head names the commit. Leg 8 is the usage errors. Leg 9: a relative --out
-# names a directory under the caller's, although the pins run elsewhere. Every leg checks the
+# names a directory under the caller's, although the pins run elsewhere. Leg 10 checks which
+# revision supplies the base when the two tags are siblings. Every leg checks the
 # planted repository is left as it was -- HEAD, status and worktree list -- and the subject's
 # scratch directory removed, refusals included.
 #
@@ -312,7 +313,7 @@ harness_leg_run '5: the backend is pinned and the ambient settings removed on bo
 
 leg6() {
   fixture || return
-  run --base noconfig --head base
+  run --allow-non-ancestor --base noconfig --head base
   expect_rc "a base with no ocannl_config beside its pins" 2 \
     "draw-pins-diff: base: dune failed to build the pins, test/operations/ocannl_config or the configuration reader of $(short noconfig)"
   no_diff "and prints no diff"
@@ -394,5 +395,36 @@ leg9() {
   untouched
 }
 harness_leg_run '9: a relative --out keeps both sides and the diff under the caller, the pins running elsewhere' leg9
+
+leg10() {
+  fixture || return
+  # Only constant changed a pin. Comparing the siblings directly charges same for that change.
+  run --base constant --head same
+  expect_rc "a sibling base" 2 \
+    "is not an ancestor of HEAD same ($(short same)); pass --merge-base to compare against their merge-base $(short base)"
+  no_diff "a refused comparison prints no diff"
+  untouched
+  run --merge-base --base constant --head same
+  expect_rc "the comparison from the fork" 0
+  has "the resolution names both tips and their fork" "$err" \
+    "draw-pins-diff: --merge-base: comparing with merge-base $(short base) (of constant $(short constant) and same $(short same))"
+  has "the verdict names the fork" "$err" \
+    "draw-pins-diff: no difference between $(short base) and $(short same) over 3 pins (backend cc)"
+  untouched
+  run --allow-non-ancestor --base constant --head same
+  expect_rc "the direct comparison of siblings" 1
+  has "only the direct comparison sees the dropout change" "$err" \
+    'draw-pins-diff: DIFFERS  dropout_mask_varies (exit 0 at base, 0 at head)'
+  untouched
+  run --merge-base --allow-non-ancestor --base constant --head same
+  expect_rc "both ancestry options" 2 "--merge-base and --allow-non-ancestor are mutually exclusive"
+  local root
+  root=$(git -C "$R" commit-tree 'base^{tree}' -m 'unrelated root') ||
+    { harness_abandon "cannot create an unrelated root"; return; }
+  run --merge-base --base "$root" --head same
+  expect_rc "unrelated histories under --merge-base" 2 "share no common ancestor"
+  untouched
+}
+harness_leg_run '10: a sibling base requires the merge base or an explicit direct comparison' leg10
 
 finish

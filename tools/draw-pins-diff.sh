@@ -2,7 +2,7 @@
 # Diff the draw-variation pins and the shape-program sweep's listing between two revisions: the
 # evidence docs/agent-notes/shape-inference.md ("Solver deletion experiments") asks of every solver
 # change, as one command (gh-ocannl-2799).
-# Usage: tools/draw-pins-diff.sh [-C REPO] [-j N] [--out DIR] --base REV [--head REV]
+# Usage: tools/draw-pins-diff.sh [-C REPO] [-j N] [--out DIR] [--merge-base | --allow-non-ancestor] --base REV [--head REV]
 #
 # Each revision is checked out in ONE throwaway `git worktree add --detach` (no checkout of REPO
 # moves, and no hook runs): the base first, then the head checked out over it, so the head's build
@@ -16,6 +16,15 @@
 # HEAD defaults to the checkout's HEAD commit, and a checkout with uncommitted changes to tracked
 # files is refused unless --head is given: a comparison of the commit would silently leave the
 # edits out. REPO defaults to the repository holding this script.
+#
+# Revision ancestry boundary (closed):
+#   - Default: BASE must be an ancestor of HEAD (`git merge-base --is-ancestor BASE HEAD`). A
+#     non-ancestor BASE (such as a moved `origin/master` ahead of a PR's merge base) is refused
+#     with exit 2 before building anything, naming the merge base when one exists.
+#   - `--merge-base`: resolves BASE to `git merge-base BASE HEAD` (refused with exit 2 if they
+#     share no common ancestor) and reports the resolved commit on stderr when it differs from BASE.
+#   - `--allow-non-ancestor`: skips the ancestry guard to compare arbitrary/diverged commits directly.
+#   - `--merge-base` and `--allow-non-ancestor` are mutually exclusive (exit 2).
 #
 # The configuration is pinned on both sides alike (gh-ocannl-2799: one hand-rolled base side found
 # no `ocannl_config` and `Context.auto` picked CUDA while the head ran cc): every ambient `OCANNL_*`
@@ -55,9 +64,9 @@ set -u
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
 me=draw-pins-diff
 die() { echo "$me: $*" >&2; exit 2; }
-usage="usage: tools/draw-pins-diff.sh [-C REPO] [-j N] [--out DIR] --base REV [--head REV]"
+usage="usage: tools/draw-pins-diff.sh [-C REPO] [-j N] [--out DIR] [--merge-base | --allow-non-ancestor] --base REV [--head REV]"
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= base_rev= head_rev= backend=cc
+jobs= out= base_rev= head_rev= backend=cc merge_base=0 allow_non_ancestor=0
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -65,6 +74,8 @@ while [ $# -gt 0 ]; do
         case $2 in '' | *[!0-9]* | 0) die "-j needs a positive count, not '$2'" ;; esac
         jobs=$2; shift ;;
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
+    --merge-base) merge_base=1 ;;
+    --allow-non-ancestor) allow_non_ancestor=1 ;;
     --base) [ $# -ge 2 ] && [ -n "$2" ] || die "--base needs a revision"; base_rev=$2; shift ;;
     --head) [ $# -ge 2 ] && [ -n "$2" ] || die "--head needs a revision"; head_rev=$2; shift ;;
     -h|--help) sed -n '2,${/^#/!q;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -72,6 +83,9 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+if [ "$merge_base" = 1 ] && [ "$allow_non_ancestor" = 1 ]; then
+  die "--merge-base and --allow-non-ancestor are mutually exclusive"
+fi
 [ -n "$base_rev" ] || die "$usage"
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) || exit 2
 command -v dune >/dev/null 2>&1 || . "$here/opam-env.sh" 2>/dev/null
@@ -99,6 +113,27 @@ if [ -z "$head_rev" ]; then
   head_rev=HEAD
 fi
 head=$(git -C "$repo" rev-parse --verify --quiet "${head_rev}^{commit}") || die "--head does not resolve to a commit: $head_rev"
+if [ "$merge_base" = 1 ]; then
+  mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) ||
+    die "--merge-base: $base_rev (${base:0:12}) and $head_rev (${head:0:12}) share no common ancestor"
+  if [ "$mb" != "$base" ]; then
+    echo "$me: --merge-base: comparing with merge-base ${mb:0:12} (of $base_rev ${base:0:12} and $head_rev ${head:0:12})" >&2
+  fi
+  base=$mb
+elif [ "$allow_non_ancestor" = 0 ]; then
+  anc_rc=0
+  git -C "$repo" merge-base --is-ancestor "$base" "$head" 2>/dev/null || anc_rc=$?
+  if [ "$anc_rc" = 1 ]; then
+    mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) || mb=
+    if [ -n "$mb" ]; then
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}); pass --merge-base to compare against their merge-base ${mb:0:12}, or --allow-non-ancestor to compare directly"
+    else
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}) (no common ancestor); pass --allow-non-ancestor to compare directly"
+    fi
+  elif [ "$anc_rc" != 0 ]; then
+    die "git merge-base --is-ancestor failed (exit $anc_rc) for ${base:0:12} and ${head:0:12}"
+  fi
+fi
 if [ -n "$out" ]; then
   [ ! -e "$out" ] || die "--out $out already exists"
   mkdir -p "$out" || die "cannot create $out"

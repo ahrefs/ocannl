@@ -502,9 +502,9 @@ files.
   node, oracle and solver shapes and cause, every accepted program's per-node shapes, and every
   refused program's case and solver message (gh-ocannl-2705), so a before/after `diff` needs no
   patched copy), and record the runs and what they establish in the
-  PR. The before/after comparison is one command, `tools/draw-pins-diff.sh --base <ref> [--head
-  <ref>] [--out DIR]` (gh-ocannl-2799), under `fleet-worker.sh execution slot --cpu --` on a fleet
-  box: it builds both revisions in one throwaway worktree, runs the three pins (the sweep with
+  PR. Run `tools/draw-pins-diff.sh --merge-base --base origin/master [--head <ref>] [--out DIR]`
+  (gh-ocannl-2799) under `fleet-worker.sh execution slot --cpu --` on a fleet box. It builds the
+  merge base and head in one throwaway worktree, runs the three pins (the sweep with
   `--list-known`) from `_build/default/test/operations` with the ambient `OCANNL_*` settings
   removed and `OCANNL_BACKEND=cc` pinned, refuses a side whose `ocannl_config` or resolved
   backend is not that pin, and diffs each pin's stdout, stderr and exit status, leaving out only

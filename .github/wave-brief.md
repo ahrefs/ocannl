@@ -87,7 +87,7 @@ AGENTS.md's dependency-pin guidance.
   Pin the backend with `env OCANNL_BACKEND=<backend> tools/test-run.sh run --expect-backend
   <backend> ...` and record the backend and evidence for each leg in the PR body.
 - For a change to `tensor/row.ml` or to constraint generation in `tensor/shape.ml`, run
-  `tools/draw-pins-diff.sh --base origin/@@MAIN@@ --out @@SCR@@/<dir>` (a fresh directory) in a
+  `tools/draw-pins-diff.sh --merge-base --base origin/@@MAIN@@ --out @@SCR@@/<dir>` (a fresh directory) in a
   `--cpu` slot instead of hand-rolled probes, and paste its per-pin `SAME`/`DIFFERS` lines and
   closing `draw-pins-diff:` verdict in the PR body.
 - Run `tools/test-run.sh run build @test/operations/scans -j 4` for the edit triggers listed in
