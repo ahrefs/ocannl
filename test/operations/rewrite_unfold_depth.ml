@@ -236,11 +236,15 @@ let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
       in
       { grads; optimized = Option.value_exn !captured; raw_step; grad_tns })
 
-let grads_agree ~tol ~what got want =
+let grads_agree ~what got want =
+  (* Use the same spelling for the check and its label. Windows %e pads the exponent to three
+     digits, and concise_float drops the leading zero the golden keeps. *)
+  let tol_label = "1e-05" in
+  let tol = Float.of_string tol_label in
   List.iter2_exn got want ~f:(fun (name, g) (_, w) ->
       report (what ^ " d" ^ name) g;
       p_close
-        (Printf.sprintf "%s: d%s matches composed within %.0e" what name tol)
+        (Printf.sprintf "%s: d%s matches composed within %s" what name tol_label)
         g w ~tol:(close_tol ~tol))
 
 (* {1 Leg 1: Online_softmax block fold (find_fold's unfold)} *)
@@ -346,7 +350,7 @@ let () =
   p "9-step score chain: composed writes [seq, seq] buffers, fused writes none"
     ((not (Set.is_empty (square_buffers ~extent:leaf_seq comp9.optimized.LL.llc)))
     && Set.is_empty (square_buffers ~extent:leaf_seq fused9.optimized.LL.llc));
-  grads_agree ~tol:1e-5 ~what:"9-step score chain" fused9.grads comp9.grads;
+  grads_agree ~what:"9-step score chain" fused9.grads comp9.grads;
   (* 2b: 17-step score chain (16 extra ops + scale + where = 18 ops): exceeds both [unfold]'s old
      depth 8 and [chain]'s old cap 16. *)
   let comp17 = run_attn_bwd ~name:"rud_bwd17_comp" ~extra_score_ops:16 ~on:false ~bwd:false () in
@@ -355,7 +359,7 @@ let () =
     (rowdot_writes fused17.optimized.LL.llc = 1);
   p "17-step score chain: fused backward writes zero [seq, seq] buffers"
     (Set.is_empty (square_buffers ~extent:leaf_seq fused17.optimized.LL.llc));
-  grads_agree ~tol:1e-5 ~what:"17-step score chain" fused17.grads comp17.grads;
+  grads_agree ~what:"17-step score chain" fused17.grads comp17.grads;
   (* 2c: 9-step denominator-gradient auxiliary chain feeding [D: l.grad += dP * u]. Take the raw
      lowering of a standard leaf step, splice 9 single-writer copy nests ahead of [D], and rewrite
      [D] to read the tail copy. *)
@@ -424,7 +428,7 @@ let () =
     B.optimize_and_execute ~name:"rud_aux_fused" aux_rewritten ~seed:[] ~read:grad_read
   in
   let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
-  grads_agree ~tol:1e-5 ~what:"9-step denom-grad aux" (named fused_aux_vals) (named comp_aux_vals);
+  grads_agree ~what:"9-step denom-grad aux" (named fused_aux_vals) (named comp_aux_vals);
   (* 2d: Cycle negative control for [find_backward]'s [chain]: replace the single reader of [n.grad]
      with a 2-node cycle [cyc_a += n.grad + cyc_b; cyc_b += cyc_a]. [chain] must terminate via its
      visited set and decline backward fusion without looping. *)
@@ -842,7 +846,7 @@ let () =
   p "shallow bias diamond: dV binds the shared producer into one local" (dv_binds_shared = 1);
   p_none "shallow bias diamond: dV does not read [b1]" (LL.affine_accesses dv_sdb)
     ~f:(fun (a : Tn.t Ir.Affine.access) -> (not a.a_write) && Tn.equal a.a_tn b1_tn);
-  grads_agree ~tol:1e-5 ~what:"shallow bias diamond" fused_sdb comp_sdb;
+  grads_agree ~what:"shallow bias diamond" fused_sdb comp_sdb;
   (* 5b: 25-stage diamond DAG in [Online_softmax] block fold: [d_0 = score], [d_k = 0.5 * d_{k-1} +
      0.5 * d_{k-1}]. Binding each shared producer once into a local keeps [unfold] and emitted IR
      linear in the DAG, so the block fold fires with zero [seq, seq] writes and matches the base
@@ -972,7 +976,7 @@ let () =
     B.optimize_and_execute ~name:"rud_dbl_fused" dbl_rewritten ~seed:[] ~read:grad_read
   in
   let named vals = List.map2_exn base.grad_tns vals ~f:(fun (n, _) v -> (n, v)) in
-  grads_agree ~tol:1e-5 ~what:"20-link doubling grad" (named dbl_fused_vals) base.grads;
+  grads_agree ~what:"20-link doubling grad" (named dbl_fused_vals) base.grads;
   (* 5c: Narrowing f16 intermediate in a deep score chain: [pair] checks unfolded producer
      precisions and declines backward fusion rather than bypassing the f16 store rounding. *)
   let comp9 = run_attn_bwd ~name:"rud_leg5_c9" ~extra_score_ops:8 ~on:false ~bwd:false () in
