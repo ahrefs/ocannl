@@ -111,6 +111,7 @@
 #      BATCH_CONFIG_DIRS.
 # 130. only a located compiler error building the backend readers ends a
 #      run before the slot. A lock or signal still requires a GPU token.
+#      Neither a plan nor a repeat takes a slot, so both continue.
 # 128. the constructor probe's OCAMLPARAM reaches the batch's build and the
 #      reachability tool only; the backend readers and device probe build
 #      with it unset, and a helper the probe's edit breaks is rebuilt once
@@ -1620,6 +1621,13 @@ leg_130() {
     report 0 "$label: plan remains conservative"
   else
     report 1 "$label: plan remains conservative" "exit $argv_rc; slot: $slot_calls; plan: $argv_out"
+  fi
+  REPEAT_TEST_READER_FAILURE=compile slot_probe reader-repeat hold cc cc repeat 2 build @cheap
+  if [ "$argv_rc" = 0 ] && [ -z "$slot_calls" ] && grep -qxF "$readers" <<<"$argv_calls" &&
+     [ "$(grep -c '^build .*@cheap' <<<"$argv_calls")" = 2 ]; then
+    report 0 "$label: repeat still runs both iterations"
+  else
+    report 1 "$label: repeat still runs both iterations" "exit $argv_rc; slot: $slot_calls; dune: $argv_calls; output: $argv_out"
   fi
 }
 harness_leg_run '130: backend reader build failures #slot' leg_130

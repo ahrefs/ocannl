@@ -404,7 +404,9 @@
 # a target that does not depend on those helpers. Only dune exit 1 and a
 # .ml or .mli location followed by an Error head (possibly after source
 # excerpts, as in failure_diagnostics) qualify. Other failures still count
-# as any backend. `plan` always shows the conservative resolution.
+# as any backend. `plan` and `repeat` keep the conservative resolution
+# even on a compiler error. Neither takes a slot, and the repeated targets
+# may build independently of the readers.
 # `repeat` preserves the
 # first nonzero dune status, or exits 1 when otherwise-green stdout/statuses
 # differ, and exits 2 with the same verdict when its first iteration is refused
@@ -4620,24 +4622,19 @@ digest() {
                "(remove it once the run's supervisor is gone): $dir/build.discard"
       fi ;;
   esac
-  case $verdict in
-    BUILD*)
-      if [ -s "$dir/reader-build-failed" ]; then
-        tail -c 10000000 "$dir/reader-build-failed" | failure_diagnostics
-        return 0
-      fi
-      echo "build steps that failed (this run's dune trace: nonzero exits producing only compile artifacts):"
-      sed -n '1,10p' "$dir/build-failures" | awk -F '\t' '{ printf "  %-14s %s\n", $1, $2 }'
-      local bf_n
-      bf_n=$(grep -c '' "$dir/build-failures")
-      [ "$bf_n" -le 10 ] || echo "  ... and $((bf_n - 10)) more, in $dir/build-failures"
-      if [ -s "$dir/stale-outputs" ]; then
-        echo "NOT this run's output -- no process of this run wrote it; an earlier run left it in place:"
-        sed 's/^/  /' "$dir/stale-outputs"
-      fi
-      echo "a test output under _build that this run did not write is an earlier run's, not a" \
-           "result of this source; fix the build and run again" ;;
-  esac
+  if [ "$digest_rc" = 65 ] && [ -s "$dir/build-failures" ]; then
+    echo "build steps that failed (this run's dune trace: nonzero exits producing only compile artifacts):"
+    sed -n '1,10p' "$dir/build-failures" | awk -F '\t' '{ printf "  %-14s %s\n", $1, $2 }'
+    local bf_n
+    bf_n=$(grep -c '' "$dir/build-failures")
+    [ "$bf_n" -le 10 ] || echo "  ... and $((bf_n - 10)) more, in $dir/build-failures"
+    if [ -s "$dir/stale-outputs" ]; then
+      echo "NOT this run's output -- no process of this run wrote it; an earlier run left it in place:"
+      sed 's/^/  /' "$dir/stale-outputs"
+    fi
+    echo "a test output under _build that this run did not write is an earlier run's, not a" \
+         "result of this source; fix the build and run again"
+  fi
   case $verdict in
     ALIAS*)
       # The refusal lines above say what dune does not know; no rule ran.
@@ -5223,7 +5220,7 @@ case $sub in
     if [ "$mode" = plan ]; then
       batch_resolve "$DUNE" "$run_dir/log" "$@"
     else
-      batch_reader_failure=$run_dir/reader-build
+      [ "$mode" = repeat ] || batch_reader_failure=$run_dir/reader-build
       plan_batch "$run_dir/log" "$@"
       # An expectation is judged on a resolution wherever the run is.
       [ -z "$expect_backends" ] || [ -n "$batch_resolved" ] || batch_resolve "$DUNE" "$run_dir/log" "$@"
