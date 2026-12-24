@@ -149,6 +149,14 @@ let () =
   (* Before [full] overwrote the entry, a budgeted call would have replayed the cut crown: check
      that on a directory holding only the cut search's entry. *)
   let cut2 = search ~budget:"4" ~cache_dir:replay_cache_dir ~tag:"cut2" () in
+  (* This directory has only one writer. A store by a cold [warm] would not prove that [cut2]
+     recorded the crown the replay needs. *)
+  if cut2.identity then
+    claim "cut2: the cut crown was stored in the replay directory"
+      (List.exists (Cache_plant.of_kind `Schedule cut2.ios) ~f:(fun io ->
+           String.equal io.dir replay_cache_dir
+           && Option.is_none io.refusal
+           && match io.op with Store -> true | Lookup -> false));
   let warm = search ~budget:"1000" ~cache_dir:replay_cache_dir ~tag:"warm" () in
   let ios = cut2.ios @ warm.ios in
   Cache_plant.unless_unkeyed_or_refused ~identity:warm.identity ios
@@ -169,7 +177,7 @@ let () =
     && (not after.report.Autotune.budget_cut)
     && Float.equal after.report.Autotune.best_ms full.report.Autotune.best_ms);
   Cache_plant.not_every_store_refused ~expected:cut.identity "stores: not every store was refused"
-    (cut.ios @ full.ios @ cut2.ios)
+    (cut.ios @ full.ios)
 
 (* --- floor: the budget is spent before the first candidate --- *)
 

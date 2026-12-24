@@ -21,6 +21,16 @@ module FI = Ir.Resource_fault_injection
 module Cache_plant = Test_utils.Cache_plant
 module Observing = Autotune.Make (Scripted_search.Driver)
 
+(* Lowering, planting and lookup must see the same settings as the searches. Only the strict replay
+   leg overrides the pin directory. *)
+let () =
+  Utils.state_config ~key:"autotune_search" ~data:"true";
+  Utils.state_config ~key:"autotune_pin_dir" ~data:"";
+  Utils.state_config ~key:"gpu_elide_covered_zeros" ~data:"true";
+  Utils.state_config ~key:"schedule_fission" ~data:"true";
+  Utils.state_config ~key:"autotune_budget_seconds" ~data:"";
+  Utils.state_config ~key:"tune_call_budget_seconds" ~data:""
+
 let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~default:"")
 let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
 let cache_dir = "autotune_cache_final_identity"
@@ -393,10 +403,14 @@ let () =
       let%op out = (mid *. mid) + (mid ++ "ij=>ji") in
       let comp = named "afi_placement" (Train.forward out) in
       let root = Context.auto () in
-      let (shipped, _), io =
+      let keyed = ref None in
+      let ((shipped, _), io), _ =
+        Scripted_search.scripted ~measure @@ fun () ->
         SC.recording_cache_io (fun () ->
-            Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:placement_dir root
-              out comp Ir.Indexing.Empty)
+            Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:placement_dir
+              ~placement_store:true ~inline_flips:0 ~ship_arm:Train.Measured_winner
+              ~report:(fun r -> keyed := Some (Option.is_some r.Autotune.timing_identity))
+              root out comp Ir.Indexing.Empty)
       in
       Context.release shipped;
       let stores kind lookup =
@@ -406,7 +420,8 @@ let () =
                 lookup ~dir:placement_dir ~key:(Some io.key)
             | _ -> None)
       in
-      let recorded =
+      let recorded, reads =
+        SC.recording_cache_io @@ fun () ->
         Option.bind
           (List.hd (stores "placement" SC.lookup_placements))
           ~f:(fun placed ->
@@ -415,14 +430,16 @@ let () =
                 String.equal e.source_digest placed.SC.outcome_digest)
             |> Option.map ~f:(fun entry -> (placed, entry)))
       in
-      (* A loaded host refuses the timings a decision may rest on, and then none is stored. *)
-      let claim = "the identity computed under a placement decision is the one its search stored" in
+      (* A missing pair is evidence against the claim unless the shared timing identity was
+         unavailable or the cache refused an operation needed to read the pair. *)
+      let label = "the identity computed under a placement decision is the one its search stored" in
       match recorded with
       | None ->
-          skipped ~aggregation:`Environment ~backend:"a tuning that recorded no placement decision"
-            claim
+          Cache_plant.unless_unkeyed_or_refused
+            ~identity:(Option.value_exn ~here:[%here] !keyed)
+            (io @ reads) label false
       | Some (placed, entry) ->
-          p claim
+          p label
             (match
                Train.placement_final_identity root out comp Ir.Indexing.Empty placed.SC.decision
                  ~saved:entry.SC.saved ~segments:entry.SC.segments
