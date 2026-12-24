@@ -6588,11 +6588,11 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                 (sched, saved, registry)
             | W_preset { block_size } ->
                 let sched = preset_sched ?block_size opt in
-                let saved, registry = SC.to_saved (SC.base_registry canon) sched in
-                Ok (sched, saved, registry)
+                let+ saved, registry = SC.to_saved (SC.base_registry canon) sched in
+                (sched, saved, registry)
             | W_sketch p ->
-                let+ sched = sketch_schedule ~accum_prec ~p opt in
-                let saved, registry = SC.to_saved (SC.base_registry canon) sched in
+                let* sched = sketch_schedule ~accum_prec ~p opt in
+                let+ saved, registry = SC.to_saved (SC.base_registry canon) sched in
                 (sched, saved, registry)
           in
           let* opt' = Sched.apply_classified ~static_indices sched opt in
@@ -6607,18 +6607,18 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
              the partials edge it mints is what fission cuts at, giving the two passes separate
              kernels and the event-chain synchronization the combine needs. *)
           let split_prelude = function
-            | [] -> ([], [])
+            | [] -> Ok ([], [])
             | sites ->
                 let sched = split_reduce_prelude sites in
-                let saved, _ = SC.to_saved (SC.base_registry canon) sched in
+                let+ saved, _ = SC.to_saved (SC.base_registry canon) sched in
                 (sched, saved)
           in
           let* prelude, prelude_saved =
             match flavor with
             | F_preset _ | F_saved _ | F_sketch _ -> Ok ([], [])
-            | F_split { sites; staff } -> Ok (split_prelude (sites @ staff))
+            | F_split { sites; staff } -> split_prelude (sites @ staff)
             | F_seeded plan | F_swap { plan; _ } | F_resplit { plan; _ } ->
-                Ok (split_prelude plan.sp_split)
+                split_prelude plan.sp_split
             | F_split_saved (psaved, _, _) ->
                 let+ sched, _ = SC.of_saved canon psaved in
                 (sched, psaved)
@@ -6694,7 +6694,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                   ~preset:(fun _ -> Ok [])
                   ~static_indices opt
           in
-          let saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
+          let* saved_with_registries = SC.save_segments ~static_indices segmentation tuples in
           let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
           let units =
             List.filter_mapi (List.zip_exn saved_with_registries posts)

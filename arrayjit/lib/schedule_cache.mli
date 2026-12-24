@@ -216,8 +216,9 @@ val complete : canonical -> bool
 (** [false] when the code contains constructs the canonical rendering cannot capture
     ([Staged_compilation] closures, unbound symbols, a loop symbol bound by more than one loop --
     nested or sibling: a schedule's reference to it would be ambiguous). Incomplete canonical forms
-    must not be used as {b disk}-cache keys (distinct programs could collide); within one process
-    they still support {!to_saved}/{!of_saved} round-trips. *)
+    must not be used as {b disk}-cache keys (distinct programs could collide); within one process a
+    schedule can still round-trip through {!to_saved}/{!of_saved} when all its references resolve. A
+    multiply bound loop symbol has no canonical reference. *)
 
 val incomplete_reason : canonical -> string option
 (** Why {!complete} is [false] ([None] exactly when it is [true]): how many loop binders re-bind an
@@ -245,12 +246,14 @@ val base_registry : canonical -> registry
 val resolve : registry -> Indexing.symbol -> sym_ref option
 val resolve_tn : registry -> Tnode.t -> int option
 
-val to_saved : registry -> Schedule.schedule -> saved_schedule * registry
+val to_saved :
+  registry -> Schedule.schedule -> (saved_schedule * registry, Schedule.refusal) Result.t
 (** Serializes a schedule built against the registry's compile (e.g. by {!Schedule.default_gpu}),
     recording each op's minted symbols in the returned registry (op indices continue from the number
     of ops already recorded in the input registry, so extensions of replayed prefixes stay
-    consistent). Raises [Invalid_argument] when an op references a symbol or tensor node the
-    registry cannot resolve. *)
+    consistent). An unresolved symbol or tensor node returns
+    [Error (Illegal_schedule { check = "Schedule_cache.to_saved"; _ })] naming the reference. Raises
+    [Invalid_argument] if a malformed op mints the wrong number of symbols. *)
 
 val of_saved :
   canonical -> saved_schedule -> (Schedule.schedule * registry, Schedule.refusal) Result.t
@@ -363,11 +366,11 @@ val save_segments :
   Schedule.segmentation ->
   ([ `Normal | `Zeros | `Solo ] * Low_level.optimized * Schedule.schedule * Low_level.optimized)
   list ->
-  (saved_segment * registry) list
+  ((saved_segment * registry) list, Schedule.refusal) Result.t
 (** The saved form of {!Schedule.fission_segmented}'s result, one segment per tuple: each tuple's
     pre-schedule segment canonicalized structurally, and its schedule saved against that form (the
-    registry is for extending it). Raises [Invalid_argument] as {!to_saved} does, or when the two
-    lists differ in length. *)
+    registry is for extending it). Propagates {!to_saved} refusals and invariant failures. Raises
+    [Invalid_argument] also when the two lists differ in length. *)
 
 val segmentation_of : saved_segment list -> Schedule.segmentation
 (** The segmentation saved segments record: what a replay passes to {!Schedule.fission_replay}. *)

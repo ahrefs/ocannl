@@ -259,7 +259,9 @@ let () =
         let op, _, _, _ =
           Sched.split_reduce ~axis:s.Autotune.sr_axis ~target:s.Autotune.sr_target ~num_blocks:8
         in
-        prelude_saved := fst (SC.to_saved (SC.base_registry (SC.canonicalize opt)) [ op ]);
+        prelude_saved :=
+          fst
+            (Sched.or_raise_transform (SC.to_saved (SC.base_registry (SC.canonicalize opt)) [ op ]));
         let opt' = Sched.apply [ op ] opt in
         let segmentation, tuples =
           Sched.or_raise_transform
@@ -267,7 +269,8 @@ let () =
                ~preset:(fun o -> Ok (preset o))
                ~zero_sched ~static_indices:[] opt')
         in
-        saved_segments := List.map (SC.save_segments segmentation tuples) ~f:fst;
+        saved_segments :=
+          List.map (Sched.or_raise_transform (SC.save_segments segmentation tuples)) ~f:fst;
         List.map tuples ~f:(fun (_, _, _, post) -> post))
       sctx hc_comp Ir.Indexing.Empty
   in

@@ -201,7 +201,8 @@ let () =
         in
         (* The saved form keys each segment on its structural canon (see
            Schedule_cache.canonicalize's [with_placements]). *)
-        saved_segments := List.map (SC.save_segments segmentation tuples) ~f:fst;
+        saved_segments :=
+          List.map (Sched.or_raise_transform (SC.save_segments segmentation tuples)) ~f:fst;
         List.map tuples ~f:(fun (_, _, _, post) -> post))
       fctx chain_comp Ir.Indexing.Empty
   in

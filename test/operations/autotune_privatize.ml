@@ -130,7 +130,7 @@ let () =
             Some acc_prec
         | _ -> None);
     let canon = SC.canonicalize ~static_indices:[] opt in
-    let saved, _ = SC.to_saved (SC.base_registry canon) extended in
+    let saved, _ = Sched.or_raise_transform (SC.to_saved (SC.base_registry canon) extended) in
     saved_forms := Some (canon, saved);
     Sched.apply extended opt
   in

@@ -79,17 +79,14 @@ let digest c = c.digest
 let complete c = c.complete
 let incomplete_reason c = c.incomplete_reason
 
-(* gh-ocannl-1242: a reference that a saved schedule (or a recorded placement decision) makes and
-   the canonical form it is replayed against cannot resolve is a fact about the ENTRY -- stale or
-   corrupt -- not a bug of this process. So it is a typed [Illegal_schedule] refusal, like the
-   drifted fission replay (gh-ocannl-1164): a cache replay declines and the tuner re-searches, where
-   the untyped [Invalid_argument] it used to be was fatal under the default strict classification
-   and ended [Autotune.tune] instead. *)
-let stale_reference ~check detail = Error (Schedule_outcome.Illegal_schedule { check; detail })
+(* On replay a dangling reference points to a stale or corrupt entry (gh-ocannl-1242). On save even
+   a live schedule can name a binder omitted from an incomplete canonical form (gh-ocannl-2646). A
+   typed refusal lets the tuner continue past either one under strict failure classification. *)
+let unresolved_reference ~check detail = Error (Schedule_outcome.Illegal_schedule { check; detail })
 
 let find_tn c i : (Tn.t, Schedule.refusal) Result.t =
   if i < 0 || i >= Array.length c.ref_tns then
-    stale_reference ~check:"Schedule_cache.tn_of_ref"
+    unresolved_reference ~check:"Schedule_cache.tn_of_ref"
       (Printf.sprintf "Schedule_cache.tn_of_ref: index %d out of range (%d tensor nodes)" i
          (Array.length c.ref_tns))
   else Ok c.ref_tns.(i)
@@ -496,19 +493,19 @@ let resolve_tn r tn = Map.find r.canonical.tn_refs tn
 let record r sym sref =
   { r with fwd = Map.set r.fwd ~key:sym ~data:sref; bwd = Map.set r.bwd ~key:sref ~data:sym }
 
-let resolve_exn r s =
+let save_symbol r s =
   match resolve r s with
-  | Some sref -> sref
+  | Some sref -> Ok sref
   | None ->
-      invalid_arg
+      unresolved_reference ~check:"Schedule_cache.to_saved"
         ("Schedule_cache.to_saved: cannot resolve symbol " ^ Idx.symbol_ident s
        ^ " (not a canonical loop binder, static index, or schedule-minted symbol)")
 
-let resolve_tn_exn r tn =
+let save_node r tn =
   match resolve_tn r tn with
-  | Some i -> i
+  | Some i -> Ok i
   | None ->
-      invalid_arg
+      unresolved_reference ~check:"Schedule_cache.to_saved"
         (Stdlib.Format.asprintf
            "Schedule_cache.to_saved: cannot resolve tensor node %a (absent from the canonicalized \
             code)"
@@ -518,7 +515,7 @@ let unresolve r sref : (Idx.symbol, Schedule.refusal) Result.t =
   match Map.find r.bwd sref with
   | Some s -> Ok s
   | None ->
-      stale_reference ~check:"Schedule_cache.of_saved"
+      unresolved_reference ~check:"Schedule_cache.of_saved"
         (Printf.sprintf "Schedule_cache.of_saved: dangling reference %s"
            (Sexp.to_string (sexp_of_sym_ref sref)))
 
@@ -562,25 +559,39 @@ let record_minted ~where ~op_idx r roles syms =
         (Printf.sprintf "Schedule_cache.%s: op #%d minted %d symbol(s), expected %d role(s)" where
            op_idx (List.length syms) (List.length roles))
 
-let to_saved r (sched : Schedule.schedule) : saved_schedule * registry =
-  let r, rev_saved =
-    List.fold sched ~init:(r, []) ~f:(fun (r, acc) op ->
+let to_saved r (sched : Schedule.schedule) : (saved_schedule * registry, Schedule.refusal) Result.t
+    =
+  let ( let* ) r f = Result.bind r ~f in
+  let ( let+ ) r f = Result.map r ~f in
+  let+ r, rev_saved =
+    List.fold_result sched ~init:(r, []) ~f:(fun (r, acc) op ->
         let idx = r.n_ops in
-        let saved =
+        let sym = save_symbol r in
+        let+ saved =
           match op with
           | Schedule.Split { axis; factor; outer; inner; outer_index = _; inner_index = _ } ->
-              Split { axis = resolve_exn r axis; factor; outer; inner }
+              let+ axis = sym axis in
+              Split { axis; factor; outer; inner }
           | Schedule.Swap { outer; inner } ->
-              Swap { outer = resolve_exn r outer; inner = resolve_exn r inner }
-          | Schedule.Retype { axis; ty } -> Retype { axis = resolve_exn r axis; ty }
+              let* inner = sym inner in
+              let+ outer = sym outer in
+              Swap { outer; inner }
+          | Schedule.Retype { axis; ty } ->
+              let+ axis = sym axis in
+              Retype { axis; ty }
           | Schedule.Unroll { axis; materialize } ->
-              Unroll { axis = resolve_exn r axis; materialize }
+              let+ axis = sym axis in
+              Unroll { axis; materialize }
           | Schedule.Partition { axis; breakpoints; segment_indices = _ } ->
-              Partition { axis = resolve_exn r axis; breakpoints }
+              let+ axis = sym axis in
+              Partition { axis; breakpoints }
           | Schedule.Pad { axis; to_multiple_of } ->
-              Pad { axis = resolve_exn r axis; to_multiple_of }
+              let+ axis = sym axis in
+              Pad { axis; to_multiple_of }
           | Schedule.Coalesce { outer; inner; merged = _ } ->
-              Coalesce { outer = resolve_exn r outer; inner = resolve_exn r inner }
+              let* inner = sym inner in
+              let+ outer = sym outer in
+              Coalesce { outer; inner }
           | Schedule.Stage
               {
                 source;
@@ -593,10 +604,12 @@ let to_saved r (sched : Schedule.schedule) : saved_schedule * registry =
                 pipeline_depth;
                 tile_prec;
               } ->
+              let* tile_loops = Result.all (List.map tile_loops ~f:sym) in
+              let+ source = save_node r source in
               Stage
                 {
-                  source = resolve_tn_exn r source;
-                  tile_loops = List.map tile_loops ~f:(resolve_exn r);
+                  source;
+                  tile_loops;
                   shared;
                   cooperative;
                   hoisted;
@@ -606,19 +619,28 @@ let to_saved r (sched : Schedule.schedule) : saved_schedule * registry =
                   tile_prec;
                 }
           | Schedule.Privatize { target; over; acc_prec } ->
-              Privatize { target = resolve_tn_exn r target; over = resolve_exn r over; acc_prec }
-          | Schedule.Expand_zero { tn; indices = _ } -> Expand_zero { tn = resolve_tn_exn r tn }
+              let* over = sym over in
+              let+ target = save_node r target in
+              Privatize { target; over; acc_prec }
+          | Schedule.Expand_zero { tn; indices = _ } ->
+              let+ tn = save_node r tn in
+              Expand_zero { tn }
           | Schedule.Tensorize { i; j; k; lane = _; simd_width; tile } ->
-              Tensorize
-                { i = resolve_exn r i; j = resolve_exn r j; k = resolve_exn r k; simd_width; tile }
+              let* k = sym k in
+              let* j = sym j in
+              let+ i = sym i in
+              Tensorize { i; j; k; simd_width; tile }
           | Schedule.Fuse_epilogue { target; shared } ->
-              Fuse_epilogue { target = resolve_tn_exn r target; shared }
+              let+ target = save_node r target in
+              Fuse_epilogue { target; shared }
           | Schedule.Fold_mma { query; lane = _; block = _; width } ->
-              Fold_mma { query = resolve_exn r query; width }
+              let+ query = sym query in
+              Fold_mma { query; width }
           | Schedule.Split_reduce
               { axis; target; num_blocks; block_index = _; inner_index = _; combine_indices = _ } ->
-              Split_reduce
-                { axis = resolve_exn r axis; target = resolve_tn_exn r target; num_blocks }
+              let* target = save_node r target in
+              let+ axis = sym axis in
+              Split_reduce { axis; target; num_blocks }
         in
         let roles = minted_roles_of_op r.canonical saved in
         let syms = minted_syms_of_op op in
@@ -835,10 +857,12 @@ type saved_segment = {
 [@@deriving sexp]
 
 let save_segments ?static_indices segmentation tuples =
+  let ( let+ ) r f = Result.map r ~f in
   List.map2_exn segmentation tuples ~f:(fun (seg_kind, seg_units) (_, pre, sched, _) ->
       let pre_canon = canonicalize ?static_indices ~with_placements:false pre in
-      let seg_saved, registry = to_saved (base_registry pre_canon) sched in
+      let+ seg_saved, registry = to_saved (base_registry pre_canon) sched in
       ({ seg_kind; seg_units; seg_digest = digest pre_canon; seg_saved }, registry))
+  |> Result.all
 
 let segmentation_of segs = List.map segs ~f:(fun s -> (s.seg_kind, s.seg_units))
 

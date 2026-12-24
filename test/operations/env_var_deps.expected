@@ -122,6 +122,7 @@ Programs starting a search with a run that can select cc, each pinning the cc ve
   test/operations/dune, test autotune_replay_refusal (Autotune.Make(_).tune): independent, by its marker
   test/operations/dune, test autotune_report_drops (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_round_expansion (Autotune.tune, Scripted_search.search): pinned: autotune_round_expansion.ml calls `Fissioned_chain.small_menu` at initialization, before any search
+  test/operations/dune, test autotune_save_refusal (Autotune.Make(_).tune): independent, by its marker
   test/operations/dune, test autotune_seam_domains (Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_seeded_seed (Autotune.Make(_).tune, Autotune.tune): independent, by its marker
   test/operations/dune, test autotune_seeded_singles (Autotune.tune): independent, by its marker

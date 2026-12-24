@@ -221,9 +221,13 @@ let () =
     let bad, _, _, _ = Sched.split_reduce ~axis ~target:m1.Tensor.value ~num_blocks:7 in
     illegal_target := Some (Sched.op_legality opt bad);
     (let canonical = Cache.canonicalize opt in
-     let saved1, _ = Cache.to_saved (Cache.base_registry canonical) [ op ] in
+     let saved1, _ =
+       Sched.or_raise_transform (Cache.to_saved (Cache.base_registry canonical) [ op ])
+     in
      let sched2, _ = Sched.or_raise_transform (Cache.of_saved canonical saved1) in
-     let saved2, _ = Cache.to_saved (Cache.base_registry canonical) sched2 in
+     let saved2, _ =
+       Sched.or_raise_transform (Cache.to_saved (Cache.base_registry canonical) sched2)
+     in
      (* Applicability of the re-minted schedule, probed hermetically (a raw [Sched.apply] here would
         pollute the compile's traced store with a stray partials node). *)
      let verdicts = Sched.schedule_legality opt sched2 in

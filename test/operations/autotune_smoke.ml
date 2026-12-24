@@ -131,7 +131,9 @@ let () =
   let _j, mm_b2 = first_loop_exn mm_b1 in
   let mm_k, _ = first_loop_exn mm_b2 in
   let priv_sched = [ Sched.privatize ~accum_prec ~target:mc.Tensor.value ~over:mm_k ] in
-  let priv_saved, _reg = SC.to_saved (SC.base_registry mm_canon) priv_sched in
+  let priv_saved, _reg =
+    Sched.or_raise_transform (SC.to_saved (SC.base_registry mm_canon) priv_sched)
+  in
   let priv_direct = Sched.apply priv_sched mm_opt in
   let priv_direct_digest = SC.digest (SC.canonicalize priv_direct) in
   (* Two structurally identical codes whose scope ids differ (as two lowering / transform runs
@@ -205,7 +207,7 @@ let () =
     Sched.split ~axis:sym1 ~factor:2 ~outer:LL.Serial ~inner:LL.Serial
   in
   let sched1 = [ split_op; Sched.Unroll { axis = inner; materialize = true } ] in
-  let saved, _reg = SC.to_saved (SC.base_registry canon1) sched1 in
+  let saved, _reg = Sched.or_raise_transform (SC.to_saved (SC.base_registry canon1) sched1) in
   let direct = Sched.apply sched1 opt1 in
   let direct_digest = SC.digest (SC.canonicalize direct) in
   let replay_digest = ref "" in

@@ -279,7 +279,7 @@ let segments_of ?block_size ~plan opt =
          ~zero_sched:(fun _ -> [])
          ~static_indices:[] opt)
   in
-  List.map (SC.save_segments segmentation tuples) ~f:fst
+  List.map (Ir.Schedule.or_raise_transform (SC.save_segments segmentation tuples)) ~f:fst
 
 (* A cut that promotes one of two scratch nodes. Nothing known at the lookup tells the two programs
    apart: with neither promoted, or with both, the planner may alias neither. *)

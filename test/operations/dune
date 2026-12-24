@@ -2348,6 +2348,25 @@
   (diff autotune_routine_name.expected autotune_routine_name.actual)))
 
 (test
+ (name autotune_save_refusal)
+ ; ocannl-backend: cc -- Context.cpu () exercises the CPU fork-join preset
+ ; cc-vector-width: independent -- the preset retypes a parallel loop at any vector width
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules autotune_save_refusal)
+ (libraries
+  base
+  ocannl
+  arrayjit.verdict
+  ll_test
+  scripted_search
+  arrayjit.utils
+  arrayjit.autotune
+  arrayjit.context)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
+(test
  (name autotune_scope_menu)
  (package neural_nets_lib)
  (deps

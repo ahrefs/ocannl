@@ -175,7 +175,7 @@ let () =
     (Sched.equal_op_verdict (Sched.op_legality hidden.opt unroll) Sched.Op_legal);
   let module SC = Ir.Schedule_cache in
   let registry = SC.base_registry (SC.canonicalize ~with_placements:false hidden.opt) in
-  let saved, _ = SC.to_saved registry [ unroll ] in
+  let saved, _ = Sched.or_raise_transform (SC.to_saved registry [ unroll ]) in
   let menu =
     Autotune.menu ~is_cpu:true ~is_gpu:false ~limits:Ir.Backend_intf.no_hardware_limits ~registry
       hidden.opt
