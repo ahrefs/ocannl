@@ -363,17 +363,10 @@ let unset_peak_flags =
   ]
 
 let run_probe_lines args =
-  let exe = Stdlib.Sys.executable_name in
-  let env = clean_peak_env () in
-  let rfd, wfd = Unix.pipe () in
-  let argv = Array.of_list (exe :: args) in
-  let pid = Unix.create_process_env exe argv env Unix.stdin wfd Unix.stderr in
-  Unix.close wfd;
-  let ic = Unix.in_channel_of_descr rfd in
-  let lines = In_channel.input_lines ic in
-  In_channel.close ic;
-  let _, status = Unix.waitpid [] pid in
-  (status, lines)
+  let status, out, _ =
+    Fresh_process.run ~env:(clean_peak_env ()) ~stderr:(`Into Unix.stderr) args
+  in
+  (status, String.split_lines out)
 
 (* Part 1: pure backend tables (config-free) and isolated default-peak resolution. *)
 let () =

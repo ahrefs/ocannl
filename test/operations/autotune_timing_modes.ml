@@ -2333,7 +2333,9 @@ let () =
     let ran =
       Poly.equal status (Unix.WEXITED 0)
       && String.is_substring out ~substring:(scope_child_claim ^ ": true")
-      && String.is_substring out ~substring:("scope child: physical admission " ^ physical ^ "\n")
+      && List.mem (String.split_lines out)
+           ("scope child: physical admission " ^ physical)
+           ~equal:String.equal
     in
     let recorded = List.equal String.equal (hatched_records records) [ expected ] in
     if not (ran && recorded) then (

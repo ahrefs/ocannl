@@ -483,9 +483,13 @@ let control () =
     let ok =
       match refusals with
       | [ refusal ] ->
+          (* The scanner prints multiline diagnostics on a text stream. Keep the raw capture for
+             failure reports and compare its line endings with the in-memory message. *)
+          let status, stdout, stderr = child in
+          let stderr = String.substr_replace_all stderr ~pattern:"\r\n" ~with_:"\n" in
           Fresh_process.matches ~stream:`Stderr ~exit:1
             ~contains:(refusal.Refusals.message :: messages)
-            child
+            (status, stdout, stderr)
       | _ -> false
     in
     if not ok then report label child;

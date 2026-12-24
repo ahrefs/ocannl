@@ -933,10 +933,16 @@ done
 # Aggregator --summary CLI/I/O refusals, control-char record refusals, atomic
 # overwrite without stage residue, and no-write on malformed records.
 expect_rc() { # expected_rc cmd...
-  local want=$1 got=0
+  local want=$1 got=0 output
   shift
-  "$@" >/dev/null 2>&1 || got=$?
-  [ "$got" -eq "$want" ]
+  output=$("$@" 2>&1) || got=$?
+  if [ "$got" -ne "$want" ]; then
+    printf 'expect_rc: expected exit %s, got %s for' "$want" "$got" >&2
+    printf ' %q' "$@" >&2
+    printf '\n' >&2
+    replayed <<<"$output" >&2
+    return 1
+  fi
 }
 expect_rc 2 "$aggregate" --summary
 expect_rc 2 "$aggregate" --summary '' --known cc
@@ -953,11 +959,11 @@ expect_rc 2 "$bypasses" --summary "$tmp/streaks/tsv"
 expect_rc 2 "$bypasses" --run 'bad unit' "$tmp/hatched-bypass.records"
 expect_rc 2 "$bypasses" --summary "$tmp/streaks/tsv/uncreated-bypass.tsv" --run a/cc "$tmp/hatched-legacy.records"
 [ ! -e "$tmp/streaks/tsv/uncreated-bypass.tsv" ]
-# Records containing control characters (such as a literal CR) must be refused
-# during aggregation rather than written into a summary the streak checker rejects.
-printf 'OCANNL_TOOL_VERDICT_ACTION\tfoo.exe\t/tmp\t\nOCANNL_TOOL_VERDICT_SKIP\tbackend\tfoo.exe\tclaim\r\n' \
+# Embed the forbidden CR inside the claim. At the end of the field it forms
+# a CRLF line ending, which Windows awk can consume before checking the field.
+printf 'OCANNL_TOOL_VERDICT_ACTION\tfoo.exe\t/tmp\t\nOCANNL_TOOL_VERDICT_SKIP\tbackend\tfoo.exe\tbad\rclaim\n' \
   >"$tmp/streaks/tsv/cr-skip.records"
-printf 'OCANNL_TOOL_VERDICT_ACTION\tfoo.exe\t/tmp\t\nOCANNL_TOOL_VERDICT_CHECKED\thatch\tfoo.exe\tclaim\r\n' \
+printf 'OCANNL_TOOL_VERDICT_ACTION\tfoo.exe\t/tmp\t\nOCANNL_TOOL_VERDICT_CHECKED\thatch\tfoo.exe\tbad\rclaim\n' \
   >"$tmp/streaks/tsv/cr-bypass.records"
 expect_rc 2 "$aggregate" --summary "$tmp/streaks/tsv/cr-skip.tsv" --known cc --run cc m4-max "$tmp/streaks/tsv/cr-skip.records"
 [ ! -e "$tmp/streaks/tsv/cr-skip.tsv" ]

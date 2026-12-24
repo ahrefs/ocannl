@@ -277,7 +277,9 @@ let read ?suffix ?ext routine =
                routine p)
       | Some _ | None -> ());
       Hashtbl.set read_digests ~key:p ~data:digest;
-      src
+      (* Attribute the original bytes above. Text checks must see the same line breaks when
+         clang-format wraps a statement after its assignment operator on Windows. *)
+      String.substr_replace_all src ~pattern:"\r\n" ~with_:"\n"
 
 (** [kept_libraries ?owner routine] lists the paths of the libraries kept for [routine] under
     [output_dlls_in_build_directory] (gh-ocannl-1247) or [output_debug_files_in_build_directory]
