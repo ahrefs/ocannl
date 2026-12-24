@@ -30,6 +30,9 @@ let check name expected layouts d =
       in
       p (name ^ " matches each lowering once") (count = expected);
       p
+        ?detail:
+          (Option.some_if (not merged_tile) (fun () ->
+               "no 64-column tile among merged-column seeds"))
         (name ^ " seeds the original and every available layout in order")
         (merged_tile
         && List.equal (Option.equal Poly.equal) layouts
