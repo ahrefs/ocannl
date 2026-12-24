@@ -4,13 +4,13 @@
    Every candidate of [Autotune.tune] builds its code from the one base lowering the search
    captured; the fresh lowering each candidate compile used to make contributed only a fork of the
    lineage state, at the price of a whole lowering per candidate. The search now lowers once
-   ([Context.lower_outcome]) and holds the lowering: every compile from the search's context
-   compiles it. The searches here run over a driver that observes those calls ([Observed]: what the
-   search lowered, how often it compiled the held lowering, what each compile was handed). What a
-   compile is handed is the search's base code ([Context.rebase_lowering]), whichever lowering its
-   lineage state comes from (gh-ocannl-3012): of the held lowering that is its own code, of the
-   control's fresh lowerings and of a winner's in another lineage it is not. What this test holds
-   that to:
+   ([Context.lower_outcome]) and holds the lowering: every compile handed a lowering in the search's
+   context reuses it. The searches here run over a driver that observes those calls ([Observed]:
+   what the search lowered, how often it compiled the held lowering, what each compile was handed).
+   What a compile is handed is the search's base code ([Context.rebase_lowering]), whichever
+   lowering its lineage state comes from (gh-ocannl-3012): of the held lowering that is its own
+   code, of the control's fresh lowerings and of a winner's in another lineage it is not. What this
+   test holds that to:
 
    1. Equivalence: audited, what every compile is handed is compared with a fresh lowering of the
    routine, and the two agree in every section of [Lowering_fingerprint] -- the code, the traced
@@ -107,15 +107,21 @@ let n = 16
 (* One observer for the process (observers accumulate): the records of the search in progress. *)
 let current_records : Autotune.compile_record list ref option ref = ref None
 let on_base_compile : (unit -> unit) ref = ref (fun () -> ())
+let at_stage stage (r : Autotune.compile_record) = String.equal r.compile_stage stage
 
 let () =
   Autotune.install_compile_observer (fun r ->
       Option.iter !current_records ~f:(fun acc -> acc := r :: !acc);
-      if String.equal r.Autotune.compile_stage "base_compile" then !on_base_compile ())
+      if at_stage "base_compile" r then !on_base_compile ())
 
 let compiled_candidates records =
   List.filter records ~f:(fun (r : Autotune.compile_record) ->
-      String.equal r.compile_stage "candidate" && String.equal r.compile_verdict "compiled")
+      at_stage "candidate" r && String.equal r.compile_verdict "compiled")
+
+(* The base only lowers, and logging's untuned control uses plain [compile]. All other attempts here
+   go through [compile_lowered_outcome], even those deduplicated or refused. *)
+let lowered_compiles records =
+  List.count records ~f:(fun r -> not (at_stage "base_compile" r || at_stage "untuned_control" r))
 
 let lookups () =
   let hits, misses = LL.analysis_cache_stats () in
@@ -169,7 +175,7 @@ let () =
   in
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" (Context.backend_name (Context.auto ()));
   (* One search on a fresh lineage, its windows scripted by [measure]; what it did and shipped. *)
-  let search ?(audit = false) ?(disabled = false) ?timing_ctx ~measure tag =
+  let search ?(audit = false) ?(disabled = false) ?timing_ctx ?log ~measure tag =
     let records = ref [] and audits = ref [] and report = ref None in
     let o = { lowerings = []; reuses = 0; compiles = 0 } in
     let at_base = ref None in
@@ -183,7 +189,7 @@ let () =
       Search.tune ~search:true ~beam_width:2 ~rounds:0 ~repeats:1 ~timing:Autotune.Isolated
         ~cache_dir:""
         ~report:(fun r -> report := Some r)
-        ?timing_ctx ctx comp IDX.empty
+        ?timing_ctx ?log ctx comp IDX.empty
     in
     observing := Some o;
     relower := disabled;
@@ -244,7 +250,7 @@ let () =
      was a lowering. Counted as present, never compared. *)
   p_exists "audited: the base stage's record times its lowering and its preparation" records
     ~f:(fun (r : Autotune.compile_record) ->
-      String.equal r.compile_stage "base_compile"
+      at_stage "base_compile" r
       && Float.(r.compile_cost.Ir.Compile_cost.lower_s > 0.)
       && Float.(r.compile_cost.Ir.Compile_cost.transform_s > 0.));
   p "audited: every candidate compile reused that lowering, and the audit saw every one"
@@ -315,20 +321,24 @@ let () =
   (* 3. The saving, and its control. *)
   let records, o, _, _, _, step, lookups, _ = search ~measure:by_ordinal "reusing" in
   let candidates = compiled_candidates records in
-  let has_winner_compile records =
-    List.exists records ~f:(fun (r : Autotune.compile_record) ->
-        String.equal r.compile_stage "winner_compile")
+  let check_reuse tag records o =
+    pf
+      "%s: every compile reused the one lowering, the winner's into the search's own context \
+       included"
+      tag
+      (List.exists records ~f:(at_stage "winner_compile")
+      && List.length o.lowerings = 1
+      && o.compiles = lowered_compiles records
+      && o.reuses = o.compiles)
   in
-  p
-    "reusing: every compile reused the one lowering, the winner's into the search's own context \
-     included"
-    (has_winner_compile records
-    && List.length o.lowerings = 1
-    && o.compiles = List.length records - 1
-    && o.reuses = o.compiles);
+  check_reuse "reusing" records o;
   p "reusing: fewer fresh lowerings (analysis-cache lookups) than compiled candidates"
     (List.length candidates >= 3 && lookups < List.length candidates);
   p "reusing: the shipped routine takes the reference step" (Poly.equal step stepped_once);
+  let logged_records, logged, _, _, _, _, _, _ = search ~log:true ~measure:by_ordinal "logged" in
+  p "logged: exactly one untuned control was recorded"
+    (List.count logged_records ~f:(at_stage "untuned_control") = 1);
+  check_reuse "logged" logged_records logged;
   let control_records, control, _, _, _, control_step, control_lookups, _ =
     search ~disabled:true ~measure:by_ordinal "disabled"
   in
@@ -400,8 +410,8 @@ let () =
   p
     "timing_ctx: the candidates reused the search's lowering, the winner compiled into the \
      caller's lineage a lowering of its own"
-    (has_winner_compile records
+    (List.exists records ~f:(at_stage "winner_compile")
     && List.length o.lowerings = 2
-    && o.reuses = List.length records - 2
-    && o.compiles = List.length records - 1);
+    && o.compiles = lowered_compiles records
+    && o.reuses = o.compiles - 1);
   p "timing_ctx: the shipped routine takes the reference step" (Poly.equal step stepped_once)
