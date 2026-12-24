@@ -9,7 +9,7 @@ type asgns = Ir.Assignments.t
 type comp = Ir.Assignments.comp
 
 (** Terminal fetches accepted by {!term}. Slices are built with {!Operation.slice} ([\@|]), which
-    marks {!Ir.Tnode.set_slice_of} and relates shapes via {!Shape.Batch_slice}. *)
+    marks {!Ir.Tnode.slice_of} and relates shapes via {!Shape.Batch_slice}. *)
 type fetch_op = Shape.terminal_fetch_op =
   | Constant of float
   | Constant_bits of int64
@@ -291,6 +291,18 @@ val term_with_batch_alignment :
   ?grad_spec:grad_spec ->
   op_fun
 (** Like {!term}, with explicit alignment for the declared batch axes. *)
+
+val zero_valid_term : zero_valid:bool -> ?init_data:Ir.Assignments.init_data -> op_fun
+(** The non-differentiable [%cd] declaration route. [~zero_valid:true] allows the first read of a
+    read-only accumulator to consume the allocation's zero. *)
+
+val init_term :
+  batch_alignment:[ `Prefix | `Suffix ] ->
+  mutable_:bool ->
+  init_data:Ir.Assignments.init_data ->
+  ?grad_spec:grad_spec ->
+  op_fun
+(** Data terminal for [Operation.init], with explicit host mutability. *)
 
 val number :
   ?label:string list ->

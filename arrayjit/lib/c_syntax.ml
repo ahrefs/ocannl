@@ -6932,19 +6932,9 @@ module C_syntax (Raw : C_syntax_config) = struct
        a kernel holding one keeps every stored entry. *)
     let touched, untouched = ctx.store_order in
     let classify tn =
-      let backend_info, is_param =
-        match decision_of ctx tn with
-        | Virtual -> ("Virt", false)
-        (* An alias view owns no buffer to take from the context: a parameter all the same, which
-           [ptr_params] refuses by name. *)
-        | On_device when Tn.is_alias tn -> ("Global", true)
-        | On_device -> ("Ctx", true)
-        | Local -> ("Local", false)
-      in
-      Tn.add_backend_info tn (Sexp.Atom backend_info);
-      is_param
+      match decision_of ctx tn with On_device -> true | Virtual | Local -> false
     in
-    (* Every stored entry is classified (the [backend_info] annotation), touched or not. *)
+    (* Check that every stored entry has a sealed decision, even if untouched. *)
     let classified = List.map (touched @ untouched) ~f:(fun tn -> (tn, classify tn)) in
     let candidates =
       if Low_level.has_staged_compilation llc then classified

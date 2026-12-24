@@ -67,6 +67,10 @@ with_rewind: the trace had grown the open frontier: true
 with_rewind over a trace that closes inference raises, loudly: true
 a re-run after a rewind has the first run's frontier sizes: true
 negative control: a re-run without the rewind grows them: true
+parameter promotion keeps the node and drops literal constancy: true
+rewind restores the initializer's kind, declaration and write refusal: true
+open promotion supersedes a constraint and is idempotent: true
+closure fixes the kind with the shape, even across direct restore: true
 the initializer is a backprop root: true
 rewound: the initializer's backprop root is back, the parameter's handout notwithstanding: true
 a fresh leaf is a forward root: true

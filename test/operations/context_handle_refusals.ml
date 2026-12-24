@@ -13,7 +13,7 @@
    before, the input check accepted any node that merely had a buffer, so the routine read
    allocation-time zeros. It now has to have been written in the lineage -- by a run, an upload or a
    device copy -- and a caller that dropped the context [run] returned keeps that fact. A READ-ONLY
-   input must be written the same way unless [Tnode.mark_zero_valid] declares zero its correct value
+   input must be written the same way unless [~zero_valid:true] declares zero its correct value
    (gh-ocannl-1462). gh-ocannl-1654: a node every routine only reads is a constant cached per root,
    so independently created contexts hold their own buffer for it; only a host-initialized literal
    is one device-wide buffer, and a write one root makes there is refused as stale to the others'
@@ -30,10 +30,11 @@ let node = Ll_test.node_factory ~first_id:13290 ~dims:[| 4 |] ()
 (* Whether [f] raises the typed refusal whose message contains [needle]. Any other outcome --
    success, or a different exception -- is a [false] claim rather than an aborted case, so each row
    reports on its own. *)
-let refused ~needle f =
+let refused ?(remedy = "") ~needle f =
   match f () with
   | _ -> false
-  | exception Utils.User_error msg -> String.is_substring msg ~substring:needle
+  | exception Utils.User_error msg ->
+      String.is_substring msg ~substring:needle && String.is_substring msg ~substring:remedy
   | exception _ -> false
 
 let released = "was released by Context.release"
@@ -290,7 +291,8 @@ let () =
 (* gh-ocannl-1462: a READ-ONLY input must be written too, unless allocation-time zero is declared
    its correct value. Before, it was accepted once allocated -- and [compile] allocates every input
    -- so a forgotten data input read zeros. *)
-let ro_refused name f = refused ~needle:("not initialized: " ^ name) f
+let ro_refused name f =
+  refused ~remedy:"{ x; zero_valid = true }" ~needle:("not initialized: " ^ name) f
 
 let () =
   Verdict.case "chr_read_only" @@ fun () ->
@@ -308,17 +310,15 @@ let () =
 let () =
   Verdict.case "chr_zero_valid" @@ fun () ->
   let base = Context.auto () in
-  let x = node "chr_zv_x" and out = node "chr_zv_out" in
-  Ir.Tnode.mark_zero_valid x;
+  let x = node ~zero_valid:true "chr_zv_x" and out = node "chr_zv_out" in
   let c, r = link_shift ~ctx:base ~name:"chr_zv" ~src:x ~dst:out () in
   let c = Context.run c r in
   pf "chr_zero_valid: a read-only input marked zero-valid runs from its allocation-time zeros"
     (Poly.equal (Context.get_values c out) [| 1.; 2.; 3.; 4. |]);
   Context.release c;
   (* The mark does not excuse state the routine overwrites. *)
-  let ctr = node "chr_zv_ctr" in
+  let ctr = node ~zero_valid:true "chr_zv_ctr" in
   Ll_test.materialize ctr;
-  Ir.Tnode.mark_zero_valid ctr;
   let o = Ll_test.optimize ~materialized:[ ctr ] ~name:"chr_zv_bump" (bump ctr) in
   let c, r = Ll_test.link ~ctx:base ~name:"chr_zv_bump" o in
   pf "chr_zero_valid: a zero-valid read-before-write input is still refused until seeded"
@@ -331,10 +331,9 @@ let () =
 let () =
   Verdict.case "chr_read_only_buffer" @@ fun () ->
   let base = Context.auto () in
-  let x = node "chr_rob_x" and out = node "chr_rob_out" in
+  let x = node ~kind:Parameter "chr_rob_x" and out = node "chr_rob_out" in
   (* Context-owned, so each sibling binds working storage of its own: a node every routine only
      reads may otherwise live in one constant pool of their root, which the siblings share. *)
-  Ir.Tnode.set_context_owned x;
   let c_a, _r_a = link_shift ~ctx:base ~name:"chr_rob_a" ~src:x ~dst:out () in
   let c_b, r_b = link_shift ~ctx:base ~name:"chr_rob_b" ~src:x ~dst:out () in
   let c_a = Context.set_values c_a x seed in
@@ -484,7 +483,9 @@ let literal name =
   h
 
 let stale_refused name f =
-  refused ~needle:(name ^ " are host-initialized literals, whose one device-wide buffer another") f
+  refused ~remedy:"Ir.Tnode.create ~kind:Parameter"
+    ~needle:(name ^ " are host-initialized literals, whose one device-wide buffer another")
+    f
 
 let () =
   Verdict.case "chr_shared_overwrite" @@ fun () ->
@@ -560,8 +561,9 @@ let () =
    so a reader relying on its host initialization is refused once another root wrote it. *)
 let () =
   Verdict.case "chr_shared_implicit" @@ fun () ->
-  let x = node "chr_si_zv" and out_a = node "chr_si_out_a" and out_b = node "chr_si_out_b" in
-  Ir.Tnode.mark_zero_valid x;
+  let x = node ~zero_valid:true "chr_si_zv"
+  and out_a = node "chr_si_out_a"
+  and out_b = node "chr_si_out_b" in
   let c_a, _ = link_shift ~ctx:(Context.auto ()) ~name:"chr_si_a" ~src:x ~dst:out_a () in
   let c_b, r_b = link_shift ~ctx:(Context.auto ()) ~name:"chr_si_b" ~src:x ~dst:out_b () in
   let c_b = Context.run c_b r_b in

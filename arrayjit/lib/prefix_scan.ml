@@ -50,7 +50,9 @@ let state_prec (tn : Tn.t) = state_prec_of_prec (Lazy.force tn.Tn.storage_prec)
    states only). *)
 let minted_node ~register_owner ?(role = "") ~(y : Tn.t) ~ordinal prec =
   let tn =
-    Minted.mint ~memory_mode:(Tn.Virtual, provenance) ~like:y
+    Minted.mint
+      ~kind:(Minted { role = Minted_virtual; by = provenance })
+      ~like:y
       ~key:(ordinal, role ^ Ops.prec_string prec)
       ~label:(if String.is_empty role then "prefix_state" else "prefix_" ^ role)
       ~dims:(lazy [| 1 |])

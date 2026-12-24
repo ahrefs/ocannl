@@ -256,8 +256,8 @@ type ternary_type =
 [@@deriving equal, sexp_of]
 
 (** Terminal fetches accepted by {!Tensor.term}. Excludes {!Ir.Assignments.Slice}, whose only
-    frontend producer is {!Operation.slice} ([\@|]), which records {!Ir.Tnode.set_slice_of} and
-    relates shapes through {!Batch_slice}. *)
+    frontend producer is {!Operation.slice} ([\@|]), which records {!Ir.Tnode.slice_of} and relates
+    shapes through {!Batch_slice}. *)
 type terminal_fetch_op =
   | Constant of float
   | Constant_bits of int64

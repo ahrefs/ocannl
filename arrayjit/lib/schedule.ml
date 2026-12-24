@@ -2236,10 +2236,12 @@ let scatter_packet_nests ~(traced_store : Low_level.traced_store) (sp : scatter_
     sp
   in
   let compare_prec = Ops.index_prec () in
-  let masks = new_tile (Tn.Specified Ops.uint32) ~label:"scatter_mask" ~owner:tn dims in
+  let masks =
+    new_tile ~role:Minted_device ~site:(Site "2443:scatter-mask") (Tn.Specified Ops.uint32)
+      ~label:"scatter_mask" ~owner:tn dims
+  in
   (* Scratch placement belongs to this fresh node. If fission or replay declines, nothing in the
      caller's placement table keeps the discarded node alive. *)
-  Tn.update_memory_mode masks On_device (Site "2443:scatter-mask");
   let traced_store =
     Map.add_exn traced_store ~key:masks
       ~data:

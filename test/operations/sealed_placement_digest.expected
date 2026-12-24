@@ -1,3 +1,5 @@
+hoistable host constancy separates otherwise identical keys: true
+without host data neither operand is hoistable and the keys agree: true
 premise: a small constrained node is sealed Local, a large one On_device: true
 premise: one node is only read, one written and read, one only written: true
 the three-way decision separates two layouts of one code: true

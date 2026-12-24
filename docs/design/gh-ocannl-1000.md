@@ -158,27 +158,24 @@ type minted_role =
 
 type kind =
   | Computed
-  | Literal_constant
+  | Literal_constant of { persistent : bool }
   | Host_data of { mutable_ : bool }
   | Parameter
-  | Minted of minted_role
+  | Minted of { role : minted_role; by : provenance }
 [@@deriving sexp_of, equal]
 
 (* Pre-closure promotion cell for [Tensor.param] (tensor/tensor.ml:2017–2058), mirroring
    [Prec_cell]: fixed at [Tnode.create] for every non-parameter role, promotable to [Parameter]
-   only while shape inference is open, snapshotted by [open_snapshot], and sealed exclusively at
+   only on an open frontend initializer, snapshotted by [open_snapshot], and sealed exclusively at
    shape closure -- never on a compiler read. *)
 module Kind_cell : sig
   type t [@@deriving sexp_of]
-  type snapshot
-
-  val make : kind -> t
-  val get : t -> kind
-  val promote_to_parameter : name:(unit -> string) -> t -> unit
-  val seal : t -> unit
-  val snapshot : t -> snapshot
-  val restore : snapshot -> unit
 end
+
+val kind : t -> kind
+val declared_mode : t -> (memory_mode * provenance) option
+val promote_to_parameter : t -> unit
+val seal_kind : t -> unit
 
 (* Replaces [Low_level.reading] ([`Materialize | `Inline | `Footprint]), [partition_readings],
    [Context.lowered_for_decisions]'s three list arguments, and [optimize_ctx]'s preference sets. *)
@@ -235,11 +232,11 @@ Key invariants of `Placements`:
   `sealed`.
 - **One default policy, in `seal` / `seal_node` alone.** `seal` resolves every node in `nodes` not
   yet decided in `open_` or `inherited` using `tnode.ml:460–468, 863–874`:
-  - `Parameter`, `Host_data _`, `Minted Minted_device` → `On_device`.
-  - `Minted Minted_local` → `Local`; `Minted Minted_virtual` → `Virtual`.
-  - `Literal_constant`, `Minted Minted_packed_constant`: `On_device` if `Never_virtual` /
+  - `Parameter`, `Host_data _`, `Minted { role = Minted_device; _ }` → `On_device`.
+  - `Minted { role = Minted_local; _ }` → `Local`; `Minted { role = Minted_virtual; _ }` → `Virtual`.
+  - `Literal_constant`, `Minted { role = Minted_packed_constant; _ }`: `On_device` if `Never_virtual` /
     `Materialize`, else `Virtual` (host-init serves observation).
-  - `Minted Minted_scratch` or `Never_virtual` proposal: `On_device` if `Observe` or `Materialize`,
+  - `Minted { role = Minted_scratch; _ }` or `Never_virtual` proposal: `On_device` if `Observe` or `Materialize`,
     else `most_local_materialized_mode tn` (`Local` if `<= stack_threshold_in_bytes`, else
     `On_device`), preserving composed `Refined` provenance.
   - Undecided: `On_device` if `Observe` (no tracked computation to recompute from), else `Virtual`.
@@ -264,7 +261,7 @@ Key invariants of `Placements`:
 **Late scratch exception (`serialize_workgroup_barriers`):** `C_syntax.compile_proc_units` runs
 `validate_parallel` (`c_syntax.ml:9914, 9984`) and then `Low_level.serialize_workgroup_barriers`
 (`low_level.ml:17435–17486`), which mints per-workgroup-thread replica nodes (`serial_wg_namespace`).
-Those replicas are created with `Minted Minted_local` — renderer-private, intrinsically `Local`
+Those replicas are created with `Minted { role = Minted_local; _ }` — renderer-private, intrinsically `Local`
 temporaries with no lineage entry — so `serialize_workgroup_barriers` reads `sealed` for existing
 nodes (retiring its two forcing calls at `low_level.ml:17447–17448`) and never mutates `sealed`. Any
 pass that needs ordinary device allocation or changes an existing decision must run before `seal`.
@@ -646,9 +643,9 @@ out of scope per the 2026-12-04 decision. Accounting for all 10 mutable fields a
 | 2 | `observable` | 7 non-test + 58 test `set_observable`; 2 test `unsafe_clear_observable` | **Deleted** | Becomes `Observe` in `request`, recorded in `Placements.sealed`. `unsafe_clear_observable` retires. |
 | 3 | `alias_of` | `assignments.ml:600` + 5 test `set_alias_of` | **Deleted → `Placements`** | Per-compile proposal in `open_`, finalized in `sealed`. Fixes RW-3 (`Tensor.to_doc ~with_low_level` mutating global state) and `#2921`. |
 | 4 | `slice_of` | `tensor/operation.ml:814` (construction-time only) | **Immutable field on `Tnode.t`** | Drop `mutable` at `tnode.ml:311`; pass `slice_of` to `Tnode.create` from `Tensor.unop` (`Batch_slice batch_idx`, `operation.ml:826`). Preserves pre-lowering guards at `context.ml:1053, 2374, 3015, 3127` and `assignments.ml:499` without duplicating `Computed` inside `kind`. |
-| 5 | `context_owned` | `tensor.ml:2055` + `context_handle_refusals.ml:329` | **Deleted → `Kind_cell` / `kind`** | Subsumed by `Parameter` (and explicit `~kind:(Host_data { mutable_ = true })` or `~kind:Parameter` for raw-node test `context_handle_refusals.ml:329`). |
-| 6 | `host_constant` | `tensor.ml:1916`, `operation.ml:986`, `clear_host_constant` `tensor.ml:2058`, + 3 tests | **Deleted → `Kind_cell` / `kind`** | `Literal_constant` and `Host_data { mutable_ = false }` are host-constant; `Kind_cell.promote_to_parameter` clears constancy atomically before shape closure. Raw-node tests (`child_map_boundaries.ml:307`, `integer_host_relayout.ml:55`, `ll_test_execute_stored.ml:205`) pass `~kind` to `Tnode.create`. |
-| 7 | `zero_valid` | `tensor.ml:1238`, `ppx_cd.ml:171`, + 6 test sites | **Immutable `bool` field on `Tnode.t`** | Passed at `Tnode.create` (including from `ppx_cd.ml:171` for `{ x; zero_valid = true }`), independent of placement and written-state evidence. Update the `Context.run` refusal text (`context.ml:1714`) and `context.mli:492–500` to direct users to `{ x; zero_valid = true }` in `%cd`, `Operation.init ~zero_valid:true`, or `Tnode.create ~zero_valid:true` instead of `Ir.Tnode.mark_zero_valid`. |
+| 5 | `context_owned` | `tensor.ml:2055` + `context_handle_refusals.ml:329` | **Deleted → `Kind_cell` / `kind`** | Only `Parameter` needs working storage even when read-only. Mutable host data keeps its existing pool eligibility. |
+| 6 | `host_constant` | `Tensor.ndarray`, `Operation.init`, `Tensor.param` and raw fixtures | **Deleted → kind** | `Host_data { mutable_ = false }` and `Literal_constant { persistent = true }` retain host constancy across stronger requests. Fetched ndarray literals use the latter. For `number` and `bits` the payload is false, so only the effective `Effectively_constant` declaration gives constancy. Promotion to `Parameter` ends both forms. See the [Slice 7 coordinator decision](https://github.com/ahrefs/ocannl/issues/1000#issuecomment-8034957097). |
+| 7 | `zero_valid` | `tensor.ml:1238`, `ppx_cd.ml:171`, + 6 test sites | **Immutable `bool` field on `Tnode.t`** | Passed at `Tnode.create` (including from `ppx_cd.ml:171` for `{ x; zero_valid = true }`), independent of placement and written-state evidence. Update the `Context.run` refusal text (`context.ml:1714`) and `context.mli:492–500` to direct users to `{ x; zero_valid = true }` in `%cd`, `Tensor.zero_valid_term ~zero_valid:true`, or `Tnode.create ~zero_valid:true` instead of `Ir.Tnode.mark_zero_valid`. |
 | 8 | `backend_info` | `c_syntax.ml:9743` (`derive_kparams`) | **Deleted** | Pure codegen diagnostic (`Virt`/`Ctx`/`Global`/`Local`) whose mutation on global nodes breaks sibling-compile purity. Derive from `Placements.sealed` (or per-routine diagnostics) at print time. |
 | 9 | `bounds` | `propose_bounds`, `pin_bounds_top`, `settle_bounds`, `propose_bounds_from_host` | **Retained in Y1** | Carries an active cross-context host-upload soundness contract ([interval-analysis-scalar-t.md](interval-analysis-scalar-t.md)); moving it to per-lineage state is a separate semantic decision outside Y1. |
 | 10 | `code_name` | `low_level.ml:16702` (`Ident_minter.finish ~register:true`) | **Retained in Y1** | Emitter-owned display cache already isolated behind opaque `Debug_name.t` (`gh-ocannl-2846`; dumps pass `~register:false` since `gh-ocannl-2854`). Removing `~register:true` would churn `.expected` goldens for zero soundness gain. |

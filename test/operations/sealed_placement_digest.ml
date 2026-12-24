@@ -33,10 +33,10 @@ let declare tn = function
 type chain = { x : Tn.t; mid : Tn.t; out : Tn.t; opt : LL.optimized }
 
 (* [mid] is written and then read by another statement; [x] is only read, [out] only written. *)
-let chain ?(x_as = Explicit Tn.On_device) ?(mid_as = Explicit Tn.On_device)
+let chain ?x_kind ?(x_as = Explicit Tn.On_device) ?(mid_as = Explicit Tn.On_device)
     ?(out_as = Explicit Tn.On_device) ?(observable = fun _ -> []) () =
   let node = fresh_nodes () in
-  let x = node "spd_x" and mid = node "spd_mid" and out = node "spd_out" in
+  let x = node ?kind:x_kind "spd_x" and mid = node "spd_mid" and out = node "spd_out" in
   declare x x_as;
   declare mid mid_as;
   declare out out_as;
@@ -68,6 +68,24 @@ let () =
 let over_threshold f = Utils.with_stated_config [ ("stack_threshold_in_bytes", "4") ] f
 let with_aliasing f = Utils.with_stated_config [ ("buffer_aliasing", "true") ] f
 let decision t tn = Tn.Placements.seal_node t.opt.LL.optimize_ctx.LL.placements tn
+
+let () =
+  let operand ~registered ~constant =
+    let t = chain ~x_kind:(Host_data { mutable_ = not constant }) () in
+    if registered then
+      Ir.Host_inits.register t.x
+        (lazy (Ir.Ndarray.create_array ~debug:"spd" Ir.Ops.single ~dims:[| n |] ~padding:None));
+    (Sched.hoistable_constant t.x, digest t.opt)
+  in
+  let pair registered =
+    let a, da = operand ~registered ~constant:true in
+    let b, db = operand ~registered ~constant:false in
+    (a, b, same da db)
+  in
+  p "hoistable host constancy separates otherwise identical keys"
+    (Poly.equal (pair true) (true, false, false));
+  p "without host data neither operand is hoistable and the keys agree"
+    (Poly.equal (pair false) (false, false, true))
 
 let () =
   let small = chain ~mid_as:Constraint () in

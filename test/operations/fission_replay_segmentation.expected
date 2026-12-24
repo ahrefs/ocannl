@@ -46,7 +46,7 @@ under the raised threshold the folded replay emits identical code, with search d
 7: a [`Normal] record of that segment still replays with the zero expanded: true
 8 (premise): the statement-crossing intermediate starts Local: true
 8: replay preserves adjacent unscheduled segments without re-coalescing: true
-8 (control): succeeding replay with promote_locals promotes the crossing Local: true
+8 (control): succeeding replay with promote_locals promotes the crossing minted Local: true
 8 (control): succeeding replay without promote_locals promotes the crossing Local: true
 8: a succeeding replay leaves the placements it was given as they were: true
 8: a misfit replay restores pre-promoted Local placements on raise: true

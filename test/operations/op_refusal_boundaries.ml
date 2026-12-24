@@ -48,12 +48,12 @@ let see (t : Tensor.t) =
       String.concat ~sep:" | "
         (List.map [ sh.batch; sh.input; sh.output ] ~f:(fun r -> Sexp.to_string (Row.sexp_of_t r)));
     prec = Tn.Prec_cell.get t.value.delayed_prec_unsafe;
-    intent = t.value.memory_mode_intent;
+    intent = Tn.declared_mode t.value;
     roots = (Tensor.is_fwd_root t, Tensor.is_bprop_root t);
   }
 
 let same_seen a b =
-  String.equal a.rows b.rows && phys_equal a.prec b.prec && phys_equal a.intent b.intent
+  String.equal a.rows b.rows && phys_equal a.prec b.prec && Poly.equal a.intent b.intent
   && Poly.equal a.roots b.roots
 
 let leaf ?(grad_spec = Tensor.Require_grad) name n =

@@ -718,7 +718,10 @@ let () =
 let () =
   let n = 4 in
   let mk = Ll_test.node_factory ~first_id:9000 ~dims:[| n |] () in
-  let src = mk "rc_src" and mid = mk "rc_mid" and mid2 = mk "rc_mid2" and dst = mk "rc_dst" in
+  let src = mk "rc_src"
+  and mid = mk ~kind:(Minted { role = Minted_local; by = Site "99:test-setup" }) "rc_mid"
+  and mid2 = mk "rc_mid2"
+  and dst = mk "rc_dst" in
   let i1 = Ll_test.sym () and i2 = Ll_test.sym () and i3 = Ll_test.sym () in
   let s1 =
     Ll_test.loop_n i1 n
@@ -784,7 +787,7 @@ let () =
   let kept_pre = placements_kept () in
   p "8: replay preserves adjacent unscheduled segments without re-coalescing"
     (Sched.equal_segmentation replayed_pre two_solo && List.length tuples_pre = 2);
-  p "8 (control): succeeding replay with promote_locals promotes the crossing Local"
+  p "8 (control): succeeding replay with promote_locals promotes the crossing minted Local"
     (on_device_in_segments tuples_pre mid && on_device_in_segments tuples_pre mid2);
   let _, tuples_cross =
     Sched.or_raise_transform

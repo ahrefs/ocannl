@@ -202,7 +202,9 @@ let () =
   L.virtualize host_only;
   p "an uncompiled Virtual node with only mutable host-init data is Not_computed"
     (match Context.observability raw_ctx host_only with Context.Not_computed -> true | _ -> false);
-  Tn.set_host_constant host_only;
+  let host_only = node ~kind:(Literal_constant { persistent = true }) "les_virtual_literal" in
+  Ir.Host_inits.register host_only (lazy nd);
+  L.virtualize host_only;
   p "an uncompiled Virtual literal is Host_init"
     (Tn.Placements.known_virtual (Context.placements raw_ctx) host_only
     && match Context.observability raw_ctx host_only with Context.Host_init -> true | _ -> false);

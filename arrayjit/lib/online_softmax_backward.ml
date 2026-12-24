@@ -50,7 +50,7 @@ let backward_provenance = Tn.Site "1002:fused-backward-row-dot"
    buffer is the placements' call. *)
 let row_node ~label ~(like : Tn.t) prec =
   Minted.mint
-    ~memory_mode:(Tn.Never_virtual, backward_provenance)
+    ~kind:(Minted { role = Minted_scratch; by = backward_provenance })
     ~like ~key:label ~label
     ~dims:(lazy (Lazy.force like.Tn.dims))
     prec

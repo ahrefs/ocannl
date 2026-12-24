@@ -5,7 +5,7 @@ open Verdict.Claims
 (* General slicing contracts on [@|] ([Operation.slice] / [Shape.Batch_slice]), the sole frontend
    producer of [Assignments.Fetch (Slice _)] (ahrefs/ocannl#2853).
 
-   Every [@|] slice records [Tnode.set_slice_of] eagerly at construction and relates shapes through
+   Every [@|] slice records [Tnode.slice_of] eagerly at construction and relates shapes through
    [Shape.Batch_slice]: - A 0-D source (or any source with an empty batch row) is refused without
    forcing lazy dims. - An open-ranked source is constrained at construction to have a leading batch
    axis. - Unstated and partially stated rows inherit the source's rows (leading batch axis

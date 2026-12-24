@@ -3842,8 +3842,8 @@ files.
   are persistent (ahrefs/ocannl#1000 Slice 5), so none of them can change those, and everything
   downstream (sink, transform, zero elision, alias planning, codegen, `from_prior_context`, link)
   runs as on a fresh lowering. Its traps:
-  - The nodes a lowering references are still shared and mutable: codegen adds to
-    `Tn.backend_info`, and a link proposes value bounds on host-initialized nodes (the drift
+  - The nodes a lowering references are still shared and mutable: codegen can register
+    a display name, and a link proposes value bounds on host-initialized nodes (the drift
     below).
   - What a compile settles (codegen's placements, `plan_alias_spans`' `alias_candidates`) is in the
     code it returns, and reaches a later routine only through the linked context.

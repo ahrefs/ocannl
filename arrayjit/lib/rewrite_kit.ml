@@ -34,21 +34,16 @@ module Minted = struct
     let () = resets := reset :: !resets
     let retained () = Tn.live_entries memo
 
-    let mint ?memory_mode ~(like : Tn.t) ~key ~label ~dims prec =
+    let mint ~kind ~(like : Tn.t) ~key ~label ~dims prec =
       Hashtbl.find_or_add
         (Tn.memo_bucket memo like ~create:(fun () -> Hashtbl.create (module Member.Key)))
         key
         ~default:(fun () ->
-          let tn =
-            Tn.create ~namespace:Member.own_namespace (Tn.Specified prec) ~id:(fresh_id ())
-              ~label:(Tn.Label.cons label like.Tn.label)
-              ~unpadded_dims:dims
-              ~padding:(lazy None)
-              ()
-          in
-          Option.iter memory_mode ~f:(fun (mode, provenance) ->
-              Tn.update_memory_mode tn mode provenance);
-          tn)
+          Tn.create ~kind ~namespace:Member.own_namespace (Tn.Specified prec) ~id:(fresh_id ())
+            ~label:(Tn.Label.cons label like.Tn.label)
+            ~unpadded_dims:dims
+            ~padding:(lazy None)
+            ())
   end
 end
 

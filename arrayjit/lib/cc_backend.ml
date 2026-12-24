@@ -512,7 +512,7 @@ let%track3_sexp link_compiled ?lowered_bindings ~merge_buffer ~resolve ~runner_l
                        (Stdlib.Format.asprintf
                           "Cc_backend.link_compiled: node %a missing from context: %s"
                           Tn.Debug_name.pp (Tn.debug_name tn)
-                          (Tn.debug_memory_mode tn.Tn.memory_mode_intent))
+                          (Tn.debug_memory_mode (Tn.declared_mode tn)))
             in
             Param_2 (ref (Some c_ptr), link bs ps Ctypes.(ptr void @-> cs))
         | _, Kparam_serial_scratch _ :: _ -> invalid_arg "Cc_backend.link: CUDA scratch parameter"
