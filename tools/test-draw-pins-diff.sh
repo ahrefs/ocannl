@@ -398,11 +398,16 @@ harness_leg_run '9: a relative --out keeps both sides and the diff under the cal
 
 leg10() {
   fixture || return
+  local before root m
   # Only constant changed a pin. Comparing the siblings directly charges same for that change.
+  before=$(clock)
   run --base constant --head same
   expect_rc "a sibling base" 2 \
     "is not an ancestor of HEAD same ($(short same)); pass --merge-base to compare against their merge-base $(short base)"
   no_diff "a refused comparison prints no diff"
+  if [ "$(clock)" = "$before" ]; then report 0 "the refusal precedes the sweep"
+  else report 1 "the refusal precedes the sweep" "clock went from $before to $(clock)"
+  fi
   untouched
   run --merge-base --base constant --head same
   expect_rc "the comparison from the fork" 0
@@ -418,11 +423,20 @@ leg10() {
   untouched
   run --merge-base --allow-non-ancestor --base constant --head same
   expect_rc "both ancestry options" 2 "--merge-base and --allow-non-ancestor are mutually exclusive"
-  local root
   root=$(git -C "$R" commit-tree 'base^{tree}' -m 'unrelated root') ||
     { harness_abandon "cannot create an unrelated root"; return; }
+  run --base "$root" --head same
+  expect_rc "unrelated histories by default" 2 "(no common ancestor)"
   run --merge-base --base "$root" --head same
   expect_rc "unrelated histories under --merge-base" 2 "share no common ancestor"
+  untouched
+
+  m=$(mutated noanc 'elif [ "$allow_non_ancestor" = 0 ]; then' 'elif false; then') ||
+    { harness_abandon "cannot write the mutant without the ancestry guard"; return; }
+  run_with "$m" --base constant --head same
+  expect_rc "the mutant without the guard compares both tips" 1
+  has "the mutant reports the base's dropout change" "$err" \
+    'draw-pins-diff: DIFFERS  dropout_mask_varies (exit 0 at base, 0 at head)'
   untouched
 }
 harness_leg_run '10: a sibling base requires the merge base or an explicit direct comparison' leg10

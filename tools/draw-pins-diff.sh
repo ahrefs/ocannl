@@ -57,8 +57,8 @@
 # any configuration but the test directory's own with the cc backend pinned.
 #
 # Exit status: 0 every pin's output is identical, 1 some differ, 2 a usage error, an unresolvable
-# revision, a dirty checkout without --head, or a side that does not build, lacks its
-# `ocannl_config` or resolves another backend.
+# revision, a refusal under the ancestry rules above, a dirty checkout without --head,
+# or a side that does not build, lacks its `ocannl_config` or resolves another backend.
 set -u
 # Name a locale before any subshell forks (gh-ocannl-2002, gh-ocannl-2462, gh-ocannl-2484).
 [ -n "${LANG:-}" ] || [ -n "${LC_ALL:-}" ] || export LANG=C
