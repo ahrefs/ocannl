@@ -2151,6 +2151,25 @@ files.
   The fixture fails both windows of one contender, separately at recompile and before dispatch,
   and pins the cause-key counts, census sum, rollback and normal crown without poisoning; the count
   claims fail on the base. A refused timing window (`NOT TIMED`) remains outside the decline census.
+- **Bounded CUDA and HIP waits deliberately spin for the first 100 ms** (gh-ocannl-2960).
+  `Autotune.time_routine` stops its clock after the wait, so wake-up lag enters the reading.
+  The [acceptance runs](https://github.com/lukstafi/ocannl-staging/pull/3046) at
+  `679596a63d950b68dade3a432bc7a23863321c27` compared `Utils.poll_within` with 64 spins followed
+  by sleeps capped at the least of 1% of elapsed time, 1 ms and the time left. A 1 µs sleep
+  overshot by a median 51.49 µs on rog-nv-linux (CUDA) and 54.51 µs on tuf-amd-linux (discrete
+  HIP). With a known 10 ms completion time and a stream query per poll, median waiter CPU time
+  fell from 10 ms to 0.153 and 0.663 ms respectively, but median return lag rose from 0.484 to
+  121.7 µs and from 1.737 to 119.2 µs.
+
+  For square f32 matmuls (64, 256, 512) in isolated and queued modes, the runs interleaved
+  two identical controls and the candidate (48 calls per arm after warmup, `~repeats:3`).
+  Adoption required the candidate median inside the pooled controls' middle 50% and an
+  interquartile range (IQR) no wider in all six cases. Four passed on CUDA and three on discrete
+  HIP. At 512×512 the isolated median rose from 207.91 to 217.67 µs on CUDA and from 255.20 to
+  263.66 µs on discrete HIP, both outside the control intervals. Queued timing also suffered
+  at 512×512. The IQR widened from 0.3668 to 0.4632 µs on CUDA and from 0.3456 to 0.6420 µs on
+  discrete HIP, where the median also shifted from 244.14 to 240.63 µs. Unified HIP shares the
+  policy but was unmeasured. Metal has its own bounded wait.
 - **Every timing wait is bounded on the host, and an expiry ends the search** (gh-ocannl-2134).
   `time_routine` waits through `D.await_within` (`Context.await_within`), never a bare `sync`:
   the bound on a wait closing `depth` launches is `max 60 s (20 x depth x reference)`
