@@ -829,6 +829,85 @@ let case_constant_unop () =
   let code = loop_n i dim (set h_out at draw) in
   p "simplification keeps the constant RNG conversion" (LL.equal (LL.simplify_llc [] code) code)
 
+(* gh-ocannl-3049. A single output lets Metal run even the double guards. The as-written schedule
+   bypasses constant closing, so give its narrow literal the slot rounding that closing would
+   perform, independently of any fold. *)
+let case_literal_truth () =
+  let check name prec value ~zero =
+    let i = sym () in
+    let at = [| iter i |] in
+    let out = fresh_node ~prec:Ops.single name in
+    materialize out;
+    let lo = tick i and hi = add (tick i) (c 4.) in
+    let store = set out at in
+    let test label program taken =
+      let label = name ^ label in
+      let build x = loop_n i dim (program (c x)) in
+      let raw = build (Ops.round_to_prec prec value) in
+      let simplified = LL.simplify_llc [] (build value) in
+      let run suffix code =
+        let name = label ^ suffix in
+        let o = optimize_scoped ~name ~raw:(loop_n i dim (store lo)) code in
+        execute ~name o ~seed:[ (out, blank dim) ] ~read:[ out ] |> List.hd_exn
+      in
+      let reference = run "_raw" raw in
+      let got = run "_simplified" simplified in
+      let expected = if taken then [| 5.; 6.; 7.; 8. |] else [| 1.; 2.; 3.; 4. |] in
+      p_all2 (label ^ ": as written matches worked values") reference expected ~f:Float.equal;
+      p_all2 (label ^ ": simplified matches as written") got reference ~f:Float.equal;
+      p (label ^ ": stable on second pass") (LL.equal simplified (LL.simplify_llc [] simplified))
+    in
+    test "_if" (fun x -> seq (store lo) (if_at prec x (store hi))) (not zero);
+    let select cond =
+      store (LL.Ternop (Ops.Where, (cond, prec), (hi, Ops.single), (lo, Ops.single)))
+    in
+    test "_not" (fun x -> select (LL.Unop (Ops.Not, (x, prec)))) zero;
+    test "_relu_gate"
+      (fun x -> select (LL.Binop (Ops.Relu_gate, (x, prec), (c 2., prec))))
+      (not zero)
+  in
+  check "flt_half_tiny" Ops.half 1e-8 ~zero:true;
+  check "flt_double_tiny" Ops.double 0x1p-170 ~zero:(String.equal backend_name "metal");
+  in_leg ~leg:metal_leg "Metal still refuses double storage" (fun label ->
+      let name = "flt_double_store" in
+      let out = fresh_node ~prec:Ops.double name in
+      materialize out;
+      let i = sym () in
+      let o = optimize ~name (loop_n i dim (set out [| iter i |] (embed i))) in
+      p label
+        (match run ~name o ~seed:[] with
+        | exception Utils.User_error msg ->
+            String.equal msg "Metal backend does not support double precision"
+        | _ -> false));
+  let body = LL.Comment "taken" in
+  let folds prec cond expected =
+    LL.equal (LL.simplify_llc [] (if_at prec cond body)) (if expected then body else LL.Noop)
+  in
+  p_all "ordinary Not and If literals still fold" [ Ops.half; Ops.single; Ops.double ]
+    ~f:(fun prec ->
+      let neg x = LL.Unop (Ops.Not, (c x, prec)) in
+      folds prec (neg 0.5) false
+      && folds prec (neg 0.) true
+      && folds prec (c 1.) true
+      && folds prec (c 0.) false);
+  let binary prec op x y = LL.Binop (op, (c x, prec), (c y, prec)) in
+  p_all "half predicates read rounded operands"
+    [
+      (Ops.And, 1., 1e-8);
+      (Ops.Or, 1e-8, 0.);
+      (Ops.Relu_gate, 1e-8, 2.);
+      (Ops.Cmpne, 1e-8, 0.);
+      (Ops.Cmplt, 1., 1.0001);
+    ]
+    ~f:(fun (op, x, y) -> folds Ops.half (binary Ops.half op x y) false);
+  let stays prec cond =
+    let code = if_at prec cond body in
+    LL.equal (LL.simplify_llc [] code) code
+  in
+  p "double comparison stays when only single rounds the operands equal"
+    (stays Ops.double (binary Ops.double Ops.Cmpeq 16777216. 16777217.));
+  p "single subnormal truth stays on the device" (stays Ops.single (c 0x1p-140))
+
 let case_precision_agreement () =
   let sx = [| 1.; 2.; 3.; 4. |] and sy = [| 5.; 6.; 7.; 8. |] in
   let expected =
@@ -1145,4 +1224,5 @@ let () =
   case_arg1_arg2_projections ();
   case_precision_agreement ();
   case_guard_narrowing ();
-  case_constant_unop ()
+  case_constant_unop ();
+  case_literal_truth ()

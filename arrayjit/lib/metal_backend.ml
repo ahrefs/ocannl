@@ -1043,6 +1043,10 @@ module Impl = struct
             Some (C_syntax.Blend_over_locals { decl = "auto"; wrap = `Stmt_expr })
         | _ -> None
 
+    (* A scalar guard can use the double annotation even though its literals and conversions render
+       at float. [Not] and [Relu_gate] can survive folding precisely because those two precisions
+       disagree (gh-ocannl-3049). Storage still goes through [typ_of_prec]. *)
+    let guard_prec = function Ops.Double_prec _ -> Ops.single | p -> p
     let infix_binop op v1 v2 = parens (infix 2 1 (string op) v1 v2)
 
     let binop_syntax prec op =
@@ -1091,7 +1095,7 @@ module Impl = struct
           let zero =
             match prec with
             | Ops.Half_prec _ | Ops.Single_prec _ | Ops.Double_prec _ ->
-                "0.0" ^ metal_prec_suffix_float prec
+                "0.0" ^ metal_prec_suffix_float (guard_prec prec)
             | _ -> "0"
           in
           fun v1 v2 ->
@@ -1225,7 +1229,7 @@ module Impl = struct
       | Tanh_approx, _ -> math_doc "precise::tanh"
       (* A floating Not is numeric, so composing two of them under [/] must not divide bools. *)
       | Not, p when Ops.is_float p ->
-          fun v -> group (string (typ_of_prec p) ^^ parens (string "!" ^^ parens v))
+          fun v -> group (string (typ_of_prec (guard_prec p)) ^^ parens (string "!" ^^ parens v))
       | Not, _ -> fun v -> string "!" ^^ v
       | Uint4x32_to_prec_uniform1, _ ->
           fun v -> func_doc ("uint4x32_to_" ^ Ops.prec_string prec ^ "_uniform") v

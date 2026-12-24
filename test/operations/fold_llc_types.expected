@@ -192,3 +192,26 @@ double Tanh_approx constant underflows at tanhf input: cc matches worked values:
 double Tanh_approx constant underflows at tanhf input: GPU matches worked values: true
 truth-only If (Not 0) folds to its body: true
 simplification keeps the constant RNG conversion: true
+flt_half_tiny_if: as written matches worked values: true
+flt_half_tiny_if: simplified matches as written: true
+flt_half_tiny_if: stable on second pass: true
+flt_half_tiny_not: as written matches worked values: true
+flt_half_tiny_not: simplified matches as written: true
+flt_half_tiny_not: stable on second pass: true
+flt_half_tiny_relu_gate: as written matches worked values: true
+flt_half_tiny_relu_gate: simplified matches as written: true
+flt_half_tiny_relu_gate: stable on second pass: true
+flt_double_tiny_if: as written matches worked values: true
+flt_double_tiny_if: simplified matches as written: true
+flt_double_tiny_if: stable on second pass: true
+flt_double_tiny_not: as written matches worked values: true
+flt_double_tiny_not: simplified matches as written: true
+flt_double_tiny_not: stable on second pass: true
+flt_double_tiny_relu_gate: as written matches worked values: true
+flt_double_tiny_relu_gate: simplified matches as written: true
+flt_double_tiny_relu_gate: stable on second pass: true
+Metal still refuses double storage: true
+ordinary Not and If literals still fold: true
+half predicates read rounded operands: true
+double comparison stays when only single rounds the operands equal: true
+single subnormal truth stays on the device: true

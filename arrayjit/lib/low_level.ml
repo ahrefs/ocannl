@@ -2622,6 +2622,25 @@ let unanimous_truth ~ienv ~prec c =
   | _ when List.for_all results ~f:(fun r -> Interval.definitely_false r.ival) -> decided false
   | _ -> None
 
+(* gh-ocannl-3049: unlike arithmetic results, a truth cannot be rounded after the fold. Even a
+   widened evaluation reads the narrow literal that [close_constants] would leave. For f32
+   subnormals, including widened bf16, leave the device's flush policy in charge (as in
+   [const_in_open_unit]). *)
+let literal_truth ~prec op x y =
+  let x = Ops.round_to_prec prec x and y = Ops.round_to_prec prec y in
+  let candidate p =
+    let round v =
+      match p with Ops.Single_prec _ -> Int32.float_of_bits (Int32.bits_of_float v) | _ -> v
+    in
+    let x = round x and y = round y in
+    let subnormal v = Float.(v <> 0. && abs v < 0x1p-126) in
+    if Ops.equal_prec p Ops.single && (subnormal x || subnormal y) then None
+    else Some Float.(Ops.interpret_binop op x y <> 0.)
+  in
+  match List.map (eval_prec_candidates prec) ~f:candidate with
+  | Some b :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some b)) -> Some b
+  | _ -> None
+
 (* Interval-driven comparison folding for [simplify_llc]: when every evaluation precision agrees on
    a comparison or logical connective, replace it by the constant and settle the consumed bounds.
    Only these [0,1]-valued operations are folded -- their decided intervals are exact points by
@@ -8539,10 +8558,13 @@ let fold_llc static_indices llc =
            environment decides is erased -- provably true folds to the body, provably false to
            [Noop]. The comparison folds happen inside [loop_scalar]. *)
         let c', _ = loop_scalar (c, cprec) in
-        match c' with
-        | Constant f when Float.(f = 0.) -> Noop
-        | Constant _ -> loop body
-        | _ ->
+        let truth =
+          match c' with Constant f -> literal_truth ~prec:cprec Ops.Cmpne f 0. | _ -> None
+        in
+        match truth with
+        | Some false -> Noop
+        | Some true -> loop body
+        | None ->
             (* gh-ocannl-566: a surviving guard is a fact about its body -- narrow the environment
                with it, so the interval queries inside can discharge what only it proves. *)
             If
@@ -8571,6 +8593,16 @@ let fold_llc static_indices llc =
     in
     let loop_scalar = loop_scalar ~ienv ~render ~eval ~divided ~preserve_c_type in
     let loop_proc = loop_proc ~ienv in
+    let fold_constant = function
+      | Some v
+        when preserves_scalar_replacement ~eval ~preserve_c_type ~orig:llsc
+               ~replacement:(Constant v) ->
+          (Constant v, prec)
+      | Some _ | None -> (llsc, prec)
+    in
+    let truth_value op x y =
+      Option.map (literal_truth ~prec:eval op x y) ~f:(fun b -> if b then 1. else 0.)
+    in
     (* Structural C-type boundary (gh-ocannl-2946): [preserve_c_type = false] holds only at
        truth-only or direct-conversion boundaries (store roots, [If]/[Where] conditions, [And]/[Or]
        operands, [Not] at float slots) and through transparent wrappers ([Arg1]/[Arg2], [Identity]);
@@ -8806,18 +8838,23 @@ let fold_llc static_indices llc =
                 && ((not (Ops.equal_binop op Div)) || Float.(Stdlib.Float.rem c1 c2 = 0.))) ->
         (llsc, prec)
     | Binop (op, (Constant c1, _), (Constant c2, _)) ->
-        (* Folded in double and rounded once, to its slot's precision by the closing walk at a
-           narrow float (gh-ocannl-2046) and by the literal's parse otherwise. For operands
-           representable at the target precision (f32, f16, bf16) that is the target's correctly
-           rounded result: 53 >= 2p + 2 bits, so double rounding is innocuous. A constant that is
-           not representable there is rounded once after folding, where a kernel would round each
-           operand first -- the documented choice. Decline when folding would change an observable C
-           type (e.g. a C-[int] comparison becoming a float literal under [Div] or beside
-           [Tanh_approx], gh-ocannl-2946). *)
-        let folded = Constant (Ops.interpret_binop op c1 c2) in
-        if preserves_scalar_replacement ~eval ~preserve_c_type ~orig:llsc ~replacement:folded then
-          (folded, prec)
-        else (llsc, prec)
+        (* Arithmetic is folded in double and rounded once, to its slot's precision by the closing
+           walk at a narrow float (gh-ocannl-2046) and by the literal's parse otherwise. For
+           operands representable at the target precision (f32, f16, bf16) that is the target's
+           correctly rounded result: 53 >= 2p + 2 bits, so double rounding is innocuous. A constant
+           that is not representable there is rounded once after folding, where a kernel would round
+           each operand first -- the documented choice. Decline when folding would change an
+           observable C type (e.g. a C-[int] comparison becoming a float literal under [Div] or
+           beside [Tanh_approx], gh-ocannl-2946). *)
+        let value =
+          match op with
+          | Cmplt | Cmple | Cmpeq | Cmpne | And | Or -> truth_value op c1 c2
+          | Relu_gate ->
+              Option.map (literal_truth ~prec:eval Ops.Cmplt 0. c1) ~f:(fun open_ ->
+                  if open_ then c2 else 0.)
+          | _ -> Some (Ops.interpret_binop op c1 c2)
+        in
+        fold_constant value
     | Binop (ToPowOf, llv1, llv2) -> (
         let ps = operand_eval_precisions ~eval (Ops.Binop ToPowOf) [| snd llv1; snd llv2 |] in
         let v1 = at_precision ~preserve_c_type:true ps.(0) llv1 in
@@ -8940,10 +8977,10 @@ let fold_llc static_indices llc =
     | Unop (Tanh_approx, (Constant _, _)) when not (renders_no_wider_at_slot ~prec:eval llsc) ->
         (llsc, prec)
     | Unop (op, (Constant c, _)) ->
-        let folded = Constant (Ops.interpret_unop op c) in
-        if preserves_scalar_replacement ~eval ~preserve_c_type ~orig:llsc ~replacement:folded then
-          (folded, prec)
-        else (llsc, prec)
+        let value =
+          match op with Not -> truth_value Ops.Cmpeq c 0. | _ -> Some (Ops.interpret_unop op c)
+        in
+        fold_constant value
     | Unop (op, llsc) ->
         let ps = operand_eval_precisions ~eval (Ops.Unop op) [| snd llsc |] in
         let child_preserve = match op with Ops.Not -> not (Ops.is_float eval) | _ -> true in
