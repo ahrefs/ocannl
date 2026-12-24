@@ -1546,9 +1546,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
                  pool-rendered Grid on CPU backends; the identity otherwise. Kernel fission may
                  split the routine into several kernels at cross-workgroup dependency edges; they
                  run back-to-back on the routine's stream (see [link]). *)
-              Ok
-                (Schedule.maybe_default_schedules ~facts:(device_facts ()) ~limits
-                   ~static_indices:(Indexing.bound_symbols bindings) lowered))
+              Schedule.maybe_default_schedules_classified ~facts:(device_facts ()) ~limits
+                ~static_indices:(Indexing.bound_symbols bindings) lowered)
     in
     (* An as-written routine is hand-built IR (the gh-ocannl-562 test seam): its zeros are what the
        test is about, so they are not elided. *)

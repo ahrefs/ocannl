@@ -3646,7 +3646,7 @@ let no_selection =
    the fallback's report, the placement pre-search's pick, and the rank it gave the leaf it won with
    -- the pick's, or the default placements' where those won. *)
 type model_selection = {
-  sel_transforms : LL.optimized -> LL.optimized list;
+  sel_transforms : Ir.Backend_intf.lowered_transform;
   sel_choice : model_choice ref;
   sel_applied_pick : bool ref;
   sel_on_fallback : exn -> unit;
@@ -7022,8 +7022,10 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
               | Some (lbl, s, act) when Float.(s < ds) -> (lbl, Some s, act)
               | _ -> (incumbent_label, Some ds, incumbent_action)))
     in
-    let transforms (opt : LL.optimized) : LL.optimized list =
-      let default_segs () = Sched.maybe_default_schedules ~facts ~limits ~static_indices opt in
+    let transforms (opt : LL.optimized) =
+      let default_segs () =
+        Sched.maybe_default_schedules_classified ~facts ~limits ~static_indices opt
+      in
       let label, model_s, action = select opt in
       choice :=
         {
@@ -7041,7 +7043,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
         (* Schedule application uses the typed seam. Backend validation is deliberately left to
            [compile_advisory], which now receives its classified cause directly from codegen. *)
         match action with
-        | `Default -> Sched.maybe_default_schedules_classified ~facts ~limits ~static_indices opt
+        | `Default -> default_segs ()
         | `Seeded seeding ->
             seeded_changed := false;
             let* segs =
@@ -7084,7 +7086,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
              | `Default -> false
              | `Seeded _ -> !seeded_changed
              | `Whole _ | `Fiss _ -> true);
-          segs
+          Ok segs
       | Error cause ->
           logf
             "model_default: winner %s FAILED to apply or validate (%s); using the default pipeline"
@@ -8026,8 +8028,7 @@ module Make (D : Driver) = struct
         let compile_from ?on_unrecovered base_ctx =
           compile_advisory ?name ~on_fallback ?on_unrecovered
             ~fallback_if:(fun () -> !applied_pick)
-            (fun opt -> Ok (transforms opt))
-            base_ctx comp bindings
+            transforms base_ctx comp bindings
         in
         let result =
           match placement_pick with
@@ -8089,8 +8090,9 @@ module Make (D : Driver) = struct
     | None -> no_selection
     | Some { sel_transforms; sel_choice; sel_placement_pick; sel_placement_rank_ms; _ } ->
         ignore
-          (sel_transforms
-             (selection_input ?name ?readings:sel_placement_pick ~target ctx comp bindings)
+          (Sched.or_raise_transform
+             (sel_transforms
+                (selection_input ?name ?readings:sel_placement_pick ~target ctx comp bindings))
             : LL.optimized list);
         let choice = { !sel_choice with mc_placement_rank_ms = sel_placement_rank_ms } in
         Option.value_map sel_placement_pick ~default:choice ~f:(fun readings ->

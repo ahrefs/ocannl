@@ -2320,10 +2320,13 @@ files.
   `Autotune.compile_advisory` take a `Backend_intf.lowered_transform`, which returns its refusal,
   and `Schedule_outcome.protect_result` gives it the failure the raised cause would have had. Only
   the raising `Context.compile` and `compile_lowered` take a plain transform, and only raising
-  wrappers use `Schedule.or_raise_transform`. What still raises between a transform and its
-  boundary: the default schedules of a compile given no transform, `model_default`'s fallback to
-  them, and `validate_segments_for_model`, whose phase is `Backend_codegen`. Any
-  exception escaping a transform or finalization is a transform bug and stays untyped (fatal under
+  wrappers use `Schedule.or_raise_transform`. A compile given no transform and `model_default`'s
+  fallback both return the default schedule's refusal (gh-ocannl-3045). The decision-only
+  `model_pick` raises it at its boundary. `Backends.score_footprint` still calls the raising
+  default scheduler. Model selection uses `validate_segments_result`. The raising validator
+  `validate_segments_for_model` still reports phase `Backend_codegen` in `seeded_apply`, the
+  tuner's seeded replay, `pinned_sketch_transform` and `model_explain_of`. An untyped
+  exception escaping a transform or finalization is a transform bug (fatal under
   `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
   remains active and requires every untyped raise bound before `apply_classified` to carry its own
   `(* invariant: ... *)` comment. `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
@@ -2364,8 +2367,8 @@ files.
   tile matches. `Mixed_prec.Twin_materialized` (three small weight casts) restores the whole family
   at the default arm's cost, whereas materialize-all buys it by doubling the kernel count. If a
   reduced-precision cell reports `mma_candidates = 0`, look at the twins before the seeding rules.
-- Supplying a `?lowered_transform` bypasses the default annotator entirely (`backends.ml` `compile`
-  only calls `Schedule.maybe_default_schedules` in the `None` arm), so **any** code that goes
+- Supplying a `?lowered_transform` bypasses the default annotator entirely (`backends.ml` `compile_lowered`
+  only calls `Schedule.maybe_default_schedules_classified` in the `None` arm), so **any** code that goes
   through that seam is the unscheduled serial form unless it schedules itself. The autotuner's base
   compile is exactly that, which is why its baseline candidate binds no hardware dimension on GPU:
   the whole routine in one work-item. Such a dispatch is unbounded in cost and uninterruptible on a

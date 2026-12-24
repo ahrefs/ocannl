@@ -17699,12 +17699,24 @@
 ; exception escaping schedule application is fatal under strict failure classification.
 
 (test
- ; ocannl-backend: none -- hand-built IR is optimized and scheduled, never linked or executed.
+ ; ocannl-backend: cc -- Context.cpu and Cc_b exercise the default CPU schedule.
  (name schedule_refusal_classification)
  (package neural_nets_lib)
  (deps ocannl_config)
  (modules schedule_refusal_classification)
- (libraries base ll_test arrayjit.autotune arrayjit.verdict arrayjit.ir))
+ (libraries
+  base
+  ll_test
+  arrayjit.autotune
+  arrayjit.context
+  arrayjit.verdict
+  arrayjit.ir)
+ (action
+  (run
+   %{test}
+   --ocannl_automatic_cpu_schedule=true
+   --ocannl_debug_log_from_routines=false
+   --ocannl_cpu_schedule_min_work=1)))
 
 ; gh-ocannl-2663: a refused Stage or Privatize leaves the caller's placements and traced store
 ; untouched and consumes no tile id.
