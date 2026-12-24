@@ -1012,7 +1012,13 @@ module Impl = struct
     let bf16_from_builtin prec doc =
       match prec with Ops.Bfloat16_prec _ -> group (string "(bfloat)" ^^ parens doc) | _ -> doc
 
-    let ternop_syntax prec op =
+    (* MSL evaluates double-annotated scalars at float (gh-ocannl-3049). Keep the original slot for
+       RNG builtin selection: the double helpers already return float, but consume different bits.
+       Declarations still require [typ_of_prec] and reject double. *)
+    let scalar_prec = function Ops.Double_prec _ -> Ops.single | p -> p
+
+    let ternop_syntax slot op =
+      let prec = scalar_prec slot in
       match op with
       | Ops.Where ->
           (* A short-circuiting ternary, exactly as on the C/CUDA/HIP backends — NOT [select]: MSL's
@@ -1043,13 +1049,10 @@ module Impl = struct
             Some (C_syntax.Blend_over_locals { decl = "auto"; wrap = `Stmt_expr })
         | _ -> None
 
-    (* A scalar guard can use the double annotation even though its literals and conversions render
-       at float. [Not] and the two gates can survive folding precisely because those two precisions
-       disagree (gh-ocannl-3049). Storage still goes through [typ_of_prec]. *)
-    let guard_prec = function Ops.Double_prec _ -> Ops.single | p -> p
     let infix_binop op v1 v2 = parens (infix 2 1 (string op) v1 v2)
 
-    let binop_syntax prec op =
+    let binop_syntax slot op =
+      let prec = scalar_prec slot in
       (* The match stays exhaustive over (op, prec) -- that is what catches a newly added operator
          here -- but arms whose spelling is plain C delegate to {!C_syntax.default_binop_syntax}
          rather than restating the token. *)
@@ -1094,8 +1097,7 @@ module Impl = struct
           (* A bfloat gate is against the integer [0], not [0.0bf]: the comparison converts it. *)
           let zero =
             match prec with
-            | Ops.Half_prec _ | Ops.Single_prec _ | Ops.Double_prec _ ->
-                "0.0" ^ metal_prec_suffix_float (guard_prec prec)
+            | Ops.Half_prec _ | Ops.Single_prec _ -> "0.0" ^ metal_prec_suffix_float prec
             | _ -> "0"
           in
           fun v1 v2 ->
@@ -1107,9 +1109,7 @@ module Impl = struct
       | Satur01_gate, p_res ->
           (* The predicate takes the condition once, while the ternary guards the payload and keeps
              its integer promotions (gh-ocannl-1883). *)
-          let zero =
-            if Ops.is_integer p_res then "0" else "0.0" ^ metal_prec_suffix_float (guard_prec p_res)
-          in
+          let zero = if Ops.is_integer p_res then "0" else "0.0" ^ metal_prec_suffix_float p_res in
           fun v1 v2 ->
             group
               (parens
@@ -1130,21 +1130,23 @@ module Impl = struct
       (* The RNG ops call the same builtins under the same precision contract on every C-family
          backend, so they render through the shared helper. *)
       | ((Threefry4x32_crypto | Threefry4x32_light | Uint4x32_to_prec_uniform_lane) as op), _ ->
-          C_syntax.rng_binop_syntax ~backend:"Metal" ~call:func prec op
+          C_syntax.rng_binop_syntax ~backend:"Metal" ~call:func slot op
       | Arg1, _ | Arg2, _ -> invalid_arg "Metal C_syntax_config: Arg1/Arg2 not operators"
 
     (* gh-ocannl-2729, gh-ocannl-2891: in MSL a comparison/logical expression is a C++ [bool], while
        an inlined operand of a builtin with only [float] and [half] overloads ([fmax], [fmin], ...)
        is otherwise an ambiguous call. Integer operands reach the [ocannl_max]/[ocannl_min]
-       templates and C's integer promotions; fp8 computes at single; double is unsupported and stays
-       the identity without calling [typ_of_prec]. Defined after Metal's [typ_of_prec] override so
-       it binds MSL type names rather than [Pure_C_config]'s. *)
-    let truth_conversion = function
+       templates and C's integer promotions. Both fp8 and scalar double compute at single. Defined
+       after Metal's [typ_of_prec] override so it binds MSL type names rather than
+       [Pure_C_config]'s. *)
+    let truth_conversion slot =
+      match scalar_prec slot with
       | (Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Single_prec _) as prec ->
           ("(" ^ typ_of_prec prec ^ ")", "")
       | _ -> ("", "")
 
-    let unop_syntax prec op =
+    let unop_syntax slot op =
+      let prec = scalar_prec slot in
       let func_doc fn v = group (string fn ^^ parens v) in
       (* Math-library calls need the bfloat16 result bridged back; see [bf16_from_builtin]. *)
       let math_doc fn v = bf16_from_builtin prec (func_doc fn v) in
@@ -1182,14 +1184,12 @@ module Impl = struct
              [max] and truncate the activation to an integer — with sub-unit activations that
              silently zeroes the whole forward pass. *)
           fun v -> group (string "(bfloat)max(0.0f, (float)" ^^ parens v ^^ rparen)
-      | Relu, Ops.Double_prec _ -> double_refusal ()
       (* Through [Builtins_metal]'s [ocannl_max], for [Max]'s reasons: an [int] literal against a
          [uchar], [ushort], [uint] or 64-bit operand makes the integer [max] ambiguous, and casting
          the operand would narrow an integer-promoted sum. *)
       | Relu, p when Ops.is_integer p ->
           fun v -> func_doc "ocannl_max" (separate comma_sep [ string "0"; v ])
-      | Relu, _ (* Uint4x32_prec, Void_prec *) ->
-          fun v -> func_doc "max" (separate comma_sep [ string "0"; v ])
+      | Relu, _ -> fun v -> func_doc "max" (separate comma_sep [ string "0"; v ])
       | Satur01, Ops.Bfloat16_prec _ ->
           (* Like [Relu], spelled out rather than bridged: [clamp(bfloat, 0.0bf, 1.0bf)] — the
              suffixed form the generic arm below would emit — is itself ambiguous in MSL. *)
@@ -1231,10 +1231,10 @@ module Impl = struct
       | Tanh_approx, _ -> math_doc "precise::tanh"
       (* A floating Not is numeric, so composing two of them under [/] must not divide bools. *)
       | Not, p when Ops.is_float p ->
-          fun v -> group (string (typ_of_prec (guard_prec p)) ^^ parens (string "!" ^^ parens v))
+          fun v -> group (string (typ_of_prec p) ^^ parens (string "!" ^^ parens v))
       | Not, _ -> fun v -> string "!" ^^ v
       | Uint4x32_to_prec_uniform1, _ ->
-          fun v -> func_doc ("uint4x32_to_" ^ Ops.prec_string prec ^ "_uniform") v
+          fun v -> func_doc ("uint4x32_to_" ^ Ops.prec_string slot ^ "_uniform") v
     (* Logical not *)
 
     (* Keep vec_unop_syntax same as in pure C syntax. *)

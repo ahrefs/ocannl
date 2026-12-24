@@ -243,6 +243,16 @@ flt_double_tiny_sat_gate: stable on second pass: true
 flt_double_tiny_eq: as written matches worked values: true
 flt_double_tiny_eq: simplified matches as written: true
 flt_double_tiny_eq: stable on second pass: true
+flt_double_tiny_relu_not: as written matches worked values: true
+flt_double_tiny_relu_not: simplified matches as written: true
+flt_double_tiny_relu_not: stable on second pass: true
+flt_double_tiny_sat_not: as written matches worked values: true
+flt_double_tiny_sat_not: simplified matches as written: true
+flt_double_tiny_sat_not: stable on second pass: true
+flt_double_tiny_recip_not: as written matches worked values: true
+flt_double_tiny_recip_not: simplified matches as written: true
+flt_double_tiny_recip_not: stable on second pass: true
+Metal accepts every scalar double operator: true
 Metal still refuses double storage: true
 ordinary Not and If literals still fold: true
 half predicates read rounded operands: true

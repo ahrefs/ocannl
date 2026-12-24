@@ -870,11 +870,59 @@ let case_literal_truth () =
     test "_or" (fun x -> select (binary Ops.Or x (c 0.))) (not zero);
     test "_sat_payload" (fun x -> select (binary Ops.Satur01_gate (c 0.5) (neg x))) zero;
     test "_sat_gate" (fun x -> select (binary Ops.Satur01_gate x (c 2.))) (not zero);
-    if Ops.equal_prec prec Ops.double then
-      test "_eq" (fun _ -> select (binary Ops.Cmpeq (c 16777216.) (c 16777217.))) zero
+    if Ops.equal_prec prec Ops.double then (
+      test "_eq" (fun _ -> select (binary Ops.Cmpeq (c 16777216.) (c 16777217.))) zero;
+      (* An unresolved Not also keeps its consumers in the kernel. The reciprocal compares 1/2 with
+         1 on Metal, and 1 with 1 on a backend that preserves the tiny literal. *)
+      let unary op x = LL.Unop (op, (x, prec)) in
+      test "_relu_not" (fun x -> select (unary Ops.Relu (neg x))) zero;
+      test "_sat_not" (fun x -> select (unary Ops.Satur01 (neg x))) zero;
+      test "_recip_not"
+        (fun x ->
+          let recip = unary Ops.Recip (binary Ops.Add (c 1.) (neg x)) in
+          select (binary Ops.Cmplt recip (c 1.)))
+        zero)
   in
   check "flt_half_tiny" Ops.half 1e-8 ~zero:true;
   check "flt_double_tiny" Ops.double 0x1p-170 ~zero:(String.equal backend_name "metal");
+  in_leg ~leg:metal_leg "Metal accepts every scalar double operator" (fun label ->
+      (* Double guards on single stores exercise the scalar table without requiring f64
+         declarations. Threefry only produces packed state. Its scalar consumers take a block. *)
+      let a = (c 0.5, Ops.double) and b = (c 1.5, Ops.double) in
+      (* A double draw takes the high word (zero), a single draw the low word (0.5). *)
+      let block = (LL.Constant_bits 0x80000000L, Ops.uint4x32) in
+      let guards =
+        List.map Ops.all_of_unop ~f:(fun op ->
+            LL.Unop (op, if Ops.is_homogeneous_prec_unop op then a else block))
+        @ List.filter_map Ops.all_of_binop ~f:(function
+          | Ops.Threefry4x32_crypto | Ops.Threefry4x32_light -> None
+          | Ops.Uint4x32_to_prec_uniform_lane as op ->
+              Some (LL.Binop (op, block, (c 0., Ops.int32)))
+          | op -> Some (LL.Binop (op, a, b)))
+        @ List.map Ops.all_of_ternop ~f:(fun op -> LL.Ternop (op, a, b, a))
+      in
+      let name = "flt_double_ops" in
+      let n = List.length guards in
+      let out = fresh_node ~dims:[| n |] ~prec:Ops.single name in
+      materialize out;
+      let i = sym () in
+      let raw = loop_n i n (set out [| iter i |] (tick i)) in
+      let code =
+        List.mapi guards ~f:(fun k guard -> if_at Ops.double guard (set out [| fixed k |] (c 1.)))
+        |> List.reduce_exn ~f:seq
+      in
+      let o = optimize_scoped ~name ~raw code in
+      let got = execute ~name o ~seed:[ (out, blank n) ] ~read:[ out ] |> List.hd_exn in
+      let expected =
+        List.map guards ~f:(fun guard ->
+            (* Of the operators on 0.5 and 1.5, only these produce zero. *)
+            match guard with
+            | LL.Unop ((Ops.Trunc | Ops.Not | Ops.Uint4x32_to_prec_uniform1), _)
+            | LL.Binop ((Ops.Cmpeq | Ops.Uint4x32_to_prec_uniform_lane), _, _) ->
+                sentinel
+            | _ -> 1.)
+      in
+      p_all2 label got (Array.of_list expected) ~f:Float.equal);
   in_leg ~leg:metal_leg "Metal still refuses double storage" (fun label ->
       let name = "flt_double_store" in
       let out = fresh_node ~prec:Ops.double name in
