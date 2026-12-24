@@ -304,3 +304,40 @@ let () =
     (budget_refusal huge);
   p "[0..max_int-1]: the refusal allocates less than materializing the cap does"
     Float.(huge_words < at_cap_words)
+
+(* The range fill pays the CPU Grid threshold pinned by the rule. Context classifies both returned
+   and raised causes, so only the direct backend call distinguishes the two paths. *)
+let () =
+  let module Backend = Context.Backends.Cc_b in
+  let array = node "default_refusal" in
+  Ll_test.materialize array;
+  let comp =
+    Ir.Assignments.(
+      to_comp (Leaf (Fetch { array; fetch_op = Range_over_offsets; dims = array.dims })))
+  in
+  let ctx = Context.cpu () in
+  let lowering =
+    Context.Backends.lower
+      (module Backend)
+      (Backend.empty_optimize_ctx ()) ~name:"default_backend" Ir.Indexing.Empty comp
+  in
+  let detail = "injected default schedule refusal" in
+  let cause = Outcome.Illegal_schedule { check = "default"; detail } in
+  Sched.with_transform_fault (fun _ -> Error cause) @@ fun () ->
+  claim "compile_outcome classifies the default refusal at Transform"
+    (match
+       Context.compile_outcome ~name:"default_outcome" ~provenance:User_schedule ctx comp
+         Ir.Indexing.Empty
+     with
+    | Error (Classified failure) ->
+        Outcome.equal_classified_cause failure
+          { phase = Transform; cause; execution_effect = No_device_writes }
+    | _ -> false);
+  claim "compile raises Invalid_argument with the default refusal detail"
+    (match Context.compile ~name:"default_raising" ctx comp Ir.Indexing.Empty with
+    | exception Invalid_argument message -> String.equal message detail
+    | _ -> false);
+  claim "compile_lowered returns the default refusal without raising"
+    (match Backend.compile_lowered lowering with
+    | Error actual -> Outcome.equal_cause actual cause
+    | Ok _ | (exception Outcome.Cause_at _) -> false)

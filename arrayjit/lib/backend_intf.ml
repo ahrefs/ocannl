@@ -815,9 +815,9 @@ module type Backend = sig
       (fission, {!Ir.Schedule.fission_scheduled}) returns one element per segment. The segments
       compile as one fissioned routine and run back-to-back on the routine's stream with a
       device-side event chained at each boundary, exactly as {!Ir.Schedule.maybe_default_schedules}'
-      segments do. It must return a non-empty list. Its [Error] is the compile's, returned before
-      anything is rendered; the only [Error] there is, so a call without a transform has none.
-      Without one the default schedule annotator runs — also on hand-built code, which passes
+      segments do. It must return a non-empty list on success. A refusal from either the supplied
+      transform or the default schedule annotator is returned as [Error] before rendering. The
+      default annotator also runs on hand-built code unless the caller passes
       [~lowered_transform:(fun o -> Ok [ o ])] to stay exactly as written.
 
       The lowering's code drives codegen, I/O classification, liveness planning and context-node
