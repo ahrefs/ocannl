@@ -235,6 +235,16 @@ val unop :
 (** See {!binop} -- same comments apply. A [Shape.Uint4x32_to_prec transpose_op] converts to the
     result value node's storage precision. *)
 
+val slice_unop :
+  Ir.Indexing.static_symbol ->
+  op_asn:(t:t -> t1:t -> projections:projections -> comp) ->
+  grad_asn:(t:t -> g:tn -> t1:t -> projections:projections -> comp) ->
+  ?grad_spec:grad_spec ->
+  t ->
+  op_fun
+(** For {!Operation.slice}'s slice fetch. A custom computation using the same batch projection uses
+    {!unop} and has its own storage. *)
+
 val ternop :
   ?op_label:string ->
   ?ternary_op:Shape.ternary_type ->

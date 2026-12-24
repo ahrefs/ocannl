@@ -819,7 +819,7 @@ let slice (batch_idx : Idx.static_symbol) =
   in
   let%cd grad_asn ~t:_ ~g ~t1 ~projections = g1 =+ g in
 
-  Tensor.unop ~transpose_op:(Batch_slice batch_idx) ~op_asn ~grad_asn ~op_label:"@|"
+  Tensor.slice_unop batch_idx ~op_asn ~grad_asn
 
 (* The embedded size-1 output axes below are internal broadcast fill (a scalar id / symbol that must
    multiply into a value of any shape), so they mint the claim-free broadcast top [1_(bcast_if_1)]

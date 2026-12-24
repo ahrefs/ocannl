@@ -99,3 +99,5 @@ the fetch-write refusal names default_reset: true
 the fetch-write refusal names gh-ocannl-2104: true
 the fetch-write refusal names Operation.init ~mutable_:true: true
 a fetch reset of an opted-out init clears the reader's input: true
+a computed batch projection owns its result: true
+batch ReLU reads its selected literal row: true

@@ -1808,14 +1808,12 @@ let%track7_sexp blockop ?op_label ~spec ?spec_source ~delayed_vars ~op_asn ~grad
        ())
     rhses_list
 
-let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~grad_asn ?grad_spec t1
-    ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes ?input_dims ?output_dims
-    ?input_axes ?output_axes ?deduced () : t =
+let%track7_sexp make_unop ~slice_idx ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn
+    ~grad_asn ?grad_spec t1 ?(label = []) ?node_label ?top_down_prec ?batch_dims ?batch_axes
+    ?input_dims ?output_dims ?input_axes ?output_axes ?deduced () : t =
   let op_asn ~t ~projections = op_asn ~t ~t1 ~projections in
   let grad_asn ~t ~g ~projections = grad_asn ~t ~g ~t1 ~projections in
-  let slice_of =
-    match transpose_op with Shape.Batch_slice batch_idx -> Some (t1.value, batch_idx) | _ -> None
-  in
+  let slice_of = Option.map slice_idx ~f:(fun idx -> (t1.value, idx)) in
   op ?slice_of
     ~label:(combine_label ?op_label ~label ?node_label ())
     ~shape_logic:(Shape.Transpose (transpose_op, t1.shape))
@@ -1823,6 +1821,12 @@ let%track7_sexp unop ?op_label ?(transpose_op = Shape.Pointwise_un) ~op_asn ~gra
     (Shape.make ?batch_dims ?input_dims ?output_dims ?batch_axes ?input_axes ?output_axes ?deduced
        ())
     [ t1 ]
+
+let unop = make_unop ~slice_idx:None
+
+(* Batch_slice also projects operands of ordinary computations. Only a slice fetch makes a view. *)
+let slice_unop batch_idx =
+  make_unop ~slice_idx:(Some batch_idx) ~transpose_op:(Shape.Batch_slice batch_idx) ~op_label:"@|"
 
 let%track7_sexp make_term ~kind ~zero_valid ~batch_alignment ?init_data ?fetch_op ?grad_spec
     ?(label = []) ?node_label ?(top_down_prec = true) ?batch_dims ?batch_axes ?input_dims

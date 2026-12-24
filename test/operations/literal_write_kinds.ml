@@ -225,3 +225,22 @@ let () =
   LC.exact "a fetch reset of an opted-out init clears the reader's input"
     (reset_and_read ~mutable_:true "mutable_reset")
     zeroes
+
+(* A batch projection can compute an independent result. Only a slice fetch is a storage view. *)
+let () =
+  let idx, bindings = IDX.get_static_symbol ~static_range:2 IDX.empty in
+  let parent = NTDSL.ndarray [| 2.; 3.; -4.; 5. |] ~batch_dims:[ 2 ] ~output_dims:[ 2 ] () in
+  let%cd op_asn ~t ~t1 ~projections = v =: relu v1 in
+  let grad_asn ~t:_ ~g:_ ~t1:_ ~projections:_ = Ir.Assignments.empty_comp in
+  let result =
+    Tensor.unop ~transpose_op:(Batch_slice idx) ~op_label:"batch_relu" ~op_asn ~grad_asn
+      ~grad_spec:Prohibit_grad parent ()
+  in
+  p "a computed batch projection owns its result" (not (Ir.Tnode.is_slice result.value));
+  let ctx, routine =
+    Context.compile ~name:"batch_relu" (Context.auto ()) (Train.forward result) bindings
+  in
+  IDX.find_exn routine.Context.bindings idx := 1;
+  let ctx = Context.run ctx routine in
+  LC.exact "batch ReLU reads its selected literal row" (values ctx result) [| 0.; 5. |];
+  Context.release ctx
