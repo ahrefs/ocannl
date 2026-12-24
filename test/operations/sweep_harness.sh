@@ -24,6 +24,11 @@ set -Eeuo pipefail
 policy_inventory=$(dirname "$0")/sweep_policy_inventory.sexp
 . "$(dirname "$0")/sweep_harness_fixture.sh"
 
+# The sweep checks out linked worktrees under a different HOME from the harness
+# that checks their status. Share the LF policy through the fixture repository.
+git -C "$main" config core.autocrlf false
+git -C "$main" config core.eol lf
+
 # Writer contract in isolation, using the actual function body. This fixture reads
 # only the published JSON and holds its stable lock; it does not infer progress
 # from logs or inspect staging files. Open-reader control rejects in-place writes,
