@@ -175,6 +175,9 @@ val open_build_file : ?suffix:String.t -> extension:String.t -> String.t -> buil
 (** Opens {!routine_artifact_path}[ ?suffix ~extension name] when debug files are on, else a temp
     file with a bounded prefix and [extension]. *)
 
+module Stdout_reader = Stdout_capture.Stdout_reader
+(** Incremental decoding of the bytes read from a capture window. *)
+
 val captured_log_prefix : string ref
 (** The prefix marking a routine log line on stdout for {!capture_stdout_logs} to collect; never
     empty, which {!capture_stdout_logs} refuses. *)

@@ -19325,6 +19325,14 @@
  (libraries base stdio unix stderr_capture fresh_process arrayjit.verdict))
 
 (test
+ ; ocannl-backend: none -- feeds byte chunks to the stdout reader in memory.
+ (name stdout_reader)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules stdout_reader)
+ (libraries base arrayjit.utils arrayjit.verdict))
+
+(test
  (name stored_template_elision)
  (package neural_nets_lib)
  (deps

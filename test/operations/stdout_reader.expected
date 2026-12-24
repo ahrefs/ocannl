@@ -1,0 +1,22 @@
+complete record emits the expected bytes and records: true
+complete record agrees at every split: true
+several records emits the expected bytes and records: true
+several records agrees at every split: true
+CRLF emits the expected bytes and records: true
+CRLF agrees at every split: true
+text around a nested record emits the expected bytes and records: true
+text around a nested record agrees at every split: true
+unended program line emits the expected bytes and records: true
+unended program line agrees at every split: true
+unended record emits the expected bytes and records: true
+unended record agrees at every split: true
+partial prefix continued as text emits the expected bytes and records: true
+partial prefix continued as text agrees at every split: true
+nested markers emits the expected bytes and records: true
+nested markers agrees at every split: true
+false marker emits the expected bytes and records: true
+false marker agrees at every split: true
+embedded NUL emits the expected bytes and records: true
+embedded NUL agrees at every split: true
+empty input emits the expected bytes and records: true
+empty input agrees at every split: true
