@@ -2,11 +2,37 @@ control: raise-free apply_classified: no unmarked raises through apply_classifie
 control: apply_classified detects every spelling in op: true
 control: apply_classified detects every spelling in apply_classified: true
 control: missing apply_classified is refused: true
-control: raise-free fission_state + fission_segmented + fission_replay: no unmarked raises in fission_state + fission_segmented + fission_replay: true
-control: fission_state + fission_segmented + fission_replay detects every spelling in fission_state: true
-control: fission_state + fission_segmented + fission_replay detects every spelling in fission_segmented: true
-control: fission_state + fission_segmented + fission_replay detects every spelling in fission_replay: true
+control: raise-free fission: no unmarked raises in fission: true
+control: fission detects every spelling in collect_units: true
+control: fission detects every spelling in group_units: true
+control: fission detects every spelling in promoted_placements: true
+control: fission detects every spelling in promote: true
+control: fission detects every spelling in reduction_zero_fold: true
+control: fission detects every spelling in misfit_segmentation: true
+control: fission detects every spelling in segments_of_plan: true
+control: fission detects every spelling in fission_state: true
+control: fission detects every spelling in schedule_by_kind: true
+control: fission detects every spelling in fallback_single: true
+control: fission detects every spelling in promote_and_schedule: true
+control: fission detects every spelling in finalize_segments: true
+control: fission detects every spelling in resolve_derived_segments: true
+control: fission detects every spelling in resolve_replayed_segments: true
+control: fission detects every spelling in fission_segmented: true
+control: fission detects every spelling in fission_replay: true
+control: missing collect_units is refused: true
+control: missing group_units is refused: true
+control: missing promoted_placements is refused: true
+control: missing promote is refused: true
+control: missing reduction_zero_fold is refused: true
+control: missing misfit_segmentation is refused: true
+control: missing segments_of_plan is refused: true
 control: missing fission_state is refused: true
+control: missing schedule_by_kind is refused: true
+control: missing fallback_single is refused: true
+control: missing promote_and_schedule is refused: true
+control: missing finalize_segments is refused: true
+control: missing resolve_derived_segments is refused: true
+control: missing resolve_replayed_segments is refused: true
 control: missing fission_segmented is refused: true
 control: missing fission_replay is refused: true
 control: raise-free sketch_schedule: no unmarked raises through sketch_schedule: true
@@ -20,7 +46,7 @@ control: two sites under one marker leaves 1 unmarked site(s): true
 control: a marker beyond the window leaves 1 unmarked site(s): true
 control: a comment naming invalid_arg leaves 0 unmarked site(s): true
 control: raising wrappers outside the region: no unmarked raises through apply_classified: true
-control: only named fission bindings: no unmarked raises in fission_state + fission_segmented + fission_replay: true
+control: only named fission bindings: no unmarked raises in fission: true
 schedule_transforms.ml: no unmarked raises through apply_classified: true
-schedule.ml: no unmarked raises in fission_state + fission_segmented + fission_replay: true
+schedule.ml: no unmarked raises in fission: true
 sketch_families.ml: no unmarked raises through sketch_schedule: true
