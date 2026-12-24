@@ -387,8 +387,7 @@ let () =
 let () =
   printf "--- leg 5: the tuner schedules the contractions ---\n";
   let build () =
-    (* Every contraction extent a multiple of 8 -- 8 tile columns, 8 output and 8 input channels --
-       so a GPU with 8x8x8 matrix tiles seeds its sketches too. *)
+    (* Eight tile columns and eight channels on each side fit 8x8x8 tiles. *)
     let x = image ~tag:"wtu" ~b:[ 2 ] ~h:16 ~w:16 ~ic:8 ~f:(reals ~weights:[| 3; 1; 4; 7 |]) in
     let k = kernel ~tag:"wtu" ~ic:8 ~oc:8 ~f:(reals ~weights:[| 2; 5; 1; 3 |]) () in
     conv ~padded:true ~label:"wtuy" x k
@@ -417,11 +416,11 @@ let () =
   let ctx = Context.run ctx routine in
   let got = Context.get_values ctx y.Tensor.value in
   Winograd.set_enabled None;
-  (* Whole-routine or per fission segment: on a GPU the whole routine's seeds are refuted at
-     companion coverage (the transform nests beside the contraction), and the contraction's own
-     segment is where they come from. *)
+  (* The transform nests can rule out whole-routine sketches on GPU. When the auto gate seeds a
+     segmented plan, the search offers the contraction's sketches as swaps inside that plan instead
+     of singles over the fission presets (gh-ocannl-3040). *)
   p_exists "the search seeded sketches for the contractions" !reports ~f:(fun r ->
-      r.Autotune.sketch_candidates + r.Autotune.fiss_sketch_candidates > 0);
+      r.Autotune.sketch_candidates + r.fiss_sketch_candidates + r.seeded_single_candidates > 0);
   p_close "the tuned Winograd conv matches the direct form within 1e-4 relative" got want
     ~tol:(close_tol ~tol:1e-4)
 
