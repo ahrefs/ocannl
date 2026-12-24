@@ -625,7 +625,7 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   moves and agreement rises at every cell; on tuf the outproj argmins leave the plain
   `32x32x16/2x2` leaf (2.3x/3.3x slow, tied with the 4x4 bgrid leaf and first in listing order)
   for `32x32x8/4x4 bgrid`. The copy rate's plateau in that fit included 1e12 (5e11-6.3e12
-  at the CUDA rate). Traps: (a) at the five timed gh-1479 CUDA sketch/preset pairs, all eight
+  at the CUDA rate). At the five timed gh-1479 CUDA sketch/preset pairs, all eight
   combinations of direct deduplication, shared-load pricing at the leaf rate, and lane widths 1
   and 32 gave the same scores. The sketches use the 4x4 calibration tile, both schedules launch
   whole warps, and deduplication saves zero bytes. Seeding won all
@@ -647,9 +647,49 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   resolved pair correctly, so admission retains raw direct reads, shared pricing off and
   thread-only fill. These comparisons leave leaf ranking and HIP untested.
 
-  (b) the `kernels` line's `shl=` lists the excess whether or not a rate priced it, so one listing
+- **CUDA preset admission.** [gh-ocannl-3066](https://github.com/ahrefs/ocannl/issues/3066) repeated the
+  comparison on the RTX 5070 Ti Laptop at `208fcdf446d922ca1e8cfa7550d9a5a567ae24c0`.
+  **Keep admission unchanged.** Warp fill and a separate direct-read rate together picked the faster arm
+  on all seven original shapes, but missed two of four held-out shapes. No positive direct-read rate can
+  correct the last row with the other terms fixed.
+
+  Each row gives median times in µs for the same FP32 computation as above. S admits the
+  sketch and P keeps the preset. R raises the rate for raw direct reads on both arms from
+  1.6e12 to 2.5e12 bytes/s, leaving staged copies at 1.6e12. W counts fill in 32-lane warps.
+  The last four rows were held out when choosing these variants.
+
+  | M×N×K | Sketch | Preset | Shipped | R | W | W+R | Faster |
+  |---|---:|---:|:---:|:---:|:---:|:---:|:---:|
+  | 4608×2×256 | 22.34 | 40.07 | S | P | S | S | S |
+  | 6144×2×256 | 27.68 | 52.44 | P | P | S | S | S |
+  | 8192×2×256 | 35.20 | 68.95 | P | P | S | S | S |
+  | 2×4096×256 | 23.86 | 6.38 | S | P | S | P | P |
+  | 2×4608×256 | 27.39 | 5.93 | S | P | S | P | P |
+  | 1024×1024×3 | 19.23 | 6.98 | S | P | S | P | P |
+  | 1024×1024×4 | 18.70 | 7.80 | S | P | S | P | P |
+  | 2×8192×256 | 44.66 | 8.80 | S | P | S | P | P |
+  | 4×4096×256 | 24.01 | 8.79 | S | S | S | S | P |
+  | 1024×1024×2 | 19.19 | 6.54 | P | P | P | P | P |
+  | 1024×1024×8 | 19.26 | 12.21 | S | S | S | S | P |
+
+- At K=3 and 4, R brings both square schedules down to the same memory score, so strict
+  admission keeps the preset. At K=8 both blocks have 256 threads and full occupancy.
+  The preset's memory floor alone (28.03 µs) exceeds the sketch's entire score (21.08 µs)
+  at the shipped rate or higher. Below that rate the sketch stays ahead on both legs. The preset
+  starts at 49.89 µs against 11.54 µs on the compute leg and pays for 76,308,480 filled direct
+  bytes against 13,565,952, so its compute cost grows faster. At 4×4096×256 the preset's
+  filled direct bytes double relative to 2×4096×256 while the sketch's stay flat. Even R
+  scores the preset at 20.84 µs against 12.91 µs.
+
+  W+R introduced no new miss. All four variants seeded the five gh-1479 cells and both
+  chain products. In two mirrored processes per pair, all 12 queued sketch/preset ratios
+  cleared the spread of the identical preset controls and its reciprocal in the same
+  direction for every row above and all five calibration cells. Neither chain product
+  cleared that test. These scores compare fixed schedules without changing leaf ranking.
+
+- The `kernels` line's `shl=` lists the excess whether or not a rate priced it, so one listing
   re-scores at any rate, but the lane width moves the fill and needs a listing per width
-  (`FILL_LANE_WIDTH=W`); (c) the unified HIP class, mixed integrated+discrete HIP hosts
+  (`FILL_LANE_WIDTH=W`). The unified HIP class, mixed integrated+discrete HIP hosts
   (gh-ocannl-2532, gated on `all_discrete` in `Hip_limits.ranking_rates`), and Metal are unmeasured,
   `None`.
   Residuals: rog's 16-thread blocks measure 0.49-0.52 against 0.59 on `outproj`/`qkv`, and
