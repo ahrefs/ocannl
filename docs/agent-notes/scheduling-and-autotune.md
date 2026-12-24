@@ -2320,9 +2320,11 @@ files.
   the raising `Context.compile` and `compile_lowered` take a plain transform, and only raising
   wrappers use `Schedule.or_raise_transform`. A compile given no transform and `model_default`'s
   fallback both return the default schedule's refusal (gh-ocannl-3045). The decision-only
-  `model_pick` raises it at its boundary. `validate_segments_for_model` still raises inside
-  selection with phase `Backend_codegen`. Any
-  exception escaping a transform or finalization is a transform bug and stays untyped (fatal under
+  `model_pick` raises it at its boundary. `Backends.score_footprint` still calls the raising
+  default scheduler. Model selection uses `validate_segments_result`. The raising validator
+  `validate_segments_for_model` still reports phase `Backend_codegen` in `seeded_apply`, the
+  tuner's seeded replay, `pinned_sketch_transform` and `model_explain_of`. An untyped
+  exception escaping a transform or finalization is a transform bug (fatal under
   `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
   remains active and requires every untyped raise bound before `apply_classified` to carry its own
   `(* invariant: ... *)` comment. `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`

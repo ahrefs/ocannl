@@ -2,7 +2,7 @@
 
    [Schedule.apply_classified] used to turn every [Invalid_argument] escaping schedule application
    into a typed [Illegal_schedule], so a genuine transform bug (an array bound, a [List.zip_exn])
-   was skipped by the tuner as one more decline. The ops now raise their refusals typed at their own
+   was skipped by the tuner as one more decline. The ops now return typed refusals at their own
    sites ([Schedule.refuse]), the classified path passes those through and nothing else, and the
    public [Schedule.apply] renders the refusal as the [Invalid_argument] its direct callers have
    always seen. This test pins the three readings at the boundary a search classifies through,
@@ -10,14 +10,17 @@
    classified decline; a plain [Invalid_argument] a transform raises (injected through
    [Schedule.with_transform_fault], since a real bug has no stable trigger) is fatal when strict and
    an [Unclassified] decline only when permissive; and the injection leaves the public surface's
-   exception unchanged. No backend runs: application is pure IR.
+   exception unchanged. These application checks use pure IR.
 
    gh-ocannl-1390: the same three readings one level up, at the sketch builder
    ([Autotune.sketch_schedule]), which used to convert every [Invalid_argument] escaping it into an
    [Illegal_schedule "Autotune.sketch"] decline. A builder precondition (a conv sketch on code with
    no conv site) refuses typed, with that very cause; an [Invalid_argument] the builder raises
    (injected through [Autotune.with_sketch_builder_fault]) escapes untyped -- fatal when strict, an
-   [Unclassified] decline only when permissive. Building is pure too. *)
+   [Unclassified] decline only when permissive. Building is pure too.
+
+   gh-ocannl-3045: the default schedule checks enter the cc backend's compile path. The injected
+   refusal stops compilation before rendering. *)
 
 open Base
 open Verdict.Claims
