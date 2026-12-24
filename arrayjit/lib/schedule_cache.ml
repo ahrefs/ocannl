@@ -102,11 +102,38 @@ let tn_of_ref c i = Schedule.or_raise_transform (find_tn c i)
    consumer's extras — the [base_syms]/[tn_refs] resolution maps and the codegen-companion sections.
    Opposite choices to [Low_level.analysis_digest]'s, which keys by identity; see
    [LL.Canonical_render]. *)
-(* The placement class of a node as the digest renders it. *)
-let placement_class plc tn =
-  match Tn.Placements.get plc tn with
-  | None -> ";u"
-  | Some (m, _) -> ";" ^ Sexp.to_string (Tn.sexp_of_memory_mode m)
+let decision_tag plc tn = Sexp.to_string (Tn.sexp_of_decision (Tn.Placements.seal_node plc tn))
+
+(* What the digest renders of a node's placement (ahrefs/ocannl#1000 §4): where the compile's seal
+   puts it, whatever spelling leads there -- a declaration, a constraint or the default -- and the
+   two further facts about an on-device node that change the kernel of the same code and schedule:
+
+   - ["/unsettled"]: only the default puts it there, so a shared [Schedule.Fuse_epilogue] can still
+   move it to workgroup memory, where the settled one stays. The conditions on the node are
+   [Schedule.may_keep_off_device]'s: a node the routine only reads or only writes is no fusion
+   target, and marking it would split two spellings of one layout. - ["/aliasable"]: code generation
+   drops [restrict] on its pointer. Asked of the allocator's own predicate, on a private seal, and
+   of the candidates the lineage already registered. *)
+let placement_class (opt : LL.optimized) =
+  let octx = opt.LL.optimize_ctx in
+  let plc = octx.LL.placements in
+  let eligible =
+    if Utils.get_global_flag ~default:false ~arg_name:"buffer_aliasing" then
+      LL.alias_eligible (LL.seal opt)
+    else fun _ -> false
+  in
+  fun tn ->
+    let unsettled () =
+      (not (Schedule.settled_on_device plc tn))
+      && Option.exists (Map.find opt.LL.traced_store tn) ~f:(fun node ->
+          node.LL.has_assignment && node.LL.read_by_other)
+    in
+    match Tn.Placements.seal_node plc tn with
+    | (Virtual | Local) as decision -> ";" ^ Sexp.to_string (Tn.sexp_of_decision decision)
+    | On_device ->
+        ";On_device"
+        ^ (if unsettled () then "/unsettled" else "")
+        ^ if Set.mem octx.LL.alias_candidates tn || eligible tn then "/aliasable" else ""
 
 (* The one canonical walk behind both identities this module exports — {!canonicalize} for the
    decided program a schedule applies to, {!canonicalize_source} for the decision problem a
@@ -308,29 +335,29 @@ let companions (opt : LL.optimized) ~add ~emit_tn ~rank =
   add ";"
 
 let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.optimized) : canonical =
-  let plc = opt.LL.optimize_ctx.LL.placements in
-  (* The effective placement class enters the digest too: the optimized code can be identical while
-     placements differ — [Local] scratch vs an [On_device] buffer — and the generated backend code
-     then differs in kind and performance, so such programs must not share cache keys. In particular
-     the placement-A/B arms of [Train.tune_placements] would otherwise cache-hit each other's
-     entries whenever their code diverges only in placements, skipping the second arm's measurement.
-     Placements of nodes reaching the optimized code are settled by the end of the pipeline; render
-     an undecided node defensively rather than assert.
+  (* The placement class enters the digest too: the optimized code can be identical while placements
+     differ — [Local] scratch vs an [On_device] buffer — and the generated backend code then differs
+     in kind and performance, so such programs must not share cache keys. In particular the
+     placement-A/B arms of [Train.tune_placements] would otherwise cache-hit each other's entries
+     whenever their code diverges only in placements, skipping the second arm's measurement.
 
-     [with_placements = false] gives the structural identity: placement classes can render
-     differently across compilation lineages on byte-identical code (decided in one, undecided in
-     the other), so per-segment schedule matching in fissioned replays keys on structure only, while
-     disk-cache keys and post-schedule dedup keep the placement-aware form. *)
-  let node_tag tn = if with_placements then placement_class plc tn else "" in
+     [with_placements = false] gives the structural identity: byte-identical segments can be placed
+     differently across compilation lineages, so per-segment schedule matching in fissioned replays
+     keys on structure only, while disk-cache keys and post-schedule dedup keep the placement-aware
+     form. *)
+  let node_tag = if with_placements then placement_class opt else fun _ -> "" in
   canonical_of ~static_indices ~node_tag ~companions:(companions opt) opt.LL.llc
 
 let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
   (match Tn.Placements.get plc tn with
-    | None -> ";u"
-    | Some (m, p) ->
-        ";"
-        ^ Sexp.to_string (Tn.sexp_of_memory_mode m)
-        ^ if LL.is_cap_provenance p then "/cap" else "")
+    | None -> ";u>" ^ decision_tag plc tn
+    | Some (m, p) -> (
+        (";" ^ Sexp.to_string (Tn.sexp_of_memory_mode m))
+        ^ (if LL.is_cap_provenance p then "/cap" else "")
+        ^
+        match m with
+        | Never_virtual | Effectively_constant -> ">" ^ decision_tag plc tn
+        | Virtual | Local | On_device -> ""))
   ^ (if Set.mem octx.LL.inline_preferences tn then ";i" else "")
   ^ if Set.mem octx.LL.footprint_preferences tn then ";f" else ""
 
@@ -972,8 +999,9 @@ let cache_file ~dir ~key =
    6: gh-ocannl-1164 -- [fission] is gone: a fissioned winner persists its own segmentation
    7: gh-ocannl-1228 -- an entry's filename is a digest of its key, which the entry now stores
    8: gh-ocannl-998 -- the licensed float algebra left the post-schedule simplifier for the raw tier
+   9: gh-ocannl-1000 -- digests render sealed placement decisions, not the modes that lead to them
 *)
-let cache_regime_version = 8
+let cache_regime_version = 9
 let regime_stamp_filename = ".ocannl-schedule-cache-regime"
 let regime_lock_filename = ".ocannl-schedule-cache.lock"
 let regime_stamp_file dir = Stdlib.Filename.concat dir regime_stamp_filename

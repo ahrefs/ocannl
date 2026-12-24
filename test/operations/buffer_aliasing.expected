@@ -25,6 +25,10 @@ chain: footprint reduced: true
 train: loss trajectory parity across buffer_aliasing: PASS
 train: loss decreased: true
 train: footprint reduced: true
+score: (premise) the lowering has nodes whose placement is undecided: true
+score: (premise) the planner lays the footprint out: true
+score: the caller's placements and alias candidates are as they were: true
+score: asked again, it answers the same: true
 buffer_alias_slice_reference: copying slice is separate from the later writer's storage: true
 slice: dedicated storage is classified stored: true
 slice: host read returns the selected row: true

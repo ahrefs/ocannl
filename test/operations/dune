@@ -18022,6 +18022,16 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; ahrefs/ocannl#1000 Slice 6 (row Y1c): the cache keys render what a compile seals.
+
+(test
+ ; ocannl-backend: none -- digests hand-built kernels; nothing is compiled.
+ (name sealed_placement_digest)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules sealed_placement_digest)
+ (libraries base arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+
 (test
  ; ocannl-backend: cc -- Context.cpu () lowers the fixtures for a synthetic GPU.
  (name seeded_candidates)

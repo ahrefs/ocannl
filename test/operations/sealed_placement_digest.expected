@@ -1,0 +1,22 @@
+premise: a small constrained node is sealed Local, a large one On_device: true
+premise: one node is only read, one written and read, one only written: true
+the three-way decision separates two layouts of one code: true
+(control) the structural digest does not: true
+a stack threshold that moves a node moves the key: true
+a constraint sealed Local and a declared Local share a key: true
+a constraint sealed On_device and a declared On_device share a key on a node only read: true
+a constraint sealed On_device and a declared On_device share a key on a node only written: true
+digesting decides nothing in its argument: true
+premise: both spellings are sealed On_device: true
+a shared fusion moves the defaulted node to workgroup memory: true
+and leaves the declared one on the device: true
+so a node a schedule can still move has its own key: true
+without buffer_aliasing, observability does not enter the key: true
+with it, a node the planner may alias is marked: true
+and one that observability takes from the planner is not: true
+an output, which no planner may alias, has one key however observable: true
+a node an earlier routine registered as aliased is marked whatever the setting: true
+a node outside the store is digested as the seal would place it: true
+the lineage tag tells a cap's constraint from another's: true
+the lineage tag moves with the threshold that decides an undecided node: true
+the lineage tag keeps the inline preference: true

@@ -116,12 +116,15 @@ val canonicalize :
   canonical
 (** Walks the optimized code once in preorder, numbering [For_loop] binders, first-occurrence tensor
     nodes (their dims, precision, hoisted-packing eligibility [Schedule.hoistable_constant] —
-    schedule validity depends on operand constancy, gh-ocannl-470 — and effective placement class
-    from the compile's {!Ir.Low_level.type-optimize_ctx} — identical code over [Local] scratch vs an
-    [On_device] buffer generates different kernels, so same-code different-placement programs must
-    not share cache keys — all enter the digest), and rendering the canonical form.
-    [with_placements = false] omits the placement classes, giving the {e structural} identity:
-    placement classes can render differently across compilation lineages on byte-identical code, so
+    schedule validity depends on operand constancy, gh-ocannl-470 — and placement class — all enter
+    the digest), and rendering the canonical form. The placement class is what the compile's seal
+    decides for the node ({!Tnode.Placements.seal_node}), so two spellings of one layout share a
+    digest and a [stack_threshold_in_bytes] that moves a node changes it: identical code over
+    [Local] scratch vs an [On_device] buffer generates different kernels. An on-device node is also
+    marked when a schedule could still move it to workgroup memory, and when the liveness planner
+    could alias its buffer ([buffer_aliasing]), since both change the kernel. Nothing is settled in
+    the argument. [with_placements = false] omits the placement classes, giving the {e structural}
+    identity: byte-identical segments can be placed differently across compilation lineages, so
     per-segment schedule matching in fissioned replays keys on structure only. The
     binder/tensor-node numbering is identical either way. [static_indices] must be the same list the
     code was lowered with ({!Indexing.bound_symbols} of the compile's bindings). *)
@@ -129,12 +132,13 @@ val canonicalize :
 val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}
     renders it for its own [lineage]: the node's effective placement (a prior decision, or the
-    declared intent {!Tnode.Placements.get} falls back to), whether that placement is a heuristic
-    cap's — flippable back by [Context.decide_inline], where the same mode imposed by legality or
-    intent is not, so two lineages agreeing on the mode can still pose different refinement surfaces
-    — and the inline / footprint preferences recorded in the lineage's [optimize_ctx]. Exposed so a
-    caller can tag a further lineage that shapes its decision through [node_tag]:
-    [Train.tune_placements] tags the timing context's, whose lineage the arms are measured in. *)
+    declared intent {!Tnode.Placements.get} falls back to), what an undecided one would be sealed
+    as, whether that placement is a heuristic cap's — flippable back by [Context.decide_inline],
+    where the same mode imposed by legality or intent is not, so two lineages agreeing on the mode
+    can still pose different refinement surfaces — and the inline / footprint preferences recorded
+    in the lineage's [optimize_ctx]. Exposed so a caller can tag a further lineage that shapes its
+    decision through [node_tag]: [Train.tune_placements] tags the timing context's, whose lineage
+    the arms are measured in. *)
 
 val canonicalize_source :
   ?static_indices:Indexing.static_symbol list ->
@@ -594,8 +598,9 @@ val cache_key_components :
 
 val cache_regime_version : int
 (** Version of the filename-key regime recorded once per cache directory (gh-ocannl-835). Bump it
-    when the schema of {!key_components} changes, or how a key becomes a filename ({!cache_file}).
-    This is independent of {!entry_version}, which versions the payload stored at one key. *)
+    when the schema of {!key_components} changes, how a digest renders a program ({!canonicalize},
+    {!canonicalize_source}), or how a key becomes a filename ({!cache_file}). This is independent of
+    {!entry_version}, which versions the payload stored at one key. *)
 
 val regime_stamp_filename : string
 (** The directory-local file containing {!cache_regime_version}. Exposed as part of the on-disk
@@ -792,12 +797,13 @@ type placement_entry = {
 [@@deriving sexp]
 
 val placement_entry_version : int
-(** Bumped when {!placement_entry} or {!canonicalize_source}'s rendering changes, or when the
-    searches a recorded decision compared lacked a candidate that can change which arm wins: 2
-    (gh-ocannl-1388) the seeded untuned plan, the floor of every GPU search; 3 (gh-ocannl-2507)
-    Metal's reduction-sink floor; 4 (gh-ocannl-2506) Metal's untuned split reductions; 5
-    (gh-ocannl-2874) [call_budget_stopped_flips] marks a decision reached after the call budget
-    stopped the flip refinement. Stale entries are ignored by {!lookup_placements}. *)
+(** Bumped when {!placement_entry}'s sexp changes (a change of {!canonicalize_source}'s rendering
+    moves the keys, which is {!cache_regime_version}'s to retire), or when the searches a recorded
+    decision compared lacked a candidate that can change which arm wins: 2 (gh-ocannl-1388) the
+    seeded untuned plan, the floor of every GPU search; 3 (gh-ocannl-2507) Metal's reduction-sink
+    floor; 4 (gh-ocannl-2506) Metal's untuned split reductions; 5 (gh-ocannl-2874)
+    [call_budget_stopped_flips] marks a decision reached after the call budget stopped the flip
+    refinement. Stale entries are ignored by {!lookup_placements}. *)
 
 val placement_matches_regime : regime -> problem_digest:string -> placement_entry -> bool
 (** Whether [placement_entry]'s self-description ([problem_digest], [backend], [numerics],
