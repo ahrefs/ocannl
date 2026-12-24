@@ -2349,7 +2349,7 @@ files.
   serial form before dispatching it.
 - **What a search refuses or dedups costs no codegen** (gh-ocannl-1340): `compile_candidate_gated`
   decides both verdicts inside the lowered transform, on the forms it is about to return (the
-  digest is already computed there, before codegen forces placements), and unwinds with a typed
+  digest is already computed there, before the compile seals placements), and unwinds with a typed
   `Not_dispatched` cause; the base compile does the same with origin `"baseline"`. Before, the
   never-dispatched GPU baseline cost 303 s of hiprtc per arm on gfx1102 and `W_preset[bs=cfg]`
   relinked the base's digest. The callers keep a post-codegen check, on the routine's SHIPPED

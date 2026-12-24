@@ -514,10 +514,19 @@ lines 64–93) requires distinguishing **three** identities so cache lookup is n
    calls pure `Placements.seal` on the candidate without publishing a lineage, and replay verifies
    the final post-fission sealed outcome (catching any fission `Local -> On_device` promotions).
    Structural per-segment matching (`~with_placements:false`) stays available.
+   *As landed (Slice 6):* the class is the decision and two marks on `On_device`. `unsettled` is a
+   node only the default put there that the routine writes and another statement reads: a shared
+   `Fuse_epilogue` can still move it to workgroup memory, and leaves a declared one alone, so one
+   schedule gives two kernels. `aliasable` is `Low_level.alias_eligible`, the allocator's own
+   predicate, on a private seal (or a node the lineage already registered). Observability is not
+   rendered itself: it changes a kernel only through that predicate.
 3. **Placement-problem input identity (`Schedule_cache.canonicalize_source`, `schedule_cache.ml:328–346`):**
    `lineage_tag` switches from reading mutable `Tn.Placements.get` and `Hash_set` preferences to
    rendering incoming `sealed` lineage decisions + effective `requests` (`Observe`, `Materialize`,
    `Inline`, `Footprint`, `Require_virtual`) + any test-only `seed_proposals` (§3.5) + `kind`.
+   *As landed (Slice 6):* the tag keeps the mode, whether a heuristic cap imposed it and the two
+   preferences, and adds what an undecided node would be sealed as; requests and `kind` follow with
+   their slices.
 
 **Cache invalidation:**
 
@@ -728,6 +737,22 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      `shape_private_compile_control`.
    - *Also:* have the `lowered_transform` return only what each segment added to the routine's
      placement, so that the agreement `Placements.join_segments` checks (Slice 4) holds by type.
+   - *As landed:* the stage is a parameter of the routine's type: `Low_level.optimized` holds an
+     `open_` and `Low_level.sealed_routine` a `sealed`, both instances of `optimized_over`.
+     `Backends.compile_lowered` seals once over the union of the segments' stores, and over the
+     nodes the program names outside them that were still open: the forcing filter behind
+     `Context.t`'s buffers decided those too. The tuner's checks and
+     `Schedule.Validated.check` seal privately (`Low_level.seal`).
+     - `seal` is total and decides its `nodes` and the compile's proposals. A `Never_virtual`
+       constraint on a node outside the routine stays undecided in the sealed value, and the next
+       compile's `start` reinstates it: deciding it would fix a node no kernel was made with.
+     - A reader asks `decided_exn`, except where a node outside the routine has an answer:
+       `in_context` is false for a slice alias whatever its mode, and the kernel's own replicas of
+       workgroup-shared tiles (`Serial_workgroup`) are known to the renderer as `Local`s and placed
+       in no lineage.
+     - A digest resolves each node as its walk emits it (`seal_node`), so a node no store describes
+       cannot be missed; §4 lists its marks.
+     - The *Also* item did not land: `join_segments` still checks the agreement at run time.
 7. **Slice 7 (Y1d): `Tnode.kind`, shape-closure `Kind_cell`, and immutable `slice_of` / `zero_valid`.**
    - *Goal:* Add `Tnode.kind`, `Kind_cell` (sealed exclusively at shape closure), and immutable
      `slice_of` and `zero_valid` on `Tnode.t`; delete mutable `context_owned`, `host_constant`,
