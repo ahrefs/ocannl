@@ -695,6 +695,8 @@ val family_seeding :
 
 type coalesced_verdict = {
   cv_layout : coalesce_layout;
+  cv_output_dims : (int * int) option;
+      (** Output rows and columns of the prepared site, present exactly when it supplies seeds. *)
   cv_seeds : sketch_params list;
   cv_refusal : string option;  (** Set exactly when the layout proposes no seed. *)
 }
@@ -786,6 +788,17 @@ val bank_pad_drops_residency_tier :
     [grid_blocks] exceeds the padded residency across the device's multiprocessors (gh-ocannl-2518).
     On discrete devices dropping the padding must raise residency by a fraction of at least
     [min_gain] relative to the padded tier (gh-ocannl-2576). Exposed for unit tests. *)
+
+val coalesced_seeding :
+  ?site:matmul_site ->
+  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  is_gpu:bool ->
+  is_cpu:bool ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  Ir.Low_level.optimized ->
+  coalesced_verdict list
+(** Per-layout verdicts underlying {!coalesced_seed_params}, in the same order and with the same
+    precondition on [site]. *)
 
 val coalesced_seed_params :
   ?site:matmul_site ->
