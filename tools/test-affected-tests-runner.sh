@@ -9,7 +9,7 @@
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
 # affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
-# affected-reads: arrayjit/lib/dune arrayjit/lib/gen_config_keys/* --only '^comment-only eager key inputs$'
+# affected-reads: arrayjit/lib/dune arrayjit/lib/gen_config_keys/* arrayjit/lib/utils*.ml arrayjit/lib/*config*.ml --only '^comment-only eager key inputs$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 stage_runner "$HERE/test-run.sh" && git_q add -A && git_q commit -qm runner || exit 2
