@@ -87,19 +87,19 @@ let () =
   let ctx0 = Context.auto () in
   let ctx0 = Context.set_values ctx0 src [| 1.; 2.; 3.; 4. |] in
   (* Lower before compiling so we can check differential placement-policy equivalence against the
-     pre-forcing lowering table as well as the post-compile shipped segments. *)
+     unsealed lowering as well as the post-compile shipped segments. *)
   let low_a = Context.lower ~name:"sibling_a" ctx0 comp_a Idx.Empty in
   let low_b = Context.lower ~name:"sibling_b" ctx0 comp_b Idx.Empty in
   let opt_a = Context.lowered low_a and opt_b = Context.lowered low_b in
   let dom_a = Placement_policy_check.domain_of ~comp:comp_a ~lowered:opt_a () in
   let dom_b = Placement_policy_check.domain_of ~comp:comp_b ~lowered:opt_b () in
-  Placement_policy_check.check_placements ~label:"sibling_a (pre-forcing)"
+  Placement_policy_check.check_placements ~label:"sibling_a (before sealing)"
     ~plc:opt_a.Ir.Low_level.optimize_ctx.placements ~nodes:dom_a ();
-  Placement_policy_check.check_placements ~label:"sibling_b (pre-forcing)"
+  Placement_policy_check.check_placements ~label:"sibling_b (before sealing)"
     ~plc:opt_b.Ir.Low_level.optimize_ctx.placements ~nodes:dom_b ();
-  Placement_policy_check.check_state_present ~label:"sibling_a (pre-forcing)"
+  Placement_policy_check.check_state_present ~label:"sibling_a (before sealing)"
     ~plc:opt_a.Ir.Low_level.optimize_ctx.placements ~nodes:dom_a ~state:`Virtual "Virtual";
-  Placement_policy_check.check_state_present ~label:"sibling_b (pre-forcing)"
+  Placement_policy_check.check_state_present ~label:"sibling_b (before sealing)"
     ~plc:opt_b.Ir.Low_level.optimize_ctx.placements ~nodes:dom_b ~state:`Never_virtual
     "Never_virtual";
   (* Sibling compiles from the SAME context. *)
@@ -153,10 +153,9 @@ let () =
   let o0 = ok_exn (Tn.Placements.propose o0 p_inh_dev Tn.On_device prov_a) in
   let o0 = ok_exn (Tn.Placements.propose o0 p_outside Tn.On_device prov_a) in
   let s_parent =
-    ok_exn
-      (Tn.Placements.seal o0
-         ~nodes:(Set.of_list (module Tn) [ p_inh_virt; p_inh_loc; p_inh_dev ])
-         ~provenance:prov_a)
+    Tn.Placements.seal o0
+      ~nodes:(Set.of_list (module Tn) [ p_inh_virt; p_inh_loc; p_inh_dev ])
+      ~provenance:prov_a
   in
   p "Y1a: seal preserves proposed nodes even when absent from nodes set"
     (Option.equal Tn.equal_decision
@@ -191,8 +190,7 @@ let () =
   let sib_idem = ok_exn (Tn.Placements.propose sib_a3 p_rev Tn.On_device prov_a) in
   let sib_idem_nv = ok_exn (Tn.Placements.propose_never_virtual sib_idem p_rev prov_a) in
   let s_idem =
-    ok_exn
-      (Tn.Placements.seal sib_idem_nv ~nodes:(Set.singleton (module Tn) p_rev) ~provenance:prov_a)
+    Tn.Placements.seal sib_idem_nv ~nodes:(Set.singleton (module Tn) p_rev) ~provenance:prov_a
   in
   p "Y1a: identical propose and propose_never_virtual over non-virtual are idempotent"
     (match Tn.Placements.decided s_idem p_rev with
@@ -278,10 +276,9 @@ let () =
     [ ("stack_threshold_in_bytes", "256") ]
     (fun () ->
       let s_imp =
-        ok_exn
-          (Tn.Placements.seal o_imp_vnv
-             ~nodes:(Set.of_list (module Tn) [ p_imp_virt; p_imp_nv ])
-             ~provenance:prov_b)
+        Tn.Placements.seal o_imp_vnv
+          ~nodes:(Set.of_list (module Tn) [ p_imp_virt; p_imp_nv ])
+          ~provenance:prov_b
       in
       p
         "Y1a: repeating imported Virtual or Never_virtual after intent strengthening is idempotent \
@@ -336,13 +333,10 @@ let () =
     (Option.is_none (Tn.Placements.get world b_loc)
     && decided_as u2 b_loc Tn.Local
     && refuses_world (fun () -> ignore (Tn.Placements.commit world : Tn.Placements.open_))
-    && refuses_world (fun () -> ignore (Tn.Placements.table world : Tn.Placements.table))
     && refuses_world (fun () ->
         ignore (Tn.Placements.join_segments ~into:u2 [ (world, dom_a) ] : Tn.Placements.open_))
     && refuses_world (fun () ->
-        ignore
-          (Tn.Placements.seal world ~nodes:dom_a ~provenance:prov_a
-            : (Tn.Placements.sealed, Tn.Placements.refusal) Result.t)));
+        ignore (Tn.Placements.seal world ~nodes:dom_a ~provenance:prov_a : Tn.Placements.sealed)));
   (* Segments of one routine: [into] is the routine as lowered, a store is what a segment's code
      mentions. *)
   let store = Set.of_list (module Tn) in
@@ -419,7 +413,8 @@ let () =
     (decided_as
        (joins ~into:u2 [ (seg_local, store []); (seg_local, store [ both ]); (u2, store []) ])
        both Tn.Local);
-  (* Settling records what a node only declares, so that a commit makes it final. *)
+  (* Sealing records what a node only declares, so that the lineage started from it holds it as
+     final. *)
   let declared d label =
     let tn = y1b label in
     Tn.update_memory_mode tn d prov_a;
@@ -429,26 +424,35 @@ let () =
   and d_dev = declared Tn.On_device "declared_dev"
   and d_nv_loc = declared Tn.Local "declared_nv_loc" in
   let unsettled = ok_exn (Tn.Placements.propose_never_virtual u2 d_nv_loc prov_b) in
-  let settled =
-    Tn.Placements.settle unsettled (store [ d_loc; d_dev; d_nv_loc; b_loc; b_nv ]) prov_b
+  let sealed =
+    Tn.Placements.seal unsettled
+      ~nodes:(store [ d_loc; d_dev; d_nv_loc; b_loc; b_nv ])
+      ~provenance:prov_b
   in
-  p_all "Y1b: settle records a declared placement with the provenance of the declaration"
+  p_all "Y1c: seal records a declared placement with the provenance of the declaration"
     [ (d_loc, (Tn.Local : Tn.decision)); (d_dev, On_device); (d_nv_loc, Local) ]
     ~f:(fun (tn, d) ->
       Option.is_none (Tn.Placements.peek unsettled tn)
-      && decided_as settled tn d
       &&
-      match Tn.Placements.get settled tn with
-      | Some (_, prov) -> Tn.equal_provenance prov prov_a
+      match Tn.Placements.decided sealed tn with
+      | Some (got, prov) -> Tn.equal_decision got d && Tn.equal_provenance prov prov_a
       | None -> false);
-  p_all "Y1b: a declared Local is promotable until it is settled and committed" [ d_loc; d_nv_loc ]
-    ~f:(fun tn ->
-      Result.is_ok (Tn.Placements.propose settled tn Tn.On_device prov_b)
+  p_all "Y1c: a declared Local is promotable until it is sealed" [ d_loc; d_nv_loc ] ~f:(fun tn ->
+      Result.is_ok (Tn.Placements.propose unsettled tn Tn.On_device prov_b)
       &&
-      match Tn.Placements.propose (Tn.Placements.commit settled) tn Tn.On_device prov_b with
+      match Tn.Placements.propose (Tn.Placements.start sealed) tn Tn.On_device prov_b with
       | Error (Tn.Placements.Already_sealed { inherited = Local; inherited_by; _ }) ->
           Tn.equal_provenance inherited_by prov_a
       | _ -> false);
+  (* A routine that does not hold a constrained node must not fix its storage. *)
+  let sealed_elsewhere = Tn.Placements.seal u2 ~nodes:(store [ b_loc ]) ~provenance:prov_b in
+  let next = Tn.Placements.start sealed_elsewhere in
+  p "Y1c: seal leaves a constraint on a node outside the routine undecided, and start reinstates it"
+    (Option.is_none (Tn.Placements.decided sealed_elsewhere b_nv)
+    && Tn.Placements.known_non_virtual next b_nv
+    && Result.is_error (Tn.Placements.propose next b_nv Tn.Virtual prov_b)
+    && Result.is_ok (Tn.Placements.propose next b_nv Tn.On_device prov_b)
+    && Option.is_some (Tn.Placements.decided sealed b_nv));
   p "Y1b: a segment of another lineage is refused"
     (refuses_world (fun () ->
          ignore

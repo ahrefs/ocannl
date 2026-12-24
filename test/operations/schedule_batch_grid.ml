@@ -158,7 +158,7 @@ let leg ~tag ~batch_product ?interior ~fold_div ~fold_mod ~build () =
           opt
       in
       let llc = o.LL.llc in
-      (match LL.validate_parallel o.LL.optimize_ctx.LL.placements llc with
+      (match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements llc with
       | () -> ()
       | exception exn ->
           Stdio.eprintf "%s: validate_parallel FAILED: %s\n" tag (Exn.to_string exn);
@@ -426,7 +426,7 @@ let () =
           opt
       with
       | o -> (
-          match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
+          match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
           | () -> (LL.launch_dims o.LL.llc).LL.grid.(2) = bb * hh
           | exception exn ->
               Stdio.eprintf "qkv_mma: validate FAILED: %s\n" (Exn.to_string exn);

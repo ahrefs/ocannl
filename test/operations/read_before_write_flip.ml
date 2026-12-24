@@ -71,7 +71,7 @@ let () =
   (match Map.find opt.LL.traced_store h_tn with
   | None -> p "default: intermediate traced" false
   | Some traced -> p "default: read_before_write stays false" (not traced.LL.read_before_write));
-  let (inputs, _outputs), _merge = LL.input_and_output_nodes opt in
+  let (inputs, _outputs), _merge = LL.input_and_output_nodes (Ll_test.sealed opt) in
   p "default: intermediate is not a routine input" (not (Set.mem inputs h_tn));
   let yv_mat, opt_mat, h_mat = run ~materialize_h:true in
   (match Map.find opt_mat.LL.traced_store h_mat.Tensor.value with

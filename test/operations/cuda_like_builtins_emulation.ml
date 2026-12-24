@@ -648,7 +648,7 @@ let host_operator_source vendor =
           in
           let optimized = Ll_test.optimize ~materialized:(Cases.nodes o @ written) ~name llc in
           try
-            let text = render name { optimized with Ir.Low_level.llc } in
+            let text = render name (Ll_test.sealed { optimized with Ir.Low_level.llc }) in
             names := name :: !names;
             docs := text :: !docs
           with Invalid_argument why ->

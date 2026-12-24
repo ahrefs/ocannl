@@ -769,7 +769,7 @@ let known_nodes ?ctx comp =
   Hash_set.mem set
 
 let segment_fingerprints ~known (routine : Context.routine) =
-  List.map routine.Context.segments ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
+  List.map (Ll_test.reopened routine) ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
 
 let same_segments a b =
   List.length a = List.length b

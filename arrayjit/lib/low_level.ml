@@ -1750,14 +1750,16 @@ let default_traced_array tn =
     inline_fanin = 1;
   }
 
-type optimize_ctx = {
+type 'plc optimize_ctx_over = {
   computations : (Indexing.Index_vec.t option * t) list Map.M(Tnode).t;
-  placements : Tnode.Placements.open_;
+  placements : 'plc;
   alias_candidates : Tnode.t_set;
   inline_preferences : Tnode.t_set;
   footprint_preferences : Tnode.t_set;
 }
 [@@deriving sexp_of]
+
+type optimize_ctx = Tnode.Placements.open_ optimize_ctx_over [@@deriving sexp_of]
 
 let empty_optimize_ctx () =
   {
@@ -1831,9 +1833,9 @@ type flip_candidate = {
 
 type pipelined_tile = { pt_depth : int; pt_rotor : Indexing.symbol } [@@deriving sexp_of]
 
-type optimized = {
+type 'plc optimized_over = {
   traced_store : traced_store;
-  optimize_ctx : optimize_ctx;
+  optimize_ctx : 'plc optimize_ctx_over;
   llc : t;
   merge_node : Tnode.t option;
   workgroup_shared : Set.M(Tnode).t;
@@ -1848,6 +1850,22 @@ type optimized = {
   source : t;
 }
 [@@deriving sexp_of]
+
+type optimized = Tnode.Placements.open_ optimized_over [@@deriving sexp_of]
+type sealed_routine = Tnode.Placements.sealed optimized_over [@@deriving sexp_of]
+
+let with_placements (o : _ optimized_over) placements =
+  { o with optimize_ctx = { o.optimize_ctx with placements } }
+
+let store_nodes (o : _ optimized_over) = Set.of_list (module Tnode) (Map.keys o.traced_store)
+let settled_by = Tnode.Site "1000:routine-settlement"
+
+let seal (o : optimized) : sealed_routine =
+  with_placements o
+    (Tnode.Placements.seal o.optimize_ctx.placements ~nodes:(store_nodes o) ~provenance:settled_by)
+
+let reopen (o : sealed_routine) : optimized =
+  with_placements o (Tnode.Placements.start o.optimize_ctx.placements)
 
 type footprint = {
   fp_total : int;
@@ -10950,20 +10968,14 @@ let hoist_cross_statement_cse llc =
   in
   loop_proc llc
 
-let input_and_output_nodes optimized =
-  let plc = Tn.Placements.table optimized.optimize_ctx.placements in
+let input_and_output_nodes (optimized : sealed_routine) =
+  let plc = optimized.optimize_ctx.placements in
   ( Map.fold optimized.traced_store
       ~init:(Set.empty (module Tn), Set.empty (module Tn))
       ~f:(fun ~key ~data (inputs, outputs) ->
-        let materialized =
-          Tn.Placements.is_materialized_force plc key (Site "50:routine-interface")
-        in
+        let materialized = Tn.equal_decision (Tn.Placements.decided_exn plc key) Tn.On_device in
         let inputs =
-          if
-            materialized
-            && (not (Tn.Placements.known_constant optimized.optimize_ctx.placements key))
-            && (data.read_only || data.read_before_write)
-          then Set.add inputs key
+          if materialized && (data.read_only || data.read_before_write) then Set.add inputs key
           else inputs
         in
         let outputs =
@@ -10972,6 +10984,75 @@ let input_and_output_nodes optimized =
         in
         (inputs, outputs)),
     optimized.merge_node )
+
+(* gh-ocannl-2461: an observable virtual result replays after the routine has returned. Its reads
+   extend buffer lifetimes beyond the last use in the scheduled code. Follow the same stored
+   computations and scope retractions as [Context.observability]; a materialized value shields its
+   own inputs from replay. *)
+let observable_replay_buffers (ctx : Tn.Placements.sealed optimize_ctx_over) =
+  let { computations; placements; _ } = ctx in
+  (* The computations are the lineage's, so they name nodes this routine does not hold: those are
+     read as the next compile would read them. *)
+  let placements = Tn.Placements.start placements in
+  let reads = Hashtbl.create (module Tn) in
+  (* A replay the host must refuse does not extend any lifetime. Cache both the refusal and the
+     immediate reads so that shared virtual dependencies only need one analysis. *)
+  let rec replay_reads tn =
+    match Hashtbl.find reads tn with
+    | Some result -> result
+    | None ->
+        (* Match the observation walk's in-progress mark. Stored replays are acyclic. *)
+        Hashtbl.set reads ~key:tn ~data:(Some []);
+        let result =
+          List.fold_until (Map.find_multi computations tn) ~init:[] ~finish:Option.some
+            ~f:(fun reads (_, code) ->
+              let facts = replay_facts ~placements ~self:tn code in
+              if
+                facts.replay_merge_reads
+                || (not (Set.is_empty facts.replay_free_symbols))
+                || Set.exists facts.replay_reads ~f:read_blocked
+              then Stop None
+              else Continue (facts.replay_reads :: reads))
+        in
+        Hashtbl.set reads ~key:tn ~data:result;
+        result
+  and read_blocked tn =
+    match Tn.Placements.get placements tn with
+    | Some (Tn.Local, _) -> true
+    | Some ((Tn.Virtual | Tn.Effectively_constant), _) ->
+        (not (Host_inits.mem tn)) && Option.is_none (replay_reads tn)
+    | Some ((Tn.On_device | Tn.Never_virtual), _) | None -> false
+  in
+  let visited = Hash_set.create (module Tn) in
+  let buffers = Hash_set.create (module Tn) in
+  let rec visit tn =
+    if not (Hash_set.mem visited tn || Host_inits.mem tn) then (
+      Hash_set.add visited tn;
+      if Tn.Placements.known_non_virtual placements tn then Hash_set.add buffers tn
+      else Option.iter (replay_reads tn) ~f:(List.iter ~f:(Set.iter ~f:visit)))
+  in
+  Map.iter_keys computations ~f:(fun tn ->
+      if Tn.is_observable tn && not (Tn.Placements.known_non_virtual placements tn) then visit tn);
+  buffers
+
+let alias_eligible (routine : sealed_routine) =
+  let ctx = routine.optimize_ctx in
+  let replay_buffers = lazy (observable_replay_buffers ctx) in
+  fun (tn : Tn.t) ->
+    match Map.find routine.traced_store tn with
+    | None -> false
+    | Some node ->
+        Tn.Placements.in_context ctx.placements tn
+        && (not node.read_only) && (not node.read_before_write)
+        && (node.zeroed_out || node.has_assignment)
+        (* Written but never consumed in-routine means the write is an EXPORT for later routines
+           (parameter initialization is the ubiquitous case) -- its lifetime extends past this
+           routine, so it must keep dedicated bytes. *)
+        && node.read_by_other
+        && (not (Tn.is_observable tn))
+        && (not (Host_inits.mem tn))
+        && (not (Option.exists routine.merge_node ~f:(Tn.equal tn)))
+        && not (Hash_set.mem (Lazy.force replay_buffers) tn)
 
 let loop_ranges (llc : t) : Affine.Loop_ranges.t =
   let open Access_fold in
@@ -12959,7 +13040,7 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
       let missing = List.filter active ~f:(fun p -> not (List.mem covered p ~equal:pair_equal)) in
       if
         (not (List.is_empty missing))
-        && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
+        && Tn.equal_decision (Tn.Placements.decided_exn plc tn) Tn.On_device
       then
         violation
           (Uncovered_materialized_write
@@ -13010,7 +13091,7 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
               if
                 (in_grid || gpu_coverage_rule)
                 && (not (List.is_empty active))
-                && Tn.Placements.is_materialized_force plc tn (Site "160:parallel-validation")
+                && Tn.equal_decision (Tn.Placements.decided_exn plc tn) Tn.On_device
               then violation (Zero_out_in_parallel { tn });
               Access_fold.Continue ()
           | Indexed_write (tn, _) | Dynamic_write tn ->
@@ -13054,9 +13135,8 @@ let check_parallel ~warp_size ~reassociable ~fork_join plc (llc : t) : unit =
     in
     check_writes ())
 
-let parallel_violation ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_join = false) plc
-    (llc : t) : parallel_violation option =
-  let plc = Tn.Placements.table plc in
+let parallel_violation ?(warp_size = 0) ?(reassociable = fun _ -> false) ?(fork_join = false)
+    (plc : Tn.Placements.sealed) (llc : t) : parallel_violation option =
   match check_parallel ~warp_size ~reassociable ~fork_join plc llc with
   | () -> None
   | exception Parallel_violation v -> Some v
@@ -14114,7 +14194,7 @@ let compare_program_order positions a b =
 (* gh-ocannl-2051: the layout planners' input order -- program order over the routine's RAW code,
    which every schedule-transform copy inherits, so every record the scorer or the allocator lays
    out derives the same order (see the interface). *)
-let layout_order (o : optimized) =
+let layout_order (o : _ optimized_over) =
   let positions = first_access_positions o.source in
   compare_program_order positions
 
@@ -15051,7 +15131,7 @@ let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc
   in
   { an_facts; an_price_memo = { pm_entries = []; pm_pricer = None } }
 
-let operand_read_precisions (opt : optimized) =
+let operand_read_precisions (opt : _ optimized_over) =
   let add ps p = if List.mem ps p ~equal:Ops.equal_prec then ps else p :: ps in
   let storage =
     Map.fold opt.traced_store ~init:[] ~f:(fun ~key ~data:_ ps ->
@@ -16682,9 +16762,8 @@ let memoized_recompute_price (price_memo : price_memo) ~pricer ~static_indices ~
           price)
 
 (* The searchable decision dimensions (gh-555), read off the now-committed placements of
-   {!specialize_proc}: cleanup has committed the surviving virtual candidates, and the
-   backend-compile finalization ([default_to_most_local]) has not yet rewritten the cap
-   provenances. *)
+   {!specialize_proc}: cleanup has committed the surviving virtual candidates, and the compile's
+   {!seal} has not yet composed the cap provenances with its own. *)
 let compute_flip_candidates ~read_multiplicity ~(input_ctx : optimize_ctx)
     ~(an_facts : analysis_facts) ~(price_memo : price_memo) ~traced_store ~walked_placements
     ~footprint_scoped ~footprint_retracted ~live_local ~program_position : flip_candidate list =
@@ -17105,7 +17184,7 @@ and scalar_has_staged (llsc : scalar_t) : bool =
     make the carried update conditional or repeated -- and is read, at any depth, only by statements
     AFTER that write, since the local is declared without a value; and nothing writes a [prev],
     which only the rotation assigns. *)
-let scan_loop_violation (plc : Tn.Placements.open_) (root : t) : string option =
+let scan_loop_violation ~(is_virtual : Tn.t -> bool) (root : t) : string option =
   let exception Malformed of string in
   let name (id : scope_id) =
     Stdlib.Format.asprintf "%s%a" (scope_local_prefix id.scope_id) Tn.Debug_name.pp
@@ -17223,7 +17302,7 @@ let scan_loop_violation (plc : Tn.Placements.open_) (root : t) : string option =
         List.iter carried ~f:(fun { prev; next; init } ->
             if not (Tn.equal prev.tn next.tn) then
               reject ("the carried pair " ^ name prev ^ " / " ^ name next ^ " names two nodes");
-            if not (Tn.Placements.known_virtual plc prev.tn) then
+            if not (is_virtual prev.tn) then
               reject
                 (Stdlib.Format.asprintf
                    "the state node %a is not declared virtual -- carried state lives in \
@@ -17280,8 +17359,8 @@ let scan_loop_violation (plc : Tn.Placements.open_) (root : t) : string option =
   in
   match proc root with () -> None | exception Malformed msg -> Some msg
 
-let validate_scan_loops plc (llc : t) : unit =
-  Option.iter (scan_loop_violation plc llc) ~f:(fun msg ->
+let validate_scan_loops ~is_virtual (llc : t) : unit =
+  Option.iter (scan_loop_violation ~is_virtual llc) ~f:(fun msg ->
       invalid_arg ("Low_level.validate_scan_loops: " ^ msg))
 
 (* gh-ocannl-1402: the loop-binder lint. Two generators broke sibling-binder uniqueness
@@ -17587,7 +17666,7 @@ let optimize_proc ~blends_value_selects ~accum_prec (input_ctx : optimize_ctx) s
   validate_guarded_reads ~site:"Low_level.optimize_proc" ~inline_single_assignments:true
     ~static_indices llc;
   (* gh-ocannl-696: the scan contract, same two-gate discipline (codegen holds the exit gate). *)
-  validate_scan_loops input_ctx.placements llc;
+  validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual input_ctx.placements) llc;
   (* gh-ocannl-1402: one binder per loop symbol, no free symbol -- a lowering generator's defect,
      refused where it is still the generator's shape rather than misread downstream. *)
   validate_loop_binders static_indices llc;

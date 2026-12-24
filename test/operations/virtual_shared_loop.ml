@@ -202,7 +202,7 @@ let case_dead_loop () =
   let consume = loop_n j 3 (set out [| iter j |] (get d [| iter j |])) in
   let o = optimize (seq dead_write consume) in
   p "dead loop: node stays read-only" (read_only o d);
-  let (inputs, outputs), _merge = LL.input_and_output_nodes o in
+  let (inputs, outputs), _merge = LL.input_and_output_nodes (Ll_test.sealed o) in
   p "dead loop: node is a routine input, not an output" (Set.mem inputs d && not (Set.mem outputs d));
   (* Had the dead loop run, the consumer would have copied [7.] instead of the seeded values. *)
   let got =
@@ -224,7 +224,7 @@ let case_dead_non_traced () =
   let consume = loop_n j 3 (set out [| iter j |] (get d [| fixed 0 |])) in
   let o = optimize (seq dead_write consume) in
   p "dead-write coverage: read_before_write set" (read_before_write o d);
-  let (inputs, _outputs), _merge = LL.input_and_output_nodes o in
+  let (inputs, _outputs), _merge = LL.input_and_output_nodes (Ll_test.sealed o) in
   p "dead-write coverage: node is a routine input" (Set.mem inputs d);
   let got =
     execute ~name:"vsl_dead_coverage" o
@@ -251,7 +251,7 @@ let case_if_cond_read () =
   in
   let o = optimize guarded_update in
   p "if-cond read: read_before_write set" (read_before_write o a);
-  let (inputs, _outputs), _merge = LL.input_and_output_nodes o in
+  let (inputs, _outputs), _merge = LL.input_and_output_nodes (Ll_test.sealed o) in
   p "if-cond read: node is a routine input" (Set.mem inputs a);
   (* Only the cells whose incoming value is below 1 are clamped; the rest keep what was seeded, so
      the executed leg fails if the input contents were not preserved. *)

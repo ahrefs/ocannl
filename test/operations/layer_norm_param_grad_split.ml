@@ -181,7 +181,7 @@ let compile_and_run compile =
   ( Context.get_values ctx gamma_grad,
     Context.get_values ctx beta_grad,
     dy_bf16,
-    routine.Context.segments,
+    List.map routine.Context.segments ~f:Ir.Low_level.reopen,
     routine.Context.volatility )
 
 let () =

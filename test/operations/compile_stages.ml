@@ -65,7 +65,7 @@ let () =
   let lowering = Context.lower ~name:"cst_staged" root comp empty in
   let opt_staged = Context.lowered lowering in
   let dom_staged = Placement_policy_check.domain_of ~comp ~lowered:opt_staged () in
-  Placement_policy_check.check_placements ~label:"cst_staged (pre-forcing)"
+  Placement_policy_check.check_placements ~label:"cst_staged (before sealing)"
     ~plc:opt_staged.Ir.Low_level.optimize_ctx.placements ~nodes:dom_staged ();
   let code = Context.compile_lowered root lowering in
   let first = Context.link code in
@@ -93,13 +93,9 @@ let () =
   (* ahrefs/ocannl#1000 Slice 3: discarded open_ candidate cannot perturb sealed lineage or sibling
      links. *)
   let sealed_staged =
-    match
-      Tn.Placements.seal
-        (Context.placements (fst first))
-        ~nodes:dom_staged_post ~provenance:(Tn.Site "99:test-setup")
-    with
-    | Ok s -> s
-    | Error _ -> failwith "seal failed"
+    Tn.Placements.seal
+      (Context.placements (fst first))
+      ~nodes:dom_staged_post ~provenance:(Tn.Site "99:test-setup")
   in
   let discarded = Tn.Placements.start sealed_staged in
   let _ = Tn.Placements.propose discarded acc Tn.Virtual (Tn.Site "99:test-setup") in
@@ -170,7 +166,8 @@ let () =
     && Option.is_none (entry ctx_whole tile_b)
     && Option.is_none (entry ctx_seg tile_a));
   p_all "every kernel is compiled with the routine's one placement" routine_seg.Context.segments
-    ~f:(fun seg -> Ll_test.known_local seg tile_b);
+    ~f:(fun seg ->
+      Tn.equal_decision (Tn.Placements.decided_exn seg.LL.optimize_ctx.placements tile_b) Tn.Local);
   p "a link makes the routine's placements final for the lineage"
     (match Tn.Placements.propose (Context.placements ctx_seg) tile_b Tn.On_device site with
     | Error (Tn.Placements.Already_sealed _) -> true

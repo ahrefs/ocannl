@@ -824,7 +824,7 @@ let () =
     schedules ~f:(fun (q, sched) ->
       match Sched.apply sched opt with
       | o -> (
-          match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
+          match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
           | () -> (LL.launch_dims o.LL.llc).LL.grid.(0) = hh * ee / q.Autotune.sk_bn
           | exception exn ->
               Stdio.eprintf "validate_parallel FAILED: %s\n" (Exn.to_string exn);
@@ -962,7 +962,7 @@ let () =
             apply (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q pre))
           with
           | o -> (
-              match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
+              match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
               | () -> true
               | exception exn ->
                   Stdio.eprintf "folded validate_parallel FAILED: %s\n" (Exn.to_string exn);
@@ -1089,7 +1089,7 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
     ~f:(fun (_, sched) ->
       match Sched.apply sched opt with
       | o -> (
-          match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
+          match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
           | () -> true
           | exception exn ->
               Stdio.eprintf "%s validate_parallel FAILED: %s\n" tag (Exn.to_string exn);
@@ -1328,7 +1328,7 @@ let () =
             opt
         with
         | o -> (
-            match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
+            match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
             | () -> Some o
             | exception exn ->
                 Stdio.eprintf "%s validate_parallel FAILED: %s\n" tag (Exn.to_string exn);
@@ -1611,7 +1611,9 @@ let fused_leg ~tag ~bb ~ss ~jj ~hh ~ee =
             opt
         with
         | post -> (
-            match LL.validate_parallel post.LL.optimize_ctx.placements post.LL.llc with
+            match
+              LL.validate_parallel (Ll_test.sealed post).LL.optimize_ctx.placements post.LL.llc
+            with
             | () -> Ok post
             | exception exn -> Error (Exn.to_string exn))
         | exception exn -> Error (Exn.to_string exn)

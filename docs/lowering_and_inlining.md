@@ -558,9 +558,9 @@ than a comparison that can silently stop matching. `Low_level.is_cap_provenance`
 `cap_provenance_setting` are the two such readers.
 
 Tags COMPOSE when a decision refines an earlier one: resolving a `Never_virtual` request into a
-concrete placement records `Refined (Inline_reduction_cap, Site "432:is-local-materialized-query")`,
-rendered `39:inline-reduction-cap -> 432:is-local-materialized-query` — the policy that forced
-materialization, then the query that defaulted it. `Tnode.leading_provenance` walks back to the
+concrete placement records `Refined (Inline_reduction_cap, Site "1000:routine-settlement")`,
+rendered `39:inline-reduction-cap -> 1000:routine-settlement` — the policy that forced
+materialization, then the seal that settled where it lives. `Tnode.leading_provenance` walks back to the
 first. The cleanup-phase provenances (`151:cleanup-dropped-zero-out` / `152:cleanup-dropped-set` for
 default-to-Virtual, `Surviving_read` for finalize-to-Never_virtual, `Scope_local` /
 `18:inlined-scope` for local scopes) are the most commonly observed in practice.

@@ -89,7 +89,7 @@ let kdim = 2
 let mk = node_factory ~first_id:6250 ~dims:[| dim |] ()
 
 let inputs (o : LL.optimized) =
-  let (ins, _), _ = LL.input_and_output_nodes o in
+  let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o) in
   ins
 
 (* How many scalars satisfying [f] the computations the lineage stored for [self] carry; [None] when

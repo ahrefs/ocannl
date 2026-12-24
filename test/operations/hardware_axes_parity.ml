@@ -182,7 +182,7 @@ let () =
     (match !annotated with
     | None -> false
     | Some o -> (
-        match LL.validate_parallel o.LL.optimize_ctx.LL.placements o.LL.llc with
+        match LL.validate_parallel (LL.seal o).LL.optimize_ctx.placements o.LL.llc with
         | () -> false
         | exception Invalid_argument msg ->
             String.is_substring msg ~substring:"all active hardware dimensions"));

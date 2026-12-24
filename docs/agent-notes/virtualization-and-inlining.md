@@ -704,10 +704,9 @@ files.
     `provenance_tag_inventory`, which pins them and refuses a new one (gh-ocannl-1081). A new tag
     takes a number its golden does not list; a test's own tag is spelled `N:test-<reason>`, the
     one spelling allowed to reuse a library number.
-  - They compose STRUCTURALLY: `default_to_most_local` records
-    `Refined (Inline_reduction_cap, Site "432:is-local-materialized-query")`, rendered
-    `39:inline-reduction-cap -> 432:is-local-materialized-query` where the retired arithmetic wrote
-    `39432`. `Tnode.leading_provenance` walks back to the first tag (what `Ll_test.rejection_code`
+  - They compose STRUCTURALLY: `Placements.seal` records
+    `Refined (Inline_reduction_cap, Site "1000:routine-settlement")`, rendered
+    `39:inline-reduction-cap -> 1000:routine-settlement`. `Tnode.leading_provenance` walks back to the first tag (what `Ll_test.rejection_code`
     returns); `provenance_to_string` is the only place the ` -> ` separator is spelled.
   - The two readers are `Low_level.is_cap_provenance` and `cap_provenance_setting`, both exhaustive
     matches with no wildcard: a fourth cap does not compile until its policy and its config key are

@@ -492,6 +492,6 @@
  (name placement_policy_check)
  (package neural_nets_lib)
  (modules placement_policy_check)
- (libraries base stdio arrayjit.ir arrayjit.verdict)
+ (libraries base stdio arrayjit.ir arrayjit.utils arrayjit.verdict)
  (preprocess
   (pps ppx_sexp_conv ppx_compare)))

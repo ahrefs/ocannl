@@ -295,8 +295,8 @@ let workgroup_memory_bytes ~(capabilities : Backend_intf.codegen_capabilities)
 (* gh-ocannl-1313: the per-work-item scratch the kernel declares — the function-scope arrays
    [C_syntax]'s [local_decls] emits, one per [Local]-settling node of the kernel's traced store,
    sized [num_elems] at its storage precision — less the workgroup-shared tiles, which it declares
-   once per workgroup instead. Read with the pure placement peek and {!Tn.size_in_bytes_peek}, so
-   asking settles no placement; the size comes from the node's dims and storage precision, which
+   once per workgroup instead. Read with [Tnode.Placements.seal_node] and {!Tn.size_in_bytes_peek},
+   so asking settles no placement; the size comes from the node's dims and storage precision, which
    every backend's codegen of the kernel reads too: HIP is the only backend running this check, and
    it leaves the node as every other backend's compile does. An upper estimate of the arrays: on the
    CPU backends a pool-parallel [Grid] loop declares its privatized locals per chunk instead, and on

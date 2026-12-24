@@ -2843,7 +2843,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
      [Where]-form rather than statement [If]s: an out-of-range slot stores 0 — the add-reduce
      accumulation identity — instead of staying uninitialized, so edge tiles of a non-dividing or
      padded staging (gh-ocannl-485) are safe to read over their whole index space. The tile is
-     recorded in {!Low_level.optimized.zero_fringe} accordingly. *)
+     recorded in {!Low_level.optimized_over.zero_fringe} accordingly. *)
   let load =
     match round0 with
     | Some t -> Round_read (Read_get (source, load_src_idcs), t)
@@ -6937,7 +6937,7 @@ type privatize_tile_violation =
     }
 [@@deriving sexp_of, variants, equal]
 
-let privatize_tile_violation (opt : Low_level.optimized) : privatize_tile_violation option =
+let privatize_tile_violation (opt : _ Low_level.optimized_over) : privatize_tile_violation option =
   List.find_map opt.Low_level.privatized_tiles ~f:(fun (target, tile) ->
       Option.map (privatized_tile_split ~tile opt.Low_level.llc) ~f:(fun (loop, axis) ->
           Privatize_tile_split { target; tile; loop; axis }))
@@ -7385,8 +7385,9 @@ let accesses_outside (llc : Low_level.t) ~(skip : Low_level.t) : (int, bool) Has
    of each node accessed outside [loop] to whether it is written there; a node it holds downgrades
    the proof to [Op_unknown] ({!loops_independent}'s [cross_nest]). Proven intra-nest violations
    stay [Op_illegal] regardless. *)
-let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Hashtbl.t)
-    ~licensed ~(accs : Tn.t Affine.access list) (loop : Low_level.t) : op_verdict =
+let access_rows_verdict ~(decision : Tn.t -> Tn.decision) ~(syms : Indexing.symbol list)
+    ~(outside : (int, bool) Hashtbl.t) ~licensed ~(accs : Tn.t Affine.access list)
+    (loop : Low_level.t) : op_verdict =
   let env = Low_level.loop_ranges loop in
   let range = Affine.Loop_ranges.find env in
   let dup = Affine.Loop_ranges.mem env in
@@ -7410,7 +7411,7 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
                   Tn.Debug_name.pp (Tn.debug_name tn)))
         else v
       else
-        let is_mat = Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device in
+        let is_mat = Tn.equal_decision (decision tn) Tn.On_device in
         (* Proven violation: an unguarded, interpretable write of a materialized node whose map
            provably avoids some parallel symbol of extent > 1 — every iteration of that loop
            rewrites the same cells of genuinely shared memory. *)
@@ -7477,10 +7478,11 @@ let access_rows_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bo
    [Tile_mma] hides no memory traffic (the latter's fallback accesses are its footprint): the
    renderer-facing refusals of those are {!loop_iterations_independent}'s. A proven violation stays
    [Op_illegal]. *)
-let loop_verdict ~plc ~(syms : Indexing.symbol list) ~(outside : (int, bool) Hashtbl.t) ~licensed
+let loop_verdict ~(decision : Tn.t -> Tn.decision) ~(syms : Indexing.symbol list)
+    ~(outside : (int, bool) Hashtbl.t) ~licensed
     ~relations:((accs, effects) : Tn.t Affine.access list * Tn.t Affine.statement_effect list)
     (loop : Low_level.t) : op_verdict =
-  match access_rows_verdict ~plc ~syms ~outside ~licensed ~accs loop with
+  match access_rows_verdict ~decision ~syms ~outside ~licensed ~accs loop with
   | (Op_illegal _ | Op_unknown _) as v -> v
   | Op_legal -> (
       let loop_index =
@@ -7523,8 +7525,9 @@ let loops_independent (opt : Low_level.optimized) ~(syms : Indexing.symbol list)
       else (Hashtbl.create (module Int), false)
     in
     let v =
-      loop_verdict ~plc:opt.Low_level.optimize_ctx.placements ~syms ~outside ~licensed
-        ~relations:(Low_level.affine_relations loop) loop
+      loop_verdict
+        ~decision:(Tn.Placements.seal_node opt.Low_level.optimize_ctx.placements)
+        ~syms ~outside ~licensed ~relations:(Low_level.affine_relations loop) loop
     in
     if staged_outside && equal_op_verdict v Op_legal then
       Op_unknown
@@ -7538,7 +7541,7 @@ let loops_independent (opt : Low_level.optimized) ~(syms : Indexing.symbol list)
   | [] -> Op_unknown ("no loop binds " ^ Indexing.symbol_ident (List.hd_exn syms))
   | loops -> List.fold loops ~init:Op_legal ~f:(fun v loop -> combine_verdicts v (verdict_of loop))
 
-let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
+let loop_iterations_independent ~decision (loop : Low_level.t) : op_verdict =
   match loop with
   | Low_level.For_loop { index; _ } -> (
       (* Beyond {!loop_verdict}'s proof: a SIMD pragma's independence assertion cannot hold a
@@ -7555,7 +7558,7 @@ let loop_iterations_independent ~plc (loop : Low_level.t) : op_verdict =
       match List.find_map (snd relations) ~f:construct with
       | Some what -> Op_unknown ("the loop holds " ^ what)
       | None ->
-          loop_verdict ~plc ~syms:[ index ]
+          loop_verdict ~decision ~syms:[ index ]
             ~outside:(Hashtbl.create (module Int))
             ~licensed:(fun _ _ -> false)
             ~relations loop)
@@ -7655,7 +7658,7 @@ let pipeline_violation_cause ~site v =
   Schedule_outcome.Unsupported
     { feature = pipeline_violation_feature v; detail = site ^ ": " ^ pipeline_violation_message v }
 
-let pipeline_violation (opt : Low_level.optimized) : pipeline_violation option =
+let pipeline_violation (opt : _ Low_level.optimized_over) : pipeline_violation option =
   if Map.is_empty opt.Low_level.pipelined then None
   else
     let tiles = Map.to_alist opt.Low_level.pipelined in
@@ -8014,11 +8017,10 @@ let facts_bind_axis (facts : Backend_intf.legality_facts) = function
   | Low_level.Workgroup | Low_level.Workgroup_reduce -> facts.binds_workgroup
   | Low_level.Serial | Low_level.Vectorized | Low_level.Unrolled -> false
 
-let thread_storage_peek ~(workgroup_shared : Set.M(Tn).t) (plc : Tn.Placements.open_) (tn : Tn.t) :
+let thread_storage ~(workgroup_shared : Set.M(Tn).t) ~(decision : Tn.t -> Tn.decision) (tn : Tn.t) :
     Low_level.thread_storage =
   if Set.mem workgroup_shared tn then `Shared
-  else if Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device then `Device
-  else `Thread
+  else match decision tn with On_device -> `Device | Virtual | Local -> `Thread
 
 let format_binding_race ~site ~tn ~idcs ~reason =
   let cell =
@@ -8044,8 +8046,8 @@ let format_binding_race ~site ~tn ~idcs ~reason =
 let hardware_move_verdict ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized)
     (op : optop) : op_verdict option =
   let storage =
-    thread_storage_peek ~workgroup_shared:opt.Low_level.workgroup_shared
-      opt.Low_level.optimize_ctx.placements
+    thread_storage ~workgroup_shared:opt.Low_level.workgroup_shared
+      ~decision:(Tn.Placements.seal_node opt.Low_level.optimize_ctx.placements)
   in
   let bound_thread_of axes =
     let pairs =
@@ -11319,7 +11321,7 @@ let legality_violation_message = function
   | Hardware_binding_race { site; tn; idcs; reason } -> format_binding_race ~site ~tn ~idcs ~reason
   | Warp_reduce_violation wv -> warp_reduce_violation_message wv
 
-let dynamic_access_of_transformed_tile (opt : Low_level.optimized) : (Tn.t * bool) option =
+let dynamic_access_of_transformed_tile (opt : _ Low_level.optimized_over) : (Tn.t * bool) option =
   if Map.is_empty opt.Low_level.swizzled && Map.is_empty opt.Low_level.pipelined then None
   else
     let is_transformed tn =
@@ -11353,7 +11355,7 @@ let dynamic_access_of_transformed_tile (opt : Low_level.optimized) : (Tn.t * boo
     in
     Low_level.Access_fold.fold ~policy ~hooks ~init:None opt.Low_level.llc
 
-let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized) :
+let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.sealed_routine) :
     (bool, legality_violation) Result.t =
   let serial_workgroup_staging =
     (not facts.has_workgroup_staging)
@@ -11378,8 +11380,9 @@ let check_entry ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimize
               | Some (tn, is_write) -> Error (Dynamic_access_of_transformed_tile { tn; is_write })
               | None -> Ok serial_workgroup_staging)))
 
-let check_resolved ~(facts : Backend_intf.legality_facts) ?bindings ?parallel_grid ?loop_ranges
-    ?inserted_collectives (opt : Low_level.optimized) : (unit, legality_violation) Result.t =
+let check_resolved ~(facts : Backend_intf.legality_facts) ~storage ?bindings ?parallel_grid
+    ?loop_ranges ?inserted_collectives (opt : Low_level.sealed_routine) :
+    (unit, legality_violation) Result.t =
   let llc = opt.Low_level.llc in
   let bindings =
     match bindings with Some b -> b | None -> resolve_bindings ~facts ?parallel_grid llc
@@ -11392,10 +11395,6 @@ let check_resolved ~(facts : Backend_intf.legality_facts) ?bindings ?parallel_gr
         lazy
           (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
              ~warp_size:facts.warp_size llc)
-  in
-  let storage =
-    thread_storage_peek ~workgroup_shared:opt.Low_level.workgroup_shared
-      opt.Low_level.optimize_ctx.placements
   in
   let thread s = List.Assoc.find bindings.rb_thread_axes s ~equal:Indexing.equal_symbol in
   let check_separation ~site ~deferred =
@@ -11467,6 +11466,7 @@ module Validated = struct
   let check ~(facts : Backend_intf.legality_facts) (opt : Low_level.optimized) :
       (t, legality_violation) Result.t =
     let ( let* ) r f = Result.bind r ~f in
+    let opt = Low_level.seal opt in
     let* serial_workgroup_staging = check_entry ~facts opt in
     let opt_for_resolved =
       if serial_workgroup_staging then opt
@@ -11477,7 +11477,11 @@ module Validated = struct
         in
         { opt with llc = Low_level.guard_annotated_extents ~should_guard opt.llc }
     in
-    let* () = check_resolved ~facts opt_for_resolved in
+    let storage =
+      thread_storage ~workgroup_shared:opt.Low_level.workgroup_shared
+        ~decision:(Tn.Placements.decided_exn opt.Low_level.optimize_ctx.placements)
+    in
+    let* () = check_resolved ~facts ~storage opt_for_resolved in
     Ok { facts }
 
   let facts t = t.facts

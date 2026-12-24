@@ -762,7 +762,7 @@ let () =
   (* Compile+run through the fission seam, with [conv_sched] supplying the schedule for the segment
      containing the detected conv site and every other segment staying unscheduled (zero segments
      get the default zero expansion on GPU). Returns the readback and the compiled routine so
-     callers can inspect both [routine.Context.segments] and [routine.Context.mma]. *)
+     callers can inspect both [(Ll_test.reopened routine)] and [routine.Context.mma]. *)
   let run_fiss_sched_routine name y ~conv_sched =
     let ctx = Context.auto () in
     let limits = Context.hardware_limits ctx in
@@ -850,7 +850,7 @@ let () =
      run_fiss_sched_routine "cvu_gpu" y ~conv_sched
    in
    claim "cvu: GPU staged conv pipeline lowers a multi-lane workgroup with barriers"
-     (List.exists routine.Context.segments ~f:has_multi_lane_workgroup_barriers);
+     (List.exists (Ll_test.reopened routine) ~f:has_multi_lane_workgroup_barriers);
    p_close "cvu: GPU staged conv pipeline matches the natural form within tolerance" got want8
      ~tol:(fun _ -> 1e-3);
    in_leg ~leg:uniform_f32_leg "cvu: the GPU staged conv pipeline's routine is labeled tensorized"
@@ -1255,7 +1255,7 @@ let () =
      (got, routine, !kernel_extents)
    in
    claim "cvu2: GPU staged stride-2 conv pipeline lowers a multi-lane workgroup with barriers"
-     (List.exists routine.Context.segments ~f:has_multi_lane_workgroup_barriers);
+     (List.exists (Ll_test.reopened routine) ~f:has_multi_lane_workgroup_barriers);
    p_close "cvu2: GPU staged stride-2 conv (compacted) matches the natural form within tolerance"
      got want8s2 ~tol:(fun _ -> 1e-3);
    in_leg ~leg:f32_input_leg

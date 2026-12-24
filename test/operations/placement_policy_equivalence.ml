@@ -1,16 +1,14 @@
-(* ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy-equivalence suite comparing
-   [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through the pre-Slice-7 intent adapter)
-   against legacy forcing ([is_virtual_force] -> [is_materialized_force], [is_in_context_force], and
-   [default_to_most_local] for both decisions and [Refined] provenance).
+(* ahrefs/ocannl#1000 (row Y1): [Tnode.Placements.seal_node] and [Tnode.Placements.seal] (through
+   the pre-Slice-7 intent adapter) against the default policy as [Placement_policy_check.expected]
+   writes it out, for both decisions and [Refined] provenance.
 
-   Covers: 1. Multi-pattern compiled corpus visiting every reachable legacy placement state
-   ([Virtual], [Never_virtual] small and large, [On_device], [Effectively_constant], [None]),
-   checked before backend forcing and after compile. 2. Exhaustive synthetic matrix exercising every
-   arm of the single internal resolver ([resolve_node] / [legacy_intent_of_node]), including
-   [Effectively_constant] + observable, [Effectively_constant] + [Proposed_never_virtual],
-   [Never_virtual] + observable / small / large / disabled stack threshold, [None] + observable /
-   unobserved, entry-over-intent precedence, inherited overrides, and [update]'s rejection of an
-   [Effectively_constant] entry. *)
+   Covers: 1. Multi-pattern compiled corpus visiting every reachable placement state ([Virtual],
+   [Never_virtual] small and large, [On_device], [Effectively_constant], [None]), checked before
+   sealing and after compile. 2. Exhaustive synthetic matrix exercising every arm of the single
+   internal resolver ([resolve_node] / [legacy_intent_of_node]), including [Effectively_constant] +
+   observable, [Effectively_constant] + [Proposed_never_virtual], [Never_virtual] + observable /
+   small / large / disabled stack threshold, [None] + observable / unobserved, entry-over-intent
+   precedence, inherited overrides, and [update]'s rejection of an [Effectively_constant] entry. *)
 
 open Base
 open Ocannl.Operation.DSL_modules
@@ -73,14 +71,14 @@ let () =
       ()
   in
   let plc_pre = opt.LL.optimize_ctx.placements in
-  PPC.check_placements ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre ();
-  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+  PPC.check_placements ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre ();
+  PPC.check_state_present ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre
     ~state:`Virtual "Virtual";
-  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+  PPC.check_state_present ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre
     ~state:`On_device "On_device";
-  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+  PPC.check_state_present ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre
     ~state:`Effectively_constant "Effectively_constant";
-  PPC.check_state_present ~label:"frontend corpus (pre-forcing)" ~plc:plc_pre ~nodes:dom_pre
+  PPC.check_state_present ~label:"frontend corpus (before sealing)" ~plc:plc_pre ~nodes:dom_pre
     ~state:`None "None";
   let ctx_post, routine = Context.link (Context.compile_lowered root lowering) in
   let dom_post = PPC.domain_of ~comp ~lowered:opt ~segments:routine.Context.segments () in
@@ -89,7 +87,7 @@ let () =
 
   (* Hand-built IR corpus producing cap-materialized [Never_virtual] nodes (both small <= stack
      threshold -> Local and large > stack threshold -> On_device, plus observable Never_virtual ->
-     On_device) before forcing, then compiling to concrete Local / On_device / Virtual. *)
+     On_device) before sealing, then compiling to concrete Local / On_device / Virtual. *)
   let small_cap = mk ~dims:[| 4 |] "ppe_small_cap" in
   let small_cap_obs = mk ~dims:[| 4 |] "ppe_small_cap_obs" in
   Tn.set_observable small_cap_obs;
@@ -123,9 +121,9 @@ let () =
     (fun () ->
       let dom_cap = PPC.domain_of ~lowered:opt_cap () in
       let plc_cap = opt_cap.LL.optimize_ctx.placements in
-      PPC.check_placements ~label:"cap-materialized corpus (pre-forcing)" ~plc:plc_cap
+      PPC.check_placements ~label:"cap-materialized corpus (before sealing)" ~plc:plc_cap
         ~nodes:dom_cap ();
-      PPC.check_state_present ~label:"cap-materialized corpus (pre-forcing)" ~plc:plc_cap
+      PPC.check_state_present ~label:"cap-materialized corpus (before sealing)" ~plc:plc_cap
         ~nodes:dom_cap ~state:`Never_virtual "Never_virtual";
       p "cap corpus: small unobserved Never_virtual resolves Local"
         (Tn.equal_decision (Tn.Placements.seal_node plc_cap small_cap) Tn.Local);
@@ -233,13 +231,7 @@ let () =
         | Ok o -> o
         | Error _ -> failwith "unexpected refusal"
       in
-      let s =
-        match
-          Tn.Placements.seal o ~nodes:(Set.singleton (module Tn) c_small) ~provenance:prov_a
-        with
-        | Ok s -> s
-        | Error _ -> failwith "unexpected seal refusal"
-      in
+      let s = Tn.Placements.seal o ~nodes:(Set.singleton (module Tn) c_small) ~provenance:prov_a in
       p
         "direct open_: Proposed_never_virtual on small Effectively_constant resolves On_device \
          with Refined provenance"
@@ -248,10 +240,6 @@ let () =
         match Tn.Placements.decided s c_small with
         | Some (Tn.On_device, prov) -> Tn.equal_provenance prov (Tn.Refined (prov_b, prov_a))
         | _ -> false);
-      let table = Tn.Placements.table o in
-      Tn.Placements.default_to_most_local table c_small prov_a;
-      p "direct open_: the forcing readers resolve it On_device too"
-        (Tn.Placements.is_materialized_force table c_small prov_a);
       (* The join of a routine's segments carries the constraint as it was proposed: recorded any
          other way it no longer yields to the declaration, and the node resolves Local. *)
       let only_node = Set.singleton (module Tn) c_small in
@@ -263,9 +251,9 @@ let () =
         ]
         ~f:(fun segments ->
           let joined = Tn.Placements.join_segments ~into:Tn.Placements.empty segments in
-          let settled = Tn.Placements.settle joined only_node prov_a in
+          let sealed = Tn.Placements.seal joined ~nodes:only_node ~provenance:prov_a in
           Tn.equal_decision (Tn.Placements.seal_node joined c_small) Tn.On_device
-          && Option.equal Tn.equal_decision (Tn.Placements.peek settled c_small) (Some Tn.On_device));
+          && Tn.equal_decision (Tn.Placements.decided_exn sealed c_small) Tn.On_device);
       (* A constraint recorded before the declaration was strengthened keeps its precedence over it;
          one proposed after yields to it. The origin decides storage, so it cannot follow the order
          of the segments. *)

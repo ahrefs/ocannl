@@ -152,7 +152,7 @@ let () =
           pre
       with
       | o -> (
-          match LL.validate_parallel o.LL.optimize_ctx.placements o.LL.llc with
+          match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
           | () -> true
           | exception exn ->
               Stdio.eprintf "qkv sketch validation FAILED: %s\n" (Exn.to_string exn);
@@ -344,7 +344,7 @@ let () =
               pre
           with
           | o -> (
-              match LL.validate_parallel o.LL.optimize_ctx.placements o.LL.llc with
+              match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
               | () -> true
               | exception exn ->
                   Stdio.eprintf "sibling sketch validation FAILED: %s\n" (Exn.to_string exn);

@@ -348,7 +348,7 @@ let () =
         (List.equal
            (fun (a, (lo, hi)) (b, (lo', hi')) -> Ir.Tnode.equal a b && lo = lo' && hi = hi')
            (spans shipped) (spans searched));
-      let delta from (r : Context.routine) = Context.link_delta caller from r.segments in
+      let delta lowered r = Ll_test.link_delta_of_shipped caller ~lowered r in
       p "cross-lineage: both compiles plan the same allocation"
         (Context.equal_link_delta (delta shipped_from shipped) (delta searched_from searched)));
   p "cross-lineage: the shipped routine computes the host reference bit for bit"

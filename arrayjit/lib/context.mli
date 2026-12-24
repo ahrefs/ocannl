@@ -157,7 +157,7 @@ type routine = private {
           the same values: a timing labeled parallel that measured a serial loop is a false perf
           number, as {!mma} guards against for tensorization. On a backend with no CPU pool
           {!Ir.C_syntax.grid_summary.pool} is [false] and nothing is recorded. *)
-  segments : Ir.Low_level.optimized list;
+  segments : Ir.Low_level.sealed_routine list;
       (** The kernel segments this compile shipped, one per kernel in launch order — the scheduled
           code each kernel was generated from (gh-ocannl-1006). A field of the routine, beside
           {!mma}, because it cannot be recovered from outside: a tuned routine's segments came out
@@ -479,12 +479,12 @@ val decision_surface :
   Ir.Indexing.unit_bindings ->
   Ir.Low_level.flip_candidate list
 (** gh-560: the analyze-only entry point — the routine's searchable inlining decision dimensions
-    ({!Ir.Low_level.optimized.flip_candidates}, one per node, most expensive first) as {!compile}
-    would report them from this context, computed by lowering and optimization alone: no backend
-    codegen, no linking, and no effect on the context (the lineage state is forked like a compile's,
-    and the compilation frontier and ledger are untouched). Sibling compiles of the same routine
-    share the underlying analysis via the analysis cache, so after a compile this costs only the
-    specialization replay. Used by [Train.tune_placements]' flip refinement to read the decision
+    ({!Ir.Low_level.optimized_over.flip_candidates}, one per node, most expensive first) as
+    {!compile} would report them from this context, computed by lowering and optimization alone: no
+    backend codegen, no linking, and no effect on the context (the lineage state is forked like a
+    compile's, and the compilation frontier and ledger are untouched). Sibling compiles of the same
+    routine share the underlying analysis via the analysis cache, so after a compile this costs only
+    the specialization replay. Used by [Train.tune_placements]' flip refinement to read the decision
     surface. *)
 
 val run : t -> routine -> t
@@ -1054,8 +1054,9 @@ val link_delta :
     routine's footprint: nodes [ctx] already holds and constants the device already caches are left
     out, exactly as the link's own allocator leaves them out, by the same plan. Link-free and
     hermetic: no codegen, no allocation, no pool id minted, and no effect on [lowered], [segments]
-    or [ctx] (placement forcing and store fold-back run on copies). Pass [~as_written:true] for a
-    lowering made by {!lowering_as_written}, whose zeros are compiled as written.
+    or [ctx] (sealing the placements and folding the store back build new values). Pass
+    [~as_written:true] for a lowering made by {!lowering_as_written}, whose zeros are compiled as
+    written.
 
     It predicts the bytes the link REQUESTS, pool by pool; the driver's page rounding, and memory
     the driver allocates for itself (loaded code, kernel local memory), come on top. Contrast

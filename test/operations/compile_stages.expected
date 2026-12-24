@@ -1,9 +1,9 @@
 the composition runs the carried accumulator: true
-cst_staged (pre-forcing): node domain is non-empty: true
-cst_staged (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-cst_staged (pre-forcing): source placement entries and peek answers are untouched: true
+cst_staged (before sealing): node domain is non-empty: true
+cst_staged (before sealing): seal_node and seal decide what the policy says, and seal records why: true
+cst_staged (before sealing): source placement entries and peek answers are untouched: true
 cst_staged (post-compile): node domain is non-empty: true
-cst_staged (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+cst_staged (post-compile): seal_node and seal decide what the policy says, and seal records why: true
 cst_staged (post-compile): source placement entries and peek answers are untouched: true
 a second link of the same code compiles nothing: true
 and gives a routine of its own: true

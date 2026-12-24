@@ -569,7 +569,7 @@ let () =
    p "ordinary outer Set_local in Workgroup_reduce is refused by parallel_violation"
      (Option.equal LL.equal_parallel_violation
         (LL.parallel_violation ~reassociable:Ir.Online_softmax.reassociable_local ~fork_join:false
-           opt_bad.LL.optimize_ctx.LL.placements opt_bad.LL.llc)
+           (Ll_test.sealed opt_bad).LL.optimize_ctx.placements opt_bad.LL.llc)
         (Some
            (LL.Outer_local_write_in_hardware_loop
               { loop = w1; axis = LL.Workgroup_reduce; local = loc_id })));

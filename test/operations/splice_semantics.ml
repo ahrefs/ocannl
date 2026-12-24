@@ -34,7 +34,7 @@ module Tn = Ir.Tnode
 let dim = 4
 
 let inputs (o : LL.optimized) =
-  let (ins, _), _ = LL.input_and_output_nodes o in
+  let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o) in
   ins
 
 (* === Phase 1: gh-618 -- the rmw exemption is not interface coverage (raw reads) === *)

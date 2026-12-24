@@ -144,13 +144,13 @@ val canonicalize_source :
   canonical
 (** The identity of the placement {e decision problem} the lowering answered (gh-ocannl-786): the
     same walk as {!canonicalize}, over the raw program the specialization was decided over
-    ({!Ir.Low_level.optimized.source}) rather than the decided code, with each node tagged by what
-    the lineage brought to the decision ({!lineage_tag}: effective placement, cap flippability, and
-    the inline / footprint preferences of [opt]'s [optimize_ctx]). [lineage] is the placements of
-    the CONTEXT the lowering was decided from ({!Context.placements}) — [opt]'s own table holds this
-    specialization's decisions too, which are exactly what a decision recorded against this identity
-    is. Every node the raw code sets or reads is numbered, so a decision can address a node the
-    default policy inlines away from the decided code; {!tn_of_ref} resolves the number back.
+    ({!Ir.Low_level.optimized_over.source}) rather than the decided code, with each node tagged by
+    what the lineage brought to the decision ({!lineage_tag}: effective placement, cap flippability,
+    and the inline / footprint preferences of [opt]'s [optimize_ctx]). [lineage] is the placements
+    of the CONTEXT the lowering was decided from ({!Context.placements}) — [opt]'s own table holds
+    this specialization's decisions too, which are exactly what a decision recorded against this
+    identity is. Every node the raw code sets or reads is numbered, so a decision can address a node
+    the default policy inlines away from the decided code; {!tn_of_ref} resolves the number back.
     [node_tag] adds what the caller's own decision space distinguishes per node — for
     [Train.tune_placements], whether the node is in the loss's embedded set arm B materializes,
     since two calls over one computation with different losses pose different problems. Used as the

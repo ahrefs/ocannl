@@ -316,7 +316,8 @@ let () =
     let i = sym () in
     let stmts = twin_stmts i in
     let body = if with_staged then seq stmts staged else stmts in
-    Sched.loop_iterations_independent ~plc:Ir.Tnode.Placements.empty
+    Sched.loop_iterations_independent
+      ~decision:Ir.Tnode.Placements.(seal_node empty)
       (loop_n ~axis:LL.Vectorized i n body)
   in
   p "independent twin is proven independent"
@@ -365,7 +366,9 @@ let () =
     (is_illegal (Sched.op_legality collision (Sched.Retype { axis = ci; ty = LL.Workgroup })));
   p "staged code keeps the pragma query's same-cell collision illegal"
     (is_illegal
-       (Sched.loop_iterations_independent ~plc:collision.LL.optimize_ctx.placements collision.LL.llc))
+       (Sched.loop_iterations_independent
+          ~decision:(Ir.Tnode.Placements.seal_node collision.LL.optimize_ctx.placements)
+          collision.LL.llc))
 
 (* A scope local bound outside the loop carries a value from each iteration into the next: [y[i] =
    s; s = i + 1] stores 100 (the value before the loop) and then [i] at every later [i], and [s]
@@ -496,8 +499,8 @@ let () =
       (label_prefix
      ^ ": parallel_violation ~fork_join:false returns Outer_local_write_in_hardware_loop")
       (match
-         LL.parallel_violation ~fork_join:false scheduled.LL.optimize_ctx.placements
-           scheduled.LL.llc
+         LL.parallel_violation ~fork_join:false
+           (Ll_test.sealed scheduled).LL.optimize_ctx.placements scheduled.LL.llc
        with
       | Some (LL.Outer_local_write_in_hardware_loop { loop; axis; local }) ->
           Ir.Indexing.equal_symbol loop outer_i
@@ -581,9 +584,10 @@ let () =
             (set_next cr1 (add (prev cr1) (add (tick i1) (tick k1))))
             (set_at y (iter i1) (LL.Get_local cr1.next))))
   in
-  LL.validate_scan_loops plc scan_in_loop;
+  LL.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual plc) scan_in_loop;
   p "a loop over a scan is proven independent"
-    (Sched.equal_op_verdict Sched.Op_legal (Sched.loop_iterations_independent ~plc scan_in_loop));
+    (Sched.equal_op_verdict Sched.Op_legal
+       (Sched.loop_iterations_independent ~decision:(Tn.Placements.seal_node plc) scan_in_loop));
   p "a loop over a scan keeps a Workgroup retype proven"
     (Sched.equal_op_verdict Sched.Op_legal
        (Sched.op_legality (with_llc scan_in_loop) (Sched.Retype { axis = i1; ty = LL.Workgroup })));
@@ -594,7 +598,8 @@ let () =
       (set_at y (iter i2) (scope_of ~orig_indices:[| iter i2 |] ls (LL.Set_local (ls, tick i2))))
   in
   p "a loop over a Local_scope is proven independent"
-    (Sched.equal_op_verdict Sched.Op_legal (Sched.loop_iterations_independent ~plc scope_in_loop));
+    (Sched.equal_op_verdict Sched.Op_legal
+       (Sched.loop_iterations_independent ~decision:(Tn.Placements.seal_node plc) scope_in_loop));
   p "a loop over a Local_scope keeps a Workgroup retype proven"
     (Sched.equal_op_verdict Sched.Op_legal
        (Sched.op_legality (with_llc scope_in_loop) (Sched.Retype { axis = i2; ty = LL.Workgroup })));
@@ -612,7 +617,7 @@ let () =
       (seq (declare_local acc)
          (seq (LL.Set_local (acc, prev cr3)) (seq inner_loop (set_next cr3 (LL.Get_local acc)))))
   in
-  LL.validate_scan_loops plc loop_in_scan;
+  LL.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual plc) loop_in_scan;
   let _, scan_effs = LL.affine_relations loop_in_scan in
   let declare_loops_of (id : LL.scope_id) =
     List.filter_map scan_effs ~f:(fun (e : _ Ir.Affine.statement_effect) ->
@@ -634,6 +639,6 @@ let () =
         && has_loops l_acc ~k:true ~i:false
     | _ -> false);
   p "a loop inside a scan writing a scan-body local is unproven as an outer-local write"
-    (match Sched.loop_iterations_independent ~plc inner_loop with
+    (match Sched.loop_iterations_independent ~decision:(Tn.Placements.seal_node plc) inner_loop with
     | Sched.Op_unknown msg -> String.is_substring msg ~substring:"bound outside it"
     | Sched.Op_legal | Sched.Op_illegal _ -> false)

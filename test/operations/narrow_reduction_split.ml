@@ -115,7 +115,7 @@ let () =
     let ctx = Context.run (Context.run ctx routine) routine in
     Context.sync ctx;
     let got = Context.get_values ctx grad in
-    let segments = routine.Context.segments in
+    let segments = Ll_test.reopened routine in
     Context.release ctx;
     (got, segments)
   in

@@ -1501,10 +1501,14 @@ let dominant_kernel_budget_s () =
     wall time. *)
 let kernel_table_enabled () = env_flag "BENCH_KERNEL_TABLE"
 
+(** The routine's shipped kernels in the form the replay and cost-model instruments take: placed as
+    they shipped, and no longer revisable. *)
+let open_segments (routine : Context.routine) = List.map routine.segments ~f:Ir.Low_level.reopen
+
 (** The segment order of the compiled step, shared by its census and timing instruments. *)
 let shipped_kernels routines =
-  List.concat_map routines ~f:(fun (routine : Context.routine) ->
-      List.map routine.Context.segments ~f:(fun seg -> (routine, seg)))
+  List.concat_map routines ~f:(fun routine ->
+      List.map (open_segments routine) ~f:(fun seg -> (routine, seg)))
 
 (** Compile the shipped IR itself: re-lowering from the step's context loses routine-local
     intermediates, and re-segmenting before it need not reproduce the pipeline that shipped. *)

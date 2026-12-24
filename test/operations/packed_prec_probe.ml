@@ -54,7 +54,9 @@ let render ~f32x4 =
       | _ -> Base_dialect.vec_typ_of_prec ~length prec
   end in
   let module S = Cs.C_syntax (D) in
-  match Cs.with_render_census (fun () -> S.compile_proc ~name:"ppp_mul" [] lowered) with
+  match
+    Cs.with_render_census (fun () -> S.compile_proc ~name:"ppp_mul" [] (Ll_test.sealed lowered))
+  with
   | _, { Cs.loops; _ } -> Ok (List.map loops ~f:(fun (e : Cs.loop_render_entry) -> e.rendering))
   | exception exn -> Error exn
 

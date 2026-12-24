@@ -106,7 +106,8 @@ let () =
              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
              opt
          in
-         Ir.Low_level.validate_parallel post.Ir.Low_level.optimize_ctx.placements post.llc
+         Ir.Low_level.validate_parallel (Ll_test.sealed post).Ir.Low_level.optimize_ctx.placements
+           post.llc
        with
        | () -> true
        | exception exn ->

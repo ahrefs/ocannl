@@ -383,7 +383,9 @@ let () =
   let valid_conv pre q =
     match apply_conv pre q with
     | applied -> (
-        match LL.validate_parallel applied.LL.optimize_ctx.placements applied.LL.llc with
+        match
+          LL.validate_parallel (Ll_test.sealed applied).LL.optimize_ctx.placements applied.LL.llc
+        with
         | () -> true
         | exception exn ->
             Stdio.eprintf "conv validation FAILED: %s\n" (Exn.to_string exn);

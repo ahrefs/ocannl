@@ -1453,10 +1453,13 @@ type render_ctx = {
   mma_scope_census : string list ref;
   mma_emitted_census : emitted_mma list ref;
   mma_census_enabled : bool;
-  current_placements : Tn.Placements.table;
-      (** Set by [create_render_ctx]: the per-compilation-lineage placement resolution
-          (docs/design/context-scoped-memory-modes.md). Codegen both consults and settles placements
-          here -- never on the tnode. *)
+  current_placements : Tn.Placements.sealed;
+      (** Set by [create_render_ctx]: the routine's sealed placement
+          (docs/design/gh-ocannl-1000.md). Read through [decision_of], never directly. *)
+  current_minted_locals : Set.M(Tn).t;
+      (** The per-thread arrays the barrier serialization minted for this kernel
+          ({!Serial_workgroup.serialized_workgroup.sw_minted_tns}). Rendering decides no placement,
+          so [current_placements] does not hold them. *)
   current_traced_store : Low_level.traced_store;
       (** Set by [create_render_ctx] so that [pp_ll] can consult per-node tracing info (e.g. to
           elide a [Zero_out] loop that the declaration's [= {0}] already covers). *)
@@ -1531,16 +1534,16 @@ type render_ctx = {
           declares the scratch only an emitted scope reads. *)
   current_swizzled : Low_level.swizzle_kind Map.M(Tn).t;
       (** Set by [create_render_ctx]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
-          {!Low_level.optimized.swizzled}). Scalar element accesses go through [pp_tn_offset] below;
-          renderings that assume row-major storage (contiguous vector loads/stores, [Tile_mma]
-          intrinsic / register-tiled / fragment paths) must decline these nodes. *)
+          {!Low_level.optimized_over.swizzled}). Scalar element accesses go through [pp_tn_offset]
+          below; renderings that assume row-major storage (contiguous vector loads/stores,
+          [Tile_mma] intrinsic / register-tiled / fragment paths) must decline these nodes. *)
   widest_vector_bytes : int ref;
       (** The widest GNU C vector a rendering that did not decline declared, in bytes: a kernel past
           32 carries [OCANNL_WIDE_VECTOR_KERNEL] (gh-ocannl-1103, [Builtins_cc] says why). *)
   current_pipelined : Low_level.pipelined_tile Map.M(Tn).t;
       (** Set by [create_render_ctx]: software-pipelined staged tiles
-          ([Schedule.Stage ~pipeline_depth], see {!Low_level.optimized.pipelined}), allocated as
-          [pt_depth] rotating copies with every element access offset by a buffer-selection term
+          ([Schedule.Stage ~pipeline_depth], see {!Low_level.optimized_over.pipelined}), allocated
+          as [pt_depth] rotating copies with every element access offset by a buffer-selection term
           ([pp_pipelined_rotation] below). Renderings that assume single-copy storage (contiguous
           vector loads/stores, the register-tiled [Tile_mma] path) must decline these nodes; the
           intrinsic [Tile_mma] arms are fine — their operand pointers carry the rotation term. *)
@@ -1845,25 +1848,26 @@ let simd_tail_loop ~ivar ~to_ body =
   ^^ nest 2 (hardline ^^ body)
   ^^ hardline ^^ string "}"
 
+(* The storage of a node the kernel names, for every query of this renderer. A node that is neither
+   decided nor minted for this kernel is a broken invariant of the compile: its one seal covers the
+   stores of all the routine's segments, and those cover the code. *)
+let decision_of ctx tn : Tn.decision =
+  if Set.mem ctx.current_minted_locals tn then Local
+  else Tn.Placements.decided_exn ctx.current_placements tn
+
 (* The one storage classification this renderer makes: workgroup-shared when [compile_proc] placed
    the node there, else device-resident when the placements materialize it, else a per-thread local
    array. Both the binding-legality query (gh-ocannl-959) and the tile-MMA operand sites
    (gh-ocannl-440, gh-ocannl-441) read it -- the latter by coercing to {!mma_space}, which the tags
    are spelled to match and which adds only [`Fragment]. *)
 let thread_storage ctx tn : Low_level.thread_storage =
-  if Set.mem ctx.current_workgroup_shared tn then `Shared
-  else if
-    Tn.Placements.is_materialized_force ctx.current_placements tn (Site "959:thread-storage-class")
-  then `Device
-  else `Thread
+  Schedule.thread_storage ~workgroup_shared:ctx.current_workgroup_shared ~decision:(decision_of ctx)
+    tn
 
-(* Keep the virtual query first: both force predicates may settle an undecided placement, and a
-   virtual node is not a local array even though [thread_storage] would classify its lack of a
+(* A virtual node is not a local array even though [thread_storage] classifies its lack of a
    materialized buffer as [`Thread]. *)
-let is_local ctx tn =
-  let plc = ctx.current_placements in
-  (not (Tn.Placements.is_virtual_force plc tn (Site "431:is-local-virtual-query")))
-  && not (Tn.Placements.is_materialized_force plc tn (Site "432:is-local-materialized-query"))
+let is_local ctx tn = Tn.equal_decision (decision_of ctx tn) Tn.Local
+let is_on_device ctx tn = Tn.equal_decision (decision_of ctx tn) Tn.On_device
 
 (* After an update to the guarded localized accumulator [id] (gh-ocannl-2500), the line raising its
    flag, so the closing store knows the guard let at least one update through; nothing for an
@@ -1979,9 +1983,7 @@ let zero_out_loop_redundant ctx tn =
   let traced_store = ctx.current_traced_store in
   match Map.find traced_store tn with
   | Some node ->
-      let plc = ctx.current_placements in
-      node.Low_level.zero_initialized_by_code
-      && (not (Tn.Placements.is_virtual_force plc tn (Site "337:zero-out-loop-redundant")))
+      node.Low_level.zero_initialized_by_code && is_local ctx tn
       && Poly.equal ((thread_storage ctx) tn) `Thread
   | None -> false
 
@@ -3175,8 +3177,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                | _ -> Indexing.axis_index_mentions_symbol s idx)))
     (* Only kernel-parameter-derived device pointers: routine-local scratch is declared as a plain
        local array (not address-castable, and compiler-visible anyway). *)
-    && Tn.Placements.is_materialized_force ctx.current_placements tn
-         (Site "433:rmw-volatile-pointer")
+    && is_on_device ctx tn
     &&
     let rec reads_tn (llsc : Low_level.scalar_t) =
       match llsc with
@@ -3236,11 +3237,7 @@ module C_syntax (Raw : C_syntax_config) = struct
 
   let pp_device_read_ptr ctx tn ident_doc =
     let open PPrint in
-    if
-      !(ctx.volatile_accumulation_reads)
-      && Tn.Placements.is_materialized_force ctx.current_placements tn
-           (Site "820:volatile-accumulation-read")
-    then begin
+    if !(ctx.volatile_accumulation_reads) && is_on_device ctx tn then begin
       (record_volatile_read ctx) ();
       let typ =
         "(" ^ B.buffer_prefix ^ "volatile " ^ B.typ_of_prec (Lazy.force tn.Tn.storage_prec) ^ "*)"
@@ -5889,8 +5886,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                               than assert independence. *)
                            not
                              (Schedule.equal_op_verdict Schedule.Op_legal
-                                (Schedule.loop_iterations_independent
-                                   ~plc:(Tn.Placements.settled ctx.current_placements)
+                                (Schedule.loop_iterations_independent ~decision:(decision_of ctx)
                                    (Low_level.For_loop { index = i; from_; to_; body; axis }))) ->
                         (serial_loop ctx ~render loop) ()
                     | lines ->
@@ -6001,9 +5997,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       else
         match (B.async_copy, llsc) with
         | Some ac, Low_level.Get (src, src_idcs)
-          when Ops.equal_prec (Lazy.force src.Tn.storage_prec) store_prec
-               && Tn.Placements.is_materialized_force ctx.current_placements src
-                    (Site "487:async-copy-source") ->
+          when Ops.equal_prec (Lazy.force src.Tn.storage_prec) store_prec && is_on_device ctx src ->
             let offset_doc =
               (pp_pipelined_rotation ctx) ~is_write:true tn ^^ (pp_tn_offset ctx) tn (idcs, dims)
             in
@@ -6785,7 +6779,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       placements and traced store are mandatory, including for body-only rendering. [grid_loops],
       with their extents, are the Grid loops a serialized workgroup staging wraps the kernel in; the
       loop ranges bind them too. *)
-  let render_ctx_of ~grid_loops ~name (proc : Low_level.optimized) =
+  let render_ctx_of ~grid_loops ~minted_locals ~name (proc : Low_level.sealed_routine) =
     let {
       Low_level.traced_store;
       llc;
@@ -6798,7 +6792,6 @@ module C_syntax (Raw : C_syntax_config) = struct
     } =
       proc
     in
-    let placements = Tn.Placements.table optimize_ctx.Low_level.placements in
     let touched_tns = Low_level.touched_tns_in_order llc in
     let store_order = store_order ~touched_tns ~traced_store in
     let lane_selected_writes = Low_level.lane_selected_writes llc in
@@ -6833,7 +6826,8 @@ module C_syntax (Raw : C_syntax_config) = struct
     in
     let ctx =
       {
-        current_placements = placements;
+        current_placements = optimize_ctx.Low_level.placements;
+        current_minted_locals = minted_locals;
         current_traced_store = traced_store;
         current_kernel_name = name;
         serial_loop_kernel = is_serial_loop_kernel llc;
@@ -6907,7 +6901,7 @@ module C_syntax (Raw : C_syntax_config) = struct
       current_resolved_bindings = resolved_bindings;
     }
 
-  let create_render_ctx = render_ctx_of ~grid_loops:[]
+  let create_render_ctx = render_ctx_of ~grid_loops:[] ~minted_locals:(Set.empty (module Tn))
 
   (* The two cells of a render context that [arrayjit/test/test_render_context] reaches into: its
      negative control clears the zero-out record mid-emission, and its collection-bracket check
@@ -6926,7 +6920,6 @@ module C_syntax (Raw : C_syntax_config) = struct
     if List.mem lane_selected tn ~equal:Tn.equal then "" else B.restrict_keyword ^ " "
 
   let derive_kparams ctx ~llc ~alias_candidates ~(merge_node : Tn.t option) ~idx_params =
-    let placements = ctx.current_placements in
     let lane_selected = ctx.lane_selected_writes in
     (* The materialized in-context nodes the kernel's code touches, in [store_order] (canonical
        across fresh builds, gh-ocannl-1473), with their per-param pointer declaration (used by the
@@ -6940,15 +6933,13 @@ module C_syntax (Raw : C_syntax_config) = struct
     let touched, untouched = ctx.store_order in
     let classify tn =
       let backend_info, is_param =
-        let plc = placements in
-        if Tn.Placements.is_virtual_force plc tn (Site "334:kernel-param-virtual-query") then
-          ("Virt", false)
-        else if Tn.Placements.is_in_context_force placements tn (Site "46:kernel-param-in-context")
-        then ("Ctx", true)
-        else if Tn.Placements.is_materialized_force plc tn (Site "335:kernel-param-global") then
-          ("Global", true)
-        else if Tn.Placements.(known_not_materialized (settled plc)) tn then ("Local", false)
-        else assert false
+        match decision_of ctx tn with
+        | Virtual -> ("Virt", false)
+        (* An alias view owns no buffer to take from the context: a parameter all the same, which
+           [ptr_params] refuses by name. *)
+        | On_device when Tn.is_alias tn -> ("Global", true)
+        | On_device -> ("Ctx", true)
+        | Local -> ("Local", false)
       in
       Tn.add_backend_info tn (Sexp.Atom backend_info);
       is_param
@@ -7034,9 +7025,10 @@ module C_syntax (Raw : C_syntax_config) = struct
   type rotor_checked_llc = Rotor_checked_llc of Low_level.t [@@unboxed]
 
   type launch_plan = {
-    lp_proc : Low_level.optimized;
+    lp_proc : Low_level.sealed_routine;
     lp_launch : Low_level.launch_dims;
     lp_grid_loops : (Indexing.symbol * int) list;
+    lp_minted_locals : Set.M(Tn).t;
     lp_minted_bound_names : string list;
   }
 
@@ -7079,9 +7071,9 @@ module C_syntax (Raw : C_syntax_config) = struct
 
   (* Step 1: malformed-IR exit gates, Stage A schedule legality ({!Schedule.check_entry}), and
      [collapse_exact_scopes]. *)
-  let validate_and_collapse ~name ~idx_params (proc : Low_level.optimized) : validated_llc * bool =
+  let validate_and_collapse ~name ~idx_params (proc : Low_level.sealed_routine) :
+      validated_llc * bool =
     let llc = proc.Low_level.llc in
-    let placements = proc.Low_level.optimize_ctx.Low_level.placements in
     (* gh-ocannl-686: the routine name reaches the emitted [void <name>(] verbatim, so it must
        already be a legal, non-reserved identifier. Mangling it HERE would leave the caller's symbol
        lookup and artifact names pointing at the pre-mangling spelling, so the caller owns the
@@ -7106,7 +7098,10 @@ module C_syntax (Raw : C_syntax_config) = struct
        shape is what a pass leaves behind (a hoist or rename that misses a reader), and this is
        where all of them have run. *)
     Low_level.validate_local_binders ~site:"C_syntax.compile_proc" llc;
-    Low_level.validate_scan_loops placements llc;
+    (* A state node only names its scan's locals: it can be virtual by its declaration alone and
+       absent from the store the seal covered, so it is read as the next compile would read it. *)
+    (let placements = Tn.Placements.start proc.Low_level.optimize_ctx.Low_level.placements in
+     Low_level.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual placements) llc);
     (* gh-ocannl-1485: the exit gate of the slice-alias invariant ([optimize_proc] holds the entry
        one), for what a schedule transform constructs and for an as-written routine that never went
        through [optimize]. Covers every access, not only the kernel parameters below, which noticed
@@ -7176,8 +7171,8 @@ module C_syntax (Raw : C_syntax_config) = struct
     Rotor_checked_llc llc
 
   (* Step 3: workgroup barrier serialization or hardware launch-extent guards. *)
-  let prepare_launch ~serial_workgroup_staging (Rotor_checked_llc llc) (proc : Low_level.optimized)
-      : launch_plan =
+  let prepare_launch ~serial_workgroup_staging (Rotor_checked_llc llc)
+      (proc : Low_level.sealed_routine) : launch_plan =
     if serial_workgroup_staging then
       let lp_launch = Low_level.launch_dims llc in
       let scope_prec = scope_prec_in ~accum_scope_ids:census.accum in
@@ -7191,6 +7186,7 @@ module C_syntax (Raw : C_syntax_config) = struct
         lp_proc = sw_proc;
         lp_launch;
         lp_grid_loops = sw_grid_loops;
+        lp_minted_locals = Set.of_list (module Tn) sw_minted_tns;
         lp_minted_bound_names = List.map sw_minted_tns ~f:get_ident;
       }
     else
@@ -7202,16 +7198,26 @@ module C_syntax (Raw : C_syntax_config) = struct
           llc
       in
       let lp_launch = Low_level.launch_dims llc in
-      { lp_proc = { proc with llc }; lp_launch; lp_grid_loops = []; lp_minted_bound_names = [] }
+      {
+        lp_proc = { proc with llc };
+        lp_launch;
+        lp_grid_loops = [];
+        lp_minted_locals = Set.empty (module Tn);
+        lp_minted_bound_names = [];
+      }
 
   (* Step 4: render context, Stage B finished-kernel legality ({!Schedule.check_resolved}), and
      kernel parameters. *)
   let prepare_render ~name ~merge_node ~idx_params (launch_plan : launch_plan) =
     let proc = launch_plan.lp_proc in
-    let ctx = render_ctx_of ~grid_loops:launch_plan.lp_grid_loops ~name proc in
+    let ctx =
+      render_ctx_of ~grid_loops:launch_plan.lp_grid_loops
+        ~minted_locals:launch_plan.lp_minted_locals ~name proc
+    in
     (match
-       Schedule.check_resolved ~facts:backend_legality_facts ~bindings:ctx.current_resolved_bindings
-         ~loop_ranges:ctx.current_loop_ranges ~inserted_collectives:ctx.inserted_collectives proc
+       Schedule.check_resolved ~facts:backend_legality_facts ~storage:(thread_storage ctx)
+         ~bindings:ctx.current_resolved_bindings ~loop_ranges:ctx.current_loop_ranges
+         ~inserted_collectives:ctx.inserted_collectives proc
      with
     | Ok () -> ()
     | Error v -> raise_legality_violation v);
@@ -7376,14 +7382,10 @@ module C_syntax (Raw : C_syntax_config) = struct
         ~init:(Set.empty (module Tn))
         ~f:(fun ~key:_ ~data acc -> List.fold data ~init:acc ~f:Set.add)
     in
-    let plc = ctx.current_placements in
     let touched, untouched = ctx.store_order in
     List.filter_map (touched @ untouched) ~f:(fun tn ->
         Option.some_if
-          ((not
-              (Tn.Placements.is_virtual_force plc tn (Site "333:local-decl-virtual-query")
-              || Tn.Placements.is_materialized_force plc tn
-                   (Site "336:local-decl-materialized-query")))
+          (is_local ctx tn
           (* Privatized to a pool-parallel [Grid] loop: declared per chunk inside that loop's body
              instead (see [parallel_grid_loop]). *)
           && (not (Set.mem grid_privatized tn))

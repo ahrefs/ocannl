@@ -1656,7 +1656,7 @@ module type Driver = sig
   (** The routine's live launch-parameter cells, not copies: timing assigns and restores them. *)
 
   val routine_grid : routine -> Ir.C_syntax.grid_summary
-  val routine_segments : routine -> Ir.Low_level.optimized list
+  val routine_segments : routine -> Ir.Low_level.sealed_routine list
 
   val routine_mma : routine -> Ir.C_syntax.mma_summary
   (** The routine accessors: the [name], [routine_id], [bindings], [grid], [segments] and [mma]

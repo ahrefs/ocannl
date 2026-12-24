@@ -143,7 +143,9 @@ let constructs_and_validates ~fork_join ~tag ~what seeds opt =
             opt
         with
         | o -> (
-            match LL.validate_parallel ~fork_join o.LL.optimize_ctx.LL.placements o.LL.llc with
+            match
+              LL.validate_parallel ~fork_join (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc
+            with
             | () -> true
             | exception _ -> false)
         | exception exn ->

@@ -908,7 +908,7 @@ let phase4 () =
   (* Review round 1 (P2): the interface must match the empty schedule — the deferred computations'
      leaves are not phantom inputs of a routine that reads nothing. *)
   p "all-virtual: the empty schedule has an empty interface"
-    (let (ins, outs), merge = LL.input_and_output_nodes o_a in
+    (let (ins, outs), merge = LL.input_and_output_nodes (Ll_test.sealed o_a) in
      Set.is_empty ins && Set.is_empty outs && Option.is_none merge);
   p_alli "all-virtual: x1..x5 committed virtual" (Array.to_list c.xs) ~f:(fun k tn ->
       k >= split || known_virtual o_a tn);
@@ -920,7 +920,7 @@ let phase4 () =
   let o_b = optimize_in (linked_state ctx_a o_a) ~name:"vcf_allvirt_b" llc_b in
   p "all-virtual: fan-in decisions unchanged in routine B (x8 trips the cap)"
     (known_virtual o_b c.xs.(6) && known_non_virtual o_b c.xs.(7) && known_virtual o_b c.xs.(8));
-  (let (ins, _), _ = LL.input_and_output_nodes o_b in
+  (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b) in
    p_all "all-virtual: routine B declares the spliced leaves as inputs" (c.x0 :: Array.to_list c.ws)
      ~f:(Set.mem ins));
   let got = execute ~name:"vcf_allvirt_b" o_b ~seed:(chain_seed c) ~read:[ c.out ] in
@@ -954,7 +954,7 @@ let phase5 () =
   let o_b = optimize_in o_a_next ~name:"vcf_prewrite_b" llc_b in
   p "pre-write splice: ell flips to read_before_write" (read_before_write o_b ell);
   p "pre-write splice: ell is an input of routine B"
-    (let (ins, _), _ = LL.input_and_output_nodes o_b in
+    (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b) in
      Set.mem ins ell);
   let ell_old = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let got =
@@ -1062,7 +1062,7 @@ let phase5 () =
   p "partial-write splice: ell2 stays read_before_write (per-cell coverage)"
     (read_before_write o_b3 ell2);
   p "partial-write splice: ell2 is an input of routine B"
-    (let (ins, _), _ = LL.input_and_output_nodes o_b3 in
+    (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b3) in
      Set.mem ins ell2);
   let ell2_old = Array.init dim ~f:(fun i -> 1. +. Float.of_int i) in
   let got3 =
@@ -1113,7 +1113,7 @@ let phase5 () =
     ((not (Map.mem o_b4.LL.traced_store ghost))
     && (not (Map.mem o_b4.LL.traced_store ghost2))
     &&
-    let (ins, outs), _ = LL.input_and_output_nodes o_b4 in
+    let (ins, outs), _ = LL.input_and_output_nodes (Ll_test.sealed o_b4) in
     (not (Set.mem outs ghost)) && not (Set.mem ins ghost2));
   let ell3_old = Array.init dim ~f:(fun i -> 7. +. Float.of_int i) in
   let got4 =
@@ -1157,7 +1157,7 @@ let phase5 () =
   in
   let o_b5 = optimize_in o_a5_next ~name:"vcf_proj_b" llc_b5 in
   p "discarded operand: no phantom input from the discarded read"
-    (let (ins, _), _ = LL.input_and_output_nodes o_b5 in
+    (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b5) in
      (not (Set.mem ins extra)) && Set.mem ins ell5);
   let ell5_vals = Array.init dim ~f:(fun i -> 40. +. Float.of_int i) in
   let got5 =
@@ -1196,7 +1196,7 @@ let phase5 () =
   p "guarded-write splice: ell7 stays read_before_write (guarded write is not definite)"
     (read_before_write o_b6 ell7);
   p "guarded-write splice: ell7 is an input of routine B"
-    (let (ins, _), _ = LL.input_and_output_nodes o_b6 in
+    (let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b6) in
      Set.mem ins ell7);
   let ell7_old = Array.init dim ~f:(fun i -> 3. +. Float.of_int i) in
   let got_false =
@@ -1361,7 +1361,7 @@ let phase5 () =
     ((not (read_before_write o_b11 ew))
     && (not (Set.mem o_b11.LL.spliced_rbw ew))
     &&
-    let (ins, _), _ = LL.input_and_output_nodes o_b11 in
+    let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b11) in
     not (Set.mem ins ew));
   let ell13_vals = Array.init dim ~f:(fun i -> 21. +. Float.of_int i) in
   let got11 =
@@ -1457,7 +1457,7 @@ let phase5 () =
     ((not (read_before_write o_b13 leaf15))
     && (not (Set.mem o_b13.LL.spliced_rbw leaf15))
     &&
-    let (ins, _), _ = LL.input_and_output_nodes o_b13 in
+    let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o_b13) in
     not (Set.mem ins leaf15));
   let got13 =
     execute ~name:"vcf_domg_b" o_b13

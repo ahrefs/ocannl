@@ -165,8 +165,8 @@ val empty_comp : comp
 val context_candidates : t -> Tnode.t_set
 (** The nodes a routine of the code can need a context buffer for: every node its leaves write, read
     or fetch, a slice view's parent included. A superset, decided from the code alone: which of them
-    a context holds is a question of settled placements ({!Tnode.Placements.is_in_context_force}),
-    asked by the compile after codegen. *)
+    a context holds is a question for the routine's sealed placements
+    ({!Tnode.Placements.in_context}), asked by the compile. *)
 
 val guess_materialized : t -> Tnode.t_set
 (** The materialization guess: nodes written and not read elsewhere in a sequence, plus every

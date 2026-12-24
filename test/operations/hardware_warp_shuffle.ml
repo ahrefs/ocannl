@@ -141,7 +141,7 @@ let cuda_render ~name ~transform comp =
   in
   let batch =
     L.Cuda_like_driver.render_batch ~names:[| name |] Ir.Indexing.Empty
-      [| transform lower |]
+      [| L.sealed (transform lower) |]
       ~includes:"" ~builtins:[] ()
   in
   batch.assemble [ 0 ]
@@ -465,7 +465,7 @@ let () =
         Ir.Indexing.equal_symbol ic_index i && ic_extent = n
     | _ -> false);
   p "wshfl_grid_guard: the validator admits the tree under a Grid-symbol guard at 32-lane warps"
-    (Option.is_none (refuses_at_32 o.LL.optimize_ctx.LL.placements o.LL.llc));
+    (Option.is_none (refuses_at_32 (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc));
   let seed =
     [ (v, Array.init (rows * n) ~f:(fun k -> v_of (k / n) (k % n))); (s, Array.copy s_seed) ]
   in
@@ -522,7 +522,7 @@ let () =
     ~over:(LL.inserted_collectives ~reassociable ~warp_size o.LL.llc)
     (LL.inserted_collectives ~reassociable ~warp_size:0 o.LL.llc);
   p "wshfl_flag_guard: the validator refuses the tree at 32-lane warps, naming the inserted barrier"
-    (match refuses_at_32 o.LL.optimize_ctx.LL.placements o.LL.llc with
+    (match refuses_at_32 (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
     | Some msg -> String.is_substring msg ~substring:"inserted workgroup barrier"
     | None -> false);
   (* Copies sharing the symbol (a materializing unroll's shape): one tree unguarded beside one under
@@ -613,7 +613,7 @@ let () =
   p
     "wshfl_row_guard: the validator admits the tree under a guard on its warp's row at 32-lane \
      warps"
-    (Option.is_none (refuses_at_32 o.LL.optimize_ctx.LL.placements o.LL.llc));
+    (Option.is_none (refuses_at_32 (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc));
   p
     "wshfl_row_guard: at 16-lane warps the same tree stages partials between barriers, which the \
      row guard parts: refused"
@@ -622,7 +622,8 @@ let () =
        | _ -> false)
     &&
     match
-      LL.validate_parallel ~warp_size:16 ~reassociable o.LL.optimize_ctx.LL.placements o.LL.llc
+      LL.validate_parallel ~warp_size:16 ~reassociable (Ll_test.sealed o).LL.optimize_ctx.placements
+        o.LL.llc
     with
     | () -> false
     | exception Invalid_argument msg ->
@@ -680,7 +681,7 @@ let () =
   p
     "wshfl_flag_guard32: the validator refuses the tree at 32-lane warps, naming the inserted \
      shuffles"
-    (match refuses_at_32 o.LL.optimize_ctx.LL.placements o.LL.llc with
+    (match refuses_at_32 (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
     | Some msg -> String.is_substring msg ~substring:"inserted warp shuffles"
     | None -> false);
   Generated.arm name;
@@ -1680,7 +1681,8 @@ let () =
       [Cuda_like_driver.render_batch] and on GPU through [Context.compile_lowered_outcome]. *)
    let render_classified =
      match
-       L.Cuda_like_driver.render_batch ~names:[| "v1463_partial_x" |] Ir.Indexing.Empty [| o |]
+       L.Cuda_like_driver.render_batch ~names:[| "v1463_partial_x" |] Ir.Indexing.Empty
+         [| L.sealed o |]
          ~includes:"" ~builtins:[] ()
      with
      | _ -> false

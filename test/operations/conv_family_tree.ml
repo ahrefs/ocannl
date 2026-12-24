@@ -1064,7 +1064,8 @@ let () =
           tail_on_grid post
           &&
           match
-            LL.validate_parallel ~fork_join:true post.LL.optimize_ctx.LL.placements post.LL.llc
+            LL.validate_parallel ~fork_join:true (Ll_test.sealed post).LL.optimize_ctx.placements
+              post.LL.llc
           with
           | () -> true
           | exception exn ->
@@ -1119,7 +1120,8 @@ let () =
           tail_on_grid post
           &&
           match
-            LL.validate_parallel ~fork_join:true post.LL.optimize_ctx.LL.placements post.LL.llc
+            LL.validate_parallel ~fork_join:true (Ll_test.sealed post).LL.optimize_ctx.placements
+              post.LL.llc
           with
           | () -> true
           | exception exn ->

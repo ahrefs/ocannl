@@ -110,7 +110,8 @@ let census tag ~m ~n ~k =
         with
         | post -> (
             match
-              LL.validate_parallel ~fork_join:is_cpu post.LL.optimize_ctx.placements post.LL.llc
+              LL.validate_parallel ~fork_join:is_cpu
+                (Ll_test.sealed post).LL.optimize_ctx.placements post.LL.llc
             with
             | () -> true
             | exception Invalid_argument _ -> false)
@@ -183,7 +184,8 @@ let census tag ~m ~n ~k =
     with
     | post -> (
         match
-          LL.validate_parallel ~fork_join:is_cpu post.LL.optimize_ctx.placements post.LL.llc
+          LL.validate_parallel ~fork_join:is_cpu (Ll_test.sealed post).LL.optimize_ctx.placements
+            post.LL.llc
         with
         | () -> Ok post
         | exception Invalid_argument msg -> Error msg)

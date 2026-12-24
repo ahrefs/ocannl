@@ -311,7 +311,7 @@ let () =
    fork-join mode refused it too, on the sibling's slot -- and executes bit for bit against the same
    program with every loop serial, with a serial sibling reading the companion's output. *)
 let validates ~fork_join (o : LL.optimized) =
-  match LL.validate_parallel ~fork_join o.LL.optimize_ctx.LL.placements o.LL.llc with
+  match LL.validate_parallel ~fork_join (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
   | () -> true
   | exception Invalid_argument msg ->
       Stdio.eprintf "validate_parallel ~fork_join:%b (not part of the golden): %s\n%!" fork_join msg;

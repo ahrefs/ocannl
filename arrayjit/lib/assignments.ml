@@ -273,10 +273,9 @@ let can_skip_accumulation ~projections =
 
 (** The nodes a routine of [asgns] can need a context buffer for: every node its leaves write, read
     or fetch, a slice-alias view's parent included (it backs the view). A superset: the compile that
-    owns the lowering keeps those its settled placements put in a context
-    ({!Tnode.Placements.is_in_context_force}), which it can only ask after codegen -- asking earlier
-    disrupts memory mode inference. That filter also drops the alias views themselves (gh-ocannl-293
-    293a). *)
+    owns the lowering keeps those the routine's sealed placements put in a context
+    ({!Tnode.Placements.in_context}). That filter also drops the alias views themselves
+    (gh-ocannl-293 293a). *)
 let%debug3_sexp context_candidates (asgns : t) : Tn.t_set =
   let open Utils.Set_O in
   let empty = Set.empty (module Tn) in

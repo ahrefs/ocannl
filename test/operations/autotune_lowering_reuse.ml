@@ -208,7 +208,7 @@ let () =
     (on_base_compile := fun () -> ());
     let step = read (Context.run shipped_ctx routine) in
     let shipped =
-      List.map routine.Context.segments ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
+      List.map (Ll_test.reopened routine) ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
     in
     let records = List.rev !records in
     Stdio.eprintf "%s stages: %s (not part of the golden)\n%!" tag

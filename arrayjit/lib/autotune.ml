@@ -536,13 +536,14 @@ let timed_winner_exists = "Autotune.tune: a finite best time without a compiled 
    bypassed whenever a [?lowered_transform] is supplied, so the tuner's base compile is always the
    unscheduled form). On CPU backends the serial form runs at full single-core speed and stays a
    legitimate competitor — the rule is GPU-only. *)
-let binds_hardware_dims (opt : LL.optimized) = not (List.is_empty (LL.hardware_axes opt.LL.llc))
+let binds_hardware_dims (opt : _ LL.optimized_over) =
+  not (List.is_empty (LL.hardware_axes opt.LL.llc))
 
 (* A candidate is dispatchable when it is on a CPU backend, or at least one of its kernels binds a
    hardware dimension. Whole-candidate rather than per-kernel: a fissioned candidate legitimately
    leaves small segments serial next to parallel ones, and only an entirely serial routine has the
    unbounded single-work-item cost. *)
-let dispatchable ~is_gpu (opts : LL.optimized list) =
+let dispatchable ~is_gpu (opts : _ LL.optimized_over list) =
   (not is_gpu) || List.exists opts ~f:binds_hardware_dims
 
 (* Whether a menu move could turn a form that binds no hardware dimension into one that does. Only
@@ -2667,6 +2668,10 @@ let default_seed_label ~facts =
          (Fiss (F_preset { block_size = None; privatize = false; config_thresholds = true })))
   else None
 
+(* What a candidate's nodes would be decided as if it were compiled: for a check of it, published
+   nowhere. *)
+let sealed_for_check (o : LL.optimized) = (LL.seal o).LL.optimize_ctx.LL.placements
+
 (* The model ranks several scheduled forms without compiling them. Keep this eager validation in
    that ranking loop: removing it made an invalid tensorized argmin displace a viable schedule and
    then fall back all the way to the default. This is no longer needed for exception attribution or
@@ -2679,7 +2684,7 @@ let validate_segments_result ?(fork_join = false) ~(limits : Ir.Backend_intf.har
   match
     List.find_map segs ~f:(fun (o : LL.optimized) ->
         LL.parallel_violation ~warp_size ~reassociable:Ir.Online_softmax.reassociable_local
-          ~fork_join o.LL.optimize_ctx.LL.placements o.LL.llc)
+          ~fork_join (sealed_for_check o) o.LL.llc)
   with
   | None -> Ok segs
   | Some v ->
@@ -2695,7 +2700,7 @@ let validate_segments_for_model ?(fork_join = false) ~(limits : Ir.Backend_intf.
   let warp_size = Option.value limits.simdgroup_width ~default:0 in
   List.iter segs ~f:(fun (o : LL.optimized) ->
       LL.validate_parallel_classified ~warp_size ~reassociable:Ir.Online_softmax.reassociable_local
-        ~fork_join o.LL.optimize_ctx.LL.placements o.LL.llc);
+        ~fork_join (sealed_for_check o) o.LL.llc);
   segs
 
 let seeded_preset ~limits seg = Sched.default_gpu ~limits seg
@@ -7629,7 +7634,9 @@ module Make (D : Driver) = struct
      transform's forms the gate judged. A routine that recorded no segments is judged by its
      forms. *)
   let shipped_dispatchable ~is_gpu (c : compiled) =
-    dispatchable ~is_gpu (match D.routine_segments c.routine with [] -> c.all_opts | segs -> segs)
+    match D.routine_segments c.routine with
+    | [] -> dispatchable ~is_gpu c.all_opts
+    | segs -> dispatchable ~is_gpu segs
 
   (* The context's own target, which every entry point judges for unless a decision-only one is
      handed another ({!model_target}, gh-ocannl-1780). *)

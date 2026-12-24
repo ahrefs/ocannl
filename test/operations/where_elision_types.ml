@@ -68,7 +68,7 @@ let fresh_node ?(dims = [| dim |]) ~prec label =
   node_factory ~prec ~first_id:!next_first_id ~dims () label
 
 let inputs (o : LL.optimized) =
-  let (ins, _), _ = LL.input_and_output_nodes o in
+  let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o) in
   ins
 
 let template_count (ctx : LL.optimize_ctx) self ~f =

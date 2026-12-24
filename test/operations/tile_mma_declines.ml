@@ -628,7 +628,7 @@ let () =
       with_routine_logging routine_logging (fun () ->
           Stderr_capture.lines ~echo:false (fun () ->
               Ir.C_syntax.with_census (fun () ->
-                  let ctx = Syntax.create_render_ctx ~name optimized in
+                  let ctx = Syntax.create_render_ctx ~name (Ll_test.sealed optimized) in
                   ignore (Syntax.compile_main ctx llc))))
     in
     let prefix = "declined: " ^ name ^ ": Tile_mma register tiling declined (" in

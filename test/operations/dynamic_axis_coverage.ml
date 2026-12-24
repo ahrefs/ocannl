@@ -77,7 +77,7 @@ let read_before_write (o : LL.optimized) tn =
   | None -> failwith (Stdlib.Format.asprintf "untraced node %a" Tn.Debug_name.pp (Tn.debug_name tn))
 
 let is_input (o : LL.optimized) tn =
-  let (inputs, _), _ = LL.input_and_output_nodes o in
+  let (inputs, _), _ = LL.input_and_output_nodes (Ll_test.sealed o) in
   Set.mem inputs tn
 
 (* The entry value seeded into flat cell [i] of a table: off every value the writes produce. *)

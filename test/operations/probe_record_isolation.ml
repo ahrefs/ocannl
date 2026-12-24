@@ -311,8 +311,8 @@ let () =
   let%op s = a ++ "i=>0" in
   let opt = capture (named "pri_validated" (Train.forward s)) in
   (* Include a node whose placement is still undecided (no entry with [Never_virtual] intent)
-     written under a [Zero_out], so a forcing query inside [Validated.check] would settle it into
-     the caller's placements table. *)
+     written under a [Zero_out], so a check that published the placements it seals would show it
+     settled in the caller's. *)
   let unsettled =
     Ir.Tnode.create (Ir.Tnode.Specified Ir.Ops.single) ~id:262_500_001
       ~label:(Ir.Tnode.Label.of_string "pri_unsettled")
@@ -322,6 +322,13 @@ let () =
   in
   Ir.Tnode.update_memory_mode unsettled Ir.Tnode.Never_virtual (Site "999:test-setup");
   let loop_sym = List.hd_exn (List.hd_exn (Ll_test.nest_paths opt.LL.llc)) in
+  let opt =
+    {
+      opt with
+      LL.traced_store =
+        Map.set opt.LL.traced_store ~key:unsettled ~data:(LL.default_traced_array unsettled);
+    }
+  in
   let grid_opt = Sched.apply [ Sched.Retype { axis = loop_sym; ty = LL.Grid } ] opt in
   let callback_ran = ref false in
   let with_staged =

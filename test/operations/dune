@@ -1938,6 +1938,7 @@
  (modules autotune_lowering_reuse_drift)
  (libraries
   base
+  ll_test
   ocannl
   stdio
   arrayjit.verdict
@@ -14585,7 +14586,7 @@
 
 ; ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy equivalence between
 ; Tnode.Placements.seal_node / seal (through the pre-Slice-7 intent adapter)
-; and legacy forcing / default_to_most_local over compiled programs and an exhaustive matrix.
+; and the written-out policy over compiled programs and an exhaustive matrix.
 
 (test
  (name placement_policy_equivalence)
@@ -18433,10 +18434,14 @@
   %{lib:arrayjit.ir:ir__Affine.cmi}
   %{lib:arrayjit.ir:ir__Alloc_census.cmi}
   %{lib:arrayjit.ir:ir__Assignments.cmi}
+  %{lib:arrayjit.ir:ir__Backend_impl.cmi}
   %{lib:arrayjit.ir:ir__Backend_intf.cmi}
   %{lib:arrayjit.ir:ir__C_syntax.cmi}
   %{lib:arrayjit.ir:ir__C_syntax_intf.cmi}
   %{lib:arrayjit.ir:ir__Compiled_kernels.cmi}
+  %{lib:arrayjit.ir:ir__Device_description.cmi}
+  %{lib:arrayjit.ir:ir__Device_description_types.cmi}
+  %{lib:arrayjit.ir:ir__Hardware_gate.cmi}
   %{lib:arrayjit.ir:ir__Hip_timing_phase.cmi}
   %{lib:arrayjit.ir:ir__Host_inits.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}
@@ -18446,7 +18451,9 @@
   %{lib:arrayjit.ir:ir__Numerics.cmi}
   %{lib:arrayjit.ir:ir__Ops.cmi}
   %{lib:arrayjit.ir:ir__Register_tile.cmi}
+  %{lib:arrayjit.ir:ir__Resource_fault_injection.cmi}
   %{lib:arrayjit.ir:ir__Rewrites.cmi}
+  %{lib:arrayjit.ir:ir__Schedule.cmi}
   %{lib:arrayjit.ir:ir__Schedule_outcome.cmi}
   %{lib:arrayjit.ir:ir__Task.cmi}
   %{lib:arrayjit.ir:ir__Tnode.cmi}

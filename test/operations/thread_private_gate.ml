@@ -15,7 +15,7 @@
 
    - The estimate is the PURE peek of what codegen does: every scratch node's placement is still
    open when it is computed, and after a real link the arrays codegen declared add up to exactly the
-   estimate, node for node in count. A peek that drifted from the forcing family -- counting an
+   estimate, node for node in count. An estimate that drifted from the compile's seal -- counting an
    observable [Never_virtual] node, or one over the stack threshold, both of which codegen puts
    [On_device] -- fails here rather than as a false refusal on a device. - Asking settles nothing:
    the open placements are still open after the estimate. Both estimates, the sibling
@@ -194,8 +194,8 @@ let () =
         requested = estimate && limit = estimate - 1
     | _ -> false);
 
-  (* The relationship: what codegen actually declares. A real link settles the placements by the
-     forcing family, so the arrays in the emitted source are its verdict, read beside the peek's. *)
+  (* The relationship: what codegen actually declares. The compile seals the placements it renders
+     from, so the arrays in the emitted source are its verdict, read beside the peek's. *)
   let _linked, linked_opt =
     link_finalized ~placements:[ small; big; observed ] ~name:"tpg_kernel" opt
   in
@@ -207,7 +207,7 @@ let () =
       (not (List.is_empty (Generated.outlined_parts source)));
   p "codegen: the declared arrays add up to the estimate" (bytes = estimate);
   p "codegen: one array per counted node" (count = 2);
-  p "codegen: the forcing family settled the peek's two as Local and the other two On_device"
+  p "codegen: the seal settled the peek's two as Local and the other two On_device"
     (known_local linked_opt small
     && Tn.Placements.peek settled big |> Option.equal Tn.equal_decision (Some Tn.On_device)
     && Tn.Placements.peek settled observed |> Option.equal Tn.equal_decision (Some Tn.On_device));

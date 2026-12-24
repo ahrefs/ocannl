@@ -277,7 +277,7 @@ let () =
       let proc = { proc with LL.workgroup_shared = Set.singleton (module Tn) poison } in
       expect_user_error ~what:"wrap_main refuses shared poison byte overflow"
         ~substrings:[ "cs_poison"; "byte size"; "overflows int" ] (fun () ->
-          Stack_only_syntax.compile_proc ~name:"poison_overflow" [] proc);
+          Stack_only_syntax.compile_proc ~name:"poison_overflow" [] (sealed proc));
       expect_user_error ~what:"local_decl_bytes refuses pipelined shared tile byte overflow"
         ~substrings:[ "cs_pipe_tile"; "pipelined workgroup-shared byte size"; "overflows int" ]
         (fun () ->
