@@ -56,7 +56,7 @@ let requested = function
   | Some (Exact [] | Substrings []) -> invalid_arg "Interrupt_sweep: empty function list"
   | Some (Exact names | Substrings names) -> names
 
-let selection within spec =
+let selection ~counting within spec =
   let matches =
     match spec with
     | None | Some (Exact _) -> in_function
@@ -65,18 +65,19 @@ let selection within spec =
   in
   let functions = requested spec in
   let missing = ref functions in
-  match (within, functions) with
-  | _, [] -> (within, missing)
-  | Some _, _ -> invalid_arg "Interrupt_sweep: choose either within or functions"
-  | None, _ ->
-      let select frames =
-        let matches name = matches name frames in
-        if List.exists functions ~f:matches then (
-          missing := List.filter !missing ~f:(fun name -> not (matches name));
-          true)
-        else false
-      in
-      (Some select, missing)
+  let record frames = missing := List.filter !missing ~f:(fun name -> not (matches name frames)) in
+  let within =
+    match (within, functions) with
+    | _, [] -> within
+    | Some _, _ -> invalid_arg "Interrupt_sweep: choose either within or functions"
+    | None, _ ->
+        Some
+          (fun frames ->
+            let selected = List.exists functions ~f:(fun name -> matches name frames) in
+            if counting && selected then record frames;
+            selected)
+  in
+  (within, record, missing)
 
 (* Starts sampling every allocation, handing [callback] whether [~within] selects it. *)
 let track within callback =
@@ -136,12 +137,14 @@ let run_point ?within ?(after = fun ~fired_at:_ -> true) ~k f =
 
 let run ?within ?functions ?points ?(after = fun ~fired_at:_ -> true) f =
   let t0 = Unix.gettimeofday () in
-  let within, missing = selection within functions in
-  let functions = !missing in
+  let within, record, missing = selection ~counting:false within functions in
+  (* A cleanup after a Break may allocate under a required name without ever being interrupted
+     there. Credit only the stack where the interrupt fired. *)
+  let after ~fired_at =
+    record fired_at;
+    after ~fired_at
+  in
   let rec go k ~swallowed ~unclean ~unreached =
-    (* Only the last run is uninterrupted. A fixed-length sweep has no such run, so accumulate its
-       observations across points. *)
-    if Option.is_none points then missing := functions;
     let r = run_point ?within ~after ~k f in
     let swallowed = if r.fired && not r.escaped then swallowed + 1 else swallowed in
     let unclean = if r.fired && not r.clean then unclean + 1 else unclean in
@@ -174,7 +177,7 @@ let run ?within ?functions ?points ?(after = fun ~fired_at:_ -> true) f =
   match points with
   | Some n when n < 1 ->
       {
-        missing = functions;
+        missing = !missing;
         points = 0;
         swallowed = 0;
         unclean = 0;
@@ -256,7 +259,9 @@ let maybe_run_child cases =
           Stdlib.exit 2
       | Some make_case -> (
           let c = make_case () in
-          let within, missing = selection c.within functions in
+          let within, _, missing =
+            selection ~counting:(String.equal step "count") c.within functions
+          in
           let functions = !missing in
           match step with
           | "count" ->

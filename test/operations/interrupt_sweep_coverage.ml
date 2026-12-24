@@ -6,6 +6,7 @@ module Sweep = Interrupt_sweep
 
 let[@inline never] inner () = Stdlib.Sys.opaque_identity (ref 1)
 let[@inline never] outer () = ignore (!(inner ()) : int)
+let[@inline never] cleanup () = ignore (Stdlib.Sys.opaque_identity (ref 2) : int ref)
 let case = "shared-stack"
 
 let () =
@@ -29,6 +30,22 @@ let () =
     (fresh.branch_ok && fresh.points = ok.points && fresh.swallowed = 0
     && List.equal String.equal fresh.missing [ stale ]
     && not (Sweep.fresh_escapes fresh));
+  let cleanup_name = name ^ ".cleanup" in
+  let cleaned = ref false in
+  let fixed =
+    Sweep.run ~points:1
+      ~functions:(Exact (cleanup_name :: live))
+      (fun () ->
+        try outer ()
+        with Stdlib.Sys.Break ->
+          cleanup ();
+          cleaned := true;
+          raise Stdlib.Sys.Break)
+  in
+  p "cleanup after a Break earns no coverage in a fixed-length sweep"
+    (!cleaned && fixed.swallowed = 0
+    && List.equal String.equal fixed.missing [ cleanup_name ]
+    && not (Sweep.escapes fixed));
   let malformed =
     [
       "points=1 branch_ok=1";

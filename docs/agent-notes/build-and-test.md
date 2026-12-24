@@ -4059,8 +4059,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   Use `Substrings` for binding names that must also select closures (CUDA's
   `Cuda.Graph.end_capture.(fun)` in `gpu_resource_fault_injection`).
   `escapes` and `fresh_escapes` require every name, and `report` and `report_fresh` print the missing
-  ones. The uninterrupted run supplies coverage (with fixed `~points`, the interrupted runs together).
-  The fresh count child sends one `seen` bit per name in order on its `SWEEP_COUNT` line. Keep
+  ones. An in-process sweep credits only the stack at each interrupt, excluding allocations
+  during cleanup after the interrupt. The uninterrupted fresh count child sends one `seen` bit per name in order on its `SWEEP_COUNT` line. Keep
   `~within` for custom predicates with their own coverage checks, such as the compile pipeline.
   Like `~functions`, `Interrupt_sweep.in_function` searches the whole stack, so it selects a closure allocation
   whenever `M.f`'s own frame is further down the stack: a closure `f` calls through another
