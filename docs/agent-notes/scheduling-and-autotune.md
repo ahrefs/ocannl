@@ -1392,9 +1392,10 @@ files.
   anchor is unbound there); the scope's whole footprint is the larger stage with the scope-bound
   loops added to `tile_loops`, which the op never infers, since budgets read the tile size off
   `tile_loops`. An unanchored shared stage wraps the statement holding the scope instead of the
-  scope-nested tile loop (`rewrite_loop_holder` in `schedule.ml`). `stage_scope_anchor`.
-  `Schedule.apply_opt_op` checks the program every op leaves and refuses, typed and naming the op,
-  a violation the op ADDED (a malformed entry is not the next op's fault). The race queries
+  scope-nested tile loop (`rewrite_loop_holder` in `schedule_transforms.ml`). `stage_scope_anchor`.
+  `Schedule_transforms.apply_opt_op` checks the program after each op and returns a typed
+  refusal naming the op for a violation it ADDED (a malformed entry is not the next op's fault).
+  The race queries
   alone called the `Grid` retype and the `Stage` legal. The decline census groups these refusals
   as `scope_grammar` and `privatize_tile_lifetime`, independently of the op and node named in
   the diagnostic (gh-ocannl-1537).
@@ -1628,8 +1629,9 @@ files.
   can state the fact. `render_decline_inventory` (in `@scans`) parses every `arrayjit/lib` source
   and this section, and fails on a decline no entry classifies, an entry no site raises, a "paired"
   entry over a literal site or a "render-only" one over an oracle-built site, a paired constructor
-  no code `op_legality` reaches in `schedule.ml` (by lexical binding, transitively) constructs any more, a
-  cause it cannot read, a `Cause_at` anywhere whose phase is not a spelled-out constructor, a module
+  that `op_legality` can no longer reach (the scan follows lexical bindings transitively in
+  `schedule_legality.ml` with `schedule_transforms.ml` as its prefix), a cause it cannot read,
+  a `Cause_at` anywhere whose phase is not a spelled-out constructor, a module
   bound under the oracle's name `Schedule` (which would make a `Schedule.*_cause` call name
   something else), an exception rebinding `Cause_at` under another name, and a `C_syntax` `Cause_at`
   at any other phase. So a new typed decline lands with its entry here, and a new render-time

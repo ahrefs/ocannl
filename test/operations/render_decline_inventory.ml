@@ -502,8 +502,9 @@ let audit ~sources ~note : site list * entry list * problem list =
 (* Synthetic controls, each a corpus whose findings are known: both readable forms, both
    classifications, each way the two sides can disagree, and what is not a site. Every snippet but
    the parse-failure control type-checks (build-and-test.md, Repository scans) as a module of its
-   own opening this prelude, which stands in for [Schedule_outcome]; the [oracle_file] fixture is
-   re-exported by [Schedule], and a corpus is checked in its listed order, the oracle fixture first:
+   own opening this prelude, which stands in for [Schedule_outcome]. As in the library, [Schedule]
+   re-exports [Schedule_transforms] (when present) followed by the oracle. Check these fixtures
+   before the renderer:
 
    {v type phase = Transform | Backend_codegen | Backend_compile type resource = Workgroup_memory
    type cause = | Illegal_schedule of { check : string; detail : string } | Unsupported of { feature
@@ -524,12 +525,10 @@ let control_cases =
     "type reason = Ctor of { t : int }\n\
      let v_cause ~site:_ (Ctor _) = Unsupported { feature = \"f\"; detail = \"\" }\n"
   in
-  let oracle_ml =
-    ( oracle_file,
-      reason_and_cause
-      ^ "let violation x = if x then Some (Ctor { t = 1 }) else None\n\
-         let op_legality x = violation x" )
-  in
+  let violation = "let violation x = if x then Some (Ctor { t = 1 }) else None\n" in
+  let driver = (transforms_file, reason_and_cause ^ violation) in
+  let calls_violation = "let op_legality x = violation x" in
+  let oracle_ml = (oracle_file, reason_and_cause ^ violation ^ calls_violation) in
   let note entries =
     "# N\n## Other\n- `k`: render-only, because elsewhere.\n" ^ section_heading
     ^ "\n- Intro `k` prose.\n" ^ entries ^ "## Next\n- `stray`: paired (`Schedule.stray`).\n"
@@ -538,7 +537,10 @@ let control_cases =
   let ctor_paired = "- `Ctor` (`g`): paired\n  (`Schedule.Ctor`). Prose.\n" in
   [
     ("a literal site with its render-only entry", [ ("a.ml", literal) ], note k_render, []);
-    ("an oracle site with its paired entry", [ ("a.ml", oracle); oracle_ml ], note ctor_paired, []);
+    ( "an oracle site with its paired entry",
+      [ ("a.ml", oracle); driver; (oracle_file, "open Schedule_transforms\n" ^ calls_violation) ],
+      note ctor_paired,
+      [] );
     ("a literal site with no entry", [ ("a.ml", literal) ], note "", [ "unclassified" ]);
     ( "an oracle site marked render-only",
       [ ("a.ml", oracle); oracle_ml ],
@@ -555,11 +557,9 @@ let control_cases =
     ( "an oracle site whose constructor op_legality only matches, built where it does not reach",
       [
         ("a.ml", oracle);
+        driver;
         ( oracle_file,
-          reason_and_cause
-          ^ "let unreached () = Ctor { t = 1 }\n\
-             let feature (Ctor _) = \"f\"\n\
-             let op_legality r = feature r" );
+          "open Schedule_transforms\nlet feature (Ctor _) = \"f\"\nlet op_legality r = feature r" );
       ],
       note ctor_paired,
       [ "unconsulted" ] );
