@@ -9,17 +9,20 @@ make_update_step leaves session untainted: true
 propagate_shapes refuses malformed syntax with User_error: true
 malformed syntax refusal leaves session untainted: true
 malformed spec with source quotes source and evaluated exec: true
-an unregistered step is refused, naming its result and the missing call: true
-an unregistered wrong-arity step is refused the same way: true
-the refusals leave the unrelated shape open: true
-the refusals change nothing in the session: true
-propagating the wrong-arity step reports the arity diagnostic: true
-the refused step yields its projections once propagated: true
-the step is refused as unregistered: true
-the refusal leaves the session untainted: true
-the open work closes once its kernel is sized: true
 a conflicting propagation taints the session: true
-an unregistered step is then refused with the taint, not as unregistered: true
+a pending registered step is then refused with the taint: true
+rewinding registration before publication reports the lost registration: true
+the refused read leaves the frontier shape open: true
+the refused read leaves the rewound session unchanged: true
+closure fails on the older window's padding neutral: true
+the failed closure published the copy's projections: true
+reset clears the partial publication on the step: true
+reset discards projections published by the failed closure: true
+reset discards the pending step too: true
+registration refuses a discarded step: true
+registration refuses a committed step: true
+neither refusal changes the new session: true
+reset preserves committed projections: true
 product_space_shape refuses wrong-arity binary spec with exact diagnostic: true
 product_space_shape refuses Block before forcing malformed spec parse: true
 six einsum steps (including einmax1 and tropical pspace) parse exactly six times: true

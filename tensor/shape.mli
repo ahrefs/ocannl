@@ -301,7 +301,8 @@ val unsafe_reinitialize : unit -> unit
   session_boundary
     "an uncounted write to the inference session: only a commit, a reset, a rewind or a scoped \
      restore makes one, waiving this alert where it is defined"]
-(** Bring global state to its initialization values. This invalidates any unfinished inference. *)
+(** Bring global state to its initialization values. This discards active steps, including any
+    projections published before a closure failed. Committed projections remain readable. *)
 
 (** {2 Internal-ish API.} *)
 
@@ -377,8 +378,8 @@ type update_step = private {
           {!propagate_shapes}'s preflight so every preflight and reader below it consumes one
           arity-typed value; left out of sexps. *)
   mutable discarded_by : string option;
-      (** The provenance of the rewind that discarded the step, which {!get_projections} then
-          refuses (gh-ocannl-1789); left out of sexps. *)
+      (** The rewind or reset that discarded the step, which {!get_projections} then refuses
+          (gh-ocannl-1789); left out of sexps. *)
 }
 [@@deriving sexp_of]
 (** Data required for a shape inference update step. {!propagate_shapes} generates the step's
@@ -397,10 +398,10 @@ val make_update_step :
   neutral_elem:float option ->
   result_prec:Ir.Ops.prec Lazy.t option ->
   update_step
-(** A fresh update step with a new id and no projections yet. It is not registered, and
-    {!get_projections} refuses it, until {!propagate_shapes} runs on it. Raises [Invalid_argument]
-    for a [Transpose (Uint4x32_to_prec, _)] logic without [result_prec]: refused here, the step
-    never reaches a solver it could mutate. *)
+(** A fresh update step with a new id and no projections yet. Pass it to {!propagate_shapes} to
+    obtain a {!type-registered_step}. Raises [Invalid_argument] for a
+    [Transpose (Uint4x32_to_prec, _)] logic without [result_prec]: refused here, the step never
+    reaches a solver it could mutate. *)
 
 val to_dims : t -> int array
 (** Uses the matrix convention of putting the input axes last. *)
@@ -429,9 +430,13 @@ val with_construction_window : (unit -> 'a) -> 'a
     the operation has not registered its constraints yet and a finalization there would close its
     operands without them (gh-ocannl-830). *)
 
-val propagate_shapes : update_step -> unit
-(** Registers the step and solves its constraints eagerly. Refused while the session is tainted; a
-    failure after registering taints it. *)
+type registered_step = private update_step
+(** A step that passed registration. A rewind or reset can still discard it. *)
+
+val propagate_shapes : update_step -> registered_step
+(** Registers the step and solves its constraints eagerly. Refused while the session is tainted, or
+    if the step was discarded or already has projections. A failure after registration taints the
+    session. *)
 
 (** {3 Session consistency (gh-ocannl-1301)}
 
@@ -577,13 +582,15 @@ val with_memoized_draw_coefficient : (unit -> 'a) -> 'a
     reuses the first coefficient registered, instead of a lazy over its own result node's precision.
 *)
 
-val get_projections : update_step -> Ir.Indexing.projections
-(** The projections of a step registered by {!propagate_shapes}. For a step no closure has committed
-    yet this triggers [finish_inference], which derives them. Raises [Row.Shape_error] for a step
-    that is not registered in the current session and has no projections, before closing or writing
-    anything (gh-ocannl-3010); and when the dims the projections iterate disagree with what the
-    step's result or operands closed to, rather than let stale projections reach a kernel
-    (gh-ocannl-1970). *)
+val get_projections : registered_step -> Ir.Indexing.projections
+(** The projections of a step returned by {!propagate_shapes}. For an active step this triggers
+    [finish_inference], which derives them. Raises [Row.Shape_error] for a discarded step, for a
+    registration undone before publication, or if the projections disagree with the dimensions of
+    the result or operands (gh-ocannl-1970).
+
+    Make and register a step in the same checkpoint window. If a step predates a checkpoint but
+    registration follows it, rewinding after a failed closure can leave that closure's projections
+    readable when the dimensions still agree. *)
 
 val of_spec : ?deduced:deduce_within_shape -> debug_name:string -> id:int -> string -> t
 val default_display_indices : t -> int array

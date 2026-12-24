@@ -24,8 +24,7 @@ let replay choice =
   let steps = ref [] in
   let register shape logic =
     let step = Shape.make_update_step ~shape ~logic ~neutral_elem:None ~result_prec:None in
-    Shape.propagate_shapes step;
-    steps := step :: !steps;
+    steps := Shape.propagate_shapes step :: !steps;
     shape
   in
   let binary out op a b = register out (Shape.Broadcast (op, a, b)) in

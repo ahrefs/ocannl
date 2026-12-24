@@ -31,10 +31,12 @@ let close ?(is_param = false) ~spec ~output () =
       Shape.infer_equal sh
         (Shape.make ~batch_dims:[] ~output_dims:output ~debug_name:"other" ~id:(-1) ());
       (* A step over the shape, so that the closure applies its solution to the shape's rows. *)
-      Shape.propagate_shapes
-        (Shape.make_update_step ~shape:sh
-           ~logic:(Shape.Terminal { is_param; logic = Fetch (Constant 0.) })
-           ~neutral_elem:None ~result_prec:None);
+      ignore
+        (Shape.propagate_shapes
+           (Shape.make_update_step ~shape:sh
+              ~logic:(Shape.Terminal { is_param; logic = Fetch (Constant 0.) })
+              ~neutral_elem:None ~result_prec:None)
+          : Shape.registered_step);
       Shape.to_dims sh
     with
     | ds -> Closed (Array.to_list ds)

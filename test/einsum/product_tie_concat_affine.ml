@@ -252,10 +252,12 @@ let deferred_window_product ~fixed_extent ~composite ~part_first ~row_first_forc
           Shape.infer_equal a.Tensor.shape sh;
           Shape.infer_equal sh
             (Shape.make ~batch_dims:[] ~output_dims:[ 9 ] ~debug_name:"extent9" ~id:(-1) ());
-          Shape.propagate_shapes
-            (Shape.make_update_step ~shape:sh
-               ~logic:(Shape.Terminal { is_param = false; logic = Fetch (Constant 0.) })
-               ~neutral_elem:None ~result_prec:None);
+          ignore
+            (Shape.propagate_shapes
+               (Shape.make_update_step ~shape:sh
+                  ~logic:(Shape.Terminal { is_param = false; logic = Fetch (Constant 0.) })
+                  ~neutral_elem:None ~result_prec:None)
+              : Shape.registered_step);
           a
       in
       let row () =

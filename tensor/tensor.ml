@@ -1121,18 +1121,17 @@ let fetch_zeros array shape =
     from birth: {!Shape.derive_projections} reads it, so there is no window in which a derivation
     could observe a step without it. {!raw_accum} knows its accumulation up-front; {!op} reads the
     neutral element off the assignments [op_asn] built, and creates the step afterwards. *)
-let register_update_step ~neutral_elem ~result_prec ~shape ~shape_logic : Shape.update_step =
+let register_update_step ~neutral_elem ~result_prec ~shape ~shape_logic : Shape.registered_step =
   let update_step =
     Shape.make_update_step ~shape ~logic:shape_logic ~neutral_elem ~result_prec:(Some result_prec)
   in
-  Shape.propagate_shapes update_step;
-  update_step
+  Shape.propagate_shapes update_step
 
 (** The lazy projections handle of an operation, over [get_step], which yields its update step. The
     step need not exist yet: only the derived projections need it, and they are forced during
     lowering, while the product-space proxy shape is a function of the operation's shape and logic
     alone. This is what lets {!op} hand the handle to [op_asn] before the step exists. *)
-let make_projections ~shape ~shape_logic ~(get_step : unit -> Shape.update_step) : projections =
+let make_projections ~shape ~shape_logic ~(get_step : unit -> Shape.registered_step) : projections =
   {
     projections_debug = Shape.logic_to_spec shape_logic;
     projections = lazy (Shape.get_projections (get_step ()));
@@ -1591,7 +1590,7 @@ let%track7_sexp op ~(label : Tn.Label.t) ~shape_logic ?terminal_op ?(terminal_ba
      {!Shape.with_construction_window} is open, is rejected as a bug report, and the remedy is
      [rewind_to_last_closure]: the rule is stated at [binop] in tensor.mli and in
      docs/agent-notes/graph-and-autodiff.md. *)
-  let update_step : Shape.update_step option ref = ref None in
+  let update_step : Shape.registered_step option ref = ref None in
   let forced_early = ref false in
   let get_step () =
     match !update_step with

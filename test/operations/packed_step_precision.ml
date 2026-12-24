@@ -18,7 +18,7 @@ let () =
   let refused =
     match Shape.make_update_step ~shape:result ~logic ~neutral_elem:None ~result_prec:None with
     | step -> (
-        match Shape.propagate_shapes step with
+        match ignore (Shape.propagate_shapes step : Shape.registered_step) with
         | () -> None
         | exception exn ->
             Stdio.eprintf "propagation raised: %s (not part of the golden)\n%!" (Exn.to_string exn);
