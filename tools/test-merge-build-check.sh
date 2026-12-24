@@ -499,12 +499,24 @@ if harness_leg 'a branch plan reads the selected merge and its record without bu
   planned 'a narrow branch plan owes no record' 'tests plan: narrow' 'owed-run needs: none' \
     'ship-pr-merge-plan: nothing-owed'
   FAKE_CROSS_ON_MOVED_BASE=1 plan_branch "$tip"
-  planned 'the same head is cross-cutting with no first tier against the moved base' \
-    'tests plan: CROSS-CUTTING (no first tier selected)' 'owed-run needs: runtest (record does not admit' \
+  planned 'the same head is cross-cutting with no narrow first tier against the moved base' \
+    'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING with no narrow first tier, so the whole list is owed' \
+    'owed-run needs: runtest (record does not admit' \
     'ship-pr-merge-plan: unadmitted runtest'
   if has 'fixture: merge gate from the moved base'; then
     report 0 'the candidate plan uses the merge gate version the base brought'
   else report 1 'the candidate plan uses the merge gate version the base brought' "$(cat "$TMP/out")"; fi
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting plan_branch "$tip"
+  planned 'a cross-cutting plan explains an empty first tier' \
+    'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING and its first tier has no per-test alias, so the whole list is owed' \
+    'owed-run needs: runtest (record does not admit' \
+    'ship-pr-merge-plan: unadmitted runtest'
+  awk 'BEGIN { for (i = 1; i <= 201; i++) print "@a/runtest-t" i }' >"$TMP/branch-plan-tier"
+  FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/branch-plan-tier plan_branch "$tip"
+  planned 'a cross-cutting plan explains why a 201-alias first tier exceeds the limit' \
+    'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING and its first tier is longer than the 200 aliases this build runs, so the whole list is owed' \
+    'owed-run needs: runtest (record does not admit' \
+    'ship-pr-merge-plan: unadmitted runtest'
   FAKE_OPAM_ROOT=$(cd "$R" && pwd -P) plan_branch "$fork" "$TMP/opambin"
   planned 'a branch plan resolves checkout-local opam before querying the candidate' \
     'dune is not on PATH; sourcing tools/opam-env.sh' 'owed-run needs: none' \
@@ -3445,6 +3457,13 @@ shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
     report 0 'combined TESTS_MAX overflow marks the ordinary list owed on --plan-merge'
   else report 1 'combined TESTS_MAX overflow marks the ordinary list owed on --plan-merge' \
     "exit $rc; $(cat "$TMP/out")"; fi
+  OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY FAKE_MANIFEST=$cs_manifest \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$cs_ordinary_199 FAKE_NAMED=$cs_named run "$linux_bin" --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+     has 'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING and its first tier with reached sweep-driver aliases is longer than the 200 aliases this build runs, so the whole list is owed'; then
+    report 0 'a cross-cutting plan explains when sweep-driver aliases push the first tier over the limit'
+  else report 1 'a cross-cutting plan explains when sweep-driver aliases push the first tier over the limit' \
+    "exit $rc; $(cat "$TMP/out")"; fi
   OCANNL_TOOL_OWED_RUN_URL=$cs_repo FAKE_MANIFEST=$cs_manifest \
     FAKE_LIST=$cs_ordinary_199 FAKE_NAMED=$cs_named run "$linux_bin"
   if [ "$rc" = 0 ] &&
@@ -3509,6 +3528,7 @@ shell --jobs 4 --affected --files $SWEEP_P tools/sub/a.sh" ]; then
       FAKE_NAMED=$cs_named run "$TMP/darwinbin:$cs_bin" --plan-merge
     if [ "$rc" = 0 ] && ! grep -q '^prepush ' "$TMP/record.tiers" &&
        has 'reused cached reach' &&
+       has 'tests plan: CROSS-CUTTING -- the change is CROSS-CUTTING with no narrow first tier, so the whole list is owed' &&
        grep -qxF "ship-pr-merge-plan: unadmitted runtest linux:member:tools/test-one.sh linux:$ALIAS_A linux:$ALIAS_B" "$TMP/out"; then
       report 0 '#2438 shape: cached --plan-merge still checks owed records afresh'
     else report 1 '#2438 shape: cached --plan-merge still checks owed records afresh' \

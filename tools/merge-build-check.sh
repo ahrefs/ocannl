@@ -2005,7 +2005,7 @@ merged_plan() (
   case $tests_verdict/$tests/$tests_incomplete in
     cross-cutting/list/0) echo "$me: tests plan: CROSS-CUTTING (first tier selected)" ;;
     cross-cutting/list/1) echo "$me: tests plan: CROSS-CUTTING (first tier selected, INCOMPLETE)" ;;
-    cross-cutting/owed/*) echo "$me: tests plan: CROSS-CUTTING (no first tier selected)" ;;
+    cross-cutting/owed/*) echo "$me: tests plan: CROSS-CUTTING -- $tests_owed is owed" ;;
     incomplete/*) echo "$me: tests plan: INCOMPLETE" ;;
     ok/owed/*) echo "$me: tests plan: narrow, over the $TESTS_MAX-alias merge build limit" ;;
     ok/list/*) echo "$me: tests plan: narrow" ;;
