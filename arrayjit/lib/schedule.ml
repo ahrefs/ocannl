@@ -1250,6 +1250,8 @@ let accumulate_in_scope ~program_ranges ~guards ~axis (fc : floop) ~replicate =
         }
   | None -> unflat_lines (replicate (fun () -> fc.body))
 
+let split_terms ~factor ~outer_index ~inner_index = [ (factor, outer_index); (1, inner_index) ]
+
 let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low_level.t) :
     (Low_level.t, refusal) Result.t =
   let open Low_level in
@@ -1261,7 +1263,7 @@ let apply_split ~axis ~factor ~outer ~inner ~outer_index ~inner_index (llc : Low
          ^ " must start at 0 (lowering guarantees this)")
       else
         let n = fc.to_ + 1 in
-        let terms = [ (factor, outer_index); (1, inner_index) ] in
+        let terms = split_terms ~factor ~outer_index ~inner_index in
         let by = { terms; offset = 0 } in
         let body = map_code ~fidx:(subst_axis_index ~sym:axis ~by) fc.body in
         let body =
@@ -4871,8 +4873,9 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         (* A shared fragment's transfers can have different owners from the per-lane geometry the
            site's companions take ([companion_geometry]): a sibling zeroing or producer wrote
            [target]'s cells from every lane just before the init-load, and a companion reads them
-           from every lane right after the store-back. The outer barriers order both, as the
-           renderer's lane-0 fallback of a register-resident fragment scope does ([C_syntax]'s
+           from every lane right after the store-back. The outer barriers order both handoffs, and
+           the inner pair orders the scratch copies against the reduction, as the renderer's lane-0
+           fallback of a register-resident fragment scope does ([C_syntax]'s
            [render_mma_fragment_scope]). Without the trailing one, CUDA's unfused pad-masked conv
            seeds read the target before lane 0 stored it (gh-ocannl-1598: observed at 64
            out-channels over a 32-lane workgroup, cifar_resnet's stage-3 convs). *)
@@ -4918,18 +4921,31 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
               [ copy ~into:fragment ~from:scratch; reloop body; copy ~into:scratch ~from:fragment ]
         in
         let tile = Option.value scratch ~default:fragment in
-        let init = transfer ~tile ~into_fragment:true in
-        let+ init =
+        let owned ~into_fragment =
+          let nest = transfer ~tile ~into_fragment in
           match scratch with
-          | None -> Ok (lane0 simd_width init)
+          | None -> Ok (lane0 simd_width nest)
           | Some _ ->
-              (* Split also guards the final partial chunk, including a tile narrower than the
-                 workgroup. Its substitution covers the target, scratch and pad masks. *)
-              let outer_index = Indexing.get_symbol () in
-              let inner_index = Indexing.get_symbol () in
-              apply_split ~axis:fj ~factor:simd_width ~outer:Serial ~inner:Workgroup ~outer_index
-                ~inner_index init
+              (* A hand-blocked partial last group would overlap the next column block in the
+                 hardware race check's rectangular ranges. Keep its serial store. Seeded matmuls use
+                 a full-width block and conv columns are unblocked. *)
+              let blocked_partial =
+                n > simd_width
+                && n % simd_width <> 0
+                && not
+                     (Indexing.equal_axis_index
+                        (Indexing.Index_vec.get d_base (rank - 1))
+                        (Indexing.Fixed_idx 0))
+              in
+              if (not into_fragment) && blocked_partial then Ok (lane0 simd_width nest)
+              else
+                let outer_index = Indexing.get_symbol () in
+                let inner_index = Indexing.get_symbol () in
+                apply_split ~axis:fj ~factor:simd_width ~outer:Serial ~inner:Workgroup ~outer_index
+                  ~inner_index nest
         in
+        let* init = owned ~into_fragment:true in
+        let+ store = owned ~into_fragment:false in
         Some
           (unflat_lines
              ((if shared_frag then [ Workgroup_barrier ] else [])
@@ -4937,7 +4953,7 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
              @ (if shared_frag then [ Workgroup_barrier ] else [])
              @ reduction
              @ (if shared_frag then [ Workgroup_barrier ] else [])
-             @ [ lane0 simd_width (transfer ~tile ~into_fragment:false) ]
+             @ [ store ]
              @ if shared_frag then [ Workgroup_barrier ] else []))
     | _ -> Ok None
   in
@@ -5545,44 +5561,165 @@ let is_epilogue_fragment ~target (opt : Low_level.optimized) frag =
   (not (Tn.equal frag target))
   && (Set.mem opt.simdgroup_fragments frag || Set.mem opt.masked_fragments frag)
 
-(* --- Site 1: the lane-0 fragment store-back marked by [contract_tensorized_accumulator]. The
-   epilogue becomes a sibling lane-0 statement re-iterating the store-back's tile loops (the same
-   symbols — sibling transfer nests already share them), so the marked three-part region keeps its
-   shape and the fragment recognizer renders the extra statement after the intrinsics. A pad-masked
-   store-back (gh-ocannl-485: the contraction's transfers [If] out-of-range slots of the padded
-   block away) is recognized through its guards, which are collected and re-imposed on the relocated
-   tail — the tail then writes exactly the valid cells the store-back writes. --- *)
+(* The inner plain fragment copy must stay intact for [fragment_region], so the lane-zero case
+   appends a sibling. The outer scratch copy instead owns the tail at its leaf. In both cases keep
+   the actual nest, including its masks. *)
 type fragment_storeback_site = {
-  lane : Indexing.symbol;
-  width : int;
   loops : (Indexing.symbol * int) list;
   guards : Low_level.scalar_t list;
   st_idcs : Indexing.Index_vec.t;
+  logical : Indexing.Index_vec.t;
+  proof_store : Low_level.t option;
+  place : Low_level.t -> Low_level.t;
 }
 
-let match_fragment_storeback ~target (opt : Low_level.optimized) :
-    Low_level.t -> fragment_storeback_site option = function
-  | Low_level.For_loop { index = lane; from_ = 0; to_; axis = Workgroup; body; _ } -> (
-      (* The lane-0 guard survives on real lane widths; on the CPU pipelines' width-1 lane the
-         simplifier folds the vacuous [if lane == 0], leaving the bare transfer nest. *)
-      let guarded =
+(* The physical split's rectangular loop box overcounts a partial last group. Check the scratch
+   subscript and its trim before treating the two digits as one logical column in the cover and
+   cross-iteration proofs. Even a full-width tile needs this: its one-trip step has the same
+   coefficient as the enclosing column block. *)
+let cooperative_storeback ~opt ~target ~row ~m ~step ~chunks ~lane ~width ~scratch ~src ~st_idcs
+    ~guards ~with_leaf =
+  let open Low_level in
+  let bad () = refuse_fuse_epilogue "inconsistent cooperative masked fragment store-back" in
+  match Lazy.force scratch.Tn.dims with
+  | [| rows; n |]
+    when rows = m && n > 0 && width > 0
+         && chunks = 1 + ((n - 1) / width)
+         && Set.mem opt.masked_fragments scratch
+         && Set.mem opt.workgroup_shared scratch ->
+      let col =
+        normalize_affine
+          ~terms:(split_terms ~factor:width ~outer_index:step ~inner_index:lane)
+          ~offset:0
+      in
+      let trimmed cond =
+        match range_guard_view cond with
+        | Some (idx, bound) ->
+            Indexing.equal_axis_index idx col && Float.equal bound (Float.of_int n)
+        | None -> false
+      in
+      let trims, guards = List.partition_tf guards ~f:trimmed in
+      let physical = Indexing.Index_vec.of_list [ Indexing.Iterator row; col ] in
+      let minor = Indexing.Index_vec.length st_idcs - 1 in
+      let logical =
+        Indexing.Index_vec.map st_idcs ~f:(Indexing.subst_symbol step ~by:(Indexing.Fixed_idx 0))
+      in
+      (* Re-expanding that one digit must recover the physical write exactly. No other axis may
+         acquire or lose a step or lane term. *)
+      let valid_axis ax idx =
+        if ax = minor then
+          match Indexing.terms_of_index idx with
+          | Indexing.Terms (terms, _) ->
+              List.exists terms ~f:(fun (k, s) -> k = 1 && Indexing.equal_symbol s lane)
+              && Indexing.equal_axis_index
+                   (Indexing.subst_symbol lane ~by:col idx)
+                   (Indexing.Index_vec.get st_idcs ax)
+          | _ -> false
+        else
+          not (Indexing.axis_index_mentions_any [ lane; step ] (Indexing.Index_vec.get st_idcs ax))
+      in
+      if
+        (not (Indexing.Index_vec.equal physical src))
+        || (n % width <> 0 && List.is_empty trims)
+        || minor < 0
+        || not
+             (Indexing.Index_vec.foldi logical ~init:true ~f:(fun ax ok idx ->
+                  ok && valid_axis ax idx))
+      then bad ()
+      else
+        let loops = [ (row, m); (lane, n) ] in
+        let proof_store =
+          List.fold_right loops
+            ~init:
+              (Set
+                 {
+                   tn = target;
+                   idcs = logical;
+                   llsc =
+                     Get
+                       ( scratch,
+                         Indexing.Index_vec.of_list
+                           [ Indexing.Iterator row; Indexing.Iterator lane ] );
+                   debug = "";
+                 })
+            ~f:(fun (index, e) body ->
+              For_loop { index; from_ = 0; to_ = e - 1; axis = Serial; body })
+        in
+        Ok
+          {
+            loops;
+            guards;
+            st_idcs;
+            logical;
+            proof_store = Some proof_store;
+            place = (fun tail -> with_leaf (fun store -> Seq (store, tail)));
+          }
+  | _ -> bad ()
+
+let match_fragment_storeback ~target (opt : Low_level.optimized) (stmt : Low_level.t) =
+  let open Low_level in
+  let rec descend loops guards rebuild = function
+    | For_loop ({ from_ = 0; axis = Serial; index; to_; body; _ } as fc) ->
+        descend
+          ((index, to_ + 1) :: loops)
+          guards
+          (fun b -> rebuild (For_loop { fc with body = b }))
+          body
+    | If ({ cond = cond, _; body } as guard) ->
+        descend loops (cond :: guards) (fun b -> rebuild (If { guard with body = b })) body
+    | Set { tn; idcs; llsc = Get (frag, src); _ } as store
+      when Tn.equal tn target && is_epilogue_fragment ~target opt frag ->
+        Some (List.rev loops, List.rev guards, frag, src, idcs, fun f -> rebuild (f store))
+    | _ -> None
+  in
+  match stmt with
+  | For_loop ({ index = lane; from_ = 0; to_; axis = Workgroup; body } as fc) ->
+      let rebuild b = For_loop { fc with body = b } in
+      let site =
         match body with
-        | If { cond = cond, _; body } when Low_level.is_lane0_guard lane cond -> Some body
-        | body when to_ = 0 -> Some body
+        | If ({ cond = cond, _; body } as guard) when is_lane0_guard lane cond ->
+            descend [] [] (fun b -> rebuild (If { guard with body = b })) body
+        | body when to_ = 0 -> descend [] [] rebuild body
         | _ -> None
       in
-      let rec descend loops guards = function
-        | Low_level.For_loop { index; from_ = 0; to_; axis = Serial; body; _ } ->
-            descend ((index, to_ + 1) :: loops) guards body
-        | If { cond = cond, _; body } -> descend loops (cond :: guards) body
-        | Set { tn; idcs; llsc = Get (frag, _); _ }
-          when Tn.equal tn target && is_epilogue_fragment ~target opt frag ->
-            Some (List.rev loops, List.rev guards, idcs)
-        | _ -> None
+      Option.map site ~f:(fun (loops, guards, _, _, st_idcs, with_leaf) ->
+          Ok
+            {
+              loops;
+              guards;
+              st_idcs;
+              logical = st_idcs;
+              proof_store = None;
+              place = (fun tail -> Seq (stmt, with_leaf (fun _ -> tail)));
+            })
+  | For_loop
+      ({
+         index = row;
+         from_ = 0;
+         axis = Serial;
+         body =
+           For_loop
+             ({
+                from_ = 0;
+                axis = Serial;
+                body = For_loop ({ from_ = 0; axis = Workgroup; body; _ } as l);
+                _;
+              } as s);
+         _;
+       } as r) -> (
+      let rebuild body =
+        For_loop { r with body = For_loop { s with body = For_loop { l with body } } }
       in
-      match Option.bind guarded ~f:(descend [] []) with
-      | Some (loops, guards, st_idcs) -> Some { lane; width = to_ + 1; loops; guards; st_idcs }
-      | None -> None)
+      match descend [] [] rebuild body with
+      | Some ([], guards, scratch, src, st_idcs, with_leaf)
+        when Set.mem opt.masked_fragments scratch
+             && Indexing.Index_vec.length src = 2
+             && Indexing.equal_axis_index (Indexing.Index_vec.get src 0) (Indexing.Iterator row) ->
+          Some
+            (cooperative_storeback ~opt ~target ~row ~m:(r.to_ + 1) ~step:s.index
+               ~chunks:(s.to_ + 1) ~lane:l.index ~width:(l.to_ + 1) ~scratch ~src ~st_idcs ~guards
+               ~with_leaf)
+      | _ -> None)
   | _ -> None
 
 (* --- Site 1b: the whole-K [Tile_mma] writing [target] directly (the unstaged tensorized pipelines,
@@ -5607,7 +5744,7 @@ let match_wholek_tile_mma ~target : Low_level.t -> wholek_tile_mma_site option =
   | _ -> None
 
 type epilogue_fragment_site =
-  | Fragment_storeback of fragment_storeback_site
+  | Fragment_storeback of (fragment_storeback_site, refusal) Result.t
   | Wholek_tile_mma of wholek_tile_mma_site
 
 let recognize_epilogue_fragment_site ~target opt llc =
@@ -5615,8 +5752,8 @@ let recognize_epilogue_fragment_site ~target opt llc =
   | Some site -> Some (Fragment_storeback site)
   | None -> Option.map (match_wholek_tile_mma ~target llc) ~f:(fun site -> Wholek_tile_mma site)
 
-let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
-    (site : fragment_storeback_site) site_stmt : (Low_level.t, refusal) Result.t =
+let fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env (site : fragment_storeback_site)
+    site_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
   let open Result_syntax in
   let rank = Array.length dims in
@@ -5630,7 +5767,7 @@ let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
     result_list_iter env' ~f:(fun (s, e) ->
         if
           e > 1
-          && not (Indexing.Index_vec.exists site.st_idcs ~f:(Indexing.axis_index_mentions_symbol s))
+          && not (Indexing.Index_vec.exists site.logical ~f:(Indexing.axis_index_mentions_symbol s))
         then
           refuse_fuse_epilogue
             ("the fragment store-back executes once per iteration of enclosing loop "
@@ -5652,25 +5789,27 @@ let fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env
   in
   let* () =
     require_bijective_cover ~dims ~what:"fragment store-back tiles" ~guarded
-      ~env:(cover_env ~shifted env') site.st_idcs
+      ~env:(cover_env ~shifted env') site.logical
+  in
+  (* The selected write appears on both sides of the dependence query. Replace just that nest for
+     the inventory too, so a partial last group cannot appear to reach into the next tile. A
+     competing write keeps its own range. *)
+  let encl =
+    match site.proof_store with
+    | None -> encl
+    | Some store ->
+        let rec logical c =
+          if phys_equal c site_stmt then store else map_stmt_bodies ~stmt:logical c
+        in
+        List.map encl ~f:(fun (s, lo, hi, c) -> (s, lo, hi, logical c))
   in
   let* () =
     check_enclosing_dependence ~target ~dims ~what:"fragment store-back" ~encl
-      ~site_loops:
-        ((site.lane, 0, site.width - 1) :: List.map site.loops ~f:(fun (s, e) -> (s, 0, e - 1)))
-      site.st_idcs
+      ~site_loops:(List.map site.loops ~f:(fun (s, e) -> (s, 0, e - 1)))
+      site.logical
   in
-  let* tail_init = subst_tail tail ~site_idcs:site.st_idcs in
-  let tail_leaf =
-    (* Re-impose the store-back's own range guards: the relocated tail writes exactly the valid
-       cells the (padded) store-back writes. *)
-    List.fold site.guards ~init:tail_init ~f:(fun body cond -> If { cond = (cond, iprec); body })
-  in
-  let body =
-    List.fold_right site.loops ~init:tail_leaf ~f:(fun (s, e) body ->
-        For_loop { index = s; from_ = 0; to_ = e - 1; body; axis = Serial })
-  in
-  Ok (Seq (site_stmt, lane0_loop ~iprec ~lane:site.lane ~width:site.width body))
+  let+ tail = subst_tail tail ~site_idcs:site.st_idcs in
+  site.place tail
 
 let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
     (site : wholek_tile_mma_site) site_stmt : (Low_level.t, refusal) Result.t =
@@ -5778,9 +5917,8 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
     | For_loop fc -> (
         match recognize_epilogue_fragment_site ~target opt llc with
         | Some (Fragment_storeback site) ->
-            let* s =
-              fuse_fragment_storeback ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc
-            in
+            let* site = site in
+            let* s = fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env site llc in
             Ok (s, true)
         | Some (Wholek_tile_mma site) ->
             let* s = fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env site llc in
@@ -5820,10 +5958,13 @@ let rec fuse_at_fragment ~target ~dims ~iprec ~opt ~tail ~shifted ~encl ~env ~fu
    opaque [Staged_compilation]); [fuse_at_plain_write] enforces at placement time both that no such
    write follows the chosen site textually and that every multi-trip enclosing loop separates the
    site from all [target] writes in its body ([check_enclosing_dependence], gh-ocannl-2951). --- *)
-let rec find_plain_write ~target path guards llc :
+let rec find_plain_write ~opt ~target path guards llc :
     ((floop list * Low_level.scalar_t list * Indexing.Index_vec.t) option, refusal) Result.t =
   let open Result_syntax in
   match llc with
+  | Low_level.Set { tn; llsc = Get (frag, _); _ }
+    when Tn.equal tn target && is_epilogue_fragment ~target opt frag ->
+      refuse_fuse_epilogue "unrecognized fragment store-back"
   | Low_level.Set { tn; idcs; _ } when Tn.equal tn target ->
       Ok (Some (List.rev path, List.rev guards, idcs))
   | (Set_dynamic { tn; _ } | Set_from_vec { tn; _ }) when Tn.equal tn target ->
@@ -5834,14 +5975,14 @@ let rec find_plain_write ~target path guards llc :
          contracted to a fragment first"
   | Seq (a, b) -> (
       (* Right-to-left matches OCaml's tuple evaluation order on the pre-Result form. *)
-      let* b_res = find_plain_write ~target path guards b in
-      let* a_res = find_plain_write ~target path guards a in
+      let* b_res = find_plain_write ~opt ~target path guards b in
+      let* a_res = find_plain_write ~opt ~target path guards a in
       match (a_res, b_res) with
       | Some _, Some _ -> refuse_fuse_epilogue "multiple write sites of the reduction output"
       | (Some _ as res), None | None, (Some _ as res) -> Ok res
       | None, None -> Ok None)
   | For_loop { index; from_; to_; body; axis } ->
-      find_plain_write ~target ({ index; from_; to_; body = Noop; axis } :: path) guards body
+      find_plain_write ~opt ~target ({ index; from_; to_; body = Noop; axis } :: path) guards body
   | If { cond = cond, _; body } -> (
       if not (writes_tn target body) then Ok None
       else
@@ -5849,15 +5990,15 @@ let rec find_plain_write ~target path guards llc :
         (* A pad mask (gh-ocannl-485, gh-ocannl-730: the padded GPU block-tiling pipeline's
            [Privatize] store-back, gh-ocannl-1325) is a range guard judged per axis below, in
            [guard_axis]'s form. *)
-        | Some _ -> find_plain_write ~target path (cond :: guards) body
+        | Some _ -> find_plain_write ~opt ~target path (cond :: guards) body
         | None -> refuse_fuse_epilogue "guarded writes of the reduction output are unsupported")
   | _ -> Ok None
 
-let fuse_at_plain_write ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Result.t =
+let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
   let open Result_syntax in
   let rank = Array.length dims in
-  let* found = find_plain_write ~target [] [] red_stmt in
+  let* found = find_plain_write ~opt ~target [] [] red_stmt in
   match found with
   | None ->
       refuse_fuse_epilogue
@@ -6072,7 +6213,8 @@ let apply_fuse_epilogue ~target ~shared (opt : Low_level.optimized) :
       red_stmt
   in
   let* red_stmt' =
-    if fused_at_fragment then Ok red_stmt' else fuse_at_plain_write ~target ~dims ~tail red_stmt
+    if fused_at_fragment then Ok red_stmt'
+    else fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt
   in
   let llc =
     unflat_lines

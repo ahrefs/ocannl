@@ -6801,7 +6801,7 @@ module C_syntax (Raw : C_syntax_config) = struct
     let placements = Tn.Placements.table optimize_ctx.Low_level.placements in
     let touched_tns = Low_level.touched_tns_in_order llc in
     let store_order = store_order ~touched_tns ~traced_store in
-    let lane_selected_writes = Low_level.lane_selected_writes llc in
+    let lane_selected_writes = Low_level.lane_selected_writes ~shared:workgroup_shared llc in
     let inserted_collectives =
       lazy
         (Low_level.inserted_collectives ~reassociable:Online_softmax.reassociable_local
@@ -6916,7 +6916,7 @@ module C_syntax (Raw : C_syntax_config) = struct
   let peel_census_enabled ctx = ctx.peel_census_enabled
 
   (* The [restrict_keyword] qualifier of a kernel pointer to [tn], or none where [tn] is among the
-     kernel's {!Low_level.lane_selected_writes}: there one lane stores cells that the workgroup's
+     kernel's {!Low_level.lane_selected_writes}: transfer lanes store cells that the workgroup's
      other lanes read after a barrier, and a no-alias pointer licenses the compiler to treat the
      memory as this thread's alone. nvrtc's sm_80..sm_90 code generation did exactly that on CUDA's
      pad-masked tensorized conv seeds (gh-ocannl-1598): every lane but 0 kept the value its own

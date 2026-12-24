@@ -461,20 +461,20 @@ type optop =
           elementwise tail that re-reads [target] — the typical bias add / activation / residual
           after a reduction — into [target]'s store-back site, eliminating the tail's separate
           memory pass and keeping the fused routine a single kernel/segment. Recognized sites: the
-          lane-0 fragment store-back synthesized by [Tensorize]'s accumulator contraction (the tail
-          becomes a fourth, lane-0-guarded statement of the marked region, rendered after the
-          backend's intrinsic block; a pad-masked store-back — gh-ocannl-485's range guards on a
-          non-dividing site — is recognized through its guards, which are re-imposed on the
-          relocated tail, gh-ocannl-521), the whole-K [Tile_mma] writing [target] directly (the
-          unstaged tensorized pipelines: the intrinsic block completes the accumulator's m x n tile,
-          so the tail becomes a sibling lane-0 nest over the tile at the accumulator's base indices,
-          gh-ocannl-521), the [Privatize] tile store-back (per-element), and the plain accumulation
-          nest (the tail slides inside the output loops after the serial reduction loop). The tail
-          must be the first real statement after the last statement writing [target]: a perfect
-          Serial nest over exactly [target]'s dims, assigning a different node at the identity index
-          tuple, elementwise, with every read of [target] and any read of the tail's own output at
-          that same identity tuple (gh-ocannl-2915), and no later statement mentioning [target]. A
-          read of the tail's own output at any other index is refused, because relocation changes
+          fragment store-back synthesized by [Tensorize]'s accumulator contraction (a lane-zero
+          transfer keeps its sibling tail outside the intrinsic region. A cooperative masked scratch
+          transfer executes the tail immediately after each store on the storing lane, under the
+          same guards. Coverage and dependence use the exact scratch width including a partial last
+          group), the whole-K [Tile_mma] writing [target] directly (the unstaged tensorized
+          pipelines: the intrinsic block completes the accumulator's m x n tile, so the tail becomes
+          a sibling lane-0 nest over the tile at the accumulator's base indices, gh-ocannl-521), the
+          [Privatize] tile store-back (per-element), and the plain accumulation nest (the tail
+          slides inside the output loops after the serial reduction loop). The tail must be the
+          first real statement after the last statement writing [target]: a perfect Serial nest over
+          exactly [target]'s dims, assigning a different node at the identity index tuple,
+          elementwise, with every read of [target] and any read of the tail's own output at that
+          same identity tuple (gh-ocannl-2915), and no later statement mentioning [target]. A read
+          of the tail's own output at any other index is refused, because relocation changes
           traversal order across cells; a read at the identity tuple itself (e.g. an in-place
           residual update) is admitted because the reduction statement cannot mention the tail's
           output and every site executes once per cell, though it does not satisfy the requirement

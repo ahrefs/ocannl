@@ -12300,6 +12300,7 @@
  (package neural_nets_lib)
  (deps
   ocannl_config
+  (env_var OCANNL_TOOL_TEST_FORCE_TILE_MMA_DECLINE)
   (env_var OCANNL_BACKEND))
  (modules masked_persistent_fragment)
  (libraries
