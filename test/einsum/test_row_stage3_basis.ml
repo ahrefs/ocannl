@@ -753,19 +753,23 @@ let () =
     let shape = Row.Shape_row (Row.subst_row (snd before) r, origin) in
     (v, eq, step Stage4 [ shape ] before)
   in
-  let v, _, (pending, env) = shape_with_equality ~early:true in
   p "total 6 under [2; x], Stage3 equality before Shape_row keeps [2; 3]"
-    (match Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env with
-    | [], env -> String.equal (row_dims_str env v) "[2(default); 3(default)]"
-    | _ -> false);
-  let v, eq, after = shape_with_equality ~early:false in
+    (match
+       let v, _, (pending, env) = shape_with_equality ~early:true in
+       (v, Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env)
+     with
+    | v, ([], env) -> String.equal (row_dims_str env v) "[2(default); 3(default)]"
+    | _ | (exception Row.Shape_error _) -> false);
   p "total 6 under [2; x], Stage4 Shape_row takes [6] and Stage5 refuses [2; 3]"
-    (is_singleton_with_basis (snd after) v ~d:6 ~basis:"default"
-    &&
-    match step Stage5 [ eq ] after with
-    | _ -> false
-    | exception Row.Shape_error (msg, _) ->
-        String.is_substring msg ~substring:"Mismatching number of axes");
+    (match shape_with_equality ~early:false with
+    | exception Row.Shape_error _ -> false
+    | v, eq, after -> (
+        is_singleton_with_basis (snd after) v ~d:6 ~basis:"default"
+        &&
+        match step Stage5 [ eq ] after with
+        | _ -> false
+        | exception Row.Shape_error (msg, _) ->
+            String.is_substring msg ~substring:"Mismatching number of axes"));
   parity
     ~constr:(fun _ -> total_elems 1)
     `Unit "1 Stage5 both owners [1] unit"
