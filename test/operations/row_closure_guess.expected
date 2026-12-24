@@ -52,6 +52,16 @@ uniform with only batch open mixed markers (prefix first) preserve six distinct 
 uniform with only batch open mixed markers (suffix first) preserve six distinct draws: true
 uniform mixed markers (prefix first) preserve six distinct draws: true
 uniform mixed markers (suffix first) preserve six distinct draws: true
+nested mixed markers (prefix first) preserve six distinct draws: true
+nested mixed markers (suffix first) preserve six distinct draws: true
+second nested mixed markers (prefix first) preserve six distinct draws: true
+second nested mixed markers (suffix first) preserve six distinct draws: true
+shared mixed markers (prefix first) preserve six distinct draws: true
+shared mixed markers (suffix first) preserve six distinct draws: true
+nested rank two mixed markers (prefix first) preserve six distinct draws: true
+nested rank two mixed markers (suffix first) preserve six distinct draws: true
+shared rank two mixed markers (prefix first) preserve six distinct draws: true
+shared rank two mixed markers (suffix first) preserve six distinct draws: true
 uniform_at mixed markers (prefix first) preserve six distinct draws: true
 uniform_at mixed markers (suffix first) preserve six distinct draws: true
 packed parameter mixed markers (prefix first) preserve six distinct draws: true

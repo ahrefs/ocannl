@@ -7309,14 +7309,49 @@ let closing_target ~held_caps env v (glb : row) =
   in
   (target, closing_cut original target)
 
+(* A pointwise key and the offsets under [uniform_at] follow the block count. Only unbounded
+   operands whose sole result is the counter can do so freely. *)
+let packed_can_fill ~held_totals env v constr (glb : row) =
+  match packed_draw_counter constr with
+  | None -> false
+  | Some var -> (
+      match (subst_dim env (Var var), collect_factors (glb.beg_dims @ glb.dims)) with
+      | Var counter, Some (cells, []) ->
+          let accept_operand x =
+            match find_dim env.dim_env x with
+            | Some
+                (Bounds_dim
+                   {
+                     res = [ parent ];
+                     glb = None;
+                     constr = Unconstrained_dim;
+                     is_in_param = false;
+                     _;
+                   }) ->
+                equal_dim_var counter parent
+            | _ -> false
+          in
+          (not (Set.mem (held_totals env) counter))
+          && List.is_empty (counter_sharers env ~draw:v counter)
+          && Option.exists
+               (round_up_blocks env constr ~counter cells)
+               ~f:(counter_accepts_blocks ~accept_operand env counter)
+      | _ -> false)
+
+(* A marker affects how much of a bound survives the common-flank join, but not which cells a packed
+   draw must supply. Compare the uncut words before that join loses axes. [packed_can_fill] also
+   requires the agreed word to have a known product. *)
+let same_flat_axes a b =
+  let flat r = { r with beg_dims = []; dims = r.beg_dims @ r.dims } in
+  same_glb_axes (flat a) (flat b)
+
 (* Inherited result sizes are closing hints only. Each direct bound contributes its own local
    candidate, including held comparisons and the common flanks of flat joins. A direct bound does
    not hide a shorter upstream bound. Follow [res] links once per node, also through diamonds and
    cycles. No speculative comparison enters the store. *)
-let sizing_entry_with_cut ?(uncut_direct = false) ~held_caps env v =
-  let local v glb = closing_target ~held_caps env v (subst_row env glb) in
+let sizing_entry_with_cut ?held_totals ~held_caps env v =
   match find_row env.row_env v with
-  | Some (Bounds_row { may_inherit = true; res = _ :: _ as res; glb; _ } as entry) ->
+  | Some (Bounds_row { may_inherit; res; glb; constr; _ } as entry) -> (
       let combine a b =
         let l = min (List.length a.beg_dims) (List.length b.beg_dims)
         and r = min (List.length a.dims) (List.length b.dims) in
@@ -7338,36 +7373,51 @@ let sizing_entry_with_cut ?(uncut_direct = false) ~held_caps env v =
           dims = List.map2_exn (take_from_end a.dims r) (take_from_end b.dims r) ~f:join;
         }
       in
-      let rec visit seen hint = function
-        | [] -> hint
-        | u :: us when Set.mem seen u -> visit seen hint us
+      let observe (word : [ `Skip | `First | `Word of row ]) u bound =
+        match (word, bound) with
+        | `Skip, _ -> `Skip
+        | _ when Map.mem !(Lazy.force held_caps) u -> `Skip
+        | _, None -> word
+        | _, Some r when not (is_broadcastable r.bcast) -> `Skip
+        | `First, Some r -> `Word r
+        | `Word first, Some r -> if same_flat_axes first r then word else `Skip
+      in
+      let local u r = fst (closing_target ~held_caps env u r) in
+      let rec visit seen hint word = function
+        | [] -> (hint, word)
+        | u :: us when Set.mem seen u -> visit seen hint word us
         | u :: us -> (
             let seen = Set.add seen u in
             match find_row env.row_env u with
             | Some (Bounds_row { glb; may_inherit; res; _ }) ->
-                let hint =
-                  Option.merge hint (Option.map glb ~f:(fun g -> fst (local u g))) ~f:combine
-                in
-                visit seen hint (if may_inherit then res @ us else us)
-            | _ -> visit seen hint us)
+                let bound = Option.map glb ~f:(subst_row env) in
+                let hint = Option.merge hint (Option.map bound ~f:(local u)) ~f:combine in
+                visit seen hint (observe word u bound) (if may_inherit then res @ us else us)
+            | _ -> visit seen hint word us)
       in
-      (* Inherited hints can shorten the direct cap further, but their discarded axes are not
-         evidence about this variable's last axis. Measure the final cut against [v]. *)
-      let direct = Option.map glb ~f:(fun g -> subst_row env g) in
-      let hint =
-        if uncut_direct then direct
-        else Option.map direct ~f:(fun g -> fst (closing_target ~held_caps env v g))
+      let direct = Option.map glb ~f:(subst_row env) in
+      let hint = Option.map direct ~f:(local v) in
+      let word =
+        if Option.is_some held_totals && is_packed_draw_constr constr then observe `First v direct
+        else `Skip
       in
-      let glb = visit (Set.singleton (module Row_var) v) hint res in
-      let cut =
-        match (direct, glb) with
-        | Some original, Some target -> closing_cut original target
-        | _ -> Uncut
+      let glb, word =
+        if may_inherit && not (List.is_empty res) then
+          visit (Set.singleton (module Row_var) v) hint word res
+        else (hint, word)
       in
-      (Some (update_row_entry entry ~glb ()), cut)
-  | Some (Bounds_row { glb = Some glb; _ } as entry) ->
-      let target, cut = local v glb in
-      (Some (update_row_entry entry ~glb:(Some target) ()), cut)
+      match (held_totals, word, glb) with
+      | Some held_totals, `Word full, Some cand
+        when (not (same_glb_axes full cand)) && packed_can_fill ~held_totals env v constr full ->
+          (Some (update_row_entry entry ~glb:(Some full) ()), Uncut)
+      | _ ->
+          (* Measure a cut against [v]. Discarded inherited axes say nothing about its last axis. *)
+          let cut =
+            match (direct, glb) with
+            | Some original, Some target -> closing_cut original target
+            | _ -> Uncut
+          in
+          (Some (update_row_entry entry ~glb ()), cut))
   | entry -> (entry, Uncut)
 
 (* Sizing hints, including sibling closeability, use just the common flanks. *)
@@ -7411,35 +7461,6 @@ let mixed_word ~held_caps env v ~cut (cand : row) =
              && not (Map.mem !(Lazy.force held_caps) v) ->
           Some original
       | _ -> None)
-
-(* A pointwise key and the offsets under [uniform_at] follow the block count. Only unbounded
-   operands whose sole result is the counter can do so freely. *)
-let packed_can_fill ~held_totals env v constr (glb : row) =
-  match packed_draw_counter constr with
-  | None -> false
-  | Some var -> (
-      match (subst_dim env (Var var), collect_factors (glb.beg_dims @ glb.dims)) with
-      | Var counter, Some (cells, []) ->
-          let accept_operand x =
-            match find_dim env.dim_env x with
-            | Some
-                (Bounds_dim
-                   {
-                     res = [ parent ];
-                     glb = None;
-                     constr = Unconstrained_dim;
-                     is_in_param = false;
-                     _;
-                   }) ->
-                equal_dim_var counter parent
-            | _ -> false
-          in
-          (not (Set.mem (held_totals env) counter))
-          && List.is_empty (counter_sharers env ~draw:v counter)
-          && Option.exists
-               (round_up_blocks env constr ~counter cells)
-               ~f:(counter_accepts_blocks ~accept_operand env counter)
-      | _ -> false)
 
 let total_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut (cand : row) =
   (* A mixed split can hide a complete fit, e.g. [6; 1] cut to [1]. Keep a working singleton and a
@@ -8226,27 +8247,11 @@ let entry_for_closing ?(terminal = false) ?held_totals ~held_caps ~stage env v =
       when not (terminal || is_resolve_at_use v) ->
         (e, Uncut)
     | e when not (is_stage3_up stage) -> (e, Uncut)
-    | _ -> sizing_entry_with_cut ~held_caps env v
+    | _ -> sizing_entry_with_cut ?held_totals ~held_caps env v
   in
   match entry with
   | Some (Bounds_row { glb = Some glb; _ } as entry) when rank_refutes_glb v (subst_row env glb) ->
       (Some (update_row_entry entry ~glb:None ()), Uncut)
-  | Some (Bounds_row { glb = Some cand; constr; res; may_inherit; _ } as bounds)
-    when is_packed_draw_constr constr -> (
-      (* Common flanks can be empty before an inherited hint even reaches the join. Recheck the full
-         candidate against those same hints before committing the extra axes. *)
-      let compatible word =
-        (not may_inherit) || List.is_empty res
-        ||
-        match sizing_entry_with_cut ~uncut_direct:true ~held_caps env v with
-        | Some (Bounds_row { glb = Some joined; _ }), _ -> same_glb_axes word joined
-        | _ -> false
-      in
-      match (held_totals, mixed_word ~held_caps env v ~cut cand) with
-      | Some held_totals, Some word
-        when compatible word && packed_can_fill ~held_totals env v constr word ->
-          (Some (update_row_entry bounds ~glb:(Some word) ()), Uncut)
-      | _ -> (entry, cut))
   | entry -> (entry, cut)
 
 let update_dim_is_param ~origin d is_p env =

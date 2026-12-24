@@ -268,15 +268,25 @@ let () =
 let batch_table batch_alignment b =
   NTDSL.reshape ~batch_alignment ~l:"c" ~b ~o:[] (values (total b)) ()
 
-let batch_draw make first second =
+let batch_draw ?(batch = [ 6 ]) ?(path = `Direct) make first second =
   let u = make () in
-  let consume alignment =
-    let c = batch_table alignment [ 6 ] in
-    let%op y = relu u +* "..b..|; ..b..| => ..b..|" c in
+  (* Extra pointwise results leave inherited bounds, including cases where the draw has no direct
+     bound or receives only the first marker. *)
+  let shared = lazy (TDSL.relu u ()) in
+  let consume ~second_site alignment =
+    let c = batch_table alignment batch in
+    let x =
+      match path with
+      | `Direct -> u
+      | `Second when not second_site -> u
+      | `Second | `Nested -> TDSL.relu u ()
+      | `Shared -> Lazy.force shared
+    in
+    let%op y = relu x +* "..b..|; ..b..| => ..b..|" c in
     y
   in
-  let a = consume first in
-  let b = consume second in
+  let a = consume ~second_site:false first in
+  let b = consume ~second_site:true second in
   let%op y = a + b in
   (u, y)
 
@@ -301,22 +311,35 @@ let packed_param first second =
   let%op y = a + b in
   (u, y)
 
-let mixed_draw name make =
+let mixed_draw ?(batch = [ 6 ]) name make =
   Verdict.case name @@ fun () ->
-  let _, equal = draw_of (fun () -> make `Prefix `Prefix) in
   List.iter
     [ (`Prefix, `Suffix); (`Suffix, `Prefix) ]
     ~f:(fun (first, second) ->
+      let control, equal = draw_of (fun () -> make first first) in
       let shape, mixed = draw_of (fun () -> make first second) in
       pf "%s mixed markers (%s first) preserve six distinct draws" name
         (match first with `Prefix -> "prefix" | `Suffix -> "suffix")
-        (List.equal Int.equal shape [ 6 ] && unique mixed = unique equal && unique equal = 6))
+        (List.equal Int.equal control batch
+        && List.equal Int.equal shape batch
+        && unique mixed = unique equal
+        && unique equal = 6))
 
 let explicit_batch () = TDSL.uniform () ~input_dims:[] ~output_dims:[] ()
 
 let () =
   mixed_draw "uniform with only batch open" (batch_draw explicit_batch);
   mixed_draw "uniform" (batch_draw (fun () -> TDSL.uniform () ()));
+  List.iter
+    [
+      ("nested", `Nested, [ 6 ]);
+      ("second nested", `Second, [ 6 ]);
+      ("shared", `Shared, [ 6 ]);
+      ("nested rank two", `Nested, [ 2; 3 ]);
+      ("shared rank two", `Shared, [ 2; 3 ]);
+    ]
+    ~f:(fun (name, path, batch) ->
+      mixed_draw ~batch name (batch_draw ~batch ~path (fun () -> TDSL.uniform () ())));
   mixed_draw "uniform_at" (batch_draw (fun () -> TDSL.uniform_at (NTDSL.number 3.) ()));
   mixed_draw "packed parameter" packed_param
 

@@ -1061,9 +1061,11 @@ files.
   have the wrong known product and no singleton works, elimination can take the direct
   closed word with the exact fixed product. Thus `[]◇[6_rgb; 1]` and `[6_rgb]◇[1]` keep
   both axes for 6. Held caps and shorter inherited hints still limit the choice.
-  For a packed draw, `entry_for_closing` checks the full word against inherited hints
-  before restoring it. Joining those hints with empty common flanks first would hide
-  a conflicting third consumer. The block demand must fit the counter, including any
+  For a packed draw, `sizing_entry_with_cut` compares direct and inherited bounds
+  before cutting them. If all agree on the ordered flat axes and bases, the first
+  closed word supplies the marker. Nested ReLUs can leave only inherited bounds
+  for `[2; 3]`. Joining by marker alone would give a scalar. Shorter, conflicting,
+  open or held bounds keep the common flanks. The block demand must fit the counter, including any
   operands under `uniform_at`. Check both stored sharers and `held_totals`, including
   emissions from Stage 3 on, when `Terminal_row` can first close a packed parameter.
   In `row_closure_guess` the bare `uniform ()` already has a stored batch total when
