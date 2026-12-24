@@ -119,9 +119,9 @@ let effective_cpu_count () =
 
 let current_affinity_mask () = match affinity_mask_stub () with 0L -> None | m -> Some m
 
-(* On Windows the CPUID hypervisor bit also covers native hosts with WSL2/VBS. "Microsoft Hv" guests
-   expose uniform topology, so the core-classes check catches them. See the stub for why the
-   root-partition privilege check fails. *)
+(* On Windows, "Microsoft Hv" reads as [`No] on both native hosts with WSL2/VBS and Hyper-V guests.
+   The guests expose uniform topology, so the core-classes check gates them. See
+   [ocannl_hypervisor_present] for the KVM exception and why the root-partition check fails. *)
 let hypervisor_present () =
   match hypervisor_present_stub () with 1 -> `Yes | 0 -> `No | _ -> `Unknown
 

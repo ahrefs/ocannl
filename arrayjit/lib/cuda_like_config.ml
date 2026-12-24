@@ -34,6 +34,18 @@ module type DIALECT = sig
     typ_of_prec:(Ops.prec -> string) -> from:Ops.prec -> to_:Ops.prec -> string * string
 end
 
+(* Handle identity here before either dialect refuses plain conversions out of a block, which used
+   to read lane 0's bits (gh-ocannl-1785). *)
+let to_uint4x32_conversion = function
+  | Ops.Uint4x32_prec _ -> ("", "")
+  | Void_prec -> ("{(unsigned int)(", "), 0, 0, 0}")
+  (* Integer counters, including the signed [Ops.index_prec] used for parameter initialization, need
+     the builtins to mix all four lanes. Filling only lane 0 makes consecutive counters produce
+     nearly identical draws with two-round Threefry (task-04f97340). *)
+  | ( Byte_prec _ | Uint16_prec _ | Int32_prec _ | Uint32_prec _ | Int64_prec _ | Uint64_prec _
+    | Half_prec _ | Bfloat16_prec _ | Fp8_prec _ | Single_prec _ | Double_prec _ ) as from ->
+      (Ops.prec_string from ^ "_to_uint4x32(", ")")
+
 module Cuda = struct
   let header_prelude =
     {|#include <cuda_fp16.h>
@@ -116,7 +128,6 @@ module Cuda = struct
     | Uint16_prec _, Uint16_prec _
     | Int32_prec _, Int32_prec _
     | Int64_prec _, Int64_prec _
-    | Uint4x32_prec _, Uint4x32_prec _
     | Bfloat16_prec _, Bfloat16_prec _
     | Fp8_prec _, Fp8_prec _
     | Void_prec, Void_prec ->
@@ -124,16 +135,8 @@ module Cuda = struct
     | Double_prec _, Half_prec _ -> ("__double2half(", ")")
     | Single_prec _, Half_prec _ -> ("__float2half(", ")")
     | Byte_prec _, Half_prec _ -> ("__ushort2half_rn((unsigned short int)", ")")
-    | Double_prec _, Uint4x32_prec _ -> ("double_to_uint4x32(", ")")
-    | Single_prec _, Uint4x32_prec _ -> ("single_to_uint4x32(", ")")
-    (* A plain conversion out of a block is refused, as on every backend (gh-ocannl-1785): these
-       arms used to read lane 0's bits. *)
+    | _, Uint4x32_prec _ -> to_uint4x32_conversion from
     | Uint4x32_prec _, _ -> Ops.no_plain_uint4x32_conversion ~to_
-    | Byte_prec _, Uint4x32_prec _ -> ("byte_to_uint4x32(", ")")
-    | Uint16_prec _, Uint4x32_prec _ -> ("uint16_to_uint4x32(", ")")
-    | Bfloat16_prec _, Uint4x32_prec _ -> ("bfloat16_to_uint4x32(", ")")
-    | Half_prec _, Uint4x32_prec _ -> ("half_to_uint4x32(", ")")
-    | Fp8_prec _, Uint4x32_prec _ -> ("fp8_to_uint4x32(", ")")
     | ( Fp8_prec _,
         (Byte_prec _ | Uint16_prec _ | Int32_prec _ | Uint32_prec _ | Int64_prec _ | Uint64_prec _)
       ) ->
@@ -141,18 +144,6 @@ module Cuda = struct
            would resolve through the saturating [operator unsigned char] (wrong for negative
            values). Convert via float, like the CC backend. *)
         ("(" ^ typ_of_prec to_ ^ ")((float)(", "))")
-    (* The integer counter conversions MUST call the builtins, which spread the bits across all four
-       uint4x32 lanes (golden-ratio / MMIX / rotation mixing). The raw struct literal below only
-       fills lane 0, leaving lanes 1-3 zero; with the 2-round light threefry used for parameter init
-       that produces near-identical outputs for consecutive counters (periodicity), so random inits
-       diverge from CC/Metal. [Ops.index_prec] is signed [int32] (or [int64] under [large_models]),
-       so the signed arms are the conversion hit by every PRNG init loop, e.g. centered [uniform1]
-       parameter initialization (task-04f97340). *)
-    | Int32_prec _, Uint4x32_prec _ -> ("int32_to_uint4x32(", ")")
-    | Int64_prec _, Uint4x32_prec _ -> ("int64_to_uint4x32(", ")")
-    | Uint32_prec _, Uint4x32_prec _ -> ("uint32_to_uint4x32(", ")")
-    | Uint64_prec _, Uint4x32_prec _ -> ("uint64_to_uint4x32(", ")")
-    | _, Uint4x32_prec _ -> ("{(unsigned int)(", "), 0, 0, 0}")
     | _ -> ("(" ^ typ_of_prec to_ ^ ")(", ")")
 
   (* CUDA's own schedule-cache codegen tag, factored here so CPU-only continuity tests can exercise
@@ -297,7 +288,6 @@ module Hip = struct
     | Uint16_prec _, Uint16_prec _
     | Int32_prec _, Int32_prec _
     | Int64_prec _, Int64_prec _
-    | Uint4x32_prec _, Uint4x32_prec _
     | Bfloat16_prec _, Bfloat16_prec _
     | Fp8_prec _, Fp8_prec _
     | Void_prec, Void_prec ->
@@ -306,28 +296,8 @@ module Hip = struct
     | Double_prec _, Half_prec _ -> ("ocannl_double_to_half(", ")")
     | Single_prec _, Half_prec _ -> ("__float2half(", ")")
     | Byte_prec _, Half_prec _ -> ("__ushort2half_rn((unsigned short int)", ")")
-    | Double_prec _, Uint4x32_prec _ -> ("double_to_uint4x32(", ")")
-    | Single_prec _, Uint4x32_prec _ -> ("single_to_uint4x32(", ")")
-    (* A plain conversion out of a block is refused, as on every backend (gh-ocannl-1785): this arm
-       used to read lane 0's bits. *)
+    | _, Uint4x32_prec _ -> to_uint4x32_conversion from
     | Uint4x32_prec _, _ -> Ops.no_plain_uint4x32_conversion ~to_
-    | Byte_prec _, Uint4x32_prec _ -> ("byte_to_uint4x32(", ")")
-    | Uint16_prec _, Uint4x32_prec _ -> ("uint16_to_uint4x32(", ")")
-    | Bfloat16_prec _, Uint4x32_prec _ -> ("bfloat16_to_uint4x32(", ")")
-    | Half_prec _, Uint4x32_prec _ -> ("half_to_uint4x32(", ")")
-    | Fp8_prec _, Uint4x32_prec _ -> ("fp8_to_uint4x32(", ")")
-    (* The integer counter conversions MUST call the builtins, which spread the bits across all four
-       uint4x32 lanes (golden-ratio / MMIX / rotation mixing). The raw struct literal below only
-       fills lane 0, leaving lanes 1-3 zero; with the 2-round light threefry used for parameter init
-       that produces near-identical outputs for consecutive counters (periodicity), so random inits
-       diverge from CC/Metal. [Ops.index_prec] is signed [int32] (or [int64] under [large_models]),
-       so the signed arms are the conversion hit by every PRNG init loop, e.g. centered [uniform1]
-       parameter initialization (task-04f97340). *)
-    | Int32_prec _, Uint4x32_prec _ -> ("int32_to_uint4x32(", ")")
-    | Int64_prec _, Uint4x32_prec _ -> ("int64_to_uint4x32(", ")")
-    | Uint32_prec _, Uint4x32_prec _ -> ("uint32_to_uint4x32(", ")")
-    | Uint64_prec _, Uint4x32_prec _ -> ("uint64_to_uint4x32(", ")")
-    | _, Uint4x32_prec _ -> ("{(unsigned int)(", "), 0, 0, 0}")
     (* [__hip_bfloat16] has constructors from float, double, short, unsigned short, ... and [__half]
        has several conversion operators, so C-style casts between them are ambiguous (observed with
        ROCm 7.1 hiprtc); route through float explicitly. Same precaution for the half <-> fp8
