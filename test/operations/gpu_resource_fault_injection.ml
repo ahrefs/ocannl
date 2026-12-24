@@ -115,6 +115,63 @@ let () =
     && s_before.capacity = small_n * 4
     && s_before.has_writer);
   let gpu_leg = Verdict.leg ~when_:on_cuda_or_hip ~on:backend () in
+  in_leg ~leg:gpu_leg "gpu merge slab: a competing fill survives a refused replacement and regrows"
+    (fun label ->
+      let before = Context.get_used_memory ctx0 in
+      (* A smaller competitor distinguishes the two table entries by size and keeps the read in
+         bounds even if the refusal wrongly reinstalls the old slab. *)
+      let n = small_n / 2 in
+      let values = Array.init n ~f:(fun i -> Float.of_int (-1 - i)) in
+      let competitor =
+        Operation.init ~mutable_:true ~l:"grfi_competitor" ~prec:Ir.Ops.single ~o:[ n ]
+          ~f:(fun _ -> 0.)
+          ~grad_spec:Tensor.Prohibit_grad ()
+      in
+      let src = Context.set_values (Context.auto ()) competitor.Tensor.value values in
+      let filled = Context.get_used_memory ctx0 in
+      let copy ~src ~dst t =
+        Context.copy ~into_merge_buffer:Ir.Backend_intf.Copy ~src ~dst t.Tensor.value
+      in
+      let exception Refused of Context.t in
+      let installing = ref false in
+      let dst =
+        match
+          FI.with_callback
+            (function
+              | FI.Gpu_slab_before_free when not !installing ->
+                  installing := true;
+                  raise (Refused (copy ~src ~dst:(Context.auto ()) competitor))
+              | _ -> ())
+            ~f:(fun () -> copy ~src:m_src ~dst:m_dst large_t)
+        with
+        | exception Refused dst -> dst
+        | _ -> failwith "merge replacement swallowed the refusal"
+      in
+      let state = Context.merge_slab_state dst in
+      let held = Context.get_used_memory ctx0 in
+      let read ~name dst t expected =
+        let upload =
+          Context.set_values dst t.Tensor.value (Array.create ~len:(Array.length expected) 0.)
+        in
+        let ctx, routine = Context.compile ~name upload [%cd t =: t.merge] Idx.Empty in
+        let ctx = Context.run ctx routine in
+        let actual = Context.get_values ctx t.Tensor.value in
+        Context.release ctx;
+        Context.release upload;
+        Array.equal Float.equal actual expected
+      in
+      let survived = read ~name:"grfi_competitor_read" dst competitor values in
+      let refill = copy ~src:m_src ~dst:(Context.auto ()) small_t in
+      let regrew = read ~name:"grfi_refill_read" refill small_t small_vals in
+      Context.release src;
+      Gc_witness.settle ();
+      p label
+        (state.has_slab && state.has_location
+        && state.capacity = n * 4
+        && state.has_writer
+        && held = filled - s_before.capacity + (n * 4)
+        && survived && regrew
+        && Context.get_used_memory ctx0 = before));
   let exception Free_error in
   in_leg ~leg:gpu_leg "gpu merge slab: refused free retains only the old allocation" (fun label ->
       let before = Context.get_used_memory ctx0 in

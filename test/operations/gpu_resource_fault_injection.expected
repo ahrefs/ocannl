@@ -1,4 +1,5 @@
 merge slab: initial fill commits all four claims: true
+gpu merge slab: a competing fill survives a refused replacement and regrows: true
 gpu merge slab: refused free retains only the old allocation: true
 merge slab: failed grow invalidates all four claims: true
 merge slab: retry restores all four claims at grown capacity: true
