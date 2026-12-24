@@ -3979,7 +3979,7 @@
 
 ; gh-ocannl-596: every config key's classification agrees with what flipping it does to the cache
 ; key -- the substance behind digest_completeness's shape checks. Its response file holds the
-; arrayjit/lib sources for both the settings-borne derivation (utils.ml) and the static cross-check
+; arrayjit/lib sources for both the settings-borne derivation (config.ml, utils.ml) and the static cross-check
 ; of emitted_flips/emitted_exemptions against codegen-stage reads (gh-ocannl-2440).
 
 (rule

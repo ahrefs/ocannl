@@ -1024,8 +1024,8 @@ let scanner_diagnostic_controls ~digest_exe ~consistency_exe =
    one synthetic tree built to trip every refusal its input can reach: two sources sharing a
    basename, one of them reading an undocumented key, forwarding a key, naming the empty one and
    handing the settings record on; a codegen-stage module reading a code-borne key; and a reference
-   file that documents nothing the registry knows and misquotes a profile payload. Without
-   `utils.ml` and `tnode.ml` every forwarding exemption is stale too. What each child refused is
+   file that documents nothing the registry knows and misquotes a profile payload. Without the
+   config sources and `tnode.ml` every forwarding exemption is stale too. What each child refused is
    recorded for the manifest, whose `raw_direct_evidence` maps each refusal to the claim below; the
    refusals the input cannot reach, over the library's own constants, are catalogue-only. *)
 let malformed_tree =

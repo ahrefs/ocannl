@@ -18,6 +18,7 @@
     %{dep:dune}
     %{dep:utils.ml}
     %{dep:config_keys.ml}
+    %{dep:config.ml}
     %{dep:datatypes.ml}
     %{dep:cpu_topology.ml}
     %{dep:atomic_file.ml}
@@ -31,12 +32,13 @@
  (modules
   utils
   config_keys
+  config
   datatypes
   cpu_topology
   atomic_file
   host_load
   eager_config_keys)
- (private_modules config_keys eager_config_keys)
+ (private_modules config config_keys eager_config_keys)
  ; `unix` for `Unix.environment`, which the unknown-environment-variable warning walks, and for
  ; `Atomic_file`'s exclusive open, file mtime and sub-second sleep (its pid comes from the
  ; `utils_stubs` C stub, not `Unix.getpid`). `mtime.clock.os` for the one thing `unix` has no clock

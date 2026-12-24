@@ -8706,7 +8706,9 @@ box.
   gh-ocannl-2395 and gh-ocannl-2455).
   The build derives snapshot inputs from the assignments to `Utils.settings` and requires a
   recognized initializer for every field. It also derives startup-only keys from direct getter
-  sites in eagerly initialized expressions in `utils.ml`, including nested module structures.
+  sites in eagerly initialized expressions across the implementations of `arrayjit.utils`,
+  including nested module structures. The generator checks its inputs against the library's
+  explicit module list. Add any new implementation to its rule in `arrayjit/lib/dune`.
   Conditional reads count because their decision is already made when initialization finishes.
   Statements of `build_files_prefix` still take effect because artifact writers read it through
   `artifacts_subdir` after startup.

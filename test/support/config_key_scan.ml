@@ -1807,6 +1807,16 @@ let keys_by_file files =
     Pinned equal (as sorted lists, preserving duplicates) in [test_config_consistency]. *)
 let library_wrappers = [ "Context"; "Ir"; "Ocannl"; "Ocannl_tensor"; "Utils" ]
 
+(* Config sets the initial log level. Utils restores the remaining fields after creating the debug
+   runtime. A later assignment of the saved level has no getter of its own. *)
+let settings_sources = [ "config.ml"; "utils.ml" ]
+
+let settings_initializers paths =
+  List.concat_map paths ~f:(fun path ->
+      settings_field_initializers (Stdio.In_channel.read_all path))
+  |> Map.of_alist_multi (module String)
+  |> Map.map ~f:List.concat
+
 (** Whether an interface ([.mli]) exposes any top-level module alias ([module M = Target]). *)
 let interface_has_module_alias content =
   List.exists (Ocaml_source.parse_interface content) ~f:(fun item ->
@@ -1883,12 +1893,11 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
     | None -> List.Assoc.find library_modules name ~equal:String.equal
   in
   let settings_initializers =
-    match find_module "Utils" with
-    | Some on_disk -> settings_field_initializers (Stdio.In_channel.read_all on_disk)
-    | None -> []
+    List.filter_map settings_sources ~f:(fun path -> find_module (module_name_of_path path))
+    |> settings_initializers
   in
   let settings_field_keys field =
-    match List.Assoc.find settings_initializers field ~equal:String.equal with
+    match Map.find settings_initializers field with
     | Some (_ :: _ as keys) -> keys
     | Some [] | None -> [ field ]
   in

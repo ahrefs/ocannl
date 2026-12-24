@@ -1,7 +1,7 @@
 HIP cache identity contains the selected production math switches, including the default regime: true
 the flip and unflippable tables cover exactly the Keyed class: true
-the source scan covers utils.ml and every codegen-stage module without duplicate basenames: true
-every key utils.ml resolves into Utils.settings is flipped through its field or startup resolution, and only those: true
+the source scan covers config.ml, utils.ml and every codegen-stage module without duplicate basenames: true
+every key resolved into Utils.settings is flipped through its field or startup resolution, and only those: true
 every Keyed key the running backend hashes moves its own component when flipped: true
 and no Keyed flip moves a component its classification does not account for: true
 every Keyed key outside the running backend's scope moves nothing when flipped: true

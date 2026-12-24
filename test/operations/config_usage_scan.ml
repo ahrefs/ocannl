@@ -140,7 +140,7 @@ let prefix_free_config_mentions =
     ("tools/calibrate_bandwidth.ml", "backend", 1);
     ("tools/fit_envelope.ml", "backend", 6);
     ("bin/bench_args.ml", "backend", 1);
-    ("arrayjit/lib/utils.ml", "virtualize_max_visits", 1);
+    ("arrayjit/lib/config.ml", "virtualize_max_visits", 1);
   ]
 
 let prefix_free_names key =
@@ -573,8 +573,8 @@ let non_config_environment_mentions =
     ("test/operations/env_var_deps.ml", "x", 1);
     ("test/operations/scope_over_materialized.ml", "virtualize_", 1);
     ("arrayjit/lib/utils.ml", "not_a_key", 2);
-    ("arrayjit/lib/utils.ml", "backedn", 2);
-    ("arrayjit/lib/utils.ml", "print", 1);
+    ("arrayjit/lib/config.ml", "backedn", 2);
+    ("arrayjit/lib/config.ml", "print", 1);
   ]
 
 (* These lowercase snake-case assignments are still ambiguous with other languages or report formats

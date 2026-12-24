@@ -20,10 +20,10 @@
    happens to move anything: a non-[Keyed] key that reaches the key costs a full retune per flip; -
    the keys resolved once at startup, which a trace cannot see, are flipped through their resolver
    (a [Utils.settings] field, or the memoized numerics policy) and held to the same promise; the
-   settings-borne set is DERIVED from [utils.ml]'s [settings.field <- ...] assignments, so a new one
-   cannot be swept by a config poke that changes nothing; - the search-shaping keys, whose defaults
-   and kinds [Utils.config_key_defaults] owns, are flipped off their default too and must move
-   nothing.
+   settings-borne set is DERIVED from [config.ml] and [utils.ml]'s [settings.field <- ...]
+   assignments, so a new one cannot be swept by a config poke that changes nothing; - the
+   search-shaping keys, whose defaults and kinds [Utils.config_key_defaults] owns, are flipped off
+   their default too and must move nothing.
 
    That is stage 1: the registry against the key. Stage 2 is the oracle for the half both can get
    wrong together -- a key that changes the emitted kernel, is classified as leaving it alone
@@ -43,13 +43,13 @@
    [compile_probe] ever traces one of its keys, so a lazy/init-only exemption cannot silently weaken
    the dynamic flip oracle.
 
-   Static cross-check boundary: reads the OCaml parse trees of [utils.ml] and every module in
-   [Test_scan.Codegen_stage_modules.modules] (all required present in the rule's response file, with
-   no duplicate basenames) via [Test_scan.Config_key_scan.keys_by_file] (literal [~arg_name] reads
-   and [Utils.settings] field/predicate reads), filtered to [Execution_neutral | Placement_shaping |
-   Untimed_model]. Deliberately does not scan modules outside [Codegen_stage_modules.modules]
-   (covered by dynamic tracing during [compile_probe] and by [digest_completeness]) or
-   dynamic/forwarded key names (refused by [test_config_consistency]).
+   Static cross-check boundary: reads the OCaml parse trees of [config.ml] and [utils.ml] and every
+   module in [Test_scan.Codegen_stage_modules.modules] (all required present in the rule's response
+   file, with no duplicate basenames) via [Test_scan.Config_key_scan.keys_by_file] (literal
+   [~arg_name] reads and [Utils.settings] field/predicate reads), filtered to [Execution_neutral |
+   Placement_shaping | Untimed_model]. Deliberately does not scan modules outside
+   [Codegen_stage_modules.modules] (covered by dynamic tracing during [compile_probe] and by
+   [digest_completeness]) or dynamic/forwarded key names (refused by [test_config_consistency]).
 
    A [Keyed] key the sweep cannot flip in-process says why ([unflippable]), is varied another way --
    the backend name through [cache_key_components]' argument, the two lazily resolved cc settings in
@@ -268,7 +268,7 @@ let child_flag = "--components"
 
 (* The keys resolved into [Utils.settings] but classified other than [Keyed]: flipped the same way,
    and held to moving nothing. With [keyed_flips]' [Settings] entries they must cover exactly what
-   [utils.ml] assigns from configuration. *)
+   [config.ml] and [utils.ml] assign from configuration. *)
 let settings_flips =
   [
     ( "fixed_state_for_init",
@@ -619,15 +619,16 @@ let () =
   p_empty ~min:20 "the flip and unflippable tables cover exactly the Keyed class"
     ~over:(Set.to_list keyed_names)
     (Set.to_list (Set.union (Set.diff keyed_names tabled) (Set.diff tabled keyed_names)));
-  (* 2. The assignments in [utils.ml] own the coverage set for field and startup flips, and the
-     codegen-stage modules (shared with [digest_completeness]) own the static compile-time read set
-     cross-checked in stage 2 (gh-ocannl-2440). *)
+  (* 2. The assignments in [config.ml] and [utils.ml] own the coverage set for field and startup
+     flips, and the codegen-stage modules (shared with [digest_completeness]) own the static
+     compile-time read set cross-checked in stage 2 (gh-ocannl-2440). *)
   let expanded_argv = Test_scan.Scan_argv.expand Stdlib.Sys.argv in
   let source_files =
     Test_scan.Config_key_scan.sources_among (Array.to_list (Array.subo expanded_argv ~pos:1))
   in
   let duplicate_basenames = Test_scan.Config_key_scan.duplicate_basenames source_files in
-  let expected_sources = "utils.ml" :: Test_scan.Codegen_stage_modules.modules in
+  let settings_sources = Test_scan.Config_key_scan.settings_sources in
+  let expected_sources = settings_sources @ Test_scan.Codegen_stage_modules.modules in
   let present_basenames =
     List.map source_files ~f:Stdlib.Filename.basename |> Set.of_list (module String)
   in
@@ -639,19 +640,15 @@ let () =
   List.iter duplicate_basenames ~f:(fun base ->
       eprintf "cache_key_agreement: duplicate source basename in arguments: %s\n" base);
   p_empty ~min:8
-    "the source scan covers utils.ml and every codegen-stage module without duplicate basenames"
+    "the source scan covers config.ml, utils.ml and every codegen-stage module without duplicate \
+     basenames"
     ~over:expected_sources
     (missing_sources @ duplicate_basenames);
   let settings_borne =
-    match
-      List.find source_files ~f:(fun path ->
-          String.equal (Stdlib.Filename.basename path) "utils.ml")
-    with
-    | Some utils_ml ->
-        Test_scan.Config_key_scan.settings_field_initializers (In_channel.read_all utils_ml)
-        |> List.concat_map ~f:snd
-        |> Set.of_list (module String)
-    | None -> Set.empty (module String)
+    List.filter source_files ~f:(fun path ->
+        List.mem settings_sources (Stdlib.Filename.basename path) ~equal:String.equal)
+    |> Test_scan.Config_key_scan.settings_initializers |> Map.data |> List.concat
+    |> Set.of_list (module String)
   in
   let codegen_by_file =
     let codegen_sources =
@@ -672,8 +669,8 @@ let () =
     |> Set.of_list (module String)
   in
   p_empty ~min:6
-    "every key utils.ml resolves into Utils.settings is flipped through its field or startup \
-     resolution, and only those"
+    "every key resolved into Utils.settings is flipped through its field or startup resolution, \
+     and only those"
     ~over:(Set.to_list settings_borne)
     (Set.to_list
        (Set.union

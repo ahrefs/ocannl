@@ -59,10 +59,10 @@ files.
   do not add it to the README. Version depth is no argument against removal either: it tracks
   release scope, not semver (README's Milestones, `docs/release-history.md`'s August 26, 2026 renumbering). The
   exception is a STRING a user typed rather than a name a compiler resolves — `big_models` for
-  `large_models` (`arrayjit/lib/utils.ml`), `sync_cc` / `multicore_cc` for `cc` / `multidev_cc`
+  `large_models` (`restore_settings` in `arrayjit/lib/utils.ml`), `sync_cc` / `multicore_cc` for `cc` / `multidev_cc`
   (`arrayjit/lib/backends.ml`) — kept as runtime aliases as a matter of course, because a renamed
   key in a stale `ocannl_config` draws `OCANNL warning: unknown config key` and the run CONTINUES
-  on the default (`Utils.config_file_args`, quoted in `ocannl_config.reference`), silently changing
+  on the default (`config_file_args` in `arrayjit/lib/config.ml`, quoted in `ocannl_config.reference`), silently changing
   what it computes, where a renamed value constructor fails at the user's compiler with the old
   name in the message. So when a PR finds dead
   exported surface, remove it and say so in the PR body; the `Retired API` changelog line is
