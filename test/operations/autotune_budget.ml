@@ -148,15 +148,18 @@ let () =
 let () =
   (* Before [full] overwrote the entry, a budgeted call would have replayed the cut crown: check
      that on a directory holding only the cut search's entry. *)
-  let cut2 = search ~budget:"4" ~cache_dir:replay_cache_dir ~tag:"cut2" () in
-  (* This directory has only one writer. A store by a cold [warm] would not prove that [cut2]
-     recorded the crown the replay needs. *)
-  if cut2.identity then
+  (* A cold [warm] could store its own crown. Retry only an explicitly refused write by
+     [cut2] itself, so neither that later store nor a missing attempt can pass the check. *)
+  let record () = search ~budget:"4" ~cache_dir:replay_cache_dir ~tag:"cut2" () in
+  let writes (o : Scripted_search.observed) =
+    List.filter (Cache_plant.of_kind `Schedule o.ios) ~f:(fun io ->
+        String.equal io.dir replay_cache_dir && match io.op with Store -> true | Lookup -> false)
+  in
+  let first = record () in
+  let cut2 = if List.exists (writes first) ~f:Cache_plant.refused then record () else first in
+  if first.identity then
     claim "cut2: the cut crown was stored in the replay directory"
-      (List.exists (Cache_plant.of_kind `Schedule cut2.ios) ~f:(fun io ->
-           String.equal io.dir replay_cache_dir
-           && Option.is_none io.refusal
-           && match io.op with Store -> true | Lookup -> false));
+      (List.exists (writes cut2) ~f:(Fn.non Cache_plant.refused));
   let warm = search ~budget:"1000" ~cache_dir:replay_cache_dir ~tag:"warm" () in
   let ios = cut2.ios @ warm.ios in
   Cache_plant.unless_unkeyed_or_refused ~identity:warm.identity ios

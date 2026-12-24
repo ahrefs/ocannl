@@ -403,49 +403,59 @@ let () =
       let%op out = (mid *. mid) + (mid ++ "ij=>ji") in
       let comp = named "afi_placement" (Train.forward out) in
       let root = Context.auto () in
-      let keyed = ref None in
+      let reports = ref [] and winner = ref None in
       let ((shipped, _), io), _ =
         Scripted_search.scripted ~measure @@ fun () ->
         SC.recording_cache_io (fun () ->
             Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:placement_dir
               ~placement_store:true ~inline_flips:0 ~ship_arm:Train.Measured_winner
-              ~report:(fun r -> keyed := Some (Option.is_some r.Autotune.timing_identity))
+              ~report:(fun r -> reports := r :: !reports)
+              ~on_ship:(fun s -> winner := s.Train.ship_report)
               root out comp Ir.Indexing.Empty)
       in
       Context.release shipped;
-      let stores kind lookup =
-        List.filter_map io ~f:(fun (io : SC.cache_io) ->
-            match io.op with
-            | SC.Store when String.equal (Cache_plant.store_kind io) kind ->
-                lookup ~dir:placement_dir ~key:(Some io.key)
-            | _ -> None)
-      in
-      let recorded, reads =
-        SC.recording_cache_io @@ fun () ->
-        Option.bind
-          (List.hd (stores "placement" SC.lookup_placements))
-          ~f:(fun placed ->
-            stores "schedule" SC.lookup
-            |> List.find ~f:(fun (e : SC.entry) ->
-                String.equal e.source_digest placed.SC.outcome_digest)
-            |> Option.map ~f:(fun entry -> (placed, entry)))
-      in
-      (* A missing pair is evidence against the claim unless the shared timing identity was
-         unavailable or the cache refused an operation needed to read the pair. *)
       let label = "the identity computed under a placement decision is the one its search stored" in
-      match recorded with
-      | None ->
-          Cache_plant.unless_unkeyed_or_refused
-            ~identity:(Option.value_exn ~here:[%here] !keyed)
-            (io @ reads) label false
-      | Some (placed, entry) ->
-          p label
-            (match
-               Train.placement_final_identity root out comp Ir.Indexing.Empty placed.SC.decision
-                 ~saved:entry.SC.saved ~segments:entry.SC.segments
-             with
-            | Ok identity -> SC.equal_final_identity identity entry.SC.final_identity
-            | Error _ -> false))
+      (* Cold lookups cannot excuse a missing write. Track the verification reads alongside the
+         stores of just the kind being checked. *)
+      let read kind lookup =
+        let writes =
+          List.filter (Cache_plant.of_kind kind io) ~f:(fun op ->
+              match op.op with Store -> true | Lookup -> false)
+        in
+        let entries, reads =
+          SC.recording_cache_io (fun () ->
+              List.filter_map writes ~f:(fun op -> lookup ~dir:placement_dir ~key:(Some op.key)))
+        in
+        (entries, writes @ reads)
+      in
+      match read `Placement SC.lookup_placements with
+      | [], ios ->
+          (* The script ranks admitted windows. A physically unreadable window still disqualifies
+             the comparison from the ordinary placement store. *)
+          if List.exists !reports ~f:(fun r -> r.Autotune.timings_unreadable > 0) then
+            skipped ~aggregation:`Environment ~backend:"unreadable placement timing" label
+          else
+            Cache_plant.unless_unkeyed_or_refused
+              ~identity:(Option.is_some (List.hd_exn !reports).Autotune.timing_identity)
+              ios label false
+      | [ placed ], _
+        when Option.exists !winner ~f:(fun r ->
+                 String.equal r.Autotune.source_digest placed.SC.outcome_digest) -> (
+          let schedules, ios = read `Schedule SC.lookup in
+          match
+            List.find schedules ~f:(fun (e : SC.entry) ->
+                String.equal e.source_digest placed.SC.outcome_digest)
+          with
+          | None -> Cache_plant.unless_refused ios label false
+          | Some entry ->
+              p label
+                (match
+                   Train.placement_final_identity root out comp Ir.Indexing.Empty placed.SC.decision
+                     ~saved:entry.SC.saved ~segments:entry.SC.segments
+                 with
+                | Ok identity -> SC.equal_final_identity identity entry.SC.final_identity
+                | Error _ -> false))
+      | _ -> p label false)
 
 (* An entry that says nothing of its kernels is refused as saying nothing, never replayed. *)
 let () =

@@ -440,11 +440,26 @@ let rests_on = Cache_plant.rests_on
    decision, below the ledger's two-attempt minimum in each pin directory. *)
 let child_schedules = Cache_plant.store_ledger ()
 
-let charge_placement_child ~dir ~schedules producer =
+let placement_child ?pin ~schedules mode =
+  let dir = Option.value pin ~default:ordinary_dir in
+  let ((_, _, producer) as result) = child ?pin mode in
   Cache_plant.charge child_schedules ~dir ~bound:schedules (Cache_plant.only `Schedule producer);
-  if producer.keyed then
-    claimf "child in %s: its placement decision was stored" dir
-      (committed `Placement dir producer.ios = 1)
+  (if producer.keyed then
+     (* Probe a refused write once more before a replay can fill the empty slot. Keep the original
+        cold run for all the other claims, since its schedules may now be warm. *)
+     let refused =
+       List.exists (Cache_plant.of_kind `Placement producer.ios) ~f:(fun io ->
+           String.equal io.dir dir && Cache_plant.refused io
+           && match io.op with Store -> true | Lookup -> false)
+     in
+     let stored =
+       if refused then
+         let ok, _, retry = child ?pin mode in
+         ok && committed `Placement dir retry.ios = 1
+       else committed `Placement dir producer.ios = 1
+     in
+     claimf "child in %s: its placement decision was stored" dir stored);
+  result
 
 let () =
   let record_ok, record, record' = child ~pin:pin_dir "--record" in
@@ -493,11 +508,9 @@ let () =
 (* --- The placement A/B, across processes. --- *)
 
 let () =
-  let record_ok, record, record' = child ~pin:pin_dir "--place-record" in
-  let control_ok, control, control' = child "--place-control" in
+  let record_ok, record, record' = placement_child ~pin:pin_dir ~schedules:2 "--place-record" in
+  let control_ok, control, _ = placement_child ~schedules:2 "--place-control" in
   let replay_ok, replay, replay' = child ~pin:pin_dir "--place-replay" in
-  charge_placement_child ~dir:pin_dir ~schedules:2 record';
-  charge_placement_child ~dir:ordinary_dir ~schedules:2 control';
   p_all "placements: every child ran to completion" [ record_ok; control_ok; replay_ok ] ~f:Fn.id;
   p "placements: unpinned, the reversed ranking ships arm B"
     (is "arm" "B" control && is "contended" "0" control);
@@ -532,14 +545,13 @@ let () =
 (* --- Call-budgeted flip refinement under [autotune_pin_dir], across processes (gh-ocannl-2874). *)
 
 let () =
-  let rec_ok, rec_f, rec' = child ~pin:budget_pin_dir "--budget-record" in
-  let ctrl_ok, ctrl_f, ctrl' = child "--budget-control" in
+  let rec_ok, rec_f, rec' = placement_child ~pin:budget_pin_dir ~schedules:2 "--budget-record" in
+  let ctrl_ok, ctrl_f, _ = placement_child ~schedules:2 "--budget-control" in
   let rep_ok, rep_f, rep' = child ~pin:budget_pin_dir "--budget-replay" in
-  let uncut_ok, uncut_f, uncut' = child ~pin:uncut_pin_dir "--budget-uncut-contended" in
+  let uncut_ok, uncut_f, uncut' =
+    placement_child ~pin:uncut_pin_dir ~schedules:3 "--budget-uncut-contended"
+  in
   let tight_ok, tight_f, tight' = child ~pin:uncut_pin_dir "--budget-tight-replay" in
-  charge_placement_child ~dir:budget_pin_dir ~schedules:2 rec';
-  charge_placement_child ~dir:ordinary_dir ~schedules:2 ctrl';
-  charge_placement_child ~dir:uncut_pin_dir ~schedules:3 uncut';
   p_all "budget placements: every child ran to completion"
     [ rec_ok; ctrl_ok; rep_ok; uncut_ok; tight_ok ]
     ~f:Fn.id;
