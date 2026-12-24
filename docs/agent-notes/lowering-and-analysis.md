@@ -308,7 +308,7 @@ files.
   candidates, the regime its gate needs, and the backend predicate whose tag hashes it -- or in
   `unflippable` with the reason; keys resolved at startup flip through their resolver
   (`Utils.restore_settings`, the memoized `Numerics` policy), the settings-borne set derived from
-  `utils.ml`. Its stage 2 recompiles a probe under every key a compile reads whose class promises an
+  `config.ml` and `utils.ml`. Its stage 2 recompiles a probe under every key a compile reads whose class promises an
   unchanged kernel (execution-neutral, placement-shaping, untimed-model), and fails a changed
   kernel under an unchanged key, and cross-checks `emitted_flips`/`emitted_exemptions`/
   `codegen_not_traced` statically against `Test_scan.Codegen_stage_modules.modules` (shared with

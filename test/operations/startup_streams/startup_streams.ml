@@ -5,7 +5,7 @@
    goes to stderr -- which is what lets `tools/fit_envelope.exe` and the benchmark runners make
    stdout a data channel. Nothing tested it: every other test config sets
    `suppress_welcome_message=true` and `log_config_sourcing=false`, so the whole suite would stay
-   green with the [Stdio.eprintf] calls in `arrayjit/lib/utils.ml` flipped back to [Stdio.printf].
+   green with the [Stdio.eprintf] calls in `arrayjit/lib/config.ml` flipped back to [Stdio.printf].
 
    This executable has no output of its own, which is what makes it usable as a subject: whatever a
    rule captures came from the library. The two rules next to it capture the two halves of the

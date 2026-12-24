@@ -142,7 +142,7 @@ let remove_or_fail ~context p =
 
 (* [Stdlib.Sys.is_directory] follows symlinks, so a symlinked [build_files/] or [build_files/<exe>/]
    is accepted as an ordinary directory -- and a sweep would then [readdir] the LINK TARGET and
-   unlink real files outside the artifact tree. [arrayjit/lib/utils.ml]'s startup cleanup uses
+   unlink real files outside the artifact tree. [arrayjit/lib/artifacts.ml]'s startup cleanup uses
    [Unix.lstat] for exactly this reason; the same question has to be asked here, of the destructive
    operation this module performs. Unlinking an individual symlinked ENTRY is not the hazard (that
    removes the link, not its target, which is what the startup cleanup relies on too) -- the

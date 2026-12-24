@@ -167,7 +167,7 @@ let () =
             fail
               (Printf.sprintf
                  "the %s payload quoted in %s differs from the embedded one in \
-                  arrayjit/lib/utils.ml"
+                  arrayjit/lib/config_keys.ml"
                  name reference_file)
       | _ ->
           fail
@@ -179,28 +179,28 @@ let () =
      parameter hides every key routed through it from BOTH scanners -- on staging PR #337 one such
      helper hid three real keys, and a deliberately unregistered fake key stayed green until the
      helper was removed. So the label must carry a literal everywhere except in the functions that
-     legitimately move a key around, named one by one below: - in utils.ml, the lookup plumbing
-     itself, which forwards the name between get_global_arg, get_global_flag and
+     legitimately move a key around, named one by one below: - in config.ml and config_keys.ml, the
+     lookup plumbing itself, which forwards the name between get_global_arg, get_global_flag and
      get_global_arg_with_source and on into the boolean parser; - in tnode.ml, get_style, which
      takes the key as an optional parameter defaulting to a literal, re-passed by its callers with
      literals of their own. Naming the functions rather than exempting their files is the difference
      between "this forwarding is known" and "nothing in this file is ever checked" (Codex P2, round
-     1): utils.ml and tnode.ml go on reading configuration in the ordinary way everywhere else, and
-     a new forwarding helper in either of them fails like anywhere else. What counts as a use, and
-     which function it sits in, are the parse tree's answers rather than a pattern's
-     (Config_key_scan): every spelling of the label that OCaml accepts is one node, and prose about
-     the convention -- including this comment's neighbours in the scanned files -- is not code at
-     all. An exemption reaches a named TOP-LEVEL function and nothing nested inside it, so a local
-     helper, however it is introduced, forwards keys on its own account. *)
+     1): those files go on reading configuration in the ordinary way everywhere else, and a new
+     forwarding helper in either of them fails like anywhere else. What counts as a use, and which
+     function it sits in, are the parse tree's answers rather than a pattern's (Config_key_scan):
+     every spelling of the label that OCaml accepts is one node, and prose about the convention --
+     including this comment's neighbours in the scanned files -- is not code at all. An exemption
+     reaches a named TOP-LEVEL function and nothing nested inside it, so a local helper, however it
+     is introduced, forwards keys on its own account. *)
   let forwarding_sites =
     Map.of_alist_exn
       (module String)
       [
-        ( "utils.ml",
+        ("config_keys.ml", Set.singleton (module String) "bool_of_config_string");
+        ( "config.ml",
           Set.of_list
             (module String)
             [
-              "bool_of_config_string";
               "resolve_config_value";
               "resolve_bootstrap_config";
               "get_global_arg_with_source";
@@ -272,11 +272,11 @@ let () =
      `U.settings.k` under an alias, at any depth) vanishes from the census: a key read only that way
      at codegen could then be classified code-borne and pass digest_completeness unchallenged (Codex
      P2, rounds 14 and 15). The READ is what is checked, not the scope, so a qualified record
-     expression like row.ml's `Utils.{ value; unique_id }` is not a finding. utils.ml is where the
-     record lives, so its own unqualified reads are the definition, not a hidden call site. *)
+     expression like row.ml's `Utils.{ value; unique_id }` is not a finding. The modules that
+     initialize the record use its local name. *)
   List.iter source_files ~f:(fun fname ->
       let base = Stdlib.Filename.basename fname in
-      if not (String.equal base "utils.ml") then
+      if not (List.mem Config_key_scan.settings_sources base ~equal:String.equal) then
         let original = In_channel.read_all fname in
         List.iter (Config_key_scan.unqualified_settings_reads original) ~f:(fun offset ->
             fail

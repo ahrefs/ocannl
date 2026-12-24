@@ -1,2 +1,3 @@
 a doc comment leaves the generated eager keys byte-identical: true
-the same read as code adds the probe key: true
+live reads add exactly one distinct key per generator input: true
+omitting a source argument is refused by the module census: true

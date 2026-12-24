@@ -2529,7 +2529,7 @@
 # ---------------------------------------------------------------------------
 # The built-in profile payloads
 #
-# Reproduced from the embedded string constants in `arrayjit/lib/utils.ml` (the
+# Reproduced from the embedded string constants in `arrayjit/lib/config_keys.ml` (the
 # `test_config_consistency` test fails if the two drift apart). Each line below is a line
 # of the payload with a `# ` prefix added, so that copying this file states no settings;
 # the payload itself is an ordinary partial `ocannl_config`.

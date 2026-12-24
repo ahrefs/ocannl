@@ -1106,7 +1106,7 @@ let raw_entries =
         "[scanner-refusal:f183d4fa8451402727499389f65d55a4] known_config_keys";
         "[scanner-refusal:9a0c38727d642eb678b4707766f25708] known_config_keys";
         "[scanner-refusal:1ce67444f994f72961fbc476c23dcd84] sets keys missing";
-        "[scanner-refusal:2651df7744050e9d7f649f390b7c53b1] payload quoted in";
+        "[scanner-refusal:16eaaf135f38d5a92d6bbe2d28fdaa15] payload quoted in";
         "[scanner-refusal:3a6832937329cda23c716c3883e04cb2] has no '";
         "[scanner-refusal:8bb76ad7cf948a8181b88ee36b0148c6] scanned files share";
         "[scanner-refusal:11c8ffb35753ffb6f87da20d2ba6654f] Utils.settings";
@@ -1462,7 +1462,7 @@ let raw_direct_evidence =
       "test_config_consistency refuses the malformed tree, exiting 1: true" );
     ( "test_config_consistency.ml:1ce67444f994f72961fbc476c23dcd84",
       "test_config_consistency refuses the malformed tree, exiting 1: true" );
-    ( "test_config_consistency.ml:2651df7744050e9d7f649f390b7c53b1",
+    ( "test_config_consistency.ml:16eaaf135f38d5a92d6bbe2d28fdaa15",
       "test_config_consistency refuses the malformed tree, exiting 1: true" );
     ( "test_config_consistency.ml:3a6832937329cda23c716c3883e04cb2",
       "test_config_consistency refuses the malformed tree, exiting 1: true" );
