@@ -65,9 +65,9 @@ type rates = {
   compile_s : float;
   winner_s : float;
   by_reuse : (float * float) option;
-      (** [Some (cold_s, cached_s)]: instead of the rates above, every compile but the base one --
-          the baseline's, each candidate's (the floors' too) and the winner's -- is charged [cold_s]
-          when it compiled kernels and reused none, [cached_s] otherwise. *)
+      (** [Some (cold_s, cached_s)]: each search compile after the base -- the baseline's, each
+          candidate's (the floors' too) and the winner's -- is charged [cold_s] when it compiled
+          kernels and reused none, [cached_s] otherwise. *)
 }
 
 (* The search in flight's charges and rates, and its compile records in order, each with the clock
@@ -81,7 +81,8 @@ let () =
   Autotune.install_compile_observer (fun r ->
       (match (!active, r.Autotune.compile_stage) with
       | Some (c, { by_reuse = Some (cold_s, cached_s); _ }), stage
-        when not (String.equal stage "base_compile") ->
+      (* Logging adds a diagnostic after the search has chosen its winner. *)
+        when not (String.equal stage "base_compile" || String.equal stage "untuned_control") ->
           if String.equal stage "candidate" && not (is_floor r.compile_attempt) then
             c.compiles <- c.compiles + 1;
           if String.equal stage "winner_compile" then c.recompiles <- c.recompiles + 1;
@@ -231,13 +232,19 @@ let () =
   p_all2 "base: the crowned routine computes the untuned output bit for bit" o.output
     default_reference ~f:Float.equal
 
-(* --- the cache: the cold compiles stop counting once a compile reuses a kernel. Every compile is
-   charged by what it reused: 4 s when it compiled kernels and reused none, 1 s otherwise (the
-   floors' and the winner's recompile too), against a 20 s budget, in a cold scope --- *)
+(* --- the cache: the cold compiles stop counting once a compile reuses a kernel. Each search
+   compile after the base is charged by what it reused: 4 s when it compiled kernels and reused
+   none, 1 s otherwise (the floors' and the winner's recompile too), against a 20 s budget, in a
+   cold scope --- *)
 
 let () =
   let budget = 20. and cold_s = 4. and cached_s = 1. in
-  let o, c, records = search ~cold:true ~budget:"20" ~by_reuse:(cold_s, cached_s) ~tag:"cache" () in
+  let cache ~log ~tag =
+    Autotune.with_streams ~log @@ fun () ->
+    search ~cold:true ~budget:"20" ~by_reuse:(cold_s, cached_s) ~tag ()
+  in
+  let o, c, records = cache ~log:false ~tag:"cache" in
+  let _, logged, _ = cache ~log:true ~tag:"cache_logged" in
   p "cache: in the cold scope, the serial baseline's compile compiled its kernels and reused none"
     (baseline_compiled_cold records);
   (* The clock as the first compile that reused a kernel returned, and the non-floor compiles after
@@ -261,11 +268,11 @@ let () =
         (after_non_floor
         = Float.iround_towards_zero_exn ((budget -. reused_at -. (2. *. cached_s)) /. cached_s) + 1
         );
-      p "cache: the winner's recompile was charged once" (c.recompiles = 1);
+      p "cache: the winner's recompile was charged once" (c.recompiles = 1 && logged.recompiles = 1);
       p
         "cache: the search ended within the budget, the cold compiles and the winner's recompile \
          included"
-        Float.(c.clock <= budget);
+        Float.(c.clock <= budget && logged.clock <= budget);
       p "cache: it was cut by the budget" (searched o && o.report.Autotune.budget_cut);
       p_all2 "cache: the crowned routine computes the untuned output bit for bit" o.output
         default_reference ~f:Float.equal

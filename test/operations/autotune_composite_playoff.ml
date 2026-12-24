@@ -359,8 +359,7 @@ let () =
 (* The untuned control under a scoped [~log:true]: the logged search times everything the unlogged
    [ties] did, in the same phases, then the control once more with no phase. Its window is real (the
    measurement seam scripts candidates only), so it moves no crown. *)
-let () =
-  (* Without this, a line below could come from the ambient config rather than the override. *)
+let check_search_streams () =
   p "streams: the ambient config leaves both diagnostic streams off" (streams_off ());
   let logged, lines =
     Stderr_capture.lines (fun () ->
@@ -391,7 +390,7 @@ let () =
 (* [Train.tune_placements]' [?log] and [?progress] cover the whole call: its own arm lines (no
    longer a config read of their own) and, by inheritance, both arms' searches. Every window is
    scripted alike: nothing here is about the ranking. *)
-let () =
+let check_placement_streams () =
   let pa = Fissioned_chain.matrix ~label:"pa" ~modulus:11 ~offset:0. ~stride:0.125 in
   let pb = Fissioned_chain.matrix ~label:"pb" ~modulus:7 ~offset:(-3.) ~stride:1. in
   let%op pc = pa * pb in
@@ -416,6 +415,13 @@ let () =
     (progress_lines lines [ "event=search_done" ] = 2
     && progress_lines lines [ "event=stage"; "stage=untuned_control" ] = 2);
   p "streams: both overrides end with the tune_placements call" (streams_off ())
+
+(* Give just the two captured calls a quiet enclosing scope. Even when trace parity turns both
+   streams on, their lines must come from the overrides and both switches must be restored. *)
+let () =
+  Autotune.with_streams ~log:false ~progress:false @@ fun () ->
+  check_search_streams ();
+  check_placement_streams ()
 
 (* gh-ocannl-1665: the playoff's near ties are decided in shared windows. The composites' times are
    scripted by what each holds, relative to the recombined composite [R], the first composite timed:
