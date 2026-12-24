@@ -31,6 +31,11 @@ Usage: gh1600_txn_fit.py CELL [CELL ...] [--band B] [--sector 32|64|128] [--rate
             closed (`preset_unmatched` / `seeded_plan_unmatched`, exit 2, no stdout). With
             `--staged-rate`, the same cell's census applies to its `NOSTG_LISTING` reference too.
             Without `--census`, retains the legacy `baseline` / unique `F_seeded[...]` lookup.
+            Each listing with a seeded row or a census plan needs exactly one
+            `rank-site: seed seeded_label=...` record from that listing, never a pick or a
+            filename. Match the full F_seeded label (including its plan digest), or `none`
+            for the configured F_preset fallback. Missing or different identities refuse
+            the fit (exit 2, no stdout). A legacy leaf-only listing needs no seed join.
   --band    relative measured difference below which a pair counts as tied (default 0.10).
   --sector  the counting unit whose excess is priced (default 32: what the score counts).
   --rate    evaluate this one rate (sectors/s; `none`: no transaction term) instead of sweeping:
@@ -130,8 +135,11 @@ class StockReplicates(NamedTuple):
     def uses_preset(self, label):
         return uses_preset(self.plan, self.digest, label)
 
-    def uses_seeded_plan(self, label):
-        return uses_seeded_plan(self.plan, label)
+    def seeded_plan(self):
+        if uses_seeded_plan(self.plan, "seeded"):
+            return self.plan
+        seeded = [t for t in self.times if t.startswith("F_seeded[")]
+        return seeded[0] if len(seeded) == 1 else None
 
 
 def stock_replicates(path, census=()):
@@ -165,16 +173,12 @@ def row_replicates(label, stock, cell_name=None):
     if label == "default":
         key = "baseline"
     elif label == "seeded":
-        if stock.uses_seeded_plan(label):
-            if stock.plan not in stock.times:
-                raise ValueError(
-                    f"{prefix}seeded_plan_unmatched label={label!r} plan={stock.plan!r}")
-            key = stock.plan
-        else:
-            seeded = [t for t in stock.times if t.startswith("F_seeded[")]
-            if len(seeded) != 1:
-                return None
-            key = seeded[0]
+        key = stock.seeded_plan()
+        if key is None:
+            return None
+        if key not in stock.times:
+            raise ValueError(
+                f"{prefix}seeded_plan_unmatched label={label!r} plan={key!r}")
     else:
         key = label
     return (stock.times[key], None) if key in stock.times else None
@@ -243,19 +247,25 @@ def occupancy(wg, thr, cap, tpm):
 
 
 def listing(path):
-    """Label -> (rank_ms, position, admitted, kernels)."""
+    """The listing's seed identity and label -> (rank_ms, position, admitted, kernels)."""
+    seed = None
     ranks, kernels = {}, {}
     with open(path) as f:
         # bench_output's one reader of the rank-site lines (gh-ocannl-1767).
         lines = bench_output.rank_site_lines(f.read())
     for kind, fields, _ in lines:
-        if kind == "explain" and fields.get("rank_ms", "n/a") != "n/a":
+        if kind == "seed":
+            if seed is not None or not fields.get("seeded_label"):
+                raise ValueError(f"{path}: expected one seed record with seeded_label")
+            seed = fields["seeded_label"]
+        elif kind == "explain" and fields.get("rank_ms", "n/a") != "n/a":
             ranks[fields["label"]] = (float(fields["rank_ms"]), len(ranks),
                                       fields.get("admitted") != "false")
         elif kind == "kernels" and "label" in fields:
             kernels[fields["label"]] = [parse_kernel(k)
                                         for k in fields.get("kernels", "").split(";") if k]
-    return {l: (r, pos, adm, kernels.get(l)) for l, (r, pos, adm) in ranks.items()}
+    rows = {l: (r, pos, adm, kernels.get(l)) for l, (r, pos, adm) in ranks.items()}
+    return seed, rows
 
 
 def rescore(kernels, rate, sector, occ=None, staged=None, shared=None, idle=None, barrier=None):
@@ -305,7 +315,16 @@ def load_cell(spec, census=()):
         raise ValueError(f"{tsv}: no calibration rows")
     cands = {}
     bad = []
-    for label, (rank, pos, adm, kernels) in listing(explain).items():
+    seed, rows = listing(explain)
+    if stock.plan is not None or "seeded" in rows:
+        # A plan that changed nothing is None to seeded_plan, but the timing census
+        # names the configured preset. Its replicates still come from preset-digest.
+        timed = stock.plan or stock.seeded_plan()
+        expected = "none" if stock.uses_preset("seeded") else timed
+        if seed is None or seed != expected:
+            raise ValueError(
+                f"{name}: seeded_plan_mismatch listed={seed!r} timed={timed!r} in {explain}")
+    for label, (rank, pos, adm, kernels) in rows.items():
         resolved = row_replicates(label, stock, name)
         if resolved is None or kernels is None:
             continue

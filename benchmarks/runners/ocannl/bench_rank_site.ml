@@ -11,6 +11,8 @@
    [coal-k] layout merges (gh-ocannl-1279), at [BENCH_SITE_DIMS=b,s,j,h,e] (default
    [8,128,256,8,32]).
 
+   [rank-site: seed] names the listing's plan, or [none] for the default pipeline.
+
    Always: one [rank-site: explain] line per candidate [Autotune.model_explain ~coalesced:true]
    lists -- the incumbent, then every whole-routine sketch leaf, then the coalesced branch's leaves
    the tuner seeds beside them (gh-ocannl-1278; [admitted] there says whether the leaf's uncoalesced
@@ -180,24 +182,29 @@ let () =
                       k.ek_transactions_uncovered k.ek_workgroup_bytes k.ek_block_threads
                       k.ek_occupancy k.ek_staged_bytes k.ek_shared_loads k.ek_idle_bytes
                       k.ek_barriers)))));
+  let facts = Context.backend_facts ctx in
+  let seed_label plan = Option.value_map plan ~default:"none" ~f:Autotune.seeded_plan_label in
+  let listing_seed () =
+    let limits = Context.hardware_limits ctx in
+    let caps = Context.codegen_capabilities ctx in
+    Context.lowered_for_decisions ~name ctx comp Ir.Indexing.Empty
+    |> Context.lowered_transform_input
+    |> Autotune.seeded_plan ~capabilities:caps ~facts ~limits
+         ~accum_prec:caps.Ir.Backend_intf.accum_prec ~static_indices:[]
+    |> seed_label
+  in
+  let print_seed label = Stdio.printf "rank-site: seed site=%s seeded_label=%S\n%!" site label in
+  let pick_enabled = Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_PICK") (Some "1") in
+  (* A GPU search derives this same plan on its base lowering. Observe it there when possible:
+     deriving it twice prints two gate and plan records, which gh1253_gate_compare rejects. *)
+  let observe_search = tune && (not pick_enabled) && Ir.Backend_intf.binds_hardware_grid facts in
+  let seeded_label = lazy (listing_seed ()) in
+  if not observe_search then print_seed (Lazy.force seeded_label);
   (* [BENCH_PICK=1] (gh-ocannl-1278): what [Autotune.model_default] actually picks here under the
-     configuration in force, read off the compile itself. Nothing is timed. [seeded_label] names the
-     seeded plan under the same configuration as the tuner labels its seed ([F_seeded[...]], the
-     plan's content digest included, gh-ocannl-1477): a pick of ["seeded"] is joined to a timing
-     only where the timed seed is this very plan -- a profile's [auto] gate can seed a different
-     plan than the timing cell's pinned threshold. *)
-  if Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_PICK") (Some "1") then (
-    let seeded_label =
-      let limits = Context.hardware_limits ctx in
-      let caps = Context.codegen_capabilities ctx in
-      match
-        Autotune.seeded_plan ~capabilities:caps ~facts:(Context.backend_facts ctx) ~limits
-          ~accum_prec:caps.Ir.Backend_intf.accum_prec ~static_indices:[]
-          (Context.lowered_for_decisions ~name:(name ^ "_pick") ctx comp Ir.Indexing.Empty)
-      with
-      | Some plan -> Autotune.seeded_plan_label plan
-      | None -> "none"
-    in
+     configuration in force. A profile's [auto] gate can seed a different plan than the timing
+     cell's pinned threshold. *)
+  if pick_enabled then (
+    let seeded_label = Lazy.force seeded_label in
     let pick = ref None in
     let pick_ctx, pick_routine =
       Autotune.model_default ~name:(name ^ "_pick")
@@ -243,11 +250,27 @@ let () =
     let phase_trace =
       Option.equal String.equal (Stdlib.Sys.getenv_opt "BENCH_PHASE_TRACE") (Some "1")
     in
-    let run_tune () =
+    let search () =
       with_candidate_sources ctx ~name (fun name ->
           Autotune.tune ~search:true ~rounds:0 ~cache_dir:"" ~name
             ~report:(fun r -> report := Some r)
             ctx comp Ir.Indexing.Empty)
+    in
+    let run_tune () =
+      if not observe_search then search ()
+      else
+        let observed = ref None in
+        let seam = Autotune.on_seeded_plan in
+        let previous = Autotune.Seam.get seam in
+        let result =
+          Autotune.Seam.with_value seam
+            (fun plan ->
+              observed := Some (seed_label plan);
+              previous plan)
+            search
+        in
+        print_seed (Option.value_or_thunk !observed ~default:listing_seed);
+        result
     in
     let _ctx, _routine =
       if not phase_trace then run_tune ()

@@ -106,7 +106,9 @@
 # shipped rate (TXN_RATE=R, the backend's advisory; unset: no transaction-term check), judges the
 # rate on stock medians (from .tsv.stock when a profile timing cell appended, with the stock timing
 # censuses passed via --census for preset-digest attribution) against the measured spread (p90/p10
-# of the fastest admitted candidate);
+# of the fastest admitted candidate). Disabling the term can change the seed. A
+# seeded_plan_mismatch fails just that fit. Regenerate old listings with the seed record
+# and use a notxn listing and stock timings for the same plan.
 # NO_COALESCED=1 for a backend that does not admit the coalesced layouts.
 # gh-ocannl-1821: and a `nostg` arm (model_staged_copy_rate none: no staged-copy term, a continuous
 # launch fill, and no coalesced layouts admitted through the copy rate) -- the fill-only reference
