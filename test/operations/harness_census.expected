@@ -168,8 +168,12 @@ tools/test-affected-tests-repository.sh	tools/test-test-run-bisect.sh
 tools/test-affected-tests-repository.sh	tools/test-test-run-common.sh
 tools/test-affected-tests-repository.sh	tools/test-typecheck-scan-cases.sh
 tools/test-affected-tests-repository.sh	tools/typecheck-scan-cases.sh
+tools/test-affected-tests-runner.sh	arrayjit/lib/dune	declares	--only '^comment-only eager key inputs$'
+tools/test-affected-tests-runner.sh	arrayjit/lib/gen_config_keys/*	declares	--only '^comment-only eager key inputs$'
+tools/test-affected-tests-runner.sh	arrayjit/lib/gen_config_keys/generate_eager_config_keys.ml
 tools/test-affected-tests-runner.sh	scripts/harness-support.sh
 tools/test-affected-tests-runner.sh	scripts/process-group.sh
+tools/test-affected-tests-runner.sh	test/support/config_key_reader.ml
 tools/test-affected-tests-runner.sh	tools/affected-tests.sh
 tools/test-affected-tests-runner.sh	tools/batch-backends.sh
 tools/test-affected-tests-runner.sh	tools/bisect-steps.sh

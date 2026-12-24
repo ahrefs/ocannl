@@ -371,8 +371,8 @@ if harness_leg 'probe library split'; then
   printf 'let () = ()\n' >"$repo/p7/t/p7c.ml"
   for t in p7a p7b p7c; do : >"$repo/p7/t/$t.expected"; done
   git_q add -A p7 && git_q commit -qm split-fixture || exit 2
-  split_to() { # BIG-EXTRA: rewrite p7/dune with moved split out, BIG-EXTRA added to big's fields
-    printf '(library (name big) (modules big) (libraries small)%s)\n(library (name small) (modules moved))\n' "$1" >"$repo/p7/dune"
+  split_to() { # BIG-EXTRA [SMALL-EXTRA]
+    printf '(library (name big) (modules big) (libraries small)%s)\n(library (name small) (modules moved)%s)\n' "$1" "${2:-}" >"$repo/p7/dune"
   }
   printf '(library (name big) (modules big moved added))\n' >"$repo/p7/dune"
   printf 'let h () = ()\n' >"$repo/p7/added.ml"
@@ -382,11 +382,21 @@ if harness_leg 'probe library split'; then
   split_to ''
   affected --referenced-only HEAD
   expect 'a library split in a dune file alone ranks first what names a module of either library' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
-  if grep -q 'p7/dune: compared with the old revision: .*2 library stanza(s) changed only in their modules or libraries' "$err" &&
+  if grep -q 'p7/dune: compared with the old revision: .*2 library stanza(s) changed only in their modules, visibility or libraries' "$err" &&
      grep -qx 'affected: link-only: @p7/t/runtest-p7c' "$err"; then
     report 0 'the split says which stanzas it reached by their modules, and names the link-only alias'
   else report 1 'the split says which stanzas it reached by their modules, and names the link-only alias' "$(cat "$err")"; fi
-  split_to ' (flags (:standard -w -a))'
+  split_to '' ' (private_modules moved)'
+  reach_control 'a new library hiding the moved module still ranks by name' \
+    'qw(modules private_modules libraries)' 'qw(modules libraries)' --referenced-only HEAD -- \
+    @p7/t/runtest-p7a @p7/t/runtest-p7b -- @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
+  printf '(library (name big) (modules big moved) (private_modules moved))\n' >"$repo/p7/dune"
+  affected --referenced-only HEAD
+  expect 'hiding a module in place still reaches its users and ranks link-only last' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b
+  split_to '' ' (private_modules (:standard))'
+  affected --referenced-only HEAD
+  expect 'an ordered set in private_modules keeps the library whole' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
+  split_to ' (flags (:standard -w -a))' ' (private_modules moved)'
   affected --referenced-only HEAD
   expect '... and a flags change beside it keeps big whole' 0 @p7/t/runtest-p7a @p7/t/runtest-p7b @p7/t/runtest-p7c
   git_q checkout -q -- p7/dune || exit 2

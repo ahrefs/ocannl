@@ -184,6 +184,11 @@
 # and is omitted by internal `--for-prepush`, while plain `affected` still
 # prints it last for inspection. First-tier data reads (scans, odoc, doc rules,
 # generated-module and stub inputs) and reach from any other changed path stay.
+# One exception (gh-ocannl-3061): arrayjit/lib/eager_config_keys.ml, written
+# directly by gen_config_keys/generate_eager_config_keys.exe on sibling .ml
+# arguments. It reads parsed configuration calls and emits keys, ignoring
+# comments and locations. A comment-only argument owned by that same library
+# adds no whole-library hit. Other actions, rule changes and scans stay in.
 # Deliberately NOT covered (fail-closed, keeping ordinary reach): inline or
 # trailing comments on lines carrying code, unrecognized brace-delimited openers
 # at lexical boundaries, missing quote closers, added/deleted/mode-changed/
@@ -457,9 +462,11 @@
 #     executables or tests stanza (compile flags live in rules not asked) by its
 #     literal names as dune lists them here, and a changed `(alias)` stanza's
 #     per-test alias. A library form whose only differences are its literal
-#     `modules` and `libraries` (a split; gh-ocannl-1651) is reached by its
-#     modules instead, both sides' (its archive, alias-module and preprocessing
-#     rules changing with them), so the link-only ranking reads it. A changed form of any other kind (`env`, `subdir`,
+#     `modules`, `private_modules` and `libraries` (a split; gh-ocannl-1651,
+#     gh-ocannl-3061) is ranked by both sides' modules, including names that
+#     only changed visibility. Changed ordered-set expressions, variables,
+#     flags or preprocessing keep it whole, as does an unresolved generated
+#     module (including eager_config_keys in utils). A changed form of any other kind (`env`, `subdir`,
 #     `include`, `dirs`, an unknown head, an `(alias)` with an action), a
 #     changed rule this reader cannot map to an owner, or a failed comparison
 #     keeps the reach below for that file, and says why.
@@ -4723,6 +4730,7 @@ sub compiled_owners {
                 && $st[$_]{units}{$x} } 0 .. $#st;
 }
 my (%runs, %reads, %globs, %via, %adeps, %copies_one);
+my %eager_inputs;   # direct source arguments only, before folding transitive reads
 my %queried;
 # An alias some stanza makes depend on files (a rule with targets, an
 # `(alias)` stanza, `copy_files`): `dune rules @ALIAS` expands those
@@ -4836,6 +4844,16 @@ while (@queue) {
       my $t = strip_ctx($f) // next;
       $runs{$t} = \%r; $reads{$t} = \%p; $globs{$t} = \@g; $via{$t} = [sort keys %v]; $adeps{$t} = \%ad;
       $copies_one{$t} = 1 if $is_copy;
+      if ($t eq "arrayjit/lib/eager_config_keys.ml" && ref $act && @$act == 3
+          && $act->[0] eq "with-stdout-to" && $act->[1] eq "eager_config_keys.ml") {
+        my $run = $act->[2];
+        if (ref $run && @$run > 2 && $run->[0] eq "run"
+            && $run->[1] eq "gen_config_keys/generate_eager_config_keys.exe") {
+          for my $arg (@$run[2 .. $#$run]) {
+            $eager_inputs{$t}{"arrayjit/lib/$1"} = 1 if !ref $arg && $arg =~ m{\A(?:\./)?([\w']+\.ml)\z};
+          }
+        }
+      }
     }
     $next{$_} = 1 for grep { !$queried{$_} } keys %v;
   }
@@ -5112,7 +5130,7 @@ if (@scoped) {
       my %left = map { $_ => ($side eq "new" ? $count{$_} : -$count{$_}) } keys %count;
       for my $r (@{$forms{$side}{$f} // []}) { push @changed_forms, { %$r, side => $side } if $left{$r->{canon}}-- > 0 }
     }
-    # A library form that changed only in which modules it holds and which
+    # A library form that changed only in which modules it holds or hides and which
     # libraries it links, by literal names (a split, a merge, a module moved
     # between libraries, with no text of a module changed; gh-ocannl-1651), is
     # reached by its modules rather than as a whole: what it links runs the same
@@ -5136,6 +5154,7 @@ if (@scoped) {
       \%h;
     };
     my $literal = sub { my ($fl) = @_; !$fl || !grep { ref $_ || /^[:\\]|%\{/ } @$fl[1 .. $#$fl] };
+    my %membership = map { $_ => 1 } qw(modules private_modules libraries);
     my $membership_only = sub {   # changed library form -> 1 when only its membership differs
       my ($r) = @_;
       my $other = $r->{side} eq "new" ? "old" : "new";
@@ -5147,12 +5166,12 @@ if (@scoped) {
         my $f2 = $form_fields->($theirs) or return 0;
         for my $k (sort keys %{{ %$f1, %$f2 }}) {
           next if canon($f1->{$k} // []) eq canon($f2->{$k} // []);
-          return 0 unless ($k eq "modules" || $k eq "libraries") && $literal->($f1->{$k}) && $literal->($f2->{$k});
+          return 0 unless $membership{$k} && $literal->($f1->{$k}) && $literal->($f2->{$k});
         }
         return 1;
       }
-      return 0 if !$f1->{modules} || grep { !/^(?:name|public_name|package|modules|libraries|synopsis)$/ } keys %$f1;
-      return $literal->($f1->{modules}) && $literal->($f1->{libraries}) ? 1 : 0;
+      return 0 if !$f1->{modules} || grep { !$membership{$_} && !/^(?:name|public_name|package|synopsis)$/ } keys %$f1;
+      return !grep { !$literal->($f1->{$_}) } keys %membership;
     };
     my (%split, %split_mods);   # stanza index -> 1; -> {Module => 1} its old side held
     my $split_lib = sub { my ($sd, $n) = @_; scalar grep { $split{$_} && $st[$_]{dir} eq $sd && $st[$_]{units}{$n} } 0 .. $#st };
@@ -5190,7 +5209,10 @@ if (@scoped) {
           if (@ix && $kind eq "library" && $membership_only->($r)) {
             $split{$_} = 1 for @ix;
             my ($x) = grep { defined } map { $lib_forms{$r->{side}}{$_} } @{$r->{names}};
-            for my $i (@ix) { $split_mods{$i}{ucfirst $_} = 1 for grep { !ref } @{dfield($x, "modules") // []} }
+            for my $field (qw(modules private_modules)) {
+              my $names = dfield($x, $field) // next;
+              for my $i (@ix) { $split_mods{$i}{ucfirst $_} = 1 for grep { !ref } @$names }
+            }
             next;
           }
           if (@ix) { $whole{$_} = 1 for @ix; next }
@@ -5288,7 +5310,7 @@ if (@scoped) {
     my @by_membership = grep { !$whole{$_} } sort { $a <=> $b } keys %split;
     for my $i (@by_membership) {
       $hit{$i} = $other_hit{$i} = 1;
-      hit_reason($i, $f, "$f (a compared dune edit changed only its modules or libraries)");
+      hit_reason($i, $f, "$f (a compared dune edit changed only its modules, visibility or libraries)");
       for my $m (keys %{$st[$i]{mods}}, keys %{$split_mods{$i} // {}}) { $mod_hit{$i}{$m} = 1; $mod_paths{$m}{"\0membership"} = 1 }
     }
     $hit{$_} = $whole_hit{$_} = 1 for keys %whole;
@@ -5298,7 +5320,7 @@ if (@scoped) {
     $direct_path{"\@$_"} //= $f for keys %direct_here;
     $delta_paths{$_} //= $f for @paths;
     push @parts, scalar(keys %whole) . " stanza(s) changed as a whole" if %whole;
-    push @parts, scalar(@by_membership) . " library stanza(s) changed only in their modules or libraries (" .
+    push @parts, scalar(@by_membership) . " library stanza(s) changed only in their modules, visibility or libraries (" .
       join(", ", map { label($_) } @by_membership) . "), reached by their modules" if @by_membership;
     push @parts, scalar(keys %direct_here) . " alias(es) whose own rules changed" if %direct_here;
     print STDERR "affected: $f: compared with $cmp_side: " . join(", ", @parts) . "\n";
@@ -5364,7 +5386,7 @@ sub disabled_stanzas {
   return $disabled_here{$d} = \@forms;
 }
 
-my (%library_module, %ppx_driver_changed);
+my (%library_module, %ppx_driver_changed, %pending_eager);
 for my $p (@changed) {
   my ($d, $b) = dir_of($p);
   for my $a (@al) {
@@ -5376,9 +5398,12 @@ for my $p (@changed) {
   if (@gen) {
     my %seen_g;
     my @g = grep { !$seen_g{$_}++ } map { @{$generated{$_}} } @gen;
-    $hit{$_} = $whole_hit{$_} = 1 for @g;
+    $hit{$_} = 1 for @g;
+    my $eager = @gen == 1 && $eager_inputs{$gen[0]}{$p};
+    if ($eager) { $pending_eager{$_}{$p} = 1 for @g }
+    else { $whole_hit{$_} = 1 for @g }
     $ppx_driver_changed{$p} = 1 if grep { is_ppx_driver($_) } @g;
-    hit_reason($_, $p, "$p (the rule generating " . join(", ", @gen) . " reads it)") for @g;
+    hit_reason($_, $p, "$p (the rule generating " . join(", ", @gen) . " reads it)", $eager) for @g;
     push @parts, "the rule generating " . join(", ", @gen) . " reads it: " . join(", ", map { label($_) } @g);
   }
   for my $o (grep { /\.o$/ && reads($_, $p, $d, $b) } @stub_targets) {
@@ -6370,6 +6395,12 @@ if (-f "$tmp/ml-diff") {
     $comment_only_module{$p} = 1 if $clean && defined $path_defs{$p} && !$changed_code;
     $path_ft_eligible{$p} = 1 if $clean;
   }
+}
+
+# A proven comment already reaches its own library as a module. Never undo
+# another reason for that library to be whole (including a changed rule).
+for my $i (keys %pending_eager) {
+  $whole_hit{$i} = 1 if grep { !$lib_mod_hit{$i}{$_} || !$comment_only_module{$_} } keys %{$pending_eager{$i}};
 }
 
 # Read a source file's For_testing structure on demand (cached for unchanged siblings).
