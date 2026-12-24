@@ -417,7 +417,12 @@ STOP_WT="$TMP/wt"
 mkdir -p "$STOP_RUNS" "$STOP_WT"
 STOP_RUNS=$(cd "$STOP_RUNS" && pwd -P)
 STOP_WT=$(cd "$STOP_WT" && pwd -P)
-stop_last=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" paths last) || stop_last=
+# The runner cds to its own root. Relocating only the state leaves status
+# last watching for unpublished launches in the developer's worktree.
+STOP_SRC=$STOP_WT/tools/test-run.sh
+stage_shared "$STOP_WT"
+cp "$SRC" "$STOP_SRC" || exit 2
+stop_last=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$STOP_SRC" paths last) || stop_last=
 
 # A leg that cannot establish its premise must skip, not pass: without a pgid
 # reader the fixture could name THIS shell's group and stop would signal the
