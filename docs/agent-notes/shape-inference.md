@@ -1061,12 +1061,14 @@ files.
   have the wrong known product and no singleton works, elimination can take the direct
   closed word with the exact fixed product. Thus `[]◇[6_rgb; 1]` and `[6_rgb]◇[1]` keep
   both axes for 6. Held caps and shorter inherited hints still limit the choice.
-  For a packed draw with its own free counter, `process_shape_row` restores the concrete
-  word before the empty or unit shortcut can consume it. Check `held_totals` there too,
-  since a pending total can share a counter without appearing in the row bounds.
-  In `row_closure_guess`, two einsums
-  give the draw's pointwise consumers the same six-cell batch on opposite flanks.
-  Closing the draw to the common flanks gave one value for all six cells.
+  For a packed draw, `entry_for_closing` checks the full word against inherited hints
+  before restoring it. Joining those hints with empty common flanks first would hide
+  a conflicting third consumer. The block demand must fit the counter, including any
+  operands under `uniform_at`. Check both stored sharers and `held_totals`, including
+  emissions from Stage 3 on, when `Terminal_row` can first close a packed parameter.
+  In `row_closure_guess` the bare `uniform ()` already has a stored batch total when
+  `Shape_row` reaches the empty shortcut at Stage 4. Closing to the common flanks
+  gave one value for six cells.
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and

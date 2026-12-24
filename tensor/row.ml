@@ -7197,11 +7197,13 @@ let counter_sharers env ~draw counter =
       | _ -> false)
 
 (* gh-ocannl-2319: whether the block [counter]'s own dimension bounds admit [blocks]: no other
-   dimension relation, a GLB of that size if any, and a minimum it meets. *)
-let counter_accepts_blocks env counter blocks =
+   result bound, a GLB of that size if any, and a minimum it meets. Operands must be absent unless
+   the caller can establish they follow the counter. *)
+let counter_accepts_blocks ?(accept_operand = fun _ -> false) env counter blocks =
   match find_dim env.dim_env counter with
   | None -> true
-  | Some (Bounds_dim { res = []; opnd = []; glb; constr; _ }) -> (
+  | Some (Bounds_dim { res = []; opnd; glb; constr; _ }) when List.for_all opnd ~f:accept_operand
+    -> (
       let demand = get_default_dim ~d:blocks () in
       Option.for_all glb ~f:(fun glb -> equal_dim (subst_dim env glb) demand)
       &&
@@ -7311,7 +7313,7 @@ let closing_target ~held_caps env v (glb : row) =
    candidate, including held comparisons and the common flanks of flat joins. A direct bound does
    not hide a shorter upstream bound. Follow [res] links once per node, also through diamonds and
    cycles. No speculative comparison enters the store. *)
-let sizing_entry_with_cut ~held_caps env v =
+let sizing_entry_with_cut ?(uncut_direct = false) ~held_caps env v =
   let local v glb = closing_target ~held_caps env v (subst_row env glb) in
   match find_row env.row_env v with
   | Some (Bounds_row { may_inherit = true; res = _ :: _ as res; glb; _ } as entry) ->
@@ -7352,7 +7354,10 @@ let sizing_entry_with_cut ~held_caps env v =
       (* Inherited hints can shorten the direct cap further, but their discarded axes are not
          evidence about this variable's last axis. Measure the final cut against [v]. *)
       let direct = Option.map glb ~f:(fun g -> subst_row env g) in
-      let hint = Option.map direct ~f:(fun g -> fst (closing_target ~held_caps env v g)) in
+      let hint =
+        if uncut_direct then direct
+        else Option.map direct ~f:(fun g -> fst (closing_target ~held_caps env v g))
+      in
       let glb = visit (Set.singleton (module Row_var) v) hint res in
       let cut =
         match (direct, glb) with
@@ -7407,24 +7412,34 @@ let mixed_word ~held_caps env v ~cut (cand : row) =
           Some original
       | _ -> None)
 
-(* gh-ocannl-3050: a packed draw fills a concrete use site. Equal ranks already joined flat, so a
-   change of marker alone must not reduce the draw's block demand. Leave shared or constrained
-   counters to the existing broadcast policy. *)
+(* A pointwise key and the offsets under [uniform_at] follow the block count. Only unbounded
+   operands whose sole result is the counter can do so freely. *)
 let packed_can_fill ~held_totals env v constr (glb : row) =
-  match constr with
-  | Total_elems { numerator = Strided_var { var; round_up = true; _ }; divided_by = []; _ } -> (
+  match packed_draw_counter constr with
+  | None -> false
+  | Some var -> (
       match (subst_dim env (Var var), collect_factors (glb.beg_dims @ glb.dims)) with
-      | Var counter, Some (cells, []) when cells > 0 -> (
+      | Var counter, Some (cells, []) ->
+          let accept_operand x =
+            match find_dim env.dim_env x with
+            | Some
+                (Bounds_dim
+                   {
+                     res = [ parent ];
+                     glb = None;
+                     constr = Unconstrained_dim;
+                     is_in_param = false;
+                     _;
+                   }) ->
+                equal_dim_var counter parent
+            | _ -> false
+          in
           (not (Set.mem (held_totals env) counter))
           && List.is_empty (counter_sharers env ~draw:v counter)
-          &&
-          match find_dim env.dim_env counter with
-          | None
-          | Some (Bounds_dim { res = []; opnd = []; glb = None; constr = Unconstrained_dim; _ }) ->
-              true
-          | _ -> false)
+          && Option.exists
+               (round_up_blocks env constr ~counter cells)
+               ~f:(counter_accepts_blocks ~accept_operand env counter)
       | _ -> false)
-  | _ -> false
 
 let total_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut (cand : row) =
   (* A mixed split can hide a complete fit, e.g. [6; 1] cut to [1]. Keep a working singleton and a
@@ -8204,7 +8219,7 @@ let%track5_sexp eliminate_rows_constraint ~held_caps ~deferred_dims ~no_glb_defa
    reach is no target to close it to (gh-ocannl-1955). Its flank still bounds the variable's last
    axes, which [eliminate_row_constraint] reads from the environment where it must give the row axes
    (gh-ocannl-2035). *)
-let entry_for_closing ?(terminal = false) ~held_caps ~stage env v =
+let entry_for_closing ?(terminal = false) ?held_totals ~held_caps ~stage env v =
   let entry, cut =
     match find_row env.row_env v with
     | Some (Bounds_row { is_in_param = false; constr = Unconstrained; _ }) as e
@@ -8216,6 +8231,22 @@ let entry_for_closing ?(terminal = false) ~held_caps ~stage env v =
   match entry with
   | Some (Bounds_row { glb = Some glb; _ } as entry) when rank_refutes_glb v (subst_row env glb) ->
       (Some (update_row_entry entry ~glb:None ()), Uncut)
+  | Some (Bounds_row { glb = Some cand; constr; res; may_inherit; _ } as bounds)
+    when is_packed_draw_constr constr -> (
+      (* Common flanks can be empty before an inherited hint even reaches the join. Recheck the full
+         candidate against those same hints before committing the extra axes. *)
+      let compatible word =
+        (not may_inherit) || List.is_empty res
+        ||
+        match sizing_entry_with_cut ~uncut_direct:true ~held_caps env v with
+        | Some (Bounds_row { glb = Some joined; _ }), _ -> same_glb_axes word joined
+        | _ -> false
+      in
+      match (held_totals, mixed_word ~held_caps env v ~cut cand) with
+      | Some held_totals, Some word
+        when compatible word && packed_can_fill ~held_totals env v constr word ->
+          (Some (update_row_entry bounds ~glb:(Some word) ()), Uncut)
+      | _ -> (entry, cut))
   | entry -> (entry, cut)
 
 let update_dim_is_param ~origin d is_p env =
@@ -8227,8 +8258,9 @@ let update_dim_is_param ~origin d is_p env =
         add_param_dim_sites env ~direct:true (param_sites_of_origin origin) [ v ]
     | _ -> env
 
-let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~no_glb_default
-    ~(stage : stage) ~is_param origin env (r_subst : Substituted_row.t) : Env_result.t =
+let%track5_sexp close_row_terminal ~held_caps ~held_totals ~deferred_dims ~has_pending_total_row
+    ~no_glb_default ~(stage : stage) ~is_param origin env (r_subst : Substituted_row.t) :
+    Env_result.t =
   let ({ beg_dims; dims; bcast; prov } as _r : row) = (r_subst :> row) in
   let suffix () = List.map dims ~f:(fun d -> Terminal_dim (is_param, d, origin)) in
   match bcast with
@@ -8245,7 +8277,7 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
       (* Close the bare row variable to empty Broadcastable; the original row's beg_dims is
          preserved through substitution via s_row_one's uniform composition. *)
       let no_further_axes = close_row_var_empty ~origin v prov in
-      let entry, cut = entry_for_closing ~terminal:true ~held_caps ~stage env v in
+      let entry, cut = entry_for_closing ~terminal:true ~held_totals ~held_caps ~stage env v in
       let choice =
         match entry with
         | Some (Bounds_row { glb = Some cand; constr; _ }) when is_stage3_up stage ->
@@ -8448,19 +8480,7 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
          7), re-emit the [Shape_row] so those vars get revisited: consuming the constraint here
          would leave them unresolved forever. *)
       let keep = if final && not pending_window then [] else [ Shape_row (r, origin) ] in
-      let entry, cut = entry_for_closing ~held_caps ~stage env v in
-      (* Recover the concrete draw before the empty/unit shortcut and Stage 5 elimination. This
-         owner sees pending totals too, including those emitted earlier in the pass. *)
-      let entry =
-        match entry with
-        | Some (Bounds_row { glb = Some cand; constr; _ } as bounds)
-          when is_packed_draw_constr constr -> (
-            match mixed_word ~held_caps env v ~cut cand with
-            | Some word when packed_can_fill ~held_totals env v constr word ->
-                Some (update_row_entry bounds ~glb:(Some word) ())
-            | _ -> entry)
-        | _ -> entry
-      in
+      let entry, cut = entry_for_closing ~held_totals ~held_caps ~stage env v in
       match entry with
       | (Some (Bounds_row { constr = Unconstrained; _ }) | None) when has_pending_total_row env v ->
           (* Do not close [v] as unconstrained while a single-row [Total_elems] on [v] sits pending
@@ -9194,8 +9214,8 @@ let%debug4_sexp process_constraint ~(stage : stage) ~held_caps ~deferred_dims ~h
          close-down default of [process_shape_row] (gh-ocannl-544). *)
       (match r.bcast with Row_var v -> add_resolve_at_use v | Broadcastable -> ());
       Env_result.to_pair
-        (close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_row ~no_glb_default ~stage
-           ~is_param origin env r_subst)
+        (close_row_terminal ~held_caps ~held_totals ~deferred_dims ~has_pending_total_row
+           ~no_glb_default ~stage ~is_param origin env r_subst)
   | Shape_row (r, origin) ->
       let r_subst = Substituted_row.subst env r in
       validate_valid_windows_in_row ~trace:[ Row_mismatch [ (r_subst :> row) ] ] (r_subst :> row);
@@ -9506,7 +9526,8 @@ let%debug4_sexp rec solve_inequalities ~(stage : stage)
             ~no_glb_default ~replayed_sum env ineq
         in
         if is_stage2_up stage then remember_caps more_ineqs;
-        if is_stage6_up stage then remember_emitted_totals env more_ineqs;
+        (* A packed parameter can take the full mixed bound at Stage 3. *)
+        if is_stage3_up stage then remember_emitted_totals env more_ineqs;
         if is_stage4_up stage then remember_emitted_total_rows env more_ineqs;
         (more_ineqs @ emitted, env)
       with Shape_error (s, trace) ->
