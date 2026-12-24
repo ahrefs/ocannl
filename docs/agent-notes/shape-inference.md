@@ -1049,7 +1049,9 @@ files.
   plain unknown with unit quotient takes a broadcastable 1 so later bounds remain possible.
   Generic `Shape_row` elimination still takes a singleton for an unknown trailing axis even
   when the cap is feasible. For total 6 and `[2; x]` it gives `[6]` in both orders, while
-  `Terminal_row` gives `[2; 3]`.
+  `Terminal_row` gives `[2; 3]`. The Stage 4 `Shape_row` choice also precedes later
+  equalities (gh-ocannl-3051). With that bound and total installed at Stage 1, the
+  equality `v = [2; 3]` succeeds at Stage 3 but fails on rank at Stage 5.
   With a dropped suffix, the joined last axis must match or be unknown (gh-ocannl-3002).
   A genuine rank-zero cap and a rigid mismatch still reach the bound check. An unknown
   trailing variable can take the singleton at release. This covers bounds queued after
