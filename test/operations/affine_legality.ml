@@ -441,6 +441,37 @@ let () =
       (if ok then "" else "  UNSOUND")
   in
   let f1 = sym () and f2 = sym () in
+  let constant = Idx.Index_vec.of_array [| Idx.Fixed_idx 0 |] in
+  let exact n ~domain =
+    match (Aff.fiber_cardinality ~domain constant, Aff.fiber_cardinality_ub ~domain constant) with
+    | `Exact l, `Exact u -> l = n && u = n
+    | _ -> false
+  in
+  Verdict.p "both fiber bounds exact on 3 by 4" (exact 12 ~domain:[ (f1, 3); (f2, 4) ]);
+  Verdict.p "both fiber bounds exact at max_int"
+    (exact Int.max_value ~domain:[ (f1, Int.max_value) ]);
+  let overflow name widths =
+    let domain = List.map widths ~f:(fun width -> (sym (), width)) in
+    Verdict.p
+      (name ^ ": saturated lower bound")
+      (match Aff.fiber_cardinality ~domain constant with
+      | `At_least n -> n = Int.max_value
+      | _ -> false);
+    Verdict.p
+      (name ^ ": no finite upper bound")
+      (match Aff.fiber_cardinality_ub ~domain constant with `Unknown -> true | _ -> false)
+  in
+  overflow "negative wrap" [ 1 lsl 31; 1 lsl 31 ];
+  (* 9 times this width is 2^63 + 1. *)
+  overflow "wrap to one" [ 3; 3; (Int.max_value / 9 * 2) + 1 ];
+  let sum = Idx.Index_vec.of_array [| aff [ (1, f1); (1, f2) ] 0 |] in
+  let wide = [ (f1, 1 lsl 31); (f2, 1 lsl 31) ] in
+  Verdict.p "sum: omit one widest symbol before multiplication"
+    (match Aff.fiber_cardinality_ub ~domain:wide sum with `At_most n -> n = 1 lsl 31 | _ -> false);
+  Verdict.p "sum: unmentioned multiplier overflows the upper bound"
+    (match Aff.fiber_cardinality_ub ~domain:((sym (), 1 lsl 31) :: wide) sum with
+    | `Unknown -> true
+    | _ -> false);
   check_fiber ~name:"absent symbol product" ~domain:[ (f1, 3); (f2, 4) ] [| Idx.Iterator f1 |];
   check_fiber ~name:"all pinned (mixed radix)"
     ~domain:[ (f1, 4); (f2, 3) ]

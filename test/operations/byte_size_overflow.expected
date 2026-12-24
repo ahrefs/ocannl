@@ -18,15 +18,23 @@ plan_arena_offsets: align_up overflow near max_int returns None: true
 plan_arena_offsets: negative item size returns None: true
 plan_arena_offsets: disjoint large peers share offset 0: true
 plan_pool_segments: sum overflow splits into two segments: true
+link delta refuses overflowing working segments: refused with User_error: true
+link delta refuses overflowing constant groups: refused with User_error: true
+link delta preserves exact maximum totals: true
 plan_pool_segments: align_up overflow near max_int splits into two segments: true
 plan_pool_segments: already-aligned max_int with 0-byte peer fits without spurious overflow: true
 plan_pool_segments refuses negative byte size: refused with User_error: true
+one visit still inlines: true
+visit product wrapping to one materializes: true
+visit width overflow materializes even at max_int cap: true
+overlapping visits past max_int materialize: true
 
 === C_syntax: heap_locals and local_decl_bytes ===
 precondition: 16 + Int.max_value wraps below routine_stack_locals_bytes: true
 Grid admits an exact max_int footprint: true
 Grid declines per-node byte overflow: true
 Grid declines aggregate overflow at max_int cap: true
+Grid names the overflow at max_int cap: true
 heap_locals: sum overflow spills huge_valid to heap and keeps small on stack: true
 heap_locals default bytes refuses byte-overflow node: refused with User_error: true
 heap_locals: zero-extent with max_int peer fits on stack (0 bytes): true

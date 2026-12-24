@@ -510,6 +510,12 @@ let grid_serial_reason_string = function
         "local %s fails the shared rule, and its first access per iteration is not a standalone \
          covering write (fails the privatization rule)"
         local
+  | Grid_private_over_cap { private_bytes; cap }
+    when private_bytes = Int.max_value && cap = Int.max_value ->
+      Printf.sprintf
+        "the size of its privatized tiles per chunk overflows int, over cc_grid_private_bytes_cap \
+         = %d"
+        cap
   | Grid_private_over_cap { private_bytes; cap } ->
       Printf.sprintf
         "its privatized tiles take %d bytes per chunk, over cc_grid_private_bytes_cap = %d"

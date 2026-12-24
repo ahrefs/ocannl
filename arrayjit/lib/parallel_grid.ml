@@ -351,7 +351,8 @@ let parallel_grid_safe ~is_local ~syntax ~private_bytes_cap ~sym ~grid_range
     | Some why, _ -> Error why
     | None, Some bytes when bytes <= cap -> Ok (List.rev !privatized, !ptr_aliased, !shared, bytes)
     | None, bytes ->
-        (* Saturate only the diagnostic: even a maximum cap cannot fit an overflow. *)
+        (* Saturate only the diagnostic. An exact maximum fits a maximum cap, so the renderer can
+           identify overflow when both numbers in a refusal are maximal. *)
         Error
           (Grid_private_over_cap { private_bytes = Option.value bytes ~default:Int.max_value; cap })
 

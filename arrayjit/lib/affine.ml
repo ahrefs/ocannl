@@ -708,60 +708,43 @@ let covers_box ~range (coords : coord array) : bool =
 
 (** {2 Counting} *)
 
+let fiber_product domain ~pinned =
+  List.fold domain ~init:(Some 1) ~f:(fun acc (s, w) ->
+      if pinned s then acc else Option.bind acc ~f:(Idx.Checked.Int.mul w))
+
 let fiber_cardinality ~(domain : (Idx.symbol * int) list) (idcs : Idx.Index_vec.t) :
     [ `Exact of int | `At_least of int ] =
   (* An [Affine]'s terms are coalesced ({!Indexing.affine}), so zero or cancelling terms do not
      count as mentions -- [Indexing.affine_injective] never sees them either, and a symbol it never
      sees must contribute its width to the fiber. *)
   let mentions s = Idx.Index_vec.exists idcs ~f:(Idx.axis_index_mentions_symbol s) in
-  let base = List.fold domain ~init:1 ~f:(fun acc (s, w) -> if mentions s then acc else acc * w) in
-  let symbol_range s =
-    List.Assoc.find domain s ~equal:Idx.equal_symbol |> Option.value ~default:1
-  in
-  if Idx.Index_vec.affine_injective ~symbol_range idcs then `Exact base else `At_least base
+  match fiber_product domain ~pinned:mentions with
+  | None -> `At_least Int.max_value
+  | Some base ->
+      let symbol_range s =
+        List.Assoc.find domain s ~equal:Idx.equal_symbol |> Option.value ~default:1
+      in
+      if Idx.Index_vec.affine_injective ~symbol_range idcs then `Exact base else `At_least base
 
-(* The per-component bound: the solutions of [Σ c_k·s_k = const] over a box are pinned once all
-   symbols but one are fixed, so one component admits at most the product of its symbols' widths
-   divided by the largest of them, times the widths of the mentioned symbols it does not constrain.
-   Uninterpretable components ([Sub_axis], [Concat]) constrain nothing. *)
 let fiber_cardinality_ub ~(domain : (Idx.symbol * int) list) (idcs : Idx.Index_vec.t) :
-    [ `Exact of int | `At_most of int ] =
-  let in_domain s = List.Assoc.mem domain s ~equal:Idx.equal_symbol in
-  let width s = List.Assoc.find domain s ~equal:Idx.equal_symbol |> Option.value ~default:1 in
-  let mentioned =
-    Idx.Index_vec.to_list idcs
-    |> List.concat_map ~f:Idx.symbols_of_index
-    |> List.dedup_and_sort ~compare:Idx.compare_symbol
-    |> List.filter ~f:in_domain
-  in
-  let base =
-    List.fold domain ~init:1 ~f:(fun acc (s, w) ->
-        if List.mem mentioned s ~equal:Idx.equal_symbol then acc else acc * w)
-  in
-  if Idx.Index_vec.affine_injective ~symbol_range:width idcs then `Exact base
-  else
-    let product syms = List.fold syms ~init:1 ~f:(fun acc s -> acc * width s) in
-    let component_bound (idx : Idx.axis_index) : int option =
-      match idx with
-      | Idx.Fixed_idx _ | Idx.Sub_axis | Idx.Concat _ -> None
-      | Idx.Iterator _ | Idx.Affine _ -> (
-          let syms = List.filter (Idx.symbols_of_index idx) ~f:in_domain in
-          match syms with
-          | [] -> None
-          | _ ->
-              let widths = List.map syms ~f:width in
-              let wmax = List.fold widths ~init:1 ~f:max in
-              let own = List.fold widths ~init:1 ~f:( * ) / wmax in
-              let others =
-                List.filter mentioned ~f:(fun s -> not (List.mem syms s ~equal:Idx.equal_symbol))
-              in
-              Some (own * product others))
-    in
-    let best =
-      Idx.Index_vec.fold idcs ~init:(product mentioned) ~f:(fun acc idx ->
-          match component_bound idx with Some b -> min acc b | None -> acc)
-    in
-    `At_most (base * best)
+    [ `Exact of int | `At_most of int | `Unknown ] =
+  match fiber_cardinality ~domain idcs with
+  | `Exact n -> `Exact n
+  | `At_least _ -> (
+      (* Each affine component pins any one of its symbols once all others are fixed. The tightest
+         such bound omits the widest pinnable symbol from the whole box. Omit it before multiplying,
+         since even a representable quotient can have an oversized numerator. *)
+      let pinnable s =
+        Idx.Index_vec.exists idcs ~f:(function
+          | Idx.Fixed_idx _ | Idx.Sub_axis | Idx.Concat _ -> false
+          | (Idx.Iterator _ | Idx.Affine _) as idx -> Idx.axis_index_mentions_symbol s idx)
+      in
+      let widest =
+        List.filter domain ~f:(fun (s, _) -> pinnable s)
+        |> List.max_elt ~compare:(fun (_, a) (_, b) -> Int.compare a b)
+      in
+      let pinned s = Option.exists widest ~f:(fun (t, _) -> Idx.equal_symbol s t) in
+      match fiber_product domain ~pinned with Some n -> `At_most n | None -> `Unknown)
 
 (* gh-ocannl-1676: the frame a vector run of [len] consecutive FLAT cells moves in, read off a view
    built WITHOUT [?vec] — the run as one more term of one known coordinate, where {!apply_vec}'s

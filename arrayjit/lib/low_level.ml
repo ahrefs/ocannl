@@ -3346,12 +3346,17 @@ let write_overlap_groups (items : ('w * read_charge) list) ~(touch : 'w -> 'w ->
   |> List.sort ~compare:(fun (a, _) (b, _) -> Int.compare a b)
   |> List.map ~f:(fun (_, g) -> List.map g ~f:snd)
 
+let checked_loop_width lo hi =
+  Option.bind (Indexing.Checked.Int.sub hi lo) ~f:(Indexing.Checked.Int.add 1)
+
 (* Each enclosing loop binder mapped to its full trip count, an inner binder shadowing an outer one.
    Shared by {!trace_node_facts} and {!check_and_store_virtual}. *)
 let binder_widths (ctx : Access_fold.context) =
   List.fold_right ctx.loops
     ~init:(Map.empty (module Indexing.Symbol))
-    ~f:(fun (b : Access_fold.binder) m -> Map.set m ~key:b.index ~data:(b.to_ - b.from_ + 1))
+    ~f:(fun (b : Access_fold.binder) m ->
+      Map.set m ~key:b.index
+        ~data:(Option.value (checked_loop_width b.from_ b.to_) ~default:Int.max_value))
 
 (* Structural facts pass (gh-554): a single non-enumerating program-order traversal computing the
    per-node facts of {!traced_array} that are not affine questions — setter/reader structure,
@@ -13857,9 +13862,9 @@ let reads_covered_query ?(guards_dominate = false) (static_indices : Indexing.st
    dynamic reads are skipped like the tracer's defensive [Get_dynamic] arm (the construct postdates
    this analysis); guarded reads count (guards-taken). The bound over-approximates where the engine
    cannot prove per-site exactness or pairwise disjointness — erring toward materialization, the
-   safe direction for the visit cap. *)
+   safe direction for the visit cap. [None] exceeds even a cap of [Int.max_value]. *)
 let read_multiplicity_query (static_indices : Indexing.static_symbol list)
-    (accs : Tn.t Affine.access list) : Tn.t -> int =
+    (accs : Tn.t Affine.access list) : Tn.t -> int option =
   let statics_set = Indexing.statics_set static_indices in
   let static_range = static_bounds static_indices in
   let exempt = rmw_exempt ~statics_set in
@@ -13869,28 +13874,36 @@ let read_multiplicity_query (static_indices : Indexing.static_symbol list)
         Hashtbl.add_multi reads_by_tn ~key:a.a_tn ~data:a);
   fun tn ->
     match Hashtbl.find reads_by_tn tn with
-    | None -> 0
-    | Some sites ->
-        let sites = Array.of_list sites in
-        let bounds =
-          Array.map sites ~f:(fun a ->
-              let domain =
-                List.map (Affine.Loop_chain.to_alist a.Affine.a_loops) ~f:(fun (s, (lo, hi)) ->
-                    (s, hi - lo + 1))
-              in
-              match Affine.fiber_cardinality_ub ~domain a.a_map with `Exact n | `At_most n -> n)
-        in
-        Array.foldi sites ~init:0 ~f:(fun i acc a ->
-            let total =
-              Array.foldi sites ~init:bounds.(i) ~f:(fun j acc' b ->
-                  if
-                    j = i
-                    || not
-                         (Affine.may_touch_same_cell ~static_range ~dims:(Lazy.force tn.Tn.dims) a b)
-                  then acc'
-                  else acc' + bounds.(j))
-            in
-            max acc total)
+    | None -> Some 0
+    | Some sites -> (
+        let exception Overflow in
+        let checked = function Some n -> n | None -> Stdlib.raise_notrace Overflow in
+        try
+          let sites = Array.of_list sites in
+          let bounds =
+            Array.map sites ~f:(fun a ->
+                let domain =
+                  List.map (Affine.Loop_chain.to_alist a.Affine.a_loops) ~f:(fun (s, (lo, hi)) ->
+                      (s, checked (checked_loop_width lo hi)))
+                in
+                match Affine.fiber_cardinality_ub ~domain a.a_map with
+                | `Exact n | `At_most n -> n
+                | `Unknown -> Stdlib.raise_notrace Overflow)
+          in
+          Some
+            (Array.foldi sites ~init:0 ~f:(fun i acc a ->
+                 let total =
+                   Array.foldi sites ~init:bounds.(i) ~f:(fun j acc' b ->
+                       if
+                         j = i
+                         || not
+                              (Affine.may_touch_same_cell ~static_range
+                                 ~dims:(Lazy.force tn.Tn.dims) a b)
+                       then acc'
+                       else checked (Indexing.Checked.Int.add acc' bounds.(j)))
+                 in
+                 max acc total))
+        with Overflow -> None)
 
 (* An access under a dead loop ([to_ < from_]: the body never executes) never happens: drop it from
    the metric views, like the retired tracer, which never enumerated such loops — a dead write must
@@ -14073,17 +14086,14 @@ let footprint_eligibility_query (static_indices : Indexing.static_symbol list)
                 |> List.filter ~f:(fun s -> not (Set.mem statics_set s))
                 |> Set.of_list (module Indexing.Symbol)
               in
-              let fiber =
-                let domain =
-                  List.filter_map (Affine.Loop_chain.to_alist a.a_loops) ~f:(fun (s, (lo, hi)) ->
-                      Option.some_if (Set.mem syms s) (s, hi - lo + 1))
-                in
-                match Affine.fiber_cardinality ~domain a.a_map with `Exact f | `At_least f -> f
-              in
-              Result.map ~f:(fun cells -> (cells, fiber, writers))
+              (* Every symbol of this scratch box occurs in the read map, so its absent-symbol
+                 product (the per-cell charge) is one. Decline a box we cannot size. *)
+              Result.map ~f:(fun cells -> (cells, 1, writers))
               @@ Set.fold_result syms ~init:1 ~f:(fun cells s ->
                   match Affine.Loop_chain.find a.a_loops s with
-                  | Some (0, hi) -> Ok (cells * (hi + 1))
+                  | Some (0, hi) ->
+                      Option.bind (checked_loop_width 0 hi) ~f:(Indexing.Checked.Int.mul cells)
+                      |> Result.of_option ~error:"scratch cell count overflows int"
                   | Some _ -> Error "enclosing loop is not zero-based"
                   | None -> Error "index symbol bound by no enclosing loop")
     in
@@ -14094,8 +14104,10 @@ let footprint_eligibility_query (static_indices : Indexing.static_symbol list)
           List.fold_result sites
             ~init:(0, 0, Set.empty (module Tn))
             ~f:(fun (cells, per_cell, readers) a ->
-              Result.map (site a) ~f:(fun (c, f, w) ->
-                  (cells + c, per_cell + f, Set.union readers w)))
+              Result.bind (site a) ~f:(fun (c, f, w) ->
+                  match Indexing.Checked.Int.add cells c with
+                  | None -> Error "scratch cell count overflows int"
+                  | Some total -> Ok (total, per_cell + f, Set.union readers w)))
         with
         | Ok (0, _, _) -> Not_footprintable "only read-modify-write self-reads"
         | Ok (cells, per_cell, readers) -> Footprint_cells { cells; per_cell; readers }
@@ -14120,12 +14132,7 @@ let template_facts (traced_store : traced_store) ~self (at : Indexing.Index_vec.
           | Some at when not ([%equal: Indexing.Index_vec.t] at idcs) ->
               Access_fold.Continue (extent, complex)
           | _ ->
-              let ranges =
-                List.fold (List.rev ctx.loops)
-                  ~init:(Map.empty (module Indexing.Symbol))
-                  ~f:(fun acc (b : Access_fold.binder) ->
-                    Map.set acc ~key:b.index ~data:(b.to_ - b.from_ + 1))
-              in
+              let ranges = binder_widths ctx in
               let extent =
                 match Affine.fiber_cardinality ~domain:(Map.to_alist ranges) idcs with
                 | `Exact n | `At_least n -> max extent n
@@ -14383,7 +14390,7 @@ let log_fanin_alternatives ~entered ~groups tn ~alts ~fanin ~capped =
 type placement_env = {
   mutable optim_ctx : optimize_ctx;
   traced_store : traced_store;
-  read_multiplicity : (Tn.t -> int) Lazy.t;
+  read_multiplicity : (Tn.t -> int option) Lazy.t;
   footprint : (Tn.t -> footprint_eligibility) Lazy.t;
   footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t;
   tentative_constexpr : Tn.t Hash_set.t;
@@ -14416,7 +14423,8 @@ let exceeds_reduction_cap env extent = env.reduction_cap >= 0 && extent > env.re
 let subject_to_visit_cap ~is_complex =
   is_complex || not (virtualize_settings ()).inline_simple_computations
 
-let exceeds_visit_cap env tn = (Lazy.force env.read_multiplicity) tn > env.max_visits
+let exceeds_visit_cap env tn =
+  match (Lazy.force env.read_multiplicity) tn with None -> true | Some n -> n > env.max_visits
 
 (* gh-ocannl-1735: whether the per-node heuristics still have [tn] to decide -- an unspecified
    placement that is not a scalar constexpr awaiting its deferred commitment. *)
@@ -14954,7 +14962,7 @@ type analysis_facts = {
   an_merge_node : Tnode.t option;
   an_reads_covered :
     (Tn.t -> [ `Covered | `Covered_rmw_exempt of string | `Unknown of string ]) Lazy.t;
-  an_visit_counts : (optimize_ctx -> Tn.t -> int) Lazy.t;
+  an_visit_counts : (optimize_ctx -> Tn.t -> int option) Lazy.t;
   an_affine_replay_cap : (cap:int -> Tn.t -> bool) Lazy.t;
   an_footprint : (Tn.t -> footprint_eligibility) Lazy.t;
       (** gh-ocannl-616: decision-independent like the other metrics — which reads the footprint
@@ -16861,7 +16869,9 @@ let compute_flip_candidates ~read_multiplicity ~(input_ctx : optimize_ctx)
             let flips =
               if traced.has_assignment then flips else List.filter flips ~f:(equal_reading `Inline)
             in
-            let mult = max 1 ((Lazy.force read_multiplicity) tn) in
+            let mult =
+              max 1 (Option.value ((Lazy.force read_multiplicity) tn) ~default:Int.max_value)
+            in
             (* One recompute per node, whichever alternatives it prices. *)
             let modeled = lazy (price tn) in
             let alternative fa_flip =
