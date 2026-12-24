@@ -1057,6 +1057,16 @@ files.
   trailing variable can take the singleton at release. This covers bounds queued after
   the owner in the same solve, leaving general divisor guesses and packed-draw ordering
   alone.
+  A mixed split can also drop a required prefix (gh-ocannl-3050). When the common flanks
+  have the wrong known product and no singleton works, elimination can take the direct
+  closed word with the exact fixed product. Thus `[]◇[6_rgb; 1]` and `[6_rgb]◇[1]` keep
+  both axes for 6. Held caps and shorter inherited hints still limit the choice.
+  For a packed draw with its own free counter, `process_shape_row` restores the concrete
+  word before the empty or unit shortcut can consume it. Check `held_totals` there too,
+  since a pending total can share a counter without appearing in the row bounds.
+  In `row_closure_guess`, two einsums
+  give the draw's pointwise consumers the same six-cell batch on opposite flanks.
+  Closing the draw to the common flanks gave one value for all six cells.
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and

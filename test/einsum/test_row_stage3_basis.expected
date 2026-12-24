@@ -81,6 +81,14 @@ owner parity 5b Shape_row mixed [6] quotient (queued) -> [], x=6(default): true
 owner parity 5b Shape_row mixed [6] quotient (installed) -> [], x=6(default): true
 owner parity 6 Shape_row [x] (queued) -> [6(default)], x=6(default): true
 owner parity 6 Shape_row [x] (installed) -> [6(default)], x=6(default): true
+owner parity Terminal_row mixed [6_rgb; 1] flat first (queued) -> [6(rgb); 1(default)]: true
+owner parity Terminal_row mixed [6_rgb; 1] flat first (installed) -> [6(rgb); 1(default)]: true
+owner parity Shape_row mixed [6_rgb; 1] flat first (queued) -> [6(rgb); 1(default)]: true
+owner parity Shape_row mixed [6_rgb; 1] flat first (installed) -> [6(rgb); 1(default)]: true
+owner parity Terminal_row mixed [6_rgb; 1] split first (queued) -> [6(rgb); 1(default)]: true
+owner parity Terminal_row mixed [6_rgb; 1] split first (installed) -> [6(rgb); 1(default)]: true
+owner parity Shape_row mixed [6_rgb; 1] split first (queued) -> [6(rgb); 1(default)]: true
+owner parity Shape_row mixed [6_rgb; 1] split first (installed) -> [6(rgb); 1(default)]: true
 owner parity named Terminal_row [6_rgb] (queued) -> [6(rgb)]: true
 owner parity named Terminal_row [6_rgb] (installed) -> [6(rgb)]: true
 owner parity named Shape_row [6_rgb] (queued) -> [6(rgb)]: true

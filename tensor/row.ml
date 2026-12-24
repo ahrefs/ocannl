@@ -7393,7 +7393,53 @@ let dropped_suffix cut (cand : row) =
   | Truncated original when List.is_empty cand.dims -> Some original
   | Uncut | Truncated _ -> None
 
-let singleton_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut cand =
+(* gh-ocannl-3050: only a marker change on the direct bound licenses its full word. Respect a held
+   comparison or a shorter inherited hint. *)
+let mixed_word ~held_caps env v ~cut (cand : row) =
+  match cut with
+  | Uncut -> None
+  | Truncated original -> (
+      match find_row env.row_env v with
+      | Some (Bounds_row { closing_flanks = Some (l, r); _ })
+        when l = List.length cand.beg_dims
+             && r = List.length cand.dims
+             && not (Map.mem !(Lazy.force held_caps) v) ->
+          Some original
+      | _ -> None)
+
+(* gh-ocannl-3050: a packed draw fills a concrete use site. Equal ranks already joined flat, so a
+   change of marker alone must not reduce the draw's block demand. Leave shared or constrained
+   counters to the existing broadcast policy. *)
+let packed_can_fill ~held_totals env v constr (glb : row) =
+  match constr with
+  | Total_elems { numerator = Strided_var { var; round_up = true; _ }; divided_by = []; _ } -> (
+      match (subst_dim env (Var var), collect_factors (glb.beg_dims @ glb.dims)) with
+      | Var counter, Some (cells, []) when cells > 0 -> (
+          (not (Set.mem (held_totals env) counter))
+          && List.is_empty (counter_sharers env ~draw:v counter)
+          &&
+          match find_dim env.dim_env counter with
+          | None
+          | Some (Bounds_dim { res = []; opnd = []; glb = None; constr = Unconstrained_dim; _ }) ->
+              true
+          | _ -> false)
+      | _ -> false)
+  | _ -> false
+
+let total_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut (cand : row) =
+  (* A mixed split can hide a complete fit, e.g. [6; 1] cut to [1]. Keep a working singleton and a
+     candidate whose product is still open. *)
+  let fallback () =
+    match mixed_word ~held_caps env v ~cut cand with
+    | Some original when fixed && is_stage3_up stage -> (
+        match
+          ( collect_factors (cand.beg_dims @ cand.dims),
+            collect_factors (original.beg_dims @ original.dims) )
+        with
+        | Some (short, []), Some (full, []) when short <> d && full = d -> `Full original
+        | _ -> `Keep_constraint)
+    | _ -> `Keep_constraint
+  in
   if d = 1 then `Keep_constraint
   else
     match dropped_suffix cut cand with
@@ -7401,26 +7447,26 @@ let singleton_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut cand =
         match fold_held_caps ~held_caps env v (rigid_trailing_dim original) with
         | Some (Dim axis as dim) when axis.d = d -> `Matching (Some dim)
         | None when is_stage3_up stage -> `Default
-        | None | Some _ -> `Keep_constraint)
+        | None | Some _ -> fallback ())
     | None when last_dim_is (trailing_glb_dims cand) (( = ) d) ->
         `Matching (fold_held_caps ~held_caps env v (rigid_trailing_dim cand))
     | None
       when fixed && is_stage3_up stage && is_broadcastable cand.bcast
            && match List.last (trailing_glb_dims cand) with Some (Var _) -> true | _ -> false ->
         `Default
-    | None -> `Keep_constraint
+    | None -> fallback ()
 
 (* gh-ocannl-3001: keep a closed bound's rank if its known product leaves a possible quotient for
    the open factors. Even an impossible bound must reach the ordinary check unless elimination can
-   replace it with a singleton satisfying the fixed total. *)
+   replace it with a singleton or the full word satisfying the fixed total. *)
 let closing_total ~held_caps ~stage env v ~cut (cand : row) constr =
   match constr with
   | Total_elems { numerator = Num_elems d as numerator; divided_by = []; _ }
     when d <> 1 && is_broadcastable cand.bcast -> (
       let dims = cand.beg_dims @ cand.dims in
       let fallback () =
-        match singleton_from_candidate ~fixed:true ~held_caps ~stage env v ~d ~cut cand with
-        | `Matching _ | `Default -> `Singleton
+        match total_from_candidate ~fixed:true ~held_caps ~stage env v ~d ~cut cand with
+        | `Matching _ | `Default | `Full _ -> `Eliminate
         | `Keep_constraint -> `Keep
       in
       match collect_factors dims with
@@ -7437,7 +7483,7 @@ let closing_total ~held_caps ~stage env v ~cut (cand : row) constr =
           | _ -> `Keep))
   | _ -> `Keep
 
-let overrides_rank = function `Singleton -> true | `Keep | `Unit_axis _ -> false
+let overrides_rank = function `Eliminate -> true | `Keep | `Unit_axis _ -> false
 
 (* gh-ocannl-2370: predict the demand of the same closing candidate used by [process_shape_row].
    Held comparisons can turn a stored extent into a broadcast singleton and change the block count.
@@ -7801,7 +7847,8 @@ let%track5_sexp rec eliminate_row_constraint ?(owner = `Rows_constr) ~held_caps 
               in
               defer_or_default ~d (fold_held_caps evidence)
           | Num_elems d, [], Some cand -> (
-              match singleton_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut cand with
+              match total_from_candidate ~fixed ~held_caps ~stage env v ~d ~cut cand with
+              | `Full r2 -> deferred [ Row_eq { r1; r2; origin } ]
               | `Matching rigid -> singleton_row_eq ~d ~site:56 rigid
               | `Default -> defer_or_default ~d (fold_held_caps None)
               | `Keep_constraint when from_refuted && is_stage3_up stage ->
@@ -8289,7 +8336,7 @@ let%track5_sexp close_row_terminal ~held_caps ~deferred_dims ~has_pending_total_
              strict default 1 would reject a later non-unit bound. *)
           match choice with
           | `Unit_axis x -> close (s_dim_one_in_row x ~value:(get_bcast_dim ~d:1 ()) glb)
-          | `Keep | `Singleton -> close glb)
+          | `Keep | `Eliminate -> close glb)
       | _ when is_stage6_up stage -> Env_result.make [] env
       | _ ->
           [%log6 "terminal row: keeping", (_r : row), "as", (r1 : row)];
@@ -8402,6 +8449,18 @@ let%track5_sexp process_shape_row ~held_caps ~deferred_dims ~held_totals ~has_pe
          would leave them unresolved forever. *)
       let keep = if final && not pending_window then [] else [ Shape_row (r, origin) ] in
       let entry, cut = entry_for_closing ~held_caps ~stage env v in
+      (* Recover the concrete draw before the empty/unit shortcut and Stage 5 elimination. This
+         owner sees pending totals too, including those emitted earlier in the pass. *)
+      let entry =
+        match entry with
+        | Some (Bounds_row { glb = Some cand; constr; _ } as bounds)
+          when is_packed_draw_constr constr -> (
+            match mixed_word ~held_caps env v ~cut cand with
+            | Some word when packed_can_fill ~held_totals env v constr word ->
+                Some (update_row_entry bounds ~glb:(Some word) ())
+            | _ -> entry)
+        | _ -> entry
+      in
       match entry with
       | (Some (Bounds_row { constr = Unconstrained; _ }) | None) when has_pending_total_row env v ->
           (* Do not close [v] as unconstrained while a single-row [Total_elems] on [v] sits pending

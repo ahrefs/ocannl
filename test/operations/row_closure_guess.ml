@@ -262,3 +262,27 @@ let () =
   Shape.set_sym_dim s symbol;
   let ctx = Train.forward_once (context ()) y in
   p "uniform1 is the route that sizes one" (Array.length (Context.get_values ctx y.Tensor.value) = 6)
+
+(* gh-ocannl-3050: each contraction fixes the batch row of its relu result to the table's. Count the
+   materialized draw itself, since the tables make the result vary even with a scalar. *)
+let () =
+  let run first second () =
+    let u = TDSL.uniform () ~input_dims:[] ~output_dims:[] () in
+    let consume batch_alignment =
+      let c = NTDSL.reshape ~batch_alignment ~l:"c" ~b:[ 6 ] ~o:[] (values 6) () in
+      let%op y = relu u +* "..b..|; ..b..| => ..b..|" c in
+      y
+    in
+    let a = consume first in
+    let b = consume second in
+    let%op y = a + b in
+    (u, y)
+  in
+  let _, equal = draw_of (run `Prefix `Prefix) in
+  List.iter
+    [ (`Prefix, `Suffix); (`Suffix, `Prefix) ]
+    ~f:(fun (first, second) ->
+      let shape, mixed = draw_of (run first second) in
+      pf "mixed batch markers (%s first) preserve six distinct draws"
+        (match first with `Prefix -> "prefix" | `Suffix -> "suffix")
+        (List.equal Int.equal shape [ 6 ] && unique mixed = unique equal && unique equal = 6))

@@ -48,3 +48,5 @@ a draw meeting a scalar stays one element: true
 a draw over a symbolic use site is refused, naming why: true
 so is a batched one, whose total the closed axis divides: true
 uniform1 is the route that sizes one: true
+mixed batch markers (prefix first) preserve six distinct draws: true
+mixed batch markers (suffix first) preserve six distinct draws: true
