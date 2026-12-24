@@ -708,10 +708,11 @@ files.
   accumulating writes, else every entry write must, so an unrelated narrow recurrence of the same
   node does not decide it — and where one execution of `over` covers an entry loop it must be the
   localizing level, as the tile narrows once per execution of `over` (all three from the local
-  Codex review). "Covers" is a record `apply_classified` keeps (`loop_origin` in `schedule.ml`): an entry loop
-  covers itself, the OUTER half of a `Split` covers what its loop covered (a `Split_reduce`'s
-  block loop is one), and so does the loop a `Coalesce` merges, from its OUTER loop (one execution
-  runs every outer iteration); the INNER half of a `Split` (a `Split_reduce`'s in-block loop) and
+  Codex review). `apply_classified` tracks coverage in `schedule_transforms.ml` with
+  `loop_origin`. An entry loop covers itself. The OUTER half of a `Split` covers what its loop
+  covered (a `Split_reduce`'s block loop is one). A `Coalesce` inherits coverage from its OUTER
+  loop (one execution runs every outer iteration). The INNER half of a `Split` (a
+  `Split_reduce`'s in-block loop) and
   each `Partition` segment cover only part of their loop, so a tile over one stays at storage —
   wide, it narrowed once per execution of that part, matching neither the entry program nor the
   schedule without `Privatize` (`test/operations/privatize_recheck`: 260 against 258 and 256, for

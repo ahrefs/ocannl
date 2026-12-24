@@ -554,7 +554,7 @@ files.
   intermediates are well-defined; emit guards in natural signed form. Guard shapes are
   canonicalized to ONE shape per role: upper bounds are strict `Cmplt` (`idx < bound`, the natural
   operator), lower bounds are direct `Cmple` (`0 <= idx`). Construct new guards in exactly these
-  shapes — recognizers match structurally (`schedule.ml`'s Tensorize mask parser and
+  shapes — recognizers match structurally (`schedule_transforms.ml`'s Tensorize mask parser and
   breakpoints-from-guards affine view, `c_syntax.ml`'s launch-guard strip), so an off-canon
   encoding silently stops contributing breakpoints or gets rejected. When adding a comparison
   operator to a guard, give every such recognizer an arm for it. Per-node element counts must fit
@@ -580,7 +580,7 @@ files.
   `Low_level.validate_loop_binders` refuses it loudly at `optimize`'s entry (one binder per symbol
   per routine, no free symbol; `test/operations/loop_binder_lint`), so hand-built IR mints a symbol
   per loop too. The lint is entry-only on purpose: past `optimize`, schedule rewrites emit sibling
-  nests sharing symbols by design (the staging transfer nests in `schedule.ml`), so post-optimize
+  nests sharing symbols by design (the staging transfer nests in `schedule_transforms.ml`), so post-optimize
   consumers such as `Schedule.aligned_chains` must still tolerate a shared binder (range them by
   `Low_level.loop_ranges`, which hulls it) —
   `aligned_chains_shared_symbol` builds that shape by renaming the optimized code.

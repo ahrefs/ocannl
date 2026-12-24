@@ -1,10 +1,11 @@
-control: raise-free apply_classified: no unmarked raises through apply_classified + fission_state + fission_segmented + fission_replay: true
+control: raise-free apply_classified: no unmarked raises through apply_classified: true
 control: apply_classified detects every spelling in op: true
 control: apply_classified detects every spelling in apply_classified: true
-control: apply_classified detects every spelling in fission_state: true
-control: apply_classified detects every spelling in fission_segmented: true
-control: apply_classified detects every spelling in fission_replay: true
 control: missing apply_classified is refused: true
+control: raise-free fission_state + fission_segmented + fission_replay: no unmarked raises in fission_state + fission_segmented + fission_replay: true
+control: fission_state + fission_segmented + fission_replay detects every spelling in fission_state: true
+control: fission_state + fission_segmented + fission_replay detects every spelling in fission_segmented: true
+control: fission_state + fission_segmented + fission_replay detects every spelling in fission_replay: true
 control: missing fission_state is refused: true
 control: missing fission_segmented is refused: true
 control: missing fission_replay is refused: true
@@ -18,6 +19,8 @@ control: a marked site leaves 0 unmarked site(s): true
 control: two sites under one marker leaves 1 unmarked site(s): true
 control: a marker beyond the window leaves 1 unmarked site(s): true
 control: a comment naming invalid_arg leaves 0 unmarked site(s): true
-control: raising wrappers outside the region: no unmarked raises through apply_classified + fission_state + fission_segmented + fission_replay: true
-schedule.ml: no unmarked raises through apply_classified + fission_state + fission_segmented + fission_replay: true
+control: raising wrappers outside the region: no unmarked raises through apply_classified: true
+control: only named fission bindings: no unmarked raises in fission_state + fission_segmented + fission_replay: true
+schedule_transforms.ml: no unmarked raises through apply_classified: true
+schedule.ml: no unmarked raises in fission_state + fission_segmented + fission_replay: true
 sketch_families.ml: no unmarked raises through sketch_schedule: true

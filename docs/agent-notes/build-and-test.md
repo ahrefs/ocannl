@@ -124,9 +124,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   coincidence: an unchecked default is the one name no call site spells.
 - **The `scans` family is derived, with targeted exceptions.** `env_var_deps` recognises a
   repo-wide scan by its corpus: a `(rule)` whose deps glob the repository recursively, take its
-  source tree, or name a root document. `schedule_refusal_scan` is a `(test)` whose corpus is two
-  named library sources (`schedule.ml`, `sketch_families.ml`), so no derivation puts it in the
-  family and the stanza lists it by hand (its comment says why). Before that, an unmarked raise
+  source tree, or name a root document. `schedule_refusal_scan` is a `(test)` over three named
+  sources (`schedule_transforms.ml`, `schedule.ml`, `sketch_families.ml`), so the stanza lists it
+  by hand (its comment says why). Before that, an unmarked raise
   added to `schedule.ml` passed `tools/fmt-check.sh`'s scans and went red in CI
   (lukstafi/ocannl-staging#1766). A scan reading named library sources is in the same position:
   list it by hand, or widen the derivation to cover that corpus shape.
@@ -4258,7 +4258,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   and its tests — with no emitter, backend, scheduler, `low_level.ml`, or gate-default change, and
   with the changed logic reachable solely through the enabled rewrite (verify no direct caller
   outside `Rewrites.apply`, such as `Online_softmax.reassociable_local` or
-  `Online_softmax.fold_tile_role` in `schedule.ml`, `c_syntax.ml`, and `autotune.ml`, reads the
+  `Online_softmax.fold_tile_role` in `schedule.ml`, `schedule_legality.ml`, `schedule_transforms.ml`,
+  `c_syntax.ml`, and `autotune.ml`, reads the
   changed helper while the rewrite is off) — `Rewrites.apply` never calls the pass while it is off,
   so every target that does not enable it keeps master's lowered IR and emitted text. The GPU gate
   on each affected backend is every test in `test/` and `arrayjit/test/` that enables or reaches
