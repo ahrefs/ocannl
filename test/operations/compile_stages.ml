@@ -162,7 +162,27 @@ let () =
             ]
         | [] -> [ o ])
   in
-  let whole = candidate "cst_whole" ~f:(fun o -> [ mint tile_a o ]) in
+  (* Every kernel declares such a node and the hardware gate counts it, though no code names it: a
+     cache key has to say where it lives. *)
+  let declared_on_device = nodes "cst_declared_dev" in
+  Tn.update_memory_mode declared_on_device Tn.On_device site;
+  let keys = ref None in
+  let whole =
+    candidate "cst_whole" ~f:(fun o ->
+        let o = mint tile_a o in
+        let facts tn =
+          let held = hold tn o in
+          let digest with_placements =
+            Ir.Schedule_cache.(digest (canonicalize ~with_placements held))
+          in
+          (digest true, digest false, Ir.Schedule.thread_private_bytes held)
+        in
+        keys := Some (facts declared, facts declared_on_device);
+        [ o ])
+  in
+  p "a node a segment only declares keys the program by where it lives, not its structure"
+    (Option.exists !keys ~f:(fun ((key, structure, bytes), (key', structure', bytes')) ->
+         (not (String.equal key key')) && String.equal structure structure' && bytes > bytes'));
   p "compiling candidates leaves the frontier's placements as they were"
     (Set.equal root_nodes (Tn.Placements.nodes (Context.placements root)));
   let ctx_seg, routine_seg = Context.link fissioned in

@@ -520,8 +520,13 @@ lines 64–93) requires distinguishing **three** identities so cache lookup is n
    node only the default put there that the routine writes and another statement reads: a shared
    `Fuse_epilogue` can still move it to workgroup memory, and leaves a declared one alone, so one
    schedule gives two kernels. `aliasable` is `Low_level.alias_eligible`, the allocator's own
-   predicate, on a private seal (or a node the lineage already registered). Observability is not
-   rendered itself: it changes a kernel only through that predicate.
+   predicate, on a private seal (or a node the lineage already registered). It is asked twice: of
+   the placements as they are, and with every `Local` a fission could still promote on the device,
+   so the key tells apart two programs that only a promotion makes different, and the replay check
+   can stay structural. Observability is not rendered itself: it changes a kernel only through that
+   predicate. Store entries the code never names, which the renderer declares and the hardware gate
+   counts, follow the code as a sorted list of dims, precision, decision, zero-fill and aliasing;
+   they take no canonical number, so the structural identity and saved references do not see them.
 3. **Placement-problem input identity (`Schedule_cache.canonicalize_source`, `schedule_cache.ml:328–346`):**
    `lineage_tag` switches from reading mutable `Tn.Placements.get` and `Hash_set` preferences to
    rendering incoming `sealed` lineage decisions + effective `requests` (`Observe`, `Materialize`,

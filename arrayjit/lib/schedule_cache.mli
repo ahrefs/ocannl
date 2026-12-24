@@ -124,11 +124,15 @@ val canonicalize :
     marked when a schedule could still move it to workgroup memory, and when the liveness planner
     could alias its buffer ([buffer_aliasing]), since both change the kernel; a [Local] one when an
     earlier routine committed it, since fission can no longer promote it. Nothing is settled in the
-    argument. [with_placements = false] omits the placement classes, giving the {e structural}
-    identity: byte-identical segments can be placed differently across compilation lineages, so
-    per-segment schedule matching in fissioned replays keys on structure only. The
-    binder/tensor-node numbering is identical either way. [static_indices] must be the same list the
-    code was lowered with ({!Indexing.bound_symbols} of the compile's bindings). *)
+    argument. With [buffer_aliasing] on, a node is marked as well when the planner could alias it
+    only once a fission has promoted scratch, or only until then. The nodes of the store that the
+    code never names and the seal stores somewhere are listed by content, unnumbered, since the
+    renderer declares them and the hardware gate counts them. [with_placements = false] omits the
+    placement classes and that list, giving the {e structural} identity: byte-identical segments can
+    be placed differently across compilation lineages, so per-segment schedule matching in fissioned
+    replays keys on structure only. The binder/tensor-node numbering is identical either way.
+    [static_indices] must be the same list the code was lowered with ({!Indexing.bound_symbols} of
+    the compile's bindings). *)
 
 val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}

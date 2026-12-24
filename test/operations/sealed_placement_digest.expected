@@ -18,6 +18,26 @@ with it, a node the planner may alias is marked: true
 and one that observability takes from the planner is not: true
 an output, which no planner may alias, has one key however observable: true
 a node an earlier routine registered as aliased is marked whatever the setting: true
+premise: the scratch node starts Local, observed or not: true
+a fission between its accesses promotes it: true
+after which the planner may alias it: true
+but not when it is observable: true
+without buffer_aliasing the two share a key: true
+with it they do not: true
+(control) their structural digests agree: true
+and scratch the lineage committed, which no fission promotes, has one key either way: true
+scratch in its computation keeps an observable virtual node from holding a buffer: true
+with the scratch promoted, the planner loses the buffers the node reads: true
+without buffer_aliasing what the node reads does not enter the key: true
+with it, it does: true
+a stored node the code never names enters the key: where it lives, and how much there is: true
+one the seal stores nowhere does not: true
+nor does the spelling of its placement: true
+nor the order such nodes were created in: true
+a zero-filled declaration has its own key: true
+nor is the lineage's aliasing of one left out: true
+(control) the structural digest leaves it out: true
+and it gets no number, so a saved schedule's references resolve as before: true
 a node outside the store is digested as the seal would place it: true
 the lineage tag tells a cap's constraint from another's: true
 the lineage tag moves with the threshold that decides an undecided node: true

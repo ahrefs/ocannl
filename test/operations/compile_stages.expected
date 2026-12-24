@@ -13,6 +13,7 @@ and left the first link's as they were: true
 discarded Placements.open_ candidate cannot perturb sealed lineage: true
 a candidate failing after it placed a node is reported: true
 (control) the failed candidate had placed it: true
+a node a segment only declares keys the program by where it lives, not its structure: true
 compiling candidates leaves the frontier's placements as they were: true
 the linked lineage holds the tile a segment minted, placed as the segment placed it: true
 sibling candidates' links hold their own tiles only: true

@@ -104,6 +104,28 @@ let tn_of_ref c i = Schedule.or_raise_transform (find_tn c i)
    [LL.Canonical_render]. *)
 let decision_tag plc tn = Sexp.to_string (Tn.sexp_of_decision (Tn.Placements.seal_node plc tn))
 
+(* Whether code generation drops [restrict] on a node's pointer: as a candidate the lineage already
+   registered, or by the allocator's own predicate ([Low_level.alias_eligible]), asked of private
+   seals. It is asked twice, since a fission can change the answer: of the placements as they are,
+   and with every [Local] a fission could still promote on the device. A promoted node gets a
+   pointer it did not have, and an observable virtual node whose replay a [Local] blocked becomes
+   replayable, which takes the buffers it reads away from the planner. *)
+let aliasing_class (opt : LL.optimized) =
+  let registered = Set.mem opt.LL.optimize_ctx.LL.alias_candidates in
+  if not (Utils.get_global_flag ~default:false ~arg_name:"buffer_aliasing") then fun tn ->
+    if registered tn then "/aliasable" else ""
+  else
+    let as_placed = LL.alias_eligible (LL.seal opt) in
+    let promoted = LL.alias_eligible (LL.seal (Schedule.promote_revisable_scratch opt)) in
+    fun tn ->
+      if registered tn then "/aliasable"
+      else
+        match (as_placed tn, promoted tn) with
+        | false, false -> ""
+        | true, true -> "/aliasable"
+        | true, false -> "/aliasable-unpromoted"
+        | false, true -> "/aliasable-promoted"
+
 (* What the digest renders of a node's placement (ahrefs/ocannl#1000 §4): where the compile's seal
    puts it, whatever spelling leads there -- a declaration, a constraint or the default -- and the
    further facts that change what a schedule can do with the node, or the kernel it gives.
@@ -117,17 +139,9 @@ let decision_tag plc tn = Sexp.to_string (Tn.sexp_of_decision (Tn.Placements.sea
    conditions on the node are [Schedule.may_keep_off_device]'s: a node the routine only reads or
    only writes is no fusion target, and marking it would split two spellings of one layout.
 
-   An [On_device] is [aliasable] when code generation drops [restrict] on its pointer: by the
-   allocator's own predicate, asked of a private seal, or as a candidate the lineage already
-   registered. *)
-let placement_class (opt : LL.optimized) =
-  let octx = opt.LL.optimize_ctx in
-  let plc = octx.LL.placements in
-  let eligible =
-    if Utils.get_global_flag ~default:false ~arg_name:"buffer_aliasing" then
-      LL.alias_eligible (LL.seal opt)
-    else fun _ -> false
-  in
+   Both carry what {!aliasing_class} says of the node's pointer. *)
+let placement_class ~aliasing (opt : LL.optimized) =
+  let plc = opt.LL.optimize_ctx.LL.placements in
   fun tn ->
     let unsettled () =
       (not (Schedule.settled_on_device plc tn))
@@ -136,11 +150,41 @@ let placement_class (opt : LL.optimized) =
     in
     match Tn.Placements.seal_node plc tn with
     | Virtual -> ";Virtual"
-    | Local -> if Schedule.committed_scratch plc tn then ";Local/committed" else ";Local"
-    | On_device ->
-        ";On_device"
-        ^ (if unsettled () then "/unsettled" else "")
-        ^ if Set.mem octx.LL.alias_candidates tn || eligible tn then "/aliasable" else ""
+    | Local ->
+        ";Local" ^ (if Schedule.committed_scratch plc tn then "/committed" else "") ^ aliasing tn
+    | On_device -> ";On_device" ^ (if unsettled () then "/unsettled" else "") ^ aliasing tn
+
+(* The store entries the walk gave no number, so that nothing above describes them. The renderer
+   still declares such a [Local] (zero-filled when its record says so), the hardware gate counts its
+   bytes, and an [On_device] one is allocated and, in a staged routine, a kernel parameter. Rendered
+   by content and sorted, since nothing in the program orders them; they take no number, which would
+   make the numbering depend on placements. *)
+let unnumbered_storage ~aliasing (opt : LL.optimized) ~add ~rank =
+  let plc = opt.LL.optimize_ctx.LL.placements in
+  let entry (tn, node) =
+    if Option.is_some (rank tn) then None
+    else
+      match Tn.Placements.seal_node plc tn with
+      | Virtual -> None
+      | (Local | On_device) as decision ->
+          let dims = Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string in
+          Some
+            (String.concat
+               [
+                 "[";
+                 String.concat_array ~sep:"," dims;
+                 ";";
+                 Sexp.to_string (Ops.sexp_of_prec (Lazy.force tn.Tn.storage_prec));
+                 (match decision with Local -> ";Local" | _ -> ";On_device");
+                 (if node.LL.zero_initialized_by_code then ";zeroed" else "");
+                 aliasing tn;
+                 "]";
+               ])
+  in
+  add "unnumbered:";
+  Map.to_alist opt.LL.traced_store |> List.filter_map ~f:entry |> List.sort ~compare:String.compare
+  |> List.iter ~f:add;
+  add ";"
 
 (* The one canonical walk behind both identities this module exports — {!canonicalize} for the
    decided program a schedule applies to, {!canonicalize_source} for the decision problem a
@@ -352,8 +396,15 @@ let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.opti
      differently across compilation lineages, so per-segment schedule matching in fissioned replays
      keys on structure only, while disk-cache keys and post-schedule dedup keep the placement-aware
      form. *)
-  let node_tag = if with_placements then placement_class opt else fun _ -> "" in
-  canonical_of ~static_indices ~node_tag ~companions:(companions opt) opt.LL.llc
+  if not with_placements then
+    canonical_of ~static_indices ~node_tag:(fun _ -> "") ~companions:(companions opt) opt.LL.llc
+  else
+    let aliasing = aliasing_class opt in
+    canonical_of ~static_indices ~node_tag:(placement_class ~aliasing opt)
+      ~companions:(fun ~add ~emit_tn ~rank ->
+        companions opt ~add ~emit_tn ~rank;
+        unnumbered_storage ~aliasing opt ~add ~rank)
+      opt.LL.llc
 
 let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
   (match Tn.Placements.get plc tn with

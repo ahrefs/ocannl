@@ -8733,11 +8733,11 @@ module Make (D : Driver) = struct
     let search_ctx = Option.value timing_ctx ~default:ctx in
     (* The base stage: the search lowers its program once, and reads off that lowering the
        optimized code every candidate derives from (see [compile_candidate]) and its canonical
-       form. The canonical form is taken here, from a lowering no codegen has touched: codegen
-       forces the remaining undecided placements into the placements table of the code it
-       compiles, and placement classes enter the digest (Schedule_cache.canonicalize) — the
-       disk-cache key must be this deterministic pre-codegen form so that storing and replaying
-       processes agree.
+       form. The canonical form is taken here, before any schedule is applied: the lookup has to
+       name the program before it can know the winner, and a winner's transforms change both the
+       code and its placements. Placement classes enter the digest (Schedule_cache.canonicalize)
+       as a private seal of this lowering decides them, which settles nothing in it, so the
+       storing and the replaying process compute one key whatever either compiled before.
 
        The stage LOWERS ONLY, on every backend (gh-ocannl-1340, gh-ocannl-1666): the serial
        baseline's own codegen, compile and link happen only where it is timed -- the search below
