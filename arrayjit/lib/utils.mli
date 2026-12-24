@@ -143,47 +143,6 @@ val with_device_init_deadline : backend_name:string -> (unit -> 'a) -> 'a
 val get_global_run_id : unit -> Int.t
 (** A fresh run id per call, unique across the process's backends. *)
 
-val union_find :
-  equal:('a -> 'a -> bool) -> ('a, 'a, 'b) Map.t -> key:'a -> rank:Int.t -> 'a * Int.t
-(** The root of [key] in a parent-pointer map, with [rank] plus the number of steps taken. *)
-
-val union_add : equal:('a -> 'a -> bool) -> ('a, 'a, 'b) Map.t -> 'a -> 'a -> ('a, 'a, 'b) Map.t
-(** Merges the classes of two elements in a parent-pointer map. *)
-
-val unique_keep_first : equal:('a -> 'a -> bool) -> 'a list -> 'a List.t
-(** Filters the list keeping the first occurrence of each element. *)
-
-val sorted_diff : compare:('a -> 'b -> int) -> 'a List.t -> 'b list -> 'a List.t
-(** The multiset difference of two lists sorted in increasing order. *)
-
-val remove_elem : equal:('a -> 'b -> bool) -> 'a -> 'b list -> 'b List.t
-(** Removes the first element of the list equal to the given one. *)
-
-type atomic_bool = bool Atomic.t
-(** An atomic boolean. *)
-
-val sexp_of_atomic_bool : bool Atomic.t -> Sexp.t
-(** The current value as a sexp. *)
-
-type atomic_int = int Atomic.t
-(** An atomic integer. *)
-
-val sexp_of_atomic_int : int Atomic.t -> Sexp.t
-(** The current value as a sexp. *)
-
-val sexp_append : elem:Sexp.t -> Sexp.t -> Sexp.t
-(** Prepends [elem] to a sexp list, or pairs it with an atom. *)
-
-val sexp_mem : elem:Sexp.t -> Sexp.t -> bool
-(** Whether [elem] equals the atom, or is a member of the list. *)
-
-val normalize_exponent : String.t -> String.t
-(** Strips leading zeros from a float rendering's exponent, so it does not depend on the C runtime.
-*)
-
-val decimal_float_literal : Float.t -> String.t
-(** A decimal floating literal that parses back to exactly the double; non-finite ones as words. *)
-
 (** [Base.Lazy] plus ppx_minidebug's sexp converters. *)
 module Lazy : sig
   include module type of struct
