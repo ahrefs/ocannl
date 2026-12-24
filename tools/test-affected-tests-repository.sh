@@ -3,6 +3,11 @@
 # repository's own harnesses, read from their text and declarations.
 # Usage: tools/test-affected-tests-repository.sh [--self-check] [--keep] [--only REGEX]
 #
+# Read one top-level ppx_ocannl library in tensor/dune with one explicit, nonempty
+# list of lowercase-initial module basenames. Includes and ordered set expressions are outside
+# this fixture. A missing library or unsupported list fails the leg.
+# affected-reads: tools/dune_sexp.py --only '^harness legs of this repository$'
+#
 # One member of the harness `tools/test-affected-tests.sh` runs whole; the
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
@@ -10,6 +15,7 @@
 # affected-reads: test/operations/scan_case_stubs/* --only '^harness legs of this repository$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
+harness_require python3
 harness_fixture
 
 if harness_leg 'harness legs of this repository'; then
@@ -50,8 +56,21 @@ if harness_leg 'harness legs of this repository'; then
   # The ppx the #project legs expand their arms through, every module of its
   # stanza: read from there, since a module path spelled here would reach this
   # harness too, and a ppx module outside the declaration's glob must show.
-  ppx_modules=$(sed -n '/(name ppx_ocannl)/,/(modules /s/^ (modules \([^)]*\)).*/\1/p' "$root/tensor/dune")
-  [ -n "$ppx_modules" ] || report 1 'tensor/dune lists the ppx modules' 'no (modules ...) line in the ppx_ocannl stanza'
+  ppx_modules=$(python3 -B - "$root/tensor/dune" "$HERE" <<'PY'
+import re
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[2])
+from dune_sexp import parse
+
+stanzas = parse(Path(sys.argv[1]).read_text(encoding="utf-8"), sys.argv[1])
+[lib] = [s for s in stanzas if s[:1] == ["library"] and ["name", "ppx_ocannl"] in s]
+[modules] = [f[1:] for f in lib if f[:1] == ["modules"]]
+if not modules or not all(re.fullmatch(r"[a-z][a-zA-Z0-9_]*", m) for m in modules):
+    sys.exit("expected an explicit list of ppx module basenames")
+print(*modules)
+PY
+  ) || { report 1 'tensor/dune lists the ppx modules' 'cannot read ppx_ocannl modules'; ppx_modules=; }
   for m in $ppx_modules; do
     raffected --files "tensor/$m.ml"
     rhas "the ppx module $m reaches the #project legs" "tools/test-typecheck-scan-cases.sh --only '^(10|11|16):'"
