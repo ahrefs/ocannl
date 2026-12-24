@@ -117,7 +117,10 @@
 # and the nonce, which no two runs share, written `_pidX_nX_`. Two files of one alias left with one
 # name (two processes compiling one kernel at one run id) are all renamed by their content's
 # object id (`git hash-object`), `.<hash>`, so they pair by content whatever order they were found
-# in; equal hashes are confirmed byte for byte.
+# in. Equal hashes are confirmed byte for byte. For a name present on both sides, the remaining
+# copies are compared as a multiset after normalization, including duplicates. A different
+# number of copies counts as one DIFFERS group. Its unmatched paths appear as Only in lines.
+# Only a name absent on the other side contributes ADDED or REMOVED files.
 #
 # The verdict is byte identity: exit 0 says every corpus file has a byte-identical counterpart on
 # the other side (paired by alias, mode and path), every alias's build status agrees, and the
@@ -132,7 +135,8 @@
 #               a leading zero. The renaming is textual: a label printed verbatim that happens to
 #               spell a counter (an `Embed_dim` label, a tensor label) is renamed with it, so
 #               RENUMBERED is a hint for reading the diff, never a pass;
-#   DIFFERS     a changed common file whose normalized forms differ or cannot be produced;
+#   DIFFERS     a changed common file whose normalized forms differ or cannot be produced,
+#               or a common masked name with a different number of copies;
 #   ADDED / REMOVED  a file one side alone emits;
 #   STATUS      an alias whose `dune build` exit status differs between the sides (a test
 #               failing on one side only, an alias one side does not define), followed by the last
@@ -140,7 +144,7 @@
 #   INVENTORY   an alias the inventory lists at one revision only;
 # the closing verdict gives the counts and the strongest claim the comparison supports:
 #   no difference  byte identity over the harvested corpus and matching statuses and inventories
-#   DIFFERS        a changed common file beyond renumbering, STATUS or INVENTORY (inspect counts)
+#   DIFFERS        a change beyond renumbering, a copy count change, STATUS or INVENTORY
 #   RENUMBERED     all changed common files match after normalization. If files also came or
 #                  went, the verdict adds + ADDED/REMOVED. Neither proves equivalence.
 #   ADDED/REMOVED  only the file set changed. Every common file is byte-identical.
@@ -819,30 +823,104 @@ same_bytes() {
   [ "$st" -le 1 ] || die "cmp failed (exit $st) on $1 and $2"
   return "$st"
 }
+changed_pair() {
+  local base_path=$1 head_path=$2
+  if [ "$3" = RENUMBERED ]; then
+    echo "$me: RENUMBERED $base_path" >&2
+    renumbered=$((renumbered + 1))
+  else
+    echo "$me: DIFFERS    $base_path" >&2
+    differs=$((differs + 1))
+  fi
+  diff -u --label "base/$base_path" --label "head/$head_path" "$base_root/$base_path" "$out/head/$head_path" >>"$out/corpus.diff"
+  [ $? -le 1 ] || die "diff failed on $base_path"
+}
 while IFS= read -r p; do
   if same_bytes "$base_root/$p" "$out/head/$p"; then same=$((same + 1)); continue; fi
   # The bytes already differ. A failed normalization cannot establish even a renumbering.
   if canon "$base_root/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" &&
     same_bytes "$tmp/cb" "$tmp/ch"; then
-    echo "$me: RENUMBERED $p" >&2
-    renumbered=$((renumbered + 1))
+    changed_pair "$p" "$p" RENUMBERED
   else
-    echo "$me: DIFFERS    $p" >&2
-    differs=$((differs + 1))
+    changed_pair "$p" "$p" DIFFERS
   fi
-  diff -u --label "base/$p" --label "head/$p" "$base_root/$p" "$out/head/$p" >>"$out/corpus.diff"
-  [ $? -le 1 ] || die "diff failed on $p"
 done <"$tmp/both"
 [ $((same + renumbered + differs)) = "$nboth" ] ||
   die "compared $((same + renumbered + differs)) of $nboth common file(s)"
-while IFS= read -r p; do
-  echo "$me: REMOVED    $p" >&2
-  echo "Only in base: $p" >>"$out/corpus.diff"
-done <"$tmp/removed"
-while IFS= read -r p; do
-  echo "$me: ADDED      $p" >&2
-  echo "Only in head: $p" >>"$out/corpus.diff"
-done <"$tmp/added"
+
+# A hash is a pairing aid, not part of the emitted name. Regroup the leftovers of comm by
+# stripping harvest's hash and duplicate suffix. A singleton on one side has no suffix.
+# Keep paths on lines of their own: only newlines are excluded by harvest.
+awk '
+  {
+    name = $0
+    if (name !~ /\.(c|h|cu|hip|metal|ll|cd)$/) sub(/\.[0-9a-f]+[+]*$/, "", name)
+    if (FILENAME == ARGV[1]) { common[name] = 1; next }
+    if (!(name in id)) { id[name] = ++n; names[n] = name }
+    k = id[name]
+    if (FILENAME == ARGV[2]) left[k, ++l[k]] = $0
+    else right[k, ++r[k]] = $0
+  }
+  END {
+    for (k = 1; k <= n; k++) {
+      print l[k]+0, r[k]+0, common[names[k]]+0
+      print names[k]
+      for (i = 1; i <= l[k]; i++) print left[k,i]
+      for (i = 1; i <= r[k]; i++) print right[k,i]
+    }
+  }
+' "$tmp/both" "$tmp/removed" "$tmp/added" >"$tmp/groups" || die "cannot group unmatched files"
+
+# Equal normalized copies are interchangeable. Consume each at most once, then diff any
+# unmatched pairs in hash order. Hash order alone can cross two different renumberings.
+compare_copies() {
+  local n=$1 i j
+  local used=() unmatched=()
+  for ((j=0; j<n; j++)); do
+    if canon "$out/head/${right[j]}" >"$tmp/ch.$j"; then used[j]=0; else used[j]=failed; fi
+  done
+  for ((i=0; i<n; i++)); do
+    if canon "$base_root/${left[i]}" >"$tmp/cb"; then
+      for ((j=0; j<n; j++)); do
+        if [ "${used[j]}" = 0 ] && same_bytes "$tmp/cb" "$tmp/ch.$j"; then
+          changed_pair "${left[i]}" "${right[j]}" RENUMBERED
+          used[j]=1
+          continue 2
+        fi
+      done
+    fi
+    unmatched+=("${left[i]}")
+  done
+  i=0
+  for ((j=0; j<n; j++)); do
+    [ "${used[j]}" = 1 ] && continue
+    changed_pair "${unmatched[i]}" "${right[j]}" DIFFERS
+    i=$((i + 1))
+  done
+}
+
+added=0 removed=0 seen_base=$nboth seen_head=$nboth
+while read -r l r common; do
+  IFS= read -r name || die "missing group name"
+  for ((i=0; i<l; i++)); do IFS= read -r "left[$i]" || die "missing base copy"; done
+  for ((i=0; i<r; i++)); do IFS= read -r "right[$i]" || die "missing head copy"; done
+  seen_base=$((seen_base + l)) seen_head=$((seen_head + r))
+  if [ "$l" = "$r" ]; then
+    compare_copies "$l"
+    continue
+  fi
+  if [ "$common" = 1 ] || { [ "$l" -gt 0 ] && [ "$r" -gt 0 ]; }; then
+    echo "$me: DIFFERS    $name (unmatched copies: $l base, $r head)" >&2
+    differs=$((differs + 1))
+  else
+    removed=$((removed + l)) added=$((added + r))
+    for ((i=0; i<l; i++)); do echo "$me: REMOVED    ${left[i]}" >&2; done
+    for ((i=0; i<r; i++)); do echo "$me: ADDED      ${right[i]}" >&2; done
+  fi
+  for ((i=0; i<l; i++)); do echo "Only in base: ${left[i]}" >>"$out/corpus.diff"; done
+  for ((i=0; i<r; i++)); do echo "Only in head: ${right[i]}" >>"$out/corpus.diff"; done
+done <"$tmp/groups"
+[ "$seen_base" = "$nbase" ] && [ "$seen_head" = "$nhead" ] || die "unmatched file counts do not add up"
 cat "$out/corpus.diff"
 if [ -s "$tmp/other" ]; then
   echo "$me: not compared (outside the corpus's extensions): $(env LC_ALL=C sort "$tmp/other" | uniq -c | awk '{ printf "%s%s .%s", (NR > 1 ? ", " : ""), $1, $2 }')" >&2

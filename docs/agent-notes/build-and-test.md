@@ -4579,9 +4579,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `tools/test-ppx-output-diff.sh`.
 - **A behaviour-preserving codegen refactor proves its emitted text unchanged with
   `tools/codegen-corpus-diff.sh BASE [HEAD]`** (gh-ocannl-2798), since goldens pin only a sample of
-  that text. BASE must be an ancestor of HEAD. Use \`--merge-base origin/master HEAD\` to compare
-  from the branch fork when master has moved, or \`--allow-non-ancestor\` for a deliberate direct
-  comparison. This choice applies to \`--list\` and the \`--base-corpus\` key too.
+  that text. BASE must be an ancestor of HEAD. Use `--merge-base origin/master HEAD` to compare
+  from the branch fork when master has moved, or `--allow-non-ancestor` for a deliberate direct
+  comparison. This choice applies to `--list` and the `--base-corpus` key too.
   In a throwaway worktree per revision, at one path, it builds each alias of the
   inventory's codegen list (the section `== the aliases a codegen change runs ==` of
   `codegen_text_inventory.expected`, at both revisions; `--targets FILE` replaces it) by its own
@@ -4639,7 +4639,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   side on macbook-pro, with `--logged` doubling that. A file named after its process
   (`Utils.owned_artifact_name`'s `_pid<N>_n<nonce>_`) is paired across runs by that name with the
   pid and nonce masked. Several such files with one name are named by their content's object id
-  (`git hash-object`), confirmed byte for byte.
+  (`git hash-object`), confirmed byte for byte. After exact pairing, remaining copies under
+  the same masked name are compared as a multiset using the same counter normalization.
+  A changed copy count for a shared name counts as one `DIFFERS` group.
   It drives dune directly, with no device-health probe and no per-test cap: on a GPU backend a
   hung device stalls it.
   Harness: `tools/test-codegen-corpus-diff.sh`.

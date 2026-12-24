@@ -82,9 +82,9 @@ inventory @emit/runtest-emit @emit/runtest-emit-variant
 # after its process as Utils.owned_artifact_name names a kept artifact (pid and nonce change from
 # run to run), and another process's artifact of that name; and a file outside the corpus's
 # extensions. It records the settings it ran under. PREFIX, shell text, runs first.
-emit_rule() { # ALIAS INPUT [PREFIX]
-  printf '(rule\n (alias %s)\n (deps %s)\n (action\n  (system\n   "%smkdir -p build_files/emit && { cat %s; echo debug=$OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY search=$OCANNL_AUTOTUNE_SEARCH log=$OCANNL_DEBUG_LOG_FROM_ROUTINES; } > build_files/emit/k.c && cp build_files/emit/k.c build_files/emit/k_pid$$_n$(printf %%08x $$)_run3.c && sed s/i3/i9/g build_files/emit/k.c > build_files/emit/k_pid1_n00000001_run3.c && echo binary > build_files/emit/k.so")))\n' \
-    "$1" "$2" "${3:-}" "$2"
+emit_rule() { # ALIAS INPUT [PREFIX [SECOND-COPY-SED]]
+  printf '(rule\n (alias %s)\n (deps %s)\n (action\n  (system\n   "%smkdir -p build_files/emit && { cat %s; echo debug=$OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY search=$OCANNL_AUTOTUNE_SEARCH log=$OCANNL_DEBUG_LOG_FROM_ROUTINES; } > build_files/emit/k.c && cp build_files/emit/k.c build_files/emit/k_pid$$_n$(printf %%08x $$)_run3.c && sed %s build_files/emit/k.c > build_files/emit/k_pid1_n00000001_run3.c && echo binary > build_files/emit/k.so")))\n' \
+    "$1" "$2" "${3:-}" "$2" "${4:-s/i3/i9/g}"
 }
 { emit_rule runtest-emit kernel.txt; emit_rule runtest-emit-variant variant.txt
   # An alias whose action prints dune's own unknown-alias diagnostic, naming itself, and fails, as
@@ -110,6 +110,17 @@ fixture_ok=1
 kernel renumbered 'the minted counters renumbered' \
   'for (int i5 = 0; i5 < 4; ++i5) { int i5_lo = i5; float v2_acc = n12[i5]; log("i5 = %d", i5); }
 for (int i9 = 0; i9 < 4; ++i9) { v2_acc += n12[i9]; log("lane i7"); /* i8 */ }' || fixture_ok=0
+{ { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/extra.c && '
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit mixed 'renumbering plus a new file'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt '' '-e s/i3/i9/g -e s/+=/-=/'
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit copy_operator 'only an earlier process subtracts'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/k_pid2_n00000002_run3.c && '
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit copy_extra 'one more process emits the same masked name'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/extra.c && '
     emit_rule runtest-emit-variant variant.txt
@@ -342,8 +353,21 @@ leg1() {
   expect_rc "counters renumbered by a bijection, a difference all the same" 1
   has "the file is labelled RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $kfile"
   has "and its raw diff is printed" "$out" "+++ head/$kfile"
-  has "the verdict names both renumbering and the changed set of process-owned files" "$err" \
-    "codegen-corpus-diff: RENUMBERED + ADDED/REMOVED between $(short base) and $(short renumbered) over 2 alias(es) ($src at both revisions), modes: plain: 3 identical, 1 RENUMBERED, 0 DIFFERS, 2 ADDED, 2 REMOVED, 0 STATUS"
+  has "renumbered copies pair across hashes, including duplicate content" "$err" \
+    "codegen-corpus-diff: RENUMBERED between $(short base) and $(short renumbered) over 2 alias(es) ($src at both revisions), modes: plain: 3 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  run base mixed
+  expect_rc "a renumbering and a new file" 1
+  verdict_is "RENUMBERED + ADDED/REMOVED" "renumbering with a genuine addition"
+  run base copy_operator
+  expect_rc "a changed operator in one process-owned copy" 1
+  lacks "the plain file is unchanged" "$err" "$kfile"
+  has "an earlier writer cannot hide behind a new hash" "$err" \
+    "codegen-corpus-diff: DIFFERS between $(short base) and $(short copy_operator) over 2 alias(es) ($src at both revisions), modes: plain: 5 identical, 0 RENUMBERED, 1 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  has "the raw copy diff shows the operator" "$out" \
+    '+for (int i4 = 0; i4 < 4; ++i4) { v7_acc -= n12[i4]; log("lane i7"); /* i8 */ }'
+  run base copy_extra
+  expect_rc "a third copy beside two identical pairs" 1
+  verdict_is DIFFERS "a changed copy count for a shared name"
   run base extra
   expect_rc "a file added under an unchanged alias" 1
   has "only the file set differs" "$err" \
