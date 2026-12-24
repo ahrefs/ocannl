@@ -878,6 +878,48 @@ let case_precision_agreement () =
         LL.equal folded (LL.simplify_llc [] folded)
     | _ -> false)
 
+(* Metal compares the double guard in float. At offset 2^24 both iterations pass it, so only the
+   inner guard keeps cell 1 untouched. One step lower the outer guard alone pins i to zero, even in
+   float. *)
+let case_guard_narrowing () =
+  let check name prec offset ~pins =
+    let i = sym () in
+    let out = fresh_node ~dims:[| 2 |] ~prec:Ops.single name in
+    materialize out;
+    let guard = cmp_at prec Ops.Cmpeq (embed_idx (aff [ (1, i) ] offset)) (ic offset) in
+    let guarded body = loop_n i 2 (if_at prec guard body) in
+    let store = set out [| iter i |] (tick i) in
+    let raw = guarded (if_idx (lt (embed i) (ic 1)) store) in
+    let simplified = LL.simplify_llc [] raw in
+    let run suffix code =
+      let name = name ^ suffix in
+      let o = optimize_scoped ~name ~raw code in
+      execute ~name o ~seed:[ (out, blank 2) ] ~read:[ out ] |> List.hd_exn
+    in
+    let reference = run "_raw" raw in
+    let got = run "_simplified" simplified in
+    p_all2 (name ^ ": as written matches worked values") reference [| 1.; sentinel |] ~f:Float.equal;
+    p_all2 (name ^ ": simplified matches as written") got reference ~f:Float.equal;
+    p
+      (name ^ ": inner guard erased exactly for a pin")
+      (count_if_stmts simplified = if pins then 1 else 2);
+    (* Ask the parallel-store check about a single shared cell under the outer guard alone. Never
+       launch the potentially conflicting stores. *)
+    let slot = (`Grid, 0) in
+    let conflict =
+      LL.unseparated_thread_write ~active:[ slot ]
+        ~thread:(fun _ -> Some slot)
+        ~deferred:(Fn.const false) ~storage:(Fn.const `Device)
+        (guarded (set out [| fixed 0 |] (tick i)))
+    in
+    p
+      (name ^ ": only a pin separates writes to one cell")
+      (Bool.equal (Option.is_none conflict) pins)
+  in
+  check "flt_double_exact" Ops.double 16777215 ~pins:true;
+  check "flt_single_rounded" Ops.single 16777216 ~pins:false;
+  check "flt_double_rounded" Ops.double 16777216 ~pins:false
+
 let case_try_interval_fold_rng_and_bounds () =
   let sx = Array.init dim ~f:(fun i -> Float.of_int (i + 1)) in
   let sy = Array.init dim ~f:(fun i -> Float.of_int (i + 1) *. 0x1p-13) in
@@ -1102,4 +1144,5 @@ let () =
   case_try_interval_fold_rng_and_bounds ();
   case_arg1_arg2_projections ();
   case_precision_agreement ();
+  case_guard_narrowing ();
   case_constant_unop ()
