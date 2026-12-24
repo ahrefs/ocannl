@@ -113,12 +113,11 @@ jobs:
       # whether a dependency-solve break was platform-specific.
       fail-fast: false
       matrix:
-        # Windows is off the per-PR path: it runs 62-74min against 20min on
-        # macOS and 29min on ubuntu, so it set the whole matrix's latency while
-        # catching portability breaks that are rare and, when they do happen,
-        # are about line endings, float formatting and the mingw toolchain
-        # rather than about the change under review. It runs instead on the
-        # independent schedule above. Manual dispatch defaults to Linux/macOS;
+        # Windows is off the per-PR path. Its 62-74min runs used to set
+        # the whole matrix's latency. The rare portability failures usually
+        # involve line endings, float formatting or the mingw toolchain.
+        # Windows runs on the independent schedule above. Manual dispatch
+        # defaults to Linux/macOS;
         # select windows_only explicitly as the fallback AGENTS.md's Windows
         # verification placement names, never as a routine PR gate.
         #
@@ -221,6 +220,7 @@ jobs:
                {"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "train", "shard": "1/2"},
                {"os": "ubuntu-latest", "ocaml-compiler": "5.5.x", "suite": "train", "shard": "2/2"}]') }}
     runs-on: ${{ matrix.os }}
+    # Without a limit a hung job can run for GitHub's default six hours.
     # The job limit has to cover a cold switch because it is fixed before
     # the opam cache lookup. Ubuntu has run 29-31min on a miss. The unsharded
     # macOS main suite was still running at 45min after ~8min of setup in
@@ -1861,8 +1861,8 @@ jobs:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' && !inputs.windows_only && !inputs.per_pr_only && inputs.ocaml_compiler == '5.5.x'
     name: Shell harnesses (real dune)
     runs-on: ubuntu-latest
-    # Setup and the dune install take most of it; the budget is the fmt job's,
-    # for the same apt pre-install cap (gh-ocannl-1649).
+    # Allow for setup, the Dune install and the apt pre-install's three
+    # 2-minute attempts (gh-ocannl-1649).
     timeout-minutes: 15
     steps:
     - uses: actions/checkout@v7
