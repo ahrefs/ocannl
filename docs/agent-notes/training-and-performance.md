@@ -323,7 +323,13 @@ files.
   (`F_preset[...]`) and census-selected `F_seeded[...]` incumbents via `stock_attribution` /
   `preset-digest`, failing closed on `preset_unmatched` / `seeded_plan_unmatched` (exit 2;
   gh-ocannl-2476). Older mixed TSVs require the snapshot to be supplied explicitly for direct
-  replay and `gh1600_txn_fit.py`.
+  replay and `gh1600_txn_fit.py`. Turning transactions off can change which plan the
+  `notxn` listing scores. `seeded_plan_mismatch` (gh-ocannl-3039, exit 2, no stdout) means
+  that its `rank-site: seed` identity is missing or differs from the timing census (or
+  the unique seeded row without a census). The listing says `none` for the configured
+  `F_preset[...]` fallback. Regenerate old listings and pair the transaction-off listing
+  with stock timings for the same plan. The driver counts a failed fit and keeps the
+  site's other reports.
 - The ranking score divides by its own rates, never the bound's ceilings (gh-ocannl-1442):
   `issue_rate` (scalar operations, the effective rate of a register-blocktiled kernel with its
   staging) and `dram_bandwidth` (the STREAM rate), `Untimed` fields overridden by

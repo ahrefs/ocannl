@@ -55,13 +55,17 @@ preset = "F_preset[bs=cfg cfg-thresh]"
 if arm == "32":
     stock_seed = "F_seeded[stock]"
     profile_seed = "F_seeded[profile]"
-    serial = scenario in (None, "stock-serial-ambiguous", "stock-serial-profile")
+    serial = scenario in (None, "stock-serial-ambiguous", "stock-serial-profile", "changed-seed")
     preset_untimed = scenario in ("stock-preset-unused", "stock-preset-needed")
     incumbent = "seeded" if scenario in ("stock-seeded-preset", "stock-preset-unused") else "default"
     if os.environ.get("BENCH_TUNE") != "1":
         def emit(label, rank_ms):
             print(f'rank-site: explain label="{label}" rank_ms={rank_ms} admitted=true')
             print(f'rank-site: kernels label="{label}" kernels="c={rank_ms},m=0.0,txn=0,txn64=0,txn128=0,unc=0,wg=0,thr=32"')
+        listed = stock_seed if serial or scenario == "stock-preset-unused" else "none"
+        if scenario == "changed-seed" and opts.get("model_transaction_rate") == "none":
+            listed = profile_seed
+        print(f'rank-site: seed seeded_label="{listed}"')
         emit(incumbent, "0.5")
         if serial:
             emit("seeded", "0.75")
@@ -822,6 +826,41 @@ PY
   check 'unknown-cell refusal names the unknown cell' \
     grep -qF "unknown cell 'bogus'" "$TMP/runs/preset-fits/unknown-cell.err"
   check 'unknown-cell refusal emits no stdout' test ! -s "$TMP/runs/preset-fits/unknown-cell.out"
+
+  drive "$SRC" changed-seed COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites" \
+    STUB_MUTATION=changed-seed TXN_RATE=1e12
+  changed="$TMP/runs/changed-seed"
+  check 'a different notxn seed fails the driver' test "$got" = 1
+  check 'only the transaction fit fails' grep -qxF 'gh1253_cells: 1 failed cell(s)' "$changed/stdout"
+  check 'the site keeps its agreement report' test -s "$changed/out/${site}_agreement.txt"
+  check 'the driver publishes no mismatched fit' test ! -s "$changed/out/${site}_txn.txt"
+
+  refuse_seed() { # DESCRIPTION TSV,LISTING[,REFERENCE] LISTED TIMED [OPTIONS...]
+    local desc=$1 cell=$2 expected=$3 plan=$4
+    shift 4
+    got=0
+    python3 "$txn_fit" "$@" "site=$cell" \
+      >"$changed/fit.out" 2>"$changed/fit.err" || got=$?
+    check "$desc refuses with exit 2" test "$got" = 2
+    check "$desc names both plans" grep -qF "seeded_plan_mismatch listed=$expected timed='$plan'" "$changed/fit.err"
+    check "$desc emits no stdout" test ! -s "$changed/fit.out"
+  }
+  rows="$changed/out/$site.tsv"
+  listed="$changed/out/${site}_notxn.out"
+  timed="$changed/out/${site}_time.err"
+  refuse_seed 'changed seed' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --rate 1e12
+  refuse_seed 'unique seed without census' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]'
+  refuse_seed 'changed reference seed' "$rows,$changed/out/${site}_shipped.out,$listed" \
+    "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --staged-rate 1e12 --listed-staged-rate 1e12
+  grep -v '^rank-site: seed ' "$listed" >"$changed/old.out"
+  refuse_seed 'archived listing without seed' "$rows,$changed/old.out" None 'F_seeded[stock]' --census "$timed"
+  sed 's/F_seeded\[profile\]/none/' "$listed" >"$changed/none.out"
+  refuse_seed 'no seed against a seeded census' "$rows,$changed/none.out" "'none'" 'F_seeded[stock]' --census "$timed"
+
+  # A transaction-off listing can seed a sketch where the timing cell fell back to the preset.
+  sed 's/seeded_label="none"/seeded_label="F_seeded[profile]"/' "$pf_out/${site}_notxn.out" >"$changed/sketch.out"
+  refuse_seed 'seeded listing against a preset census' "$pf_out/$site.tsv.stock,$changed/sketch.out" \
+    "'F_seeded[profile]'" 'F_preset[bs=cfg cfg-thresh]' --census "$pf_out/${site}_time.err"
 
   drive "$SRC" preset-unused-fits COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites" \
     STUB_MUTATION=stock-preset-unused TXN_RATE=1e12
