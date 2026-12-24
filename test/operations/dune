@@ -18479,19 +18479,7 @@
  (deps
   (sandbox always preserve_file_kind)
   ocannl_config
-  %{lib:neural_nets_lib.tensor:ocannl_tensor.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Einsum_refusals.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Einsum_slots.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Operation.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__PrintBox_utils.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Registration_stats.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Row_proj.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Session.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape_display.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape_error_text.cmi}
-  %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmi}
+  (glob_files ../../tensor/.ocannl_tensor.objs/byte/*.cmi)
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Row.cmt}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}
   %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmt}
@@ -18501,34 +18489,8 @@
   %{lib:arrayjit.utils:utils.cmi}
   %{lib:arrayjit.utils:utils__.cmi}
   %{lib:arrayjit.utils:utils__Datatypes.cmi}
+  (glob_files ../../arrayjit/lib/.ir.objs/byte/*.cmi)
   %{lib:arrayjit.ir:ir.cmi}
-  %{lib:arrayjit.ir:ir__Affine.cmi}
-  %{lib:arrayjit.ir:ir__Alloc_census.cmi}
-  %{lib:arrayjit.ir:ir__Assignments.cmi}
-  %{lib:arrayjit.ir:ir__Backend_impl.cmi}
-  %{lib:arrayjit.ir:ir__Backend_intf.cmi}
-  %{lib:arrayjit.ir:ir__C_syntax.cmi}
-  %{lib:arrayjit.ir:ir__C_syntax_intf.cmi}
-  %{lib:arrayjit.ir:ir__Compiled_kernels.cmi}
-  %{lib:arrayjit.ir:ir__Device_description.cmi}
-  %{lib:arrayjit.ir:ir__Device_description_types.cmi}
-  %{lib:arrayjit.ir:ir__Hardware_gate.cmi}
-  %{lib:arrayjit.ir:ir__Hip_timing_phase.cmi}
-  %{lib:arrayjit.ir:ir__Host_inits.cmi}
-  %{lib:arrayjit.ir:ir__Indexing.cmi}
-  %{lib:arrayjit.ir:ir__Interval.cmi}
-  %{lib:arrayjit.ir:ir__Low_level.cmi}
-  %{lib:arrayjit.ir:ir__Ndarray.cmi}
-  %{lib:arrayjit.ir:ir__Numerics.cmi}
-  %{lib:arrayjit.ir:ir__Ops.cmi}
-  %{lib:arrayjit.ir:ir__Register_tile.cmi}
-  %{lib:arrayjit.ir:ir__Resource_fault_injection.cmi}
-  %{lib:arrayjit.ir:ir__Rewrites.cmi}
-  %{lib:arrayjit.ir:ir__Schedule.cmi}
-  %{lib:arrayjit.ir:ir__Schedule_outcome.cmi}
-  %{lib:arrayjit.ir:ir__Task.cmi}
-  %{lib:arrayjit.ir:ir__Tnode.cmi}
-  %{lib:arrayjit.ir:ir__Vector_file.cmi}
   %{lib:arrayjit.context:context.cmi}
   %{lib:arrayjit.context:context__.cmi}
   %{dep:../../tensor/row.pp.ml}
@@ -18548,10 +18510,13 @@
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmt}
    %{dep:../../tensor/tensor.pp.ml}
    %{lib:neural_nets_lib.tensor:ocannl_tensor__Tensor.cmt}
-   %{lib:neural_nets_lib.tensor:ocannl_tensor__Shape.cmi}
+   ; Only dirname is used. One path per glob keeps argv bounded as the libraries grow.
+   ../../tensor/.ocannl_tensor.objs/byte/ocannl_tensor.cmi
    %{lib:neural_nets_lib.einsum_parser:einsum_parser.cmi}
    %{lib:arrayjit.utils:utils.cmi}
-   %{lib:arrayjit.ir:ir__Indexing.cmi}
+   ; Under -p neural_nets_lib the local IR glob is empty and %{lib:...} locates installed IR.
+   ../../arrayjit/lib/.ir.objs/byte/ir.cmi
+   %{lib:arrayjit.ir:ir.cmi}
    %{lib:arrayjit.context:context.cmi}
    %{lib:base:base.cmi})))
 

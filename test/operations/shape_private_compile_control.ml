@@ -20,9 +20,9 @@ let compile ?flags ~compiler ~include_dirs code =
   Compile_control.compile ~prefix:"shape_private_control" ?flags ~compiler ~include_dirs code
 
 (* Compile a real preprocessed frontend module with an appended in-file probe (gh-ocannl-2876).
-   Workspace interfaces come from the declared [%{lib:...}] include directories (staged inside the
-   copy sandbox), while external opam library directories come from the absolute paths recorded in
-   each module's [.cmt] load path. *)
+   Workspace interfaces come from the declared globs and [%{lib:...}] paths (staged inside the copy
+   sandbox), while external opam library directories come from the absolute paths recorded in each
+   module's [.cmt] load path. *)
 let load_in_file_target ~include_dirs ~pp_file ~cmt_file =
   let is_external_dir dir = (not (String.is_empty dir)) && not (Stdlib.Filename.is_relative dir) in
   let infos = Cmt_format.read_cmt cmt_file in
