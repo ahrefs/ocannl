@@ -3872,6 +3872,10 @@ let seed_gate_setting () =
     | raw -> (
         match Int.of_string_opt raw with Some n when n >= 0 -> Some (`Threshold n) | _ -> None))
 
+(* The [auto] gate shares the copy rate with leaf ranking. [admission_rates] keeps thread-only fill
+   and omits shared-load pricing for the preset comparison. On CUDA, warp fill corrected two choices
+   against two-thread presets, but even with shared pricing and direct deduplication two slower
+   sketches still won the comparison (gh-ocannl-2375). *)
 let seeded_default_gate ~limits =
   match seed_gate_setting () with
   | `Threshold n -> Min_reduction n
@@ -4398,10 +4402,10 @@ let seeded_split ~facts ~min_serial ~static_indices (opt : LL.optimized) =
    build, to apply or to score keeps the preset. Only a typed refusal fails: any other exception is
    a builder or transform bug and propagates (gh-ocannl-1390).
 
-   gh-ocannl-2349: the five measured gh-1479 CUDA sketches use the 4x4 calibration tile. Shared
-   pricing and direct deduplication leave these scores unchanged. The gate picked the faster
-   schedule in all five cells. Sketch/preset timings for a 2x2 tile, a sub-warp launch, or a site
-   where deduplication saves bytes are still open.
+   At reduction extent 3 on CUDA, raw direct pricing favored the slower sketch for a 1024x1024
+   output initialized with [C *. C] (gh-ocannl-2375). Counting the repeated read once tied the
+   scores and kept the faster preset. At extent 4 both counts favored the slower sketch. See the
+   register reuse note in docs/agent-notes/training-and-performance.md for all eight variants.
 
    gh-ocannl-2306 / gh-ocannl-2382: what this gate seeds on CUDA/HIP decides which singles a search
    times there (the seeded plan's [F_swap] singles, or the staffed [F_sketch] ones). The
