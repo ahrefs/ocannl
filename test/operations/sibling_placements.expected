@@ -46,5 +46,7 @@ Y1b: a segment that does not hold a node may carry what the holder decided, or w
 Y1c: seal records a declared placement with the provenance of the declaration: true
 Y1c: a declared Local is promotable until it is sealed: true
 Y1c: seal leaves a constraint on a node outside the routine undecided, and start reinstates it: true
+Y1c: (premise) a slice view and its parent are both decided On_device: true
+Y1c: the parent owns a context buffer and a view never does, decided or not: true
 Y1b: a segment of another lineage is refused: true
 Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map: true

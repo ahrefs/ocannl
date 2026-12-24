@@ -453,6 +453,25 @@ let () =
     && Result.is_error (Tn.Placements.propose next b_nv Tn.Virtual prov_b)
     && Result.is_ok (Tn.Placements.propose next b_nv Tn.On_device prov_b)
     && Option.is_some (Tn.Placements.decided sealed b_nv));
+  (* A view's bytes are its parent's: the answer is about the node, whatever was decided for it, and
+     holds of one no routine has decided. *)
+  let owner = y1b "owner" and view = y1b "view" and stray = y1b "stray" in
+  let batch_idx, _ = Idx.get_static_symbol ~static_range:2 Idx.Empty in
+  List.iter [ view; stray ] ~f:(fun tn -> Tn.set_alias_of tn ~parent:owner ~batch_idx);
+  let held =
+    Tn.Placements.seal
+      (List.fold [ owner; view ] ~init:Tn.Placements.empty ~f:(fun plc tn ->
+           Tn.Placements.update plc tn Tn.On_device prov_a))
+      ~nodes:(store [ owner; view ])
+      ~provenance:prov_b
+  in
+  p "Y1c: (premise) a slice view and its parent are both decided On_device"
+    (Tn.equal_decision (Tn.Placements.decided_exn held owner) Tn.On_device
+    && Tn.equal_decision (Tn.Placements.decided_exn held view) Tn.On_device);
+  p "Y1c: the parent owns a context buffer and a view never does, decided or not"
+    (Tn.Placements.in_context held owner
+    && (not (Tn.Placements.in_context held view))
+    && not (Tn.Placements.in_context held stray));
   p "Y1b: a segment of another lineage is refused"
     (refuses_world (fun () ->
          ignore

@@ -17,6 +17,7 @@ compiling candidates leaves the frontier's placements as they were: true
 the linked lineage holds the tile a segment minted, placed as the segment placed it: true
 sibling candidates' links hold their own tiles only: true
 every kernel is compiled with the routine's one placement: true
+a node a segment declares and places nowhere is sealed with the routine: true
 a link makes the routine's placements final for the lineage: true
 both candidates compute the program's values: true
 a lowering is compiled on the compilation lineage it was lowered from: true

@@ -739,10 +739,10 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      placement, so that the agreement `Placements.join_segments` checks (Slice 4) holds by type.
    - *As landed:* the stage is a parameter of the routine's type: `Low_level.optimized` holds an
      `open_` and `Low_level.sealed_routine` a `sealed`, both instances of `optimized_over`.
-     `Backends.compile_lowered` seals once over the union of the segments' stores, and over the
-     nodes the program names outside them that were still open: the forcing filter behind
-     `Context.t`'s buffers decided those too. The tuner's checks and
-     `Schedule.Validated.check` seal privately (`Low_level.seal`).
+     `Backends.compile_lowered` seals once over the union of the segments' stores. A node the
+     program names and no segment holds stays open, where the forcing filter behind the context's
+     buffers used to decide it. The tuner's checks and `Schedule.Validated.check` seal privately
+     (`Low_level.seal`).
      - `seal` is total and decides its `nodes` and the compile's proposals. A `Never_virtual`
        constraint on a node outside the routine stays undecided in the sealed value, and the next
        compile's `start` reinstates it: deciding it would fix a node no kernel was made with.

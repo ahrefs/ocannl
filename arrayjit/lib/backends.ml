@@ -327,15 +327,11 @@ let fold_segment_stores ~(into : _ Low_level.optimized_over)
    taken; several are joined ({!Tn.Placements.join_segments}). Every node the stores hold is decided
    here, one placed by its declaration alone included, and nothing after this can decide another:
    the consumers take a {!Low_level.sealed_routine}. It publishes nothing; the lineage gains the
-   decisions at {!link}. Before liveness planning and codegen.
-
-   [named] are the nodes the program names, whether or not the final code still holds them. An open
-   one among them -- the leaf of a deferral-only routine, a computation inlined away -- is decided
-   along with the routine, and the link makes it final for the lineage. One that only declares a
-   concrete intent keeps that declaration as its whole placement. *)
-let seal_routine ?(named = Set.empty (module Tn)) ~(lowered : Low_level.optimized)
-    (segments : Low_level.optimized list) : Low_level.sealed_routine * Low_level.sealed_routine list
-    =
+   decisions at {!link}. Before liveness planning and codegen. A node the program names and no
+   segment holds -- the leaf of a deferral-only routine -- stays open: no kernel was made with it,
+   and the routine that reads it decides. *)
+let seal_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimized list) :
+    Low_level.sealed_routine * Low_level.sealed_routine list =
   let placements (o : Low_level.optimized) = o.optimize_ctx.placements in
   let joined =
     match segments with
@@ -344,18 +340,8 @@ let seal_routine ?(named = Set.empty (module Tn)) ~(lowered : Low_level.optimize
         Tn.Placements.join_segments ~into:(placements lowered)
           (List.map segments ~f:(fun seg -> (placements seg, Low_level.store_nodes seg)))
   in
-  let open_named =
-    Set.filter named ~f:(fun tn ->
-        (not (Tn.is_alias tn))
-        &&
-        match Tn.Placements.get joined tn with
-        | None | Some ((Never_virtual | Effectively_constant), _) -> true
-        | Some ((Virtual | Local | On_device), _) -> false)
-  in
   let nodes =
-    Set.union_list
-      (module Tn)
-      (open_named :: List.map (lowered :: segments) ~f:Low_level.store_nodes)
+    Set.union_list (module Tn) (List.map (lowered :: segments) ~f:Low_level.store_nodes)
   in
   let sealed = Tn.Placements.seal joined ~nodes ~provenance:Low_level.settled_by in
   ( Low_level.with_placements lowered sealed,
@@ -1569,14 +1555,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let lowereds =
       if as_written then lowereds else maybe_elide_zeros ~facts:(device_facts ()) lowereds
     in
-    let lowered, lowereds =
-      let named =
-        Option.value_map demand
-          ~default:(Set.empty (module Tn))
-          ~f:(fun { pd_named; _ } -> pd_named)
-      in
-      seal_routine ~named ~lowered lowereds
-    in
+    let lowered, lowereds = seal_routine ~lowered lowereds in
     (* gh-ocannl-489 liveness-based buffer aliasing: the per-compile planning half runs BEFORE
        [Device.compile] below, because the candidates registered functionally on
        [optimize_ctx.alias_candidates] make codegen drop the [restrict] qualifier on their kernel

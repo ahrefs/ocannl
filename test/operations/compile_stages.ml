@@ -118,6 +118,15 @@ let () =
   let mid = mid.Tensor.value in
   let nodes = Ll_test.node_factory ~first_id:1_000_400 ~dims:[| dims |] () in
   let tile_a = nodes "cst_tile_a" and tile_b = nodes "cst_tile_b" in
+  (* Local by its own declaration, as some of a schedule's nodes are: no placement names it. *)
+  let declared = nodes "cst_declared" in
+  Tn.update_memory_mode declared Tn.Local site;
+  let hold tn (seg : LL.optimized) =
+    {
+      seg with
+      LL.traced_store = Map.add_exn seg.traced_store ~key:tn ~data:(LL.default_traced_array tn);
+    }
+  in
   let mint tile (seg : LL.optimized) =
     {
       seg with
@@ -147,7 +156,10 @@ let () =
         let statement = function LL.Comment _ -> false | _ -> true in
         match List.filter (LL.flat_lines [ o.LL.llc ]) ~f:statement with
         | first :: rest ->
-            [ { o with LL.llc = first }; mint tile_b { o with LL.llc = LL.unflat_lines rest } ]
+            [
+              { o with LL.llc = first };
+              hold declared (mint tile_b { o with LL.llc = LL.unflat_lines rest });
+            ]
         | [] -> [ o ])
   in
   let whole = candidate "cst_whole" ~f:(fun o -> [ mint tile_a o ]) in
@@ -168,6 +180,8 @@ let () =
   p_all "every kernel is compiled with the routine's one placement" routine_seg.Context.segments
     ~f:(fun seg ->
       Tn.equal_decision (Tn.Placements.decided_exn seg.LL.optimize_ctx.placements tile_b) Tn.Local);
+  p "a node a segment declares and places nowhere is sealed with the routine"
+    (placed_by_candidate (entry ctx_seg declared));
   p "a link makes the routine's placements final for the lineage"
     (match Tn.Placements.propose (Context.placements ctx_seg) tile_b Tn.On_device site with
     | Error (Tn.Placements.Already_sealed _) -> true
