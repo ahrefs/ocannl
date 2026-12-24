@@ -114,7 +114,7 @@ files.
   the `Tensor.op_fun` an initializer must be, and no named NTDSL form is one either (`number` is a
   `Tensor.t` too), so `**.`'s requalification has nothing to rewrite to. A nested `source + !. x`
   keeps `TDSL.O.( !. )` as an operand. Since a value can name a variable, `make_p` passes it
-  through `guard_late` like `param_init` and the extra fields (`late_number` in
+  through `Ppx_op_late.guard_late` like `param_init` and the extra fields (`late_number` in
   `test_param_errors`). Pinned by `test_initializer_heads` and `op_initializer_heads` (cc values).
 
 ## Labels, refusals and primitive names
@@ -124,7 +124,7 @@ files.
   Without `()`, an unlabelled parameter is read as `p.Tensor.value.Ir.Tnode.label`, so an unlabelled non-tensor is
   a type error at the parameter ("not a record type", or the mismatch at its first use), never a
   ppx message; optional ones are skipped (gh-ocannl-1787) since `?x` is an option and a default
-  marks configuration; a labelled one is a source on `tensor_params`' evidence only -- a
+  marks configuration; a labelled one is a source on `Ppx_op_scheme.tensor_params`' evidence only -- a
   `Tensor.t` annotation, or an operand use with no rebinding (gh-ocannl-1885) -- so a
   forwarded-only labelled tensor contributes no label unless annotated, and `~hid_dim`/`~label`
   type-check. Before `()`, `find_label_param` takes `~label`, `?(label = ..)` (as `Some label`)
@@ -142,7 +142,7 @@ files.
   A `~binding_label` parameter (gh-ocannl-2802) replaces the binding's name in the result list
   (`binding_label_param`, both arms, under `is_label_list`'s tensor-evidence exclusion; with
   `()` it is captured at the unit stage like `label`, without `()` on the body's entry; after
-  `()` (the function a unit body returns, through `mark_tail`'s forms, included), or rebound by
+  `()` (the function a unit body returns, through `Ppx_op_scheme.mark_tail`'s forms, included), or rebound by
   a later parameter before its capture, it is refused; a body operand is no tensor evidence for a
   name a later parameter binds again). It reaches only the RESULT: a `let x = ...` inside the
   body labels its right-hand side `x`, so the binding's name (or its stand-in) is on the tail
@@ -153,7 +153,7 @@ files.
   `translate` threads `late`, the names bound after the lift point (every parameter of a
   no-unit toplevel function, and of any function below the toplevel one; and, gh-ocannl-2058,
   every binder of the body: `let` (a `let rec` in its right-hand sides too), `match` and
-  `function` cases, `for` loops -- `late_binder`), and `guard_late` replaces an inline
+  `function` cases, `for` loops -- `Ppx_op_late.late_binder`), and `Ppx_op_late.guard_late` replaces an inline
   declaration's field, initializer or constant value with an error node when it contains a free
   reference to one of those names. The reference used to yield OCaml's "Unbound value", or silently
   capture an outer value of the same name (a body `let n` shadowing a `~n` bound before `()` read
@@ -186,7 +186,7 @@ files.
   preserve tuple grouping while translating their elements, including literals and inline records;
   use `[%oc ...]` for payloads that must keep their ordinary OCaml meaning. Binding-operator
   right-hand sides carry their pattern's label, like ordinary `let` bindings.
-  An unlabelled, unannotated parameter with `non_tensor_evidence` (a stride/dilation identifier of
+  An unlabelled, unannotated parameter with `Ppx_op_scheme.non_tensor_evidence` (a stride/dilation identifier of
   a literal spec through `Ppx_shared.einsum_spec_identifiers` -- an operator's, or a named
   form's first positional argument (`Ppx_shared.named_form_spec`, gh-ocannl-2060) -- the operand
   of `!.`/`!..`, the exponent of `**.`, the argument of `Float.of_int`/`float_of_int`/
@@ -251,7 +251,7 @@ files.
   A closure trace raised by `f y` instead names the inner site. Removing either wrapper loses one of these sites;
   the same executed test pins both stages. Keep the pipeline's argument binding and separate
   applications: they preserve evaluation order and optional-argument inference. An arm that reads the
-  applied function of a translated expression syntactically must undo the wrapper with `strip_at_site`:
+  applied function of a translated expression syntactically must undo the wrapper with `Ppx_op_scheme.strip_at_site`:
   the inline-declaration initializer does (`add_module_qualifier_to_applied_function` qualifies
   its head with `NTDSL`; wrapped, `{ w = uniform () }` resolved `TDSL.O.uniform` and failed to
   type-check). Otherwise the thunk only types the application without its position's expected
@@ -260,7 +260,7 @@ files.
   result labels, application sites, inline declarations, scheme opt-outs and block-element context.
   Numeric-literal and tensor-container annotations keep their axis-basis meaning; `[%oc ...]`
   still opts out explicitly.
-- Classification through expression constraints (gh-ocannl-2200): `mark_tail` reaches a
+- Classification through expression constraints (gh-ocannl-2200): `Ppx_op_scheme.mark_tail` reaches a
   constrained returned function, DSL-head classification reaches constrained heads (including
   partial pipelines), and tuple grouping reaches constrained tuples. Uncurried binary/ternary
   calls recognize constrained identifier heads too (gh-ocannl-2237; `test_initializer_heads`),
@@ -311,7 +311,7 @@ files.
   `~projections` expressions in `process_assign` bind once to a fresh `__cd_projections` temporary
   inside the assignment callback (identifiers stay unwrapped), and the remaining capturing fixed
   binders across `%cd` and `%op` —
-  `~~(e1 e2; block)`'s `__comment_block`, `%op` `|>`'s `__x`, and `wrap_schemed`'s
+  `~~(e1 e2; block)`'s `__comment_block`, `%op` `|>`'s `__x`, and `Ppx_op_scheme.wrap_schemed`'s
   `__ocannl_body`/`__ocannl_scheme` — share `Ppx_shared.make_fresh_ident` and `fresh_in_set`, and
   `Ppx_shared.in_source_order` avoids identifiers and string tokens in both `exprs` and `f exprs`
   so component temporaries do not capture result-label parameters (gh-ocannl-2956; pinned by
@@ -319,10 +319,10 @@ files.
 
 ## Automatic shape schemes
 
-- Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op` marks the function a
+- Automatic shape schemes (gh-ocannl-1751, `Tensor.Scheme.For_ppx`): `Ppx_op_scheme` marks the function a
   `()` stage returns (or a unit body's tail `fun`) with an internal `ocannl.scheme` attribute
   before translating, and the non-toplevel function arm wraps it; the no-unit toplevel arm wraps
-  with `deferred`. Parameter classification is syntactic (`tensor_params`): unlabelled variables
+  with `deferred`. Parameter classification is syntactic (`Ppx_op_scheme.tensor_params`): unlabelled variables
   by convention, labelled ones only with direct-operand evidence. The trace adapter ignores the
   result, so results are never classified. Two traps: a body that builds a closure whose `{ w }`
   takes the default random initialization makes the enclosing trace refused (an RNG lazy in the
