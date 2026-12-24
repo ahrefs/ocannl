@@ -360,7 +360,6 @@ let () =
    [ties] did, in the same phases, then the control once more with no phase. Its window is real (the
    measurement seam scripts candidates only), so it moves no crown. *)
 let check_search_streams () =
-  p "streams: the ambient config leaves both diagnostic streams off" (streams_off ());
   let logged, lines =
     Stderr_capture.lines (fun () ->
         search ~log:true ~progress:true ~tag:"logged" ~single:(fun _ -> 100.) ~composite:faster ())

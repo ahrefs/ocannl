@@ -12,6 +12,7 @@ base: the winner's recompile was charged once: true
 base: the search ended within the budget, the base compile and the winner's recompile included: true
 base: it was cut by the budget: true
 base: the crowned routine computes the untuned output bit for bit: true
+cache: the logged search recorded exactly one untuned control: true
 cache: in the cold scope, the serial baseline's compile compiled its kernels and reused none: true
 cache: no compile after the first reusing one compiled cold: true
 cache: a projection held at the cold compiles' cost would have refused every later compile: true

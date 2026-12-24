@@ -244,7 +244,9 @@ let () =
     search ~cold:true ~budget:"20" ~by_reuse:(cold_s, cached_s) ~tag ()
   in
   let o, c, records = cache ~log:false ~tag:"cache" in
-  let _, logged, _ = cache ~log:true ~tag:"cache_logged" in
+  let _, logged, logged_records = cache ~log:true ~tag:"cache_logged" in
+  p "cache: the logged search recorded exactly one untuned control"
+    (List.count logged_records ~f:(fun (r, _) -> is_stage "untuned_control" r) = 1);
   p "cache: in the cold scope, the serial baseline's compile compiled its kernels and reused none"
     (baseline_compiled_cold records);
   (* The clock as the first compile that reused a kernel returned, and the non-floor compiles after

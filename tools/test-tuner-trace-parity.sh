@@ -21,7 +21,7 @@
 # opposite order; stdout unchanged), `dropped_stage` (one `event=stage` line dropped; stdout
 # unchanged), `plan_changed` (derived seeded plan changes from `none` to `F_seeded`),
 # `unbatched_ctrl` (untuned-default control reports a non-contention unbatched refusal),
-# `stdout_diff` (stdout text changes, even a wall-like string), `status_diff` (exit status changes
+# `stdout_diff` (stdout text changes, even a wall-like string), `status_1`, `status_2` (exit changes
 # with same output), `added_test` (adds a third scripted test `tuner_gamma`), `empty_tests`
 # (removes all derived scripted tests), `silent_both` (`tuner_alpha` emits no tuner stream lines),
 # `structural_only` (`tuner_alpha` emits only structural `autotune: seeded_default:` lines),
@@ -277,9 +277,11 @@ variant retried_changed "$ops/tuner_alpha" .ml \
 variant stdout_diff "$ops/tuner_alpha" .ml \
   's/alpha ok:/alpha ok wall_s=1.0:/' \
   'change stdout with a wall_s-looking token' || fixture_ok=0
-variant status_diff "$ops/tuner_beta" .ml \
-  's/best_ms=3\.2500\\n"\)$/best_ms=3.2500\\n"; exit 1)/' \
-  'exit 1 with identical output' || fixture_ok=0
+for status in 1 2; do
+  variant "status_$status" "$ops/tuner_beta" .ml \
+    's/\z/\nlet () = exit '"$status"'\n/' \
+    "exit $status with identical output" || fixture_ok=0
+done
 { git -C "$R" checkout -q base &&
   cat >>"$ops/dune" <<'EOF'
 (test
@@ -482,7 +484,7 @@ EOF
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock dune_gen_ml missing_unlinked_ml orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_1 status_2 added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock dune_gen_ml missing_unlinked_ml orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -720,17 +722,23 @@ leg3() {
   has_sub "diff shows raw stdout token" "$out" '+alpha ok wall_s=1.0:'
   untouched
 
-  run base status_diff
+  run base status_1
   expect_rc "exit status change with same output" 1
   has_sub "flags tuner_beta status" "$err" 'tuner-trace-parity: DIFFERS  tuner_beta (exit 0 at base, 1 at head; status)'
   has_sub "a head-only failure is not shared" "$err" '; 0 failed on both sides)'
   untouched
 
-  run status_diff status_diff
+  run status_1 status_1
   expect_rc "identical failing tests still compare equal" 0
   has_sub "failing tuner_beta is SAME" "$err" 'tuner-trace-parity: SAME     tuner_beta (exit 1,'
   has "verdict names the test failing on both sides" "$err" \
-    "tuner-trace-parity: no difference between $(short status_diff) and $(short status_diff) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 1 failed on both sides: tuner_beta)"
+    "tuner-trace-parity: no difference between $(short status_1) and $(short status_1) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 1 failed on both sides: tuner_beta)"
+  untouched
+
+  run --allow-non-ancestor status_1 status_2
+  expect_rc "different nonzero statuses still differ" 1
+  has_sub "failing tuner_beta differs" "$err" 'tuner-trace-parity: DIFFERS  tuner_beta (exit 1 at base, 2 at head; status)'
+  has_sub "the verdict also names a differing shared failure" "$err" '; 1 failed on both sides: tuner_beta)'
   untouched
 
   run base added_test
