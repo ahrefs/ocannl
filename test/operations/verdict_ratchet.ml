@@ -8760,6 +8760,32 @@ let run_ambiguous_remedy_controls () =
             [ true ]) );
   ]
 
+(* The printer is a syntactic path. Only a direct Verdict.pf call identifies the extra boolean as
+   part of a label rather than the verdict argument. *)
+let claim_remedy (site : Scan.site) =
+  match (site.printer, site.kind) with
+  | Some "Verdict.pf", _ ->
+      "keep `Verdict.pf` and use a label that describes the claim without the trailing separator \
+       and %b. Pass the verdict as the final boolean argument"
+  | _, Computed_label ->
+      "write it as `Verdict.pf \"<label format>\" <args> <bool>` without the trailing separator \
+       and %b in the label (or `Verdict.claimf`, if the surrounding row must keep its shape)"
+  | _, Literal_label -> Printf.sprintf "write it as `Verdict.p \"%s\" <bool>`" site.label
+
+let run_claim_remedy_controls () =
+  let check fixture expected =
+    match (Scan.scan fixture).sites with
+    | [ site ] -> String.is_substring (claim_remedy site) ~substring:expected
+    | _ -> false
+  in
+  [
+    ( "directs a raw computed claim to Verdict.pf",
+      check {|let () = Stdio.printf "%s aligned=%b" name ok|} "write it as `Verdict.pf" );
+    ( "directs a claim-shaped Verdict.pf label to describe the claim",
+      check {|let () = Verdict.pf "%s aligned=%b" name aligned ok|}
+        "a label that describes the claim" );
+  ]
+
 let base_dir = Dune.base_dir
 let repo_relative = Dune.repo_relative
 
@@ -8898,7 +8924,7 @@ let () =
         run_success_trailer_control ();
         run_floor_refusal_control ();
       ]
-    @ run_agreement_controls () @ run_ambiguous_remedy_controls ()
+    @ run_agreement_controls () @ run_ambiguous_remedy_controls () @ run_claim_remedy_controls ()
   in
   let matrix_rows = run_syntax_matrix () in
   let matrix_results =
@@ -9027,6 +9053,7 @@ let () =
           let where = Printf.sprintf "%s:%d:%d" source site.Scan.line site.Scan.column in
           let how =
             match site.Scan.printer with
+            | Some "Verdict.pf" -> " in the label of `Verdict.pf`"
             | Some printer -> Printf.sprintf " through `%s`" printer
             | None -> ""
           in
@@ -9043,16 +9070,7 @@ let () =
             computed_definitions := record_scan_definition ~source !computed_definitions site)
           else (
             Int.incr offenders;
-            let remedy =
-              if computed then
-                Printf.sprintf
-                  "write it as `Verdict.pf \"%s\" <args> <bool>` (or `Verdict.claimf`, if the \
-                   surrounding row must keep its shape)"
-                  (String.substr_replace_all
-                     (String.chop_suffix_if_exists site.Scan.format ~suffix:"\n")
-                     ~pattern:": %b" ~with_:"")
-              else Printf.sprintf "write it as `Verdict.p \"%s\" <bool>`" site.Scan.label
-            in
+            let remedy = claim_remedy site in
             fail
               (Printf.sprintf
                  "%s prints the claim `%s`%s, deciding its own verdict outside `Verdict` -- %s, so \

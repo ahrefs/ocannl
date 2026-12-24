@@ -1246,3 +1246,10 @@ rather than line suffixes in `test/support/verdict.ml`.
 | Parsed interface ignores line wrapping in `verdict.ml` and `verdict.mli` | Base line-suffix scan on wrapped “let leg … :\n leg =” in `verdict.ml` (`20261210T061505Z-14280`, exit 1; passes with fix `20261210T061911Z-32209`); `verdict_callee.ml`: ignore multi-line `Psig_value` | `discovers a leg constructor whose signature wraps across lines in verdict.mli` | `20261210T062055Z-85027` (mac-studio, cc) |
 | Unresolved additions and removals in `verdict.mli` fail equality | `verdict_ratchet.ml`: `leg_constructors_match` forced true | `refuses an unresolved leg constructor added to verdict.mli`; `refuses a leg constructor removed from verdict.mli` | `20261210T062210Z-68833` (mac-studio, cc) |
 | Compound return types, parameter/type aliases of `leg`, non-abstract “type leg”, and external includes fail closed | `verdict_callee.ml`: fail-closed sentinels dropped (and `core_type_aliases_leg` disabled) | `refuses a compound leg return, aliased leg type, non-abstract type leg, or unreadable include in verdict.mli` | `20261210T062342Z-21521`, `20261210T064455Z-27708` (mac-studio, cc) |
+
+### Claim diagnostics
+
+| Mechanism | Mutation | Control | Run |
+|---|---|---|---|
+| Raw printer | Treat every printer as Verdict.pf | `directs a raw computed claim to Verdict.pf` | `20261224T233825Z-3894913` (rog-nv-linux) |
+| Verdict.pf label | Give every printer the raw print remedy | `directs a claim-shaped Verdict.pf label to describe the claim` | `20261224T233956Z-3917382` (rog-nv-linux) |

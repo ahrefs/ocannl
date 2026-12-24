@@ -1886,6 +1886,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   diff headers printed before Dune's `File "…"` header); its script-rule prefix requires
   `[[:lower:]0-9_]` so capitalized `Error:` compiler diagnostics (even one mentioning `FAIL:` or
   `line N failed`) never match, keeping `BUILD FAILED` (exit 65) compiler diagnostics `MISSED`.
+  For a Verdict failure, set the mutant spec's `red` field to the claim text printed after
+  `FAIL:`. The digest does not name the executable on that line, so use
+  `red = "every synthetic control has a row in the mutation-run manifest"` instead of
+  `red = "verdict_ratchet"`.
   Boundaries: a suppressed diff (`--diff-command -`) on a non-`.expected` file carries only
   `File "<path>", line <N>` in the log and stays outside the pattern so it cannot collide with a
   compiler error location, and `batch context` lines from passing actions in a multi-target failing

@@ -131,7 +131,7 @@ ok: library_reach -- unreachable binding's unknown wrapper does not pollute anot
 ok: library_reach -- external library path colliding with a library module name is not falsely reported
 ok: library_reach -- key read through split public tuner instantiation is credited
 ok: library_reach -- uninstantiated functor in included core stays opaque
-format_unknown_wrapper suggests library_wrappers only for unknown wrappers: true
+format_unknown_wrapper suggests registering a wrapper or naming a re-export directly: true
 ok: unqualified_settings_reads -- local parameter named settings
 ok: unqualified_settings_reads -- local let binding named settings
 ok: unqualified_settings_reads -- top-level value named settings
