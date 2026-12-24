@@ -73,10 +73,10 @@ let with_resolution_ceiling ~cc f =
    [Mma_fragment_scope]. That converted boundary is element-wise across a whole fragment array,
    which no self-contained statement has, so the per-statement scope never resolves to it. *)
 let f16_wide_arm ~cc = function
-  | Backend_intf.Mma_per_statement ->
+  | Device_description.Mma_per_statement ->
       let deep = Inline_ptx (M16n8k16 M16n8k16_f16) in
       if cc >= arm_floor deep then deep else Inline_ptx M16n8k8_f16
-  | Backend_intf.Mma_fragment_scope -> Wmma Wmma_f16_wide
+  | Device_description.Mma_fragment_scope -> Wmma Wmma_f16_wide
 
 (* The one table from storage precisions, the numerics policy, the emission scope and the device's
    compute capability to an arm.
@@ -332,7 +332,7 @@ let arm_reads_swizzled = function Fp8_m16n8k32 | M16n8k16 _ -> true | M16n8k8_f1
 
 (* An operand [ldmatrix] can both reach and de-conflict: the swizzled 16-byte-unit layout in shared
    memory. Everything else keeps per-lane gathers. *)
-let ldmatrix_eligible : Backend_intf.mma_operand_place -> bool = function
+let ldmatrix_eligible : Device_description.mma_operand_place -> bool = function
   | `Shared, `Swizzled_b128 -> true
   | (`Shared | `Device | `Thread), (`Plain | `Swizzled_b128) -> false
 
@@ -349,14 +349,14 @@ let inline_ptx_operand_registers inline =
    the schedule's simdgroup fragments. *)
 let operand_loads ~cc ~a_prec ~b_prec ~d_prec ~scope ~ta ~tb ~a ~b =
   match resolve_arm ~cc ~a_prec ~b_prec ~d_prec ~scope with
-  | None -> Backend_intf.gathered_operands ~a_prec ~b_prec
+  | None -> Device_description.gathered_operands ~a_prec ~b_prec
   | Some (Wmma _) -> (Fragment_load, Fragment_load)
   | Some (Inline_ptx inline as arm) ->
-      let load registers gather ldmatrix : Backend_intf.mma_operand_load =
+      let load registers gather ldmatrix : Device_description.mma_operand_load =
         if ldmatrix then Ldmatrix { lane_bytes = 4 * List.length registers } else gather
       in
       let a_regs, b_regs = inline_ptx_operand_registers inline in
-      let a_gather, b_gather = Backend_intf.gathered_operands ~a_prec ~b_prec in
+      let a_gather, b_gather = Device_description.gathered_operands ~a_prec ~b_prec in
       let a_ldm, b_ldm =
         arm_ldmatrix_operands arm ~ta ~tb ~a:(ldmatrix_eligible a) ~b:(ldmatrix_eligible b)
       in
@@ -371,7 +371,7 @@ let arm_reloads_operands = function Inline_ptx _ -> true | Wmma _ -> false
 
 let operand_fragments ~cc ~a_prec ~b_prec ~d_prec ~scope =
   Option.map (resolve_arm ~cc ~a_prec ~b_prec ~d_prec ~scope) ~f:(fun arm ->
-      { Backend_intf.mf_tile = arm_tile arm; mf_reloads = arm_reloads_operands arm })
+      { Device_description.mf_tile = arm_tile arm; mf_reloads = arm_reloads_operands arm })
 
 (* Shared by statement and scope for the inline-PTX arms: the intrinsic divides the block, the
    device meets the arm's floor, and every operand is plain or shared-swizzled, the latter only for
@@ -769,7 +769,7 @@ let inline_ptx_statement_lines inline ~a_prec ~b_prec ~resident ~ta ~tb ~lda ~ld
 let mma_arm ~cc ~a_prec ~b_prec ~d_prec ~scope =
   Option.map (resolve_arm ~cc ~a_prec ~b_prec ~d_prec ~scope) ~f:(fun arm ->
       {
-        Backend_intf.arm_name = arm_marker arm;
+        Device_description.arm_name = arm_marker arm;
         arm_accumulator = arm_accumulator arm;
         arm_floor = Some (arm_floor arm);
       })
@@ -795,7 +795,7 @@ let async_copy_floor = 80
 let capability ~cc =
   let admits arm = cc >= arm_floor arm in
   let entry arm key = Option.some_if (admits arm) (key, arm_tile arm) in
-  let staged arm key = Option.some_if (admits arm) (key, Backend_intf.Mma_swizzled_b128) in
+  let staged arm key = Option.some_if (admits arm) (key, Device_description.Mma_swizzled_b128) in
   let scopes arms =
     List.filter_map arms ~f:(fun (scope, arm) -> Option.some_if (admits arm) scope)
   in
@@ -803,30 +803,38 @@ let capability ~cc =
   if cc >= tensor_core_floor then
     Some
       {
-        Backend_intf.mma_simd_width = 32;
+        Device_description.mma_simd_width = 32;
         mma_tile = (16, 16, 16);
         mma_format_tiles =
           List.filter_opt
             [
               (* wmma: f16 operands against either accumulator width. *)
               entry (Wmma Wmma_f16_f32)
-                (Backend_intf.Mma_f16, Backend_intf.Mma_f16, Backend_intf.Mma_f32);
+                (Device_description.Mma_f16, Device_description.Mma_f16, Device_description.Mma_f32);
               entry (Wmma Wmma_f16_f16)
-                (Backend_intf.Mma_f16, Backend_intf.Mma_f16, Backend_intf.Mma_f16);
+                (Device_description.Mma_f16, Device_description.Mma_f16, Device_description.Mma_f16);
               (* wmma: bf16 operands accumulate in f32 only. *)
               entry (Wmma Wmma_bf16)
-                (Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_f32);
+                ( Device_description.Mma_bf16,
+                  Device_description.Mma_bf16,
+                  Device_description.Mma_f32 );
               (* Inline-PTX [mma.sync] m16n8k16: the uniform-bf16 combination wmma cannot
                  express. *)
               entry bf16_uniform
-                (Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_bf16);
+                ( Device_description.Mma_bf16,
+                  Device_description.Mma_bf16,
+                  Device_description.Mma_bf16 );
               (* Inline-PTX [mma.sync] m16n8k32. *)
               entry (Inline_ptx Fp8_m16n8k32)
-                (Backend_intf.Mma_fp8_e5m2, Backend_intf.Mma_fp8_e5m2, Backend_intf.Mma_f32);
+                ( Device_description.Mma_fp8_e5m2,
+                  Device_description.Mma_fp8_e5m2,
+                  Device_description.Mma_f32 );
               (* wmma tf32; [mma_input_formats_of_prec] additionally gates this on the numerics
                  policy. *)
               entry (Wmma Wmma_tf32)
-                (Backend_intf.Mma_tf32, Backend_intf.Mma_tf32, Backend_intf.Mma_f32);
+                ( Device_description.Mma_tf32,
+                  Device_description.Mma_tf32,
+                  Device_description.Mma_f32 );
             ];
         (* gh-ocannl-680: under [Numerics.Fp16_wide] the uniform-f16 key above renders per statement
            through the f32-accumulate inline-PTX m16n8k16 arm, sharing the bf16 form's body, and
@@ -841,7 +849,7 @@ let capability ~cc =
            floor instead of timing scalar fallbacks under a tensorized label (gh-ocannl-545). *)
         mma_f16_wide_acc_scopes =
           scopes
-            (List.map Backend_intf.all_of_mma_emission_scope ~f:(fun scope ->
+            (List.map Device_description.all_of_mma_emission_scope ~f:(fun scope ->
                  (scope, f16_wide_arm ~cc scope)));
         mma_f16_auto_wide = fp16_auto_wide;
         mma_f16_narrow_floored = fp16_narrow_floored;
@@ -854,8 +862,8 @@ let capability ~cc =
         mma_bf16_wide_acc_scopes =
           scopes
             [
-              (Backend_intf.Mma_per_statement, bf16_uniform);
-              (Backend_intf.Mma_fragment_scope, bf16_uniform);
+              (Device_description.Mma_per_statement, bf16_uniform);
+              (Device_description.Mma_fragment_scope, bf16_uniform);
             ];
         (* Swizzled staged twins share the inline-PTX register scope. bf16 uses [ldmatrix] for both
            operands; row-major fp8 uses it for A and byte gathers through the swizzle map for B
@@ -864,9 +872,13 @@ let capability ~cc =
           List.filter_opt
             [
               staged bf16_uniform
-                (Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_bf16);
+                ( Device_description.Mma_bf16,
+                  Device_description.Mma_bf16,
+                  Device_description.Mma_bf16 );
               staged (Inline_ptx Fp8_m16n8k32)
-                (Backend_intf.Mma_fp8_e5m2, Backend_intf.Mma_fp8_e5m2, Backend_intf.Mma_f32);
+                ( Device_description.Mma_fp8_e5m2,
+                  Device_description.Mma_fp8_e5m2,
+                  Device_description.Mma_f32 );
             ];
         (* gh-ocannl-487 phase 2: the depth-2 twins are worth proposing exactly where the [cp.async]
            arm renders them ({!async_copy_floor}, the gate of [Cuda_syntax_config.async_copy] too) —
@@ -878,10 +890,10 @@ let capability ~cc =
   else None
 
 type mma_peaks = {
-  f16 : Backend_intf.mma_peak option;
-  bf16 : Backend_intf.mma_peak option;
-  tf32 : Backend_intf.mma_peak option;
-  fp8 : Backend_intf.mma_peak option;
+  f16 : Device_description.mma_peak option;
+  bf16 : Device_description.mma_peak option;
+  tf32 : Device_description.mma_peak option;
+  fp8 : Device_description.mma_peak option;
 }
 
 (* gh-ocannl-1092: advisory dense matrix-unit peaks for the benchmark report's kernel %peak column
@@ -900,7 +912,7 @@ let mma_peaks ~cc =
     Option.some_if
       (cc >= Int.max min_cc (arm_floor arm))
       {
-        Backend_intf.mma_peak_flops = flops;
+        Device_description.mma_peak_flops = flops;
         mma_peak_provenance = Datasheet_class cite;
         mma_peak_accum = F32_accum_only;
       }

@@ -775,8 +775,9 @@ let numerics_tag () =
    its knobs reach its codegen. Why each configuration key reaches the tag is its row of
    [Utils.config_key_classification]; the comments below say only what the tag hashes and under
    which regime. *)
-let codegen_tag ~(facts : Backend_intf.backend_facts) ~(limits : Backend_intf.hardware_limits)
-    ~(capabilities : Backend_intf.codegen_capabilities) () =
+let codegen_tag ~(facts : Device_description.backend_facts)
+    ~(limits : Device_description.hardware_limits)
+    ~(capabilities : Device_description.codegen_capabilities) () =
   (* Every key is spelled out at its call site, as an explicit [arg_name] string literal, rather
      than passed through a helper: that literal IS how the consistency tests find a configuration
      read ([Test_scan.Config_key_scan]), so a wrapper taking the name as an argument would hide
@@ -795,7 +796,8 @@ let codegen_tag ~(facts : Backend_intf.backend_facts) ~(limits : Backend_intf.ha
          in it. Its [Key]-class projection (gh-ocannl-1253): the fields only the untimed choosers
          read change neither how a stored winner compiles nor how fast it runs, and the projection
          renders exactly as the whole record did before they existed. *)
-      Sexp.to_string (Backend_intf.Limits_key.sexp_of_t (Backend_intf.limits_key limits));
+      Sexp.to_string
+        (Device_description.Limits_key.sexp_of_t (Device_description.limits_key limits));
       (* What the numerics policy RESOLVES to on this backend (gh-ocannl-1117): the backend's own
          compute and accumulator resolution functions, tabulated over every precision, and its mma
          arm table (gh-ocannl-1153: CUDA's tf32 arm, which [accum_prec] cannot tell from no arm).
@@ -803,7 +805,7 @@ let codegen_tag ~(facts : Backend_intf.backend_facts) ~(limits : Backend_intf.ha
          went wide in gh-ocannl-1051 with the mode unchanged, and the component that kept its old
          winners from replaying was added by hand. Derived from the functions codegen calls, the
          identity now moves exactly when some backend's resolution does. *)
-      Backend_intf.codegen_capabilities_fingerprint capabilities;
+      Device_description.codegen_capabilities_fingerprint capabilities;
       (if Utils.settings.large_models then "wide-index" else "narrow-index");
       (* The EFFECTIVE predicate ([log_level > 1] included), neither the raw flag -- which would
          give the logged and the unlogged regime one key -- nor [log_level] itself. Its sibling
@@ -828,14 +830,14 @@ let codegen_tag ~(facts : Backend_intf.backend_facts) ~(limits : Backend_intf.ha
        does nothing, keeps the tag it had. Whether an entry stored under the off regime still
        replays is [entry_version]'s question, not the tag's. *)
     @ (if
-         Backend_intf.binds_hardware_grid facts
+         Device_description.binds_hardware_grid facts
          && Utils.get_global_flag ~default:true ~arg_name:"gpu_elide_covered_zeros"
        then [ "zero-elision" ]
        else [])
     (* gh-ocannl-1663: the stricter OFF regime is the one hashed, on the backends that seed, so
        existing keys stay put at the built-in default. *)
     @ (if
-         facts.Backend_intf.seeds_untuned_default
+         facts.Device_description.seeds_untuned_default
          && not (Utils.registered_flag ~arg_name:"model_default_tensorize")
        then [ "no-model-default-tensorize" ]
        else [])
@@ -1017,11 +1019,11 @@ type regime = {
   key_objective : string;
 }
 
-let resolve_regime ?objective ~(facts : Backend_intf.backend_facts)
-    ~(limits : Backend_intf.hardware_limits) ~capabilities ~backend () =
+let resolve_regime ?objective ~(facts : Device_description.backend_facts)
+    ~(limits : Device_description.hardware_limits) ~capabilities ~backend () =
   let objective = match objective with Some o -> sanitize o | None -> objective_tag () in
   let key_objective =
-    match (facts.Backend_intf.queued_timing, objective) with
+    match (facts.Device_description.queued_timing, objective) with
     | Queued_deep, "queued" -> "queued-v" ^ Int.to_string queued_objective_version
     | (Queued_deep | Queued_legacy), _ -> objective
   in
@@ -1076,7 +1078,7 @@ let cache_key_components ~timing_identity ~(regime : regime) canonical =
             "d"
             ^ Stdlib.Digest.to_hex
                 (Stdlib.Digest.string
-                   (Sexp.to_string (Backend_intf.sexp_of_timing_identity_key identity)))
+                   (Sexp.to_string (Device_description.sexp_of_timing_identity_key identity)))
         (* The autotuner's timing objective (gh-ocannl-755). Isolated timing -- one launch plus one
            host sync -- and queued timing crown DIFFERENT candidates, measured, so an entry crowned
            under one is not the answer to a search asking the other, and its stored times are

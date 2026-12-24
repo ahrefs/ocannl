@@ -78,8 +78,8 @@ type sketch_params = {
 }
 [@@deriving sexp]
 
-let mma_format_triples = Ir.Backend_intf.mma_format_triples
-let mma_tile_for_precisions = Ir.Backend_intf.mma_tile_for_precisions
+let mma_format_triples = Ir.Device_description.mma_format_triples
+let mma_tile_for_precisions = Ir.Device_description.mma_tile_for_precisions
 
 (* gh-ocannl-680/836: under [Numerics.Fp16_wide] an f16-storage destination may tensorize only in an
    emission scope where the backend's uniform-f16 arm accumulates f32. CUDA sm_80+ supports the
@@ -101,40 +101,41 @@ let mma_tile_for_precisions = Ir.Backend_intf.mma_tile_for_precisions
    [accum_prec] and arm table), not the configured mode alone: CUDA sm_70-74 has only the wide
    uniform-f16 fragment scope, so its per-statement seeds are withheld here (sm_75-79 renders them
    through m16n8k8 since gh-ocannl-2284). *)
-let wide_acc_withholding (mma : Ir.Backend_intf.mma_capability) ~scope ~d_prec =
+let wide_acc_withholding (mma : Ir.Device_description.mma_capability) ~scope ~d_prec =
   let withheld ~policy scopes =
-    if List.mem scopes scope ~equal:Ir.Backend_intf.equal_mma_emission_scope then None
+    if List.mem scopes scope ~equal:Ir.Device_description.equal_mma_emission_scope then None
     else Some policy
   in
   match d_prec with
   | Ir.Ops.Half_prec _
-    when Ir.Numerics.fp16_accum_wide ~auto_wide:mma.Ir.Backend_intf.mma_f16_auto_wide
-           ~narrow_floored:mma.Ir.Backend_intf.mma_f16_narrow_floored () ->
+    when Ir.Numerics.fp16_accum_wide ~auto_wide:mma.Ir.Device_description.mma_f16_auto_wide
+           ~narrow_floored:mma.Ir.Device_description.mma_f16_narrow_floored () ->
       withheld ~policy:"Fp16_wide (or a wide-resolving Fp16_auto) requires a wide uniform-f16"
-        mma.Ir.Backend_intf.mma_f16_wide_acc_scopes
+        mma.Ir.Device_description.mma_f16_wide_acc_scopes
   | Ir.Ops.Bfloat16_prec _ when Ir.Numerics.bf16_accum_wide () ->
       withheld ~policy:"Bf16_wide requires a wide uniform-bf16"
-        mma.Ir.Backend_intf.mma_bf16_wide_acc_scopes
+        mma.Ir.Device_description.mma_bf16_wide_acc_scopes
   | _ -> None
 
 let wide_acc_withholds mma ~scope ~d_prec = Option.is_some (wide_acc_withholding mma ~scope ~d_prec)
 
-let mma_tile_for_precisions_in_scope (mma : Ir.Backend_intf.mma_capability) ~scope ~a_prec ~b_prec
-    ~d_prec =
+let mma_tile_for_precisions_in_scope (mma : Ir.Device_description.mma_capability) ~scope ~a_prec
+    ~b_prec ~d_prec =
   if wide_acc_withholds mma ~scope ~d_prec then None
   else mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec
 
 (* The compute precision the CPU register tiling runs a destination of this storage precision at,
    through the same [Numerics.cpu_compute_prec] the emission asks (gh-ocannl-575). *)
-let cpu_register_tile_prec ~(limits : Ir.Backend_intf.hardware_limits) prec =
-  Ir.Numerics.cpu_compute_prec ~native_fp16_arithmetic:limits.Ir.Backend_intf.native_fp16_arithmetic
-    prec
+let cpu_register_tile_prec ~(limits : Ir.Device_description.hardware_limits) prec =
+  Ir.Numerics.cpu_compute_prec
+    ~native_fp16_arithmetic:limits.Ir.Device_description.native_fp16_arithmetic prec
 
 (* Whether operands and accumulator resolve to one vector-capable CPU register-tile compute
    precision with matching accumulator residency (gh-ocannl-575, gh-ocannl-680): shared by the
    matmul capability gate and the conv CPU leg. *)
-let cpu_uniform_vec_capable ~(limits : Ir.Backend_intf.hardware_limits) ~a_prec ~b_prec ~d_prec =
-  let native_fp16 = limits.Ir.Backend_intf.native_fp16_arithmetic in
+let cpu_uniform_vec_capable ~(limits : Ir.Device_description.hardware_limits) ~a_prec ~b_prec
+    ~d_prec =
+  let native_fp16 = limits.Ir.Device_description.native_fp16_arithmetic in
   let comp_prec = cpu_register_tile_prec ~limits in
   let prec = comp_prec d_prec in
   (match prec with
@@ -158,9 +159,9 @@ let cpu_uniform_vec_capable ~(limits : Ir.Backend_intf.hardware_limits) ~a_prec 
    statically decidable rules (gh-ocannl-479) that do not depend on the site's shape: a usable
    vector file, two lanes at the compute precision, uniform vector-capable compute precisions, and
    routine logging. *)
-let tensorized_capability_refutation ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
-    ~a_prec ~b_prec ~d_prec =
-  match (is_gpu, limits.Ir.Backend_intf.mma) with
+let tensorized_capability_refutation ~is_gpu ~is_cpu
+    ~(limits : Ir.Device_description.hardware_limits) ~a_prec ~b_prec ~d_prec =
+  match (is_gpu, limits.Ir.Device_description.mma) with
   | true, Some _ when Utils.debug_log_from_routines () ->
       (* Same predicate the GPU [mma_syntax] paths consult: under routine logging the emission skips
          the intrinsic and renders the scalar fallback, so every leaf would be timed (and cached)
@@ -168,13 +169,13 @@ let tensorized_capability_refutation ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
       Some
         "routine logging is active (debug_log_from_routines): the mma emission renders the scalar \
          fallback, so every leaf would time under a tensorized label"
-  | true, Some { Ir.Backend_intf.mma_simd_width = w; _ }
-    when Option.value_map limits.Ir.Backend_intf.max_threads_per_workgroup ~default:false
+  | true, Some { Ir.Device_description.mma_simd_width = w; _ }
+    when Option.value_map limits.Ir.Device_description.max_threads_per_workgroup ~default:false
            ~f:(fun cap -> w > cap) ->
       (* The tensorization lane is a Workgroup axis of extent [w] in every geometry. *)
       Some
         (Printf.sprintf "mma lane width %d exceeds the %d-thread workgroup limit" w
-           (Option.value_exn limits.Ir.Backend_intf.max_threads_per_workgroup))
+           (Option.value_exn limits.Ir.Device_description.max_threads_per_workgroup))
   | true, Some mma -> (
       match mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec with
       | Some _ -> None
@@ -187,29 +188,32 @@ let tensorized_capability_refutation ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
   | _ when is_cpu ->
       let prec = cpu_register_tile_prec ~limits d_prec in
       let uniform_vec_capable = cpu_uniform_vec_capable ~limits ~a_prec ~b_prec ~d_prec in
-      let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
+      let lanes =
+        limits.Ir.Device_description.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec)
+      in
       List.find_map
         [
-          ( limits.Ir.Backend_intf.simd_vector.bytes >= 8,
+          ( limits.Ir.Device_description.simd_vector.bytes >= 8,
             lazy
               (Printf.sprintf "no usable SIMD vector file (simd_vector.bytes=%d < 8)"
-                 limits.Ir.Backend_intf.simd_vector.bytes) );
+                 limits.Ir.Device_description.simd_vector.bytes) );
           ( lanes >= 2,
             lazy
               (Printf.sprintf "fewer than two vector lanes at %s (simd_vector.bytes=%d)"
-                 (Ir.Ops.prec_string prec) limits.Ir.Backend_intf.simd_vector.bytes) );
+                 (Ir.Ops.prec_string prec) limits.Ir.Device_description.simd_vector.bytes) );
           ( uniform_vec_capable,
             lazy
               "register tiling requires uniform vector-capable compute precisions (f32/f64, or \
                fp16 where arithmetic is native)" );
           (* [Register_tile.check]'s register-file rule, at the seeding (gh-ocannl-1285): a file
              holding no four-row tile declines every geometry, the default included. *)
-          ( Ir.Register_tile.rn_cap ~vector_registers:limits.Ir.Backend_intf.simd_vector.registers
+          ( Ir.Register_tile.rn_cap
+              ~vector_registers:limits.Ir.Device_description.simd_vector.registers
             >= 1,
             lazy
               (Printf.sprintf
                  "the vector register file holds no %d-row register tile (simd_vector.registers=%d)"
-                 Ir.Register_tile.rm_cap limits.Ir.Backend_intf.simd_vector.registers) );
+                 Ir.Register_tile.rm_cap limits.Ir.Device_description.simd_vector.registers) );
           ( not (Utils.debug_log_from_routines ()),
             lazy
               "routine logging is active (debug_log_from_routines): [C_syntax.try_register_tile] \
@@ -223,12 +227,12 @@ let tensorized_capability_refutation ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
    (gh-ocannl-481 item 3, D3). [None] leaves the staged seeds untwinned. Operand layout is
    independent of the accumulator lifetime; the geometry that consumes this result applies the
    wide-f16 scope gate separately. *)
-let mma_staged_layout_for_precisions (mma : Ir.Backend_intf.mma_capability) ~a_prec ~b_prec ~d_prec
-    : LL.swizzle_kind option =
+let mma_staged_layout_for_precisions (mma : Ir.Device_description.mma_capability) ~a_prec ~b_prec
+    ~d_prec : LL.swizzle_kind option =
   List.find_map (mma_format_triples ~a_prec ~b_prec ~d_prec) ~f:(fun key ->
-      List.Assoc.find mma.Ir.Backend_intf.mma_staged_layouts key
-        ~equal:Ir.Backend_intf.equal_mma_format_triple)
-  |> Option.map ~f:(function Ir.Backend_intf.Mma_swizzled_b128 -> LL.Swizzle_b128)
+      List.Assoc.find mma.Ir.Device_description.mma_staged_layouts key
+        ~equal:Ir.Device_description.equal_mma_format_triple)
+  |> Option.map ~f:(function Ir.Device_description.Mma_swizzled_b128 -> LL.Swizzle_b128)
 
 type matmul_site = {
   m_i : Idx.symbol;
@@ -847,8 +851,8 @@ let judge_pad_waste
             | Sspace.Excluded _ | Sspace.Refuted _ -> child ))
 
 let mma_scope_of_reduction_extents extents =
-  if List.exists extents ~f:(fun extent -> extent > 1) then Ir.Backend_intf.Mma_fragment_scope
-  else Ir.Backend_intf.Mma_per_statement
+  if List.exists extents ~f:(fun extent -> extent > 1) then Ir.Device_description.Mma_fragment_scope
+  else Ir.Device_description.Mma_per_statement
 
 let matmul_mma_scope (site : matmul_site) ~bk =
   mma_scope_of_reduction_extents
@@ -938,7 +942,7 @@ type conv_site = {
 }
 
 let conv_mma_scope (site : conv_site) =
-  match site.c_window with Conv_window.Repeats -> Ir.Backend_intf.Mma_fragment_scope
+  match site.c_window with Conv_window.Repeats -> Ir.Device_description.Mma_fragment_scope
 
 (* gh-ocannl-1736: the GEMM roles a GPU tensorized seed pads, and which of them pad-mask its
    accumulator. [Tensorize] masks the accumulator's fragment transfers along a padded row or column
@@ -1996,11 +2000,12 @@ let max_grid_fold_extent = 65535
 (* The limits a SEED is judged against: the backend's own, with an unadvertised grid cap saturated
    to the conservative fallback. The gate deliberately does not do this — there, an unadvertised cap
    is genuinely no cap, and a hand-built schedule on Metal may fold as wide as it likes. *)
-let seeding_limits (limits : Ir.Backend_intf.hardware_limits) : Ir.Backend_intf.hardware_limits =
+let seeding_limits (limits : Ir.Device_description.hardware_limits) :
+    Ir.Device_description.hardware_limits =
   {
     limits with
-    Ir.Backend_intf.max_grid_yz =
-      Some (Option.value limits.Ir.Backend_intf.max_grid_yz ~default:max_grid_fold_extent);
+    Ir.Device_description.max_grid_yz =
+      Some (Option.value limits.Ir.Device_description.max_grid_yz ~default:max_grid_fold_extent);
   }
 
 (* The launch geometry of a nest whose hardware-annotated loops have these extents in NEST order
@@ -2020,7 +2025,7 @@ let predicted_launch_geometry ~(grid : int list) ~(block : int list) : Sched.lau
 (* Why a device refuses this predicted geometry, phrased as the seed's refutation witness: the same
    sentence [Schedule.check_hardware_limits_classified] would put in its decline, so a refutation
    log and a decline log read alike. *)
-let launch_geometry_refutation ~(limits : Ir.Backend_intf.hardware_limits)
+let launch_geometry_refutation ~(limits : Ir.Device_description.hardware_limits)
     (geom : Sched.launch_geometry) : string option =
   Option.map
     (Sched.launch_geometry_excess ~limits:(seeding_limits limits) geom)
@@ -2069,14 +2074,14 @@ let gpu_stage_padded_minor ~prec ~no_bank_pad minor_extent =
    resident workgroups to justify timing the unpadded sibling. At fixed workgroup size the relative
    gain in resident warps is the same. Keep integrated devices' full menu: the discrete measurements
    do not cover their memory path. *)
-let bank_pad_drops_residency_tier ~(limits : Ir.Backend_intf.hardware_limits) ~grid_blocks
+let bank_pad_drops_residency_tier ~(limits : Ir.Device_description.hardware_limits) ~grid_blocks
     ~wg_threads ~unpadded_bytes ~padded_bytes ~min_gain : bool =
   if padded_bytes <= unpadded_bytes || unpadded_bytes <= 0 || wg_threads <= 0 || grid_blocks <= 0
   then false
   else
     List.exists limits.workgroup_residency ~f:(fun mp ->
         let blocks_for bytes =
-          Ir.Backend_intf.resident_blocks_per_mp ?simdgroup_width:limits.simdgroup_width
+          Ir.Device_description.resident_blocks_per_mp ?simdgroup_width:limits.simdgroup_width
             ~workgroup_bytes:bytes ~wg_threads mp
         in
         match (blocks_for unpadded_bytes, blocks_for padded_bytes) with
@@ -2537,8 +2542,8 @@ let cpu_pack_grid_outermost ~sk_grid ~sk_hoist ~sk_pack_rest = sk_grid && (sk_ho
 (* Whether some reduction-block loop enclosing the micro-kernel runs at least twice: an outer
    contraction loop ([m_ko]) or the k-block loop a [bk > 0] split mints. *)
 let reduction_blocks_repeat (site : matmul_site) ~bk =
-  Ir.Backend_intf.equal_mma_emission_scope (matmul_mma_scope site ~bk)
-    Ir.Backend_intf.Mma_fragment_scope
+  Ir.Device_description.equal_mma_emission_scope (matmul_mma_scope site ~bk)
+    Ir.Device_description.Mma_fragment_scope
 
 let cpu_pack_contracts (site : matmul_site) ~grid_outermost ~bk =
   grid_outermost && reduction_blocks_repeat site ~bk
@@ -3835,10 +3840,10 @@ let subt t = Sspace.Child (lazy (t ()))
    choice) first, so a site with no alternative keeps its pre-level leaf. Under
    [autotune_register_tile_rm_twin] the level also carries {!Ir.Register_tile.rm_twin}
    (gh-ocannl-947). *)
-let make_register_tile_leaf ~(limits : Ir.Backend_intf.hardware_limits) ~comp_prec ~leaf ~dims :
-    sketch_params -> family_child =
+let make_register_tile_leaf ~(limits : Ir.Device_description.hardware_limits) ~comp_prec ~leaf ~dims
+    : sketch_params -> family_child =
   let rm_twin_seeded = Utils.registered_flag ~arg_name:"autotune_register_tile_rm_twin" in
-  let file = limits.Ir.Backend_intf.simd_vector in
+  let file = limits.Ir.Device_description.simd_vector in
   let elt_bytes = max 1 (Ir.Ops.prec_in_bytes comp_prec) in
   fun (p : sketch_params) ->
     let m, n = dims p in
@@ -3863,10 +3868,10 @@ let make_register_tile_leaf ~(limits : Ir.Backend_intf.hardware_limits) ~comp_pr
    (gh-ocannl-1530), and any [shared_target] from epilogue fusion. Staged dimensions are passed
    explicitly so conv's [sk_bk = 0] (dividing extent, still staged) is never confused with matmul's
    [bk = 0] (unstaged). *)
-let gpu_mma_workgroup_memory_witness ~(limits : Ir.Backend_intf.hardware_limits) ~capabilities
+let gpu_mma_workgroup_memory_witness ~(limits : Ir.Device_description.hardware_limits) ~capabilities
     ~workgroup_threads ~a_prec ~b_prec ~d_prec ~shared_target ~staged_dims ~masked_fragment ~depth
     ~format_witness =
-  match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
+  match limits.Ir.Device_description.max_workgroup_memory_bytes with
   | None -> None
   | Some cap ->
       let operand_tiles =
@@ -3979,10 +3984,10 @@ let k_menu_gate ~(coalesced : coalesce_layout option) (site : matmul_site) bk =
 type matmul_tree_ctx = {
   mt_site : matmul_site;
   mt_coalesced : coalesce_layout option;
-  mt_capabilities : Ir.Backend_intf.codegen_capabilities;
+  mt_capabilities : Ir.Device_description.codegen_capabilities;
   mt_is_gpu : bool;
   mt_is_cpu : bool;
-  mt_limits : Ir.Backend_intf.hardware_limits;
+  mt_limits : Ir.Device_description.hardware_limits;
   mt_cpu_companions : string option Lazy.t;
   mt_epilogue_cell_updates : int option Lazy.t;
   mt_shared_target : int list;
@@ -4077,7 +4082,7 @@ let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) :
                        [bn/tn] threads — so a known thread cap refutes pre-compile what
                        [Schedule.check_hardware_limits_classified] would reject per candidate;
                        likewise the two [shared] operand stages' workgroup-memory floor. *)
-                    @ (match limits.Ir.Backend_intf.max_threads_per_workgroup with
+                    @ (match limits.Ir.Device_description.max_threads_per_workgroup with
                       | Some cap when tm > 0 && tn > 0 && bm / tm * (bn / tn) > cap ->
                           [
                             ( false,
@@ -4095,7 +4100,7 @@ let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) :
                        geometries ([sk_no_bank_pad = true] when padded tiles exceed [cap],
                        gh-ocannl-1842). *)
                     let staged = staged_bytes ~no_bank_pad:true in
-                    match limits.Ir.Backend_intf.max_workgroup_memory_bytes with
+                    match limits.Ir.Device_description.max_workgroup_memory_bytes with
                     | Some cap when staged > cap ->
                         [
                           ( false,
@@ -4109,7 +4114,7 @@ let matmul_gpu_blocktile_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) :
                       let unpadded = staged_bytes ~no_bank_pad:true in
                       let padded = staged_bytes ~no_bank_pad:false in
                       let exceeds_cap =
-                        Option.exists limits.Ir.Backend_intf.max_workgroup_memory_bytes
+                        Option.exists limits.Ir.Device_description.max_workgroup_memory_bytes
                           ~f:(fun cap -> padded > cap)
                       in
                       let params ~sk_no_bank_pad =
@@ -4261,10 +4266,10 @@ let matmul_gpu_mma_lattice (ctx : matmul_tree_ctx) ~w ~tile:(tm_t, tn_t, tk_t) ~
       }
 
 let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
-    ~(mma : Ir.Backend_intf.mma_capability) ~a_prec ~b_prec ~d_prec : family_child =
+    ~(mma : Ir.Device_description.mma_capability) ~a_prec ~b_prec ~d_prec : family_child =
   let site = ctx.mt_site in
   let limits = ctx.mt_limits in
-  let w = mma.Ir.Backend_intf.mma_simd_width in
+  let w = mma.Ir.Device_description.mma_simd_width in
   match mma_tile_for_precisions mma ~a_prec ~b_prec ~d_prec with
   | None ->
       (* [tensorized_capability_refutation] refuted this triple before calling here. *)
@@ -4284,8 +4289,8 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
       let staged_layout = mma_staged_layout_for_precisions mma ~a_prec ~b_prec ~d_prec in
       let scope_of_bk bk = matmul_mma_scope site ~bk in
       let scope_name = function
-        | Ir.Backend_intf.Mma_per_statement -> "per-statement"
-        | Ir.Backend_intf.Mma_fragment_scope -> "persistent-fragment"
+        | Ir.Device_description.Mma_per_statement -> "per-statement"
+        | Ir.Device_description.Mma_fragment_scope -> "persistent-fragment"
       in
       let wide_scope_ok scope = not (wide_acc_withholds mma ~scope ~d_prec) in
       let wide_scope_witness scope =
@@ -4436,8 +4441,8 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                                 ]
                           in
                           let depth_twins =
-                            if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths || bk = 0 then
-                              []
+                            if List.is_empty mma.Ir.Device_description.mma_pipeline_depths || bk = 0
+                            then []
                             else
                               judge_depth_twins
                                 ~memory_witness:(fun ~depth ->
@@ -4462,7 +4467,7 @@ let matmul_gpu_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout)
                                    measured, with no overlap to buy back (Codex P2 on PR #317)"
                                 ~refute_twin_before_exclude:false
                                 ~mk_twin:(fun d -> matmul_leaf ctx { base with sk_depth = d })
-                                mma.Ir.Backend_intf.mma_pipeline_depths
+                                mma.Ir.Device_description.mma_pipeline_depths
                           in
                           subt (fun () ->
                               decided_choice
@@ -4875,12 +4880,13 @@ let matmul_cpu_mma_child (ctx : matmul_tree_ctx) ~d_prec : family_child =
   let prec = cpu_register_tile_prec ~limits d_prec in
   (* [lanes] is the widest the register file offers, which is what the decline messages quote;
      whether a given extent can be tiled is [lanes_fit], which lets the renderer's per-extent
-     halving ({!Ir.Backend_intf.simd_lanes_for}) through instead of gating every extent on the
+     halving ({!Ir.Device_description.simd_lanes_for}) through instead of gating every extent on the
      widest vector. *)
-  let lanes = limits.Ir.Backend_intf.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
+  let lanes = limits.Ir.Device_description.simd_vector.bytes / max 1 (Ir.Ops.prec_in_bytes prec) in
   let lanes_fit extent =
     Option.is_some
-      (Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
+      (Ir.Device_description.simd_lanes_for
+         ~vector_bytes:limits.Ir.Device_description.simd_vector.bytes
          ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes prec))
          ~extent)
   in
@@ -4927,7 +4933,7 @@ let matmul_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_ch
     ( tensorized_capability_refutation ~is_gpu:ctx.mt_is_gpu ~is_cpu:ctx.mt_is_cpu
         ~limits:ctx.mt_limits ~a_prec ~b_prec ~d_prec,
       ctx.mt_is_gpu,
-      ctx.mt_limits.Ir.Backend_intf.mma )
+      ctx.mt_limits.Ir.Device_description.mma )
   with
   | Some witness, _, _ -> Sspace.Refuted witness
   | None, true, Some mma -> matmul_gpu_mma_child ctx ~batch ~mma ~a_prec ~b_prec ~d_prec
@@ -4941,8 +4947,8 @@ let matmul_mma_child (ctx : matmul_tree_ctx) ~(batch : batch_layout) : family_ch
    ([coverage_witness], owned by {!matmul_family_tree} so that the flavors can share it), and the
    CPU tensorized flavors' ([cpu_companions], {!cpu_mma_companion_writes}). *)
 let matmul_flavor_tree ?(coalesced : coalesce_layout option)
-    ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) ~(coverage_witness : string option Lazy.t)
+    ?(capabilities = Ir.Device_description.no_codegen_capabilities) ~is_gpu ~is_cpu
+    ~(limits : Ir.Device_description.hardware_limits) ~(coverage_witness : string option Lazy.t)
     ~(cpu_companions : string option Lazy.t) ~epilogue_cell_updates ~(shared_target : int list)
     ~(fused : bool) site : family_tree =
   (* Builder preconditions statically decidable at tree construction (gh-ocannl-577): rules the
@@ -5031,7 +5037,7 @@ let fused_shared_target ~(opt : LL.optimized) ~fused target =
   else []
 
 let matmul_family_tree ?coalesced ?capabilities ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) ~(opt : LL.optimized) site : family_tree =
+    ~(limits : Ir.Device_description.hardware_limits) ~(opt : LL.optimized) site : family_tree =
   let unfused_coverage = lazy (matmul_coverage_witness ~opt ~fused:false site) in
   let fused_coverage =
     lazy
@@ -5065,7 +5071,7 @@ let matmul_family_tree ?coalesced ?capabilities ~is_gpu ~is_cpu
     ]
 
 let matmul_seed_params ?coalesced ?capabilities ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) ~opt site : sketch_params list =
+    ~(limits : Ir.Device_description.hardware_limits) ~opt site : sketch_params list =
   Sspace.leaves (matmul_family_tree ?coalesced ?capabilities ~is_gpu ~is_cpu ~limits ~opt site)
 
 (** {2 The convolution family tree (gh-ocannl-697)}
@@ -5098,8 +5104,8 @@ let conv_offset_witness =
    either operand reads narrower — [cpu_conv_sketch_schedule]'s [Stage]s then mint that operand's
    tiles at it. Shared by the tree (which seeds it) and the traffic floor (which prices the tiles at
    it, gh-ocannl-1489), so the two cannot disagree on a staged tile's width. *)
-let cpu_conv_pack_prec ~(limits : Ir.Backend_intf.hardware_limits) (site : conv_site) =
-  let native_fp16 = limits.Ir.Backend_intf.native_fp16_arithmetic in
+let cpu_conv_pack_prec ~(limits : Ir.Device_description.hardware_limits) (site : conv_site) =
+  let native_fp16 = limits.Ir.Device_description.native_fp16_arithmetic in
   let comp_prec p = Ir.Numerics.cpu_compute_prec ~native_fp16_arithmetic:native_fp16 p in
   let cprec = comp_prec (Lazy.force site.c_d.Ir.Tnode.storage_prec) in
   let a_prec = conv_operand_prec site site.c_a and b_prec = conv_operand_prec site site.c_b in
@@ -5126,8 +5132,8 @@ let cpu_conv_panel_chunk_bytes (site : conv_site) (p : sketch_params) =
 type conv_tree_ctx = {
   ct_site : conv_site;
   ct_opt : LL.optimized;
-  ct_capabilities : Ir.Backend_intf.codegen_capabilities;
-  ct_limits : Ir.Backend_intf.hardware_limits;
+  ct_capabilities : Ir.Device_description.codegen_capabilities;
+  ct_limits : Ir.Device_description.hardware_limits;
   ct_prec : Ir.Ops.prec;
   ct_a_prec : Ir.Ops.prec;
   ct_b_prec : Ir.Ops.prec;
@@ -5162,19 +5168,20 @@ let conv_cpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
   let cprec = cpu_register_tile_prec ~limits prec in
   let uniform_vec_capable = cpu_uniform_vec_capable ~limits ~a_prec ~b_prec ~d_prec:prec in
   (* The renderer fills the widest vector the out-channel extent allows, halving where it must
-     ({!Ir.Backend_intf.simd_lanes_for}); seeding asks the same question, or it would withhold
+     ({!Ir.Device_description.simd_lanes_for}); seeding asks the same question, or it would withhold
      candidates the renderer would in fact tile. *)
   let lanes =
-    Ir.Backend_intf.simd_lanes_for ~vector_bytes:limits.Ir.Backend_intf.simd_vector.bytes
+    Ir.Device_description.simd_lanes_for
+      ~vector_bytes:limits.Ir.Device_description.simd_vector.bytes
       ~elt_bytes:(max 1 (Ir.Ops.prec_in_bytes cprec))
       ~extent:site.c_noc
   in
   conv_guard
     [
-      ( limits.Ir.Backend_intf.simd_vector.bytes >= 8,
+      ( limits.Ir.Device_description.simd_vector.bytes >= 8,
         lazy
           (Printf.sprintf "the %d-byte vector file is under 8 bytes"
-             limits.Ir.Backend_intf.simd_vector.bytes) );
+             limits.Ir.Device_description.simd_vector.bytes) );
       ( Option.is_some lanes,
         lazy
           (Printf.sprintf "no SIMD lane count fits the out-channel extent %d at %s" site.c_noc
@@ -5282,9 +5289,9 @@ let conv_gpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
   let limits = ctx.ct_limits in
   let prec = ctx.ct_prec in
   let a_prec = ctx.ct_a_prec and b_prec = ctx.ct_b_prec in
-  match limits.Ir.Backend_intf.mma with
+  match limits.Ir.Device_description.mma with
   | None -> Sspace.Refuted "the backend advertises no mma capability"
-  | Some ({ Ir.Backend_intf.mma_simd_width = w; _ } as mma) -> (
+  | Some ({ Ir.Device_description.mma_simd_width = w; _ } as mma) -> (
       let scope = conv_mma_scope site in
       match mma_tile_for_precisions_in_scope mma ~scope ~a_prec ~b_prec ~d_prec:prec with
       | None ->
@@ -5342,7 +5349,7 @@ let conv_gpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
                      ([fused_shared_target], gh-ocannl-1530). *)
                   let memory_witness ~copies ~acc_masked rows =
                     gpu_mma_workgroup_memory_witness ~limits ~capabilities:ctx.ct_capabilities
-                      ~workgroup_threads:mma.Ir.Backend_intf.mma_simd_width ~a_prec ~b_prec
+                      ~workgroup_threads:mma.Ir.Device_description.mma_simd_width ~a_prec ~b_prec
                       ~d_prec:prec
                       ~shared_target:(fused_shared_target ~opt:ctx.ct_opt ~fused site.c_d)
                       ~staged_dims:(Some (rows, noc_p, nred_p))
@@ -5410,7 +5417,7 @@ let conv_gpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
                                     doubled footprint (Codex P2 on PR #317)"
                                  ~refute_twin_before_exclude:true
                                  ~mk_twin:(fun d -> conv_leaf ctx { p0 with sk_depth = d })
-                                 mma.Ir.Backend_intf.mma_pipeline_depths))
+                                 mma.Ir.Device_description.mma_pipeline_depths))
                   in
                   (* The geometry menu's pad waste (gh-ocannl-1393, [judge_pad_waste]): the row
                      padded to the row block (the intrinsic row tile for the whole extent), the
@@ -5438,7 +5445,7 @@ let conv_gpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
                         [
                           (Family_decision.Conv_staging `Plain, subt (menu ~pipelined:false));
                           ( Family_decision.Conv_staging `Pipelined,
-                            if List.is_empty mma.Ir.Backend_intf.mma_pipeline_depths then
+                            if List.is_empty mma.Ir.Device_description.mma_pipeline_depths then
                               Sspace.Refuted "the backend advertises no pipelined staging depth"
                             else subt (menu ~pipelined:true) );
                         ])))
@@ -5446,8 +5453,8 @@ let conv_gpu_leg (ctx : conv_tree_ctx) ~fused : family_child =
 (* The conv family's verdicts on one site, decided once and shared by both fusion flavors: every
    gate below is flavor-independent, so each flavor's subtree reads the same judgments (forced on
    first use) and only its leaves' [sk_epilogue] differs. *)
-let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) ~(opt : LL.optimized) (site : conv_site) :
+let conv_family_tree ?(capabilities = Ir.Device_description.no_codegen_capabilities) ~is_gpu ~is_cpu
+    ~(limits : Ir.Device_description.hardware_limits) ~(opt : LL.optimized) (site : conv_site) :
     family_tree =
   let prec = Lazy.force site.c_d.Ir.Tnode.storage_prec in
   let a_prec = conv_operand_prec site site.c_a and b_prec = conv_operand_prec site site.c_b in
@@ -5524,7 +5531,7 @@ let conv_family_tree ?(capabilities = Ir.Backend_intf.no_codegen_capabilities) ~
         | None -> flavor ~fused:true );
     ]
 
-let conv_sketch_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
+let conv_sketch_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Device_description.hardware_limits)
     (opt : LL.optimized) : family_tree option =
   Option.map (detect_conv opt.LL.llc) ~f:(fun site ->
       conv_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site)
@@ -5543,7 +5550,7 @@ type family_seeding =
    epilogue-fusion level (gh-ocannl-613, gh-ocannl-697), so the seeds are the claiming tree's
    leaves, fused twins included, each flavor under its own preconditions. Returned beside the seeds,
    so the seeding census reports the verdicts the seeds came from. *)
-let claimed_family ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
+let claimed_family ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Device_description.hardware_limits)
     (opt : LL.optimized) : family_seeding =
   match detect_matmul_canonical opt with
   | Some (site, _, opt) ->
@@ -5560,7 +5567,7 @@ let claimed_family ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hard
               tree = conv_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site;
             })
 
-let family_seeding ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
+let family_seeding ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Device_description.hardware_limits)
     (opt : LL.optimized) : family_seeding * sketch_params list =
   let family = claimed_family ?capabilities ~is_gpu ~is_cpu ~limits opt in
   ( family,
@@ -5590,8 +5597,8 @@ let matmul_precedence_witness =
    the conv child is refuted with that witness rather than seeding a second family. [None] when
    neither family has a site, as before. The search driver's entry into the family space
    ({!Autotune.model_family_search}), unforced below the claiming family's root. *)
-let sketch_family_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
-    (opt : LL.optimized) : family_tree option =
+let sketch_family_tree ?capabilities ~is_gpu ~is_cpu
+    ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : family_tree option =
   let root ~matmul ~conv =
     Some
       (decided_choice
@@ -5610,8 +5617,8 @@ let sketch_family_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
       root ~matmul:(Sspace.Refuted no_matmul_site_witness) ~conv:(Sspace.Child (Lazy.from_val tree))
   | Seeding_none -> None
 
-let sketch_seed_params ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
-    (opt : LL.optimized) : sketch_params list =
+let sketch_seed_params ?capabilities ~is_gpu ~is_cpu
+    ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : sketch_params list =
   snd (family_seeding ?capabilities ~is_gpu ~is_cpu ~limits opt)
 
 (* The coalesced branch's seeds (gh-ocannl-1165, gh-ocannl-1279): per layout, the matmul family
@@ -5646,7 +5653,8 @@ type coalesced_verdict = {
 (* [coalesced_seed_params] per layout, columns then contraction, refusals named; empty off GPU.
    Hermetic like it. *)
 let coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) : coalesced_verdict list =
+    ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : coalesced_verdict list
+    =
   if not is_gpu then []
   else
     Idx.discarding_symbols (fun () ->
@@ -5691,7 +5699,7 @@ let coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu
                         }))))
 
 let coalesced_seed_params ?site ?capabilities ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) : sketch_params list =
+    ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : sketch_params list =
   List.concat_map (coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu ~limits opt) ~f:(fun v ->
       v.cv_seeds)
 
@@ -5720,7 +5728,7 @@ type seeding_census = {
 }
 
 let seeding_census ?(coalesced = false) ?capabilities ~is_gpu ~is_cpu
-    ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) : seeding_census =
+    ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : seeding_census =
   (* A dry run: the symbols any probe mints are rewound, so taking a census never shifts the names
      later compiles mint. *)
   Idx.discarding_symbols (fun () ->
@@ -5893,8 +5901,8 @@ let seeding_census_lines ~where (c : seeding_census) : string list =
 let matmul_sketch_tree_of_canonical ?capabilities ~is_gpu ~is_cpu ~limits (site, _, opt) =
   matmul_family_tree ?capabilities ~is_gpu ~is_cpu ~limits ~opt site
 
-let matmul_sketch_tree ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.hardware_limits)
-    (opt : LL.optimized) : family_tree option =
+let matmul_sketch_tree ?capabilities ~is_gpu ~is_cpu
+    ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized) : family_tree option =
   Option.map (detect_matmul_canonical opt)
     ~f:(matmul_sketch_tree_of_canonical ?capabilities ~is_gpu ~is_cpu ~limits)
 
@@ -5938,7 +5946,7 @@ let lift_cpu_companions (tree : family_tree) : family_tree =
    nothing: a rotating tile keeps its logical dimensions ([Schedule.apply_stage] records the depth
    in [opt.pipelined]), and its extra copies are not counted. Pinned by test/operations/
    conv_family_tree against every leaf's scheduled [analyze] (the soundness oracle). *)
-let conv_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (site : conv_site) :
+let conv_path_traffic_floor ~(limits : Ir.Device_description.hardware_limits) (site : conv_site) :
     Family_decision.path -> int =
   (* gh-ocannl-1601 / gh-ocannl-1856: the accumulator fragment. [Tensorize]'s contraction
      ([Sched.contract_tensorized_accumulator]) mints a fresh [m x n] node at the output's storage
@@ -5964,7 +5972,7 @@ let conv_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (site : 
   in
   let gpu =
     lazy
-      (Option.bind limits.Ir.Backend_intf.mma ~f:(fun mma ->
+      (Option.bind limits.Ir.Device_description.mma ~f:(fun mma ->
            let d_prec = Lazy.force site.c_d.Ir.Tnode.storage_prec in
            let a_prec = conv_operand_prec site site.c_a
            and b_prec = conv_operand_prec site site.c_b in
@@ -6002,8 +6010,8 @@ let conv_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (site : 
    time); everything not certain contributes zero. The decision also says which pipeline minted it
    (a [Gpu_mma] geometry is a GPU tensorized commitment by construction), so the floor no longer
    needs the caller's backend kind alongside the path. *)
-let sketch_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) :
-    Family_decision.path -> int =
+let sketch_path_traffic_floor ~(limits : Ir.Device_description.hardware_limits) (opt : LL.optimized)
+    : Family_decision.path -> int =
   match detect_matmul_canonical opt with
   | None -> (
       (* [claimed_family]'s order: the conv family claims a lowering only where no matmul site does,
@@ -6017,8 +6025,8 @@ let sketch_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (opt :
       let pa = Ir.Ops.prec_in_bytes a_prec and pb = Ir.Ops.prec_in_bytes b_prec in
       let tile_bytes ~bm ~bn ~bk = (bm * bk * pa) + (bk * bn * pb) in
       let w =
-        Option.value_map limits.Ir.Backend_intf.mma ~default:0 ~f:(fun m ->
-            m.Ir.Backend_intf.mma_simd_width)
+        Option.value_map limits.Ir.Device_description.mma ~default:0 ~f:(fun m ->
+            m.Ir.Device_description.mma_simd_width)
       in
       (* The same per-format tile selection [matmul_family_tree] builds the lattice from — the
          canonical [mma_tile] can be coarser than the selected format's (CUDA's TF32 16x16x8 against
@@ -6027,11 +6035,11 @@ let sketch_path_traffic_floor ~(limits : Ir.Backend_intf.hardware_limits) (opt :
          branch is refuted and no staged completion exists; the increment is then vacuous, priced at
          the canonical tile. *)
       let tile_min =
-        Option.value_map limits.Ir.Backend_intf.mma ~default:(1, 1, 1) ~f:(fun m ->
+        Option.value_map limits.Ir.Device_description.mma ~default:(1, 1, 1) ~f:(fun m ->
             let d_prec = Lazy.force site.m_d.Ir.Tnode.storage_prec in
             match mma_tile_for_precisions m ~a_prec ~b_prec ~d_prec with
             | Some tile -> tile
-            | None -> m.Ir.Backend_intf.mma_tile)
+            | None -> m.Ir.Device_description.mma_tile)
       in
       (* gh-ocannl-1601 / gh-ocannl-1706: the accumulator fragment.
          [Sched.contract_tensorized_accumulator] mints one fresh [bm x bn] node at the output's

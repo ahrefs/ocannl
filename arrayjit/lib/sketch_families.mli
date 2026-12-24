@@ -155,19 +155,19 @@ type sketch_params = {
       (** Staged GPU mma sketches only ([sk_mma] with [sk_bk > 0]): store both cooperative operand
           tiles in this XOR layout (gh-ocannl-481 item 3, D3). Seeded as a {e twin} of each staged
           seed — same tile sizes, both operands marked — and only for format triples the backend
-          advertises in {!Ir.Backend_intf.mma_capability.mma_staged_layouts}, so a twin is never
-          proposed where the emission would decline it back to the scalar fallback (gh-ocannl-479).
-          The tuner, not a heuristic, decides whether the bank-conflict fix beats the plain tile:
-          the same "propose both, measure" pattern as hoisted packing. Unstaged seeds have no shared
-          tile to swizzle and are never twinned. *)
+          advertises in {!Ir.Device_description.mma_capability.mma_staged_layouts}, so a twin is
+          never proposed where the emission would decline it back to the scalar fallback
+          (gh-ocannl-479). The tuner, not a heuristic, decides whether the bank-conflict fix beats
+          the plain tile: the same "propose both, measure" pattern as hoisted packing. Unstaged
+          seeds have no shared tile to swizzle and are never twinned. *)
   sk_depth : int;
       (** Staged GPU mma/conv sketches: the cooperative stages' software-pipelining depth
           ([Schedule.Stage ~pipeline_depth], gh-ocannl-487); 1 = unpipelined. Depths > 1 are seeded
           as {e twins} of each staged seed — same tile sizes, same pipeline, so a timing difference
           between the two is the prefetch overlap's (against the halved occupancy from the doubled
           shared-memory footprint), and nothing else's — for exactly the depths the backend
-          advertises in {!Ir.Backend_intf.mma_capability.mma_pipeline_depths}, and only for staged
-          operands of at least 4-byte storage — the async arms' element floor
+          advertises in {!Ir.Device_description.mma_capability.mma_pipeline_depths}, and only for
+          staged operands of at least 4-byte storage — the async arms' element floor
           ([C_syntax_config.async_copy]); a narrower twin could only render the portable synchronous
           form, whose occupancy cost phase 1 measured. The rendering is bitwise identical to the
           plain sibling, so the tuner's choice is free of numerics concerns. Unstaged seeds have no
@@ -376,9 +376,9 @@ val mma_format_triples :
   a_prec:Ir.Ops.prec ->
   b_prec:Ir.Ops.prec ->
   d_prec:Ir.Ops.prec ->
-  (Ir.Backend_intf.mma_input_format
-  * Ir.Backend_intf.mma_input_format
-  * Ir.Backend_intf.mma_input_format)
+  (Ir.Device_description.mma_input_format
+  * Ir.Device_description.mma_input_format
+  * Ir.Device_description.mma_input_format)
   list
 (** The (operand, operand, accumulator) format triples a site with these storage precisions resolves
     to, in preference order — the key the typed seeds look up in [mma_format_tiles] and
@@ -389,7 +389,7 @@ val mma_format_triples :
 val tensorized_capability_refutation :
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   a_prec:Ir.Ops.prec ->
   b_prec:Ir.Ops.prec ->
   d_prec:Ir.Ops.prec ->
@@ -405,8 +405,8 @@ val tensorized_capability_refutation :
     capability judgment admits it, never gating on the seed list under test. *)
 
 val mma_tile_for_precisions_in_scope :
-  Ir.Backend_intf.mma_capability ->
-  scope:Ir.Backend_intf.mma_emission_scope ->
+  Ir.Device_description.mma_capability ->
+  scope:Ir.Device_description.mma_emission_scope ->
   a_prec:Ir.Ops.prec ->
   b_prec:Ir.Ops.prec ->
   d_prec:Ir.Ops.prec ->
@@ -555,20 +555,20 @@ type exclusion_policy =
 val equal_exclusion_policy : exclusion_policy -> exclusion_policy -> bool
 
 val matmul_sketch_tree_of_canonical :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   matmul_site * Ir.Schedule.schedule * Ir.Low_level.optimized ->
   (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree
 (** Build the tree on the lowering returned with the site by {!detect_matmul_canonical}, which may
     have interchanged the original loops. *)
 
 val matmul_sketch_tree :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree option
 (** The lazy matmul sketch family as a refinement tree (gh-ocannl-514 phase 1): decision levels —
@@ -587,16 +587,16 @@ val matmul_sketch_tree :
     places in workgroup memory; the tile-MMA scratch on staged and unstaged tensorized geometries
     alike, gh-ocannl-1530): [capabilities] (the compiling context's [codegen_capabilities], through
     the autotuner's driver) supplies the backend's allocation rounding and tile-MMA scratch; the
-    default, {!Ir.Backend_intf.no_codegen_capabilities}, charges the exact tile sizes alone — a
-    weaker floor, never a wrong one (gh-ocannl-1255). The conv family is its own tree under the same
-    root, {!conv_sketch_tree} (gh-ocannl-697). Exposed for tests and as the phase-4 search driver's
-    entry into the family space. *)
+    default, {!Ir.Device_description.no_codegen_capabilities}, charges the exact tile sizes alone —
+    a weaker floor, never a wrong one (gh-ocannl-1255). The conv family is its own tree under the
+    same root, {!conv_sketch_tree} (gh-ocannl-697). Exposed for tests and as the phase-4 search
+    driver's entry into the family space. *)
 
 val conv_sketch_tree :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree option
 (** The lazy convolution family (gh-ocannl-697); [None] when {!detect_conv} recognizes no site. The
@@ -608,10 +608,10 @@ val conv_sketch_tree :
     for tests. *)
 
 val sketch_family_tree :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   (Family_decision.t, exclusion_policy, sketch_params) Ir.Schedule_space.tree option
 (** The combined view (gh-ocannl-1488): a [family = matmul | conv] root above the tree of whichever
@@ -630,10 +630,10 @@ val no_conv_site_witness : string
 (** The combined view's refutation of the conv family on a lowering with no conv site. *)
 
 val sketch_seed_params :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   sketch_params list
 (** The composed seed list proposed for the given lowering: parameterized instantiations of the
@@ -684,10 +684,10 @@ type family_seeding =
   | Seeding_none  (** Neither family detects a site. *)
 
 val family_seeding :
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   family_seeding * sketch_params list
 (** {!sketch_seed_params} with the family tree its seeds are the leaves of: the seed list is the
@@ -723,10 +723,10 @@ type seeding_census = {
 
 val seeding_census :
   ?coalesced:bool ->
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   seeding_census
 (** Hermetic: the symbols any probe mints are rewound. *)
@@ -777,7 +777,7 @@ val coalesce_prefix :
     fresh symbols, which the returned ops carry. Exposed for tests. *)
 
 val bank_pad_drops_residency_tier :
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   grid_blocks:int ->
   wg_threads:int ->
   unpadded_bytes:int ->
@@ -791,10 +791,10 @@ val bank_pad_drops_residency_tier :
 
 val coalesced_seeding :
   ?site:matmul_site ->
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   coalesced_verdict list
 (** Per-layout verdicts underlying {!coalesced_seed_params}, in the same order and with the same
@@ -802,10 +802,10 @@ val coalesced_seeding :
 
 val coalesced_seed_params :
   ?site:matmul_site ->
-  ?capabilities:Ir.Backend_intf.codegen_capabilities ->
+  ?capabilities:Ir.Device_description.codegen_capabilities ->
   is_gpu:bool ->
   is_cpu:bool ->
-  limits:Ir.Backend_intf.hardware_limits ->
+  limits:Ir.Device_description.hardware_limits ->
   Ir.Low_level.optimized ->
   sketch_params list
 (** The coalesced tuner branch, which {!Autotune.tune} seeds beside {!sketch_seed_params}'s
@@ -948,7 +948,10 @@ val cpu_mma_grid_updates_bound :
     with the renderer's [Grid_below_min_updates] payload. *)
 
 val sketch_path_traffic_floor :
-  limits:Ir.Backend_intf.hardware_limits -> Ir.Low_level.optimized -> Family_decision.path -> int
+  limits:Ir.Device_description.hardware_limits ->
+  Ir.Low_level.optimized ->
+  Family_decision.path ->
+  int
 (** The certain-traffic increment (bytes) of a family-tree decision path (gh-ocannl-514 phase 5):
     traffic every completion below the path moves beyond the schedule-invariant
     {!Ir.Cost_model.completion_floor}, read off the path's committed staging decisions as {e data}
@@ -1009,7 +1012,7 @@ val with_sketch_builder_fault :
 (* Harness-internal helpers consumed by [autotune.ml]; hidden from published docs while included
    through [Sketch_families]' signature. *)
 
-val matmul_mma_scope : matmul_site -> bk:int -> Ir.Backend_intf.mma_emission_scope
+val matmul_mma_scope : matmul_site -> bk:int -> Ir.Device_description.mma_emission_scope
 (** The accumulator lifetime of a matmul candidate: enclosing contraction loops and, for [bk > 0],
     the staged reduction blocks determine whether it spans multiple statements. Used by
     {!Autotune}'s placement enablement analysis. *)

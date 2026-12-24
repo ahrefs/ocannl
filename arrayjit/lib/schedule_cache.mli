@@ -292,9 +292,9 @@ val numerics_tag : unit -> string
     {!entry}. *)
 
 val codegen_tag :
-  facts:Backend_intf.backend_facts ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
+  facts:Device_description.backend_facts ->
+  limits:Device_description.hardware_limits ->
+  capabilities:Device_description.codegen_capabilities ->
   unit ->
   string
 (** A filename-safe short digest of the codegen environment (gh-ocannl-572): everything consulted
@@ -309,13 +309,14 @@ val codegen_tag :
     {!Utils.with_runtime_debug}, the same threshold under [output_debug_files_in_build_directory]) —
     together with the settings that only matter once logging reaches the kernel
     ([prefer_backend_uniformity]'s logging spelling, the stream-log routing); the [limits] record's
-    key projection ({!Ir.Backend_intf.limits_key}, gh-ocannl-1253), which describes the device
+    key projection ({!Ir.Device_description.limits_key}, gh-ocannl-1253), which describes the device
     candidates are generated, rendered and timed against, leaving out the fields only the untimed
-    choosers read; and, inside it, the backend's own {!Ir.Backend_intf.hardware_limits.codegen_tag};
-    and the [capabilities] record, whose precision-resolution functions are tabulated over every
-    precision and whose mma arm table over every storage triple and emission scope
-    ({!Ir.Backend_intf.codegen_capabilities_fingerprint}), so what a numerics mode RESOLVES to on
-    this backend — including which tensor-unit arm it selects — is identity by derivation rather
+    choosers read; and, inside it, the backend's own
+    {!Ir.Device_description.hardware_limits.codegen_tag}; and the [capabilities] record, whose
+    precision-resolution functions are tabulated over every precision and whose mma arm table over
+    every storage triple and emission scope
+    ({!Ir.Device_description.codegen_capabilities_fingerprint}), so what a numerics mode RESOLVES to
+    on this backend — including which tensor-unit arm it selects — is identity by derivation rather
     than by a hand-named component (gh-ocannl-1117, gh-ocannl-1153). Pass the compiling context's
     [Context.codegen_capabilities]: a required argument, so no key-minting site can default to a
     resolution codegen does not use.
@@ -323,12 +324,12 @@ val codegen_tag :
     Beyond the four layers, three regime markers enter the tag only away from the regime the keys
     predating them were minted under, so those keys are unchanged:
     - [zero-elision], on a backend whose [facts] bind a hardware grid
-      ({!Ir.Backend_intf.binds_hardware_grid}) with [gpu_elide_covered_zeros] on: the elision
+      ({!Ir.Device_description.binds_hardware_grid}) with [gpu_elide_covered_zeros] on: the elision
       rewrites a GPU routine's timed kernel list after its transform (gh-ocannl-1257); a CPU
       backend's kernels never depend on it.
     - [no-model-default-tensorize], on a backend that seeds its untuned default
-      ([Ir.Backend_intf.backend_facts.seeds_untuned_default]) with [model_default_tensorize] off
-      (gh-ocannl-1663).
+      ([Ir.Device_description.backend_facts.seeds_untuned_default]) with [model_default_tensorize]
+      off (gh-ocannl-1663).
     - [forced-tile-mma-decline], on any backend while the test-only forced decline
       ({!Utils.tile_mma_decline_forced}) holds: every tensorized candidate then renders as its
       scalar fallback (gh-ocannl-1308).
@@ -569,9 +570,9 @@ val check_settings_guard : settings_guard -> unit
 
 val resolve_regime :
   ?objective:string ->
-  facts:Backend_intf.backend_facts ->
-  limits:Backend_intf.hardware_limits ->
-  capabilities:Backend_intf.codegen_capabilities ->
+  facts:Device_description.backend_facts ->
+  limits:Device_description.hardware_limits ->
+  capabilities:Device_description.codegen_capabilities ->
   backend:string ->
   unit ->
   regime
@@ -609,7 +610,10 @@ val key_components : Utils.key_component list
     construction (gh-ocannl-572). *)
 
 val cache_key :
-  timing_identity:Backend_intf.timing_identity option -> regime:regime -> canonical -> string option
+  timing_identity:Device_description.timing_identity option ->
+  regime:regime ->
+  canonical ->
+  string option
 (** [None] if the concrete timing identity is unavailable; all cache I/O with [None] is a no-op,
     including directory creation, locking and regime changes. Otherwise a cache key (its entry's
     filename is a digest of it, {!cache_file}): the digest and the components captured in [regime] —
@@ -629,7 +633,7 @@ val cache_key :
     provenance. *)
 
 val cache_key_components :
-  timing_identity:Backend_intf.timing_identity option ->
+  timing_identity:Device_description.timing_identity option ->
   regime:regime ->
   canonical ->
   (Utils.key_component * string) list option
@@ -852,7 +856,10 @@ val placement_matches_regime : regime -> problem_digest:string -> placement_entr
     [codegen], [objective]) matches [problem_digest] and [regime]. *)
 
 val placement_key :
-  timing_identity:Backend_intf.timing_identity option -> regime:regime -> canonical -> string option
+  timing_identity:Device_description.timing_identity option ->
+  regime:regime ->
+  canonical ->
+  string option
 (** {!cache_key} over a {!canonicalize_source} identity, in the placement store's own key space (the
     ["placements-"] prefix). *)
 

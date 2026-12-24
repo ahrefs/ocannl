@@ -27,14 +27,14 @@ val fragment_scope_violation_message : fragment_scope_violation -> string
 val loop_iterations_independent : decision:(Tnode.t -> Tnode.decision) -> Low_level.t -> op_verdict
 
 val op_legality :
-  ?facts:Backend_intf.legality_facts ->
+  ?facts:Device_description.legality_facts ->
   ?static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   optop ->
   op_verdict
 
 val schedule_legality :
-  ?facts:Backend_intf.legality_facts ->
+  ?facts:Device_description.legality_facts ->
   ?static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   schedule ->

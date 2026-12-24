@@ -10,7 +10,7 @@ open Base
    gh-ocannl-1064 boundary) and speeds the serial legs up 5-21%. The one predicate behind
    [Hip_backend]'s [accum_prec] and [mma_accumulator], so emission and residency cannot disagree;
    the cache key follows [accum_prec] by derivation
-   ([Backend_intf.codegen_capabilities_fingerprint], gh-ocannl-1117). *)
+   ([Device_description.codegen_capabilities_fingerprint], gh-ocannl-1117). *)
 let bf16_accum_wide () =
   match (Numerics.get ()).Numerics.bf16_arithmetic with
   | Numerics.Bf16_auto | Numerics.Bf16_wide -> true
@@ -79,32 +79,34 @@ let mma_accumulator ~a_prec ~b_prec ~d_prec =
    device's ([hardware_limits.mma], [Hip_backend]'s [mma_supported]), so the arm names no floor. *)
 let mma_arm ~a_prec ~b_prec ~d_prec ~scope:_ =
   Option.map (mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun (arm_accumulator, _, _) ->
-      { Backend_intf.arm_name = "rocwmma"; arm_accumulator; arm_floor = None })
+      { Device_description.arm_name = "rocwmma"; arm_accumulator; arm_floor = None })
 
 let capability =
   let t = (tile, tile, tile) in
   {
-    Backend_intf.mma_simd_width = 32;
+    Device_description.mma_simd_width = 32;
     mma_tile = t;
     (* rocWMMA has both accumulator widths for both operand pairs — the CUDA asymmetry that
        motivated the accumulator key (gh-ocannl-545) does not exist here. *)
     mma_format_tiles =
       [
-        ((Backend_intf.Mma_f16, Backend_intf.Mma_f16, Backend_intf.Mma_f32), t);
-        ((Backend_intf.Mma_f16, Backend_intf.Mma_f16, Backend_intf.Mma_f16), t);
-        ((Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_f32), t);
-        ((Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_bf16), t);
+        ((Device_description.Mma_f16, Device_description.Mma_f16, Device_description.Mma_f32), t);
+        ((Device_description.Mma_f16, Device_description.Mma_f16, Device_description.Mma_f16), t);
+        ((Device_description.Mma_bf16, Device_description.Mma_bf16, Device_description.Mma_f32), t);
+        ((Device_description.Mma_bf16, Device_description.Mma_bf16, Device_description.Mma_bf16), t);
       ];
     (* gh-ocannl-789: rocWMMA's [(f16, f16, f32)] fragments now carry the uniform-f16 arm under
        [Numerics.Fp16_wide] too — [mma_accumulator] pairs a [float] accumulator with the f16 STORAGE
        destination and [mma_d_boundary_lines] converts elementwise at each end — so the wide policy
        no longer costs this backend its f16 tensor-unit legs (gh-ocannl-680's stated remainder). *)
-    mma_f16_wide_acc_scopes = [ Backend_intf.Mma_per_statement; Backend_intf.Mma_fragment_scope ];
+    mma_f16_wide_acc_scopes =
+      [ Device_description.Mma_per_statement; Device_description.Mma_fragment_scope ];
     mma_f16_auto_wide = fp16_auto_wide;
     mma_f16_narrow_floored = fp16_narrow_floored;
     (* gh-ocannl-838: the uniform-bf16 arm swaps the same way under [Numerics.Bf16_wide], through
        rocWMMA's [(bf16, bf16, f32)] fragments and the same converted boundary. *)
-    mma_bf16_wide_acc_scopes = [ Backend_intf.Mma_per_statement; Backend_intf.Mma_fragment_scope ];
+    mma_bf16_wide_acc_scopes =
+      [ Device_description.Mma_per_statement; Device_description.Mma_fragment_scope ];
     (* rocWMMA fragments are opaque like wmma's: no swizzle-aware fragment load here (gh-ocannl-481
        item 3, D3). *)
     mma_staged_layouts = [];
@@ -191,12 +193,12 @@ let k_loop_lines ~ab_typ ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k =
    hooks share [k_loop_lines]. *)
 let operand_fragments ~a_prec ~b_prec ~d_prec ~scope:_ =
   Option.map (mma_accumulator ~a_prec ~b_prec ~d_prec) ~f:(fun _ ->
-      { Backend_intf.mf_tile = (tile, tile, tile); mf_reloads = false })
+      { Device_description.mf_tile = (tile, tile, tile); mf_reloads = false })
 
 (* No [ldmatrix] analogue: [accepts] declines a swizzled operand, and every load [k_loop_lines]
    emits is a whole-fragment [load_matrix_sync]. *)
 let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
-  (Backend_intf.Fragment_load, Backend_intf.Fragment_load)
+  (Device_description.Fragment_load, Device_description.Fragment_load)
 
 (* gh-ocannl-1092: advisory dense matrix-unit peaks for the benchmark report's kernel %peak column
    (reporting-only; never feeds autotune ranking or bound pruning). On RDNA3/RDNA3.5 wave32 (gfx1102
@@ -205,7 +207,7 @@ let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
    single-issue fp32, matching [Hip_backend]'s [peak_flops = 1.0e13]). *)
 let rdna3_wmma_peak fmt =
   {
-    Backend_intf.mma_peak_flops = 4.0e13;
+    Device_description.mma_peak_flops = 4.0e13;
     mma_peak_provenance =
       Datasheet_class
         (Printf.sprintf "AMD RDNA3 WMMA class, 512 FLOP/cycle/CU, RX 7700S 41 TFLOP/s dense %s" fmt);

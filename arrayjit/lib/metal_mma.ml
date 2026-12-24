@@ -14,9 +14,9 @@ open Base
    (f16 needs no counterpart: both its tile and its serial loop are per-step half FMAs, bitwise
    equal.) The one predicate behind [Metal_backend]'s [accum_prec] and [mma_accumulator], so
    emission and residency cannot disagree; read per call, never folded into the lazily cached device
-   descriptor. The cache key follows by derivation ([Backend_intf.codegen_capabilities_fingerprint]
-   tabulates [accum_prec] and [mma_arm], gh-ocannl-1117/1153). Pinned by
-   [test/operations/mma_bf16_seed_parity]. *)
+   descriptor. The cache key follows by derivation
+   ([Device_description.codegen_capabilities_fingerprint] tabulates [accum_prec] and [mma_arm],
+   gh-ocannl-1117/1153). Pinned by [test/operations/mma_bf16_seed_parity]. *)
 let bf16_accum_wide () =
   match (Numerics.get ()).Numerics.bf16_arithmetic with
   | Numerics.Bf16_auto | Numerics.Bf16_wide -> true
@@ -81,7 +81,7 @@ let mma_accumulator ~d_prec ~a_prec ~b_prec =
    ([hardware_limits.mma]), so the arm names no floor. *)
 let mma_arm ~a_prec ~b_prec ~d_prec ~scope:_ =
   Option.map (mma_accumulator ~d_prec ~a_prec ~b_prec) ~f:(fun arm_accumulator ->
-      { Backend_intf.arm_name = "simdgroup"; arm_accumulator; arm_floor = None })
+      { Device_description.arm_name = "simdgroup"; arm_accumulator; arm_floor = None })
 
 (* [simdgroup_matrix] (docs/design/tensorize-mma.md): 8x8x8 tiles cooperatively held by the
    32-thread simdgroup. Supported storage precisions are decided per call by [mma_accumulator]
@@ -90,30 +90,37 @@ let mma_arm ~a_prec ~b_prec ~d_prec ~scope:_ =
    the destination boundary (gh-ocannl-837). *)
 let capability =
   {
-    Backend_intf.mma_simd_width = 32;
+    Device_description.mma_simd_width = 32;
     mma_tile = (8, 8, 8);
     (* These triples describe storage formats, one per [mma_accumulator] arm. The wide-f16 exception
        below uses the same f16 storage triple with an f32 accumulator fragment internally. *)
     mma_format_tiles =
       [
-        ((Backend_intf.Mma_f32, Backend_intf.Mma_f32, Backend_intf.Mma_f32), (8, 8, 8));
-        ((Backend_intf.Mma_f16, Backend_intf.Mma_f16, Backend_intf.Mma_f16), (8, 8, 8));
+        ( (Device_description.Mma_f32, Device_description.Mma_f32, Device_description.Mma_f32),
+          (8, 8, 8) );
+        ( (Device_description.Mma_f16, Device_description.Mma_f16, Device_description.Mma_f16),
+          (8, 8, 8) );
         (* gh-ocannl-923: half fragments into a float accumulator that IS the f32 destination's
            storage — no boundary conversion, so both emission scopes and no policy gate. *)
-        ((Backend_intf.Mma_f16, Backend_intf.Mma_f16, Backend_intf.Mma_f32), (8, 8, 8));
-        ((Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_bf16), (8, 8, 8));
+        ( (Device_description.Mma_f16, Device_description.Mma_f16, Device_description.Mma_f32),
+          (8, 8, 8) );
+        ( (Device_description.Mma_bf16, Device_description.Mma_bf16, Device_description.Mma_bf16),
+          (8, 8, 8) );
         (* gh-ocannl-923: its bf16 twin, bfloat fragments into the f32 destination. *)
-        ((Backend_intf.Mma_bf16, Backend_intf.Mma_bf16, Backend_intf.Mma_f32), (8, 8, 8));
+        ( (Device_description.Mma_bf16, Device_description.Mma_bf16, Device_description.Mma_f32),
+          (8, 8, 8) );
       ];
     (* MSL's generic [simdgroup_multiply_accumulate] accepts half A/B fragments and an f32
        accumulator. [mma_syntax]/[mma_fragment_syntax] bridge that accumulator to f16 destination
        storage elementwise at the outer boundary (gh-ocannl-837). *)
-    mma_f16_wide_acc_scopes = [ Backend_intf.Mma_per_statement; Backend_intf.Mma_fragment_scope ];
+    mma_f16_wide_acc_scopes =
+      [ Device_description.Mma_per_statement; Device_description.Mma_fragment_scope ];
     mma_f16_auto_wide = fp16_auto_wide;
     mma_f16_narrow_floored = fp16_narrow_floored;
     (* gh-ocannl-923: the uniform-bf16 arm's wide counterpart, the same float accumulator and
        coordinate-table boundary in both hooks. *)
-    mma_bf16_wide_acc_scopes = [ Backend_intf.Mma_per_statement; Backend_intf.Mma_fragment_scope ];
+    mma_bf16_wide_acc_scopes =
+      [ Device_description.Mma_per_statement; Device_description.Mma_fragment_scope ];
     (* Metal banks too, but [simdgroup_load] takes a plain pointer and leading dimension — no
        [ldmatrix] analogue (gh-ocannl-481 item 3, D3). *)
     mma_staged_layouts = [];
@@ -165,13 +172,13 @@ let k_loop_lines ~a_frag ~b_frag ~acc ~ta ~tb ~lda ~ldb ~m ~n ~k =
    both emission scopes, whose hooks share [k_loop_lines]. *)
 let operand_fragments ~a_prec ~b_prec ~d_prec ~scope:_ =
   Option.map (mma_accumulator ~d_prec ~a_prec ~b_prec) ~f:(fun _ ->
-      { Backend_intf.mf_tile = (tile, tile, tile); mf_reloads = false })
+      { Device_description.mf_tile = (tile, tile, tile); mf_reloads = false })
 
 (* [simdgroup_load] takes a plain pointer and leading dimension; the hooks decline a swizzled
    operand (gh-ocannl-481 item 3, D2) and every load [k_loop_lines] emits is that whole-fragment
    call, so no operand of an accepted call loads through a swizzle-aware matrix load. *)
 let operand_loads ~a_prec:_ ~b_prec:_ ~d_prec:_ ~scope:_ ~ta:_ ~tb:_ ~a:_ ~b:_ =
-  (Backend_intf.Fragment_load, Backend_intf.Fragment_load)
+  (Device_description.Fragment_load, Device_description.Fragment_load)
 
 (* --- MSL text of the hooks --- *)
 
