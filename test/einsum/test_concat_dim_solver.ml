@@ -493,9 +493,7 @@ let test_concat_at_least_dim_retained () =
         ]
       in
       let cs = if min_first then c_min :: rest else rest @ [ c_min ] in
-      match run_closing cs with
-      | `Refused msg -> String.is_substring msg ~substring:"5"
-      | `Ok _ -> false);
+      refused_naming ~d_min:5 (run_closing cs));
   p "Stage 6/7 closure companion: 3 <= x, 2 <= y accepts with x = 3, y = 2, v = 5"
     (let v = Row.get_var () and x = Row.get_var () and y = Row.get_var () in
      List.iter [ x; y ] ~f:Row.add_resolve_at_use_dim;

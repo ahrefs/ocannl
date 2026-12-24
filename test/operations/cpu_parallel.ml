@@ -135,14 +135,14 @@ let () =
     in
     let ctx = Context.set_values ctx mc.Tensor.value mc_prefill in
     let ctx = Context.run ctx routine in
-    Context.get_values ctx mc.Tensor.value
+    (Context.get_values ctx mc.Tensor.value, routine.Context.grid)
   in
   let%op mc0 = ma * mb in
-  let mm_twin = run_mm ~name:"cpu_par_twin" ~transform:(fun opt -> opt) mc0 in
+  let mm_twin, _ = run_mm ~name:"cpu_par_twin" ~transform:(fun opt -> opt) mc0 in
   phase "matmul privatized";
   let%op mc1 = ma * mb in
   let private_accesses = ref None in
-  let mm_priv =
+  let mm_priv, _ =
     run_mm ~name:"cpu_par_privatized"
       ~transform:(fun opt ->
         let paths = Ll_test.nest_paths opt.LL.llc in
@@ -191,9 +191,7 @@ let () =
      transform emits this shape); on GPU the Grid axis binds in hardware, where per-thread locals
      make it trivially legal. --- *)
   phase "interleaved hazard";
-  let%op hz = ma + ma in
-  let hazard_transform (opt : LL.optimized) : LL.optimized =
-    let out_tn = hz.Tensor.value in
+  let hazard_transform ~interleaved out_tn (opt : LL.optimized) : LL.optimized =
     let scratch =
       Ir.Tnode.create ~namespace:"cptest"
         (Ir.Tnode.Specified (Lazy.force out_tn.Ir.Tnode.storage_prec))
@@ -210,48 +208,63 @@ let () =
       Map.add_exn opt.LL.traced_store ~key:scratch ~data:(LL.default_traced_array scratch)
     in
     let i = Ir.Indexing.get_symbol () and x = Ir.Indexing.get_symbol () in
-    let body =
-      LL.Seq
-        ( LL.Set
-            {
-              tn = scratch;
-              idcs = Ir.Indexing.Index_vec.singleton (Ir.Indexing.Iterator x);
-              llsc =
-                LL.Get
-                  ( ma.Tensor.value,
-                    Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Iterator i; Ir.Indexing.Iterator x ]
-                  );
-              debug = "";
-            },
-          LL.Set
-            {
-              tn = out_tn;
-              idcs =
-                Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Iterator i; Ir.Indexing.Iterator x ];
-              llsc = LL.Get (scratch, Ir.Indexing.Index_vec.singleton (Ir.Indexing.Fixed_idx 0));
-              debug = "";
-            } )
-    in
-    let llc =
-      LL.For_loop
+    let write =
+      LL.Set
         {
-          index = i;
-          from_ = 0;
-          to_ = k - 1;
-          axis = LL.Grid;
-          body = LL.For_loop { index = x; from_ = 0; to_ = k - 1; axis = LL.Serial; body };
+          tn = scratch;
+          idcs = Ir.Indexing.Index_vec.singleton (Ir.Indexing.Iterator x);
+          llsc =
+            LL.Get
+              ( ma.Tensor.value,
+                Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Iterator i; Ir.Indexing.Iterator x ] );
+          debug = "";
         }
     in
+    let read col =
+      LL.Set
+        {
+          tn = out_tn;
+          idcs = Ir.Indexing.Index_vec.of_list [ Ir.Indexing.Iterator i; Ir.Indexing.Iterator col ];
+          llsc = LL.Get (scratch, Ir.Indexing.Index_vec.singleton (Ir.Indexing.Fixed_idx 0));
+          debug = "";
+        }
+    in
+    let serial index body = LL.For_loop { index; from_ = 0; to_ = k - 1; axis = LL.Serial; body } in
+    let body =
+      if interleaved then serial x (LL.Seq (write, read x))
+      else
+        let y = Ir.Indexing.get_symbol () in
+        LL.Seq (serial x write, serial y (read y))
+    in
+    let llc = LL.For_loop { index = i; from_ = 0; to_ = k - 1; axis = LL.Grid; body } in
     { opt with llc; traced_store; optimize_ctx }
   in
-  let got_hz = run_mm ~name:"cpu_par_hazard" ~transform:hazard_transform hz in
+  (* Both twins are below the launch floor. Only the order of reads and writes should decide whether
+     the local can be private to a chunk. *)
+  let run_hazard ~name ~interleaved out =
+    with_floor "0" (fun () ->
+        run_mm ~name ~transform:(hazard_transform ~interleaved out.Tensor.value) out)
+  in
+  let%op hz = ma + ma in
+  let got_hz, grid = run_hazard ~name:"cpu_par_hazard" ~interleaved:true hz in
   (* Per (i, x): scratch[x] := ma[i, x] then out[i, x] := scratch[0], so every row of the output
      holds its ma row's first element (scratch[0] is rewritten at x = 0 before any read of it in the
      same grid iteration). *)
   let want_hz = Array.init (k * k) ~f:(fun idx -> mav.(idx / k * k)) in
   p_close "interleaved-write hazard values correct" got_hz want_hz ~tol:approx_tol;
-  (let src = Generated.read "cpu_par_hazard" in
-   p "interleaved covering write keeps the grid loop serial" (not (has_parallel_construct src)));
+  let declined_for_coverage =
+    match grid.loops with
+    | [ { site = Ir.C_syntax.Grid_serial (Grid_local_not_covering _); _ } ] -> true
+    | _ -> false
+  in
+  p "interleaved covering write keeps the grid loop serial"
+    ((not (has_parallel_construct (Generated.read "cpu_par_hazard")))
+    && ((not on_cpu) || declined_for_coverage));
+  let%op safe = ma + ma in
+  let got_safe, _ = run_hazard ~name:"cpu_par_covering" ~interleaved:false safe in
+  p_close "standalone covering write values correct" got_safe want_hz ~tol:approx_tol;
+  p "standalone covering write permits pool rendering"
+    (Bool.equal (has_parallel_construct (Generated.read "cpu_par_covering")) on_cpu);
   (* Repeated inner Grid regions: the enclosing dimensions do not amortize a launch. All values
      depend on every index, and the large inner control must still use the pool. *)
   let repeated_grid ~name ~outer ~middle ~inner ~width ~parallel =

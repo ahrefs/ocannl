@@ -1,3 +1,6 @@
+fusion without a following statement is refused: true
+an Invalid_argument after compilation is a crash: true
+an unclassified transform exception in permissive mode is a crash: true
 ksplit1b: no plain block-tile twin is refused and no twin crashes: true
 ksplit1b: every admitted fused twin equals the unfused reference bitwise: true
 ksplit1b: a Partition-carrying fused twin is admitted: true

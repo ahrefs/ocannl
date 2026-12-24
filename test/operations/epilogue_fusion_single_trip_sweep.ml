@@ -48,6 +48,7 @@ open Ocannl
 open Ocannl.Operation.DSL_modules
 open Stdio
 module Sched = Ir.Schedule
+module Outcome = Ir.Schedule_outcome
 module Asgns = Ir.Assignments
 open Verdict.Claims
 
@@ -70,10 +71,27 @@ let has_partition sched = List.exists sched ~f:(function Sched.Partition _ -> tr
 
 type outcome =
   | Ran of float array  (** Admitted: the readback. *)
-  | Refused of string
-      (** A typed refusal ([Invalid_argument], what [Context.compile] turns a schedule's typed cause
-          into): the candidate a search would have counted as declined. *)
-  | Crashed of string  (** Any other exception: never a quiet exclusion from the population. *)
+  | Refused of string  (** A typed decline from sketch construction or schedule application. *)
+  | Crashed of string  (** Any other failure, including exceptions from execution or readback. *)
+
+(* Even a classified failure may be an untyped transform bug in permissive mode. *)
+let classify ~compile ~execute =
+  try
+    match compile () with
+    | Ok linked -> Ran (execute linked)
+    | Error
+        (Outcome.Classified
+           { phase = Transform; cause = (Illegal_schedule _ | Unsupported _) as cause; _ }) ->
+        Refused (Outcome.detail_of_cause cause)
+    | Error failure -> Outcome.raise_failure failure
+  with exn -> Crashed (Exn.to_string exn)
+
+let compile_twin fwd schedule () =
+  Context.compile_outcome ~provenance:Candidate
+    ~lowered_transform:(fun opt ->
+      Result.bind (schedule opt) ~f:(fun sched ->
+          Result.map (Sched.apply_classified sched opt) ~f:List.return))
+    (Context.auto ()) fwd Ir.Indexing.Empty
 
 (* [family_schedule] sends every non-MMA sketch through [Privatize]: its block-tile store-back is a
    plain write. [ss_whole] has no untiled direct-accumulation seed. Keep CPU packed tiles separate:
@@ -134,23 +152,14 @@ let sweep ?(admits_partitioned = false) tag build =
   in
   let run (label, q) =
     let partitioned = ref false in
+    let schedule opt =
+      Result.map (Autotune.sketch_schedule ~accum_prec ~p:q opt) ~f:(fun sched ->
+          partitioned := has_partition sched;
+          sched)
+    in
     let outcome =
-      match
-        let ctx, routine =
-          Context.compile
-            ~lowered_transform:(fun opt ->
-              let sched =
-                Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:q opt)
-              in
-              partitioned := has_partition sched;
-              [ Sched.apply sched opt ])
-            (Context.auto ()) fwd Ir.Indexing.Empty
-        in
-        Context.get_values (Context.run ctx routine) y.Tensor.value
-      with
-      | got -> Ran got
-      | exception Invalid_argument msg -> Refused msg
-      | exception exn -> Crashed (Exn.to_string exn)
+      classify ~compile:(compile_twin fwd schedule) ~execute:(fun (ctx, routine) ->
+          Context.get_values (Context.run ctx routine) y.Tensor.value)
     in
     let one_line msg = String.prefix (String.tr ~target:'\n' ~replacement:' ' msg) 400 in
     (match outcome with
@@ -279,6 +288,33 @@ let conv ~hw ~ic ~kw ~oc tag () =
   (z, y)
 
 let () =
+  (* The final output has no following statement to fuse. This refusal is independent of which twins
+     a particular backend offers. *)
+  Tensor.unsafe_reinitialize ();
+  let _, y = gemm ~m:4 ~k:4 ~n:4 "decline" () in
+  let fwd = named "ep1712_decline" (Train.forward y) in
+  let schedule _ = Ok [ Sched.Fuse_epilogue { target = y.Tensor.value; shared = false } ] in
+  p "fusion without a following statement is refused"
+    (match classify ~compile:(compile_twin fwd schedule) ~execute:(fun _ -> [||]) with
+    | Refused msg -> String.is_prefix msg ~prefix:"Schedule.Fuse_epilogue: no statement follows"
+    | _ -> false);
+  p "an Invalid_argument after compilation is a crash"
+    (match classify ~compile:(fun () -> Ok ()) ~execute:(fun () -> invalid_arg "injected") with
+    | Crashed _ -> true
+    | _ -> false);
+  let permissive =
+    Outcome.protect ~strict:false
+      ~classify_backend:(fun _ _ -> None)
+      ~provenance:Candidate ~phase:Transform
+      (fun () -> invalid_arg "injected")
+  in
+  p "an unclassified transform exception in permissive mode is a crash"
+    (match permissive with
+    | Error (Classified { phase = Transform; cause = Unclassified _; _ }) -> (
+        match classify ~compile:(fun () -> permissive) ~execute:(fun _ -> [||]) with
+        | Crashed _ -> true
+        | _ -> false)
+    | _ -> false);
   (* One full 16-deep k block and an edge, batched with 15 rows: transformer_names' one-hot
      embedding site, where the gh-ocannl-1670 split met the exactly-once check. Since gh-ocannl-1844
      the last segment fuses under the batch loop, which indexes the accumulator. *)
