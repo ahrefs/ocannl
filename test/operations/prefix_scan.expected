@@ -442,6 +442,9 @@ inherited P: output equals materialized execution: true
 observable gradient: placement and flip cost match all visits: true
 observable gradient: output equals materialized execution: true
 same-position exemption: U stays virtual at one visit: true
+cross-cell self-read: R trips its own visit cap: true
+cross-cell self-read: U hits the same visit cap as with forced R: true
+cross-cell self-read: U flip counts every row as with forced R: true
 split reduction: R trips its own visit cap: true
 split reduction: U hits the same visit cap as with forced R: true
 split reduction: U flip counts every row as with forced R: true

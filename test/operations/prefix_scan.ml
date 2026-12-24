@@ -2073,26 +2073,41 @@ let () =
   let cost = flip_cost u in
   let capped o tn = Option.equal Tn.equal_provenance (B.rejection_code o tn) (Some Tn.Visit_cap) in
   let settings = { (B.virtualize_settings_snapshot ()) with max_visits = 1 } in
-  let exempt =
-    B.with_virtualize_settings { settings with inline_complex_computations = true } (fun () ->
-        LL.specialize_proc ctx (LL.analyze_proc [] raw))
+  let check_visits label analysis normal =
+    let placed = LL.specialize_proc (LL.decide_materialized ctx [ r ]) analysis in
+    p (label ^ ": R trips its own visit cap") (capped normal r);
+    p (label ^ ": U hits the same visit cap as with forced R") (capped normal u && capped placed u);
+    p
+      (label ^ ": U flip counts every row as with forced R")
+      (Option.equal Int.equal (cost placed) (Some rows)
+      && Option.equal Int.equal (cost normal) (cost placed))
   in
   let discounted label o =
     p
       (label ^ ": U stays virtual at one visit")
       (B.known_virtual o u && Option.equal Int.equal (cost o) (Some 1))
   in
-  discounted "same-position exemption" exempt;
+  B.with_virtualize_settings { settings with inline_complex_computations = true } (fun () ->
+      discounted "same-position exemption" (LL.specialize_proc ctx (LL.analyze_proc [] raw));
+      (* Zeroing covers R[0], but a read of R[0] while writing R[i] is not a same-position update.
+         It must count even with the exemption enabled. *)
+      let k = B.sym () and i = B.sym () and j = B.sym () in
+      let v = B.get x [| B.iter k |] in
+      let def = B.loop_n k terms (B.set_at u (B.iter k) (B.add_own v v)) in
+      let cross =
+        B.loop_n i rows
+          (B.loop_n j terms
+             (B.set_at r (B.iter i)
+                (B.add_own
+                   (B.get r [| B.fixed 0 |])
+                   (B.add_own (B.get u [| B.iter j |]) (B.embed i)))))
+      in
+      let analysis = LL.analyze_proc [] (LL.unflat_lines [ def; LL.Zero_out r; cross ]) in
+      check_visits "cross-cell self-read" analysis (LL.specialize_proc ctx analysis));
   B.with_virtualize_settings { settings with inline_complex_computations = false } (fun () ->
       let analysis = LL.analyze_proc [] raw in
       let normal = LL.specialize_proc ctx analysis in
-      let placed = LL.specialize_proc (LL.decide_materialized ctx [ r ]) analysis in
-      p "split reduction: R trips its own visit cap" (capped normal r);
-      p "split reduction: U hits the same visit cap as with forced R"
-        (capped normal u && capped placed u);
-      p "split reduction: U flip counts every row as with forced R"
-        (Option.equal Int.equal (cost placed) (Some rows)
-        && Option.equal Int.equal (cost normal) (cost placed));
+      check_visits "split reduction" analysis normal;
       discounted "footprint preference"
         (LL.specialize_proc (LL.prefer_footprint ctx [ r ]) analysis);
       discounted "inline preference" (LL.specialize_proc (LL.prefer_inline ctx [ r ]) analysis);
