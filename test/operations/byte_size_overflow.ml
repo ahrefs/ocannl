@@ -212,11 +212,11 @@ let () =
 
   (* The write to cell 1 keeps the constant read of cell 0 out of the copy exemption. The entire
      producer is one cell, so scratch cannot be cheaper. *)
-  let materializes ~cap consumer =
+  let visits ~cap consumer =
     let x = make_node ~name:"visit_input" [| 1 |] in
     let a = make_node ~name:"visit_producer" [| 1 |] in
     let out = make_node ~name:"visit_output" [| 2 |] in
-    let producer = set_at a (fixed 0) (mul (get x [| fixed 0 |]) (c 2.)) in
+    let producer = set_at a (fixed 0) (add (mul (get x [| fixed 0 |]) (c 2.)) (c 1.)) in
     let read = set_at out (fixed 1) (get a [| fixed 0 |]) in
     let settings = LL.virtualize_settings () in
     let saved = settings.max_visits in
@@ -227,16 +227,24 @@ let () =
         let opt =
           optimize_pure ~materialized:[ x; out ] ~name:"visit_limit" (seq producer (consumer read))
         in
-        Tn.Placements.known_non_virtual opt.optimize_ctx.placements a)
+        (opt, a))
   in
-  p "one visit still inlines" (not (materializes ~cap:1 Fn.id));
-  p "visit product wrapping to one materializes"
-    (materializes ~cap:1 (fun read ->
-         loop_n (sym ()) 3 (loop_n (sym ()) 3 (loop_n (sym ()) ((m / 9 * 2) + 1) read))));
+  let materializes (opt, a) = Tn.Placements.known_non_virtual opt.LL.optimize_ctx.placements a in
+  p "one visit still inlines" (not (materializes (visits ~cap:1 Fn.id)));
+  let wrapped =
+    visits ~cap:1 (fun read ->
+        loop_n (sym ()) 3 (loop_n (sym ()) 3 (loop_n (sym ()) ((m / 9 * 2) + 1) read)))
+  in
+  p "visit product wrapping to one materializes" (materializes wrapped);
+  let opt, a = wrapped in
+  p_exists "inline cost saturates for two operations per visit" opt.flip_candidates ~f:(fun fc ->
+      Tn.equal fc.LL.fc_tn a
+      && List.exists fc.fc_alternatives ~f:(fun fa ->
+          LL.equal_reading fa.LL.fa_flip `Inline && fa.fa_modeled && fa.fa_recompute_cost = m));
   p "visit width overflow materializes even at max_int cap"
-    (materializes ~cap:m (loop ~upto:m (sym ())));
+    (materializes (visits ~cap:m (loop ~upto:m (sym ()))));
   p "overlapping visits past max_int materialize"
-    (materializes ~cap:m (fun read -> seq (loop_n (sym ()) m read) read));
+    (materializes (visits ~cap:m (fun read -> seq (loop_n (sym ()) m read) read)));
 
   Stdio.printf "\n=== C_syntax: heap_locals and local_decl_bytes ===\n";
   let module Heap_syntax = Ir.C_syntax.C_syntax (struct

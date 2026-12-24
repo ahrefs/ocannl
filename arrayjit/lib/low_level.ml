@@ -16891,9 +16891,13 @@ let compute_flip_candidates ~read_multiplicity ~(input_ctx : optimize_ctx)
                  model's count is not exact. *)
               let modeled = Lazy.force modeled in
               let fa_recompute_cost =
-                match modeled with
-                | Some flops -> flops * instantiations
-                | None -> traced.inline_reduction_extent * instantiations * traced.inline_fanin
+                (* A saturated visit count must not turn an expensive flip into a cheap one. *)
+                let factors =
+                  match modeled with
+                  | Some flops -> [ flops; instantiations ]
+                  | None -> [ traced.inline_reduction_extent; instantiations; traced.inline_fanin ]
+                in
+                Option.value (Indexing.Checked.Int.product ~lo:0 factors) ~default:Int.max_value
               in
               {
                 fa_flip;

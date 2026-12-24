@@ -26,6 +26,7 @@ plan_pool_segments: already-aligned max_int with 0-byte peer fits without spurio
 plan_pool_segments refuses negative byte size: refused with User_error: true
 one visit still inlines: true
 visit product wrapping to one materializes: true
+inline cost saturates for two operations per visit: true
 visit width overflow materializes even at max_int cap: true
 overlapping visits past max_int materialize: true
 
