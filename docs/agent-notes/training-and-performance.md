@@ -346,15 +346,23 @@ files.
   per lane group times per-lane instructions) -- added to the compute leg at the `Tile_mma`
   contexts' fill. Unset, the score is bit-identical. Shared gathers, `ldmatrix` and whole-fragment
   loads (wmma, `simdgroup_load`, rocWMMA) are never priced, so the term exists only on CUDA's
-  inline-PTX arms; HIP and Metal ship no constants. Fit with `gh1442_agreement.py --fit-mma` over
-  a timed fp8mm site (`gh1253_cells.sh` wires it, with `nomma` and `mmaonly` arms): the rate is the
-  geometric mean of the staged leaves' filled work over time, the gather rate of the unstaged
-  leaves' gathers over their excess. On rog (46d84231 data) 1.37e13 and 2.93e10: unstaged predicted
-  0.372/0.534 ms against 0.373/0.532 measured. Residuals, not fixed: the fill reads the 32-row
-  staged tile as 0.70 full (predicted 1.44x its 16-row twin, measured 0.76x: tile reuse, not a
-  compute-leg effect), so the pick is the swizzled 16x32x32 (0.191 ms), not the plain 32x32x32
-  winner (0.162 ms); plain against swizzled stays the load tie-break's call. On CUDA's seeded
-  `model_default` path this clause can rank the fp8 leaves (gh-ocannl-1663).
+  inline-PTX arms. HIP and Metal ship no constants.
+- **Matrix tile reuse** (gh-ocannl-1663). With a matrix rate, fill and reuse,
+  `Cost_model.ranking_mma_terms` prices the larger of accepted operations and 32 times
+  the kernel's requested global read bytes, both at the matrix contexts' fill. The
+  reference 32x32 fp8 tile gets 32 operations per input byte. A 16-row tile reads
+  more per operation and f16 doubles the input bytes. The proxy includes companion
+  reads. Scalar copy, shared-load and barrier terms skip matrix kernels. At fp8mm on
+  rog the 32-row staged tile now beats the 16-row one despite 0.696 vs 0.928 fill.
+  Plain and swizzled still tie on price and the load tie-break can miss the faster twin.
+- Fit `benchmarks/gh1442_agreement.py --fit-mma` over fp8mm (8192x32x4096,
+  `gh1253_cells.sh`) and b8 QKV (8x128x8x32x256, change both `bench_rank_site`
+  projection inputs to half). Use each timing cell's transaction-enabled listing and
+  seeding census. Pool leaves before taking the geometric mean of filled work over time
+  for zero gathers, then of gathers over positive time residuals at that pooled rate.
+  On rog-nv's RTX 5070 Ti Laptop this gives 1.38e13 and 4.1e10 per second. Only fp8
+  contributes positive gather residuals. The f16 scalar anchor now beats the staged
+  16x32x32 pick (`model_load_tiebreak`) without changing which leaves are admitted.
   `model_default_tensorize` defaults on and the `reproducible` payload pins it off.
 - What the rates do and do not fix, measured (`benchmarks/gh1253_cells.sh`, 2026-10-21, rog CUDA,
   minix HIP unified, tuf HIP discrete). The seeded weight-gradient kernel is predicted within

@@ -2443,16 +2443,12 @@ end = struct
               model_dram_bandwidth. *)
            issue_rate = Some 8.2e12;
            dram_bandwidth = Some 6.0e11;
-           (* gh-ocannl-1495: the tile-MMA rate and the device-gather rate, fitted
-              (benchmarks/gh1442_agreement.py --fit-mma) on the gh-ocannl-1190 fp8 site
-              (8192x32x4096, inline-PTX m16n8k32, f32 accumulator) on rog-nv's RTX 5070 Ti, timed by
-              benchmarks/gh1253_cells.sh (2026-10-21, 46d84231): the four staged tensorized leaves'
-              geometric-mean rate (1.37e13 operations/s, under the 1.5e13 ceiling), and the per-lane
-              device gathers (2.93e10/s) that make the two unstaged leaves' excess over it
-              (predicted 0.372 and 0.534 ms, measured 0.373 and 0.532). One device and one format
-              for the class, overridable by model_mma_rate / model_device_gather_rate. *)
-           mma_rate = Some 1.37e13;
-           device_gather_rate = Some 2.93e10;
+           (* gh-ocannl-1663: pooled over the fp8 matmul and f16 QKV projection on rog-nv's RTX 5070
+              Ti Laptop. The rate includes delivery at the reference tile's reuse
+              (Cost_model.ranking_mma_terms). Only fp8 had positive device-gather residuals. See
+              training-and-performance.md for the fit and its limits. *)
+           mma_rate = Some 1.38e13;
+           device_gather_rate = Some 4.1e10;
            max_resident_threads =
              min_over (fun (a : Cu.Device.attributes) ->
                  a.multiprocessor_count * a.max_threads_per_multiprocessor);

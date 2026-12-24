@@ -2011,10 +2011,22 @@ let priced_gathers ~device_gathers device_gather_rate =
 
 (* The tile-MMA work and the device gathers as the compute leg prices them: each over its [Tile_mma]
    contexts' fill under a launch model, as counted without one. *)
-let filled_mma_terms ?tail ?lane_width ?launch ~mma ~gathers () =
+let filled_mma_terms ?tail ?lane_width ?launch ~mma ~gathers ~reuse ~mma_rate () =
   match launch with
   | Some (fm, contexts) ->
-      ( filled_work ?tail ?lane_width fm contexts ~tile:true mma,
+      (* gh-ocannl-1663: the fitted rate includes operand delivery. A 32x32 fp8 tile does 2*32*32
+         operations per 32+32 input bytes per reduction step. At lower intensity (a smaller tile or
+         wider inputs), delivery can dominate even on cache hits. Use the kernel's per-block global
+         reads as a proxy, including fused companions. The scalar copy census skips these kernels.
+         Only the ranking price changes, never the accepted flop count or the bound. *)
+      let work =
+        match (mma_rate, reuse) with
+        | Some _, Some r when Float.(mma > 0.) ->
+            let bytes = List.sum (module Float) r.ru_requested ~f:(fun (_, n) -> Float.of_int n) in
+            Float.max mma (32. *. bytes)
+        | _ -> mma
+      in
+      ( filled_work ?tail ?lane_width fm contexts ~tile:true work,
         filled_work ?tail ?lane_width fm contexts ~tile:true gathers )
   | None -> (mma, gathers)
 
@@ -2123,6 +2135,7 @@ type legs = { compute : float option; memory : float option } [@@deriving sexp_o
 let ranking_mma_terms (rates : rates) (counts : counts) =
   let launch = Option.map rates.preset.fill ~f:(fun fm -> (fm, counts.contexts)) in
   filled_mma_terms ~tail:(launch_tail rates.preset) ~lane_width:rates.lane_width ?launch
+    ~reuse:counts.reuse ~mma_rate:rates.preset.matrix_rate
     ~mma:(Float.of_int (min (max 0 counts.mma_flops) counts.summary.flops))
     ~gathers:(Float.of_int (max 0 counts.device_gathers))
     ()
@@ -2202,7 +2215,7 @@ let ranking_legs_of ?peak_flops ?peak_memory_bandwidth (rates : rates) (counts :
            most the summary's operations. *)
         let mma = Float.of_int (min (max 0 mma_flops) s.flops) in
         let mma_filled, gathers_filled =
-          filled_mma_terms ~tail ~lane_width ?launch ~mma
+          filled_mma_terms ~tail ~lane_width ?launch ~mma ~reuse:r ~mma_rate
             ~gathers:(Option.value_map gathers ~default:0. ~f:fst)
             ()
         in

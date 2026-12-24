@@ -29,6 +29,7 @@ stand-in: without ldmatrix the pick issues the fewest operand loads among the le
 stand-in: the tie-break moves no score: both rules' picks score exactly alike: true
 stand-in: among the staged tensorized leaves, under CUDA's rule the family search picks a swizzled twin: true
 stand-in: among the staged tensorized leaves, without ldmatrix it keeps the first-listed plain twin: true
+f16 QKV: the seeded scalar tile outranks every admitted matrix leaf: true
 rated stand-in: every tensorized leaf has tile-MMA work the hook accepts, within its operations: true
 rated stand-in: a tenfold slower issue rate slows each tensorized leaf's compute leg less than tenfold: true
 rated stand-in: under a hook that declines every statement, no work is accepted and the whole compute leg slows tenfold: true
