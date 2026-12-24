@@ -58,17 +58,12 @@ let make_graph_teardown_case () =
     Context.compile ~name:"grfi_gc_interrupt" ~lowered_transform:(two_segments ~static_indices:[])
       (Context.auto ()) seg_comp Idx.Empty
   in
-  let within =
-    List.exists ~f:(fun frame ->
-        String.is_substring frame ~substring:"Graph.end_capture"
-        || String.is_substring frame ~substring:"Graph.destroy")
-  in
   let reached = ref false in
   let uninterrupted = function
     | Error (Failure m) -> !reached && String.is_substring m ~substring:"gh2793 injected"
     | Ok () | Error _ -> false
   in
-  Interrupt_sweep.fresh_case ~within ~uninterrupted (fun () ->
+  Interrupt_sweep.fresh_case ~uninterrupted (fun () ->
       reached := false;
       FI.with_callback
         (fun seen ->
@@ -963,7 +958,12 @@ let () =
     "gpu graph capture: a Break at each sampled allocation of a failed capture's teardown escapes"
     (fun label ->
       let extra_args = Array.to_list Stdlib.Sys.argv |> List.tl |> Option.value ~default:[] in
-      let result = Interrupt_sweep.run_fresh ~extra_args ~case:"graph-capture-teardown" () in
+      (* Include binding closures such as Cuda.Graph.end_capture.(fun). *)
+      let result =
+        Interrupt_sweep.run_fresh
+          ~functions:(Substrings [ "Graph.end_capture"; "Graph.destroy" ])
+          ~extra_args ~case:"graph-capture-teardown" ()
+      in
       Interrupt_sweep.report_fresh "graph capture teardown" result;
       p label (result.Interrupt_sweep.branch_ok && Interrupt_sweep.fresh_escapes result));
   (* gh-ocannl-2850: HIP's [hiprtc] version line in [host_capabilities] absorbs [Failure] (a library

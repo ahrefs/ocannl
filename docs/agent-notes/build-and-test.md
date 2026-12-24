@@ -4053,13 +4053,16 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   the closure's own frame name, `M.f.(fun)` (a named local function: `M.f.g`), as the innermost
   frame: both allocating the closure value inside `f` and allocating in its body. A predicate on
   the innermost frame naming `M.f` (an exact name, where `interrupt_propagation`'s `"Cc_toolchain."`
-  test takes a module prefix) misses them all. In a predicate that lists several names,
-  a function renamed or moved to another module drops out of the sweep with every other claim still
-  true. Give each name its own case (`cc_compile_interrupt`'s `Atomic_file` cases) or anchor on one
-  name anywhere on the stack (`interrupt_propagation`'s schedule-cache sweeps): a stale name then
-  leaves no points, which `escapes` refuses. Where one sweep must list them, claim that each matched,
-  as the compile pipeline does.
-  `Interrupt_sweep.in_function` is a whole-stack predicate instead (`List.exists` over every frame), so it still selects a closure allocation
+  test takes a module prefix) misses them all.
+- For several required functions, pass `~functions:(Exact [ "M.f"; "M.g" ])` to `run` or `run_fresh`
+  (gh-ocannl-3041). A stack containing either exact name counts once and credits **all** matches.
+  Use `Substrings` for binding names that must also select closures (CUDA's
+  `Cuda.Graph.end_capture.(fun)` in `gpu_resource_fault_injection`).
+  `escapes` and `fresh_escapes` require every name, and `report` and `report_fresh` print the missing
+  ones. The uninterrupted run supplies coverage (with fixed `~points`, the interrupted runs together).
+  The fresh count child sends one `seen` bit per name in order on its `SWEEP_COUNT` line. Keep
+  `~within` for custom predicates with their own coverage checks, such as the compile pipeline.
+  Like `~functions`, `Interrupt_sweep.in_function` searches the whole stack, so it selects a closure allocation
   whenever `M.f`'s own frame is further down the stack: a closure `f` calls through another
   function (`M.f.(fun) < Stdlib__List.iter < M.f`). It misses the allocation of the closure value
   itself, and a local function's body the compiler inlined into `f`, which a native probe shows with

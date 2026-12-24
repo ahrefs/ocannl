@@ -861,11 +861,11 @@ let () =
   (* Interrupt sweep across both promotion windows: an asynchronous [Sys.Break] at any allocation
      while either list of promotions is collected or applied must escape and leave placements
      identical to before the call. *)
-  let sweep_promotion ~label ~promote_locals ~within =
+  let sweep_promotion ~label ~promote_locals ~functions =
     let cur = ref base_opt in
     let before = ref (placements_text !cur) in
     let result =
-      Interrupt_sweep.run ~within
+      Interrupt_sweep.run ~functions:(Exact functions)
         ~after:(fun ~fired_at:_ ->
           Ll_test.known_local !cur mid && String.equal !before (placements_text !cur))
         (fun () ->
@@ -886,23 +886,18 @@ let () =
       && result.Interrupt_sweep.unclean = 0
       && Result.is_ok result.Interrupt_sweep.uninterrupted)
   in
-  let in_any names frames =
-    List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
-  in
   sweep_promotion
     ~label:"8: interrupt while collecting the statement-crossing promotions leaves placements"
     ~promote_locals:true
-    ~within:
-      (in_any [ "Ir__Schedule.statement_crossing_promotions"; "Ir__Schedule.promoted_placements" ]);
+    ~functions:[ "Ir__Schedule.statement_crossing_promotions"; "Ir__Schedule.promoted_placements" ];
   sweep_promotion ~label:"8: interrupt during the crossing promotions leaves placements"
     ~promote_locals:false
-    ~within:
-      (in_any
-         [
-           "Ir__Schedule.crossing_promotions";
-           "Ir__Schedule.promote_and_schedule";
-           "Ir__Schedule.promoted_placements";
-         ])
+    ~functions:
+      [
+        "Ir__Schedule.crossing_promotions";
+        "Ir__Schedule.promote_and_schedule";
+        "Ir__Schedule.promoted_placements";
+      ]
 
 (* --- 9. Replay skips [analyze_parallel_chains] on every unit, including folded zero expansions,
    and reads nothing the skipped analysis produces. --- *)

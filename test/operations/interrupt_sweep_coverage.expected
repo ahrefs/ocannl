@@ -1,0 +1,4 @@
+a shared stack credits both functions at one point: true
+an absent function fails an otherwise successful sweep: true
+the parent rejects a missing function reported by the count child: true
+the count protocol rejects missing, malformed and extra fields: true

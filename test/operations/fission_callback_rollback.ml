@@ -424,9 +424,6 @@ let () =
     | _ -> false);
 
   (* --- 8. Interrupt sweep over the promotion steps of an Error path (gh-ocannl-1463) --- *)
-  let in_any names frames =
-    List.exists names ~f:(fun name -> Interrupt_sweep.in_function name frames)
-  in
   let rollback_frames =
     [
       "Ir__Schedule.promote";
@@ -437,11 +434,9 @@ let () =
   in
   let cur = ref base_opt in
   let before_sweep = ref (snapshot !cur) in
-  let rollback_points = ref 0 in
   let rollback_sweep =
-    Interrupt_sweep.run ~within:(in_any rollback_frames)
-      ~after:(fun ~fired_at ->
-        if in_any rollback_frames fired_at then Int.incr rollback_points;
+    Interrupt_sweep.run ~functions:(Exact rollback_frames)
+      ~after:(fun ~fired_at:_ ->
         Ll_test.known_local !cur mid && Ll_test.known_local !cur mid2
         && same_placements !before_sweep !cur)
       (fun () ->
@@ -461,7 +456,6 @@ let () =
   Interrupt_sweep.report "interrupt during Error-path rollback" rollback_sweep;
   p "interrupt during Error-path rollback escapes cleanly and restores exact placement table"
     (Interrupt_sweep.escapes rollback_sweep
-    && !rollback_points > 0
     && rollback_sweep.Interrupt_sweep.unclean = 0
     &&
     match rollback_sweep.Interrupt_sweep.uninterrupted with
