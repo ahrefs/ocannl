@@ -1095,6 +1095,12 @@ files.
   and the whole family competes. The census claim (`test/operations/seeded_default`) pins capacity
   0, no cache tier, against threshold 32 and is CUDA/HIP only; on cc the seeded default is off
   altogether.
+- Include report readers when auditing changes to the `auto` gate
+  (`git grep -n fiss_sketch_candidates -- 'test/*.ml'`).
+  For a per-segment proposal count across both sweeps, add `seeded_single_candidates`.
+  On rog CUDA, moving scalar issue from 3.4e12 to 8.2e12 ops/s admitted the Winograd
+  product into the seeded plan. All four proposals moved from `F_sketch` to `F_swap`,
+  leaving the former count at zero (gh-ocannl-3040, `winograd_conv` leg 5).
 - **A change to what the `auto` gate seeds owes a CUDA run of the singles readers**
   (gh-ocannl-2306, gh-ocannl-2382). Where the seeded plan has a segmentation of its own, a search's
   default seeded sweep times `F_swap` singles of the plan in place of the staffed `F_sketch` ones

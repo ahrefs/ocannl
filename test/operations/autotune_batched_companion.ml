@@ -566,7 +566,7 @@ let () =
     (approx "lm: tuned head matches the reference" (got_z, got_r));
   (match reports with
   | [ rep ] ->
-      if is_gpu && rep.Autotune.fiss_sketch_candidates = 0 then
+      if is_gpu && rep.Autotune.fiss_sketch_candidates + rep.seeded_single_candidates = 0 then
         Stdio.eprintf "lm: NOTE: no per-segment sketch candidates were seeded on %s\n" backend_name
   | _ -> ());
   let (got_z2, got_r2), reports2 = tune_once () in
