@@ -21,7 +21,7 @@
 # opposite order; stdout unchanged), `dropped_stage` (one `event=stage` line dropped; stdout
 # unchanged), `plan_changed` (derived seeded plan changes from `none` to `F_seeded`),
 # `unbatched_ctrl` (untuned-default control reports a non-contention unbatched refusal),
-# `stdout_diff` (stdout text changes, even a wall-like string), `status_diff` (exit status changes
+# `stdout_diff` (stdout text changes, even a wall-like string), `status_1`, `status_2` (exit changes
 # with same output), `added_test` (adds a third scripted test `tuner_gamma`), `empty_tests`
 # (removes all derived scripted tests), `silent_both` (`tuner_alpha` emits no tuner stream lines),
 # `structural_only` (`tuner_alpha` emits only structural `autotune: seeded_default:` lines),
@@ -277,9 +277,11 @@ variant retried_changed "$ops/tuner_alpha" .ml \
 variant stdout_diff "$ops/tuner_alpha" .ml \
   's/alpha ok:/alpha ok wall_s=1.0:/' \
   'change stdout with a wall_s-looking token' || fixture_ok=0
-variant status_diff "$ops/tuner_beta" .ml \
-  's/best_ms=3\.2500\\n"\)$/best_ms=3.2500\\n"; exit 1)/' \
-  'exit 1 with identical output' || fixture_ok=0
+for status in 1 2; do
+  variant "status_$status" "$ops/tuner_beta" .ml \
+    's/\z/\nlet () = exit '"$status"'\n/' \
+    "exit $status with identical output" || fixture_ok=0
+done
 { git -C "$R" checkout -q base &&
   cat >>"$ops/dune" <<'EOF'
 (test
@@ -482,7 +484,7 @@ EOF
   git -C "$R" branch -q -D orphan_branch; } || fixture_ok=0
 git -C "$R" checkout -q base || fixture_ok=0
 
-for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_diff added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock dune_gen_ml missing_unlinked_ml orphan; do
+for t in same reordered dropped_stage plan_changed unbatched_ctrl parent_swapped retried_changed stdout_diff status_1 status_2 added_test empty_tests silent_both structural_only menu_only model_default_only block_str sleeper broken noconfig liar_backend liar_log baddune helper_to_scripted missing_ml unterm_comment quoted_ext_code clock_driver unlinked_clock dune_gen_ml missing_unlinked_ml orphan; do
   [ "$(git -C "$R" rev-parse "$t^{tree}" 2>/dev/null)" != "$(git -C "$R" rev-parse "base^{tree}" 2>/dev/null)" ] ||
     fixture_ok=0
 done
@@ -584,7 +586,7 @@ leg1() {
   has_sub "tuner_alpha is SAME" "$err" 'tuner-trace-parity: SAME     tuner_alpha (exit 0,'
   has_sub "tuner_beta is SAME" "$err" 'tuner-trace-parity: SAME     tuner_beta (exit 0,'
   has "verdict reports 2 tests, 3 expected-noise, 1 helper-only" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short base) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: no difference between $(short base) and $(short base) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   lacks "no perl exec warning on stderr" "$err" 'Statement unlikely to be reached'
   has "preserves Dune setenv and omits conflicting --ocannl_autotune_log=crown" "$TMP/kept1/head/tuner_alpha.stdout" \
     'alpha ok: backend=cc log=true prog=true cfg=true amb=unset vec=16 crown_arg=false'
@@ -661,7 +663,7 @@ leg2() {
   has "diff adds candidate_one after candidate_two" "$out" '+autotune: candidate_one: 1.0000 ms (digest <HASH#2>)'
   has "diff header carries no mtime" "$out" '--- base/tuner_alpha.stderr'
   has "verdict counts 1 of 2 differing" "$err" \
-    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short reordered) (backend cc; 1 DIFFERS, 0 ADDED, 0 REMOVED; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short reordered) (backend cc; 1 DIFFERS, 0 ADDED, 0 REMOVED; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   run base dropped_stage
@@ -720,16 +722,30 @@ leg3() {
   has_sub "diff shows raw stdout token" "$out" '+alpha ok wall_s=1.0:'
   untouched
 
-  run base status_diff
+  run base status_1
   expect_rc "exit status change with same output" 1
   has_sub "flags tuner_beta status" "$err" 'tuner-trace-parity: DIFFERS  tuner_beta (exit 0 at base, 1 at head; status)'
+  has_sub "a head-only failure is not shared" "$err" '; 0 failed on both sides)'
+  untouched
+
+  run status_1 status_1
+  expect_rc "identical failing tests still compare equal" 0
+  has_sub "failing tuner_beta is SAME" "$err" 'tuner-trace-parity: SAME     tuner_beta (exit 1,'
+  has "verdict names the test failing on both sides" "$err" \
+    "tuner-trace-parity: no difference between $(short status_1) and $(short status_1) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 1 failed on both sides: tuner_beta)"
+  untouched
+
+  run --allow-non-ancestor status_1 status_2
+  expect_rc "different nonzero statuses still differ" 1
+  has_sub "failing tuner_beta differs" "$err" 'tuner-trace-parity: DIFFERS  tuner_beta (exit 1 at base, 2 at head; status)'
+  has_sub "the verdict also names a differing shared failure" "$err" '; 1 failed on both sides: tuner_beta)'
   untouched
 
   run base added_test
   expect_rc "added scripted test on head" 1
   has "reports tuner_gamma as ADDED" "$err" 'tuner-trace-parity: ADDED    tuner_gamma (exit 0 at head only)'
   has "verdict counts 1 ADDED" "$err" \
-    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short added_test) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short added_test) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   run --allow-non-ancestor added_test base
@@ -781,7 +797,7 @@ leg4() {
   run --tests "$TMP/only_beta" base reordered
   expect_rc "--tests FILE scopes comparison to listed tests only" 0
   has "verdict covers 1 test and 0 expected-noise" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short reordered) over 1 test(s) (backend cc; 0 expected-noise skipped; 0 helper-only skipped)"
+    "tuner-trace-parity: no difference between $(short base) and $(short reordered) over 1 test(s) (backend cc; 0 expected-noise skipped; 0 helper-only skipped; 0 failed on both sides)"
   untouched
 }
 harness_leg_run '4: empty and structural-only traces exit 2; --tests FILE scopes tests' leg4
@@ -1143,7 +1159,7 @@ leg8() {
   has_sub "--merge-base announces resolved merge-base" "$err" \
     "tuner-trace-parity: --merge-base: comparing with merge-base $(short base)"
   has "verdict names resolved merge-base" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short same) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: no difference between $(short base) and $(short same) over 2 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   # --allow-non-ancestor compares reordered vs same directly (differs, exit 1), proving --merge-base moved BASE.
@@ -1197,7 +1213,7 @@ leg9() {
   lacks "does not print HELPER_ONLY when helper_only is compared as ADDED" "$err" \
     'tuner-trace-parity: HELPER_ONLY'
   has "verdict reports 0 helper-only skipped when transitioned to ADDED" "$err" \
-    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short helper_to_scripted) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped; 0 helper-only skipped)"
+    "tuner-trace-parity: 1 of 3 test(s) differ between $(short base) and $(short helper_to_scripted) (backend cc; 0 DIFFERS, 1 ADDED, 0 REMOVED; 3 expected-noise skipped; 0 helper-only skipped; 0 failed on both sides)"
   untouched
 
   # Fail-closed source errors on stanzas linking scripted_search.
@@ -1226,7 +1242,7 @@ leg9() {
   expect_rc "scripted-clock driver fixture compares SAME against itself" 0
   has_sub "tuner_clock is SAME" "$err" 'tuner-trace-parity: SAME     tuner_clock (exit 0,'
   has "verdict reports 3 tests (including tuner_clock) and 1 helper-only" "$err" \
-    "tuner-trace-parity: no difference between $(short clock_driver) and $(short clock_driver) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: no difference between $(short clock_driver) and $(short clock_driver) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   run base clock_driver
@@ -1323,7 +1339,7 @@ leg10() {
   expect_rc "unlinked on_batch_wall test compares SAME against itself" 0
   has_sub "tuner_unlinked_clock is SAME" "$err" 'tuner-trace-parity: SAME     tuner_unlinked_clock (exit 0,'
   has "verdict reports 3 tests (including unlinked on_batch_wall test)" "$err" \
-    "tuner-trace-parity: no difference between $(short unlinked_clock) and $(short unlinked_clock) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: no difference between $(short unlinked_clock) and $(short unlinked_clock) over 3 test(s) (backend cc; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   run base unlinked_clock
@@ -1373,7 +1389,7 @@ leg11() {
   has "--base-only keeps ADDED test visible on stderr" "$err" \
     'tuner-trace-parity: ADDED    tuner_gamma (head only; not compared under --base-only)'
   has "--base-only verdict reports 1 ADDED head-only skipped" "$err" \
-    "tuner-trace-parity: no difference between $(short base) and $(short added_test) over 2 test(s) (backend cc; 1 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: no difference between $(short base) and $(short added_test) over 2 test(s) (backend cc; 1 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   # 2. --base-only with --list prints only BASE tests on stdout and lists ADDED on stderr.
@@ -1402,7 +1418,7 @@ leg11() {
   has "--base-only still lists tuner_gamma ADDED when a base test differs" "$err" \
     'tuner-trace-parity: ADDED    tuner_gamma (head only; not compared under --base-only)'
   has "--base-only diff verdict counts DIFFERS and ADDED head-only skipped" "$err" \
-    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short added_reordered) (backend cc; 1 DIFFERS, 0 REMOVED; 1 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: 1 of 2 test(s) differ between $(short base) and $(short added_reordered) (backend cc; 1 DIFFERS, 0 REMOVED; 1 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   # 5. --base-only still fails (exit 1) on REMOVED tests (both partial and total removal).
@@ -1411,7 +1427,7 @@ leg11() {
   has "--base-only reports tuner_gamma REMOVED" "$err" \
     'tuner-trace-parity: REMOVED  tuner_gamma (exit 0 at base only)'
   has "--base-only REMOVED verdict counts 1 REMOVED" "$err" \
-    "tuner-trace-parity: 1 of 3 test(s) differ between $(short added_test) and $(short base) (backend cc; 0 DIFFERS, 1 REMOVED; 0 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped)"
+    "tuner-trace-parity: 1 of 3 test(s) differ between $(short added_test) and $(short base) (backend cc; 0 DIFFERS, 1 REMOVED; 0 ADDED head-only skipped; 3 expected-noise skipped; 1 helper-only skipped; 0 failed on both sides)"
   untouched
 
   run --base-only base empty_tests

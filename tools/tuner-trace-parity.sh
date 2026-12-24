@@ -70,6 +70,7 @@
 # Expected noise (closed, single-owner in `expected_noise_reason`; read by both this script and
 # `test/operations/tuner_silenced_stream_scan.ml`; reported on stderr whenever the stanza exists
 # at BASE or HEAD):
+#   autotune_crown_log         -- requires the crown-only level that parity replaces with full logging
 #   autotune_dispersion_attribution -- uses Autotune.on_batch_wall for scripted legs, but also runs
 #                                      a real Host_load.read counter leg with non-deterministic stderr
 #   autotune_fission_sketch    -- unscripted @slow test; times searches for real across backends
@@ -157,7 +158,9 @@
 # Output: stdout is `diff -ru base head` over the compared files without mtime headers. stderr
 # carries ambient removals, EXPECTED_NOISE lines, one HELPER_ONLY line (when any helper-only
 # `scripted_search` link was skipped), per-side build summaries, one SAME / DIFFERS / ADDED /
-# REMOVED line per test, and a closing `tuner-trace-parity:` verdict line.
+# REMOVED line per test, and a closing `tuner-trace-parity:` verdict line. The verdict counts and
+# names tests with nonzero exits on both sides, even when their statuses or traces differ. This
+# count is independent of parity: identical failures still compare SAME and do not change the exit.
 #
 # Exit status: 0 every compared test matches identically (under `--base-only`, head-only ADDED
 # tests are listed and skipped); 1 some compared test differs, is REMOVED, or (without
@@ -318,6 +321,8 @@ trap cleanup EXIT
 # `test/operations/tuner_silenced_stream_scan.ml` read this function.
 expected_noise_reason() {
   case $1 in
+    autotune_crown_log)
+      echo "tests --ocannl_autotune_log=crown, which parity replaces with full logging" ;;
     autotune_dispersion_attribution)
       echo "uses Autotune.on_batch_wall for scripted legs, but also runs a real Host_load.read counter leg with non-deterministic stderr" ;;
     autotune_fission_sketch)
@@ -1291,6 +1296,7 @@ awk 'hdr > 0 { sub(/\t.*/, ""); hdr-- } /^diff -ru / { hdr = 2 } { print }' "$tm
 cat "$out/trace.diff"
 
 total=0 same=0 differ=0 added=0 removed=0
+failed_both=()
 while IFS= read -r t; do
   [ -n "$t" ] || continue
   total=$((total + 1))
@@ -1304,16 +1310,21 @@ while IFS= read -r t; do
     echo "$me: REMOVED  $t (exit $(cat "$out/base/$t.status") at base only)" >&2
     removed=$((removed + 1))
   else
+    base_status=$(cat "$out/base/$t.status") || die "cannot read base status for $t"
+    head_status=$(cat "$out/head/$t.status") || die "cannot read head status for $t"
+    if [ "$base_status" -ne 0 ] && [ "$head_status" -ne 0 ]; then
+      failed_both+=("$t")
+    fi
     what=()
     cmp_equal "$out/base/$t.stdout" "$out/head/$t.stdout" || what+=(stdout)
     cmp_equal "$out/base/$t.stderr" "$out/head/$t.stderr" || what+=(stderr)
     cmp_equal "$out/base/$t.status" "$out/head/$t.status" || what+=(status)
     if [ "${#what[@]}" -eq 0 ]; then
       hc=$(trace_line_count "$out/head/$t.stderr")
-      echo "$me: SAME     $t (exit $(cat "$out/head/$t.status"), $hc trace line(s))" >&2
+      echo "$me: SAME     $t (exit $head_status, $hc trace line(s))" >&2
       same=$((same + 1))
     else
-      echo "$me: DIFFERS  $t (exit $(cat "$out/base/$t.status") at base, $(cat "$out/head/$t.status") at head; ${what[*]})" >&2
+      echo "$me: DIFFERS  $t (exit $base_status at base, $head_status at head; ${what[*]})" >&2
       differ=$((differ + 1))
     fi
   fi
@@ -1332,10 +1343,14 @@ if [ "$base_only" = 1 ]; then
   added_note="; $n_added_skipped ADDED head-only skipped"
   diff_counts="$differ DIFFERS, $removed REMOVED"
 fi
+summary="$n_noise expected-noise skipped; $n_helper helper-only skipped; ${#failed_both[@]} failed on both sides"
+if [ "${#failed_both[@]}" -gt 0 ]; then
+  summary="$summary: ${failed_both[*]}"
+fi
 if [ "$rc" = 0 ] && [ "$changed" = 0 ]; then
-  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend$added_note; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
+  echo "$me: no difference between ${base:0:12} and ${head:0:12} over $total test(s) (backend $backend$added_note; $summary)" >&2
 elif [ "$rc" = 1 ] && [ "$changed" -gt 0 ]; then
-  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $diff_counts$added_note; $n_noise expected-noise skipped; $n_helper helper-only skipped)" >&2
+  echo "$me: $changed of $total test(s) differ between ${base:0:12} and ${head:0:12} (backend $backend; $diff_counts$added_note; $summary)" >&2
 else
   die "diff (exit $rc) and the per-test comparison ($changed differing) disagree"
 fi
