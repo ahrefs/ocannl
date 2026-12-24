@@ -710,6 +710,68 @@ let stand_in_capabilities =
 let () =
   site_claims ~tag:"stand-in" ~limits:stand_in ~capabilities:stand_in_capabilities ~evaluated:true
 
+(* gh-ocannl-1663: the b8 f16 QKV projection from bench_rank_site. The 16-row staged tile fills more
+   SMs but reloads more input bytes. On rog even the fastest matrix leaf loses to the seeded scalar
+   tile. Keep the actual anchor and admitted competition in the comparison. *)
+let () =
+  let limits =
+    {
+      stand_in with
+      issue_rate = Some 8.2e12;
+      dram_bandwidth = Some 6e11;
+      multiprocessors = Some 46;
+      fill_threads = Some 256;
+      fill_lane_width = Some 32;
+      transaction_rate = Some 1e12;
+      staged_copy_rate = Some 1.6e12;
+      shared_load_rate = Some 2.5e12;
+      barrier_rate = Some 2.5e11;
+      mma_rate = Some 1.38e13;
+      device_gather_rate = Some 4.1e10;
+    }
+  in
+  let target = Ll_test.cuda_model_target ~limits () in
+  let target =
+    {
+      target with
+      mt_capabilities =
+        {
+          target.mt_capabilities with
+          mma_accepts = stand_in_capabilities.mma_accepts;
+          mma_operand_loads = stand_in_capabilities.mma_operand_loads;
+          mma_operand_fragments = stand_in_capabilities.mma_operand_fragments;
+        };
+    }
+  in
+  let w = NTDSL.init ~l:"mlt_w" ~prec:Ir.Ops.half ~o:[ 8; 32 ] ~i:[ 256 ] ~f:(fun _ -> 1.) () in
+  let x = NTDSL.init ~l:"mlt_x" ~prec:Ir.Ops.half ~b:[ 8; 128 ] ~o:[ 256 ] ~f:(fun _ -> 1.) () in
+  let%op d = w * x in
+  Train.set_materialized d.Tensor.value;
+  let rows =
+    Utils.with_stated_config
+      [ ("model_default_tensorize", "true"); ("gpu_default_sketch_min_reduction", "32") ]
+      (fun () ->
+        (Autotune.model_explain ~name:"mlt_qkv" ~target (Context.auto ()) (Train.forward d)
+           Ir.Indexing.Empty)
+          .Autotune.x_routine)
+  in
+  let anchor =
+    List.find_map rows ~f:(fun (_, r) ->
+        if r.Autotune.ex_anchor && Option.equal (List.equal Float.equal) r.ex_mma_work (Some [ 0. ])
+        then r.ex_rank_ms
+        else None)
+  in
+  let candidates =
+    List.filter rows ~f:(fun (_, r) ->
+        r.Autotune.ex_admitted
+        && Option.exists r.ex_mma_work ~f:(List.exists ~f:(fun n -> Float.(n > 0.))))
+  in
+  p_all "f16 QKV: the seeded scalar tile outranks every admitted matrix leaf" candidates
+    ~f:(fun (_, r) ->
+      match (anchor, r.Autotune.ex_rank_ms) with
+      | Some scalar, Some matrix -> Float.(scalar < matrix)
+      | _ -> false)
+
 (* gh-ocannl-1442: the same site under the ranking score's own rates, rog's measured DRAM rate and
    an issue rate in the range the seeded kernel achieved there: the twins still tie exactly, and the
    loads still decide among them. *)
