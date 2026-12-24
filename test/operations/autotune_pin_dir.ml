@@ -432,8 +432,8 @@ let is key value get = Option.equal String.equal (get key) (Some value)
    ([Cache_plant.rests_on]): skipped where one had no timing identity, waived where one of their
    operations was refused. A placement A/B's children also read and write the placement-decision
    store: a claim on its schedule pins rests on the schedule entries alone ([~kind:`Schedule]), a
-   claim on its decision on those alone. The unwaived store checks at the end of the file keep a
-   refusal that persists from making these a permanent skip. *)
+   claim on its decision on those alone. The placement check below and the schedule checks at the
+   end keep a persistent refusal from making these a permanent skip. *)
 let rests_on = Cache_plant.rests_on
 
 (* Only schedules count toward the schedule bounds. A recording child writes just one placement
@@ -444,21 +444,18 @@ let placement_child ?pin ~schedules mode =
   let dir = Option.value pin ~default:ordinary_dir in
   let ((_, _, producer) as result) = child ?pin mode in
   Cache_plant.charge child_schedules ~dir ~bound:schedules (Cache_plant.only `Schedule producer);
-  (if producer.keyed then
-     (* Probe a refused write once more before a replay can fill the empty slot. Keep the original
-        cold run for all the other claims, since its schedules may now be warm. *)
-     let refused =
-       List.exists (Cache_plant.of_kind `Placement producer.ios) ~f:(fun io ->
-           String.equal io.dir dir && Cache_plant.refused io
-           && match io.op with Store -> true | Lookup -> false)
-     in
-     let stored =
-       if refused then
-         let ok, _, retry = child ?pin mode in
-         ok && committed `Placement dir retry.ios = 1
-       else committed `Placement dir producer.ios = 1
-     in
-     claimf "child in %s: its placement decision was stored" dir stored);
+  (* The ordinary controls require a clean comparison, including readable windows, to demonstrate
+     the competing winner. Keep the cold evidence for their other claims. *)
+  let retry () =
+    let ok, _, p = child ?pin mode in
+    claimf "retry of %s ran to completion" mode ok;
+    p
+  in
+  ignore
+    (Cache_plant.require_single_store ~kind:`Placement ~dir ~producer:Fn.id ~retry
+       (Printf.sprintf "child in %s: its placement decision was stored" dir)
+       producer
+      : Cache_plant.producer);
   result
 
 let () =
