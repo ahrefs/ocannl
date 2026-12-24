@@ -167,7 +167,7 @@ let () =
             fail
               (Printf.sprintf
                  "the %s payload quoted in %s differs from the embedded one in \
-                  arrayjit/lib/utils.ml"
+                  arrayjit/lib/config_keys.ml"
                  name reference_file)
       | _ ->
           fail
@@ -196,11 +196,11 @@ let () =
     Map.of_alist_exn
       (module String)
       [
+        ("config_keys.ml", Set.singleton (module String) "bool_of_config_string");
         ( "utils.ml",
           Set.of_list
             (module String)
             [
-              "bool_of_config_string";
               "resolve_config_value";
               "resolve_bootstrap_config";
               "get_global_arg_with_source";

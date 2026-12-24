@@ -1,6 +1,6 @@
 (* gh-ocannl-3061: affected can ignore a comment on a generator input only while the generator
-   itself does. Read the argument order from the single top-level eager-key rule, accepting only
-   direct sibling .ml dependencies. A different action or argument shape needs review.
+   itself does. Read the argument order from the single top-level eager-key rule, accepting only the
+   dune manifest followed by direct sibling .ml dependencies. Other shapes need review.
    Test_utils.with_tree writes only new files under a fresh directory. *)
 
 open Base
@@ -36,6 +36,7 @@ let sources dune =
             List
               (Atom "run"
               :: Atom "%{exe:gen_config_keys/generate_eager_config_keys.exe}"
+              :: Atom "%{dep:dune}"
               :: (_ :: _ as args));
           ];
       ];
@@ -48,10 +49,12 @@ let sources dune =
 let () =
   Test_utils.set_binary_stdout ();
   let exe = Stdlib.Sys.argv.(1) in
-  let inputs = sources Stdlib.Sys.argv.(2) in
+  let dune = Stdlib.Sys.argv.(2) in
+  let inputs = sources dune in
   let original = In_channel.read_all Stdlib.Sys.argv.(3) in
   let generate prefix =
     let files = List.map inputs ~f:(fun (name, text) -> (name, prefix ^ "\n" ^ text)) in
+    let files = ("dune", In_channel.read_all dune) :: files in
     Test_utils.with_tree files (fun cwd ->
         match Fresh_process.run ~exe ~cwd (List.map files ~f:fst) with
         | Unix.WEXITED 0, output, _ -> output
