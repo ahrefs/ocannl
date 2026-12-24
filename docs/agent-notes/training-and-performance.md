@@ -522,7 +522,7 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   the copy term, picks 16-thread tiles 3-4x slow: they are one calibration; (2) tensorized
   (`Tile_mma`) kernels are excluded, `mma_rate` already prices their staging; (3) the `auto`
   seeding gate prices direct global operand reads at the same rate (gh-ocannl-2279), using
-  per-thread source bytes filled in their own launch context. The copy-only score stopped seeding
+  raw per-thread source bytes filled in their own launch context. The copy-only score stopped seeding
   `model_seeded_anchor`'s two-matmul chain on CUDA; its CUDA claim pins both seeds now
   (gh-ocannl-2306).
   The leaf ranker still uses the staged volume from the fit. CUDA ships 1.6e12 B/s
@@ -620,11 +620,25 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   at the CUDA rate). Traps: (a) at the five timed gh-1479 CUDA sketch/preset pairs, all eight
   combinations of direct deduplication, shared-load pricing at the leaf rate, and lane widths 1
   and 32 gave the same scores. The sketches use the 4x4 calibration tile, both schedules launch
-  whole warps, and deduplication saves zero bytes. Seeding won each measured pair, so the gate
-  keeps raw direct pricing, shared pricing off, and thread-only fill. Timings at 2x2 sites,
-  sub-warp launches, and sites with repeated direct reads remain open. The separate 2x2 chain
-  control charged excess shared loads and kept both seeds in the score comparison.
-  [Paired CUDA measurements](https://github.com/ahrefs/ocannl/issues/2349#issuecomment-6989388436);
+  whole warps, and deduplication saves zero bytes. Seeding won all
+  [five pairs](https://github.com/ahrefs/ocannl/issues/2349#issuecomment-6989388436).
+  [gh-ocannl-2375](https://github.com/ahrefs/ocannl/issues/2375) held each sketch and preset
+  fixed and varied only admission on rog CUDA (RTX 5070 Ti Laptop,
+  `cfdb57d0aa926ced817e8f66531bfdcce28827e4`). Shared pricing raised both 2x2 chain sketch
+  scores but kept both seeds. Neither timing cleared the spread of two identical preset arms.
+  Seven larger FP32 cases computing `D = C *. C` then `D += A * B` did clear that spread.
+  Dimensions below are M×N×K.
+
+  Warp fill corrected thread-only fill's two misses at 6144×2×256 and 8192×2×256. The preset
+  launches two threads per block. At 4608×2×256 the sketch already won. Charging shared loads
+  at 2.5e12 cells/s with thread-only fill lost that win but fixed the reverse shape 2×4608×256.
+  Counting the repeated read of C once brought the 1024×1024×3 preset down to a tie with the
+  sketch. Strict admission then kept the faster preset. Raw pricing seeded.
+  All eight variants seeded slower sketches at 2×4096×256 and 1024×1024×4. Enabling all three
+  terms got five of seven right against one for the shipped gate. No combination ordered every
+  resolved pair correctly, so admission retains raw direct reads, shared pricing off and
+  thread-only fill. These comparisons leave leaf ranking and HIP untested.
+
   (b) the `kernels` line's `shl=` lists the excess whether or not a rate priced it, so one listing
   re-scores at any rate, but the lane width moves the fill and needs a listing per width
   (`FILL_LANE_WIDTH=W`); (c) the unified HIP class, mixed integrated+discrete HIP hosts
