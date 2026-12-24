@@ -107,7 +107,7 @@ let validates ~label seg sp =
         (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec ~p:sp seg))
         seg
     in
-    LL.validate_parallel post.LL.optimize_ctx.placements post.LL.llc
+    LL.validate_parallel (Ll_test.sealed post).LL.optimize_ctx.placements post.LL.llc
   with
   | () -> true
   | exception exn ->

@@ -1916,6 +1916,21 @@ module Make (D : Driver) : sig
       the one that ships (linked again), and skipping it would compile the untuned default in its
       place. *)
 
+  val final_identity_of_saved :
+    ?name:string ->
+    ?timing_ctx:D.ctx ->
+    D.ctx ->
+    D.program ->
+    Ir.Indexing.unit_bindings ->
+    saved:Ir.Schedule_cache.saved_schedule ->
+    segments:Ir.Schedule_cache.saved_segment list option ->
+    Ir.Schedule_cache.final_identity Ir.Schedule_outcome.outcome
+  (** The {!Ir.Schedule_cache.entry.final_identity} of a schedule nobody searched: the schedule is
+      compiled as a cache replay from [ctx] would compile it ([timing_ctx] as for {!tune}), and the
+      identity read off the compiled code, which is never linked. For an entry written by hand that
+      a replay is to accept: a test's, or the hybrid of the splice-segments A/B (gh-ocannl-1277).
+      [Error] where the compile refuses the schedule. *)
+
   val compile_deferred : deferred -> D.ctx * D.routine
   (** Compiles what a {!tune_deferred} call ships, from its [ctx], under the [?log] and [?progress]
       that call ran under, and like {!tune_deferred} itself inside {!exclusive_search} -- the first

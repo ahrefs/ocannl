@@ -1,16 +1,16 @@
-sibling_a (pre-forcing): node domain is non-empty: true
-sibling_a (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-sibling_a (pre-forcing): source placement entries and peek answers are untouched: true
-sibling_b (pre-forcing): node domain is non-empty: true
-sibling_b (pre-forcing): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
-sibling_b (pre-forcing): source placement entries and peek answers are untouched: true
-sibling_a (pre-forcing): domain visits legacy state Virtual: true
-sibling_b (pre-forcing): domain visits legacy state Never_virtual: true
+sibling_a (before sealing): node domain is non-empty: true
+sibling_a (before sealing): seal_node and seal decide what the policy says, and seal records why: true
+sibling_a (before sealing): source placement entries and peek answers are untouched: true
+sibling_b (before sealing): node domain is non-empty: true
+sibling_b (before sealing): seal_node and seal decide what the policy says, and seal records why: true
+sibling_b (before sealing): source placement entries and peek answers are untouched: true
+sibling_a (before sealing): domain visits legacy state Virtual: true
+sibling_b (before sealing): domain visits legacy state Never_virtual: true
 sibling_a (post-compile): node domain is non-empty: true
-sibling_a (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+sibling_a (post-compile): seal_node and seal decide what the policy says, and seal records why: true
 sibling_a (post-compile): source placement entries and peek answers are untouched: true
 sibling_b (post-compile): node domain is non-empty: true
-sibling_b (post-compile): seal_node and seal match legacy forcing decisions and default_to_most_local provenance: true
+sibling_b (post-compile): seal_node and seal decide what the policy says, and seal records why: true
 sibling_b (post-compile): source placement entries and peek answers are untouched: true
 lineage A virtualized x: true
 lineage B kept x non-virtual: true
@@ -43,7 +43,10 @@ Y1b: segments bringing different entries for a node they hold are refused, in ei
 Y1b: a segment that lost the routine's constraint is refused: true
 Y1b: a change to a node the segment does not hold is refused, not dropped: true
 Y1b: a segment that does not hold a node may carry what the holder decided, or what it was given: true
-Y1b: settle records a declared placement with the provenance of the declaration: true
-Y1b: a declared Local is promotable until it is settled and committed: true
+Y1c: seal records a declared placement with the provenance of the declaration: true
+Y1c: a declared Local is promotable until it is sealed: true
+Y1c: seal leaves a constraint on a node outside the routine undecided, and start reinstates it: true
+Y1c: (premise) a slice view and its parent are both decided On_device: true
+Y1c: the parent owns a context buffer and a view never does, decided or not: true
 Y1b: a segment of another lineage is refused: true
 Y5b: lowering leaves input optimize_ctx.computations untouched and populates returned map: true

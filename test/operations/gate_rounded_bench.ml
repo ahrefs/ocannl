@@ -70,7 +70,7 @@ let run arm ~rows ~cols ~repeats ~taps ~warmups ~samples =
       if
         not
           (if recompute then N.Placements.known_virtual plc r.gate
-           else N.Placements.is_materialized_peek plc r.gate)
+           else N.equal_decision (N.Placements.seal_node plc r.gate) N.On_device)
       then failwith "unexpected gate placement";
       List.iter [ r.dx; r.dz; r.output; r.gate ] ~f:(fun n ->
           if not (Ir.Ops.equal_prec (Lazy.force n.storage_prec) Ir.Ops.single) then

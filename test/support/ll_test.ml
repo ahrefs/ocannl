@@ -648,8 +648,24 @@ let optimize ?materialized ?static_indices ?blends_value_selects ?accum_prec ?du
 let optimize_scoped ?materialized ?static_indices ?dump ?(validate_scans = true) ~name ~raw scoped :
     LL.optimized =
   let o = optimize ?materialized ?static_indices ?dump ~name raw in
-  if validate_scans then LL.validate_scan_loops o.LL.optimize_ctx.placements scoped;
+  if validate_scans then
+    LL.validate_scan_loops
+      ~is_virtual:(Tn.Placements.known_virtual o.LL.optimize_ctx.placements)
+      scoped;
   { o with LL.llc = scoped }
+
+(** The shipped segments of a compiled routine as open lowerings, for the readers of candidates:
+    placed as they shipped, and no longer revisable. *)
+let reopened (routine : Context.routine) : LL.optimized list =
+  List.map routine.segments ~f:LL.reopen
+
+(** [Context.link_delta] of a shipped routine, on [ctx]. [lowered] is the lowering its transform was
+    given, which holds none of the decisions the compile sealed; it takes the shipped segments'
+    placement, so that lowering and segments start from one lineage. *)
+let link_delta_of_shipped ctx ~(lowered : LL.optimized) routine =
+  let segments = reopened routine in
+  let { LL.optimize_ctx = { placements; _ }; _ } = List.hd_exn segments in
+  Context.link_delta ctx (LL.with_placements lowered placements) segments
 
 (** Post-optimization placement probes. Decisions live on the [optimize_ctx]'s placements
     (context-scoped memory modes), not on the tnode, which holds only declared intent. *)
@@ -679,10 +695,10 @@ let linked_local ctx tn =
 (** The [Non_virtual] tag the virtualizer recorded for [tn], as the LEADING component of its
     placement's provenance.
 
-    Provenances COMPOSE: {!Ir.Tnode.Placements.default_to_most_local} wraps the prior decision in a
-    [Refined] when it resolves a [Never_virtual] into a concrete placement, so the rejection tag is
-    the LEFT spine of that, not the whole value. [None] means no decision was recorded (the node is
-    still undecided, which after a full {!optimize} means it was never a candidate).
+    Provenances COMPOSE: {!Ir.Tnode.Placements.seal} wraps the prior decision in a [Refined] when it
+    resolves a [Never_virtual] into a concrete placement, so the rejection tag is the LEFT spine of
+    that, not the whole value. [None] means no decision was recorded (the node is still undecided,
+    which after a full {!optimize} means it was never a candidate).
 
     Compare the result with {!Ir.Tnode.equal_provenance} rather than on its rendering: a rejection
     the virtualizer records is a [Site], a heuristic cap is a constructor, and the two spell

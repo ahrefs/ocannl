@@ -1481,7 +1481,9 @@ let shared_folded_zero ~(p : sketch_params) ~(target : Ir.Tnode.t) (opt : LL.opt
     ((Idx.symbol list * Idx.symbol list) option, Sched.refusal) Result.t =
   if
     (not (p.sk_epilogue && epilogue_shared p))
-    || Ir.Tnode.Placements.is_materialized_peek opt.LL.optimize_ctx.LL.placements target
+    || Ir.Tnode.equal_decision
+         (Ir.Tnode.Placements.seal_node opt.LL.optimize_ctx.LL.placements target)
+         Ir.Tnode.On_device
   then Ok None
   else
     let real llc =
@@ -1675,7 +1677,8 @@ let epilogue_tail_loop_syms ~(target : Ir.Tnode.t) (opt : LL.optimized) : Idx.sy
 (* The materialized nodes a statement writes: whether there are any is decided on this list, never
    on the names below (gh-ocannl-1783). *)
 let materialized_written ~plc (stmt : LL.t) : Ir.Tnode.t list =
-  List.filter (LL.write_demand stmt).written ~f:(Ir.Tnode.Placements.is_materialized_peek plc)
+  List.filter (LL.write_demand stmt).written ~f:(fun tn ->
+      Ir.Tnode.equal_decision (Ir.Tnode.Placements.seal_node plc tn) Ir.Tnode.On_device)
 
 (* The same nodes by debug name: what a companion witness names. *)
 let materialized_writes ~plc (stmt : LL.t) : string =
@@ -1688,10 +1691,10 @@ let materialized_writes ~plc (stmt : LL.t) : string =
    MATERIALIZED node — [validate_parallel]'s rule is about shared memory, and routine-local scratch
    is per-thread by construction — other than the site's own nest (it mentions the site's loops),
    the nests [skip] names (a fused flavor's epilogue tail) and the [expanded_zeros] the pipeline
-   expands itself. Settled at construction: the placements are read through the pure
-   [is_materialized_peek], the forcing query's own answer. The walk enters [Scan_loop] bodies, as
-   [validate_parallel]'s does (gh-ocannl-1134): a scan's row writes (the online softmax's max and
-   normalizer) are a companion's writes like any other. *)
+   expands itself. Settled at construction: a node's placement is read as [Placements.seal] will
+   decide it. The walk enters [Scan_loop] bodies, as [validate_parallel]'s does (gh-ocannl-1134): a
+   scan's row writes (the online softmax's max and normalizer) are a companion's writes like any
+   other. *)
 let companion_demand ~(site_syms : (Idx.symbol * int) list) ~(skip : Idx.symbol list)
     ~(expanded_zeros : Ir.Tnode.t list) (opt : LL.optimized) : LL.t list =
   let plc = opt.LL.optimize_ctx.LL.placements in

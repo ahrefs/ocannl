@@ -132,53 +132,6 @@ let plan_arena_offsets ~(cap : int) (items : (int * int * string * (int * int) o
 
 let size_in_bytes_of (key : Tn.t) = Tn.size_in_bytes_peek key
 
-(* gh-ocannl-2461: an observable virtual result replays after the routine has returned. Its reads
-   extend buffer lifetimes beyond the last use in the scheduled code. Follow the same stored
-   computations and scope retractions as [Context.observability]; a materialized value shields its
-   own inputs from replay. *)
-let observable_replay_buffers (ctx : Low_level.optimize_ctx) =
-  let { Low_level.computations; placements; _ } = ctx in
-  let reads = Hashtbl.create (module Tn) in
-  (* A replay the host must refuse does not extend any lifetime. Cache both the refusal and the
-     immediate reads so that shared virtual dependencies only need one analysis. *)
-  let rec replay_reads tn =
-    match Hashtbl.find reads tn with
-    | Some result -> result
-    | None ->
-        (* Match the observation walk's in-progress mark. Stored replays are acyclic. *)
-        Hashtbl.set reads ~key:tn ~data:(Some []);
-        let result =
-          List.fold_until (Map.find_multi computations tn) ~init:[] ~finish:Option.some
-            ~f:(fun reads (_, code) ->
-              let facts = Low_level.replay_facts ~placements ~self:tn code in
-              if
-                facts.replay_merge_reads
-                || (not (Set.is_empty facts.replay_free_symbols))
-                || Set.exists facts.replay_reads ~f:read_blocked
-              then Stop None
-              else Continue (facts.replay_reads :: reads))
-        in
-        Hashtbl.set reads ~key:tn ~data:result;
-        result
-  and read_blocked tn =
-    match Tn.Placements.get placements tn with
-    | Some (Tn.Local, _) -> true
-    | Some ((Tn.Virtual | Tn.Effectively_constant), _) ->
-        (not (Host_inits.mem tn)) && Option.is_none (replay_reads tn)
-    | Some ((Tn.On_device | Tn.Never_virtual), _) | None -> false
-  in
-  let visited = Hash_set.create (module Tn) in
-  let buffers = Hash_set.create (module Tn) in
-  let rec visit tn =
-    if not (Hash_set.mem visited tn || Host_inits.mem tn) then (
-      Hash_set.add visited tn;
-      if Tn.Placements.known_non_virtual placements tn then Hash_set.add buffers tn
-      else Option.iter (replay_reads tn) ~f:(List.iter ~f:(Set.iter ~f:visit)))
-  in
-  Map.iter_keys computations ~f:(fun tn ->
-      if Tn.is_observable tn && not (Tn.Placements.known_non_virtual placements tn) then visit tn);
-  buffers
-
 (* gh-ocannl-489 liveness-based buffer aliasing, the per-compile planning half: live spans over the
    FINAL segment sequence (post-schedule, post-fission -- cross-nest merges and kernel cuts change
    which accesses can interleave, so pre-schedule spans would be unsound), filtered down to the
@@ -188,40 +141,14 @@ let observable_replay_buffers (ctx : Low_level.optimize_ctx) =
    (live before the program), not constants, not the merge node. Callers run this BEFORE backend
    codegen: the candidates registered on [optimize_ctx.alias_candidates] make codegen drop the
    [restrict] qualifier on their kernel parameters (an actually-aliased [restrict] pair is a
-   miscompile).
-   Position granularity: statements on backends that synchronize between top-level statements (the C
-   backends -- no hardware workgroup binding, parallel dispatches join), segments otherwise (GPU
-   kernels lack grid-wide sync between statements). [lowered] is the whole-routine (pre-fission)
-   code, whose traced store and placements decide eligibility; [segments] is the final kernel
-   sequence in execution order. *)
-(* The aliasing-eligibility half of [plan_alias_spans] that depends on the node and the
-   whole-routine lowering only, never on the kernel sequence: a node failing it gets no live span in
-   any schedule, so the arena keeps it apart from every other node. Shared with the device-memory
-   floor ([link_floor], gh-ocannl-1554), which counts such nodes in full. *)
-let alias_eligible ~(lowered : Low_level.optimized) =
-  let ctx = lowered.Low_level.optimize_ctx in
-  let plc = Tn.Placements.table ctx.placements in
-  let replay_buffers = lazy (observable_replay_buffers ctx) in
-  fun (tn : Tn.t) ->
-    match Map.find lowered.Low_level.traced_store tn with
-    | None -> false
-    | Some node ->
-        Tn.Placements.is_in_context_force plc tn (Site "45:export-span")
-        && (not node.Low_level.read_only)
-        && (not node.Low_level.read_before_write)
-        && (node.Low_level.zeroed_out || node.Low_level.has_assignment)
-        (* Written but never consumed in-routine means the write is an EXPORT for later routines
-           (parameter initialization is the ubiquitous case) -- its lifetime extends past this
-           routine, so it must keep dedicated bytes. *)
-        && node.Low_level.read_by_other
-        && (not (Tn.is_observable tn))
-        && (not (Host_inits.mem tn))
-        && (not (Tn.Placements.known_constant (Tn.Placements.settled plc) tn))
-        && (not (Option.exists lowered.Low_level.merge_node ~f:(Tn.equal tn)))
-        && not (Hash_set.mem (Lazy.force replay_buffers) tn)
-
-let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Low_level.optimized)
-    ~(segments : Low_level.optimized list) : (Tn.t, int * int) Base.Hashtbl.t option =
+   miscompile). Position granularity: statements on backends that synchronize between top-level
+   statements (the C backends -- no hardware workgroup binding, parallel dispatches join), segments
+   otherwise (GPU kernels lack grid-wide sync between statements). [lowered] is the whole-routine
+   (pre-fission) code, whose traced store and placements decide eligibility; [segments] is the final
+   kernel sequence in execution order. *)
+let plan_alias_spans ~(name : string) ~(limits : hardware_limits)
+    ~(lowered : Low_level.sealed_routine) ~(segments : Low_level.sealed_routine list) :
+    (Tn.t, int * int) Base.Hashtbl.t option =
   if not (buffer_aliasing ()) then None
   else
     let stmt_serial = Option.is_none limits.max_threads_per_workgroup in
@@ -231,7 +158,7 @@ let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Lo
     with
     | None -> None
     | Some spans ->
-        Hashtbl.filter_keys_inplace spans ~f:(alias_eligible ~lowered);
+        Hashtbl.filter_keys_inplace spans ~f:(Low_level.alias_eligible lowered);
         if Hashtbl.is_empty spans then None
         else (
           if log_buffer_aliasing () then
@@ -243,19 +170,18 @@ let plan_alias_spans ~(name : string) ~(limits : hardware_limits) ~(lowered : Lo
                   Tn.Debug_name.output (Tn.debug_name tn) lo hi);
           Some spans)
 
-(* Functionally register accepted liveness-aliasing candidates into [optimize_ctx.alias_candidates]
-   (fixing the [alias_candidates] mutation half of CTX-D1: [plan_alias_spans] no longer mutates
-   [alias_candidates] during [score_footprint] or [link_delta], while [compile_lowered] enriches
-   [lowered] and every segment handed to codegen). Returns the original [optimize_ctx] physically
-   when all span keys are already present. *)
-let with_alias_candidates_ctx (added : Tn.t_set) (ctx : Low_level.optimize_ctx) :
-    Low_level.optimize_ctx =
+(* Functionally register accepted liveness-aliasing candidates into [optimize_ctx.alias_candidates]:
+   [score_footprint] and [link_delta] plan spans without registering any, while [compile_lowered]
+   enriches [lowered] and every segment handed to codegen. Returns the original [optimize_ctx]
+   physically when all span keys are already present. *)
+let with_alias_candidates_ctx (added : Tn.t_set) (ctx : 'plc Low_level.optimize_ctx_over) :
+    'plc Low_level.optimize_ctx_over =
   if Set.is_subset added ~of_:ctx.Low_level.alias_candidates then ctx
   else { ctx with alias_candidates = Set.union ctx.Low_level.alias_candidates added }
 
 let register_alias_candidates ~(spans : (Tn.t, int * int) Base.Hashtbl.t option)
-    ~(lowered : Low_level.optimized) ~(segments : Low_level.optimized list) :
-    Low_level.optimized * Low_level.optimized list =
+    ~(lowered : Low_level.sealed_routine) ~(segments : Low_level.sealed_routine list) :
+    Low_level.sealed_routine * Low_level.sealed_routine list =
   match spans with
   | None -> (lowered, segments)
   | Some spans ->
@@ -357,7 +283,7 @@ let maybe_elide_zeros ~(facts : backend_facts) (segments : Low_level.optimized l
    like the codegen censuses: backends are process-wide singletons, and two domains compiling at
    once must not read or restore each other's segment lists. *)
 let segments_census =
-  let key : Low_level.optimized list option ref Stdlib.Domain.DLS.key =
+  let key : Low_level.sealed_routine list option ref Stdlib.Domain.DLS.key =
     Stdlib.Domain.DLS.new_key (fun () -> ref None)
   in
   fun () -> Stdlib.Domain.DLS.get key
@@ -379,12 +305,12 @@ let with_segments_census f =
 
 (* Schedule ops applied per segment can CREATE tnodes the pre-fission store has never seen -- a
    hoisted [Stage] registers its packed-constant tile in the segment's projected store (its
-   placement is joined by {!settle_routine}, but the allocator enumerates the traced store) -- so
-   fold segment-added entries back into [into.traced_store]. A segment may only ADD freshly minted
-   nodes (gh-ocannl-2625): an entry [into], or an earlier segment, already holds must be the very
-   same record ([phys_equal]), and any other fails loudly rather than being dropped silently. *)
-let fold_segment_stores ~(into : Low_level.optimized) (segments : Low_level.optimized list) :
-    Low_level.traced_store =
+   placement is joined by {!seal_routine}, but the allocator enumerates the traced store) -- so fold
+   segment-added entries back into [into.traced_store]. A segment may only ADD freshly minted nodes
+   (gh-ocannl-2625): an entry [into], or an earlier segment, already holds must be the very same
+   record ([phys_equal]), and any other fails loudly rather than being dropped silently. *)
+let fold_segment_stores ~(into : _ Low_level.optimized_over)
+    (segments : _ Low_level.optimized_over list) : Low_level.traced_store =
   List.fold segments ~init:into.Low_level.traced_store ~f:(fun acc seg ->
       Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
           if phys_equal a b then a
@@ -395,34 +321,31 @@ let fold_segment_stores ~(into : Low_level.optimized) (segments : Low_level.opti
                   %a (segments may only add freshly minted nodes)"
                  Tn.Debug_name.pp (Tn.debug_name key))))
 
-(* The one placement a routine is laid out, compiled and linked with, from the placements its
-   segments were scheduled to: [lowered] and every segment are returned holding it. A single segment
-   IS the routine, so its own placement is taken; several are joined
-   ({!Tn.Placements.join_segments}). Every node the stores hold is then settled here, by the policy
-   the forcing readers share ({!Tn.Placements.settle}), so what code generation and the layout ask
-   afterwards is already answered and nothing they settle has to be carried back. A node placed by
-   its declaration alone gets an entry too: the link then makes it final for the lineage like any
-   other. Before liveness planning and codegen. *)
-let settle_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimized list) :
-    Low_level.optimized * Low_level.optimized list =
+(* The one seal of a compile (docs/design/gh-ocannl-1000.md §2.2): the placement a routine is laid
+   out, rendered and linked with, from the placements its segments were scheduled to. [lowered] and
+   every segment are returned holding it. A single segment IS the routine, so its own placement is
+   taken; several are joined ({!Tn.Placements.join_segments}). Every node the stores hold is decided
+   here, one placed by its declaration alone included, and nothing after this can decide another:
+   the consumers take a {!Low_level.sealed_routine}. It publishes nothing; the lineage gains the
+   decisions at {!link}. Before liveness planning and codegen. A node the program names and no
+   segment holds -- the leaf of a deferral-only routine -- stays open: no kernel was made with it,
+   and the routine that reads it decides. *)
+let seal_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimized list) :
+    Low_level.sealed_routine * Low_level.sealed_routine list =
   let placements (o : Low_level.optimized) = o.optimize_ctx.placements in
-  let nodes (o : Low_level.optimized) = Set.of_list (module Tn) (Map.keys o.traced_store) in
   let joined =
     match segments with
     | [ single ] -> placements single
     | segments ->
         Tn.Placements.join_segments ~into:(placements lowered)
-          (List.map segments ~f:(fun seg -> (placements seg, nodes seg)))
+          (List.map segments ~f:(fun seg -> (placements seg, Low_level.store_nodes seg)))
   in
-  let placements =
-    Tn.Placements.settle joined
-      (Set.union_list (module Tn) (List.map (lowered :: segments) ~f:nodes))
-      (Site "1000:routine-settlement")
+  let nodes =
+    Set.union_list (module Tn) (List.map (lowered :: segments) ~f:Low_level.store_nodes)
   in
-  let place (o : Low_level.optimized) =
-    { o with optimize_ctx = { o.optimize_ctx with placements } }
-  in
-  (place lowered, List.map segments ~f:place)
+  let sealed = Tn.Placements.seal joined ~nodes ~provenance:Low_level.settled_by in
+  ( Low_level.with_placements lowered sealed,
+    List.map segments ~f:(fun seg -> Low_level.with_placements seg sealed) )
 
 (* Partition a traced store's in-context nodes into the (working, constants) layout groups, each in
    the routine's PROGRAM order ({!Low_level.layout_order}) -- the one order both the allocator and
@@ -445,21 +368,18 @@ let settle_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimi
    minted them in.
 
    [skip] excludes nodes the caller already holds (the allocator's prior context); slice-alias views
-   own no buffer and are excluded automatically ([is_in_context_force] returns false for them,
+   own no buffer and are excluded automatically ({!Tn.Placements.in_context} is false for them,
    gh-ocannl-293 293a) -- their materialized parent is laid out like any other node. [store] is
    [lowered]'s own traced store unless the caller folded segment entries into a copy. *)
-let partition_layout_groups ~(lowered : Low_level.optimized) ?(skip = fun (_ : Tn.t) -> false)
+let partition_layout_groups ~(lowered : Low_level.sealed_routine) ?(skip = fun (_ : Tn.t) -> false)
     ?(store = lowered.Low_level.traced_store) () :
     (Tn.t * Low_level.traced_array) list * (Tn.t * Low_level.traced_array) list =
-  let plc = Tn.Placements.table lowered.Low_level.optimize_ctx.placements in
+  let plc = lowered.Low_level.optimize_ctx.placements in
   let working = ref [] and constants = ref [] in
   Map.iteri store ~f:(fun ~key ~data:node ->
-      if Tn.Placements.is_in_context_force plc key (Site "43:layout-group") && not (skip key) then
-        if
-          (not key.Tn.context_owned)
-          && (node.Low_level.read_only
-             || Tn.Placements.known_constant (Tn.Placements.settled plc) key)
-        then constants := (key, node) :: !constants
+      if Tn.Placements.in_context plc key && not (skip key) then
+        if (not key.Tn.context_owned) && node.Low_level.read_only then
+          constants := (key, node) :: !constants
         else working := (key, node) :: !working);
   let order = Low_level.layout_order lowered in
   let in_program_order l = List.sort !l ~compare:(fun (a, _) (b, _) -> order a b) in
@@ -573,7 +493,7 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
     maybe_elide_zeros ~facts
       (Schedule.maybe_default_schedules ~facts ~limits ~static_indices lowered)
   in
-  let lowered, segments = settle_routine ~lowered segments in
+  let lowered, segments = seal_routine ~lowered segments in
   let spans = plan_alias_spans ~name:"<footprint>" ~limits ~lowered ~segments in
   (* Score the union store, as the compile's own fold-back does -- purely, leaving the routine's own
      persistent traced store untouched. *)
@@ -1144,12 +1064,11 @@ let () =
              (Tnode.debug_name tn))
     | _ -> None)
 
-let%debug3_sexp verify_prior_context ~(placements : Tn.Placements.open_) ~ctx_arrays
+let%debug3_sexp verify_prior_context ~(placements : Tn.Placements.sealed) ~ctx_arrays
     ~from_prior_context : unit =
-  let plc = Tn.Placements.table placements in
   Set.iter from_prior_context ~f:(fun tn ->
       if
-        Tn.Placements.is_in_context_force plc tn (Site "42:prior-context-check")
+        Tn.Placements.in_context placements tn
         && (not (Option.is_some @@ Map.find ctx_arrays tn))
         (* Nodes with registered host initialization data (ndarray-backed literals, loaded tensors)
            self-initialize in this context at link time from [Host_inits] (gh-ocannl-333), so they
@@ -1212,7 +1131,7 @@ struct
   (* The CPU identity is computed whole: no driver query to bound. *)
   let complete_timing_identity _device identity = identity
 
-  type code = { lowered : Low_level.optimized; proc : Backend.procedure } [@@deriving sexp_of]
+  type code = { lowered : Low_level.sealed_routine; proc : Backend.procedure } [@@deriving sexp_of]
 
   type code_batch = {
     names : string array;
@@ -1534,15 +1453,14 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     in
     let touched, _ = Schedule.code_footprint lowered.Low_level.llc in
     (* After [off_device], which asks about the placements a schedule can still choose. *)
-    let lowered, _ = settle_routine ~lowered [ lowered ] in
-    let plc = lowered.Low_level.optimize_ctx.placements in
+    let lowered, _ = seal_routine ~lowered [ lowered ] in
     let working, constants = partition_layout_groups ~lowered () in
     let touched_nodes items =
       List.filter_map items ~f:(fun (tn, _) -> Option.some_if (Set.mem touched tn) tn)
     in
     let off, pinned = List.partition_tf (touched_nodes working) ~f:(Set.mem off_device) in
     let eligible, dedicated =
-      if buffer_aliasing () then List.partition_tf pinned ~f:(alias_eligible ~lowered)
+      if buffer_aliasing () then List.partition_tf pinned ~f:(Low_level.alias_eligible lowered)
       else ([], pinned)
     in
     let replaceable, kept =
@@ -1570,7 +1488,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
   type nonrec code = {
     from_prior_context : Set.M(Tnode).t;
     name : string;
-    lowered : Low_level.optimized;
+    lowered : Low_level.sealed_routine;
         (** The whole-routine lowered code, used for allocation and I/O analysis. When the routine
             is fissioned this is the pre-fission form; the per-segment kernels live in [proc]. *)
     floor : floor_nodes option;
@@ -1637,7 +1555,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let lowereds =
       if as_written then lowereds else maybe_elide_zeros ~facts:(device_facts ()) lowereds
     in
-    let lowered, lowereds = settle_routine ~lowered lowereds in
+    let lowered, lowereds = seal_routine ~lowered lowereds in
     (* gh-ocannl-489 liveness-based buffer aliasing: the per-compile planning half runs BEFORE
        [Device.compile] below, because the candidates registered functionally on
        [optimize_ctx.alias_candidates] make codegen drop the [restrict] qualifier on their kernel
@@ -1666,11 +1584,12 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     List.iter lowereds ~f:(fun seg ->
         Low_level.validate_lane_bounds ~site:"Raise_backend.compile"
           ~comp_prec:capabilities.compute_prec seg.Low_level.llc);
-    let (proc : (Device.code, fissioned) Either.t), (lowered : Low_level.optimized) =
+    let (proc : (Device.code, fissioned) Either.t), (lowered : Low_level.sealed_routine) =
       match lowereds with
       | [] -> assert false
       | [ single ] ->
-          Schedule.check_hardware_limits_classified ~name ~limits ~capabilities single;
+          Schedule.check_hardware_limits_classified ~name ~limits ~capabilities
+            (Low_level.reopen single);
           let compiled =
             Schedule_outcome.tag Schedule_outcome.Backend_compile (fun () ->
                 Compile_cost.time_backend_compile (fun () -> compile ~name bindings single))
@@ -1681,7 +1600,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
             List.mapi segments ~f:(fun i _ -> Kernel_code_cache.segment_kernel_name ~routine:name i)
           in
           List.iter2_exn seg_names segments ~f:(fun seg_name seg ->
-              Schedule.check_hardware_limits_classified ~name:seg_name ~limits ~capabilities seg);
+              Schedule.check_hardware_limits_classified ~name:seg_name ~limits ~capabilities
+                (Low_level.reopen seg));
           let batch =
             Schedule_outcome.tag Schedule_outcome.Backend_compile (fun () ->
                 Compile_cost.time_backend_compile (fun () ->
@@ -1694,27 +1614,22 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           (Either.Second { batch; count = List.length segments }, { lowered with traced_store })
     in
     Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
-    (* [settle_routine] settled the nodes the routine holds. The program can name others, and what
-       this query settles for those travels with the code like the rest. The raw assignments
-       over-approximate what the RESIDUAL schedule needs — a deferral-only routine reads nothing at
-       run time, so linking it on a fresh context must not demand its deferred computations' leaves
-       (gh-ocannl-611, review round 3). The reconciled traced store is exactly the final schedule's
-       node registry, so it is the filter. *)
-    let (from_prior_context : Tn.t_set), (lowered : Low_level.optimized) =
+    (* The raw assignments over-approximate what the RESIDUAL schedule needs — a deferral-only
+       routine reads nothing at run time, so linking it on a fresh context must not demand its
+       deferred computations' leaves (gh-ocannl-611, review round 3). The reconciled traced store is
+       exactly the final schedule's node registry, so it is the filter. *)
+    let from_prior_context : Tn.t_set =
       match demand with
       | None ->
           (* [from_prior_context] is the program's promise: an empty program makes none, and a
              hand-built routine without one supplies its inputs through the context API after
              linking (the ll_test seed-then-run pattern). *)
-          (Set.empty (module Tn), lowered)
+          Set.empty (module Tn)
       | Some { pd_named; pd_embedded; pd_mentioned } ->
-          let plc = Tn.Placements.table lowered.Low_level.optimize_ctx.placements in
           let raw =
-            Set.diff
-              (Set.filter pd_named ~f:(fun tn ->
-                   Tn.Placements.is_in_context_force plc tn (Site "34:context-nodes")))
-              pd_embedded
-            |> Set.filter ~f:(Map.mem lowered.Low_level.traced_store)
+            Set.filter (Set.diff pd_named pd_embedded) ~f:(fun tn ->
+                Map.mem lowered.Low_level.traced_store tn
+                && Tn.Placements.in_context lowered.optimize_ctx.placements tn)
           in
           (* Splicing reconciles in the OTHER direction too (round 5): leaves reaching the routine
              only through an inlined cross-routine computation are absent from the program, yet
@@ -1736,8 +1651,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
             Set.filter inputs ~f:(fun tn ->
                 (not (Set.mem pd_mentioned tn)) || Set.mem lowered.Low_level.spliced_rbw tn)
           in
-          let optimize_ctx = { lowered.optimize_ctx with placements = Tn.Placements.settled plc } in
-          (Set.union raw demanded, { lowered with optimize_ctx })
+          Set.union raw demanded
     in
     {
       from_prior_context;
@@ -1828,7 +1742,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      -- no wasted holes. Groups arrive in program order from [partition_layout_groups] -- the order
      [score_footprint] scores, which the order-sensitive planners must see identically
      (gh-ocannl-498). *)
-  let plan_delta (context : context) ~alias_spans (lowered : Low_level.optimized) : delta_plan =
+  let plan_delta (context : context) ~alias_spans (lowered : Low_level.sealed_routine) : delta_plan
+      =
     let cap = pool_cap () in
     let working, constants =
       partition_layout_groups ~lowered ~skip:(Map.mem context.ctx_buffers) ()
@@ -1959,8 +1874,8 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      placement. The per-pool 4 GB cap (uint32 offsets unless large_models) is enforced by
      [plan_pool_segments] (top of this file). *)
   let%track3_sexp allocate_delta (context : context) ~name ~floor
-      ~(alias_spans : (Tn.t, int * int) Base.Hashtbl.t option) (lowered : Low_level.optimized) :
-      ctx_buffers =
+      ~(alias_spans : (Tn.t, int * int) Base.Hashtbl.t option) (lowered : Low_level.sealed_routine)
+      : ctx_buffers =
     let device = context.device in
     let plan = plan_delta context ~alias_spans lowered in
     Option.iter floor ~f:(fun floor ->
@@ -2135,7 +2050,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       if as_written then segments else maybe_elide_zeros ~facts:(device_facts ()) segments
     in
     if List.is_empty segments then invalid_arg "Backends.link_delta: no segments";
-    let lowered, segments = settle_routine ~lowered segments in
+    let lowered, segments = seal_routine ~lowered segments in
     let alias_spans =
       plan_alias_spans ~name ~limits:(Device.hardware_limits ()) ~lowered ~segments
     in
@@ -2269,7 +2184,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
            whatever compiles next in it. *)
         let optimize_ctx =
           let ctx = code.lowered.Low_level.optimize_ctx in
-          { ctx with placements = Tn.Placements.commit ctx.placements }
+          { ctx with placements = Tn.Placements.start ctx.placements }
         in
         let bindings, schedule, release_hook =
           match code.proc with

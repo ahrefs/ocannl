@@ -109,6 +109,25 @@ let () =
        Arm B's 624-candidate round was cut off 287 candidates in, at the probe's 2100 s cap.
        Whether rounds should run here -- adopting a sub-threshold win whose replicate spread is
        tight, or not at all -- is open as gh-ocannl-1346. *)
+    Option.iter splice ~f:(fun session ->
+        match
+          Bench_splice.identify session
+            ~outcome_digest:
+              (Train.placement_outcome_digest ~timing_ctx:scratch ctx batch_loss comp bindings)
+            ~final_identity:(fun decision ~saved ~segments ->
+              match
+                Train.placement_final_identity ~timing_ctx:scratch ctx batch_loss comp bindings
+                  decision ~saved ~segments
+              with
+              | Ok identity -> Ok identity
+              | Error (Ir.Schedule_outcome.Classified { cause; _ }) ->
+                  Error (Ir.Schedule_outcome.detail_of_cause cause)
+              | Error (Fatal _ as failure) -> Ir.Schedule_outcome.raise_failure failure)
+        with
+        | Ok keys -> Stdio.eprintf "splice: compiled %d hybrid(s)\n%!" (List.length keys)
+        | Error e ->
+            Stdio.eprintf "splice: %s\n%!" e;
+            Stdlib.exit 1);
     Train.tune_placements ~report:(H.collect_arm arms) ~flip_report:(H.collect_search arms)
       ~on_ship:(H.collect_ship arms) ~rounds:0 ~timing_ctx:scratch ctx batch_loss comp bindings
   in

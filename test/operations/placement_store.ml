@@ -249,7 +249,9 @@ let tune_in ?ship_arm ?placement_store ?timing_ctx ?(rank_fissioned_first = fals
   let ctx_t = Context.run ctx_t routine_t in
   let got = Context.get_values ctx_t t2.Tensor.value in
   let materialized =
-    Tn.Placements.is_materialized_peek (Context.placements ctx_t) mc.Tensor.value
+    Tn.equal_decision
+      (Tn.Placements.seal_node (Context.placements ctx_t) mc.Tensor.value)
+      Tn.On_device
   in
   let shipped = Option.value_exn !shipped in
   let identity =

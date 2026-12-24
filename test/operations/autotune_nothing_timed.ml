@@ -158,7 +158,8 @@ let search ~allow:a (comp, (y : Tensor.t)) =
         in
         let shipped_id = Autotune.Context_driver.routine_id routine in
         let hardware =
-          List.exists (Autotune.Context_driver.routine_segments routine) ~f:binds_hardware
+          List.exists (Autotune.Context_driver.routine_segments routine) ~f:(fun seg ->
+              binds_hardware (Ir.Low_level.reopen seg))
         in
         let ctx = Context.run ctx routine in
         let values = Context.get_values ctx y.Tensor.value in

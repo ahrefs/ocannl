@@ -149,6 +149,30 @@ let release_on_raise ?log ~caller ~what held f =
         if not (Context.same_release_unit held caller) then Context.release held);
     Stdlib.Printexc.raise_with_backtrace exn backtrace
 
+let placement_final_identity ?name ?timing_ctx ctx loss comp bindings decision ~saved ~segments =
+  let decisions =
+    placement_decision_lists ~embedded:(embedded_nodes loss)
+      (placement_problem ?name ?timing_ctx ctx loss comp bindings)
+      decision
+  in
+  (* As {!tune_placements} applies a decision it replays: in the caller's lineage and the timing
+     one. *)
+  let under_decision ctx f =
+    let decided = Context.decide_readings ctx decisions in
+    Exn.protect
+      ~f:(fun () -> f decided)
+      ~finally:(fun () ->
+        if not (Context.same_release_unit decided ctx) then
+          release_quietly ~what:"releasing a placement decision's context" decided)
+  in
+  let identity ?timing_ctx ctx =
+    under_decision ctx (fun ctx ->
+        Autotune.final_identity_of_saved ?name ?timing_ctx ctx comp bindings ~saved ~segments)
+  in
+  match timing_ctx with
+  | None -> identity ctx
+  | Some timing_ctx -> under_decision timing_ctx (fun timing_ctx -> identity ~timing_ctx ctx)
+
 (* gh-ocannl-1859: what a search over placements decided along the way, in the caller's lineage and
    its timing lineage alike. [ship ()] may compile from any of [minted] (newest first), so they stay
    live until it is done. Then the ancestors of what it shipped go with it, and the rest are

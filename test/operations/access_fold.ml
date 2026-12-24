@@ -918,7 +918,7 @@ let () =
       ~scope_prec:(fun _ -> single)
       ~set_local_value_prec:(fun _ _ -> single)
       ~reassociable:(fun _ -> true)
-      proc
+      (sealed proc)
   in
   let sw = serialize ~nodes:[ out_cv; shadow_cv; tile_cv ] cv_llc in
   let out_writes = ref [] in

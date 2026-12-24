@@ -32,7 +32,7 @@ let x_vals = Array.init dim ~f:(fun i -> 40. +. Float.of_int i)
 let k_val = 7.
 
 let inputs (o : LL.optimized) =
-  let (ins, _), _ = LL.input_and_output_nodes o in
+  let (ins, _), _ = LL.input_and_output_nodes (Ll_test.sealed o) in
   ins
 
 (* The [Set]s of [tn] across every component the lineage stored for it. *)

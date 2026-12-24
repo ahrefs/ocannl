@@ -116,7 +116,7 @@ let applied opt sp =
 let validates ?(loud = true) ~fork_join ~tag opt sp =
   match
     let post = applied opt sp in
-    LL.validate_parallel ~fork_join post.LL.optimize_ctx.placements post.LL.llc
+    LL.validate_parallel ~fork_join (Ll_test.sealed post).LL.optimize_ctx.placements post.LL.llc
   with
   | () -> true
   | exception exn ->

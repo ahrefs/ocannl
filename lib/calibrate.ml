@@ -154,8 +154,8 @@ let working_set ?(m = 256) ?(n = 1024)
              output's zero fill and folds it into the first accumulation), so the bytes charged are
              the code timed. *)
           let seg =
-            List.max_elt routine.Context.segments ~compare:(fun a b ->
-                Int.compare (requested (reuse_of a)) (requested (reuse_of b)))
+            List.max_elt (List.map routine.Context.segments ~f:Ir.Low_level.reopen)
+              ~compare:(fun a b -> Int.compare (requested (reuse_of a)) (requested (reuse_of b)))
           in
           let r, distinct, scores =
             match seg with
@@ -302,7 +302,8 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
           let summary (o : Ir.Low_level.optimized) = Ir.Cost_model.analyze o.Ir.Low_level.llc in
           (* The contraction's kernel: the shipped segment with the most operations. *)
           let seg =
-            List.max_elt routine.Context.segments ~compare:(fun a b ->
+            List.max_elt (List.map routine.Context.segments ~f:Ir.Low_level.reopen)
+              ~compare:(fun a b ->
                 Int.compare (summary a).Ir.Cost_model.flops (summary b).Ir.Cost_model.flops)
           in
           let scalar, mma, scores, contexts =
@@ -438,7 +439,8 @@ let launch_sweep ?(geometries = default_launch_geometries) ?(sizes = default_lau
                 let contexts =
                   (* The shipped kernels' contexts together: the zero nest's, if any, has no
                      operations and is absent. *)
-                  List.concat_map routine.Context.segments ~f:(fun o ->
+                  List.concat_map routine.Context.segments ~f:(fun seg ->
+                      let o = Ir.Low_level.reopen seg in
                       Ir.Cost_model.launch_contexts ~is_private:(Ir.Cost_model.private_in o)
                         o.Ir.Low_level.llc)
                 in

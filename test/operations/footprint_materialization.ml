@@ -1014,7 +1014,7 @@ let case_inherited_template_read_only () =
   let consumer = optimize_in producer_next ~name:"fp_iro_consumer" consumer_llc in
   p "inherited-ro: the consumer footprint-scopes the inherited node (no buffer read of producer)"
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
-  let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
+  let inputs, _outputs = fst (LL.input_and_output_nodes (Ll_test.sealed consumer)) in
   p_all "inherited-ro: both unmentioned operands reconcile as read_only inputs" [ x; y ]
     ~f:(fun tn ->
       Option.exists (Map.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
@@ -1072,7 +1072,7 @@ let case_inherited_virtual_operand () =
     (List.equal (List.equal Int.equal) (scratch_dims consumer) [ [ n ] ] && count_get consumer a = 0);
   p "inherited-virt-op: the unmentioned virtual operand is never inserted into traced_store"
     (not (Map.mem consumer.LL.traced_store v));
-  let inputs, _outputs = fst (LL.input_and_output_nodes consumer) in
+  let inputs, _outputs = fst (LL.input_and_output_nodes (Ll_test.sealed consumer)) in
   p_all "inherited-virt-op: both unmentioned materialized operands reconcile as read_only inputs"
     [ x; y ] ~f:(fun tn ->
       Option.exists (Map.find consumer.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)

@@ -148,12 +148,12 @@ type optop =
           iterated under fresh symbols. Per-axis edge guards are constructed then folded — in
           [Where] form storing 0 (the add-reduce accumulation identity) to out-of-range slots, so
           edge tiles of a non-dividing or padded staging are safe to read over their whole index
-          space; every minted tile is recorded in {!Low_level.optimized.zero_fringe} accordingly
-          (gh-ocannl-485) — and each in-scope workgroup axis not already reused by the copy is
-          folded into a serial copy loop of its own (gh-ocannl-1661), slot 0 first: over [e / w]
-          steps of [w * s + t] where its extent [w] divides the loop's [e], else replacing a loop
-          with [e <= w] under [t < e]; only an axis no remaining loop admits restricts the copy to
-          one representative thread ([t == 0]). Shared stages sharing an anchor compose into ONE
+          space; every minted tile is recorded in {!Low_level.optimized_over.zero_fringe}
+          accordingly (gh-ocannl-485) — and each in-scope workgroup axis not already reused by the
+          copy is folded into a serial copy loop of its own (gh-ocannl-1661), slot 0 first: over
+          [e / w] steps of [w * s + t] where its extent [w] divides the loop's [e], else replacing a
+          loop with [e <= w] under [t < e]; only an axis no remaining loop admits restricts the copy
+          to one representative thread ([t == 0]). Shared stages sharing an anchor compose into ONE
           phase per iteration of it: a later stage's load nest is grouped in front of the phase
           barrier the earlier one left, back to back with its loads (gh-ocannl-567 — the loads write
           distinct tiles and depend on nothing of each other's, so a barrier between them would only
@@ -793,6 +793,10 @@ val may_replace_by_packed_tile : Tnode.Placements.open_ -> Tnode.t -> bool
     (unpadded, registered host-init data, and a known constant: [Tnode.known_host_constant], or a
     [known_constant] placement in the lineage). *)
 
+val committed_scratch : Tnode.Placements.open_ -> Tnode.t -> bool
+(** Whether an earlier routine of the lineage committed the node [Local]: no fission can promote it,
+    so its accesses stay in one kernel, where a [Local] this compile may still revise can cross. *)
+
 val settled_on_device : Tnode.Placements.open_ -> Tnode.t -> bool
 (** Whether the node's placement is settled [On_device] in this lineage: the one placement the
     shared epilogue placement of {!constructor-Fuse_epilogue} leaves alone. *)
@@ -826,8 +830,8 @@ val apply :
     hardware loop the entry already holds inside a scope is left to the ops, which can repair it,
     and to the compile gates. Likewise when a [Privatize] tile minted earlier in the same
     application gets a hardware-typed loop inside its per-thread lifetime (see [Privatize] in
-    {!optop}); tiles persisted on {!Low_level.optimized.privatized_tiles} from earlier applications
-    are enforced as well (gh-ocannl-1463).
+    {!optop}); tiles persisted on {!Low_level.optimized_over.privatized_tiles} from earlier
+    applications are enforced as well (gh-ocannl-1463).
 
     The barrier elision (gh-ocannl-487, widened to every staged anchor by gh-ocannl-567) is a
     synchronization-only rewrite — bitwise identical output, on every backend path. It rests on the
@@ -906,7 +910,7 @@ type pipeline_violation =
           rotation renders off the serial counter. *)
 [@@deriving sexp_of, variants]
 
-val pipeline_violation : Low_level.optimized -> pipeline_violation option
+val pipeline_violation : _ Low_level.optimized_over -> pipeline_violation option
 (** The first violation of the staging scope's invariant in [opt.llc], over every tile of
     [opt.pipelined]: every loop binding a rotor is [Serial], and every read of a pipelined tile sits
     inside a loop binding its rotor. [None] when [opt] has no pipelined tiles. These are the facts
@@ -960,9 +964,9 @@ type privatize_tile_violation =
     }
 [@@deriving sexp_of, variants, equal]
 
-val privatize_tile_violation : Low_level.optimized -> privatize_tile_violation option
-(** The first lifetime violation over {!Low_level.optimized.privatized_tiles} in [opt.llc]; [None]
-    when [opt] records no privatized tiles or every tile's lifetime stays serial. *)
+val privatize_tile_violation : _ Low_level.optimized_over -> privatize_tile_violation option
+(** The first lifetime violation over {!Low_level.optimized_over.privatized_tiles} in [opt.llc];
+    [None] when [opt] records no privatized tiles or every tile's lifetime stays serial. *)
 
 val privatize_tile_violation_message : ?op:optop -> privatize_tile_violation -> string
 
@@ -973,7 +977,7 @@ val written_nodes : Low_level.t -> Set.M(Tnode).t
 (** The nodes the code writes: [Set]-family and [Zero_out] statements, [Tile_mma] accumulators, and
     the statements inside [Local_scope] bodies and scan-loop inits. *)
 
-val loop_iterations_independent : plc:Tnode.Placements.open_ -> Low_level.t -> op_verdict
+val loop_iterations_independent : decision:(Tnode.t -> Tnode.decision) -> Low_level.t -> op_verdict
 (** Whether the iterations of one [For_loop] may run as concurrent SIMD lanes: {!op_legality}'s
     [Vectorized]-retype query over that loop alone, without the reduction-reassociation license, so
     every write-involving access pair of every node the loop writes must be [Disjoint] or
@@ -1042,7 +1046,7 @@ val op_legality :
     [Local_scope] body holds a loop: an op whose application adds a scope-grammar violation
     (gh-ocannl-1467, see {!apply}) is [Op_illegal] with the refusal {!apply} would raise — the race
     queries alone call a [Grid] retype of a scope-nested loop legal. Likewise, on code recording
-    {!Low_level.optimized.privatized_tiles} (gh-ocannl-1463): an op whose application leaves a
+    {!Low_level.optimized_over.privatized_tiles} (gh-ocannl-1463): an op whose application leaves a
     {!type-privatize_tile_violation} is [Op_illegal] with the refusal {!apply} would raise, for bare
     [op_legality] and multi-[apply] chains alike.
 
@@ -1661,27 +1665,40 @@ type legality_violation =
 val legality_violation_message : legality_violation -> string
 
 val check_entry :
-  facts:Backend_intf.legality_facts -> Low_level.optimized -> (bool, legality_violation) Result.t
+  facts:Backend_intf.legality_facts ->
+  Low_level.sealed_routine ->
+  (bool, legality_violation) Result.t
 (** Stage A of finished-kernel validation: judges the pre-collapse scheduled kernel (parallel
     validation with effective fork-join, pipeline invariants, persisted [Privatize] tile lifetimes,
     and dynamic accesses of swizzled/pipelined tiles). Returns [Ok serial_workgroup_staging] when
     every entry check passes. Side-effect free: leaves placements and traced records untouched. *)
 
+val thread_storage :
+  workgroup_shared:Set.M(Tnode).t ->
+  decision:(Tnode.t -> Tnode.decision) ->
+  Tnode.t ->
+  Low_level.thread_storage
+(** Which threads see the node's storage: workgroup-shared where the schedule placed it there, else
+    shared by all of them where it is decided [On_device], else private to each. *)
+
 val check_resolved :
   facts:Backend_intf.legality_facts ->
+  storage:(Tnode.t -> Low_level.thread_storage) ->
   ?bindings:resolved_bindings ->
   ?parallel_grid:Set.M(Indexing.Symbol).t ->
   ?loop_ranges:Affine.Loop_ranges.t ->
   ?inserted_collectives:Low_level.inserted_collective list Lazy.t ->
-  Low_level.optimized ->
+  Low_level.sealed_routine ->
   (unit, legality_violation) Result.t
 (** Stage B of finished-kernel validation: judges hardware-binding store separation and every
     [Workgroup_reduce] collective decision over the prepared launch IR (including after cc
     workgroup-barrier serialization, with any pool-parallel [Grid] loops supplied in [bindings] or
     [parallel_grid]). Walks [Seq], [If] (pushing its condition onto dominating guards), [For_loop]
     (recursing into the body unless a collective owns the loop), and [Scan_loop.body]; does not
-    enter [Tile_mma.fallback] or [Local_scope] bodies. Side-effect free: uses
-    {!Tnode.Placements.is_materialized_peek} and leaves placements and traced records untouched. *)
+    enter [Tile_mma.fallback] or [Local_scope] bodies. [storage] is {!thread_storage} over the
+    routine's sealed placement, except that the renderer also answers for the per-thread arrays the
+    barrier serialization minted ({!Serial_workgroup.serialized_workgroup.sw_minted_tns}), which
+    that placement does not hold. *)
 
 (** Opaque attestation that a kernel passed finished-kernel legality under a specific
     {!Backend_intf.type-legality_facts}. Exposes no mutable IR, placement table, or traced store.
@@ -1692,11 +1709,11 @@ val check_resolved :
     — all over [(facts, opt)] as given at the time of the call. On [cc], pool-parallel [Grid] loops
     are selected during rendering by [C_syntax.collect_parallel_grid] and passed to
     {!check_resolved} at the emission boundary, so standalone [check] does not adjudicate cc
-    pool-dispatch races. Because [Low_level.optimized] still carries shared mutable handles
-    ([Tn.Placements.open_], [Tn.dims]), a caller mutating those handles after calling
-    {!Validated.check} invalidates the attestation; [Low_level.t] index vectors
-    ({!Indexing.Index_vec.t}) and store [debug] fields are immutable by type (ahrefs/ocannl#2923).
-*)
+    pool-dispatch races. The placements judged are those a private {!Low_level.seal} of [opt]
+    decides. Because the tensor nodes still carry shared mutable fields ([Tn.dims]), a caller
+    mutating those after calling {!Validated.check} invalidates the attestation; [Low_level.t] index
+    vectors ({!Indexing.Index_vec.t}) and store [debug] fields are immutable by type
+    (ahrefs/ocannl#2923). *)
 module Validated : sig
   type t
 

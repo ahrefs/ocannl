@@ -2374,7 +2374,7 @@ files.
   serial form before dispatching it.
 - **What a search refuses or dedups costs no codegen** (gh-ocannl-1340): `compile_candidate_gated`
   decides both verdicts inside the lowered transform, on the forms it is about to return (the
-  digest is already computed there, before codegen forces placements), and unwinds with a typed
+  digest is already computed there, before the compile seals placements), and unwinds with a typed
   `Not_dispatched` cause; the base compile does the same with origin `"baseline"`. Before, the
   never-dispatched GPU baseline cost 303 s of hiprtc per arm on gfx1102 and `W_preset[bs=cfg]`
   relinked the base's digest. The callers keep a post-codegen check, on the routine's SHIPPED
@@ -3556,6 +3556,18 @@ files.
   old stamp and the next opener retries; power-loss durability is the filesystem's, not an fsync
   guarantee. Pre-gh-835 binaries do not take the lock and must not share a live cache directory
   during an upgrade.
+- **A replay is checked against the kernels the entry's times were measured on** (gh-ocannl-1000,
+  `Schedule_cache.final_identity`). Two programs can share a key and get different kernels from one
+  schedule, because a cut that promotes scratch decides what `buffer_aliasing` may alias. The identity
+  is read off `Context.code_segments`, what the backend sealed and rendered, and never computed in
+  the tuner: the backend elides zero kernels, seals the union of the segments and plans aliasing for
+  the whole routine, so one segment asked alone answers wrong, and segment `i` of a schedule need
+  not be kernel `i`. The search records it in `compile_candidate_gated`, and a replay compares its
+  own there, between codegen and the link; a mismatch reads as a miss, or fails the call under a pin
+  directory. An entry for a schedule nobody searched is refused until it is given the identity of
+  that schedule compiled (`Autotune.final_identity_of_saved`): a test plants one with
+  `Cache_plant_ctx.plant ~compiled`, the splice-segments A/B completes its hybrid with
+  `Bench_splice.identify`.
 - **An entry's filename is a digest of its key, never the key** (gh-ocannl-1228):
   `Schedule_cache.cache_file` names it by the key's 32-hex MD5, the entry stores the full key
   beside its payload, and a lookup whose stored key differs reads as a miss. A key-spelling name

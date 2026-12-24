@@ -37,12 +37,21 @@ let key s canon =
 
 (** [plant ... ~cache_dir s canon] plants an entry for [canon] under [s]'s single [timing_identity]
     read and returns a {!Cache_plant.producer} ready for {!Cache_plant.charge} and
-    {!Cache_plant.rests_on}. *)
-let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir s canon : Cache_plant.producer
-    =
+    {!Cache_plant.rests_on}. With [compiled], the context and the program [canon] is the lowering
+    of, the entry records the final identity a search would have stored with this schedule, which is
+    compiled for it ([Autotune.final_identity_of_saved]). Without it, or where that compile is
+    refused, the entry records none, and no replay accepts it. *)
+let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ?compiled ~cache_dir s canon :
+    Cache_plant.producer =
+  let final_identity =
+    Option.bind compiled ~f:(fun (ctx, comp) ->
+        Autotune.final_identity_of_saved ctx comp Ir.Indexing.Empty
+          ~saved:(Option.value saved ~default:[]) ~segments
+        |> Result.ok)
+  in
   let ios =
-    Cache_plant.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir ~backend:s.backend
-      ~facts:s.facts ~timing_identity:s.timing_identity ~limits:s.limits
+    Cache_plant.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ?final_identity ~cache_dir
+      ~backend:s.backend ~facts:s.facts ~timing_identity:s.timing_identity ~limits:s.limits
       ~capabilities:s.capabilities canon
   in
   { Cache_plant.keyed = Option.is_some s.timing_identity; ios }
@@ -52,6 +61,6 @@ let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir s canon : 
     returns a {!Cache_plant.producer} ready for {!Cache_plant.charge} and {!Cache_plant.rests_on}.
 *)
 let producer_of_ctx ?(timing_identity = Context.timing_identity) ?saved ?segments ?best_ms
-    ?baseline_ms ?refusals ~cache_dir ctx canon : Cache_plant.producer =
+    ?baseline_ms ?refusals ?compiled ~cache_dir ctx canon : Cache_plant.producer =
   let snap = snapshot ~timing_identity ctx in
-  plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir snap canon
+  plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ?compiled ~cache_dir snap canon

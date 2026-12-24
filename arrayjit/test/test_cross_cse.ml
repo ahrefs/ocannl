@@ -209,7 +209,9 @@ let () =
       Utils.settings.debug_log_from_routines <- true;
       Stdio.printf "=== Scenario A: legitimate hoist (c_syntax pp_ll, after) ===\n";
       PPrint.ToChannel.pretty 0.9 110 Stdio.stdout
-        (Syntax.compile_main (Syntax.create_render_ctx ~name:"cross_cse" optimized) result);
+        (Syntax.compile_main
+           (Syntax.create_render_ctx ~name:"cross_cse" (Ll_builders.sealed optimized))
+           result);
       Stdio.printf "\n%!")
 
 (* Scenario E (gh-ocannl-1050): the hazard check is a query over each lifted-over statement's

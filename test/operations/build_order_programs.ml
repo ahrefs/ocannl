@@ -161,7 +161,7 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
       ctx step IDX.empty
   in
   let lowered = List.hd_exn !captured in
-  let linked = Context.link_delta pre_compile lowered routine.segments in
+  let linked = Ll_test.link_delta_of_shipped pre_compile ~lowered routine in
   let source = if List.length routine.segments > 1 then name ^ "__seg" else name in
   let nodes = Map.keys lowered.LL.traced_store in
   let fresh =
@@ -176,7 +176,7 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
             Printf.sprintf "%s %s" (label tn)
               (Tn.debug_memory_mode (Tn.Placements.get (Context.placements ctx) tn)))
         |> List.sort ~compare:String.compare;
-      digests = List.map routine.segments ~f:(fun seg -> SC.digest (SC.canonicalize seg));
+      digests = List.map (Ll_test.reopened routine) ~f:(fun seg -> SC.digest (SC.canonicalize seg));
       loss_value = 0.;
       (* Filled after snapshotting the compile's metadata below. *)
       order = List.map (params @ List.map roles ~f:snd) ~f:rank;
@@ -528,7 +528,7 @@ let bump_pair ~rev =
         [ opt ])
       ctx comp IDX.empty
   in
-  let linked = Context.link_delta pre_compile (List.hd_exn !captured) routine.segments in
+  let linked = Ll_test.link_delta_of_shipped pre_compile ~lowered:(List.hd_exn !captured) routine in
   let ctx = Context.run ctx routine in
   let loc t = Option.value_exn (Context.buffer_location ctx t.Tensor.value) in
   let values = (Context.get_values ctx small.value, Context.get_values ctx big.value) in

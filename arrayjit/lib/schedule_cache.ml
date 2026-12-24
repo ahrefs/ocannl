@@ -102,11 +102,80 @@ let tn_of_ref c i = Schedule.or_raise_transform (find_tn c i)
    consumer's extras — the [base_syms]/[tn_refs] resolution maps and the codegen-companion sections.
    Opposite choices to [Low_level.analysis_digest]'s, which keys by identity; see
    [LL.Canonical_render]. *)
-(* The placement class of a node as the digest renders it. *)
-let placement_class plc tn =
-  match Tn.Placements.get plc tn with
-  | None -> ";u"
-  | Some (m, _) -> ";" ^ Sexp.to_string (Tn.sexp_of_memory_mode m)
+let decision_tag plc tn = Sexp.to_string (Tn.sexp_of_decision (Tn.Placements.seal_node plc tn))
+
+(* Whether code generation drops [restrict] on a node's pointer, as the nodes are placed: as a
+   candidate the lineage already registered, or by the allocator's own predicate
+   ([Low_level.alias_eligible]), asked of a private seal. What a fission's promotion would change of
+   it is not predicted here: the answer depends on the cut, and {!final_identity} reads it off what
+   the backend made of the cut. *)
+let aliasing_class (opt : LL.optimized) =
+  let registered = Set.mem opt.LL.optimize_ctx.LL.alias_candidates in
+  let eligible =
+    if Utils.get_global_flag ~default:false ~arg_name:"buffer_aliasing" then
+      LL.alias_eligible (LL.seal opt)
+    else fun _ -> false
+  in
+  fun tn -> if registered tn || eligible tn then "/aliasable" else ""
+
+(* What the digest renders of a node's placement (ahrefs/ocannl#1000 §4): where the compile's seal
+   puts it, whatever spelling leads there -- a declaration, a constraint or the default -- and the
+   further facts that change what a schedule can do with the node, or the kernel it gives.
+
+   A [Local] is [committed] when an earlier routine of the lineage fixed it, so no fission can
+   promote it: a plan that cuts between its accesses is refused where a revisable [Local] is
+   promoted, and a search under the one never sees the other's winners.
+
+   An [On_device] is [unsettled] when only the default puts it there, so a shared
+   [Schedule.Fuse_epilogue] can still move it to workgroup memory, where the settled one stays. The
+   conditions on the node are [Schedule.may_keep_off_device]'s: a node the routine only reads or
+   only writes is no fusion target, and marking it would split two spellings of one layout.
+
+   Both carry what {!aliasing_class} says of the node's pointer. *)
+let placement_class ~aliasing (opt : LL.optimized) =
+  let plc = opt.LL.optimize_ctx.LL.placements in
+  fun tn ->
+    let unsettled () =
+      (not (Schedule.settled_on_device plc tn))
+      && Option.exists (Map.find opt.LL.traced_store tn) ~f:(fun node ->
+          node.LL.has_assignment && node.LL.read_by_other)
+    in
+    match Tn.Placements.seal_node plc tn with
+    | Virtual -> ";Virtual"
+    | Local ->
+        ";Local" ^ (if Schedule.committed_scratch plc tn then "/committed" else "") ^ aliasing tn
+    | On_device -> ";On_device" ^ (if unsettled () then "/unsettled" else "") ^ aliasing tn
+
+(* The store entries the walk gave no number, so that nothing above describes them. The renderer
+   still declares such a [Local] (zero-filled when its record says so), the hardware gate counts its
+   bytes, and an [On_device] one is allocated and, in a staged routine, a kernel parameter. Rendered
+   by content and sorted, since nothing in the program orders them; they take no number, which would
+   make the numbering depend on placements. *)
+let unnumbered_storage ~decision ~aliasing (opt : _ LL.optimized_over) ~add ~rank =
+  let entry (tn, node) =
+    if Option.is_some (rank tn) then None
+    else
+      match (decision tn : Tn.decision option) with
+      | None | Some Tn.Virtual -> None
+      | Some ((Tn.Local | Tn.On_device) as decision) ->
+          let dims = Array.map (Lazy.force tn.Tn.dims) ~f:Int.to_string in
+          Some
+            (String.concat
+               [
+                 "[";
+                 String.concat_array ~sep:"," dims;
+                 ";";
+                 Sexp.to_string (Ops.sexp_of_prec (Lazy.force tn.Tn.storage_prec));
+                 (match decision with Local -> ";Local" | _ -> ";On_device");
+                 (if node.LL.zero_initialized_by_code then ";zeroed" else "");
+                 aliasing tn;
+                 "]";
+               ])
+  in
+  add "unnumbered:";
+  Map.to_alist opt.LL.traced_store |> List.filter_map ~f:entry |> List.sort ~compare:String.compare
+  |> List.iter ~f:add;
+  add ";"
 
 (* The one canonical walk behind both identities this module exports — {!canonicalize} for the
    decided program a schedule applies to, {!canonicalize_source} for the decision problem a
@@ -253,7 +322,7 @@ let canonical_of ~static_indices ~node_tag ~companions (llc : LL.t) : canonical 
    tiles minted in a different order would digest apart otherwise. A member the code never names has
    no number yet; those follow the numbered ones, in uid order -- nothing in the program orders
    them. *)
-let companions (opt : LL.optimized) ~add ~emit_tn ~rank =
+let companions (opt : _ LL.optimized_over) ~add ~emit_tn ~rank =
   let in_code_order ~tn_of members =
     List.sort members ~compare:(fun a b ->
         let a = tn_of a and b = tn_of b in
@@ -307,30 +376,84 @@ let companions (opt : LL.optimized) ~add ~emit_tn ~rank =
   (match opt.LL.merge_node with None -> add "-" | Some tn -> emit_tn tn);
   add ";"
 
-let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.optimized) : canonical =
-  let plc = opt.LL.optimize_ctx.LL.placements in
-  (* The effective placement class enters the digest too: the optimized code can be identical while
-     placements differ — [Local] scratch vs an [On_device] buffer — and the generated backend code
-     then differs in kind and performance, so such programs must not share cache keys. In particular
-     the placement-A/B arms of [Train.tune_placements] would otherwise cache-hit each other's
-     entries whenever their code diverges only in placements, skipping the second arm's measurement.
-     Placements of nodes reaching the optimized code are settled by the end of the pipeline; render
-     an undecided node defensively rather than assert.
+(* [canonicalize]'s placement-aware form, under a given rendering of the nodes. *)
+let canonicalize_placed ~static_indices ~node_tag ~decision ~aliasing (opt : _ LL.optimized_over) :
+    canonical =
+  canonical_of ~static_indices ~node_tag
+    ~companions:(fun ~add ~emit_tn ~rank ->
+      companions opt ~add ~emit_tn ~rank;
+      unnumbered_storage ~decision ~aliasing opt ~add ~rank)
+    opt.LL.llc
 
-     [with_placements = false] gives the structural identity: placement classes can render
-     differently across compilation lineages on byte-identical code (decided in one, undecided in
-     the other), so per-segment schedule matching in fissioned replays keys on structure only, while
-     disk-cache keys and post-schedule dedup keep the placement-aware form. *)
-  let node_tag tn = if with_placements then placement_class plc tn else "" in
-  canonical_of ~static_indices ~node_tag ~companions:(companions opt) opt.LL.llc
+let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.optimized) : canonical =
+  (* The placement class enters the digest too: the optimized code can be identical while placements
+     differ — [Local] scratch vs an [On_device] buffer — and the generated backend code then differs
+     in kind and performance, so such programs must not share cache keys. In particular the
+     placement-A/B arms of [Train.tune_placements] would otherwise cache-hit each other's entries
+     whenever their code diverges only in placements, skipping the second arm's measurement.
+
+     [with_placements = false] gives the structural identity: byte-identical segments can be placed
+     differently across compilation lineages, so per-segment schedule matching in fissioned replays
+     keys on structure only, while disk-cache keys and post-schedule dedup keep the placement-aware
+     form. *)
+  if with_placements then
+    let aliasing = aliasing_class opt in
+    let decision tn = Some (Tn.Placements.seal_node opt.LL.optimize_ctx.LL.placements tn) in
+    canonicalize_placed ~static_indices ~node_tag:(placement_class ~aliasing opt) ~decision
+      ~aliasing opt
+  else canonical_of ~static_indices ~node_tag:(fun _ -> "") ~companions:(companions opt) opt.LL.llc
+
+type final_identity = Recorded of string list | Unrecorded [@@deriving sexp, equal]
+
+let unrecorded = Unrecorded
+
+(* Read, never decided: the seal and the alias candidates are the ones the backend made for the
+   whole routine, and the renderer reads the same records. No [committed] or [unsettled] mark: they
+   say what a schedule could still do, and none is left to apply. One lineage can have decided what
+   another leaves to the default, so they would also refuse a winner searched on a [timing_ctx] in
+   the very kernels it was timed in. *)
+let final_identity ~static_indices (segments : LL.sealed_routine list) =
+  let digest (seg : LL.sealed_routine) =
+    let { LL.placements; alias_candidates; _ } = seg.LL.optimize_ctx in
+    let decision tn = Option.map (Tn.Placements.decided placements tn) ~f:fst in
+    let aliasing tn = if Set.mem alias_candidates tn then "/aliasable" else "" in
+    let node_tag tn =
+      Option.value_map (decision tn) ~default:";-" ~f:(fun d ->
+          ";" ^ Sexp.to_string (Tn.sexp_of_decision d))
+      ^ aliasing tn
+    in
+    (canonicalize_placed ~static_indices ~node_tag ~decision ~aliasing seg).digest
+  in
+  Recorded (List.map segments ~f:digest)
+
+let check_final_identity ~recorded ~found =
+  let kernels = String.concat ~sep:"+" in
+  let refused detail =
+    Error (Schedule_outcome.Illegal_schedule { check = "Schedule_cache.final_identity"; detail })
+  in
+  match (recorded, found) with
+  | Recorded recorded, Recorded found when List.equal String.equal recorded found -> Ok ()
+  | Recorded recorded, Recorded found ->
+      refused
+        (Printf.sprintf
+           "the final identity differs: the schedule gives this program other kernels than the \
+            ones the entry's times were measured on (recorded %s, found %s)"
+           (kernels recorded) (kernels found))
+  | Unrecorded, _ | _, Unrecorded ->
+      refused
+        "the entry records no final identity, so nothing says which kernels its times were \
+         measured on"
 
 let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
   (match Tn.Placements.get plc tn with
-    | None -> ";u"
-    | Some (m, p) ->
-        ";"
-        ^ Sexp.to_string (Tn.sexp_of_memory_mode m)
-        ^ if LL.is_cap_provenance p then "/cap" else "")
+    | None -> ";u>" ^ decision_tag plc tn
+    | Some (m, p) -> (
+        (";" ^ Sexp.to_string (Tn.sexp_of_memory_mode m))
+        ^ (if LL.is_cap_provenance p then "/cap" else "")
+        ^
+        match m with
+        | Never_virtual | Effectively_constant -> ">" ^ decision_tag plc tn
+        | Virtual | Local | On_device -> ""))
   ^ (if Set.mem octx.LL.inline_preferences tn then ";i" else "")
   ^ if Set.mem octx.LL.footprint_preferences tn then ";f" else ""
 
@@ -752,6 +875,7 @@ type entry = {
   source_digest : string;
   saved : saved_schedule;
   segments : saved_segment list option; [@sexp.option]
+  final_identity : final_identity;
   best_ms : float;
   baseline_ms : float;
   default_ms : float option; [@sexp.option]
@@ -809,8 +933,9 @@ type entry = {
    31: gh-ocannl-1842 -- GPU scalar blocktiles use source-minor stage copies with 16-byte bank padding and 3D workgroup split for shallow K
    32: gh-ocannl-2518 -- GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated residency tier
    33: gh-ocannl-2576 -- narrow discrete GPU blocktiles lose low-gain nopad siblings
+   34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before the link
 *)
-let entry_version = 33
+let entry_version = 34
 
 let sanitize name =
   String.map name ~f:(fun c ->
@@ -972,8 +1097,9 @@ let cache_file ~dir ~key =
    6: gh-ocannl-1164 -- [fission] is gone: a fissioned winner persists its own segmentation
    7: gh-ocannl-1228 -- an entry's filename is a digest of its key, which the entry now stores
    8: gh-ocannl-998 -- the licensed float algebra left the post-schedule simplifier for the raw tier
+   9: gh-ocannl-1000 -- digests render sealed placement decisions, not the modes that lead to them
 *)
-let cache_regime_version = 8
+let cache_regime_version = 9
 let regime_stamp_filename = ".ocannl-schedule-cache-regime"
 let regime_lock_filename = ".ocannl-schedule-cache.lock"
 let regime_stamp_file dir = Stdlib.Filename.concat dir regime_stamp_filename

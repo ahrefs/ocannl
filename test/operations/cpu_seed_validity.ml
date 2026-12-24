@@ -95,7 +95,7 @@ let judge opt sp =
         opt
     in
     LL.validate_parallel ~reassociable:Ir.Online_softmax.reassociable_local ~fork_join:true
-      post.LL.optimize_ctx.placements post.LL.llc
+      (Ll_test.sealed post).LL.optimize_ctx.placements post.LL.llc
   with
   | () -> Valid
   | exception Invalid_argument detail when String.is_prefix detail ~prefix:"Schedule.Fuse_epilogue"

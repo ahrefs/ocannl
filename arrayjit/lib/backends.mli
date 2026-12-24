@@ -56,9 +56,10 @@ val score_footprint :
 (** gh-ocannl-498: score the peak footprint of a lowered routine under its own placements, with the
     same machinery the allocator uses — the default schedule and fission, the gh-ocannl-489 live
     spans, and {!plan_arena_offsets} over the working group. This is the cost side
-    {!Ir.Low_level.optimized.flip_candidates} does not carry: the recompute-cost bound says what
-    inlining a node costs, this says what it saves. Meaningful only with config [buffer_aliasing]
-    on; without it every node is always-live and the score degenerates to bump packing.
+    {!Ir.Low_level.optimized_over.flip_candidates} does not carry: the recompute-cost bound says
+    what inlining a node costs, this says what it saves. Meaningful only with config
+    [buffer_aliasing] on; without it every node is always-live and the score degenerates to bump
+    packing.
 
     Scored over the routine's whole in-context node set rather than a context's allocation delta, so
     the number depends only on the code and the placements — the precondition for a deterministic
@@ -74,7 +75,7 @@ exception Prior_context_lacks of Ir.Tnode.t
     context does not hold. [Context] is [link]'s one caller and turns it into a {!Utils.User_error}
     naming the node, with what its compilation lineage knows about it (gh-ocannl-1724). *)
 
-val with_segments_census : (unit -> 'a) -> 'a * Ir.Low_level.optimized list
+val with_segments_census : (unit -> 'a) -> 'a * Ir.Low_level.sealed_routine list
 (** gh-ocannl-1006: runs [f] and returns, beside its result, the kernel segments the backend compile
     inside it shipped — one element per kernel, in launch order, exactly what the compile's
     [lowered_transform] (or, without one, {!Ir.Schedule.maybe_default_schedules}) returned; [[]]

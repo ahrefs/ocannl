@@ -331,7 +331,7 @@ let () =
     { o with workgroup_shared = Set.singleton (module Tn) tile_tn }
   in
   let render_with compile_proc name llc =
-    let _, doc, _ = compile_proc ~name [] (make_opt name llc) in
+    let _, doc, _ = compile_proc ~name [] (Ll_test.sealed (make_opt name llc)) in
     render_doc doc
   in
   let annotated_vars src =

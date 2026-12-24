@@ -559,11 +559,9 @@ let () =
         \  let _r1 = Ir.Tnode.Placements.propose o tn Ir.Tnode.Local prov in\n\
         \  let _r2 = Ir.Tnode.Placements.propose_never_virtual o tn prov in\n\
         \  let _d : Ir.Tnode.decision = Ir.Tnode.Placements.seal_node o tn in\n\
-        \  match Ir.Tnode.Placements.seal o ~nodes ~provenance:prov with\n\
-        \  | Error _ -> None\n\
-        \  | Ok s ->\n\
-        \      let _d2 : Ir.Tnode.decision = Ir.Tnode.Placements.decided_exn s tn in\n\
-        \      Ir.Tnode.Placements.decided s tn\n"));
+        \  let s = Ir.Tnode.Placements.seal o ~nodes ~provenance:prov in\n\
+        \  let _d2 : Ir.Tnode.decision = Ir.Tnode.Placements.decided_exn s tn in\n\
+        \  Ir.Tnode.Placements.decided s tn\n"));
   rejected ~anywhere:true "passing Placements.open_ to Placements.decided is a type error"
     "let bad (o : Ir.Tnode.Placements.open_) (tn : tnode) = Ir.Tnode.Placements.decided o tn\n"
     [ "expected"; "of"; "type"; "Ir"; "Tnode"; "Placements"; "sealed" ];
@@ -601,6 +599,54 @@ let () =
   rejected ~anywhere:true "Placements.open_ is abstract and has no accessible proposals field"
     "let bad (o : Ir.Tnode.Placements.open_) = o.proposals\n"
     [ "Unbound"; "record"; "field"; "proposals" ];
+  (* ahrefs/ocannl#1000 Slice 6 (Y1c, §8.1 Reader purity): layout, validation and code generation
+     take a sealed routine only, and a schedule transform an open one only. The compiled leg spells
+     every form the refused ones do, so a refusal is of the stage and not of the spelling. *)
+  let sealed_readers ~stage =
+    Printf.sprintf
+      "module Render (B : Ir.C_syntax.C_syntax_config) = struct\n\
+      \  module S = Ir.C_syntax.C_syntax (B)\n\
+      \  let ctx (r : %s) = S.create_render_ctx ~name:\"r\" r\n\
+       end\n"
+      stage
+    :: Printf.sprintf
+         "module Compile (B : Ir.Backend_impl.Lowered_backend) = struct\n\
+         \  let code (r : %s) = B.compile ~name:\"r\" Ir.Indexing.Empty r\n\
+          end\n"
+         stage
+    :: Printf.sprintf
+         "let validate (r : %s) =\n\
+         \  Ir.Low_level.validate_parallel_classified ~warp_size:0 ~reassociable:(fun _ -> false)\n\
+         \    ~fork_join:false r.optimize_ctx.placements r.llc\n"
+         stage
+    :: [ Printf.sprintf "let interface (r : %s) = Ir.Low_level.input_and_output_nodes r\n" stage ]
+  in
+  let sealed_routine = [ "Low_level"; "sealed_routine" ] in
+  let transform ~stage = Printf.sprintf "let transform (r : %s) = Ir.Schedule.apply [] r\n" stage in
+  Compile_control.assert_compiles
+    ~name:"sealed routines reach code generation and open ones reach schedule transforms"
+    (compile ~compiler ~include_dirs
+       (prelude
+       ^ String.concat (sealed_readers ~stage:"Ir.Low_level.sealed_routine")
+       ^ transform ~stage:"Ir.Low_level.optimized"
+       ^ "let candidate (r : Ir.Low_level.sealed_routine) =\n\
+         \  Ir.Schedule.apply [] (Ir.Low_level.reopen r)\n"));
+  List.iter2_exn
+    [
+      ("C_syntax", sealed_routine);
+      ("Lowered_backend.compile", sealed_routine);
+      ("validate_parallel_classified", [ "Tnode"; "Placements"; "sealed" ]);
+      ("input_and_output_nodes", sealed_routine);
+    ]
+    (sealed_readers ~stage:"Ir.Low_level.optimized")
+    ~f:(fun (reader, wanted) source ->
+      rejected ~anywhere:true
+        ("passing an open placement to " ^ reader ^ " is a type error")
+        source
+        ([ "expected"; "of"; "type"; "Ir" ] @ wanted));
+  rejected ~anywhere:true "passing a sealed routine to Schedule.apply is a type error"
+    (transform ~stage:"Ir.Low_level.sealed_routine")
+    [ "expected"; "of"; "type"; "Ir"; "Low_level"; "optimized" ];
   (* ahrefs/ocannl#2923 (row Y3, stage a): lowered IR index vectors are abstract read-only
      [Ir.Indexing.Index_vec.t] and store [debug] fields are immutable. Reading and functional
      updates compile; in-place array writes on [Set]/[Read_get] indices, coercion to [axis_index

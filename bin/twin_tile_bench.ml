@@ -62,7 +62,7 @@ let compile name transform =
 
 (* The launch each shipped kernel requests, as [grid/block] extents. *)
 let geometry (routine : Context.routine) =
-  List.map routine.Context.segments ~f:(fun (seg : Ir.Low_level.optimized) ->
+  List.map routine.Context.segments ~f:(fun (seg : Ir.Low_level.sealed_routine) ->
       Ir.Low_level.launch_dims seg.Ir.Low_level.llc)
 
 let geometry_string dims =

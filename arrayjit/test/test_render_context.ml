@@ -39,22 +39,23 @@ let optimized llc nodes =
           ~data:
             { (LL.default_traced_array tn) with LL.zero_initialized_by_code = Tn.equal tn scratch })
   in
-  {
-    LL.traced_store;
-    llc;
-    optimize_ctx = LL.empty_optimize_ctx ();
-    merge_node = None;
-    workgroup_shared = Set.empty (module Tn);
-    simdgroup_fragments = Set.empty (module Tn);
-    masked_fragments = Set.empty (module Tn);
-    swizzled = Map.empty (module Tn);
-    pipelined = Map.empty (module Tn);
-    privatized_tiles = [];
-    zero_fringe = Set.empty (module Tn);
-    flip_candidates = [];
-    spliced_rbw = Set.empty (module Tn);
-    source = llc;
-  }
+  B.sealed
+    {
+      LL.traced_store;
+      llc;
+      optimize_ctx = LL.empty_optimize_ctx ();
+      merge_node = None;
+      workgroup_shared = Set.empty (module Tn);
+      simdgroup_fragments = Set.empty (module Tn);
+      masked_fragments = Set.empty (module Tn);
+      swizzled = Map.empty (module Tn);
+      pipelined = Map.empty (module Tn);
+      privatized_tiles = [];
+      zero_fringe = Set.empty (module Tn);
+      flip_candidates = [];
+      spliced_rbw = Set.empty (module Tn);
+      source = llc;
+    }
 
 let outer_proc = optimized outer [ scratch; output; source ]
 let inner_proc = optimized LL.Noop []

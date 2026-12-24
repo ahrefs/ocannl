@@ -469,7 +469,7 @@ let () =
   p "lred_bound32: parallel_violation refuses the unlicensed outer-local Workgroup_reduce"
     (match
        LL.parallel_violation ~warp_size:32 ~reassociable:Ir.Online_softmax.reassociable_local
-         ~fork_join:false scheduled.LL.optimize_ctx.LL.placements scheduled.LL.llc
+         ~fork_join:false (Ll_test.sealed scheduled).LL.optimize_ctx.placements scheduled.LL.llc
      with
     | Some (LL.Outer_local_write_in_hardware_loop { loop; axis = LL.Workgroup_reduce; local }) ->
         Ir.Indexing.equal_symbol loop case.e_sym && Ir.Tnode.equal local.tn case.dp_tn
@@ -573,7 +573,8 @@ let reassociable = Ir.Online_softmax.reassociable_local
 
 let validator_admits_at_32 (o : LL.optimized) =
   match
-    LL.validate_parallel ~warp_size:32 ~reassociable o.LL.optimize_ctx.LL.placements o.LL.llc
+    LL.validate_parallel ~warp_size:32 ~reassociable (Ll_test.sealed o).LL.optimize_ctx.placements
+      o.LL.llc
   with
   | () -> true
   | exception Invalid_argument _ -> false
@@ -610,7 +611,7 @@ let () =
   p "lred_guard_lane_div64: writing an outer flag local inside a Workgroup loop is refused"
     (match
        LL.parallel_violation ~warp_size:32 ~reassociable ~fork_join:false
-         div_scheduled.LL.optimize_ctx.LL.placements div_scheduled.LL.llc
+         (Ll_test.sealed div_scheduled).LL.optimize_ctx.placements div_scheduled.LL.llc
      with
     | Some (LL.Outer_local_write_in_hardware_loop { loop; axis = LL.Workgroup; _ }) ->
         Option.equal Ir.Indexing.equal_symbol div_case.flag_lane (Some loop)
@@ -781,7 +782,7 @@ let () =
   p "lred_guard_lane_div32: writing an outer flag local inside a Workgroup loop is refused"
     (match
        LL.parallel_violation ~warp_size:32 ~reassociable ~fork_join:false
-         div32_scheduled.LL.optimize_ctx.LL.placements div32_scheduled.LL.llc
+         (Ll_test.sealed div32_scheduled).LL.optimize_ctx.placements div32_scheduled.LL.llc
      with
     | Some (LL.Outer_local_write_in_hardware_loop { loop; axis = LL.Workgroup; _ }) ->
         Option.equal Ir.Indexing.equal_symbol div32.flag_lane (Some loop)

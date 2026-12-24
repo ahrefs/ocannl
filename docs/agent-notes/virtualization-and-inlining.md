@@ -704,10 +704,9 @@ files.
     `provenance_tag_inventory`, which pins them and refuses a new one (gh-ocannl-1081). A new tag
     takes a number its golden does not list; a test's own tag is spelled `N:test-<reason>`, the
     one spelling allowed to reuse a library number.
-  - They compose STRUCTURALLY: `default_to_most_local` records
-    `Refined (Inline_reduction_cap, Site "432:is-local-materialized-query")`, rendered
-    `39:inline-reduction-cap -> 432:is-local-materialized-query` where the retired arithmetic wrote
-    `39432`. `Tnode.leading_provenance` walks back to the first tag (what `Ll_test.rejection_code`
+  - They compose STRUCTURALLY: `Placements.seal` records
+    `Refined (Inline_reduction_cap, Site "1000:routine-settlement")`, rendered
+    `39:inline-reduction-cap -> 1000:routine-settlement`. `Tnode.leading_provenance` walks back to the first tag (what `Ll_test.rejection_code`
     returns); `provenance_to_string` is the only place the ` -> ` separator is spelled.
   - The two readers are `Low_level.is_cap_provenance` and `cap_provenance_setting`, both exhaustive
     matches with no wildcard: a fourth cap does not compile until its policy and its config key are
@@ -877,7 +876,8 @@ files.
   (`Tn.update_memory_mode`), not a lineage-table entry (gh-ocannl-1481): every autotune candidate
   compiles the base lowering's code over its own compile's fresh `optimize_ctx`
   (`Context.rebase_lowering`), whose lowering minted a different scratch, so a
-  table entry left the base's scratch with no placement there and `is_materialized_peek` asserted.
+  table entry left the base's scratch with no placement there and the materialization query of the
+  time asserted. `Placements.seal_node`, which replaced it, would call such a node `Virtual`.
   Any node a lowering mints for its own code takes its placement as intent for the same reason
   (`Online_softmax` does); (d) `flip_candidates` is ONE record per node (gh-ocannl-1017):
   `fc_default` (the reading the policy chose) and `fc_alternatives` (the mutually exclusive
@@ -1278,7 +1278,7 @@ files.
   replay walk as `Context.observability`. Retracted scopes contribute only their buffer target.
   Scopes already captured for a reader this rule materializes keep their lexical computations,
   because an earlier capture can require a value the reader's last write overwrote.
-  `Placements.is_local_peek` includes `Never_virtual` buffers that will settle `Local` in
+  `Placements.seal_node` answers `Local` for the `Never_virtual` buffers that will settle there in
   finalization. The verdict applies to open placements, including a specialization that prices
   an `Inline` flip, and commits the reader `On_device` so fission preserves the lexical-scope
   verdict. The early footprint verdict lets the usual

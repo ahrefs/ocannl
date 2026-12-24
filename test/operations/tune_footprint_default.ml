@@ -10,7 +10,7 @@
    fresh [optimize_ctx] (see [Autotune.compile_candidate_gated]), and that fresh lowering mints a
    scratch of its own. The scratch's [Never_virtual] used to live only in the lowering's lineage
    table, so the base's scratch had no placement in the candidate's fork, and arm A's first
-   candidate tripped [Tnode.Placements.is_materialized_peek]'s [None] assertion in
+   candidate tripped the [None] assertion of the materialization query of the time in
    [Parallel_chains.analyze_parallel_chains]. Now the scratch's placement is its declared intent,
    which travels with the node.
 

@@ -312,7 +312,7 @@ let pool ~root ~elements =
           | Some _ -> false
           | None -> List.mem (Bench_harness.writes_of seg.LL.llc) output ~equal:Ir.Tnode.equal
         in
-        match List.filter pipeline.Context.segments ~f:writes_output with
+        match List.filter (Bench_harness.open_segments pipeline) ~f:writes_output with
         | [ segment ] -> segment
         | _ -> failwith "expected one data-writing max-pool backward kernel")
   in
@@ -681,8 +681,8 @@ let check_unsplit_serial_control ~label ~want step =
         List.filter_mapi segments ~f:(fun idx seg ->
             if writes_value step.bias_grad seg.LL.llc then Some (idx, seg) else None)
       in
-      let short_segments = (snd unsplit_short).Context.segments in
-      let serial_segments = (snd unsplit_serial).Context.segments in
+      let short_segments = Bench_harness.open_segments (snd unsplit_short) in
+      let serial_segments = Bench_harness.open_segments (snd unsplit_serial) in
       let short_has_one_thread_writer =
         match bias_writers short_segments with
         | [ (_, seg) ] -> launch_threads seg = 1 && is_serial_loop_kernel seg.LL.llc
@@ -860,12 +860,14 @@ let compare_step ~dry ~step_segments ~calls step =
             (i, seg, key, display, geom, stmts, io)
           in
           let short_ids =
-            List.mapi short_routine.Context.segments
-              ~f:(seg_identity ~routine_segments:short_routine.Context.segments)
+            List.mapi
+              (Bench_harness.open_segments short_routine)
+              ~f:(seg_identity ~routine_segments:(Bench_harness.open_segments short_routine))
           in
           let blend_ids =
-            List.mapi blend_routine.Context.segments
-              ~f:(seg_identity ~routine_segments:blend_routine.Context.segments)
+            List.mapi
+              (Bench_harness.open_segments blend_routine)
+              ~f:(seg_identity ~routine_segments:(Bench_harness.open_segments blend_routine))
           in
           let group_by_key xs =
             let tbl = Hashtbl.create (module String) in

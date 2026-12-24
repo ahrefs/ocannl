@@ -43,8 +43,28 @@ let src_treat_only = "5555" ^ String.make 28 '5'
 let seg ?(kind = `Normal) ?(units = 1) digest saved : SC.saved_segment =
   { seg_kind = kind; seg_units = units; seg_digest = digest; seg_saved = saved }
 
-let entry ?(version = SC.entry_version) ?saved ?segments ~source_digest () =
-  { (Cache_plant.entry ?saved ?segments ~backend:"synthetic" ~source_digest ()) with SC.version }
+(* No program is lowered here, so a schedule stands for the kernel it gives: enough to tell whose
+   kernels an entry names. *)
+let identity_of schedules =
+  SC.final_identity_of_sexp
+    (Sexp.List
+       [
+         Sexp.Atom "Recorded";
+         Sexp.List
+           (List.map schedules ~f:(fun s ->
+                Sexp.Atom (Sexp.to_string (SC.sexp_of_saved_schedule s))));
+       ])
+
+let entry ?(version = SC.entry_version) ?(saved = []) ?segments ?final_identity ~source_digest () =
+  let schedules =
+    Option.value_map segments ~default:[ saved ]
+      ~f:(List.map ~f:(fun (s : SC.saved_segment) -> s.SC.seg_saved))
+  in
+  let final_identity = Option.value final_identity ~default:(identity_of schedules) in
+  {
+    (Cache_plant.entry ~saved ?segments ~final_identity ~backend:"synthetic" ~source_digest ()) with
+    SC.version;
+  }
 
 let placement ~outcome decision : SC.placement_entry =
   {
@@ -199,6 +219,69 @@ let () =
          Float.equal e.SC.best_ms Float.infinity
          && Option.is_none e.SC.mma_best_ms && Option.is_none e.SC.best_steps
          && Option.is_none e.SC.default_ms));
+  (* No winner's identity speaks for the hybrid: it is refused until it has been compiled. *)
+  let identity ~cache_dir key =
+    Option.map (entry_of ~cache_dir key) ~f:(fun e -> e.SC.final_identity)
+  in
+  let is = Option.equal SC.equal_final_identity in
+  pf "a spliced entry starts without a final identity, an unchanged one keeps the control's"
+    (is (identity ~cache_dir:arm_t_cache_dir "k-step") (Some SC.unrecorded)
+    && is (identity ~cache_dir:arm_t_cache_dir "k-arm-b") (Some SC.unrecorded)
+    && is (identity ~cache_dir:arm_t_cache_dir "k-small") (Some (identity_of [ split 64 ]))
+    && is
+         (identity ~cache_dir:arm_c_cache_dir "k-step")
+         (Some (identity_of (schedules ~cache_dir:arm_c_cache_dir "k-step"))));
+  let identify ?(arm = S.Treatment) ?(digest = src_step) ~cache_dir () =
+    let compiled = ref [] in
+    let result =
+      S.identify ~cache_dir { S.plan = p; arm }
+        ~outcome_digest:(fun _ -> digest)
+        ~final_identity:(fun _ ~saved:_ ~segments ->
+          let schedules =
+            List.map (Option.value_exn segments) ~f:(fun (s : SC.saved_segment) -> s.SC.seg_saved)
+          in
+          compiled := schedules :: !compiled;
+          Ok (identity_of schedules))
+    in
+    (result, !compiled)
+  in
+  pf "a program no placement decision is about compiles no hybrid"
+    (match identify ~digest:src_small ~cache_dir:arm_t_cache_dir () with
+    | Ok [], [] -> true
+    | _ -> false);
+  pf "nor does the control arm"
+    (match identify ~arm:S.Control ~cache_dir:arm_c_cache_dir () with
+    | Ok [], [] -> true
+    | _ -> false);
+  let hybrid = [ split 256; []; coal; coal; split 32 ] in
+  pf "the routine the control's decision ships is compiled as the hybrid, and only that one"
+    (match identify ~cache_dir:arm_t_cache_dir () with
+    | Ok [ "k-step" ], [ compiled ] -> List.equal SC.equal_saved_schedule compiled hybrid
+    | _ -> false);
+  pf "its entry then has the compiled kernels' identity, and the same schedule"
+    (is (identity ~cache_dir:arm_t_cache_dir "k-step") (Some (identity_of hybrid))
+    && List.equal SC.equal_saved_schedule (schedules ~cache_dir:arm_t_cache_dir "k-step") hybrid
+    && is (identity ~cache_dir:arm_t_cache_dir "k-arm-b") (Some SC.unrecorded));
+  let answers ~outcome_digest ~final_identity =
+    S.identify ~cache_dir:arm_t_cache_dir { S.plan = p; arm = Treatment } ~outcome_digest
+      ~final_identity
+  in
+  pf "a placement decision that does not apply to the program is skipped"
+    (match
+       answers
+         ~outcome_digest:(fun _ -> failwith "no such node")
+         ~final_identity:(fun _ ~saved:_ ~segments:_ -> Error "compiled")
+     with
+    | Ok [] -> true
+    | _ -> false);
+  pf "a hybrid that does not compile is an error, with the compiler's reason"
+    (match
+       answers
+         ~outcome_digest:(fun _ -> src_step)
+         ~final_identity:(fun _ ~saved:_ ~segments:_ -> Error "no such kernel")
+     with
+    | Error why -> String.is_substring why ~substring:"no such kernel"
+    | Ok _ -> false);
   pf "an entry replayed unchanged keeps its measurements"
     (Option.value_map (entry_of ~cache_dir:arm_c_cache_dir "k-step") ~default:false ~f:(fun e ->
          Float.equal e.SC.best_ms 0.));

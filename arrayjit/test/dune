@@ -562,7 +562,7 @@
  (package arrayjit)
  (modules test_backend_compile_driver)
  (deps ocannl_config ocannl_ambient)
- (libraries base pprint arrayjit.ir arrayjit.verdict))
+ (libraries arrayjit.ll_builders base pprint arrayjit.ir arrayjit.verdict))
 
 (test
  ; ocannl-lifecycle: test_context_test_census -- pins context census balance for arrayjit.context_test.

@@ -255,7 +255,8 @@ let () =
   (* A pre-gh-552 entry, written before [default_ms] existed; also pre-gh-579: no stored tensorized
      best, so a replay of it reports none. *)
   let plant_producer =
-    Cache_plant_ctx.producer_of_ctx ~best_ms:1e-6 ~baseline_ms:1e-6 ~cache_dir ctx canon
+    Cache_plant_ctx.producer_of_ctx ~best_ms:1e-6 ~baseline_ms:1e-6 ~compiled:(ctx, tune_comp)
+      ~cache_dir ctx canon
   in
   let module Observing = Autotune.Make (Scripted_search.Driver) in
   let report = ref None in

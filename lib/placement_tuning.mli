@@ -311,6 +311,21 @@ val placement_outcome_digest :
     test can assert the recomputation agrees with the digest the shipped search tuned
     (gh-ocannl-1022). *)
 
+val placement_final_identity :
+  ?name:string ->
+  ?timing_ctx:Context.t ->
+  Context.t ->
+  Tensor.t ->
+  Ir.Assignments.comp ->
+  Ir.Indexing.unit_bindings ->
+  Ir.Schedule_cache.placement_decision ->
+  saved:Ir.Schedule_cache.saved_schedule ->
+  segments:Ir.Schedule_cache.saved_segment list option ->
+  Ir.Schedule_cache.final_identity Ir.Schedule_outcome.outcome
+(** {!Autotune.final_identity_of_saved} under a recorded placement decision, applied as
+    {!tune_placements} applies one it replays. For a schedule written into that decision's cache
+    entry by hand (the splice-segments A/B, gh-ocannl-1277). *)
+
 val placement_evidence_clean : Autotune.report -> bool
 (** Whether a search {!tune_placements} observed is evidence a recorded placement decision may rest
     on (gh-ocannl-786's rule): it completed, with no contention-refused window, uncut by its budget

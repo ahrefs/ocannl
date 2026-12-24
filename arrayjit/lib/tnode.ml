@@ -484,10 +484,8 @@ let most_local_materialized_mode tn =
   then On_device
   else Local
 
-(* Note (context-scoped memory modes): the tnode-level forcing family ([is_virtual_force],
-   [is_materialized_force], [is_in_context_force], [default_to_most_local], [is_materialized_peek])
-   was removed -- [memory_mode_intent] now holds only declared intent, side-effect free to read.
-   Settlement lives in [Placements], per compilation lineage. *)
+(* Note (context-scoped memory modes): [memory_mode_intent] holds only declared intent, side-effect
+   free to read. Settlement lives in [Placements], per compilation lineage. *)
 
 let is_observable tn = tn.observable
 let set_observable tn = tn.observable <- true
@@ -842,7 +840,13 @@ module Placements = struct
 
   (* Two-phase persistent placements (docs/design/gh-ocannl-1000.md §2.1). *)
   type nv_origin = Fresh | Updated [@@deriving sexp_of]
-  type sealed = { decisions : (decision * provenance) Map.M(Comp).t }
+
+  type sealed = {
+    decisions : (decision * provenance) Map.M(Comp).t;
+    pending : (provenance * nv_origin) Map.M(Comp).t;
+        (** [Never_virtual] constraints on nodes the seal decided nothing for: {!decided} does not
+            see them, {!start} hands them to the lineage's next compile. *)
+  }
 
   type open_ = {
     inherited : sealed;
@@ -908,13 +912,16 @@ module Placements = struct
     | Local -> Local
     | Virtual | Never_virtual | Effectively_constant -> assert false
 
-  let empty_sealed : sealed = { decisions = Map.empty (module Comp) }
+  let empty_sealed : sealed =
+    { decisions = Map.empty (module Comp); pending = Map.empty (module Comp) }
 
-  let start (inherited : sealed) : open_ =
+  let start (sealed : sealed) : open_ =
+    let no_pending = Map.empty (module Comp) in
     {
-      inherited;
+      inherited =
+        (if Map.is_empty sealed.pending then sealed else { sealed with pending = no_pending });
       proposals = Map.empty (module Comp);
-      never_virtual = Map.empty (module Comp);
+      never_virtual = sealed.pending;
       hypothetical = false;
     }
 
@@ -1067,7 +1074,10 @@ module Placements = struct
 
   let seal_node (o : open_) (tn : tn) : decision = fst (resolve_node o tn)
 
-  let seal (o : open_) ~(nodes : t_set) ~(provenance : provenance) : (sealed, refusal) Result.t =
+  let undecided_constraints (o : open_) decisions =
+    Map.filter_keys o.never_virtual ~f:(fun tn -> not (Map.mem decisions tn))
+
+  let seal (o : open_) ~(nodes : t_set) ~(provenance : provenance) : sealed =
     refuse_hypothetical ~op:"seal" o;
     let add_resolved acc tn =
       if Map.mem acc tn then acc
@@ -1079,11 +1089,8 @@ module Placements = struct
       Map.fold o.proposals ~init:o.inherited.decisions ~f:(fun ~key:tn ~data:_ acc ->
           add_resolved acc tn)
     in
-    let decisions =
-      Map.fold o.never_virtual ~init:decisions ~f:(fun ~key:tn ~data:_ acc -> add_resolved acc tn)
-    in
     let decisions = Set.fold nodes ~init:decisions ~f:add_resolved in
-    Ok { decisions }
+    { decisions; pending = undecided_constraints o decisions }
 
   let decided (s : sealed) (tn : tn) : (decision * provenance) option = Map.find s.decisions tn
 
@@ -1093,6 +1100,10 @@ module Placements = struct
     | None ->
         invalid_arg
           ("Tnode.Placements.decided_exn: node " ^ debug_name tn ^ " is not present in sealed")
+
+  let in_context (s : sealed) (tn : tn) : bool =
+    (* A slice-alias view ([is_alias]) owns no buffer, so it is never in context. *)
+    (not (is_alias tn)) && equal_decision (decided_exn s tn) On_device
 
   let mode_of_decision (d : decision) : memory_mode =
     match d with Virtual -> Virtual | Local -> Local | On_device -> On_device
@@ -1123,7 +1134,7 @@ module Placements = struct
   let debug o tn = debug_memory_mode (get o tn)
 
   (* Records an already judged state. An inherited decision is final: {!transition_memory_mode}
-     returns it unchanged or raises, and the forcing readers never write over a concrete one. *)
+     returns it unchanged or raises. *)
   let record (o : open_) (tn : tn) ((mode, prov) : memory_mode * provenance) : open_ =
     if Map.mem o.inherited.decisions tn then o
     else
@@ -1161,9 +1172,9 @@ module Placements = struct
             Map.set acc ~key ~data)
       in
       {
-        inherited = { decisions };
+        inherited = { decisions; pending = Map.empty (module Comp) };
         proposals = Map.empty (module Comp);
-        never_virtual = Map.filter_keys o.never_virtual ~f:(fun tn -> not (Map.mem decisions tn));
+        never_virtual = undecided_constraints o decisions;
         hypothetical = false;
       }
 
@@ -1270,23 +1281,6 @@ module Placements = struct
       (module Comp)
       [ keys o.inherited.decisions; keys o.proposals; keys o.never_virtual ]
 
-  let is_materialized_peek p tn =
-    match get p tn with
-    | None -> assert false
-    | Some ((Virtual | Local), _) -> false
-    | Some (On_device, _) -> true
-    | Some (Effectively_constant, _) -> false
-    | Some (Never_virtual, _) -> (
-        is_observable tn
-        || match most_local_materialized_mode tn with On_device -> true | _ -> false)
-
-  let is_local_peek p tn =
-    match get p tn with
-    | Some (Local, _) -> true
-    | Some (Never_virtual, _) ->
-        (not (is_observable tn)) && equal_memory_mode (most_local_materialized_mode tn) Local
-    | None | Some ((Virtual | Effectively_constant | On_device), _) -> false
-
   let known_not_materialized p tn =
     match get p tn with Some ((Virtual | Local), _) -> true | _ -> false
 
@@ -1294,71 +1288,6 @@ module Placements = struct
   let known_non_virtual p tn = decision_non_virtual (get p tn)
   let known_virtual p tn = decision_virtual (get p tn)
   let mode_is_unspecified p tn = decision_unspecified (get p tn)
-
-  (* The one mutable form, for the forcing readers of code generation and layout. *)
-  type table = { mutable current : open_ }
-
-  let table (o : open_) : table =
-    refuse_hypothetical ~op:"table" o;
-    { current = o }
-
-  let settled t = t.current
-  let force t tn mode provenance = t.current <- record t.current tn (mode, provenance)
-
-  let default_to_most_local t tn provenance =
-    let state = get t.current tn in
-    let provenance =
-      match state with Some (_, prior) -> Refined (prior, provenance) | None -> provenance
-    in
-    match state with
-    | None when is_observable tn -> force t tn On_device provenance
-    | None | Some (Effectively_constant, _) -> force t tn Virtual provenance
-    | Some (Never_virtual, _) ->
-        let mode = if is_observable tn then On_device else most_local_materialized_mode tn in
-        force t tn mode provenance
-    | Some ((Virtual | Local | On_device), _) -> ()
-
-  let settle (o : open_) (nodes : t_set) provenance : open_ =
-    let t = table o in
-    Set.iter nodes ~f:(fun tn ->
-        default_to_most_local t tn provenance;
-        (* What the node only declares becomes the lineage's own decision. *)
-        if Option.is_none (peek t.current tn) then
-          Option.iter (get t.current tn) ~f:(fun state -> t.current <- record t.current tn state));
-    t.current
-
-  let is_virtual_force t tn provenance =
-    match get t.current tn with
-    | Some (Virtual, _) -> true
-    | None when is_observable tn ->
-        (* The undecided-observable guard of [default_to_most_local]: no tracked computation to
-           recompute from, so materialize rather than claim virtual. *)
-        force t tn On_device provenance;
-        false
-    | None | Some (Effectively_constant, _) ->
-        force t tn Virtual provenance;
-        true
-    | _ -> false
-
-  let rec is_materialized_force t tn provenance =
-    match get t.current tn with
-    | None -> assert false
-    | Some ((Virtual | Local), _) -> false
-    | Some (On_device, _) -> true
-    | Some ((Never_virtual | Effectively_constant), _) ->
-        default_to_most_local t tn provenance;
-        is_materialized_force t tn provenance
-
-  let rec is_in_context_force t tn provenance =
-    (* A slice-alias view ([is_alias]) owns no buffer, so it is never in context. *)
-    if is_alias tn then false
-    else
-      match get t.current tn with
-      | Some ((Virtual | Local), _) -> false
-      | Some (On_device, _) -> true
-      | None | Some ((Effectively_constant | Never_virtual), _) ->
-          default_to_most_local t tn provenance;
-          is_in_context_force t tn provenance
 end
 
 let dims_to_string ?(with_axis_numbers = false) arr =

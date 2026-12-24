@@ -105,6 +105,8 @@ let pre_digests tuples =
 (* A routine under test: its base lowering (what [Autotune.tune] replays against) and the context
    facts its cache key is made of. *)
 type routine = {
+  fresh : Context.t;  (** No routine is linked on it. *)
+  comp : Ir.Assignments.comp;
   snap : Cache_plant_ctx.snapshot;
   limits : Ir.Backend_intf.hardware_limits;
   base_opt : LL.optimized;
@@ -123,6 +125,8 @@ let lower comp =
   in
   let base_opt = Option.value_exn ~here:[%here] !captured in
   {
+    fresh = base_ctx;
+    comp;
     snap = Cache_plant_ctx.snapshot base_ctx;
     limits = Context.hardware_limits base_ctx;
     base_opt;
@@ -158,7 +162,7 @@ let cache_key rut = Cache_plant_ctx.key rut.snap rut.base_canon
 
 (* A fissioned winner stored the way [Autotune.tune] stores one. *)
 let store ~cache_dir rut segments =
-  Cache_plant_ctx.plant ~segments ~cache_dir rut.snap rut.base_canon
+  Cache_plant_ctx.plant ~segments ~compiled:(rut.fresh, rut.comp) ~cache_dir rut.snap rut.base_canon
 
 let tune ?search ~name ~cache_dir comp ~read =
   let report = ref None in

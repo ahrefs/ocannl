@@ -65,7 +65,7 @@ let () =
   let lowering = Context.lower ~name:"cst_staged" root comp empty in
   let opt_staged = Context.lowered lowering in
   let dom_staged = Placement_policy_check.domain_of ~comp ~lowered:opt_staged () in
-  Placement_policy_check.check_placements ~label:"cst_staged (pre-forcing)"
+  Placement_policy_check.check_placements ~label:"cst_staged (before sealing)"
     ~plc:opt_staged.Ir.Low_level.optimize_ctx.placements ~nodes:dom_staged ();
   let code = Context.compile_lowered root lowering in
   let first = Context.link code in
@@ -93,13 +93,9 @@ let () =
   (* ahrefs/ocannl#1000 Slice 3: discarded open_ candidate cannot perturb sealed lineage or sibling
      links. *)
   let sealed_staged =
-    match
-      Tn.Placements.seal
-        (Context.placements (fst first))
-        ~nodes:dom_staged_post ~provenance:(Tn.Site "99:test-setup")
-    with
-    | Ok s -> s
-    | Error _ -> failwith "seal failed"
+    Tn.Placements.seal
+      (Context.placements (fst first))
+      ~nodes:dom_staged_post ~provenance:(Tn.Site "99:test-setup")
   in
   let discarded = Tn.Placements.start sealed_staged in
   let _ = Tn.Placements.propose discarded acc Tn.Virtual (Tn.Site "99:test-setup") in
@@ -122,6 +118,15 @@ let () =
   let mid = mid.Tensor.value in
   let nodes = Ll_test.node_factory ~first_id:1_000_400 ~dims:[| dims |] () in
   let tile_a = nodes "cst_tile_a" and tile_b = nodes "cst_tile_b" in
+  (* Local by its own declaration, as some of a schedule's nodes are: no placement names it. *)
+  let declared = nodes "cst_declared" in
+  Tn.update_memory_mode declared Tn.Local site;
+  let hold tn (seg : LL.optimized) =
+    {
+      seg with
+      LL.traced_store = Map.add_exn seg.traced_store ~key:tn ~data:(LL.default_traced_array tn);
+    }
+  in
   let mint tile (seg : LL.optimized) =
     {
       seg with
@@ -151,10 +156,33 @@ let () =
         let statement = function LL.Comment _ -> false | _ -> true in
         match List.filter (LL.flat_lines [ o.LL.llc ]) ~f:statement with
         | first :: rest ->
-            [ { o with LL.llc = first }; mint tile_b { o with LL.llc = LL.unflat_lines rest } ]
+            [
+              { o with LL.llc = first };
+              hold declared (mint tile_b { o with LL.llc = LL.unflat_lines rest });
+            ]
         | [] -> [ o ])
   in
-  let whole = candidate "cst_whole" ~f:(fun o -> [ mint tile_a o ]) in
+  (* Every kernel declares such a node and the hardware gate counts it, though no code names it: a
+     cache key has to say where it lives. *)
+  let declared_on_device = nodes "cst_declared_dev" in
+  Tn.update_memory_mode declared_on_device Tn.On_device site;
+  let keys = ref None in
+  let whole =
+    candidate "cst_whole" ~f:(fun o ->
+        let o = mint tile_a o in
+        let facts tn =
+          let held = hold tn o in
+          let digest with_placements =
+            Ir.Schedule_cache.(digest (canonicalize ~with_placements held))
+          in
+          (digest true, digest false, Ir.Schedule.thread_private_bytes held)
+        in
+        keys := Some (facts declared, facts declared_on_device);
+        [ o ])
+  in
+  p "a node a segment only declares keys the program by where it lives, not its structure"
+    (Option.exists !keys ~f:(fun ((key, structure, bytes), (key', structure', bytes')) ->
+         (not (String.equal key key')) && String.equal structure structure' && bytes > bytes'));
   p "compiling candidates leaves the frontier's placements as they were"
     (Set.equal root_nodes (Tn.Placements.nodes (Context.placements root)));
   let ctx_seg, routine_seg = Context.link fissioned in
@@ -170,7 +198,10 @@ let () =
     && Option.is_none (entry ctx_whole tile_b)
     && Option.is_none (entry ctx_seg tile_a));
   p_all "every kernel is compiled with the routine's one placement" routine_seg.Context.segments
-    ~f:(fun seg -> Ll_test.known_local seg tile_b);
+    ~f:(fun seg ->
+      Tn.equal_decision (Tn.Placements.decided_exn seg.LL.optimize_ctx.placements tile_b) Tn.Local);
+  p "a node a segment declares and places nowhere is sealed with the routine"
+    (placed_by_candidate (entry ctx_seg declared));
   p "a link makes the routine's placements final for the lineage"
     (match Tn.Placements.propose (Context.placements ctx_seg) tile_b Tn.On_device site with
     | Error (Tn.Placements.Already_sealed _) -> true

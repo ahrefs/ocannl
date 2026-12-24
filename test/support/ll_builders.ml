@@ -23,6 +23,16 @@ let node_factory ?(prec = single) ~first_id ~dims () =
       ~padding:(lazy None)
       ()
 
+(** The sealed form of a hand-built record, for code that renders it or validates its annotations
+    without a compile: every node its store holds or its code touches is decided ({!LL.val-seal}
+    covers the store alone, which such a record may leave empty). *)
+let sealed (o : LL.optimized) : LL.sealed_routine =
+  let nodes =
+    Set.union (LL.store_nodes o) (Set.of_list (module Tn) (LL.touched_tns_in_order o.llc))
+  in
+  LL.with_placements o
+    (Tn.Placements.seal o.optimize_ctx.placements ~nodes ~provenance:(Site "99:test-setup"))
+
 (** Declares [tn] materialized and observable: the executed legs seed and read back exactly these
     nodes, and observability is also what forbids the buffer-aliasing planner from handing their
     bytes to another node. Both are declared intent, settled before optimization, so neither

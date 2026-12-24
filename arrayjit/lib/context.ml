@@ -561,7 +561,7 @@ type routine = {
   render : Ir.C_syntax.render_summary;
   volatility : Ir.C_syntax.volatility_summary;
   grid : Ir.C_syntax.grid_summary;
-  segments : Ir.Low_level.optimized list;
+  segments : Ir.Low_level.sealed_routine list;
   compiled_kernels : Ir.Compiled_kernels.record list;
 }
 
@@ -623,7 +623,7 @@ type render_census = {
   rc_render : Ir.C_syntax.render_summary;
   rc_volatility : Ir.C_syntax.volatility_summary;
   rc_grid : Ir.C_syntax.grid_summary;
-  rc_segments : Ir.Low_level.optimized list;
+  rc_segments : Ir.Low_level.sealed_routine list;
 }
 
 (* The stage between a program and its compiled code: the backend's lowering together with what the
@@ -1451,6 +1451,8 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) :
         cd_classify = Backend.classify_failure;
         cd_gate = (fun () -> frontend_gate ?as_written comp);
       }
+
+let code_segments (code : code) = code.cd_render.rc_segments
 
 (* The backend half of a link: the working pools allocated and the context rewrapped, with the
    per-kernel figures the routine reports. Every link of one code reports the kernels of its

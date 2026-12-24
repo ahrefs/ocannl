@@ -135,7 +135,8 @@ let () =
     | Ok (plan_ctx, plan_routine) ->
         Context.release plan_ctx;
         (* The shipped kernels, after codegen's own rewrites of the list (GPU zero elision). *)
-        List.iter plan_routine.Context.segments ~f:(fun o ->
+        List.iter plan_routine.Context.segments ~f:(fun seg ->
+            let o = Ir.Low_level.reopen seg in
             let capabilities = Context.codegen_capabilities ctx in
             match Autotune.ranking_ms ~capabilities ~limits [ o ] with
             | Some (rank, bound) ->

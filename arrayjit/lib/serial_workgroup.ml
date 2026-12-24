@@ -6,7 +6,7 @@ module Tn = Tnode
 open Low_level
 
 type serialized_workgroup = {
-  sw_proc : optimized;
+  sw_proc : sealed_routine;
   sw_grid_loops : (Indexing.symbol * int) list;
   sw_minted_tns : Tn.t list;
 }
@@ -47,7 +47,7 @@ let subst_indices_bound ~sym ?on_embed ~idx (c : t) : t =
    fragment inside such a region guarantees only a trailing barrier per iteration, while a
    per-statement [Tile_mma] outside one is bracketed on both sides (matching [lane0_guarded] and
    [Schedule.ends_with_barrier]). Also returns the bracketed fragments. *)
-let bracket_fragment_scopes (proc : optimized) : t * Set.M(Tn).t =
+let bracket_fragment_scopes (proc : sealed_routine) : t * Set.M(Tn).t =
   if Set.is_empty proc.simdgroup_fragments then (proc.llc, Set.empty (module Tn))
   else
     let fragment_scope_tiles = ref (Set.empty (module Tn)) in
@@ -228,7 +228,7 @@ let fresh_serial_wg_id =
   fun () -> Stdlib.Atomic.fetch_and_add c 1 + 1
 
 type replicated = {
-  rep_proc : optimized;
+  rep_proc : sealed_routine;
   rep_fragment_scopes : Set.M(Tn).t;  (** Step 1's fragments, a replicated one as its replica. *)
   rep_minted_tns : Tn.t list;
 }
@@ -238,7 +238,7 @@ type replicated = {
    and lower sync-bearing [Scan_loop]s into explicit carried-state arrays + serial loops. Every
    placement read and update of the lowering is in this step. *)
 let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scopes ~cell_reduce_loops
-    (proc : optimized) : replicated =
+    (proc : sealed_routine) : replicated =
   let wg_body = proc.llc in
   if workgroup_threads slots <= 1 || not (has_sync wg_body) then
     { rep_proc = proc; rep_fragment_scopes = fragment_scopes; rep_minted_tns = [] }
@@ -255,12 +255,9 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
     let simdgroup_fragments = ref proc.simdgroup_fragments in
     let masked_fragments = ref proc.masked_fragments in
     let privatized_tiles = ref proc.privatized_tiles in
-    let placements = ref proc.optimize_ctx.placements in
     let is_private_local tn =
-      (not (Set.mem proc.workgroup_shared tn)) && Tn.Placements.is_local_peek !placements tn
-    in
-    let place_local tn =
-      placements := Tn.Placements.update !placements tn Tn.Local (Site "678:serial-wg-lowering")
+      (not (Set.mem proc.workgroup_shared tn))
+      && Tn.equal_decision (Tn.Placements.decided_exn proc.optimize_ctx.placements tn) Tn.Local
     in
     let touched_private = ref [] in
     let seen_private = Hash_set.create (module Int) in
@@ -289,7 +286,6 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
             ()
         in
         record_minted rep;
-        place_local rep;
         let orig_traced = Map.find !traced_store tn in
         let rep_traced =
           match orig_traced with
@@ -322,7 +318,6 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
             ()
         in
         record_minted tn;
-        place_local tn;
         traced_store := Map.add_exn !traced_store ~key:tn ~data:(default_traced_array tn);
         Hashtbl.set promoted_locals ~key:id ~data:tn)
     in
@@ -367,7 +362,6 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
               ()
           in
           record_minted tn;
-          place_local tn;
           traced_store := Map.add_exn !traced_store ~key:tn ~data:(default_traced_array tn);
           rounding_temps := (prec, tn) :: !rounding_temps;
           tn
@@ -644,7 +638,6 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
       rep_proc =
         {
           proc with
-          optimize_ctx = { proc.optimize_ctx with placements = !placements };
           traced_store = !traced_store;
           llc;
           simdgroup_fragments = !simdgroup_fragments;
@@ -802,7 +795,7 @@ let rec expand_loop_cond_sync (c : t) : t =
   | _ -> map_stmt_bodies ~stmt:expand_loop_cond_sync c
 
 (* Step 5: fission the workgroup coordinate loops at each reached synchronization point. *)
-let fission_at_barriers slots ~fragment_scopes (proc : optimized) : t =
+let fission_at_barriers slots ~fragment_scopes (proc : sealed_routine) : t =
   let wg_body = proc.llc in
   let iprec = Ops.index_prec () in
   let wrap_wg = wrap_workgroup slots in
@@ -994,8 +987,8 @@ let fission_at_barriers slots ~fragment_scopes (proc : optimized) : t =
   else if not (has_sync wg_body) then unflat_lines (wrap_wg [ wg_body ])
   else unflat_lines (finish_stmts [ expand_loop_cond_sync wg_body ])
 
-let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable (proc : optimized)
-    : serialized_workgroup =
+let serialize_workgroup_barriers ~scope_prec ~set_local_value_prec ~reassociable
+    (proc : sealed_routine) : serialized_workgroup =
   let bracketed, fragment_scopes = bracket_fragment_scopes proc in
   let slots = allocate_slots bracketed in
   let llc, cell_reduce_loops = eliminate_hardware_loops ~reassociable slots bracketed in

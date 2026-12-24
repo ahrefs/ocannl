@@ -22,22 +22,23 @@ module Syntax = Cs.C_syntax (Config (struct
 end))
 
 let optimized llc =
-  {
-    LL.traced_store = Map.empty (module Tn);
-    llc;
-    optimize_ctx = LL.empty_optimize_ctx ();
-    merge_node = None;
-    workgroup_shared = Set.empty (module Tn);
-    simdgroup_fragments = Set.empty (module Tn);
-    masked_fragments = Set.empty (module Tn);
-    swizzled = Map.empty (module Tn);
-    pipelined = Map.empty (module Tn);
-    privatized_tiles = [];
-    zero_fringe = Set.empty (module Tn);
-    flip_candidates = [];
-    spliced_rbw = Set.empty (module Tn);
-    source = llc;
-  }
+  Ll_builders.sealed
+    {
+      LL.traced_store = Map.empty (module Tn);
+      llc;
+      optimize_ctx = LL.empty_optimize_ctx ();
+      merge_node = None;
+      workgroup_shared = Set.empty (module Tn);
+      simdgroup_fragments = Set.empty (module Tn);
+      masked_fragments = Set.empty (module Tn);
+      swizzled = Map.empty (module Tn);
+      pipelined = Map.empty (module Tn);
+      privatized_tiles = [];
+      zero_fringe = Set.empty (module Tn);
+      flip_candidates = [];
+      spliced_rbw = Set.empty (module Tn);
+      source = llc;
+    }
 
 let headers =
   [

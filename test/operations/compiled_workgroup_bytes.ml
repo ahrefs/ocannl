@@ -124,7 +124,7 @@ let compile_and_measure ~capabilities ~no_scratch ~candidate ~lowered_transform 
   | Ok (cctx, routine) ->
       let outcome =
         kernels_of ~capabilities ~no_scratch routine.Context.compiled_kernels
-          routine.Context.segments
+          (Ll_test.reopened routine)
       in
       (* Each candidate's working pools go back before the next links. *)
       Context.release cctx;

@@ -589,7 +589,7 @@ let () =
 
 (* --- In this process: the base lowering a pinned entry is keyed by, for planting one. --- *)
 
-let canon =
+let base_opt =
   let captured = ref None in
   let ctx, _routine =
     Context.compile
@@ -599,8 +599,9 @@ let canon =
       (Context.cpu ()) (snd chain) Ir.Indexing.Empty
   in
   Context.release ctx;
-  SC.canonicalize (Option.value_exn ~here:[%here] !captured)
+  Option.value_exn ~here:[%here] !captured
 
+let canon = SC.canonicalize base_opt
 let base_ctx = Context.cpu ()
 let base_snap = Cache_plant_ctx.snapshot base_ctx
 let keyed = Cache_plant_ctx.keyed base_snap
@@ -625,7 +626,9 @@ let placement_producer ~reports ~records ~keyed ios =
 (* Planting and lookup under the routine's own key; each call site names its directory as a
    literal-bound constant, so the cache-directory scan can check it. *)
 let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir canon =
-  Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir base_snap canon
+  Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals
+    ~compiled:(base_ctx, snd chain)
+    ~cache_dir base_snap canon
   |> schedule_producer ~bound:1
 
 (* An entry's schedule as a report's [best_schedule] spells it: the prelude, then each segment's. *)
@@ -769,7 +772,7 @@ let known_nodes ?ctx comp =
   Hash_set.mem set
 
 let segment_fingerprints ~known (routine : Context.routine) =
-  List.map routine.Context.segments ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
+  List.map (Ll_test.reopened routine) ~f:(fun (seg : LL.optimized) -> FP.sections ~known seg)
 
 let same_segments a b =
   List.length a = List.length b

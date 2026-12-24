@@ -1656,7 +1656,7 @@ module type Driver = sig
   (** The routine's live launch-parameter cells, not copies: timing assigns and restores them. *)
 
   val routine_grid : routine -> Ir.C_syntax.grid_summary
-  val routine_segments : routine -> Ir.Low_level.optimized list
+  val routine_segments : routine -> Ir.Low_level.sealed_routine list
 
   val routine_mma : routine -> Ir.C_syntax.mma_summary
   (** The routine accessors: the [name], [routine_id], [bindings], [grid], [segments] and [mma]
@@ -1712,14 +1712,16 @@ module type Driver = sig
     lowering ->
     code Ir.Schedule_outcome.outcome
 
+  val code_segments : code -> Ir.Low_level.sealed_routine list
+
   val link_outcome :
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
     code ->
     (ctx * routine) Ir.Schedule_outcome.outcome
   (** The compile stages, with {!Context}'s own signatures: {!Context.lower_outcome},
-      {!Context.rebase_lowering}, {!Context.lowered}, {!Context.compile_lowered_outcome} and
-      {!Context.link_outcome}. *)
+      {!Context.rebase_lowering}, {!Context.lowered}, {!Context.compile_lowered_outcome},
+      {!Context.code_segments} and {!Context.link_outcome}. *)
 
   val backend_compiles : unit -> int
 

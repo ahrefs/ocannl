@@ -43,8 +43,9 @@ let render (id : LL.scope_id) =
       source = llc;
     }
   in
-  Driver.render_batch ~names:[| "cache_key_wrapping" |] Ir.Indexing.Empty [| proc |] ~includes:""
-    ~builtins:[] ()
+  Driver.render_batch ~names:[| "cache_key_wrapping" |] Ir.Indexing.Empty
+    [| B.sealed proc |]
+    ~includes:"" ~builtins:[] ()
 
 let () =
   let tn = B.node_factory ~first_id:0 ~dims:[||] () "z" in

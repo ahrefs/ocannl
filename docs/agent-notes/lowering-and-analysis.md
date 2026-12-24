@@ -133,6 +133,23 @@ files.
 
 ## Digests, caches and the traced store
 
+- **A placement has a stage, and the type says which** (ahrefs/ocannl#1000 Slice 6).
+  `Low_level.optimized` is open: lowering returns it, schedule transforms take it, and a reader asks
+  what a node *would* be with `Placements.seal_node`. `Low_level.sealed_routine` is what a compile
+  decided: validation, layout, codegen and linking take it and ask `Placements.decided_exn`. Asking
+  never decides, in either stage. A check that needs a sealed value of a candidate makes its own
+  (`Low_level.seal`) and publishes nothing; to go back to a transform, `Low_level.reopen`, which
+  inherits every decision, so a `Local` is no longer promotable there.
+  - `decided_exn` raising means the node is in no segment's `traced_store`: a transform that mints a
+    node adds its record, and a hand-built test record that names an extra node adds one too
+    (`Low_level.default_traced_array`), or seals through `Ll_builders.sealed`.
+  - A new fact about a node that changes the kernel of the same code belongs in
+    `Schedule_cache.placement_class`, with a claim in `test/operations/sealed_placement_digest.ml`
+    and a `cache_regime_version` bump; one about a stored node the code never names goes in
+    `Schedule_cache.unnumbered_storage`. The key is taken before any schedule and must not guess
+    what one will do: a fact that a cut or another op can change goes in
+    `Schedule_cache.final_identity`, which the entry records and every replay checks
+    (`autotune_final_identity`).
 - Both digests over lowered code — the analysis cache's key (`Low_level.analysis_digest`) and the
   schedule cache's canonical identity (`Schedule_cache.canonicalize`) — share ONE walk,
   `Low_level.Canonical_render.emit` (gh-ocannl-563). Render a newly added `Low_level.t` /

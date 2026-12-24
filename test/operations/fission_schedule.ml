@@ -288,14 +288,15 @@ let () =
   in
   let opt = hand_built ~stmts:[ w1; w2; w3 ] ~tns_on_device:[ a; m; m3 ] ~tns_local:[ d ] in
   let plc = opt.LL.optimize_ctx.LL.placements in
-  p "promotion: scratch starts unmaterialized" (not (Tn.Placements.is_materialized_peek plc d));
+  p "promotion: scratch starts unmaterialized"
+    (not (Tn.equal_decision (Tn.Placements.seal_node plc d) Tn.On_device));
   let segs =
     Sched.maybe_default_schedules ~facts:Ir.Backend_intf.metal_facts ~static_indices:[] opt
   in
   p "promotion: two segments, both annotated"
     (List.length segs = 2 && List.for_all segs ~f:annotated);
   p_all "promotion: stranded Local scratch promoted to On_device" segs ~f:(fun seg ->
-      Tn.Placements.is_materialized_peek seg.LL.optimize_ctx.LL.placements d)
+      Tn.equal_decision (Tn.Placements.seal_node seg.LL.optimize_ctx.LL.placements d) Tn.On_device)
 
 (* --- 5. Structural, hand-built: the aligned cross-nest rule. Analysis for the metal backend;
    [annotated]/[grid_axes] inspect the emitted hardware loops. --- *)
@@ -421,7 +422,8 @@ let () =
   let plc = opt.LL.optimize_ctx.LL.placements in
   p "aligned: scratch pair merges into one kernel with both nests annotated"
     (match segs with [ seg ] -> annotated seg && grid_axes seg = 2 | _ -> false);
-  p "aligned: the scratch is not promoted" (not (Tn.Placements.is_materialized_peek plc tmp))
+  p "aligned: the scratch is not promoted"
+    (not (Tn.equal_decision (Tn.Placements.seal_node plc tmp) Tn.On_device))
 
 (* --- 6. Structural: the arity_cuts (finer) segmentation mode, gh-ocannl-574. The default mode
    compares parallelism under the presets' Grid+Workgroup cap, so a materialized GEMM merges with a

@@ -371,8 +371,8 @@ let write_source_artifact ~name source =
     Out_channel.output_string build_file.oc source;
     build_file.finalize ())
 
-let compile_kernels ~batch ~names bindings (lowereds : Low_level.optimized array) : procedure array
-    =
+let compile_kernels ~batch ~names bindings (lowereds : Low_level.sealed_routine array) :
+    procedure array =
   Compile_cost.record_reuse_capable ();
   let r =
     Compile.render_batch ~names bindings lowereds ~includes:Builtins_cc.includes
@@ -451,10 +451,10 @@ let compile_kernels ~batch ~names bindings (lowereds : Low_level.optimized array
       let result, symbol = resolved.(i) in
       { result; kparams; bindings; name; symbol })
 
-let%diagn_sexp compile ~(name : string) bindings (lowered : Low_level.optimized) : procedure =
+let%diagn_sexp compile ~(name : string) bindings (lowered : Low_level.sealed_routine) : procedure =
   (compile_kernels ~batch:false ~names:[| name |] bindings [| lowered |]).(0)
 
-let%diagn_sexp compile_batch ~names bindings (lowereds : Low_level.optimized array) :
+let%diagn_sexp compile_batch ~names bindings (lowereds : Low_level.sealed_routine array) :
     procedure array =
   compile_kernels ~batch:true ~names bindings lowereds
 

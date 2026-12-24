@@ -21,28 +21,29 @@ module Idx = Ir.Indexing
 module LL = Ir.Low_level
 module B = Ll_builders
 
-let make_optimized llc tns : LL.optimized =
+let make_optimized llc tns =
   let traced_store =
     List.fold tns
       ~init:(Base.Map.empty (module Tn))
       ~f:(fun acc tn -> Base.Map.set acc ~key:tn ~data:(LL.default_traced_array tn))
   in
-  {
-    traced_store;
-    optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
-    llc;
-    merge_node = None;
-    workgroup_shared = Base.Set.empty (module Tn);
-    simdgroup_fragments = Base.Set.empty (module Tn);
-    masked_fragments = Base.Set.empty (module Tn);
-    swizzled = Base.Map.empty (module Tn);
-    pipelined = Base.Map.empty (module Tn);
-    privatized_tiles = [];
-    zero_fringe = Base.Set.empty (module Tn);
-    flip_candidates = [];
-    spliced_rbw = Base.Set.empty (module Tn);
-    source = llc;
-  }
+  B.sealed
+    {
+      LL.traced_store;
+      optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
+      llc;
+      merge_node = None;
+      workgroup_shared = Base.Set.empty (module Tn);
+      simdgroup_fragments = Base.Set.empty (module Tn);
+      masked_fragments = Base.Set.empty (module Tn);
+      swizzled = Base.Map.empty (module Tn);
+      pipelined = Base.Map.empty (module Tn);
+      privatized_tiles = [];
+      zero_fringe = Base.Set.empty (module Tn);
+      flip_candidates = [];
+      spliced_rbw = Base.Set.empty (module Tn);
+      source = llc;
+    }
 
 let make_on_device id label =
   let tn =

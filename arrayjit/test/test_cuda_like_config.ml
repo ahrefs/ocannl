@@ -427,7 +427,9 @@ let () =
           ~f:(fun () ->
             Utils.settings.debug_log_from_routines <- logged;
             if logged then Utils.set_log_level 2;
-            let _kparams, doc, _launch = S.compile_proc ~name:"truth_probe" [] optimized in
+            let _kparams, doc, _launch =
+              S.compile_proc ~name:"truth_probe" [] (Ll_builders.sealed optimized)
+            in
             S.doc_to_string doc)
           ~finally:(fun () ->
             Utils.settings.debug_log_from_routines <- prev_log;

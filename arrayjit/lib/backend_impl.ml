@@ -345,10 +345,13 @@ module type Lowered_no_device_backend = sig
 
   type procedure [@@deriving sexp_of]
 
-  val compile : name:string -> Indexing.unit_bindings -> Low_level.optimized -> procedure
+  val compile : name:string -> Indexing.unit_bindings -> Low_level.sealed_routine -> procedure
 
   val compile_batch :
-    names:string array -> Indexing.unit_bindings -> Low_level.optimized array -> procedure array
+    names:string array ->
+    Indexing.unit_bindings ->
+    Low_level.sealed_routine array ->
+    procedure array
   (** Compiles the given procedures -- the segment kernels of one fissioned routine -- as a single
       compilation unit: one generated source and one C-compiler invocation, with the resulting
       (dyn-loaded) library shared by every returned procedure. *)
@@ -455,10 +458,10 @@ module type Lowered_backend = sig
   type code [@@deriving sexp_of]
   type code_batch [@@deriving sexp_of]
 
-  val compile : name:string -> Indexing.unit_bindings -> Low_level.optimized -> code
+  val compile : name:string -> Indexing.unit_bindings -> Low_level.sealed_routine -> code
 
   val compile_batch :
-    names:string array -> Indexing.unit_bindings -> Low_level.optimized array -> code_batch
+    names:string array -> Indexing.unit_bindings -> Low_level.sealed_routine array -> code_batch
   (** Compiles the given procedures -- the segment kernels of one fissioned routine -- as a single
       compilation unit (one generated source, one backend-compiler invocation, one module to load at
       link time). Ideally does not affect execution relative to separate [compile]s, but there can

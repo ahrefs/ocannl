@@ -116,7 +116,9 @@ let scheduled_and_serial ~tuner_presets ~name ~scratch ~result comp =
         let segs = schedules ~tuner_presets opt in
         segments := segs;
         let plc = opt.LL.optimize_ctx.LL.placements in
-        still_scratch := List.map scratch ~f:(Tn.Placements.is_local_peek plc);
+        still_scratch :=
+          List.map scratch ~f:(fun tn ->
+              Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.Local);
         segs)
       (Context.cpu ()) (named name comp) Ir.Indexing.Empty
   in
@@ -253,7 +255,8 @@ let () =
   in
   let o = optimize ~materialized:[ a; x; m ] ~name:"scratch_solo" program in
   p "solo: the accumulated node is scratch"
-    (not (Tn.Placements.is_materialized_peek o.LL.optimize_ctx.LL.placements s));
+    (not
+       (Tn.equal_decision (Tn.Placements.seal_node o.LL.optimize_ctx.LL.placements s) Tn.On_device));
   let segments =
     List.map
       (Sched.fission_scheduled ~preset:(Sched.default_cpu ~min_work:0)

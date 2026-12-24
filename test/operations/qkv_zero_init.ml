@@ -152,7 +152,7 @@ let () =
           pre
       with
       | o -> (
-          match LL.validate_parallel o.LL.optimize_ctx.placements o.LL.llc with
+          match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
           | () -> true
           | exception exn ->
               Stdio.eprintf "qkv sketch validation FAILED: %s\n" (Exn.to_string exn);
@@ -344,7 +344,7 @@ let () =
               pre
           with
           | o -> (
-              match LL.validate_parallel o.LL.optimize_ctx.placements o.LL.llc with
+              match LL.validate_parallel (Ll_test.sealed o).LL.optimize_ctx.placements o.LL.llc with
               | () -> true
               | exception exn ->
                   Stdio.eprintf "sibling sketch validation FAILED: %s\n" (Exn.to_string exn);
@@ -555,8 +555,9 @@ let () =
   p "synthetic GPU: the product is not materialized in the folded segment"
     (Option.exists synthetic_pre ~f:(fun pre ->
          not
-           (Ir.Tnode.Placements.is_materialized_peek pre.LL.optimize_ctx.LL.placements
-              prod.Tensor.value)));
+           (Ir.Tnode.equal_decision
+              (Ir.Tnode.Placements.seal_node pre.LL.optimize_ctx.LL.placements prod.Tensor.value)
+              Ir.Tnode.On_device)));
   let synthetic_seeds limits = Option.value_map synthetic_pre ~default:[] ~f:(gpu_seeds ~limits) in
   p_exists "synthetic GPU: the folded segment seeds tensorized fused-epilogue twins"
     (synthetic_seeds mma_limits) ~f:(fun q -> q.Autotune.sk_mma && q.Autotune.sk_epilogue);
@@ -575,8 +576,10 @@ let () =
   in_leg ~leg "the product is not materialized in the folded segment" (fun label ->
       p label
         (not
-           (Ir.Tnode.Placements.is_materialized_peek
-              (Lazy.force gpu_pre).LL.optimize_ctx.LL.placements prod.Tensor.value)));
+           (Ir.Tnode.equal_decision
+              (Ir.Tnode.Placements.seal_node (Lazy.force gpu_pre).LL.optimize_ctx.LL.placements
+                 prod.Tensor.value)
+              Ir.Tnode.On_device)));
   (* Gated, like [folded_seed_claims]' tensorized claim, on the tile the backend advertises for the
      site's precisions: no f32-input tile, no tensorized seed (HIP; CUDA without tf32). *)
   in_leg ~leg "the routine-local product's folded segment seeds tensorized fused-epilogue twins"

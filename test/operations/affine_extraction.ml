@@ -326,7 +326,7 @@ let () =
   | None -> Verdict.fail "decide_placements: X not traced -- the fact this leg checks is missing"
   | Some traced ->
       Verdict.p "decide_placements classifies X as read-before-write" traced.LL.read_before_write);
-  let (inputs, _outputs), _merge = LL.input_and_output_nodes opt in
+  let (inputs, _outputs), _merge = LL.input_and_output_nodes (LL.seal opt) in
   Verdict.p "X is a routine input (incoming buffer preserved)" (Base.Set.mem inputs x)
 
 (* gh-ocannl-1016: the two things the access relations did not carry, which every "between two
@@ -606,7 +606,7 @@ let () =
             (B.get p_ [| B.iter i13 |])))
   in
   LL.validate_scope_bodies scan_in_arm;
-  LL.validate_scan_loops Tn.Placements.empty scan_in_arm;
+  LL.validate_scan_loops ~is_virtual:(Tn.Placements.known_virtual Tn.Placements.empty) scan_in_arm;
   let _, arm_effs = LL.affine_relations scan_in_arm in
   let arm_local_reads =
     List.filter_map arm_effs ~f:(fun (e : Tn.t Aff.statement_effect) ->

@@ -593,7 +593,7 @@ let snapshots_of ?map_limits canon = List.map synthetic_profiles ~f:(snapshot_of
    [Schedule_cache.cache_regime_version] bump or a targeted [queued_objective_version] bump, without
    requiring a global cache purge when only one component's version moved); never update it to bless
    a new gate hashing its built-in default. *)
-let pinned_regime_version = 8
+let pinned_regime_version = 9
 
 let pinned_baselines : profile_snapshot list =
   (* The [device] components are the base's before gh-ocannl-2826 (388718106), which keyed the

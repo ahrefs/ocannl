@@ -1562,7 +1562,7 @@ val validate_guarded_reads :
     Raises [Invalid_argument], prefixed with [site]. Applied at both ends of the pipeline, like
     {!validate_scope_bodies}. The full boundary is at the implementation. *)
 
-val validate_scan_loops : Tnode.Placements.open_ -> t -> unit
+val validate_scan_loops : is_virtual:(Tnode.t -> bool) -> t -> unit
 (** gh-ocannl-696: the well-formedness contract of {!t.Scan_loop} -- one state node DECLARED virtual
     per carried pair, ids pairwise distinct across the list, inits free of carried state and of the
     scan's own index, each [next] written exactly once as a top-level body statement and read only
@@ -1683,7 +1683,7 @@ val parallel_violation :
   ?warp_size:int ->
   ?reassociable:(Tnode.t -> bool) ->
   ?fork_join:bool ->
-  Tnode.Placements.open_ ->
+  Tnode.Placements.sealed ->
   t ->
   parallel_violation option
 (** The predicate form of {!validate_parallel}: [None] when the code passes every rule listed there,
@@ -1695,7 +1695,7 @@ val validate_parallel :
   ?warp_size:int ->
   ?reassociable:(Tnode.t -> bool) ->
   ?fork_join:bool ->
-  Tnode.Placements.open_ ->
+  Tnode.Placements.sealed ->
   t ->
   unit
 (** Backend-independent well-formedness of hardware annotations (axis-types proposal §2); a no-op
@@ -1734,7 +1734,7 @@ val validate_parallel_classified :
   warp_size:int ->
   reassociable:(Tnode.t -> bool) ->
   fork_join:bool ->
-  Tnode.Placements.open_ ->
+  Tnode.Placements.sealed ->
   t ->
   unit
 (** Internal backend-facing variant of {!validate_parallel}: raises the violation
@@ -1909,7 +1909,7 @@ val optimize_integer_pow : bool ref
 
 type traced_store = traced_array Map.M(Tnode).t [@@deriving sexp_of]
 
-type optimize_ctx = {
+type 'plc optimize_ctx_over = {
   computations : (Indexing.Index_vec.t option * t) list Map.M(Tnode).t;
       (** The computations (of the tensor node) are retrieved for optimization just as they are
           populated, so that the inlined code corresponds precisely to the changes to the arrays
@@ -1929,8 +1929,8 @@ type optimize_ctx = {
 
           Persistent since ahrefs/ocannl#1000 Slice 3 (row Y5b): {!optimize} and {!specialize_proc}
           never mutate the incoming [computations] map; callers obtain successor computations from
-          the returned {!optimized.optimize_ctx}. *)
-  placements : Tnode.Placements.open_;
+          the returned {!optimized_over.optimize_ctx}. *)
+  placements : 'plc;
       (** Per-compilation-lineage memory-mode resolution
           (docs/design/context-scoped-memory-modes.md): the pipeline's placement decisions (Virtual
           / Local / On_device) land here, seeded by and never written back to the tnodes' declared
@@ -1939,7 +1939,11 @@ type optimize_ctx = {
           Persistent since ahrefs/ocannl#1000 Slice 4 (row Y1b): a pass, a schedule transform and
           kernel fission each return the state holding what they decided and leave the one they were
           given as it was, so a candidate that is dropped needs no rollback. A routine that follows
-          another in a lineage must be given the state the first one returned. *)
+          another in a lineage must be given the state the first one returned.
+
+          The type parameter is the compile's stage (Slice 6, row Y1c): {!Tnode.Placements.open_}
+          while lowering, schedule transforms and the tuner may still decide, and
+          {!Tnode.Placements.sealed} from the moment a routine is laid out and rendered. *)
   alias_candidates : Tnode.t_set;
       (** gh-ocannl-489 liveness-based buffer aliasing: nodes the memory planner may place at
           overlapping byte ranges within the routine's working pool (decided per compile, before
@@ -1965,6 +1969,8 @@ type optimize_ctx = {
           wins. Honored only under [virtualize_footprint_materialization]. *)
 }
 [@@deriving sexp_of]
+
+type optimize_ctx = Tnode.Placements.open_ optimize_ctx_over [@@deriving sexp_of]
 
 val empty_optimize_ctx : unit -> optimize_ctx
 
@@ -2173,9 +2179,9 @@ type pipelined_tile = { pt_depth : int; pt_rotor : Indexing.symbol } [@@deriving
     indices — the rotation is a physical-layout choice like {!type-swizzle_kind}, invisible to
     IR-level semantics — so the pipelined rendering is bitwise identical to the unpipelined one. *)
 
-type optimized = {
+type 'plc optimized_over = {
   traced_store : traced_store;
-  optimize_ctx : optimize_ctx;
+  optimize_ctx : 'plc optimize_ctx_over;
   llc : t;
   merge_node : Tnode.t option;
   workgroup_shared : Set.M(Tnode).t;
@@ -2256,6 +2262,33 @@ type optimized = {
 }
 [@@deriving sexp_of]
 
+type optimized = Tnode.Placements.open_ optimized_over [@@deriving sexp_of]
+(** A routine whose placements are still open: what lowering returns, and what schedule transforms,
+    the tuner and the cost model work on. *)
+
+type sealed_routine = Tnode.Placements.sealed optimized_over [@@deriving sexp_of]
+(** A routine every one of whose stored nodes has its storage decided (ahrefs/ocannl#1000 Slice 6,
+    row Y1c): the only form that layout, code generation and linking take, so none of them can be
+    handed a placement that is still being decided, and none of them can decide one. *)
+
+val with_placements : _ optimized_over -> 'plc -> 'plc optimized_over
+
+val store_nodes : _ optimized_over -> Tnode.t_set
+(** The nodes of the routine's traced store. *)
+
+val settled_by : Tnode.provenance
+(** The provenance a seal records for the nodes it decides. *)
+
+val seal : optimized -> sealed_routine
+(** {!Tnode.Placements.seal} over the routine's own store. Private to the caller: it changes nothing
+    in the argument and publishes nothing, so a check of a candidate, or a cache key, may seal what
+    it was given. A compile seals once, over all its segments ([Backends]). *)
+
+val reopen : sealed_routine -> optimized
+(** The routine as the lineage's next compile would see it ({!Tnode.Placements.start}): every
+    decision is inherited, so no transform can revise it. For the search and measurement helpers
+    that take an open routine. *)
+
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)
   fp_working : int;
@@ -2271,7 +2304,7 @@ type footprint = {
 (** gh-ocannl-498: the backend-agnostic byte footprint implied by an {!optimized} routine's
     placement vector. The allocator-side scorer lives in [Backends.score_footprint]. *)
 
-val operand_read_precisions : optimized -> Ops.prec list
+val operand_read_precisions : _ optimized_over -> Ops.prec list
 (** Storage and rounded read precisions that a contraction in a segment of this lowering can use. *)
 
 val first_access_positions : t -> (Tnode.t, int) Base.Hashtbl.t
@@ -2279,7 +2312,7 @@ val first_access_positions : t -> (Tnode.t, int) Base.Hashtbl.t
     order (a statement's write before its reads), numbered from 0 -- a key the program fixes, where
     a node's uid is fixed by when it was built. Blind to [Staged_compilation] callbacks. *)
 
-val layout_order : optimized -> Tnode.t -> Tnode.t -> int
+val layout_order : _ optimized_over -> Tnode.t -> Tnode.t -> int
 (** gh-ocannl-2051: the order the memory layout planners receive a routine's nodes in
     ([Backends.partition_layout_groups]): by {!first_access_positions} over the routine's raw code
     {!field-source}, which every schedule-transform copy inherits unchanged -- so the footprint
@@ -2319,7 +2352,7 @@ val optimize :
     keeping any explicit non-blank [debug] text verbatim.
 
     Updated stored computations and placements are returned functionally on the resulting
-    {!optimized.optimize_ctx} rather than mutated into the incoming [optimize_ctx]. *)
+    {!optimized_over.optimize_ctx} rather than mutated into the incoming [optimize_ctx]. *)
 
 type analysis
 (** Decision-independent analysis of a lowered routine (gh-555 step 1): the structural per-node
@@ -2343,7 +2376,7 @@ val specialize_proc :
     cleanup, simplification and CSE. Cheap to replay per candidate over one shared [analysis]
     (gh-555): sibling calls from one [optimize_ctx] produce independent [optimized] results — the
     persistent traced store, [computations] and [placements] are shared in O(1) and updated
-    functionally on the returned {!optimized.optimize_ctx}. *)
+    functionally on the returned {!optimized_over.optimize_ctx}. *)
 
 val validate_virtualization_decision_coverage :
   ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.open_ -> t -> unit
@@ -2742,7 +2775,20 @@ val hoist_cross_statement_cse : t -> t
     extracted as a [Declare_local] + body preceding the first user, and all occurrences are replaced
     with [Get_local]. *)
 
-val input_and_output_nodes : optimized -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option
+val alias_eligible : sealed_routine -> Tnode.t -> bool
+(** gh-ocannl-489: whether the liveness planner may give the node bytes another node of the routine
+    uses too, by the conditions that depend on the node and the whole-routine lowering only, never
+    on the kernel sequence. A node failing it gets no live span in any schedule, so the arena keeps
+    it apart from every other node and its kernel parameter keeps [restrict]. Shared by the planner,
+    the device-memory floor ([Backends.link_floor], gh-ocannl-1554), which counts such nodes in
+    full, and the schedule cache's key ([Schedule_cache.canonicalize]).
+
+    Eligible: a node with its own buffer that the routine writes before any read and reads back in
+    another statement; neither observable nor a buffer an observable virtual result replays from
+    (gh-ocannl-2461), not host-initialized, not the merge node. Partially apply it once per routine:
+    the replay walk is shared by the queries. *)
+
+val input_and_output_nodes : sealed_routine -> (Set.M(Tnode).t * Set.M(Tnode).t) * Tnode.t option
 (** Inputs are the materialized read-only and read-before-write (within the code) non-constant
     non-merge nodes. They are inputs in a broad sense, as they could be recurrent nodes or
     parameters. Outputs are all the materialized nodes written-to by the code. The last returned

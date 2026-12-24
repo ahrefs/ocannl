@@ -638,7 +638,7 @@ let () =
       in
       let smem =
         List.fold routine.Context.segments ~init:0 ~f:(fun acc seg ->
-            Int.max acc (Sched.workgroup_memory_bytes ~capabilities seg))
+            Int.max acc (Sched.workgroup_memory_bytes ~capabilities (LL.reopen seg)))
       in
       let mma = routine.Context.mma in
       if

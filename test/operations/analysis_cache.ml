@@ -128,7 +128,7 @@ let phase1 () =
   p "inherited-template alpha-variant sibling hits" (Poly.equal (h9, m9) (`Hits 1, `Misses 0));
   p_all "inherited-template sibling specializations both reconcile unmentioned inputs read_only"
     [ inh1; inh2 ] ~f:(fun o ->
-      let inputs, _ = fst (LL.input_and_output_nodes o) in
+      let inputs, _ = fst (LL.input_and_output_nodes (Ll_test.sealed o)) in
       List.for_all [ ix; iy ] ~f:(fun tn ->
           Option.exists (Map.find o.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
           && Set.mem inputs tn));
@@ -222,7 +222,7 @@ let phase1 () =
     && Poly.equal (hv2, mv2) (`Hits 1, `Misses 0)
     && Poly.equal (hm2_2, mm2_2) (`Hits 1, `Misses 0));
   let virtual_arm_ok ~a ~x ~y o =
-    let inputs, _ = fst (LL.input_and_output_nodes o) in
+    let inputs, _ = fst (LL.input_and_output_nodes (Ll_test.sealed o)) in
     let is_ro_input tn =
       Option.exists (Map.find o.LL.traced_store tn) ~f:(fun t -> t.LL.read_only)
       && Set.mem inputs tn
@@ -232,7 +232,7 @@ let phase1 () =
     && is_ro_input x && is_ro_input y
   in
   let mat_arm_ok ~a ~x ~y o =
-    let inputs, _ = fst (LL.input_and_output_nodes o) in
+    let inputs, _ = fst (LL.input_and_output_nodes (Ll_test.sealed o)) in
     let is_absent tn = (not (Map.mem o.LL.traced_store tn)) && not (Set.mem inputs tn) in
     Ll_test.count_get o a > 0
     && Tn.Placements.known_non_virtual o.LL.optimize_ctx.placements a
@@ -302,7 +302,7 @@ let phase1 () =
          Ll_test.count_scalar body ~f:(function LL.Get (tn, _) -> Tn.equal tn dl_v | _ -> false)
          > 0));
   let dl_opt = Ll_test.optimize_in dl_ctx ~name:"ac_dl_cons" (dl_consumer ~w:dl_w) in
-  let dl_inputs, dl_outputs = fst (LL.input_and_output_nodes dl_opt) in
+  let dl_inputs, dl_outputs = fst (LL.input_and_output_nodes (Ll_test.sealed dl_opt)) in
   let dl_entry = Map.find dl_opt.LL.traced_store in
   p_all "a node only a replayed template or a dropped loop mentions has no traced_store entry"
     [ dl_v; dl_dead ] ~f:(fun tn -> Option.is_none (dl_entry tn) && not (Set.mem dl_inputs tn));

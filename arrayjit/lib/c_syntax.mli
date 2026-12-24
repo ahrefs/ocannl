@@ -253,7 +253,7 @@ module C_syntax (_ : C_syntax_config) : sig
   val compile_main : render_ctx -> Low_level.t -> PPrint.document
   (** Render a statement under the given rendering context. *)
 
-  val create_render_ctx : name:string -> Low_level.optimized -> render_ctx
+  val create_render_ctx : name:string -> Low_level.sealed_routine -> render_ctx
   (** A fresh rendering context for routine [name], from its optimized lowering. *)
 
   val zero_out_seen : render_ctx -> int Hash_set.t
@@ -284,7 +284,7 @@ module C_syntax (_ : C_syntax_config) : sig
   val compile_proc :
     name:String.t ->
     Indexing.static_symbol List.t ->
-    Low_level.optimized ->
+    Low_level.sealed_routine ->
     (string * Backend_intf.kparam_source) list * PPrint.document * Low_level.launch_dims
   (** Render a kernel definition: its parameters with their sources, the code, its launch geometry.
   *)
@@ -331,7 +331,7 @@ module Compile_driver
   val render_batch :
     names:string array ->
     'a Indexing.bindings ->
-    Low_level.optimized array ->
+    Low_level.sealed_routine array ->
     includes:string ->
     builtins:(string * string * string list) list ->
     ?conditional_includes:(string * string) list ->
@@ -342,7 +342,7 @@ module Compile_driver
   val compile :
     name:string ->
     'a Indexing.bindings ->
-    Low_level.optimized ->
+    Low_level.sealed_routine ->
     includes:string ->
     builtins:(string * string * string list) list ->
     ?conditional_includes:(string * string) list ->
@@ -356,7 +356,7 @@ module Compile_driver
   val compile_batch :
     names:string array ->
     'a Indexing.bindings ->
-    Low_level.optimized array ->
+    Low_level.sealed_routine array ->
     includes:string ->
     builtins:(string * string * string list) list ->
     ?conditional_includes:(string * string) list ->

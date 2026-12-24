@@ -271,6 +271,56 @@ let () =
      and segment-granularity (GPU) planners. *)
   p "train: footprint reduced" (train_mem_on < train_mem_off)
 
+(* ahrefs/ocannl#2641: scoring a lowering under the planner asks which nodes may share bytes, a
+   question about placements no compile has settled. The score used to settle them in the caller's
+   lowering, so an analysis changed what was compiled after it. *)
+let () =
+  Utils.settings.fixed_state_for_init <- Some 3;
+  Tensor.unsafe_reinitialize ();
+  (* Over the default stack threshold, so the seal puts the constrained nodes on the device. *)
+  let dim = 8192 in
+  let node l = TDSL.init ~l ~prec:Ir.Ops.single ~o:[ dim ] ~f:(fun idcs -> Float.of_int idcs.(0)) in
+  let x = node "score_x" () in
+  let%op s1 = x + 1 in
+  let%op s2 = s1 + 2 in
+  let%op s3 = s2 + 3 in
+  let%op s4 = s3 + 4 in
+  Tn.set_observable s4.Tensor.value;
+  (* Constrained, not placed: where each lives is the default's to say. *)
+  List.iter [ s1; s2; s3 ] ~f:(fun t ->
+      Tn.update_memory_mode t.Tensor.value Tn.Never_virtual (Site "2641:test-setup"));
+  let ctx = Context.auto () in
+  let lowered =
+    Context.lowered (Context.lower ~name:"score_footprint_chain" ctx (Train.forward s4) IDX.empty)
+  in
+  let octx = lowered.Ir.Low_level.optimize_ctx in
+  let nodes = Map.keys lowered.Ir.Low_level.traced_store in
+  let state () =
+    ( List.map nodes ~f:(fun tn -> Tn.Placements.get octx.Ir.Low_level.placements tn),
+      Set.to_list octx.Ir.Low_level.alias_candidates )
+  in
+  let score () =
+    Backends.score_footprint ~facts:(Context.backend_facts ctx)
+      ~limits:(Context.hardware_limits ctx) ~static_indices:[] lowered
+  in
+  let same_state (modes, aliases) (modes', aliases') =
+    List.equal
+      (Option.equal (fun (m, by) (m', by') ->
+           Tn.equal_memory_mode m m' && Tn.equal_provenance by by'))
+      modes modes'
+    && List.equal Tn.equal aliases aliases'
+  in
+  let before = state () in
+  p_exists "score: (premise) the lowering has nodes whose placement is undecided" (fst before)
+    ~f:(function
+    | Some (Tn.Never_virtual, _) | None -> true
+    | Some _ -> false);
+  let first = score () in
+  p "score: (premise) the planner lays the footprint out" (first.Ir.Low_level.fp_planned > 0);
+  p "score: the caller's placements and alias candidates are as they were"
+    (same_state before (state ()));
+  p "score: asked again, it answers the same" (Ir.Low_level.equal_footprint first (score ()))
+
 let cut_producers o =
   let module LL = Ir.Low_level in
   List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })

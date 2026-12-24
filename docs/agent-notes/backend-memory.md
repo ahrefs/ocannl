@@ -526,7 +526,7 @@ files.
   classification, so `tune_placements`' default-placements arm ended `pre-search-failure`. Each
   node there sat under `stack_threshold_in_bytes` (89 `Local` arrays of 4 KiB) while their sum did
   not: the threshold is per node, the limit per kernel. `Schedule.thread_private_bytes` sums the
-  arrays codegen will declare through the pure `Tn.Placements.is_local_peek` (360452 B against the
+  arrays codegen will declare, reading each node through `Tn.Placements.seal_node` (360452 B against the
   measured 360544 B frame), and `check_hardware_limits_classified` refuses it at `Hardware_limits`
   against `hardware_limits.max_thread_private_bytes` (HIP only). The base and the whole-routine
   presets then decline in about a second each, and the fissioned candidates, whose `promote_locals`

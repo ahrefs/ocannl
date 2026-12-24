@@ -137,7 +137,7 @@ let pool ~root ~elements =
           | Some _ -> false
           | None -> List.mem (Bench_harness.writes_of seg.LL.llc) output ~equal:Ir.Tnode.equal
         in
-        match List.filter pipeline.Context.segments ~f:writes_output with
+        match List.filter (Bench_harness.open_segments pipeline) ~f:writes_output with
         | [ segment ] -> segment
         | _ -> failwith "expected one data-writing max-pool backward kernel")
   in

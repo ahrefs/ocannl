@@ -1728,6 +1728,30 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name autotune_final_identity)
+ ; cc-vector-width: independent -- the scripted times crown a fissioned preset, whatever is seeded
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules autotune_final_identity)
+ (libraries
+  base
+  ocannl
+  sexplib
+  stderr_capture
+  arrayjit.verdict
+  test_utils
+  cache_plant_ctx
+  scripted_search
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 (executable
  ; ocannl-backend-default: seeded-plan -- CUDA/HIP seeded sweep decides F_swap vs F_sketch singles in slow-autotune_fission_sketch
  (name autotune_fission_sketch)
@@ -1938,6 +1962,7 @@
  (modules autotune_lowering_reuse_drift)
  (libraries
   base
+  ll_test
   ocannl
   stdio
   arrayjit.verdict
@@ -8978,6 +9003,24 @@
  (action
   (diff fast_math_libmvec.expected fast_math_libmvec.actual)))
 
+; ahrefs/ocannl#1000 Slice 6: the identity a cache entry records of the kernels its schedule gave, read
+; off compiled code.
+
+(test
+ (name final_identity_kernels)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules final_identity_kernels)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.verdict
+  ll_test))
+
 ; gh-ocannl-1463 (row Y3): fission and replay callbacks return Result.t, rolling back promoted
 ; placements on Error as well as on raised exceptions; untyped exceptions remain Fatal under F3.
 
@@ -14586,7 +14629,7 @@
 
 ; ahrefs/ocannl#1000 Slice 3 (row Y1a): differential policy equivalence between
 ; Tnode.Placements.seal_node / seal (through the pre-Slice-7 intent adapter)
-; and legacy forcing / default_to_most_local over compiled programs and an exhaustive matrix.
+; and the written-out policy over compiled programs and an exhaustive matrix.
 
 (test
  (name placement_policy_equivalence)
@@ -18022,6 +18065,16 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+; ahrefs/ocannl#1000 Slice 6 (row Y1c): the cache keys render what a compile seals.
+
+(test
+ ; ocannl-backend: none -- digests hand-built kernels; nothing is compiled.
+ (name sealed_placement_digest)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules sealed_placement_digest)
+ (libraries base arrayjit.ir arrayjit.utils arrayjit.verdict ll_test))
+
 (test
  ; ocannl-backend: cc -- Context.cpu () lowers the fixtures for a synthetic GPU.
  (name seeded_candidates)
@@ -18434,10 +18487,14 @@
   %{lib:arrayjit.ir:ir__Affine.cmi}
   %{lib:arrayjit.ir:ir__Alloc_census.cmi}
   %{lib:arrayjit.ir:ir__Assignments.cmi}
+  %{lib:arrayjit.ir:ir__Backend_impl.cmi}
   %{lib:arrayjit.ir:ir__Backend_intf.cmi}
   %{lib:arrayjit.ir:ir__C_syntax.cmi}
   %{lib:arrayjit.ir:ir__C_syntax_intf.cmi}
   %{lib:arrayjit.ir:ir__Compiled_kernels.cmi}
+  %{lib:arrayjit.ir:ir__Device_description.cmi}
+  %{lib:arrayjit.ir:ir__Device_description_types.cmi}
+  %{lib:arrayjit.ir:ir__Hardware_gate.cmi}
   %{lib:arrayjit.ir:ir__Hip_timing_phase.cmi}
   %{lib:arrayjit.ir:ir__Host_inits.cmi}
   %{lib:arrayjit.ir:ir__Indexing.cmi}
@@ -18447,7 +18504,9 @@
   %{lib:arrayjit.ir:ir__Numerics.cmi}
   %{lib:arrayjit.ir:ir__Ops.cmi}
   %{lib:arrayjit.ir:ir__Register_tile.cmi}
+  %{lib:arrayjit.ir:ir__Resource_fault_injection.cmi}
   %{lib:arrayjit.ir:ir__Rewrites.cmi}
+  %{lib:arrayjit.ir:ir__Schedule.cmi}
   %{lib:arrayjit.ir:ir__Schedule_outcome.cmi}
   %{lib:arrayjit.ir:ir__Task.cmi}
   %{lib:arrayjit.ir:ir__Tnode.cmi}

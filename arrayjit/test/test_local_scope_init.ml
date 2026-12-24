@@ -44,7 +44,9 @@ let pp llc =
   end))
   in
   PPrint.ToChannel.pretty 0.9 100 Stdio.stdout
-    (Syntax.compile_main (Syntax.create_render_ctx ~name:"local_scope_init" optimized) llc)
+    (Syntax.compile_main
+       (Syntax.create_render_ctx ~name:"local_scope_init" (Ll_builders.sealed optimized))
+       llc)
 
 (* ===== reads_scope_before_set unit tests ===== *)
 

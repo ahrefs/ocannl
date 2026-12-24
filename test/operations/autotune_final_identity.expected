@@ -1,0 +1,28 @@
+aliasing off: (premise) the lowering seals the crossing node as scratch: true
+aliasing off: the search's winner cuts, and the cut promotes it: true
+aliasing off: an unchanged second compile accepts the stored winner: true
+aliasing on: (premise) the lowering seals the crossing node as scratch: true
+aliasing on: the search's winner cuts, and the cut promotes it: true
+aliasing on: an unchanged second compile accepts the stored winner: true
+observing the scratch node does not enter the key: true
+the other program's winner is refused, for its final identity: true
+and the call searches again: true
+whose winner replaces the entry, and replays: true
+without buffer_aliasing the kernels agree, and the winner is shared: true
+a pinned winner replays for its own program: true
+a pin whose final identity differs fails the call by that name: true
+(control) a pin that replays links, and keeps its pools: true
+the refused one links nothing and leaves no pool behind: true
+and its context lowers and runs the program as a fresh one does: true
+a partial cut: the two programs share a key: true
+a partial cut: the program it was stored for replays it: true
+a partial cut: the other is refused for its final identity, and searches: true
+a hybrid of two winners has neither one's identity: true
+stored with its own, it replays: true
+a zeroing segment: (premise) the stored winner has one: true
+a zeroing segment: (premise) its kernel ships on a CPU backend, not on a GPU: true
+a zeroing segment: an unchanged second compile accepts the stored winner: true
+the identity computed under a placement decision is the one its search stored: true
+an entry planted without a final identity is refused, by that reason: true
+a file without the field does not decode: true
+not every schedule-cache store was refused: true
