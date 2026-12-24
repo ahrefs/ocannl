@@ -434,8 +434,9 @@ type registered_step = private update_step
 (** A step that passed registration. A rewind or reset can still discard it. *)
 
 val propagate_shapes : update_step -> registered_step
-(** Registers the step and solves its constraints eagerly. Refused while the session is tainted; a
-    failure after registering taints it. *)
+(** Registers the step and solves its constraints eagerly. Refused while the session is tainted, or
+    if the step was discarded or already has projections. A failure after registration taints the
+    session. *)
 
 (** {3 Session consistency (gh-ocannl-1301)}
 

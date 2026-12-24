@@ -135,6 +135,19 @@ let () =
       in
       p "reset discards projections published by the failed closure" (discarded published);
       p "reset discards the pending step too" (discarded pending);
+      let reset = Tensor.checkpoint ~label:"after reset" () in
+      let reuse (step : Shape.registered_step) =
+        shape_error (fun () -> propagate (step :> Shape.update_step))
+      in
+      p "registration refuses a discarded step"
+        (Option.exists (reuse published)
+           ~f:(String.is_substring ~substring:"discarded by the session reset"));
+      p "registration refuses a committed step"
+        (Option.exists (reuse committed)
+           ~f:(String.is_substring ~substring:"already has projections"));
+      p_empty "neither refusal changes the new session" ~over:Tensor.For_testing.restore_categories
+        (Tensor.For_testing.checkpoint_differences reset);
+      Tensor.unsafe_reinitialize ();
       p "reset preserves committed projections"
         (phys_equal before (Shape.get_projections committed)));
   Verdict.case "product_space_shape boundaries" (fun () ->

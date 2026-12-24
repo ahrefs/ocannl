@@ -1306,7 +1306,8 @@ files.
   Registration alone does not prove a step is live or its projections committed. A failed closure
   may already have published some projections. Before clearing the active list, a session reset
   marks its steps discarded and clears those projections. Previously committed steps are outside
-  that list and stay readable. `einsum_spec_arity_refusals` pins both sides (gh-ocannl-3042).
+  that list and stay readable. Propagation refuses to put a discarded or already published step
+  back on the list. `einsum_spec_arity_refusals` pins both sides (gh-ocannl-3042).
   The carried-row control installs `Shape.For_testing.with_closure_publication_hook`
   and throws after reading the captured axes, before the closure commits. A normal rewind clears
   those axes, and skipping reference restoration leaves them behind. The earlier `closed_kind`

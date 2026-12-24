@@ -4055,6 +4055,16 @@ let refusals_step (parsed : parsed_einsum_step) : Einsum_refusals.step =
    projection derivation never meets a step these refuse. *)
 let%debug4_sexp propagate_shapes (update_step : update_step) : registered_step =
   check_untainted ();
+  (* The caller may still hold the original step. Reactivating a committed step would put its
+     projections in reach of a subsequent reset. *)
+  check_step_live update_step;
+  if Option.is_some update_step.unsafe_projections then
+    raise
+    @@ Row.Shape_error
+         ( [%string
+             "propagate_shapes: the update step of #%{update_step.shape.id#Int} \
+              %{update_step.shape.debug_name} already has projections; make a fresh step"],
+           [ Shape_mismatch [ update_step.shape ] ] );
   refuse_discarded_operands update_step;
   Option.iter (Lazy.force update_step.parsed_einsum) ~f:(fun parsed ->
       let step = refusals_step parsed in

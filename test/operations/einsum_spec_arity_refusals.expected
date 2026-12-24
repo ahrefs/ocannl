@@ -16,6 +16,9 @@ the failed closure published the copy's projections: true
 reset clears the partial publication on the step: true
 reset discards projections published by the failed closure: true
 reset discards the pending step too: true
+registration refuses a discarded step: true
+registration refuses a committed step: true
+neither refusal changes the new session: true
 reset preserves committed projections: true
 product_space_shape refuses wrong-arity binary spec with exact diagnostic: true
 product_space_shape refuses Block before forcing malformed spec parse: true
