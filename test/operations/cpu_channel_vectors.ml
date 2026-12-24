@@ -275,14 +275,9 @@ let () =
           | LL.Zero_out tn when Tn.equal tn d -> [ nest ]
           | stmt -> [ stmt ]))
     in
-    let traced_store =
-      Map.update o.traced_store d ~f:(fun prev ->
-          {
-            (Option.value prev ~default:(LL.default_traced_array d)) with
-            LL.zero_initialized_by_code = true;
-          })
-    in
-    { o with llc; traced_store }
+    (* The prefill replaces a first-write zero with another full initialization. The destination
+       keeps its original traced entry. *)
+    { o with llc }
   in
   let go key name =
     with_key "cpu_schedule_channel_vectors" key (fun () ->

@@ -970,6 +970,7 @@ test/operations/compile_stages.ml [as-written lowering; run by @test/operations/
 test/operations/context_handle_refusals.ml [through Ll_test.link; run by @test/operations/runtest-context_handle_refusals]
 test/operations/cost_model_template.ml [through Ll_test.execute; run by @test/operations/runtest-cost_model_template]
 test/operations/cpu_fork_join_chains.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-cpu_fork_join_chains]
+test/operations/cpu_simd_reduction.ml [through Ll_test.link; run by @test/operations/runtest-cpu_simd_reduction]
 test/operations/cpu_vectorized.ml [staged callback; through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-cpu_vectorized]
 test/operations/cuda_launch_reservation.ml [as-written lowering; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-cuda_launch_reservation]
 test/operations/declared_temporaries.ml [through Ll_test.link; run by @test/operations/runtest-declared_temporaries-logged, @test/operations/runtest-declared_temporaries-plain]
@@ -999,7 +1000,7 @@ test/operations/gpu_small_leading_axis.ml [through Ll_test.execute; run by @test
 test/operations/half_float_power.ml [through Ll_test.execute; run by @test/operations/runtest-half_float_power]
 test/operations/half_index_bound_constant.ml [through Ll_test.execute; run by @test/operations/runtest-half_index_bound_constant]
 test/operations/half_unary_math.ml [through Ll_test.execute; run by @test/operations/runtest-half_unary_math, @test/operations/runtest-half_unary_math-reproducible]
-test/operations/hardware_warp_shuffle.ml [as-written lowering; through Ll_test.execute; run by @test/operations/runtest-hardware_warp_shuffle]
+test/operations/hardware_warp_shuffle.ml [as-written lowering; through Ll_test.execute; through Ll_test.link; through Ll_test.link_outcome; run by @test/operations/runtest-hardware_warp_shuffle]
 test/operations/heap_local_arrays.ml [through Ll_test.execute; run by @test/operations/runtest-heap_local_arrays, @test/operations/runtest-heap_local_arrays-outlined]
 test/operations/helper_context_census.ml [through Ll_test.execute; through Ll_test.execute_fp8; through Ll_test.execute_with_census; through Ll_test.link_finalized; through Ll_test.optimize_and_execute; run by @test/operations/runtest-helper_context_census]
 test/operations/hip_extra_compile_options.ml [through Ll_test.execute; through Ll_test.link_outcome; run by @test/operations/runtest-hip_extra_compile_options]
@@ -1099,6 +1100,7 @@ test/operations/where_arm_scopes.ml [through Ll_test.execute; through Ll_test.li
 test/operations/where_elision_types.ml [through Ll_test.execute; through Ll_test.run; run by @test/operations/runtest-where_elision_types]
 test/operations/where_scope_generator.ml [through Ll_test.execute; run by @test/operations/runtest-where_scope_generator, @test/operations/slow-where_scope_generator-widen]
 test/operations/winograd_conv.ml [through Ll_test.optimize_and_execute; run by @test/operations/runtest-winograd_conv]
+test/operations/workgroup_memory_accounting.ml [through Ll_test.link; run by @test/operations/runtest-workgroup_memory_accounting]
 test/operations/zero_elision.ml [through Ll_test.link; run by @test/operations/runtest-zero_elision]
 test/operations/zero_out_local_decl.ml [through Ll_test.execute; run by @test/operations/runtest-zero_out_local_decl, @test/operations/runtest-zero_out_local_decl-extension, @test/operations/runtest-zero_out_local_decl-unoptimized]
 test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operations/runtest-zero_run_reorder]
@@ -1156,6 +1158,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-context_handle_refusals
 @test/operations/runtest-cost_model_template
 @test/operations/runtest-cpu_fork_join_chains
+@test/operations/runtest-cpu_simd_reduction
 @test/operations/runtest-cpu_vectorized
 @test/operations/runtest-cuda_launch_reservation
 @test/operations/runtest-declared_temporaries-logged
@@ -1302,6 +1305,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-where_elision_types
 @test/operations/runtest-where_scope_generator
 @test/operations/runtest-winograd_conv
+@test/operations/runtest-workgroup_memory_accounting
 @test/operations/runtest-zero_elision
 @test/operations/runtest-zero_out_local_decl
 @test/operations/runtest-zero_out_local_decl-extension
