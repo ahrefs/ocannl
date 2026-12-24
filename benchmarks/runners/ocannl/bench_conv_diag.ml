@@ -250,8 +250,7 @@ let () =
     batch_ref := 0;
     Train.run ctx routine;
     Context.sync ctx;
-    H.time_segments ?promote_locals ~backend ~limits ~static_indices:[ batch_n ] ~ctx
-      ~comp:step_comp ~bindings
+    H.time_segments ?promote_locals ~backend ~limits ~static_indices:[ batch_n ] ~ctx ~bindings
       ~bind:(fun r -> IDX.find_exn r.Context.bindings batch_n := 0)
       opt);
   (if H.env_flag "BENCH_STEPS" then

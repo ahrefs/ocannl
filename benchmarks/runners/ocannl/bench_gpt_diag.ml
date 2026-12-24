@@ -63,7 +63,7 @@ let () =
     | Some "0", `Forward fwd ->
         let opt = H.capture_lowering ctx fwd bindings in
         H.print_census ~promote_locals:false ~backend ~limits ~static_indices:[ batch_n ] opt;
-        Some (fwd, opt)
+        Some opt
     | Some "0", `Train _ ->
         failwith "BENCH_PROMOTE=0 is forward-only; training diagnostics use the shipped pipeline"
     | _ -> None
@@ -212,9 +212,9 @@ let () =
   if Option.is_none forward_opt then H.print_shipped_census shipped;
   if H.env_flag "BENCH_SEG_TIMES" then
     match forward_opt with
-    | Some (fwd, opt) ->
+    | Some opt ->
         H.time_segments ~promote_locals:false ~backend ~limits ~static_indices:[ batch_n ]
-          ~ctx:!ctx_ref ~comp:fwd ~bindings
+          ~ctx:!ctx_ref ~bindings
           ~bind:(fun r -> IDX.find_exn r.Context.bindings batch_n := !batch_ref)
           opt
     | None ->

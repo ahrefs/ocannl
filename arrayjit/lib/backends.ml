@@ -312,14 +312,23 @@ let with_segments_census f =
 let fold_segment_stores ~(into : _ Low_level.optimized_over)
     (segments : _ Low_level.optimized_over list) : Low_level.traced_store =
   List.fold segments ~init:into.Low_level.traced_store ~f:(fun acc seg ->
-      Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
-          if phys_equal a b then a
-          else
-            invalid_arg
-              (Stdlib.Format.asprintf
-                 "Backends.fold_segment_stores: segment modified existing traced_array record for \
-                  %a (segments may only add freshly minted nodes)"
-                 Tn.Debug_name.pp (Tn.debug_name key))))
+      if phys_equal acc seg.Low_level.traced_store then acc
+      else
+        Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
+            if phys_equal a b then a
+            else
+              invalid_arg
+                (Stdlib.Format.asprintf
+                   "Backends.fold_segment_stores: segment modified existing traced_array record \
+                    for %a (segments may only add freshly minted nodes)"
+                   Tn.Debug_name.pp (Tn.debug_name key))))
+
+(* Allocation and I/O need the union of projected stores after fission. A single segment is already
+   the whole routine: check it by the same fold, but keep its own store so entries removed by zero
+   elision stay absent (gh-ocannl-3046). *)
+let routine_for_link ~(lowered : Low_level.sealed_routine) segments =
+  let traced_store = fold_segment_stores ~into:lowered segments in
+  match segments with [ single ] -> single | _ -> { lowered with traced_store }
 
 (* The one seal of a compile (docs/design/gh-ocannl-1000.md §2.2): the placement a routine is laid
    out, rendered and linked with, from the placements its segments were scheduled to. [lowered] and
@@ -1583,7 +1592,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     List.iter lowereds ~f:(fun seg ->
         Low_level.validate_lane_bounds ~site:"Raise_backend.compile"
           ~comp_prec:capabilities.compute_prec seg.Low_level.llc);
-    let (proc : (Device.code, fissioned) Either.t), (lowered : Low_level.sealed_routine) =
+    let proc : (Device.code, fissioned) Either.t =
       match lowereds with
       | [] -> assert false
       | [ single ] ->
@@ -1593,7 +1602,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
             Schedule_outcome.tag Schedule_outcome.Backend_compile (fun () ->
                 Compile_cost.time_backend_compile (fun () -> compile ~name bindings single))
           in
-          (Either.First compiled, single)
+          Either.First compiled
       | segments ->
           let seg_names =
             List.mapi segments ~f:(fun i _ -> Kernel_code_cache.segment_kernel_name ~routine:name i)
@@ -1606,12 +1615,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
                 Compile_cost.time_backend_compile (fun () ->
                     compile_batch ~names:(Array.of_list seg_names) bindings (Array.of_list segments)))
           in
-          (* Keep the whole-routine (pre-fission) lowered code: context allocation and I/O analysis
-             need the union footprint, and each segment's [optimized] carries only its projected
-             slice of the traced store -- so fold segment-added entries back in. *)
-          let traced_store = fold_segment_stores ~into:lowered segments in
-          (Either.Second { batch; count = List.length segments }, { lowered with traced_store })
+          Either.Second { batch; count = List.length segments }
     in
+    let lowered = routine_for_link ~lowered lowereds in
     Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
     (* The raw assignments over-approximate what the RESIDUAL schedule needs — a deferral-only
        routine reads nothing at run time, so linking it on a fresh context must not demand its
@@ -2053,15 +2059,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let alias_spans =
       plan_alias_spans ~name ~limits:(Device.hardware_limits ()) ~lowered ~segments
     in
-    (* As in [compile_lowered]: a single kernel allocates from its own segment, a fissioned routine
-       from the whole-routine code with the segment-added store entries folded back. *)
-    let lowered =
-      match segments with
-      | [ single ] -> single
-      | segments ->
-          let traced_store = fold_segment_stores ~into:lowered segments in
-          { lowered with traced_store }
-    in
+    let lowered = routine_for_link ~lowered segments in
     let plan = plan_delta context ~alias_spans lowered in
     let groups =
       List.filter_opt [ plan.dp_working; plan.dp_new_constants; plan.dp_new_root_constants ]
