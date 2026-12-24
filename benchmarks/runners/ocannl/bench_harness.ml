@@ -1377,9 +1377,9 @@ let volatility_field (summary : Ir.C_syntax.volatility_summary) =
     {!time_hermetic} ([calls] timing calls per segment, default {!kernel_calls}). Run the full step
     once before calling so segment inputs are populated; timing mutates segment outputs (and
     re-accumulates accumulators), so restore any state that matters afterwards. [bind] binds the
-    routine's static indices (e.g. the batch index). Used by the [bench_*_diag] runners; the
-    benchmark protocol's counterpart, over the kernels a cell actually shipped, is
-    {!dominant_kernel}. *)
+    routine's static indices (e.g. the batch index). These reconstructed segments retain zeros that
+    GPU compilation may elide from the shipped kernels. The [bench_*_diag] runners use this
+    diagnostic. For the kernels a benchmark cell actually shipped, see {!dominant_kernel}. *)
 let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~bindings ~bind opt =
   let calls = kernel_calls calls in
   let module LL = Ir.Low_level in

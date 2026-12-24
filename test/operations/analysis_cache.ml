@@ -470,10 +470,25 @@ let phase2 () =
         Map.set seg.LL.traced_store ~key:minted ~data:(LL.default_traced_array minted);
     }
   in
-  let added = Context.compile_lowered ~lowered_transform:(fun o -> [ add_node o ]) fb_root fb_l1 in
-  let _delta = Context.link_delta fb_root fb_o1 [ add_node fb_o1 ] in
-  p "a single segment can add a node and keeps it in its store"
-    (Map.mem (List.hd_exn (Context.code_segments added)).LL.traced_store minted);
+  (* The extra node has no code references, so removing its entry models a projected store without
+     leaving a dangling access. Observe the link itself, after the segment census. *)
+  let singleton lowering transform =
+    let lowered = Context.lowered lowering in
+    let lowered_transform o = [ transform o ] in
+    let delta = Context.link_delta fb_root lowered (lowered_transform lowered) in
+    let ctx, _ = Context.link (Context.compile_lowered ~lowered_transform fb_root lowering) in
+    (Context.mem ctx minted, delta.ld_working_bytes)
+  in
+  let baseline = Context.link_delta fb_root fb_o1 [ fb_o1 ] in
+  let allocated, added_bytes = singleton fb_l1 add_node in
+  p "a single segment can add a node to both the link and its plan"
+    (allocated && added_bytes > baseline.ld_working_bytes);
+  let expanded = Context.rebase_lowering ~base:(add_node fb_o1) fb_l2 in
+  let retained, dropped_bytes =
+    singleton expanded (fun o -> { o with LL.traced_store = Map.remove o.LL.traced_store minted })
+  in
+  p "the link and its plan leave a single segment's dropped entry absent"
+    ((not retained) && dropped_bytes = baseline.ld_working_bytes);
   p "two segments that add a node under two records are refused"
     (refused fb_l1 (fun o -> List.map (slices o) ~f:add_node));
   let base_segments (o : LL.optimized) =
