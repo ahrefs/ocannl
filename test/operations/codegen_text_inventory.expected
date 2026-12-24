@@ -1023,6 +1023,7 @@ test/operations/metal_gpu_hang_failure.ml [through Ll_test.link; through Ll_test
 test/operations/metal_reap_failure.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_reap_failure]
 test/operations/metal_routine_log_delivery.ml [through Ll_test.run_routine; run by @test/operations/runtest-metal_routine_log_delivery]
 test/operations/minted_name_labels.ml [through Ll_test.run_routine; run by @test/operations/runtest-minted_name_labels-logged, @test/operations/runtest-minted_name_labels-plain]
+test/operations/multidev_main_domain.ml [through Ll_test.link; run by @test/operations/runtest-multidev_main_domain]
 test/operations/narrow_constant_rounding.ml [through Ll_test.execute; run by @test/operations/runtest-narrow_constant_rounding]
 test/operations/narrow_conv_grad_residency.ml [through Ll_test.execute_fp8; run by @test/operations/runtest-narrow_conv_grad_residency]
 test/operations/narrow_scatter_residency.ml [as-written lowering; run by @test/operations/runtest-narrow_scatter_residency]
@@ -1216,6 +1217,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-metal_routine_log_delivery
 @test/operations/runtest-minted_name_labels-logged
 @test/operations/runtest-minted_name_labels-plain
+@test/operations/runtest-multidev_main_domain
 @test/operations/runtest-narrow_constant_rounding
 @test/operations/runtest-narrow_conv_grad_residency
 @test/operations/runtest-narrow_scatter_residency

@@ -375,12 +375,17 @@ val link : code -> t * routine
     its pool-id counter, its writer events, its constant cache and its single runner, none of them
     synchronized: two domains linking on one device -- on Metal, any two contexts of a single-GPU
     Mac -- can mint one pool id twice, and releases race on the runner too. Every context shares
-    process-wide first-use settings, node creation, and the [multidev_cc] scheduler's main-domain
-    task submission. Below this boundary, the backend state several domains do reach (the
-    [multidev_cc] worker domains, and backend operations driven directly) is hardened: device opens
-    (gh-ocannl-2635, gh-ocannl-2764), Metal's first-use caches (gh-ocannl-2764), every backend's
-    slab table (gh-ocannl-2728 for CUDA and HIP, this issue for Metal), the host timing environment
-    and the node sizes a transfer reads. That hardening is no promise of this interface. *)
+    process-wide first-use settings and node creation.
+
+    On [multidev_cc] alone, even sequential use requires the main domain. Create the context, submit
+    work, wait for the device and release the context there. The scheduler raises [Utils.User_error]
+    on a spawned domain. Use [cc] to run a CPU loop on a spawned domain.
+
+    Below this boundary, the backend state several domains do reach (the [multidev_cc] worker
+    domains, and backend operations driven directly) is hardened: device opens (gh-ocannl-2635,
+    gh-ocannl-2764), Metal's first-use caches (gh-ocannl-2764), every backend's slab table
+    (gh-ocannl-2728 for CUDA and HIP, this issue for Metal), the host timing environment and the
+    node sizes a transfer reads. That hardening is no promise of this interface. *)
 
 val compile_lowered_outcome :
   ?lowered_transform:Ir.Backend_intf.lowered_transform ->

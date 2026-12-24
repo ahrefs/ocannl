@@ -120,14 +120,23 @@ module Multidev (Backend : For_add_scheduler) :
     let st = device.runner.state in
     (not st.busy) && Stdlib.Queue.is_empty st.queue
 
-  let await device =
-    assert (Domain.is_main_domain ());
-    let st = device.runner.state in
+  let require_main_domain operation =
+    if not (Domain.is_main_domain ()) then
+      raise
+        (Utils.User_error
+           [%string "%{name}.%{operation}: use this context from the main domain or choose cc"])
+
+  let wait_for_idle st =
     Mut.lock st.mut;
     while st.keep_spinning && (st.busy || not (Stdlib.Queue.is_empty st.queue)) do
       Stdlib.Condition.wait st.progress st.mut
     done;
-    Mut.unlock st.mut;
+    Mut.unlock st.mut
+
+  let await device =
+    require_main_domain "await";
+    let st = device.runner.state in
+    wait_for_idle st;
     Option.iter st.dev_error ~f:(fun e -> Exn.reraise e @@ get_name device)
 
   (* gh-ocannl-2134: a stopped worker is an answer, not an expiry: [await] then re-raises its error
@@ -135,6 +144,8 @@ module Multidev (Backend : For_add_scheduler) :
   let bounded_await =
     Some
       (fun device ~seconds ->
+        (* A timeout would mark the device wedged before reaching [await]. *)
+        require_main_domain "bounded_await";
         let st = device.runner.state in
         (* Read under the worker's mutex: it dequeues a task and marks itself busy under it, so an
            unlocked read could see the queue emptied and [busy] still unset. *)
@@ -150,7 +161,7 @@ module Multidev (Backend : For_add_scheduler) :
          true))
 
   let schedule_task device task =
-    assert (Domain.is_main_domain ());
+    require_main_domain "schedule_task";
     let st = device.runner.state in
     Option.iter st.dev_error ~f:(fun e -> Exn.reraise e @@ get_name device);
     if not st.keep_spinning then invalid_arg "Multidev_scheduler: device not available";
@@ -173,7 +184,7 @@ module Multidev (Backend : For_add_scheduler) :
     schedule_task ctx.device task
 
   let all_work device =
-    assert (Domain.is_main_domain ());
+    require_main_domain "all_work";
     let state = device.runner.state in
     let is_done = Atomic.make false in
     let work () = assert (Atomic.compare_and_set is_done false true) in
@@ -227,9 +238,11 @@ module Multidev (Backend : For_add_scheduler) :
     { state; domain = Domain.spawn worker }
 
   let%track7_sexp cleanup_device (device : device) : unit =
-    [%log "cleanup_device: await device"];
-    await device;
+    (* The singleton's [devices] table roots its workers for the life of the backend. Should the
+       backend itself become unreachable, a GC finalizer has no caller domain to check or to receive
+       a worker failure. Drain and join even a stopped worker. *)
     let r : runner = device.runner in
+    wait_for_idle r.state;
     Mut.lock r.state.mut;
     r.state.keep_spinning <- false;
     [%log "cleanup_device: broadcasting work_available to wake up the worker"];
@@ -261,6 +274,8 @@ module Multidev (Backend : For_add_scheduler) :
   let devices = lazy (Array.create ~len:(num_devices ()) (None : device option))
 
   let get_device ~ordinal =
+    (* Check before even forcing the pool policy, which can set the caller's affinity. *)
+    require_main_domain "get_device";
     let devices = Lazy.force devices in
     let n = Array.length devices in
     if ordinal < 0 || ordinal >= n then
@@ -271,7 +286,6 @@ module Multidev (Backend : For_add_scheduler) :
     match devices.(ordinal) with
     | Some device -> device
     | None ->
-        assert (Domain.is_main_domain ());
         let device = make_device CPU (spinup_runner ~ordinal) ~ordinal in
         Stdlib.Gc.finalise cleanup_device device;
         devices.(ordinal) <- Some device;

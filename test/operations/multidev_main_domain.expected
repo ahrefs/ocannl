@@ -1,0 +1,9 @@
+multidev_cc device creation: true
+multidev_cc cached device: true
+multidev_cc bounded wait: true
+multidev_cc event recording: true
+multidev_cc run: true
+multidev_cc sync: true
+multidev_cc first release: true
+multidev_retry executes exactly one launch: true
+cc_spawned executes exactly one launch: true
