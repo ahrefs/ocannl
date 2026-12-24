@@ -15,6 +15,8 @@ audited: the shipped routine takes the reference step: true
 reusing: every compile reused the one lowering, the winner's into the search's own context included: true
 reusing: fewer fresh lowerings (analysis-cache lookups) than compiled candidates: true
 reusing: the shipped routine takes the reference step: true
+logged: exactly one untuned control was recorded: true
+logged: every compile reused the one lowering, the winner's into the search's own context included: true
 control: with each reuse lowering afresh, a fresh lowering per compiled candidate: true
 control: the shipped routine takes the reference step: true
 parity: at least three distinct candidates to crown: true
