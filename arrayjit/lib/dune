@@ -136,6 +136,7 @@
   schedule_space
   parallel_chains
   hardware_gate
+  schedule_transforms
   schedule
   schedule_cache
   serial_workgroup
@@ -166,7 +167,9 @@
   hip_timing_phase)
  ; Private: minting [Online_softmax]'s [dp] marker is the license to reassociate its reduction, so
  ; outside the library the one way to it is [Online_softmax.dprob_local], which checks the gate.
+ ; Schedule exposes the checked API. Keep the unchecked transform driver internal.
  (private_modules
+  schedule_transforms
   online_softmax_core
   online_softmax_backward
   online_softmax_fold)

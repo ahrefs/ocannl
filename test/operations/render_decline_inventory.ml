@@ -21,10 +21,11 @@
 
    And an oracle site's constructor must be one the oracle can still produce: [X] is constructed (as
    an expression, not matched) in the body of [op_legality] or of a top-level binding of
-   [oracle_file] that body reaches by unqualified reference to the binding in scope, transitively.
-   Opens and includes introduce no known helper exports here. A reference is an over-approximation
-   of calling; a constructor built only in a nested module, or only outside [oracle_file], is not
-   reached and the site fails as unconsulted -- loudly, never passed.
+   [oracle_file] or [transforms_file] that body reaches by unqualified reference to the binding in
+   scope, transitively. Model the oracle's initial [include Schedule_transforms] as a lexical
+   prefix. This assumes its exported helpers are in scope there. We do not interpret signatures,
+   other opens or includes. A reference over-approximates calling. A constructor built only in a
+   nested module or outside those two files fails as unconsulted.
 
    A [Backend_codegen] cause the scan cannot key (a variable, a computed check name) fails: a new
    decline has to be written in one of the readable forms, which is what makes it countable. So does
@@ -91,6 +92,7 @@ let renderer_files =
 
 let section_title = "Render-time typed declines"
 let section_heading = "## " ^ section_title
+let transforms_file = "schedule_transforms.ml"
 let oracle_file = "schedule.ml"
 let oracle_entry = "op_legality"
 
@@ -372,7 +374,7 @@ let entry_of_bullet bullet =
           Some { entry_key = key; classification })
 
 (* The constructors [oracle_entry] can produce: those constructed in its body or in the body of a
-   top-level binding of [oracle_file] it reaches by lexical binding, transitively. *)
+   top-level binding it reaches by lexical binding, transitively. *)
 let oracle_reasons (structure : Ppxlib.structure) =
   let module Scope = Test_scan.Lexical_scope in
   let bodies = Hashtbl.create (module Int) in
@@ -445,12 +447,20 @@ let audit ~sources ~note : site list * entry list * problem list =
         | Raised exn -> ([], [ Scanner_raised (file, exn) ]))
   in
   let sites = List.concat_map scanned ~f:fst in
+  (* [Privatize_tile_split] is constructed by a helper shared with the transform driver. Parse the
+     two parts together so the lexical walk's byte offsets remain unique. *)
+  let transforms =
+    List.find_map sources ~f:(fun (file, content) ->
+        Option.some_if (String.equal (Stdlib.Filename.basename file) transforms_file) content)
+    |> Option.value ~default:""
+  in
   let reasons = Hash_set.create (module String) and oracle_raised = ref [] in
   List.iter sources ~f:(fun (file, content) ->
       if String.equal (Stdlib.Filename.basename file) oracle_file then
         match
           Test_scan.Scan_attempt.run (fun () ->
-              oracle_reasons (Read.structure_with_inlined_functors ~file content))
+              oracle_reasons
+                (Read.structure_with_inlined_functors ~file (transforms ^ "\n" ^ content)))
         with
         | Scanned found -> Hash_set.iter found ~f:(Hash_set.add reasons)
         | Unparsed _ -> (* reported by the site scan above *) ()

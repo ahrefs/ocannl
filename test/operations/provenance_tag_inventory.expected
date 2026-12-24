@@ -57,27 +57,27 @@ Site -- arrayjit/lib/online_softmax_core.ml, provenance:
   483:online-softmax-state
 Site -- arrayjit/lib/prefix_scan.ml, provenance:
   1758:prefix-scan-state
-Site -- arrayjit/lib/schedule.ml, apply_fold_mma:
-  1003:fold-mma-shared-tile
-Site -- arrayjit/lib/schedule.ml, apply_privatize:
-  185:privatize-acc-tile
-  2546:privatize-acc-touched
-Site -- arrayjit/lib/schedule.ml, apply_split_reduce:
-  184:split-reduce-partials
-Site -- arrayjit/lib/schedule.ml, apply_stage:
-  175:stage-shared-tile
-  176:stage-packed-tile
 Site -- arrayjit/lib/schedule.ml, crossing_promotions:
   177:fission-multi-segment
-Site -- arrayjit/lib/schedule.ml, fragment:
-  178:mma-fragment
-Site -- arrayjit/lib/schedule.ml, optimize_ctx:
-  486:epilogue-workgroup-shared
 Site -- arrayjit/lib/schedule.ml, pr:
   178:fission-live-range-crossing
 Site -- arrayjit/lib/schedule.ml, scatter_packet_nests:
   2443:scatter-mask
-Site -- arrayjit/lib/schedule.ml, scratch:
+Site -- arrayjit/lib/schedule_transforms.ml, apply_fold_mma:
+  1003:fold-mma-shared-tile
+Site -- arrayjit/lib/schedule_transforms.ml, apply_privatize:
+  185:privatize-acc-tile
+  2546:privatize-acc-touched
+Site -- arrayjit/lib/schedule_transforms.ml, apply_split_reduce:
+  184:split-reduce-partials
+Site -- arrayjit/lib/schedule_transforms.ml, apply_stage:
+  175:stage-shared-tile
+  176:stage-packed-tile
+Site -- arrayjit/lib/schedule_transforms.ml, fragment:
+  178:mma-fragment
+Site -- arrayjit/lib/schedule_transforms.ml, optimize_ctx:
+  486:epilogue-workgroup-shared
+Site -- arrayjit/lib/schedule_transforms.ml, scratch:
   1736:mma-pad-scratch
 Site -- arrayjit/lib/tnode.ml, tn:
   49:ndarray-backed
@@ -165,7 +165,8 @@ arrayjit/lib/online_softmax_backward.ml -- 1002
 arrayjit/lib/online_softmax_core.ml -- 483
 arrayjit/lib/online_softmax_fold.ml -- 148
 arrayjit/lib/prefix_scan.ml -- 1758
-arrayjit/lib/schedule.ml -- 175 176 177 178 184 185 486 1003 1736 2443 2546
+arrayjit/lib/schedule.ml -- 177 178 2443
+arrayjit/lib/schedule_transforms.ml -- 175 176 178 184 185 486 1003 1736 2546
 arrayjit/lib/tnode.ml -- 1 16 17 36 39 41 49 161
 arrayjit/lib/tnode.mli -- 13 39 49 1000
 arrayjit/lib/winograd.ml -- 505
