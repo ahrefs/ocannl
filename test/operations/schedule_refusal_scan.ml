@@ -53,7 +53,9 @@ type region = Through of string | Named of string list
 
 let transforms = Through "apply_classified"
 
-(* Once G11 moves fission into its own module, scan that file in full and drop this list. *)
+(* Include [fission_segmented], [fission_replay] and their helpers that return a refusal or build a
+   thunk that can return one. Once G11 moves fission into its own module, scan that file in full and
+   drop this list. *)
 let fission =
   Named
     [
