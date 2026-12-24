@@ -40,6 +40,10 @@ i<+3_rgb = 6 with i = 4_rgb (eq first): v = 4_rgb, axis = 6_rgb: true
 4_rgb<+k = 6 with k = 3_rgb (eq first): v = 3_rgb, axis = 6_rgb: true
 nonpositive kernel 4_rgb<+k = 3 (span=0) refused: true
 negative kernel 4_rgb<+k = 2 (span=-1) refused: true
+Stage1 u^w = 4 with u sized 6 (size first) refused: true
+Stage1 u^w = 4 with u sized 3 (size first) stays pending: true
+Stage1 u^w = 4 with u sized 6 (equation first) refused: true
+Stage1 u^w = 4 with u sized 3 (equation first) stays pending: true
 shared held size 2_rgb^x = 7 and x<+k = 3 (named first) refused: true
 shared held size 4_rgb<+x = 8 and x<+k = 3 (named first) refused: true
 shared held size 2_rgb^x = 7 and x<+k = 3 (window first) refused: true

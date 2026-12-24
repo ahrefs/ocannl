@@ -358,6 +358,26 @@ let () =
          ~dims:[ win; plain 2 ]
          (fun () -> ignore (run_stages [ dim_size win 2 ] : _ * _)));
 
+      (* Both summands stay open, so the held size needs the pass's pending equation. Running
+         through Stage2 would spend the size and mask a missed Stage1 check. *)
+      List.iter
+        [ ("size first", true); ("equation first", false) ]
+        ~f:(fun (order, size_first) ->
+          let u = Row.Var (Row.get_var ()) and w = Row.Var (Row.get_var ()) in
+          let sum = Row.Concat [ u; w ] and total = plain 4 in
+          let equation = eq sum total in
+          let run n =
+            let size = dim_size u n in
+            let jobs = if size_first then [ size; equation ] else [ equation; size ] in
+            Row.solve_inequalities ~stage:Stage1 jobs Row.empty_env
+          in
+          check_refused (Printf.sprintf "Stage1 u^w = 4 with u sized 6 (%s) refused" order)
+            ~substring:"components exceed" ~dims:[ sum; total ] (fun () -> ignore (run 6 : _ * _));
+          let pending, _ = run 3 in
+          p_exists
+            (Printf.sprintf "Stage1 u^w = 4 with u sized 3 (%s) stays pending" order)
+            pending ~f:(Row.equal_constraint_ equation));
+
       (* Shared held-size controls in both arrival orders. *)
       List.iter [ 3; 4 ] ~f:(fun target ->
           List.iter

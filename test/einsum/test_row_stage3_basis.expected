@@ -51,6 +51,8 @@ owner parity 1 Terminal_row [2; x] total 6 (queued) -> [2(default); 3(default)]:
 owner parity 1 Terminal_row [2; x] total 6 (installed) -> [2(default); 3(default)]: true
 owner parity 1 Shape_row [2; x] total 6 (queued) -> [6(default)], x=6(default): true
 owner parity 1 Shape_row [2; x] total 6 (installed) -> [6(default)], x=6(default): true
+total 6 under [2; x], Stage3 equality before Shape_row keeps [2; 3]: true
+total 6 under [2; x], Stage4 Shape_row takes [6] and Stage5 refuses [2; 3]: true
 owner parity 1 Stage5 both owners [1] unit (queued) -> [1(default)]: true
 owner parity 1 Stage5 both owners [1] unit (installed) -> [1(default)]: true
 owner parity 1 Terminal_row [2; x] total 3 (queued) -> [3(default)], x=3(default): true

@@ -735,9 +735,41 @@ let () =
   parity `Terminal "1 Terminal_row [2; x; 6]"
     (fun x -> full [ dim_default 2; Row.Var x; dim_default 6 ] x)
     six;
-  let unknown_tail x = [ closed_row ~dims:[ dim_default 2; Row.Var x ] () ] in
+  let unknown_tail_cap x = closed_row ~dims:[ dim_default 2; Row.Var x ] () in
+  let unknown_tail x = [ unknown_tail_cap x ] in
   parity `Terminal "1 Terminal_row [2; x] total 6" unknown_tail "[2(default); 3(default)]";
   parity ~factor:"6(default)" `Shape "1 Shape_row [2; x] total 6" unknown_tail six;
+  (* gh-ocannl-3051: Stage4 can commit the singleton before a later equality fixes the rank. *)
+  let step stage jobs (pending, env) = Row.solve_inequalities ~stage (jobs @ pending) env in
+  let shape_with_equality ~early =
+    let v = Row.get_row_var () and x = Row.get_var () in
+    let r = open_row v in
+    let total = Row.Rows_constr { r = One_row r; constr = total_elems 6; origin } in
+    let cap = Row.Row_ineq { res = unknown_tail_cap x; opnd = r; origin } in
+    let r2 = closed_row ~dims:[ dim_default 2; dim_default 3 ] () in
+    let eq = Row.Row_eq { r1 = r; r2; origin } in
+    let initial = step Stage1 [ total; cap ] ([], Row.empty_env) in
+    let before = if early then step Stage3 [ eq ] initial else initial in
+    let shape = Row.Shape_row (Row.subst_row (snd before) r, origin) in
+    (v, eq, step Stage4 [ shape ] before)
+  in
+  p "total 6 under [2; x], Stage3 equality before Shape_row keeps [2; 3]"
+    (match
+       let v, _, (pending, env) = shape_with_equality ~early:true in
+       (v, Row.solve_closing_stages ~stages:[ Stage6a; Stage6b; Stage7 ] pending env)
+     with
+    | v, ([], env) -> String.equal (row_dims_str env v) "[2(default); 3(default)]"
+    | _ | (exception Row.Shape_error _) -> false);
+  p "total 6 under [2; x], Stage4 Shape_row takes [6] and Stage5 refuses [2; 3]"
+    (match shape_with_equality ~early:false with
+    | exception Row.Shape_error _ -> false
+    | v, eq, after -> (
+        is_singleton_with_basis (snd after) v ~d:6 ~basis:"default"
+        &&
+        match step Stage5 [ eq ] after with
+        | _ -> false
+        | exception Row.Shape_error (msg, _) ->
+            String.is_substring msg ~substring:"Mismatching number of axes"));
   parity
     ~constr:(fun _ -> total_elems 1)
     `Unit "1 Stage5 both owners [1] unit"
@@ -797,7 +829,6 @@ let () =
     let total = Row.Rows_constr { r = One_row r; constr = range 1 4 (); origin } in
     let cap res = Row.Row_ineq { res; opnd = r; origin } in
     let shape = Row.Shape_row (r, origin) in
-    let step stage jobs (pending, env) = Row.solve_inequalities ~stage (jobs @ pending) env in
     let start caps = step Stage1 (total :: List.map caps ~f:cap) ([], Row.empty_env) in
     let ok =
       match run start step shape total cap with
