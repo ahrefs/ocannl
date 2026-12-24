@@ -76,9 +76,18 @@ fixture() {
   ineq Stage1 "(beg_dims ()) (dims ($ONE)) (bcast Broadcastable)" "(beg_dims ()) (dims ($TOP)) (bcast Broadcastable)"
   ineq Stage1 "(beg_dims ($AFFINE)) (dims ((Concat ($ONE (Var ((id 84) (name ()))))) $SYM)) (bcast (Row_var (Row_var 83)))" "$BC"
   ineq Stage1 "(beg_dims (${AFFINE/use_padding true/use_padding false})) (dims ((Concat ($ONE (Var ((id 84) (name ()))))) $SYM)) (bcast (Row_var (Row_var 83)))" "$BC"
-  equation "$BC"
-  equation "$BC"
-  echo " ${P}stage = Stage6a"
+  echo ' 14.1ms / 14101213ns - debug solve_inequalities end'
+  local stage
+  for stage in Stage1 Stage1 Stage6a; do
+    echo ' debug process_constraint begin "fixture/row_solver.ml":8979:35: 14.2ms / 14188748ns'
+    echo "  ${P}stage = $stage"
+    equation "$BC"
+    echo ' 14.3ms / 14209095ns - debug process_constraint end'
+  done
+  # An empty pass can log a stage after the last constraint and before a direct call.
+  echo 'debug solve_inequalities begin "fixture/row_solver.ml":5354:35: 14.4ms / 14396521ns'
+  echo " ${P}stage = Stage7"
+  echo '14.5ms / 14499530ns - debug solve_inequalities end'
   equation "$BC"
 }
 fixture >"$TMP/trace"
@@ -92,10 +101,12 @@ cat >"$TMP/want" <<'WANT'
 40 Stage1 <bc>,1 >= <bc>,bcast_if_1=1
 50 Stage1 conv_pad(2*v85+1+v86),..83..,(1^v84),(Sym ((sym s3) (sym_basis default) (sym_proj_id ()))) >= <bc>
 64 Stage1 conv(2*v85+1+v86),..83..,(1^v84),(Sym ((sym s3) (sym_basis default) (sym_proj_id ()))) >= <bc>
-78 Stage1 ..83.. = <bc>
-81 Stage1 83 := <bc>
-99 Stage6a ..83.. = <bc>
-102 Stage6a 83 := <bc>
+81 Stage1 ..83.. = <bc>
+84 Stage1 83 := <bc>
+107 Stage6a ..83.. = <bc>
+110 Stage6a 83 := <bc>
+121 ? ..83.. = <bc>
+124 ? 83 := <bc>
 WANT
 # The tool's verdict on a trace, into $out and $err, its status in rc.
 digest() { # TOOL TRACE
@@ -118,7 +129,7 @@ fi
 check_digest() { # TOOL [TRACE]
   digest "$1" "${2:-$TMP/trace}"
   [ "$rc" = 0 ] && cmp -s "$out" "$TMP/want" &&
-    grep -qF 'row-trace-compact: 6 solve_row_ineq, 5 distinct, 3 unify_row, 2 distinct, 3 record_row_solution, 2 distinct, 1 template mints, 0 unparsed' "$err"
+    grep -qF 'row-trace-compact: 6 solve_row_ineq, 5 distinct, 4 unify_row, 3 distinct, 4 record_row_solution, 3 distinct, 1 template mints, 0 unparsed' "$err"
 }
 check_in_file() { check_digest "$1" "$TMP/trace-in-file"; } # TOOL
 # A crash inside the call: the arguments are logged, no scope edge follows.
@@ -189,8 +200,12 @@ if harness_leg 'each call prints once per stage, each template once, one element
   else report 1 'the digest of the fixture' "exit $rc; $(cat "$out" "$err")"; fi
   control 'a later stage of the same call is kept' check_digest no-stage \
     'key = (stage, left, right)' 'key = (left, right)'
-  control 'equations and solutions inherit the preceding stage' check_digest no-inheritance \
+  control 'equations and solutions inherit the constraint stage' check_digest no-inheritance \
     'arguments["stage"] = stage' 'arguments["stage"] = "?"'
+  control 'a direct call cannot inherit a closed constraint stage' check_digest no-reset \
+    'if line.rstrip().endswith(" - debug process_constraint end"):' 'if False:'
+  control 'an empty pass cannot supply the stage of a direct call' check_digest any-stage \
+    'if expect_stage:' 'if STAGE.match(line):'
   control 'a template cache hit is no mint' check_digest every-sighting \
     'if value not in minted:' 'if True:'
   control 'the basis of a solved dim is kept' check_digest no-basis \

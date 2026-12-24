@@ -36,3 +36,5 @@ See the `Important Debug Settings` list in `AGENTS.md` for the config keys that 
   tools/row-trace-compact.py _build/default/test/einsum/test_row_closure_guess.exe.output
   tools/test-row-trace-compact.sh --live _build/default/test/einsum/test_row_closure_guess.exe.output --only '#live'
   ```
+
+  For another standalone test, substitute its directory and name in the first two commands. The `#live` check is specific to this fixture.

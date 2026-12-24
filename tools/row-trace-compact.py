@@ -9,15 +9,17 @@ OCANNL_LOG_LEVEL_ROW=9 and run with debug_backend=flushing and log_level=9. See 
 scope edges and value lines. In a log file it prefixes only scope edges. Both forms are streamed.
 test_row_closure_guess produced about 5 MB, test_trial_rollback 838 MB and batch_norm_closure over 3 GB.
 
-Only the following three scopes and `templ_v` are read. Dimension equations and the call tree
+Only the following three scopes and `templ_v` produce records. Dimension equations and the call tree
 are out of scope. Each distinct call (kind, stage, rendered operands) prints at its first occurrence:
 
   LINE STAGE RES >= OPND    solve_row_ineq
   LINE STAGE R1 = R2        unify_row
   LINE STAGE V := ROW       record_row_solution
 
-LINE is the 1-based trace line where the scope opens. Only inequalities log their own stage.
-Equations and solutions use the last preceding `stage = StageN`, or ? if none was logged. A row reads
+LINE is the 1-based trace line where the scope opens. Operands are the logged arguments on entry.
+In particular, `:=` shows the value before the solver substitutes any newly solved dimensions.
+Only inequalities log their own stage. Equations and solutions inherit the stage logged at the
+start of `process_constraint`. A direct call or a trace missing that context shows ?. A row reads
 `BEG,..V..,DIMS` as in the solver, V the id of the row variable, or `BEG,<bc>,DIMS` for a closed
 (Broadcastable) row, with one comma-separated element per axis:
 
@@ -50,6 +52,7 @@ import sys
 ARGUMENT = re.compile(r"\s*(?:debug )?(\w+) = (.*)$")
 CALLS = ("solve_row_ineq", "unify_row", "record_row_solution")
 CALL_BEGIN = re.compile(r"\s*debug (" + "|".join(CALLS) + r") begin\b")
+CONSTRAINT_BEGIN = re.compile(r"\s*debug process_constraint begin\b")
 STAGE = re.compile(r"\s*(?:debug )?stage = (Stage\w+)\s*$")
 # Any scope edge ends the argument list: the arguments are the scope's first log entries.
 SCOPE_EDGE = re.compile(r"\s*debug \w+ begin\b|.* - debug \w+ end\s*$")
@@ -142,10 +145,16 @@ def events(trace):
     at the end of the trace: a crash can end a trace right inside the call."""
     begun, arguments, name = 0, None, None
     stage = "?"
+    expect_stage = False
     for number, line in enumerate(trace, 1):
-        logged_stage = STAGE.match(line)
-        if logged_stage:
-            stage = logged_stage[1]
+        # A direct Shape deduction can follow an empty pass that logged a stage
+        # even after the last constraint ended.
+        if expect_stage:
+            logged_stage = STAGE.match(line)
+            stage = logged_stage[1] if logged_stage else "?"
+        expect_stage = CONSTRAINT_BEGIN.match(line) is not None
+        if line.rstrip().endswith(" - debug process_constraint end"):
+            stage = "?"
         if arguments is not None:
             if not SCOPE_EDGE.match(line):
                 logged = ARGUMENT.match(line)
