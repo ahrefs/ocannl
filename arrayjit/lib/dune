@@ -137,6 +137,7 @@
   parallel_chains
   hardware_gate
   schedule_transforms
+  schedule_legality
   schedule
   schedule_cache
   serial_workgroup
@@ -170,6 +171,7 @@
  ; Schedule exposes the checked API. Keep the unchecked transform driver internal.
  (private_modules
   schedule_transforms
+  schedule_legality
   online_softmax_core
   online_softmax_backward
   online_softmax_fold)

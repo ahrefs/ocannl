@@ -22,10 +22,10 @@
    And an oracle site's constructor must be one the oracle can still produce: [X] is constructed (as
    an expression, not matched) in the body of [op_legality] or of a top-level binding of
    [oracle_file] or [transforms_file] that body reaches by unqualified reference to the binding in
-   scope, transitively. Model the oracle's initial [include Schedule_transforms] as a lexical
-   prefix. This assumes its exported helpers are in scope there. We do not interpret signatures,
-   other opens or includes. A reference over-approximates calling. A constructor built only in a
-   nested module or outside those two files fails as unconsulted.
+   scope, transitively. Model the oracle's initial [open Schedule_transforms] as a lexical prefix.
+   This assumes its exported helpers are in scope there. We do not interpret signatures, other opens
+   or includes. A reference over-approximates calling. A constructor built only in a nested module
+   or outside those two files fails as unconsulted.
 
    A [Backend_codegen] cause the scan cannot key (a variable, a computed check name) fails: a new
    decline has to be written in one of the readable forms, which is what makes it countable. So does
@@ -34,7 +34,7 @@
    [renderer_files] every [Cause_at] is constructed at [Backend_codegen], so a render-time decline
    cannot leave the inventory by naming another phase.
 
-   An oracle site is read by the NAME [Schedule], which denotes [arrayjit/lib/schedule.ml] only
+   The renderer calls through the facade [Schedule], which denotes [arrayjit/lib/schedule.ml] only
    while nothing in the corpus rebinds it; so a module of that name bound anywhere in the corpus (a
    module binding or declaration, a [let module], a functor parameter, a first-class module unpacked
    into it) fails, and an alias under another name leaves the call unreadable. The libraries outside
@@ -93,7 +93,8 @@ let renderer_files =
 let section_title = "Render-time typed declines"
 let section_heading = "## " ^ section_title
 let transforms_file = "schedule_transforms.ml"
-let oracle_file = "schedule.ml"
+let oracle_file = "schedule_legality.ml"
+let oracle_module = String.capitalize (Stdlib.Filename.chop_extension oracle_file)
 let oracle_entry = "op_legality"
 
 (* The field that names a decline, per cause constructor: a string literal, or a constant
@@ -106,9 +107,9 @@ let literal_fields =
     ("Backend_rejected", "stage");
   ]
 
-let oracle_module = "Schedule"
+let facade_module = "Schedule"
 let cause_suffix = "_cause"
-let paired_marker = "paired (`" ^ oracle_module ^ "."
+let paired_marker = "paired (`" ^ facade_module ^ "."
 let render_only_marker = "render-only, because "
 
 type origin = Literal | Oracle of string
@@ -158,7 +159,7 @@ let describe = function
       Printf.sprintf
         "%s:%d: a Cause_at (%s, _) whose decline the scan cannot key: name it in the cause's \
          record with a literal, or build it from an oracle reason through a %s.*%s function"
-        file line render_phase oracle_module cause_suffix
+        file line render_phase facade_module cause_suffix
   | Off_phase { file; line } ->
       Printf.sprintf
         "%s:%d: a Cause_at in the renderer constructed at a phase other than %s: a render-time \
@@ -173,7 +174,7 @@ let describe = function
       Printf.sprintf
         "%s:%d: binds a module named %s, so an oracle site's %s.*%s call would no longer name the \
          op-legality oracle"
-        file line oracle_module oracle_module cause_suffix
+        file line facade_module facade_module cause_suffix
   | Rebinds_cause_at { file; line } ->
       Printf.sprintf
         "%s:%d: rebinds the Cause_at exception under another name, so declines raised through it \
@@ -193,7 +194,7 @@ let describe = function
       Printf.sprintf
         "%s:%d: the note classifies `%s` against how its site builds it (%s): an oracle-built \
          decline is \"paired (`%s.%s`)\", a literal one \"render-only, because ...\""
-        s.file s.line s.key (origin_to_string s.origin) oracle_module s.key
+        s.file s.line s.key (origin_to_string s.origin) facade_module s.key
   | Stale e -> Printf.sprintf "the note's entry `%s` names no decline any site raises" e.entry_key
   | Unlabelled_entry e ->
       Printf.sprintf "the note's entry `%s` says neither %S nor %S" e.entry_key
@@ -227,8 +228,8 @@ let identity (cause : Ppxlib.expression) : (string * origin) option =
   | Pexp_apply (fn, args) -> (
       match Option.map (Read.longident_of fn) ~f:List.rev with
       | Some (name :: m :: _)
-        when String.equal m oracle_module && String.is_suffix name ~suffix:cause_suffix -> (
-          let via = oracle_module ^ "." ^ name in
+        when String.equal m facade_module && String.is_suffix name ~suffix:cause_suffix -> (
+          let via = facade_module ^ "." ^ name in
           match
             List.filter_map args ~f:(fun (_, (arg : Ppxlib.expression)) ->
                 match arg.pexp_desc with
@@ -244,7 +245,7 @@ let scan_source ~file content : site list * problem list =
   let sites = ref [] and problems = ref [] in
   let in_renderer = List.mem renderer_files (Stdlib.Filename.basename file) ~equal:String.equal in
   let binds ({ txt; loc } : string option Ppxlib.loc) =
-    if Option.equal String.equal txt (Some oracle_module) then
+    if Option.equal String.equal txt (Some facade_module) then
       problems := Shadows_oracle { file; line = loc.loc_start.pos_lnum } :: !problems
   in
   let iterator =
@@ -502,7 +503,7 @@ let audit ~sources ~note : site list * entry list * problem list =
    classifications, each way the two sides can disagree, and what is not a site. Every snippet but
    the parse-failure control type-checks (build-and-test.md, Repository scans) as a module of its
    own opening this prelude, which stands in for [Schedule_outcome]; the [oracle_file] fixture is
-   the module [Schedule], and a corpus is checked in its listed order, the oracle fixture first:
+   re-exported by [Schedule], and a corpus is checked in its listed order, the oracle fixture first:
 
    {v type phase = Transform | Backend_codegen | Backend_compile type resource = Workgroup_memory
    type cause = | Illegal_schedule of { check : string; detail : string } | Unsupported of { feature
