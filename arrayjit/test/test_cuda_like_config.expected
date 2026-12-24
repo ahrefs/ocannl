@@ -1,3 +1,43 @@
+Relu_gate int32
+((a > 0)
+  ? b
+  : 0)
+((a > 0) ? b : 0)
+Relu_gate bfloat16
+((__bfloat162float(a) > 0.0f)
+  ? b
+  : __float2bfloat16(0.0f))
+((__bfloat162float(a) > 0.0f) ? b : __float2bfloat16(0.0f))
+Relu_gate half
+((__hgt(a, __ushort_as_half((unsigned short)0x0000U)))
+  ? b
+  : __ushort_as_half((unsigned short)0x0000U))
+((__hgt(a, __ushort_as_half((unsigned short)0x0000U))) ? b : __ushort_as_half((unsigned short)0x0000U))
+Relu_gate single
+((a > 0.0f)
+  ? b
+  : 0.0f)
+((a > 0.0f) ? b : 0.0f)
+Relu_gate double
+((a > 0.0)
+  ? b
+  : 0.0)
+((a > 0.0) ? b : 0.0)
+Relu_gate uint4x32
+((a > 0)
+  ? b
+  : 0)
+((a > 0) ? b : 0)
+Relu_gate uint32
+((a > 0u)
+  ? b
+  : 0u)
+((a > 0u) ? b : 0u)
+Relu_gate uint64
+((a > 0ULL)
+  ? b
+  : 0ULL)
+((a > 0ULL) ? b : 0ULL)
 CUDA bfloat16 addition keeps its intrinsic: true
 HIP bfloat16 addition keeps its native operator: true
 CUDA approximate tanh is its intrinsic under fast math, and the library's without it: true

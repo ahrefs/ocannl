@@ -280,51 +280,44 @@ struct
   let complete_timing_identity _device identity = identity
   let thread_scratch_limit _device = None
 
+  open struct
+    let fresh_context device ~parent ~ctx_buffers ~optimize_ctx ~merge_buffer_node =
+      Alloc_census.count_context_created ();
+      let constant_root, held_constant_pools =
+        match parent with
+        | None -> (Atomic.fetch_and_add next_constant_root 1, Set.empty (module Int))
+        | Some parent ->
+            let root = parent.constant_root in
+            (root, hold_constants device (constant_pools_of device ~root ctx_buffers))
+      in
+      {
+        device;
+        parent;
+        ctx_buffers;
+        finalized = Atomic.make false;
+        finalizing = Atomic.make false;
+        finalize_mutex = Stdlib.Mutex.create ();
+        released_pool_ids = Set.empty (module Int);
+        upload_tip = ref ctx_buffers;
+        upload_arenas = fresh_upload_arenas ();
+        release_hooks = fresh_release_hooks ();
+        routine_releases = ref [];
+        optimize_ctx;
+        held_constant_pools;
+        constant_root;
+        merge_buffer_node;
+      }
+  end
+
   let make_context ?(ctx_buffers = Map.empty (module Tnode)) ?optimize_ctx device =
     let optimize_ctx = Option.value_or_thunk optimize_ctx ~default:Low_level.empty_optimize_ctx in
-    Alloc_census.count_context_created ();
-    {
-      device;
-      parent = None;
-      ctx_buffers;
-      finalized = Atomic.make false;
-      finalizing = Atomic.make false;
-      finalize_mutex = Stdlib.Mutex.create ();
-      released_pool_ids = Set.empty (module Int);
-      upload_tip = ref ctx_buffers;
-      upload_arenas = fresh_upload_arenas ();
-      release_hooks = fresh_release_hooks ();
-      routine_releases = ref [];
-      optimize_ctx;
-      held_constant_pools = Set.empty (module Int);
-      constant_root = Atomic.fetch_and_add next_constant_root 1;
-      merge_buffer_node = None;
-    }
+    fresh_context device ~parent:None ~ctx_buffers ~optimize_ctx ~merge_buffer_node:None
 
   let make_child ?ctx_buffers ?optimize_ctx ?merge_buffer_node parent =
     let ctx_buffers = Option.value ctx_buffers ~default:parent.ctx_buffers in
     let optimize_ctx = Option.value optimize_ctx ~default:parent.optimize_ctx in
     let merge_buffer_node = Option.value merge_buffer_node ~default:parent.merge_buffer_node in
-    Alloc_census.count_context_created ();
-    {
-      device = parent.device;
-      parent = Some parent;
-      ctx_buffers;
-      finalized = Atomic.make false;
-      finalizing = Atomic.make false;
-      finalize_mutex = Stdlib.Mutex.create ();
-      released_pool_ids = Set.empty (module Int);
-      upload_tip = ref ctx_buffers;
-      upload_arenas = fresh_upload_arenas ();
-      release_hooks = fresh_release_hooks ();
-      routine_releases = ref [];
-      optimize_ctx;
-      held_constant_pools =
-        hold_constants parent.device
-          (constant_pools_of parent.device ~root:parent.constant_root ctx_buffers);
-      constant_root = parent.constant_root;
-      merge_buffer_node;
-    }
+    fresh_context parent.device ~parent:(Some parent) ~ctx_buffers ~optimize_ctx ~merge_buffer_node
 end
 
 (** An interface to adding schedulers for stream-agnostic (typically CPU) backend implementations.

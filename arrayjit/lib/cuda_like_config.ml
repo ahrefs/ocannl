@@ -554,6 +554,14 @@ struct
       let w v = string widen ^^ parens v in
       group (string narrow ^^ parens (func "ocannl_pow_f32" (w v1) (w v2)))
     in
+    let relu_gate ~positive ~zero v1 v2 =
+      group
+        (parens
+           (group (parens (positive v1))
+           ^^ ifflat
+                (space ^^ string "? " ^^ v2 ^^ string " : " ^^ string zero)
+                (nest 2 (break 1 ^^ string "? " ^^ v2 ^^ break 1 ^^ string ": " ^^ string zero))))
+    in
     (* The predicate consumes the condition once. The ternary still guards the payload and
        determines the result type. *)
     let sat01_gate ~zero predicate v2 =
@@ -615,74 +623,18 @@ struct
         invalid_arg
           (Dialect.error_prefix ^ ".binop_syntax: ToPowOf not supported for integer precisions")
     | Relu_gate, (Byte_prec _ | Uint16_prec _ | Int32_prec _ | Int64_prec _) ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (v1 ^^ string " > 0"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "0")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "0"))))
+        relu_gate ~positive:(fun x -> x ^^ string " > 0") ~zero:"0"
     | Relu_gate, Bfloat16_prec _ ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (string "__bfloat162float(" ^^ v1 ^^ string ") > 0.0f"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "__float2bfloat16(0.0f)")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "__float2bfloat16(0.0f)"))))
+        relu_gate
+          ~positive:(fun x -> string "__bfloat162float(" ^^ x ^^ string ") > 0.0f")
+          ~zero:"__float2bfloat16(0.0f)"
     | Relu_gate, Half_prec _ ->
         (* HIP's clang has no [0.0h] half literal; compare via [__hgt] against a bitcast zero. *)
-        fun v1 v2 ->
-          group
-            (parens
-               (group
-                  (parens
-                     (string "__hgt(" ^^ v1 ^^ string ", __ushort_as_half((unsigned short)0x0000U))"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                    ^^ string "__ushort_as_half((unsigned short)0x0000U)")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                       ^^ string "__ushort_as_half((unsigned short)0x0000U)"))))
-    | Relu_gate, Single_prec _ ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (v1 ^^ string " > 0.0f"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "0.0f")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "0.0f"))))
-    | Relu_gate, Double_prec _ ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (v1 ^^ string " > 0.0"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "0.0")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "0.0"))))
-    | Relu_gate, Uint4x32_prec _ ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (v1 ^^ string " > 0"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "0")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "0"))))
+        let zero = "__ushort_as_half((unsigned short)0x0000U)" in
+        relu_gate ~positive:(fun x -> string "__hgt(" ^^ x ^^ string (", " ^ zero ^ ")")) ~zero
+    | Relu_gate, Single_prec _ -> relu_gate ~positive:(fun x -> x ^^ string " > 0.0f") ~zero:"0.0f"
+    | Relu_gate, Double_prec _ -> relu_gate ~positive:(fun x -> x ^^ string " > 0.0") ~zero:"0.0"
+    | Relu_gate, Uint4x32_prec _ -> relu_gate ~positive:(fun x -> x ^^ string " > 0") ~zero:"0"
     | Satur01_gate, Byte_prec _ ->
         sat01_compare ~convert:"(float)" "0.0f" "1.0f" ~zero:"(unsigned char)0"
     | Satur01_gate, Half_prec _ ->
@@ -750,28 +702,8 @@ struct
     | ToPowOf, (Uint32_prec _ | Uint64_prec _) ->
         invalid_arg
           (Dialect.error_prefix ^ ".binop_syntax: ToPowOf not supported for integer precisions")
-    | Relu_gate, Uint32_prec _ ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (v1 ^^ string " > 0u"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "0u")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "0u"))))
-    | Relu_gate, Uint64_prec _ ->
-        fun v1 v2 ->
-          group
-            (parens
-               (group (parens (v1 ^^ string " > 0ULL"))
-               ^^ ifflat
-                    (space ^^ string "?" ^^ space ^^ v2 ^^ space ^^ string ":" ^^ space
-                   ^^ string "0ULL")
-                    (nest 2
-                       (break 1 ^^ string "?" ^^ space ^^ v2 ^^ break 1 ^^ string ":" ^^ space
-                      ^^ string "0ULL"))))
+    | Relu_gate, Uint32_prec _ -> relu_gate ~positive:(fun x -> x ^^ string " > 0u") ~zero:"0u"
+    | Relu_gate, Uint64_prec _ -> relu_gate ~positive:(fun x -> x ^^ string " > 0ULL") ~zero:"0ULL"
     | Satur01_gate, Uint32_prec _ -> sat01_compare "0u" "1u" ~zero:"0u"
     | Satur01_gate, Uint64_prec _ -> sat01_compare "0ULL" "1ULL" ~zero:"0ULL"
 
