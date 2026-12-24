@@ -637,10 +637,13 @@ val driver_init_test_stall : (unit -> unit) option ref
 (** Test-only: run right before a GPU backend's one-time driver initialization call. *)
 
 val poll_within : seconds:float -> (unit -> bool) -> bool
-(** [poll_within ~seconds ready] polls [ready] until it answers [true] (then [true]) or [seconds] of
-    host wall time pass (then [false], after asking once more): a spin for the first 0.1 s, then a
-    one-millisecond sleep between polls (gh-ocannl-2134, the shared body of [Backend.await_within]).
-*)
+(** [poll_within ~seconds ready] returns [true] as soon as [ready] succeeds. Once [seconds] of host
+    wall time have elapsed, it asks once more before returning [false].
+
+    CUDA and HIP include this wait in autotuning measurements. We spin for the first 100 ms because
+    sleeping after 64 spins shifted the isolated 512×512 matmul median outside the controls'
+    interquartile range on CUDA and discrete HIP (gh-ocannl-2960). Thereafter we request 1 ms sleeps
+    between polls. The OS can delay wake-up further, so the final poll can fall past the bound. *)
 
 val with_device_init_deadline : backend_name:string -> (unit -> 'a) -> 'a
 (** Runs a device init or query under [device_init_deadline] seconds, dying by SIGALRM past it. *)

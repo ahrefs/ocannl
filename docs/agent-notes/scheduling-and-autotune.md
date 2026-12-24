@@ -2151,6 +2151,22 @@ files.
   The fixture fails both windows of one contender, separately at recompile and before dispatch,
   and pins the cause-key counts, census sum, rollback and normal crown without poisoning; the count
   claims fail on the base. A refused timing window (`NOT TIMED`) remains outside the decline census.
+- **Bounded CUDA and HIP waits deliberately spin for the first 100 ms** (gh-ocannl-2960).
+  `Autotune.time_routine` stops its clock after the wait, so wake-up lag enters the reading.
+  The Linux pilot at `4e91a5903` compared `Utils.poll_within` with 64 spins followed by sleeps
+  capped at the least of 1% of elapsed time, 1 ms and the time left. A 1 µs sleep overshot by
+  a median 52 µs on rog-nv-linux (CUDA) and 57 µs on tuf-amd-linux (discrete HIP). With a
+  known 10 ms completion deadline and a stream query per poll, median waiter CPU time fell
+  from 10 ms to 0.15 and 0.65 ms respectively, but median return lag rose from 0.5 to 118 µs
+  and from 1.4 to 107 µs.
+
+  For square f32 matmuls (64, 256, 512) in isolated and queued modes, the pilot interleaved
+  two identical controls and the candidate (12 calls per arm after warmup, `~repeats:3`).
+  Adoption required the candidate median inside the pooled controls' middle 50% and an
+  interquartile range no wider in all six cases. Only one case passed per backend. At 512 isolated,
+  CUDA moved from 205.9 µs (middle 50% 204.5–206.4) to 215.0 µs and discrete HIP from 266.0 µs
+  (261.3–267.5) to 278.8 µs. Keep the spin on both. Unified HIP shares the policy but was
+  unmeasured. Metal has its own bounded wait.
 - **Every timing wait is bounded on the host, and an expiry ends the search** (gh-ocannl-2134).
   `time_routine` waits through `D.await_within` (`Context.await_within`), never a bare `sync`:
   the bound on a wait closing `depth` launches is `max 60 s (20 x depth x reference)`
