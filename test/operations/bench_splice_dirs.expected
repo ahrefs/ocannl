@@ -17,7 +17,13 @@ the digest prefix selects the three Q segments across both routines: true
 each arm holds the control's four schedule entries and its placement decision: true
 the treatment arm takes the targets' schedules from the treatment and the rest from the control: true
 a spliced entry carries no timing: the hybrid was never measured: true
-a spliced entry names the kernels it replays to: the treatment's at the targets: true
+a spliced entry starts without a final identity, an unchanged one keeps the control's: true
+a program no placement decision is about compiles no hybrid: true
+nor does the control arm: true
+the routine the control's decision ships is compiled as the hybrid, and only that one: true
+its entry then has the compiled kernels' identity, and the same schedule: true
+a placement decision that does not apply to the program is skipped: true
+a hybrid that does not compile is an error, with the compiler's reason: true
 an entry replayed unchanged keeps its measurements: true
 the control arm is the control's cache: true
 an untargeted whole-routine entry replays the control's schedule in both arms: true
@@ -49,8 +55,6 @@ a whole-routine prelude that differs: entry 111111111111: the two winners' whole
 a whole-routine prelude that differs is refused, naming "preludes differ": true
 a target in a shipping routine the treatment won whole: entry 111111111111 (k-step): a target selects segments of it, but the treatment's winner is whole-routine, so it has no segments to splice
 a target in a shipping routine the treatment won whole is refused, naming "whole-routine": true
-a target in an entry that does not say which kernels it measured: entry 111111111111: the treatment's entry records no final identity
-a target in an entry that does not say which kernels it measured is refused, naming "the treatment's entry records no final identity": true
 one key held for two source digests: entry k-arm-b: the two caches hold it for different source digests
 one key held for two source digests is refused, naming "different source digests": true
 == listing, arm B's winner whole-routine in the treatment

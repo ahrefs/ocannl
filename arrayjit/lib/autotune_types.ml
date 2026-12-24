@@ -1712,14 +1712,16 @@ module type Driver = sig
     lowering ->
     code Ir.Schedule_outcome.outcome
 
+  val code_segments : code -> Ir.Low_level.sealed_routine list
+
   val link_outcome :
     provenance:Ir.Schedule_outcome.provenance ->
     ?candidate:string ->
     code ->
     (ctx * routine) Ir.Schedule_outcome.outcome
   (** The compile stages, with {!Context}'s own signatures: {!Context.lower_outcome},
-      {!Context.rebase_lowering}, {!Context.lowered}, {!Context.compile_lowered_outcome} and
-      {!Context.link_outcome}. *)
+      {!Context.rebase_lowering}, {!Context.lowered}, {!Context.compile_lowered_outcome},
+      {!Context.code_segments} and {!Context.link_outcome}. *)
 
   val backend_compiles : unit -> int
 

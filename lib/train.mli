@@ -570,6 +570,19 @@ val placement_outcome_digest :
   string
 (** The placement-decision store's replay guard for a decision, recomputed from scratch. *)
 
+val placement_final_identity :
+  ?name:string ->
+  ?timing_ctx:Context.t ->
+  Context.t ->
+  Tensor.t ->
+  Ir.Assignments.comp ->
+  Ir.Indexing.unit_bindings ->
+  Ir.Schedule_cache.placement_decision ->
+  saved:Ir.Schedule_cache.saved_schedule ->
+  segments:Ir.Schedule_cache.saved_segment list option ->
+  Ir.Schedule_cache.final_identity Ir.Schedule_outcome.outcome
+(** The final identity of a hand-written schedule under a recorded placement decision. *)
+
 val placement_evidence_clean : Autotune.report -> bool
 (** Whether a search {!tune_placements} observed is evidence a recorded decision may rest on. *)
 

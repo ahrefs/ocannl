@@ -135,6 +135,8 @@ non-discard use; `unimplemented` must therefore be visible to callers as an unde
   lib/persistence.ml:restore ?mmap -- implemented
   lib/persistence.ml:save ?alignment -- implemented
   lib/persistence.ml:save ?metadata -- implemented
+  lib/placement_tuning.ml:placement_final_identity ?name -- implemented
+  lib/placement_tuning.ml:placement_final_identity ?timing_ctx -- implemented
   lib/placement_tuning.ml:placement_outcome_digest ?name -- implemented
   lib/placement_tuning.ml:placement_outcome_digest ?timing_ctx -- implemented
   lib/placement_tuning.ml:placement_problem ?name -- implemented

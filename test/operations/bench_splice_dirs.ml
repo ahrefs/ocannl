@@ -177,7 +177,6 @@ let all_dirs =
     "autotune_cache_splice_t_count";
     "autotune_cache_splice_t_prelude";
     "autotune_cache_splice_t_whole";
-    "autotune_cache_splice_t_unrecorded";
     "autotune_cache_splice_t_source";
     "autotune_cache_splice_t_arm_b";
     "autotune_cache_splice_arm_left";
@@ -220,14 +219,69 @@ let () =
          Float.equal e.SC.best_ms Float.infinity
          && Option.is_none e.SC.mma_best_ms && Option.is_none e.SC.best_steps
          && Option.is_none e.SC.default_ms));
-  let names_kernels ~cache_dir key schedules =
-    Option.value_map (entry_of ~cache_dir key) ~default:false ~f:(fun e ->
-        SC.equal_final_identity e.SC.final_identity (identity_of schedules))
+  (* No winner's identity speaks for the hybrid: it is refused until it has been compiled. *)
+  let identity ~cache_dir key =
+    Option.map (entry_of ~cache_dir key) ~f:(fun e -> e.SC.final_identity)
   in
-  pf "a spliced entry names the kernels it replays to: the treatment's at the targets"
-    (names_kernels ~cache_dir:arm_t_cache_dir "k-step" [ split 256; []; coal; coal; split 32 ]
-    && names_kernels ~cache_dir:arm_t_cache_dir "k-arm-b" [ coal; split 16 ]
-    && names_kernels ~cache_dir:arm_t_cache_dir "k-small" [ split 64 ]);
+  let is = Option.equal SC.equal_final_identity in
+  pf "a spliced entry starts without a final identity, an unchanged one keeps the control's"
+    (is (identity ~cache_dir:arm_t_cache_dir "k-step") (Some SC.unrecorded)
+    && is (identity ~cache_dir:arm_t_cache_dir "k-arm-b") (Some SC.unrecorded)
+    && is (identity ~cache_dir:arm_t_cache_dir "k-small") (Some (identity_of [ split 64 ]))
+    && is
+         (identity ~cache_dir:arm_c_cache_dir "k-step")
+         (Some (identity_of (schedules ~cache_dir:arm_c_cache_dir "k-step"))));
+  let identify ?(arm = S.Treatment) ?(digest = src_step) ~cache_dir () =
+    let compiled = ref [] in
+    let result =
+      S.identify ~cache_dir { S.plan = p; arm }
+        ~outcome_digest:(fun _ -> digest)
+        ~final_identity:(fun _ ~saved:_ ~segments ->
+          let schedules =
+            List.map (Option.value_exn segments) ~f:(fun (s : SC.saved_segment) -> s.SC.seg_saved)
+          in
+          compiled := schedules :: !compiled;
+          Ok (identity_of schedules))
+    in
+    (result, !compiled)
+  in
+  pf "a program no placement decision is about compiles no hybrid"
+    (match identify ~digest:src_small ~cache_dir:arm_t_cache_dir () with
+    | Ok [], [] -> true
+    | _ -> false);
+  pf "nor does the control arm"
+    (match identify ~arm:S.Control ~cache_dir:arm_c_cache_dir () with
+    | Ok [], [] -> true
+    | _ -> false);
+  let hybrid = [ split 256; []; coal; coal; split 32 ] in
+  pf "the routine the control's decision ships is compiled as the hybrid, and only that one"
+    (match identify ~cache_dir:arm_t_cache_dir () with
+    | Ok [ "k-step" ], [ compiled ] -> List.equal SC.equal_saved_schedule compiled hybrid
+    | _ -> false);
+  pf "its entry then has the compiled kernels' identity, and the same schedule"
+    (is (identity ~cache_dir:arm_t_cache_dir "k-step") (Some (identity_of hybrid))
+    && List.equal SC.equal_saved_schedule (schedules ~cache_dir:arm_t_cache_dir "k-step") hybrid
+    && is (identity ~cache_dir:arm_t_cache_dir "k-arm-b") (Some SC.unrecorded));
+  let answers ~outcome_digest ~final_identity =
+    S.identify ~cache_dir:arm_t_cache_dir { S.plan = p; arm = Treatment } ~outcome_digest
+      ~final_identity
+  in
+  pf "a placement decision that does not apply to the program is skipped"
+    (match
+       answers
+         ~outcome_digest:(fun _ -> failwith "no such node")
+         ~final_identity:(fun _ ~saved:_ ~segments:_ -> Error "compiled")
+     with
+    | Ok [] -> true
+    | _ -> false);
+  pf "a hybrid that does not compile is an error, with the compiler's reason"
+    (match
+       answers
+         ~outcome_digest:(fun _ -> src_step)
+         ~final_identity:(fun _ ~saved:_ ~segments:_ -> Error "no such kernel")
+     with
+    | Error why -> String.is_substring why ~substring:"no such kernel"
+    | Ok _ -> false);
   pf "an entry replayed unchanged keeps its measurements"
     (Option.value_map (entry_of ~cache_dir:arm_c_cache_dir "k-step") ~default:false ~f:(fun e ->
          Float.equal e.SC.best_ms 0.));
@@ -328,12 +382,6 @@ let () =
        ~step_entry:(entry ~saved:coal ~source_digest:src_step ())
        ())
     ~mentions:"whole-routine";
-  refusal "a target in an entry that does not say which kernels it measured"
-    (refused_treatment ~cache_dir:"autotune_cache_splice_t_unrecorded"
-       ~step_entry:
-         (entry ~segments:treatment_step ~final_identity:SC.unrecorded ~source_digest:src_step ())
-       ())
-    ~mentions:"the treatment's entry records no final identity";
   refusal "one key held for two source digests"
     (refused_treatment ~cache_dir:"autotune_cache_splice_t_source"
        ~arm_b:(entry ~segments:[ seg d_q coal; seg d_b (split 16) ] ~source_digest:src_small ())

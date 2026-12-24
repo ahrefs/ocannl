@@ -3,7 +3,7 @@
    scratch to the device, which decides what the liveness planner may alias and so which pointers
    keep [restrict]. Two programs can share a key and still get different kernels from one schedule.
    The entry records what its schedule made of the program ([Schedule_cache.final_identity]), and a
-   replay that would build something else is refused before code generation, by name.
+   replay that would build something else is refused before it is linked, by name.
 
    Programs that differ only in what is observable are the pairs here: observability enters no key
    of a node that starts as scratch. The refusal reads as a miss: the call searches again and its
@@ -17,6 +17,7 @@ module LL = Ir.Low_level
 module SC = Ir.Schedule_cache
 module Asgns = Ir.Assignments
 module Outcome = Ir.Schedule_outcome
+module FI = Ir.Resource_fault_injection
 module Cache_plant = Test_utils.Cache_plant
 module Observing = Autotune.Make (Scripted_search.Driver)
 
@@ -24,6 +25,7 @@ let backend_name = String.lowercase (Utils.get_global_arg ~arg_name:"backend" ~d
 let is_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name backend_name)
 let cache_dir = "autotune_cache_final_identity"
 let pin_dir = "autotune_cache_final_identity_pin"
+let placement_dir = "autotune_cache_final_identity_placement"
 let site = Tn.Site "1000:test-setup"
 let n = 32
 let scratch (t : Tensor.t) = Tn.update_memory_mode t.value Tn.Local site
@@ -80,6 +82,8 @@ type outcome = {
   on_device : bool;
       (** The scratch node, in the routine that shipped, which has several kernels. *)
   timed : int;
+  links : int;  (** Links that reached the device, in the tuning call. *)
+  kept : int;  (** Pools the tuning call left live: the base's footprint probe frees its own. *)
   log : string list;
   producer : Cache_plant.producer;
 }
@@ -88,18 +92,27 @@ type outcome = {
 let measure (w : Scripted_search.window) =
   (if String.is_prefix w.label ~prefix:"F_" then 1. else 4.) +. (0.01 *. Float.of_int w.ordinal)
 
-let tune ?(settings = []) ?(cache_dir = cache_dir) ~aliasing program =
+let tune ?(settings = []) ?(cache_dir = cache_dir) ?(root = Context.auto ()) ~aliasing program =
   let settings = ("buffer_aliasing", Bool.to_string aliasing) :: settings in
-  let report = ref None in
+  let report = ref None and links = ref 0 and kept = ref 0 in
+  let pools () = Ir.Alloc_census.(live_pools (snapshot ())) in
+  let counting call =
+    let before = pools () in
+    Exn.protect
+      ~f:(fun () ->
+        FI.with_callback (function FI.Link_after_delta -> Int.incr links | _ -> ()) ~f:call)
+      ~finally:(fun () -> kept := pools () - before)
+  in
   let (((shipped, observed), ios), record), log =
     Stderr_capture.lines @@ fun () ->
     Scripted_search.scripted ~settings ~measure (fun () ->
         SC.recording_cache_io (fun () ->
             Scripted_search.with_observed_identity (fun () ->
                 match
-                  Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~log:true
-                    ~report:(fun r -> report := Some r)
-                    (Context.auto ()) program.comp Ir.Indexing.Empty
+                  counting (fun () ->
+                      Observing.tune ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir ~log:true
+                        ~report:(fun r -> report := Some r)
+                        root program.comp Ir.Indexing.Empty)
                 with
                 | exception exn when not (Outcome.is_process_fatal exn) -> Error (Exn.to_string exn)
                 | ctx, routine ->
@@ -122,6 +135,8 @@ let tune ?(settings = []) ?(cache_dir = cache_dir) ~aliasing program =
     values;
     on_device;
     timed = List.length record.windows;
+    links = !links;
+    kept = !kept;
     log;
     producer = { Cache_plant.keyed = Option.value observed ~default:false; ios };
   }
@@ -143,7 +158,7 @@ let unrecorded = "the entry records no final identity"
 let refused ~reason o =
   Option.exists o.report ~f:(fun r ->
       match r.Autotune.cache_replay_refusal with
-      | Some { Outcome.cause = Illegal_schedule { check; detail }; phase = Transform; _ } ->
+      | Some { Outcome.cause = Illegal_schedule { check; detail }; phase = Backend_codegen; _ } ->
           String.equal check "Schedule_cache.final_identity"
           && String.is_prefix detail ~prefix:reason
       | _ -> false)
@@ -167,8 +182,8 @@ let stores = ref []
 let claim outcomes label b =
   Cache_plant.rests_on (List.map outcomes ~f:(fun o -> o.producer)) label b
 
-let tune ?settings ?cache_dir ~aliasing program =
-  let o = tune ?settings ?cache_dir ~aliasing program in
+let tune ?settings ?cache_dir ?root ~aliasing program =
+  let o = tune ?settings ?cache_dir ?root ~aliasing program in
   stores := !stores @ [ o.producer ];
   o
 
@@ -218,32 +233,47 @@ let () =
 let () =
   Scripted_search.clear_cache_dir pin_dir;
   let settings = [ ("autotune_pin_dir", pin_dir) ] in
-  let tune = tune ~settings ~cache_dir:"" ~aliasing:true in
+  let tune ?root = tune ?root ~settings ~cache_dir:"" ~aliasing:true in
   let recorded = tune (crossed ()) in
   let again = tune (crossed ()) in
   claim [ recorded; again ] "a pinned winner replays for its own program"
     (Option.is_none recorded.raised && replayed again);
-  let observed = tune (crossed ~observed:true ()) in
+  let program = crossed ~observed:true () in
+  let root = Context.auto () in
+  let observed = tune ~root program in
   claim [ recorded; observed ] "a pin whose final identity differs fails the call by that name"
     (refused ~reason:differs observed && observed.timed = 0
-    && Option.exists observed.raised ~f:(String.is_substring ~substring:differs))
+    && Option.exists observed.raised ~f:(String.is_substring ~substring:differs));
+  p "(control) a pin that replays links, and keeps its pools" (again.links > 0 && again.kept > 0);
+  claim [ recorded; observed ] "the refused one links nothing and leaves no pool behind"
+    (observed.links = 0 && observed.kept = 0);
+  (* The lineage it was refused in decides nothing more than before: it lowers the program as a
+     fresh one does, and runs it. *)
+  let digest ctx =
+    SC.digest (SC.canonicalize (Context.lowered_for_decisions ctx program.comp Ir.Indexing.Empty))
+  in
+  p "and its context lowers and runs the program as a fresh one does"
+    (String.equal (digest root) (digest (Context.auto ()))
+    && Array.equal Float.equal (expected program)
+         (Scripted_search.untuned ~ctx:root program.output program.comp))
 
 let ctx = Context.auto ()
 let snap = Cache_plant_ctx.snapshot ctx
 
-let plant ?segments ?base_opt opt =
-  let producer = Cache_plant_ctx.plant ?segments ?base_opt ~cache_dir snap (SC.canonicalize opt) in
+let plant ?segments ?compiled opt =
+  let producer = Cache_plant_ctx.plant ?segments ?compiled ~cache_dir snap (SC.canonicalize opt) in
   stores := !stores @ [ producer ];
   producer
 
-let segments_of ~plan opt =
+let segments_of ?block_size ~plan opt =
   let segmentation, tuples =
     Ir.Schedule.or_raise_transform
       (Ir.Schedule.fission_replay ~promote_locals:is_gpu ~plan
          ~schedule:(fun _ seg ->
            Ok
              (Some
-                (if is_gpu then Ir.Schedule.default_gpu ~min_parallel:1 ~limits:snap.limits seg
+                (if is_gpu then
+                   Ir.Schedule.default_gpu ?block_size ~min_parallel:1 ~limits:snap.limits seg
                  else [])))
          ~preset:(fun _ -> Ok [])
          ~zero_sched:(fun _ -> [])
@@ -265,7 +295,7 @@ let () =
       let segments = segments_of ~plan:[ (`Normal, 1); (`Normal, 2) ] opt in
       let leg program =
         Scripted_search.clear_cache_dir cache_dir;
-        let planted = plant ~segments ~base_opt:opt opt in
+        let planted = plant ~segments ~compiled:(ctx, plain.comp) opt in
         let o = tune ~aliasing:true program in
         ({ o with producer = planted }, o)
       in
@@ -277,41 +307,128 @@ let () =
         "a partial cut: the other is refused for its final identity, and searches"
         (refused ~reason:differs o && searched o && right o other))
 
-(* The splice-segments A/B replays the control's schedules everywhere but at the targets (gh-1277):
-   the hybrid's identity, put together from the two winners', is the one its own transform gives. *)
+(* The splice-segments A/B (gh-1277) replays a hybrid of two winners that nobody searched. Its entry
+   takes the identity of the hybrid compiled, and replays. *)
 let () =
+  Scripted_search.clear_cache_dir cache_dir;
   Utils.with_stated_config
     [ ("buffer_aliasing", "true") ]
     (fun () ->
-      let opt = lowered (partly_cut ~observed:false ()) in
-      let control = segments_of ~plan:[ (`Normal, 1); (`Normal, 2) ] opt in
-      let outer, inner = if is_gpu then ("Grid", "Workgroup") else ("Serial", "Serial") in
-      let split =
-        SC.saved_schedule_of_sexp
-          (Sexplib.Sexp.of_string
-             (Printf.sprintf "((Split (axis (Base 0)) (factor 8) (outer %s) (inner %s)))" outer
-                inner))
+      let program = partly_cut ~observed:false () in
+      let opt = lowered program in
+      let plan = [ (`Normal, 1); (`Normal, 2) ] in
+      let control = segments_of ~plan opt in
+      let treatment =
+        if is_gpu then segments_of ~block_size:4 ~plan opt
+        else
+          let split =
+            SC.saved_schedule_of_sexp
+              (Sexplib.Sexp.of_string
+                 "((Split (axis (Base 0)) (factor 8) (outer Serial) (inner Serial)))")
+          in
+          List.map control ~f:(fun s -> { s with SC.seg_saved = split })
       in
-      let treatment = List.map control ~f:(fun s -> { s with SC.seg_saved = split }) in
-      let targeted i = i = 1 in
-      let hybrid =
-        List.map2_exn control treatment ~f:(fun c t -> (c, t))
-        |> List.mapi ~f:(fun i (c, t) -> if targeted i then t else c)
-      in
+      let hybrid = [ List.hd_exn control; List.last_exn treatment ] in
       let identity segments =
-        Autotune.final_identity_of_saved ~facts:snap.facts ~limits:snap.limits
-          ~capabilities:snap.capabilities ~static_indices:[] opt ~saved:[] ~segments:(Some segments)
-        |> Result.map_error ~f:Outcome.detail_of_cause
-        |> Result.ok_or_failwith
+        match
+          Autotune.final_identity_of_saved ctx program.comp Ir.Indexing.Empty ~saved:[]
+            ~segments:(Some segments)
+        with
+        | Ok identity -> identity
+        | Error failure -> Outcome.raise_failure failure
       in
-      let control = identity control and treatment = identity treatment in
-      let hybrid = identity hybrid in
-      p "a splice: (premise) the hybrid is neither winner"
-        (not (SC.equal_final_identity hybrid control || SC.equal_final_identity hybrid treatment));
-      p "a splice of two winners has the final identity its own schedules give"
-        (match SC.splice_final_identity ~control ~treatment ~targeted with
-        | Ok spliced -> SC.equal_final_identity spliced hybrid
-        | Error _ -> false))
+      let of_hybrid = identity hybrid in
+      p_none "a hybrid of two winners has neither one's identity" [ control; treatment ]
+        ~f:(fun winner -> SC.equal_final_identity of_hybrid (identity winner));
+      let planted = plant ~segments:hybrid ~compiled:(ctx, program.comp) opt in
+      let o = tune ~aliasing:true program in
+      claim
+        [ { o with producer = planted }; o ]
+        "stored with its own, it replays"
+        (replayed o && right o program))
+
+(* A GPU backend drops a kernel that only zeroes what the next one accumulates into, after the
+   schedule's transform: the kernels shipped are then fewer than the segments the entry stores. *)
+let accumulating () =
+  let a = input "afi_ma" in
+  let%op d = a + 1 in
+  let%op c = (d ++ "ij=>ji") * d in
+  Train.set_materialized d.Tensor.value;
+  { comp = named "afi_accumulating" (Train.forward c); promoted = d.Tensor.value; output = c }
+
+let () =
+  Scripted_search.clear_cache_dir cache_dir;
+  let program = accumulating () in
+  let first = tune ~aliasing:false program in
+  let key =
+    Utils.with_stated_config
+      [ ("buffer_aliasing", "false") ]
+      (fun () -> Cache_plant_ctx.key snap (SC.canonicalize (lowered program)))
+  in
+  let segments, kernels =
+    match SC.lookup ~dir:cache_dir ~key with
+    | Some { SC.segments = Some segments; final_identity = Recorded kernels; _ } ->
+        (List.length segments, List.length kernels)
+    | _ -> (0, 0)
+  in
+  Stdlib.Printf.eprintf "segments %d kernels %d (not part of the golden)\n%!" segments kernels;
+  claim [ first ] "a zeroing segment: (premise) the stored winner has one"
+    (searched first && segments >= 2);
+  claim [ first ] "a zeroing segment: (premise) its kernel ships on a CPU backend, not on a GPU"
+    (if is_gpu then kernels < segments else kernels = segments);
+  let second = tune ~aliasing:false (accumulating ()) in
+  claim [ first; second ] "a zeroing segment: an unchanged second compile accepts the stored winner"
+    (replayed second && right second program)
+
+(* A placement decision ships a schedule entry, whose identity the splice-segments A/B computes from
+   the caller's context ([Train.placement_final_identity]). For the entry's own schedule it has to
+   find the identity the search stored. *)
+let () =
+  Scripted_search.clear_cache_dir placement_dir;
+  Utils.with_stated_config
+    [ ("buffer_aliasing", "true"); ("autotune_keep_fraction", "0.0") ]
+    (fun () ->
+      let a = input "afi_pa" in
+      let%op mid = (a *. 2) + 1 in
+      let%op out = (mid *. mid) + (mid ++ "ij=>ji") in
+      let comp = named "afi_placement" (Train.forward out) in
+      let root = Context.auto () in
+      let (shipped, _), io =
+        SC.recording_cache_io (fun () ->
+            Train.tune_placements ~beam_width:1 ~rounds:0 ~repeats:1 ~cache_dir:placement_dir root
+              out comp Ir.Indexing.Empty)
+      in
+      Context.release shipped;
+      let stores kind lookup =
+        List.filter_map io ~f:(fun (io : SC.cache_io) ->
+            match io.op with
+            | SC.Store when String.equal (Cache_plant.store_kind io) kind ->
+                lookup ~dir:placement_dir ~key:(Some io.key)
+            | _ -> None)
+      in
+      let recorded =
+        Option.bind
+          (List.hd (stores "placement" SC.lookup_placements))
+          ~f:(fun placed ->
+            stores "schedule" SC.lookup
+            |> List.find ~f:(fun (e : SC.entry) ->
+                String.equal e.source_digest placed.SC.outcome_digest)
+            |> Option.map ~f:(fun entry -> (placed, entry)))
+      in
+      (* A loaded host refuses the timings a decision may rest on, and then none is stored. *)
+      let claim = "the identity computed under a placement decision is the one its search stored" in
+      match recorded with
+      | None ->
+          skipped ~aggregation:`Environment ~backend:"a tuning that recorded no placement decision"
+            claim
+      | Some (placed, entry) ->
+          p claim
+            (match
+               Train.placement_final_identity root out comp Ir.Indexing.Empty placed.SC.decision
+                 ~saved:entry.SC.saved ~segments:entry.SC.segments
+             with
+            | Ok identity -> SC.equal_final_identity identity entry.SC.final_identity
+            | Error _ -> false))
 
 (* An entry that says nothing of its kernels is refused as saying nothing, never replayed. *)
 let () =

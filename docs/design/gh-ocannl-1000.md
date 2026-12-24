@@ -524,8 +524,10 @@ lines 64–93) requires distinguishing **three** identities so cache lookup is n
    rendered itself: it changes a kernel only through that predicate. What a fission's promotion does
    to the answer is not in the key, since it depends on the cut the winner makes: the entry records
    `Schedule_cache.final_identity`, the code, decisions and aliasing of the kernels its schedule
-   gave, and a replay computes the same function of its own transform's result and refuses the entry
-   where they differ, before code generation. Programs that share a key and not their kernels
+   gave. The identity is only read, off the segments the backend sealed, after zero elision and
+   with their alias candidates registered, and recorded for the renderer; the tuner decides none of
+   it again. A replay reads its own compiled code the same way and refuses the entry where they
+   differ, before the link. Programs that share a key and not their kernels
    replace each other's entry; in a strict pin directory the second is refused by name.
    Store entries the code never names, which the renderer declares and the hardware gate
    counts, follow the code as a sorted list of dims, precision, decision, zero-fill and aliasing;

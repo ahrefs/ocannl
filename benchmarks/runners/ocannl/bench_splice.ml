@@ -17,7 +17,8 @@
    schedule against another arm's segment.
 
    [bench_gpt] exposes this as its splice mode ({!from_env}); a runner adopts it by calling
-   {!from_env} before compiling and running its compile inside {!replay_guarded}. *)
+   {!from_env} before compiling, running its compile inside {!replay_guarded}, and calling
+   {!identify} there before its tuning call. *)
 
 open Base
 module SC = Ir.Schedule_cache
@@ -149,11 +150,9 @@ type pair = {
       (** Whether the control's placement decisions ship this routine: its source digest is one of
           their [outcome_digest]s, the lowering the decision replays to. With no decision in the
           control cache every entry counts as shipping. *)
-  splice : [ `Untargeted | `Spliced of SC.final_identity | `Left of string ];
-      (** [`Spliced identity]: the kernels the hybrid replays to, each measured in one of the two
-          winners ({!SC.splice_final_identity}); the replay checks it. [`Left reason]: a target
-          selects segments of it that cannot be spliced (the reason), and since the routine does not
-          ship it is left as the control's rather than refused. *)
+  splice : [ `Untargeted | `Spliced | `Left of string ];
+      (** [`Left reason]: a target selects segments of it that cannot be spliced (the reason), and
+          since the routine does not ship it is left as the control's rather than refused. *)
 }
 
 type plan = {
@@ -171,7 +170,7 @@ type plan = {
   abandonments : int;
 }
 
-let is_spliced p = match p.splice with `Spliced _ -> true | `Untargeted | `Left _ -> false
+let is_spliced p = match p.splice with `Spliced -> true | `Untargeted | `Left _ -> false
 let entry_id (e : SC.entry) = String.prefix e.SC.source_digest 12
 
 let kind_name = function
@@ -262,7 +261,7 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
   in
   (* Refusals for an entry holding a target: the segmentation, the codes cut, and any whole-routine
      prelude must agree, since everything but the targets' schedules comes from the control. *)
-  let aligned_identity key ~hits (c : SC.entry) (t : SC.entry) =
+  let check_aligned key (c : SC.entry) (t : SC.entry) =
     let id = entry_id c in
     match (c.SC.segments, t.SC.segments) with
     | None, _ | _, None ->
@@ -300,10 +299,7 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
                          treatment %s/%d units/%s"
                         id i (kind_name cs.SC.seg_kind) cs.SC.seg_units cs.SC.seg_digest
                         (kind_name ts.SC.seg_kind) ts.SC.seg_units ts.SC.seg_digest)))
-            ~finish:(fun _ ->
-              SC.splice_final_identity ~control:c.SC.final_identity ~treatment:t.SC.final_identity
-                ~targeted:(List.mem hits ~equal:Int.equal)
-              |> Result.map_error ~f:(Printf.sprintf "entry %s: %s" id))
+            ~finish:(fun _ -> Ok ())
   in
   (* The routines the control's placement decisions replay to. An entry outside them is replayed
      only when the placement store is bypassed, so a target there that cannot be spliced -- the
@@ -323,12 +319,12 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
            let* splice =
              if List.is_empty hits then Ok `Untargeted
              else
-               match aligned_identity key ~hits c t with
-               | Ok identity -> Ok (`Spliced identity)
+               match check_aligned key c t with
+               | Ok () -> Ok `Spliced
                | Error e when not ships -> Ok (`Left e)
                | Error e -> Error e
            in
-           let spliced = match splice with `Spliced _ -> true | `Untargeted | `Left _ -> false in
+           let spliced = match splice with `Spliced -> true | `Untargeted | `Left _ -> false in
            let rows =
              Option.map c.SC.segments ~f:(fun cs ->
                  let tsegs = Option.value t.SC.segments ~default:[] in
@@ -403,22 +399,20 @@ let arm_entry plan arm key (c : SC.entry) =
   match arm with
   | Control -> c
   | Treatment -> (
-      match
-        List.find_map plan.pairs ~f:(fun p ->
-            match p.splice with
-            | `Spliced identity when String.equal p.key key -> Some (p, identity)
-            | `Spliced _ | `Untargeted | `Left _ -> None)
-      with
+      match List.find plan.pairs ~f:(fun p -> String.equal p.key key && is_spliced p) with
       | None -> c
-      | Some (p, final_identity) ->
+      | Some p ->
           let ts = Option.value_exn p.treatment.SC.segments in
           let rows = Option.value_exn p.rows in
           (* The hybrid was never timed: the control winner's measurements describe another
              schedule, so they are dropped -- [best_ms] to the never-measured [infinity] a result
-             line emits as null. The unscheduled baseline's time is the routine's, and stays. *)
+             line emits as null. The unscheduled baseline's time is the routine's, and stays. Nor
+             was it compiled, and what a segment becomes can depend on its neighbours, so neither
+             winner's final identity speaks for it: {!identify} compiles it, and until then no
+             replay accepts the entry. *)
           {
             c with
-            SC.final_identity;
+            SC.final_identity = SC.unrecorded;
             best_ms = Float.infinity;
             default_ms = None;
             default_fingerprint = None;
@@ -482,6 +476,48 @@ let write_arm ?cache_dir plan ~arm () =
              (Option.value_exn r.SC.refusal))
     | None -> Ok n
 
+type session = { plan : plan; arm : arm }
+(** A run of one arm, whose cache is written. *)
+
+(** [identify session ~outcome_digest ~final_identity] completes the arm's hybrid entries, before
+    the runner's tuning call replays them: each routine one of the control's placement decisions
+    ships is compiled with the hybrid schedule ([final_identity], for the runner's program:
+    [Train.placement_final_identity]) and the entry stored again with the identity of its kernels.
+    [outcome_digest] ([Train.placement_outcome_digest]) tells which decisions are about that
+    program, since a cache can hold several; one that does not apply to it is skipped. A hybrid left
+    unidentified is refused by its replay, which fails the run. [cache_dir] is where {!write_arm}
+    put the arm. Returns the keys completed. *)
+let identify ?cache_dir { plan; arm } ~outcome_digest ~final_identity =
+  let cache_dir = Autotune.resolve_cache_dir ?cache_dir ~search:true () in
+  let hybrids =
+    match arm with Control -> [] | Treatment -> List.filter plan.pairs ~f:is_spliced
+  in
+  let ( let* ) = Result.( >>= ) in
+  Result.all
+    (List.concat_map plan.placements ~f:(fun (_, (pl : SC.placement_entry)) ->
+         let shipped p = String.equal p.control.SC.source_digest pl.SC.outcome_digest in
+         let ours =
+           lazy
+             (match outcome_digest pl.SC.decision with
+             | digest -> String.equal digest pl.SC.outcome_digest
+             | exception exn when not (Ir.Schedule_outcome.is_process_fatal exn) -> false)
+         in
+         List.filter hybrids ~f:(fun p -> shipped p && Lazy.force ours)
+         |> List.map ~f:(fun p ->
+             let entry = arm_entry plan arm p.key p.control in
+             let* final_identity =
+               final_identity pl.SC.decision ~saved:entry.SC.saved ~segments:entry.SC.segments
+               |> Result.map_error ~f:(fun why ->
+                   Printf.sprintf "entry %s: the hybrid does not compile: %s" (entry_id entry) why)
+             in
+             let (), io =
+               SC.recording_cache_io (fun () ->
+                   SC.store ~dir:cache_dir ~key:(Some p.key) { entry with SC.final_identity })
+             in
+             match List.find_map io ~f:(fun (r : SC.cache_io) -> r.SC.refusal) with
+             | Some why -> Error (Printf.sprintf "storing %s was refused: %s" p.key why)
+             | None -> Ok p.key)))
+
 (** {1 The listing} *)
 
 (* A schedule's operations by constructor, with repeats counted: enough to tell two winners' choices
@@ -532,7 +568,7 @@ let describe plan =
   let left p =
     match p.splice with
     | `Left reason -> [ line "splice: NOT spliced: %s" reason ]
-    | `Untargeted | `Spliced _ -> []
+    | `Untargeted | `Spliced -> []
   in
   let pair_lines p =
     let id = entry_id p.control ^ ship_note p in
@@ -628,14 +664,15 @@ let fail fmt =
     before any fixture is read -- or [BENCH_SPLICE_TARGET] (a comma-separated list of digest
     prefixes and [[<entry>]#<index>]) and [BENCH_SPLICE_ARM=control|treatment], in which case it
     writes that arm's cache into the configured [autotune_cache_dir], which must be set explicitly
-    and absent or empty, and returns the plan: the runner's compile, inside {!replay_guarded}, then
-    replays it from there. [BENCH_SPLICE_ADOPT_VERSION=<n>] adopts the control's entries stored at
-    entry version [n]: a treatment that adds a search branch bumps [Schedule_cache.entry_version]
-    without changing what a saved schedule means (across a bump that changed the saved format the
-    entries fail to decode; one that changed the canonical rendering fails the replay's
-    segment-digest check). A replay arm must not search, so it is refused unless [tune] is on and
-    [autotune_search] is off: a key the arm's cache lacks then ships the untuned default, which
-    {!replay_guarded} turns into a failed run. Every refusal exits 2 with its reason on stderr. *)
+    and absent or empty, and returns the session: the runner's compile, inside {!replay_guarded},
+    calls {!identify} just before it tunes, and replays the arm from there.
+    [BENCH_SPLICE_ADOPT_VERSION=<n>] adopts the control's entries stored at entry version [n]: a
+    treatment that adds a search branch bumps [Schedule_cache.entry_version] without changing what a
+    saved schedule means (across a bump that changed the saved format the entries fail to decode;
+    one that changed the canonical rendering fails the replay's segment-digest check). A replay arm
+    must not search, so it is refused unless [tune] is on and [autotune_search] is off: a key the
+    arm's cache lacks then ships the untuned default, which {!replay_guarded} turns into a failed
+    run. Every refusal exits 2 with its reason on stderr. *)
 let from_env ~tune =
   match env "BENCH_SPLICE_CONTROL" with
   | None -> None
@@ -714,7 +751,7 @@ let from_env ~tune =
       Stdio.eprintf "splice: arm %s replays %s\n%!"
         (match arm with Control -> "control" | Treatment -> "treatment")
         (Autotune.resolve_cache_dir ~search:true ());
-      Some plan
+      Some { plan; arm }
 
 (** Whether a compile that looked up the cache keys [looked_up] and reported [arm_reports] placement
     arms measured the splice: it must have replayed the control's placement decision, which decides
@@ -736,7 +773,7 @@ let replay_verdict plan ~looked_up ~arm_reports =
         List.exists plan.placements ~f:(fun (pkey, _) -> String.equal key pkey))
   in
   let decided = decision_lookups > 0 && arm_reports = decision_lookups in
-  let left p = match p.splice with `Left _ -> true | `Untargeted | `Spliced _ -> false in
+  let left p = match p.splice with `Left _ -> true | `Untargeted | `Spliced -> false in
   match List.find plan.pairs ~f:(fun p -> looked p && left p) with
   | Some p ->
       Error
@@ -766,7 +803,7 @@ let replay_verdict plan ~looked_up ~arm_reports =
 let replay_guarded session ~counts compile =
   match session with
   | None -> compile ()
-  | Some plan ->
+  | Some { plan; _ } ->
       let result, io = SC.recording_cache_io compile in
       let searches, replays, no_searches, arm_reports = counts () in
       if searches > 0 || no_searches > 0 || replays = 0 then (

@@ -3530,13 +3530,16 @@ files.
   during an upgrade.
 - **A replay is checked against the kernels the entry's times were measured on** (gh-ocannl-1000,
   `Schedule_cache.final_identity`). Two programs can share a key and get different kernels from one
-  schedule, because a cut that promotes scratch decides what `buffer_aliasing` may alias. The search
-  records the identity in `candidate_transform`'s `finish`, and a replay compares its own there,
-  before codegen; a mismatch reads as a miss, or fails the call under a pin directory. An entry a
-  test plants by hand is refused too unless it is given one: `Cache_plant_ctx.plant ~base_opt`
-  computes what a search would have stored. The splice-segments A/B replays a hybrid nobody
-  searched, so its entry's identity is put together segment by segment from the two winners'
-  (`splice_final_identity`), and the replay checks it like any other.
+  schedule, because a cut that promotes scratch decides what `buffer_aliasing` may alias. The identity
+  is read off `Context.code_segments`, what the backend sealed and rendered, and never computed in
+  the tuner: the backend elides zero kernels, seals the union of the segments and plans aliasing for
+  the whole routine, so one segment asked alone answers wrong, and segment `i` of a schedule need
+  not be kernel `i`. The search records it in `compile_candidate_gated`, and a replay compares its
+  own there, between codegen and the link; a mismatch reads as a miss, or fails the call under a pin
+  directory. An entry for a schedule nobody searched is refused until it is given the identity of
+  that schedule compiled (`Autotune.final_identity_of_saved`): a test plants one with
+  `Cache_plant_ctx.plant ~compiled`, the splice-segments A/B completes its hybrid with
+  `Bench_splice.identify`.
 - **An entry's filename is a digest of its key, never the key** (gh-ocannl-1228):
   `Schedule_cache.cache_file` names it by the key's 32-hex MD5, the entry stores the full key
   beside its payload, and a lookup whose stored key differs reads as a miss. A key-spelling name

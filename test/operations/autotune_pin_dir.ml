@@ -626,8 +626,9 @@ let placement_producer ~reports ~records ~keyed ios =
 (* Planting and lookup under the routine's own key; each call site names its directory as a
    literal-bound constant, so the cache-directory scan can check it. *)
 let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir canon =
-  Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~base_opt ~cache_dir
-    base_snap canon
+  Cache_plant_ctx.plant ?saved ?segments ?best_ms ?baseline_ms ?refusals
+    ~compiled:(base_ctx, snd chain)
+    ~cache_dir base_snap canon
   |> schedule_producer ~bound:1
 
 (* An entry's schedule as a report's [best_schedule] spells it: the prelude, then each segment's. *)

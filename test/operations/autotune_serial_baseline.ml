@@ -242,21 +242,21 @@ let () =
   if Stdlib.Sys.file_exists cache_dir && Stdlib.Sys.is_directory cache_dir then
     Array.iter (Stdlib.Sys.readdir cache_dir) ~f:(fun f ->
         Stdlib.Sys.remove (Stdlib.Filename.concat cache_dir f));
-  let base_opt = ref None in
+  let canon = ref None in
   let ctx = Context.auto () in
   let _ctx, _routine =
     Context.compile
       ~lowered_transform:(fun opt ->
-        base_opt := Some opt;
+        canon := Some (SC.canonicalize ~static_indices:[] opt);
         [ opt ])
       ctx tune_comp Ir.Indexing.Empty
   in
-  let base_opt = Option.value_exn ~here:[%here] !base_opt in
-  let canon = SC.canonicalize ~static_indices:[] base_opt in
+  let canon = Option.value_exn ~here:[%here] !canon in
   (* A pre-gh-552 entry, written before [default_ms] existed; also pre-gh-579: no stored tensorized
      best, so a replay of it reports none. *)
   let plant_producer =
-    Cache_plant_ctx.producer_of_ctx ~best_ms:1e-6 ~baseline_ms:1e-6 ~base_opt ~cache_dir ctx canon
+    Cache_plant_ctx.producer_of_ctx ~best_ms:1e-6 ~baseline_ms:1e-6 ~compiled:(ctx, tune_comp)
+      ~cache_dir ctx canon
   in
   let module Observing = Autotune.Make (Scripted_search.Driver) in
   let report = ref None in

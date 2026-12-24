@@ -356,6 +356,10 @@ val compile_lowered :
     {!release}d context like {!compile}, and passes the frontend gate again. Nothing is allocated on
     the device: that is the link's. *)
 
+val code_segments : code -> Ir.Low_level.sealed_routine list
+(** The kernel segments the compile shipped, as its routine's [segments] will be: sealed, with the
+    alias candidates registered, one per kernel in launch order. *)
+
 val link : code -> t * routine
 (** The third stage: links the code on the context it was compiled from. Returns the updated context
     and the routine, as {!compile} does. Each link of one code is a fresh link: a new working-pool

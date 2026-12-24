@@ -9003,6 +9003,24 @@
  (action
   (diff fast_math_libmvec.expected fast_math_libmvec.actual)))
 
+; ahrefs/ocannl#1000 Slice 6: the identity a cache entry records of the kernels its schedule gave, read
+; off compiled code.
+
+(test
+ (name final_identity_kernels)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules final_identity_kernels)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.verdict
+  ll_test))
+
 ; gh-ocannl-1463 (row Y3): fission and replay callbacks return Result.t, rolling back promoted
 ; placements on Error as well as on raised exceptions; untyped exceptions remain Fatal under F3.
 

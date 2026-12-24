@@ -1452,6 +1452,8 @@ let compile_admitted ?lowered_transform ~provenance ctx (lowering : lowering) :
         cd_gate = (fun () -> frontend_gate ?as_written comp);
       }
 
+let code_segments (code : code) = code.cd_render.rc_segments
+
 (* The backend half of a link: the working pools allocated and the context rewrapped, with the
    per-kernel figures the routine reports. Every link of one code reports the kernels of its
    first. *)

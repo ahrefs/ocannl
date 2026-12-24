@@ -39,7 +39,7 @@
 
 ; The splice-segments A/B (gh-ocannl-1277): both arms replay the control's schedule outside the
 ; target segments. A library so that test/operations/bench_splice_dirs drives it on synthetic cache
-; directories, and so that any runner can adopt the mode with two calls.
+; directories, and so that any runner can adopt the mode with three calls.
 
 (library
  (name bench_splice)

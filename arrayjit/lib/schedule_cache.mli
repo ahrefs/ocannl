@@ -141,36 +141,28 @@ val canonicalize :
     schedule made of the program, and a replay checks the program it is about to compile. *)
 
 type final_identity = private
-  | Recorded of string list  (** One digest per segment, in order. *)
-  | Unrecorded  (** Only {!unrecorded} makes it: an entry planted by hand. No replay accepts it. *)
+  | Recorded of string list  (** One digest per shipped kernel, in launch order. *)
+  | Unrecorded
+      (** Only {!unrecorded} makes it: an entry written for a schedule nobody has compiled. No
+          replay accepts it. *)
 [@@deriving sexp, equal]
 
 val final_identity :
-  static_indices:Indexing.static_symbol list -> Low_level.optimized list -> final_identity
-(** The identity of the kernels a schedule gives, from its segments (one for a whole-routine
-    schedule) as the transform hands them to code generation: their code, where the seal puts each
-    node, and what the liveness planner may alias. Marks of {!canonicalize} that say what a schedule
-    could still do are left out, so lineages that seal the same layout agree. *)
+  static_indices:Indexing.static_symbol list -> Low_level.sealed_routine list -> final_identity
+(** The identity of a compiled routine's kernels, read off the segments the backend recorded for
+    code generation ([Context.code_segments]): their code, where the compile's one seal put each
+    node, and which of them the liveness planner registered as alias candidates, so that their
+    pointers drop [restrict]. It decides nothing itself. Marks of {!canonicalize} that say what a
+    schedule could still do are left out, so lineages that seal the same layout agree. *)
 
 val unrecorded : final_identity
-(** For a test that plants an entry by hand. *)
+(** For an entry written by hand: by a test, or by the splice-segments A/B until its hybrid is
+    compiled (gh-ocannl-1277). *)
 
 val check_final_identity :
   recorded:final_identity -> found:final_identity -> (unit, Schedule_outcome.cause) Result.t
 (** [Error] where the two differ, and where [recorded] is {!Unrecorded}, each with its own detail.
 *)
-
-val splice_final_identity :
-  control:final_identity ->
-  treatment:final_identity ->
-  targeted:(int -> bool) ->
-  (final_identity, string) Result.t
-(** The identity of a hybrid of two entries of one program that cut it alike: the treatment's
-    kernels at the [targeted] segments, the control's elsewhere (the splice-segments A/B,
-    gh-ocannl-1277). Every kernel it names was measured in one of the two. A replay of the hybrid
-    checks it like any other, so a segment that does depend on its neighbours' schedules is refused,
-    never replayed unnoticed. [Error] where either entry is {!Unrecorded} or the two differ in
-    length. *)
 
 val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}
@@ -441,10 +433,9 @@ type entry = {
           resolved against the {e base} canonical form and applied before fission, the segments then
           describing the {e post-prelude} routine. *)
   final_identity : final_identity;
-      (** The kernels the times below were measured on ({!val-final_identity}). A replay computes
-          the same function of its own transform's result and refuses the entry where they differ,
-          before code generation. Not optional: a file without the field does not decode, and is a
-          miss. *)
+      (** The kernels the times below were measured on ({!val-final_identity}). A replay reads its
+          own compiled code the same way and refuses the entry where they differ, before the link.
+          Not optional: a file without the field does not decode, and is a miss. *)
   best_ms : float;  (** The winning candidate's measured time, for diagnostics. *)
   baseline_ms : float;
       (** The unscheduled baseline's measured time, for diagnostics; [infinity] on GPU backends,

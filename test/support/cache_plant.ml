@@ -9,7 +9,7 @@
     fingerprint, search trajectory or finals record. The measurements replay as "nothing is known";
     the identity does not ([Autotune.tune] refuses an entry that is
     {!Ir.Schedule_cache.unrecorded}), so an entry a replay is to accept is planted with its own
-    ([Cache_plant_ctx.plant ~base_opt]).
+    ([Cache_plant_ctx.plant ~compiled]).
 
     The backend name is an explicit argument wherever a key or a codegen tag is derived (as
     {!Ir.Schedule_cache.codegen_tag} takes it), never read off the limits record. *)

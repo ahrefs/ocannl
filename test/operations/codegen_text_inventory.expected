@@ -976,6 +976,7 @@ test/operations/dominant_kernel_mma_ceiling.ml [through Bench_harness.dominant_k
 test/operations/dynamic_axis_coverage.ml [through Ll_test.execute; run by @test/operations/runtest-dynamic_axis_coverage]
 test/operations/epilogue_fusion_diagonal.ml [through Ll_test.execute; run by @test/operations/runtest-epilogue_fusion_diagonal]
 test/operations/epilogue_fusion_guard_read.ml [through Ll_test.execute; run by @test/operations/runtest-epilogue_fusion_guard_read]
+test/operations/final_identity_kernels.ml [as-written lowering; run by @test/operations/runtest-final_identity_kernels]
 test/operations/fission_callback_rollback.ml [through Ll_test.link_finalized; run by @test/operations/runtest-fission_callback_rollback]
 test/operations/fixed_name_temporaries.ml [through Ll_test.execute; through Ll_test.execute_with_census; through Ll_test.run_routine; run by @test/operations/runtest-fixed_name_temporaries-logged, @test/operations/runtest-fixed_name_temporaries-plain]
 test/operations/flip_order_minting.ml [through Ll_test.execute; run by @test/operations/runtest-flip_order_minting]
@@ -1163,6 +1164,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-dynamic_axis_coverage
 @test/operations/runtest-epilogue_fusion_diagonal
 @test/operations/runtest-epilogue_fusion_guard_read
+@test/operations/runtest-final_identity_kernels
 @test/operations/runtest-fission_callback_rollback
 @test/operations/runtest-fixed_name_temporaries-logged
 @test/operations/runtest-fixed_name_temporaries-plain

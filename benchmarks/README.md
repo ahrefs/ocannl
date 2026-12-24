@@ -1845,11 +1845,12 @@ both `cifar_resnet` and `cifar_resnet_b1` absent from the store (gh-ocannl-1825)
   run fails when its compile looked up no decision, replayed no spliced routine (caches of another
   workload or profile than the run) or one where a target was left unspliced. A spliced entry was
   never timed, so it carries no measurement: its `best_ms` reads as never measured (`null` on the
-  result line), its tensorized best and trajectory as absent. It does name its kernels, the
-  treatment's at the targets and the control's elsewhere, and the replay is refused where it would
-  build others. A
-  runner adopts the mode with two calls, `Bench_splice.from_env` before compiling and
-  `Bench_splice.replay_guarded` around the compile;
+  result line), its tensorized best and trajectory as absent. Nor was it compiled, so before the
+  tuning call the treatment arm compiles it once to record which kernels it gives, and the replay
+  checks them. A
+  runner adopts the mode with three calls, `Bench_splice.from_env` before compiling,
+  `Bench_splice.replay_guarded` around the compile and, inside it, `Bench_splice.identify` before
+  the tuning call;
   `test/operations/bench_splice_dirs` pins the arms' contents and every refusal.
 - **Save ranked kernel sources from `bench_rank_site`** (gh-ocannl-1848). Run with
   `BENCH_TUNE=1 OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY=true` to save the full generated

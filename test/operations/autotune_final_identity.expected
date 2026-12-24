@@ -11,11 +11,18 @@ whose winner replaces the entry, and replays: true
 without buffer_aliasing the kernels agree, and the winner is shared: true
 a pinned winner replays for its own program: true
 a pin whose final identity differs fails the call by that name: true
+(control) a pin that replays links, and keeps its pools: true
+the refused one links nothing and leaves no pool behind: true
+and its context lowers and runs the program as a fresh one does: true
 a partial cut: the two programs share a key: true
 a partial cut: the program it was stored for replays it: true
 a partial cut: the other is refused for its final identity, and searches: true
-a splice: (premise) the hybrid is neither winner: true
-a splice of two winners has the final identity its own schedules give: true
+a hybrid of two winners has neither one's identity: true
+stored with its own, it replays: true
+a zeroing segment: (premise) the stored winner has one: true
+a zeroing segment: (premise) its kernel ships on a CPU backend, not on a GPU: true
+a zeroing segment: an unchanged second compile accepts the stored winner: true
+the identity computed under a placement decision is the one its search stored: true
 an entry planted without a final identity is refused, by that reason: true
 a file without the field does not decode: true
 not every schedule-cache store was refused: true

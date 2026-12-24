@@ -603,6 +603,7 @@ let tune_placements = Placement_tuning.tune_placements
 let embedded_nodes = Placement_tuning.embedded_nodes
 let placement_problem = Placement_tuning.placement_problem
 let placement_outcome_digest = Placement_tuning.placement_outcome_digest
+let placement_final_identity = Placement_tuning.placement_final_identity
 let placement_evidence_clean = Placement_tuning.placement_evidence_clean
 
 (* The untuned compile of the recipes ({!Autotune.untuned_compile}): with
