@@ -27,7 +27,7 @@ an inner processor's failure reaches the caller of the inner window: true
 the outer processor is still served the lines inside and after that window: true
 a window whose processor fails raises that failure: true
 a processor registered after the failing one is still served its line: true
-the log lines written around the program's lines reach the outer processor, in order: true
+a nested descriptor write reaches the outer processor across pipe reads: true
 the program's output reaches stdout byte for byte: true
 a processor registered with no window open is never called, though the next window prints its prefix: true
 a window refuses an empty log prefix, which would leave a line's start undecidable: true

@@ -18,29 +18,24 @@
    inside its window when that window returns, and the outer one receives the lines printed before,
    inside and after it in one call, in that order, also when the inner body raises. An inner
    processor's failure reaches the inner window's caller, and a failing processor does not keep the
-   ones after it from their lines. A program line begun and flushed before a nested window and
-   finished after it reaches stdout byte for byte, with a log line written to the descriptor in
-   between (as a kernel's [printf] is) collected; so do a line merely containing the log prefix and
-   an unended last line. A processor registered with no window open is dropped: the next window
-   never calls it, though it prints its prefix. Turning capture off inside an open window leaves
-   stdout captured, so a processor registered then is still served. A window a processor opens,
-   after its own window has closed, captures for itself, and so does a logged launch made there:
+   ones after it from their lines. A nested window's handoff survives a program line spanning
+   multiple pipe reads, with the log record written directly to the descriptor as a kernel's
+   [printf] would be. A processor registered with no window open is dropped: the next window never
+   calls it, though it prints its prefix. Turning capture off inside an open window leaves stdout
+   captured, so a processor registered then is still served. A window a processor opens, after its
+   own window has closed, captures for itself, and so does a logged launch made there:
    [Utils.routine_log_window] opens and drains a window of its own, and no log line reaches the
    process's stdout.
 
-   The window's reader reads bytes, not lines: a log line written while a nested window holds the
-   program's unfinished line, a continuation starting like a log line, a carriage return and a line
-   longer than a read all reach stdout unchanged. A nested window refused a descriptor partway
-   through its setup releases what it took and restores stdout, so the enclosing window still
-   closes. One capture window is live per process at a time, and only its own domain may use it: a
-   window opened, a logged launch made or a log processor registered from another domain beside it
-   is refused with a failure naming both domains, and the live window still serves its own line.
-   These run in a child process under a watchdog alarm, since their failure is a hang, as does a
-   processor joining another domain whose logged launch opens a window: the outermost window's
-   domain gives up its ownership before its processors run. A nested window opened inside a log
-   line, or inside a possible log prefix, leaves that line as it was, its record following the
-   line's. Bytes held back until end of file fail the window when they cannot be written. A window
-   refuses an empty log prefix.
+   A nested window refused a descriptor partway through setup releases what it took and restores
+   stdout, so the enclosing window still closes. One capture window is live per process at a time,
+   and only its own domain may use it: a window opened, a logged launch made or a log processor
+   registered from another domain beside it is refused with a failure naming both domains, and the
+   live window still serves its own line. These run in a child process under a watchdog alarm, since
+   their failure is a hang, as does a processor joining another domain whose logged launch opens a
+   window: the outermost window's domain gives up its ownership before its processors run. Bytes
+   held back until end of file fail the window when they cannot be written. A window refuses an
+   empty log prefix.
 
    2. The artifacts directories. [Utils.log_files_dir] creates [log_files/<prefix>/], and the base
    alone when only the prefix's directory is missing, by explicit checks: they were [assert]s used
@@ -394,70 +389,22 @@ let () =
   p "a processor registered after the failing one is still served its line"
     (calls_are second [ [ "served" ] ]);
   let outer, outer_processor = received () in
-  let incidental = "status: " ^ !Utils.captured_log_prefix ^ " ready" in
-  let continued = !Utils.captured_log_prefix ^ "scope:ready" in
+  (* Cross a real pipe refill with stdout redirected for a nested launch. The reader's byte-level
+     cases, including markers inside unfinished lines, live in stdout_reader. *)
   let long_fragment = String.make 65535 'x' in
   let process_stdout =
     stdout_of (fun () ->
         Utils.capture_stdout_logs (fun () ->
             Utils.add_log_processor ~prefix:"scope:" outer_processor;
-            (* Flushed, as a progress message can be, so the window opens inside the line. *)
-            Stdio.print_string "a line begun ";
-            Stdio.Out_channel.flush Stdio.stdout;
-            Utils.capture_stdout_logs (fun () -> write_tagged "scope:inside");
-            Stdio.print_endline "and finished around a nested window";
-            Stdio.print_endline incidental;
-            (* The line a nested window opens inside goes on after it, even where its rest starts
-               like a log line. *)
-            Stdio.print_string "status: ";
-            Stdio.Out_channel.flush Stdio.stdout;
-            Utils.capture_stdout_logs (fun () -> write_tagged "scope:between");
-            Stdio.print_endline continued;
-            Stdio.print_string "progress\r\n";
-            (* Longer than a read: the window opens wherever the reads split the line. *)
             Stdio.print_string long_fragment;
             Stdio.Out_channel.flush Stdio.stdout;
-            Utils.capture_stdout_logs (fun () -> write_tagged "scope:long");
-            Stdio.print_endline "";
-            write_tagged "scope:crlf\r";
-            (* A nested window opened inside a log line, and inside a possible log prefix: its
-               marker leaves the line as it was, and its record follows the line's. *)
-            Stdio.print_string (!Utils.captured_log_prefix ^ "scope:before");
-            Stdio.Out_channel.flush Stdio.stdout;
-            Utils.capture_stdout_logs (fun () -> write_tagged "scope:nested in a log line");
-            Stdio.print_endline "";
-            Stdio.print_string (String.prefix !Utils.captured_log_prefix 1);
-            Stdio.Out_channel.flush Stdio.stdout;
-            Utils.capture_stdout_logs (fun () -> write_tagged "scope:nested in a prefix");
-            Stdio.print_endline (String.drop_prefix !Utils.captured_log_prefix 1 ^ "scope:after");
-            Stdio.print_string "an unended last line"))
+            Utils.capture_stdout_logs (fun () -> write_tagged "scope:inside");
+            Stdio.print_endline "after"))
   in
-  p "the log lines written around the program's lines reach the outer processor, in order"
-    (calls_are outer
-       [
-         [
-           "inside";
-           "between";
-           "long";
-           "crlf";
-           "before";
-           "nested in a log line";
-           "after";
-           "nested in a prefix";
-         ];
-       ]);
+  p "a nested descriptor write reaches the outer processor across pipe reads"
+    (calls_are outer [ [ "inside" ] ]);
   p "the program's output reaches stdout byte for byte"
-    (String.equal process_stdout
-       (String.concat
-          [
-            "a line begun and finished around a nested window\n";
-            incidental;
-            "\nstatus: ";
-            continued;
-            "\nprogress\r\n";
-            long_fragment;
-            "\nan unended last line";
-          ]));
+    (String.equal process_stdout (long_fragment ^ "after\n"));
   let stray, stray_processor = received () and next, next_processor = received () in
   Utils.add_log_processor ~prefix:"launch:" stray_processor;
   Utils.capture_stdout_logs (fun () ->

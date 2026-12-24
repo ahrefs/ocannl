@@ -17,6 +17,7 @@
     %{exe:gen_config_keys/generate_eager_config_keys.exe}
     %{dep:dune}
     %{dep:utils.ml}
+    %{dep:stdout_capture.ml}
     %{dep:config_keys.ml}
     %{dep:config.ml}
     %{dep:artifacts.ml}
@@ -32,6 +33,7 @@
   (env_var OCANNL_LOG_LEVEL_UTILS))
  (modules
   utils
+  stdout_capture
   config_keys
   config
   artifacts
