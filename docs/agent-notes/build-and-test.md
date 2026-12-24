@@ -4060,10 +4060,11 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `Cuda.Graph.end_capture.(fun)` in `gpu_resource_fault_injection`).
   `escapes` and `fresh_escapes` require every name, and `report` and `report_fresh` print the missing
   ones. An in-process sweep credits only the stack at each interrupt, excluding allocations
-  during cleanup after the interrupt. The uninterrupted fresh count child sends one `seen` bit per name in order on its `SWEEP_COUNT` line. Keep
-  `~within` for custom predicates with their own coverage checks, such as the compile pipeline.
-  Like `~functions`, `Interrupt_sweep.in_function` searches the whole stack, so it selects a closure allocation
-  whenever `M.f`'s own frame is further down the stack: a closure `f` calls through another
+  during cleanup after the interrupt. The uninterrupted fresh count child sends one `seen` bit per
+  name in order on its `SWEEP_COUNT` line. Keep `~within` for custom predicates with their own
+  coverage checks, such as the compile pipeline.
+  Like `~functions`, `Interrupt_sweep.in_function` searches the whole stack, so it selects a closure
+  allocation whenever `M.f`'s own frame is further down the stack: a closure `f` calls through another
   function (`M.f.(fun) < Stdlib__List.iter < M.f`). It misses the allocation of the closure value
   itself, and a local function's body the compiler inlined into `f`, which a native probe shows with
   no `M.f` frame below (`M.f.(fun) < <caller>`, `M.f.g < <caller>`), as well as a closure run after

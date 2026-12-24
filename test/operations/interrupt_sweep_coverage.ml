@@ -53,6 +53,7 @@ let () =
       "points=1 branch_ok=1 seen=1x";
       "points=1 branch_ok=1 seen=11 extra=1";
       "points=1 branch_ok=1 seen=11 seen=11";
+      "points=1 branch_ok=1 seen=11\nSWEEP_COUNT points=1 branch_ok=1 seen=11";
     ]
   in
   p_all "the count protocol rejects missing, malformed and extra fields" malformed ~f:(fun line ->

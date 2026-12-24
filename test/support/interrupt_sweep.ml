@@ -262,7 +262,6 @@ let maybe_run_child cases =
           let within, _, missing =
             selection ~counting:(String.equal step "count") c.within functions
           in
-          let functions = !missing in
           match step with
           | "count" ->
               let points, outcome = count ?within c.run in
@@ -272,7 +271,7 @@ let maybe_run_child cases =
                   (match outcome with Ok () -> "Ok ()" | Error exn -> Exn.to_string exn);
               let seen =
                 String.of_char_list
-                  (List.map functions ~f:(fun name ->
+                  (List.map (requested functions) ~f:(fun name ->
                        if List.mem !missing name ~equal:String.equal then '0' else '1'))
               in
               Stdio.printf "%spoints=%d branch_ok=%d seen=%s\n%!" count_prefix points
