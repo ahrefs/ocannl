@@ -870,8 +870,23 @@ files.
   (gh-ocannl-1634) leaves the default cache keys and saved schedules intact. The seeded plan
   lives only in memory, and a fissioned winner stores the resolved per-segment schedules.
   Entries with the former opt-in codegen tag simply miss.
-- **The untuned default keeps scalar blocktiles at f32-accumulating narrow sites by measured
-  boundary** (gh-ocannl-2360). Follow-up to gh-ocannl-1663: a prototype admitting staged untwinned
+- **The ranked seed can use a staged matrix tile** (gh-ocannl-2543). On CUDA,
+  `model_default_tensorize` lets the plain depth-one staged tiles compete after scalar
+  candidates. A tie stays scalar. Require narrow effective reads, an f32 accumulator
+  (including the emission arm), and a pure product with at most its own leading zero.
+  K starts at 128, the first winning attention depth below. A 32-thread block can make
+  a companion expensive even if its reads look cheap. Only a fully accepted, scored tile
+  competes. The gh-ocannl-1663 price accounts for reuse and launch fill, keeping the
+  low-fill weight gradient and QKV scalar on the rog calibration. The winning fp8mm
+  geometry itself fills only 0.696, so requiring saturation would lose it.
+  On rog the seeded census switches fp8mm and the f16 and bf16 gpt2_mini inference
+  logits to the plain 32×32×32 tile. Neither b8 training step switches a seed.
+  `seeded_matrix_admission` exercises both the fitted price and a matrix-favoring one.
+  A matrix rate, staged-copy rate, launch fill, compute ceiling and reuse tier must all
+  resolve. HIP supplies no matrix rate, so its default remains scalar. The reproducible
+  profile disables this change in summation order.
+- **Why the seed excludes short reductions and companions** (gh-ocannl-2360). In the
+  original experiment, a prototype admitting staged untwinned
   GPU MMA leaves (`32x32x32`, `16x32x32`, `32x32x16`) in `Autotune.seeded_default` at
   f32-accumulating f16/bf16/fp8 sites (gated on `model_default_tensorize`, checked with
   `Cost_model.accepted_tile_mma_flops` and falling back to `scalar_blocktile`) was measured in
@@ -901,9 +916,7 @@ files.
     `224.5 ms` b256 on rog) nor `model_default_schedule=true` avoids the regression: with
     `model_default_schedule=true` alone, rog stays at `2.10 ms` f16 / `2.08 ms` bf16 infer and
     `7.94 ms` f16 / `6.54 ms` bf16 b8; enabling `model_default_tensorize=true` alongside it
-    regresses to `4.40 / 4.24 ms` infer and `8.54 / 7.17 ms` b8. Selective admission (retaining
-    deep-K pure matmuls while excluding small-K and fused-companion sites) was not measured in this
-    pass. Re-open once multi-warp GPU MMA tiles or selective admission close those gaps.
+    regresses to `4.40 / 4.24 ms` infer and `8.54 / 7.17 ms` b8. Those figures predate the matrix delivery price and selective seeding.
 - **`model_default` segments at the search's presets, and prices a segment against the lower of
   its two presets** (gh-ocannl-1512, gh-ocannl-1687, `Autotune.model_segments`). The preset
   decides the cuts: `fission_segmented` coalesces adjacent segments whose preset is empty. At the
@@ -1081,18 +1094,13 @@ files.
   strictly below the same segment's preset, scored alone under the device's capacity and cache
   bandwidth — so it seeds where the cross-block re-reads the sketch removes cost more than its
   staging adds; without the cache tier, never within capacity, where under the distinct-cell
-  roofline a staged sketch only adds traffic. Geometry and the numerics-preserving candidate set are
-  `seeded_params`' either way (`scalar_blocktile`: no mma, conv, epilogue, coalesce, batch-inner,
-  swizzle or pipelining; whatever the site's storage precision, since gh-ocannl-2195), and a device
-  publishing neither constant (Metal, cc, an uncalibrated GPU) falls back to threshold 32 — integers
-  stay the fallback. `tune`'s seeded candidate is the same resolved plan (its digest in the
-  trajectory identity, previous bullet). `model_default` starts from it wherever the untuned compile
-  seeds (CUDA and HIP, seeding on: the same `seeded_settings` decides both): its incumbent is the
-  seeded plan (`mc_label` `"seeded"`), its candidates compete on the program after the plan's split
-  prelude, and its sketch candidates are restricted to the same numerics-preserving forms (counted
-  as `mc_excluded`), so the model's pick never changes a value the untuned default computes.
-  Elsewhere — Metal, cc, or CUDA/HIP with the seeding off — the incumbent stays the default pipeline
-  and the whole family competes. The census claim (`test/operations/seeded_default`) pins capacity
+  roofline a staged sketch only adds traffic. The ranked paths use `seeded_params`' scalar and eligible
+  matrix geometries. A device publishing neither cache constant falls back to threshold 32.
+  `tune`'s seeded candidate is the same resolved plan (its digest in the trajectory identity,
+  previous bullet). On seeding backends `model_default` starts with that plan as incumbent
+  (`mc_label` `"seeded"`) and competes on the program after the split prelude. Its own matrix
+  menu is wider than the seed's when `model_default_tensorize` is on. Elsewhere the incumbent
+  stays the default pipeline and the whole family competes. The census claim (`test/operations/seeded_default`) pins capacity
   0, no cache tier, against threshold 32 and is CUDA/HIP only; on cc the seeded default is off
   altogether.
 - Include report readers when auditing changes to the `auto` gate
@@ -1109,7 +1117,7 @@ files.
   two-matmul chain there, and `autotune_sketch_placements` went red on master, seen only by the
   CUDA integration loop (fixed test-side in staging#2134). Because what flips is a backend default
   that link reach cannot see, `arrayjit/lib/dune` defines the `seeded-plan` backend-default marker
-  (`; ocannl-backend-default: seeded-plan = cuda,hip Autotune.admission_rates,Autotune.leaf_rates,Autotune.seeded_ranker,Autotune.seeded_default_gate,Autotune.seeded_segment_judgment -- ...`)
+  (`; ocannl-backend-default: seeded-plan = cuda,hip Autotune.admission_rates,Autotune.leaf_rates,Autotune.seeded_ranker,Autotune.seeded_default_gate,Autotune.seeded_segment_judgment,Autotune.ranks_seeded_matrix,Autotune.pure_matmul,Autotune.seeded_matrix_filter -- ...`)
   and every CUDA-capable single-label reader in `test/operations/dune` declares
   `; ocannl-backend-default: seeded-plan -- ...` (all 9 every-backend readers / 10 aliases,
   `slow-autotune_fission_sketch` and `runtest-schedule_conv_gemm-tf32` included; the 5

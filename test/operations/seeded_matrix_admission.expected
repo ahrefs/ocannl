@@ -1,0 +1,33 @@
+fp8mm auto seeds the staged 32-row matrix tile: true
+fp8mm threshold seeds a matrix tile: true
+fitted f16 logits use a staged batch grid: true
+a pure f16 product can win: true
+a covering zero belongs to its product: true
+rounded f16 reads qualify: true
+batched bf16 launches a matrix grid: true
+the first winning attention depth qualifies: true
+short K keeps scalar: true
+pointwise companion keeps scalar: true
+foreign zero keeps scalar: true
+trailing zero keeps scalar: true
+the fitted price keeps a deep f16 projection scalar: true
+low-fill wgrad keeps scalar: true
+mixed f16 and f32 keeps scalar: true
+f32 stays scalar even with TF32: true
+narrow accumulator keeps scalar: true
+a narrow scheduling accumulator keeps scalar: true
+declined emission keeps scalar: true
+tensorization off keeps scalar: true
+no compute ceiling keeps scalar: true
+no matrix rate keeps scalar: true
+no copy rate keeps scalar: true
+no launch fill keeps scalar: true
+no reuse tier keeps scalar: true
+an explicit priced gate owns the matrix rate: true
+an unpriced gate over a rated device keeps scalar: true
+legacy auto keeps scalar: true
+all fp8 dot products sum exactly in f32: true
+fp8 control executes scalar work: true
+fp8 scalar control matches the host sums: true
+fp8 seed emits matrix work: true
+fp8 products match every scalar cell: true

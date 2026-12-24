@@ -379,11 +379,10 @@
 # wrappers, the benchmark runners' untuned arms; not a bare `Context.compile`), which give a CUDA
 # or HIP contraction operand reuse (gh-ocannl-1324): each fission segment of the default pipeline
 # that is a matmul site -- backprop's weight and data gradients included -- and passes the gate is
-# scheduled with the matmul family's register-blocktiled sketch, staging both operands through
-# workgroup tiles, instead of the default preset; every other segment is the default's. Nothing is
-# timed and no schedule cache is read or written. Results are unchanged: the sketch keeps each
-# output's summation order, and a site whose accumulator would be wider than its storage is left
-# to the default. A sketch that does not apply to its segment leaves the preset, and a seeded
+# scheduled with a staged matmul sketch instead of the default preset. Nothing is timed and no
+# schedule cache is read or written. Scalar blocktiles preserve the summation order and narrowing
+# points. With model_default_tensorize a staged matrix tile can instead win the ranked comparison
+# below, changing rounding. A sketch that does not apply leaves the preset, and a seeded
 # compile that fails falls back to the default pipeline.
 # `auto` (gh-ocannl-1253, the default) seeds a segment when the ranking score (see
 # model_cache_capacity and model_cache_bandwidth) puts its sketch strictly below the default preset
@@ -404,11 +403,9 @@
 # keys: a cached crown replays under any value, but a search's timed trajectory is kept only for
 # one seeding the same plan. Under model_default_schedule=true the model starts from this plan
 # (gh-ocannl-1253): it is the incumbent a candidate must strictly beat -- and so must it the plan's
-# own sketch, scored as the candidates are (gh-ocannl-1477), so a score tie never displaces it --
-# and the candidates are restricted to the same numerics-preserving sketches; the model's pick,
-# which the search does not reproduce, is then the untuned compile, so there the search's floor is
-# this plan rather than the untuned step. Ignored on a budgeted compile (memory_budget), and on Metal and the CPU
-# backends.
+# own sketch, scored as the candidates are (gh-ocannl-1477). A tie keeps the incumbent.
+# The search still starts from this plan even if the model picks another untuned step.
+# Ignored on a budgeted compile (memory_budget), and on Metal and the CPU backends.
 #gpu_default_sketch_min_reduction=auto
 
 # The same untuned compiles also split a reduction whose serial chain per output cell --
@@ -1304,8 +1301,11 @@
 # gh-ocannl-1600, gh-ocannl-1821).
 #model_default_schedule=false
 
-# gh-ocannl-1663: allow tensorized matmuls in model_default's ranking with a seeded incumbent
-# (CUDA/HIP). The backend's numeric policy still decides which formats are legal. An admitted MMA
+# gh-ocannl-1663, gh-ocannl-2543: allow tensorized matmuls in model_default's ranking with a
+# seeded incumbent (CUDA/HIP) and in the ranked seed itself. The seed considers plain staged
+# matrix tiles only for pure narrow products accumulating at least 128 terms in f32, with a
+# compute ceiling, matrix and staged-copy rates, launch fill and reuse pricing. HIP supplies
+# no matrix rate by default. The backend's numeric policy still decides legality. An admitted MMA
 # can round the reduction differently from the scalar seed. The reproducible profile pins this
 # off. The CUDA/HIP schedule cache keys the disabled setting separately and keeps existing
 # keys when this is enabled.

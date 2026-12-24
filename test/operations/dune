@@ -18118,6 +18118,24 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name seeded_matrix_admission)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules seeded_matrix_admission)
+ (libraries
+  base
+  ocannl
+  stdio
+  arrayjit.verdict
+  ll_test
+  arrayjit.utils
+  arrayjit.autotune
+  arrayjit.context
+  arrayjit.ir))
+
 ; gh-ocannl-1405, gh-ocannl-2195, gh-ocannl-2362: the untuned CUDA/HIP default seeds narrow-storage
 ; sites (bf16, f16 and fp8 gradients whose accumulator the backend widens to f32) in every profile;
 ; the optimizer has sunk their batch reductions, so the default narrows each cell once (within one

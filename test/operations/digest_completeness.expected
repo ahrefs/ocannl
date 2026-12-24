@@ -138,7 +138,7 @@ search-shaping -- they define the seeded untuned plan -- which large CUDA/HIP co
   gpu_default_sketch_min_reduction
   gpu_default_split_reduce_min_serial
 
-keyed: codegen -- a numerics gate on the untimed seeded model's tensorized matmul candidates (gh-ocannl-1663), whose reduction can round differently from the scalar seed. The policy enters the CUDA/HIP cache identity when off, preserving existing keys at the default
+keyed: codegen -- a numerics gate on seeded and model-ranked tensorized matmul candidates (gh-ocannl-1663), whose reduction can round differently from the scalar seed. The policy enters the CUDA/HIP cache identity when off, preserving existing keys at the default
   model_default_tensorize [read at codegen]
 
 search-shaping -- it steers the search: how wide, how long, what is proposed, what is pruned, how candidates are ranked, and when a candidate's failure ends the search

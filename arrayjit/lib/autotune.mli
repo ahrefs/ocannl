@@ -959,19 +959,19 @@ val seeded_params :
     unless the segment is a matmul site ({!detect_matmul_canonical}, so backprop's contractions
     count) with a reduction extent (its innermost contraction loop's extent times every enclosing
     contraction loop's — for a backprop weight gradient, the batch-and-sequence product) of at least
-    [min_reduction]. The output's storage precision does not enter (gh-ocannl-2195): a site whose
-    accumulator precision widens its storage is seeded too, since [Privatize] mints its tile wide
-    only where the default's serial rendering widens (gh-ocannl-1151), so the seeded sketch keeps
-    the default's narrowing points; see {!Make.seeded_default}. Otherwise one leaf of the segment's
-    own GPU {!matmul_sketch_tree} — so every refutation the search applies applies here — restricted
-    to the unfused scalar blocktile pipeline without twin flavors: batch loops as grid blocks on a
-    batched site where the device admits them, and the first geometry of a fixed preference list
-    (64x64x8/4x4, 32x32x8/4x4, 32x32x16/2x2, 16x16x8/2x2, 16x16x8/4x4) whose launch has 128 blocks,
-    else the one putting the most threads on the output — among the geometries padding the output by
-    at most an eighth, where there are any. [capabilities] as for {!matmul_sketch_tree}: the
-    compiling context's {!Context.codegen_capabilities}, so the tree's workgroup-memory refutation
-    charges the staged tiles exactly as the gate judging the seeded kernel does; every caller
-    holding a context passes them, the seeded plan's decision rule included. Exposed for tests. *)
+    [min_reduction]. For scalar tiles the output's storage precision does not enter
+    (gh-ocannl-2195): a site whose accumulator precision widens its storage is seeded too, since
+    [Privatize] mints its tile wide only where the default's serial rendering widens
+    (gh-ocannl-1151), so the seeded sketch keeps the default's narrowing points; see
+    {!Make.seeded_default}. Otherwise one leaf of the segment's own GPU {!matmul_sketch_tree}. The
+    fallback order prefers scalar blocktiles with a batch grid where available. Rated devices rank
+    these and eligible coalesced layouts. With [model_default_tensorize], matrix and staged-copy
+    rates, launch fill and reuse pricing, a pure narrow product accumulating in f32 over at least
+    128 terms can also seed a staged matrix tile. Scalar candidates win ties. [capabilities] as for
+    {!matmul_sketch_tree}: the compiling context's {!Context.codegen_capabilities}, so the tree's
+    workgroup-memory refutation charges the staged tiles exactly as the gate judging the seeded
+    kernel does; every caller holding a context passes them, the seeded plan's decision rule
+    included. Exposed for tests. *)
 
 val seeded_default_backend : Ir.Backend_intf.backend_facts -> bool
 (** Whether {!Make.seeded_default} seeds on a backend with these facts: its [seeds_untuned_default]
@@ -1430,30 +1430,31 @@ module Make (D : Driver) : sig
     Ir.Indexing.unit_bindings ->
     D.ctx * D.routine
   (** A drop-in for {!Context.compile} that gives the untuned GPU default operand reuse on its large
-      contractions (gh-ocannl-1324), without timing or scoring anything: the default pipeline's own
-      fission segmentation, with each segment {!seeded_params} admits scheduled by that sketch
-      instead of the default preset. The default segmentation is compared with the finer
-      [arity_cuts] one ({!Ir.Schedule.fission_segmented}) block by block ({!refine_segments},
-      gh-ocannl-1413): where a run of default segments, between boundaries the two share, holds
-      fewer seeding segments than the finer segments covering the same units, the finer ones replace
-      it — a weight gradient cut away from the bias gradient over the same rows, a projection's data
-      gradients cut away from its weight gradient, attention's score product cut away from the row
-      maximum's initialization (a moved boundary). Such a replacement can change the launch count;
-      every segment outside those runs is exactly the default's. On CUDA and HIP only, with
-      automatic scheduling active and fission on; [seed_gate] (default: {!seeded_default_gate},
-      config [gpu_default_sketch_min_reduction], [auto]: the ranked gate, or 32 on a device
-      publishing no cache constants) decides which segments seed, and [min_reduction] is
+      contractions (gh-ocannl-1324), without timing candidates: the default pipeline's own fission
+      segmentation, with each segment {!seeded_params} admits scheduled by that sketch instead of
+      the default preset. The default segmentation is compared with the finer [arity_cuts] one
+      ({!Ir.Schedule.fission_segmented}) block by block ({!refine_segments}, gh-ocannl-1413): where
+      a run of default segments, between boundaries the two share, holds fewer seeding segments than
+      the finer segments covering the same units, the finer ones replace it — a weight gradient cut
+      away from the bias gradient over the same rows, a projection's data gradients cut away from
+      its weight gradient, attention's score product cut away from the row maximum's initialization
+      (a moved boundary). Such a replacement can change the launch count; every segment outside
+      those runs is exactly the default's. On CUDA and HIP only, with automatic scheduling active
+      and fission on; [seed_gate] (default: {!seeded_default_gate}, config
+      [gpu_default_sketch_min_reduction], [auto]: the ranked gate, or 32 on a device publishing no
+      cache constants) decides which segments seed, and [min_reduction] is
       [~seed_gate:(Min_reduction n)] (passing both is an [Invalid_argument]). Every seeded segment
       is probed alone first (the sketch must apply and pass {!Ir.Low_level.validate_parallel}); a
       segment that fails keeps the preset, and a classified failure of the whole seeded compile
       recompiles the default pipeline ({!compile_advisory}). The scalar blocktile pipeline keeps
       each output's summation order, and its [Privatize] tile is wide exactly where the default's
-      serial rendering is (one accumulator-width decision, gh-ocannl-1151), so the seeded sketches
-      leave the routine's results bitwise the default's -- including the sites whose accumulator
-      precision widens their storage precision under the backend's [accum_prec] (a bf16 weight
-      gradient on CUDA, fp8, f16 on CUDA and HIP under the default [fp16_arithmetic]), which are
-      seeded in every profile since gh-ocannl-2195 (executed per precision by
-      test/operations/seeded_narrow_storage).
+      serial rendering is (one accumulator-width decision, gh-ocannl-1151), so scalar sketches leave
+      the product bitwise the default's -- including the sites whose accumulator precision widens
+      their storage precision under the backend's [accum_prec] (a bf16 weight gradient on CUDA, fp8,
+      f16 on CUDA and HIP under the default [fp16_arithmetic]), which are seeded in every profile
+      since gh-ocannl-2195 (executed per precision by test/operations/seeded_narrow_storage). The
+      staged matrix alternative in {!seeded_params} can round the f32 sum differently.
+      [reproducible] disables it.
 
       Lowering sinks eligible narrow reductions before scheduling (gh-ocannl-2362), so the serial
       rendering already rounds each such cell to storage once. {!model_default}'s

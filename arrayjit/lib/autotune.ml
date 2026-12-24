@@ -3926,17 +3926,49 @@ let seeded_geometries =
 
 let seeded_min_blocks = 128
 
-(* The numerics-preserving candidate set (gh-ocannl-1324, gh-ocannl-1253): the unfused scalar
-   blocktile pipeline with no twin flavor. Tensorized forms change numerics and the conv family
-   reorders the reduction. The coalesced layouts do NOT: each keeps every cell's summation order
-   (test/operations/coalesce_numerics executes it), and they stay out, as the twins do, because they
-   are the search's to time -- the ranking score cannot tell a coalesced leaf from its uncoalesced
-   twin (gh-ocannl-1278). Shared by the seeding and the numerics-preserving arm of [model_default]'s
-   GPU family search. *)
-let scalar_blocktile p =
-  p.sk_gpu && (not p.sk_mma) && (not p.sk_conv) && (not p.sk_epilogue)
-  && Option.is_none p.sk_coalesce && (not p.sk_batch_inner) && Option.is_none p.sk_swizzle
-  && p.sk_depth = 1
+let plain_gpu_matmul p =
+  p.sk_gpu && (not p.sk_conv) && (not p.sk_epilogue) && Option.is_none p.sk_coalesce
+  && (not p.sk_batch_inner) && Option.is_none p.sk_swizzle && p.sk_depth = 1
+
+let scalar_blocktile p = plain_gpu_matmul p && not p.sk_mma
+
+(* gh-ocannl-2543: compare the single-warp matrix tile to the scalar blocktile only where the score
+   accounts for both deliveries and the thread fill of each launch. A supplied Ranked gate owns its
+   readings, including explicit overrides. *)
+let ranks_seeded_matrix ~limits (g : CM.preset_rates) =
+  let positive = Option.exists ~f:(fun r -> Float.(r > 0.)) in
+  positive g.matrix_rate && positive g.copy_rate && Option.is_some g.fill
+  && (Option.is_some g.capacity || Option.is_some g.cache_rate)
+  && positive (fst (envelope ~limits))
+  && Utils.registered_flag ~arg_name:"model_default_tensorize"
+
+(* A plain leaf can still carry other nests. Those companions would run on just one warp. Only the
+   product's own covering initialization belongs with it. *)
+let pure_matmul site (opt : LL.optimized) =
+  match LL.nonempty_stmts opt.LL.llc with
+  | [ _ ] -> true
+  | [ init; _ ] -> Option.exists (LL.zero_initializer_target init) ~f:(Ir.Tnode.equal site.m_d)
+  | _ -> false
+
+let seeded_matrix_filter ~(capabilities : Ir.Backend_intf.codegen_capabilities) ~accum_prec site opt
+    =
+  let prec tn round = Option.value round ~default:(Lazy.force tn.Ir.Tnode.storage_prec) in
+  let a_prec = prec site.m_a site.m_a_round and b_prec = prec site.m_b site.m_b_round in
+  let d_prec = Lazy.force site.m_d.Ir.Tnode.storage_prec in
+  let single p = Ir.Ops.equal_prec p Ir.Ops.single in
+  (* QK at K=32 lost even with staging. The first winning attention product in the gh-ocannl-2360
+     attribution (softmax times V) reduced 128 terms. *)
+  if
+    site_reduction_extent site >= 128
+    && pure_matmul site opt && Ir.Ops.is_narrow_float a_prec && Ir.Ops.is_narrow_float b_prec
+    && single (accum_prec d_prec)
+    && single (capabilities.accum_prec d_prec)
+  then fun p ->
+    plain_gpu_matmul p && p.sk_mma && p.sk_bk > 0
+    && Option.exists
+         (capabilities.mma_arm ~a_prec ~b_prec ~d_prec ~scope:(matmul_mma_scope site ~bk:p.sk_bk))
+         ~f:(fun arm -> single arm.arm_accumulator)
+  else fun _ -> false
 
 (* gh-ocannl-1600: whether [model_default] (and model-ordered untuned seeding, gh-ocannl-2516) ranks
    the coalesced layouts: only where the terms that tell them apart are priced -- the
@@ -3979,9 +4011,9 @@ let is_seeded_tile_shape p =
 (* gh-ocannl-2516: enumerate eligible untuned seed candidates for one segment in fallback preference
    order (uncoalesced [seeded_geometries] first, ordered by [blocks >= seeded_min_blocks] then
    descending [threads], followed by numerics-preserving coalesced scalar blocktiles when
-   [rank_coalesced] holds). [Error] names the refusing gate, for the seeding census
-   (gh-ocannl-1407). *)
-let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesced
+   [rank_coalesced] holds, then eligible staged matrix tiles). [Error] names the refusing gate, for
+   the seeding census (gh-ocannl-1407). *)
+let seeded_candidates_with ?capabilities ~matrix ~limits ~min_reduction ~rank_coalesced
     (seg : LL.optimized) : (sketch_params list, string) Result.t =
   match detect_matmul_canonical seg with
   | None -> Error "no matmul site"
@@ -3990,15 +4022,12 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
         (Stdlib.Format.asprintf "site %a: reduction extent %d is under the seeding threshold %d"
            Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (site_reduction_extent site)
            min_reduction)
-  | Some ((site, prefix, _) as canonical) ->
+  | Some ((site, prefix, canonical_opt) as canonical) ->
       let tree =
         matmul_sketch_tree_of_canonical ?capabilities ~is_gpu:true ~is_cpu:false ~limits canonical
       in
-      (* The tree's own leaves, so every refutation the search applies (launch caps,
-         workgroup-memory and thread floors, companion coverage) applies here too; of those, the
-         unfused scalar blocktile pipeline with no twin flavor: tensorized forms change numerics,
-         and the twins are the search's to time. *)
-      let leaves = List.filter (Sspace.leaves tree) ~f:scalar_blocktile in
+      let all = Sspace.leaves tree in
+      let leaves = List.filter all ~f:scalar_blocktile in
       let batch = List.map (site.m_bo @ site.m_bi) ~f:snd in
       let prefer_batch_grid xs =
         match List.filter xs ~f:(fun p -> p.sk_batch_grid) with
@@ -4093,7 +4122,31 @@ let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesce
               leaves, %d refutations)"
              Ir.Tnode.Debug_name.pp (Ir.Tnode.debug_name site.m_d) (List.length leaves)
              (List.length (Sspace.refutations tree)))
-      else Ok candidates
+      else
+        (* Keep every scalar preference, including coalescing, on a price tie. *)
+        let staged =
+          match matrix with
+          | None -> []
+          | Some filter ->
+              List.filter all ~f:(filter site canonical_opt)
+              |> List.filter ~f:(fun p -> not (padded p))
+              |> prefer_batch_grid
+        in
+        Ok (candidates @ staged)
+
+let threshold_candidates ?capabilities ~limits ~min_reduction ~rank_coalesced ~accum_prec seg =
+  let matrix =
+    Option.bind capabilities ~f:(fun capabilities ->
+        Option.some_if
+          (ranks_seeded_matrix ~limits (ranking_rates ~limits).preset)
+          (seeded_matrix_filter ~capabilities ~accum_prec))
+  in
+  seeded_candidates_with ?capabilities ~matrix ~limits ~min_reduction ~rank_coalesced seg
+
+let seeded_candidates_judged ?capabilities ~limits ~min_reduction ~rank_coalesced seg =
+  let caps = Option.value capabilities ~default:Ir.Backend_intf.no_codegen_capabilities in
+  threshold_candidates ?capabilities ~limits ~min_reduction ~rank_coalesced
+    ~accum_prec:caps.accum_prec seg
 
 (* gh-ocannl-2516: the two ways a seeding gate picks among its eligible [candidates], each probing
    under [Ir.Indexing.discarding_symbols], applying via [Sched.apply_classified] and validating via
@@ -4150,8 +4203,9 @@ let first_viable_seeded_candidate ?admit ~limits ~accum_prec ~static_indices
       admitted_seeded_candidate ?admit ~first_refusal (Sequence.of_list (Option.to_list viable)))
 
 (* Every candidate probed once and ordered by ascending [score] (ties, and a candidate the score
-   cannot rate, after the rated ones in candidate list order); validated lazily in that order. *)
-let best_ranked_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~score
+   cannot rate, retain list order within their class). Unrated matrix leaves drop out. Validation is
+   lazy. *)
+let best_ranked_seeded_candidate ?admit ~capabilities ~limits ~accum_prec ~static_indices ~score
     (candidates : sketch_params list) (pre : LL.optimized) : (sketch_params, string) Result.t =
   Ir.Indexing.discarding_symbols (fun () ->
       let first_refusal, record_refusal = seeded_candidate_refusals () in
@@ -4162,11 +4216,28 @@ let best_ranked_seeded_candidate ?admit ~limits ~accum_prec ~static_indices ~sco
                 record_refusal p cause;
                 None
             | Ok post -> (
-                match score post with
-                | exception Outcome.Cause_at (_, cause) ->
-                    record_refusal p cause;
-                    None
-                | s -> Some (idx, p, post, s)))
+                let refuse detail =
+                  record_refusal p (Outcome.Unsupported { feature = "seeded matrix tile"; detail });
+                  None
+                in
+                let accepted () =
+                  let ops = CM.accepted_tile_mma_flops ~capabilities post in
+                  ops > 0
+                  && ops
+                     = List.sum
+                         (module Int)
+                         (CM.launch_contexts post.LL.llc)
+                         ~f:(fun c -> if c.lc_tile_mma then c.lc_ops else 0)
+                in
+                try
+                  if p.sk_mma && not (accepted ()) then refuse "backend declined tile-MMA work"
+                  else
+                    match score post with
+                    | None when p.sk_mma -> refuse "no ranking score"
+                    | s -> Some (idx, p, post, s)
+                with Outcome.Cause_at (_, cause) ->
+                  record_refusal p cause;
+                  None))
       in
       let ranked =
         List.sort probed ~compare:(fun (i1, _, _, s1) (i2, _, _, s2) ->
@@ -4212,8 +4283,8 @@ let seeded_params ?capabilities ~limits ~min_reduction (seg : LL.optimized) : sk
               ~f:fst
           in
           Result.ok
-            (best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices:[] ~score candidates
-               seg))
+            (best_ranked_seeded_candidate ~capabilities:caps ~limits ~accum_prec ~static_indices:[]
+               ~score candidates seg))
 
 (* The untuned split runs on every hardware-grid backend that admits it (CUDA, HIP, Metal;
    gh-ocannl-1325, gh-ocannl-1412, gh-ocannl-2506). It was CUDA's alone until its first pass ran the
@@ -4461,7 +4532,9 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
   | Min_reduction n when n <= 0 -> Error (sketch_seeding_off configured_seed_refusal)
   | Min_reduction min_reduction -> (
       let rank_coalesced = model_ranks_coalesced ~limits in
-      match seeded_candidates_judged ~capabilities ~limits ~min_reduction ~rank_coalesced pre with
+      match
+        threshold_candidates ~capabilities ~accum_prec ~limits ~min_reduction ~rank_coalesced pre
+      with
       | Error _ as refused -> refused
       | Ok candidates -> (
           let peak_flops, peak_memory_bandwidth = envelope ~limits in
@@ -4475,15 +4548,21 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
                      [ post ])
                   ~f:fst
               in
-              best_ranked_seeded_candidate ~limits ~accum_prec ~static_indices ~score candidates pre
-          ))
+              best_ranked_seeded_candidate ~capabilities ~limits ~accum_prec ~static_indices ~score
+                candidates pre))
   | Ranked g -> (
       let delivery = Option.is_some g.CM.copy_rate in
       let rank_coalesced =
         ranks_coalesced_with ~limits ~fill:g.CM.fill ~sector_rate:g.CM.sector_rate
           ~wg_capacity:g.CM.wg_capacity ~copy_rate:g.CM.copy_rate
       in
-      match seeded_candidates_judged ~capabilities ~limits ~min_reduction:1 ~rank_coalesced pre with
+      let matrix =
+        Option.some_if (ranks_seeded_matrix ~limits g)
+          (seeded_matrix_filter ~capabilities ~accum_prec)
+      in
+      match
+        seeded_candidates_with ~matrix ~capabilities ~limits ~min_reduction:1 ~rank_coalesced pre
+      with
       | Error _ as refused -> refused
       | Ok candidates ->
           let peak_flops, peak_memory_bandwidth = envelope ~limits in
@@ -4506,8 +4585,8 @@ let seeded_segment_judgment ~capabilities ~limits ~accum_prec ~static_indices ~g
                    [ post ])
                 ~f:fst
             in
-            best_ranked_seeded_candidate ~admit ~limits ~accum_prec ~static_indices ~score
-              candidates pre)
+            best_ranked_seeded_candidate ~admit ~capabilities ~limits ~accum_prec ~static_indices
+              ~score candidates pre)
 
 let seeded_segment_params ~capabilities ~limits ~accum_prec ~static_indices ~gate ~ranked_below pre
     =
@@ -4867,7 +4946,7 @@ let model_split_prelude ~facts ~static_indices ~untuned (opt : LL.optimized) =
   | Some (_, min_serial, _) -> fst (seeded_split ~facts ~min_serial ~static_indices opt)
   | None -> opt
 
-(* With a seeded incumbent, the scalar blocktiles keep the seeded plan's narrowing points and
+(* With a seeded incumbent, the scalar blocktiles keep the default preset's narrowing points and
    summation order, including at sites with widened accumulators (gh-ocannl-1405, gh-ocannl-2195).
    The model may also rank tensorized matmuls (gh-ocannl-1663), which can reround the sum. The
    family tree still judges the backend formats and numerics policy. Convolution reorders the
@@ -4881,10 +4960,10 @@ let model_admits ?(coalesced = false) ~seeding p =
      && Utils.registered_flag ~arg_name:"model_default_tensorize"
 
 (* gh-ocannl-1477: the seeded plan's own sketches on a program [model_default] searches -- the whole
-   routine, or one keyed segment of its per-segment substitution: each scalar blocktile the plan
-   applied ([seeded], its [sd_seeded] parameters, deduplicated), applied to [prog] and validated as
-   a family leaf is, those that apply. Empty without seeding, or where the plan seeds nothing. The
-   caller's threshold is the best-scoring one.
+   routine, or one keyed segment of its per-segment substitution: each sketch the plan applied
+   ([seeded], its [sd_seeded] parameters, deduplicated), applied to [prog] and validated as a family
+   leaf is, those that apply. Empty without seeding, or where the plan seeds nothing. The caller's
+   threshold is the best-scoring one.
 
    Why the walks need it: the seeded plan runs its zero-fill as a kernel of its own (the default
    segmentation, no zero fold), while a family leaf keeps the zero nest inside its one kernel, and
