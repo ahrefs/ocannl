@@ -11701,6 +11701,7 @@
   arrayjit.verdict
   arrayjit.ir
   arrayjit.context
+  arrayjit.utils
   test_utils))
 
 (test

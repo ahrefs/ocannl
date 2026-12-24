@@ -1642,9 +1642,13 @@ val validate_lane_bounds : ?site:string -> ?comp_prec:(Ops.prec -> Ops.prec) -> 
     Boundary: this check judges only a fixed-modulus [Mod] operand. Dynamic lane operands (such as
     buffer reads, variable moduli, non-[Mod] expressions, or negative lanes) are left to the cc-only
     run-time [debug_check_lane_bounds] check. Void and [Uint4x32] target precisions are skipped here
-    and left to [C_syntax.rng_binop_syntax]. Raises [Invalid_argument], prefixed with [site], naming
-    the node, the modulus, the rendered precision and its lane count. Applied at the shared
-    [Raise_backend.compile] site before rendering, on every backend and with no config key. *)
+    and left to [C_syntax.rng_binop_syntax].
+
+    Raises [Utils.User_error], prefixed with [site], naming the node, modulus, rendered precision,
+    lane count and first invalid lane. A virtualized packed [uniform] draw used as a [Where]
+    condition can reach this check when the backend widens the condition even though the draw and
+    destination have the same storage precision. Applied at the shared [Raise_backend.compile] site
+    before rendering, on every backend and with no config key. *)
 
 (** Structured violation returned by {!val-parallel_violation}, one constructor per
     hardware-annotation rule (gh-ocannl-1463, row Y3 of gh-ocannl-2666). *)

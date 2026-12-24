@@ -50,7 +50,7 @@ let compile_outcome ?lowered_transform ~name (o : LL.optimized) =
       (Context.compile_lowered ?lowered_transform base_ctx (Context.lowering_as_written ~name o))
   with
   | _ -> `Accepted
-  | exception Invalid_argument msg -> `Refused msg
+  | exception Utils.User_error msg -> `Refused msg
   | exception exn -> `Other (Exn.to_string exn)
 
 let check_refused label ~needles outcome =
@@ -458,3 +458,25 @@ let () =
         && Array.equal bits_equal vec_vals ser_vals
         && Array.for_all vec_vals ~f:(fun v -> Float.(v >= 1. && v < 10.)))
   | _ -> assert false
+
+(* gh-ocannl-2661: the draw and store agree, so [rng_collapsible] permits the packed draw in the
+   condition. Only the condition widens. Supply that backend policy explicitly so the same tensor
+   program exercises the refusal even on devices that compute at storage width. *)
+let () =
+  let open Ocannl.Operation.DSL_modules in
+  Tensor.unsafe_reinitialize ();
+  let ctx = Context.auto () in
+  let draw = TDSL.uniform () ~output_dims:[ 33 ] () in
+  Tn.update_prec draw.value Ops.bfloat16;
+  let out = TDSL.where draw (Tensor.number 1.) (Tensor.number 0.) () in
+  Tn.update_prec out.value Ops.bfloat16;
+  let code = Context.lower ctx (Ocannl.Train.forward out) Ir.Indexing.Empty |> Context.lowered in
+  let comp_prec = function Ops.Bfloat16_prec _ -> Ops.single | p -> p in
+  Verdict.claim "a widened packed uniform condition reports the tensor and first invalid lane"
+    (match LL.validate_lane_bounds ~comp_prec code.llc with
+    | () -> false
+    | exception Utils.User_error msg ->
+        String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out.value)
+        && String.is_substring msg ~substring:"renders at single (4 lanes)"
+        && String.is_substring msg ~substring:"fixed modulus 8 > 4"
+        && String.is_substring msg ~substring:"first invalid lane is 4")
