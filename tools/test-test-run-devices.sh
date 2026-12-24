@@ -15,7 +15,7 @@
 # header. Leg numbers are the harness's, not this file's: they stayed as they
 # were when it was one file, so a member's are not consecutive.
 #
-# Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88), #device (75, 76, 77, 91, 106, 128), #hermetic (70).
+# Groups: #width (29-34, 48, 49, 50, 51, 64, 52), #slot (53, 54, 55, 56, 57, 58, 93, 78, 88, 130), #device (75, 76, 77, 91, 106, 128), #hermetic (70).
 # affected-reads: tools/action-durations.py tools/dune_trace_csexp.py
 #
 # Legs:
@@ -109,6 +109,8 @@
 #      answers --read=backend (through test/config/config_reads.ml), ocannl_slot_kind asks Test_scan.Slot_kind and
 #      prints the grammar batch_resolve parses, and Slot_kind's config_dirs is
 #      BATCH_CONFIG_DIRS.
+# 130. only a located compiler error building the backend readers ends a
+#      run before the slot. A lock or signal still requires a GPU token.
 # 128. the constructor probe's OCAMLPARAM reaches the batch's build and the
 #      reachability tool only; the backend readers and device probe build
 #      with it unset, and a helper the probe's edit breaks is rebuilt once
@@ -1591,6 +1593,36 @@ fi
 if [ -z "$probe_detail" ]; then report 0 "$probe_label"; else report 1 "$probe_label" "$probe_detail"; fi
 }
 harness_leg_run '76: the device probe #device' leg_76
+
+leg_130() {
+  local failure label="backend reader build" readers="build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe"
+  local OCANNL_TOOL_READ_CONFIG= OCANNL_TOOL_SLOT_KIND= FLEET_SLOT_HELD="fakebox 4 4 cpu"
+  export OCANNL_TOOL_READ_CONFIG OCANNL_TOOL_SLOT_KIND FLEET_SLOT_HELD
+  for failure in compile lock config signal; do
+    REPEAT_TEST_READER_FAILURE=$failure slot_probe "reader-$failure" hold cc cc run build @cheap
+    if [ "$failure" = compile ]; then
+      if [ "$argv_rc" = 65 ] && [ -z "$slot_calls" ] && [ "$argv_calls" = "$readers" ] &&
+         grep -q 'verdict: BUILD FAILED.*backend readers' <<<"$argv_out" &&
+         grep -qF 'Error: Unbound value y' <<<"$argv_out"; then
+        report 0 "$label: compile error before the slot"
+      else
+        report 1 "$label: compile error before the slot" "exit $argv_rc; slot: $slot_calls; dune: $argv_calls; digest: $argv_out"
+      fi
+    elif [ "$argv_rc" = 75 ] && [ "$slot_calls" = "execution slot --wait 600 --gpu -- dune build @cheap" ]; then
+      report 0 "$label: $failure still needs a GPU token"
+    else
+      report 1 "$label: $failure still needs a GPU token" "exit $argv_rc; slot: $slot_calls; digest: $argv_out"
+    fi
+  done
+  REPEAT_TEST_READER_FAILURE=compile slot_probe reader-plan hold cc cc plan build @cheap
+  if [ "$argv_rc" = 0 ] && [ -z "$slot_calls" ] &&
+     grep -q 'backends: any backend .*backend readers did not build' <<<"$argv_out"; then
+    report 0 "$label: plan remains conservative"
+  else
+    report 1 "$label: plan remains conservative" "exit $argv_rc; slot: $slot_calls; plan: $argv_out"
+  fi
+}
+harness_leg_run '130: backend reader build failures #slot' leg_130
 
 # The fixture stands in for Dune's build products so the runner must issue
 # its helper builds. Slot_kind's own cases pin its diagnostic allowlist, so

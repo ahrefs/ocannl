@@ -781,12 +781,24 @@ printf '%s\n' "$*" >>"$REPEAT_TEST_CALLS"
 if [ -n "${REPEAT_TEST_OCAMLPARAM_CALLS:-}" ]; then
   printf '%s: %s\n' "$*" "${OCAMLPARAM-<unset>}" >>"$REPEAT_TEST_OCAMLPARAM_CALLS"
 fi
+if [[ " $* " == *' ./test/config/ocannl_slot_kind.exe '* ]]; then
+  case ${REPEAT_TEST_READER_FAILURE:-} in
+    compile | signal)
+      echo 'File "arrayjit/lib/ir.ml", line 3, characters 8-9:' >&2
+      printf '3 | let x = y\n            ^\n\033[31mError\033[0m: Unbound value y\n' >&2
+      [ "$REPEAT_TEST_READER_FAILURE" != signal ] || kill -TERM "$$"
+      exit 1 ;;
+    lock) echo 'Error: Another instance of dune has locked the build directory.' >&2; exit 1 ;;
+    config) printf 'File "dune", line 3:\nError: Unknown field\n' >&2; exit 1 ;;
+  esac
+fi
 # Helpers a constructor probe's edit breaks (leg 128): the readers and the
 # device probe link arrayjit.ir, so warning 8 is fatal unless OCAMLPARAM
 # relaxes it.
 if [ -n "${REPEAT_TEST_HELPERS_NEED_OCAMLPARAM:-}" ] && [ -z "${OCAMLPARAM:-}" ]; then
   case " $* " in
     *' ./test/config/ocannl_slot_kind.exe '* | *' ./bin/device_props.exe '*)
+      echo 'File "arrayjit/lib/ir.ml", line 3:' >&2
       echo 'Error (warning 8 [partial-match]): the fixture probe constructor' >&2
       exit 1 ;;
   esac
