@@ -399,7 +399,15 @@
 # digest names the build steps, and the stale outputs of the tests the argv
 # names; see record_build_failures, gh-ocannl-1547). A run in which a test
 # failed and a build step too is BUILD FAILED: its red cannot be read as the
-# tests' alone. `repeat` preserves the
+# tests' alone. A located OCaml error in the final build of the backend
+# readers also gives BUILD FAILED (65), before requesting a slot, even for
+# a target that does not depend on those helpers. Only dune exit 1 and a
+# .ml or .mli location followed by an Error head (possibly after source
+# excerpts, as in failure_diagnostics) qualify. Other failures still count
+# as any backend. `plan` and `repeat` keep the conservative resolution
+# even on a compiler error. Neither takes a slot, and the repeated targets
+# may build independently of the readers.
+# `repeat` preserves the
 # first nonzero dune status, or exits 1 when otherwise-green stdout/statuses
 # differ, and exits 2 with the same verdict when its first iteration is refused
 # (there is nothing to repeat) (142 = the cap expired -- for `run`/`start`
@@ -4246,8 +4254,10 @@ prepush_scan_alert() { # run dir; at most one notice per queried run
 # recognized failure head, other Python exception classes, non-diff `--- `
 # banners not followed by `+++ `, diff body hunks, and suppressed diffs on
 # non-`.expected` files (whose log carries only `File "<path>", line <N>`).
+# In reader mode only the located compiler diagnostic matters. Inspect the
+# helper build alone, before the fingerprint's display limits apply.
 failure_diagnostics() {
-  LC_ALL=C awk '
+  LC_ALL=C awk -v reader="${1:-}" '
     BEGIN {
       sgr = sprintf("%c", 27) "\\[[0-9;]*m"
       sq = sprintf("%c", 39)
@@ -4347,6 +4357,7 @@ failure_diagnostics() {
       if (site != "" && /^( *[0-9]+ \|( |$)| *\^+ *$|\.\.\.+$)/) { prev_diff_minus = ""; next }
 
       if (site != "") {
+        if (reader && error && site ~ /\.mli?",/) { found = 1; exit }
         if (site ~ /\.expected",/ || !/^(Warning|Alert)([ :]|$)/) {
           start_failure(site)
           active = verbose_fail || short_fail || (command && !diff_site)
@@ -4402,6 +4413,7 @@ failure_diagnostics() {
       } else if (diagnostic) add($0)
     }
     END {
+      if (reader) exit !found
       if (pending != "") add(pending)
       if (site != "") start_failure(site)
       if (nf) print "fingerprint:"
@@ -4450,7 +4462,10 @@ digest() {
         verdict=FAIL
       fi ;;
     1 | 4)
-      if slot_refusal "$dir"; then
+      if [ "$rc" = 1 ] && [ -s "$dir/reader-build-failed" ]; then
+        verdict="BUILD FAILED (could not compile the backend readers; requested targets never ran)"
+        digest_rc=65
+      elif slot_refusal "$dir"; then
         verdict="SLOT REFUSED (the fleet's run-time slot was not taken; nothing ran)"
         digest_rc=75
       elif [ "$rc" = 1 ] && complaint=$(dune_refusal "$refusal_src" "$prelude_bytes"); then
@@ -4607,20 +4622,19 @@ digest() {
                "(remove it once the run's supervisor is gone): $dir/build.discard"
       fi ;;
   esac
-  case $verdict in
-    BUILD*)
-      echo "build steps that failed (this run's dune trace: nonzero exits producing only compile artifacts):"
-      sed -n '1,10p' "$dir/build-failures" | awk -F '\t' '{ printf "  %-14s %s\n", $1, $2 }'
-      local bf_n
-      bf_n=$(grep -c '' "$dir/build-failures")
-      [ "$bf_n" -le 10 ] || echo "  ... and $((bf_n - 10)) more, in $dir/build-failures"
-      if [ -s "$dir/stale-outputs" ]; then
-        echo "NOT this run's output -- no process of this run wrote it; an earlier run left it in place:"
-        sed 's/^/  /' "$dir/stale-outputs"
-      fi
-      echo "a test output under _build that this run did not write is an earlier run's, not a" \
-           "result of this source; fix the build and run again" ;;
-  esac
+  if [ "$digest_rc" = 65 ] && [ -s "$dir/build-failures" ]; then
+    echo "build steps that failed (this run's dune trace: nonzero exits producing only compile artifacts):"
+    sed -n '1,10p' "$dir/build-failures" | awk -F '\t' '{ printf "  %-14s %s\n", $1, $2 }'
+    local bf_n
+    bf_n=$(grep -c '' "$dir/build-failures")
+    [ "$bf_n" -le 10 ] || echo "  ... and $((bf_n - 10)) more, in $dir/build-failures"
+    if [ -s "$dir/stale-outputs" ]; then
+      echo "NOT this run's output -- no process of this run wrote it; an earlier run left it in place:"
+      sed 's/^/  /' "$dir/stale-outputs"
+    fi
+    echo "a test output under _build that this run did not write is an earlier run's, not a" \
+         "result of this source; fix the build and run again"
+  fi
   case $verdict in
     ALIAS*)
       # The refusal lines above say what dune does not know; no rule ran.
@@ -5206,9 +5220,14 @@ case $sub in
     if [ "$mode" = plan ]; then
       batch_resolve "$DUNE" "$run_dir/log" "$@"
     else
+      [ "$mode" = repeat ] || batch_reader_failure=$run_dir/reader-build
       plan_batch "$run_dir/log" "$@"
       # An expectation is judged on a resolution wherever the run is.
       [ -z "$expect_backends" ] || [ -n "$batch_resolved" ] || batch_resolve "$DUNE" "$run_dir/log" "$@"
+      if [ -s "$batch_reader_failure" ] && failure_diagnostics reader <"$batch_reader_failure"; then
+        mv "$batch_reader_failure" "$run_dir/reader-build-failed" || exit 126
+        exit 1
+      fi
     fi
     # A backend marker env_var_deps refuses: the batch's backends are not
     # guessed past it -- before the expectation, the slot, the probe and dune.

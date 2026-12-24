@@ -7470,7 +7470,10 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   (`exec`, whose program may choose its own, is every backend; a command-line
   `--ocannl_backend` adds its name), and anything unreadable — a build or read that fails, an
   answer outside the tool's grammar — is every backend: `--gpu`, the slot's fail-closed default,
-  and the tightest width. `tools/test-test-run.sh` leg 57 fails a new tracked
+  and the tightest width. If the final backend reader build exits 1 with a located
+  `.ml` or `.mli` compiler error, the runner reports `BUILD FAILED` (65) before
+  asking for a slot. `plan`, `repeat` and machine verification keep the conservative
+  answer. `tools/test-test-run.sh` leg 57 fails a new tracked
   `ocannl_config` naming a backend outside those directories. The announcement describes
   the nested-slot rule from the probe's slot and GPU-token counts (gh-ocannl-2287).
   The fleet validates the enclosing slot and reuses it for a CPU batch or a GPU batch

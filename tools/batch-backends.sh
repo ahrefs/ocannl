@@ -42,7 +42,10 @@
 # A reader that does not build, a read that fails, a name this does not know
 # and an answer cut short are each every backend. So a misreading costs a
 # narrower width or a wait for a GPU token, never a GPU batch at dune's default
-# width or outside the tokens.
+# width or outside the tokens. For a run, test-run.sh also checks the final
+# reader build's output on dune exit 1 for a located OCaml compiler error.
+# That stops the run before the slot. The resolution stays unknown for plan
+# and machine verification, and a failed read never counts as a build error.
 #
 # One answer is neither: a tree carrying a backend marker env_var_deps refuses
 # (malformed, misplaced, or a second one on a stanza). ocannl_slot_kind then
@@ -98,6 +101,7 @@ batch_unknown=  # non-empty: the set could not be read, and why -- every backend
 batch_refused=  # the refused backend markers, one `<dune file>:<line>: <why>` per line
 # shellcheck disable=SC2034  # read by tools/test-run.sh, which sources this file
 batch_resolved= # non-empty once batch_resolve ran
+batch_reader_failure= # optional destination for the final exit-1 output
 
 batch_add() { # <backend> <why>; the first reason for a backend is kept
   local b
@@ -139,10 +143,10 @@ batch_box_has_hazard() {
 # The readers' answers go through files beside <log>, not pipes: a reader that
 # leaves a background descendant holding its output must not hold the read.
 batch_helper_build() { # <out> <dune> build <target>...; dune's output to <out>
-  local out=$1
+  local out=$1 rc=0
   shift
-  env -u OCAMLPARAM "$@" </dev/null >"$out" 2>&1 && return 0
-  [ -n "${OCAMLPARAM:-}" ] || return 1
+  env -u OCAMLPARAM "$@" </dev/null >"$out" 2>&1 || rc=$?
+  [ "$rc" != 0 ] && [ -n "${OCAMLPARAM:-}" ] || return "$rc"
   OCAMLPARAM=_,warn-error=-a "$@" </dev/null >"$out" 2>&1
 }
 
@@ -151,7 +155,11 @@ batch_build_readers() { # <dune> <log>
   batch_helper_build "$out" "$dune" build ./test/config/ocannl_read_config.exe ./test/config/ocannl_slot_kind.exe \
     || rc=$?
   [ "$rc" = 0 ] || cat "$out" >>"$2"
-  rm -f "$out"
+  if [ "$rc" = 1 ] && [ -n "$batch_reader_failure" ]; then
+    mv "$out" "$batch_reader_failure"
+  else
+    rm -f "$out"
+  fi
   return "$rc"
 }
 

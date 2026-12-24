@@ -535,7 +535,7 @@ else
   # -------------------------------------------------------------------------
   # Leg 6: the leader ignores TERM
   # -------------------------------------------------------------------------
-  if stop_probe ignores "$body_ignores" "$SRC" "$stop_last"; then
+  if stop_probe ignores "$body_ignores" "$STOP_SRC" "$stop_last"; then
     said "$l_ignored" \
       "orphaned process group $stop_pg survived TERM (possibly only as unreaped exited processes); escalated to KILL"
     # The sentence is a claim about what stop DID, so the doing is checked too:
@@ -572,7 +572,7 @@ else
   # -------------------------------------------------------------------------
   # The difference from leg 6 is one `trap` in the leader and nothing else, so
   # a stop that reported both the same way would fail exactly one of them.
-  if stop_probe takes "$body_takes" "$SRC" "$stop_last"; then
+  if stop_probe takes "$body_takes" "$STOP_SRC" "$stop_last"; then
     said "$l_took" "sent TERM to the orphaned process group $stop_pg; re-run stop to confirm"
   else
     report 1 "$l_took" "$stop_err"
@@ -628,7 +628,7 @@ leg_8() {
     for verb in 'paths run' 'paths executed'; do
       cmd_rc=0
       # shellcheck disable=SC2086
-      cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb 2>"$TMP/no-runs.err") || cmd_rc=$?
+      cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$STOP_SRC" $verb 2>"$TMP/no-runs.err") || cmd_rc=$?
       cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
       if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
            "run has unavailable or invalid path metadata: $no_runs_real"; then
@@ -640,7 +640,7 @@ leg_8() {
       for verb in 'paths run' 'paths executed' 'paths worktree' 'paths runs' 'paths lock' 'paths owner' 'paths last' 'lock-status'; do
         cmd_rc=0
         # shellcheck disable=SC2086
-        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" $verb "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
+        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$STOP_SRC" $verb "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
         cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
         if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
              "run has unavailable or invalid path metadata: $no_runs_real"; then
@@ -650,7 +650,7 @@ leg_8() {
       [ -z "$bad" ] || break
       for verb in status stop; do
         cmd_rc=0
-        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$SRC" "$verb" "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
+        cmd_out=$(OCANNL_TOOL_TEST_RUNS="$STOP_RUNS" "$STOP_SRC" "$verb" "$ref" 2>"$TMP/no-runs.err") || cmd_rc=$?
         cmd_err=$(cat "$TMP/no-runs.err" 2>/dev/null)
         if ! query_refusal_matches "$cmd_rc" "$cmd_out" "$TMP/no-runs.err" \
              "run has no state root (not a managed run): $no_runs_real"; then
