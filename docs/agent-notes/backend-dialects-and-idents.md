@@ -765,7 +765,7 @@ configuration.
   name (and optional `~suffix`) to `Generated` and look inside the source for the full symbol. The
   checkout and directory prefix spend part of the path budget.
 - The startup cleanup of `build_files/<exe>/` and `log_files/<exe>/` runs once per process and tree,
-  at its first write there (gh-ocannl-2570; `artifacts_tree_gate` in `arrayjit/lib/utils.ml`, inside
+  at its first write there (gh-ocannl-2570; `artifacts_tree_gate` in `arrayjit/lib/artifacts.ml`, inside
   `build_files_dir`/`build_file`/`log_files_dir`/`diagn_log_file` and every writer built on them),
   never while `Utils` initializes: a read-only lookup computes its path with
   `Utils.routine_artifact_lookup`/`log_file_lookup` and touches neither tree, with no argv

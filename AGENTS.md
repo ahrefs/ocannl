@@ -164,7 +164,7 @@ The mechanics, traps and authoring recipes behind every rule here are in `docs/a
 2. Environment variables: `OCANNL_<OPTION>=<value>`
 3. Config file: `ocannl_config` in current or ancestor directories
 
-**Config profiles** (gh-ocannl-559): `profile=reproducible|performance|approximate` applies a preset bundle (`arrayjit/lib/utils.ml`) just below the explicit keys of the source that picked it (precedence: the head of `ocannl_config.reference`). A new numerics-changing gate lands in the `approximate` payload (gh-ocannl-719), pinned at its default in `reproducible`, and in the schedule cache's identity in the PR that adds its key — which digest, and the checks that pin the payloads: backend-precision-and-simd.md#numerics-policies-and-cache-identity.
+**Config profiles** (gh-ocannl-559): `profile=reproducible|performance|approximate` applies a preset bundle (`arrayjit/lib/config_keys.ml`) just below the explicit keys of the source that picked it (precedence: the head of `ocannl_config.reference`). A new numerics-changing gate lands in the `approximate` payload (gh-ocannl-719), pinned at its default in `reproducible`, and in the schedule cache's identity in the PR that adds its key — which digest, and the checks that pin the payloads: backend-precision-and-simd.md#numerics-policies-and-cache-identity.
 
 **Testing with Different Configurations**:
 

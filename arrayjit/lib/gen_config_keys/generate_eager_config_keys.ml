@@ -1,17 +1,17 @@
-(* The census reads literal ~arg_name arguments of unqualified, fully applied getters in the parsed
-   implementations of the utils library. Dune supplies one .ml per explicit module in its (modules
-   ...) field except the generated output. Only a flat list in a single (library (name utils) ...)
-   in this dune file is supported. No includes or ordered set expressions. The eager walk starts
-   with value initializers and evaluation items. It enters ordinary module structures through module
-   bindings, local modules, opens, includes and packs. The shared parser inlines a locally defined
-   functor included exactly once at the top level. The walk stops at other module applications and
-   at signatures, function, functor, lazy, object, attribute and extension bodies. A getter site
-   outside the walk keeps its key out of the startup-only set even when the other read is in a
-   different file. The generator requires at least one recognized eager read before that exclusion.
-   The census operates on direct calls in these files, without following aliases or callbacks or
-   expanding PPX. Typed getter names come from the literal arms of registered_getter_of_kind. The
-   settings-field census separately covers restore_settings and requires a read for every field.
-   Bootstrap keys are owned by profile_ineligible_keys. *)
+(* The census reads literal ~arg_name arguments of fully applied getters, unqualified or qualified
+   by Config, in the parsed implementations of the utils library. Dune supplies one .ml per explicit
+   module in its (modules ...) field except the generated output. Only a flat list in a single
+   (library (name utils) ...) in this dune file is supported. No includes or ordered set
+   expressions. The eager walk starts with value initializers and evaluation items. It enters
+   ordinary module structures through module bindings, local modules, opens, includes and packs. The
+   shared parser inlines a locally defined functor included exactly once at the top level. The walk
+   stops at other module applications and at signatures, function, functor, lazy, object, attribute
+   and extension bodies. A getter site outside the walk keeps its key out of the startup-only set
+   even when the other read is in a different file. The generator requires at least one recognized
+   eager read before that exclusion. The census operates on direct calls in these files, without
+   following aliases or callbacks or expanding PPX. Typed getter names come from the literal arms of
+   registered_getter_of_kind. The settings-field census separately covers restore_settings and
+   requires a read for every field. Bootstrap keys are owned by profile_ineligible_keys. *)
 
 open Base
 open Ppxlib.Parsetree
@@ -83,9 +83,10 @@ let partition_reads registered_getters (source, structure) =
     Config_key_reader.keyed_reads source
     |> List.filter ~f:(fun read ->
         match read.Config_key_reader.reader with
-        | Some [ ("get_global_arg" | "get_global_arg_with_source" | "get_global_flag") ] ->
-            read.defaulted
-        | Some [ getter ] -> (not read.defaulted) && Set.mem registered_getters getter
+        | Some ([ getter ] | [ "Config"; getter ]) -> (
+            match getter with
+            | "get_global_arg" | "get_global_arg_with_source" | "get_global_flag" -> read.defaulted
+            | _ -> (not read.defaulted) && Set.mem registered_getters getter)
         | _ -> false)
   in
   List.partition_tf reads ~f:(fun read -> Hash_set.mem eager_offsets read.at)

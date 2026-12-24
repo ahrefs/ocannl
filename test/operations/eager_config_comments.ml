@@ -52,18 +52,39 @@ let () =
   let dune = Stdlib.Sys.argv.(2) in
   let inputs = sources dune in
   let original = In_channel.read_all Stdlib.Sys.argv.(3) in
-  let generate prefix =
-    let files = List.map inputs ~f:(fun (name, text) -> (name, prefix ^ "\n" ^ text)) in
-    let files = ("dune", In_channel.read_all dune) :: files in
-    Test_utils.with_tree files (fun cwd ->
-        match Fresh_process.run ~exe ~cwd (List.map files ~f:fst) with
-        | Unix.WEXITED 0, output, _ -> output
-        | status, _, err -> failwith (Fresh_process.describe_status status ^ ": " ^ err))
+  let key name = "comment_probe_" ^ Stdlib.Filename.remove_extension name in
+  let run ~commented ~omit =
+    let files =
+      List.map inputs ~f:(fun (name, text) ->
+          let qualifier = if String.equal name "artifacts.ml" then "Config." else "" in
+          let read =
+            Printf.sprintf "let _ = %sget_global_flag ~arg_name:%S ~default:true" qualifier
+              (key name)
+          in
+          let prefix = if commented then "(** " ^ read ^ " *)" else read in
+          (name, prefix ^ "\n" ^ text))
+    in
+    Test_utils.with_tree
+      (("dune", In_channel.read_all dune) :: files)
+      (fun cwd ->
+        let names = List.map files ~f:fst in
+        Fresh_process.run ~exe ~cwd ("dune" :: (if omit then List.tl_exn names else names)))
   in
-  let read = {|let _ = get_global_flag ~arg_name:"comment_probe" ~default:true|} in
-  let commented = generate ("(** " ^ read ^ " *)") in
-  let live = generate read in
-  p "a doc comment leaves the generated eager keys byte-identical" (String.equal original commented);
-  p "the same read as code adds the probe key"
-    ((not (String.is_substring original ~substring:"comment_probe"))
-    && String.is_substring live ~substring:"comment_probe")
+  let generate ~commented =
+    match run ~commented ~omit:false with
+    | Unix.WEXITED 0, output, _ -> output
+    | status, _, err -> failwith (Fresh_process.describe_status status ^ ": " ^ err)
+  in
+  p "a doc comment leaves the generated eager keys byte-identical"
+    (String.equal original (generate ~commented:true));
+  let probes = List.map inputs ~f:(fun (name, _) -> Printf.sprintf "  %S;" (key name)) in
+  let sorted = List.sort ~compare:String.compare in
+  p "live reads add exactly one distinct key per generator input"
+    (List.equal String.equal
+       (sorted (String.split_lines (generate ~commented:false)))
+       (sorted (probes @ String.split_lines original)));
+  p "omitting a source argument is refused by the module census"
+    (match run ~commented:false ~omit:true with
+    | Unix.WEXITED n, _, err when n <> 0 ->
+        String.is_substring err ~substring:"eager_config_keys: expected"
+    | _ -> false)
