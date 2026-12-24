@@ -4579,7 +4579,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `tools/test-ppx-output-diff.sh`.
 - **A behaviour-preserving codegen refactor proves its emitted text unchanged with
   `tools/codegen-corpus-diff.sh BASE [HEAD]`** (gh-ocannl-2798), since goldens pin only a sample of
-  that text. In a throwaway worktree per revision, at one path, it builds each alias of the
+  that text. BASE must be an ancestor of HEAD. Use \`--merge-base origin/master HEAD\` to compare
+  from the branch fork when master has moved, or \`--allow-non-ancestor\` for a deliberate direct
+  comparison. This choice applies to \`--list\` and the \`--base-corpus\` key too.
+  In a throwaway worktree per revision, at one path, it builds each alias of the
   inventory's codegen list (the section `== the aliases a codegen change runs ==` of
   `codegen_text_inventory.expected`, at both revisions; `--targets FILE` replaces it) by its own
   `dune build`, with debug files on and `autotune_search=false`. It moves that alias's

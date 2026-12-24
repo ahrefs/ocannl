@@ -5,8 +5,14 @@
 # Usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR]
 #                                     [--targets FILE | --rewrites]
 #                                     [(--logged | --logged-only) [--allow-gpu-logged]]
-#                                     BASE [HEAD]
-#        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE | --rewrites] --list BASE [HEAD]
+#                                     [--merge-base | --allow-non-ancestor] BASE [HEAD]
+#        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE | --rewrites] --list
+#                                     [--merge-base | --allow-non-ancestor] BASE [HEAD]
+#
+# BASE must be an ancestor of HEAD, including for --list (otherwise exit 2). When a branch
+# has diverged from master, --merge-base uses their common fork for everything including the
+# inventory and reuse key, and reports a changed BASE. It requires a common ancestor. Use
+# --allow-non-ancestor instead to compare arbitrary tips directly, including unrelated histories.
 #
 # Each revision is checked out in a throwaway `git worktree add --detach` (no checkout of REPO
 # moves, no hook runs), both at the SAME path one after the other, so a path the emitters embed
@@ -178,6 +184,7 @@ me=codegen-corpus-diff
 die() { echo "$me: $*" >&2; exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
 jobs= out= base_corpus= targets= rewrites=0 logged=0 logged_only=0 allow_gpu_logged=0 list=0 revs=()
+merge_base=0 allow_non_ancestor=0
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -187,6 +194,8 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
     --base-corpus) [ $# -ge 2 ] && [ -n "$2" ] || die "--base-corpus needs a directory"; base_corpus=$2; shift ;;
     --targets) [ $# -ge 2 ] && [ -n "$2" ] || die "--targets needs a file"; targets=$2; shift ;;
+    --merge-base) merge_base=1 ;;
+    --allow-non-ancestor) allow_non_ancestor=1 ;;
     --rewrites) rewrites=1 ;;
     --logged) logged=1 ;;
     --logged-only) logged_only=1 ;;
@@ -199,8 +208,11 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] ||
-  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE | --rewrites] [(--logged | --logged-only) [--allow-gpu-logged] | --list] BASE [HEAD]"
+  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE | --rewrites] [(--logged | --logged-only) [--allow-gpu-logged] | --list] [--merge-base | --allow-non-ancestor] BASE [HEAD]"
 [ "${#revs[@]}" = 2 ] || revs+=(HEAD)
+if [ "$merge_base" = 1 ] && [ "$allow_non_ancestor" = 1 ]; then
+  die "--merge-base and --allow-non-ancestor are mutually exclusive"
+fi
 [ "$rewrites" = 0 ] || [ -z "$targets" ] || die "--rewrites and --targets are mutually exclusive"
 [ "$logged" = 0 ] || [ "$logged_only" = 0 ] || die "--logged and --logged-only are mutually exclusive"
 [ "$allow_gpu_logged" = 0 ] || [ "$logged" = 1 ] || [ "$logged_only" = 1 ] ||
@@ -224,8 +236,30 @@ eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$
 # read: an exported DUNE_BUILD_DIR would send it elsewhere.
 unset DUNE_BUILD_DIR
 repo=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $repo"
-base=$(git -C "$repo" rev-parse --verify --quiet "${revs[0]}^{commit}") || die "BASE does not resolve to a commit: ${revs[0]}"
-head=$(git -C "$repo" rev-parse --verify --quiet "${revs[1]}^{commit}") || die "HEAD does not resolve to a commit: ${revs[1]}"
+base_rev=${revs[0]} head_rev=${revs[1]}
+base=$(git -C "$repo" rev-parse --verify --quiet "${base_rev}^{commit}") || die "BASE does not resolve to a commit: $base_rev"
+head=$(git -C "$repo" rev-parse --verify --quiet "${head_rev}^{commit}") || die "HEAD does not resolve to a commit: $head_rev"
+if [ "$merge_base" = 1 ]; then
+  mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) ||
+    die "--merge-base: $base_rev (${base:0:12}) and $head_rev (${head:0:12}) share no common ancestor"
+  if [ "$mb" != "$base" ]; then
+    echo "$me: --merge-base: comparing with merge-base ${mb:0:12} (of $base_rev ${base:0:12} and $head_rev ${head:0:12})" >&2
+  fi
+  base=$mb
+elif [ "$allow_non_ancestor" = 0 ]; then
+  anc_rc=0
+  git -C "$repo" merge-base --is-ancestor "$base" "$head" 2>/dev/null || anc_rc=$?
+  if [ "$anc_rc" = 1 ]; then
+    mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) || mb=
+    if [ -n "$mb" ]; then
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}); pass --merge-base to compare against their merge-base ${mb:0:12}, or --allow-non-ancestor to compare directly"
+    else
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}) (no common ancestor); pass --allow-non-ancestor to compare directly"
+    fi
+  elif [ "$anc_rc" != 0 ]; then
+    die "git merge-base --is-ancestor failed (exit $anc_rc) for ${base:0:12} and ${head:0:12}"
+  fi
+fi
 if [ -n "$targets" ]; then
   [ -f "$targets" ] || die "--targets $targets is not a file"
 fi

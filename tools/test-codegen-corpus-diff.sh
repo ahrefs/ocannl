@@ -38,6 +38,7 @@
 # derivations (lred_, wred_, vred_, ocannl_acc_touched_, t2852's Metal files) and negative controls;
 # leg 17 bounded STATUS failing-side dune log tails with and without --out. Leg 1 also pins
 # file-set-only changes, leg 8 the rewrite corpus, leg 16 an operator changed amid renumbering.
+# Leg 18 compares siblings directly and from their fork and checks the default refusal.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 # affected-reads: tools/codegen-corpus-diff.pl
@@ -1053,14 +1054,14 @@ leg17() {
   else report 1 "full log is still retained under --out/logs" "$(head -n 8 "$TMP/kept17/logs/head.2.log")"
   fi
   # Reverse direction (base fails, head passes) without --out, and reusing a kept base corpus.
-  OCANNL_BACKEND=cc run --out "$TMP/kept17b" statusfail base
+  OCANNL_BACKEND=cc run --allow-non-ancestor --out "$TMP/kept17b" statusfail base
   expect_rc "STATUS when base alias fails" 1
   has "STATUS base failure names exit codes" "$err" \
     "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 1, head exit 0"
   has "STATUS base failure prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
   lacks "STATUS base failure drops early lines" "$err" "status-line-01"
   lacks "STATUS base failure omits passing head log" "$err" "codegen-corpus-diff:   head log"
-  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept17b" statusfail base
+  OCANNL_BACKEND=cc run --allow-non-ancestor --base-corpus "$TMP/kept17b" statusfail base
   expect_rc "STATUS base failure with --base-corpus also prints base log tail" 1
   has "reused base STATUS prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
   # Both sides fail with different nonzero statuses: both failing sides' tails print.
@@ -1087,5 +1088,35 @@ codegen-corpus-diff:     | HEAD_EXIT2_MARKER'
   untouched
 }
 harness_leg_run '17: STATUS prints bounded failing-side dune log tails with and without --out' leg17
+
+leg18() {
+  fixture || return
+  local root
+  # Only the sibling changed the variant. The other tip added a file.
+  run changed extra
+  expect_rc "sibling base refused" 2 \
+    "is not an ancestor of HEAD extra ($(short extra)); pass --merge-base to compare against their merge-base $(short base)"
+  run --merge-base changed extra
+  expect_rc "from the fork only the extra file changed" 1
+  has "the resolution names the tips and their fork" "$err" \
+    "codegen-corpus-diff: --merge-base: comparing with merge-base $(short base) (of changed $(short changed) and extra $(short extra))"
+  verdict_is ADDED/REMOVED "the fork comparison"
+  run --allow-non-ancestor changed extra
+  expect_rc "direct comparison of siblings" 1
+  verdict_is DIFFERS "the direct comparison"
+  has "the direct comparison sees the sibling's edit" "$err" "codegen-corpus-diff: DIFFERS    $vfile"
+  run --list --merge-base --allow-non-ancestor changed extra
+  expect_rc "both ancestry options" 2 "--merge-base and --allow-non-ancestor are mutually exclusive"
+  root=$(git -C "$R" commit-tree 'base^{tree}' -m 'unrelated root') ||
+    { harness_abandon "cannot create an unrelated root"; return; }
+  run --list "$root" extra
+  expect_rc "unrelated histories by default" 2 "(no common ancestor)"
+  run --list --merge-base "$root" extra
+  expect_rc "unrelated histories under --merge-base" 2 "share no common ancestor"
+  run --list --allow-non-ancestor "$root" extra
+  expect_rc "unrelated histories by explicit request" 0
+  untouched
+}
+harness_leg_run '18: a sibling base requires the merge base or an explicit direct comparison' leg18
 
 finish
