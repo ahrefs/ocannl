@@ -5,12 +5,12 @@
 # it cannot read, a trace with nothing in it, and usage errors. Each claim has a negative control,
 # a copy of the tool with that guard removed.
 #
-# The records are spelled as real traces of test/operations/batch_norm_closure spell them, wrapping
+# The records are spelled as real traces of test/einsum/test_row_closure_guess spell them, wrapping
 # and scope edges included, but at a synthetic source location (`fixture/row_solver.ml`), so an
 # edit of the real solver does not select this harness (gh-ocannl-2292). Needs python3; a host
 # without it skips every leg.
-# Live mode reads a completed flushing stdout trace from batch_norm_closure built with the row
-# logging gate. It checks that the live solver still yields inequalities and template mints in
+# Live mode reads a completed flushing stdout trace from test_row_closure_guess built with the row
+# logging gate. It checks that the live solver still yields all four kinds of records in
 # the fixture's forms. Counts, identifiers and timings can vary. See the debug tracing skill for
 # capturing the input. The default run uses the synthetic fixtures.
 # Usage: tools/test-row-trace-compact.sh [--live TRACE] [--keep] [--only REGEX]
@@ -42,6 +42,16 @@ templ() { # V
   printf '    %stempl_v = (Row_var %s)\n' "$P" "$1"
   printf '   12.8ms / 12705791ns - debug templ_v end\n'
 }
+equation() { # RHS
+  printf '  debug unify_row begin "fixture/row_solver.ml":5876:30: 7.63ms / 7629213ns\n'
+  printf '   %seq = ((%s)\n (%s))\n' "$P" "$V83" "$1"
+  printf '   debug record_row_solution begin "fixture/row_solver.ml":5759:36: 7.7ms / 7697212ns\n'
+  printf '    %srows = ()\n' "$P"
+  printf '    %sv = (Row_var 83)\n' "$P"
+  printf '    %svalue = ((beg_dims ()) (dims ())\n (bcast Broadcastable))\n' "$P"
+  printf '   7.72ms / 7719208ns - debug record_row_solution end\n'
+  printf '  7.73ms / 7720743ns - debug unify_row end\n'
+}
 V83='(beg_dims ()) (dims ()) (bcast (Row_var (Row_var 83)))'
 BC='(beg_dims ()) (dims ()) (bcast Broadcastable)'
 ONE='(Dim ((d 1) (basis default) (proj_id ())))'
@@ -66,6 +76,10 @@ fixture() {
   ineq Stage1 "(beg_dims ()) (dims ($ONE)) (bcast Broadcastable)" "(beg_dims ()) (dims ($TOP)) (bcast Broadcastable)"
   ineq Stage1 "(beg_dims ($AFFINE)) (dims ((Concat ($ONE (Var ((id 84) (name ()))))) $SYM)) (bcast (Row_var (Row_var 83)))" "$BC"
   ineq Stage1 "(beg_dims (${AFFINE/use_padding true/use_padding false})) (dims ((Concat ($ONE (Var ((id 84) (name ()))))) $SYM)) (bcast (Row_var (Row_var 83)))" "$BC"
+  equation "$BC"
+  equation "$BC"
+  echo " ${P}stage = Stage6a"
+  equation "$BC"
 }
 fixture >"$TMP/trace"
 P=
@@ -78,6 +92,10 @@ cat >"$TMP/want" <<'WANT'
 40 Stage1 <bc>,1 >= <bc>,bcast_if_1=1
 50 Stage1 conv_pad(2*v85+1+v86),..83..,(1^v84),(Sym ((sym s3) (sym_basis default) (sym_proj_id ()))) >= <bc>
 64 Stage1 conv(2*v85+1+v86),..83..,(1^v84),(Sym ((sym s3) (sym_basis default) (sym_proj_id ()))) >= <bc>
+78 Stage1 ..83.. = <bc>
+81 Stage1 83 := <bc>
+99 Stage6a ..83.. = <bc>
+102 Stage6a 83 := <bc>
 WANT
 # The tool's verdict on a trace, into $out and $err, its status in rc.
 digest() { # TOOL TRACE
@@ -89,16 +107,18 @@ if [ -n "$live_trace" ] && harness_leg 'the live row trace supplies the fixture 
   if [ "$rc" = 0 ] &&
     grep -Eq '^[0-9]+ Stage1 .+ >= .+$' "$out" &&
     grep -Eq '^[0-9]+ Stage(2|3|4|5|6[ab]|7) .+ >= .+$' "$out" &&
+    grep -Eq '^[0-9]+ Stage[1-7][ab]? .+ = .+$' "$out" &&
+    grep -Eq '^[0-9]+ Stage[1-7][ab]? [0-9]+ := .+$' "$out" &&
     grep -Eq '^ +[0-9]+ templ [0-9]+$' "$out"; then
-    report 0 'the live digest has initial and later inequalities and template mints'
+    report 0 'the live digest has initial and later inequalities, equations, solutions and mints'
   else
-    report 1 'the live digest has initial and later inequalities and template mints' "exit $rc; $(cat "$err")"
+    report 1 'the live digest has initial and later inequalities, equations, solutions and mints' "exit $rc; $(cat "$err")"
   fi
 fi
 check_digest() { # TOOL [TRACE]
   digest "$1" "${2:-$TMP/trace}"
   [ "$rc" = 0 ] && cmp -s "$out" "$TMP/want" &&
-    grep -qF 'row-trace-compact: 6 solve_row_ineq, 5 distinct, 1 template mints, 0 unparsed' "$err"
+    grep -qF 'row-trace-compact: 6 solve_row_ineq, 5 distinct, 3 unify_row, 2 distinct, 3 record_row_solution, 2 distinct, 1 template mints, 0 unparsed' "$err"
 }
 check_in_file() { check_digest "$1" "$TMP/trace-in-file"; } # TOOL
 # A crash inside the call: the arguments are logged, no scope edge follows.
@@ -116,6 +136,22 @@ check_damaged() { # TOOL
   digest "$1" "$TMP/damaged"
   [ "$rc" = 1 ] && [ "$(cat "$out")" = $'1 Stage1 ..83.. >= <bc>\n11 Stage2 <unparsed>\n21 Stage3 ..83.. >= <bc>' ] &&
     grep -qF '1 unparsed' "$err"
+}
+equation '(dims (' >"$TMP/bad-equation"
+check_bad_equation() {
+  digest "$1" "$TMP/bad-equation"
+  [ "$rc" = 1 ] && [ "$(cat "$out")" = $'1 ? <unparsed>\n4 ? 83 := <bc>' ] &&
+    grep -qF '1 unparsed' "$err"
+}
+equation "$BC" >"$TMP/equation"
+check_equation() {
+  digest "$1" "$TMP/equation"
+  [ "$rc" = 0 ] && [ "$(cat "$out")" = $'1 ? ..83.. = <bc>\n4 ? 83 := <bc>' ]
+}
+templ 87 >"$TMP/mint"
+check_mint() {
+  digest "$1" "$TMP/mint"
+  [ "$rc" = 0 ] && [ "$(cat "$out")" = '    2 templ 87' ]
 }
 echo 'a test that logged nothing' >"$TMP/empty"
 check_empty() { # TOOL
@@ -152,7 +188,9 @@ if harness_leg 'each call prints once per stage, each template once, one element
   if check_digest "$SRC"; then report 0 'the digest of the fixture'
   else report 1 'the digest of the fixture' "exit $rc; $(cat "$out" "$err")"; fi
   control 'a later stage of the same call is kept' check_digest no-stage \
-    'key = (stage, res, opnd)' 'key = (res, opnd)'
+    'key = (stage, left, right)' 'key = (left, right)'
+  control 'equations and solutions inherit the preceding stage' check_digest no-inheritance \
+    'arguments["stage"] = stage' 'arguments["stage"] = "?"'
   control 'a template cache hit is no mint' check_digest every-sighting \
     'if value not in minted:' 'if True:'
   control 'the basis of a solved dim is kept' check_digest no-basis \
@@ -160,6 +198,16 @@ if harness_leg 'each call prints once per stage, each template once, one element
   control 'an Affine dim is one axis' check_digest no-affine 'if kind == "Affine":' 'if kind == "None":'
   control 'padded and unpadded windows stay apart' check_digest no-padding \
     'form = "conv_pad" if conv["use_padding"] == "true" else "conv"' 'form = "conv"'
+fi
+
+if harness_leg 'a trace without inequalities can still have records #digest'; then
+  if check_equation "$SRC"; then report 0 'an equation and its solution without a preceding stage'
+  else report 1 'equation trace' "exit $rc; $(cat "$out" "$err")"; fi
+  control 'an equation is visible without inequalities' check_equation no-equation \
+    'if call:' 'if call and call[1] != "unify_row":'
+  if check_mint "$SRC"; then report 0 'a template mint alone is a record'
+  else report 1 'template trace' "exit $rc; $(cat "$out" "$err")"; fi
+  control 'a template mint counts toward the verdict' check_mint no-mint ' and not mints' ''
 fi
 
 if harness_leg 'a log file, with bare value lines, digests the same #digest'; then
@@ -171,8 +219,13 @@ fi
 if harness_leg 'every printed line number is the trace line of its record #digest'; then
   bad=
   digest "$SRC" "$TMP/trace"
-  while read -r n word _; do
-    case $word in templ) pattern='templ_v = ' ;; *) pattern='debug solve_row_ineq begin' ;; esac
+  while read -r n word rest; do
+    case "$word $rest" in
+      templ\ *) pattern='templ_v = ' ;;
+      *' = '*) pattern='debug unify_row begin' ;;
+      *' := '*) pattern='debug record_row_solution begin' ;;
+      *) pattern='debug solve_row_ineq begin' ;;
+    esac
     sed -n "${n}p" "$TMP/trace" | grep -qF "$pattern" || bad="$bad $n"
   done <"$out"
   if [ -s "$out" ] && [ -z "$bad" ]; then report 0 'line numbers resolve to their records'
@@ -184,7 +237,7 @@ if harness_leg 'a trace ending inside a call keeps that call #partial'; then
   else report 1 'the last call of a crashed trace' "exit $rc; $(cat "$out" "$err")"; fi
   control 'the end of the trace closes an open call' check_crash no-eof \
     '    if arguments is not None:
-        yield begun, "ineq", arguments
+        yield begun, kind, arguments
 ' ''
 fi
 
@@ -192,14 +245,18 @@ if harness_leg 'a record it cannot read is shown and fails the run #partial'; th
   if check_damaged "$SRC"; then report 0 'a damaged record, between two good ones'
   else report 1 'a damaged record, between two good ones' "exit $rc; $(cat "$out" "$err")"; fi
   control 'a damaged record fails the run' check_damaged status-zero \
-    'return 1 if unparsed or calls == 0 else 0' 'return 0'
+    'return 1 if unparsed or empty else 0' 'return 0'
+  if check_bad_equation "$SRC"; then report 0 'a damaged equation leaves the solution visible'
+  else report 1 'damaged equation' "exit $rc; $(cat "$out" "$err")"; fi
+  control 'a damaged equation fails the run' check_bad_equation ignore-equation \
+    'unparsed += 1' 'unparsed += int(kind != "unify_row")'
 fi
 
-if harness_leg 'a trace with no solve_row_ineq names the gate and fails #partial'; then
+if harness_leg 'a trace with no records names the gate and fails #partial'; then
   if check_empty "$SRC"; then report 0 'an empty digest is no verdict'
   else report 1 'an empty digest is no verdict' "exit $rc; $(cat "$out" "$err")"; fi
   control 'an empty digest fails the run' check_empty empty-green \
-    'return 1 if unparsed or calls == 0 else 0' 'return 1 if unparsed else 0'
+    'return 1 if unparsed or empty else 0' 'return 1 if unparsed else 0'
 fi
 
 if harness_leg 'a reader that has left costs no traceback #usage'; then

@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
-r"""Digest a flushing row-solver trace: one line per distinct `solve_row_ineq`, plus template mints.
+r"""Digest a flushing row-solver trace into distinct row comparisons, solutions and template mints.
 
 Usage: tools/row-trace-compact.py TRACE
 
 TRACE is the flat text ppx_minidebug's flushing backend writes when `row.ml` is built with
-OCANNL_LOG_LEVEL_ROW=9 and run with debug_backend=flushing and log_level=9; the recipe, and where
-the text lands, are in .claude/skills/ocannl-debug-tracing/SKILL.md. Both forms read: stdout's
-prefixes every line with the default log_file_stem `debug`, a log file's only the scope edges. Such
-a trace runs to hundreds of megabytes, so it is read as a stream.
+OCANNL_LOG_LEVEL_ROW=9 and run with debug_backend=flushing and log_level=9. See the recipe in
+.claude/skills/ocannl-debug-tracing/SKILL.md. On stdout the default log_file_stem `debug` prefixes
+scope edges and value lines. In a log file it prefixes only scope edges. Both forms are streamed.
+test_row_closure_guess produced about 5 MB, test_trial_rollback 838 MB and batch_norm_closure over 3 GB.
 
-Each distinct (stage, res, opnd) prints once, at its first occurrence, as
+Only the following three scopes and `templ_v` are read. Dimension equations and the call tree
+are out of scope. Each distinct call (kind, stage, rendered operands) prints at its first occurrence:
 
-  LINE STAGE RES >= OPND
+  LINE STAGE RES >= OPND    solve_row_ineq
+  LINE STAGE R1 = R2        unify_row
+  LINE STAGE V := ROW       record_row_solution
 
-LINE being the 1-based trace line of the `solve_row_ineq` scope, to go back to. A row reads
+LINE is the 1-based trace line where the scope opens. Only inequalities log their own stage.
+Equations and solutions use the last preceding `stage = StageN`, or ? if none was logged. A row reads
 `BEG,..V..,DIMS` as in the solver, V the id of the row variable, or `BEG,<bc>,DIMS` for a closed
 (Broadcastable) row, with one comma-separated element per axis:
 
@@ -33,7 +37,7 @@ it out: the first sighting is the mint, as every later one is a cache hit.
 
 A record that does not parse prints as `LINE STAGE <unparsed>` where it would have stood. The
 counts go to stderr. Exit status: 0 for a whole digest; 1 when a record did not parse or the trace
-holds no `solve_row_ineq` at all (a build without the gate looks just like a solver with nothing
+holds no records at all (a build without the gate looks just like a solver with nothing
 to do), or its reader left; 2 for a usage error.
 """
 
@@ -44,7 +48,9 @@ import sys
 
 # Value lines carry the `debug ` prefix only in stdout's form; scope edges carry it in both.
 ARGUMENT = re.compile(r"\s*(?:debug )?(\w+) = (.*)$")
-INEQ_BEGIN = re.compile(r"\s*debug solve_row_ineq begin\b")
+CALLS = ("solve_row_ineq", "unify_row", "record_row_solution")
+CALL_BEGIN = re.compile(r"\s*debug (" + "|".join(CALLS) + r") begin\b")
+STAGE = re.compile(r"\s*(?:debug )?stage = (Stage\w+)\s*$")
 # Any scope edge ends the argument list: the arguments are the scope's first log entries.
 SCOPE_EDGE = re.compile(r"\s*debug \w+ begin\b|.* - debug \w+ end\s*$")
 TEMPLATE = re.compile(r"\s*(?:debug )?templ_v = \(Row_var (\d+)\)")
@@ -107,8 +113,8 @@ def render_dim(sexp):
     return raw(sexp)
 
 
-def render_row(text):
-    row = fields(parse_sexp(text))
+def render_row(sexp):
+    row = fields(sexp)
     bcast = row["bcast"]
     if bcast == "Broadcastable":
         middle = "<bc>"
@@ -118,12 +124,28 @@ def render_row(text):
     return ",".join([*map(render_dim, row["beg_dims"]), middle, *map(render_dim, row["dims"])])
 
 
+def render_call(kind, args):
+    if kind == "solve_row_ineq":
+        return render_row(parse_sexp(args["res"])), ">=", render_row(parse_sexp(args["opnd"]))
+    if kind == "unify_row":
+        left, right = parse_sexp(args["eq"])
+        return render_row(left), "=", render_row(right)
+    tag, var = parse_sexp(args["v"])
+    if tag != "Row_var" or not isinstance(var, str) or not var.isdigit():
+        raise ValueError("expected a row variable")
+    return var, ":=", render_row(parse_sexp(args["value"]))
+
+
 def events(trace):
-    """Yields (LINE, "ineq", ARGUMENTS) and (LINE, "templ", V) in trace order. ARGUMENTS maps each
+    """Yields (LINE, KIND, ARGUMENTS) and (LINE, "templ", V) in trace order. ARGUMENTS maps each
     logged argument to its text, which may span lines, and is yielded at the scope's next edge or
     at the end of the trace: a crash can end a trace right inside the call."""
     begun, arguments, name = 0, None, None
+    stage = "?"
     for number, line in enumerate(trace, 1):
+        logged_stage = STAGE.match(line)
+        if logged_stage:
+            stage = logged_stage[1]
         if arguments is not None:
             if not SCOPE_EDGE.match(line):
                 logged = ARGUMENT.match(line)
@@ -133,40 +155,46 @@ def events(trace):
                 elif name is not None:
                     arguments[name] += line
                 continue
-            yield begun, "ineq", arguments
+            yield begun, kind, arguments
             arguments = None
-        if INEQ_BEGIN.match(line):
+        call = CALL_BEGIN.match(line)
+        if call:
             begun, arguments, name = number, {}, None
+            kind = call[1]
+            if kind != "solve_row_ineq":
+                arguments["stage"] = stage
             continue
         template = TEMPLATE.match(line)
         if template:
             yield number, "templ", template[1]
     if arguments is not None:
-        yield begun, "ineq", arguments
+        yield begun, kind, arguments
 
 
 def digest(trace):
-    seen, minted = set(), set()
-    calls = unparsed = 0
+    seen = {kind: set() for kind in CALLS}
+    calls = dict.fromkeys(CALLS, 0)
+    minted = set()
+    unparsed = 0
     for line, kind, value in events(trace):
         if kind == "templ":
             if value not in minted:
                 minted.add(value)
                 print(f"    {line} templ {value}")
             continue
-        calls += 1
+        calls[kind] += 1
         stage = value.get("stage", "?").strip()
         try:
-            res, opnd = render_row(value["res"]), render_row(value["opnd"])
+            left, op, right = render_call(kind, value)
         except (IndexError, KeyError, TypeError, ValueError):
             unparsed += 1
             print(f"{line} {stage} <unparsed>")
             continue
-        key = (stage, res, opnd)
-        if key not in seen:
-            seen.add(key)
-            print(f"{line} {stage} {res} >= {opnd}")
-    return calls, len(seen), len(minted), unparsed
+        key = (stage, left, right)
+        if key not in seen[kind]:
+            seen[kind].add(key)
+            print(f"{line} {stage} {left} {op} {right}")
+    return calls, seen, len(minted), unparsed
 
 
 def main(argv):
@@ -184,22 +212,23 @@ def main(argv):
         print(f"row-trace-compact: cannot read {trace_path}: {e.strerror}", file=sys.stderr)
         return 2
     with trace:
-        calls, distinct, mints, unparsed = digest(trace)
+        calls, seen, mints, unparsed = digest(trace)
     # Here, not at interpreter exit: that is where the last block of a short digest would meet a
     # reader that has left, past any handler.
     sys.stdout.flush()
+    counts = ", ".join(f"{calls[k]} {k}, {len(seen[k])} distinct" for k in CALLS)
     print(
-        f"row-trace-compact: {calls} solve_row_ineq, {distinct} distinct, {mints} template mints, "
-        f"{unparsed} unparsed",
+        f"row-trace-compact: {counts}, {mints} template mints, {unparsed} unparsed",
         file=sys.stderr,
     )
-    if calls == 0:
+    empty = not any(calls.values()) and not mints
+    if empty:
         print(
-            f"row-trace-compact: no solve_row_ineq in {trace_path}: is it a flushing trace of a "
+            f"row-trace-compact: no row records in {trace_path}: is it a flushing trace of a "
             "build with OCANNL_LOG_LEVEL_ROW=9?",
             file=sys.stderr,
         )
-    return 1 if unparsed or calls == 0 else 0
+    return 1 if unparsed or empty else 0
 
 
 if __name__ == "__main__":
