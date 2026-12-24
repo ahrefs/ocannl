@@ -3,10 +3,10 @@
 # behaviour-preserving codegen refactor owes that emitted text did not move, beyond the sample the
 # goldens pin.
 # Usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR]
-#                                     [--targets FILE]
+#                                     [--targets FILE | --rewrites]
 #                                     [(--logged | --logged-only) [--allow-gpu-logged]]
 #                                     BASE [HEAD]
-#        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE] --list BASE [HEAD]
+#        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE | --rewrites] --list BASE [HEAD]
 #
 # Each revision is checked out in a throwaway `git worktree add --detach` (no checkout of REPO
 # moves, no hook runs), both at the SAME path one after the other, so a path the emitters embed
@@ -17,7 +17,11 @@
 # the last writer would hide the others. The aliases are the inventory's codegen list: the lines
 # of `test/operations/codegen_text_inventory.expected`'s section `== the aliases a codegen change
 # runs ==`, read at BASE and at HEAD each on its own (a revision without the file, the section or
-# an alias in it refuses the run) and then united. --targets FILE replaces the inventory with its
+# an alias in it refuses the run) and then united. --rewrites selects the inventory section
+# `== the aliases a rewrite change runs ==` instead, with the same rules. It covers direct test
+# references to rewrite functions and enable switches, not every configuration that can turn
+# them on. Use --list --rewrites HEAD to prepare a --targets file for an older BASE without that
+# section. --targets FILE replaces the inventory with its
 # `@ALIAS` lines (blank and `#` lines skipped). Every alias is built as dune builds it (recursive
 # aliases, aliases of directories dune creates and aliases enabled only under a mode's settings
 # included). Every alias's exit status is compared on every row, so an alias one side does not
@@ -122,13 +126,19 @@
 #               a leading zero. The renaming is textual: a label printed verbatim that happens to
 #               spell a counter (an `Embed_dim` label, a tensor label) is renamed with it, so
 #               RENUMBERED is a hint for reading the diff, never a pass;
-#   DIFFERS     every other difference;
+#   DIFFERS     a changed common file whose normalized forms differ or cannot be produced;
 #   ADDED / REMOVED  a file one side alone emits;
 #   STATUS      an alias whose `dune build` exit status differs between the sides (a test
 #               failing on one side only, an alias one side does not define), followed by the last
 #               20 lines of each failing side's dune log on stderr (with or without --out);
 #   INVENTORY   an alias the inventory lists at one revision only;
-# then a closing `codegen-corpus-diff:` verdict line with the counts. stdout is `diff -u` of every
+# the closing verdict gives the counts and the strongest claim the comparison supports:
+#   no difference  byte identity over the harvested corpus and matching statuses and inventories
+#   DIFFERS        a changed common file beyond renumbering, STATUS or INVENTORY (inspect counts)
+#   RENUMBERED     all changed common files match after normalization. If files also came or
+#                  went, the verdict adds + ADDED/REMOVED. Neither proves equivalence.
+#   ADDED/REMOVED  only the file set changed. Every common file is byte-identical.
+# Only "no difference" passes. stdout is `diff -u` of every
 # file that is not identical (its raw text, labelled base/PATH and head/PATH) and an `Only in
 # base|head: PATH` line for each file one side lacks. PATH is `MODE/ALIAS/PATH-UNDER-_build/default`
 # (MODE `plain` or `logged`). A test's own verdict is otherwise not read: the environment above can
@@ -167,7 +177,7 @@ set -u
 me=codegen-corpus-diff
 die() { echo "$me: $*" >&2; exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= base_corpus= targets= logged=0 logged_only=0 allow_gpu_logged=0 list=0 revs=()
+jobs= out= base_corpus= targets= rewrites=0 logged=0 logged_only=0 allow_gpu_logged=0 list=0 revs=()
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -177,6 +187,7 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
     --base-corpus) [ $# -ge 2 ] && [ -n "$2" ] || die "--base-corpus needs a directory"; base_corpus=$2; shift ;;
     --targets) [ $# -ge 2 ] && [ -n "$2" ] || die "--targets needs a file"; targets=$2; shift ;;
+    --rewrites) rewrites=1 ;;
     --logged) logged=1 ;;
     --logged-only) logged_only=1 ;;
     --allow-gpu-logged) allow_gpu_logged=1 ;;
@@ -188,8 +199,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] ||
-  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE] [(--logged | --logged-only) [--allow-gpu-logged] | --list] BASE [HEAD]"
+  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE | --rewrites] [(--logged | --logged-only) [--allow-gpu-logged] | --list] BASE [HEAD]"
 [ "${#revs[@]}" = 2 ] || revs+=(HEAD)
+[ "$rewrites" = 0 ] || [ -z "$targets" ] || die "--rewrites and --targets are mutually exclusive"
 [ "$logged" = 0 ] || [ "$logged_only" = 0 ] || die "--logged and --logged-only are mutually exclusive"
 [ "$allow_gpu_logged" = 0 ] || [ "$logged" = 1 ] || [ "$logged_only" = 1 ] ||
   die "--allow-gpu-logged requires --logged or --logged-only"
@@ -306,6 +318,7 @@ nl='
 '
 inventory=test/operations/codegen_text_inventory.expected
 section='== the aliases a codegen change runs =='
+if [ "$rewrites" = 1 ]; then section='== the aliases a rewrite change runs =='; fi
 # inventory_aliases SHA: the section's alias lines at SHA. Read fail-closed, each revision on its
 # own before the union: the section runs to its first empty line, prose first, then nothing but
 # aliases. A revision without the file, without the section, with a section listing no alias or of
@@ -335,6 +348,7 @@ else
   inventory_aliases "$head" >"$tmp/inventory.head" || exit 2
   cat "$tmp/inventory.base" "$tmp/inventory.head" >"$tmp/aliases.raw" || die "cannot unite the inventories"
   source_desc="$inventory at both revisions"
+  if [ "$rewrites" = 1 ]; then source_desc="--rewrites $source_desc"; fi
 fi
 env LC_ALL=C sort -u "$tmp/aliases.raw" >"$tmp/aliases" || die "cannot sort the aliases"
 while IFS= read -r alias; do
@@ -773,8 +787,9 @@ same_bytes() {
 }
 while IFS= read -r p; do
   if same_bytes "$base_root/$p" "$out/head/$p"; then same=$((same + 1)); continue; fi
-  canon "$base_root/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" || die "cannot canonicalize $p"
-  if same_bytes "$tmp/cb" "$tmp/ch"; then
+  # The bytes already differ. A failed normalization cannot establish even a renumbering.
+  if canon "$base_root/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" &&
+    same_bytes "$tmp/cb" "$tmp/ch"; then
     echo "$me: RENUMBERED $p" >&2
     renumbered=$((renumbered + 1))
   else
@@ -812,9 +827,16 @@ if [ "$nocorpus" -gt 0 ]; then
     counts="$counts; $nocorpus alias build(s) with NO CORPUS"
   fi
 fi
-if [ $((renumbered + differs + added + removed + statuses + inventory)) = 0 ]; then
+if [ $((differs + statuses + inventory)) -gt 0 ]; then
+  verdict=DIFFERS
+elif [ "$renumbered" -gt 0 ]; then
+  verdict=RENUMBERED
+  if [ $((added + removed)) -gt 0 ]; then verdict="$verdict + ADDED/REMOVED"; fi
+elif [ $((added + removed)) -gt 0 ]; then
+  verdict=ADDED/REMOVED
+else
   echo "$me: no difference between ${base:0:12} and ${head:0:12} over $same file(s) from $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
   exit 0
 fi
-echo "$me: emitted code differs between ${base:0:12} and ${head:0:12} over $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
+echo "$me: $verdict between ${base:0:12} and ${head:0:12} over $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
 exit 1

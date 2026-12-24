@@ -4585,9 +4585,20 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `dune build`, with debug files on and `autotune_search=false`. It moves that alias's
   `build_files/` sources out before the next alias runs, since variants of one executable share
   `build_files/<exe>/` and `Generated.init` sweeps it. Then it compares the two corpora file by
-  file. The verdict is byte identity: exit 0 only when every file has a byte-identical
+  file. For a change to `Rewrites.tier`, also run `tools/codegen-corpus-diff.sh --rewrites BASE HEAD`.
+  This selects a separate inventory section derived from tests referencing `rewrite` or
+  `set_enabled` on an `Ir` module exporting `rewrite`, including each test's Dune variants.
+  It cannot tell whether a rewrite fired or find every route enabled through configuration.
+  Both revisions need the section. For an older base, save the output of
+  `tools/codegen-corpus-diff.sh --rewrites --list HEAD` and use it with `--targets FILE`
+  (head selection only).
+  The verdict is byte identity: exit 0 only when every file has a byte-identical
   counterpart, every alias's status agrees, and the files compared add up to those harvested.
-  Every other file is a difference that exits 1. stderr labels it `RENUMBERED` when it is equal
+  Every difference exits 1. The last line says `DIFFERS` for a status or inventory difference
+  or a common file that still differs after normalization. Otherwise it says `RENUMBERED` for
+  changes that normalize away (with `+ ADDED/REMOVED` if the file set also changed), or
+  `ADDED/REMOVED` alone when all common files match byte for byte.
+  stderr labels a changed file `RENUMBERED` when it is equal
   after the minted counters (`i<N>`, `i<N>_chunk/_lo/_hi`, `lred_v_i<N>__`/`lred_partials_i<N>__`,
   `wred_v_i<N>__`/`wred_partials_i<N>__`, `vred_total_i<N>__`, `vred_i<N>_<r>_<c>__`, `v<N>_`, and
   `ocannl_acc_touched_<N>`) are renamed by first
