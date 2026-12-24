@@ -85,6 +85,7 @@ type value = Lin of { cr : int; cq : int; c : float } | D of d_node
 type domain = {
   r : Idx.symbol;
   q : Idx.symbol;
+  loops : loop list;  (** A broadcast mask may index a row that never reaches its value. *)
   lo : int;  (** The loops' common range... *)
   hi : int;  (** ...inclusive. *)
   store_prec : Ops.prec;  (** Enclosing store precision of the expression being split. *)
@@ -222,19 +223,55 @@ let host_constant_read dom (tn : Tn.t) (idcs : Idx.Index_vec.t) : value option =
 let small_int c = Float.is_integer c && Float.(abs c <= 16777216.)
 let coefficient_bound = 1 lsl 30
 
+(* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
+   indices a read of its node uses (iterators, fixed indices, or affine expressions; [Sub_axis] and
+   [Concat] decline). *)
+let unify (target : Idx.Index_vec.t) (read : Idx.Index_vec.t) =
+  if Idx.Index_vec.length target <> Idx.Index_vec.length read then None
+  else
+    let* pairs =
+      List.zip_exn (Idx.Index_vec.to_list target) (Idx.Index_vec.to_list read)
+      |> List.map ~f:(function
+        | Idx.Iterator s, ((Idx.Iterator _ | Idx.Fixed_idx _ | Idx.Affine _) as i) ->
+            Some (Some (s, i))
+        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some None
+        | _ -> None)
+      |> Option.all
+    in
+    let pairs = List.filter_opt pairs in
+    Some (fun s -> List.Assoc.find pairs ~equal:Idx.equal_symbol s)
+
 module Eval_key = struct
-  type arg = Iter of Idx.symbol | Fixed of int [@@deriving compare, hash, sexp_of]
+  type arg = (int * Idx.symbol) list * int [@@deriving compare, hash, sexp_of]
   type t = int * arg list [@@deriving compare, hash, sexp_of]
+
+  (* The same writer at different offsets can select different triangles. Check the composed
+     subscripts over the whole square before following even a constant body. *)
+  let arguments dom tn idcs =
+    let dims = Lazy.force tn.Tn.dims in
+    let range s =
+      List.find_map dom.loops ~f:(fun lp ->
+          Option.some_if (Idx.equal_symbol s lp.index) (lp.from_, lp.to_))
+    in
+    if Array.length dims <> Idx.Index_vec.length idcs then None
+    else
+      Idx.Index_vec.to_list idcs
+      |> List.mapi ~f:(fun axis i ->
+          let* form = Idx.affine_terms i in
+          match Idx.affine_range ~range form with
+          | Idx.Bounded (lo, hi) -> Option.some_if (lo >= 0 && hi < dims.(axis)) form
+          | Idx.Unbounded | Idx.Overflow -> None)
+      |> Option.all
 end
 
 (* [eval rt dom ~before sub s]: the value of [s], read at a statement at position [before] whose
    loop symbols [sub] maps to indices over [r] and [q]. A read follows the read node's one
    definition -- a single-writer elementwise nest covering its whole node, at a position strictly
-   before the read, unpadded, read at plain subscripts -- and the definition's body computes at its
-   node's precision, which joins the precisions the values must be exact in. Because [pos < before]
-   strictly decreases, the recursion terminates without a depth cap; memoizing [(pos, sub)] and
-   representing [D] values as DAG nodes evaluated with a transient per-[d] memo keep diamond DAGs
-   polynomial in routine size and constant-factor in memory per difference. *)
+   before the read, unpadded, read at in-bounds affine subscripts -- and the definition's body
+   computes at its node's precision, which joins the precisions the values must be exact in. Because
+   [pos < before] strictly decreases, the recursion terminates without a depth cap; memoizing [(pos,
+   sub)] and representing [D] values as DAG nodes evaluated with a transient per-[d] memo share the
+   work of diamond paths with the same substitution. *)
 let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
   let memo : (Eval_key.t, value option) Hashtbl.t = Hashtbl.create (module Eval_key) in
   let rec go ~before sub (s : LL.scalar_t) : value option =
@@ -270,6 +307,7 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
             |> Option.all
             |> Option.map ~f:Idx.Index_vec.of_list
           in
+          let* args = Eval_key.arguments dom tn idcs in
           match writers rt tn with
           | [ pos ] when pos < before -> (
               match rt.nests.(pos) with
@@ -277,31 +315,12 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
                   (* A zero fill: the lowering of a [0.] literal. *)
                   dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
                   note (Lin { cr = 0; cq = 0; c = 0. })
-              | Some n
-                when pointwise n && covers_whole n
-                     && Idx.Index_vec.length n.idcs = Idx.Index_vec.length idcs -> (
-                  let pairs =
-                    List.zip_exn (Idx.Index_vec.to_list n.idcs) (Idx.Index_vec.to_list idcs)
-                  in
-                  let* bindings =
-                    List.fold pairs ~init:(Some []) ~f:(fun acc pair ->
-                        let* acc = acc in
-                        match pair with
-                        | Idx.Iterator s, Idx.Iterator s' ->
-                            Some ((s, Idx.Iterator s', Eval_key.Iter s') :: acc)
-                        | Idx.Iterator s, Idx.Fixed_idx k ->
-                            Some ((s, Idx.Fixed_idx k, Eval_key.Fixed k) :: acc)
-                        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some acc
-                        | _ -> None)
-                  in
-                  let key = (pos, List.map bindings ~f:(fun (_, _, k) -> k)) in
+              | Some n when pointwise n && covers_whole n -> (
+                  let* sub' = unify n.idcs idcs in
+                  let key = (pos, args) in
                   match Hashtbl.find memo key with
                   | Some res -> res
                   | None ->
-                      let sub' s =
-                        List.find_map bindings ~f:(fun (s', i, _) ->
-                            Option.some_if (Idx.equal_symbol s' s) i)
-                      in
                       dom.precs <- Lazy.force tn.Tn.storage_prec :: dom.precs;
                       let res =
                         let* v = go ~before:pos sub' n.llsc in
@@ -479,24 +498,6 @@ let rec read_nodes (s : LL.scalar_t) =
   | LL.Binop (_, (a, _), (b, _)) -> read_nodes a @ read_nodes b
   | LL.Ternop (_, (a, _), (b, _), (c, _)) -> read_nodes a @ read_nodes b @ read_nodes c
   | LL.Local_scope _ | LL.Get_local _ | LL.Get_dynamic _ | LL.Get_merge_buffer _ -> []
-
-(* [sub] from a nest's target subscripts (plain iterators, or a fixed index matched exactly) to the
-   indices a read of its node uses (iterators, fixed indices, or affine expressions; [Sub_axis] and
-   [Concat] decline). *)
-let unify (target : Idx.Index_vec.t) (read : Idx.Index_vec.t) =
-  if Idx.Index_vec.length target <> Idx.Index_vec.length read then None
-  else
-    let* pairs =
-      List.zip_exn (Idx.Index_vec.to_list target) (Idx.Index_vec.to_list read)
-      |> List.map ~f:(function
-        | Idx.Iterator s, ((Idx.Iterator _ | Idx.Fixed_idx _ | Idx.Affine _) as i) ->
-            Some (Some (s, i))
-        | Idx.Fixed_idx k, Idx.Fixed_idx k' when k = k' -> Some None
-        | _ -> None)
-      |> Option.all
-    in
-    let pairs = List.filter_opt pairs in
-    Some (fun s -> List.Assoc.find pairs ~equal:Idx.equal_symbol s)
 
 let instantiate (n : nest) read =
   Option.bind (unify n.idcs read) ~f:(fun sub -> subst_scalar sub n.llsc)
@@ -710,6 +711,7 @@ let find_site rt pos (n : nest) : site option =
           {
             r = r.index;
             q = q.index;
+            loops = n.loops;
             lo = r.from_;
             hi = r.to_;
             store_prec = y_prec;
@@ -809,6 +811,7 @@ let find_gate rt pos (n : nest) : gate option =
           {
             r = r.index;
             q = q.index;
+            loops = n.loops;
             lo = r.from_;
             hi = r.to_;
             store_prec = t_prec;

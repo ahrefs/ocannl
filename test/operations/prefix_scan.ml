@@ -386,17 +386,29 @@ let next_base = ref 175800
    (gh-ocannl-2730). Materialized, so the composed run reads the stored, rounded values: a virtual
    narrow node inlines as arithmetic, which cc computes at f32 (gh-ocannl-517). *)
 let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order = `Row_q_r)
-    ?(mask_reads_row = false) ?(payload_reads_q = false) ?(two_reduced = false)
-    ?(second_mask_writer = false) ?(y_prec = Ir.Ops.single) ?(payload_shift = 0) ?(prelude = [])
-    ?(v_prec = Ir.Ops.single) ?stored_at ?(copies = 0) ?doubled_source
-    ?(source_prec = Ir.Ops.single) ?(materialize_stored = true) ~mask ~op ~fill ~operand () =
+    ?mask_dims ?read_mask ?(padded_mask = false) ?(mask_reads_row = false)
+    ?(payload_reads_q = false) ?(two_reduced = false) ?(second_mask_writer = false)
+    ?(y_prec = Ir.Ops.single) ?(payload_shift = 0) ?(prelude = []) ?(v_prec = Ir.Ops.single)
+    ?stored_at ?(copies = 0) ?doubled_source ?(source_prec = Ir.Ops.single)
+    ?(materialize_stored = true) ~mask ~op ~fill ~operand () =
   let base = !next_base in
   next_base := base + 20;
   let mk = B.node_factory ~first_id:base ~dims:[| 1 |] () in
-  let mkr = B.node_factory ~prec:range_prec ~first_id:(base + 10) ~dims:[| nr |] () in
+  (* A shifted read may need a larger grid than the reduction it selects. *)
+  let mr, mq = Option.value mask_dims ~default:(nr, nq) in
+  let mkr = B.node_factory ~prec:range_prec ~first_id:(base + 10) ~dims:[| mr |] () in
   let ri = mkr "ri" in
-  let rq = mkr ~dims:[| nq |] "rq" in
-  let m = mk ~dims:(if mask_reads_row then [| rws; nr; nq |] else [| nr; nq |]) "m" in
+  let rq = mkr ~dims:[| mq |] "rq" in
+  let m =
+    if padded_mask then
+      (* Keep the writer covering the physical grid so only the padding disqualifies it. *)
+      Tn.create (Tn.Specified Ir.Ops.single) ~id:(base + 1) ~label:(Tn.Label.of_string "m")
+        ~unpadded_dims:(lazy [| mr - 1; mq |])
+        ~padding:
+          (lazy (Some ([| Ir.Ops.{ left = 0; right = 1 }; Ir.Ops.{ left = 0; right = 0 } |], 0.)))
+        ()
+    else mk ~dims:(if mask_reads_row then [| rws; mr; mq |] else [| mr; mq |]) "m"
+  in
   (* Room for a shifted payload's reads: the composed form's mask is a value, which guards no range
      (gh-ocannl-2258), so its reads stay in the buffer as lowering would size it. *)
   let v =
@@ -419,7 +431,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
            (B.get ri [| B.iter a |])
            (B.get rq [| B.iter b |]))
     in
-    let inner = B.loop_n a nr (B.loop_n b nq body) in
+    let inner = B.loop_n a mr (B.loop_n b mq body) in
     if mask_reads_row then B.loop_n w rws inner else inner
   in
   let fy = B.sym () and fq = B.sym () in
@@ -427,8 +439,11 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
   let row = B.sym () and q = B.sym () and r = B.sym () and e = B.sym () in
   let y_cell = [| B.iter row; B.iter q |] in
   let m_read row r q =
-    B.get m
-      (if mask_reads_row then [| B.iter row; B.iter r; B.iter q |] else [| B.iter r; B.iter q |])
+    match read_mask with
+    | Some read -> read m r q
+    | None ->
+        B.get m
+          (if mask_reads_row then [| B.iter row; B.iter r; B.iter q |] else [| B.iter r; B.iter q |])
   in
   let v_read row r q =
     let at = if payload_reads_q then q else r in
@@ -496,8 +511,8 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
   let llc =
     LL.unflat_lines
       ([
-         B.loop_n k nr (B.set_at ri (B.iter k) (B.embed k));
-         B.loop_n k' nq (B.set_at rq (B.iter k') (B.embed k'));
+         B.loop_n k mr (B.set_at ri (B.iter k) (B.embed k));
+         B.loop_n k' mq (B.set_at rq (B.iter k') (B.embed k'));
          mask_def;
        ]
       @ extra @ prelude @ stored @ [ fill_y; nest ])
@@ -508,6 +523,9 @@ let le ~row:_ a b = B.binop_own Ir.Ops.Cmple a b
 let gt ~row:_ a b = B.binop_own Ir.Ops.Cmplt b a
 let where_v mask v = B.where_own mask v (B.c Float.infinity)
 let product mask v = B.mul_own v mask
+let shift s k = B.aff [ (1, s) ] k
+let shifted_r k m r q = B.get m [| shift r k; B.iter q |]
+let shifted_q m r q = B.get m [| B.iter r; shift q 1 |]
 
 (* Discriminating payload: varies with the row and the position, changes direction, repeats. *)
 let payload ~rws ~len =
@@ -556,6 +574,43 @@ let hand_built ~name ~op_fn ~fill ?(inclusive = true) ?(direction = `Prefix) ?nr
 
 let () =
   printf "--- leg 3: hand-built raw lowerings, executed ---\n";
+  let broadcast, _, _ =
+    build ~mask_reads_row:true ~mask:le ~op:Ir.Ops.Add ~fill:0. ~operand:product ()
+  in
+  p "a stored mask broadcast over rows still scans" (scans (Prefix_scan.rewrite broadcast) = 1);
+  (* gh-ocannl-3058: shifting the smaller side of [<=] makes the triangle strict. Distinct small
+     positive integers make every boundary change observable and all sums exact. *)
+  let shifted name ~mask ~mask_dims ~read_mask ~inline ~direction =
+    let make read_mask =
+      build ~mask_dims ~read_mask ~mask ~op:Ir.Ops.Add ~fill:0. ~operand:product ()
+    in
+    let llc, v, y = make read_mask in
+    let direct, _, _ = make (fun _ r q -> inline r q) in
+    let rewritten = Prefix_scan.rewrite llc in
+    pf "%s: stored and inline masks agree on recognition" name
+      (scans rewritten = scans (Prefix_scan.rewrite direct));
+    let pay = Array.init (2 * n) ~f:(fun i -> Float.of_int (i + 1)) in
+    let seed = [ (v, pay); (y, B.blank (2 * n)) ] in
+    let run suffix llc = B.optimize_and_execute ~name:(name ^ suffix) llc ~seed ~read:[ y ] in
+    let comp, composed = run "_comp" llc in
+    let opt, scanned = run "_scan" rewritten in
+    pf "%s: only the rewritten execution scans in the expected direction" name
+      (scans comp.LL.llc = 0 && direction opt.LL.llc = 1);
+    pf_all2 "%s: rewritten equals the composed execution bitwise" name (List.hd_exn scanned)
+      (List.hd_exn composed) ~f:(fun a b ->
+        Int64.equal (Int64.bits_of_float a) (Int64.bits_of_float b))
+  in
+  shifted "ps_mask_r" ~mask:le
+    ~mask_dims:(n + 1, n)
+    ~read_mask:(shifted_r 1)
+    ~inline:(fun r q -> le ~row:None (LL.Embed_index (shift r 1)) (B.embed q))
+    ~direction:forward_scans;
+  shifted "ps_mask_q"
+    ~mask:(fun ~row a b -> le ~row b a)
+    ~mask_dims:(n, n + 1)
+    ~read_mask:shifted_q
+    ~inline:(fun r q -> le ~row:None (LL.Embed_index (shift q 1)) (B.embed r))
+    ~direction:backward_scans;
   p "the hand-built payloads' partial sums are exact in f32"
     (Ll_test.exact_partials ~any_sign:true
        ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single)
@@ -1015,6 +1070,19 @@ let declined label (llc, _, _) = pf "%s: left alone" label (LL.equal (Prefix_sca
 let () =
   printf "--- leg 4: near misses are left alone ---\n";
   let add = Ir.Ops.Add and fill = 0. in
+  let stored ?mask_dims ?padded_mask read_mask =
+    build ?mask_dims ?padded_mask ~read_mask ~mask:le ~op:add ~fill ~operand:product ()
+  in
+  declined "a stored shifted triangle (r <= q + 1)" (stored ~mask_dims:(n, n + 1) shifted_q);
+  declined "a shifted mask past the last row" (stored (shifted_r 1));
+  declined "a shifted mask with padding"
+    (stored ~mask_dims:(n + 1, n) ~padded_mask:true (shifted_r 1));
+  (* The intersection is [r + 2 <= q]. Reusing the first read for the second would turn it into the
+     exclusive prefix [r + 1 <= q]. *)
+  declined "two offsets of one stored mask (r + 2 <= q)"
+    (stored
+       ~mask_dims:(n + 2, n)
+       (fun m r q -> B.binop_own Ir.Ops.Min (shifted_r 1 m r q) (shifted_r 2 m r q)));
   declined "a shifted triangle (r <= q + 1)"
     (build
        ~mask:(fun ~row:_ a b -> B.binop_own Ir.Ops.Cmple a (B.add_own b (B.c 1.)))
