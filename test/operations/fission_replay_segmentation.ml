@@ -38,6 +38,10 @@ open Ocannl.Operation.DSL_modules
 module LL = Ir.Low_level
 module Sched = Ir.Schedule
 module SC = Ir.Schedule_cache
+
+let save_segments_exn segmentation tuples =
+  Sched.or_raise_transform (SC.save_segments segmentation tuples)
+
 module Generated = Test_utils.Generated
 module Cache_plant = Test_utils.Cache_plant
 open Verdict.Claims
@@ -235,7 +239,7 @@ let () =
   let fission ?arity_cuts ?keep_mapping () = fission rut ?arity_cuts ?keep_mapping () in
   let replay_fission ~plan = replay_fission rut ~plan () in
   let fine_segmentation, fine_tuples = fission ~arity_cuts:true () in
-  let saved = List.map (SC.save_segments fine_segmentation fine_tuples) ~f:fst in
+  let saved = List.map (save_segments_exn fine_segmentation fine_tuples) ~f:fst in
   (* What a re-deriving replay would give a zeros segment: its zero expansion under [zero_sched],
      saved against the segment as the stored schedule is. *)
   let rederived_zeros_differ ~zero_sched (s, (_, pre, _, _)) =
@@ -248,7 +252,9 @@ let () =
             | _ -> None)
         in
         let pre_canon = SC.canonicalize ~with_placements:false pre in
-        let rederived, _ = SC.to_saved (SC.base_registry pre_canon) (zero_sched tns) in
+        let rederived, _ =
+          Sched.or_raise_transform (SC.to_saved (SC.base_registry pre_canon) (zero_sched tns))
+        in
         not (SC.equal_saved_schedule rederived s.SC.seg_saved)
   in
   (* The structural leg of the re-derivation claim in 2-3 (gh-ocannl-1626): per-PR CI runs cc, whose
@@ -266,7 +272,7 @@ let () =
            ~preset:(fun o -> Ok (Sched.default_gpu ~min_parallel:1 ~limits:synthetic_limits o))
            ~zero_sched:synthetic_zero_sched ~static_indices:[] rut.base_opt)
     in
-    (List.map (SC.save_segments segmentation tuples) ~f:fst, tuples)
+    (List.map (save_segments_exn segmentation tuples) ~f:fst, tuples)
   in
   p
     "2 (structural): under the GPU pipeline the stored fine segmentation carries a zeros segment \
@@ -377,7 +383,7 @@ let () =
   in
   let applied =
     match replay_fission ~plan:(SC.segmentation_of merged) with
-    | segmentation, tuples -> Some (List.map (SC.save_segments segmentation tuples) ~f:fst)
+    | segmentation, tuples -> Some (List.map (save_segments_exn segmentation tuples) ~f:fst)
     | exception exn when refused exn -> None
   in
   p "a segmentation at other boundaries still partitions the routine" (Option.is_some applied);
@@ -440,7 +446,7 @@ let () =
   let comp = Train.forward z2 in
   let rut = lower comp in
   let segmentation, tuples = fission rut () in
-  let derived = List.map (SC.save_segments segmentation tuples) ~f:fst in
+  let derived = List.map (save_segments_exn segmentation tuples) ~f:fst in
   (* Two segments with one digest: the zeroings of [z1] and [z2], one shape and precision. *)
   let twins =
     List.find_mapi derived ~f:(fun i s ->
@@ -458,7 +464,9 @@ let () =
         | LL.Zero_out tn -> Some (fst (Sched.expand_zero ~tn))
         | _ -> None)
     in
-    fst (SC.to_saved (SC.base_registry (SC.canonicalize ~with_placements:false pre)) expand)
+    fst
+      (Sched.or_raise_transform
+         (SC.to_saved (SC.base_registry (SC.canonicalize ~with_placements:false pre)) expand))
   in
   let stored =
     List.mapi derived ~f:(fun k s -> if k = j then { s with SC.seg_saved = own } else s)
@@ -546,7 +554,7 @@ let () =
       (List.length tuples >= 2
       && List.exists tuples ~f:(fun (kind, pre, sched, _) ->
           Poly.equal kind `Normal && expanded_zero pre && not (List.is_empty sched)));
-    let saved = List.map (SC.save_segments segmentation tuples) ~f:fst in
+    let saved = List.map (save_segments_exn segmentation tuples) ~f:fst in
     (* As the autotuner's replay does ([Autotune.saved_fission_replay]): each segment cut is checked
        against the digest its schedule was saved with, and only then reconstructed from it. *)
     let schedule i pre =
@@ -578,7 +586,7 @@ let () =
     p "6 (structural): every replayed segment reconstructs the schedule saved for it"
       (Option.exists replayed ~f:(fun (replayed, rtuples) ->
            List.equal SC.equal_saved_schedule
-             (List.map (SC.save_segments replayed rtuples) ~f:(fun (s, _) -> s.SC.seg_saved))
+             (List.map (save_segments_exn replayed rtuples) ~f:(fun (s, _) -> s.SC.seg_saved))
              (List.map saved ~f:(fun s -> s.SC.seg_saved))));
     segmentation
   in
@@ -593,7 +601,7 @@ let () =
   in
   if not is_gpu then Verdict.skipped ~backend:backend_name folded_label
   else p folded_label (folded && List.length tuples >= 2);
-  let stored = List.map (SC.save_segments segmentation tuples) ~f:fst in
+  let stored = List.map (save_segments_exn segmentation tuples) ~f:fst in
   let planted_folded = store ~cache_dir rut stored in
   let name = "seg_folded" in
   let source = name ^ "__seg" in

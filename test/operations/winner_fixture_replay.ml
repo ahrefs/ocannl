@@ -305,7 +305,7 @@ let () =
   let split_j, jo, _ji = Sched.split ~axis:col ~factor:4 ~outer:LL.Serial ~inner:LL.Serial in
   let sched = [ split_i; split_j; Sched.Swap { outer = ii; inner = jo } ] in
   let canon = SC.canonicalize ~with_placements:false opt_cap in
-  let saved, _ = SC.to_saved (SC.base_registry canon) sched in
+  let saved, _ = Sched.or_raise_transform (SC.to_saved (SC.base_registry canon) sched) in
   let fake_entry =
     Test_utils.Cache_plant.entry ~backend:"cc" ~source_digest:"stale-digest-0000" ~saved ()
   in
@@ -355,7 +355,9 @@ let () =
   in
   let prelude_sched = [ sr_op ] in
   let sr_canon = SC.canonicalize ~with_placements:false opt_sr in
-  let prelude_saved, _ = SC.to_saved (SC.base_registry sr_canon) prelude_sched in
+  let prelude_saved, _ =
+    Sched.or_raise_transform (SC.to_saved (SC.base_registry sr_canon) prelude_sched)
+  in
   let post_prelude = Sched.or_raise_transform (Sched.apply_classified prelude_sched opt_sr) in
   (* Give each split-reduce segment a non-empty schedule so [fission_segmented] retains the
      two-kernel boundary instead of coalescing adjacent unannotated segments into one kernel. *)
@@ -371,7 +373,9 @@ let () =
          ~zero_sched:(fun _ -> [])
          ~static_indices:[] post_prelude)
   in
-  let saved_segs = List.map (SC.save_segments segmentation tuples) ~f:fst in
+  let saved_segs =
+    List.map (Sched.or_raise_transform (SC.save_segments segmentation tuples)) ~f:fst
+  in
   let sr_entry =
     Test_utils.Cache_plant.entry ~backend:"cc" ~source_digest:"stale-sr-digest" ~saved:prelude_saved
       ~segments:saved_segs ()
@@ -639,7 +643,10 @@ let () =
     Sched.split_reduce ~axis:herm_reduce ~target:s_herm.Tensor.value ~num_blocks:4
   in
   let herm_prelude_saved, _ =
-    SC.to_saved (SC.base_registry (SC.canonicalize ~with_placements:false herm_opt)) [ herm_sr_op ]
+    Sched.or_raise_transform
+      (SC.to_saved
+         (SC.base_registry (SC.canonicalize ~with_placements:false herm_opt))
+         [ herm_sr_op ])
   in
   let stale_after_prelude =
     {
@@ -730,7 +737,7 @@ let () =
                 | Ok ([ _; _ ], _) -> true
                 | Ok _ | Error _ -> false)
           in
-          let saved_rt, _ = SC.to_saved base_reg [ live_op ] in
+          let saved_rt, _ = Sched.or_raise_transform (SC.to_saved base_reg [ live_op ]) in
           let to_rt_ok = List.equal SC.equal_saved_optop saved_rt [ saved_op ] in
           of_bwd_ok && to_rt_ok
       | _ -> false);
@@ -819,7 +826,7 @@ let () =
     | Ok ([ live_op; Sched.Retype { axis; _ } ], reg_of) ->
         let sym = expected_sym live_op in
         let expected_ref = Some (SC.Minted (0, role)) in
-        let _, reg_to = SC.to_saved base_reg [ live_op ] in
+        let _, reg_to = Sched.or_raise_transform (SC.to_saved base_reg [ live_op ]) in
         Idx.equal_symbol axis sym
         && Option.equal SC.equal_sym_ref (SC.resolve reg_of sym) expected_ref
         && Option.equal SC.equal_sym_ref (SC.resolve reg_to sym) expected_ref

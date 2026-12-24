@@ -836,7 +836,7 @@ let () =
      canonical form rebuilds code with the same digest. *)
   p_all "projection: every coalesced schedule survives the cache's structural round trip" schedules
     ~f:(fun (_, sched) ->
-      let saved, _ = SC.to_saved (SC.base_registry canon) sched in
+      let saved, _ = Sched.or_raise_transform (SC.to_saved (SC.base_registry canon) sched) in
       let replayed, _ = Sched.or_raise_transform (SC.of_saved canon saved) in
       List.exists saved ~f:(function SC.Coalesce _ -> true | _ -> false)
       && String.equal
@@ -1126,7 +1126,7 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
       | exception _ -> false);
   p_all (tag ^ ": every contraction schedule survives the cache's structural round trip") schedules
     ~f:(fun (_, sched) ->
-      let saved, _ = SC.to_saved (SC.base_registry canon) sched in
+      let saved, _ = Sched.or_raise_transform (SC.to_saved (SC.base_registry canon) sched) in
       let replayed, _ = Sched.or_raise_transform (SC.of_saved canon saved) in
       List.exists saved ~f:(function SC.Coalesce _ -> true | _ -> false)
       && String.equal

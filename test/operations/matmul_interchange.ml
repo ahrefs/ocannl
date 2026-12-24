@@ -328,7 +328,9 @@ let leg (c : case) ~expect_prefix ~ko_extents ~nk =
         ~f:(fun q ->
           match
             let s = sched q in
-            let saved, _ = SC.to_saved (SC.base_registry (SC.canonicalize o)) s in
+            let saved, _ =
+              Sched.or_raise_transform (SC.to_saved (SC.base_registry (SC.canonicalize o)) s)
+            in
             let replayed, _ =
               Sched.or_raise_transform
                 (SC.of_saved (SC.canonicalize fresh)

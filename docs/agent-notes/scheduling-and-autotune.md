@@ -3726,9 +3726,11 @@ files.
   report names the cause in `cache_replay_refusal` (outside `declines`, which counts candidates);
   `autotune_replay_refusal` plants both entries. The line between converting and keeping: a raise
   whose trigger is the entry (or the program) is a refusal; one that only a bug of the search's own
-  builders can reach stays untyped — `SC.to_saved` (it serializes a schedule built
-  against the very canonical form it resolves through), the `map2_exn`/`zip_exn` pairings of one
-  fission's outputs, "the transform was not invoked". A new decodable-but-wrong
+  builders can reach stays untyped — the minted-role count in `SC.to_saved`, the
+  `map2_exn`/`zip_exn` pairings of one fission's outputs, "the transform was not invoked".
+  Even a schedule built on the same lowering can name a binder its incomplete canonical form
+  omits. Unresolved symbols and nodes in `SC.to_saved` decline that candidate with
+  `Illegal_schedule` (gh-ocannl-2646, `autotune_save_refusal`). A new decodable-but-wrong
   field must be checked where it is read, typed.
 - **`Train.tune_placements` persists its decision beside the schedule entries** (gh-ocannl-786,
   `Schedule_cache.store_placements` / `lookup_placements`, same directory, lock, regime stamp and
