@@ -929,8 +929,8 @@ module Update_step_record : sig
         (** Arity-checked parsed spec for an einsum-family step ([None] for other logics), forced by
             [propagate_shapes]'s preflight; left out of sexps, which would force it. *)
     mutable discarded_by : string option; [@sexp_drop_if fun _ -> true]
-        (** The provenance of the rewind that discarded the step (gh-ocannl-1789): the mark lives on
-            the step, so it lasts exactly as long as someone can present it. *)
+        (** The rewind or reset that discarded the step (gh-ocannl-1789): the mark lives on the
+            step, so it lasts exactly as long as someone can present it. *)
   }
   [@@deriving sexp_of]
 
@@ -945,6 +945,9 @@ module Update_step_record : sig
   val discard_since : update_mark:int -> provenance:string -> unit
   (** Marks every live step made since the last closure with an id above [update_mark] discarded, by
       [provenance], unless an earlier rewind did. *)
+
+  val discard_on_reset : update_step -> unit
+  (** Invalidate an active step, including any projections a failed closure published. *)
 
   val forget_made : unit -> unit
   (** Called at a closure (and a session reset): no rewind can discard a step made before it. *)
@@ -1022,12 +1025,16 @@ end = struct
     Made.add made step;
     step
 
+  let discard_on_reset step =
+    if Option.is_none step.discarded_by then step.discarded_by <- Some "the session reset";
+    step.unsafe_projections <- None
+
   let discard_since ~update_mark ~provenance =
+    let reason = "the rewind after " ^ provenance in
     Made.iter
       (fun step ->
         let (Update_id.Update_id n) = step.id in
-        if n > update_mark && Option.is_none step.discarded_by then
-          step.discarded_by <- Some provenance)
+        if n > update_mark && Option.is_none step.discarded_by then step.discarded_by <- Some reason)
       made
 
   let forget_made () = Made.clear made
@@ -1082,6 +1089,8 @@ type update_step = Update_step_record.update_step = private {
   mutable discarded_by : string option; [@sexp_drop_if fun _ -> true]
 }
 [@@deriving sexp_of]
+
+type registered_step = update_step [@@deriving sexp_of]
 
 let make_update_step = Update_step_record.make
 
@@ -2253,7 +2262,7 @@ let check_step_live (step : update_step) =
       @@ Row.Shape_error
            ( [%string
                "the shape update step of #%{step.shape.id#Int} %{step.shape.debug_name} was \
-                discarded by the rewind after %{provenance}; re-run its definition"],
+                discarded by %{provenance}; re-run its definition"],
              [] ))
 
 let check_can_rewind ?(what = "Tensor.rewind_to_last_closure") () =
@@ -2525,6 +2534,9 @@ end = struct
 
   (* The session reset: it discards all state and clears the taint. *)
   let unsafe_reinitialize () =
+    (* Unlike a commit, a reset abandons active steps. Once they leave the list, even a partial
+       publication would otherwise look like a committed projection. *)
+    List.iter (Session.get active_update_steps) ~f:Update_step_record.discard_on_reset;
     update_uid := 0;
     tracing := [];
     construction_depth := 0;
@@ -4039,9 +4051,9 @@ let refusals_step (parsed : parsed_einsum_step) : Einsum_refusals.step =
    used by the time an einsum branch runs (gh-ocannl-1983, gh-ocannl-2042). The step's spec and
    captures decide them, not its shapes, so they need no reasoning about what an application or a
    consumer of the result can supply. A trace runs the body, so a shape scheme reports them at the
-   definition. Only [propagate_shapes] registers a step, and [get_projections] refuses one it did
-   not register, so projection derivation never meets a step these refuse. *)
-let%debug4_sexp propagate_shapes (update_step : update_step) : unit =
+   definition. Only [propagate_shapes] returns a [registered_step] for [get_projections], so
+   projection derivation never meets a step these refuse. *)
+let%debug4_sexp propagate_shapes (update_step : update_step) : registered_step =
   check_untainted ();
   refuse_discarded_operands update_step;
   Option.iter (Lazy.force update_step.parsed_einsum) ~f:(fun parsed ->
@@ -4053,7 +4065,8 @@ let%debug4_sexp propagate_shapes (update_step : update_step) : unit =
       Einsum_refusals.refuse_unsized_kernels step;
       Einsum_refusals.refuse_meaningless_concats ~error_trace:[ Shape_mismatch [ cur_sh ] ] step);
   if tracing_in_progress () then propagate_inline update_step
-  else timed `Inline_step (fun () -> propagate_inline update_step)
+  else timed `Inline_step (fun () -> propagate_inline update_step);
+  update_step
 
 let with_construction_window f =
   Int.incr construction_depth;
@@ -4270,25 +4283,24 @@ let refuse_stale_projections (step : update_step) (projections : Idx.projections
     (fst (projected_operands step.logic))
     ~f:(fun i sh -> check ~what:[%string "operand %{i#Int}"] sh projections.rhs_dims.(i))
 
-let get_projections (update_step : update_step) : Idx.projections =
+let get_projections (update_step : registered_step) : Idx.projections =
   check_step_live update_step;
-  let registered = List.mem (Session.get active_update_steps) update_step ~equal:phys_equal in
+  let active = List.mem (Session.get active_update_steps) update_step ~equal:phys_equal in
   let projections =
     match update_step.unsafe_projections with
-    | Some projections when not registered ->
+    | Some projections when not active ->
         (* Committed by an earlier closure. *)
         projections
-    | None when not registered ->
-        (* gh-ocannl-3010: deriving here would bypass the refusals [propagate_shapes] runs, and
-           closing first would commit the session's other open work. A propagation that failed
-           before registering its step tainted the session, which is then the reason to report. *)
+    | None when not active ->
+        (* A rewind can undo the registration of a step created before its checkpoint. Never derive
+           projections outside the closure (gh-ocannl-3010). *)
         check_untainted ();
         raise
         @@ Row.Shape_error
              ( [%string
                  "get_projections: the update step of #%{update_step.shape.id#Int} \
-                  %{update_step.shape.debug_name} is not registered in the current inference \
-                  session; call Shape.propagate_shapes on it first"],
+                  %{update_step.shape.debug_name} is no longer registered in the current inference \
+                  session; re-run its definition"],
                [ Shape_mismatch [ update_step.shape ] ] )
     | _ -> (
         finish_for_read ~step:update_step update_step.shape;

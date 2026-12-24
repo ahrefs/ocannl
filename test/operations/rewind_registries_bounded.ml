@@ -45,8 +45,8 @@ let leaf name n =
 let%op layer () x = ({ w; o = [ 4 ] } * x) + 1.0
 
 (* One window's stale handles: a tensor, the capture reference an einsum bound, and an update step
-   made over the window's shape without being registered. *)
-type stale = { tensor : Tensor.t; capture : Shape.delayed_var_ref; step : Shape.update_step }
+   registered over the window's shape. *)
+type stale = { tensor : Tensor.t; capture : Shape.delayed_var_ref; step : Shape.registered_step }
 
 let window_work () =
   let x = leaf "bounded_x" 3 in
@@ -57,7 +57,7 @@ let window_work () =
       ~logic:(Shape.Terminal { is_param = false; logic = Fetch (Constant 0.) })
       ~neutral_elem:None ~result_prec:None
   in
-  { tensor = q; capture = v; step }
+  { tensor = q; capture = v; step = Shape.propagate_shapes step }
 
 (* Each round runs in a function of its own that keeps nothing it made. *)
 let[@inline never] explicit_round () =

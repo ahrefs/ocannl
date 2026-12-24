@@ -1,9 +1,9 @@
 (* gh-ocannl-2989 (SHP-7): pin the single-parse and arity-check boundary for einsum specs.
    Construction of [Shape.einsum_spec] and [Shape.make_update_step] is lazy and neither raises nor
    taints; [Shape.propagate_shapes] forces the parse and arity check before any session write;
-   [Shape.product_space_shape] preserves its refusal diagnostics. [Shape.get_projections] refuses a
-   step [Shape.propagate_shapes] never registered, whatever its spec, and changes nothing
-   (gh-ocannl-3010). *)
+   [Shape.product_space_shape] preserves its refusal diagnostics. The compile control in
+   [shape_private_compile_control] covers unregistered steps. Here a reset must refuse even
+   projections published by an unfinished closure (gh-ocannl-3042). *)
 
 open Base
 open Ocannl
@@ -13,14 +13,10 @@ open Verdict.Claims
 let leaf () = NTDSL.term ~fetch_op:(Constant 2.) ()
 let shape_error f = match f () with () -> None | exception Row.Shape_error (msg, _) -> Some msg
 
-(* Any other exception is a text no claim expects, so the claims after the read still report. *)
 let projections_refusal step =
-  try shape_error (fun () -> ignore (Shape.get_projections step : Ir.Indexing.projections))
-  with exn -> Some (Exn.to_string exn)
+  shape_error (fun () -> ignore (Shape.get_projections step : Ir.Indexing.projections))
 
-let unregistered shape =
-  "get_projections: the update step of " ^ shape
-  ^ " is not registered in the current inference session; call Shape.propagate_shapes on it first"
+let propagate step = ignore (Shape.propagate_shapes step : Shape.registered_step)
 
 let () =
   Verdict.case "binary einsum with 3-operand spec" (fun () ->
@@ -62,9 +58,7 @@ let () =
         (not (String.is_empty (Sexp.to_string (Shape.sexp_of_update_step step))));
       p "make_update_step leaves session untainted" (Option.is_none (Shape.taint_provenance ()));
       let parse_err =
-        match Shape.propagate_shapes step with
-        | () -> None
-        | exception Utils.User_error msg -> Some msg
+        match propagate step with () -> None | exception Utils.User_error msg -> Some msg
       in
       p "propagate_shapes refuses malformed syntax with User_error"
         (Option.exists parse_err ~f:(fun msg ->
@@ -77,7 +71,7 @@ let () =
           ~neutral_elem:None ~result_prec:None
       in
       let source_err =
-        match Shape.propagate_shapes step_with_source with
+        match propagate step_with_source with
         | () -> None
         | exception Utils.User_error msg -> Some msg
       in
@@ -86,76 +80,63 @@ let () =
              String.is_prefix msg
                ~prefix:
                  "Shape.einsum_of_spec: while parsing: src_spec (evaluated as: a; b => => a) error:")));
-  Verdict.case "unregistered step through get_projections" (fun () ->
-      Tensor.unsafe_reinitialize ();
-      let vec name id = Shape.make ~output_dims:[ 2 ] ~debug_name:name ~id () in
-      let s1 = vec "s1" 20 and s2 = vec "s2" 21 in
-      let einsum_step spec res =
-        Shape.make_update_step ~shape:res
-          ~logic:(Broadcast (Einsum (Shape.einsum_spec spec, []), s1, s2))
-          ~neutral_elem:None ~result_prec:None
-      in
-      (* Unrelated open work: a closure would commit it, guessing its rows. *)
-      let unrelated = Shape.make ~debug_name:"unrelated" ~id:24 () in
-      Shape.propagate_shapes
-        (Shape.make_update_step ~shape:unrelated
-           ~logic:(Transpose (Pointwise_un, s1))
-           ~neutral_elem:None ~result_prec:None);
-      let well_formed = einsum_step "a; a => a" (vec "res" 22) in
-      let wrong_arity = einsum_step "a; b; c => a" (vec "bad_res" 23) in
-      let before = Tensor.checkpoint ~label:"before the refusals" () in
-      p "an unregistered step is refused, naming its result and the missing call"
-        (Option.equal String.equal (projections_refusal well_formed)
-           (Some (unregistered "#22 res")));
-      p "an unregistered wrong-arity step is refused the same way"
-        (Option.equal String.equal (projections_refusal wrong_arity)
-           (Some (unregistered "#23 bad_res")));
-      p "the refusals leave the unrelated shape open" (not unrelated.closed);
-      p_empty "the refusals change nothing in the session"
-        ~over:Tensor.For_testing.restore_categories
-        (Tensor.For_testing.checkpoint_differences before);
-      p "propagating the wrong-arity step reports the arity diagnostic"
-        (Option.equal String.equal
-           (shape_error (fun () -> Shape.propagate_shapes wrong_arity))
-           (Some "Invalid einsum spec (expected two arguments): a; b; c => a"));
-      Shape.propagate_shapes well_formed;
-      p "the refused step yields its projections once propagated"
-        (Array.equal Int.equal (Shape.get_projections well_formed).lhs_dims [| 2 |]));
-  Verdict.case "unregistered step beside open work that cannot close yet" (fun () ->
-      Tensor.unsafe_reinitialize ();
-      let x = NTDSL.term ~fetch_op:(Constant 2.) ~output_dims:[ 8 ] () in
-      (* A padded window whose kernel nothing has sized yet: a closure here fails, and taints. *)
-      let k = Shape.get_variable_ref "k" in
-      let windowed = NTDSL.einsum1 ~capture_dims:[ k ] "2*o=+k => o" x () in
-      let step =
-        Shape.make_update_step
-          ~shape:(Shape.make ~debug_name:"res" ~id:1_000_022 ())
-          ~logic:(Transpose (Pointwise_un, x.shape))
-          ~neutral_elem:None ~result_prec:None
-      in
-      p "the step is refused as unregistered"
-        (Option.equal String.equal (projections_refusal step) (Some (unregistered "#1000022 res")));
-      p "the refusal leaves the session untainted" (Option.is_none (Shape.taint_provenance ()));
-      Shape.set_dim k 3;
-      p "the open work closes once its kernel is sized"
-        (Option.is_none (shape_error (fun () -> ignore (Shape.to_dims windowed.shape : int array)))));
-  Verdict.case "unregistered step in a tainted session" (fun () ->
+  Verdict.case "registered step in a tainted session" (fun () ->
       Tensor.unsafe_reinitialize ();
       let vec name id d = Shape.make ~output_dims:[ d ] ~debug_name:name ~id () in
       let s2 = vec "s2" 20 2 and s3 = vec "s3" 21 3 in
-      let step id =
+      let step id rhs =
         Shape.make_update_step ~shape:(vec "res" id 2)
-          ~logic:(Broadcast (Einsum (Shape.einsum_spec "a; a => a", []), s2, s3))
+          ~logic:(Broadcast (Einsum (Shape.einsum_spec "a; a => a", []), s2, rhs))
           ~neutral_elem:None ~result_prec:None
       in
-      let failure = shape_error (fun () -> Shape.propagate_shapes (step 22)) in
+      let registered = Shape.propagate_shapes (step 22 s2) in
+      let failure = shape_error (fun () -> propagate (step 23 s3)) in
       p "a conflicting propagation taints the session"
         (Option.is_some failure && Option.is_some (Shape.taint_provenance ()));
-      p "an unregistered step is then refused with the taint, not as unregistered"
-        (Option.exists
-           (projections_refusal (step 23))
-           ~f:(fun msg ->
+      p "a pending registered step is then refused with the taint"
+        (Option.exists (projections_refusal registered) ~f:(fun msg ->
              String.is_prefix msg ~prefix:"the session is inconsistent after an earlier shape error")));
+  Verdict.case "reset after partial projection publication" (fun () ->
+      Tensor.unsafe_reinitialize ();
+      let vec name id n =
+        Shape.make ~batch_dims:[] ~input_dims:[] ~output_dims:[ n ] ~debug_name:name ~id ()
+      in
+      let x = vec "x" 60 6 and k = vec "k" 61 3 in
+      let register shape logic neutral_elem =
+        let step = Shape.make_update_step ~shape ~logic ~neutral_elem ~result_prec:None in
+        Shape.propagate_shapes step
+      in
+      let copy id = register (vec "copy" id 3) (Transpose (Pointwise_un, k)) None in
+      let committed = copy 62 in
+      let before = Shape.get_projections committed in
+      (* Newest first: the product window claims x's margins, the copy publishes, then the sum
+         window needs a different neutral and aborts the closure. *)
+      let window id neutral =
+        register
+          (Shape.make ~debug_name:"window" ~id ())
+          (Broadcast (Einsum (Shape.einsum_spec "o=+k; k => o", []), x, k))
+          (Some neutral)
+      in
+      let pending = window 63 0. in
+      let published = copy 64 in
+      ignore (window 65 1. : Shape.registered_step);
+      p "closure fails on the older window's padding neutral"
+        (Option.exists
+           (shape_error Shape.finish_inference)
+           ~f:(String.is_prefix ~prefix:"Conflicting padding neutral elements"));
+      p "the failed closure published the copy's projections"
+        (Option.is_some (published :> Shape.update_step).unsafe_projections);
+      Tensor.unsafe_reinitialize ();
+      p "reset clears the partial publication on the step"
+        (Option.is_none (published :> Shape.update_step).unsafe_projections);
+      let discarded step =
+        Option.exists (projections_refusal step)
+          ~f:(String.is_substring ~substring:"discarded by the session reset")
+      in
+      p "reset discards projections published by the failed closure" (discarded published);
+      p "reset discards the pending step too" (discarded pending);
+      p "reset preserves committed projections"
+        (phys_equal before (Shape.get_projections committed)));
   Verdict.case "product_space_shape boundaries" (fun () ->
       Tensor.unsafe_reinitialize ();
       let s1 = Shape.make ~output_dims:[ 2 ] ~debug_name:"s1" ~id:30 () in
@@ -227,14 +208,14 @@ let () =
                 ~logic:(Broadcast (Einsum (shared, []), s1, s2))
                 ~neutral_elem:None ~result_prec:None
             in
-            Shape.propagate_shapes bin_step;
+            propagate bin_step;
             let unary_step =
               Shape.make_update_step ~shape:res2
                 ~logic:(Transpose (Permute (shared, []), s1))
                 ~neutral_elem:None ~result_prec:None
             in
             let mismatch_msg =
-              match Shape.propagate_shapes unary_step with
+              match propagate unary_step with
               | () -> None
               | exception Row.Shape_error (msg, _) -> Some msg
             in
@@ -264,13 +245,13 @@ let () =
                 ~logic:(Broadcast (Einsum (shared, []), s1, s2))
                 ~neutral_elem:None ~result_prec:None
             in
-            Shape.propagate_shapes bin_step;
+            propagate bin_step;
             let block_step =
               Shape.make_update_step ~shape:res2
                 ~logic:(Block { spec = shared; delayed_vars = []; rhses = [ s1; s2 ] })
                 ~neutral_elem:None ~result_prec:None
             in
-            Shape.propagate_shapes block_step;
+            propagate block_step;
             ignore (Shape.product_space_shape ~shape:res1 ~logic:bin_step.logic : Shape.t);
             Shape.finish_inference ())
       in

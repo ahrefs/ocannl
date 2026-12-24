@@ -819,6 +819,9 @@ files.
   `tensor/einsum_refusals.ml`, below `Shape`: an entry point takes the slots and an opaque error
   trace, so a check there cannot come to depend on a shape. The slot readers they share with
   elaboration (`slot_names`, `concat_labels`) are `tensor/einsum_slots.ml`.
+- Only successful propagation returns a `Shape.registered_step`, the private abbreviation of
+  `update_step` that `Shape.get_projections` takes (gh-ocannl-3042). A caller can coerce back to
+  inspect it. `Tensor.op` keeps an option because `op_asn` gets the lazy handle before registration.
 - Operand-count, dimension/row name-clash and missing-capture errors precede registration
   (gh-ocannl-2162): the parse above refuses the first, and
   `Einsum_refusals.refuse_invalid_einsum_spec` checks dimension/row name clashes and every capture
@@ -1300,6 +1303,10 @@ files.
   available. Nothing but `get_projections` compares a step's projections with the shapes they index
   (a closure derives none for a step that has them), so it refuses disagreeing ones on the way out
   of every path (gh-ocannl-1970).
+  Registration alone does not prove a step is live or its projections committed. A failed closure
+  may already have published some projections. Before clearing the active list, a session reset
+  marks its steps discarded and clears those projections. Previously committed steps are outside
+  that list and stay readable. `einsum_spec_arity_refusals` pins both sides (gh-ocannl-3042).
   The carried-row control installs `Shape.For_testing.with_closure_publication_hook`
   and throws after reading the captured axes, before the closure commits. A normal rewind clears
   those axes, and skipping reference restoration leaves them behind. The earlier `closed_kind`

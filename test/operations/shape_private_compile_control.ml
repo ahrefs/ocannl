@@ -207,6 +207,9 @@ let () =
     \    discarded_by = None; id = 0; debug_name = \"forged\" }\n"
     [ "Cannot"; "create"; "values"; "of"; "the"; "private"; "type" ];
   (* gh-ocannl-1573: the rest of the frontier. *)
+  rejected ~anywhere:true "get_projections rejects an unregistered update step"
+    "let read (s : step) = Ocannl_tensor.Shape.get_projections s\n"
+    [ "expected"; "of"; "type"; "Ocannl_tensor"; "Shape"; "registered_step" ];
   rejected "assigning an update step's projections is rejected as a private-type write"
     "let write (s : step) = s.unsafe_projections <- None\n"
     (private_write "unsafe_projections");

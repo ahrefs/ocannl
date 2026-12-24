@@ -142,9 +142,11 @@ let () =
         Shape.product_space_shape ~shape:z.Tensor.shape
           ~logic:(Transpose (Permute (Shape.einsum_spec "n => n", [ n ]), y.Tensor.shape))
       in
-      Shape.propagate_shapes
-        (Shape.make_update_step ~shape:proxy ~neutral_elem:None ~result_prec:None
-           ~logic:(Terminal { is_param = false; logic = Fetch (Constant 2.) }));
+      ignore
+        (Shape.propagate_shapes
+           (Shape.make_update_step ~shape:proxy ~neutral_elem:None ~result_prec:None
+              ~logic:(Terminal { is_param = false; logic = Fetch (Constant 2.) }))
+          : Shape.registered_step);
       p "a solved symbolic reference survives the proxy"
         (Array.equal Int.equal (Shape.to_dims proxy) [| 6 |]
         && Array.equal String.equal (Shape.to_bases proxy) [| Row.default_basis |]));
