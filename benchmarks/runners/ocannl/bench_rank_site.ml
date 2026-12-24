@@ -202,7 +202,7 @@ let () =
   if not observe_search then print_seed (Lazy.force seeded_label);
   (* [BENCH_PICK=1] (gh-ocannl-1278): what [Autotune.model_default] actually picks here under the
      configuration in force. A profile's [auto] gate can seed a different plan than the timing
-     cell's pinned threshold. *)
+     cell's pinned threshold. Join a [seeded] pick to a timing only for that same plan. *)
   if pick_enabled then (
     let seeded_label = Lazy.force seeded_label in
     let pick = ref None in

@@ -835,26 +835,32 @@ PY
   check 'the site keeps its agreement report' test -s "$changed/out/${site}_agreement.txt"
   check 'the driver publishes no mismatched fit' test ! -s "$changed/out/${site}_txn.txt"
 
-  refuse_seed() { # DESCRIPTION LISTING EXPECTED [OPTIONS...]
-    local desc=$1 listing=$2 expected=$3
-    shift 3
+  refuse_seed() { # DESCRIPTION TSV,LISTING[,REFERENCE] LISTED TIMED [OPTIONS...]
+    local desc=$1 cell=$2 expected=$3 plan=$4
+    shift 4
     got=0
-    python3 "$txn_fit" "$@" "site=$changed/out/$site.tsv,$listing" \
+    python3 "$txn_fit" "$@" "site=$cell" \
       >"$changed/fit.out" 2>"$changed/fit.err" || got=$?
     check "$desc refuses with exit 2" test "$got" = 2
-    check "$desc names both plans" grep -qF "seeded_plan_mismatch listed=$expected timed='F_seeded[stock]'" "$changed/fit.err"
+    check "$desc names both plans" grep -qF "seeded_plan_mismatch listed=$expected timed='$plan'" "$changed/fit.err"
     check "$desc emits no stdout" test ! -s "$changed/fit.out"
   }
+  rows="$changed/out/$site.tsv"
   listed="$changed/out/${site}_notxn.out"
   timed="$changed/out/${site}_time.err"
-  refuse_seed 'changed seed' "$listed" "'F_seeded[profile]'" --census "$timed" --rate 1e12
-  refuse_seed 'unique seed without census' "$listed" "'F_seeded[profile]'"
-  refuse_seed 'changed reference seed' "$changed/out/${site}_shipped.out,$listed" "'F_seeded[profile]'" \
-    --census "$timed" --staged-rate 1e12 --listed-staged-rate 1e12
+  refuse_seed 'changed seed' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --rate 1e12
+  refuse_seed 'unique seed without census' "$rows,$listed" "'F_seeded[profile]'" 'F_seeded[stock]'
+  refuse_seed 'changed reference seed' "$rows,$changed/out/${site}_shipped.out,$listed" \
+    "'F_seeded[profile]'" 'F_seeded[stock]' --census "$timed" --staged-rate 1e12 --listed-staged-rate 1e12
   grep -v '^rank-site: seed ' "$listed" >"$changed/old.out"
-  refuse_seed 'archived listing without seed' "$changed/old.out" None --census "$timed"
+  refuse_seed 'archived listing without seed' "$rows,$changed/old.out" None 'F_seeded[stock]' --census "$timed"
   sed 's/F_seeded\[profile\]/none/' "$listed" >"$changed/none.out"
-  refuse_seed 'no seed against a seeded census' "$changed/none.out" "'none'" --census "$timed"
+  refuse_seed 'no seed against a seeded census' "$rows,$changed/none.out" "'none'" 'F_seeded[stock]' --census "$timed"
+
+  # A transaction-off listing can seed a sketch where the timing cell fell back to the preset.
+  sed 's/seeded_label="none"/seeded_label="F_seeded[profile]"/' "$pf_out/${site}_notxn.out" >"$changed/sketch.out"
+  refuse_seed 'seeded listing against a preset census' "$pf_out/$site.tsv.stock,$changed/sketch.out" \
+    "'F_seeded[profile]'" 'F_preset[bs=cfg cfg-thresh]' --census "$pf_out/${site}_time.err"
 
   drive "$SRC" preset-unused-fits COMPARE_AUTO_GATE=0 RANK_ONLY=1 "$stock_sites" \
     STUB_MUTATION=stock-preset-unused TXN_RATE=1e12

@@ -395,8 +395,8 @@ claim("gh1442_agreement reads the pick's own timing and its paired ratio",
 seed, listing = gh1600.listing(path)
 plain = root / "test/operations/bench_lines_listing.out"
 plain_seed, plain_listing = gh1600.listing(plain)
-claim("with or without a pick, the listing names the same seed as the pick",
-      seed == plain_seed == picks[0]["seeded_label"] and plain_listing == listing
+claim("with or without a pick, the cc listing reports none as its seed",
+      seed == plain_seed == picks[0]["seeded_label"] == "none" and plain_listing == listing
       and not bench_output.rank_site_lines(plain.read_text(), "pick"), repr((seed, plain_seed)))
 claim("gh1600_txn_fit lists each candidate with its kernels",
       set(listing) == set(explains) and all(v[3] for v in listing.values()))
