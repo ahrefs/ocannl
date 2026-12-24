@@ -17,10 +17,12 @@
    the instance: on each site below, the fused twin of EVERY whole-routine seed the search would
    propose ([Autotune.search_seeding]'s [ss_whole], sketch and coalesced, each seed's flag-flipped
    twin) is compiled and run. These twins probe fusion independently of the family tree's
-   fused-flavor preconditions. Every plain block-tile twin must run (gh-ocannl-3009). Tensorized
-   twins may decline with a typed refusal. Every admitted twin must equal the untuned two-kernel
-   run. At least one plain block-tile twin must run across the sweep. Which sites offer that class
-   and how many seeds they offer can vary.
+   fused-flavor preconditions. Every plain block-tile twin must run (gh-ocannl-3009). CPU packed and
+   tensorized twins may decline with a typed refusal during sketch construction or schedule
+   application. By code generation the schedule has been accepted, so even a typed refusal there
+   counts as a crash. Every admitted twin must equal the untuned two-kernel run. At least one plain
+   block-tile twin must run across the sweep. Which sites offer that class and how many seeds they
+   offer can vary.
 
    The sites are chosen for their single-trip producers: one full k block and an edge (the k-split,
    batched as in transformer_names and not), four full blocks and an edge, k exactly one block (a
