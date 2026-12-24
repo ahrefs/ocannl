@@ -36,6 +36,7 @@ test/operations/schedule_contraction_nest.ml: 3 uncovered, 1 covered
 test/operations/schedule_ldmatrix_matmul.ml: 2 uncovered, 0 covered
 test/operations/schedule_mma_matmul.ml: 5 uncovered, 0 covered
 test/operations/schedule_pad.ml: 1 uncovered, 0 covered
+test/operations/seeded_matrix_admission.ml: 0 uncovered, 1 covered
 test/operations/set_values_pool_coalescing.ml: 1 uncovered, 0 covered
 test/operations/split_reduce_pair.ml: 2 uncovered, 0 covered
 test/operations/tf32_fissioned_epilogue.ml: 0 uncovered, 1 covered

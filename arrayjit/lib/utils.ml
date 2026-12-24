@@ -411,7 +411,7 @@ let config_key_registry : config_key_group list =
       {
         component = Codegen;
         why =
-          "a numerics gate on the untimed seeded model's tensorized matmul candidates \
+          "a numerics gate on seeded and model-ranked tensorized matmul candidates \
            (gh-ocannl-1663), whose reduction can round differently from the scalar seed. The \
            policy enters the CUDA/HIP cache identity when off, preserving existing keys at the \
            default";
