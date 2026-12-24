@@ -4,8 +4,9 @@
    dune-project, through Dune_stanza_scan. Copy those forms into isolated projects; do not copy the
    workspace's packages, extensions or build rules. Compile real fixtures with the action's Dune,
    without changing the running workspace. The negative fixture must fail specifically on its
-   undeclared module, and positive fixtures exercise direct declarations, re-exports and
-   Dune-injected ppx runtime libraries. Dropping the setting from the supplied project makes the
+   undeclared module. Match the nested build's text after stripping Dune's ANSI SGR colours, without
+   interpreting other terminal controls. Positive fixtures exercise direct declarations, re-exports
+   and Dune-injected ppx runtime libraries. Dropping the setting from the supplied project makes the
    negative fixture compile and this test fail. A permanent default-policy fixture also proves that
    this same undeclared use compiles without the visibility form. Every fixture builds in
    [Fresh_process.nested_dune_environment], and a last control shows what that environment removes:
@@ -41,6 +42,11 @@ let fixture_root tag =
 (* A nested Dune is an independent build, not one of the parent's actions. Stdout and stderr come
    back as one log, stdout first; Dune writes its diagnostics to stderr. *)
 let nested_check ?cwd ~dune ~env root =
+  (* Exercise setup-ocaml's coloured diagnostics even on a plain local run. *)
+  let env =
+    Array.append [| "CLICOLOR_FORCE=1" |]
+      (Fresh_process.strip_env_vars ~names:[ "CLICOLOR_FORCE" ] env)
+  in
   let status, stdout, stderr =
     Fresh_process.run ~exe:dune ?cwd ~env
       [
@@ -56,7 +62,7 @@ let nested_check ?cwd ~dune ~env root =
         "1";
       ]
   in
-  (status, stdout ^ stderr)
+  (status, Test_scan.Forced_decline_sort.strip_sgr (stdout ^ stderr))
 
 let compile ~dune ~project ~tag ~bridge ~libraries ~generated =
   let root = fixture_root tag in
