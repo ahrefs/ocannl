@@ -170,6 +170,18 @@ single Where with double comparison: optimized matches unelided: true
 single Where with double comparison: optimized matches worked values: true
 single cannot prove the double comparison: bounds remain proposed: true
 unanimous double Or folds and settles both proofs: true
+flt_double_exact: as written matches worked values: true
+flt_double_exact: simplified matches as written: true
+flt_double_exact: inner guard erased exactly for a pin: true
+flt_double_exact: only a pin separates writes to one cell: true
+flt_single_rounded: as written matches worked values: true
+flt_single_rounded: simplified matches as written: true
+flt_single_rounded: inner guard erased exactly for a pin: true
+flt_single_rounded: only a pin separates writes to one cell: true
+flt_double_rounded: as written matches worked values: true
+flt_double_rounded: simplified matches as written: true
+flt_double_rounded: inner guard erased exactly for a pin: true
+flt_double_rounded: only a pin separates writes to one cell: true
 uint32 -(Not 0) / two truths: optimized matches unelided: true
 uint32 -(Not 0) / two truths: optimized matches worked values: true
 double Tanh_approx constant plus truth: optimized matches unelided: true

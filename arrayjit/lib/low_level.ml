@@ -2129,22 +2129,35 @@ let is_pure_index_conjunction (sc : scalar_t) =
       signed pa && signed pb && comparison a && comparison b
   | _ -> false
 
+(* Backend-reachable evaluation precisions for a slot of precision [prec]: backends widen narrow
+   floats ([half], [bfloat16], [fp8]) to [Ops.single] through [compute_prec] / [accum_prec] and
+   never narrow [single] (matching [const_in_open_unit], gh-ocannl-2958); [Metal_backend] also
+   renders [double]-annotated scalar [Where] conditions as [float] ([metal_backend.ml]), so [double]
+   asks [[ prec; Ops.single ]] as well (unlike [const_in_open_unit], which serves only
+   [Satur01_gate], refused at [double] on Metal). *)
+let eval_prec_candidates (prec : Ops.prec) : Ops.prec list =
+  match prec with
+  | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
+      [ prec; Ops.single ]
+  | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
+  | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
+      [ prec ]
+
 let ienv_narrow_from_cond ienv ~(cprec : Ops.prec) (cond : scalar_t) : ienv =
   (* The machine evaluates each comparison side at the index precision (the [Embed_index] boundary,
-     cf. [interval_of]) and converts it to [cprec], the condition's evaluation precision. The
-     comparison outcome is the mathematical-integer fact read off below only when both steps are
-     faithful over the side's whole range under the incoming bounds -- e.g. a single-precision guard
-     [k <= 2^24] is also true at [k = 2^24 + 1], which rounds down. Integer wrap is modular, so an
-     in-range final value suffices; float rounding is not, so [Interval.at_prec] widening to top
-     declines the narrowing. (Both checks are conservative for a pure-constant side, which skips the
-     index-precision step; declining is always sound.) *)
+     cf. [interval_of]) and converts it to the condition's evaluation precision. Both steps must be
+     faithful over the side's whole range at every precision [cprec] can run at: even a [double]
+     guard [k <= 2^24] admits [k = 2^24 + 1] on Metal, which compares in [float] and rounds down.
+     Integer wrap is modular, so an in-range final value suffices; float rounding is not, so
+     [Interval.at_prec] widening to top declines the narrowing. (Checking the index precision is
+     conservative for a pure-constant side, which skips that step.) *)
   let side_faithful sym_env (terms, offset) =
     match Indexing.affine_range ~range:(sym_int_bounds sym_env) (terms, offset) with
     | Unbounded | Overflow -> false
     | Bounded (lo, hi) ->
         let iv = Interval.of_int_range lo hi in
         let faithful prec = Interval.equal (Interval.at_prec prec iv) iv in
-        faithful (Ops.index_prec ()) && faithful cprec
+        faithful (Ops.index_prec ()) && List.for_all (eval_prec_candidates cprec) ~f:faithful
   in
   let le sym_env a b ~shift =
     (* On integers [a < b] is [a - b + 1 <= 0] and [a <= b] is [a - b <= 0]. *)
@@ -2392,20 +2405,6 @@ let interval_of_node ~node_bounds ~prec (tn : Tn.t) : interval_result =
     | _ -> (dtype, no_srcs)
   in
   { ival = Interval.at_prec prec ival; srcs }
-
-(* Backend-reachable evaluation precisions for a slot of precision [prec]: backends widen narrow
-   floats ([half], [bfloat16], [fp8]) to [Ops.single] through [compute_prec] / [accum_prec] and
-   never narrow [single] (matching [const_in_open_unit], gh-ocannl-2958); [Metal_backend] also
-   renders [double]-annotated scalar [Where] conditions as [float] ([metal_backend.ml]), so [double]
-   asks [[ prec; Ops.single ]] as well (unlike [const_in_open_unit], which serves only
-   [Satur01_gate], refused at [double] on Metal). *)
-let eval_prec_candidates (prec : Ops.prec) : Ops.prec list =
-  match prec with
-  | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
-      [ prec; Ops.single ]
-  | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
-  | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
-      [ prec ]
 
 (** [interval_of ~ienv ~prec llsc] bounds the value [llsc] has where it is rendered at precision
     [prec] -- matching [C_syntax.pp_scalar]'s convention that homogeneous operations evaluate their
