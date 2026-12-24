@@ -116,17 +116,17 @@ let one_hot_of_int_list ~num_classes lst = one_hot_of_ids ~num_classes (class_id
     into an embedding gather. *)
 let dense_one_hot_of_int_list ~num_classes lst =
   let open Bigarray in
-  let len = List.length lst in
-  let arr = lst |> Array.of_list in
-  let genarray = Genarray.create Float32 c_layout [| len; num_classes |] in
-  for i = 0 to len - 1 do
-    for j = 0 to num_classes - 1 do
-      Genarray.set genarray [| i; j |] 0.
-    done
-  done;
-  for i = 0 to len - 1 do
-    Genarray.set genarray [| i; arr.(i) |] 1.
-  done;
+  List.iteri lst ~f:(fun i id ->
+      if id < 0 || id >= num_classes then
+        raise
+          (Utils.User_error
+             (Printf.sprintf
+                "dense_one_hot_of_int_list: class id %d at index %d is out of range for \
+                 num_classes=%d"
+                id i num_classes)));
+  let genarray = Genarray.create Float32 c_layout [| List.length lst; num_classes |] in
+  Genarray.fill genarray 0.;
+  List.iteri lst ~f:(fun i id -> Genarray.set genarray [| i; id |] 1.);
   TDSL.rebatch ~l:"one_hot" (Ir.Ndarray.as_array Ir.Ops.Single genarray) ()
 
 (** Convert an array of token IDs (e.g. the output of [Dataprep.Bpe.encode]) to a tensor of shape
@@ -344,7 +344,6 @@ let default_mask_fill = Float.neg_infinity
 open struct
   let%op attention ~binding_label ~label ~num_heads ~d_k ~d_v ?temperature ~dropout_rate ~mask_fill
       ~pos_embed () ~(train_step : Tensor.t option) ?(mask : Tensor.t option) x ~kv =
-    (match pos_embed with RoPE _ -> assert (Int.(d_k % 2 = 0)) | _ -> ());
     let q = { w_q } * x in
     let k = { w_k } * kv in
     let v = { w_v } * kv in
@@ -375,6 +374,16 @@ end
 
 let%op multi_head_attention ~label ~num_heads ~d_k ~d_v ?temperature ?(dropout_rate = 0.0)
     ?(mask_fill = default_mask_fill) ?(pos_embed = No_pos_embed) () =
+  (* The core allocates its weights at [()], before it sees the input. *)
+  (match pos_embed with
+  | RoPE _ when Int.(d_k % 2 <> 0) ->
+      raise
+        (Utils.User_error
+           (Printf.sprintf
+              "multi_head_attention: RoPE pairs dimensions for rotary embedding, so d_k must be \
+               even (got d_k=%d)"
+              d_k))
+  | _ -> ());
   let attention =
     attention ~binding_label:[ "multi_head_attention" ] ~label ~num_heads ~d_k ~d_v ?temperature
       ~dropout_rate ~mask_fill ~pos_embed ()

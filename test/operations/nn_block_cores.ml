@@ -57,6 +57,26 @@ let mask ~seq =
    blocks it applies, and no private core's. *)
 let print_traced what traced = Stdio.printf "%s traces: %s\n" what (String.concat ~sep:"; " traced)
 
+let check_user_error label expected f =
+  match f () with
+  | _ -> p label false
+  | exception Utils.User_error msg -> p label ~detail:(fun () -> msg) (String.equal msg expected)
+  | exception exn -> p label ~detail:(fun () -> Exn.to_string exn) false
+
+(* Reading the host array forces shape inference, so do it before building the open graphs. *)
+let () =
+  let encode = Nn.dense_one_hot_of_int_list ~num_classes:3 in
+  check_user_error "class id equal to num_classes"
+    "dense_one_hot_of_int_list: class id 3 at index 1 is out of range for num_classes=3" (fun () ->
+      encode [ 0; 3 ]);
+  check_user_error "negative class id"
+    "dense_one_hot_of_int_list: class id -1 at index 2 is out of range for num_classes=3" (fun () ->
+      encode [ 2; 0; -1 ]);
+  let encoded = encode [ 0; 2 ] in
+  let host = Ir.Host_inits.find encoded.value |> Option.value_exn |> Lazy.force in
+  p "first and last class ids encode"
+    (Array.equal Float.equal (Ir.Ndarray.retrieve_flat_values host) [| 1.; 0.; 0.; 0.; 0.; 1. |])
+
 let () =
   (* Self-attention, masked, with rotary embeddings and an active dropout. *)
   let mha, schemes =
@@ -117,3 +137,18 @@ let () =
                 (Printf.sprintf "%s, stride %d, window %d, use_padding %b" name stride window_size
                    use_padding)
                 y)))
+
+let () =
+  let odd_head pos_embed =
+    Nn.multi_head_attention ~label:[ "odd" ] ~num_heads:2 ~d_k:3 ~d_v:4 ~pos_embed ()
+  in
+  let x = input ~label:"x" ~seq:3 in
+  let plain = odd_head No_pos_embed ~train_step:None x in
+  p "odd d_k builds without RoPE" (not (Set.is_empty plain.params));
+  let rope =
+    Nn.RoPE
+      { freqs = Nn.rope_frequencies ~half_d:1 (); positions = Nn.position_indices ~seq_len:3 () }
+  in
+  check_user_error "RoPE explains odd d_k"
+    "multi_head_attention: RoPE pairs dimensions for rotary embedding, so d_k must be even (got \
+     d_k=3)" (fun () -> odd_head rope)
