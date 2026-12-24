@@ -11,6 +11,9 @@ malformed syntax refusal leaves session untainted: true
 malformed spec with source quotes source and evaluated exec: true
 a conflicting propagation taints the session: true
 a pending registered step is then refused with the taint: true
+rewinding registration before publication reports the lost registration: true
+the refused read leaves the frontier shape open: true
+the refused read leaves the rewound session unchanged: true
 closure fails on the older window's padding neutral: true
 the failed closure published the copy's projections: true
 reset clears the partial publication on the step: true

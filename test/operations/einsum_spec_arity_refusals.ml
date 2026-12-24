@@ -96,6 +96,31 @@ let () =
       p "a pending registered step is then refused with the taint"
         (Option.exists (projections_refusal registered) ~f:(fun msg ->
              String.is_prefix msg ~prefix:"the session is inconsistent after an earlier shape error")));
+  Verdict.case "registration undone before projection publication" (fun () ->
+      Tensor.unsafe_reinitialize ();
+      let x = leaf () in
+      (* Keep the shape on the checkpoint's frontier, but register this step only afterwards. *)
+      let step =
+        Shape.make_update_step ~shape:x.shape
+          ~logic:(Terminal { is_param = false; logic = Fetch (Constant 0.) })
+          ~neutral_elem:None ~result_prec:None
+      in
+      let ck = Tensor.checkpoint ~label:"before registration" () in
+      let registered = Shape.propagate_shapes step in
+      Tensor.rewind ck;
+      let before = Tensor.checkpoint ~label:"before read" () in
+      let expected =
+        Printf.sprintf
+          "get_projections: the update step of #%d %s is no longer registered in the current \
+           inference session; re-run its definition"
+          x.shape.id x.shape.debug_name
+      in
+      p "rewinding registration before publication reports the lost registration"
+        (Option.equal String.equal (projections_refusal registered) (Some expected));
+      p "the refused read leaves the frontier shape open" (not x.shape.closed);
+      p_empty "the refused read leaves the rewound session unchanged"
+        ~over:Tensor.For_testing.restore_categories
+        (Tensor.For_testing.checkpoint_differences before));
   Verdict.case "reset after partial projection publication" (fun () ->
       Tensor.unsafe_reinitialize ();
       let vec name id n =

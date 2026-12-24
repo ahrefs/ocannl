@@ -4299,7 +4299,8 @@ let get_projections (update_step : registered_step) : Idx.projections =
   let projections =
     match update_step.unsafe_projections with
     | Some projections when not active ->
-        (* Committed by an earlier closure. *)
+        (* Normally committed. A step made before a checkpoint but registered afterwards can escape
+           both discard and restoration on rewind (see [get_projections] in the interface). *)
         projections
     | None when not active ->
         (* A rewind can undo the registration of a step created before its checkpoint. Never derive

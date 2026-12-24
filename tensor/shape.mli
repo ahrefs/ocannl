@@ -584,10 +584,13 @@ val with_memoized_draw_coefficient : (unit -> 'a) -> 'a
 
 val get_projections : registered_step -> Ir.Indexing.projections
 (** The projections of a step returned by {!propagate_shapes}. For an active step this triggers
-    [finish_inference], which derives them. Raises [Row.Shape_error] if a rewind or reset discarded
-    the step or undid its registration, or when the dims the projections iterate disagree with what
-    the step's result or operands closed to, rather than let stale projections reach a kernel
-    (gh-ocannl-1970). *)
+    [finish_inference], which derives them. Raises [Row.Shape_error] for a discarded step, for a
+    registration undone before publication, or if the projections disagree with the dimensions of
+    the result or operands (gh-ocannl-1970).
+
+    Make and register a step in the same checkpoint window. If a step predates a checkpoint but
+    registration follows it, rewinding after a failed closure can leave that closure's projections
+    readable when the dimensions still agree. *)
 
 val of_spec : ?deduced:deduce_within_shape -> debug_name:string -> id:int -> string -> t
 val default_display_indices : t -> int array
