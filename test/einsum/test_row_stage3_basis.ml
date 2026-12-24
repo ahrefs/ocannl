@@ -814,6 +814,15 @@ let () =
   parity ~after:[ Stage6b; Stage7 ] ~factor:"6(default)" `Shape "6 Shape_row [x]"
     (fun x -> full [ Row.Var x ] x)
     six;
+  let a = dim_rgb 6 and b = dim_default 1 in
+  let flat = closed_row ~dims:[ a; b ] () and split = closed_row ~beg_dims:[ a ] ~dims:[ b ] () in
+  List.iter
+    [ ("flat first", [ flat; split ]); ("split first", [ split; flat ]) ]
+    ~f:(fun (order, caps) ->
+      List.iter
+        [ (`Terminal, "Terminal_row"); (`Shape, "Shape_row") ]
+        ~f:(fun (owner, name) ->
+          parity owner (name ^ " mixed [6_rgb; 1] " ^ order) (fun _ -> caps) "[6(rgb); 1(default)]"));
   parity `Terminal "named Terminal_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
   parity `Shape "named Shape_row [6_rgb]" (full [ dim_rgb 6 ]) "[6(rgb)]";
 

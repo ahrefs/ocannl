@@ -262,3 +262,122 @@ let () =
   Shape.set_sym_dim s symbol;
   let ctx = Train.forward_once (context ()) y in
   p "uniform1 is the route that sizes one" (Array.length (Context.get_values ctx y.Tensor.value) = 6)
+
+(* gh-ocannl-3050: the einsums fix the rows of the pointwise consumers. Count the materialized draw
+   itself, since the tables make a pointwise result vary even with a scalar. *)
+let batch_table batch_alignment b =
+  NTDSL.reshape ~batch_alignment ~l:"c" ~b ~o:[] (values (total b)) ()
+
+let batch_draw ?(batch = [ 6 ]) ?(path = `Direct) make first second =
+  let u = make () in
+  (* Extra pointwise results leave inherited bounds, including cases where the draw has no direct
+     bound or receives only the first marker. *)
+  let shared = lazy (TDSL.relu u ()) in
+  let consume ~second_site alignment =
+    let c = batch_table alignment batch in
+    let x =
+      match path with
+      | `Direct -> u
+      | `Second when not second_site -> u
+      | `Second | `Nested -> TDSL.relu u ()
+      | `Shared -> Lazy.force shared
+    in
+    let%op y = relu x +* "..b..|; ..b..| => ..b..|" c in
+    y
+  in
+  let a = consume ~second_site:false first in
+  let b = consume ~second_site:true second in
+  let%op y = a + b in
+  (u, y)
+
+(* Parameters have no batch. Put the marker after the output axis by appending an empty row. *)
+let packed_param first second =
+  let u = TDSL.param ~param_init:(TDSL.uniform ()) ~input_dims:[] "w" () in
+  let consume alignment =
+    let c = sized 6 in
+    let c =
+      match alignment with
+      | `Suffix -> c
+      | `Prefix ->
+          let s = NTDSL.reshape ~l:"s" ~b:[] ~o:[] (values 1) () in
+          let%op z = c +* "a; ..t.. => a..t.." s in
+          z
+    in
+    let%op y = relu u +* "..b..; ..b.. => 0" c in
+    y
+  in
+  let a = consume first in
+  let b = consume second in
+  let%op y = a + b in
+  (u, y)
+
+let mixed_draw ?(batch = [ 6 ]) name make =
+  Verdict.case name @@ fun () ->
+  List.iter
+    [ (`Prefix, `Suffix); (`Suffix, `Prefix) ]
+    ~f:(fun (first, second) ->
+      let control, equal = draw_of (fun () -> make first first) in
+      let shape, mixed = draw_of (fun () -> make first second) in
+      pf "%s mixed markers (%s first) preserve six distinct draws" name
+        (match first with `Prefix -> "prefix" | `Suffix -> "suffix")
+        (List.equal Int.equal control batch
+        && List.equal Int.equal shape batch
+        && unique mixed = unique equal
+        && unique equal = 6))
+
+let explicit_batch () = TDSL.uniform () ~input_dims:[] ~output_dims:[] ()
+
+let () =
+  mixed_draw "uniform with only batch open" (batch_draw explicit_batch);
+  mixed_draw "uniform" (batch_draw (fun () -> TDSL.uniform () ()));
+  List.iter
+    [
+      ("nested", `Nested, [ 6 ]);
+      ("second nested", `Second, [ 6 ]);
+      ("shared", `Shared, [ 6 ]);
+      ("nested rank two", `Nested, [ 2; 3 ]);
+      ("shared rank two", `Shared, [ 2; 3 ]);
+    ]
+    ~f:(fun (name, path, batch) ->
+      mixed_draw ~batch name (batch_draw ~batch ~path (fun () -> TDSL.uniform () ())));
+  mixed_draw "uniform_at" (batch_draw (fun () -> TDSL.uniform_at (NTDSL.number 3.) ()));
+  mixed_draw "packed parameter" packed_param
+
+(* Reducing each consumer keeps the final addition from unifying their batch rows. *)
+let reduce u alignment b =
+  let c = batch_table alignment b in
+  let%op y = relu u +* "..b..|; ..b..| => |" c in
+  y
+
+let reduce_pair u b =
+  let a = reduce u `Prefix b in
+  let b = reduce u `Suffix b in
+  let%op y = a + b in
+  y
+
+let () =
+  Verdict.case "mixed markers with a conflicting inherited cap" (fun () ->
+      let shape, _ =
+        draw_of (fun () ->
+            let u = explicit_batch () in
+            let a = reduce_pair u [ 2; 3 ] in
+            let b = reduce (TDSL.relu u ()) `Prefix [ 5; 7 ] in
+            let%op y = a + b in
+            (u, y))
+      in
+      p "a third consumer with an incompatible batch still permits scalar broadcast"
+        (List.equal Int.equal shape []));
+  Verdict.case "mixed markers with a shared counter" @@ fun () ->
+  Tensor.unsafe_reinitialize ();
+  let offsets = NTDSL.term ~fetch_op:Range_over_offsets () in
+  let bits =
+    TDSL.threefry4x32 ~spec:"..p..|..q..->..r..; ..b.. => ..b.." (TDSL.embed_self_id ()) offsets ()
+  in
+  let one () = TDSL.uint4x32_to_prec_uniform bits ~input_dims:[] ~output_dims:[] () in
+  let u = one () and v = one () in
+  let a = reduce_pair u [ 6 ] in
+  let b = reduce_pair v [ 9 ] in
+  let%op y = a + b in
+  let (_ : Context.t) = Train.forward_once (context ()) y in
+  p "two and three block demands still share a one-block broadcast"
+    (List.equal Int.equal (dims u) [] && List.equal Int.equal (dims v) [] && total (dims bits) = 1)

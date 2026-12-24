@@ -1060,6 +1060,20 @@ files.
   trailing variable can take the singleton at release. This covers bounds queued after
   the owner in the same solve, leaving general divisor guesses and packed-draw ordering
   alone.
+  A mixed split can also drop a required prefix (gh-ocannl-3050). When the common flanks
+  have the wrong known product and no singleton works, elimination can take the direct
+  closed word with the exact fixed product. Thus `[]◇[6_rgb; 1]` and `[6_rgb]◇[1]` keep
+  both axes for 6. Held caps and shorter inherited hints still limit the choice.
+  For a packed draw, `sizing_entry_with_cut` compares direct and inherited bounds
+  before cutting them. If all agree on the ordered flat axes and bases, the first
+  closed word supplies the marker. Nested ReLUs can leave only inherited bounds
+  for `[2; 3]`. Joining by marker alone would give a scalar. Shorter, conflicting,
+  open or held bounds keep the common flanks. The block demand must fit the counter, including any
+  operands under `uniform_at`. Check both stored sharers and `held_totals`, including
+  emissions from Stage 3 on, when `Terminal_row` can first close a packed parameter.
+  In `row_closure_guess` the bare `uniform ()` already has a stored batch total when
+  `Shape_row` reaches the empty shortcut at Stage 4. Closing to the common flanks
+  gave one value for six cells.
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and
