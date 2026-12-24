@@ -1946,6 +1946,12 @@ let () =
    Leg 9's inherited readers also have a placement for P. Isolate the two roots here by specializing
    one analysis with each fact separately. The rank change makes the single surviving read a visit
    even with the same-position exemption. *)
+let flip_cost u (o : LL.optimized) =
+  List.find_map o.flip_candidates ~f:(fun fc ->
+      match fc.LL.fc_alternatives with
+      | [ fa ] when Tn.equal fc.fc_tn u -> Some fa.fa_recompute_cost
+      | _ -> None)
+
 let () =
   printf "--- leg 10: visits after bypassing a store ---\n";
   let width = 3 in
@@ -1977,12 +1983,7 @@ let () =
   let raw = LL.unflat_lines [ def; store ~accumulate:false; use ] in
   let analysis = LL.analyze_proc [] raw in
   let ctx = LL.empty_optimize_ctx () in
-  let cost (o : LL.optimized) =
-    List.find_map o.flip_candidates ~f:(fun fc ->
-        match fc.LL.fc_alternatives with
-        | [ fa ] when Tn.equal fc.fc_tn u -> Some fa.fa_recompute_cost
-        | _ -> None)
-  in
+  let cost = flip_cost u in
   let single = LL.specialize_proc ctx (LL.analyze_proc [] (B.seq def use)) in
   let dead = LL.specialize_proc ctx analysis in
   p "bypassed P: placement and flip cost match one live read"
@@ -2046,3 +2047,88 @@ let () =
     (gradient "ps_visits_gradient_reference"
        (LL.specialize_proc (LL.decide_materialized ctx [ u; stored ]) analysis))
     ~f:Float.equal
+
+(* gh-ocannl-3059: only the next routine consumes the clearing reduction. Each R cell reads itself
+   [terms] times, but each U cell is needed once per row. *)
+let () =
+  Tensor.unsafe_reinitialize ();
+  let rows = 5 and terms = 3 in
+  let node label output_dims =
+    Tensor.term ~grad_spec:Prohibit_grad ~label:[ label ] ~batch_dims:[] ~input_dims:[] ~output_dims
+      ()
+  in
+  let x = node "x" [ terms ] and w = node "w" [ rows; terms ] in
+  let u = node "u" [ terms ] and r = node "r" [ rows ] and out = node "out" [ rows ] in
+  let%cd producer =
+    u =: x + x;
+    r =:+ w * u ~logic:"ij; j => i"
+  in
+  let%cd consumer = out =: r in
+  Shape.finish_inference ();
+  let x, w, u, r, out = (x.value, w.value, u.value, r.value, out.value) in
+  List.iter [ x; w; out ] ~f:B.materialize;
+  let raw = Ir.Assignments.to_low_level producer.asgns in
+  let copy = Ir.Assignments.to_low_level consumer.asgns in
+  let ctx = LL.empty_optimize_ctx () in
+  let cost = flip_cost u in
+  let capped o tn = Option.equal Tn.equal_provenance (B.rejection_code o tn) (Some Tn.Visit_cap) in
+  let settings = { (B.virtualize_settings_snapshot ()) with max_visits = 1 } in
+  let exempt =
+    B.with_virtualize_settings { settings with inline_complex_computations = true } (fun () ->
+        LL.specialize_proc ctx (LL.analyze_proc [] raw))
+  in
+  let discounted label o =
+    p
+      (label ^ ": U stays virtual at one visit")
+      (B.known_virtual o u && Option.equal Int.equal (cost o) (Some 1))
+  in
+  discounted "same-position exemption" exempt;
+  B.with_virtualize_settings { settings with inline_complex_computations = false } (fun () ->
+      let analysis = LL.analyze_proc [] raw in
+      let normal = LL.specialize_proc ctx analysis in
+      let placed = LL.specialize_proc (LL.decide_materialized ctx [ r ]) analysis in
+      p "split reduction: R trips its own visit cap" (capped normal r);
+      p "split reduction: U hits the same visit cap as with forced R"
+        (capped normal u && capped placed u);
+      p "split reduction: U flip counts every row as with forced R"
+        (Option.equal Int.equal (cost placed) (Some rows)
+        && Option.equal Int.equal (cost normal) (cost placed));
+      discounted "footprint preference"
+        (LL.specialize_proc (LL.prefer_footprint ctx [ r ]) analysis);
+      discounted "inline preference" (LL.specialize_proc (LL.prefer_inline ctx [ r ]) analysis);
+      B.with_virtualize_settings
+        { (B.virtualize_settings_snapshot ()) with max_visits = terms }
+        (fun () -> discounted "exactly at the cap" (LL.specialize_proc ctx analysis));
+      let xs = Array.init terms ~f:(fun j -> Float.of_int (j + 1)) in
+      let ws = Array.init (rows * terms) ~f:(fun k -> Float.of_int (k + 1)) in
+      let run name o =
+        let linked, first = B.link_finalized ~placements:[ r ] ~name o in
+        Exn.protect
+          ~finally:(fun () -> Context.release (fst linked))
+          ~f:(fun () ->
+            let ctx = B.run_linked linked ~seed:[ (x, xs); (w, ws) ] in
+            p
+              (name ^ ": R survives the link on device")
+              (match Tn.Placements.get first.optimize_ctx.placements r with
+              | Some (On_device, _) -> true
+              | _ -> false);
+            let name = name ^ "_read" in
+            let next = B.optimize_in first.optimize_ctx ~name copy in
+            List.hd_exn (B.execute ~ctx ~name next ~seed:[] ~read:[ out ]))
+      in
+      (* Keep the cap's buffer across routines without declaring R observable or forcing a placement
+         before the visit query. *)
+      Utils.with_stated_config
+        [ ("stack_threshold_in_bytes", "8") ]
+        (fun () ->
+          let actual = run "ps_self" normal in
+          let reference =
+            run "ps_self_forced" (LL.specialize_proc (LL.decide_materialized ctx [ u; r ]) analysis)
+          in
+          p_all2 "split reduction: later routine matches materialized" actual reference
+            ~f:Float.equal;
+          p_all2 "split reduction: later routine matches host" actual
+            (Array.init rows ~f:(fun i ->
+                 Array.foldi xs ~init:0. ~f:(fun j sum v ->
+                     sum +. (2. *. v *. ws.((i * terms) + j)))))
+            ~f:Float.equal))

@@ -441,3 +441,14 @@ placed P: output equals materialized execution: true
 inherited P: output equals materialized execution: true
 observable gradient: placement and flip cost match all visits: true
 observable gradient: output equals materialized execution: true
+same-position exemption: U stays virtual at one visit: true
+split reduction: R trips its own visit cap: true
+split reduction: U hits the same visit cap as with forced R: true
+split reduction: U flip counts every row as with forced R: true
+footprint preference: U stays virtual at one visit: true
+inline preference: U stays virtual at one visit: true
+exactly at the cap: U stays virtual at one visit: true
+ps_self: R survives the link on device: true
+ps_self_forced: R survives the link on device: true
+split reduction: later routine matches materialized: true
+split reduction: later routine matches host: true

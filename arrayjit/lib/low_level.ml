@@ -14407,7 +14407,6 @@ type placement_env = {
   footprint : (Tn.t -> footprint_eligibility) Lazy.t;
   footprint_scoped : (Tn.t, Tn.provenance option) Hashtbl.t;
   tentative_constexpr : Tn.t Hash_set.t;
-  max_visits : int;
   reduction_cap : int;
   footprint_on : bool;
 }
@@ -14436,8 +14435,10 @@ let exceeds_reduction_cap env extent = env.reduction_cap >= 0 && extent > env.re
 let subject_to_visit_cap ~is_complex =
   is_complex || not (virtualize_settings ()).inline_simple_computations
 
-let exceeds_visit_cap env tn =
-  match (Lazy.force env.read_multiplicity) tn with None -> true | Some n -> n > env.max_visits
+let exceeds_visit_cap multiplicity tn =
+  match (Lazy.force multiplicity) tn with
+  | None -> true
+  | Some n -> n > (virtualize_settings ()).max_visits
 
 (* gh-ocannl-1735: whether the per-node heuristics still have [tn] to decide -- an unspecified
    placement that is not a scalar constexpr awaiting its deferred commitment. *)
@@ -14483,9 +14484,26 @@ let land_on_cap env traced cap =
    [virtual_llc]/[cleanup_virtual_llc] path will inline them so that [rewrite_one_hot_reductions]
    can fire at default [max_visits = 1]. gh-555: an explicit [Inline] decision
    ([inline_preferences]) is the same kind of exemption, searchable. *)
-let cap_exempt env traced =
+let cap_exempt (ctx : optimize_ctx) traced =
   (traced.prefers_virtual_one_hot && not traced.has_non_one_hot_setter)
-  || Set.mem env.optim_ctx.inline_preferences traced.tn
+  || Set.mem ctx.inline_preferences traced.tn
+
+let footprint_preferred (ctx : optimize_ctx) tn =
+  (virtualize_settings ()).footprint_materialization
+  && Set.mem ctx.footprint_preferences tn
+  && (Option.is_none (Tn.Placements.get ctx.placements tn)
+     || (Tn.Placements.known_virtual ctx.placements tn && Map.mem ctx.computations tn))
+
+let prefer_scalar_constexpr traced =
+  (virtualize_settings ()).inline_scalar_constexprs && traced.is_scalar_constexpr
+
+(* The same test before placement (visit roots) and after the reduction cap. A preferred scalar is
+   still undecided in the placement table but already exempt from both caps. *)
+let visit_cap_open (ctx : optimize_ctx) traced =
+  subject_to_visit_cap ~is_complex:traced.is_complex
+  && Option.is_none (Tn.Placements.get ctx.placements traced.tn)
+  && not
+       (prefer_scalar_constexpr traced || cap_exempt ctx traced || footprint_preferred ctx traced.tn)
 
 (* Stage 1 of {!decide_placements}: per-node preferences, constexpr exemption, reduction and visit
    caps, read-only input classification, and read-before-write classification. *)
@@ -14538,19 +14556,13 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
            request exempts the node from the caps whether or not the form can serve its reads: where
            it cannot ([footprint_cells] declines, or an inherited template reads a reader's target),
            the node falls through to ordinary inlining, as [Context.decide_footprint] promises. *)
-        let footprint_preferred =
-          env.footprint_on
-          && Set.mem env.optim_ctx.footprint_preferences tn
-          && (Option.is_none (Tn.Placements.get env.optim_ctx.placements tn)
-             || Tn.Placements.known_virtual env.optim_ctx.placements tn
-                && Map.mem env.optim_ctx.computations tn)
-        in
+        let footprint_preferred = footprint_preferred env.optim_ctx tn in
         if
           footprint_preferred
           && Option.is_some (footprint_cells env tn)
           && (traced.has_assignment || inherited_readers_clear env tn)
         then Hashtbl.set env.footprint_scoped ~key:tn ~data:None;
-        let cap_exempt = cap_exempt env traced || footprint_preferred in
+        let cap_exempt = cap_exempt env.optim_ctx traced || footprint_preferred in
         (* gh-ocannl-1735: a constant scalar is PREFERRED virtual here, not committed. It is exempt
            from the heuristic caps below (and from the fan-in guard) exactly as a committed node
            would be, but it stays undecided through [virtual_llc], so a store-time or
@@ -14560,7 +14572,7 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
            [40:scalar-constexpr] once the walk has asked every site. A node already committed
            [Virtual] (by declared intent or an earlier routine) needs no commitment. *)
         if
-          (virtualize_settings ()).inline_scalar_constexprs && traced.is_scalar_constexpr
+          prefer_scalar_constexpr traced
           && (not (Tn.Placements.known_non_virtual env.optim_ctx.placements tn))
           && not (Tn.Placements.known_virtual env.optim_ctx.placements tn)
         then Hash_set.add env.tentative_constexpr tn;
@@ -14579,14 +14591,11 @@ let decide_per_node_caps ~reads_covered ~affine_replay_cap
           then land_on_cap env traced Inline_reduction_cap;
         (* Visit cap (gh-554): the retired tracer's sampled per-cell counts, as an exact-or-upper
            cardinality bound; an uncovered read (the tracer's [Recurrent]) also trips the cap. *)
-        if
-          subject_to_visit_cap ~is_complex:traced.is_complex
-          && placement_undecided env tn && not cap_exempt
-        then
+        if visit_cap_open env.optim_ctx traced then
           (* An uncovered read is an input's, whose buffer carries entry values no scratch can
              serve; only the multiplicity half of the cap has the footprint landing spot. *)
           if not (Lazy.force covered) then decide_place env tn Never_virtual Visit_cap
-          else if exceeds_visit_cap env tn then land_on_cap env traced Visit_cap;
+          else if exceeds_visit_cap env.read_multiplicity tn then land_on_cap env traced Visit_cap;
         let is_read_only_now = (not traced.zeroed_out) && not traced.has_assignment in
         if is_read_only_now then
           if
@@ -14644,7 +14653,7 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
         let tn = traced.tn in
         if
           (not traced.has_assignment) && traced.read_by_other
-          && (not (cap_exempt env traced))
+          && (not (cap_exempt env.optim_ctx traced))
           && Tn.Placements.known_virtual plc tn
           && (not (Hashtbl.mem env.footprint_scoped tn))
           && footprint_profitable env tn && inherited_readers_clear env tn
@@ -14659,7 +14668,8 @@ let land_inherited_footprints (Per_node_caps_done env) : inherited_footprints_do
               in
               let refused =
                 exceeds_reduction_cap env extent
-                || (subject_to_visit_cap ~is_complex:complex && exceeds_visit_cap env tn)
+                || subject_to_visit_cap ~is_complex:complex
+                   && exceeds_visit_cap env.read_multiplicity tn
               in
               if refused then Hashtbl.set env.footprint_scoped ~key:tn ~data:None);
   Inherited_footprints_done env
@@ -14924,7 +14934,7 @@ let guard_transitive_fanin ~blends_value_selects ~(program_position : (Tn.t, int
                       decide_place env tn Never_virtual (Site "159:footprint-observed-reader")
                     else if
                       fanin_cap_on
-                      && (not (cap_exempt env traced))
+                      && (not (cap_exempt env.optim_ctx traced))
                       && fanin > (virtualize_settings ()).max_inline_fanin
                     then land_on_cap env traced Inline_fanin_cap;
                   store))
@@ -14945,7 +14955,6 @@ let decide_placements ~blends_value_selects (optim_ctx : optimize_ctx) traced_st
       footprint;
       footprint_scoped;
       tentative_constexpr;
-      max_visits = (virtualize_settings ()).max_visits;
       reduction_cap = (virtualize_settings ()).max_inline_reduction;
       footprint_on = (virtualize_settings ()).footprint_materialization;
     }
@@ -15025,8 +15034,8 @@ let live_read_query (code : t) : Tn.t -> bool =
 (* gh-ocannl-2959: a rewrite may bypass a setter that must remain available for replay. Only visits
    discount its reads. In particular, coverage and capture still see every setter. Cache the edges
    with the analysis, never the roots that depend on the incoming lineage. *)
-let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.access list)
-    (effs : Tn.t Affine.statement_effect list) =
+let visit_counts_query static_indices llc ~traced_store ~reads_covered
+    (accs : Tn.t Affine.access list) (effs : Tn.t Affine.statement_effect list) =
   let all = lazy (read_multiplicity_query static_indices accs) in
   let opaque =
     List.exists effs ~f:(fun e ->
@@ -15070,6 +15079,16 @@ let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.acc
           in
           (owner, a) :: reads)
   in
+  (* An unreached writer keeps exactly its own reads in the filter below. If those alone trip the
+     visit cap, its buffer will be computed from its inputs after all (gh-ocannl-3059). Share the
+     affine bounds, but decide eligibility per lineage. *)
+  let self_visits =
+    lazy
+      (read_multiplicity_query static_indices
+         (List.filter_map reads ~f:(function
+           | Some tn, a when Tn.equal tn a.a_tn -> Some a
+           | _ -> None)))
+  in
   fun (ctx : optimize_ctx) ->
     if opaque || Hashtbl.is_empty inputs then Lazy.force all
     else
@@ -15081,7 +15100,7 @@ let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.acc
           Queue.enqueue todo tn)
       in
       Hash_set.iter roots ~f:mark;
-      Hashtbl.iter_keys inputs ~f:(fun tn ->
+      Hashtbl.iteri inputs ~f:(fun ~key:tn ~data:producers ->
           (* Observable outputs such as parameter gradients may still get a buffer after
              specialization starts. Their definitions must count even without a local reader.
              Uncovered state (e.g. an accumulation without an init) is placed on device
@@ -15092,7 +15111,10 @@ let visit_counts_query static_indices llc ~reads_covered (accs : Tn.t Affine.acc
             || (not (Tn.Placements.known_virtual ctx.placements tn))
                &&
                match (Lazy.force reads_covered) tn with
-               | `Covered -> false
+               | `Covered ->
+                   List.mem producers tn ~equal:Tn.equal
+                   && visit_cap_open ctx (Map.find_exn traced_store tn)
+                   && exceeds_visit_cap self_visits tn
                | `Covered_rmw_exempt _ | `Unknown _ -> true
           then mark tn);
       let staged = ref false in
@@ -15141,7 +15163,8 @@ let%diagn2_sexp analyze_proc (static_indices : Indexing.static_symbol list) (llc
       an_reads_covered = reads_covered;
       an_visit_counts =
         lazy
-          (visit_counts_query static_indices llc ~reads_covered (Lazy.force accs) (Lazy.force effs));
+          (visit_counts_query static_indices llc ~traced_store ~reads_covered (Lazy.force accs)
+             (Lazy.force effs));
       an_affine_replay_cap =
         lazy (affine_replay_cap_query ~static_indices ~live_accesses:live_accs (Lazy.force accs));
       an_live_reads = lazy (live_read_query (Lazy.force live));
