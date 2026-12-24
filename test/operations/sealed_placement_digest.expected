@@ -11,6 +11,8 @@ premise: both spellings are sealed On_device: true
 a shared fusion moves the defaulted node to workgroup memory: true
 and leaves the declared one on the device: true
 so a node a schedule can still move has its own key: true
+premise: both are sealed Local, and an earlier routine committed only one: true
+a Local the lineage committed has its own key: true
 without buffer_aliasing, observability does not enter the key: true
 with it, a node the planner may alias is marked: true
 and one that observability takes from the planner is not: true

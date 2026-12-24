@@ -122,8 +122,9 @@ val canonicalize :
     digest and a [stack_threshold_in_bytes] that moves a node changes it: identical code over
     [Local] scratch vs an [On_device] buffer generates different kernels. An on-device node is also
     marked when a schedule could still move it to workgroup memory, and when the liveness planner
-    could alias its buffer ([buffer_aliasing]), since both change the kernel. Nothing is settled in
-    the argument. [with_placements = false] omits the placement classes, giving the {e structural}
+    could alias its buffer ([buffer_aliasing]), since both change the kernel; a [Local] one when an
+    earlier routine committed it, since fission can no longer promote it. Nothing is settled in the
+    argument. [with_placements = false] omits the placement classes, giving the {e structural}
     identity: byte-identical segments can be placed differently across compilation lineages, so
     per-segment schedule matching in fissioned replays keys on structure only. The
     binder/tensor-node numbering is identical either way. [static_indices] must be the same list the

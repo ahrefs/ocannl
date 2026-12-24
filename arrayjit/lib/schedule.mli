@@ -793,6 +793,10 @@ val may_replace_by_packed_tile : Tnode.Placements.open_ -> Tnode.t -> bool
     (unpadded, registered host-init data, and a known constant: [Tnode.known_host_constant], or a
     [known_constant] placement in the lineage). *)
 
+val committed_scratch : Tnode.Placements.open_ -> Tnode.t -> bool
+(** Whether an earlier routine of the lineage committed the node [Local]: no fission can promote it,
+    so its accesses stay in one kernel, where a [Local] this compile may still revise can cross. *)
+
 val settled_on_device : Tnode.Placements.open_ -> Tnode.t -> bool
 (** Whether the node's placement is settled [On_device] in this lineage: the one placement the
     shared epilogue placement of {!constructor-Fuse_epilogue} leaves alone. *)

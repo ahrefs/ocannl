@@ -10047,6 +10047,10 @@ let promoted_placements plc { pr_node; pr_by } =
 (* Whether [pr] is refused: the lineage committed the node as routine-scoped scratch. *)
 let is_pinned plc pr = Result.is_error (promoted_placements plc pr)
 
+let committed_scratch plc tn =
+  Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.Local
+  && is_pinned plc { pr_node = tn; pr_by = Low_level.settled_by }
+
 let promote (opt : Low_level.optimized) promotions : (Low_level.optimized, refusal) Result.t =
   Result_syntax.(
     let+ placements =

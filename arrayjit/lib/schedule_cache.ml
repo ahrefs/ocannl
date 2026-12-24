@@ -106,14 +106,20 @@ let decision_tag plc tn = Sexp.to_string (Tn.sexp_of_decision (Tn.Placements.sea
 
 (* What the digest renders of a node's placement (ahrefs/ocannl#1000 §4): where the compile's seal
    puts it, whatever spelling leads there -- a declaration, a constraint or the default -- and the
-   two further facts about an on-device node that change the kernel of the same code and schedule:
+   further facts that change what a schedule can do with the node, or the kernel it gives.
 
-   - ["/unsettled"]: only the default puts it there, so a shared [Schedule.Fuse_epilogue] can still
-   move it to workgroup memory, where the settled one stays. The conditions on the node are
-   [Schedule.may_keep_off_device]'s: a node the routine only reads or only writes is no fusion
-   target, and marking it would split two spellings of one layout. - ["/aliasable"]: code generation
-   drops [restrict] on its pointer. Asked of the allocator's own predicate, on a private seal, and
-   of the candidates the lineage already registered. *)
+   A [Local] is [committed] when an earlier routine of the lineage fixed it, so no fission can
+   promote it: a plan that cuts between its accesses is refused where a revisable [Local] is
+   promoted, and a search under the one never sees the other's winners.
+
+   An [On_device] is [unsettled] when only the default puts it there, so a shared
+   [Schedule.Fuse_epilogue] can still move it to workgroup memory, where the settled one stays. The
+   conditions on the node are [Schedule.may_keep_off_device]'s: a node the routine only reads or
+   only writes is no fusion target, and marking it would split two spellings of one layout.
+
+   An [On_device] is [aliasable] when code generation drops [restrict] on its pointer: by the
+   allocator's own predicate, asked of a private seal, or as a candidate the lineage already
+   registered. *)
 let placement_class (opt : LL.optimized) =
   let octx = opt.LL.optimize_ctx in
   let plc = octx.LL.placements in
@@ -129,7 +135,8 @@ let placement_class (opt : LL.optimized) =
           node.LL.has_assignment && node.LL.read_by_other)
     in
     match Tn.Placements.seal_node plc tn with
-    | (Virtual | Local) as decision -> ";" ^ Sexp.to_string (Tn.sexp_of_decision decision)
+    | Virtual -> ";Virtual"
+    | Local -> if Schedule.committed_scratch plc tn then ";Local/committed" else ";Local"
     | On_device ->
         ";On_device"
         ^ (if unsettled () then "/unsettled" else "")

@@ -514,7 +514,9 @@ lines 64–93) requires distinguishing **three** identities so cache lookup is n
    calls pure `Placements.seal` on the candidate without publishing a lineage, and replay verifies
    the final post-fission sealed outcome (catching any fission `Local -> On_device` promotions).
    Structural per-segment matching (`~with_placements:false`) stays available.
-   *As landed (Slice 6):* the class is the decision and two marks on `On_device`. `unsettled` is a
+   *As landed (Slice 6):* the class is the decision and three marks. `committed`, on a `Local` an
+   earlier routine of the lineage fixed, separates it from one this compile may still promote: a
+   fission can cut between the accesses of the latter only. On `On_device`, `unsettled` is a
    node only the default put there that the routine writes and another statement reads: a shared
    `Fuse_epilogue` can still move it to workgroup memory, and leaves a declared one alone, so one
    schedule gives two kernels. `aliasable` is `Low_level.alias_eligible`, the allocator's own

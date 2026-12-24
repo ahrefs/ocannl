@@ -1,8 +1,8 @@
 (* What a cache key says about placements (ahrefs/ocannl#1000 §4): [Schedule_cache.canonicalize]
    renders where the compile's seal puts each node, so two spellings of one layout share a key and
-   two layouts of one code never do. Beyond the decision it marks the two facts about an on-device
-   node that change the kernel of the same code: a schedule may still move it to workgroup memory,
-   and the liveness planner may alias its buffer. [Schedule_cache.lineage_tag], which keys the
+   two layouts of one code never do. Beyond the decision it marks what a schedule can still do with
+   the node -- move an on-device one to workgroup memory, promote a [Local] one for a fission -- and
+   whether the liveness planner may alias its buffer. [Schedule_cache.lineage_tag], which keys the
    decision problem instead, keeps why a node is placed as it is.
 
    Hand-built kernels, digested and never compiled. Digests are compared, never printed. *)
@@ -155,6 +155,32 @@ let () =
         (match fused declared with false, Tn.On_device -> true | _ -> false);
       p "so a node a schedule can still move has its own key"
         (not (same (digest (snd defaulted)) (digest (snd declared)))))
+
+(* A fission promotes a [Local] this compile may still revise, and keeps the accesses of one an
+   earlier routine committed in a single kernel: two search problems over the same code. *)
+let () =
+  let t = chain ~mid_as:Constraint () in
+  let octx = t.opt.LL.optimize_ctx in
+  let committed =
+    {
+      t.opt with
+      LL.optimize_ctx =
+        {
+          octx with
+          LL.placements =
+            Tn.Placements.commit
+              (LL.place octx t.mid Tn.Local (Site "1000:test-spelling")).LL.placements;
+        };
+    }
+  in
+  let state opt =
+    (decision { t with opt } t.mid, Sched.committed_scratch opt.LL.optimize_ctx.placements t.mid)
+  in
+  p "premise: both are sealed Local, and an earlier routine committed only one"
+    (match (state t.opt, state committed) with
+    | (Tn.Local, false), (Tn.Local, true) -> true
+    | _ -> false);
+  p "a Local the lineage committed has its own key" (not (same (digest t.opt) (digest committed)))
 
 (* Observability decides no placement of a declared node, but it keeps the node's bytes to itself:
    under the liveness planner that is what keeps [restrict] on its pointer. *)
