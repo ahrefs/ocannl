@@ -79,17 +79,14 @@ let digest c = c.digest
 let complete c = c.complete
 let incomplete_reason c = c.incomplete_reason
 
-(* gh-ocannl-1242: a reference that a saved schedule (or a recorded placement decision) makes and
-   the canonical form it is replayed against cannot resolve is a fact about the ENTRY -- stale or
-   corrupt -- not a bug of this process. So it is a typed [Illegal_schedule] refusal, like the
-   drifted fission replay (gh-ocannl-1164): a cache replay declines and the tuner re-searches, where
-   the untyped [Invalid_argument] it used to be was fatal under the default strict classification
-   and ended [Autotune.tune] instead. *)
-let stale_reference ~check detail = Error (Schedule_outcome.Illegal_schedule { check; detail })
+(* On replay a dangling reference points to a stale or corrupt entry (gh-ocannl-1242). On save even
+   a live schedule can name a binder omitted from an incomplete canonical form (gh-ocannl-2646). A
+   typed refusal lets the tuner continue past either one under strict failure classification. *)
+let unresolved_reference ~check detail = Error (Schedule_outcome.Illegal_schedule { check; detail })
 
 let find_tn c i : (Tn.t, Schedule.refusal) Result.t =
   if i < 0 || i >= Array.length c.ref_tns then
-    stale_reference ~check:"Schedule_cache.tn_of_ref"
+    unresolved_reference ~check:"Schedule_cache.tn_of_ref"
       (Printf.sprintf "Schedule_cache.tn_of_ref: index %d out of range (%d tensor nodes)" i
          (Array.length c.ref_tns))
   else Ok c.ref_tns.(i)
@@ -500,7 +497,7 @@ let save_symbol r s =
   match resolve r s with
   | Some sref -> Ok sref
   | None ->
-      stale_reference ~check:"Schedule_cache.to_saved"
+      unresolved_reference ~check:"Schedule_cache.to_saved"
         ("Schedule_cache.to_saved: cannot resolve symbol " ^ Idx.symbol_ident s
        ^ " (not a canonical loop binder, static index, or schedule-minted symbol)")
 
@@ -508,7 +505,7 @@ let save_node r tn =
   match resolve_tn r tn with
   | Some i -> Ok i
   | None ->
-      stale_reference ~check:"Schedule_cache.to_saved"
+      unresolved_reference ~check:"Schedule_cache.to_saved"
         (Stdlib.Format.asprintf
            "Schedule_cache.to_saved: cannot resolve tensor node %a (absent from the canonicalized \
             code)"
@@ -518,7 +515,7 @@ let unresolve r sref : (Idx.symbol, Schedule.refusal) Result.t =
   match Map.find r.bwd sref with
   | Some s -> Ok s
   | None ->
-      stale_reference ~check:"Schedule_cache.of_saved"
+      unresolved_reference ~check:"Schedule_cache.of_saved"
         (Printf.sprintf "Schedule_cache.of_saved: dangling reference %s"
            (Sexp.to_string (sexp_of_sym_ref sref)))
 

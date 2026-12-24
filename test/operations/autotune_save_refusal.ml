@@ -26,10 +26,13 @@ let () =
   let x = TDSL.ndarray values ~label:[ "x" ] ~output_dims:[ 32 ] () in
   let%op y = x + x in
   let report = ref None in
-  let ctx, routine =
-    Search.tune ~name:"save_refusal" ~search:true ~rounds:0 ~repeats:1
-      ~report:(fun r -> report := Some r)
-      (Context.cpu ()) (Train.forward y) Ir.Indexing.Empty
+  (* The untimed fallback computes the same sums, so require a timed winner even on a busy host. *)
+  let measure (w : Scripted_search.window) = if String.equal w.label "baseline" then 1. else 2. in
+  let (ctx, routine), _ =
+    Scripted_search.scripted ~measure (fun () ->
+        Search.tune ~name:"save_refusal" ~search:true ~rounds:0 ~repeats:1
+          ~report:(fun r -> report := Some r)
+          (Context.cpu ()) (Train.forward y) Ir.Indexing.Empty)
   in
   let r = Option.value_exn ~here:[%here] !report in
   let opt = Option.value_exn ~here:[%here] !Driver.base in
@@ -41,6 +44,10 @@ let () =
       | Ir.Schedule_outcome.Illegal_schedule_key "Schedule_cache.to_saved" ->
           d.count > 0 && List.exists d.sample_details ~f:(String.is_substring ~substring:binder)
       | _ -> false);
+  p "the search timed and crowned the surviving baseline"
+    (match r.outcome with
+    | Autotune.Searched -> r.candidates_timed > 0 && String.equal r.best_label "baseline"
+    | _ -> false);
   let ctx = Context.run ctx routine in
   p_close "the surviving routine computes the sum"
     (Context.get_values ctx y.Tensor.value)
