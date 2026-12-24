@@ -14,6 +14,44 @@
 stage_runner "$HERE/test-run.sh" && git_q add -A && git_q commit -qm runner || exit 2
 dune_shim
 
+if harness_leg 'comment-only eager key inputs'; then
+  eager_dir=$repo/arrayjit/lib
+  mkdir -p "$eager_dir/gen_config_keys" "$repo/consumers" || exit 2
+  generator=generate_eager_config_keys
+  printf '(executable (name %s))\n' "$generator" >"$eager_dir/gen_config_keys/dune"
+  : >"$eager_dir/gen_config_keys/$generator.ml"
+  cat >"$eager_dir/dune" <<'DUNE'
+(rule (target eager_config_keys.ml)
+ (action (with-stdout-to %{target}
+  (run %{exe:gen_config_keys/generate_eager_config_keys.exe} %{dep:utils.ml} %{dep:settings.ml}))))
+(library (name utils) (modules utils settings eager_config_keys) (private_modules eager_config_keys))
+DUNE
+  printf 'let first = 1\n' >"$eager_dir/utils.ml"
+  printf 'let second = 2\n' >"$eager_dir/settings.ml"
+  cat >"$repo/consumers/dune" <<'DUNE'
+(test (name linked) (modules linked) (libraries utils))
+(rule (target scan.actual) (deps ../arrayjit/lib/settings.ml) (action (with-stdout-to %{target} (echo scan))))
+(rule (alias runtest-source) (action (diff scan.expected scan.actual)))
+DUNE
+  : >"$repo/consumers/linked.ml"
+  : >"$repo/consumers/linked.expected"
+  : >"$repo/consumers/scan.expected"
+  git_q add arrayjit consumers && git_q commit -qm eager-fixture || exit 2
+  printf '(* another input *)\n' >>"$eager_dir/settings.ml"
+  reach_control 'a comment in a second eager input keeps the scan alone' \
+    'my $eager = @gen == 1' 'my $eager = 0' --for-prepush HEAD -- \
+    @consumers/runtest-source -- @consumers/runtest-source @consumers/runtest-linked
+  printf 'let first = 3\n' >"$eager_dir/utils.ml"
+  affected --referenced-only HEAD
+  expect 'a code edit in another input keeps the whole library' 0 @consumers/runtest-source @consumers/runtest-linked
+  printf 'let first = 1\n' >"$eager_dir/utils.ml"
+  sed "s|%{exe:gen_config_keys/$generator.exe}|cat|" "$eager_dir/dune" >"$TMP/other" &&
+    mv "$TMP/other" "$eager_dir/dune" && git_q commit -qm other-generator -- "$eager_dir/dune" || exit 2
+  affected --referenced-only HEAD
+  expect 'another generator writing the same target keeps the library whole' 0 @consumers/runtest-source @consumers/runtest-linked
+  git_q reset -q --hard HEAD~2 || exit 2
+fi
+
 if harness_leg 'comment-only library reach and merge plan'; then
   comment_fixture_start=$(git_q rev-parse HEAD) || exit 2
   mkdir -p "$repo/comment_ranked" "$repo/test/training" || exit 2

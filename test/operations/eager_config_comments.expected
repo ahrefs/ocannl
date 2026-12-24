@@ -1,0 +1,2 @@
+a doc comment leaves the generated eager keys byte-identical: true
+the same read as code adds the probe key: true
