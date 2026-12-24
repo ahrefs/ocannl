@@ -151,8 +151,10 @@ files.
   determines the result type. `test_cuda_like_config` checks the PTX target after prelude
   selection for f32 and f16. `branchless_select` counts condition reads in the emitted kernels,
   including an inlined integer expression.
-- Metal has no `double`, and f64 stays rejected in `typ_of_prec` — a declared double buffer must
-  fail rather than be silently degraded; only scalar expression casts render as `float`. So a
+- Metal rejects `double` declarations (buffers, locals and vectors). Scalar operators and casts
+  at a `double` slot render at `float` (gh-ocannl-3049). Keep `scalar_prec` out of declarations and
+  RNG builtin selection. The double RNG helpers return float but consume different bits.
+  `fold_llc_types` exercises the scalar table and the storage refusal. So a
   backend-agnostic test must never reach for `double` just to have a second precision:
   `digest_identity_flips` flipped `default_value_prec` to f64 to probe a code-borne cache-key knob,
   and aborted the whole metal `test/operations` run (gh-ocannl-632). Half is the portable choice.
