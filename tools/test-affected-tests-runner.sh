@@ -9,7 +9,6 @@
 # fixture project, the controls and --self-check are described in
 # tools/test-affected-tests-common.sh's header.
 # affected-reads: tools/merge-build-check-linux-scripts.pl tools/merge-build-check-cache-key.pl tools/merge-build-check-cache-io.pl
-# affected-reads: arrayjit/lib/dune arrayjit/lib/gen_config_keys/* arrayjit/lib/utils*.ml arrayjit/lib/*config*.ml --only '^comment-only eager key inputs$'
 
 . "$(cd "$(dirname "$0")" && pwd)/test-affected-tests-common.sh"
 stage_runner "$HERE/test-run.sh" && git_q add -A && git_q commit -qm runner || exit 2
@@ -18,8 +17,9 @@ dune_shim
 if harness_leg 'comment-only eager key inputs'; then
   eager_dir=$repo/arrayjit/lib
   mkdir -p "$eager_dir/gen_config_keys" "$repo/consumers" || exit 2
-  printf '(executable (name generate_eager_config_keys))\n' >"$eager_dir/gen_config_keys/dune"
-  : >"$eager_dir/gen_config_keys/generate_eager_config_keys.ml"
+  generator=generate_eager_config_keys
+  printf '(executable (name %s))\n' "$generator" >"$eager_dir/gen_config_keys/dune"
+  : >"$eager_dir/gen_config_keys/$generator.ml"
   cat >"$eager_dir/dune" <<'DUNE'
 (rule (target eager_config_keys.ml)
  (action (with-stdout-to %{target}
@@ -45,38 +45,11 @@ DUNE
   affected --referenced-only HEAD
   expect 'a code edit in another input keeps the whole library' 0 @consumers/runtest-source @consumers/runtest-linked
   printf 'let first = 1\n' >"$eager_dir/utils.ml"
-  sed 's|%{exe:gen_config_keys/generate_eager_config_keys.exe}|cat|' "$eager_dir/dune" >"$TMP/other" &&
+  sed "s|%{exe:gen_config_keys/$generator.exe}|cat|" "$eager_dir/dune" >"$TMP/other" &&
     mv "$TMP/other" "$eager_dir/dune" && git_q commit -qm other-generator -- "$eager_dir/dune" || exit 2
   affected --referenced-only HEAD
   expect 'another generator writing the same target keeps the library whole' 0 @consumers/runtest-source @consumers/runtest-linked
   git_q reset -q --hard HEAD~2 || exit 2
-
-  # The Dune-floor job installs only Dune. On a project switch also check the
-  # real rule, so the exception cannot silently outlive the parser's contract.
-  if ocamlfind query base stdio ppxlib >/dev/null 2>&1; then
-    keys_project=$TMP/keys
-    mkdir -p "$keys_project/arrayjit" "$keys_project/test/support" &&
-      cp "$HERE/../dune-project" "$keys_project/" &&
-      cp -R "$HERE/../arrayjit/lib" "$keys_project/arrayjit/" &&
-      cp "$HERE/../test/support/config_key_reader.ml" "$keys_project/test/support/" || exit 2
-    if (
-      cd "$keys_project" || exit 2
-      keys=arrayjit/lib/eager_config_keys.ml
-      dune build -j 4 "$keys" && cp "_build/default/$keys" "$TMP/before.ml" || exit 2
-      # In this fresh project only the generator target has been built. Use
-      # the sources Dune staged for it, so a split can add arguments freely.
-      changed=0
-      for staged in _build/default/arrayjit/lib/*.ml; do
-        input=${staged#_build/default/}
-        [ -f "$input" ] || continue
-        changed=1
-        { printf '(** get_global_flag ~arg_name:"comment_probe" ~default:true *)\n'; cat "$input"; } >"$TMP/input" &&
-          mv "$TMP/input" "$input" || exit 2
-      done
-      [ "$changed" = 1 ] && dune build -j 4 "$keys" && cmp "$TMP/before.ml" "_build/default/$keys"
-    ); then report 0 'the eager-key generator emits identical bytes after comments in its inputs'
-    else report 1 'the eager-key generator emits identical bytes after comments in its inputs'; fi
-  fi
 fi
 
 if harness_leg 'comment-only library reach and merge plan'; then

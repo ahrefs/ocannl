@@ -8487,6 +8487,29 @@
   arrayjit.context))
 
 (test
+ ; ocannl-backend: none -- compares the eager-key generator's output on source variants.
+ (name eager_config_comments)
+ (package neural_nets_lib)
+ (modules eager_config_comments)
+ (libraries
+  base
+  stdio
+  unix
+  test_scan
+  test_utils
+  fresh_process
+  arrayjit.verdict)
+ (deps
+  ocannl_config
+  (glob_files ../../arrayjit/lib/*.ml))
+ (action
+  (run
+   %{test}
+   %{dep:../../arrayjit/lib/gen_config_keys/generate_eager_config_keys.exe}
+   %{dep:../../arrayjit/lib/dune}
+   %{dep:../../arrayjit/lib/eager_config_keys.ml})))
+
+(test
  (name einsum_spec_arity_refusals)
  (package neural_nets_lib)
  (deps ocannl_config)
