@@ -649,14 +649,31 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
 
 - **CUDA preset admission.** [gh-ocannl-3066](https://github.com/ahrefs/ocannl/issues/3066) repeated the
   comparison on the RTX 5070 Ti Laptop at `208fcdf446d922ca1e8cfa7550d9a5a567ae24c0`.
-  **Keep admission unchanged.** Warp fill and a separate direct-read rate together picked the faster arm
-  on all seven original shapes, but missed two of four held-out shapes. No positive direct-read rate can
-  correct the last row with the other terms fixed.
+  R raises the rate for raw direct reads on both arms from 1.6e12 to 2.5e12 bytes/s, leaving
+  staged copies at 1.6e12. W counts fill in 32-lane warps. **W+R cut misses from nine to two
+  without introducing any new miss.** It got all seven original shapes right and missed two
+  of the four held-out shapes, down from three. Admission stays unchanged because we required
+  agreement with the faster arm on every resolved holdout.
 
-  Each row gives median times in µs for the same FP32 computation as above. S admits the
-  sketch and P keeps the preset. R raises the rate for raw direct reads on both arms from
-  1.6e12 to 2.5e12 bytes/s, leaving staged copies at 1.6e12. W counts fill in 32-lane warps.
-  The last four rows were held out when choosing these variants.
+  At K=3 and 4, R brings both square schedules down to the same memory score, so strict
+  admission keeps the preset. At K=8 the model gives both 256-thread blocks full occupancy.
+  No positive direct-read rate can correct this choice with the other terms fixed.
+  The preset's memory floor alone (28.03 µs) exceeds the sketch's entire score (21.08 µs)
+  at the shipped rate or higher. Below that rate the sketch stays ahead on both legs. The preset
+  starts at 49.89 µs against 11.54 µs on the compute leg and pays for 76,308,480 filled direct
+  bytes against 13,565,952, so its compute cost grows faster.
+
+  At 4×4096×256 the preset's filled direct bytes double relative to 2×4096×256 while the
+  sketch's stay flat. R scores the preset at 20.84 µs against 12.91 µs. Replaying the recorded
+  legs after timing puts the crossover at about 4.286e12 bytes/s. Choosing a rate from this
+  row would require fresh held-out shapes.
+
+  All four variants seeded the five gh-1479 cells and both chain products. In two mirrored
+  processes per pair, all 12 queued sketch/preset ratios cleared the spread of the identical
+  preset controls and its reciprocal in the same direction for every row below and all five
+  calibration cells. Neither chain product cleared that test. The table gives median times
+  in µs for the same FP32 computation as above, with leaf ranking unchanged. S admits the
+  sketch and P keeps the preset. The last four rows were held out.
 
   | M×N×K | Sketch | Preset | Shipped | R | W | W+R | Faster |
   |---|---:|---:|:---:|:---:|:---:|:---:|:---:|
@@ -672,26 +689,12 @@ All three exclusive runs passed `check-box.sh --box rog-nv-linux --generated-inp
   | 1024×1024×2 | 19.19 | 6.54 | P | P | P | P | P |
   | 1024×1024×8 | 19.26 | 12.21 | S | S | S | S | P |
 
-- At K=3 and 4, R brings both square schedules down to the same memory score, so strict
-  admission keeps the preset. At K=8 both blocks have 256 threads and full occupancy.
-  The preset's memory floor alone (28.03 µs) exceeds the sketch's entire score (21.08 µs)
-  at the shipped rate or higher. Below that rate the sketch stays ahead on both legs. The preset
-  starts at 49.89 µs against 11.54 µs on the compute leg and pays for 76,308,480 filled direct
-  bytes against 13,565,952, so its compute cost grows faster. At 4×4096×256 the preset's
-  filled direct bytes double relative to 2×4096×256 while the sketch's stay flat. Even R
-  scores the preset at 20.84 µs against 12.91 µs.
-
-  W+R introduced no new miss. All four variants seeded the five gh-1479 cells and both
-  chain products. In two mirrored processes per pair, all 12 queued sketch/preset ratios
-  cleared the spread of the identical preset controls and its reciprocal in the same
-  direction for every row above and all five calibration cells. Neither chain product
-  cleared that test. These scores compare fixed schedules without changing leaf ranking.
-
-- The `kernels` line's `shl=` lists the excess whether or not a rate priced it, so one listing
-  re-scores at any rate, but the lane width moves the fill and needs a listing per width
-  (`FILL_LANE_WIDTH=W`). The unified HIP class, mixed integrated+discrete HIP hosts
-  (gh-ocannl-2532, gated on `all_discrete` in `Hip_limits.ranking_rates`), and Metal are unmeasured,
-  `None`.
+- **Reading the register-reuse fit (gh-ocannl-2262).** The `kernels` line's `shl=` lists the
+  excess whether or not a rate priced it, so one listing re-scores at any rate, but the lane
+  width moves the fill and needs a listing per width (`FILL_LANE_WIDTH=W`). The shared-load
+  rate and fill lane width are both `None` on unified HIP, mixed integrated+discrete HIP hosts
+  (gh-ocannl-2532, gated on `all_discrete` in `Hip_limits.ranking_rates`), and Metal, where
+  this fit is unmeasured.
   Residuals: rog's 16-thread blocks measure 0.49-0.52 against 0.59 on `outproj`/`qkv`, and
   0.86 on `wgrad_b8`. The per-multiprocessor resident-block cap is NOT the cause (gh-ocannl-2350,
   exclusive rog RTX 5070 Ti sm_120 window, `max_blocks_per_mp = 24`, `max_threads_per_mp = 1536`):
