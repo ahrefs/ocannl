@@ -91,20 +91,28 @@ val leading_provenance : provenance -> provenance
 (** The decision the later ones refined: the leftmost tag of a {!Refined} chain, which
     {!Placements.seal} builds left-nested. *)
 
+(** Initial placement of a compiler-created node. *)
 type minted_role =
-  | Minted_virtual
-  | Minted_local
-  | Minted_scratch
-  | Minted_device
-  | Minted_packed_constant
+  | Minted_virtual  (** [Virtual] intermediate. *)
+  | Minted_local  (** [Local] tile or replica. Fission may promote it to [On_device]. *)
+  | Minted_scratch  (** [Never_virtual] scratch. The placement policy chooses its storage. *)
+  | Minted_device  (** [On_device] temporary. *)
+  | Minted_packed_constant  (** [Effectively_constant] panel packed from host data. *)
 [@@deriving sexp_of, equal]
 
+(** Construction facts that supply the starting mode for subsequent requests. *)
 type kind =
-  | Computed
+  | Computed  (** No initial placement constraint. *)
   | Literal_constant of { persistent : bool }
+      (** [Effectively_constant]. A persistent literal retains host constancy after materialization.
+          Numbers and bits are constant only while the declaration remains [Effectively_constant].
+      *)
   | Host_data of { mutable_ : bool }
-  | Parameter
+      (** [On_device]. Setting [mutable_ = false] promises values equal to the registered host data
+          until promotion to a parameter. *)
+  | Parameter  (** [On_device]. Only parameters keep a per-context buffer even when read-only. *)
   | Minted of { role : minted_role; by : provenance }
+      (** A compiler-created node with the placement and provenance of its minting site. *)
 [@@deriving sexp_of, equal]
 
 module Kind_cell : sig

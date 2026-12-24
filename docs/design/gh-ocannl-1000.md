@@ -650,7 +650,7 @@ out of scope per the 2026-12-04 decision. Accounting for all 10 mutable fields a
 | 9 | `bounds` | `propose_bounds`, `pin_bounds_top`, `settle_bounds`, `propose_bounds_from_host` | **Retained in Y1** | Carries an active cross-context host-upload soundness contract ([interval-analysis-scalar-t.md](interval-analysis-scalar-t.md)); moving it to per-lineage state is a separate semantic decision outside Y1. |
 | 10 | `code_name` | `low_level.ml:16702` (`Ident_minter.finish ~register:true`) | **Retained in Y1** | Emitter-owned display cache already isolated behind opaque `Debug_name.t` (`gh-ocannl-2846`; dumps pass `~register:false` since `gh-ocannl-2854`). Removing `~register:true` would churn `.expected` goldens for zero soundness gain. |
 
-`open_snapshot` (`tnode.ml:578–693`) shrinks accordingly to `Prec_cell.snapshot`, `Kind_cell.snapshot`,
+`open_snapshot` (`tnode.ml:578–693`) shrinks accordingly to `Prec_cell.snapshot`, the plain `kind` value,
 `bounds`, and `code_name`, dropping each migrated field only in the slice where its replacement owns
 its lifetime.
 

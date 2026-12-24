@@ -108,15 +108,16 @@ let () =
   List.iter shared ~f:(Tn.Ident_minter.visit names);
   let register = Tn.Ident_minter.finish ~register:true names in
   List.iter shared ~f:(fun tn -> ignore (register tn : string));
-  (* Sibling compiles from the SAME context. *)
-  let ctx_a, routine_a = Context.link (Context.compile_lowered ctx0 low_a) in
   (* The siblings classify x differently. Repeating one decision would miss a deduplicated
-     diagnostic accumulated on the shared node. *)
+     diagnostic accumulated on the shared node. Compare each to the pre-compile state so a write
+     made only by the first sibling is visible too. *)
   let shared_dump () = List.map shared ~f:Tn.sexp_of_t in
+  let before = shared_dump () in
+  let ctx_a, routine_a = Context.link (Context.compile_lowered ctx0 low_a) in
   let after_a = shared_dump () in
   let ctx_b, routine_b = Context.link (Context.compile_lowered ctx0 low_b) in
   p "divergent sibling compiles leave the shared node dumps identical"
-    (List.equal Sexp.equal after_a (shared_dump ()));
+    (List.equal Sexp.equal before after_a && List.equal Sexp.equal before (shared_dump ()));
   let dom_a_post =
     Placement_policy_check.domain_of ~comp:comp_a ~lowered:opt_a
       ~segments:routine_a.Context.segments ()
