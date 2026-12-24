@@ -1044,7 +1044,7 @@ module Impl = struct
         | _ -> None
 
     (* A scalar guard can use the double annotation even though its literals and conversions render
-       at float. [Not] and [Relu_gate] can survive folding precisely because those two precisions
+       at float. [Not] and the two gates can survive folding precisely because those two precisions
        disagree (gh-ocannl-3049). Storage still goes through [typ_of_prec]. *)
     let guard_prec = function Ops.Double_prec _ -> Ops.single | p -> p
     let infix_binop op v1 v2 = parens (infix 2 1 (string op) v1 v2)
@@ -1107,7 +1107,9 @@ module Impl = struct
       | Satur01_gate, p_res ->
           (* The predicate takes the condition once, while the ternary guards the payload and keeps
              its integer promotions (gh-ocannl-1883). *)
-          let zero = if Ops.is_integer p_res then "0" else "0.0" ^ metal_prec_suffix_float p_res in
+          let zero =
+            if Ops.is_integer p_res then "0" else "0.0" ^ metal_prec_suffix_float (guard_prec p_res)
+          in
           fun v1 v2 ->
             group
               (parens

@@ -1115,33 +1115,42 @@ let gate_shut ~decided ~prec op ((value, _) as gate) =
         (Some false)
   | _ -> false
 
-(* Whether float constant [c] rounds strictly inside [(0, 1)] at evaluation precision [prec] and
-   every float precision [prec] can widen to through [compute_prec] / [accum_prec]. Needed for
-   [Satur01_gate] because [Interval.at_prec] intentionally widens non-integral floats to [top].
+(* A narrow slot can widen to single. Metal also evaluates double-annotated scalar guards at single
+   precision, though it cannot store a double. *)
+let eval_prec_candidates (prec : Ops.prec) : Ops.prec list =
+  match prec with
+  | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
+      [ prec; Ops.single ]
+  | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
+  | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
+      [ prec ]
 
-   At f32-range precisions ([Single_prec] and [Bfloat16_prec], which CUDA compares widened to f32),
-   the rounded value must also be normal ([>= 0x1p-126]) because Metal's float ALU and CUDA's
-   [--use_fast_math] ([--ftz=true]) flush f32-range subnormals to zero. [Half_prec] and [Fp8_prec]
-   subnormals are preserved natively and are normal when widened to f32. *)
-let const_in_open_unit (prec : Ops.prec) c =
-  let open_at_prec (p : Ops.prec) =
-    match p with
-    | Ops.Fp8_prec _ | Ops.Half_prec _ ->
-        let r = Ops.round_to_prec p c in
-        Float.(r > 0. && r < 1.)
-    | Ops.Bfloat16_prec _ ->
-        let r = Ops.round_to_prec p c in
-        Float.(r >= 0x1p-126 && r < 1.)
-    | Ops.Single_prec _ ->
-        let r = Int32.float_of_bits (Int32.bits_of_float c) in
-        Float.(r >= 0x1p-126 && r < 1.)
-    | Ops.Double_prec _ -> Float.(c > 0. && c < 1.)
-    | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _ | Ops.Uint32_prec _
-    | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
-        false
+(* gh-ocannl-3049: unlike arithmetic results, a truth cannot be rounded after the fold. Even a
+   widened evaluation reads the narrow literal that [close_constants] would leave. A nonzero f32
+   subnormal (including widened bf16) can flush to zero on Metal and under CUDA fast math. Leave
+   that case to the device. Half and fp8 subnormals widen to normal f32. *)
+let literal_truth ~prec op x y =
+  let x = Ops.round_to_prec prec x and y = Ops.round_to_prec prec y in
+  let candidate p =
+    let round v =
+      match p with Ops.Single_prec _ -> Int32.float_of_bits (Int32.bits_of_float v) | _ -> v
+    in
+    let x = round x and y = round y in
+    let subnormal v = Float.(v <> 0. && abs v < 0x1p-126) in
+    if Ops.equal_prec p Ops.single && (subnormal x || subnormal y) then None
+    else Some Float.(Ops.interpret_binop op x y <> 0.)
   in
-  Float.is_finite c && open_at_prec prec
-  && ((not (Ops.is_narrow_float prec)) || open_at_prec Ops.single)
+  match List.map (eval_prec_candidates prec) ~f:candidate with
+  | Some b :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some b)) -> Some b
+  | _ -> None
+
+(* A unit payload exposes the gate predicate without rounding the payload being selected.
+   [Interval.at_prec] alone widens non-integral literals to the whole line. *)
+let literal_gate_open ~prec op x = literal_truth ~prec op x 1.
+
+let const_in_open_unit prec c =
+  Ops.is_float prec && Float.is_finite c
+  && Option.equal Bool.equal (literal_gate_open ~prec Ops.Satur01_gate c) (Some true)
 
 let gate_open ~decided ~prec op ((value, _) as gate) =
   match op with
@@ -2129,20 +2138,6 @@ let is_pure_index_conjunction (sc : scalar_t) =
       signed pa && signed pb && comparison a && comparison b
   | _ -> false
 
-(* Backend-reachable evaluation precisions for a slot of precision [prec]: backends widen narrow
-   floats ([half], [bfloat16], [fp8]) to [Ops.single] through [compute_prec] / [accum_prec] and
-   never narrow [single] (matching [const_in_open_unit], gh-ocannl-2958); [Metal_backend] also
-   renders [double]-annotated scalar [Where] conditions as [float] ([metal_backend.ml]), so [double]
-   asks [[ prec; Ops.single ]] as well (unlike [const_in_open_unit], which serves only
-   [Satur01_gate], refused at [double] on Metal). *)
-let eval_prec_candidates (prec : Ops.prec) : Ops.prec list =
-  match prec with
-  | Ops.Half_prec _ | Ops.Bfloat16_prec _ | Ops.Fp8_prec _ | Ops.Double_prec _ ->
-      [ prec; Ops.single ]
-  | Ops.Single_prec _ | Ops.Void_prec | Ops.Byte_prec _ | Ops.Uint16_prec _ | Ops.Int32_prec _
-  | Ops.Uint32_prec _ | Ops.Int64_prec _ | Ops.Uint64_prec _ | Ops.Uint4x32_prec _ ->
-      [ prec ]
-
 let ienv_narrow_from_cond ienv ~(cprec : Ops.prec) (cond : scalar_t) : ienv =
   (* The machine evaluates each comparison side at the index precision (the [Embed_index] boundary,
      cf. [interval_of]) and converts it to the condition's evaluation precision. Both steps must be
@@ -2620,25 +2615,6 @@ let unanimous_truth ~ienv ~prec c =
   | [] -> None
   | _ when List.for_all results ~f:(fun r -> Interval.definitely_true r.ival) -> decided true
   | _ when List.for_all results ~f:(fun r -> Interval.definitely_false r.ival) -> decided false
-  | _ -> None
-
-(* gh-ocannl-3049: unlike arithmetic results, a truth cannot be rounded after the fold. Even a
-   widened evaluation reads the narrow literal that [close_constants] would leave. For f32
-   subnormals, including widened bf16, leave the device's flush policy in charge (as in
-   [const_in_open_unit]). *)
-let literal_truth ~prec op x y =
-  let x = Ops.round_to_prec prec x and y = Ops.round_to_prec prec y in
-  let candidate p =
-    let round v =
-      match p with Ops.Single_prec _ -> Int32.float_of_bits (Int32.bits_of_float v) | _ -> v
-    in
-    let x = round x and y = round y in
-    let subnormal v = Float.(v <> 0. && abs v < 0x1p-126) in
-    if Ops.equal_prec p Ops.single && (subnormal x || subnormal y) then None
-    else Some Float.(Ops.interpret_binop op x y <> 0.)
-  in
-  match List.map (eval_prec_candidates prec) ~f:candidate with
-  | Some b :: rest when List.for_all rest ~f:(Option.equal Bool.equal (Some b)) -> Some b
   | _ -> None
 
 (* Interval-driven comparison folding for [simplify_llc]: when every evaluation precision agrees on
@@ -8849,8 +8825,8 @@ let fold_llc static_indices llc =
         let value =
           match op with
           | Cmplt | Cmple | Cmpeq | Cmpne | And | Or -> truth_value op c1 c2
-          | Relu_gate ->
-              Option.map (literal_truth ~prec:eval Ops.Cmplt 0. c1) ~f:(fun open_ ->
+          | Relu_gate | Satur01_gate ->
+              Option.map (literal_gate_open ~prec:eval op c1) ~f:(fun open_ ->
                   if open_ then c2 else 0.)
           | _ -> Some (Ops.interpret_binop op c1 c2)
         in

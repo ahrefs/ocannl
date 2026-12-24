@@ -861,10 +861,17 @@ let case_literal_truth () =
     let select cond =
       store (LL.Ternop (Ops.Where, (cond, prec), (hi, Ops.single), (lo, Ops.single)))
     in
-    test "_not" (fun x -> select (LL.Unop (Ops.Not, (x, prec)))) zero;
-    test "_relu_gate"
-      (fun x -> select (LL.Binop (Ops.Relu_gate, (x, prec), (c 2., prec))))
-      (not zero)
+    let neg x = LL.Unop (Ops.Not, (x, prec)) in
+    let binary op a b = LL.Binop (op, (a, prec), (b, prec)) in
+    test "_not" (fun x -> select (neg x)) zero;
+    test "_relu_gate" (fun x -> select (binary Ops.Relu_gate x (c 2.))) (not zero);
+    test "_cmpne" (fun x -> select (binary Ops.Cmpne x (c 0.))) (not zero);
+    test "_and" (fun x -> select (binary Ops.And (c 1.) x)) (not zero);
+    test "_or" (fun x -> select (binary Ops.Or x (c 0.))) (not zero);
+    test "_sat_payload" (fun x -> select (binary Ops.Satur01_gate (c 0.5) (neg x))) zero;
+    test "_sat_gate" (fun x -> select (binary Ops.Satur01_gate x (c 2.))) (not zero);
+    if Ops.equal_prec prec Ops.double then
+      test "_eq" (fun _ -> select (binary Ops.Cmpeq (c 16777216.) (c 16777217.))) zero
   in
   check "flt_half_tiny" Ops.half 1e-8 ~zero:true;
   check "flt_double_tiny" Ops.double 0x1p-170 ~zero:(String.equal backend_name "metal");
@@ -896,6 +903,7 @@ let case_literal_truth () =
       (Ops.And, 1., 1e-8);
       (Ops.Or, 1e-8, 0.);
       (Ops.Relu_gate, 1e-8, 2.);
+      (Ops.Satur01_gate, 0.9999, 2.);
       (Ops.Cmpne, 1e-8, 0.);
       (Ops.Cmplt, 1., 1.0001);
     ]
