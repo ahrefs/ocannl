@@ -275,8 +275,8 @@ let () =
     ((not (List.is_empty !prelude_saved)) && List.length !saved_segments >= 2);
   (* Also pre-gh-579: no stored tensorized best, so a replay of it reports none. *)
   let plant_producer =
-    Cache_plant_ctx.producer_of_ctx ~saved:!prelude_saved ~segments:!saved_segments ~cache_dir sctx
-      base_canon
+    Cache_plant_ctx.producer_of_ctx ~saved:!prelude_saved ~segments:!saved_segments ~base_opt
+      ~cache_dir sctx base_canon
   in
   let module Observing = Autotune.Make (Scripted_search.Driver) in
   let hit_report = ref None in

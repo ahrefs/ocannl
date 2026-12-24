@@ -5,9 +5,11 @@
     winner built from a chosen segmentation, a synthetic entry for a pure-filesystem exercise)
     builds it here rather than spelling out the {!Ir.Schedule_cache.entry} record, so a field added
     to the entry reaches every planted one through these defaults. Every entry built here records no
-    default-pipeline measurement, tensorized best, default fingerprint, search trajectory or finals
-    record: the shape of an entry written before those fields existed, which replays as "nothing is
-    known".
+    final identity unless given one, and no default-pipeline measurement, tensorized best, default
+    fingerprint, search trajectory or finals record. The measurements replay as "nothing is known";
+    the identity does not ([Autotune.tune] refuses an entry that is
+    {!Ir.Schedule_cache.unrecorded}), so an entry a replay is to accept is planted with its own
+    ([Cache_plant_ctx.plant ~base_opt]).
 
     The backend name is an explicit argument wherever a key or a codegen tag is derived (as
     {!Ir.Schedule_cache.codegen_tag} takes it), never read off the limits record. *)
@@ -23,7 +25,7 @@ module SC = Ir.Schedule_cache
     {!plant} does. *)
 let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
     ?(objective = SC.objective_tag ()) ?(saved = []) ?segments ?(best_ms = 0.) ?(baseline_ms = 0.)
-    ?mma_best_ms ?refusals ~backend ~source_digest () : SC.entry =
+    ?mma_best_ms ?refusals ?(final_identity = SC.unrecorded) ~backend ~source_digest () : SC.entry =
   {
     version = SC.entry_version;
     backend;
@@ -33,6 +35,7 @@ let entry ?(numerics = SC.numerics_tag ()) ?(codegen = "synthetic")
     source_digest;
     saved;
     segments;
+    final_identity;
     best_ms;
     baseline_ms;
     default_ms = None;
@@ -55,16 +58,18 @@ let key ~backend ~facts ~timing_identity ~limits ~capabilities canon =
 (** [plant ~cache_dir ~backend ~facts ~timing_identity ~limits ~capabilities canon] stores, under
     {!key}, an entry for [canon]'s routine self-described the way [Autotune.tune] describes one it
     stores (the codegen tag and timing objective of this process, [canon]'s digest), carrying
-    [saved] and [segments]. Returns the store's cache I/O ({!SC.recording_cache_io}): what a claim
-    resting on the planted entry is waived by ({!unless_refused}). Without a concrete timing
-    identity the key is [None], nothing is stored, and the record is empty. *)
-let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ~cache_dir ~backend ~facts
-    ~timing_identity ~limits ~capabilities canon =
+    [saved], [segments] and [final_identity]. Returns the store's cache I/O
+    ({!SC.recording_cache_io}): what a claim resting on the planted entry is waived by
+    ({!unless_refused}). Without a concrete timing identity the key is [None], nothing is stored,
+    and the record is empty. *)
+let plant ?saved ?segments ?best_ms ?baseline_ms ?refusals ?final_identity ~cache_dir ~backend
+    ~facts ~timing_identity ~limits ~capabilities canon =
   let regime = SC.resolve_regime ~facts ~limits ~capabilities ~backend () in
   let stored =
-    entry ?saved ?segments ?best_ms ?baseline_ms ?refusals ~backend:(SC.regime_backend regime)
-      ~numerics:(SC.regime_numerics regime) ~codegen:(SC.regime_codegen regime)
-      ~objective:(SC.regime_objective regime) ~source_digest:(SC.digest canon) ()
+    entry ?saved ?segments ?best_ms ?baseline_ms ?refusals ?final_identity
+      ~backend:(SC.regime_backend regime) ~numerics:(SC.regime_numerics regime)
+      ~codegen:(SC.regime_codegen regime) ~objective:(SC.regime_objective regime)
+      ~source_digest:(SC.digest canon) ()
   in
   let (), io =
     SC.recording_cache_io (fun () ->

@@ -3528,6 +3528,15 @@ files.
   old stamp and the next opener retries; power-loss durability is the filesystem's, not an fsync
   guarantee. Pre-gh-835 binaries do not take the lock and must not share a live cache directory
   during an upgrade.
+- **A replay is checked against the kernels the entry's times were measured on** (gh-ocannl-1000,
+  `Schedule_cache.final_identity`). Two programs can share a key and get different kernels from one
+  schedule, because a cut that promotes scratch decides what `buffer_aliasing` may alias. The search
+  records the identity in `candidate_transform`'s `finish`, and a replay compares its own there,
+  before codegen; a mismatch reads as a miss, or fails the call under a pin directory. An entry a
+  test plants by hand is refused too unless it is given one: `Cache_plant_ctx.plant ~base_opt`
+  computes what a search would have stored. The splice-segments A/B replays a hybrid nobody
+  searched, so its entry's identity is put together segment by segment from the two winners'
+  (`splice_final_identity`), and the replay checks it like any other.
 - **An entry's filename is a digest of its key, never the key** (gh-ocannl-1228):
   `Schedule_cache.cache_file` names it by the key's 32-hex MD5, the entry stores the full key
   beside its payload, and a lookup whose stored key differs reads as a miss. A key-spelling name

@@ -210,7 +210,7 @@ let () =
   let plant_keyed = Cache_plant_ctx.keyed bctx_snap in
   (* Also pre-gh-579: no stored tensorized best, so a replay of it reports none. *)
   ignore
-    (Cache_plant_ctx.plant ~segments:!saved_segments ~cache_dir bctx_snap base_canon
+    (Cache_plant_ctx.plant ~segments:!saved_segments ~base_opt ~cache_dir bctx_snap base_canon
       : Cache_plant.producer);
   let hit_report = ref None in
   let hctx = Context.auto () in

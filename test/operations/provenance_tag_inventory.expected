@@ -144,6 +144,7 @@ Test tags, spelled `N:test-<reason>` and outside the library's number space:
   997:test-setup
   998:test-setup
   999:test-setup
+  1000:test-setup
   1000:test-spelling
   1182:test-half-gradient-replay
   1615:test-mutant

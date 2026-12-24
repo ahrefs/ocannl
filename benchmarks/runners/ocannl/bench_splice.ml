@@ -149,9 +149,11 @@ type pair = {
       (** Whether the control's placement decisions ship this routine: its source digest is one of
           their [outcome_digest]s, the lowering the decision replays to. With no decision in the
           control cache every entry counts as shipping. *)
-  splice : [ `Untargeted | `Spliced | `Left of string ];
-      (** [`Left reason]: a target selects segments of it that cannot be spliced (the reason), and
-          since the routine does not ship it is left as the control's rather than refused. *)
+  splice : [ `Untargeted | `Spliced of SC.final_identity | `Left of string ];
+      (** [`Spliced identity]: the kernels the hybrid replays to, each measured in one of the two
+          winners ({!SC.splice_final_identity}); the replay checks it. [`Left reason]: a target
+          selects segments of it that cannot be spliced (the reason), and since the routine does not
+          ship it is left as the control's rather than refused. *)
 }
 
 type plan = {
@@ -169,6 +171,7 @@ type plan = {
   abandonments : int;
 }
 
+let is_spliced p = match p.splice with `Spliced _ -> true | `Untargeted | `Left _ -> false
 let entry_id (e : SC.entry) = String.prefix e.SC.source_digest 12
 
 let kind_name = function
@@ -259,7 +262,7 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
   in
   (* Refusals for an entry holding a target: the segmentation, the codes cut, and any whole-routine
      prelude must agree, since everything but the targets' schedules comes from the control. *)
-  let check_aligned key (c : SC.entry) (t : SC.entry) =
+  let aligned_identity key ~hits (c : SC.entry) (t : SC.entry) =
     let id = entry_id c in
     match (c.SC.segments, t.SC.segments) with
     | None, _ | _, None ->
@@ -297,7 +300,10 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
                          treatment %s/%d units/%s"
                         id i (kind_name cs.SC.seg_kind) cs.SC.seg_units cs.SC.seg_digest
                         (kind_name ts.SC.seg_kind) ts.SC.seg_units ts.SC.seg_digest)))
-            ~finish:(fun _ -> Ok ())
+            ~finish:(fun _ ->
+              SC.splice_final_identity ~control:c.SC.final_identity ~treatment:t.SC.final_identity
+                ~targeted:(List.mem hits ~equal:Int.equal)
+              |> Result.map_error ~f:(Printf.sprintf "entry %s: %s" id))
   in
   (* The routines the control's placement decisions replay to. An entry outside them is replayed
      only when the placement store is bypassed, so a target there that cannot be spliced -- the
@@ -317,12 +323,12 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
            let* splice =
              if List.is_empty hits then Ok `Untargeted
              else
-               match check_aligned key c t with
-               | Ok () -> Ok `Spliced
+               match aligned_identity key ~hits c t with
+               | Ok identity -> Ok (`Spliced identity)
                | Error e when not ships -> Ok (`Left e)
                | Error e -> Error e
            in
-           let spliced = Poly.equal splice `Spliced in
+           let spliced = match splice with `Spliced _ -> true | `Untargeted | `Left _ -> false in
            let rows =
              Option.map c.SC.segments ~f:(fun cs ->
                  let tsegs = Option.value t.SC.segments ~default:[] in
@@ -348,8 +354,7 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
             (module Int)
             pairs
             ~f:(fun p ->
-              if Poly.equal p.splice `Spliced then
-                List.length (positions ~index_entry tg p.control p.treatment)
+              if is_spliced p then List.length (positions ~index_entry tg p.control p.treatment)
               else 0) ))
   in
   let* () =
@@ -370,10 +375,7 @@ let make_plan ?adopt_version ~control ~treatment ~targets () =
     | None -> Ok ()
   in
   let* () =
-    if
-      List.is_empty targets
-      || List.exists pairs ~f:(fun p -> p.ships && Poly.equal p.splice `Spliced)
-    then Ok ()
+    if List.is_empty targets || List.exists pairs ~f:(fun p -> p.ships && is_spliced p) then Ok ()
     else
       Error
         "the targets splice no routine the control's placement decisions ship: the treatment arm \
@@ -402,10 +404,13 @@ let arm_entry plan arm key (c : SC.entry) =
   | Control -> c
   | Treatment -> (
       match
-        List.find plan.pairs ~f:(fun p -> String.equal p.key key && Poly.equal p.splice `Spliced)
+        List.find_map plan.pairs ~f:(fun p ->
+            match p.splice with
+            | `Spliced identity when String.equal p.key key -> Some (p, identity)
+            | `Spliced _ | `Untargeted | `Left _ -> None)
       with
       | None -> c
-      | Some p ->
+      | Some (p, final_identity) ->
           let ts = Option.value_exn p.treatment.SC.segments in
           let rows = Option.value_exn p.rows in
           (* The hybrid was never timed: the control winner's measurements describe another
@@ -413,7 +418,8 @@ let arm_entry plan arm key (c : SC.entry) =
              line emits as null. The unscheduled baseline's time is the routine's, and stays. *)
           {
             c with
-            SC.best_ms = Float.infinity;
+            SC.final_identity;
+            best_ms = Float.infinity;
             default_ms = None;
             default_fingerprint = None;
             mma_best_ms = None;
@@ -452,7 +458,7 @@ let differing_targets plan =
     written. *)
 let write_arm ?cache_dir plan ~arm () =
   let cache_dir = Autotune.resolve_cache_dir ?cache_dir ~search:true () in
-  if not (List.exists plan.pairs ~f:(fun p -> Poly.equal p.splice `Spliced)) then
+  if not (List.exists plan.pairs ~f:is_spliced) then
     Error "nothing is targeted: both arms would replay the control"
   else if
     Stdlib.Sys.file_exists cache_dir
@@ -526,7 +532,7 @@ let describe plan =
   let left p =
     match p.splice with
     | `Left reason -> [ line "splice: NOT spliced: %s" reason ]
-    | `Untargeted | `Spliced -> []
+    | `Untargeted | `Spliced _ -> []
   in
   let pair_lines p =
     let id = entry_id p.control ^ ship_note p in
@@ -730,7 +736,7 @@ let replay_verdict plan ~looked_up ~arm_reports =
         List.exists plan.placements ~f:(fun (pkey, _) -> String.equal key pkey))
   in
   let decided = decision_lookups > 0 && arm_reports = decision_lookups in
-  let left p = match p.splice with `Left _ -> true | `Untargeted | `Spliced -> false in
+  let left p = match p.splice with `Left _ -> true | `Untargeted | `Spliced _ -> false in
   match List.find plan.pairs ~f:(fun p -> looked p && left p) with
   | Some p ->
       Error
@@ -746,7 +752,7 @@ let replay_verdict plan ~looked_up ~arm_reports =
             candidate shipped is not the control's"
            decision_lookups arm_reports)
   | None ->
-      if List.exists plan.pairs ~f:(fun p -> looked p && Poly.equal p.splice `Spliced) then Ok ()
+      if List.exists plan.pairs ~f:(fun p -> looked p && is_spliced p) then Ok ()
       else
         Error
           "the compile replayed no spliced routine: the two arms time the same control schedules \

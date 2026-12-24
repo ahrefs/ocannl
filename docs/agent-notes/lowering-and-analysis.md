@@ -145,9 +145,11 @@ files.
     (`Low_level.default_traced_array`), or seals through `Ll_builders.sealed`.
   - A new fact about a node that changes the kernel of the same code belongs in
     `Schedule_cache.placement_class`, with a claim in `test/operations/sealed_placement_digest.ml`
-    and a `cache_regime_version` bump. The key is taken before any schedule, so ask the fact of the
-    placements a fission can lead to as well (`Schedule.promote_revisable_scratch`); a fact about a
-    stored node the code never names goes in `Schedule_cache.unnumbered_storage`.
+    and a `cache_regime_version` bump; one about a stored node the code never names goes in
+    `Schedule_cache.unnumbered_storage`. The key is taken before any schedule and must not guess
+    what one will do: a fact that a cut or another op can change goes in
+    `Schedule_cache.final_identity`, which the entry records and every replay checks
+    (`autotune_final_identity`).
 - Both digests over lowered code — the analysis cache's key (`Low_level.analysis_digest`) and the
   schedule cache's canonical identity (`Schedule_cache.canonicalize`) — share ONE walk,
   `Low_level.Canonical_render.emit` (gh-ocannl-563). Render a newly added `Low_level.t` /

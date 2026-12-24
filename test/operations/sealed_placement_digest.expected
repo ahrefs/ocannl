@@ -13,23 +13,26 @@ and leaves the declared one on the device: true
 so a node a schedule can still move has its own key: true
 premise: both are sealed Local, and an earlier routine committed only one: true
 a Local the lineage committed has its own key: true
+but no final identity of its own: what a schedule could still do is no part of the kernels: true
 without buffer_aliasing, observability does not enter the key: true
 with it, a node the planner may alias is marked: true
 and one that observability takes from the planner is not: true
 an output, which no planner may alias, has one key however observable: true
 a node an earlier routine registered as aliased is marked whatever the setting: true
-premise: the scratch node starts Local, observed or not: true
-a fission between its accesses promotes it: true
-after which the planner may alias it: true
-but not when it is observable: true
-without buffer_aliasing the two share a key: true
-with it they do not: true
-(control) their structural digests agree: true
-and scratch the lineage committed, which no fission promotes, has one key either way: true
-scratch in its computation keeps an observable virtual node from holding a buffer: true
-with the scratch promoted, the planner loses the buffers the node reads: true
-without buffer_aliasing what the node reads does not enter the key: true
-with it, it does: true
+a cut that promotes the observed node: the programs share a key: true
+a cut that promotes the observed node: a winner of one is refused to the other: true
+a cut that promotes the observed node: without buffer_aliasing they share a winner: true
+a cut that promotes one of two scratch nodes: the programs share a key: true
+a cut that promotes one of two scratch nodes: a winner of one is refused to the other: true
+a cut that promotes one of two scratch nodes: without buffer_aliasing they share a winner: true
+a cut that promotes neither: the programs share a key: true
+a cut that promotes neither: they share a winner: true
+a cut that promotes neither: without buffer_aliasing they share a winner: true
+scratch that no cut separates: the programs share a key: true
+scratch that no cut separates: they share a winner: true
+scratch that no cut separates: without buffer_aliasing they share a winner: true
+a final identity says where each node lives: true
+an entry that records no identity is refused, even against another such: true
 a stored node the code never names enters the key: where it lives, and how much there is: true
 one the seal stores nowhere does not: true
 nor does the spelling of its placement: true

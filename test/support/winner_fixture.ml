@@ -54,6 +54,19 @@ let extract_entry (entry : SC.entry) : (t, string) Result.t =
   in
   check_structure { prelude = entry.SC.saved; segments }
 
+(* A winner stored before the field existed holds a schedule like any other, and the schedule is all
+   a fixture keeps. *)
+let with_final_identity = function
+  | Sexp.List fields
+    when not
+           (List.exists fields ~f:(function
+             | Sexp.List (Sexp.Atom "final_identity" :: _) -> true
+             | _ -> false)) ->
+      Sexp.List
+        (fields
+        @ [ Sexp.List [ Sexp.Atom "final_identity"; SC.sexp_of_final_identity SC.unrecorded ] ])
+  | payload -> payload
+
 let placements_prefix = "placements-"
 let abandonment_prefix = "abandonment-"
 
@@ -75,7 +88,7 @@ let extract_file path : (t, string) Result.t =
                "cache entry %S is in the %s namespace (abandoned search), not a schedule winner" key
                abandonment_prefix)
         else
-          match SC.entry_of_sexp payload with
+          match SC.entry_of_sexp (with_final_identity payload) with
           | entry -> extract_entry entry
           | exception exn ->
               Error

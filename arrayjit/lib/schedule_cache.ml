@@ -104,27 +104,19 @@ let tn_of_ref c i = Schedule.or_raise_transform (find_tn c i)
    [LL.Canonical_render]. *)
 let decision_tag plc tn = Sexp.to_string (Tn.sexp_of_decision (Tn.Placements.seal_node plc tn))
 
-(* Whether code generation drops [restrict] on a node's pointer: as a candidate the lineage already
-   registered, or by the allocator's own predicate ([Low_level.alias_eligible]), asked of private
-   seals. It is asked twice, since a fission can change the answer: of the placements as they are,
-   and with every [Local] a fission could still promote on the device. A promoted node gets a
-   pointer it did not have, and an observable virtual node whose replay a [Local] blocked becomes
-   replayable, which takes the buffers it reads away from the planner. *)
+(* Whether code generation drops [restrict] on a node's pointer, as the nodes are placed: as a
+   candidate the lineage already registered, or by the allocator's own predicate
+   ([Low_level.alias_eligible]), asked of a private seal. What a fission's promotion would change of
+   it is not predicted here: the answer depends on the cut, and {!final_identity} asks it of the
+   program the cut gave. *)
 let aliasing_class (opt : LL.optimized) =
   let registered = Set.mem opt.LL.optimize_ctx.LL.alias_candidates in
-  if not (Utils.get_global_flag ~default:false ~arg_name:"buffer_aliasing") then fun tn ->
-    if registered tn then "/aliasable" else ""
-  else
-    let as_placed = LL.alias_eligible (LL.seal opt) in
-    let promoted = LL.alias_eligible (LL.seal (Schedule.promote_revisable_scratch opt)) in
-    fun tn ->
-      if registered tn then "/aliasable"
-      else
-        match (as_placed tn, promoted tn) with
-        | false, false -> ""
-        | true, true -> "/aliasable"
-        | true, false -> "/aliasable-unpromoted"
-        | false, true -> "/aliasable-promoted"
+  let eligible =
+    if Utils.get_global_flag ~default:false ~arg_name:"buffer_aliasing" then
+      LL.alias_eligible (LL.seal opt)
+    else fun _ -> false
+  in
+  fun tn -> if registered tn || eligible tn then "/aliasable" else ""
 
 (* What the digest renders of a node's placement (ahrefs/ocannl#1000 §4): where the compile's seal
    puts it, whatever spelling leads there -- a declaration, a constraint or the default -- and the
@@ -385,6 +377,15 @@ let companions (opt : LL.optimized) ~add ~emit_tn ~rank =
   (match opt.LL.merge_node with None -> add "-" | Some tn -> emit_tn tn);
   add ";"
 
+(* [canonicalize]'s placement-aware form, under a given rendering of the nodes. *)
+let canonicalize_placed ~static_indices ~node_class (opt : LL.optimized) : canonical =
+  let aliasing = aliasing_class opt in
+  canonical_of ~static_indices ~node_tag:(node_class ~aliasing opt)
+    ~companions:(fun ~add ~emit_tn ~rank ->
+      companions opt ~add ~emit_tn ~rank;
+      unnumbered_storage ~aliasing opt ~add ~rank)
+    opt.LL.llc
+
 let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.optimized) : canonical =
   (* The placement class enters the digest too: the optimized code can be identical while placements
      differ — [Local] scratch vs an [On_device] buffer — and the generated backend code then differs
@@ -396,15 +397,54 @@ let canonicalize ?(static_indices = []) ?(with_placements = true) (opt : LL.opti
      differently across compilation lineages, so per-segment schedule matching in fissioned replays
      keys on structure only, while disk-cache keys and post-schedule dedup keep the placement-aware
      form. *)
-  if not with_placements then
-    canonical_of ~static_indices ~node_tag:(fun _ -> "") ~companions:(companions opt) opt.LL.llc
-  else
-    let aliasing = aliasing_class opt in
-    canonical_of ~static_indices ~node_tag:(placement_class ~aliasing opt)
-      ~companions:(fun ~add ~emit_tn ~rank ->
-        companions opt ~add ~emit_tn ~rank;
-        unnumbered_storage ~aliasing opt ~add ~rank)
-      opt.LL.llc
+  if with_placements then canonicalize_placed ~static_indices ~node_class:placement_class opt
+  else canonical_of ~static_indices ~node_tag:(fun _ -> "") ~companions:(companions opt) opt.LL.llc
+
+type final_identity = Recorded of string list | Unrecorded [@@deriving sexp, equal]
+
+let unrecorded = Unrecorded
+
+(* No [committed] or [unsettled] mark: they say what a schedule could still do, and none is left to
+   apply. One lineage can have decided what another leaves to the default, so they would also refuse
+   a winner searched on a [timing_ctx] in the very kernels it was timed in. *)
+let final_identity ~static_indices segments =
+  let node_class ~aliasing (opt : LL.optimized) tn =
+    ";" ^ decision_tag opt.LL.optimize_ctx.LL.placements tn ^ aliasing tn
+  in
+  Recorded
+    (List.map segments ~f:(fun opt -> (canonicalize_placed ~static_indices ~node_class opt).digest))
+
+let check_final_identity ~recorded ~found =
+  let kernels = String.concat ~sep:"+" in
+  let refused detail =
+    Error (Schedule_outcome.Illegal_schedule { check = "Schedule_cache.final_identity"; detail })
+  in
+  match (recorded, found) with
+  | Recorded recorded, Recorded found when List.equal String.equal recorded found -> Ok ()
+  | Recorded recorded, Recorded found ->
+      refused
+        (Printf.sprintf
+           "the final identity differs: the schedule gives this program other kernels than the \
+            ones the entry's times were measured on (recorded %s, found %s)"
+           (kernels recorded) (kernels found))
+  | Unrecorded, _ | _, Unrecorded ->
+      refused
+        "the entry records no final identity, so nothing says which kernels its times were \
+         measured on"
+
+let splice_final_identity ~control ~treatment ~targeted =
+  match (control, treatment) with
+  | Recorded control, Recorded treatment -> (
+      match List.zip control treatment with
+      | Ok kernels ->
+          Ok (Recorded (List.mapi kernels ~f:(fun i (c, t) -> if targeted i then t else c)))
+      | Unequal_lengths ->
+          Error
+            (Printf.sprintf
+               "the final identities differ in length: %d control kernels, %d treatment kernels"
+               (List.length control) (List.length treatment)))
+  | Unrecorded, _ -> Error "the control's entry records no final identity"
+  | _, Unrecorded -> Error "the treatment's entry records no final identity"
 
 let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
   (match Tn.Placements.get plc tn with
@@ -837,6 +877,7 @@ type entry = {
   source_digest : string;
   saved : saved_schedule;
   segments : saved_segment list option; [@sexp.option]
+  final_identity : final_identity;
   best_ms : float;
   baseline_ms : float;
   default_ms : float option; [@sexp.option]
@@ -894,8 +935,9 @@ type entry = {
    31: gh-ocannl-1842 -- GPU scalar blocktiles use source-minor stage copies with 16-byte bank padding and 3D workgroup split for shallow K
    32: gh-ocannl-2518 -- GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated residency tier
    33: gh-ocannl-2576 -- narrow discrete GPU blocktiles lose low-gain nopad siblings
+   34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before codegen
 *)
-let entry_version = 33
+let entry_version = 34
 
 let sanitize name =
   String.map name ~f:(fun c ->

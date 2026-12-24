@@ -172,7 +172,10 @@ let () =
     (match (state t.opt, state committed) with
     | (Tn.Local, false), (Tn.Local, true) -> true
     | _ -> false);
-  p "a Local the lineage committed has its own key" (not (same (digest t.opt) (digest committed)))
+  p "a Local the lineage committed has its own key" (not (same (digest t.opt) (digest committed)));
+  let final opt = SC.final_identity ~static_indices:[] [ opt ] in
+  p "but no final identity of its own: what a schedule could still do is no part of the kernels"
+    (SC.equal_final_identity (final t.opt) (final committed))
 
 (* Observability decides no placement of a declared node, but it keeps the node's bytes to itself:
    under the liveness planner that is what keeps [restrict] on its pointer. *)
@@ -198,71 +201,31 @@ let () =
   p "a node an earlier routine registered as aliased is marked whatever the setting"
     (not (same (digest registered) plain))
 
-let planner_may_alias opt = LL.alias_eligible (LL.seal opt)
+(* What a fission's promotion does to aliasing depends on where it cuts, so the key says nothing of
+   it: programs that only a cut tells apart share one, and the final identity, taken of the kernels
+   the schedule gave, decides whether a cached winner is theirs. [view] is an observable virtual
+   node whose replay reads buffers: once it can be replayed they are kept from the planner. *)
+type cut_pair = { joined : bool; mid_as : Tn.memory_mode; reads_mid : bool; observe_mid : bool }
 
-(* Scratch has no pointer to say [restrict] of, until a fission cuts between its accesses and
-   promotes it: then observability decides what it decides of any buffer. The key is taken before
-   the fission, so it has to tell the two programs apart already. *)
 let () =
-  let scratch observed =
-    chain ~mid_as:(Explicit Tn.Local) ~observable:(fun t -> if observed then [ t.mid ] else []) ()
-  in
-  let cut t =
-    let _, segments =
-      Sched.or_raise_transform
-        (Sched.fission_replay
-           ~plan:[ (`Solo, 1); (`Solo, 1) ]
-           ~schedule:(fun _ _ -> Ok (Some []))
-           ~preset:(fun _ -> Ok [])
-           ~zero_sched:(fun _ -> [])
-           ~static_indices:[] t.opt)
-    in
-    List.map segments ~f:(fun (_, _, _, post) ->
-        LL.with_placements t.opt post.LL.optimize_ctx.LL.placements)
-  in
-  let plain = scratch false and observed = scratch true in
-  let on_device t opt = Tn.equal_decision (decision { t with opt } t.mid) Tn.On_device in
-  p "premise: the scratch node starts Local, observed or not"
-    (Tn.equal_decision (decision plain plain.mid) Tn.Local
-    && Tn.equal_decision (decision observed observed.mid) Tn.Local);
-  p_all "a fission between its accesses promotes it" [ plain; observed ] ~f:(fun t ->
-      let cut = cut t in
-      List.length cut = 2 && List.for_all cut ~f:(on_device t));
-  p_all "after which the planner may alias it" (cut plain) ~f:(fun opt ->
-      planner_may_alias opt plain.mid);
-  p_none "but not when it is observable" (cut observed) ~f:(fun opt ->
-      planner_may_alias opt observed.mid);
-  p "without buffer_aliasing the two share a key" (same (digest plain.opt) (digest observed.opt));
-  with_aliasing (fun () ->
-      p "with it they do not" (not (same (digest plain.opt) (digest observed.opt)));
-      p "(control) their structural digests agree"
-        (same
-           (digest ~with_placements:false plain.opt)
-           (digest ~with_placements:false observed.opt));
-      p "and scratch the lineage committed, which no fission promotes, has one key either way"
-        (same (digest (commit_mid_local plain)) (digest (commit_mid_local observed))))
-
-(* A promotion reaches further than the promoted node. An observable virtual node cannot be replayed
-   while its computation reads scratch; once the scratch is promoted it can, and the planner has to
-   leave alone every buffer the replay reads. *)
-let () =
-  let replayed_with_mid reads_mid =
+  let program { joined; mid_as; reads_mid; observe_mid } =
     let node = fresh_nodes () in
     let x = node "spd_x" and mid = node "spd_mid" and scratch = node "spd_scratch" in
     let out = node "spd_out" and view = node "spd_view" in
-    List.iter [ x; mid; out ] ~f:(fun tn -> declare tn (Explicit Tn.On_device));
+    List.iter [ x; out ] ~f:(fun tn -> declare tn (Explicit Tn.On_device));
+    declare mid (Explicit mid_as);
     declare scratch (Explicit Tn.Local);
     declare view (Explicit Tn.Virtual);
     let i = sym () and j = sym () and k = sym () and v = sym () in
+    let fill at = set scratch [| iter at |] (add (get x [| iter at |]) (c 3.)) in
+    let use at = set out [| iter at |] (add (get mid [| iter at |]) (get scratch [| iter at |])) in
     let code =
       seq
         (loop_n i n (set mid [| iter i |] (add (get x [| iter i |]) (c 1.))))
-        (seq
-           (loop_n j n (set scratch [| iter j |] (add (get x [| iter j |]) (c 3.))))
-           (loop_n k n
-              (set out [| iter k |] (add (get mid [| iter k |]) (get scratch [| iter k |])))))
+        (if joined then loop_n k n (seq (fill k) (use k))
+         else seq (loop_n j n (fill j)) (loop_n k n (use k)))
     in
-    let opt = optimize ~name:"spd_replay" ~dump:false code in
+    let opt = optimize ~name:"spd_cut" ~dump:false code in
     let read = get scratch [| iter v |] in
     let read = if reads_mid then add read (get mid [| iter v |]) else read in
     let octx = opt.LL.optimize_ctx in
@@ -271,17 +234,57 @@ let () =
         ~data:[ (None, loop_n v n (set view [| iter v |] read)) ]
     in
     Tn.set_observable view;
-    (mid, { opt with LL.optimize_ctx = { octx with LL.computations } })
+    if observe_mid then Tn.set_observable mid;
+    { opt with LL.optimize_ctx = { octx with LL.computations } }
   in
-  let mid, reading = replayed_with_mid true and mid', sparing = replayed_with_mid false in
-  p "scratch in its computation keeps an observable virtual node from holding a buffer"
-    (planner_may_alias reading mid && planner_may_alias sparing mid');
-  let promoted = Sched.promote_revisable_scratch in
-  p "with the scratch promoted, the planner loses the buffers the node reads"
-    ((not (planner_may_alias (promoted reading) mid)) && planner_may_alias (promoted sparing) mid');
-  p "without buffer_aliasing what the node reads does not enter the key"
-    (same (digest reading) (digest sparing));
-  with_aliasing (fun () -> p "with it, it does" (not (same (digest reading) (digest sparing))))
+  let final plan opt =
+    let _, segments =
+      Sched.or_raise_transform
+        (Sched.fission_replay
+           ~plan:(List.map plan ~f:(fun units -> (`Solo, units)))
+           ~schedule:(fun _ _ -> Ok (Some []))
+           ~preset:(fun _ -> Ok [])
+           ~zero_sched:(fun _ -> [])
+           ~static_indices:[] opt)
+    in
+    SC.final_identity ~static_indices:[] (List.map segments ~f:(fun (_, _, _, post) -> post))
+  in
+  let base = { joined = false; mid_as = Tn.Local; reads_mid = false; observe_mid = false } in
+  let check what ~plan ~accepted one other =
+    let one = program one and other = program other in
+    with_aliasing (fun () ->
+        p (what ^ ": the programs share a key") (same (digest one) (digest other));
+        p
+          (what
+          ^
+          if accepted then ": they share a winner" else ": a winner of one is refused to the other"
+          )
+          (Bool.equal accepted
+             (Result.is_ok
+                (SC.check_final_identity ~recorded:(final plan one) ~found:(final plan other)))));
+    p
+      (what ^ ": without buffer_aliasing they share a winner")
+      (Result.is_ok (SC.check_final_identity ~recorded:(final plan one) ~found:(final plan other)))
+  in
+  check "a cut that promotes the observed node" ~plan:[ 1; 2 ] ~accepted:false base
+    { base with observe_mid = true };
+  check "a cut that promotes one of two scratch nodes" ~plan:[ 1; 2 ] ~accepted:false
+    { base with reads_mid = true }
+    { base with reads_mid = true; observe_mid = true };
+  check "a cut that promotes neither" ~plan:[ 3 ] ~accepted:true base
+    { base with observe_mid = true };
+  let inseparable = { base with joined = true; mid_as = Tn.On_device } in
+  check "scratch that no cut separates" ~plan:[ 1; 1 ] ~accepted:true inseparable
+    { inseparable with reads_mid = true };
+  p "a final identity says where each node lives"
+    (not
+       (SC.equal_final_identity
+          (final [ 3 ] (program base))
+          (final [ 3 ] (program { base with mid_as = Tn.On_device }))));
+  let identity = final [ 3 ] (program base) in
+  p_all "an entry that records no identity is refused, even against another such"
+    [ identity; SC.unrecorded ] ~f:(fun found ->
+      Result.is_error (SC.check_final_identity ~recorded:SC.unrecorded ~found))
 
 (* A store entry the code never names is still declared, counted or allocated. The digest lists it
    by content: it has no place in the code to be numbered by. *)

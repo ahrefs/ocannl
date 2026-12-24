@@ -6063,7 +6063,7 @@ module Search_state_parts = struct
      forwarding without loosening the scan. *)
   let store_crown_cache ~cache_dir ~(settings_guard : SC.settings_guard) ~use_cache ~pinning
       ~(regime : SC.regime) ~base_digest ~key ~facts ~search_shape ~floor_unmeasured ~nothing_timed
-      ~(best_form : form option) ~best_ms ~best_spread ~trajectory_steps
+      ~(best_form : (form * SC.final_identity) option) ~best_ms ~best_spread ~trajectory_steps
       ~(baseline : baseline_summary) ~(digests : digest_tables) ~(timings : timing_counts)
       ~(control : search_control) ~(beam_finals : beam_finals_state) : SC.entry option =
     (* gh-ocannl-2919: refuse before storing or pinning if any tracked regime-affecting setting
@@ -6095,8 +6095,9 @@ module Search_state_parts = struct
       if pinning && timings.n_timings_contended > 0 then
         logf "%d timing window(s) were refused as unusable: pinning the crown anyway"
           timings.n_timings_contended;
+      let form, final_identity = Option.value_exn best_form ~message:timed_winner_exists in
       let saved, segments =
-        match Option.value_exn best_form ~message:timed_winner_exists with
+        match form with
         | Whole_saved saved -> (saved, None)
         | Fiss_saved segs -> ([], Some segs)
         | Split_saved (prelude, segs) -> (prelude, Some segs)
@@ -6111,6 +6112,7 @@ module Search_state_parts = struct
           source_digest = base_digest;
           saved;
           segments;
+          final_identity;
           best_ms;
           baseline_ms = baseline.bl_ms;
           (* gh-ocannl-579: a measurement of the program, stored like the two above so the flip
@@ -6444,16 +6446,26 @@ let extend_spec ~digest_after (form : form) (u : unit_gen) (op : SC.saved_optop)
       Some (Fiss (F_split_saved (prelude, extend segs i, Some (move (Some i)))))
   | _ -> None
 
+(* What a transform made of the program, read once the gate let it through: by the search, which
+   stores a winner's [cap_final], and by a replay, which checks its own against the stored one. *)
+type captured = {
+  cap_form : form;
+  cap_units : unit_gen list;
+  cap_opts : LL.optimized list;
+  cap_digest_after : string;
+  cap_final : SC.final_identity;
+}
+
 type candidate_transform_plan = {
   ct_transform : LL.optimized -> (LL.optimized list, Sched.refusal) Result.t;
   ct_duplicate : string option ref;
-  ct_captured : (form * unit_gen list * LL.optimized list * string) option ref;
+  ct_captured : captured option ref;
   ct_pristine : LL.optimized option ref;
 }
 
-let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indices ~canon ~limits
-    ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec :
-    candidate_transform_plan =
+let candidate_transform ?seen ?recorded ?(on_privatize_drops = fun _ -> ()) ~static_indices ~canon
+    ~limits ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+    : candidate_transform_plan =
   let duplicate = ref None in
   let gate ~digest_after opts : (LL.optimized list, Sched.refusal) Result.t =
     if Option.exists seen ~f:(fun seen -> Hash_set.mem seen digest_after) then (
@@ -6475,12 +6487,23 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
            }))
     else Ok opts
   in
+  let captured = ref None in
+  let finish cap_form cap_units cap_opts ~digest_after =
+    let open Result_syntax in
+    let* cap_opts = gate ~digest_after cap_opts in
+    let cap_final = SC.final_identity ~static_indices cap_opts in
+    let+ () =
+      Option.value_map recorded ~default:(Ok ()) ~f:(fun recorded ->
+          SC.check_final_identity ~recorded ~found:cap_final)
+    in
+    captured := Some { cap_form; cap_units; cap_opts; cap_digest_after = digest_after; cap_final };
+    cap_opts
+  in
   let preset_sched ?block_size ?(config_thresholds = false) opt =
     segment_preset ?block_size
       ~presets:(if config_thresholds then `Config else `Search)
       ~is_gpu ~is_cpu ~limits opt
   in
-  let captured = ref None in
   let pristine = ref None in
   let ct_transform =
     let open Result_syntax in
@@ -6503,13 +6526,9 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           in
           let* opt' = Sched.apply_classified ~static_indices sched opt in
           let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
-          captured :=
-            Some
-              ( Whole_saved saved,
-                [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ],
-                [ opt' ],
-                digest_after );
-          gate ~digest_after [ opt' ]
+          finish (Whole_saved saved)
+            [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ]
+            [ opt' ] ~digest_after
     | Fiss flavor ->
         fun opt ->
           if strict_replay then pristine := Some opt;
@@ -6629,10 +6648,35 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             if List.is_empty prelude_saved then Fiss_saved segs
             else Split_saved (prelude_saved, segs)
           in
-          captured := Some (form, units, posts, digest_after);
-          gate ~digest_after posts
+          finish form units posts ~digest_after
   in
   { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
+
+(* The replay of a stored entry's schedules. A fissioned entry with a non-empty [saved] is a
+   split-reduce winner: [saved] is the whole-routine prelude, [segments] the post-prelude
+   per-segment schedules. *)
+let spec_of_saved ~saved ~segments =
+  match segments with
+  | Some segs when not (List.is_empty saved) -> Fiss (F_split_saved (saved, segs, None))
+  | Some segs -> Fiss (F_saved (segs, None))
+  | None -> Whole (W_saved (saved, None))
+
+(* The identity a search would have stored with a winner of this saved form: the replay's own
+   transform, on the lowering the tuner would hand it. For planting an entry. *)
+let final_identity_of_saved ~facts ~limits ~capabilities ~static_indices base_opt ~saved ~segments =
+  let spec = spec_of_saved ~saved ~segments in
+  let { ct_transform; ct_captured; _ } =
+    candidate_transform ~static_indices
+      ~canon:(SC.canonicalize ~static_indices base_opt)
+      ~limits
+      ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
+      ~accum_prec:capabilities.Ir.Backend_intf.accum_prec
+      ~is_gpu:(Ir.Backend_intf.binds_hardware_grid facts)
+      ~is_cpu:(Ir.Backend_intf.renders_on_host_pool facts)
+      ~provenance:Outcome.Cache_replay ~strict_replay:false ~candidate:"planted" spec
+  in
+  Result.map (ct_transform base_opt) ~f:(fun _ ->
+      (Option.value_exn ~message:"the transform captured nothing" !ct_captured).cap_final)
 
 (* gh-ocannl-1780: [model_default]'s selection for one computation, up to the compile it hands
    [sel_transforms] to, under [target] -- the context's own for [model_default], a stand-in's for
@@ -7481,6 +7525,7 @@ module Make (D : Driver) = struct
         (** Every compiled segment ([`Zeros] and [`Solo] segments included, unlike [units]) — the
             code the timing runs actually execute, for calibration analysis. *)
     digest_after : string;
+    final_identity : SC.final_identity;
   }
 
   (* Every candidate derives its CODE from the ONE base lowering ([base_unsunk], with [canon] the
@@ -7529,7 +7574,7 @@ module Make (D : Driver) = struct
      the transform), so the callers keep their post-codegen check, on [routine.segments]. *)
   type gated_compile = Compiled of compiled | Duplicate of string | Failed of Outcome.failure
 
-  let compile_candidate_gated ?name ?label ?seen ?(on_privatize_drops = fun _ -> ())
+  let compile_candidate_gated ?name ?label ?seen ?recorded ?(on_privatize_drops = fun _ -> ())
       ?(keep_code = fun (_ : D.code) -> ()) ?lowering ~static_indices ~base_unsunk ~canon ~limits
       ~is_gpu ~is_cpu ~provenance ctx comp bindings spec : gated_compile =
     let scatter_packets = Sched.scatter_packets_enabled ~facts:(D.backend_facts ctx) in
@@ -7543,8 +7588,8 @@ module Make (D : Driver) = struct
       | Outcome.Cache_replay | Outcome.Advisory | Outcome.User_schedule -> false
     in
     let { ct_transform; ct_duplicate; ct_captured; ct_pristine } =
-      candidate_transform ?seen ~on_privatize_drops ~static_indices ~canon ~limits ~scatter_packets
-        ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
+      candidate_transform ?seen ?recorded ~on_privatize_drops ~static_indices ~canon ~limits
+        ~scatter_packets ~accum_prec ~is_gpu ~is_cpu ~provenance ~strict_replay ~candidate spec
     in
     (* The candidate's three stages. Its lineage state comes from the search's one lowering
        ([lowering], gh-ocannl-1526), or from a lowering of its own for a compile into a lineage the
@@ -7579,7 +7624,14 @@ module Make (D : Driver) = struct
     | Error failure -> Failed failure
     | Ok (cctx, routine) -> (
         match !ct_captured with
-        | Some (form, units, all_opts, digest_after) -> (
+        | Some
+            {
+              cap_form = form;
+              cap_units = units;
+              cap_opts = all_opts;
+              cap_digest_after = digest_after;
+              cap_final = final_identity;
+            } -> (
             let refusal =
               match !ct_pristine with
               | Some pristine when strict_replay ->
@@ -7588,7 +7640,8 @@ module Make (D : Driver) = struct
               | Some _ | None -> None
             in
             match refusal with
-            | None -> Compiled { form; cctx; routine; units; all_opts; digest_after }
+            | None ->
+                Compiled { form; cctx; routine; units; all_opts; digest_after; final_identity }
             | Some detail -> (
                 (* Fatal whatever [strict_failure_classification] says: the check was asked for, and
                    a form the search timed that its own replay refuses is what it exists to stop. *)
@@ -7618,12 +7671,13 @@ module Make (D : Driver) = struct
 
   (* The callers that do not deduplicate: a refused form arrives as the typed [Not_dispatched]
      failure, which each of them already handles as a failed or degenerate compile. *)
-  let compile_candidate ?name ?label ?on_privatize_drops ?keep_code ?lowering ~static_indices
-      ~base_unsunk ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec :
-      compiled Outcome.outcome =
+  let compile_candidate ?name ?label ?recorded ?on_privatize_drops ?keep_code ?lowering
+      ~static_indices ~base_unsunk ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec
+      : compiled Outcome.outcome =
     match
-      compile_candidate_gated ?name ?label ?on_privatize_drops ?keep_code ?lowering ~static_indices
-        ~base_unsunk ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings spec
+      compile_candidate_gated ?name ?label ?recorded ?on_privatize_drops ?keep_code ?lowering
+        ~static_indices ~base_unsunk ~canon ~limits ~is_gpu ~is_cpu ~provenance ctx comp bindings
+        spec
     with
     | Compiled c -> Ok c
     | Failed failure -> Error failure
@@ -8657,17 +8711,19 @@ module Make (D : Driver) = struct
       base.search_ctx comp bindings
 
   (* Winner (and cache-hit) compiles target the caller's context; they replay against the same base
-     lowering as the search's candidates, the caller's lineage lowering to it
-     ([Lineage_refused]). *)
-  let compile_spec_real ?name ?label ?keep_code ~inst ~static_indices (target : compile_real_target)
-      ctx comp bindings provenance spec =
+     lowering as the search's candidates, the caller's lineage lowering to it ([Lineage_refused]).
+     [recorded] is what a replay of a stored form checks its kernels against
+     ([SC.check_final_identity]). *)
+  let compile_spec_real ?name ?label ?recorded ?keep_code ~inst ~static_indices
+      (target : compile_real_target) ctx comp bindings provenance spec =
     costed inst
       ~attempt:(Option.value label ~default:(spec_label spec))
       ~verdict_of:outcome_verdict
       (fun () ->
-        compile_candidate ?name ?label ?keep_code ?lowering:target.crt_lowering ~static_indices
-          ~base_unsunk:target.crt_base_unsunk ~canon:target.crt_canon ~limits:target.crt_limits
-          ~is_gpu:target.crt_is_gpu ~is_cpu:target.crt_is_cpu ~provenance ctx comp bindings spec)
+        compile_candidate ?name ?label ?recorded ?keep_code ?lowering:target.crt_lowering
+          ~static_indices ~base_unsunk:target.crt_base_unsunk ~canon:target.crt_canon
+          ~limits:target.crt_limits ~is_gpu:target.crt_is_gpu ~is_cpu:target.crt_is_cpu ~provenance
+          ctx comp bindings spec)
 
   (* Stage 1 of the prologue: validate [timing_ctx], read hardware limits and capabilities, derive
      [search_shape_settings], and perform the search's one base lowering. *)
@@ -9242,15 +9298,7 @@ module Make (D : Driver) = struct
   let replay_cache_entry ?name ~settings_guard ~(cfg : search_settings)
       ~(inst : call_instrumentation) ~facts ~routine_name ~static_indices ~on_relink_fallback ctx
       comp bindings (base : base) (entry : SC.entry) : searched option =
-    let spec =
-      match entry.SC.segments with
-      (* A fissioned entry with a non-empty [saved] is a split-reduce winner: [saved] is the
-         whole-routine prelude, [segments] the post-prelude per-segment schedules. *)
-      | Some segs when not (List.is_empty entry.SC.saved) ->
-          Fiss (F_split_saved (entry.SC.saved, segs, None))
-      | Some segs -> Fiss (F_saved (segs, None))
-      | None -> Whole (W_saved (entry.SC.saved, None))
-    in
+    let spec = spec_of_saved ~saved:entry.SC.saved ~segments:entry.SC.segments in
     progress_stage inst "cache_replay";
     (* An entry written before the gh-ocannl-532 rule can name the serial baseline as the winner: it
        was timed then, and it won by default whenever every candidate failed to compile — the state
@@ -9271,8 +9319,8 @@ module Make (D : Driver) = struct
        included (review round 2). *)
     let replay_compile =
       record_replay_compiles inst (fun () ->
-          compile_spec_real ?name ~keep_code ~inst ~static_indices (compile_target_of ~ctx base) ctx
-            comp bindings Outcome.Cache_replay spec)
+          compile_spec_real ?name ~recorded:entry.SC.final_identity ~keep_code ~inst ~static_indices
+            (compile_target_of ~ctx base) ctx comp bindings Outcome.Cache_replay spec)
     in
     match replay_compile with
     | Ok c when not (shipped_dispatchable ~is_gpu:base.is_gpu c) ->
@@ -9545,6 +9593,7 @@ module Make (D : Driver) = struct
                     ];
                   all_opts = [ env.base.base_opt ];
                   digest_after = env.base.base_digest;
+                  final_identity = c.final_identity;
                 },
               None )
         | Error (Outcome.Classified classified) ->
@@ -11326,7 +11375,7 @@ module Make (D : Driver) = struct
           Ir.Resource_fault_injection.Autotune_before_winner_replay;
         let kept_code = ref None in
         match
-          compile_spec_real ?name:env.name ~label
+          compile_spec_real ?name:env.name ~label ~recorded:entry.SC.final_identity
             ~keep_code:(fun code -> kept_code := Some code)
             ~inst:env.inst ~static_indices:env.static_indices env.real_target env.ctx env.comp
             env.bindings Outcome.Candidate spec
@@ -11595,7 +11644,7 @@ module Make (D : Driver) = struct
         ~pinning:env.cfg.pinning ~regime:env.base.regime ~base_digest:env.base.base_digest
         ~key:env.base.key ~facts:env.facts ~search_shape:env.base.search_shape ~floor_unmeasured
         ~nothing_timed
-        ~best_form:(Option.map best_c ~f:(fun c -> c.form))
+        ~best_form:(Option.map best_c ~f:(fun c -> (c.form, c.final_identity)))
         ~best_ms ~best_spread:(winner_spread st best_c) ~trajectory_steps:st.pool.trajectory_steps
         ~baseline:st.baseline ~digests:st.digests ~timings:st.timings ~control:st.control
         ~beam_finals:st.beam_finals

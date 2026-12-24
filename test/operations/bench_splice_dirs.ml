@@ -43,8 +43,28 @@ let src_treat_only = "5555" ^ String.make 28 '5'
 let seg ?(kind = `Normal) ?(units = 1) digest saved : SC.saved_segment =
   { seg_kind = kind; seg_units = units; seg_digest = digest; seg_saved = saved }
 
-let entry ?(version = SC.entry_version) ?saved ?segments ~source_digest () =
-  { (Cache_plant.entry ?saved ?segments ~backend:"synthetic" ~source_digest ()) with SC.version }
+(* No program is lowered here, so a schedule stands for the kernel it gives: enough to tell whose
+   kernels an entry names. *)
+let identity_of schedules =
+  SC.final_identity_of_sexp
+    (Sexp.List
+       [
+         Sexp.Atom "Recorded";
+         Sexp.List
+           (List.map schedules ~f:(fun s ->
+                Sexp.Atom (Sexp.to_string (SC.sexp_of_saved_schedule s))));
+       ])
+
+let entry ?(version = SC.entry_version) ?(saved = []) ?segments ?final_identity ~source_digest () =
+  let schedules =
+    Option.value_map segments ~default:[ saved ]
+      ~f:(List.map ~f:(fun (s : SC.saved_segment) -> s.SC.seg_saved))
+  in
+  let final_identity = Option.value final_identity ~default:(identity_of schedules) in
+  {
+    (Cache_plant.entry ~saved ?segments ~final_identity ~backend:"synthetic" ~source_digest ()) with
+    SC.version;
+  }
 
 let placement ~outcome decision : SC.placement_entry =
   {
@@ -157,6 +177,7 @@ let all_dirs =
     "autotune_cache_splice_t_count";
     "autotune_cache_splice_t_prelude";
     "autotune_cache_splice_t_whole";
+    "autotune_cache_splice_t_unrecorded";
     "autotune_cache_splice_t_source";
     "autotune_cache_splice_t_arm_b";
     "autotune_cache_splice_arm_left";
@@ -199,6 +220,14 @@ let () =
          Float.equal e.SC.best_ms Float.infinity
          && Option.is_none e.SC.mma_best_ms && Option.is_none e.SC.best_steps
          && Option.is_none e.SC.default_ms));
+  let names_kernels ~cache_dir key schedules =
+    Option.value_map (entry_of ~cache_dir key) ~default:false ~f:(fun e ->
+        SC.equal_final_identity e.SC.final_identity (identity_of schedules))
+  in
+  pf "a spliced entry names the kernels it replays to: the treatment's at the targets"
+    (names_kernels ~cache_dir:arm_t_cache_dir "k-step" [ split 256; []; coal; coal; split 32 ]
+    && names_kernels ~cache_dir:arm_t_cache_dir "k-arm-b" [ coal; split 16 ]
+    && names_kernels ~cache_dir:arm_t_cache_dir "k-small" [ split 64 ]);
   pf "an entry replayed unchanged keeps its measurements"
     (Option.value_map (entry_of ~cache_dir:arm_c_cache_dir "k-step") ~default:false ~f:(fun e ->
          Float.equal e.SC.best_ms 0.));
@@ -299,6 +328,12 @@ let () =
        ~step_entry:(entry ~saved:coal ~source_digest:src_step ())
        ())
     ~mentions:"whole-routine";
+  refusal "a target in an entry that does not say which kernels it measured"
+    (refused_treatment ~cache_dir:"autotune_cache_splice_t_unrecorded"
+       ~step_entry:
+         (entry ~segments:treatment_step ~final_identity:SC.unrecorded ~source_digest:src_step ())
+       ())
+    ~mentions:"the treatment's entry records no final identity";
   refusal "one key held for two source digests"
     (refused_treatment ~cache_dir:"autotune_cache_splice_t_source"
        ~arm_b:(entry ~segments:[ seg d_q coal; seg d_b (split 16) ] ~source_digest:src_small ())

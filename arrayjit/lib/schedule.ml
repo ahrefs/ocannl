@@ -10051,16 +10051,6 @@ let committed_scratch plc tn =
   Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.Local
   && is_pinned plc { pr_node = tn; pr_by = Low_level.settled_by }
 
-let promote_revisable_scratch (opt : Low_level.optimized) : Low_level.optimized =
-  let given = opt.optimize_ctx.placements in
-  let promoted plc tn =
-    if Tn.equal_decision (Tn.Placements.seal_node given tn) Tn.Local then
-      Result.ok (promoted_placements plc { pr_node = tn; pr_by = Low_level.settled_by })
-      |> Option.value ~default:plc
-    else plc
-  in
-  Low_level.with_placements opt (Set.fold (Low_level.store_nodes opt) ~init:given ~f:promoted)
-
 let promote (opt : Low_level.optimized) promotions : (Low_level.optimized, refusal) Result.t =
   Result_syntax.(
     let+ placements =

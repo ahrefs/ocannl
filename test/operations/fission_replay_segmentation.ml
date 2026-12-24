@@ -158,7 +158,7 @@ let cache_key rut = Cache_plant_ctx.key rut.snap rut.base_canon
 
 (* A fissioned winner stored the way [Autotune.tune] stores one. *)
 let store ~cache_dir rut segments =
-  Cache_plant_ctx.plant ~segments ~cache_dir rut.snap rut.base_canon
+  Cache_plant_ctx.plant ~segments ~base_opt:rut.base_opt ~cache_dir rut.snap rut.base_canon
 
 let tune ?search ~name ~cache_dir comp ~read =
   let report = ref None in

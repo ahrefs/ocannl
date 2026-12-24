@@ -124,15 +124,53 @@ val canonicalize :
     marked when a schedule could still move it to workgroup memory, and when the liveness planner
     could alias its buffer ([buffer_aliasing]), since both change the kernel; a [Local] one when an
     earlier routine committed it, since fission can no longer promote it. Nothing is settled in the
-    argument. With [buffer_aliasing] on, a node is marked as well when the planner could alias it
-    only once a fission has promoted scratch, or only until then. The nodes of the store that the
-    code never names and the seal stores somewhere are listed by content, unnumbered, since the
-    renderer declares them and the hardware gate counts them. [with_placements = false] omits the
-    placement classes and that list, giving the {e structural} identity: byte-identical segments can
-    be placed differently across compilation lineages, so per-segment schedule matching in fissioned
-    replays keys on structure only. The binder/tensor-node numbering is identical either way.
-    [static_indices] must be the same list the code was lowered with ({!Indexing.bound_symbols} of
-    the compile's bindings). *)
+    argument. The nodes of the store that the code never names and the seal stores somewhere are
+    listed by content, unnumbered, since the renderer declares them and the hardware gate counts
+    them. [with_placements = false] omits the placement classes and that list, giving the
+    {e structural} identity: byte-identical segments can be placed differently across compilation
+    lineages, so per-segment schedule matching in fissioned replays keys on structure only. The
+    binder/tensor-node numbering is identical either way. [static_indices] must be the same list the
+    code was lowered with ({!Indexing.bound_symbols} of the compile's bindings). *)
+
+(** {2 The final identity}
+
+    A cache key is computed before the winner is known, and a winner's fission can promote scratch
+    to the device: which nodes, and so which buffers the liveness planner may then alias, depends on
+    where it cuts. Two programs with one key can end in different kernels, and the key does not
+    predict it ([docs/design/gh-ocannl-1000.md] §4). An entry records instead what its winner's
+    schedule made of the program, and a replay checks the program it is about to compile. *)
+
+type final_identity = private
+  | Recorded of string list  (** One digest per segment, in order. *)
+  | Unrecorded  (** Only {!unrecorded} makes it: an entry planted by hand. No replay accepts it. *)
+[@@deriving sexp, equal]
+
+val final_identity :
+  static_indices:Indexing.static_symbol list -> Low_level.optimized list -> final_identity
+(** The identity of the kernels a schedule gives, from its segments (one for a whole-routine
+    schedule) as the transform hands them to code generation: their code, where the seal puts each
+    node, and what the liveness planner may alias. Marks of {!canonicalize} that say what a schedule
+    could still do are left out, so lineages that seal the same layout agree. *)
+
+val unrecorded : final_identity
+(** For a test that plants an entry by hand. *)
+
+val check_final_identity :
+  recorded:final_identity -> found:final_identity -> (unit, Schedule_outcome.cause) Result.t
+(** [Error] where the two differ, and where [recorded] is {!Unrecorded}, each with its own detail.
+*)
+
+val splice_final_identity :
+  control:final_identity ->
+  treatment:final_identity ->
+  targeted:(int -> bool) ->
+  (final_identity, string) Result.t
+(** The identity of a hybrid of two entries of one program that cut it alike: the treatment's
+    kernels at the [targeted] segments, the control's elsewhere (the splice-segments A/B,
+    gh-ocannl-1277). Every kernel it names was measured in one of the two. A replay of the hybrid
+    checks it like any other, so a segment that does depend on its neighbours' schedules is refused,
+    never replayed unnoticed. [Error] where either entry is {!Unrecorded} or the two differ in
+    length. *)
 
 val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}
@@ -402,6 +440,11 @@ type entry = {
           split-reduce winner (gh-ocannl-484 task 3), where it holds the whole-routine prelude —
           resolved against the {e base} canonical form and applied before fission, the segments then
           describing the {e post-prelude} routine. *)
+  final_identity : final_identity;
+      (** The kernels the times below were measured on ({!val-final_identity}). A replay computes
+          the same function of its own transform's result and refuses the entry where they differ,
+          before code generation. Not optional: a file without the field does not decode, and is a
+          miss. *)
   best_ms : float;  (** The winning candidate's measured time, for diagnostics. *)
   baseline_ms : float;
       (** The unscheduled baseline's measured time, for diagnostics; [infinity] on GPU backends,

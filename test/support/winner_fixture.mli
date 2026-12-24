@@ -30,7 +30,8 @@
     [(segments ())], and segments with non-positive unit counts are refused with a named error.
     Older [entry_version] values whose payload schema decodes with
     {!Ir.Schedule_cache.entry_of_sexp} are accepted without checking [entry_version] or
-    [cache_regime_version]. *)
+    [cache_regime_version]. So are entries that predate {!Ir.Schedule_cache.entry.final_identity}: a
+    fixture keeps the schedule alone, and says nothing of the kernels it gave. *)
 
 open Base
 

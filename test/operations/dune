@@ -1728,6 +1728,30 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ (name autotune_final_identity)
+ ; cc-vector-width: independent -- the scripted times crown a fissioned preset, whatever is seeded
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules autotune_final_identity)
+ (libraries
+  base
+  ocannl
+  sexplib
+  stderr_capture
+  arrayjit.verdict
+  test_utils
+  cache_plant_ctx
+  scripted_search
+  arrayjit.ir
+  arrayjit.utils
+  arrayjit.context
+  arrayjit.autotune)
+ (preprocess
+  (pps ppx_here ppx_ocannl)))
+
 (executable
  ; ocannl-backend-default: seeded-plan -- CUDA/HIP seeded sweep decides F_swap vs F_sketch singles in slow-autotune_fission_sketch
  (name autotune_fission_sketch)

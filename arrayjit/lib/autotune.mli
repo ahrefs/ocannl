@@ -181,6 +181,19 @@ val digest_tag : string -> string
     [autotune_log] lines print and that a beam-round candidate's label names its parent by
     ([F_saved[N segs from <tag>]+seg<i>:<move>], gh-ocannl-1230). Exposed for tests. *)
 
+val final_identity_of_saved :
+  facts:Ir.Backend_intf.backend_facts ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  capabilities:Ir.Backend_intf.codegen_capabilities ->
+  static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  saved:Ir.Schedule_cache.saved_schedule ->
+  segments:Ir.Schedule_cache.saved_segment list option ->
+  (Ir.Schedule_cache.final_identity, Ir.Schedule_outcome.cause) Result.t
+(** The {!Ir.Schedule_cache.entry.final_identity} a search on such a backend would have stored with
+    a winner of this saved form for this lowering, by the transform a replay of it runs; [Error]
+    where that transform refuses the form. For a test that plants an entry a replay is to accept. *)
+
 val sketch_params_label : sketch_params -> string
 (** How a sketch's parameters print inside its candidate label ([W_sketch[...]], and each entry of
     [F_sketch[...]]) in the [autotune_log] lines and {!report.best_label}: every field renders, so

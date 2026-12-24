@@ -11,6 +11,7 @@ Sources naming a schedule cache directory, all with the `autotune_cache` prefix 
   test/operations/autotune_deferred_gc.ml
   test/operations/autotune_device_memory.ml
   test/operations/autotune_dispersion_attribution.ml
+  test/operations/autotune_final_identity.ml
   test/operations/autotune_fission_sketch.ml
   test/operations/autotune_fission_sketch_scripted.ml
   test/operations/autotune_hopeless_window.ml

@@ -475,7 +475,7 @@
  (name cache_plant_ctx)
  (package neural_nets_lib)
  (modules cache_plant_ctx)
- (libraries base arrayjit.ir arrayjit.context test_utils))
+ (libraries base arrayjit.ir arrayjit.autotune arrayjit.context test_utils))
 
 (library
  (name tropical_routes)

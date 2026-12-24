@@ -797,11 +797,6 @@ val committed_scratch : Tnode.Placements.open_ -> Tnode.t -> bool
 (** Whether an earlier routine of the lineage committed the node [Local]: no fission can promote it,
     so its accesses stay in one kernel, where a [Local] this compile may still revise can cross. *)
 
-val promote_revisable_scratch : Low_level.optimized -> Low_level.optimized
-(** The routine with every [Local] a fission could still promote placed [On_device], as if a kernel
-    boundary fell between the accesses of each. For questions about what a fission can lead to
-    ({!Schedule_cache.canonicalize}); no fission promotes a node that no boundary separates. *)
-
 val settled_on_device : Tnode.Placements.open_ -> Tnode.t -> bool
 (** Whether the node's placement is settled [On_device] in this lineage: the one placement the
     shared epilogue placement of {!constructor-Fuse_epilogue} leaves alone. *)
