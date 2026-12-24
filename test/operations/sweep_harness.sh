@@ -265,7 +265,15 @@ for wt_case in cc:sweep cc-oracle-widen:sweep cc-outlined:sweep-cc-outlined \
   grep -q "m4-max/${wt_case%%:*}: incremental-pass " <<<"$wt_run"
   awk -F '\t' -v cwd="$wt_root/${wt_case#*:}" '$1 != cwd {exit 1} {n++} END {if (!n) exit 1}' \
     "$wt_calls"
-  [ -z "$(git -C "$wt_root/${wt_case#*:}" status --porcelain)" ]
+  wt_dir=$wt_root/${wt_case#*:}
+  wt_status=$(git -C "$wt_dir" status --porcelain)
+  if [ -n "$wt_status" ]; then
+    printf 'dirty worktree for %s after sweep:\n' "$wt_case" >&2
+    replayed <<<"$wt_status" >&2
+    git -C "$wt_dir" ls-files --eol -- test/operations/dune >&2
+    git -C "$wt_dir" diff --stat >&2
+    false
+  fi
 done
 
 # Per-unit state distinguishes a standing red from two transitions that need an

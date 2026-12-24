@@ -933,10 +933,16 @@ done
 # Aggregator --summary CLI/I/O refusals, control-char record refusals, atomic
 # overwrite without stage residue, and no-write on malformed records.
 expect_rc() { # expected_rc cmd...
-  local want=$1 got=0
+  local want=$1 got=0 output
   shift
-  "$@" >/dev/null 2>&1 || got=$?
-  [ "$got" -eq "$want" ]
+  output=$("$@" 2>&1) || got=$?
+  if [ "$got" -ne "$want" ]; then
+    printf 'expect_rc: expected exit %s, got %s for' "$want" "$got" >&2
+    printf ' %q' "$@" >&2
+    printf '\n' >&2
+    replayed <<<"$output" >&2
+    return 1
+  fi
 }
 expect_rc 2 "$aggregate" --summary
 expect_rc 2 "$aggregate" --summary '' --known cc
