@@ -430,6 +430,21 @@ let checked_add_footprint ~what a b =
       @@ Utils.User_error
            (Printf.sprintf "%s: total footprint byte size (%d + %d) overflows int" what a b)
 
+let pool_bytes pools = Indexing.Checked.Int.sum ~lo:0 pools
+
+let pool_bytes_string = function
+  | Some n -> Int.to_string n
+  | None -> Printf.sprintf "%d (saturated)" Int.max_value
+
+let plan_delta_bytes ~working ~shared ~rooted =
+  let what = "Backends.plan_delta_bytes" in
+  let bytes pools =
+    match pool_bytes pools with
+    | Some n -> n
+    | None -> raise (Utils.User_error (what ^ ": total pool byte size overflows int"))
+  in
+  (bytes working, checked_add_footprint ~what (bytes shared) (bytes rooted))
+
 let floor_sum ?(init = 0) nodes =
   List.fold nodes ~init ~f:(fun total tn ->
       checked_add_footprint ~what:"Backends.floor_layout" total (size_in_bytes_of tn))
@@ -1766,6 +1781,11 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       dp_new_root_constants = plan_group ~cap ~constant:true rooted;
     }
 
+  let delta_bytes plan =
+    let pools = Option.value_map ~default:[] ~f:(fun gl -> gl.gl_pools) in
+    plan_delta_bytes ~working:(pools plan.dp_working) ~shared:(pools plan.dp_new_constants)
+      ~rooted:(pools plan.dp_new_root_constants)
+
   (* The pool allocations of one delta, counted at the shared seam: what [allocate_delta] and the
      link-free probe both run, so the device sees the same requests from either. [minted] is what
      this transaction allocated, so a failure part way through can give it back; [held] the bytes
@@ -1777,9 +1797,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      memory something else left resident -- which is how a 28 GB materialize-all delta on a 12 GiB
      card, refused at its third 4 GiB pool, was reported as 8.6 GB "still resident after arm A". So
      the refusal says so. *)
-  type pool_tx = { tx_name : string; minted : int list ref; held : int ref }
+  type pool_tx = { tx_name : string; minted : int list ref; held : int option ref }
 
-  let new_pool_tx ~name = { tx_name = name; minted = ref []; held = ref 0 }
+  let new_pool_tx ~name = { tx_name = name; minted = ref []; held = ref (Some 0) }
 
   (* Mints a pool id per planned pool up front, then allocates each; returns the ids in [pools]
      order. [~constant] is the group's class, for the census and the refusal's detail. *)
@@ -1791,7 +1811,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           pool_id)
     in
     let count = Array.length pool_ids in
-    let group_bytes = List.sum (module Int) pools ~f:Fn.id in
+    let group_bytes = pool_bytes pools in
     List.iteri pools ~f:(fun index size_in_bytes ->
         let pool_id = pool_ids.(index) in
         (try
@@ -1799,7 +1819,10 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
              ~artifact:(Pool { device_id = device.device_id; pool_id; constant = Some constant })
              Delta_pool_before_allocate;
            alloc_pool device ~pool_id ~size_in_bytes
-         with Schedule_outcome.Device_memory_exhausted r when count > 1 || !(tx.held) > 0 ->
+         with
+         | Schedule_outcome.Device_memory_exhausted r
+         when count > 1 || not (List.is_empty !(tx.minted))
+         ->
            let backtrace = Stdlib.Printexc.get_raw_backtrace () in
            Stdlib.Printexc.raise_with_backtrace
              (Schedule_outcome.Device_memory_exhausted
@@ -1807,15 +1830,16 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
                   r with
                   detail =
                     Printf.sprintf
-                      "%s; it was pool %d of %d of %s's %s delta of %d bytes, and this compile's \
-                       %d earlier pool(s), %d bytes, were still allocated when the free bytes were \
+                      "%s; it was pool %d of %d of %s's %s delta of %s bytes, and this compile's \
+                       %d earlier pool(s), %s bytes, were still allocated when the free bytes were \
                        read"
                       r.detail (index + 1) count tx.tx_name
                       (if constant then "constant" else "working")
-                      group_bytes (List.length !(tx.minted)) !(tx.held);
+                      (pool_bytes_string group_bytes) (List.length !(tx.minted))
+                      (pool_bytes_string !(tx.held));
                 })
              backtrace);
-        tx.held := !(tx.held) + size_in_bytes;
+        tx.held := Option.bind !(tx.held) ~f:(Indexing.Checked.Int.add size_in_bytes);
         tx.minted := pool_id :: !(tx.minted);
         (* gh-ocannl-550: the shared seam is where a pool's byte size is known, so it is where the
            per-class census records it. [~constant] separates the two groups, whose lifetimes
@@ -1879,11 +1903,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let plan = plan_delta context ~alias_spans lowered in
     Option.iter floor ~f:(fun floor ->
         let f, _ = floor_layout context floor in
-        let bytes =
-          Option.value_map ~default:0 ~f:(fun gl -> List.sum (module Int) gl.gl_pools ~f:Fn.id)
-        in
-        let working = bytes plan.dp_working
-        and constants = bytes plan.dp_new_constants + bytes plan.dp_new_root_constants in
+        let working, constants = delta_bytes plan in
         if working < f.lf_working_bytes || constants < f.lf_constant_bytes then
           raise
             (Schedule_outcome.Link_floor_violation
@@ -1959,19 +1979,23 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
                 (Tn.debug_name (fst (List.nth_exn gl.gl_group i))))
             (layout_items gl.gl_group)
         in
-        let dedicated = List.fold bump_sizes ~init:0 ~f:( + ) in
-        let total = List.sum (module Int) gl.gl_pools ~f:Fn.id in
+        let dedicated = pool_bytes bump_sizes and total = pool_bytes gl.gl_pools in
+        let savings =
+          match (dedicated, total) with
+          | Some d, Some t ->
+              Printf.sprintf "%.1f%% saved" (100. *. Float.of_int (d - t) /. Float.of_int (max 1 d))
+          | _ -> "savings unknown"
+        in
         let planned =
           Option.value_map alias_spans ~default:0 ~f:(fun spans ->
               List.count gl.gl_group ~f:(fun (key, _) -> Hashtbl.mem spans key))
         in
         Stdlib.Printf.eprintf
-          "buffer aliasing: %s: working pool %d bytes, dedicated packing %d bytes (%.1f%% saved; \
-           %d/%d nodes liveness-planned)\n\
+          "buffer aliasing: %s: working pool %s bytes, dedicated packing %s bytes (%s; %d/%d nodes \
+           liveness-planned)\n\
            %!"
-          name total dedicated
-          (100. *. Float.of_int (dedicated - total) /. Float.of_int (max 1 dedicated))
-          planned (List.length gl.gl_group)
+          name (pool_bytes_string total) (pool_bytes_string dedicated) savings planned
+          (List.length gl.gl_group)
     in
     let passes () =
       (* Pass 2a: working delta -> context-owned pool(s), recorded directly. *)
@@ -2066,15 +2090,11 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let groups =
       List.filter_opt [ plan.dp_working; plan.dp_new_constants; plan.dp_new_root_constants ]
     in
-    let bytes gl = List.sum (module Int) gl.gl_pools ~f:Fn.id in
+    let ld_working_bytes, ld_constant_bytes = delta_bytes plan in
     let summary =
       {
-        ld_working_bytes = Option.value_map plan.dp_working ~default:0 ~f:bytes;
-        ld_constant_bytes =
-          List.sum
-            (module Int)
-            (List.filter_opt [ plan.dp_new_constants; plan.dp_new_root_constants ])
-            ~f:bytes;
+        ld_working_bytes;
+        ld_constant_bytes;
         ld_pools = List.sum (module Int) groups ~f:(fun gl -> List.length gl.gl_pools);
         ld_liveness_planned = Option.is_some alias_spans;
       }

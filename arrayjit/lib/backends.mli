@@ -17,6 +17,11 @@ val plan_pool_segments :
     (naming [what] and [debug_name i]) when a single item is negative or exceeds [cap]. Exposed for
     unit testing the segmenting/cap behavior with synthetic sizes. *)
 
+val plan_delta_bytes : working:int list -> shared:int list -> rooted:int list -> int * int
+(** Working and new constant bytes from the planned pool sizes. The link floor comparison and the
+    link summary both require exact totals and raise [Utils.User_error] on overflow. Exposed for
+    testing segmented layouts without allocating the pools. *)
+
 val plan_arena_offsets :
   cap:int -> (int * int * string * (int * int) option) list -> (int list * int) option
 (** gh-ocannl-489 liveness-aware pool layout: lays out

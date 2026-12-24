@@ -181,6 +181,14 @@ let () =
   p "plan_pool_segments: sum overflow splits into two segments"
     (List.equal eq_pair seg_assign [ (0, 0); (1, 0) ]
     && List.equal Int.equal seg_sizes [ over_half; over_half ]);
+  let delta = Backends.plan_delta_bytes in
+  expect_user_error ~what:"link delta refuses overflowing working segments"
+    ~substrings:[ "overflows int" ] (fun () -> delta ~working:seg_sizes ~shared:[] ~rooted:[]);
+  expect_user_error ~what:"link delta refuses overflowing constant groups"
+    ~substrings:[ "overflows int" ] (fun () ->
+      delta ~working:[] ~shared:[ over_half ] ~rooted:[ over_half ]);
+  p "link delta preserves exact maximum totals"
+    (eq_pair (delta ~working:[ m - 1; 1 ] ~shared:[ m - 1 ] ~rooted:[ 1 ]) (m, m));
   let align_assign, align_sizes =
     Backends.plan_pool_segments ~cap:m ~what:"test_pool_align"
       ~debug_name:(fun i -> Printf.sprintf "a%d" i)
@@ -201,6 +209,42 @@ let () =
       Backends.plan_pool_segments ~cap:m ~what:"test_pool_neg"
         ~debug_name:(fun i -> Printf.sprintf "neg%d" i)
         [ (-8, 32) ]);
+
+  (* The write to cell 1 keeps the constant read of cell 0 out of the copy exemption. The entire
+     producer is one cell, so scratch cannot be cheaper. *)
+  let visits ~cap consumer =
+    let x = make_node ~name:"visit_input" [| 1 |] in
+    let a = make_node ~name:"visit_producer" [| 1 |] in
+    let out = make_node ~name:"visit_output" [| 2 |] in
+    let producer = set_at a (fixed 0) (add (mul (get x [| fixed 0 |]) (c 2.)) (c 1.)) in
+    let read = set_at out (fixed 1) (get a [| fixed 0 |]) in
+    let settings = LL.virtualize_settings () in
+    let saved = settings.max_visits in
+    settings.max_visits <- cap;
+    Exn.protect
+      ~finally:(fun () -> settings.max_visits <- saved)
+      ~f:(fun () ->
+        let opt =
+          optimize_pure ~materialized:[ x; out ] ~name:"visit_limit" (seq producer (consumer read))
+        in
+        (opt, a))
+  in
+  let materializes (opt, a) = Tn.Placements.known_non_virtual opt.LL.optimize_ctx.placements a in
+  p "one visit still inlines" (not (materializes (visits ~cap:1 Fn.id)));
+  let wrapped =
+    visits ~cap:1 (fun read ->
+        loop_n (sym ()) 3 (loop_n (sym ()) 3 (loop_n (sym ()) ((m / 9 * 2) + 1) read)))
+  in
+  p "visit product wrapping to one materializes" (materializes wrapped);
+  let opt, a = wrapped in
+  p_exists "inline cost saturates for two operations per visit" opt.flip_candidates ~f:(fun fc ->
+      Tn.equal fc.LL.fc_tn a
+      && List.exists fc.fc_alternatives ~f:(fun fa ->
+          LL.equal_reading fa.LL.fa_flip `Inline && fa.fa_modeled && fa.fa_recompute_cost = m));
+  p "visit width overflow materializes even at max_int cap"
+    (materializes (visits ~cap:m (loop ~upto:m (sym ()))));
+  p "overlapping visits past max_int materialize"
+    (materializes (visits ~cap:m (fun read -> seq (loop_n (sym ()) m read) read)));
 
   Stdio.printf "\n=== C_syntax: heap_locals and local_decl_bytes ===\n";
   let module Heap_syntax = Ir.C_syntax.C_syntax (struct
@@ -251,6 +295,18 @@ let () =
       p "Grid declines per-node byte overflow" (over_cap (zero huge_overflow));
       p "Grid declines aggregate overflow at max_int cap"
         (over_cap (seq (zero huge_valid) (zero small)));
+      let site = grid (seq (zero huge_valid) (zero small)) in
+      let diagnostic =
+        Ir.C_syntax.grid_summary_string
+          {
+            pool = true;
+            pool_rendered = 0;
+            serial = 1;
+            loops = [ { kernel = "k"; loop = "i"; site } ];
+          }
+      in
+      p "Grid names the overflow at max_int cap"
+        (String.is_substring diagnostic ~substring:"overflows int");
       let heap = Heap_syntax.heap_locals ~budget [ small; huge_valid ] in
       p "heap_locals: sum overflow spills huge_valid to heap and keeps small on stack"
         (Set.mem heap huge_valid && not (Set.mem heap small));

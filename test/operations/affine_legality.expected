@@ -45,6 +45,14 @@ fixed on wide axis                 query false        oracle false
 non-zero-based loop                query false        oracle false       
 
 === fiber_cardinality ===
+both fiber bounds exact on 3 by 4: true
+both fiber bounds exact at max_int: true
+negative wrap: saturated lower bound: true
+negative wrap: no finite upper bound: true
+wrap to one: saturated lower bound: true
+wrap to one: no finite upper bound: true
+sum: omit one widest symbol before multiplication: true
+sum: unmentioned multiplier overflows the upper bound: true
 absent symbol product              query Exact 4      oracle fibers 4..4
 all pinned (mixed radix)           query Exact 1      oracle fibers 1..1
 strided (image cells only)         query Exact 1      oracle fibers 1..1

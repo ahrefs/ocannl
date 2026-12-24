@@ -313,15 +313,23 @@ val fiber_cardinality :
     (cells outside the image have zero), otherwise it is a lower bound. [Sub_axis] is read in its IR
     meaning — it pins and mentions nothing, while the flattened component after it pins its own
     symbols — which is exact: a coordinate group has one component, and injective coordinates give
-    an injective address. *)
+    an injective address.
+
+    Both fiber queries assume positive widths and a representable box size. They check the products
+    they actually need, without validating the full box or the individual widths. An overflowing
+    absent-symbol product gives [`At_least Int.max_value], never an exact count. *)
 
 val fiber_cardinality_ub :
-  domain:(Indexing.symbol * int) list -> Indexing.Index_vec.t -> [ `Exact of int | `At_most of int ]
+  domain:(Indexing.symbol * int) list ->
+  Indexing.Index_vec.t ->
+  [ `Exact of int | `At_most of int | `Unknown ]
 (** Upper-bound companion of {!fiber_cardinality}: at most how many points of the loop box [domain]
     map to any single cell of the image of [idcs]. Domain symbols absent from the map contribute the
     product of their widths exactly; when the map is injective on its mentioned symbols that is the
     whole fiber and the bound is exact. Otherwise the mentioned symbols' contribution is bounded per
-    component (see the implementation), and the smallest component-wise bound is taken. *)
+    component (see the implementation), and the smallest component-wise bound is taken. Under the
+    same width and box preconditions as {!fiber_cardinality}, this always fits. If the bound's
+    checked product overflows, the result is [`Unknown]. *)
 
 val image_cardinality_lb :
   ?range:(Indexing.symbol -> (int * int) option) ->
