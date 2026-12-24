@@ -1842,6 +1842,7 @@ let promoted_placements plc { pr_node; pr_by } =
   | Some (Tn.On_device, _) -> Ok plc
   | None | Some ((Local | Never_virtual), _) -> Tn.Placements.propose plc pr_node On_device pr_by
   | Some ((Virtual | Effectively_constant), _) ->
+      (* invariant: only routine-scoped scratch is eligible for promotion across a cut. *)
       invalid_arg
         (Stdlib.Format.asprintf
            "Schedule.fission: %a is virtual or constant, not routine-scoped scratch"

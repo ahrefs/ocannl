@@ -251,18 +251,37 @@ let () =
 
   (* --- 5. Misfit plan Error after the statement-crossing promotions --- *)
   let before = snapshot base_opt in
-  let err_misfit =
-    Sched.fission_replay ~promote_locals:true ~plan:[]
-      ~schedule:(fun _ _ -> Ok None)
-      ~preset:(fun _ -> Ok [])
-      ~zero_sched:(fun _ -> [])
-      ~static_indices:[] base_opt
+  let refused opt plan ~substring =
+    match
+      Sched.fission_replay ~promote_locals:true ~plan
+        ~schedule:(fun _ _ -> Ok None)
+        ~preset:(fun _ -> Ok [])
+        ~zero_sched:(fun _ -> [])
+        ~static_indices:[] opt
+    with
+    | Error (Outcome.Illegal_schedule { check = "Schedule.fission_segmented"; detail }) ->
+        String.is_substring detail ~substring
+    | _ -> false
   in
+  (* Replicating the local in the second segment would read the overwritten cell. *)
+  let scope_cut =
+    let open Ll_test in
+    let mk = node_factory ~first_id:9410 ~dims:[| 1 |] () in
+    let src = mk "src" and dst = mk "dst" and v = LL.get_scope (mk "saved") in
+    let cell = [| fixed 0 |] in
+    let save = get src cell and overwrite = set src cell (c 0.) in
+    optimize_scoped ~name:"fission_scope_cut" ~materialized:[ src; dst ] ~dump:false
+      ~raw:(seq (set dst cell save) overwrite)
+      (LL.unflat_lines
+         [ declare_local v; LL.Set_local (v, save); overwrite; set dst cell (LL.Get_local v) ])
+  in
+  let scope_before = snapshot scope_cut in
   p "misfit plan: returns Illegal_schedule under Schedule.fission_segmented and restores placements"
-    ((match err_misfit with
-       | Error (Outcome.Illegal_schedule { check = "Schedule.fission_segmented"; detail }) ->
-           String.is_substring detail ~substring:"does not cover"
-       | _ -> false)
+    (refused scope_cut
+       [ (`Normal, 3); (`Normal, 1) ]
+       ~substring:"cuts a scope-local definition from its use"
+    && same_placements scope_before scope_cut
+    && refused base_opt [] ~substring:"does not cover"
     && Ll_test.known_local base_opt mid && Ll_test.known_local base_opt mid2
     && same_placements before base_opt);
 

@@ -11,11 +11,11 @@
 
    Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
    [apply_classified] in schedule_transforms.ml or [sketch_schedule] in sketch_families.ml, plus
-   that binding itself. In schedule.ml scan only [fission_state], [fission_segmented],
-   [fission_replay]. All names are required. We use [Read.pattern_name] after the reader's top-level
-   functor inlining. Other later bindings (including [or_raise_transform]) are outside the scan. We
-   do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert], backtrace
-   rethrows) stay fatal during ordinary search.
+   that binding itself. In schedule.ml scan only the bindings named in [fission] below, including
+   their local functions. All names are required. We use [Read.pattern_name] after the reader's
+   top-level functor inlining. Other later bindings (including [or_raise_transform]) are outside the
+   scan. We do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert],
+   backtrace rethrows) stay fatal during ordinary search.
 
    Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
    [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
@@ -52,10 +52,32 @@ type site = { line : int; what : string }
 type region = Through of string | Named of string list
 
 let transforms = Through "apply_classified"
-let fission = Named [ "fission_state"; "fission_segmented"; "fission_replay" ]
+
+(* Once G11 moves fission into its own module, scan that file in full and drop this list. *)
+let fission =
+  Named
+    [
+      "collect_units";
+      "group_units";
+      "promoted_placements";
+      "promote";
+      "reduction_zero_fold";
+      "misfit_segmentation";
+      "segments_of_plan";
+      "fission_state";
+      "schedule_by_kind";
+      "fallback_single";
+      "promote_and_schedule";
+      "finalize_segments";
+      "resolve_derived_segments";
+      "resolve_replayed_segments";
+      "fission_segmented";
+      "fission_replay";
+    ]
+
 let sketches = Through "sketch_schedule"
 let roots = function Through bound -> [ bound ] | Named names -> names
-let describe region = String.concat ~sep:" + " (roots region)
+let describe = function Through bound -> bound | Named _ -> "fission"
 
 let bindings (item : Ppxlib.structure_item) =
   match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
@@ -223,10 +245,8 @@ let () =
       let apply_classified x = x
       let or_raise_transform cause = Schedule_outcome.raise_cause cause|};
   scan "control: only named fission bindings" fission
-    {|let unrelated () = invalid_arg "x"
-      let fission_state x = x
-      let fission_segmented x = x
-      let fission_replay x = x|};
+    ("let unrelated () = invalid_arg \"x\"\n"
+    ^ String.concat ~sep:"\n" (List.map (roots fission) ~f:(fun name -> "let " ^ name ^ " x = x")));
   let scan_file file region =
     scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
   in
