@@ -5638,6 +5638,7 @@ let sketch_seed_params ?capabilities ~is_gpu ~is_cpu ~(limits : Ir.Backend_intf.
    exactly when it has none. Empty off GPU. *)
 type coalesced_verdict = {
   cv_layout : coalesce_layout;
+  cv_output_dims : (int * int) option;
   cv_seeds : sketch_params list;
   cv_refusal : string option;
 }
@@ -5651,7 +5652,9 @@ let coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu
     Idx.discarding_symbols (fun () ->
         let site = match site with Some _ -> site | None -> detect_matmul opt.LL.llc in
         List.map [ Coalesce_columns; Coalesce_contraction ] ~f:(fun layout ->
-            let refused why = { cv_layout = layout; cv_seeds = []; cv_refusal = Some why } in
+            let refused why =
+              { cv_layout = layout; cv_output_dims = None; cv_seeds = []; cv_refusal = Some why }
+            in
             let admitted, admits =
               match layout with
               | Coalesce_columns ->
@@ -5679,7 +5682,13 @@ let coalesced_seeding ?site ?capabilities ~is_gpu ~is_cpu
                     in
                     match seeds with
                     | [] -> refused ("the coalesced site's family has no " ^ admits)
-                    | _ -> { cv_layout = layout; cv_seeds = seeds; cv_refusal = None }))))
+                    | _ ->
+                        {
+                          cv_layout = layout;
+                          cv_output_dims = Some (site.m_ni, site.m_nj);
+                          cv_seeds = seeds;
+                          cv_refusal = None;
+                        }))))
 
 let coalesced_seed_params ?site ?capabilities ~is_gpu ~is_cpu
     ~(limits : Ir.Backend_intf.hardware_limits) (opt : LL.optimized) : sketch_params list =

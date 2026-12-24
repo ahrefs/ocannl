@@ -4029,14 +4029,15 @@ let seeded_candidates_with ?capabilities ~matrix ~limits ~min_reduction ~rank_co
       let all = Sspace.leaves tree in
       let leaves = List.filter all ~f:scalar_blocktile in
       let batch = List.map (site.m_bo @ site.m_bi) ~f:snd in
-      let prefer_batch_grid xs =
-        match List.filter xs ~f:(fun p -> p.sk_batch_grid) with
+      let prefer_batch_grid_by ~params xs =
+        match List.filter xs ~f:(fun x -> (params x).sk_batch_grid) with
         | [] -> xs
         | grid when not (List.is_empty batch) -> grid
         | _ -> xs
       in
       (* A batched site's batch loops launch as grid blocks where the device's [.z] cap admits them
          (the tree refutes the flavor otherwise); serial inside each block otherwise. *)
+      let prefer_batch_grid = prefer_batch_grid_by ~params:Fn.id in
       let leaves = prefer_batch_grid leaves in
       let blocks p =
         (site.m_ni + p.sk_bm - 1)
@@ -4090,28 +4091,25 @@ let seeded_candidates_with ?capabilities ~matrix ~limits ~min_reduction ~rank_co
           || (List.is_empty site.m_bi && List.is_empty site.m_ko)
         then []
         else
-          (* gh-ocannl-2516: judge coalesced padding on the prepared coalesced site's output width
-             (Coalesce_columns merges [last site.m_bi] into [m_j], e.g. 8 heads of 32 columns ->
-             width 256 where a 64-column tile fits with zero padding), never against the uncoalesced
-             [site.m_nj]. *)
-          let coalesced_padded p =
-            let nj =
-              match (p.sk_coalesce, List.last site.m_bi) with
-              | Some Coalesce_columns, Some (_, nh) -> nh * site.m_nj
-              | _ -> site.m_nj
-            in
-            padded_dims ~ni:site.m_ni ~nj p
-          in
+          (* Judge padding on each prepared site, but prefer grid launches and fall back to padded
+             tiles across both layouts together. *)
           let raw =
-            coalesced_seed_params ~site ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
-            |> List.filter ~f:(fun p ->
-                Option.is_some p.sk_coalesce
-                && scalar_blocktile { p with sk_coalesce = None }
-                && is_seeded_tile_shape p && keep_tile p)
-            |> prefer_batch_grid
+            coalesced_seeding ~site ?capabilities ~is_gpu:true ~is_cpu:false ~limits seg
+            |> List.concat_map ~f:(fun v ->
+                match v.cv_output_dims with
+                | None -> []
+                | Some (ni, nj) ->
+                    List.filter_map v.cv_seeds ~f:(fun p ->
+                        if
+                          Option.is_some p.sk_coalesce
+                          && scalar_blocktile { p with sk_coalesce = None }
+                          && is_seeded_tile_shape p && keep_tile p
+                        then Some (p, padded_dims ~ni ~nj p)
+                        else None))
+            |> prefer_batch_grid_by ~params:fst
           in
-          match List.filter raw ~f:(fun p -> not (coalesced_padded p)) with
-          | [] -> raw
+          match List.filter_map raw ~f:(fun (p, padded) -> Option.some_if (not padded) p) with
+          | [] -> List.map raw ~f:fst
           | snug -> snug
       in
       let candidates = uncoalesced @ coalesced in

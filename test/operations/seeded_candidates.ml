@@ -21,12 +21,20 @@ let check name expected layouts d =
       List.iter seeds ~f:(fun q ->
           Stdio.eprintf "%s candidate %s\n%!" name
             (Sexp.to_string (Autotune.sexp_of_sketch_params q)));
+      (* Both column fixtures merge eight heads of 32. A 64-column tile fits only the prepared
+         width, while smaller tiles would witness the layout even at width 32. *)
+      let columns = Some Autotune.Coalesce_columns in
+      let merged_tile =
+        (not (List.mem layouts columns ~equal:Poly.equal))
+        || List.exists seeds ~f:(fun q -> Poly.equal q.sk_coalesce columns && q.sk_bn = 64)
+      in
       p (name ^ " matches each lowering once") (count = expected);
       p
         (name ^ " seeds the original and every available layout in order")
-        (List.equal (Option.equal Poly.equal) layouts
-           (List.remove_consecutive_duplicates ~equal:Poly.equal
-              (List.map seeds ~f:(fun q -> q.Autotune.sk_coalesce)))))
+        (merged_tile
+        && List.equal (Option.equal Poly.equal) layouts
+             (List.remove_consecutive_duplicates ~equal:Poly.equal
+                (List.map seeds ~f:(fun q -> q.Autotune.sk_coalesce)))))
 
 let input l o =
   NTDSL.init ~l ~prec:Ir.Ops.single ~o
