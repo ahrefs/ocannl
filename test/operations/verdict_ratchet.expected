@@ -1034,6 +1034,10 @@ directs a claim-shaped Verdict.pf label to describe the claim: true
 keeps an opened pf when correcting its label: true
 keeps claimf silent on success when correcting its label: true
 shows the original label for a raw print shadowing pf: true
+keeps both arrays and the predicate when correcting a pf_all2 label: true
+keeps both arrays and the tolerance when correcting a pf_close label: true
+keeps the callback when correcting an in_legf label: true
+names the qualified remedy for a formatted claim past an open of another module: true
 every synthetic control has a row in the mutation-run manifest: true
 every control phrase in the mutation-run manifest names a live control: true
 synthetic control labels are pairwise distinct: true
