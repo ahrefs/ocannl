@@ -34,7 +34,7 @@ rigid symbolic concat [Sym(4); 2] discharges At_least_dim 5 and refuses At_least
 tensor-level: a => a^b (a = 2, set_dim b = 2) with fixed index 4 => 0 refuses before closure publication: true
 tensor-level companion: a => a^b (a = 2, set_dim b = 2) with fixed index 3 => 0 publishes [4]: true
 retained At_least_dim on [u; 4_a] does not disable joint concat closure for plain GLBs u = 3, k = 5: true
-zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2, accepts z = 3: true
+zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2 at minimum 3, accepts z = 3: true
 zero erasure exposing open-kernel unpadded window: At_least_dim([(1*1)<+k; y], 5), y = 0 accepts k = 5 and refuses k = 4: true
 [y; 0] = [x; 0] solves y = x in both orientations and sizes both to 4(default): true
 leading, mismatched, nested, and bcast_if_1 neutral zero padding solve y = x: true

@@ -583,32 +583,36 @@ let test_concat_at_least_dim_retained () =
      match run_closing cs with
      | `Ok ([], env) -> has_dim env u "3(default)" && has_dim env k "5(default)"
      | _ -> false);
-  (* With the affine already in the concat, [2*z; 0] checks the whole minimum. Erasing [y = 0] first
-     attaches the minimum to [x], so [x = 2*z] also derives [z >= 3] (gh-ocannl-3003). Binding [z]
-     then checks that bound first. In both orders the whole minimum must still be pending before [z]
-     is bound (gh-ocannl-3035). *)
+  (* A solved zero lets [window_minimum] reach [2*z] even inside [2*z; 0] (gh-ocannl-3053). Both
+     orders keep the whole minimum of 5 pending, but binding [z] checks its derived minimum of 3
+     first (gh-ocannl-3067). *)
   p_all ~min:2
-    "zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2, accepts z \
-     = 3"
+    "zero erasure exposing open affine (both orders): retains minimum 5, refuses z = 2 at minimum \
+     3, accepts z = 3"
     [ false; true ] ~f:(fun bind_after_erasure ->
       let y = Row.get_var () and z = Row.get_var () in
       let emptiable_vars = Set.add Row.dim_var_set_empty y in
       let aff = Row.Affine { stride = 2; over = Row.Var z; conv = None; stride_offset = 0 } in
       let erase d = [ at_least (Row.Concat [ d; Row.Var y ]) 5; eq (Row.Var y) (dim 0) ] in
-      let steps, whole, refused_min =
+      let steps, whole =
         if bind_after_erasure then
           let x = Row.get_var () in
-          ([ erase (Row.Var x); [ eq (Row.Var x) aff ] ], aff, 3)
-        else ([ erase aff ], Row.Concat [ aff; dim 0 ], 5)
+          ([ erase (Row.Var x); [ eq (Row.Var x) aff ] ], aff)
+        else ([ erase aff ], Row.Concat [ aff; dim 0 ])
       in
       match solve_steps ~emptiable_vars ~stage:Stage4 steps with
       | `Ok (pending, env) when List.equal Row.equal_constraint_ pending [ at_least whole 5 ] ->
           let run_case z_size =
             solve_env ~emptiable_vars ~stage:Stage4 (pending @ [ eq (Row.Var z) (dim z_size) ]) env
           in
-          let ref_2 = refused_naming ~d_min:refused_min (run_case 2) in
+          let bound_3 =
+            match Row.find_dim_entry env z with
+            | Some (Row.Bounds_dim { constr = At_least_dim { d_min = 3; _ }; _ }) -> true
+            | _ -> false
+          in
+          let ref_2 = refused_naming ~d_min:3 (run_case 2) in
           let ok_3 = match run_case 3 with `Ok ([], _) -> true | _ -> false in
-          ref_2 && ok_3
+          bound_3 && ref_2 && ok_3
       | _ -> false);
   (* Zero erasure exposing an unpadded window with an unsolved kernel: must defer until [k] solves
      rather than applying a plain-stride fallback against [over = Dim 1]. *)
