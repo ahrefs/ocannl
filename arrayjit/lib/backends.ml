@@ -1557,6 +1557,16 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
   let allocate_group_pools tx device (gl : group_layout) : int array =
     allocate_pools tx device ~constant:gl.gl_constant gl.gl_pools
 
+  (* Link and probe must agree on which buffers already exist and where to split pools. *)
+  let plan_context_delta (context : context) ~alias_spans lowered =
+    delta_layout ~cap:(pool_cap ()) ~ctx_buffers:context.ctx_buffers ~root:context.constant_root
+      ~find_constant:(find_constant context.device) ~alias_spans lowered
+
+  let plan_context_floor (context : context) floor =
+    floor_layout ~cap:(pool_cap ()) ~ctx_buffers:context.ctx_buffers
+      ~find_constant:(find_constant context.device ~root:context.constant_root)
+      floor
+
   (* gh-ocannl-344 Phase B/C: allocate a context's delta ([plan_delta]). Working pools belong to the
      context (freed at its [finalize]); constant pools are deduped per-device via
      [constant_buffer_cache] and outlive the context, until the last release unit binding them is
@@ -1568,16 +1578,9 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       ~(alias_spans : (Tn.t, int * int) Base.Hashtbl.t option) (lowered : Low_level.sealed_routine)
       : ctx_buffers =
     let device = context.device in
-    let plan =
-      delta_layout ~cap:(pool_cap ()) ~ctx_buffers:context.ctx_buffers ~root:context.constant_root
-        ~find_constant:(find_constant context.device) ~alias_spans lowered
-    in
+    let plan = plan_context_delta context ~alias_spans lowered in
     Option.iter floor ~f:(fun floor ->
-        let f, _ =
-          floor_layout ~cap:(pool_cap ()) ~ctx_buffers:context.ctx_buffers
-            ~find_constant:(find_constant context.device ~root:context.constant_root)
-            floor
-        in
+        let f, _ = plan_context_floor context floor in
         let working, constants = delta_bytes plan in
         if working < f.lf_working_bytes || constants < f.lf_constant_bytes then
           raise
@@ -1731,10 +1734,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       plan_alias_spans ~name ~limits:(Device.hardware_limits ()) ~lowered ~segments
     in
     let lowered = routine_for_link ~lowered segments in
-    let plan =
-      delta_layout ~cap:(pool_cap ()) ~ctx_buffers:context.ctx_buffers ~root:context.constant_root
-        ~find_constant:(find_constant context.device) ~alias_spans lowered
-    in
+    let plan = plan_context_delta context ~alias_spans lowered in
     let groups =
       List.filter_opt [ plan.dp_working; plan.dp_new_constants; plan.dp_new_root_constants ]
     in
@@ -1758,11 +1758,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       floor_nodes ~facts:(device_facts ()) ~limits:(Device.hardware_limits ()) ~domain ~as_written
         lowered
     in
-    let summary, groups =
-      floor_layout ~cap:(pool_cap ()) ~ctx_buffers:context.ctx_buffers
-        ~find_constant:(find_constant context.device ~root:context.constant_root)
-        floor
-    in
+    let summary, groups = plan_context_floor context floor in
     if probe then trial_allocate context ~fn:"Backends.link_floor" ~name groups;
     summary
 

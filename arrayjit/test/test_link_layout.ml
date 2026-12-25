@@ -14,7 +14,7 @@ let working_node id words =
 let () =
   let stride = Ops.buffer_alignment in
   let words = stride / Ops.prec_in_bytes Ops.single in
-  let working = [ working_node 1 words; working_node 2 words; working_node 3 1 ] in
+  let working = [ working_node 1 (words - 1); working_node 2 words; working_node 3 1 ] in
   let plan =
     Link_layout.plan_delta ~cap:(2 * stride) ~root:0
       ~find_constant:(fun ~root:_ _ -> None)

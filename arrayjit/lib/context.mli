@@ -239,6 +239,9 @@ val run : t -> routine -> t
     - {b Released context.} A released context or lifecycle ancestor raises {!Utils.User_error}. The
       routine's compile context must also be live unless the supplied context is a live upload fork
       that retains its buffers.
+    - {b Poisoned lineage.} If a failure may have left buffers partially written, {!poison_lineage}
+      marks the lineage unusable. Subsequent runs raise [Failure] naming the routine and the
+      original failure.
     - {b Missing backprop owner.} Each fragment in {!field-requires} needs an owner to propagate its
       gradient (gh-ocannl-1724). If the supplied context descends from the routine's compile, its
       lineage can include an owner compiled later. Otherwise the routine's own compile ancestry
@@ -256,6 +259,8 @@ val run : t -> routine -> t
       (gh-ocannl-1623). Siblings within one root share its ledger.
     - {b Pending execution dependencies.} Unsatisfied prerequisites raise [Failure]. See {!can_run}
       and {!routine.execution_deps}.
+    - {b Invalid launch bindings.} {!check_launch_bindings} rejects unassigned or negative static
+      indices and values outside the declared range or index width (gh-ocannl-940).
 
     Two further checks depend on run history. {!dispatch} omits these two checks.
 
@@ -698,28 +703,6 @@ val lower : ?name:string -> t -> Ir.Assignments.comp -> Ir.Indexing.unit_binding
     {!compile} documents, decided before anything is lowered -- and lowers it, forking the lineage
     state so that the compile's decisions stay out of the argument context. [name] as for
     {!compile}. A failure of the lowering itself is raised as {!compile} raises it. *)
-
-val lowering_as_written :
-  name:string ->
-  ?program:Ir.Assignments.comp ->
-  ?bindings:Ir.Indexing.unit_bindings ->
-  Ir.Low_level.optimized ->
-  lowering
-(** A hand-built lowering (gh-ocannl-562, a test seam): the given optimized code stands where
-    {!lower}'s would, and then drives codegen AND the analysis layer (I/O classification, liveness
-    planning, the context-buffer delta) alike -- so a hand-built {!Ir.Low_level.optimized} can be
-    compiled, linked, seeded with {!set_values}, run, and read back with {!get_values}, rather than
-    only analyzed. Compiled as written: exempt from the zero elision {!compile} documents, though
-    not from the default schedule annotator -- pass {!compile_lowered}
-    [~lowered_transform:(fun o -> [ o ])] to keep the code exactly as built. The record's
-    [optimize_ctx] becomes the linked context's lineage state, so the caller owns its provenance;
-    production code should not use this function.
-
-    [program] is the program the routine stands for, when it has one (gh-ocannl-2598: a rewritten
-    lowering of a real computation): its nodes then settle against the prior context as a compile of
-    it would have them, and it is admitted to the lineage where the lowering is compiled. Without
-    one the routine demands nothing of a prior context and owns no fragment; its inputs are supplied
-    through the context after linking. [bindings] defaults to {!Ir.Indexing.Empty}. *)
 
 val lowered : lowering -> Ir.Low_level.optimized
 (** The optimized code of a lowering, as {!compile_lowered} receives it (before the zero sinking of
@@ -1189,6 +1172,30 @@ val same_backend : t -> t -> bool
     two backends stating equal facts are still two backends). *)
 
 (** {1 Tests and diagnostics} *)
+
+(** {2 Hand-built routines} *)
+
+val lowering_as_written :
+  name:string ->
+  ?program:Ir.Assignments.comp ->
+  ?bindings:Ir.Indexing.unit_bindings ->
+  Ir.Low_level.optimized ->
+  lowering
+(** A hand-built lowering (gh-ocannl-562, a test seam): the given optimized code stands where
+    {!lower}'s would, and then drives codegen AND the analysis layer (I/O classification, liveness
+    planning, the context-buffer delta) alike -- so a hand-built {!Ir.Low_level.optimized} can be
+    compiled, linked, seeded with {!set_values}, run, and read back with {!get_values}, rather than
+    only analyzed. Compiled as written: exempt from the zero elision {!compile} documents, though
+    not from the default schedule annotator -- pass {!compile_lowered}
+    [~lowered_transform:(fun o -> [ o ])] to keep the code exactly as built. The record's
+    [optimize_ctx] becomes the linked context's lineage state, so the caller owns its provenance;
+    production code should not use this function.
+
+    [program] is the program the routine stands for, when it has one (gh-ocannl-2598: a rewritten
+    lowering of a real computation): its nodes then settle against the prior context as a compile of
+    it would have them, and it is admitted to the lineage where the lowering is compiled. Without
+    one the routine demands nothing of a prior context and owns no fragment; its inputs are supplied
+    through the context after linking. [bindings] defaults to {!Ir.Indexing.Empty}. *)
 
 (** {2 Backend access and host probes} *)
 
