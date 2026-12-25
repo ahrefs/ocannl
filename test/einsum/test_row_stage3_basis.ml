@@ -937,3 +937,47 @@ let () =
     | _ -> false
   in
   p "Stage6a Shape_row + pre-installed [6]<>[] & []<>[6] refuses total 5" refused
+
+(* gh-ocannl-3051: fixing the block count before the use site leaves a range. An open counter can
+   take the very same block count after the draw takes its shape. The batched refusal guards against
+   accepting a two-cell draw broadcast across four cells by closing just the output row. *)
+let () =
+  let probe label blocks ~b ~o =
+    let dims t = Array.to_list (Shape.to_dims t.Tensor.shape) in
+    let solve output_dims =
+      Tensor.unsafe_reinitialize ();
+      let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
+      let bits =
+        TDSL.threefry4x32 ~spec:"..p..|..q..->..r..; ..b.. => ..b.." (TDSL.embed_self_id ()) offsets
+          ()
+      in
+      let draw = TDSL.uint4x32_to_prec_uniform bits () in
+      Ir.Tnode.update_prec draw.Tensor.value Ir.Ops.single;
+      let use = NTDSL.init ~l:"use" ~prec:Ir.Ops.single ~b ~o ~f:(fun _ -> 1.) () in
+      let result = TDSL.pointmul draw use () in
+      match dims draw with
+      | exception Row.Shape_error (msg, _)
+        when String.is_substring msg ~substring:"unresolved row variable" ->
+          `Open
+      | shape ->
+          if
+            List.equal Int.equal (dims bits) [ blocks ]
+            && List.equal Int.equal shape (b @ o)
+            && List.equal Int.equal (dims result) shape
+          then `Full
+          else `Partial
+    in
+    pf "%s with inferred blocks fills the use site" label
+      (match solve None with `Full -> true | _ -> false);
+    solve (Some [ blocks ])
+  in
+  let endpoint = probe "[12]" 3 ~b:[] ~o:[ 12 ] in
+  p "three stated blocks fill [12]" (match endpoint with `Full -> true | _ -> false);
+  let unresolved label blocks ~b ~o =
+    let outcome = probe label blocks ~b ~o in
+    pf "%s with a stated block count (%d) leaves a row unresolved" label blocks
+      (match outcome with `Open -> true | `Full | `Partial -> false)
+  in
+  unresolved "[9]" 3 ~b:[] ~o:[ 9 ];
+  unresolved "[3; 4]" 3 ~b:[] ~o:[ 3; 4 ];
+  unresolved "batch [2] output [2]" 1 ~b:[ 2 ] ~o:[ 2 ]
