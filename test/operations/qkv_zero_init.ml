@@ -353,7 +353,7 @@ let () =
               Stdio.eprintf "sibling sketch construction FAILED: %s\n" (Exn.to_string exn);
               false));
   let read = [ q.Tensor.value; kp.Tensor.value; scores.Tensor.value ] in
-  let numel t = Array.fold (Lazy.force t.Ir.Tnode.dims) ~init:1 ~f:( * ) in
+  let numel t = Array.fold (Ir.Tnode.dims_array t) ~init:1 ~f:( * ) in
   let seed = List.map read ~f:(fun t -> (t, Array.create ~len:(numel t) (-999.))) in
   let want = Ll_test.execute ~name:"zs_materialized" opt ~seed ~read in
   p_all "sibling references differ from zero and the entry sentinel"

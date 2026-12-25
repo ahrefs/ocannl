@@ -104,7 +104,7 @@ let run arm ~rows ~cols ~repeats ~taps ~warmups ~samples =
       Array.sort us ~compare:Float.compare;
       let decile d = us.((samples - 1) * d / 10) in
       let dims =
-        Lazy.force r.gate.dims |> Array.to_list |> List.map ~f:Int.to_string
+        Ir.Tnode.dims_array r.gate |> Array.to_list |> List.map ~f:Int.to_string
         |> String.concat ~sep:"x"
       in
       Stdio.printf

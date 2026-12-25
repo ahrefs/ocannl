@@ -52,7 +52,7 @@ let row_node ~label ~(like : Tn.t) prec =
   Minted.mint
     ~kind:(Minted { role = Minted_scratch; by = backward_provenance })
     ~like ~key:label ~label
-    ~dims:(lazy (Lazy.force like.Tn.dims))
+    ~dims:(lazy (Tn.dims_array like))
     prec
 
 (* {2 Moving scalar expressions between nests}

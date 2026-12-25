@@ -341,7 +341,7 @@ let () =
   let tile_minors =
     Set.to_list post.LL.workgroup_shared
     |> List.map ~f:(fun tn ->
-        let d = Lazy.force tn.Ir.Tnode.dims in
+        let d = Ir.Tnode.dims_array tn in
         d.(Array.length d - 1))
     |> List.sort ~compare:Int.compare
   in

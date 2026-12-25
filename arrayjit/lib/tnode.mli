@@ -263,7 +263,9 @@ end
 
 type t = private {
   storage_prec : Ops.prec Utils.Lazy.t;
-  dims : int array Utils.Lazy.t;
+  dims : Indexing.Dims.t Utils.Lazy.t;
+      (** Physical extents including padding. Forcing fixes them independently of the shape's
+          arrays. Nodes created from padded data already have their dimensions at construction. *)
   padding : (Ops.axis_padding array * float) option Utils.Lazy.t;
       (** If the tensor node is pre-padded, this is the pair of (left padding, right padding) per
           axis and the padding/neutral value. Both the margins and the neutral value are part of the
@@ -389,7 +391,12 @@ val size_in_bytes_peek : t -> int
     transfers, of a node both contexts compiled, where there is no byte-size suspension for a second
     domain to be forcing at once ([Lazy.Undefined], gh-ocannl-2791). *)
 
+val dims_array : t -> int array
+(** Force the physical dimensions, including padding, and return an independent copy. *)
+
 val dims_without_padding : t -> int array
+(** Force the dimensions and return an independent array of semantic extents. *)
+
 val get_padding : t -> (Ops.axis_padding array * float) option
 
 val ndarray_backed : t -> bool

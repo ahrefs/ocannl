@@ -1305,7 +1305,7 @@ let interpret ?(launch = []) ?(strict = false) ?(merge_inputs = []) memory (llc 
   in
   let label_name tn = Stdlib.Format.asprintf "%a" Tn.pp_label_name tn in
   let offset env tn idcs =
-    let dims = Lazy.force tn.Tn.dims in
+    let dims = Tn.dims_array tn in
     if Idx.Index_vec.length idcs <> Array.length dims then
       interp_fault "%d indices of the %d-axis node %s" (Idx.Index_vec.length idcs)
         (Array.length dims) (label_name tn);
@@ -1609,9 +1609,9 @@ let look_alike ~id (tn : Tn.t) =
   let padding = Lazy.force tn.Tn.padding in
   let unpadded =
     match padding with
-    | None -> Lazy.force tn.Tn.dims
+    | None -> Tn.dims_array tn
     | Some (margins, _) ->
-        Array.map2_exn (Lazy.force tn.Tn.dims) margins ~f:(fun d (m : Ops.axis_padding) ->
+        Array.map2_exn (Tn.dims_array tn) margins ~f:(fun d (m : Ops.axis_padding) ->
             d - m.left - m.right)
   in
   Tn.create ~kind:(Tn.kind tn) ~zero_valid:tn.zero_valid ?slice_of:tn.slice_of

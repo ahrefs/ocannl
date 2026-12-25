@@ -3077,7 +3077,7 @@ val mma_operand_layout :
   swizzle_kind option ->
   ld:int ->
   idcs:Indexing.Index_vec.t ->
-  dims:int array ->
+  dims:Indexing.Dims.t ->
   [ `Plain | `Swizzled_b128 | `Decline of string ]
 (** A tile-MMA operand's layout as the emission hooks receive it: [`Plain] unswizzled,
     [`Swizzled_b128] for a b128-swizzled rank-2 tile addressed from its origin with its minor dim as

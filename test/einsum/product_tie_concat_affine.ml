@@ -28,7 +28,7 @@ let closed_operand dims =
   Tensor.ndarray ~grad_spec:Tensor.Prohibit_grad (Array.init n ~f:Float.of_int) ~batch_dims:[]
     ~input_dims:[] ~output_dims:dims ()
 
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 
 let values t =
   Train.set_materialized t.Tensor.value;

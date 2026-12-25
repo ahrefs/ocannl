@@ -58,7 +58,7 @@ val view :
   ?range:(Indexing.symbol -> (int * int) option) ->
   ?dyn_axis:int ->
   ?vec:vec_view ->
-  dims:int array ->
+  dims:Indexing.Dims.t ->
   Indexing.Index_vec.t ->
   coord array
 (** [view ~dims idcs]: the coordinates of the access map [idcs] into a node of physical [dims]
@@ -66,7 +66,7 @@ val view :
     [?vec] a vector store's run; [?range] (loop bounds) lets a run be proved not to spill. A map
     whose rank differs from [dims] is one [Unknown] coordinate. *)
 
-val axis_extents : dims:int array -> Indexing.Index_vec.t -> int array
+val axis_extents : dims:Indexing.Dims.t -> Indexing.Index_vec.t -> int array
 (** Per axis of a full-rank access, the extent of the coordinate its component indexes in the
     {!view}: a component after a [Sub_axis] run is a flattened index over the run's whole extent
     product, so an edge guard or an output mask on it compares against that product, never against
@@ -74,7 +74,7 @@ val axis_extents : dims:int array -> Indexing.Index_vec.t -> int array
     keeps its dim; a map of another rank is answered with [dims]. *)
 
 val common_layout :
-  dims:int array ->
+  dims:Indexing.Dims.t ->
   Indexing.Index_vec.t ->
   Indexing.Index_vec.t ->
   (Indexing.Index_vec.t * Indexing.Index_vec.t) option
@@ -558,7 +558,7 @@ val within_statement : write:path_comp list -> path_comp list -> bool
 
 val may_touch_same_cell :
   ?static_range:(Indexing.symbol -> (int * int) option) ->
-  dims:int array ->
+  dims:Indexing.Dims.t ->
   'tn access ->
   'tn access ->
   bool
@@ -573,7 +573,7 @@ val may_touch_same_cell :
     access is viewed as a [Run] of its length ({!vec_view}), its own loop bounds proving whether the
     run stays inside its minor coordinate; whole-node accesses count as overlapping. *)
 
-val vec_runs_disjoint : dims:int array -> 'tn access -> bool
+val vec_runs_disjoint : dims:Indexing.Dims.t -> 'tn access -> bool
 (** Whether the runs of a vectorized access ([a_vec_last]) are pairwise disjoint in the node's flat
     cell space — the access then touches exactly [base image * a_vec_len] distinct cells
     (gh-ocannl-578). [dims] is the node's dims; the runs move along the minor coordinate of the
@@ -583,7 +583,7 @@ val vec_runs_disjoint : dims:int array -> 'tn access -> bool
 val read_covered_before :
   ?thread:(Indexing.symbol -> bool) ->
   ?static_range:(Indexing.symbol -> (int * int) option) ->
-  dims:int array ->
+  dims:Indexing.Dims.t ->
   read:'tn access ->
   writes:'tn access list ->
   unit ->

@@ -268,6 +268,25 @@ let dims_to_string ?(with_axis_numbers = false) dims =
     @@ Array.mapi dims ~f:(fun d s -> Int.to_string d ^ ":" ^ Int.to_string s)
   else String.concat_array ~sep:"x" @@ Array.map dims ~f:Int.to_string
 
+module Dims = struct
+  type t = int array [@@deriving sexp_of, equal]
+
+  let of_array = Array.copy
+  let equal_array = equal
+  let to_array = Array.copy
+  let to_list = Array.to_list
+  let to_string dims = dims_to_string dims
+  let length = Array.length
+  let is_empty = Array.is_empty
+  let get = Array.get
+  let fold = Array.fold
+  let exists = Array.exists
+  let for_all = Array.for_all
+  let for_alli = Array.for_alli
+  let map = Array.map
+  let map2_exn = Array.map2_exn
+end
+
 module Checked_internal = struct
   module Make (I : Int.S) = struct
     type t = I.t

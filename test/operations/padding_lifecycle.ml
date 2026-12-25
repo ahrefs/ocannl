@@ -92,7 +92,7 @@ let () =
   pr "fresh: committed padding = %s\n" (padding_to_string x2.Tensor.value);
   pr "fresh: buffer dims = [%s]\n"
     (String.concat ~sep:"; "
-       (Array.to_list (Lazy.force x2.Tensor.value.Ir.Tnode.dims) |> List.map ~f:Int.to_string));
+       (Array.to_list (Ir.Tnode.dims_array x2.Tensor.value) |> List.map ~f:Int.to_string));
   (match site with
   | None -> p "fresh: conv site detected" false
   | Some s ->

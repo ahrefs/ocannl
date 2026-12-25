@@ -59,13 +59,10 @@
    typed [problem] list, which the controls compare by kind, together with the aggregate claims. The
    diagnostic rendering of those constructors stays outside per-format extraction.
 
-   Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §6.1): all
-   three retirement conditions remain unmet. Lowered IR index vectors ([Indexing.Index_vec.t]),
-   store [debug] fields, [traced_store], and every [optimize_ctx] collection are immutable, and the
-   placements every reader below [Backends.compile_lowered] sees are a [Tnode.Placements.sealed]
-   (ahrefs/ocannl#1000 Slice 6); however, [Tn.dims] still exposes a mutable [int array] after
-   forcing and stays outside [#1000] (whereas [Tn.storage_prec] settles via [Prec_cell] once
-   forced), [C_syntax] does not consume an isolated [Schedule.Validated.t] carrying [cc]'s
+   Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §6.1): the
+   shared dimensions are now read-only once forced ([Indexing.Dims.t], gh-ocannl-3026), alongside
+   sealed placements and immutable lowered indices. Two retirement conditions remain unmet:
+   [C_syntax] does not consume an isolated [Schedule.Validated.t] carrying [cc]'s
    [collect_parallel_grid] decision, and ten [Backend_codegen] [Illegal_schedule | Unsupported]
    sites remain across [arrayjit/lib/] (nine in [C_syntax.raise_legality_violation] plus
    [Low_level.validate_parallel_classified]). *)

@@ -1417,7 +1417,7 @@ let reduction_sink ~(accum_prec : Ir.Ops.prec -> Ir.Ops.prec) (opt : LL.optimize
    construction-time verdicts (gh-ocannl-577): a zeroed site whose output lacks a row axis before
    the minor axis fails every pipeline's zero expansion, whatever the tile geometry. *)
 let zero_rank_ok (site : matmul_site) =
-  let rank = Array.length (Lazy.force site.m_d.Ir.Tnode.dims) in
+  let rank = Ir.Indexing.Dims.length (Lazy.force site.m_d.Ir.Tnode.dims) in
   rank >= 2 && site.m_row_axis < rank - 1
 
 let zero_expansion_witness (site : matmul_site) : string option =

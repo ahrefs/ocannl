@@ -84,3 +84,7 @@ create_with_reshape (unpadded): init_buffer reports exact mismatch without alloc
 create_with_reshape (padded): size_in_bytes_peek refuses byte overflow: true
 create_with_reshape (padded): init_buffer reports exact mismatch without allocating: true
 create_with_reshape (rank-0 scalar): init_buffer accepts 1-element source: true
+unpadded dimensions snapshot the shape at first force: true
+writing returned semantic dimensions leaves the node unchanged: true
+host dimensions are independent of the node: true
+writing returned host dimensions leaves the node unchanged: true

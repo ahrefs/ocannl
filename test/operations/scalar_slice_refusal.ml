@@ -40,7 +40,7 @@ let () =
     Tensor.term ~label:[ "forced_source" ] ~batch_dims:[] ~input_dims:[] ~output_dims:[]
       ~grad_spec:Prohibit_grad ()
   in
-  ignore (Lazy.force forced.Tensor.value.Ir.Tnode.dims : int array);
+  ignore (Lazy.force forced.Tensor.value.Ir.Tnode.dims);
   match slice_of ~static_range:1 forced with
   | _ -> Verdict.fail "slicing a forced 0-D source unexpectedly succeeded"
   | exception Row.Shape_error (msg, _) ->
@@ -96,8 +96,8 @@ let () =
   let open_source = Tensor.term ~label:[ "open_source" ] ~grad_spec:Prohibit_grad () in
   let slice = slice_of ~static_range:2 open_source in
   p "open_source: the source's dims were still unforced at the slice" (dims_lazy open_source);
-  let source_dims = Lazy.force open_source.Tensor.value.Ir.Tnode.dims in
-  let slice_dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+  let source_dims = Ir.Tnode.dims_array open_source.Tensor.value in
+  let slice_dims = Ir.Tnode.dims_array slice.Tensor.value in
   Stdio.printf "open_source: source dims [%s], slice dims [%s]\n" (fmt_dims source_dims)
     (fmt_dims slice_dims);
   let open_then_0d = Tensor.term ~label:[ "open_then_0d" ] ~grad_spec:Prohibit_grad () in
@@ -121,7 +121,7 @@ let () =
   in
   let slice = slice_of ~static_range:2 ~batch_dims:[] ~input_dims:[] ~output_dims:[ 3 ] source in
   p "ranked: the source's dims were still unforced at the slice" (dims_lazy source);
-  let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+  let dims = Ir.Tnode.dims_array slice.Tensor.value in
   Stdio.printf "ranked: slice dims [%s]\n" (fmt_dims dims);
   match slice_of ~static_range:5 source with
   | _ -> Verdict.fail "slicing with a mismatched static_range unexpectedly succeeded"
@@ -152,7 +152,7 @@ let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~
   p
     (case ^ ": slice_of points to the source and batch index")
     (same_slice_target (Ir.Tnode.slice_of slice.Tensor.value) (Some (source.Tensor.value, idx)));
-  let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+  let dims = Ir.Tnode.dims_array slice.Tensor.value in
   Stdio.printf "%s: slice dims [%s], shape %s\n" case (fmt_dims dims)
     (Shape.to_string_hum slice.Tensor.shape);
   let ctx = Context.auto () in
@@ -252,11 +252,11 @@ let () =
               ~output_axes:[ ("rgb", 3) ]
               ~grad_spec:Prohibit_grad ()
           in
-          if force then ignore (Lazy.force source.Tensor.value.Ir.Tnode.dims : int array);
+          if force then ignore (Lazy.force source.Tensor.value.Ir.Tnode.dims);
           let slice =
             slice_of ~static_range:2 ~batch_dims:[] ~input_dims:[] ?output_dims ?output_axes source
           in
-          let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+          let dims = Ir.Tnode.dims_array slice.Tensor.value in
           Stdio.printf "named, %s slice, %s source: slice dims [%s], shape %s\n" slice_kind state
             (fmt_dims dims)
             (Shape.to_string_hum slice.Tensor.shape)));
@@ -284,9 +284,9 @@ let () =
   let sym, _ = Ir.Indexing.get_static_symbol ~static_range:6 Ir.Indexing.Empty in
   Shape.set_dim t_ref 2;
   Shape.set_sym_dim s_ref sym;
-  let source_dims = Lazy.force source.Tensor.value.Ir.Tnode.dims in
+  let source_dims = Ir.Tnode.dims_array source.Tensor.value in
   let slice = slice_of ~static_range:2 source in
-  let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+  let dims = Ir.Tnode.dims_array slice.Tensor.value in
   p "symbolic: slice output row carries the supplied symbolic extent" (output_is_sym slice sym);
   Stdio.printf "symbolic: source dims [%s], slice dims [%s]\n" (fmt_dims source_dims)
     (fmt_dims dims)
@@ -300,9 +300,9 @@ let () =
         Tensor.term ~label:[ "zero_source" ] ~batch_dims:[ 2 ] ?output_dims ?output_axes
           ~input_dims:[] ~grad_spec:Prohibit_grad ()
       in
-      ignore (Lazy.force source.Tensor.value.Ir.Tnode.dims : int array);
+      ignore (Lazy.force source.Tensor.value.Ir.Tnode.dims);
       let slice = slice_of ~static_range:2 source in
-      let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
+      let dims = Ir.Tnode.dims_array slice.Tensor.value in
       Stdio.printf "zero extent, %s: slice dims [%s], shape %s\n" case (fmt_dims dims)
         (Shape.to_string_hum slice.Tensor.shape))
 
@@ -344,17 +344,17 @@ let () =
   let slice1 = slice_of ~static_range:2 source1 in
   Shape.set_dim s_ref1 4;
   Stdio.printf "late extent, source sized after the slice: slice dims [%s]\n"
-    (fmt_dims (Lazy.force slice1.Tensor.value.Ir.Tnode.dims));
+    (fmt_dims (Ir.Tnode.dims_array slice1.Tensor.value));
   let source2, _ = late_source () in
   let slice2 = slice_of ~static_range:2 ~output_dims:[ 3 ] source2 in
   Stdio.printf "late extent, slice sizing source axis: source dims [%s], slice dims [%s]\n"
-    (fmt_dims (Lazy.force source2.Tensor.value.Ir.Tnode.dims))
-    (fmt_dims (Lazy.force slice2.Tensor.value.Ir.Tnode.dims));
+    (fmt_dims (Ir.Tnode.dims_array source2.Tensor.value))
+    (fmt_dims (Ir.Tnode.dims_array slice2.Tensor.value));
   let source3, s_ref3 = late_source () in
   let slice3 = slice_of ~static_range:2 source3 in
   let sym, _ = Ir.Indexing.get_static_symbol ~static_range:6 Ir.Indexing.Empty in
   Shape.set_sym_dim s_ref3 sym;
-  let dims3 = Lazy.force slice3.Tensor.value.Ir.Tnode.dims in
+  let dims3 = Ir.Tnode.dims_array slice3.Tensor.value in
   p
     "late extent, symbol supplied after the slice: slice output row carries the supplied symbolic \
      extent"
@@ -379,7 +379,7 @@ let () =
       let slice =
         slice_of ~static_range:2 ~batch_dims:[] ~input_dims:[] ~output_dims:[ 6 ] source
       in
-      let dims = Lazy.force slice.Tensor.value.Ir.Tnode.dims in
-      let operand_dims = Lazy.force operand.Tensor.value.Ir.Tnode.dims in
+      let dims = Ir.Tnode.dims_array slice.Tensor.value in
+      let operand_dims = Ir.Tnode.dims_array operand.Tensor.value in
       Stdio.printf "composite tail, %s: operand dims [%s], slice dims [%s]\n" case
         (fmt_dims operand_dims) (fmt_dims dims))

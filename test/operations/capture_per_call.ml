@@ -125,7 +125,7 @@ let fix t sizes =
   ignore (NTDSL.einsum1 ~capture_dims:refs (axes ^ "=>" ^ axes) t () : Tensor.t)
 
 let fix_sizes = fix
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 let product t = List.fold (dims t) ~init:1 ~f:( * )
 let dims_str t = String.concat ~sep:"x" (List.map (dims t) ~f:Int.to_string)
 

@@ -100,7 +100,7 @@ let () =
     ~f:Float.equal;
   let nd = Context.to_host ctx v.value in
   p "to_host returns the node's own layout"
-    (Array.equal Int.equal (Ir.Ndarray.dims nd) (Lazy.force v.value.Tn.dims));
+    (Array.equal Int.equal (Ir.Ndarray.dims nd) (Tn.dims_array v.value));
   (* --- The parent is left as it was --- *)
   let ledger = Context.ledger_entries ctx in
   let pools = (Ir.Alloc_census.snapshot ()).live_working_pools in

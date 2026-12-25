@@ -1189,7 +1189,7 @@ let register_constant_host_init tn values =
   Ir.Host_inits.register tn
     (lazy
       (let prec = Lazy.force tn.Tn.storage_prec in
-       let dims = Lazy.force tn.Tn.dims in
+       let dims = Tn.dims_array tn in
        let padding = Tn.get_padding tn in
        let debug = "Host init for " ^ label_name_of tn in
        let nd = Nd.create_array ~debug prec ~dims ~padding in

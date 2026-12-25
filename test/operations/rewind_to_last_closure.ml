@@ -96,7 +96,7 @@ let scenario () =
   p_all2 "model B computes 2b" bz_values [| 2.; 4.; 6. |] ~f:Float.equal;
   (* 3. Model A, closed without compiling: [y] stays a forward and a backprop root. *)
   let ((w, y) as model) = model_a () in
-  ignore (Lazy.force y.Tensor.value.Ir.Tnode.dims : int array);
+  ignore (Lazy.force y.Tensor.value.Ir.Tnode.dims);
   p "model A is closed" y.Tensor.shape.Shape.closed;
   p "model A's result is a forward and a backprop root"
     (Tensor.is_fwd_root y && Tensor.is_bprop_root y);
@@ -214,7 +214,7 @@ let timing () =
     Tensor.unop ~op_label:"rw_probe" ~op_asn ~grad_asn ~grad_spec t1 ()
   in
   let closed = leaf ~grad_spec:Tensor.Require_grad "rw_closed" [| 1.; 2. |] in
-  ignore (Lazy.force closed.Tensor.value.Ir.Tnode.dims : int array);
+  ignore (Lazy.force closed.Tensor.value.Ir.Tnode.dims);
   let case name ~expect_taint build =
     let failure = outcome build in
     pf "%s: fails" name (Result.is_error failure);
@@ -238,7 +238,7 @@ let timing () =
      only, no solver write) and then fails before registering: the session is tainted, and the
      rewind gives the root back. *)
   let root = leaf "rw_root" [| 1.; 2. |] in
-  ignore (Lazy.force root.Tensor.value.Ir.Tnode.dims : int array);
+  ignore (Lazy.force root.Tensor.value.Ir.Tnode.dims);
   let embed_then_fail ~t:_ ~t1:_ ~projections:_ =
     (* What [%cd] generates for a tensor filler that is a forward root. *)
     if Tensor.is_fwd_root root then ignore (Tensor.embed_forward_code root : Ir.Assignments.comp);
@@ -345,7 +345,7 @@ let retained_handles () =
      [consume_forward_code]: the caller holds its code, so a rewind does not make it a root
      again. *)
   let y2 = leaf "rw_y2" [| 1.; 2. |] in
-  ignore (Lazy.force y2.Tensor.value.Ir.Tnode.dims : int array);
+  ignore (Lazy.force y2.Tensor.value.Ir.Tnode.dims);
   let acc2 = leaf "rw_acc2" [| 0.; 0. |] in
   let _embedding = [%cd acc2 =+ y2] in
   ignore (Tensor.consume_forward_code y2 : Ir.Assignments.comp);
@@ -367,7 +367,7 @@ let retained_handles () =
   (* A [%cd] assignment to the gradient of a tensor that has none is refused BEFORE its step is
      registered: no phantom step constrains the open target afterwards. *)
   let b2 = leaf "rw_b2" [| 1.; 2. |] in
-  ignore (Lazy.force b2.Tensor.value.Ir.Tnode.dims : int array);
+  ignore (Lazy.force b2.Tensor.value.Ir.Tnode.dims);
   let ng =
     Tensor.term_init [| 1.; 2.; 3. |] ~label:[ "rw_ng" ] ~grad_spec:Tensor.Prohibit_grad ()
   in

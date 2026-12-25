@@ -101,7 +101,7 @@ let tiles llc = Set.filter (written llc) ~f:is_tile
    tile has the block's extents, which a block covering the whole sequence makes [seq, seq] too). *)
 let square_buffers ~extent llc =
   Set.filter (written llc) ~f:(fun tn ->
-      (not (is_tile tn)) && Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = extent) >= 2)
+      (not (is_tile tn)) && Array.count (Tn.dims_array tn) ~f:(fun d -> d = extent) >= 2)
 
 type run = {
   values : float array;
@@ -375,7 +375,7 @@ module Value_alias = struct
     let scratch = B.node_factory ~first_id:100450 ~dims:[| 1 |] () in
     let probe = scratch "later_reader" in
     let zero = B.fixed 0 in
-    let read_first (tn : Tn.t) = B.get tn (Array.map (Lazy.force tn.dims) ~f:(fun _ -> zero)) in
+    let read_first (tn : Tn.t) = B.get tn (Array.map (Ir.Tnode.dims_array tn) ~f:(fun _ -> zero)) in
     let with_later_reader llc tn = B.seq llc (B.set_at probe zero (read_first tn)) in
     (* The later reader keeps the exponential live, so the fold would move it past its own read. *)
     let e = Option.value_exn (Set.find (written raw) ~f:(label_is "exp_exp_vals")) in
@@ -508,7 +508,7 @@ let () =
         (Set.find (written raw) ~f:(label_is "softmax"))
         ~message:"the probabilities node"
     in
-    let dims = Lazy.force softmax.Tn.dims in
+    let dims = Tn.dims_array softmax in
     let d = B.node_factory ~first_id:100300 ~dims () "dropped" in
     let syms = Array.map dims ~f:(fun _ -> B.sym ()) in
     let idcs = Array.map syms ~f:B.iter in
@@ -599,7 +599,7 @@ let () =
      declines, and the two-pass form keeps the zeroing. *)
   let o = Option.value_exn (Set.find (written raw) ~f:(label_is "n76")) ~message:"O" in
   let wide =
-    B.node_factory ~first_id:100600 ~dims:(Array.append (Lazy.force o.Tn.dims) [| 2 |]) () "o_wide"
+    B.node_factory ~first_id:100600 ~dims:(Array.append (Tn.dims_array o) [| 2 |]) () "o_wide"
   in
   B.materialize wide;
   let slot idcs = B.Idx.Index_vec.concat [ idcs; B.Idx.Index_vec.singleton (B.fixed 0) ] in
@@ -660,8 +660,7 @@ let () =
      rounded to their node, which the fold never stores, so it declines. *)
   let probs = Option.value_exn (Set.find (written raw) ~f:(label_is "softmax")) in
   let narrow =
-    B.node_factory ~prec:Ir.Ops.half ~first_id:100700 ~dims:(Lazy.force probs.Tn.dims) ()
-      "softmax_f16"
+    B.node_factory ~prec:Ir.Ops.half ~first_id:100700 ~dims:(Tn.dims_array probs) () "softmax_f16"
   in
   p "probabilities stored narrower than the scores: no fold"
     (Set.is_empty (tiles (rewrite (replace_node ~from:probs ~into:narrow raw))));
@@ -1168,7 +1167,7 @@ let () =
       bypass their storage rounding. *)
    let scaled = scaled_scores raw in
    let narrow_scaled =
-     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100750 ~dims:(Lazy.force scaled.Tn.dims) ()
+     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100750 ~dims:(Tn.dims_array scaled) ()
        "scaled_f16"
    in
    Tn.set_observable narrow_scaled;
@@ -1179,7 +1178,7 @@ let () =
    p "narrow observed score-chain intermediate (f16 under f32): no fold"
      (Set.is_empty (tiles narrowed_fwd));
    let narrow_l_sq =
-     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100760 ~dims:(Lazy.force l_sq.Tn.dims) ()
+     Ll_test.node_factory ~prec:Ir.Ops.half ~first_id:100760 ~dims:(Tn.dims_array l_sq) ()
        "l_sq_f16"
    in
    Tn.set_observable narrow_l_sq;

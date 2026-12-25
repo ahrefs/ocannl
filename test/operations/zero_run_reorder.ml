@@ -59,7 +59,7 @@ let zf = node ~dims:[| 2; 4; 8 |] "zrr_f"
 let zp = node ~dims:[| 3; 16 |] "zrr_p"
 let nodes = [ za; zb; zc; zd; ze; zf; zp ]
 let () = List.iter nodes ~f:L.materialize
-let dims tn = Lazy.force tn.Tn.dims
+let dims tn = Tn.dims_array tn
 let numel tn = Array.fold (dims tn) ~init:1 ~f:( * )
 
 (* What the routine leaves in each node, by flat index: zero, except the slice write's row of [zp]

@@ -55,7 +55,7 @@ let tiles (llc : LL.t) = Set.filter (written llc) ~f:is_tile
 
 let square_buffers ~extent (llc : LL.t) =
   Set.filter (written llc) ~f:(fun tn ->
-      (not (is_tile tn)) && Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = extent) >= 2)
+      (not (is_tile tn)) && Array.count (Tn.dims_array tn) ~f:(fun d -> d = extent) >= 2)
 
 let rowdot_writes (llc : LL.t) =
   Ll_test.count_stmt llc ~f:(function
@@ -324,7 +324,7 @@ let () =
                   (LL.Get (self, _), _),
                   (LL.Binop (Ir.Ops.Mul, (LL.Get (a, _), _), (LL.Get (b, _), _)), _) ) )
           when Tn.equal self tn
-               && Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
+               && Array.count (Tn.dims_array tn) ~f:(fun d -> d = leaf_seq) >= 2
                && ((Test_utils.Node_lookup.has_name a "q" && Test_utils.Node_lookup.has_name b "k")
                   || (Test_utils.Node_lookup.has_name a "k" && Test_utils.Node_lookup.has_name b "q")
                   ) ->
@@ -373,7 +373,7 @@ let () =
           when Tn.equal self tn && Test_utils.Node_lookup.has_name_suffix tn ~suffix:".grad" -> (
             match mul_rhs with
             | LL.Binop (Ir.Ops.Mul, (LL.Get (a, ai), ap), (LL.Get (b, bi), bp)) ->
-                let a_dims = Lazy.force a.Tn.dims and b_dims = Lazy.force b.Tn.dims in
+                let a_dims = Tn.dims_array a and b_dims = Tn.dims_array b in
                 if
                   Array.count a_dims ~f:(fun d -> d = leaf_seq) >= 2
                   && Array.count b_dims ~f:(fun d -> d = leaf_seq) >= 2
@@ -388,7 +388,7 @@ let () =
             | _ -> None)
         | _ -> None)
   in
-  let u_dims = Lazy.force u_tn.Tn.dims in
+  let u_dims = Tn.dims_array u_tn in
   let mk_u = B.node_factory ~prec:u_prec ~first_id:264300 ~dims:u_dims () in
   let copies, u_tail =
     List.fold (List.init 9 ~f:Fn.id) ~init:([], u_tn) ~f:(fun (acc, prev) k ->
@@ -436,7 +436,7 @@ let () =
     List.find_mapi_exn stmts ~f:(fun i stmt ->
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
-          when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
+          when Array.count (Tn.dims_array tn) ~f:(fun d -> d = leaf_seq) >= 2
                && Test_utils.Node_lookup.has_name_suffix tn ~suffix:".grad" ->
             let reads =
               LL.affine_accesses stmt
@@ -451,7 +451,7 @@ let () =
             else None
         | _ -> None)
   in
-  let ng_dims = Lazy.force ng_tn.Tn.dims and ng_prec = Lazy.force ng_tn.Tn.storage_prec in
+  let ng_dims = Tn.dims_array ng_tn and ng_prec = Lazy.force ng_tn.Tn.storage_prec in
   let mk_cyc = B.node_factory ~prec:ng_prec ~first_id:264350 ~dims:ng_dims () in
   let cyc_a = mk_cyc "cyc_a" and cyc_b = mk_cyc "cyc_b" in
   let make_acc ~dst ~rhs_fn =
@@ -496,7 +496,7 @@ let square_writes_n (llc : LL.t) =
   LL.affine_accesses llc
   |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) -> Option.some_if a.a_write a.a_tn)
   |> Set.of_list (module Tn)
-  |> Set.filter ~f:(fun tn -> Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = n) >= 2)
+  |> Set.filter ~f:(fun tn -> Array.count (Tn.dims_array tn) ~f:(fun d -> d = n) >= 2)
 
 let run_prefix_fwd ~name ~on build =
   Tensor.unsafe_reinitialize ();
@@ -866,7 +866,7 @@ let () =
         | _ -> None)
   in
   let w_idx, _, s_tn = find_where base_stmts in
-  let s_dims = Lazy.force s_tn.Tn.dims and s_prec = Lazy.force s_tn.Tn.storage_prec in
+  let s_dims = Tn.dims_array s_tn and s_prec = Lazy.force s_tn.Tn.storage_prec in
   let mk_d = B.node_factory ~prec:s_prec ~first_id:264700 ~dims:s_dims () in
   let half_c = (B.c 0.5, s_prec) in
   let diamond_stmts, d_last =
@@ -919,7 +919,7 @@ let () =
     List.find_mapi_exn base_stmts ~f:(fun i stmt ->
         match split_nest stmt with
         | Some (_, tn, _, LL.Binop (Ir.Ops.Add, _, (LL.Binop (Ir.Ops.Mul, _, _), _)))
-          when Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = leaf_seq) >= 2
+          when Array.count (Tn.dims_array tn) ~f:(fun d -> d = leaf_seq) >= 2
                && Test_utils.Node_lookup.has_name_suffix tn ~suffix:".grad" ->
             let reads =
               LL.affine_accesses stmt
@@ -943,7 +943,7 @@ let () =
         then Some i
         else None)
   in
-  let ng_dims = Lazy.force ng_tn.Tn.dims and ng_prec = Lazy.force ng_tn.Tn.storage_prec in
+  let ng_dims = Tn.dims_array ng_tn and ng_prec = Lazy.force ng_tn.Tn.storage_prec in
   let mk_g = B.node_factory ~prec:ng_prec ~first_id:264750 ~dims:ng_dims () in
   let half_g = (B.c 0.5, ng_prec) in
   let dbl_stmts, g_last =
@@ -982,7 +982,7 @@ let () =
   let comp9 = run_attn_bwd ~name:"rud_leg5_c9" ~extra_score_ops:8 ~on:false ~bwd:false () in
   let c9_stmts = LL.flat_lines [ comp9.raw_step ] in
   let w9_idx, m9_tn, s9_tn = find_where c9_stmts in
-  let s9_dims = Lazy.force s9_tn.Tn.dims in
+  let s9_dims = Tn.dims_array s9_tn in
   let h_copy = B.node_factory ~prec:Ir.Ops.half ~first_id:264800 ~dims:s9_dims () "narrow_s" in
   let h_stmt =
     let syms = Array.map s9_dims ~f:(fun d -> (B.sym (), 0, d - 1)) in

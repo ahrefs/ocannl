@@ -24,7 +24,7 @@ let leaf ?(b = []) ~o ~base () =
     ~batch_dims:b ~input_dims:[] ~output_dims:o ()
 
 let open_operand () = NTDSL.term ~label:[ "x" ] ~fetch_op:Range_over_offsets ()
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 
 let values t =
   Train.set_materialized t.Tensor.value;

@@ -162,5 +162,5 @@ let () =
   p "the refused program would have returned its operand where the empty sum is 0.0"
     (Array.equal Float.equal got [| 37. |]);
   p "so the refusal guards a wrong VALUE in a concrete output cell, not a beyond-extent margin"
-    (Array.equal Int.equal (Lazy.force one.y.Tensor.value.Tn.dims) [| 1 |]
+    (Array.equal Int.equal (Tn.dims_array one.y.Tensor.value) [| 1 |]
     && not (Array.equal Float.equal got guarded))

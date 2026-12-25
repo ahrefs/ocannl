@@ -1913,8 +1913,7 @@ let record_accumulations ledger routine_id gb =
 let host_buffer (tn : Tn.t) =
   Nd.create_array
     ~debug:(Stdlib.Format.asprintf "Context host buffer for %a" Tn.Debug_name.pp (Tn.debug_name tn))
-    (Lazy.force tn.Tn.storage_prec) ~dims:(Lazy.force tn.Tn.dims)
-    ~padding:(Lazy.force tn.Tn.padding)
+    (Lazy.force tn.Tn.storage_prec) ~dims:(Tn.dims_array tn) ~padding:(Lazy.force tn.Tn.padding)
 
 let debug_fill_fresh_outputs =
   lazy (Utils.get_global_flag ~default:false ~arg_name:"debug_fill_fresh_outputs")
@@ -3373,7 +3372,7 @@ let get_value ctx (tn : Tn.t) (idx : int array) : float =
   let nd = to_host ctx tn in
   let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
   let idx =
-    if Array.length (Lazy.force tn.Tn.dims) = 0 && Array.length idx = 1 then
+    if Ir.Indexing.Dims.length (Lazy.force tn.Tn.dims) = 0 && Array.length idx = 1 then
       if idx.(0) = 0 then [||] else invalid_arg "Context.get_value: index out of bounds"
     else idx
   in

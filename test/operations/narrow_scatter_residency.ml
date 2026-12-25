@@ -497,7 +497,7 @@ let () =
           p "Split_reduce over widened scatter redirects Set_dynamic to an f32 partials buffer"
             (match (!widened_target, !partials_target) with
             | Some orig, Some part ->
-                let dims = Lazy.force part.Tn.dims in
+                let dims = Tn.dims_array part in
                 (not (Tn.equal orig part))
                 && Test_utils.Node_lookup.has_component part "partials"
                 && Array.length dims > 0

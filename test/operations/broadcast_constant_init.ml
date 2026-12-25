@@ -54,7 +54,7 @@ let scalar_root limit =
   let x = NTDSL.ndarray [| 7. |] ~label:[ "root_" ^ Int.to_string limit ] () in
   let ctx = Train.forward_once (Context.auto ()) x in
   p_all "rank-zero scalar root keeps its shape" [ x ] ~f:(fun t ->
-      Array.is_empty (Lazy.force t.Tensor.value.Ir.Tnode.dims));
+      Array.is_empty (Ir.Tnode.dims_array t.Tensor.value));
   values ctx x [| 7. |] "rank-zero scalar root initializes without a consumer";
   Context.release ctx
 
@@ -67,7 +67,7 @@ let inferred limit =
   let ctx, routine = compile ("inferred_" ^ Int.to_string limit) y ~inspect:(fun _ -> ()) in
   let ctx = Context.run ctx routine in
   p "host scalar fill accepts dimensions inferred by an einsum"
-    (Array.equal Int.equal (Lazy.force x.value.Ir.Tnode.dims) [| 4 |]);
+    (Array.equal Int.equal (Ir.Tnode.dims_array x.value) [| 4 |]);
   values ctx y [| 5.; 5.; 5.; 5. |] "inferred scalar initialization executes";
   Context.release ctx
 
@@ -178,7 +178,7 @@ let allocation_witness_rank1 () =
 
 let hwc_layout (x : Tensor.t) = function
   | Some (pads, _) ->
-      let dims = Lazy.force x.value.Ir.Tnode.dims in
+      let dims = Ir.Tnode.dims_array x.value in
       Array.length dims = 3
       && dims.(2) = 1
       && Ir.Ops.equal_axis_padding pads.(2) { left = 0; right = 0 }

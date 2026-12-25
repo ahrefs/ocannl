@@ -17,7 +17,7 @@ let () =
   let ids = Nn_blocks.token_ids_of_array ~max_len:seq_len [| 50256; 15496; 11; 995; 0; 1; 2; 3 |] in
   let logits = model ids in
   let ctx = Train.forward_once (Context.auto ()) logits in
-  let dims = Lazy.force logits.Tensor.value.Ir.Tnode.dims in
+  let dims = Ir.Tnode.dims_array logits.Tensor.value in
   printf "logits dims: %s\n"
     (String.concat ~sep:"x" (Array.to_list (Array.map dims ~f:Int.to_string)));
   let vals = Context.get_values ctx logits.Tensor.value in

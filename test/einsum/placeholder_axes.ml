@@ -22,7 +22,7 @@ let leaf ~o ~base () =
     (Array.init n ~f:(fun k -> Float.of_int (base + k)))
     ~batch_dims:[] ~input_dims:[] ~output_dims:o ()
 
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 
 let values t =
   Train.set_materialized t.Tensor.value;

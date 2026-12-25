@@ -69,7 +69,7 @@ let rev ~n x = aff [ (-1, x) ] (n - 1)
 (* The function-scope legs: each tile, of its own extent [n_t], holds [1 + x] at [x]; the output, of
    the smallest tile's extent [m], sums at [y] every tile's cell [n_t - 1 - y]. *)
 let routine ~name tiles =
-  let extent t = (Lazy.force t.Tn.dims).(0) in
+  let extent t = (Tn.dims_array t).(0) in
   let m = List.fold tiles ~init:Int.max_value ~f:(fun acc t -> min acc (extent t)) in
   let out = mk ~dims:[| m |] (name ^ "_out") in
   materialize out;

@@ -108,7 +108,7 @@ let square_writes (llc : LL.t) =
   LL.affine_accesses llc
   |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) -> Option.some_if a.a_write a.a_tn)
   |> Set.of_list (module Tn)
-  |> Set.filter ~f:(fun tn -> Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = n) >= 2)
+  |> Set.filter ~f:(fun tn -> Array.count (Tn.dims_array tn) ~f:(fun d -> d = n) >= 2)
 
 let report label (got : float array) =
   eprintf "%s: %s (not part of the golden)\n%!" label
@@ -474,8 +474,8 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
           | None -> ([], v_read)
           | Some mode ->
               let u =
-                B.node_factory ~prec:source_prec ~first_id:(base + 18) ~dims:(Lazy.force v.Tn.dims)
-                  () "u_doubled"
+                B.node_factory ~prec:source_prec ~first_id:(base + 18) ~dims:(Tn.dims_array v) ()
+                  "u_doubled"
               in
               (match mode with
               | `Virtual -> B.virtualize u
@@ -486,7 +486,7 @@ let build ?(nr = n) ?(nq = n) ?(rws = 2) ?(range_prec = Ir.Ops.single) ?(order =
               ( [
                   B.loop_n sw rws
                     (B.loop_n sk
-                       (Lazy.force v.Tn.dims).(1)
+                       (Tn.dims_array v).(1)
                        (B.set u at (B.add_own (B.get v at) (B.get v at))));
                 ],
                 fun row r _ -> B.get u [| B.iter row; B.iter r |] )
@@ -722,7 +722,7 @@ let () =
               Option.some_if
                 (a.a_write
                 && Ir.Ops.equal_prec (Lazy.force a.a_tn.Tn.storage_prec) Ir.Ops.single
-                && Array.equal Int.equal (Lazy.force a.a_tn.Tn.dims) (Lazy.force v.Tn.dims))
+                && Array.equal Int.equal (Tn.dims_array a.a_tn) (Tn.dims_array v))
                 a.a_tn)
     in
     let _, composed =

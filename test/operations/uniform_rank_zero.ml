@@ -9,7 +9,7 @@ let compose () =
   let%op w_o = [ 1; 2 ] + ({ w = uniform1 () } * u) in
   let ctx = Train.forward_once (Context.auto ()) w_o in
   Verdict.p "compose closes the packed draw to rank zero"
-    (Array.length (Lazy.force u.value.dims) = 0);
+    (Array.length (Ir.Tnode.dims_array u.value) = 0);
   Verdict.claim "compose produces two values" (Array.length (Context.get_values ctx w_o.value) = 2)
 
 let draw ~packed ~materialized ~singleton =
@@ -35,7 +35,7 @@ let einsum () =
   let%op urz_einsum = (st *. 2.) +* "...|h,w,..c..; ...|..c.. => ...|h" st in
   let ctx = Train.forward_once (Context.auto ()) urz_einsum in
   Verdict.p "einsum closes the packed draw to rank zero"
-    (Array.length (Lazy.force st.value.dims) = 0);
+    (Array.length (Ir.Tnode.dims_array st.value) = 0);
   Context.get_values ctx urz_einsum.value
 
 let () =

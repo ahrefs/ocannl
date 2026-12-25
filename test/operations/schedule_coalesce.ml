@@ -56,7 +56,7 @@ let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 
 (* A hand-built leg's seeded value of [tn] at [idcs]. *)
 let seeded seed tn ~dims idcs =
-  let actual = Lazy.force tn.Ir.Tnode.dims in
+  let actual = Ir.Tnode.dims_array tn in
   if not (Array.equal Int.equal dims actual) then invalid_arg "seeded: operand layout mismatch";
   L.operand ~b:[] ~o:(Array.to_list actual) ~i:[]
     (fun ix -> (List.Assoc.find_exn seed ~equal:Ir.Tnode.equal tn).(L.flat ~dims ix))
@@ -254,7 +254,8 @@ let () =
     | LL.Set { tn; idcs; _ } when Ir.Tnode.equal tn d -> d_writes := idcs :: !d_writes
     | _ -> ());
   p_all "split-reduce: every write of the coalesced cell, the combine's included, stays flattened"
-    !d_writes ~f:(fun idcs -> (Ir.Affine.axis_extents ~dims:[| hh; ee |] idcs).(1) = hh * ee);
+    !d_writes ~f:(fun idcs ->
+      (Ir.Affine.axis_extents ~dims:(Ir.Indexing.Dims.of_array [| hh; ee |]) idcs).(1) = hh * ee);
   (* Fresh buffers are zero, so a dropped zero is invisible from them (gh-ocannl-1625): [d] starts
      off every value the routine leaves in it, and each routine runs twice, so the partials the
      split mints (no host handle to prefill) hold the first run's sums when the second starts. *)
@@ -356,9 +357,11 @@ let () =
       | LL.Get (tn, idcs) when Ir.Tnode.equal tn d -> d_accesses := idcs :: !d_accesses
       | _ -> ());
   p_all "stage: the load nest's read of the coalesced source stays flattened" !x_reads
-    ~f:(fun idcs -> (Ir.Affine.axis_extents ~dims:[| kk; hh; ee |] idcs).(2) = hh * ee);
+    ~f:(fun idcs ->
+      (Ir.Affine.axis_extents ~dims:(Ir.Indexing.Dims.of_array [| kk; hh; ee |]) idcs).(2) = hh * ee);
   p_all "privatize: the transfers' accesses of the coalesced target stay flattened" !d_accesses
-    ~f:(fun idcs -> (Ir.Affine.axis_extents ~dims:[| hh; ee |] idcs).(1) = hh * ee);
+    ~f:(fun idcs ->
+      (Ir.Affine.axis_extents ~dims:(Ir.Indexing.Dims.of_array [| hh; ee |]) idcs).(1) = hh * ee);
   let products =
     L.reduction_cells ~out:[| hh; ee |] ~over:[| kk |] (fun o r ->
         seeded seed x ~dims:[| kk; hh; ee |] [| r.(0); o.(0); o.(1) |])
@@ -494,8 +497,8 @@ let () =
     && List.exists !flat_reads ~f:(fun (tn, _) -> Ir.Tnode.equal tn x));
   p_all "contraction: every staged read spans the merged extent on its flattened axis" !flat_reads
     ~f:(fun (tn, idcs) ->
-      let dims = Lazy.force tn.Ir.Tnode.dims in
-      (Ir.Affine.axis_extents ~dims idcs).(2) = kk);
+      let dims = Ir.Tnode.dims_array tn in
+      (Ir.Affine.axis_extents ~dims:(Ir.Indexing.Dims.of_array dims) idcs).(2) = kk);
   p "contraction: the unrelated second reader keeps reading the activation axis by axis"
     (List.exists !plain_x_reads ~f:(fun idcs ->
          Ir.Indexing.Index_vec.equal idcs
@@ -1114,13 +1117,13 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
             let mine = List.filter !reads ~f:(fun (t, _) -> Ir.Tnode.equal t tn) in
             (not (List.is_empty mine))
             && List.for_all mine ~f:(fun (t, idcs) ->
-                let dims = Lazy.force t.Ir.Tnode.dims in
+                let dims = Ir.Tnode.dims_array t in
                 let n = Ir.Indexing.Index_vec.length idcs in
                 n = Array.length dims
                 && Ir.Indexing.equal_axis_index
                      (Ir.Indexing.Index_vec.get idcs (n - 2))
                      Ir.Indexing.Sub_axis
-                && (Ir.Affine.axis_extents ~dims idcs).(n - 1) = kk)
+                && (Ir.Affine.axis_extents ~dims:(Ir.Indexing.Dims.of_array dims) idcs).(n - 1) = kk)
           in
           flat_ok w.Tensor.value && flat_ok att.Tensor.value
       | exception _ -> false);

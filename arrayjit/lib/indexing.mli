@@ -125,6 +125,26 @@ val copy_launch_values : from:lowered_bindings -> lowered_bindings -> unit
 
 val dims_to_string : ?with_axis_numbers:bool -> int array -> string
 
+(** Physical extents shared by validation and emission. Both array conversions copy. *)
+module Dims : sig
+  type t [@@deriving sexp_of, equal]
+
+  val of_array : int array -> t
+  val equal_array : t -> int array -> bool
+  val to_array : t -> int array
+  val to_list : t -> int list
+  val to_string : t -> string
+  val length : t -> int
+  val is_empty : t -> bool
+  val get : t -> int -> int
+  val fold : t -> init:'a -> f:('a -> int -> 'a) -> 'a
+  val exists : t -> f:(int -> bool) -> bool
+  val for_all : t -> f:(int -> bool) -> bool
+  val for_alli : t -> f:(int -> int -> bool) -> bool
+  val map : t -> f:(int -> 'a) -> 'a array
+  val map2_exn : t -> 'a array -> f:(int -> 'a -> 'b) -> 'b array
+end
+
 type affine_index = private { symbols : (int * symbol) list; offset : int }
 [@@deriving compare, equal, sexp_of]
 

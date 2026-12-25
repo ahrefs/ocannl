@@ -258,13 +258,13 @@ let checked_read_terms dom tn idcs =
     List.find_map dom.loops ~f:(fun lp ->
         Option.some_if (Idx.equal_symbol s lp.index) (lp.from_, lp.to_))
   in
-  if Array.length dims <> Idx.Index_vec.length idcs then None
+  if Idx.Dims.length dims <> Idx.Index_vec.length idcs then None
   else
     Idx.Index_vec.to_list idcs
     |> List.mapi ~f:(fun axis i ->
         let* form = Idx.affine_terms i in
         match (i, Idx.affine_range ~range form) with
-        | _, Idx.Bounded (lo, hi) -> Option.some_if (lo >= 0 && hi < dims.(axis)) form
+        | _, Idx.Bounded (lo, hi) -> Option.some_if (lo >= 0 && hi < Idx.Dims.get dims axis) form
         | Idx.Iterator _, Idx.Unbounded -> Some form
         | _, (Idx.Unbounded | Idx.Overflow) -> None)
     |> Option.all

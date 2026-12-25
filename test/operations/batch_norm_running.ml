@@ -71,7 +71,7 @@ let trajectory spatial momentum =
     (name ^ ": four state tensors, two trainable")
     (Set.length y.params = 4 && Set.length (Train.trainable_params y) = 2);
   p_all (name ^ ": every state tensor has exactly the channel shape") (Set.to_list y.params)
-    ~f:(fun p -> Array.equal Int.equal (Lazy.force p.Tensor.value.dims) [| channels |]);
+    ~f:(fun p -> Array.equal Int.equal (Ir.Tnode.dims_array p.Tensor.value) [| channels |]);
   let mean = ref [| 0.; 0. |] and variance = ref [| 1.; 1. |] in
   let ctx = ref ctx in
   let infer data label =

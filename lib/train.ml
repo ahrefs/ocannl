@@ -264,7 +264,7 @@ let reduce_param_grads ~fn_name ~label ?params ~term ~finish loss =
      Forcing dims here closes e.g. a bias's inferred-empty input row before the spec touches it —
      which is also why these reductions must be called only after the model and the loss are fully
      constructed. *)
-  Set.iter params ~f:(fun p -> ignore (Lazy.force p.Tensor.value.Tn.dims : int array));
+  Set.iter params ~f:(fun p -> ignore (Lazy.force p.Tensor.value.Tn.dims));
   let one_param p =
     if Option.is_none p.Tensor.diff then
       raise @@ Tensor.Session_error (fn_name ^ ": not differentiable", Some p);

@@ -8,7 +8,7 @@ open Verdict.Claims
 let leaf () = NTDSL.term ~label:[ "open" ] ~fetch_op:(Constant 2.) ()
 let tagged basis = NTDSL.ndarray [| 1.; 2.; 3. |] ~output_axes:[ (basis, 3) ] ()
 let capture n x = NTDSL.einsum1 ~capture_dims:[ n ] "n => n" x ()
-let dims x = Array.to_list (Lazy.force x.Tensor.value.dims)
+let dims x = Array.to_list (Ir.Tnode.dims_array x.Tensor.value)
 let rgb x = Array.mem (Shape.to_bases x.Tensor.shape) "rgb" ~equal:String.equal
 
 let case label f =

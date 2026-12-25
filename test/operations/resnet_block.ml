@@ -39,7 +39,7 @@ let run tag ~stride ?out_channels () =
               then 1.
               else 0.
             in
-            let count = Array.fold (Lazy.force tn.Ir.Tnode.dims) ~init:1 ~f:( * ) in
+            let count = Array.fold (Ir.Tnode.dims_array tn) ~init:1 ~f:( * ) in
             Context.set_values ctx tn (Array.create ~len:count value))
       in
       let ctx, routine = Context.compile ctx (Train.forward y) Ir.Indexing.Empty in
@@ -47,9 +47,7 @@ let run tag ~stride ?out_channels () =
       let values = Context.get_values ctx y.Tensor.value in
       let side = 4 / stride and channels = Option.value out_channels ~default:2 in
       pf "%s output dimensions" tag
-        (Array.equal Int.equal
-           (Lazy.force y.Tensor.value.Ir.Tnode.dims)
-           [| 2; side; side; channels |]);
+        (Array.equal Int.equal (Ir.Tnode.dims_array y.Tensor.value) [| 2; side; side; channels |]);
       let projected = stride > 1 || Option.is_some out_channels in
       let samples =
         Array.init

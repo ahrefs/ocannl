@@ -150,7 +150,7 @@ let elidable = function
   | Some (tn, Some next) -> Option.is_some (LL.seed_first_write ~tn next)
   | _ -> false
 
-let square tn = Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = seq) >= 2
+let square tn = Array.count (Tn.dims_array tn) ~f:(fun d -> d = seq) >= 2
 let is_grad tn = Test_utils.Node_lookup.has_component tn "grad"
 
 (* The pass's three accumulation forms, as they appear in a kernel list. *)

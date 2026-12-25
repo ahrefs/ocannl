@@ -237,8 +237,8 @@ let filter_leaves (asgns : t) ~f =
    padding contract). *)
 let slice_alias_eligible ~(array : Tn.t) ~(sliced : Tn.t) : bool =
   let pdims = Lazy.force sliced.Tn.dims and cdims = Lazy.force array.Tn.dims in
-  Array.length pdims = Array.length cdims + 1
-  && Array.equal Int.equal (Array.subo pdims ~pos:1) cdims
+  Indexing.Dims.length pdims = Indexing.Dims.length cdims + 1
+  && Indexing.Dims.for_alli cdims ~f:(fun i d -> Indexing.Dims.get pdims (i + 1) = d)
   && Ops.equal_prec (Lazy.force array.Tn.storage_prec) (Lazy.force sliced.Tn.storage_prec)
   (* Alias-ness is a semantic fact settled deterministically at assignments lowering, BEFORE
      per-lineage placement decisions diverge (context-scoped memory modes, category 1). So
@@ -822,14 +822,14 @@ let rec resolve_alias (tn : Tn.t) (idcs : Indexing.Index_vec.t) : Tn.t * Indexin
 let conform_rank (tn : Tn.t) (idcs : Indexing.Index_vec.t) =
   let dims = Lazy.force tn.dims in
   let idcs =
-    match (Indexing.Index_vec.length idcs, dims) with
-    | 0, [| 1 |] -> Indexing.Index_vec.singleton (Indexing.Fixed_idx 0)
-    | 1, [||] when Indexing.equal_axis_index (Indexing.Index_vec.get idcs 0) (Fixed_idx 0) ->
+    match (Indexing.Index_vec.length idcs, Indexing.Dims.length dims) with
+    | 0, 1 when Indexing.Dims.get dims 0 = 1 -> Indexing.Index_vec.singleton (Indexing.Fixed_idx 0)
+    | 1, 0 when Indexing.equal_axis_index (Indexing.Index_vec.get idcs 0) (Fixed_idx 0) ->
         Indexing.Index_vec.empty
     | _ -> idcs
   in
-  (if Indexing.Index_vec.length idcs <> Array.length dims then
-     let dims = Indexing.dims_to_string dims in
+  (if Indexing.Index_vec.length idcs <> Indexing.Dims.length dims then
+     let dims = Indexing.Dims.to_string dims in
      let idcs = Sexp.to_string_hum ([%sexp_of: Indexing.Index_vec.t] idcs) in
      invalid_arg
        (Stdlib.Format.asprintf "Assignments.to_low_level: indexing mismatch for %a: shape %s vs. %s"
@@ -863,7 +863,7 @@ let reset_padding_regions tn neutral_value : Low_level.t list =
         (Stdlib.Format.asprintf "reset padding margins of %a to %s" Tnode.Debug_name.pp
            (Tnode.debug_name tn) (Float.to_string neutral_value))
       :: [
-           Low_level.loop_over_padding_region ~dims:(Lazy.force tn.dims) ~padding:padding_arr
+           Low_level.loop_over_padding_region ~dims:(Tn.dims_array tn) ~padding:padding_arr
              ~body:(fun idcs ->
                (* Leave [debug] blank so [C_syntax.resolve_store_source] renders padding-reset
                   stores through the batch-wide [Low_level.store_source_printer], matching the
@@ -1844,7 +1844,7 @@ let to_low_level ?static_indices code = lower_marked ?static_indices (mark_alias
 
 let force_shapes_for_display (c : t) =
   let rec force_tn (tn : Tn.t) =
-    ignore (Lazy.force tn.dims : int array);
+    ignore (Lazy.force tn.dims : Indexing.Dims.t);
     ignore (Tn.get_padding tn : (Ops.axis_padding array * float) option);
     Option.iter (Tn.alias_of tn) ~f:(fun (parent, _) -> force_tn parent)
   in

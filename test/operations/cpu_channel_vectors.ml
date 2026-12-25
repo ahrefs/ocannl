@@ -254,7 +254,7 @@ let () =
         | LL.Zero_out tn -> Some tn
         | _ -> None)
     in
-    let dims = Lazy.force d.Tn.dims in
+    let dims = Tn.dims_array d in
     let syms = Array.map dims ~f:(fun _ -> Ll_test.sym ()) in
     (* [0.3 + sum_i 0.013 * (i + 2) * idx_i]: non-dyadic, varying with every axis. *)
     let value =

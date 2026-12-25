@@ -113,7 +113,7 @@ let run_case ~label ~layout ~rows ~src ~dst ~offset ~mode make =
       in
       p
         (label ^ ": the result has the expected dims")
-        (List.equal Int.equal (Array.to_list (Lazy.force t.value.dims)) want_dims);
+        (List.equal Int.equal (Array.to_list (Ir.Tnode.dims_array t.value)) want_dims);
       let fwd = Array.create ~len:(rows * dst) 0. and grad = Array.create ~len:(rows * src) 0. in
       let narrow = match mode with Extract -> dst | Replace -> src in
       for r = 0 to rows - 1 do
@@ -304,7 +304,7 @@ let refused ~label ~needle make =
       let outcome =
         match
           let t = make () in
-          Lazy.force t.Tensor.value.dims
+          Ir.Tnode.dims_array t.Tensor.value
         with
         | _ -> `Accepted
         | exception Row.Shape_error (msg, _) -> `Shape_error msg
@@ -378,7 +378,7 @@ let () =
     ~needle:"spec lets be empty" (fun () ->
       let r = Shape.get_variable_ref "b" in
       let t1 = NTDSL.einsum1 ~capture_dims:[ r ] ~output_dims:[ 3 ] "a => a^b" (x 3) () in
-      ignore (Lazy.force t1.Tensor.value.dims : int array);
+      ignore (Lazy.force t1.Tensor.value.dims);
       NTDSL.einsum1 ~capture_dims:[ r ] "p^b => b" (x 5) ());
   refused ~label:"margins wider than the operand, p^o => o with p = 6" ~needle:"exceed" (fun () ->
       NTDSL.einsum1 ~capture_dims:[ capture "p" 6 ] "p^o => o" (x 5) ());
@@ -427,7 +427,7 @@ let () =
       let z = NTDSL.term ~fetch_op:(Constant 0.) ~output_dims:[ 0 ] () in
       let t = NTDSL.einsum1 "a => a" z () in
       let ok =
-        match Lazy.force t.Tensor.value.dims with
+        match Ir.Tnode.dims_array t.Tensor.value with
         | dims -> List.equal Int.equal (Array.to_list dims) [ 0 ]
         | exception _ -> false
       in

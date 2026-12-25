@@ -242,7 +242,9 @@ let () =
   let zero (t : Tensor.t) =
     Ir.Assignments.(
       to_comp
-        (Leaf (Fetch { array = t.value; fetch_op = Constant 0.; dims = t.value.Ir.Tnode.dims })))
+        (Leaf
+           (Fetch
+              { array = t.value; fetch_op = Constant 0.; dims = lazy (Ir.Tnode.dims_array t.value) })))
   in
   let tail =
     [%cd

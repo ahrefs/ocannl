@@ -17,7 +17,7 @@ let closed_node ?(dims = [| 1 |]) ~prec label =
   let first_id = !next_id in
   Int.incr next_id;
   let tn = (node_factory ~prec ~first_id ~dims ()) label in
-  ignore (Lazy.force tn.dims : int array);
+  ignore (Lazy.force tn.dims);
   ignore (Lazy.force tn.storage_prec : Ops.prec);
   tn
 
@@ -82,7 +82,7 @@ let check_collapse_arm ~case_name ~collapse_claim ~target_prec ~build ~matches_c
       let run ~force_dims_first =
         let a = open_leaf_linked target_prec in
         let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        if force_dims_first then ignore (Lazy.force a.value.dims);
         let simplified = LL.simplify_llc [] (build a.value) in
         let collapsed = (not (has_local_scope simplified)) && matches_collapsed simplified in
         let prec_forced_by_pass = Lazy.is_val a.value.storage_prec in
@@ -143,7 +143,7 @@ let () =
       let run_const ~force_dims_first =
         let a = open_leaf_linked Ops.half in
         let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        if force_dims_first then ignore (Lazy.force a.value.dims);
         let id = LL.get_scope a.value in
         let dst = closed_node ~prec:Ops.single "dst_set_local" in
         let loop_idx = sym () in
@@ -209,7 +209,7 @@ let () =
       let run_const ~force_dims_first =
         let a = open_leaf_linked Ops.half in
         let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        if force_dims_first then ignore (Lazy.force a.value.dims);
         let unrounded = 1.0 +. Float.ldexp 1. (-11) in
         let llc = set_at a.value (fixed 0) (LL.Constant unrounded) in
         let simplified = LL.simplify_llc [] llc in
@@ -250,7 +250,7 @@ let () =
       let run ~target_prec ~force_dims_first =
         let a = open_leaf_linked target_prec in
         let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        if force_dims_first then ignore (Lazy.force a.value.dims);
         let bits_a = closed_node ~prec:Ops.uint4x32 "bits_fp16_a" in
         let bits_b = closed_node ~prec:Ops.uint4x32 "bits_fp16_b" in
         let probe = closed_node ~prec:Ops.half "probe_fp16" in
@@ -307,7 +307,7 @@ let () =
       let run ~build ~target_prec ~output_dims ~counter_size ~lanes ~force_dims_first =
         let a = build ~output_dims target_prec in
         let was_open = check_open_precondition a in
-        if force_dims_first then ignore (Lazy.force a.value.dims : int array);
+        if force_dims_first then ignore (Lazy.force a.value.dims);
         let bits = closed_node ~dims:[| counter_size |] ~prec:Ops.uint4x32 "bits_vec" in
         let projections =
           literal_vec_projections ~lhs_dims:(Array.of_list output_dims) ~counter_size ~lanes

@@ -494,7 +494,7 @@ let lifecycle () =
   Tensor.rewind ck;
   ignore (outcome (fun () -> TDSL.O.( + ) x3 (leaf "ck_x5" 3)) : (unit, string) Result.t);
   p "tainted: forcing an open node's dims raises"
-    (refused_with (fun () -> Lazy.force x3.value.dims) ~substrings:[ tainted ]);
+    (refused_with (fun () -> Ir.Tnode.dims_array x3.value) ~substrings:[ tainted ]);
   p "a failed read of a frontier shape refuses the explicit rewind"
     (refused_with (fun () -> Tensor.rewind ck) ~substrings:[ cannot; "raised after it" ]);
   Tensor.rewind_to_last_closure ();

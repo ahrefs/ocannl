@@ -163,9 +163,10 @@ let apply_vec ~range (vec : vec_view) (v : coord array) : coord array =
         | _ -> opaque ())
 
 (* Checked extent product of physical axes [lo .. hi] of [dims]. *)
-let checked_extent_product ~(dims : int array) lo hi : int option =
+let checked_extent_product ~(dims : Idx.Dims.t) lo hi : int option =
   let rec go a p =
-    if a > hi then Some p else Option.bind (Idx.Checked.Int.mul p dims.(a)) ~f:(go (a + 1))
+    if a > hi then Some p
+    else Option.bind (Idx.Checked.Int.mul p (Idx.Dims.get dims a)) ~f:(go (a + 1))
   in
   go lo 1
 
@@ -174,7 +175,7 @@ let checked_extent_product ~(dims : int array) lo hi : int option =
    [None]). Calls [f ~lo ~hi ~idx ~extent] for every non-[Sub_axis] component ending a run [lo ..
    hi], and returns the index of the first trailing [Sub_axis] (or [Index_vec.length idcs] when
    none). *)
-let iter_flattened_groups ~(dims : int array) (idcs : Idx.Index_vec.t)
+let iter_flattened_groups ~(dims : Idx.Dims.t) (idcs : Idx.Index_vec.t)
     ~(f : lo:int -> hi:int -> idx:Idx.axis_index -> extent:int option -> unit) : int =
   let run_start = ref 0 in
   Idx.Index_vec.iteri idcs ~f:(fun a idx ->
@@ -186,16 +187,16 @@ let iter_flattened_groups ~(dims : int array) (idcs : Idx.Index_vec.t)
           run_start := a + 1);
   !run_start
 
-let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx.Index_vec.t) :
+let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : Idx.Dims.t) (idcs : Idx.Index_vec.t) :
     coord array =
-  let n = Array.length dims in
+  let n = Idx.Dims.length dims in
   (* A map shorter than the node addresses what the renderers' Horner sum over its own length
      addresses: the missing trailing axes contribute nothing, which is index 0 of each exactly when
      their extents are 1 (an empty map — a scalar node's, or a whole-node placeholder — is cell 0 in
      every case). Any other rank mismatch is not a map of this node's cells: nothing is known. *)
   let idcs =
     let k = Idx.Index_vec.length idcs in
-    if k < n && (k = 0 || Array.for_alli dims ~f:(fun a d -> a < k || d = 1)) then
+    if k < n && (k = 0 || Idx.Dims.for_alli dims ~f:(fun a d -> a < k || d = 1)) then
       Idx.Index_vec.append idcs (Idx.Index_vec.create ~len:(n - k) (Idx.Fixed_idx 0))
     else idcs
   in
@@ -204,7 +205,7 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
     else
       match checked_extent_product ~dims 0 (n - 1) with
       | Some size -> [| Unknown { span = n; size } |]
-      | None -> Array.map dims ~f:(fun size -> Unknown { span = 1; size })
+      | None -> Idx.Dims.map dims ~f:(fun size -> Unknown { span = 1; size })
   else
     let is_dyn a = Option.exists dyn_axis ~f:(fun d -> d = a) in
     let groups = ref [] in
@@ -224,12 +225,12 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
               (* An unrepresentable flattened extent falls back to per-physical-axis [Unknown]
                  coordinates so every coordinate keeps its exact extent and no proof fires. *)
               for k = lo to hi do
-                groups := Unknown { span = 1; size = dims.(k) } :: !groups
+                groups := Unknown { span = 1; size = Idx.Dims.get dims k } :: !groups
               done)
     in
     (* A trailing [Sub_axis] adds zero: its own axis at index 0. *)
     for a = trailing_start to n - 1 do
-      let size = dims.(a) in
+      let size = Idx.Dims.get dims a in
       groups :=
         (if is_dyn a then Unknown { span = 1; size }
          else Known { span = 1; size; terms = []; offset = 0 })
@@ -242,9 +243,9 @@ let view ?(range = fun _ -> None) ?dyn_axis ?vec ~(dims : int array) (idcs : Idx
    last axis (a component after a [Sub_axis] run ranges over the run's whole extent product), the
    axis's own dim everywhere else. Refuses loudly if a flattened run's extent product overflows
    [int] rather than silently returning the final physical dimension as a guard bound. *)
-let axis_extents ~(dims : int array) (idcs : Idx.Index_vec.t) : int array =
-  let out = Array.copy dims in
-  if Idx.Index_vec.length idcs = Array.length dims then
+let axis_extents ~(dims : Idx.Dims.t) (idcs : Idx.Index_vec.t) : int array =
+  let out = Idx.Dims.to_array dims in
+  if Idx.Index_vec.length idcs = Idx.Dims.length dims then
     ignore
       (iter_flattened_groups ~dims idcs ~f:(fun ~lo ~hi ~idx:_ ~extent ->
            match extent with
@@ -254,7 +255,7 @@ let axis_extents ~(dims : int array) (idcs : Idx.Index_vec.t) : int array =
                  (Printf.sprintf
                     "Affine.axis_extents: flattened extent over axes %d..%d of dims %s overflows \
                      int"
-                    lo hi (Idx.dims_to_string dims)))
+                    lo hi (Idx.Dims.to_string dims)))
         : int);
   out
 
@@ -309,9 +310,9 @@ let common_frame (views : coord array list) : coord array list option =
    below a side's own grouping: a flattened index is never split into per-axis components, which
    would assert a decomposition the access does not have. [None] when either map is not of the
    node's rank or a common coordinate is [Unknown] (a [Concat] component). *)
-let common_layout ~(dims : int array) (a : Idx.Index_vec.t) (b : Idx.Index_vec.t) :
+let common_layout ~(dims : Idx.Dims.t) (a : Idx.Index_vec.t) (b : Idx.Index_vec.t) :
     (Idx.Index_vec.t * Idx.Index_vec.t) option =
-  let n = Array.length dims in
+  let n = Idx.Dims.length dims in
   if Idx.Index_vec.length a <> n || Idx.Index_vec.length b <> n then None
   else
     match common_frame [ view ~dims a; view ~dims b ] with

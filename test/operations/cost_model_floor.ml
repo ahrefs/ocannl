@@ -340,7 +340,7 @@ let () =
   in
   (* A static map: [cell] enumerates each point's cell tuple. *)
   let static_case name box idcs dims =
-    let v = Affine.view ~dims (Idx.Index_vec.of_array idcs) in
+    let v = Affine.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array idcs) in
     let bound = Affine.image_cardinality_lb ~domain:(domain box) v in
     let cells = List.map (points box) ~f:(fun env -> Array.map idcs ~f:(eval env)) in
     let image = List.length (List.dedup_and_sort cells ~compare:(Array.compare Int.compare)) in
@@ -402,7 +402,9 @@ let () =
     let idx, size = component box terms ~slack:0 in
     let inner = (size + 1) / 2 in
     let v_idcs = [| Idx.Sub_axis; idx |] in
-    let v = Affine.view ~dims:[| 2; inner |] (Idx.Index_vec.of_array v_idcs) in
+    let v =
+      Affine.view ~dims:(Ir.Indexing.Dims.of_array [| 2; inner |]) (Idx.Index_vec.of_array v_idcs)
+    in
     let bound = Affine.image_cardinality_lb ~domain:(domain box) v in
     let image =
       List.length
@@ -425,7 +427,9 @@ let () =
       if dyn_axis = 0 then ([| Idx.Fixed_idx 0; known |], [| dsize; ksize |])
       else ([| known; Idx.Fixed_idx 0 |], [| ksize; dsize |])
     in
-    let v = Affine.view ~dyn_axis ~dims (Idx.Index_vec.of_array idcs) in
+    let v =
+      Affine.view ~dyn_axis ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array idcs)
+    in
     let bound = Affine.image_cardinality_lb ~domain:(domain box) v in
     List.iter
       [ (fun _ -> 0); (fun _ -> Random.State.int rng dsize) ]
@@ -469,7 +473,7 @@ let () =
     let csize = csize + len in
     let idcs = [| row; col |] and dims = [| rsize; csize |] in
     let range sy = List.Assoc.find box sy ~equal:Idx.equal_symbol in
-    let v = Affine.view ~dims (Idx.Index_vec.of_array idcs) in
+    let v = Affine.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array idcs) in
     let bound = Affine.image_cardinality_lb ~range ~run:len ~domain:(domain box) v in
     let cells =
       List.concat_map (points box) ~f:(fun env ->
@@ -514,7 +518,7 @@ let () =
     in
     let truth = List.length (List.dedup_and_sort cells ~compare:Int.compare) in
     let range sy = List.Assoc.find box sy ~equal:Idx.equal_symbol in
-    let v = Affine.view ~dims (Idx.Index_vec.of_array idcs) in
+    let v = Affine.view ~dims:(Ir.Indexing.Dims.of_array dims) (Idx.Index_vec.of_array idcs) in
     record "vector run (windowed)"
       (Affine.image_cardinality_lb ~range ~run:len ~domain:(domain box) v)
       truth;
@@ -578,7 +582,7 @@ let () =
     let box = [ (s.(0), (0, o - 1)); (s.(1), (0, k - 1)) ] in
     let idx, size = component box [ (stride, s.(0)); (1, s.(1)) ] ~slack:0 in
     Affine.image_cardinality_lb ~domain:(domain box)
-      (Affine.view ~dims:[| size |] (Idx.Index_vec.singleton idx))
+      (Affine.view ~dims:(Ir.Indexing.Dims.of_array [| size |]) (Idx.Index_vec.singleton idx))
   in
   Verdict.p "  a unit-stride window counts O + K - 1 (8 + 3 - 1)" (window ~stride:1 ~o:8 ~k:3 = 10);
   Verdict.p "  a stride-2 window counts 2*(O-1) + K (2*7 + 3)" (window ~stride:2 ~o:8 ~k:3 = 17);
@@ -587,7 +591,7 @@ let () =
     let box = [ (s.(0), (0, 2)); (s.(1), (0, 2)) ] in
     let idx, size = component box [ (2, s.(0)); (4, s.(1)) ] ~slack:0 in
     Affine.image_cardinality_lb ~domain:(domain box)
-      (Affine.view ~dims:[| size |] (Idx.Index_vec.singleton idx))
+      (Affine.view ~dims:(Ir.Indexing.Dims.of_array [| size |]) (Idx.Index_vec.singleton idx))
   in
   Verdict.p "  2*x + 4*y over 3x3 counts its 7 values (the gcd normalization)" (gcd_case = 7);
   (* gh-ocannl-1706: the upper side's tightness on holes — the value range would count them. *)
@@ -595,7 +599,7 @@ let () =
     let box = [ (s.(0), (0, 2)); (s.(1), (0, 2)) ] in
     let idx, size = component box [ (2, s.(0)); (4, s.(1)) ] ~slack:0 in
     Affine.image_cardinality_ub ~domain:(domain box)
-      (Affine.view ~dims:[| size |] (Idx.Index_vec.singleton idx))
+      (Affine.view ~dims:(Ir.Indexing.Dims.of_array [| size |]) (Idx.Index_vec.singleton idx))
   in
   Verdict.p "  2*x + 4*y over 3x3 is bounded above by its 7 values (the range holds 13)"
     (gcd_case_ub = 7);
@@ -603,7 +607,8 @@ let () =
     let box = [ (s.(0), (0, 2)) ] in
     let range sy = List.Assoc.find box sy ~equal:Idx.equal_symbol in
     Affine.image_cardinality_ub ~range ~run:3 ~domain:(domain box)
-      (Affine.view ~dims:[| 11 |]
+      (Affine.view
+         ~dims:(Ir.Indexing.Dims.of_array [| 11 |])
          (Idx.Index_vec.singleton (Idx.affine ~symbols:[ (4, s.(0)) ] ~offset:0)))
   in
   Verdict.p

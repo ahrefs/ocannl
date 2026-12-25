@@ -190,7 +190,7 @@ let step ?(run = true) ~name ~build ~transform () =
   in
   let prefill ctx p =
     let grad = (Option.value_exn p.Tensor.diff).Tensor.grad in
-    let n = Array.fold (Lazy.force grad.Ir.Tnode.dims) ~init:1 ~f:( * ) in
+    let n = Array.fold (Ir.Tnode.dims_array grad) ~init:1 ~f:( * ) in
     Context.set_values ctx grad (Array.init n ~f:(fun k -> Float.of_int (7 + (k % 5))))
   in
   let ctx = if run then Context.run (List.fold params ~init:ctx ~f:prefill) routine else ctx in
@@ -331,7 +331,7 @@ let check_zeros ~what (o : LL.optimized) =
   in
   let shapes =
     List.dedup_and_sort ~compare:(Array.compare Int.compare)
-      (List.map kept ~f:(fun (tn, _) -> Lazy.force tn.Ir.Tnode.dims))
+      (List.map kept ~f:(fun (tn, _) -> Ir.Tnode.dims_array tn))
   in
   let nodes l = List.sort ~compare:Ir.Tnode.compare (List.map l ~f:fst) in
   p (what ^ ": the step zeros nodes of several shapes") (List.length shapes >= 3);

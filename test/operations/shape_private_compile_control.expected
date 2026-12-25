@@ -43,6 +43,7 @@ assigning a tensor node's zero_valid is rejected as a private-type write: true
 assigning a tensor node's alias_of is rejected as a private-type write: true
 assigning a tensor node's slice_of is rejected as a private-type write: true
 assigning a tensor node's code_name is rejected as a private-type write: true
+writing an element of a tensor node's dimensions is rejected: true
 a record update of a tensor node is rejected as a private-type construction: true
 a record literal of a tensor node is rejected as a private-type construction: true
 a tensor node's before_accessibility_snapshot ref is hidden: true

@@ -16,7 +16,7 @@ open Verdict.Claims
 let open_leaf name = NTDSL.term ~label:[ name ] ~fetch_op:(Constant 2.) ()
 let rgb3 () = NTDSL.ndarray [| 1.; 2.; 3. |] ~output_axes:[ ("rgb", 3) ] ()
 let plain d = NTDSL.init ~l:"plain" ~prec:Ir.Ops.single ~b:[] ~o:[ d ] ~f:(fun _ -> 1.) ()
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 let dims_str t = String.concat ~sep:"x" (List.map (dims t) ~f:Int.to_string)
 let has_dims t expected = List.equal Int.equal (dims t) expected
 let capture n t = NTDSL.einsum1 ~capture_dims:[ n ] "n => n" t ()

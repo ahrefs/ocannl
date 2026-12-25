@@ -15,7 +15,7 @@ open Verdict.Claims
 
 let open_leaf name = NTDSL.term ~label:[ name ] ~fetch_op:(Constant 2.) ()
 let fixed name dims = NTDSL.init ~l:name ~prec:Ir.Ops.single ~b:[] ~o:dims ~f:(fun _ -> 1.) ()
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 let dims_str t = String.concat ~sep:"x" (List.map (dims t) ~f:Int.to_string)
 let all_of_5 name ts = p_all name ts ~f:(fun t -> List.equal Int.equal (dims t) [ 5 ])
 

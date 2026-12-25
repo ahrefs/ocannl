@@ -332,7 +332,7 @@ end
 
 type t = {
   storage_prec : Ops.prec Lazy.t;
-  dims : int array Lazy.t;
+  dims : Indexing.Dims.t Lazy.t;
   padding : (Ops.axis_padding array * float) option Lazy.t;
   precision_from_data : (bool[@sexp_drop_if fun _ -> true]);
   layout_at_creation : (bool[@sexp_drop_if fun _ -> true]);
@@ -386,11 +386,13 @@ let int32_max = 2147483647
    dimension must lie in [[0, hi]] even when another dimension is 0, so a 0-extent axis never hides
    a negative or out-of-range peer axis; once every axis is in range, any 0 axis makes the product 0
    regardless of axis order. *)
-let checked_numel ?(hi = Int.max_value) (dims : int array) : int option =
-  if Array.exists dims ~f:(fun d -> Option.is_none (Indexing.Checked.Int.in_range ~lo:0 ~hi d)) then
+let checked_numel_list ?(hi = Int.max_value) dims : int option =
+  if List.exists dims ~f:(fun d -> Option.is_none (Indexing.Checked.Int.in_range ~lo:0 ~hi d)) then
     None
-  else if Array.exists dims ~f:(fun d -> d = 0) then Some 0
-  else Indexing.Checked.Int.product ~lo:0 ~hi (Array.to_list dims)
+  else if List.exists dims ~f:(fun d -> d = 0) then Some 0
+  else Indexing.Checked.Int.product ~lo:0 ~hi dims
+
+let checked_numel ?hi dims = checked_numel_list ?hi (Indexing.Dims.to_list dims)
 
 let num_elems tn =
   let dims = Lazy.force tn.dims in
@@ -399,14 +401,16 @@ let num_elems tn =
   | None ->
       invalid_arg
         (Printf.sprintf "Tnode.num_elems: element count for dims %s overflows int or is negative"
-           (Indexing.dims_to_string dims))
+           (Indexing.Dims.to_string dims))
+
+let dims_array tn = Indexing.Dims.to_array (Lazy.force tn.dims)
 
 let dims_without_padding tn =
   match Lazy.force tn.padding with
-  | None -> Lazy.force tn.dims
+  | None -> dims_array tn
   | Some (padding, _) ->
       let dims = Lazy.force tn.dims in
-      Array.map2_exn dims padding ~f:(fun dim { left; right } -> dim - left - right)
+      Indexing.Dims.map2_exn dims padding ~f:(fun dim { left; right } -> dim - left - right)
 
 let get_padding tn = Lazy.force tn.padding
 let ndarray_backed tn = tn.precision_from_data
@@ -1328,7 +1332,7 @@ let dims_to_string ?(with_axis_numbers = false) arr =
   let dims_s =
     if Lazy.is_val arr.dims then
       let padding = Option.map ~f:fst (Lazy.force arr.padding) in
-      Nd.int_dims_to_string ~with_axis_numbers ?padding @@ Lazy.force arr.dims
+      Nd.int_dims_to_string ~with_axis_numbers ?padding @@ dims_array arr
     else "<not-in-yet>"
   in
   Ops.prec_string (Lazy.force arr.storage_prec) ^ " prec " ^ dims_s
@@ -1492,13 +1496,13 @@ let clear_registry () = Registry.clear registry
    and representable in OCaml [int] so [num_elems] and downstream index arithmetic cannot silently
    wrap. Violation is a hard error naming the node: auto-setting the global flag would be
    inconsistent across already-compiled routines. *)
-let validate_padded_numel_contract ~id ~label (dims : int array) =
+let validate_padded_numel_contract ~id ~label (dims : Indexing.Dims.t) =
   let name () = get_debug_name ~id ~label () in
-  if Array.exists dims ~f:(fun d -> d < 0) then
+  if Indexing.Dims.exists dims ~f:(fun d -> d < 0) then
     raise
     @@ Utils.User_error
          [%string
-           "Tensor node %{name ()}: padded dimensions %{Indexing.dims_to_string dims} contain a \
+           "Tensor node %{name ()}: padded dimensions %{Indexing.Dims.to_string dims} contain a \
             negative extent"]
   else if Utils.settings.large_models then
     match checked_numel dims with
@@ -1507,7 +1511,7 @@ let validate_padded_numel_contract ~id ~label (dims : int array) =
         raise
         @@ Utils.User_error
              [%string
-               "Tensor node %{name ()}: padded element count for dims %{Indexing.dims_to_string \
+               "Tensor node %{name ()}: padded element count for dims %{Indexing.Dims.to_string \
                 dims} overflows int"]
   else
     match checked_numel ~hi:int32_max dims with
@@ -1525,14 +1529,14 @@ let validate_padded_numel_contract ~id ~label (dims : int array) =
             raise
             @@ Utils.User_error
                  [%string
-                   "Tensor node %{name ()}: padded dimensions %{Indexing.dims_to_string dims} \
+                   "Tensor node %{name ()}: padded dimensions %{Indexing.Dims.to_string dims} \
                     exceed the int32 index range; set large_models=true to use 64-bit indices"]
         | None ->
             raise
             @@ Utils.User_error
                  [%string
                    "Tensor node %{name ()}: padded element count for dims \
-                    %{Indexing.dims_to_string dims} overflows int (exceeds the int32 index range)"])
+                    %{Indexing.Dims.to_string dims} overflows int (exceeds the int32 index range)"])
 
 (* The one construction of a node record: every mutable field starts at its fresh-node value. [uid]
    is a parameter rather than minted here: each public creator calls [fresh_uid ()] itself, which is
@@ -1593,6 +1597,7 @@ let padded_dims ~id ~label ~unpadded_dims ~padding =
                             "Tensor node %{get_debug_name ~id ~label ()}: padded dimension \
                              %{d#Int} + %{left#Int} + %{right#Int} overflows int"])
      in
+     let padded = Indexing.Dims.of_array padded in
      validate_padded_numel_contract ~id ~label padded;
      padded)
 
@@ -1620,7 +1625,7 @@ let create ?(frontend = false) ?(kind = Computed) ?(zero_valid = false) ?slice_o
 let create_from_padded ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ?namespace ~id
     ~label ~ndarray ~padding () =
   let namespace = namespace_or_current namespace in
-  let dims_val = Nd.dims ndarray in
+  let dims_val = Indexing.Dims.of_array (Nd.dims ndarray) in
   validate_padded_numel_contract ~id ~label dims_val;
   let tn =
     make
@@ -1642,7 +1647,7 @@ let create_with_reshape ?(frontend = false) ?(mutable_ = true) ?(zero_valid = fa
   let prec_val = Nd.get_prec base_ndarray in
   let dims = padded_dims ~id ~label ~unpadded_dims ~padding in
   let checked_count ~what d =
-    match checked_numel d with
+    match checked_numel_list (Array.to_list d) with
     | Some n -> n
     | None ->
         raise
@@ -1654,7 +1659,7 @@ let create_with_reshape ?(frontend = false) ?(mutable_ = true) ?(zero_valid = fa
   let init_buffer =
     lazy
       (let semantic_dims = Lazy.force unpadded_dims in
-       let padded_dims = Lazy.force dims in
+       let padded_dims = Indexing.Dims.to_array (Lazy.force dims) in
        let target_padding = Lazy.force padding in
        match (target_padding, from_padded) with
        | None, _ | _, true ->
@@ -1705,7 +1710,7 @@ let find_namespaced =
   let mock =
     make
       ~prec_cell:(Prec_cell.make (Specified initial_default_prec))
-      ~dims:(lazy [||])
+      ~dims:(lazy (Indexing.Dims.of_array [||]))
       ~padding:(lazy None)
       ~precision_from_data:false ~layout_at_creation:false ~frontend:false ~kind:Computed
       ~zero_valid:false ~id:(-1) ~namespace:default_namespace ~uid:(-1) ~label:[] ()

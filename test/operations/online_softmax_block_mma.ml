@@ -354,7 +354,7 @@ let training ~on ~block ~bwd ~seq ~d_k =
          (gh-ocannl-1625). *)
       let prefill ctx p =
         let grad = (Option.value_exn p.Tensor.diff).Tensor.grad in
-        let n = Array.fold (Lazy.force grad.Ir.Tnode.dims) ~init:1 ~f:( * ) in
+        let n = Array.fold (Ir.Tnode.dims_array grad) ~init:1 ~f:( * ) in
         Context.set_values ctx grad
           (Array.init n ~f:(fun k -> Float.of_int ((if on then 2000 else 1000) + k)))
       in

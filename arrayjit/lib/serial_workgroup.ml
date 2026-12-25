@@ -277,7 +277,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
                 local %a is not supported"
                Tn.Debug_name.pp (Tn.debug_name tn));
         let prec = Lazy.force tn.Tn.storage_prec in
-        let orig_dims = Lazy.force tn.Tn.dims in
+        let orig_dims = Tn.dims_array tn in
         let rep_id = fresh_serial_wg_id () in
         let rep =
           Tn.create ~kind ~namespace:serial_wg_namespace (Tn.Specified prec) ~id:rep_id
@@ -428,7 +428,7 @@ let replicate_per_thread ~scope_prec ~set_local_value_prec slots ~fragment_scope
           match Hashtbl.find tn_replicas tn.Tn.uid with
           | None -> stmt
           | Some rep ->
-              loop_over_dims (Lazy.force tn.Tn.dims) ~body:(fun idcs ->
+              loop_over_dims (Tn.dims_array tn) ~body:(fun idcs ->
                   Set
                     {
                       tn = rep;

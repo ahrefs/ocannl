@@ -2828,7 +2828,7 @@ let phase12 () =
           &&
           match scratches with
           | [ s ] ->
-              Array.equal Int.equal (Lazy.force s.Tn.dims) [| cells |]
+              Array.equal Int.equal (Tn.dims_array s) [| cells |]
               && count_set o s = 1
               && count_get o s = 1
           | _ -> false);

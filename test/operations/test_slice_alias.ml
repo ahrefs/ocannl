@@ -157,7 +157,7 @@ let () =
   let fill_view c =
     Ir.Assignments.Leaf
       (Ir.Assignments.Fetch
-         { array = bv.value; fetch_op = Constant c; dims = bv.value.Ir.Tnode.dims })
+         { array = bv.value; fetch_op = Constant c; dims = lazy (Ir.Tnode.dims_array bv.value) })
   in
   let zero_llc = Ir.Assignments.to_low_level (fill_view 0.) in
   Verdict.p "zero fill of the view: 0 writes to the view itself"

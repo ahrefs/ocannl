@@ -84,7 +84,7 @@ let margins tn =
       Some (left, right, value, pads.(0).Ir.Ops.left + pads.(0).Ir.Ops.right)
   | None -> None
 
-let physical_width tn = (Lazy.force tn.Tn.dims).(1)
+let physical_width tn = (Tn.dims_array tn).(1)
 
 (* Whether physical cell [(s, j)] of [tn] is a margin cell. *)
 let is_margin tn j =
@@ -96,7 +96,7 @@ let sentinel ~base i = -.(base +. Float.of_int i)
 
 (* Uploads [cells] as [tn]'s whole physical buffer, margins included. *)
 let upload_physical ctx tn cells =
-  let dims = Lazy.force tn.Tn.dims in
+  let dims = Tn.dims_array tn in
   let nd =
     Nd.create_array ~debug:(Test_utils.Node_lookup.stable_name tn) Ir.Ops.single ~dims ~padding:None
   in
@@ -104,7 +104,7 @@ let upload_physical ctx tn cells =
   Array.iteri cells ~f:(fun i value -> Nd.set_from_float nd [| i / width; i % width |] value);
   Context.from_host ctx tn nd
 
-let num_physical tn = Array.fold (Lazy.force tn.Tn.dims) ~init:1 ~f:( * )
+let num_physical tn = Array.fold (Tn.dims_array tn) ~init:1 ~f:( * )
 let physical ctx tn = Nd.retrieve_flat_values (Context.to_host ctx tn)
 let left_margin tn = Option.value_map (margins tn) ~default:0 ~f:(fun (left, _, _, _) -> left)
 

@@ -51,7 +51,7 @@ let scratches (o : LL.optimized) =
   |> List.sort ~compare:Tn.compare
 
 let scratch_dims (o : LL.optimized) =
-  List.map (scratches o) ~f:(fun tn -> Array.to_list (Lazy.force tn.Tn.dims))
+  List.map (scratches o) ~f:(fun tn -> Array.to_list (Tn.dims_array tn))
 
 let flips_of (o : LL.optimized) tn =
   List.concat_map o.LL.flip_candidates ~f:(fun fc ->

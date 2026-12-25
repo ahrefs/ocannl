@@ -71,13 +71,13 @@ let reduction_covers (n : nest) =
     Idx.Index_vec.to_list n.idcs
     |> List.filter_map ~f:(function Idx.Iterator s -> Some s | _ -> None)
   in
-  Array.length dims = Idx.Index_vec.length n.idcs
+  Idx.Dims.length dims = Idx.Index_vec.length n.idcs
   && (not (List.contains_dup ~compare:Idx.compare_symbol targets))
   && Idx.Index_vec.for_alli n.idcs ~f:(fun a -> function
-    | Idx.Fixed_idx k -> k = 0 && dims.(a) = 1
+    | Idx.Fixed_idx k -> k = 0 && Idx.Dims.get dims a = 1
     | Idx.Iterator s -> (
         match List.find n.loops ~f:(fun lp -> Idx.equal_symbol lp.index s) with
-        | Some lp -> lp.from_ = 0 && lp.to_ = dims.(a) - 1
+        | Some lp -> lp.from_ = 0 && lp.to_ = Idx.Dims.get dims a - 1
         | None -> false)
     | _ -> false)
   && List.for_all n.loops ~f:(fun lp -> lp.from_ <= lp.to_)
@@ -218,14 +218,14 @@ let find_fold r (nz : normalizer) ~block : fold_match option =
      signature spans -- every role over its whole extent, a fixed index only on a unit axis. *)
   let covers_node (tn : Tn.t) (sg : signature) =
     let dims = Lazy.force tn.Tn.dims in
-    Array.length dims = Array.length sg
+    Idx.Dims.length dims = Array.length sg
     && Array.for_alli sg ~f:(fun a slot ->
         match slot with
-        | Fixed k -> k = 0 && dims.(a) = 1
+        | Fixed k -> k = 0 && Idx.Dims.get dims a = 1
         | Role role ->
             Option.equal Int.equal
               (List.Assoc.find vp.vp_voc.extents ~equal:equal_role role)
-              (Some (dims.(a) - 1)))
+              (Some (Idx.Dims.get dims a - 1)))
     && not (List.contains_dup (roles_of sg) ~compare:compare_role)
   in
   let movable p =

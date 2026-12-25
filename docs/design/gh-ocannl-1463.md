@@ -232,20 +232,12 @@ end
   merge `c854533a3`), `placements` as of Slice 4 and the two preference sets as of Slice 5, which
   deleted `hermetic_copy` and `copy_optimize_ctx`: an `optimized` value holds no mutable collection
   of its own (it still shares the underlying `Tnode.t` values). `Schedule.Validated.t` currently stores only `{ facts :
-  Backend_intf.legality_facts }` — not a snapshot of `opt`. Inside validation,
-  `Schedule.check_entry` copies `opt.optimize_ctx.placements` via `Tn.Placements.copy` solely to
-  keep `Low_level.parallel_violation`'s forcing queries side-effect-free, while
-  `Schedule.check_resolved` reads the live table via `thread_storage_peek`, and
-  `Low_level.serialize_workgroup_barriers` still mutates `placements` for minted
-  `serial_wg_namespace` replicas. Exposing any mutable IR or placement accessor on `Validated.t`
-  would let a caller invalidate an attestation post-check.
-- Therefore `Validated.t` exposes **no** accessor returning a mutable `Low_level.t` or
-  `Tn.Placements.t`. To guarantee zero shared mutable state between validation and emission, a
-  future retirement path must either:
-  1. freeze/deep-copy every remaining mutable handle read by both validation and emission
-     (`Tn.Placements.t` — discharged by `#1000` Slice 6 — plus the lazy `Tnode.t` handles below)
-     into an internal immutable representation owned exclusively by `Validated.t`, consumed
-     directly by `C_syntax`, or
+  Device_description.legality_facts }`. The placements are now sealed, including a private seal
+  for standalone validation. The renderer also knows about the local replicas minted during
+  workgroup serialization.
+- `Validated.t` exposes no IR or placement accessor. To retire the separate checks, either
+  1. carry the judged kernel and all dispatch decisions in immutable evidence consumed directly
+     by `C_syntax`, or
   2. run `Validated.check` immediately inside the emission boundary with no escaped `Validated.t`
      handle that outlives emission.
 - **Slice 2 compilation boundary (current):** `Schedule.Validated.check` exposes the standalone
@@ -270,15 +262,19 @@ end
   deletes forcing readers/peeks, and gives `Low_level.serialize_workgroup_barriers` replicas
   `Minted Minted_local` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §2.2).
 
-| Retirement condition | At `3830f009b` | After `#1000` Slice 6 as designed |
+| Retirement condition | At `3830f009b` | After `#1000` Slices 6–7 and `#3026` |
 | --- | --- | --- |
-| (1) Validation and emission share zero mutable state affecting the judgment across `Validated.t` | **Unmet (partially discharged).** Lowered IR index vectors (`Indexing.Index_vec.t`) and store `debug` fields are immutable (`#2923` stage a, `#2972`); `traced_store` / `traced_array` are immutable (`#1000` Slice 2, `#2967`); every `optimize_ctx` collection is persistent (`#1000` Slices 3–5). Still shared and mutable: `Tn.backend_info` (written by `C_syntax` via `Tn.add_backend_info`, retired in `#1000` Slice 7 per [gh-ocannl-1000.md](gh-ocannl-1000.md) §6), and `Tn.dims : int array Utils.Lazy.t` (read by both `Low_level.unseparated_thread_write` and `C_syntax`, returning a mutable `int array` even once forced, matching `Schedule.Validated`'s caveat in `arrayjit/lib/schedule.mli`). By contrast, `Tn.storage_prec : Ops.prec Utils.Lazy.t` (forced by `Schedule.decide_warp_reduce` and `C_syntax`) is backed by `Prec_cell`, which rejects post-forcing mutations (`arrayjit/lib/tnode.mli`), so once forced during validation it is not a post-validation mutation hazard. All 10 mutable `Tnode.t` fields and the 4 out-of-scope lazy fields (`dims`, `padding`, `storage_prec`, `delayed_prec_unsafe`) are accounted for in [gh-ocannl-1000.md](gh-ocannl-1000.md) §6. | Placement-table half **discharged** (`Tn.Placements.t` → `Tnode.Placements.sealed` at `Backends.compile_lowered`; forcing readers/peeks deleted; `serialize_workgroup_barriers` replicas `Minted Minted_local`). Overall condition remains **unmet**: `Tn.dims` (and the other lazy `Tnode.t` fields) have no owning slice in `#1000` ([gh-ocannl-1000.md](gh-ocannl-1000.md) §6), so `#1000` alone cannot eliminate the post-validation mutable-`dims` hazard without either freezing/copying `Tn.dims` or validating inside the emission boundary. |
+| (1) Validation and emission share zero mutable state affecting the judgment across `Validated.t` | **Unmet.** Placement decisions and the dimensions read by `Low_level.unseparated_thread_write` and `C_syntax` could change after validation. | **Met for the shared inputs to the judgment.** Lowered indices and store debug fields are immutable (#2923), the traced store and optimizer collections are persistent, placements are sealed and backend info has left the node (#1000). `Prec_cell` fixes storage precision on force. `Tnode.dims` now fixes physical extents on force in an abstract `Indexing.Dims.t` with copies in and out (#3026). |
 | (2) Emission reads only that isolated evidence, including `cc`'s pool-parallel `Grid` decision | **Unmet.** `Schedule.Validated.t` stores only `{ facts }`; standalone `Validated.check` passes an empty `parallel_grid` set, while `C_syntax.compile_proc_units` does not consume `Validated.t` and instead runs `Schedule.check_entry` in `validate_and_collapse` and `Schedule.check_resolved` in `prepare_render` with `collect_parallel_grid`'s host-pool `Grid` decision. | Unchanged by `#1000` Slice 6 (**unmet**). |
 | (3) Zero `Cause_at (Backend_codegen, Illegal_schedule \| Unsupported)` constructions across the scanned corpus (`arrayjit/lib/**.ml`) | **Unmet.** 10 sites remain across `arrayjit/lib/`: 9 arms in `C_syntax.raise_legality_violation` (3 oracle-paired: `Rotor_not_serial`, `Read_outside_rotor`, `Privatize_tile_split`; 6 render-only: `Low_level.validate_parallel`, `dynamic_access_of_swizzled_or_pipelined_tile`, `hardware_binding_race`, `warp_shuffle_nested_accumulation`, `warp_shuffle_launch_geometry`, `warp_shuffle_unsupported`) plus `Low_level.validate_parallel_classified` (called by `Autotune.validate_segments_for_model`). | Unchanged by `#1000` Slice 6 (**unmet**). |
 
-  **Verdict (`render_decline_inventory`):** **stays active.** Reopen retirement only after `#1000`
-  Slice 6 has landed, mutable `Tn.dims` arrays are isolated (frozen/copied) or validated inside
-  emission (whereas `Tn.storage_prec` is already immutable once forced via `Prec_cell`), `cc`'s
+  The boundary is the finished kernel. Shape inputs can change before forcing. The separate
+  `Tnode.padding` array still supplies margins during lowering and in `Schedule_transforms`.
+  Once dimensions are known, neither the legality checks nor emission consult those margins to
+  interpret the lowered accesses. They use physical extents and indices that already include
+  padding offsets. A future check depending on the margins would need to freeze them too.
+
+  **Verdict (`render_decline_inventory`)** — **stays active.** Reopen retirement only after `cc`'s
   `collect_parallel_grid` decision feeds into the evidence consumed by `C_syntax`, and all 10
   `Backend_codegen` `Illegal_schedule | Unsupported` constructions across `arrayjit/lib/**.ml` are
   retired (leaving only post-render external compiler failures as `Backend_rejected`).

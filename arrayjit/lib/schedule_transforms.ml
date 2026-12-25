@@ -144,7 +144,7 @@ let coalesce ~outer ~inner =
   (Coalesce { outer; inner; merged }, merged)
 
 let expand_zero ~tn =
-  let rank = Array.length (Lazy.force tn.Tn.dims) in
+  let rank = Indexing.Dims.length (Lazy.force tn.Tn.dims) in
   let indices = init_last_first rank ~f:(fun _ -> Indexing.get_symbol ()) in
   (Expand_zero { tn; indices }, indices)
 
@@ -154,7 +154,7 @@ let privatize ~accum_prec ~target ~over =
 let split_reduce ~axis ~target ~num_blocks =
   let block_index = Indexing.get_symbol () in
   let inner_index = Indexing.get_symbol () in
-  let rank = Array.length (Lazy.force target.Tn.dims) in
+  let rank = Indexing.Dims.length (Lazy.force target.Tn.dims) in
   let combine_indices = init_last_first rank ~f:(fun _ -> Indexing.get_symbol ()) in
   ( Split_reduce { axis; target; num_blocks; block_index; inner_index; combine_indices },
     block_index,
@@ -647,7 +647,7 @@ type 'a resolved_mma_operands = {
 (* Micro-kernel operand-role and leading-dimension resolution for a [Tile_mma] over loops [i], [j],
    [k]. Polymorphic over the node representation so {!tensorize_llc} and {!fold_mma_plan} share one
    owner for the discipline without minting shared tiles ahead of the verdict (gh-ocannl-2852). *)
-let resolve_mma_operands ~(dims : 'a -> int array) ~i ~j ~k ~(d : 'a mma_operand)
+let resolve_mma_operands ~(dims : 'a -> Indexing.Dims.t) ~i ~j ~k ~(d : 'a mma_operand)
     ~(x : 'a mma_operand) ~(y : 'a mma_operand) :
     ('a resolved_mma_operands, [ `Sub_axis | `Bad_acc of 'a | `Bad_operands ]) Result.t =
   let d_node, d_idcs = d in
@@ -701,7 +701,7 @@ let resolve_mma_operands ~(dims : 'a -> int array) ~i ~j ~k ~(d : 'a mma_operand
             let dims = dims node in
             let ld = ref 1 in
             for x = pr + 1 to rank - 1 do
-              ld := !ld * dims.(x)
+              ld := !ld * Indexing.Dims.get dims x
             done;
             Some !ld
         | _ -> None
@@ -898,7 +898,7 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
               let show (tn, idcs) =
                 let dims = Lazy.force tn.Tn.dims in
                 Stdlib.Format.asprintf "%a:%s[%s]" Tn.Debug_name.pp (Tn.debug_name tn)
-                  (Sexp.to_string ([%sexp_of: int array] dims))
+                  (Sexp.to_string ([%sexp_of: Indexing.Dims.t] dims))
                   (String.concat ~sep:", "
                      (Indexing.Index_vec.to_list idcs
                      |> List.map ~f:(fun idx -> Sexp.to_string (Indexing.sexp_of_axis_index idx))))
@@ -955,12 +955,12 @@ let tensorize_llc ~(zero_fringe : Tn.t -> bool) ~i ~j ~k ~lane ~simd_width ~tile
                       if c >= 0 then Some (lo + (c * rlo), hi + (c * rhi))
                       else Some (lo + (c * rhi), hi + (c * rlo))
                   | _ -> None)
-              |> Option.exists ~f:(fun (lo, hi) -> lo >= 0 && hi < dims.(p))
+              |> Option.exists ~f:(fun (lo, hi) -> lo >= 0 && hi < Indexing.Dims.get dims p)
             in
             result_vec_iteri idcs ~f:(fun p idx ->
                 if mentions s idx then
                   match idx with
-                  | Indexing.Iterator _ when dims.(p) >= extent_of s -> Ok ()
+                  | Indexing.Iterator _ when Indexing.Dims.get dims p >= extent_of s -> Ok ()
                   | Indexing.Affine aff when covering_affine p aff -> Ok ()
                   | _ ->
                       refuse
@@ -1066,7 +1066,7 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : (Low_level.
            && Indexing.equal_axis_index (Indexing.Index_vec.get idcs a') (Indexing.Iterator inner)
       ->
         let dims = Lazy.force tn.Tn.dims in
-        if Array.length dims <> Indexing.Index_vec.length idcs then
+        if Indexing.Dims.length dims <> Indexing.Index_vec.length idcs then
           fail (Printf.sprintf "the %s %s is not a full-rank access" what (show tn idcs))
         else if
           a > 0 && Indexing.equal_axis_index (Indexing.Index_vec.get idcs (a - 1)) Indexing.Sub_axis
@@ -1079,12 +1079,12 @@ let coalesce_body ~outer ~inner ~merged ~p ~q (body : Low_level.t) : (Low_level.
           fail
             (Printf.sprintf "the %s %s reads the pair right after a flattened (Sub_axis) run" what
                (show tn idcs))
-        else if dims.(a) <> p || dims.(a') <> q then
+        else if Indexing.Dims.get dims a <> p || Indexing.Dims.get dims a' <> q then
           fail
             (Printf.sprintf
                "the %s %s reads the pair on axes of dims %d x %d, not the loop extents %d x %d (a \
                 padded axis has no %d-strided composed index)"
-               what (show tn idcs) dims.(a) dims.(a') p q q)
+               what (show tn idcs) (Indexing.Dims.get dims a) (Indexing.Dims.get dims a') p q q)
         else
           Ok
             (Indexing.Index_vec.mapi idcs ~f:(fun k idx ->
@@ -1636,19 +1636,19 @@ let apply_expand_zero ~tn ~indices (llc : Low_level.t) : (Low_level.t, refusal) 
      geometry as the computation. *)
   let dims = Lazy.force tn.Tn.dims in
   let* () =
-    if Array.length dims <> List.length indices then
+    if Indexing.Dims.length dims <> List.length indices then
       refuse
         ("Schedule.Expand_zero: "
         ^ Int.to_string (List.length indices)
         ^ " indices for a rank-"
-        ^ Int.to_string (Array.length dims)
+        ^ Int.to_string (Indexing.Dims.length dims)
         ^ " node")
     else Ok ()
   in
   let idcs = Indexing.Index_vec.of_list_map indices ~f:(fun s -> Indexing.Iterator s) in
   let nest =
     List.fold_right
-      (List.zip_exn indices (Array.to_list dims))
+      (List.zip_exn indices (Indexing.Dims.to_list dims))
       ~init:(Set { tn; idcs; llsc = Constant 0.; debug = "" })
       ~f:(fun (s, d) body -> For_loop { index = s; from_ = 0; to_ = d - 1; body; axis = Serial })
   in
@@ -2878,7 +2878,7 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
            (compile_terms tp, 0)))
   in
   let sym_extents = Array.map syms ~f:snd in
-  let src_dims = Lazy.force source.Tn.dims in
+  let src_dims = Tn.dims_array source in
   let debug = Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tile) in
   Host_inits.register tile
     (lazy
@@ -4521,7 +4521,7 @@ let split_reduce_plan ~axis ~target ~num_blocks ~combine_indices (opt : Low_leve
   let* () =
     if num_blocks < 2 then fail "Schedule.Split_reduce: num_blocks must be at least 2" else Ok ()
   in
-  let tgt_dims = Lazy.force target.Tn.dims in
+  let tgt_dims = Tn.dims_array target in
   let rank = Array.length tgt_dims in
   let* () =
     if List.length combine_indices <> rank then
@@ -5418,7 +5418,7 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
     (epilogue_tail, refusal) Result.t =
   let open Low_level in
   let open Result_syntax in
-  let rank = Array.length dims in
+  let rank = Indexing.Dims.length dims in
   let rec parse_tail loops = function
     | For_loop { index; from_ = 0; to_; axis = Serial; body; _ } -> (
         match nonempty_stmts body with
@@ -5442,9 +5442,9 @@ let parse_epilogue_tail ~target ~dims ~red_stmt (tail_stmt : Low_level.t) :
   let* () =
     if Array.length tail_syms <> rank then
       refuse_fuse_epilogue "the tail nest's depth does not match the reduction output's rank"
-    else if not (Array.equal ( = ) tail_extents dims) then
+    else if not (Indexing.Dims.equal_array dims tail_extents) then
       refuse_fuse_epilogue "the tail nest's extents do not match the reduction output's dims"
-    else if not (Array.equal ( = ) (Lazy.force out.Tn.dims) dims) then
+    else if not (Indexing.Dims.equal (Lazy.force out.Tn.dims) dims) then
       refuse_fuse_epilogue "the tail output's dims do not match the reduction output's dims"
     else Ok ()
   in
@@ -5527,7 +5527,7 @@ let subst_tail (tail : epilogue_tail) ~(site_idcs : Indexing.Index_vec.t) :
 let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.Index_vec.t) :
     ([ `Ok | `Per_axis | `Shared_symbol of Indexing.symbol * int ], refusal) Result.t =
   let open Result_syntax in
-  let rank = Array.length dims in
+  let rank = Indexing.Dims.length dims in
   let guarded = Option.value guarded ~default:(Array.create ~len:rank false) in
   (* Every component is decomposed before any is judged, so a flattened one is refused as such
      whichever axis the cover check would have failed on first. *)
@@ -5562,7 +5562,9 @@ let covers_bijectively ~dims ?guarded ~env (idcs : Indexing.Index_vec.t) :
                       List.sort cses ~compare:(fun (c1, _, _) (c2, _, _) -> Int.compare c1 c2)
                     in
                     let rec radix expected = function
-                      | [] -> if guarded.(ax) then expected >= dims.(ax) else expected = dims.(ax)
+                      | [] ->
+                          if guarded.(ax) then expected >= Indexing.Dims.get dims ax
+                          else expected = Indexing.Dims.get dims ax
                       | (c, _, e) :: tl -> c = expected && radix (c * e) tl
                     in
                     if radix 1 sorted then Some cses else None))
@@ -5688,7 +5690,8 @@ let check_enclosing_dependence ~target ~dims ~what ~encl ~site_loops
 let guard_axis ~dims ~(st_idcs : Indexing.Index_vec.t) cond : int option =
   Option.bind (range_guard_view cond) ~f:(fun (idx, bound) ->
       Indexing.Index_vec.findi st_idcs ~f:(fun ax site_idx ->
-          Indexing.equal_axis_index idx site_idx && Float.equal bound (Float.of_int dims.(ax)))
+          Indexing.equal_axis_index idx site_idx
+          && Float.equal bound (Float.of_int (Indexing.Dims.get dims ax)))
       |> Option.map ~f:fst)
 
 (* [env] holds every loop descended into, with its trip count, for the surplus-loop checks.
@@ -5728,7 +5731,7 @@ let cooperative_storeback ~opt ~target ~row ~m ~step ~chunks ~lane ~width ~scrat
     ~guards ~with_leaf =
   let open Low_level in
   let bad () = refuse_fuse_epilogue "inconsistent cooperative masked fragment store-back" in
-  match Lazy.force scratch.Tn.dims with
+  match Tn.dims_array scratch with
   | [| rows; n |]
     when rows = m && n > 0 && width > 0
          && chunks = 1 + ((n - 1) / width)
@@ -5903,7 +5906,7 @@ let fuse_fragment_storeback ~target ~dims ~tail ~shifted ~encl ~env (site : frag
     site_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
   let open Result_syntax in
-  let rank = Array.length dims in
+  let rank = Indexing.Dims.length dims in
   let env' = site.loops @ env in
   (* Exactly-once discipline: an enclosing loop that does not index the store-back re-executes the
      site per iteration with partial accumulations — the relocated tail must not run there (Codex P1
@@ -5962,7 +5965,7 @@ let fuse_wholek_tile_mma ~target ~dims ~iprec ~tail ~shifted ~encl ~env
     (site : wholek_tile_mma_site) site_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
   let open Result_syntax in
-  let rank = Array.length dims in
+  let rank = Indexing.Dims.length dims in
   let* () =
     if Indexing.Index_vec.length site.d_base <> rank || rank < 2 then
       refuse_fuse_epilogue "the whole-K Tile_mma accumulator's rank does not match the output"
@@ -6144,7 +6147,7 @@ let rec find_plain_write ~opt ~target path guards llc :
 let fuse_at_plain_write ~opt ~target ~dims ~tail red_stmt : (Low_level.t, refusal) Result.t =
   let open Low_level in
   let open Result_syntax in
-  let rank = Array.length dims in
+  let rank = Indexing.Dims.length dims in
   let* found = find_plain_write ~opt ~target [] [] red_stmt in
   match found with
   | None ->
@@ -6704,10 +6707,10 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) :
     else Ok ()
   in
   let dims tn = Lazy.force tn.Tn.dims in
-  let bk = (dims site.fs_s).(0) and dv = (dims site.fs_u).(0) in
+  let bk = Indexing.Dims.get (dims site.fs_s) 0 and dv = Indexing.Dims.get (dims site.fs_u) 0 in
   let ref_dims = function
-    | Fold_score_tile -> [| width; bk |]
-    | Fold_value_tile -> [| width; dv |]
+    | Fold_score_tile -> Indexing.Dims.of_array [| width; bk |]
+    | Fold_value_tile -> Indexing.Dims.of_array [| width; dv |]
     | Fold_existing tn -> dims tn
   in
   let prospective_tile_name (like : Tn.t) =
@@ -6724,7 +6727,7 @@ let fold_mma_plan ~query ~block ~width (opt : Low_level.optimized) :
       | Fold_existing tn -> Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)
     in
     label ^ ":"
-    ^ Sexp.to_string ([%sexp_of: int array] d)
+    ^ Sexp.to_string ([%sexp_of: Indexing.Dims.t] d)
     ^ "["
     ^ String.concat ~sep:", "
         (Indexing.Index_vec.to_list idcs

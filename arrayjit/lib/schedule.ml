@@ -1149,7 +1149,7 @@ let collect_units ~analyze ~fold plc (stmts : Low_level.t list) : 'a funit list 
      like the units, so a recorded segmentation replays onto the same units. *)
   let shape u =
     match u.f_sum with
-    | Some { s_top_zero = Some tn; _ } -> Array.to_list (Lazy.force tn.Tn.dims)
+    | Some { s_top_zero = Some tn; _ } -> Indexing.Dims.to_list (Lazy.force tn.Tn.dims)
     | _ -> []
   in
   let sorted =
@@ -1438,7 +1438,7 @@ let zero_mappings (tns : Tn.t list) (sched : schedule) : (int * int) list =
       | Some indices ->
           let extents = Hashtbl.create (module Indexing.Symbol) in
           List.iter2_exn indices
-            (Array.to_list (Lazy.force tn.Tn.dims))
+            (Indexing.Dims.to_list (Lazy.force tn.Tn.dims))
             ~f:(fun key data -> Hashtbl.set extents ~key ~data);
           mapping_of_loops extents sched)
 
@@ -1906,9 +1906,9 @@ let zero_expansion ?block_size ?min_parallel ?workgroup_fill
     ~(limits : Device_description.hardware_limits) (tns : Tn.t list) : schedule =
   let block_size, min_parallel = preset_sizes ~limits ?block_size ?min_parallel () in
   let dims tn = Lazy.force tn.Tn.dims in
-  let numel tn = Array.fold (dims tn) ~init:1 ~f:( * ) in
+  let numel tn = Indexing.Dims.fold (dims tn) ~init:1 ~f:( * ) in
   if
-    List.exists tns ~f:(fun tn -> Array.is_empty (dims tn))
+    List.exists tns ~f:(fun tn -> Indexing.Dims.is_empty (dims tn))
     (* A rank-0 expansion is a bare write: uncoverable in a multi-threaded kernel. *)
     || List.fold tns ~init:0 ~f:(fun m tn -> max m (numel tn)) < min_parallel
   then []
@@ -1917,7 +1917,7 @@ let zero_expansion ?block_size ?min_parallel ?workgroup_fill
     let expanded =
       List.map tns ~f:(fun tn ->
           let op, syms = expand_zero ~tn in
-          let loops = List.zip_exn syms (Array.to_list (dims tn)) in
+          let loops = List.zip_exn syms (Indexing.Dims.to_list (dims tn)) in
           (op, loops, gpu_parallel_suffix ~block_size ~min_parallel ~extent:snd loops))
     in
     (* The lane plans, over each node's non-singleton loops (a singleton stays a serial loop outside
@@ -2116,8 +2116,8 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
         let dims = Lazy.force tn.Tn.dims in
         let other_axis = 1 - dyn_axis in
         if
-          Array.length dims <> 2
-          || dims.(other_axis) <> channels
+          Indexing.Dims.length dims <> 2
+          || Indexing.Dims.get dims other_axis <> channels
           || (not
                 (Indexing.equal_axis_index
                    (Indexing.Index_vec.get idcs other_axis)
@@ -2127,7 +2127,7 @@ let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet
           || (not (independent tn))
           || not (Tn.equal_decision (Tn.Placements.seal_node plc tn) Tn.On_device)
         then raise Decline;
-        let rows = dims.(dyn_axis) in
+        let rows = Indexing.Dims.get dims dyn_axis in
         let outer = List.rev outer_rev in
         let tokens = List.fold outer ~init:positions ~f:(fun n (_, extent) -> n * extent) in
         if rows < 32 || rows > 4096 || tokens < 128 || tokens > 4096 || rows * tokens > 4_194_304

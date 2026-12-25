@@ -76,7 +76,7 @@ let () =
   Train.set_materialized over.Tensor.value;
   let x_tn = x.Tensor.value and onto_tn = onto.Tensor.value and over_tn = over.Tensor.value in
   p "the reduction onto the symbolic axis is sized at the declared maximum"
-    (Array.equal Int.equal (Lazy.force onto_tn.Tn.dims) [| range |]);
+    (Array.equal Int.equal (Tn.dims_array onto_tn) [| range |]);
   let onto_accum = accum_of onto and over_accum = accum_of over in
   List.iter [ x_tn; onto_tn; over_tn ] ~f:Ll_test.materialize;
   let link ~name accum =
@@ -101,7 +101,12 @@ let () =
     link ~name:"sym_contract_onto_fetch"
       (Asgns.Seq
          ( Asgns.Leaf
-             (Fetch { array = onto_tn; fetch_op = Asgns.Constant 0.; dims = onto_tn.Tn.dims }),
+             (Fetch
+                {
+                  array = onto_tn;
+                  fetch_op = Asgns.Constant 0.;
+                  dims = lazy (Ir.Tnode.dims_array onto_tn);
+                }),
            non_initializing onto_accum ))
   in
   List.iter extents ~f:(fun e ->
