@@ -278,13 +278,13 @@ let () =
   let ctx, routine =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(fun opt ->
+         ~kernels_transform:(fun opt ->
            let segs =
-             Sched.maybe_default_schedules
+             Sched.default_schedule
                ~facts:(Context.backend_facts_of_name backend_name)
                ~static_indices:[] opt
            in
-           segments := segs;
+           segments := Ir.Low_level.Scheduled.segments segs;
            segs)
          (Context.cpu ())
          (Context.lowering_as_written ~name o))

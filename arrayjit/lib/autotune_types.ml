@@ -1674,6 +1674,7 @@ module type Driver = sig
   val compile :
     ?name:string ->
     ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+    ?kernels_transform:(Ir.Low_level.optimized -> Ir.Low_level.Scheduled.open_) ->
     ctx ->
     program ->
     Ir.Indexing.unit_bindings ->

@@ -92,7 +92,7 @@ let compile_twin fwd schedule () =
   Context.compile_outcome ~provenance:Candidate
     ~lowered_transform:(fun opt ->
       Result.bind (schedule opt) ~f:(fun sched ->
-          Result.map (Sched.apply_classified sched opt) ~f:List.return))
+          Result.map (Sched.apply_classified sched opt) ~f:Ir.Low_level.Scheduled.whole))
     (Context.auto ()) fwd Ir.Indexing.Empty
 
 (* [family_schedule] sends every non-MMA sketch through [Privatize]: its block-tile store-back is a

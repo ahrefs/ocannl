@@ -323,7 +323,7 @@ let () =
 
 let cut_producers o =
   let module LL = Ir.Low_level in
-  List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun llc -> { o with LL.llc })
+  LL.Scheduled.cut o (LL.flat_lines [ o.LL.llc ])
 
 let () =
   let width = 16 in
@@ -348,7 +348,7 @@ let () =
         Train.set_materialized t.Tensor.value);
     Tn.set_observable slice_out.Tensor.value;
     let ctx, routine =
-      Context.compile ~name ~lowered_transform:cut_producers (Context.auto ())
+      Context.compile ~name ~kernels_transform:cut_producers (Context.auto ())
         (Train.forward slice_out) bindings
     in
     IDX.find_exn routine.Context.bindings batch := 1;
@@ -426,7 +426,7 @@ let () =
     let lowered = optimize ~name ~materialized ~static_indices:(Idx.bound_symbols bindings) llc in
     let ctx, routine =
       Context.link
-        (Context.compile_lowered ~lowered_transform:cut_producers (Context.auto ())
+        (Context.compile_lowered ~kernels_transform:cut_producers (Context.auto ())
            (Context.lowering_as_written ~name ~bindings lowered))
     in
     Option.iter launch ~f:(fun (k, offset) -> Idx.find_exn routine.Context.bindings k := offset);
@@ -546,7 +546,7 @@ let () =
       reads dep early);
     let ctx, routine =
       Context.link
-        (Context.compile_lowered ~lowered_transform:cut_producers (Context.auto ())
+        (Context.compile_lowered ~kernels_transform:cut_producers (Context.auto ())
            (Context.lowering_as_written ~name lowered))
     in
     (Context.run ctx routine, early, dep, tap, out, tap_at_read)

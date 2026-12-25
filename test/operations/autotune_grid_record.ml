@@ -1307,7 +1307,7 @@ let judge_conv_panel ~ic bm =
   in
   let ctx, routine =
     Context.compile ~name
-      ~lowered_transform:(Ll_test.tuner_transform ~schedule)
+      ~kernels_transform:(Ll_test.tuner_transform ~schedule)
       (Context.auto ()) comp Ir.Indexing.Empty
   in
   Context.release ctx;

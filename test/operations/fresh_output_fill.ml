@@ -363,9 +363,7 @@ let segments (o : LL.optimized) =
     | (LL.For_loop _ as loop) :: rest -> cut [] (flush (loop :: seg) acc) rest
     | stmt :: rest -> cut (stmt :: seg) acc rest
   in
-  List.map
-    (cut [] [] (LL.flat_lines [ o.LL.llc ]))
-    ~f:(fun lines -> { o with LL.llc = LL.unflat_lines lines })
+  LL.Scheduled.cut o (List.map (cut [] [] (LL.flat_lines [ o.LL.llc ])) ~f:LL.unflat_lines)
 
 let drop_zero tn found (o : LL.optimized) =
   let traced_store =
@@ -427,7 +425,7 @@ let aliased () =
   let h1, h3, out = chain ~label:"fof_good_" in
   let comp = Asgns.sequence [ Train.forward out; [%cd keep =+ 1] ] in
   let ctx, routine =
-    Context.compile ~lowered_transform:segments (Context.auto ()) comp Ir.Indexing.Empty
+    Context.compile ~kernels_transform:segments (Context.auto ()) comp Ir.Indexing.Empty
   in
   p "the first occupant of a shared range is aliased" (aliased ctx h1);
   p "and so is the shorter node over it" (aliased ctx h3);
@@ -456,7 +454,7 @@ let aliased () =
   in
   let ctx, routine =
     Context.link
-      (Context.compile_lowered ~lowered_transform:segments ctx0
+      (Context.compile_lowered ~kernels_transform:segments ctx0
          (Context.lowering_as_written ~name:"fof_lost" ~program:comp lowered))
   in
   p "the transform dropped the first occupant's zero" !found;

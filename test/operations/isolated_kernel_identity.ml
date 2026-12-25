@@ -59,15 +59,15 @@ let arm_a_segments ~is_gpu =
                (Ll_test.mul (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 2.)))))
   in
   let o1 = Ll_test.sym () and c1 = Ll_test.sym () in
-  let seg1 =
-    build_seg ~name:"iki_a_weight"
+  let seg1 ctx =
+    Ll_test.optimize_in ctx ~name:"iki_a_weight"
       (Ll_test.loop_n ~axis:LL.Grid o1 n_out
          (Ll_test.loop_n ~axis:wg c1 n_ch
             (Ll_test.set weight_grad
                [| it o1; it c1 |]
                (Ll_test.add (Ll_test.get src [| it o1; it c1 |]) (Ll_test.c 3.)))))
   in
-  [ seg0; seg1 ]
+  Ll_test.stitch_segments seg0 [ seg1 ]
 
 let arm_b_segments () =
   let o0 = Ll_test.sym () and c0 = Ll_test.sym () in
@@ -84,14 +84,14 @@ let arm_b_segments () =
                (Ll_test.mul (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 2.)))))
   in
   let o1 = Ll_test.sym () in
-  let seg1 =
-    build_seg ~name:"iki_b_bias_serial"
+  let seg1 ctx =
+    Ll_test.optimize_in ctx ~name:"iki_b_bias_serial"
       (Ll_test.loop_n ~axis:LL.Serial o1 n_out
          (Ll_test.set bias_grad
             [| it o1 |]
             (Ll_test.add (Ll_test.get src [| it o1; fixed 0 |]) (Ll_test.c 1.))))
   in
-  [ seg0; seg1 ]
+  Ll_test.stitch_segments seg0 [ seg1 ]
 
 let ambiguous_segments () =
   let o0 = Ll_test.sym () and o1 = Ll_test.sym () in
@@ -109,22 +109,22 @@ let ambiguous_segments () =
                [| it o0 |]
                (Ll_test.add (Ll_test.get src [| it o0; fixed 0 |]) (Ll_test.c 6.)))))
   in
-  let seg1 =
-    build_seg ~name:"iki_dup_1"
+  let seg1 ctx =
+    Ll_test.optimize_in ctx ~name:"iki_dup_1"
       (Ll_test.loop_n ~axis:LL.Serial o1 n_out
          (Ll_test.set dup_b
             [| it o1 |]
             (Ll_test.add (Ll_test.get src [| it o1; fixed 0 |]) (Ll_test.c 7.))))
   in
-  [ seg0; seg1 ]
+  Ll_test.stitch_segments seg0 [ seg1 ]
 
 let compile_and_measure ~name segments =
   let ctx = Context.auto () in
-  let first = List.hd_exn segments in
+  let first = List.hd_exn (LL.Scheduled.segments segments) in
   let ctx, routine =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(fun _ -> segments)
+         ~kernels_transform:(fun _ -> segments)
          ctx
          (Context.lowering_as_written ~name first))
   in
@@ -165,11 +165,11 @@ let companions_of entry tensor =
 
 let measure_ambiguous segments =
   let ctx = Context.auto () in
-  let first = List.hd_exn segments in
+  let first = List.hd_exn (LL.Scheduled.segments segments) in
   let ctx, routine =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(fun _ -> segments)
+         ~kernels_transform:(fun _ -> segments)
          ctx
          (Context.lowering_as_written ~name:"iki_ambiguous" first))
   in
@@ -189,11 +189,11 @@ let () =
   Context.release probe;
   Stdio.eprintf "isolated_kernel_identity: backend=%s is_gpu=%b (not part of the golden)\n%!"
     backend is_gpu;
-  let segs_a = Ll_test.stitch_segments (arm_a_segments ~is_gpu) in
-  let segs_b = Ll_test.stitch_segments (arm_b_segments ()) in
+  let segs_a = arm_a_segments ~is_gpu in
+  let segs_b = arm_b_segments () in
   let ok_a, dk_a = compile_and_measure ~name:"iki_arm_a" segs_a in
   let ok_b, dk_b = compile_and_measure ~name:"iki_arm_b" segs_b in
-  let dk_amb = measure_ambiguous (Ll_test.stitch_segments (ambiguous_segments ())) in
+  let dk_amb = measure_ambiguous (ambiguous_segments ()) in
   Stdio.eprintf "isolated_kernel_identity arm A (not part of the golden): %s\n%!"
     (Yojson.Safe.to_string dk_a);
   Stdio.eprintf "isolated_kernel_identity arm B (not part of the golden): %s\n%!"
@@ -208,6 +208,7 @@ let () =
     (List.equal Int.equal (List.map ks_a ~f:segment_of) [ 0; 1 ]
     && List.equal Int.equal (List.map ks_b ~f:segment_of) [ 0; 1 ]);
   let single_name = function [ x ] -> x | _ -> "" in
+  let segs_a = LL.Scheduled.segments segs_a and segs_b = LL.Scheduled.segments segs_b in
   let bias_name = single_name (H.written_tensor_names (List.nth_exn segs_b 1)) in
   let weight_name = single_name (H.written_tensor_names (List.nth_exn segs_a 1)) in
   let pool_name =

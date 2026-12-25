@@ -727,7 +727,7 @@ module type C_syntax_config = sig
 
     val async_copy : async_copy_syntax option
     (** gh-ocannl-487 phase 2: asynchronous global→workgroup-shared copies (CUDA [cp.async]) for the
-        staging loads of software-pipelined tiles ({!Low_level.optimized_over.pipelined}). When
+        staging loads of software-pipelined tiles ({!Low_level.routine_over.pipelined}). When
         provided, an eligible staging [Set] (a raw same-precision copy of a materialized global into
         an async-eligible pipelined tile) renders as [ac_copy] instead of a load+store through
         registers, so the prefetch issued for iteration [k+1] genuinely overlaps the compute of [k].

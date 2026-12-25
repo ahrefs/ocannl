@@ -95,16 +95,16 @@ let run_split ?(prefix = []) comp tn ~sites =
   let applied = ref false in
   let ctx, routine =
     Context.compile
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         let opt = Sched.apply (prefix @ Autotune.split_reduce_prelude sites) opt in
         applied := reads_partials opt.LL.llc;
-        let _, tuples =
+        let result =
           Sched.or_raise_transform
-            (Sched.fission_segmented
+            (Sched.fission_result
                ~preset:(fun o -> Ok (preset o))
                ~zero_sched ~static_indices:[] opt)
         in
-        List.map tuples ~f:(fun (_, _, _, post) -> post))
+        result.scheduled)
       (Context.auto ()) comp Ir.Indexing.Empty
   in
   (* Twice: the partials the split mints have no host handle to prefill, and fresh buffers are zero,

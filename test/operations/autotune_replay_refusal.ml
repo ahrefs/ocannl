@@ -277,7 +277,7 @@ let () =
           ~lowered_transform:(fun opt ->
             Result.map
               (SC.of_saved canon [ SC.Retype { axis = SC.Base 0; ty = LL.Serial } ])
-              ~f:(fun _ -> [ opt ]))
+              ~f:(fun _ -> Ir.Low_level.Scheduled.whole opt))
           ~provenance:Outcome.Cache_replay base_ctx
           (Context.lower ~name:"replay_fault" base_ctx comp Ir.Indexing.Empty))
   in

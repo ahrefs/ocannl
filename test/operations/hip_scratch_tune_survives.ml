@@ -135,11 +135,14 @@ module Injecting_driver : module type of Autotune.Context_driver = struct
              the candidate reach codegen and link. *)
           Some
             (fun opt ->
-              Result.map (transform opt) ~f:(fun forms ->
+              Result.map (transform opt) ~f:(fun scheduled ->
+                  let forms = LL.Scheduled.segments scheduled in
                   if List.exists forms ~f:binds_hardware then (
                     injected := Some c;
-                    scratch_segment ~src ~col_sums forms :: forms)
-                  else forms))
+                    let head = scratch_segment ~src ~col_sums forms in
+                    LL.Scheduled.build_exn head.optimize_ctx (head :: forms)
+                      ~f:(fun optimize_ctx _ seg -> { seg with LL.optimize_ctx }))
+                  else scheduled))
       | transform, _, _, _, _ -> transform
     in
     let was_injected = Option.is_some !injected in

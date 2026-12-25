@@ -60,17 +60,19 @@ let limits =
    legality rules alone decide. [preamble_reduction] pins the lane geometry's treatment of a
    preamble reduction in both the rule and the preset (the configured one otherwise, which is what
    [Schedule.fission_keep_mapping] reads). *)
-let segments ?preamble_reduction ~keep (o : LL.optimized) =
+let fission ?preamble_reduction ~keep (o : LL.optimized) =
   let keep_mapping =
     match preamble_reduction with
     | None -> if keep then S.fission_keep_mapping ~is_gpu:true ~limits else None
     | Some _ ->
         Option.some_if keep (S.mapping_probe (fun o -> S.default_gpu ~limits ?preamble_reduction o))
   in
-  S.fission_scheduled ~promote_locals:true ?keep_mapping
+  S.fission ~promote_locals:true ?keep_mapping
     ~preset:(fun o -> S.default_gpu ~limits ?preamble_reduction o)
     ~zero_sched:(S.zero_expansion ~limits) ~static_indices:[] o
-  |> List.map ~f:(fun (_, pre, _, post) -> (pre, post))
+
+let segments ?preamble_reduction ~keep o =
+  (fission ?preamble_reduction ~keep o).tuples |> List.map ~f:(fun (_, pre, _, post) -> (pre, post))
 
 let writes_named ~f stmt =
   List.exists (LL.affine_accesses stmt) ~f:(fun (a : Ir.Tnode.t Ir.Affine.access) ->
@@ -181,7 +183,7 @@ let step ?(run = true) ~name ~build ~transform () =
   let captured = ref None in
   let ctx, routine =
     Context.compile ~name
-      ~lowered_transform:(fun o ->
+      ~kernels_transform:(fun o ->
         captured := Some o;
         transform o)
       init
@@ -205,12 +207,12 @@ let step ?(run = true) ~name ~build ~transform () =
 
 let lowering ~name ~build =
   (* Compiled unscheduled and never run: only the lowering is wanted. *)
-  let o, _, _ = step ~run:false ~name ~build ~transform:(fun o -> [ o ]) () in
+  let o, _, _ = step ~run:false ~name ~build ~transform:LL.Scheduled.whole () in
   o
 
 (* As a compile's transform: the segments carry the promotions, so the context allocates what they
    made materialized. *)
-let pipeline ~keep o = List.map (segments ~keep o) ~f:snd
+let pipeline ~keep o = (fission ~keep o).scheduled
 
 (* Executed parity of the schedule-aware step with the legality-only one: the same gradients and the
    same updated parameters. Both segmentations share fission's zero-run sort (gh-ocannl-1169), so
@@ -232,7 +234,7 @@ let check_parity ~reference ~what ~name ~build =
     (what ^ ": the updated parameters agree with the legality-only segmentation's")
     v_keep v_legacy ~tol:close_tol;
   if reference then (
-    let _, g_ref, v_ref = step ~name:(name ^ "_ref") ~build ~transform:(fun o -> [ o ]) () in
+    let _, g_ref, v_ref = step ~name:(name ^ "_ref") ~build ~transform:LL.Scheduled.whole () in
     p_close
       (what ^ ": the gradients agree with the unfissioned original order's")
       g_keep g_ref ~tol:close_tol;

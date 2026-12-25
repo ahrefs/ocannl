@@ -145,8 +145,7 @@ let () =
       else Sched.default_cpu ~min_work:0 o
     in
     let zero_sched tns = if is_gpu then Sched.zero_expansion ~limits tns else [] in
-    List.map (Sched.fission_scheduled ~preset ~zero_sched ~static_indices:[] opt)
-      ~f:(fun (_, _, _, post) -> post)
+    (Sched.fission ~preset ~zero_sched ~static_indices:[] opt).scheduled
   in
   let compile_chain ctx ~routine_name ~bias =
     let a = TDSL.ndarray av ~label:[ "a" ] ~output_dims:[ n; n ] () in
@@ -159,7 +158,7 @@ let () =
     let comp = { comp with Ir.Assignments.asgns = Block_comment (routine_name, comp.asgns) } in
     let (ctx, routine), cost =
       CC.with_census (fun () ->
-          Context.compile ~lowered_transform:fission_transform ctx comp Ir.Indexing.Empty)
+          Context.compile ~kernels_transform:fission_transform ctx comp Ir.Indexing.Empty)
     in
     let ctx = Context.run ctx routine in
     (ctx, Context.get_values ctx e.Tensor.value, cost)

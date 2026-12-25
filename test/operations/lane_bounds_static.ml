@@ -47,7 +47,8 @@ let lane_extract lane = LL.Binop (Ops.Uint4x32_to_prec_uniform_lane, (bits, u4),
 let compile_outcome ?lowered_transform ~name (o : LL.optimized) =
   match
     Context.link
-      (Context.compile_lowered ?lowered_transform base_ctx (Context.lowering_as_written ~name o))
+      (Context.compile_lowered ?kernels_transform:lowered_transform base_ctx
+         (Context.lowering_as_written ~name o))
   with
   | _ -> `Accepted
   | exception Utils.User_error msg -> `Refused msg
@@ -350,8 +351,8 @@ let () =
     Ll_test.optimize ~materialized:[ out_ok ] ~name:"lbs_fission_seg0"
       (Ll_test.loop_n i1 4 (Ll_test.set_at out_ok (Ll_test.iter i1) (lane_extract (mod_lane i1 4))))
   in
-  let seg_bad =
-    Ll_test.optimize_in seg_ok.LL.optimize_ctx ~materialized:[ out_bad ] ~name:"lbs_fission_seg1"
+  let seg_bad ctx =
+    Ll_test.optimize_in ctx ~materialized:[ out_bad ] ~name:"lbs_fission_seg1"
       (Ll_test.loop_n i2 8
          (Ll_test.set_at out_bad (Ll_test.iter i2) (lane_extract (mod_lane i2 8))))
   in
@@ -363,7 +364,9 @@ let () =
         "renders at single (4 lanes)";
         "fixed modulus 8 > 4";
       ]
-    (compile_outcome ~name:"lbs_fission" ~lowered_transform:(fun _ -> [ seg_ok; seg_bad ]) seg_ok)
+    (compile_outcome ~name:"lbs_fission"
+       ~lowered_transform:(fun _ -> Ll_test.stitch_segments seg_ok [ seg_bad ])
+       seg_ok)
 
 (* 8. Pure predicate: [comp_prec] governs heterogeneous [Where] / [If] condition slots. *)
 let () =

@@ -126,9 +126,9 @@ let forward ?mask_fill ?dead ?(layers = 1) ?(d_k = 8) ?(prefix = 0) ~on ~block ~
       let captured = ref None in
       let ctx, routine =
         Context.compile ~name:"osb_forward"
-          ~lowered_transform:(fun o ->
+          ~kernels_transform:(fun o ->
             captured := Some o;
-            Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+            Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
           ctx t.Tensor.forward Ir.Indexing.Empty
       in
@@ -695,9 +695,9 @@ let training ?mask_fill ?(prefix = 2) ~seq ~d_k ~on ~block ~bwd () =
       let captured = ref None in
       let ctx, routine =
         Context.compile
-          ~lowered_transform:(fun o ->
+          ~kernels_transform:(fun o ->
             captured := Some o;
-            Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+            Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
           ctx update Ir.Indexing.Empty
       in
@@ -970,9 +970,9 @@ let observed_values ?(check_placement = false) ?(materialize = false)
         let ctx, routine =
           Context.compile
             ~name:("osb_" ^ name ^ suffix)
-            ~lowered_transform:(fun o ->
+            ~kernels_transform:(fun o ->
               captured := Some o;
-              Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+              Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
                 ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
             ctx comp Ir.Indexing.Empty
         in

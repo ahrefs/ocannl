@@ -548,6 +548,31 @@ let () =
   rejected "Ir.Tnode.Debug_name exports no to_string"
     "let s (d : Ir.Tnode.Debug_name.t) = Ir.Tnode.Debug_name.to_string d\n"
     [ "Unbound"; "value"; "Ir"; "Tnode"; "Debug_name"; "to_string" ];
+  let differing =
+    {|let disagree (tn:tnode) (o:Ir.Low_level.optimized) =
+      let place (mode:Ir.Tnode.memory_mode) = Ir.Low_level.with_placements o
+        (Ir.Tnode.Placements.update o.optimize_ctx.placements tn mode (Ir.Tnode.Site "99:test-setup")) in
+      [place Local; place On_device]
+|}
+  in
+  rejected ~anywhere:true "a transform cannot return kernels with independent placements"
+    (differing ^ "let bad tn : Ir.Backend_intf.lowered_transform = fun o -> Ok (disagree tn o)\n")
+    [ "expected"; "of"; "type"; "Ir"; "Low_level"; "Scheduled" ];
+  Compile_control.assert_compiles ~name:"routine construction and kernel code update compile"
+    (compile ~compiler ~include_dirs
+       (prelude ^ differing
+      ^ {|let good : Ir.Backend_intf.lowered_transform = fun o -> Ok (Ir.Low_level.Scheduled.whole o)
+        let code (k:Ir.Low_level.kernel) : Ir.Low_level.kernel = { k with llc = Noop }
+|}
+       ));
+  rejected ~anywhere:true "a kernel cannot carry a placement context"
+    "let bad (k:Ir.Low_level.kernel) (o:Ir.Low_level.optimized) : Ir.Low_level.kernel = {k with \
+     optimize_ctx=o.optimize_ctx}\n"
+    [ "expected"; "of"; "type"; "Base"; "unit" ];
+  rejected ~anywhere:true "a kernel cannot carry traced records"
+    "let bad (k:Ir.Low_level.kernel) (o:Ir.Low_level.optimized) : Ir.Low_level.kernel = {k with \
+     traced_store=o.traced_store}\n"
+    [ "expected"; "of"; "type"; "Ir"; "Tnode"; "t_set" ];
   (* ahrefs/ocannl#1000 Slice 3 (Y1a, §8.1 Reader purity): Placements.open_ and Placements.sealed
      are abstract and distinct types, and Never_virtual cannot inhabit Tnode.decision. *)
   Compile_control.assert_compiles

@@ -34,6 +34,8 @@ a segment that changes an entry is refused on a rebased lowering: true
 a segment that changes an entry is refused when its transform replaced the source: true
 compile_lowered refuses a single segment that changes an entry: true
 link_delta refuses a single segment that changes an entry: true
+the singleton adapter rejects empty and multiple kernels: true
+the raising API refuses simultaneous transform arguments: true
 a single segment can add a node to both the link and its plan: true
 the link and its plan leave a single segment's dropped entry absent: true
 two segments that add a node under two records are refused: true

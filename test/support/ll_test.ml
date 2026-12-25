@@ -664,8 +664,11 @@ let reopened (routine : Context.routine) : LL.optimized list =
     placement, so that lowering and segments start from one lineage. *)
 let link_delta_of_shipped ctx ~(lowered : LL.optimized) routine =
   let segments = reopened routine in
-  let { LL.optimize_ctx = { placements; _ }; _ } = List.hd_exn segments in
-  Context.link_delta ctx (LL.with_placements lowered placements) segments
+  let { LL.optimize_ctx = { LL.placements; _ }; _ } = List.hd_exn segments in
+  let lowered = LL.with_placements lowered placements in
+  Context.link_delta ctx lowered
+    (LL.Scheduled.build_exn lowered.optimize_ctx segments ~f:(fun optimize_ctx _ seg ->
+         { seg with LL.optimize_ctx }))
 
 (** Post-optimization placement probes. Decisions live on the [optimize_ctx]'s placements
     (context-scoped memory modes), not on the tnode, which holds only declared intent. *)
@@ -749,7 +752,9 @@ let backend_contraction_off () =
 let link_outcome ?ctx ?program ?(bindings = Idx.Empty) ?(default_schedule = false) ~name ~provenance
     ?candidate (o : LL.optimized) =
   let ctx = match ctx with Some ctx -> ctx | None -> Lazy.force base_ctx in
-  let lowered_transform = if default_schedule then None else Some (fun x -> Ok [ x ]) in
+  let lowered_transform =
+    if default_schedule then None else Some (fun x -> Ok (LL.Scheduled.whole x))
+  in
   Result.bind
     (Context.compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx
        (Context.lowering_as_written ~name ?program ~bindings o))
@@ -788,24 +793,18 @@ let link ?ctx ?program ?bindings ?default_schedule ~name o =
   | Ok linked -> linked
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
-(** Segments optimized one by one, made the segments of one routine: a kernel list folds back into
-    one traced store, where a node has one record (gh-ocannl-3012), so a node several [segments]
-    share gets the first one's record in all of them. Each segment keeps its own code, node set,
-    placements and companions. For a hand-built [lowered_transform] over
-    [Context.lowering_as_written] of the first segment, whose placement is then the routine's: like
-    a fission's segments, the later ones have to start from it, so optimize them with {!optimize_in}
-    in the first one's [optimize_ctx]. One optimized in a lineage of its own lacks the placements of
-    the nodes it does not hold, and the join refuses it ({!Ir.Tnode.Placements.join_segments}). *)
-let stitch_segments (segments : LL.optimized list) : LL.optimized list =
-  let stitch known (seg : LL.optimized) =
-    let traced_store =
-      Map.mapi seg.traced_store ~f:(fun ~key ~data ->
-          Option.value (Map.find known key) ~default:data)
-    in
-    ( Map.merge_skewed known traced_store ~combine:(fun ~key:_ first _ -> first),
-      { seg with traced_store } )
-  in
-  snd (List.fold_map segments ~init:(Map.empty (module Tn)) ~f:stitch)
+(** Build hand-written kernels in order. Independent analyses of shared nodes make fresh records, so
+    reuse the routine's record at their next occurrence. *)
+let stitch_segments (first : LL.optimized) builders =
+  LL.Scheduled.build_exn first.optimize_ctx
+    ((fun _ -> first) :: builders)
+    ~f:(fun ctx known make ->
+      let seg : LL.optimized = make ctx in
+      let traced_store =
+        Map.mapi seg.traced_store ~f:(fun ~key ~data ->
+            Option.value (Map.find known key) ~default:data)
+      in
+      { seg with traced_store })
 
 (** [link_finalized ~placements ~name o] links through the real backend, then checks that every
     requested node has left the undecided placement classes. Backend code generation is the
@@ -2004,10 +2003,10 @@ let tuner_segments_unfolded ?target ?(static_indices = []) o =
     candidate compiles it ({!Autotune.tuner_fission_replay}): the [i]th segment gets
     [schedule i pre] where that is [Some], its kind's [`Search] preset otherwise. Raises
     {!Ir.Schedule_outcome.Cause_at} where [plan] does not fit [o] or a schedule does not apply. *)
-let tuner_replay ?target ?(static_indices = []) ~plan ~schedule o =
+let tuner_replay_result ?target ?(static_indices = []) ~plan ~schedule o =
   let t = match target with Some t -> t | None -> host_target () in
   Ir.Schedule.or_raise_transform
-    (Autotune.tuner_fission_replay ~plan
+    (Autotune.tuner_replay_result ~plan
        ~schedule:(fun i pre -> Ok (schedule i pre))
        ~is_gpu:t.is_gpu ~limits:t.limits
        ~preset:(fun seg ->
@@ -2016,14 +2015,16 @@ let tuner_replay ?target ?(static_indices = []) ~plan ~schedule o =
               ~limits:t.limits seg))
        ~static_indices o)
 
-(** A [Context.compile ~lowered_transform] that compiles [o] as the tuner's per-segment candidates
+let tuner_replay ?target ?static_indices ~plan ~schedule o =
+  let r = tuner_replay_result ?target ?static_indices ~plan ~schedule o in
+  (r.plan, r.tuples)
+
+(** A [Context.compile ~kernels_transform] that compiles [o] as the tuner's per-segment candidates
     do: {!tuner_segments} derived from the routine the transform receives, then {!tuner_replay}ed on
     it under [schedule] (default: every segment its kind's preset), one kernel per segment. *)
 let tuner_transform ?target ?arity_cuts ?static_indices ?(schedule = fun _ _ -> None) o =
   let plan, _ = tuner_segments ?target ?arity_cuts ?static_indices o in
-  List.map
-    (snd (tuner_replay ?target ?static_indices ~plan ~schedule o))
-    ~f:(fun (_, _, _, post) -> post)
+  (tuner_replay_result ?target ?static_indices ~plan ~schedule o).scheduled
 
 type seeded_census = {
   sketched : int;  (** Segments decided [Seeded_sketch]. *)

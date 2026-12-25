@@ -1,8 +1,8 @@
 (* gh-ocannl-2625 (updated by ahrefs/ocannl#1000 Slices 2 and 5 / row Y5): a schedule probe runs its
    transform on the probed code itself, whose [traced_store] map, [traced_array] records and
    [optimize_ctx] are all immutable. A schedule transform returns an updated map adding only freshly
-   minted nodes (enforced by [Map.add_exn] at creation sites and [Backends.fold_segment_stores]),
-   leaving the probed code's store and records untouched.
+   minted nodes (enforced by [Map.add_exn] at creation sites and [Low_level.Scheduled]), leaving the
+   probed code's store and records untouched.
 
    Four legs over the three record-writing transforms of schedule.ml, each over code lowered as a
    compile would hand it to its transform, each snapshotting every traced record before its probes

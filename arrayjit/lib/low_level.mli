@@ -1933,7 +1933,7 @@ type 'plc optimize_ctx_over = {
 
           Persistent since ahrefs/ocannl#1000 Slice 3 (row Y5b): {!optimize} and {!specialize_proc}
           never mutate the incoming [computations] map; callers obtain successor computations from
-          the returned {!optimized_over.optimize_ctx}. *)
+          the returned {!routine_over.optimize_ctx}. *)
   placements : 'plc;
       (** Per-compilation-lineage memory-mode resolution
           (docs/design/context-scoped-memory-modes.md): the pipeline's placement decisions (Virtual
@@ -2183,9 +2183,9 @@ type pipelined_tile = { pt_depth : int; pt_rotor : Indexing.symbol } [@@deriving
     indices — the rotation is a physical-layout choice like {!type-swizzle_kind}, invisible to
     IR-level semantics — so the pipelined rendering is bitwise identical to the unpipelined one. *)
 
-type 'plc optimized_over = {
-  traced_store : traced_store;
-  optimize_ctx : 'plc optimize_ctx_over;
+type ('ctx, 'store) routine_over = {
+  traced_store : 'store;
+  optimize_ctx : 'ctx;
   llc : t;
   merge_node : Tnode.t option;
   workgroup_shared : Set.M(Tnode).t;
@@ -2266,6 +2266,9 @@ type 'plc optimized_over = {
 }
 [@@deriving sexp_of]
 
+type 'plc optimized_over = ('plc optimize_ctx_over, traced_store) routine_over [@@deriving sexp_of]
+type kernel = (unit, Tnode.t_set) routine_over
+
 type optimized = Tnode.Placements.open_ optimized_over [@@deriving sexp_of]
 (** A routine whose placements are still open: what lowering returns, and what schedule transforms,
     the tuner and the cost model work on. *)
@@ -2286,12 +2289,50 @@ val settled_by : Tnode.provenance
 val seal : optimized -> sealed_routine
 (** {!Tnode.Placements.seal} over the routine's own store. Private to the caller: it changes nothing
     in the argument and publishes nothing, so a check of a candidate, or a cache key, may seal what
-    it was given. A compile seals once, over all its segments ([Backends]). *)
+    it was given. A compile seals once via {!Scheduled.seal} over the routine and all surviving
+    kernels. *)
 
 val reopen : sealed_routine -> optimized
 (** The routine as the lineage's next compile would see it ({!Tnode.Placements.start}): every
     decision is inherited, so no transform can revise it. For the search and measurement helpers
     that take an open routine. *)
+
+module Scheduled : sig
+  type code = t
+
+  type 'plc t
+  (** One persistent state and one registry for a nonempty sequence of kernels. A kernel records
+      membership only, so all views of a node use the same decision and record. *)
+
+  type open_ = Tnode.Placements.open_ t
+  type sealed = Tnode.Placements.sealed t
+
+  val whole : optimized -> open_
+
+  val build :
+    optimize_ctx ->
+    'a ->
+    'a list ->
+    f:(optimize_ctx -> traced_store -> 'a -> (optimized * 'b, 'e) Result.t) ->
+    (open_ * 'b list, 'e) Result.t
+  (** Apply steps in order, each receiving the preceding state and the records already registered. A
+      step may add records but may not replace one. *)
+
+  val build_exn :
+    optimize_ctx -> 'a list -> f:(optimize_ctx -> traced_store -> 'a -> optimized) -> open_
+  (** Raising form of {!build} without auxiliary results. Rejects an empty sequence. *)
+
+  val cut : optimized -> code list -> open_
+  (** Split code without changing store membership or placement. *)
+
+  val segments : 'plc t -> 'plc optimized_over list
+  val kernels : 'plc t -> kernel list
+
+  val filter_map2 : open_ -> 'a list -> f:(kernel -> 'a -> kernel option) -> open_
+  (** Rewrite code and narrow membership. Keep the original if all kernels disappear. *)
+
+  val seal : lowered:optimized -> open_ -> sealed_routine * sealed * traced_store
+end
 
 type footprint = {
   fp_total : int;  (** [fp_working + fp_constants]: the number a memory budget is compared to. *)
@@ -2356,7 +2397,7 @@ val optimize :
     keeping any explicit non-blank [debug] text verbatim.
 
     Updated stored computations and placements are returned functionally on the resulting
-    {!optimized_over.optimize_ctx} rather than mutated into the incoming [optimize_ctx]. *)
+    {!routine_over.optimize_ctx} rather than mutated into the incoming [optimize_ctx]. *)
 
 type analysis
 (** Decision-independent analysis of a lowered routine (gh-555 step 1): the structural per-node
@@ -2380,7 +2421,7 @@ val specialize_proc :
     cleanup, simplification and CSE. Cheap to replay per candidate over one shared [analysis]
     (gh-555): sibling calls from one [optimize_ctx] produce independent [optimized] results — the
     persistent traced store, [computations] and [placements] are shared in O(1) and updated
-    functionally on the returned {!optimized_over.optimize_ctx}. *)
+    functionally on the returned {!routine_over.optimize_ctx}. *)
 
 val validate_virtualization_decision_coverage :
   ?retractable_observable_scopes:Set.M(Scope_id).t -> Tnode.Placements.open_ -> t -> unit

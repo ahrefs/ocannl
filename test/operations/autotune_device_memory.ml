@@ -132,7 +132,7 @@ let floor_and_delta comp =
   let ctx = Context.auto () in
   let got = ref None in
   let lowered_transform o =
-    got := Some (Context.link_floor ctx o, Context.link_delta ctx o [ o ]);
+    got := Some (Context.link_floor ctx o, Context.link_delta ctx o (Ir.Low_level.Scheduled.whole o));
     [ o ]
   in
   let ctx', _ = Context.compile ~lowered_transform ctx comp Ir.Indexing.Empty in

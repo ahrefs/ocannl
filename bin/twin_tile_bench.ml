@@ -58,7 +58,7 @@ let output = product ()
 let comp = Train.forward output
 
 let compile name transform =
-  Context.compile ~name ~lowered_transform:transform root comp Ir.Indexing.Empty
+  Context.compile ~name ~kernels_transform:transform root comp Ir.Indexing.Empty
 
 (* The launch each shipped kernel requests, as [grid/block] extents. *)
 let geometry (routine : Context.routine) =
@@ -101,7 +101,7 @@ let () =
   let baseline =
     compile "ttb_capture" (fun o ->
         captured := Some o;
-        [ o ])
+        Ir.Low_level.Scheduled.whole o)
   in
   check baseline;
   Context.release (fst baseline);
@@ -115,12 +115,11 @@ let () =
         ( Autotune.sketch_params_label q,
           false,
           fun o ->
-            [
-              Ir.Schedule.apply
-                (Ir.Schedule.or_raise_transform
-                   (Autotune.sketch_schedule ~accum_prec:caps.accum_prec ~p:q o))
-                o;
-            ] ))
+            Ir.Low_level.Scheduled.whole
+              (Ir.Schedule.apply
+                 (Ir.Schedule.or_raise_transform
+                    (Autotune.sketch_schedule ~accum_prec:caps.accum_prec ~p:q o))
+                 o) ))
     @ List.map [ None; Some 64; Some 128; Some 256; Some 512 ] ~f:(fun block_size ->
         (* The tuner's [F_preset] seeds, fissioned whatever [schedule_fission] says, as the tuner's
            are. [None]: the configured thresholds -- under the default configuration the untuned
@@ -131,15 +130,14 @@ let () =
           | Some bs -> "F_preset[bs=" ^ Int.to_string bs ^ "]"),
           true,
           fun o ->
-            snd
-              (Ir.Schedule.or_raise_transform
-                 (Autotune.tuner_fission ~is_gpu:true ~limits
-                    ~preset:(fun seg ->
-                      Ok
-                        (Autotune.segment_preset ?block_size ~presets ~is_gpu:true ~is_cpu:false
-                           ~limits seg))
-                    ~static_indices:[] o))
-            |> List.map ~f:(fun (_, _, _, scheduled) -> scheduled) ))
+            (Ir.Schedule.or_raise_transform
+               (Autotune.tuner_fission_result ~is_gpu:true ~limits
+                  ~preset:(fun seg ->
+                    Ok
+                      (Autotune.segment_preset ?block_size ~presets ~is_gpu:true ~is_cpu:false
+                         ~limits seg))
+                  ~static_indices:[] o))
+              .scheduled ))
   in
   let best_tile = ref None and best_scalar = ref None and best_preset = ref None in
   List.iteri variants ~f:(fun index (label, is_preset, transform) ->

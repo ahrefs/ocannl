@@ -173,6 +173,7 @@ val auto : unit -> t
 val compile :
   ?name:string ->
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+  ?kernels_transform:(Ir.Low_level.optimized -> Ir.Low_level.Scheduled.open_) ->
   t ->
   Ir.Assignments.comp ->
   Ir.Indexing.unit_bindings ->
@@ -186,14 +187,14 @@ val compile :
     raises if the computation contains no block comment.
 
     [lowered_transform] rewrites optimized code before backend compilation, for scheduling or
-    hand-annotating hardware axes in tests (docs/design/axis-types-for-loops.md). Return a nonempty
-    list of kernel segments. Use [fun o -> [ f o ]] for a whole-routine transform. Fission returns
-    one segment per kernel, executed in order with device-side synchronization at the boundaries, as
-    for {!Ir.Schedule.maybe_default_schedules}. Segments may omit traced nodes and add fresh ones. A
-    node already present in the original store or an earlier segment must keep the same record
-    ([phys_equal]). Replacing it raises [Invalid_argument] regardless of [source] (gh-ocannl-3012).
-    On GPUs, [gpu_elide_covered_zeros] can drop a covering zero and open the next accumulation from
-    zero instead, preserving values for both transformed and default schedules (gh-ocannl-1257).
+    hand-annotating hardware axes in tests (docs/design/axis-types-for-loops.md). Return exactly one
+    kernel as [fun o -> [ f o ]]. For a scheduled routine use [kernels_transform] instead. Supplying
+    both raises [Invalid_argument]. Kernels execute in order with device-side synchronization at
+    boundaries. Kernels may omit traced nodes and add fresh ones. Every retained record must be
+    physically identical to the registry's entry for that node. Replacing it raises
+    [Invalid_argument] regardless of [source] (gh-ocannl-3012). On GPUs, [gpu_elide_covered_zeros]
+    can drop a covering zero and open the next accumulation from zero instead, preserving values for
+    both transformed and default schedules (gh-ocannl-1257).
 
     The following refusals raise {!Utils.User_error}, including through {!compile_outcome}.
 
@@ -710,6 +711,7 @@ val lowered : lowering -> Ir.Low_level.optimized
 
 val compile_lowered :
   ?lowered_transform:(Ir.Low_level.optimized -> Ir.Low_level.optimized list) ->
+  ?kernels_transform:(Ir.Low_level.optimized -> Ir.Low_level.Scheduled.open_) ->
   t ->
   lowering ->
   code
@@ -852,12 +854,12 @@ val decision_surface :
   Ir.Indexing.unit_bindings ->
   Ir.Low_level.flip_candidate list
 (** gh-560: the analyze-only entry point — the routine's searchable inlining decision dimensions
-    ({!Ir.Low_level.optimized_over.flip_candidates}, one per node, most expensive first) as
-    {!compile} would report them from this context, computed by lowering and optimization alone: no
-    backend codegen, no linking, and no effect on the context (the lineage state is forked like a
-    compile's, and the compilation frontier and ledger are untouched). Sibling compiles of the same
-    routine share the underlying analysis via the analysis cache, so after a compile this costs only
-    the specialization replay. Used by [Train.tune_placements]' flip refinement to read the decision
+    ({!Ir.Low_level.routine_over.flip_candidates}, one per node, most expensive first) as {!compile}
+    would report them from this context, computed by lowering and optimization alone: no backend
+    codegen, no linking, and no effect on the context (the lineage state is forked like a compile's,
+    and the compilation frontier and ledger are untouched). Sibling compiles of the same routine
+    share the underlying analysis via the analysis cache, so after a compile this costs only the
+    specialization replay. Used by [Train.tune_placements]' flip refinement to read the decision
     surface. *)
 
 (** {2 Placement decisions} *)
@@ -953,18 +955,18 @@ val link_delta :
   ?as_written:bool ->
   t ->
   Ir.Low_level.optimized ->
-  Ir.Low_level.optimized list ->
+  Ir.Low_level.Scheduled.open_ ->
   link_delta
 (** gh-ocannl-1493: [link_delta ctx lowered segments] is the device allocation linking a {!compile}
     from [ctx] would make, where the compile's [lowered_transform] received [lowered] and returned
     [segments] -- [lowered] is the lowering as a transform receives it (zeros already sunk),
-    [segments] the kernel list (pass [[ lowered ]] for the unscheduled form). The delta, not the
-    routine's footprint: nodes [ctx] already holds and constants the device already caches are left
-    out, exactly as the link's own allocator leaves them out, by the same plan. Link-free and
-    hermetic: no codegen, no allocation, no pool id minted, and no effect on [lowered], [segments]
-    or [ctx] (sealing the placements and folding the store back build new values). Pass
-    [~as_written:true] for a lowering made by {!lowering_as_written}, whose zeros are compiled as
-    written.
+    [segments] the scheduled routine (pass [Ir.Low_level.Scheduled.whole lowered] for the
+    unscheduled form). The delta, not the routine's footprint: nodes [ctx] already holds and
+    constants the device already caches are left out, exactly as the link's own allocator leaves
+    them out, by the same plan. Link-free and hermetic: no codegen, no allocation, no pool id
+    minted, and no effect on [lowered], [segments] or [ctx] (sealing the placements and folding the
+    store back build new values). Pass [~as_written:true] for a lowering made by
+    {!lowering_as_written}, whose zeros are compiled as written.
 
     It predicts the bytes the link REQUESTS, pool by pool; the driver's page rounding, and memory
     the driver allocates for itself (loaded code, kernel local memory), come on top. Contrast
@@ -975,7 +977,7 @@ val probe_link_delta :
   ?as_written:bool ->
   t ->
   Ir.Low_level.optimized ->
-  Ir.Low_level.optimized list ->
+  Ir.Low_level.Scheduled.open_ ->
   link_delta
 (** gh-ocannl-1493: {!val-link_delta}, then a trial allocation of exactly the pools it planned, in
     the order and through the seam the link allocates them (the {!Ir.Alloc_census} records them and

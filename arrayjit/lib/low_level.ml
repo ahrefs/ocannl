@@ -1844,9 +1844,9 @@ type flip_candidate = {
 
 type pipelined_tile = { pt_depth : int; pt_rotor : Indexing.symbol } [@@deriving sexp_of]
 
-type 'plc optimized_over = {
-  traced_store : traced_store;
-  optimize_ctx : 'plc optimize_ctx_over;
+type ('ctx, 'store) routine_over = {
+  traced_store : 'store;
+  optimize_ctx : 'ctx;
   llc : t;
   merge_node : Tnode.t option;
   workgroup_shared : Set.M(Tnode).t;
@@ -1862,6 +1862,8 @@ type 'plc optimized_over = {
 }
 [@@deriving sexp_of]
 
+type 'plc optimized_over = ('plc optimize_ctx_over, traced_store) routine_over [@@deriving sexp_of]
+type kernel = (unit, Tnode.t_set) routine_over
 type optimized = Tnode.Placements.open_ optimized_over [@@deriving sexp_of]
 type sealed_routine = Tnode.Placements.sealed optimized_over [@@deriving sexp_of]
 
@@ -1877,6 +1879,100 @@ let seal (o : optimized) : sealed_routine =
 
 let reopen (o : sealed_routine) : optimized =
   with_placements o (Tnode.Placements.start o.optimize_ctx.placements)
+
+module Scheduled = struct
+  type code = t
+
+  type 'plc t = {
+    state : 'plc optimize_ctx_over;
+    registry : traced_store;
+    first : kernel;
+    rest : kernel list;
+  }
+
+  type open_ = Tnode.Placements.open_ t
+  type sealed = Tnode.Placements.sealed t
+
+  let project (o : optimized) : kernel = { o with optimize_ctx = (); traced_store = store_nodes o }
+
+  let whole (o : optimized) =
+    { state = o.optimize_ctx; registry = o.traced_store; first = project o; rest = [] }
+
+  (* The same node may occur in several projections, or in the original lowering and the result. Its
+     record belongs to the analysis that produced the code. *)
+  let register registry store =
+    if phys_equal registry store then registry
+    else
+      Map.merge_skewed registry store ~combine:(fun ~key a b ->
+          if phys_equal a b then a
+          else
+            invalid_arg
+              (Stdlib.Format.asprintf "schedule modified existing traced_array record for %a"
+                 Tn.Debug_name.pp (Tn.debug_name key)))
+
+  let build state first rest ~f =
+    let ( let* ) r f = Result.bind r ~f in
+    let* o, info = f state (Map.empty (module Tn)) first in
+    let rec loop (acc : open_) rev_info = function
+      | [] -> Ok ({ acc with rest = List.rev acc.rest }, List.rev rev_info)
+      | item :: items ->
+          let* (o : optimized), info = f acc.state acc.registry item in
+          let registry = register acc.registry o.traced_store in
+          loop
+            { acc with state = o.optimize_ctx; registry; rest = project o :: acc.rest }
+            (info :: rev_info) items
+    in
+    loop (whole o) [ info ] rest
+
+  let build_exn state items ~f =
+    match items with
+    | [] -> invalid_arg "Scheduled.build_exn: no kernels"
+    | first :: rest -> (
+        match build state first rest ~f:(fun state known item -> Ok (f state known item, ())) with
+        | Ok (s, _) -> s
+        | Error impossible -> Nothing.unreachable_code impossible)
+
+  let cut (o : optimized) codes =
+    build_exn o.optimize_ctx codes ~f:(fun optimize_ctx _ llc -> { o with optimize_ctx; llc })
+
+  let kernels s = s.first :: s.rest
+
+  let segments s =
+    List.map (kernels s) ~f:(fun k ->
+        let traced_store =
+          if Set.length k.traced_store = Map.length s.registry then s.registry
+          else
+            Set.fold k.traced_store
+              ~init:(Map.empty (module Tn))
+              ~f:(fun acc key -> Map.add_exn acc ~key ~data:(Map.find_exn s.registry key))
+        in
+        { k with optimize_ctx = s.state; traced_store })
+
+  let filter_map2 s values ~f =
+    match
+      List.filter_map
+        (List.zip_exn (kernels s) values)
+        ~f:(fun (k, v) ->
+          Option.map (f k v) ~f:(fun k' ->
+              if not (Set.is_subset k'.traced_store ~of_:k.traced_store) then
+                invalid_arg "Scheduled.filter_map2: added store membership";
+              k'))
+    with
+    | [] -> s
+    | first :: rest ->
+        let held =
+          Set.union_list (module Tn) (List.map (first :: rest) ~f:(fun k -> k.traced_store))
+        in
+        { s with first; rest; registry = Map.filter_keys s.registry ~f:(Set.mem held) }
+
+  let seal ~(lowered : optimized) (s : open_) =
+    let nodes = Set.union (store_nodes lowered) (Set.of_list (module Tn) (Map.keys s.registry)) in
+    let placements = Tn.Placements.seal s.state.placements ~nodes ~provenance:settled_by in
+    let state = { s.state with placements } in
+    ( { lowered with optimize_ctx = state },
+      { s with state },
+      register lowered.traced_store s.registry )
+end
 
 type footprint = {
   fp_total : int;

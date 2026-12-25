@@ -788,7 +788,7 @@ type lowering = {
     number of times. *)
 
 type lowered_transform =
-  Low_level.optimized -> (Low_level.optimized list, Schedule_outcome.cause) Result.t
+  Low_level.optimized -> (Low_level.Scheduled.open_, Schedule_outcome.cause) Result.t
 (** A routine's schedule, as a compile applies it to the lowering: the kernel segments, or the
     refusal of a schedule that does not apply. A refusal is returned; an exception is a bug in the
     transform (gh-ocannl-3027). *)
@@ -809,16 +809,13 @@ module type Backend = sig
 
       [lowered_transform] is applied to the optimized lowered code before backend compilation — the
       seam where schedule transforms (and hand-annotating tests) rewrite loops with hardware axis
-      types, barriers and shared placements (docs/design/axis-types-for-loops.md). It returns the
-      routine's KERNEL SEGMENTS: a whole-routine transform returns a singleton
-      ([fun o -> Ok [ f o ]]), while a transform that splits the routine into several kernels
-      (fission, {!Ir.Schedule.fission_scheduled}) returns one element per segment. The segments
-      compile as one fissioned routine and run back-to-back on the routine's stream with a
-      device-side event chained at each boundary, exactly as {!Ir.Schedule.maybe_default_schedules}'
-      segments do. It must return a non-empty list on success. A refusal from either the supplied
-      transform or the default schedule annotator is returned as [Error] before rendering. The
-      default annotator also runs on hand-built code unless the caller passes
-      [~lowered_transform:(fun o -> Ok [ o ])] to stay exactly as written.
+      types, barriers and shared placements (docs/design/axis-types-for-loops.md). It returns one
+      scheduled routine with a common state and registry. Use [Low_level.Scheduled.whole] for one
+      kernel. Multiple kernels execute in order on the routine's stream, with a device-side event
+      chained at each boundary. A refusal from either the supplied transform or the default schedule
+      annotator is returned as [Error] before rendering. The default annotator also runs on
+      hand-built code unless the caller passes
+      [~lowered_transform:(fun o -> Ok (Low_level.Scheduled.whole o))] to stay exactly as written.
 
       The lowering's code drives codegen, I/O classification, liveness planning and context-node
       settlement alike, so a hand-built {!Ir.Low_level.optimized} is executable rather than only
@@ -853,7 +850,7 @@ module type Backend = sig
     ?as_written:bool ->
     probe:bool ->
     Low_level.optimized ->
-    Low_level.optimized list ->
+    Low_level.Scheduled.open_ ->
     link_delta
   (** gh-ocannl-1493: [link_delta context ~probe lowered segments] is what {!link}ing, on [context],
       a {!compile_lowered} whose [lowered_transform] received [lowered] and returned [segments]

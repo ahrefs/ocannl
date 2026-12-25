@@ -576,13 +576,13 @@ let compile_rounded ?(replayed = []) ~targets ctx comp bindings =
     let llc, n = round_products ~targets lowered.LL.llc in
     let llc = if List.is_empty replayed then llc else replay_nodes ~replayed llc in
     stmts := n;
-    Ir.Schedule.maybe_default_schedules
+    Ir.Schedule.default_schedule
       ~facts:(Context.backend_facts_of_name backend_name)
       ~limits
       ~static_indices:(Ir.Indexing.bound_symbols bindings)
       { lowered with LL.llc }
   in
-  let rctx, r = Context.compile ~lowered_transform:transform ctx comp bindings in
+  let rctx, r = Context.compile ~kernels_transform:transform ctx comp bindings in
   (rctx, r, !stmts)
 
 let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_fraction
@@ -785,21 +785,24 @@ let parity ?tol ?(perturb = false) ?(round = true) ?(replay = true) ?replay_frac
         s
       in
       let ( let+ ) r f = Result.map r ~f in
-      let+ _, tuples =
-        Autotune.tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+      let+ result =
+        Autotune.tuner_replay_result ~scatter_packets ~is_gpu ~limits ~plan ~schedule
           ~preset:(fun seg ->
             Ok (Autotune.segment_preset ~presets:`Search ~is_gpu ~is_cpu ~limits seg))
           ~static_indices fresh
       in
-      List.mapi tuples ~f:(fun i (_, (pre : LL.optimized), _, (post : LL.optimized)) ->
-          if List.mem !seeded i ~equal:Int.equal then (
-            segs := (pre, post) :: !segs;
-            if perturb then (
-              let llc, count = perturb_code ~fragments:post.simdgroup_fragments post.llc in
-              if count = 0 then perturbed := false;
-              { post with llc })
-            else post)
-          else post)
+      LL.Scheduled.filter_map2 result.scheduled
+        (List.mapi result.tuples ~f:(fun i tuple -> (i, tuple)))
+        ~f:(fun kernel (i, (_, pre, _, post)) ->
+          Some
+            (if List.mem !seeded i ~equal:Int.equal then (
+               segs := (pre, post) :: !segs;
+               if perturb then (
+                 let llc, count = perturb_code ~fragments:post.simdgroup_fragments post.llc in
+                 if count = 0 then perturbed := false;
+                 { kernel with llc })
+               else kernel)
+             else kernel))
     in
     let compile ~perturb =
       Context.compile_outcome ~lowered_transform:(transform ~perturb)

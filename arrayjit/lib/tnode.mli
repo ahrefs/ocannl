@@ -691,32 +691,11 @@ module Placements : sig
       [decide_*] functions of [Context]; linking a compiled routine gives the lineage {!start} of
       the routine's {!sealed} placement instead. *)
 
-  val join_segments : into:open_ -> (open_ * t_set) list -> open_
-  (** The one placement of a routine cut into kernels, from the placements its segments were
-      scheduled to and the nodes each segment's store holds. Every segment starts from [into]'s
-      inherited decisions.
-
-      Nothing is merged. An entry is a decision, a [Never_virtual] constraint or both, and all the
-      segments whose stores hold a node must bring the same one for it; the join takes that entry as
-      it is. Two entries are the same when they decide alike and constrain alike, a constraint that
-      {!propose_never_virtual} proposed not being the same as one {!update} recorded, because they
-      can resolve a declared node differently. Provenances may differ: an entry the holders bring
-      back as [into] has it keeps [into]'s provenance, and any other takes that of the first segment
-      holding the node.
-
-      Against [into], a segment may give a node with no entry any entry, decide a node that is only
-      constrained, and turn [Local] into [On_device]; a constraint [into] holds must come back
-      unchanged. A segment that does not hold a node carries either [into]'s entry for it or the one
-      the holders agreed on, so a node no segment holds keeps [into]'s entry.
-
-      Any other difference raises [Invalid_argument] naming the node, whatever the order of the
-      segments: no change a segment made is dropped. *)
-
   val withdraw : open_ -> node -> open_
   (** For pricing: the world in which this compile had not decided [node] yet. Drops its proposal
       and its [Never_virtual] entry, never an inherited decision or a declared intent. The result
-      and everything derived from it is hypothetical: {!commit}, {!join_segments} and {!seal} refuse
-      it with [Invalid_argument], so it cannot reach a compiled routine. *)
+      and everything derived from it is hypothetical: {!commit} and {!seal} refuse it with
+      [Invalid_argument], so it cannot reach a compiled routine. *)
 
   val known_not_materialized : open_ -> node -> bool
   val known_constant : open_ -> node -> bool

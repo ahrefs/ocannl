@@ -1061,7 +1061,7 @@ let capture_lowering ctx comp bindings =
     Context.compile_outcome
       ~lowered_transform:(fun opt ->
         stash := Some opt;
-        Ok [ opt ])
+        Ok (Ir.Low_level.Scheduled.whole opt))
       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings
   in
   (match (outcome, !stash) with
@@ -1417,7 +1417,8 @@ let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~
         let provenance = Ir.Schedule_outcome.User_schedule in
         Result.bind
           (Context.compile_lowered_outcome
-             ~lowered_transform:(fun o -> Ok [ { o with LL.llc = post.LL.llc } ])
+             ~lowered_transform:(fun o ->
+               Ok (Ir.Low_level.Scheduled.whole { o with LL.llc = post.LL.llc }))
              ~provenance ctx
              (Context.lowering_as_written ~name ~bindings post))
           ~f:(Context.link_outcome ~provenance)
@@ -1526,7 +1527,7 @@ let compile_shipped_kernel ~ctx ~bindings ~i (shipped : Context.routine) seg =
   let compile () =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun o -> Ok [ o ])
+         ~lowered_transform:(fun o -> Ok (Ir.Low_level.Scheduled.whole o))
          ~provenance:Ir.Schedule_outcome.User_schedule ctx
          (Context.lowering_as_written
             ~name:(Printf.sprintf "%s__kernel%d" shipped.Context.name i)

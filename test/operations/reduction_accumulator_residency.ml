@@ -297,7 +297,7 @@ let () =
   let ref_ctx, ref_r =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(fun o -> [ { o with LL.llc = init }; { o with LL.llc = reduction } ])
+         ~kernels_transform:(fun o -> LL.Scheduled.cut o [ init; reduction ])
          (Context.auto ())
          (Context.lowering_as_written ~name:"res_expanded_reference" opt))
   in

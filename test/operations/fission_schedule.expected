@@ -12,6 +12,7 @@ merge-back: two segments: true
 merge-back: producer segment annotated, merged range serial: true
 merge-back: merged segment still carries the replica: true
 promotion: scratch starts unmaterialized: true
+promotion: coalescing to one serial kernel leaves the original placements: true
 promotion: two segments, both annotated: true
 promotion: stranded Local scratch promoted to On_device: true
 aligned: pointwise pair merges into one kernel with both nests annotated: true

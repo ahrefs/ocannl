@@ -3858,16 +3858,18 @@ files.
     search as after the base stage.
   - The base's code replaces the lowering's own (`D.rebase_lowering`) BEFORE `compile_lowered`, not
     inside the transform (gh-ocannl-3012), so the link floor, `plan_alias_spans`,
-    `from_prior_context` and `fold_segment_stores` read the code that ships. That is what lets the
-    fold have one rule, whatever a segment's `source`: add nodes, never change an entry. Rebase on
+    `from_prior_context` and schedule sealing use the lowering that ships. Rebase on
     `base_unsunk`, not `base_opt`: `compile_lowered` sinks zeros, and `sink_zero_outs` is not
     idempotent (two zeros with one next reader swap at each application), so a sunk base compiles
     other code than the search canonicalized under `buffer_aliasing`. A hand-built
-    `lowered_transform` over segments optimized one by one takes them through
-    `Ll_test.stitch_segments`, which gives a shared node one record.
-  - `compile_lowered` and `link_delta` check even one segment through `fold_segment_stores`
-    after zero elision (gh-ocannl-3046). Keep that segment's own store afterwards. The union would
-    restore entries elision dropped. For a standalone kernel prepared separately, use
+    `kernels_transform` uses `Low_level.Scheduled.build` to thread one context through the
+    kernels (gh-ocannl-3043). `Ll_test.stitch_segments` reuses registered records when optimizing
+    fragments separately. A kernel carries only store membership. Its view uses the routine's
+    final placement and records, including promotions made before scheduling.
+  - Registration refuses a replacement for an existing record. After zero elision,
+    `compile_lowered` and `link_delta` also check surviving records against the lowering, even
+    for one kernel (gh-ocannl-3046). Link a single kernel with its whole sealed view, since the
+    union would restore entries elision dropped. For a standalone kernel prepared separately, use
     `Context.lowering_as_written` on the kernel itself (`Bench_harness.time_segments`), so the
     check compares it with its own lowering. `analysis_cache` pins refusal and node addition.
   - A lowering belongs to the context that admitted it: `Context.compile_lowered` refuses another

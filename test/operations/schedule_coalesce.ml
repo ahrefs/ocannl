@@ -263,7 +263,7 @@ let () =
   let run name o transform =
     let ctx, routine =
       Context.link
-        (Context.compile_lowered ~lowered_transform:transform (Context.auto ())
+        (Context.compile_lowered ~kernels_transform:transform (Context.auto ())
            (Context.lowering_as_written ~name o))
     in
     let ctx =
@@ -278,11 +278,11 @@ let () =
   in
   p_all "split-reduce: every partial sum of every cell is exact in f32" products
     ~f:(Ll_test.exact_partials ~any_sign:true ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single));
-  let want = run "cs_plain_run" o (fun o -> [ o ]) in
+  let want = run "cs_plain_run" o LL.Scheduled.whole in
   check_products "split-reduce" products want;
   let got =
     run "cs_split_run" os
-      (Sched.maybe_default_schedules
+      (Sched.default_schedule
          ~facts:(Context.backend_facts_of_name backend_name)
          ~limits:(Context.hardware_limits (Context.auto ()))
          ~static_indices:[])
@@ -618,7 +618,7 @@ let () =
   let run name o transform =
     let ctx, routine =
       Context.link
-        (Context.compile_lowered ~lowered_transform:transform (Context.auto ())
+        (Context.compile_lowered ~kernels_transform:transform (Context.auto ())
            (Context.lowering_as_written ~name o))
     in
     let ctx =
@@ -634,11 +634,11 @@ let () =
   in
   p_all "contraction split-reduce: every partial sum of every cell is exact in f32" products
     ~f:(Ll_test.exact_partials ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single));
-  let want = run "cks_plain_run" o (fun o -> [ o ]) in
+  let want = run "cks_plain_run" o LL.Scheduled.whole in
   check_products "contraction split-reduce" products want;
   let got =
     run "cks_split_run" os
-      (Sched.maybe_default_schedules
+      (Sched.default_schedule
          ~facts:(Context.backend_facts_of_name backend_name)
          ~limits:(Context.hardware_limits (Context.auto ()))
          ~static_indices:[])

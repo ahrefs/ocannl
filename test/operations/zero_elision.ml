@@ -91,9 +91,9 @@ type run = {
 let gate on = Unix.putenv "OCANNL_GPU_ELIDE_COVERED_ZEROS" (if on then "true" else "false")
 
 let elide segs =
-  List.filter_map
-    (List.zip_exn segs (LL.elide_covered_zeros (List.map segs ~f:(fun s -> s.LL.llc))))
-    ~f:(fun (seg, llc) -> Option.map llc ~f:(fun llc -> { seg with LL.llc }))
+  LL.Scheduled.filter_map2 segs
+    (LL.elide_covered_zeros (List.map (LL.Scheduled.kernels segs) ~f:(fun s -> s.LL.llc)))
+    ~f:(fun seg llc -> Option.map llc ~f:(fun llc -> { seg with LL.llc }))
 
 let step ~gate_on ~transform () =
   Tensor.unsafe_reinitialize ();
@@ -111,11 +111,13 @@ let step ~gate_on ~transform () =
   let lowered_transform =
     Option.map transform ~f:(fun f o ->
         f
-          (Sched.maybe_default_schedules
+          (Sched.default_schedule
              ~facts:(Context.backend_facts_of_name backend_name)
              ~limits ~static_indices:[] o))
   in
-  let ctx, routine = Context.compile ?lowered_transform ctx update Ir.Indexing.Empty in
+  let ctx, routine =
+    Context.compile ?kernels_transform:lowered_transform ctx update Ir.Indexing.Empty
+  in
   let read ctx =
     List.map params ~f:(fun p ->
         ( Test_utils.Node_lookup.stable_name p.Tensor.value,

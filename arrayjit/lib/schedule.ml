@@ -1416,6 +1416,12 @@ let schedule_by_kind ~preset ~zero_sched (seg : ('u, 's) segment option) pre =
         (zero_sched
            (List.filter_map seg.g_units ~f:(fun u -> Option.bind u.f_sum ~f:(fun s -> s.s_top_zero))))
 
+type fission = {
+  plan : segmentation;
+  tuples : fission_segment list;
+  scheduled : Low_level.Scheduled.open_;
+}
+
 (* Single-kernel compilation, as before fission: no boundary needs the promotions, and placement
    changes must not leak out of an unfissioned routine. [seg_units] are the single segment's units:
    a zero the fold put at its head (a lone projection folding into one kernel) stays expanded,
@@ -1441,7 +1447,11 @@ let fallback_single ~schedule_of ~static_indices ~units ~units_arr { fs_base = o
      collapses the routine to one segment (gh-ocannl-1175) -- and a transform precondition it
      violates is a declined candidate, never an uncaught [Invalid_argument]. *)
   let+ post = apply_classified ~static_indices sched opt in
-  ([ (kind, List.length units) ], [ (`Normal, opt, sched, post) ])
+  {
+    plan = [ (kind, List.length units) ];
+    tuples = [ (`Normal, opt, sched, post) ];
+    scheduled = Low_level.Scheduled.whole post;
+  }
 
 (* The segments' schedules, computed with every crossing promoted, and all the promotions. *)
 let promote_and_schedule ~schedule_of { fs_opt; fs_promoted; _ } segs_with_replicas =
@@ -1486,15 +1496,23 @@ let finalize_segments ~static_indices { fs_base; _ } promotions scheduled =
     promote fs_base
       (List.filter promotions ~f:(fun { pr_node; _ } -> crosses_segments final_swr pr_node))
   in
-  let+ tuples =
-    result_list_map scheduled ~f:(fun (seg, replicas, sched) ->
-        let pre = segment_optimized opt (seg_llc replicas seg) in
-        let+ post = apply_classified ~static_indices sched pre in
-        (seg.g_kind, pre, sched, post))
+  let plan =
+    List.map scheduled ~f:(fun (seg, _, _) ->
+        ((seg.g_kind :> segment_kind), List.length seg.g_units))
   in
-  ( List.map scheduled ~f:(fun (seg, _, _) ->
-        ((seg.g_kind :> segment_kind), List.length seg.g_units)),
-    tuples )
+  let first, rest = match scheduled with [] -> assert false | h :: t -> (h, t) in
+  let+ scheduled, metadata =
+    Low_level.Scheduled.build opt.optimize_ctx first rest
+      ~f:(fun optimize_ctx _ (seg, replicas, sched) ->
+        let pre = segment_optimized { opt with optimize_ctx } (seg_llc replicas seg) in
+        let+ post = apply_classified ~static_indices sched pre in
+        (post, (seg.g_kind, pre, sched)))
+  in
+  let tuples =
+    List.map2_exn metadata (Low_level.Scheduled.segments scheduled)
+      ~f:(fun (kind, pre, sched) post -> (kind, pre, sched, post))
+  in
+  { plan; tuples; scheduled }
 
 type ('u, 's) resolved_segments =
   | Single_segment of 'u funit list
@@ -1572,11 +1590,11 @@ let analyze_derived_unit ?max_chain (opt : Low_level.optimized) f_sum stmt : der
       | fa_chains -> { fa_kind = `Normal; fa_chains }
       | exception Bail -> { fa_kind = `Solo; fa_chains = [] })
 
-let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(arity_cuts = false)
+let fission_result ?(scatter_packets = false) ?(promote_locals = false) ?(arity_cuts = false)
     ?(fold_zeros = false) ?keep_mapping
     ~(preset : Low_level.optimized -> (schedule, refusal) Result.t)
     ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
-    (segmentation * fission_segment list, refusal) Result.t =
+    (fission, refusal) Result.t =
   let open Result_syntax in
   let* state = fission_state ~scatter_packets ~promote_locals opt in
   let opt = state.fs_opt in
@@ -1610,11 +1628,11 @@ let fission_segmented ?(scatter_packets = false) ?(promote_locals = false) ?(ari
           (List.concat_map coalesced ~f:(fun (seg, _, _) -> seg.g_units))
       else finalize_segments ~static_indices state promotions coalesced
 
-let fission_replay ?(scatter_packets = false) ?(promote_locals = false) ~(plan : segmentation)
+let replay_result ?(scatter_packets = false) ?(promote_locals = false) ~(plan : segmentation)
     ~(schedule : int -> Low_level.optimized -> (schedule option, refusal) Result.t)
     ~(preset : Low_level.optimized -> (schedule, refusal) Result.t)
     ~(zero_sched : Tn.t list -> schedule) ~static_indices (opt : Low_level.optimized) :
-    (segmentation * fission_segment list, refusal) Result.t =
+    (fission, refusal) Result.t =
   let open Result_syntax in
   let* state = fission_state ~scatter_packets ~promote_locals opt in
   let opt = state.fs_opt in
@@ -1644,21 +1662,42 @@ let fission_replay ?(scatter_packets = false) ?(promote_locals = false) ~(plan :
       let* promotions, scheduled = promote_and_schedule ~schedule_of state segs_with_replicas in
       finalize_segments ~static_indices state promotions scheduled
 
-let fission_scheduled ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset ~zero_sched
-    ~static_indices opt =
-  snd
-    (or_raise_transform
-       (fission_segmented ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping
-          ~preset:(fun o -> Ok (preset o))
-          ~zero_sched ~static_indices opt))
+let inspect_fission { plan; tuples; _ } = (plan, tuples)
 
-let fission_default_classified ~scatter_packets ?promote_locals ?keep_mapping ~preset ~zero_sched
-    ~static_indices (opt : Low_level.optimized) : (Low_level.optimized list, refusal) Result.t =
+let fission_segmented ?scatter_packets ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset
+    ~zero_sched ~static_indices opt =
   Result.map
-    (fission_segmented ~scatter_packets ?promote_locals ?keep_mapping
+    (fission_result ?scatter_packets ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset
+       ~zero_sched ~static_indices opt)
+    ~f:inspect_fission
+
+let fission_replay ?scatter_packets ?promote_locals ~plan ~schedule ~preset ~zero_sched
+    ~static_indices opt =
+  Result.map
+    (replay_result ?scatter_packets ?promote_locals ~plan ~schedule ~preset ~zero_sched
+       ~static_indices opt)
+    ~f:inspect_fission
+
+let fission ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset ~zero_sched
+    ~static_indices opt =
+  or_raise_transform
+    (fission_result ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping
        ~preset:(fun o -> Ok (preset o))
        ~zero_sched ~static_indices opt)
-    ~f:(fun (_, tuples) -> List.map tuples ~f:(fun (_kind, _pre, _sched, post) -> post))
+
+let fission_scheduled ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset ~zero_sched
+    ~static_indices opt =
+  (fission ?promote_locals ?arity_cuts ?fold_zeros ?keep_mapping ~preset ~zero_sched ~static_indices
+     opt)
+    .tuples
+
+let fission_default_classified ~scatter_packets ?promote_locals ?keep_mapping ~preset ~zero_sched
+    ~static_indices (opt : Low_level.optimized) : (Low_level.Scheduled.open_, refusal) Result.t =
+  Result.map
+    (fission_result ~scatter_packets ?promote_locals ?keep_mapping
+       ~preset:(fun o -> Ok (preset o))
+       ~zero_sched ~static_indices opt)
+    ~f:(fun r -> r.scheduled)
 
 (** {2 Wiring: the implicit transform for GPU and CPU backends} *)
 
@@ -1787,13 +1826,14 @@ let maybe_default_schedule_classified ~facts ?(limits = Device_description.no_ha
   else apply_classified ~static_indices (cpu_preset opt) opt
 
 let maybe_default_schedules_classified ~facts ?(limits = Device_description.no_hardware_limits)
-    ~static_indices (opt : Low_level.optimized) : (Low_level.optimized list, refusal) Result.t =
-  if not (automatic_schedule_active ~facts) then Ok [ opt ]
+    ~static_indices (opt : Low_level.optimized) : (Low_level.Scheduled.open_, refusal) Result.t =
+  if not (automatic_schedule_active ~facts) then Ok (Low_level.Scheduled.whole opt)
   else
     let gpu = Device_description.binds_hardware_grid facts in
     if not (Lazy.force schedule_fission) then
-      Result.map (maybe_default_schedule_classified ~facts ~limits ~static_indices opt) ~f:(fun o ->
-          [ o ])
+      Result.map
+        (maybe_default_schedule_classified ~facts ~limits ~static_indices opt)
+        ~f:Low_level.Scheduled.whole
     else
       let preset o = if gpu then default_gpu ~limits o else cpu_preset o in
       (* CPU zero segments stay whole-node: a serial kernel renders them as [memset], which is hard
@@ -1807,8 +1847,11 @@ let maybe_default_schedules_classified ~facts ?(limits = Device_description.no_h
         ?keep_mapping:(fission_keep_mapping ~is_gpu:gpu ~limits)
         ~preset ~zero_sched ~static_indices opt
 
-let maybe_default_schedules ~facts ?limits ~static_indices opt =
+let default_schedule ~facts ?limits ~static_indices opt =
   or_raise_transform (maybe_default_schedules_classified ~facts ?limits ~static_indices opt)
+
+let maybe_default_schedules ~facts ?limits ~static_indices opt =
+  Low_level.Scheduled.segments (default_schedule ~facts ?limits ~static_indices opt)
 
 (* --- Finished-kernel legality and shared binding/warp-reduce decisions (gh-ocannl-1463) --- *)
 

@@ -21,7 +21,7 @@ let run channels ~materialized =
   let comp = Ocannl.Train.forward y in
   let opt = Context.lowered_for_decisions ctx comp Ir.Indexing.Empty in
   let lowered = Context.lowered_transform_input opt in
-  let delta = Context.link_delta ctx lowered [ lowered ] in
+  let delta = Context.link_delta ctx lowered (Ir.Low_level.Scheduled.whole lowered) in
   Stdio.eprintf "channels=%d materialized=%b requested-pool-bytes=%d\n%!" channels materialized
     (delta.ld_working_bytes + delta.ld_constant_bytes);
   let traced = Map.find_exn opt.LL.traced_store r.value in

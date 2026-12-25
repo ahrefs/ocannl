@@ -120,14 +120,15 @@ let build_graph () =
          schedule. *)
       let limits = Context.hardware_limits ctx in
       let lowered_transform code =
-        let _, segments =
+        let result =
           Ir.Schedule.or_raise_transform
-            (Autotune.sketch_segmentation ~presets:`Search ~is_gpu:true ~is_cpu:false ~limits
+            (Autotune.sketch_fission ~presets:`Search ~is_gpu:true ~is_cpu:false ~limits
                ~static_indices:[ batch_n ] code)
         in
-        List.map segments ~f:(fun (_, _, _, scheduled) -> scheduled)
+        result.scheduled
       in
-      Context.compile ~name:"resume_training_step" ~lowered_transform ctx step bindings
+      Context.compile ~name:"resume_training_step" ~kernels_transform:lowered_transform ctx step
+        bindings
     else Train.to_routine ctx bindings step
   in
   let params =

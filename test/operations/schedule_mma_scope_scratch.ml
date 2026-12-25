@@ -165,7 +165,7 @@ let compile_leg ?(scopes = 1) ~name ~fp16 ~bk ~a_pad () =
     Exn.protect
       ~f:(fun () ->
         Context.compile_outcome
-          ~lowered_transform:(fun o -> Ok [ transform o ])
+          ~lowered_transform:(fun o -> Ok (Ir.Low_level.Scheduled.whole (transform o)))
           ~provenance:SO.Candidate ~candidate:name ctx
           (named name (Train.forward c))
           Ir.Indexing.Empty)

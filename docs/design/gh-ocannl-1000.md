@@ -761,7 +761,9 @@ type, seal, and digest contracts are validated before churning ~300 test files.
        in no lineage.
      - A digest resolves each node as its walk emits it (`seal_node`), so a node no store describes
        cannot be missed; §4 lists its marks.
-     - The *Also* item did not land: `join_segments` still checks the agreement at run time.
+     - The *Also* item followed in gh-ocannl-3043. `Low_level.Scheduled` carries one placement
+       and lineage for the routine. Each kernel holds a projection of the shared store and has
+       no placement field of its own to disagree with another kernel.
 7. **Slice 7 (Y1d): `Tnode.kind`, shape-closure `Kind_cell`, and immutable `slice_of` / `zero_valid`.**
    - *Goal:* Add `Tnode.kind`, `Kind_cell` (sealed exclusively at shape closure), and immutable
      `slice_of` and `zero_valid` on `Tnode.t`; delete mutable `context_owned`, `host_constant`,

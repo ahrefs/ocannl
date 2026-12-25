@@ -95,13 +95,12 @@ let pool_rendered src =
 (* The default pipeline: as configured, or with the ungated presets ([min_work] 0). *)
 let schedules ~tuner_presets opt =
   if tuner_presets then
-    List.map
-      (Sched.fission_scheduled ~preset:(Sched.default_cpu ~min_work:0)
-         ~zero_sched:(fun _ -> [])
-         ~static_indices:[] opt)
-      ~f:(fun (_, _, _, post) -> post)
+    (Sched.fission ~preset:(Sched.default_cpu ~min_work:0)
+       ~zero_sched:(fun _ -> [])
+       ~static_indices:[] opt)
+      .scheduled
   else
-    Sched.maybe_default_schedules
+    Sched.default_schedule
       ~facts:(Context.backend_facts_of_name backend_name)
       ~static_indices:[] opt
 
@@ -112,9 +111,9 @@ let scheduled_and_serial ~tuner_presets ~name ~scratch ~result comp =
   let segments = ref [] and still_scratch = ref [] in
   let ctx, routine =
     Context.compile
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         let segs = schedules ~tuner_presets opt in
-        segments := segs;
+        segments := Ir.Low_level.Scheduled.segments segs;
         let plc = opt.LL.optimize_ctx.LL.placements in
         still_scratch :=
           List.map scratch ~f:(fun tn ->

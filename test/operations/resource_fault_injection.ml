@@ -854,16 +854,16 @@ let () =
     in
     let n = List.length stmts in
     let first = Int.max 1 (n / 2) in
-    let _, tuples =
+    let result =
       Ir.Schedule.or_raise_transform
-        (Ir.Schedule.fission_replay
+        (Ir.Schedule.replay_result
            ~plan:[ (`Solo, first); (`Solo, n - first) ]
            ~schedule:(fun _ _ -> Ok None)
            ~preset:(fun _ -> Ok [])
            ~zero_sched:(fun _ -> [])
            ~static_indices:[] o)
     in
-    List.map tuples ~f:(fun (_, _, _, post) -> post)
+    result.scheduled
   in
   let seg_hits = ref [] in
   let before = AC.snapshot () in
@@ -877,7 +877,7 @@ let () =
               if index = 1 then failwith "gh778 injected partial-batch failure"
           | _ -> ())
         ~f:(fun () ->
-          Context.compile ~name:"rfi_partial_batch" ~lowered_transform:two_segments (Context.cpu ())
+          Context.compile ~name:"rfi_partial_batch" ~kernels_transform:two_segments (Context.cpu ())
             seg_comp Ir.Indexing.Empty)
     with
     | _ -> false
@@ -896,7 +896,7 @@ let () =
     && live_constant_delta before after = 0);
   let before = AC.snapshot () in
   let seg_ctx, seg_routine =
-    Context.compile ~name:"rfi_partial_batch_ok" ~lowered_transform:two_segments (Context.cpu ())
+    Context.compile ~name:"rfi_partial_batch_ok" ~kernels_transform:two_segments (Context.cpu ())
       seg_comp Ir.Indexing.Empty
   in
   let seg_ctx = Context.run seg_ctx seg_routine in

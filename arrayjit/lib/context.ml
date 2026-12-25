@@ -1492,7 +1492,21 @@ let protect_compile ~classify_backend ~provenance ?candidate f =
   Ir.Schedule_outcome.(protect_result ~classify_backend ~provenance ~phase:Transform ?candidate f)
 
 (* A plain transform as the stages take one: it refuses only by raising. *)
-let returning = Option.map ~f:(fun transform lowered -> Ok (transform lowered))
+let returning lowered_transform kernels_transform =
+  match (lowered_transform, kernels_transform) with
+  | None, None -> None
+  | Some _, Some _ ->
+      invalid_arg "Context: supply only one of lowered_transform and kernels_transform"
+  | None, Some f -> Some (fun o -> Ok (f o))
+  | Some f, None ->
+      Some
+        (fun o ->
+          match f o with
+          | [ single ] -> Ok (Ir.Low_level.Scheduled.whole single)
+          | _ ->
+              invalid_arg
+                "Context: lowered_transform must return exactly one kernel. Use kernels_transform \
+                 for a scheduled routine")
 
 (* The ledger half of a link, outside the classified region: its failures are the lineage's own. *)
 let finish_code_link (code : code) = function
@@ -1529,9 +1543,10 @@ let raise_failed = function
   | Ok result -> result
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
-let compile ?name ?lowered_transform ctx comp bindings =
+let compile ?name ?lowered_transform ?kernels_transform ctx comp bindings =
   raise_failed
-    (compile_outcome ?name ?lowered_transform:(returning lowered_transform)
+    (compile_outcome ?name
+       ?lowered_transform:(returning lowered_transform kernels_transform)
        ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
 
 let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
@@ -1586,9 +1601,10 @@ let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lower
   protect_compile ~classify_backend:(backend_classifier ctx) ~provenance ?candidate (fun () ->
       compile_admitted ?lowered_transform ~provenance ctx lowering)
 
-let compile_lowered ?lowered_transform ctx lowering =
+let compile_lowered ?lowered_transform ?kernels_transform ctx lowering =
   raise_failed
-    (compile_lowered_outcome ?lowered_transform:(returning lowered_transform)
+    (compile_lowered_outcome
+       ?lowered_transform:(returning lowered_transform kernels_transform)
        ~provenance:Ir.Schedule_outcome.User_schedule ctx lowering)
 
 let link code = raise_failed (link_outcome ~provenance:Ir.Schedule_outcome.User_schedule code)

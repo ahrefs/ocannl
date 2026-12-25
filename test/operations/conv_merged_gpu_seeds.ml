@@ -109,7 +109,7 @@ let lowerings ?target ~name y =
 
 let run ~name ~transform y =
   let ctx, routine =
-    Context.compile ~lowered_transform:transform (Context.auto ())
+    Context.compile ~kernels_transform:transform (Context.auto ())
       (named name (Train.forward y))
       Ir.Indexing.Empty
   in
@@ -148,7 +148,7 @@ let merged_leg ~leg ?oc ?(row_masked = false) ~tag ~rows () =
     lazy
       (let want =
          let y = make_merged ~rows (tag ^ "r") in
-         fst (run ~name:(tag ^ "_ref") ~transform:(fun opt -> [ opt ]) y)
+         fst (run ~name:(tag ^ "_ref") ~transform:Ir.Low_level.Scheduled.whole y)
        in
        if not (Array.exists want ~f:(fun v -> Float.(v <> 0.))) then
          failwith (tag ^ ": the reference is all zeros — the parity claims would be vacuous");
@@ -190,12 +190,11 @@ let merged_leg ~leg ?oc ?(row_masked = false) ~tag ~rows () =
                (Autotune.sketch_params_label sp);
              execute_seed ~name ~want
                ~transform:(fun opt ->
-                 [
-                   Sched.apply
-                     (Ir.Schedule.or_raise_transform
-                        (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
-                     opt;
-                 ])
+                 Ir.Low_level.Scheduled.whole
+                   (Sched.apply
+                      (Ir.Schedule.or_raise_transform
+                         (Autotune.sketch_schedule ~accum_prec ~p:sp opt))
+                      opt))
                (make_merged ~rows name))
        in
        let seg_results =

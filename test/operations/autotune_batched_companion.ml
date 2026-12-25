@@ -483,9 +483,9 @@ let () =
       else []
     in
     let zero_sched tns = if is_gpu then Sched.zero_expansion ~limits tns else [] in
-    List.map
-      (Sched.fission_scheduled ~promote_locals:is_gpu ~arity_cuts:true ~preset ~zero_sched
-         ~static_indices:[] opt) ~f:(fun (_, _, _, post) -> post)
+    (Sched.fission ~promote_locals:is_gpu ~arity_cuts:true ~preset ~zero_sched ~static_indices:[]
+       opt)
+      .scheduled
   in
   (* Both readbacks against their references, each named on stderr when it fails. *)
   let approx ?what_ran name (got_z, got_r) =
@@ -496,7 +496,7 @@ let () =
   p "lm: the finer fissioned form executes correctly"
     (match
        let ctx, routine =
-         Context.compile ~lowered_transform:transforms (Context.auto ()) comp_e Ir.Indexing.Empty
+         Context.compile ~kernels_transform:transforms (Context.auto ()) comp_e Ir.Indexing.Empty
        in
        (* Twice: fresh buffers are already zero, so a zero segment that never runs shows only over
           the first run's sums (gh-ocannl-1625). *)
@@ -526,13 +526,13 @@ let () =
           | None -> Sched.default_gpu ~min_parallel:1 ~limits seg
         in
         let zero_sched = Sched.zero_expansion ~limits in
-        List.map
-          (Sched.fission_scheduled ~promote_locals:true ~arity_cuts:true ~preset ~zero_sched
-             ~static_indices:[] opt) ~f:(fun (_, _, _, post) -> post)
+        (Sched.fission ~promote_locals:true ~arity_cuts:true ~preset ~zero_sched ~static_indices:[]
+           opt)
+          .scheduled
       in
       match
         let ctx, routine =
-          Context.compile ~lowered_transform:transforms (Context.auto ()) comp_s Ir.Indexing.Empty
+          Context.compile ~kernels_transform:transforms (Context.auto ()) comp_s Ir.Indexing.Empty
         in
         (* Twice, as the finer form runs (gh-ocannl-1625). *)
         let ctx = Context.run (Context.run ctx routine) routine in

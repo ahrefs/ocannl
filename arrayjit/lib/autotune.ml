@@ -1057,28 +1057,52 @@ let segment_preset ?block_size ~presets ~is_gpu ~is_cpu ~limits seg =
    pipeline ([Sched.maybe_default_schedules]) has them, and the same schedule-aware merge probes
    ([Sched.fission_keep_mapping]), so a fissioned candidate and the untuned baseline schedule the
    same code. *)
-let tuner_fission ?arity_cuts ?fold_zeros ?(scatter_packets = false) ~is_gpu ~limits ~preset
+let tuner_fission_result ?arity_cuts ?fold_zeros ?(scatter_packets = false) ~is_gpu ~limits ~preset
     ~static_indices opt =
-  Sched.fission_segmented ~scatter_packets ~promote_locals:is_gpu ?arity_cuts ?fold_zeros
+  Sched.fission_result ~scatter_packets ~promote_locals:is_gpu ?arity_cuts ?fold_zeros
     ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu ~limits)
     ~preset
     ~zero_sched:(fun tns -> if is_gpu then Sched.zero_expansion ~limits tns else [])
     ~static_indices opt
 
-let tuner_fission_replay ?(scatter_packets = false) ~is_gpu ~limits ~plan ~schedule ~preset
+let tuner_replay_result ?(scatter_packets = false) ~is_gpu ~limits ~plan ~schedule ~preset
     ~static_indices opt =
-  Sched.fission_replay ~scatter_packets ~promote_locals:is_gpu ~plan ~schedule ~preset
+  Sched.replay_result ~scatter_packets ~promote_locals:is_gpu ~plan ~schedule ~preset
     ~zero_sched:(fun tns -> if is_gpu then Sched.zero_expansion ~limits tns else [])
     ~static_indices opt
 
 (* gh-ocannl-1483: the segmentation the per-segment sketch candidates are enumerated, modeled and
    explained under, derived from [opt]: {!tuner_fission} with the zero fold (gh-ocannl-1175) and the
    default presets [presets] names. *)
-let sketch_segmentation ?arity_cuts ?(scatter_packets = false) ~presets ~is_gpu ~is_cpu ~limits
+let sketch_fission ?arity_cuts ?(scatter_packets = false) ~presets ~is_gpu ~is_cpu ~limits
     ~static_indices opt =
-  tuner_fission ?arity_cuts ~fold_zeros:true ~scatter_packets ~is_gpu ~limits
+  tuner_fission_result ?arity_cuts ~fold_zeros:true ~scatter_packets ~is_gpu ~limits
     ~preset:(fun seg -> Ok (segment_preset ~presets ~is_gpu ~is_cpu ~limits seg))
     ~static_indices opt
+
+(* Inspection callers only need the schedule and its projections. *)
+let inspect_fission (f : Sched.fission) = (f.plan, f.tuples)
+
+let tuner_fission ?arity_cuts ?fold_zeros ?scatter_packets ~is_gpu ~limits ~preset ~static_indices
+    opt =
+  Result.map
+    (tuner_fission_result ?arity_cuts ?fold_zeros ?scatter_packets ~is_gpu ~limits ~preset
+       ~static_indices opt)
+    ~f:inspect_fission
+
+let tuner_fission_replay ?scatter_packets ~is_gpu ~limits ~plan ~schedule ~preset ~static_indices
+    opt =
+  Result.map
+    (tuner_replay_result ?scatter_packets ~is_gpu ~limits ~plan ~schedule ~preset ~static_indices
+       opt)
+    ~f:inspect_fission
+
+let sketch_segmentation ?arity_cuts ?scatter_packets ~presets ~is_gpu ~is_cpu ~limits
+    ~static_indices opt =
+  Result.map
+    (sketch_fission ?arity_cuts ?scatter_packets ~presets ~is_gpu ~is_cpu ~limits ~static_indices
+       opt)
+    ~f:inspect_fission
 
 (* gh-ocannl-2832: every ranking-score override has an abstract type whose only constructor
    registers its parse at module initialization, so every reader ([envelope_legs], [resolve],
@@ -2708,13 +2732,13 @@ let seeded_preset ~limits seg = Sched.default_gpu ~limits seg
 (* The seeded pipeline's fission: locals promoted, the seeded preset on each segment, and its zero
    expansion. *)
 let seeded_fission ?arity_cuts ?keep_mapping ~scatter_packets ~limits ~static_indices opt =
-  Sched.fission_segmented ~scatter_packets ~promote_locals:true ?arity_cuts ?keep_mapping
+  Sched.fission_result ~scatter_packets ~promote_locals:true ?arity_cuts ?keep_mapping
     ~preset:(fun seg -> Ok (seeded_preset ~limits seg))
     ~zero_sched:(fun tns -> Sched.zero_expansion ~limits tns)
     ~static_indices opt
 
 let seeded_fission_replay ~plan ~schedule ~scatter_packets ~limits ~static_indices opt =
-  Sched.fission_replay ~scatter_packets ~promote_locals:true ~plan ~schedule
+  Sched.replay_result ~scatter_packets ~promote_locals:true ~plan ~schedule
     ~preset:(fun seg -> Ok (seeded_preset ~limits seg))
     ~zero_sched:(fun tns -> Sched.zero_expansion ~limits tns)
     ~static_indices opt
@@ -2741,8 +2765,7 @@ let seeded_sunk_schedule ~limits ~accum_prec ~static_indices seg =
    parallel validation stays outside this fallback, matching the original [match ... | exception]
    boundary: a validation failure on applied segments is not caught as a replay fallback. *)
 let seeded_replay_fission ?(fallback = true) ~scatter_packets ~limits ~accum_prec ~static_indices
-    segments (opt : LL.optimized) :
-    ((Sched.segmentation * Sched.fission_segment list) * bool, Sched.refusal) Result.t =
+    segments (opt : LL.optimized) : (Sched.fission * bool, Sched.refusal) Result.t =
   let default () =
     Result.map
       (seeded_fission
@@ -2807,7 +2830,7 @@ let seeded_single_seeds ?census ?(scatter_packets = false) ~capabilities ~is_gpu
           ~scatter_packets ~limits ~static_indices opt
       with
       | Error _ -> []
-      | Ok (_, tuples) ->
+      | Ok { Sched.tuples; _ } ->
           List.filter_map (keyed_segments ~static_indices segmentation tuples)
             ~f:(fun (key, pre, _) ->
               let where = "tune seeded segment " ^ seg_key_tag key in
@@ -4675,7 +4698,7 @@ let seeded_decisions ?memo ?(print_census = true) ~facts ~scatter_packets ~capab
   let derive ~arity_cuts =
     match seeded_fission ?keep_mapping ~arity_cuts ~scatter_packets ~limits ~static_indices opt with
     | Error _ -> None
-    | Ok (plan, tuples) ->
+    | Ok { Sched.plan; tuples; _ } ->
         Some
           (List.map2_exn
              (Array.to_list (segment_starts plan))
@@ -4860,11 +4883,11 @@ let seeded_apply_with ~validate ?(on_choice = fun (_ : seeded_choice) -> ()) ~ca
      hit, timed so its cost can be read off any untuned compile. *)
   logf "seeded_default: plan derived in %.3f s" (Unix.gettimeofday () -. t0);
   logf "seeded_default: gate %s" (seed_gate_diagnostic_tag ~facts gate);
-  let* (_, tuples), applied =
+  let* { Sched.scheduled; tuples; _ }, applied =
     seeded_replay_fission ~scatter_packets ~limits ~accum_prec ~static_indices plan.sp_segments opt
   in
   let posts = List.map tuples ~f:(fun (_, _, _, post) -> post) in
-  let+ posts = if applied then validate posts else Ok posts in
+  let+ _ = if applied then validate posts else Ok posts in
   if applied then (
     let choice = seeded_plan_choice plan in
     logf
@@ -4877,7 +4900,7 @@ let seeded_apply_with ~validate ?(on_choice = fun (_ : seeded_choice) -> ()) ~ca
          (List.map choice.sd_seeded ~f:(fun (at, p) ->
               Printf.sprintf "u%d %s" at (sketch_params_label p))));
     on_choice choice);
-  posts
+  scheduled
 
 let seeded_apply_result ?on_choice ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding
     opt =
@@ -6532,7 +6555,7 @@ type captured = {
 }
 
 type candidate_transform_plan = {
-  ct_transform : LL.optimized -> (LL.optimized list, Sched.refusal) Result.t;
+  ct_transform : Ir.Backend_intf.lowered_transform;
   ct_duplicate : string option ref;
   ct_captured : captured option ref;
   ct_pristine : LL.optimized option ref;
@@ -6563,10 +6586,10 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
     else Ok opts
   in
   let captured = ref None in
-  let finish cap_form cap_units cap_opts ~digest_after =
+  let finish cap_form cap_units cap_opts scheduled ~digest_after =
     Result.map (gate ~digest_after cap_opts) ~f:(fun cap_opts ->
         captured := Some { cap_form; cap_units; cap_opts; cap_digest_after = digest_after };
-        cap_opts)
+        scheduled)
   in
   let preset_sched ?block_size ?(config_thresholds = false) opt =
     segment_preset ?block_size
@@ -6597,7 +6620,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           let digest_after = SC.digest (SC.canonicalize ~static_indices opt') in
           finish (Whole_saved saved)
             [ { u_segment = None; u_saved = saved; u_registry = registry; u_opt = opt' } ]
-            [ opt' ] ~digest_after
+            [ opt' ] (LL.Scheduled.whole opt') ~digest_after
     | Fiss flavor ->
         fun opt ->
           if strict_replay then pristine := Some opt;
@@ -6630,7 +6653,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
              untuned pipeline's coarse cuts and separate zero, with the default pipeline's
              placements (statement-crossing [Local]s promoted on GPU). *)
           let run_seeded ~fallback segments =
-            let+ ((_, tuples) as segmented), applied =
+            let+ ({ Sched.tuples; _ } as segmented), applied =
               seeded_replay_fission ~fallback ~scatter_packets ~limits ~accum_prec ~static_indices
                 segments opt
             in
@@ -6641,7 +6664,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                   : LL.optimized list);
             (segmented, applied)
           in
-          let* segmentation, tuples =
+          let* { Sched.plan = segmentation; tuples; scheduled } =
             match flavor with
             | F_seeded plan ->
                 (* The untuned compile's own replay, so the candidate is the step it ships, its
@@ -6672,9 +6695,9 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                     Ok sched)
                   else Ok sched
                 in
-                tuner_fission ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
+                tuner_fission_result ~scatter_packets ~is_gpu ~limits ~preset ~static_indices opt
             | F_split _ ->
-                tuner_fission ~scatter_packets ~is_gpu ~limits
+                tuner_fission_result ~scatter_packets ~is_gpu ~limits
                   ~preset:(fun seg -> Ok (preset_sched seg))
                   ~static_indices opt
             | F_sketch { plan; entries; staff; _ } ->
@@ -6683,12 +6706,12 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
                     ~sketch:(fun p seg -> sketch_schedule ~accum_prec ~p seg)
                     plan (entries @ staff)
                 in
-                tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                tuner_replay_result ~scatter_packets ~is_gpu ~limits ~plan ~schedule
                   ~preset:(fun seg -> Ok (preset_sched seg))
                   ~static_indices opt
             | F_saved (saved, _) | F_split_saved (_, saved, _) ->
                 let plan, schedule = saved_fission_replay ~static_indices saved in
-                tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+                tuner_replay_result ~scatter_packets ~is_gpu ~limits ~plan ~schedule
                   ~preset:(fun _ -> Ok [])
                   ~static_indices opt
           in
@@ -6717,7 +6740,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
             if List.is_empty prelude_saved then Fiss_saved segs
             else Split_saved (prelude_saved, segs)
           in
-          finish form units posts ~digest_after
+          finish form units posts scheduled ~digest_after
   in
   { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
 
@@ -6860,10 +6883,10 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
           plan entries
       in
       Result.map
-        (tuner_fission_replay
+        (tuner_replay_result
            ~scatter_packets:(Sched.scatter_packets_enabled ~facts)
            ~is_gpu ~limits ~plan ~schedule ~preset ~static_indices opt)
-        ~f:(fun (_, tuples) -> List.map tuples ~f:(fun (_, _, _, post) -> post))
+        ~f:(fun result -> result.Sched.scheduled)
     in
     (* Whether the applied seeded plan differs from the default pipeline, as [seeded_default] judges
        it: a plan that seeds, splits and sinks nothing IS the default pipeline, so a compilation
@@ -6893,7 +6916,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
       | Ok (incumbent_label, incumbent_action, incumbent_scratch, incumbent_choice) -> (
           (* gh-ocannl-1477: what the incumbent plan seeded, by first unit. *)
           let seeded_record = incumbent_choice.sd_seeded in
-          let default_score = score incumbent_scratch in
+          let default_score = score (LL.Scheduled.segments incumbent_scratch) in
           (* The candidates compete on the program the seeded plan starts from, its split prelude
              included, so a winner keeps the reductions the untuned compile splits. *)
           let base = prelude opt in
@@ -6997,7 +7020,10 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
                       | Error _ ->
                           Int.incr n_rejected;
                           None
-                      | Ok posts -> Option.map (score_valid posts) ~f:(fun s -> (plan, entries, s)))
+                      | Ok posts ->
+                          Option.map
+                            (score_valid (LL.Scheduled.segments posts))
+                            ~f:(fun s -> (plan, entries, s)))
               in
               let contenders =
                 contenders
@@ -7040,6 +7066,12 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
         let open Result_syntax in
         (* Schedule application uses the typed seam. Backend validation is deliberately left to
            [compile_advisory], which now receives its classified cause directly from codegen. *)
+        let validate schedule =
+          let+ _ =
+            validate_segments_result ~fork_join:is_cpu ~limits (LL.Scheduled.segments schedule)
+          in
+          schedule
+        in
         match action with
         | `Default -> default_segs ()
         | `Seeded seeding ->
@@ -7049,15 +7081,15 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
                 ~on_choice:(fun c -> seeded_changed := seeded_choice_changed c)
                 ~capabilities ~facts ~limits ~accum_prec ~static_indices ~seeding opt
             in
-            validate_segments_result ~fork_join:is_cpu ~limits segs
+            validate segs
         | `Whole p ->
             let opt = prelude opt in
             let* opt' = apply_seeded_candidate ~accum_prec ~static_indices p opt in
-            validate_segments_result ~fork_join:is_cpu ~limits [ opt' ]
+            validate (LL.Scheduled.whole opt')
         | `Fiss (plan, entries) ->
             let opt = prelude opt in
             let* segs = apply_fiss ~plan ~entries opt in
-            validate_segments_result ~fork_join:is_cpu ~limits segs
+            validate segs
       in
       match apply_action () with
       | Ok segs ->
@@ -7065,7 +7097,7 @@ let model_selection_of ~target ~static_indices ~placement_surface ~selection_inp
           (if Option.is_some model_s then
              let bound =
                summaries_roofline ~peak_flops ~peak_memory_bandwidth
-                 (List.map segs ~f:(fun o -> CM.analyze o.LL.llc))
+                 (List.map (LL.Scheduled.segments segs) ~f:(fun o -> CM.analyze o.LL.llc))
              in
              choice :=
                {
@@ -7402,7 +7434,7 @@ let model_explain_of ~coalesced ~target ~static_indices ~selection_input =
     in
     {
       x_routine =
-        (incumbent_label, explain incumbent)
+        (incumbent_label, explain (LL.Scheduled.segments incumbent))
         :: leaf_explains ~seeded:(List.map record ~f:snd)
              ~label:(fun p -> spec_label (Whole (W_sketch p)))
              base;
@@ -8091,7 +8123,7 @@ module Make (D : Driver) = struct
           (Sched.or_raise_transform
              (sel_transforms
                 (selection_input ?name ?readings:sel_placement_pick ~target ctx comp bindings))
-            : LL.optimized list);
+            : LL.Scheduled.open_);
         let choice = { !sel_choice with mc_placement_rank_ms = sel_placement_rank_ms } in
         Option.value_map sel_placement_pick ~default:choice ~f:(fun readings ->
             { choice with mc_label = placements_label readings choice.mc_label })

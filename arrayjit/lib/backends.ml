@@ -77,23 +77,9 @@ let register_alias_candidates ~(spans : (Tn.t, int * int) Base.Hashtbl.t option)
           ~init:(Set.empty (module Tn))
           ~f:(fun ~key ~data:_ acc -> Set.add acc key)
       in
-      let orig_ctx = lowered.Low_level.optimize_ctx in
-      let enriched_ctx = with_alias_candidates_ctx added orig_ctx in
-      let lowered =
-        if phys_equal enriched_ctx orig_ctx then lowered
-        else { lowered with Low_level.optimize_ctx = enriched_ctx }
-      in
-      let segments =
-        List.map segments ~f:(fun seg ->
-            let seg_ctx = seg.Low_level.optimize_ctx in
-            let next_ctx =
-              if phys_equal seg_ctx orig_ctx then enriched_ctx
-              else with_alias_candidates_ctx added seg_ctx
-            in
-            if phys_equal next_ctx seg_ctx then seg
-            else { seg with Low_level.optimize_ctx = next_ctx })
-      in
-      (lowered, segments)
+      let optimize_ctx = with_alias_candidates_ctx added lowered.optimize_ctx in
+      ( { lowered with optimize_ctx },
+        List.map segments ~f:(fun seg -> { seg with Low_level.optimize_ctx }) )
 
 (* {2 The shared layout head (gh-ocannl-767)}
 
@@ -101,8 +87,8 @@ let register_alias_candidates ~(spans : (Tn.t, int * int) Base.Hashtbl.t option)
    lay a routine out IDENTICALLY -- the scorer is the allocator's cost model (gh-ocannl-498), so
    scoring one layout and allocating another would let a plan report itself under budget while
    linking asks for a larger pool. The pieces both pipelines run are shared here rather than agreed
-   on by comment: zero-sinking, the segment-store fold-back, the working/constants partition in
-   program order, the per-node plan items, and the per-pool cap. *)
+   on by comment: zero-sinking, routine sealing, the working/constants partition in program order,
+   the per-node plan items, and the per-pool cap. *)
 
 (* The per-pool ceiling: 4 GB for uint32 offsets unless [large_models] lifts it. *)
 let pool_cap () =
@@ -131,35 +117,30 @@ let maybe_sink_zeros (lowered : Low_level.optimized) : Low_level.optimized =
    render as [memset], and so does a hand-built as-written routine (see [compile_lowered]). *)
 let elide_covered_zeros () = Utils.get_global_flag ~default:true ~arg_name:"gpu_elide_covered_zeros"
 
-let maybe_elide_zeros ~(facts : backend_facts) (segments : Low_level.optimized list) :
-    Low_level.optimized list =
-  if not (binds_hardware_grid facts && elide_covered_zeros ()) then segments
+module Scheduled = Low_level.Scheduled
+
+let maybe_elide_zeros ~(facts : backend_facts) schedule =
+  if not (binds_hardware_grid facts && elide_covered_zeros ()) then schedule
   else
-    let elided =
-      List.filter_map
-        (List.zip_exn segments
-           (Low_level.elide_covered_zeros (List.map segments ~f:(fun seg -> seg.Low_level.llc))))
-        ~f:(fun (seg, llc) ->
-          Option.map llc ~f:(fun llc ->
-              if phys_equal llc seg.Low_level.llc then seg
-              else
-                (* The nodes whose only touch was a dropped zero leave the segment's store too
-                   (gh-ocannl-1391): every store entry the code no longer touches stays a kernel
-                   parameter, and parameter names are disambiguated over the code alone, so a folded
-                   zero segment that lost two same-labelled zeros named two parameters alike --
-                   harmless inside the routine's batch, whose other kernels still touch them, and a
-                   compile error for the segment compiled on its own. *)
-                let traced_store =
-                  if Low_level.has_staged_compilation llc then seg.Low_level.traced_store
-                  else
-                    Map.filter_keys seg.Low_level.traced_store ~f:(fun key ->
-                        Low_level.code_mentions_tn ~merge_buffer:false key llc
-                        || not
-                             (Low_level.code_mentions_tn ~merge_buffer:false key seg.Low_level.llc))
-                in
-                { seg with Low_level.llc; traced_store }))
-    in
-    if List.is_empty elided then segments else elided
+    let codes = List.map (Scheduled.kernels schedule) ~f:(fun seg -> seg.Low_level.llc) in
+    Scheduled.filter_map2 schedule (Low_level.elide_covered_zeros codes) ~f:(fun seg llc ->
+        Option.map llc ~f:(fun llc ->
+            if phys_equal llc seg.Low_level.llc then seg
+            else
+              (* The nodes whose only touch was a dropped zero leave the segment's store too
+                 (gh-ocannl-1391): every store entry the code no longer touches stays a kernel
+                 parameter, and parameter names are disambiguated over the code alone, so a folded
+                 zero segment that lost two same-labelled zeros named two parameters alike --
+                 harmless inside the routine's batch, whose other kernels still touch them, and a
+                 compile error for the segment compiled on its own. *)
+              let traced_store =
+                if Low_level.has_staged_compilation llc then seg.Low_level.traced_store
+                else
+                  Set.filter seg.Low_level.traced_store ~f:(fun key ->
+                      Low_level.code_mentions_tn ~merge_buffer:false key llc
+                      || not (Low_level.code_mentions_tn ~merge_buffer:false key seg.Low_level.llc))
+              in
+              { seg with Low_level.llc; traced_store }))
 
 (* gh-ocannl-1006: the kernel segments a compile SHIPPED, recorded where they are decided and read
    back by [Context.compile_outcome], which brackets every compile with {!with_segments_census} and
@@ -190,58 +171,16 @@ let with_segments_census f =
       cell := saved;
       raise exn
 
-(* Schedule ops applied per segment can CREATE tnodes the pre-fission store has never seen -- a
-   hoisted [Stage] registers its packed-constant tile in the segment's projected store (its
-   placement is joined by {!seal_routine}, but the allocator enumerates the traced store) -- so fold
-   segment-added entries back into [into.traced_store]. A segment may only ADD freshly minted nodes
-   (gh-ocannl-2625): an entry [into], or an earlier segment, already holds must be the very same
-   record ([phys_equal]), and any other fails loudly rather than being dropped silently. *)
-let fold_segment_stores ~(into : _ Low_level.optimized_over)
-    (segments : _ Low_level.optimized_over list) : Low_level.traced_store =
-  List.fold segments ~init:into.Low_level.traced_store ~f:(fun acc seg ->
-      if phys_equal acc seg.Low_level.traced_store then acc
-      else
-        Map.merge_skewed acc seg.Low_level.traced_store ~combine:(fun ~key a b ->
-            if phys_equal a b then a
-            else
-              invalid_arg
-                (Stdlib.Format.asprintf
-                   "Backends.fold_segment_stores: segment modified existing traced_array record \
-                    for %a (segments may only add freshly minted nodes)"
-                   Tn.Debug_name.pp (Tn.debug_name key))))
+(* The lowering's own store determines alias eligibility. For allocation, include schedule
+   additions, except that a sole surviving kernel IS the linked routine, including its code, merge
+   node and store after zero elision. *)
+let seal_routine ~lowered schedule =
+  let lowered, sealed, union = Scheduled.seal ~lowered schedule in
+  (lowered, Scheduled.segments sealed, union)
 
-(* Allocation and I/O need the union of projected stores after fission. A single segment is already
-   the whole routine: check it by the same fold, but keep its own store so entries removed by zero
-   elision stay absent (gh-ocannl-3046). *)
-let routine_for_link ~(lowered : Low_level.sealed_routine) segments =
-  let traced_store = fold_segment_stores ~into:lowered segments in
-  match segments with [ single ] -> single | _ -> { lowered with traced_store }
-
-(* The one seal of a compile (docs/design/gh-ocannl-1000.md §2.2): the placement a routine is laid
-   out, rendered and linked with, from the placements its segments were scheduled to. [lowered] and
-   every segment are returned holding it. A single segment IS the routine, so its own placement is
-   taken; several are joined ({!Tn.Placements.join_segments}). Every node the stores hold is decided
-   here, one placed by its declaration alone included, and nothing after this can decide another:
-   the consumers take a {!Low_level.sealed_routine}. It publishes nothing; the lineage gains the
-   decisions at {!link}. Before liveness planning and codegen. A node the program names and no
-   segment holds -- the leaf of a deferral-only routine -- stays open: no kernel was made with it,
-   and the routine that reads it decides. *)
-let seal_routine ~(lowered : Low_level.optimized) (segments : Low_level.optimized list) :
-    Low_level.sealed_routine * Low_level.sealed_routine list =
-  let placements (o : Low_level.optimized) = o.optimize_ctx.placements in
-  let joined =
-    match segments with
-    | [ single ] -> placements single
-    | segments ->
-        Tn.Placements.join_segments ~into:(placements lowered)
-          (List.map segments ~f:(fun seg -> (placements seg, Low_level.store_nodes seg)))
-  in
-  let nodes =
-    Set.union_list (module Tn) (List.map (lowered :: segments) ~f:Low_level.store_nodes)
-  in
-  let sealed = Tn.Placements.seal joined ~nodes ~provenance:Low_level.settled_by in
-  ( Low_level.with_placements lowered sealed,
-    List.map segments ~f:(fun seg -> Low_level.with_placements seg sealed) )
+let routine_for_link ~(lowered : Low_level.sealed_routine) ~union = function
+  | [ single ] -> single
+  | _ -> { lowered with traced_store = union }
 
 (* Partition a traced store's in-context nodes into the (working, constants) layout groups, each in
    the routine's PROGRAM order ({!Low_level.layout_order}) -- the one order both the allocator and
@@ -304,14 +243,13 @@ let score_footprint ~(facts : backend_facts) ~(limits : hardware_limits)
     Low_level.footprint =
   let lowered = maybe_sink_zeros lowered in
   let segments =
-    maybe_elide_zeros ~facts
-      (Schedule.maybe_default_schedules ~facts ~limits ~static_indices lowered)
+    maybe_elide_zeros ~facts (Schedule.default_schedule ~facts ~limits ~static_indices lowered)
   in
-  let lowered, segments = seal_routine ~lowered segments in
+  let lowered, segments, union = seal_routine ~lowered segments in
   let spans = plan_alias_spans ~name:"<footprint>" ~limits ~lowered ~segments in
-  (* Score the union store, as the compile's own fold-back does -- purely, leaving the routine's own
+  (* Score the union store, as for a multi-kernel compile -- purely, leaving the routine's own
      persistent traced store untouched. *)
-  let store = fold_segment_stores ~into:lowered segments in
+  let store = union in
   let working, constants = partition_layout_groups ~lowered ~store () in
   let cap = pool_cap () in
   let checked_add_footprint = checked_add_footprint ~what:"Backends.score_footprint" in
@@ -1247,7 +1185,7 @@ let floor_nodes ~facts ~limits ~domain ~as_written (lowered : Low_level.optimize
   (* As in [compile_lowered] and [link_delta]: an as-written routine keeps its zeros. *)
   let lowered =
     if as_written then lowered
-    else match maybe_elide_zeros ~facts [ lowered ] with [ single ] -> single | _ -> lowered
+    else List.hd_exn (Scheduled.segments (maybe_elide_zeros ~facts (Scheduled.whole lowered)))
   in
   let plc = lowered.Low_level.optimize_ctx.placements in
   let shared_target =
@@ -1265,7 +1203,7 @@ let floor_nodes ~facts ~limits ~domain ~as_written (lowered : Low_level.optimize
   in
   let touched, _ = Schedule.code_footprint lowered.Low_level.llc in
   (* After [off_device], which asks about the placements a schedule can still choose. *)
-  let lowered, _ = seal_routine ~lowered [ lowered ] in
+  let lowered = Low_level.seal lowered in
   let working, constants = partition_layout_groups ~lowered () in
   let touched_nodes items =
     List.filter_map items ~f:(fun (tn, _) -> Option.some_if (Set.mem touched tn) tn)
@@ -1364,12 +1302,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
       Compile_cost.time_transform @@ fun () ->
       Schedule_outcome.tag Schedule_outcome.Transform (fun () ->
           match lowered_transform with
-          | Some transform -> (
-              (* The transform returns the routine's kernel segments: a singleton for a
-                 whole-routine schedule, one element per segment for a fissioning one. *)
-              match transform lowered with
-              | Ok [] -> invalid_arg "Backend.compile: lowered_transform returned an empty list"
-              | (Ok _ | Error _) as segments -> segments)
+          | Some transform -> transform lowered
           | None ->
               (* No explicit schedule: the default annotator parallelizes kernels it can prove safe
                  (docs/design/schedule-ir-optops.md §6) -- Grid x Workgroup on GPU backends,
@@ -1384,7 +1317,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
     let lowereds =
       if as_written then lowereds else maybe_elide_zeros ~facts:(device_facts ()) lowereds
     in
-    let lowered, lowereds = seal_routine ~lowered lowereds in
+    let lowered, lowereds, union = seal_routine ~lowered lowereds in
     (* gh-ocannl-489 liveness-based buffer aliasing: the per-compile planning half runs BEFORE
        [Device.compile] below, because the candidates registered functionally on
        [optimize_ctx.alias_candidates] make codegen drop the [restrict] qualifier on their kernel
@@ -1438,7 +1371,7 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
           in
           Either.Second { batch; count = List.length segments }
     in
-    let lowered = routine_for_link ~lowered lowereds in
+    let lowered = routine_for_link ~lowered ~union lowereds in
     Option.iter floor ~f:(fun f -> check_floor_nodes ~name f lowered);
     (* The raw assignments over-approximate what the RESIDUAL schedule needs — a deferral-only
        routine reads nothing at run time, so linking it on a fresh context must not demand its
@@ -1723,17 +1656,16 @@ module Raise_backend (Raw_device : Lowered_backend) : Backend = struct
      link would put to it -- [Schedule_outcome.Device_memory_exhausted] where the link would be
      refused -- without memset, uploads, constant-cache inserts, codegen or link. *)
   let link_delta (context : context) ?(name = "link_delta") ?(as_written = false) ~probe
-      (lowered : Low_level.optimized) (segments : Low_level.optimized list) : link_delta =
+      (lowered : Low_level.optimized) (segments : Scheduled.open_) : link_delta =
     (* As in [compile_lowered]: an as-written routine keeps its zeros. *)
     let segments =
       if as_written then segments else maybe_elide_zeros ~facts:(device_facts ()) segments
     in
-    if List.is_empty segments then invalid_arg "Backends.link_delta: no segments";
-    let lowered, segments = seal_routine ~lowered segments in
+    let lowered, segments, union = seal_routine ~lowered segments in
     let alias_spans =
       plan_alias_spans ~name ~limits:(Device.hardware_limits ()) ~lowered ~segments
     in
-    let lowered = routine_for_link ~lowered segments in
+    let lowered = routine_for_link ~lowered ~union segments in
     let plan = plan_context_delta context ~alias_spans lowered in
     let groups =
       List.filter_opt [ plan.dp_working; plan.dp_new_constants; plan.dp_new_root_constants ]

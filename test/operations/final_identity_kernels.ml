@@ -43,21 +43,23 @@ let compile =
     Int.incr ordinal;
     let lowered_transform opt =
       match plan with
-      | None -> [ opt ]
+      | None -> LL.Scheduled.whole opt
       | Some plan ->
-          let _, segments =
+          let result =
             Sched.or_raise_transform
-              (Sched.fission_replay
+              (Sched.replay_result
                  ~plan:(List.map plan ~f:(fun units -> (`Solo, units)))
                  ~schedule:(fun _ _ -> Ok (Some []))
                  ~preset:(fun _ -> Ok [])
                  ~zero_sched:(fun _ -> [])
                  ~static_indices:[] opt)
           in
-          List.map segments ~f:(fun (_, _, _, post) -> post)
+          result.scheduled
     in
     let lowering = Context.lowering_as_written ~name:(Printf.sprintf "fik_%d" !ordinal) opt in
-    let code = Context.compile_lowered ~lowered_transform (Lazy.force base_ctx) lowering in
+    let code =
+      Context.compile_lowered ~kernels_transform:lowered_transform (Lazy.force base_ctx) lowering
+    in
     let segments = Context.code_segments code in
     { identity = SC.final_identity ~static_indices:[] segments; segments }
 

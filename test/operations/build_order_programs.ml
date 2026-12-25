@@ -152,12 +152,12 @@ let observe ?(scheduled = false) ~name ~mint ~rev make =
   Generated.arm (name ^ "__seg");
   let ctx, routine =
     Context.compile ~name
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         captured := [ opt ];
         if scheduled then
-          Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+          Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
             ~limits:(Context.hardware_limits ctx) ~static_indices:[] opt
-        else [ opt ])
+        else Ir.Low_level.Scheduled.whole opt)
       ctx step IDX.empty
   in
   let lowered = List.hd_exn !captured in

@@ -99,6 +99,10 @@ passing debug_name as a string component of Label.cons is a type error: true
 Ir.Tnode.Debug_name exports no equal: true
 Ir.Tnode.Debug_name exports no compare: true
 Ir.Tnode.Debug_name exports no to_string: true
+a transform cannot return kernels with independent placements: true
+routine construction and kernel code update compile: true
+a kernel cannot carry a placement context: true
+a kernel cannot carry traced records: true
 two-phase Placements.open_ / sealed and Tnode.decision API compiles: true
 passing Placements.open_ to Placements.decided is a type error: true
 passing Placements.open_ to Placements.decided_exn is a type error: true

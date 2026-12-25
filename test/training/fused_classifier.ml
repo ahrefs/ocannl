@@ -58,9 +58,9 @@ let () =
   let stash = ref None in
   let ctx, routine =
     Context.compile
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         stash := Some opt;
-        Sched.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+        Sched.default_schedule ~facts:(Context.backend_facts ctx)
           ~limits:(Context.hardware_limits ctx) ~static_indices:[] opt)
       ctx update IDX.empty
   in

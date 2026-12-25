@@ -387,7 +387,7 @@ let error_of_cause ~last_exec ?(default_anchor = "schedule") (cause : SO.cause) 
   | None -> { location = Prelude; op_index = None; op_name = None; anchor = default_anchor; detail }
 
 let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimized) :
-    (LL.optimized list, anchor_error) Result.t =
+    (LL.Scheduled.open_, anchor_error) Result.t =
   match check_structure fixture with
   | Error detail ->
       Error { location = Prelude; op_index = None; op_name = None; anchor = "segmentation"; detail }
@@ -415,7 +415,7 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
                 refuse_anchor (error_of_cause ~last_exec ~default_anchor:"prelude" cause)
         in
         match fixture.segments with
-        | None -> Ok [ opt ]
+        | None -> Ok (LL.Scheduled.whole opt)
         | Some segs -> (
             let plan = List.map segs ~f:(fun s -> (s.kind, s.units)) in
             let segs_arr = Array.of_list segs in
@@ -444,11 +444,11 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
             in
             match
               apply_tracked ~queue ~last_exec (fun () ->
-                  Autotune.tuner_fission_replay ~is_gpu ~limits ~plan ~schedule
+                  Autotune.tuner_replay_result ~is_gpu ~limits ~plan ~schedule
                     ~preset:(fun _ -> Ok [])
                     ~static_indices opt)
             with
-            | Ok (_, tuples) -> Ok (List.map tuples ~f:(fun (_, _, _, post) -> post))
+            | Ok result -> Ok result.scheduled
             | Error (SO.Illegal_schedule { check = "Schedule.fission_segmented"; detail }) ->
                 refuse_anchor
                   {
@@ -466,12 +466,15 @@ let apply_fixture ~is_gpu ~limits ~static_indices (fixture : t) (opt : LL.optimi
 let validate ~is_gpu ~limits ?(static_indices = []) fixture opt =
   Result.map (apply_fixture ~is_gpu ~limits ~static_indices fixture opt) ~f:ignore
 
-let replay ~is_gpu ~limits ?(static_indices = []) fixture opt =
+let replay_schedule ~is_gpu ~limits ?(static_indices = []) fixture opt =
   match validate ~is_gpu ~limits ~static_indices fixture opt with
   | Error _ as err -> err
   | Ok () -> apply_fixture ~is_gpu ~limits ~static_indices fixture opt
 
+let replay ~is_gpu ~limits ?static_indices fixture opt =
+  Result.map (replay_schedule ~is_gpu ~limits ?static_indices fixture opt) ~f:LL.Scheduled.segments
+
 let replay_exn ~is_gpu ~limits ?(static_indices = []) fixture opt =
-  match replay ~is_gpu ~limits ~static_indices fixture opt with
+  match replay_schedule ~is_gpu ~limits ~static_indices fixture opt with
   | Ok segments -> segments
   | Error err -> invalid_arg (error_to_string err)

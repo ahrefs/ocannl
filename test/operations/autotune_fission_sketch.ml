@@ -150,16 +150,16 @@ let () =
   let limits = Context.hardware_limits ctx in
   let ctx, routine =
     Context.compile
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         let preset o =
           if is_gpu then Sched.default_gpu ~min_parallel:1 ~limits o
           else if is_cpu then Sched.default_cpu ~min_work:0 o
           else []
         in
         let zero_sched tns = if is_gpu then Sched.zero_expansion ~limits tns else [] in
-        let tuples = Sched.fission_scheduled ~preset ~zero_sched ~static_indices:[] opt in
-        seg_kinds := List.map tuples ~f:(fun (kind, _, _, _) -> kind);
-        List.map tuples ~f:(fun (_, _, _, post) -> post))
+        let result = Sched.fission ~preset ~zero_sched ~static_indices:[] opt in
+        seg_kinds := List.map result.tuples ~f:(fun (kind, _, _, _) -> kind);
+        result.scheduled)
       ctx chain_comp Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in
@@ -186,24 +186,24 @@ let () =
   let fctx = Context.auto () in
   let _fctx, _fr =
     Context.compile
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         let preset o =
           if is_gpu then Sched.default_gpu ~min_parallel:1 ~limits o
           else if is_cpu then Sched.default_cpu ~min_work:0 o
           else []
         in
         let zero_sched tns = if is_gpu then Sched.zero_expansion ~limits tns else [] in
-        let segmentation, tuples =
+        let result =
           Sched.or_raise_transform
-            (Sched.fission_segmented
+            (Sched.fission_result
                ~preset:(fun o -> Ok (preset o))
                ~zero_sched ~static_indices:[] opt)
         in
         (* The saved form keys each segment on its structural canon (see
            Schedule_cache.canonicalize's [with_placements]). *)
         saved_segments :=
-          List.map (Sched.or_raise_transform (SC.save_segments segmentation tuples)) ~f:fst;
-        List.map tuples ~f:(fun (_, _, _, post) -> post))
+          List.map (Sched.or_raise_transform (SC.save_segments result.plan result.tuples)) ~f:fst;
+        result.scheduled)
       fctx chain_comp Ir.Indexing.Empty
   in
   let module Observing = Autotune.Make (Scripted_search.Driver) in

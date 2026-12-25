@@ -81,10 +81,12 @@ let contraction ~tag ~k ~m ~n =
   dw
 
 (* [f] on the compiled [dw], whose context is released on every exit. *)
-let with_compiled ~tag ~lowered_transform ctx dw ~f =
+let with_compiled ~tag ?lowered_transform ?kernels_transform ctx dw ~f =
   let name = tag ^ "_wgrad" in
   let comp = named name (Train.forward dw) in
-  let run_ctx, routine = Context.compile ~name ~lowered_transform ctx comp Idx.Empty in
+  let run_ctx, routine =
+    Context.compile ~name ?lowered_transform ?kernels_transform ctx comp Idx.Empty
+  in
   Exn.protect ~finally:(fun () -> Context.release run_ctx) ~f:(fun () -> f run_ctx routine)
 
 (* The fastest of [repeats] runs, after an untimed one. *)
@@ -139,9 +141,9 @@ let working_set ?(m = 256) ?(n = 1024)
          in
          List.iter (Ir.Low_level.flat_lines [ opt.Ir.Low_level.llc ]) ~f:(fun stmt ->
              if List.is_empty !loops && writes stmt then loops := nest [] stmt));
-        Ir.Schedule.maybe_default_schedules ~facts ~limits ~static_indices:[] opt
+        Ir.Schedule.default_schedule ~facts ~limits ~static_indices:[] opt
       in
-      with_compiled ~tag ~lowered_transform ctx dw ~f:(fun run_ctx routine ->
+      with_compiled ~tag ~kernels_transform:lowered_transform ctx dw ~f:(fun run_ctx routine ->
           (* No capacity: the per-block charge alone, without a spilling one-block nest's serial
              re-reads (gh-ocannl-1633), which depend on the capacity this sweep fits. *)
           let reuse_of (o : Ir.Low_level.optimized) =
@@ -288,7 +290,7 @@ let issue_sweep ?(m = 512) ?(n = 512) ?(ks = [ 256; 512; 1024; 2048; 4096; 8192;
                      and HIP only, with automatic scheduling and fission on)"
                     (Context.backend_name ctx)))
       in
-      with_compiled ~tag ~lowered_transform ctx dw ~f:(fun run_ctx routine ->
+      with_compiled ~tag ~kernels_transform:lowered_transform ctx dw ~f:(fun run_ctx routine ->
           (match !choice with
           | Some c when (not (List.is_empty c.Autotune.sd_seeded)) && not c.Autotune.sd_fell_back ->
               ()

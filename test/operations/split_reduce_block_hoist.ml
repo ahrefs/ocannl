@@ -124,16 +124,16 @@ let zero_sched _tns = []
    [F_split] candidates compile it. *)
 let split_segments ?(preset = preset) opt site =
   let opt = Sched.apply (Autotune.split_reduce_prelude [ (site, 32) ]) opt in
-  let _, tuples =
+  let result =
     Sched.or_raise_transform
-      (Sched.fission_segmented ~preset:(fun o -> Ok (preset o)) ~zero_sched ~static_indices:[] opt)
+      (Sched.fission_result ~preset:(fun o -> Ok (preset o)) ~zero_sched ~static_indices:[] opt)
   in
-  List.map tuples ~f:(fun (_, _, _, post) -> post)
+  result.scheduled
 
 let run_split site =
   let ctx, routine =
     Context.compile
-      ~lowered_transform:(fun opt -> split_segments opt site)
+      ~kernels_transform:(fun opt -> split_segments opt site)
       (Context.auto ()) comp Ir.Indexing.Empty
   in
   (* Twice: the partials the split mints have no host handle to prefill, and fresh buffers are zero,
@@ -170,7 +170,9 @@ let () =
       | _ -> p "both preludes leave a first pass of two or more loops" false);
       (* The lanes, under this device's default GPU preset. *)
       let lanes ?preset s =
-        List.find_map (split_segments ?preset opt s) ~f:(fun post -> first_pass post.LL.llc)
+        List.find_map
+          (LL.Scheduled.segments (split_segments ?preset opt s))
+          ~f:(fun post -> first_pass post.LL.llc)
         |> Option.map ~f:(fun (loops, idcs) ->
             (List.filter loops ~f:(fun (_, ty) -> LL.equal_axis_type ty LL.Workgroup), idcs))
       in

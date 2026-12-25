@@ -119,7 +119,8 @@ let compile_leg ?(exact_gate = false) ~name ~bi ~cols () =
   gated ~exact_gate (fun () ->
       leg ~name ~bi ~cols (fun ~lowered_transform ctx comp ->
           Context.compile_outcome
-            ~lowered_transform:(fun o -> Ok (lowered_transform o))
+            ~lowered_transform:(fun o ->
+              Ok (Ir.Low_level.Scheduled.whole (List.hd_exn (lowered_transform o))))
             ~provenance:SO.Candidate ~candidate:name ctx comp Ir.Indexing.Empty))
 
 (* The public boundary: a hand-written schedule, whose refusal is rendered into an exception. *)

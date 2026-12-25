@@ -2988,7 +2988,7 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
      [Where]-form rather than statement [If]s: an out-of-range slot stores 0 — the add-reduce
      accumulation identity — instead of staying uninitialized, so edge tiles of a non-dividing or
      padded staging (gh-ocannl-485) are safe to read over their whole index space. The tile is
-     recorded in {!Low_level.optimized_over.zero_fringe} accordingly. *)
+     recorded in {!Low_level.routine_over.zero_fringe} accordingly. *)
   let load =
     match round0 with
     | Some t -> Round_read (Read_get (source, load_src_idcs), t)
