@@ -15,7 +15,9 @@
 # dune file no longer parses; `unlisted`, `noinventory` and `emptysection`, where the inventory
 # loses its alias section, its file or every alias of the section; `logblind`, where nothing is
 # emitted under routine logging. Leg 1: a renumbering is labelled RENUMBERED and still exits 1 --
-# the verdict is byte identity. Leg 2 is the point of the tool: a changed emission exits 1,
+# the verdict is byte identity. For copy_operator and copy_reversed the literal += and -=
+# assignments in the two retained copies identify the writers in hash order. No C parsing.
+# Leg 2 is the point of the tool: a changed emission exits 1,
 # DIFFERS and diffed, and the two aliases writing one file are harvested apart, the settings (debug
 # files on, search off) reaching both. Leg 3 holds the label's negative controls: a merged symbol,
 # a node id, a literal, a comment and a zero-padded spelling are DIFFERS, not RENUMBERED. Leg 4:
@@ -117,6 +119,10 @@ for (int i9 = 0; i9 < 4; ++i9) { v2_acc += n12[i9]; log("lane i7"); /* i8 */ }' 
   { emit_rule runtest-emit kernel.txt '' '-e s/i3/i9/g -e s/+=/-=/'
     emit_rule runtest-emit-variant variant.txt
   } >"$R/emit/dune" && commit copy_operator 'only an earlier process subtracts'; } || fixture_ok=0
+# i6 reverses the Git hash order of copy_operator's i3/i9.
+{ sed 's/i3/i6/g' "$R/emit/kernel.txt" >"$R/emit/renamed" &&
+  mv "$R/emit/renamed" "$R/emit/kernel.txt" &&
+  commit copy_reversed 'renumber both writers across the hash ordering'; } || fixture_ok=0
 { git -C "$R" checkout -q base &&
   { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/k_pid2_n00000002_run3.c && '
     emit_rule runtest-emit-variant variant.txt
@@ -365,6 +371,18 @@ leg1() {
     "codegen-corpus-diff: DIFFERS between $(short base) and $(short copy_operator) over 2 alias(es) ($src at both revisions), modes: plain: 5 identical, 0 RENUMBERED, 1 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
   has "the raw copy diff shows the operator" "$out" \
     '+for (int i4 = 0; i4 < 4; ++i4) { v7_acc -= n12[i4]; log("lane i7"); /* i8 */ }'
+  run --out "$TMP/crossed" copy_operator copy_reversed
+  expect_rc "two writers renumbered in opposite hash order" 1
+  # Keep the fixture discriminating if the emitter's bytes change.
+  local LC_ALL=C left right
+  left=$(grep -hoF -e '+=' -e '-=' "$TMP/crossed/base/${kfile%/k.c}"/k_pidX_nX_run3.c.*)
+  right=$(grep -hoF -e '+=' -e '-=' "$TMP/crossed/head/${kfile%/k.c}"/k_pidX_nX_run3.c.*)
+  case "$left $right" in
+    $'+=\n-= -=\n+=' | $'-=\n+= +=\n-=') report 0 "the writers swap hash order" ;;
+    *) report 1 "the writers swap hash order" "base: $left; head: $right" ;;
+  esac
+  has "renumbered writers match across opposite hash orders" "$err" \
+    "codegen-corpus-diff: RENUMBERED between $(short copy_operator) and $(short copy_reversed) over 2 alias(es) ($src at both revisions), modes: plain: 3 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
   run base copy_extra
   expect_rc "a third copy beside two identical pairs" 1
   verdict_is DIFFERS "a changed copy count for a shared name"
@@ -816,11 +834,14 @@ leg13() {
   expect_rc "--logged with backend=cc in ocannl_config is allowed" 0
   OCANNL_BACKEND= OCANNL_NO_CONFIG_FILE=true run --logged cccfg cccfg
   expect_rc "--logged with OCANNL_NO_CONFIG_FILE=true ignores backend=cc and is refused as auto" 2 "--logged with GPU backend 'auto' is refused"
-  # CPU backends (and deprecated alias sync_cc) are allowed.
+  # CPU backends and both deprecated aliases are allowed.
   OCANNL_BACKEND=cc run --logged base base
   expect_rc "--logged with OCANNL_BACKEND=cc is allowed" 0
   OCANNL_BACKEND=sync_cc run --logged base base
   expect_rc "--logged with OCANNL_BACKEND=sync_cc is allowed" 0
+  OCANNL_BACKEND=multicore_cc run --logged --out "$TMP/multicore" base base
+  expect_rc "--logged with OCANNL_BACKEND=multicore_cc is allowed" 0
+  has "multicore_cc records the canonical backend" "$TMP/multicore/base.key" 'backend=multidev_cc'
   # Explicit override allows GPU --logged.
   OCANNL_BACKEND=cuda run --logged --allow-gpu-logged base base
   expect_rc "--logged --allow-gpu-logged with OCANNL_BACKEND=cuda overrides refusal" 0
