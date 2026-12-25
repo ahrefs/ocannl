@@ -18,9 +18,9 @@ let compile ctx ~name output =
     let opt = Ir.Schedule.apply [ tensorize ] opt in
     LL.flat_lines [ opt.llc ]
     |> List.filter ~f:(function LL.Comment _ | LL.Noop -> false | _ -> true)
-    |> List.map ~f:(fun llc -> { opt with llc })
+    |> LL.Scheduled.cut opt
   in
-  Context.compile ~name ~lowered_transform:transform ctx (Train.forward output) Ir.Indexing.Empty
+  Context.compile ~name ~kernels_transform:transform ctx (Train.forward output) Ir.Indexing.Empty
 
 let census routines =
   let path = Stdlib.Filename.temp_file "bench_mma_writes" ".txt" in
