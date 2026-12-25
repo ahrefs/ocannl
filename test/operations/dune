@@ -13254,6 +13254,14 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
+(test
+ ; ocannl-backend: cc,multidev_cc -- explicit CPU schedulers, with cc as the spawned-domain control.
+ (name multidev_main_domain)
+ (package neural_nets_lib)
+ (deps ocannl_config)
+ (modules multidev_main_domain)
+ (libraries base arrayjit.context arrayjit.utils arrayjit.verdict ll_test))
+
 ; Generate both ll files and actual files in one rule using no-infer
 
 (rule

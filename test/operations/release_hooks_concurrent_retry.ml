@@ -274,11 +274,10 @@ let () =
           in
 
           (* Scenario 2: deterministic in-flight concurrent release of two upload forks.
-             [Multidev.await] asserts [Domain.is_main_domain ()], so the main domain finalizes [f1]
-             (running [cleanup ()] and entering [run_release_hooks ()]) while [f2] was already
-             pool-finalized on the main domain (with the hook failing) and is retried concurrently
-             from the spawned domain. Both forks have distinct [finalized] flags and share
-             [release_hooks]. *)
+             [Multidev.await] requires the main domain, so the main domain finalizes [f1] (running
+             [cleanup ()] and entering [run_release_hooks ()]) while [f2] was already pool-finalized
+             on the main domain (with the hook failing) and is retried concurrently from the spawned
+             domain. Both forks have distinct [finalized] flags and share [release_hooks]. *)
           let () =
             let c = B.make_child root in
             let attempts = Atomic.make 0 in
