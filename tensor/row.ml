@@ -6371,6 +6371,31 @@ let packed_draw_counter = function
 
 let is_packed_draw_constr constr = Option.is_some (packed_draw_counter constr)
 
+(* Pointwise templates can still agree across opposite markers. Only ordinary result remainders are
+   candidates for the empty guess below. A leaf or a separate total must keep its own closing
+   choice. *)
+let opposite_draw_bounds env constr (stored : t) (incoming : t) =
+  let ordinary = function
+    | Broadcastable -> true
+    | Row_var v -> (
+        (not (is_resolve_at_use v))
+        &&
+        match find_row env.row_env v with
+        | None | Some (Bounds_row { is_in_param = false; constr = Unconstrained; _ }) -> true
+        | _ -> false)
+  in
+  is_packed_draw_constr constr && ordinary stored.bcast && ordinary incoming.bcast
+  &&
+  match (stored.beg_dims, stored.dims, incoming.beg_dims, incoming.dims) with
+  | (_ :: _ as left), [], [], (_ :: _ as right) | [], (_ :: _ as right), (_ :: _ as left), [] ->
+      List.length left = List.length right
+      && List.for_all2_exn left right ~f:(fun a b ->
+          match (a, b) with
+          | Var _, (Dim _ | Var _) | Dim _, Var _ -> true
+          | Dim _, Dim _ -> equal_dim a b
+          | _ -> false)
+  | _ -> false
+
 let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) env :
     constraint_ list * _ =
   validate_valid_windows_in_row ~trace:[ Row_mismatch [ res; opnd ] ] res;
@@ -6433,28 +6458,33 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       in
       Row_ineq { res = restore res rp rs; opnd = restore opnd op os; origin }
   in
-  (* A trailing comparison parked below can outlive its result's remainder. Let the leading
-     remainder settle in the same Stage6b pass before guessing the draw empty. Only agreeing closed
-     words may pass that guess and reach the ordinary flat join. *)
-  let trailing_draw =
-    match (stage, res, opnd) with
-    | ( Stage6b,
-        { beg_dims = []; dims = _ :: _; _ },
-        { bcast = Row_var v; beg_dims = []; dims = []; _ } ) -> (
-        match find_row env.row_env v with
-        | Some (Bounds_row { glb = Some { beg_dims; dims = []; bcast; _ }; constr; _ })
-          when is_packed_draw_constr constr && l beg_dims = res_dims_l -> (
-            match (bcast, res.bcast) with
-            | Row_var _, _ | _, Row_var _ -> `Wait
-            | Broadcastable, Broadcastable when List.equal equal_dim beg_dims res.dims -> `Join
-            | Broadcastable, Broadcastable -> `Default)
-        | _ -> `Default)
-    | _ -> `Default
+  (* A held comparison normally closes its first remaining variable empty. For opposite bounds first
+     settle the two result remainders, including a stored one with no bound of its own (independent
+     reductions). Only agreeing words may then bypass the empty guess and reach the ordinary flat
+     join. *)
+  let empty_guess =
+    if not (is_stage6b_up stage) then None
+    else
+      match (res.bcast, opnd.bcast) with
+      | Row_var v, _ -> Some (v, res.prov)
+      | Broadcastable, Broadcastable -> None
+      | Broadcastable, Row_var v -> (
+          let default = Some (v, opnd.prov) in
+          match find_row env.row_env v with
+          | Some (Bounds_row { glb = Some g; constr; _ })
+            when opnd_dims_l = 0 && opnd_beg_dims_l = 0 && opposite_draw_bounds env constr g res
+            -> (
+              match g.bcast with
+              | Row_var tail -> Some (tail, g.prov)
+              | Broadcastable
+                when List.equal equal_dim (g.beg_dims @ g.dims) (res.beg_dims @ res.dims) ->
+                  None
+              | Broadcastable -> default)
+          | _ -> default)
   in
   match (res, opnd) with
-  | _ when Poly.equal trailing_draw `Wait -> ([ retry () ], env)
-  | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ })
-    when is_stage6b_up stage && not (Poly.equal trailing_draw `Join) ->
+  | _ when Option.is_some empty_guess ->
+      let v, prov = Option.value_exn empty_guess in
       (retry () :: close_row_var_empty ~origin v prov :: ineqs, env)
   | res, opnd when equal_row res opnd -> ([], env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ } when equal_row_var res_v opnd_v ->
@@ -6804,20 +6834,13 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
                   hold_incoming := true;
                   glb2)
             else if
-              is_packed_draw_constr constr && List.is_empty opnd.beg_dims && List.is_empty opnd.dims
-              && (not (is_broadcastable r_res.bcast || is_broadcastable glb2.bcast))
-              &&
-              match (glb2.beg_dims, glb2.dims, r_res.beg_dims, r_res.dims) with
-              | (_ :: _ as left), [], [], (_ :: _ as right)
-              | [], (_ :: _ as right), (_ :: _ as left), [] ->
-                  l left = l right
-              | _ -> false
+              opnd_dims_l = 0 && opnd_beg_dims_l = 0 && opposite_draw_bounds env constr glb2 r_res
             then
+              (* Store an open comparison and retry the other. When both are open, only the leading
+                 one waits for its remainder at Stage6a. *)
               if
-                (* Opposite pointwise templates have no common flanks. Keep both real comparisons
-                   until their middles close. Store the leading one because the trailing one alone
-                   could size the draw by role at Stage6a. *)
-                List.is_empty r_res.beg_dims
+                is_broadcastable r_res.bcast
+                || ((not (is_broadcastable glb2.bcast)) && List.is_empty r_res.beg_dims)
               then (
                 hold_incoming := true;
                 glb2)
@@ -7332,7 +7355,14 @@ let closing_target ~held_caps env v (glb : row) =
     | None -> glb
     | Some caps ->
         let glb = subst_row env glb in
-        if not (is_broadcastable glb.bcast) then glb
+        if not (is_broadcastable glb.bcast) then
+          (* A held closed word forbids sizing the draw from the opposite open flank alone. Keep its
+             pending remainder until the comparison runs. *)
+          match find_row env.row_env v with
+          | Some (Bounds_row { constr; _ })
+            when List.exists caps ~f:(opposite_draw_bounds env constr glb) ->
+              { glb with beg_dims = []; dims = [] }
+          | _ -> glb
         else
           let join stored extra = join_rigid extra stored in
           List.fold caps ~init:glb ~f:(fun target cap ->

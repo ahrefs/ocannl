@@ -327,24 +327,32 @@ let mixed_draw ?(batch = [ 6 ]) name make =
 
 let explicit_batch () = TDSL.uniform () ~input_dims:[] ~output_dims:[] ()
 
-(* Pointwise results acquire an open remainder at the table's marker. No einsum fixes it. *)
-let pointwise_pair u batch first second =
-  let consume alignment =
+(* Each addition creates a remainder at the table's marker. A fixed slot can close one before its
+   peer. Separate reductions leave no final batch link. *)
+let pointwise_pair ?(path = `Sum) u batch first second =
+  let consume ~first_site alignment =
     let c = batch_table alignment batch in
     let%op y = u + c in
-    y
+    match (path, first_site) with
+    | `Sum, _ -> y
+    | `First, true | `Second, false ->
+        let%op z = y ++ "i| => |" in
+        z
+    | _ ->
+        let%op z = y ++ "..b..| => |" in
+        z
   in
-  let a = consume first in
-  let b = consume second in
+  let a = consume ~first_site:true first in
+  let b = consume ~first_site:false second in
   let%op y = a + b in
   y
 
-let pointwise_twins name batch =
+let pointwise_twins ?path name batch =
   Verdict.case name @@ fun () ->
   let run first second =
     draw_of (fun () ->
         let u = explicit_batch () in
-        (u, pointwise_pair u batch first second))
+        (u, pointwise_pair ?path u batch first second))
   in
   let prefix = run `Prefix `Prefix and suffix = run `Suffix `Suffix in
   List.iter
@@ -363,7 +371,11 @@ let pointwise_twins name batch =
 
 let () =
   pointwise_twins "pointwise rank one" [ 6 ];
-  pointwise_twins "pointwise rank two" [ 2; 3 ]
+  pointwise_twins "pointwise rank two" [ 2; 3 ];
+  pointwise_twins ~path:`Reduce "independent reductions" [ 6 ];
+  pointwise_twins ~path:`Reduce "rank two reductions" [ 2; 3 ];
+  pointwise_twins ~path:`First "first fixed" [ 6 ];
+  pointwise_twins ~path:`Second "second fixed" [ 6 ]
 
 let () =
   mixed_draw "uniform with only batch open" (batch_draw explicit_batch);
