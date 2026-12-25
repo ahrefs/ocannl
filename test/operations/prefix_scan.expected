@@ -55,6 +55,14 @@ tropical: @^+ against a 0 / -inf log-mask: rewritten writes no n x n node: true
 tropical: @^+ against a 0 / -inf log-mask: rewritten equals the composed result bitwise: true
 tropical: @^+ against a 0 / -inf log-mask: rewritten equals the host oracle: true
 --- leg 3: hand-built raw lowerings, executed ---
+a stored mask broadcast over rows still scans: true
+a static slice of a broadcast mask still scans: true
+ps_mask_r: stored and inline masks agree on recognition: true
+ps_mask_r: only the rewritten execution scans in the expected direction: true
+ps_mask_r: rewritten equals the composed execution bitwise: true
+ps_mask_q: stored and inline masks agree on recognition: true
+ps_mask_q: only the rewritten execution scans in the expected direction: true
+ps_mask_q: rewritten equals the composed execution bitwise: true
 the hand-built payloads' partial sums are exact in f32: true
 ps_min: the rewrite emits one scan: true
 ps_min: no step is guarded: true
@@ -244,6 +252,12 @@ ps_narrow_f16_masked_rounded_zero: rewritten equals the host oracle: true
 ps_narrow_f16_masked_rounded_zero: the unrounded payloads' sum is more than half an ulp off somewhere: true
 ps_narrow_f16_masked_rounded_zero: the rewrite is idempotent: true
 --- leg 4: near misses are left alone ---
+a stored shifted triangle (r <= q + 1): left alone: true
+a shifted mask past the last row: left alone: true
+a shifted mask before the first row: left alone: true
+a shifted static slice with unknown bounds: left alone: true
+a shifted mask with padding: left alone: true
+two offsets of one stored mask (r + 2 <= q): left alone: true
 a shifted triangle (r <= q + 1): left alone: true
 a band (r <= q and q - r < 3): left alone: true
 an anti-triangle (r + q <= n - 1): left alone: true

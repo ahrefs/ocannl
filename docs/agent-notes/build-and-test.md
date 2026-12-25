@@ -1886,6 +1886,10 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   diff headers printed before Dune's `File "…"` header); its script-rule prefix requires
   `[[:lower:]0-9_]` so capitalized `Error:` compiler diagnostics (even one mentioning `FAIL:` or
   `line N failed`) never match, keeping `BUILD FAILED` (exit 65) compiler diagnostics `MISSED`.
+  For a Verdict failure, set the mutant spec's `red` field to the claim text printed after
+  `FAIL:`. The digest does not name the executable on that line, so use
+  `red = "every synthetic control has a row in the mutation-run manifest"` instead of
+  `red = "verdict_ratchet"`.
   Boundaries: a suppressed diff (`--diff-command -`) on a non-`.expected` file carries only
   `File "<path>", line <N>` in the log and stays outside the pattern so it cannot collide with a
   compiler error location, and `batch context` lines from passing actions in a multi-target failing
@@ -3934,7 +3938,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   its own target first, which takes the node out of `written_first` and, embedded, out of the
   required inputs: it lands in `read_first_undeclared` (gh-ocannl-1966), which the key fills too, so
   embedded state really starting from zero declares it (`{ x; zero_valid = true }`, or
-  `Tnode.mark_zero_valid`), unless an `=+`, `=-` or `=||` opens it, which states that start itself
+  `Tensor.zero_valid_term ~zero_valid:true`), unless an `=+`, `=-` or `=||` opens it, which states that start itself
   (`Asgns.accumulates_from_zero`, gh-ocannl-2013); a library op written with `=+` where `=:+` was
   meant is therefore not this check's to find. Gradients are declared at creation, so a gradient that lost its zero
   before the analysis stays unfilled. That class is filled rather than refused because the raw read
@@ -6787,8 +6791,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   details are kept in plan output and `finish_run`'s post-success/standalone summary so a mid-build
   heartbeat cannot perturb ship-pr's base-alone failure comparison). Automatic merge-gate admission
   starts once the box's `ship-pr` sets both `SHIP_PR_MERGE_BASE_REF` and `SHIP_PR_MERGE_REFRESH`:
-  `pr-review.sh merge-build --plan-only --base origin/master --head HEAD` (and `pr-review.sh merge`'s
-  plan) prints `live statement admits ...` and `ship-pr-merge-plan: admitted ... (loop=cc ...)` when
+  `pr-review.sh merge-build --plan-only --config .github/ship-pr-merge-build --base origin/master --head HEAD`
+  (and `pr-review.sh merge`'s plan) prints `live statement admits ...` and `ship-pr-merge-plan: admitted ... (loop=cc ...)` when
   automatic admission holds. An older `ship-pr` that sets neither gets `not admitting
   (SHIP_PR_MERGE_BASE_REF and SHIP_PR_MERGE_REFRESH not set (older ship-pr; requires owed-run record
   or waiver))` and `ship-pr-merge-plan: unadmitted ...`, and its worker needs the full `cc` owed-run
@@ -7359,8 +7363,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   the binding's error check, and it cannot help a process whose `hip_init` was refused
   (gh-ocannl-927).
 - **On a native boot the limit is minix's copy-engine queues, not a bridge: the hip unit runs
-  at `-j 8`; tuf's hip and rog-nv's cuda units run at their boxes' per-slot widths** (gh-ocannl-1029;
-  the slot widths are the next bullet's). Each of those two ran one unit green at dune's default
+  at `-j 8`; tuf's hip and rog-nv's cuda units run at their per-token widths** (gh-ocannl-1029;
+  see the next bullet). Each of those two ran one unit green at dune's default
   width with the box to itself, but a sweep unit shares the box with the batches holding its
   correctness slots -- rog-nv's cuda unit now as one of them, inside one of its two GPU tokens
   (gh-ocannl-1177, the sweep bullet above), the others holding none -- and a default-width unit
@@ -7388,22 +7392,27 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   tuf-amd-linux (discrete gfx1102) a benign kernel line looks like trouble to a loose grep: the
   idle dGPU runtime-suspends, and every resume re-prints its ring table (`ring sdma0 uses VM inv
   eng 12 on hub 0`), so filter that line out before matching `sdma`.
-- **A manual or worker batch on a native GPU boot is capped per correctness slot, and
-  `tools/test-run.sh run`/`start` injects it** (gh-ocannl-1033): `-j 4` for `OCANNL_BACKEND=hip`
+- **On a native GPU boot, `tools/test-run.sh run`/`start` caps the width of each
+  manual or worker batch** (gh-ocannl-1033): `-j 4` for `OCANNL_BACKEND=hip`
   where the KFD topology (`/sys/class/kfd/kfd/topology/nodes/*/properties`) reports an SDMA pool
   no larger than minix's 6, and `-j 8` for `OCANNL_BACKEND=cuda` where `/dev/nvidiactl` exists (a
   native NVIDIA boot; a WSL boot keeps the dxg cap), and `-j 8` for hip where the pool is larger
-  (tuf-amd-linux's gfx1102 reports 2 engines x 6). Each is the width the box's correctness slots
-  were measured at, all of them at once (lukstafi/ludics-lite#316 and lukstafi/ludics-lite#344): minix runs four slots
+  (tuf-amd-linux's gfx1102 reports 2 engines x 6). The widths come from concurrent GPU
+  batches (lukstafi/ludics-lite#316 and lukstafi/ludics-lite#344): minix runs four slots
   (four `-j 4` hip batches, and two `-j 8` and one `-j 16` unit, were green; only dune's default
-  32 has drained the pool), tuf three (three `-j 8` hip batches green), rog four, only two of
+  32 has drained the pool), tuf ran three `-j 8` hip batches green, rog has four slots, only two of
   them GPU tokens (three or more concurrent cuda batches hit `CUDA_ERROR_OUT_OF_MEMORY` in
   `fused_classifier` in 2 of 6 rungs, at 10.0-10.2 GiB of 12 in use; two cuda beside two cc ran
-  green, lukstafi/ludics-lite#391). So each hip width is a measured budget over the box's slot
-  count (`BOX_JOBS_SDMA_BUDGET / BOX_JOBS_SDMA_SLOTS`, `BOX_JOBS_WIDE_SDMA_BUDGET /
-  BOX_JOBS_WIDE_SDMA_SLOTS`), and the cuda one is `BOX_JOBS_NATIVE_CUDA_CAP`; the slot counts
-  must agree with the fleet's `FLEET_BOX_CORRECTNESS_SLOTS` default in lukstafi/ludics-lite, and
-  rog's `BOX_JOBS_NATIVE_CUDA_TOKENS` with its `FLEET_BOX_GPU_TOKENS`. On rog a CPU batch is
+  green, lukstafi/ludics-lite#391). The hip divisor counts concurrent GPU batches.
+  Minix uses `BOX_JOBS_SDMA_BUDGET / BOX_JOBS_SDMA_SLOTS`. The fleet's
+  `FLEET_BOX_CORRECTNESS_SLOTS` default gives tuf five slots (lukstafi/ludics#1985).
+  Three carry GPU tokens, so tuf uses
+  `BOX_JOBS_WIDE_SDMA_BUDGET / BOX_JOBS_WIDE_SDMA_TOKENS` (24 / 3 = 8).
+  The cuda width is `BOX_JOBS_NATIVE_CUDA_CAP`. The counts in `tools/box-jobs.sh` are
+  local copies of the defaults in `fleet-worker.sh` (lukstafi/ludics).
+  Minix's `BOX_JOBS_SDMA_SLOTS` must agree with `FLEET_BOX_CORRECTNESS_SLOTS`,
+  and tuf's `BOX_JOBS_WIDE_SDMA_TOKENS` and rog's `BOX_JOBS_NATIVE_CUDA_TOKENS`
+  must agree with `FLEET_BOX_GPU_TOKENS`. On rog a CPU batch is
   capped too, at `BOX_JOBS_NATIVE_CPU_CAP` (`-j 8`, the only width cc ran at in those rungs;
   gh-ocannl-1065): four uncapped cc batches would run 96 jobs on 24 cores. That cap is fleet
   policy, not a device hazard, so it is keyed on the fleet's own name for the box —

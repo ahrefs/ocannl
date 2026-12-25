@@ -1208,7 +1208,7 @@ let () =
           (show_items expected_unknown)
           (String.concat ~sep:"; " found_keys)
           (show_items found_unknown));
-  Verdict.p "format_unknown_wrapper suggests library_wrappers only for unknown wrappers"
+  Verdict.p "format_unknown_wrapper suggests registering a wrapper or naming a re-export directly"
     (let unknown_msg =
        Scan.format_unknown_wrapper
          (Scan.Unknown_wrapper
@@ -1220,6 +1220,8 @@ let () =
             { wrapper = "Context"; submodule = "Short"; path = [ "Context"; "Short"; "f" ] })
      in
      String.is_substring unknown_msg ~substring:"Config_key_scan.library_wrappers"
+     && String.is_substring unknown_msg
+          ~substring:"Wrapper.Target instead of Wrapper.Intermediate.Target"
      && (not (String.is_substring unresolved_msg ~substring:"Config_key_scan.library_wrappers"))
      && String.is_substring unresolved_msg ~substring:"unresolved submodule Short");
   List.iter unqualified_settings_cases ~f:(fun (name, source, expected) ->

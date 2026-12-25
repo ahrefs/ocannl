@@ -16,9 +16,9 @@ let single = Ops.single
     executable picks an id range of its own, so nodes stay distinguishable in debug output. *)
 let node_factory ?(prec = single) ~first_id ~dims () =
   let next_id = ref first_id in
-  fun ?(dims = dims) label ->
+  fun ?(dims = dims) ?kind ?zero_valid label ->
     Int.incr next_id;
-    Tn.create (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
+    Tn.create ?kind ?zero_valid (Tn.Specified prec) ~id:!next_id ~label:(Tn.Label.of_string label)
       ~unpadded_dims:(lazy dims)
       ~padding:(lazy None)
       ()

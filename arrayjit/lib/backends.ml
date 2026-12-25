@@ -387,7 +387,7 @@ let partition_layout_groups ~(lowered : Low_level.sealed_routine) ?(skip = fun (
   let working = ref [] and constants = ref [] in
   Map.iteri store ~f:(fun ~key ~data:node ->
       if Tn.Placements.in_context plc key && not (skip key) then
-        if (not key.Tn.context_owned) && node.Low_level.read_only then
+        if (not (Tn.equal_kind (Tn.kind key) Parameter)) && node.Low_level.read_only then
           constants := (key, node) :: !constants
         else working := (key, node) :: !working);
   let order = Low_level.layout_order lowered in

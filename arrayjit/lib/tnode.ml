@@ -44,6 +44,44 @@ let rec leading_provenance = function
     | Read_before_write | Scope_local | Surviving_read | Site _ ) as p ->
       p
 
+type minted_role =
+  | Minted_virtual
+  | Minted_local
+  | Minted_scratch
+  | Minted_device
+  | Minted_packed_constant
+[@@deriving sexp_of, equal]
+
+type kind =
+  | Computed
+  | Literal_constant of { persistent : bool }
+  | Host_data of { mutable_ : bool }
+  | Parameter
+  | Minted of { role : minted_role; by : provenance }
+[@@deriving sexp_of, equal]
+
+module Kind_cell = struct
+  type t = { mutable kind : kind; mutable sealed : bool }
+
+  let make ~frontend kind =
+    { kind; sealed = ((not frontend) || match kind with Minted _ -> true | _ -> false) }
+
+  let get t = t.kind
+  let sexp_of_t t = sexp_of_kind t.kind
+  let seal t = t.sealed <- true
+  let check_open ~name t = if t.sealed then invalid_arg ("Tnode: kind already fixed for " ^ name ())
+
+  let promote_to_parameter ~name t =
+    check_open ~name t;
+    t.kind <- Parameter
+
+  (* A snapshot cannot undo closure. The frontend checks the checkpoint epoch, but raw clients can
+     also call restore_open directly. *)
+  let restore ~name t kind =
+    check_open ~name t;
+    t.kind <- kind
+end
+
 type delayed_prec = Default of Ops.prec | Inferred of Ops.prec Lazy.t | Specified of Ops.prec
 [@@deriving sexp_of]
 
@@ -306,12 +344,10 @@ type t = {
   mutable bounds : bounds_state;
   mutable memory_mode_intent : (memory_mode * provenance) option;
   mutable observable : bool;
-  mutable context_owned : bool;
-  mutable host_constant : bool;
-  mutable zero_valid : (bool[@sexp_drop_if not]);
+  kind_cell : Kind_cell.t;
+  zero_valid : (bool[@sexp_drop_if not]);
   mutable alias_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
-  mutable slice_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
-  mutable backend_info : Sexp.t;
+  slice_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
   mutable code_name : Debug_name.t option;
 }
 [@@deriving sexp_of]
@@ -495,7 +531,28 @@ let alias_of tn = tn.alias_of
 let set_alias_of tn ~parent ~batch_idx = tn.alias_of <- Some (parent, batch_idx)
 let is_slice tn = Option.is_some tn.slice_of
 let slice_of tn = tn.slice_of
-let set_slice_of tn ~parent ~batch_idx = tn.slice_of <- Some (parent, batch_idx)
+let kind tn = Kind_cell.get tn.kind_cell
+let seal_kind tn = Kind_cell.seal tn.kind_cell
+let parameter_mode : memory_mode * provenance = (On_device, Site "241:param-value")
+
+let mode_of_kind : kind -> (memory_mode * provenance) option = function
+  | Computed -> None
+  | Literal_constant _ -> Some (Effectively_constant, Site "24:literal-constant")
+  | Host_data _ -> Some (On_device, Site "49:ndarray-backed")
+  | Parameter -> Some parameter_mode
+  | Minted { role; by } ->
+      let mode : memory_mode =
+        match role with
+        | Minted_virtual -> Virtual
+        | Minted_local -> Local
+        | Minted_scratch -> Never_virtual
+        | Minted_device -> On_device
+        | Minted_packed_constant -> Effectively_constant
+      in
+      Some (mode, by)
+
+let declared_mode tn =
+  match tn.memory_mode_intent with Some _ as mode -> mode | None -> mode_of_kind (kind tn)
 
 (* The memory-mode predicates, stated once over a decision: a node's declared intent below, a
    lineage's settled placement in [Placements]. *)
@@ -511,16 +568,17 @@ let decision_unspecified = function
   | None | Some ((Never_virtual | Effectively_constant), _) -> true
   | _ -> false
 
-let known_constant tn = decision_constant tn.memory_mode_intent
-let known_host_constant tn = tn.host_constant || known_constant tn
-let set_context_owned tn = tn.context_owned <- true
-let set_host_constant tn = tn.host_constant <- true
-let clear_host_constant tn = tn.host_constant <- false
-let mark_zero_valid tn = tn.zero_valid <- true
+let known_constant tn = decision_constant (declared_mode tn)
+
+let known_host_constant tn =
+  match kind tn with
+  | Literal_constant { persistent = true } | Host_data { mutable_ = false } -> true
+  | _ -> known_constant tn
+
 let is_zero_valid tn = tn.zero_valid
-let known_non_virtual tn = decision_non_virtual tn.memory_mode_intent
-let known_virtual tn = decision_virtual tn.memory_mode_intent
-let mode_is_unspecified tn = decision_unspecified tn.memory_mode_intent
+let known_non_virtual tn = decision_non_virtual (declared_mode tn)
+let known_virtual tn = decision_virtual (declared_mode tn)
+let mode_is_unspecified tn = decision_unspecified (declared_mode tn)
 
 (* Pure memory-mode lattice transition shared between [update_memory_mode] and
    [Placements.update]. *)
@@ -558,11 +616,15 @@ let transition_memory_mode ~debug_name:name current mode provenance =
 
 let update_memory_mode tn mode provenance =
   tn.memory_mode_intent <-
-    Some (transition_memory_mode ~debug_name:(debug_name tn) tn.memory_mode_intent mode provenance)
+    Some (transition_memory_mode ~debug_name:(debug_name tn) (declared_mode tn) mode provenance)
 
-let add_backend_info tn elem =
-  if not @@ Utils.sexp_mem ~elem tn.backend_info then
-    tn.backend_info <- Utils.sexp_append ~elem tn.backend_info
+let promote_to_parameter tn =
+  let mode, by = parameter_mode in
+  (* Judge the old declaration before changing either fact. In particular, retain an earlier device
+     site and supersede a Never_virtual request. *)
+  let next = transition_memory_mode ~debug_name:(debug_name tn) (declared_mode tn) mode by in
+  Kind_cell.promote_to_parameter ~name:(fun () -> debug_name tn) tn.kind_cell;
+  tn.memory_mode_intent <- Some next
 
 let update_prec ?only_if tn prec =
   try Prec_cell.update_prec ?only_if ~name:(fun () -> debug_name tn) tn.delayed_prec_unsafe prec
@@ -596,12 +658,8 @@ type open_snapshot = {
   snap_bounds : bounds_state;
   snap_memory_mode_intent : (memory_mode * provenance) option;
   snap_observable : bool;
-  snap_context_owned : bool;
-  snap_host_constant : bool;
-  snap_zero_valid : bool;
+  snap_kind : kind;
   snap_alias_of : (t * Indexing.static_symbol) option;
-  snap_slice_of : (t * Indexing.static_symbol) option;
-  snap_backend_info : Sexp.t;
   snap_code_name : string option;
 }
 (* The record is destructured exhaustively below, so a new field of [t] is a compile error here
@@ -623,12 +681,10 @@ let snapshot_open
        bounds;
        memory_mode_intent;
        observable;
-       context_owned;
-       host_constant;
-       zero_valid;
+       kind_cell;
+       zero_valid = _;
        alias_of;
-       slice_of;
-       backend_info;
+       slice_of = _;
        code_name;
      } as tn) =
   {
@@ -637,12 +693,8 @@ let snapshot_open
     snap_bounds = bounds;
     snap_memory_mode_intent = memory_mode_intent;
     snap_observable = observable;
-    snap_context_owned = context_owned;
-    snap_host_constant = host_constant;
-    snap_zero_valid = zero_valid;
+    snap_kind = Kind_cell.get kind_cell;
     snap_alias_of = alias_of;
-    snap_slice_of = slice_of;
-    snap_backend_info = backend_info;
     snap_code_name = code_name;
   }
 
@@ -656,24 +708,16 @@ let restore_open
       snap_bounds;
       snap_memory_mode_intent;
       snap_observable;
-      snap_context_owned;
-      snap_host_constant;
-      snap_zero_valid;
+      snap_kind;
       snap_alias_of;
-      snap_slice_of;
-      snap_backend_info;
       snap_code_name;
     } =
+  Kind_cell.restore ~name:(fun () -> debug_name tn) tn.kind_cell snap_kind;
   Prec_cell.restore snap_prec;
   tn.bounds <- snap_bounds;
   tn.memory_mode_intent <- snap_memory_mode_intent;
   tn.observable <- snap_observable;
-  tn.context_owned <- snap_context_owned;
-  tn.host_constant <- snap_host_constant;
-  tn.zero_valid <- snap_zero_valid;
   tn.alias_of <- snap_alias_of;
-  tn.slice_of <- snap_slice_of;
-  tn.backend_info <- snap_backend_info;
   tn.code_name <- snap_code_name
 
 let open_snapshot_differences
@@ -683,12 +727,8 @@ let open_snapshot_differences
       snap_bounds;
       snap_memory_mode_intent;
       snap_observable;
-      snap_context_owned;
-      snap_host_constant;
-      snap_zero_valid;
+      snap_kind;
       snap_alias_of;
-      snap_slice_of;
-      snap_backend_info;
       snap_code_name;
     } =
   List.filter_map
@@ -697,12 +737,8 @@ let open_snapshot_differences
       ("bounds", phys_equal tn.bounds snap_bounds);
       ("memory_mode_intent", phys_equal tn.memory_mode_intent snap_memory_mode_intent);
       ("observable", Bool.equal tn.observable snap_observable);
-      ("context_owned", Bool.equal tn.context_owned snap_context_owned);
-      ("host_constant", Bool.equal tn.host_constant snap_host_constant);
-      ("zero_valid", Bool.equal tn.zero_valid snap_zero_valid);
+      ("kind", equal_kind (kind tn) snap_kind);
       ("alias_of", phys_equal tn.alias_of snap_alias_of);
-      ("slice_of", phys_equal tn.slice_of snap_slice_of);
-      ("backend_info", phys_equal tn.backend_info snap_backend_info);
       ("code_name", phys_equal tn.code_name snap_code_name);
     ]
     ~f:(fun (field, same) -> if same then None else Some (debug_name tn ^ "." ^ field))
@@ -889,16 +925,14 @@ module Placements = struct
     | Observable_cannot_be_local of { node : tn; proposed_by : provenance }
   [@@deriving sexp_of]
 
-  (* Pre-Slice-7 intent adapter: maps legacy [tn.memory_mode_intent] 1-to-1 to the §2.1 default
-     policy arms until Slice 7 introduces [Tnode.kind]. *)
-  type legacy_intent =
+  type intent =
     | Intent_fixed of decision * provenance
     | Intent_constant of provenance
     | Intent_never_virtual of provenance
     | Intent_none
 
-  let legacy_intent_of_node (tn : tn) : legacy_intent =
-    match tn.memory_mode_intent with
+  let intent_of_node (tn : tn) : intent =
+    match declared_mode tn with
     | Some (On_device, prov) -> Intent_fixed (On_device, prov)
     | Some (Local, prov) -> Intent_fixed (Local, prov)
     | Some (Virtual, prov) -> Intent_fixed (Virtual, prov)
@@ -972,7 +1006,7 @@ module Placements = struct
               Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
           | _ -> (
               let intent_violation =
-                match (legacy_intent_of_node tn, proposed) with
+                match (intent_of_node tn, proposed) with
                 | Intent_fixed ((On_device : decision), p), `Decision ((Virtual : decision) | Local)
                   ->
                     Some (`Fixed_intent (On_device : decision), p)
@@ -1057,14 +1091,14 @@ module Placements = struct
             match Map.find o.never_virtual tn with
             | Some (prov, Updated) -> resolve_never_virtual prov
             | Some (prov, Fresh) -> (
-                match legacy_intent_of_node tn with
+                match intent_of_node tn with
                 | Intent_fixed ((((On_device : decision) | Local) as d), intent_prov) ->
                     (d, fun _ -> intent_prov)
                 | Intent_constant _ -> (On_device, fun seal_prov -> Refined (prov, seal_prov))
                 | Intent_fixed ((Virtual : decision), _) | Intent_never_virtual _ | Intent_none ->
                     resolve_never_virtual prov)
             | None -> (
-                match legacy_intent_of_node tn with
+                match intent_of_node tn with
                 | Intent_fixed (d, prov) -> (d, fun _ -> prov)
                 | Intent_constant prov -> (Virtual, fun seal_prov -> Refined (prov, seal_prov))
                 | Intent_never_virtual prov -> resolve_never_virtual prov
@@ -1120,11 +1154,11 @@ module Placements = struct
 
   let get (o : open_) (tn : tn) : (memory_mode * provenance) option =
     match entry o tn with
-    | None -> tn.memory_mode_intent
+    | None -> declared_mode tn
     | Some (Never_virtual, prov) as constrained -> (
         (* A constraint proposed beside a declared intent leaves the intent to say which concrete
            mode, as {!resolve_node} reads it. *)
-        match (Map.find o.never_virtual tn, legacy_intent_of_node tn) with
+        match (Map.find o.never_virtual tn, intent_of_node tn) with
         | Some (_, Fresh), Intent_fixed (((On_device | Local) as d), intent_prov) ->
             Some (mode_of_decision d, intent_prov)
         | Some (_, Fresh), Intent_constant _ -> Some (On_device, prov)
@@ -1411,7 +1445,6 @@ let get_style ?(arg_name = "ll_ident_style") ?(no_dots = false) () =
       invalid_arg @@ "Wrong " ^ arg_name ^ ", must be one of: heuristic, name_and_label, name_only"
 
 let header tn =
-  let debug = Utils.settings.log_level > 0 in
   (* Derived from the dims and the storage precision whenever the dims are resolved, the same
      condition [dims_to_string] prints them on (gh-ocannl-1369). Display-only: render [<overflow>]
      instead of raising when the byte count overflows [int]. *)
@@ -1427,8 +1460,7 @@ let header tn =
   [%string
     {|%{id tn} %{label tn} as %{
       styled_ident ~repeating_nograd_idents ~repeating_grad_idents (`Heuristic_ocannl `Dot_grad) tn
-    }: %{debug_memory_mode tn.memory_mode_intent}; %{dims_to_string tn}; mem in bytes: %{mem_size}%{
-    if debug then "; debug: " ^ Sexp.to_string_hum tn.backend_info else ""}|}]
+    }: %{debug_memory_mode (declared_mode tn)}; %{dims_to_string tn}; mem in bytes: %{mem_size}|}]
 
 module Registry = Stdlib.Weak.Make (struct
   type nonrec t = t
@@ -1506,8 +1538,8 @@ let validate_padded_numel_contract ~id ~label (dims : int array) =
    is a parameter rather than minted here: each public creator calls [fresh_uid ()] itself, which is
    how [test/support/open_node_scan.ml] derives the creators it holds to the [frontend_unrecorded]
    alert, and [find_namespaced]'s lookup probe takes no uid at all. *)
-let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~memory_mode_intent ~id
-    ~namespace ~uid ~label () =
+let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~frontend ~kind
+    ~zero_valid ?slice_of ~id ~namespace ~uid ~label () =
   let storage_prec = Prec_cell.storage prec_cell in
   {
     delayed_prec_unsafe = prec_cell;
@@ -1521,14 +1553,12 @@ let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~mem
     namespace;
     uid;
     label;
-    memory_mode_intent;
+    memory_mode_intent = None;
     observable = false;
-    context_owned = false;
-    host_constant = false;
-    zero_valid = false;
+    kind_cell = Kind_cell.make ~frontend kind;
+    zero_valid;
     alias_of = None;
-    slice_of = None;
-    backend_info = Sexp.List [];
+    slice_of;
     code_name = None;
   }
 
@@ -1566,14 +1596,15 @@ let padded_dims ~id ~label ~unpadded_dims ~padding =
      validate_padded_numel_contract ~id ~label padded;
      padded)
 
-let create ?namespace ?stated delayed_prec ~id ~label ~unpadded_dims ~padding () =
+let create ?(frontend = false) ?(kind = Computed) ?(zero_valid = false) ?slice_of ?namespace ?stated
+    delayed_prec ~id ~label ~unpadded_dims ~padding () =
   let namespace = namespace_or_current namespace in
   let tn =
     make
       ~prec_cell:(Prec_cell.make ?stated delayed_prec)
       ~dims:(padded_dims ~id ~label ~unpadded_dims ~padding)
-      ~padding ~precision_from_data:false ~layout_at_creation:false ~memory_mode_intent:None ~id
-      ~namespace ~uid:(fresh_uid ()) ~label ()
+      ~padding ~precision_from_data:false ~layout_at_creation:false ~frontend ~kind ~zero_valid
+      ?slice_of ~id ~namespace ~uid:(fresh_uid ()) ~label ()
   in
   (* Note: if tensor nodes get non-trivial finalizers, remember to either add an is_finalized flag
      that is checked in the find function, or to convert it to a find_exn function that should never
@@ -1586,7 +1617,8 @@ let create ?namespace ?stated delayed_prec ~id ~label ~unpadded_dims ~padding ()
    caller (e.g. [Tensor.term], [Persistence.load]) records it in the computation's [host_inits] map
    so each [Context.compile] can upload it into its own context. The laziness is preserved so the
    buffer is shaped only after shape inference completes. *)
-let create_from_padded ?namespace ~id ~label ~ndarray ~padding () =
+let create_from_padded ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ?namespace ~id
+    ~label ~ndarray ~padding () =
   let namespace = namespace_or_current namespace in
   let dims_val = Nd.dims ndarray in
   validate_padded_numel_contract ~id ~label dims_val;
@@ -1595,14 +1627,15 @@ let create_from_padded ?namespace ~id ~label ~ndarray ~padding () =
       ~prec_cell:(Prec_cell.make (Specified (Nd.get_prec ndarray)))
       ~dims:(lazy dims_val)
       ~padding:(lazy padding)
-      ~precision_from_data:true ~layout_at_creation:true
-      ~memory_mode_intent:(Some (On_device, Site "49:ndarray-backed"))
-      ~id ~namespace ~uid:(fresh_uid ()) ~label ()
+      ~precision_from_data:true ~layout_at_creation:true ~frontend
+      ~kind:(Host_data { mutable_ })
+      ~zero_valid ~id ~namespace ~uid:(fresh_uid ()) ~label ()
   in
   Registry.add registry tn;
   (tn, lazy ndarray)
 
-let create_with_reshape ~id ~label ~base_ndarray ~unpadded_dims ~padding ~from_padded () =
+let create_with_reshape ?(frontend = false) ?(mutable_ = true) ?(zero_valid = false) ~id ~label
+    ~base_ndarray ~unpadded_dims ~padding ~from_padded () =
   let namespace = !current_namespace in
   let node_name = get_debug_name ~namespace ~id ~label () in
   let debug = "Host array for " ^ node_name in
@@ -1658,9 +1691,9 @@ let create_with_reshape ~id ~label ~base_ndarray ~unpadded_dims ~padding ~from_p
   let tn =
     make
       ~prec_cell:(Prec_cell.make (Specified prec_val))
-      ~dims ~padding ~precision_from_data:true ~layout_at_creation:false
-      ~memory_mode_intent:(Some (On_device, Site "49:ndarray-backed"))
-      ~id ~namespace ~uid:(fresh_uid ()) ~label ()
+      ~dims ~padding ~precision_from_data:true ~layout_at_creation:false ~frontend
+      ~kind:(Host_data { mutable_ })
+      ~zero_valid ~id ~namespace ~uid:(fresh_uid ()) ~label ()
   in
   Registry.add registry tn;
   (tn, init_buffer)
@@ -1674,8 +1707,8 @@ let find_namespaced =
       ~prec_cell:(Prec_cell.make (Specified initial_default_prec))
       ~dims:(lazy [||])
       ~padding:(lazy None)
-      ~precision_from_data:false ~layout_at_creation:false ~memory_mode_intent:None ~id:(-1)
-      ~namespace:default_namespace ~uid:(-1) ~label:[] ()
+      ~precision_from_data:false ~layout_at_creation:false ~frontend:false ~kind:Computed
+      ~zero_valid:false ~id:(-1) ~namespace:default_namespace ~uid:(-1) ~label:[] ()
   in
   (* Caveat: ([namespace], [id]) pairs are reused across a [Tensor.unsafe_reinitialize] into the
      same namespace, so if a pre-reinitialization node with this pair is still reachable, lookups

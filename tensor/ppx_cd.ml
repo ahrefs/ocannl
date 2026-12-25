@@ -185,7 +185,7 @@ type array_setup = {
           preferred (high quality) guess. *)
 }
 
-let make_vb ~fresh_ident ~loc ~name ~name_expr ~hint_label ~extra_args =
+let make_vb ~loc ~name ~name_expr ~hint_label ~extra_args =
   let pat = A.Pat.var ~loc { loc = name_expr.pexp_loc; txt = name } in
   let label_arg =
     match hint_label with
@@ -198,25 +198,16 @@ let make_vb ~fresh_ident ~loc ~name ~name_expr ~hint_label ~extra_args =
   let zero_valid, extra_args =
     List.partition_tf extra_args ~f:(fun (label, _) -> String.equal label "zero_valid")
   in
-  let term_args =
-    label_arg
-    :: (Optional "fetch_op", [%expr None])
-    :: List.map extra_args ~f:(fun (label, arg) -> (Labelled label, arg))
-  in
-  let term_call = A.Exp.apply ~loc [%expr NTDSL.term] term_args in
-  let v = [%expr [%e term_call] ()] in
-  let v =
+  let term, args =
     match zero_valid with
-    | [] -> v
-    | (_, flag) :: _ ->
-        let decl_var = fresh_ident "__cd_declared" in
-        let decl_pat = Ast_builder.Default.pvar ~loc decl_var in
-        let decl_expr = Ast_builder.Default.evar ~loc decl_var in
-        [%expr
-          let [%p decl_pat] = [%e v] in
-          if [%e flag] then Ir.Tnode.mark_zero_valid [%e decl_expr].Tensor.value;
-          [%e decl_expr]]
+    | [] -> ([%expr NTDSL.term], [ (Optional "fetch_op", [%expr None]) ])
+    | (_, flag) :: _ -> ([%expr Tensor.zero_valid_term], [ (Labelled "zero_valid", flag) ])
   in
+  let term_args =
+    label_arg :: (args @ List.map extra_args ~f:(fun (label, arg) -> (Labelled label, arg)))
+  in
+  let term_call = A.Exp.apply ~loc term term_args in
+  let v = [%expr [%e term_call] ()] in
   let vb = A.Vb.mk ~loc pat v in
   vb
 
@@ -250,7 +241,7 @@ let mentions_ident name expr =
   !found
 
 (** The expression argument is of type: [Assignments.t]. *)
-let assignment ~fresh_ident ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body () =
+let assignment ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs ?raw_body () =
   let setups = lhs :: rhses in
   let body, is_for_lhs =
     match (body_for_lhs, raw_body) with
@@ -279,7 +270,7 @@ let assignment ~fresh_ident ~punned ~lhs ~rhses ?(lhs_var = "lhs") ?body_for_lhs
         in
         let hint_data = Option.first_some (List.hd good_hints) (List.hd bad_hints) in
         let hint_label = Option.map ~f:fst hint_data in
-        let vbs = [ make_vb ~fresh_ident ~loc ~name ~name_expr ~hint_label ~extra_args ] in
+        let vbs = [ make_vb ~loc ~name ~name_expr ~hint_label ~extra_args ] in
         match hint_data with
         | None -> (vbs, body)
         | Some data -> (
@@ -1081,7 +1072,7 @@ let process_assign ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~kind ~trace ~
       [%e shape_infer_expr];
       [%e write_if_present]]
   in
-  assignment ~fresh_ident ~punned ~lhs:setup_l ~rhses:setup_rs ~lhs_var ~body_for_lhs ()
+  assignment ~punned ~lhs:setup_l ~rhses:setup_rs ~lhs_var ~body_for_lhs ()
 
 (* [accu_op] accumulating [operation] with explicit projections (see [process_assign]). The
    projections' trace names a unary operation's operators as written, the others' as translated. *)
@@ -1185,7 +1176,7 @@ let process_raw_accum ~fresh_ident ~punned ~bad_pun_hints ~loop ~loc ~proj_in_sc
         ~t:[%e t_expr] ~lhs_is_grad:[%e lhs_is_grad] ~shape_logic:[%e logic rhs_tensors]
         ~rhs:[%e rhs_of_buffers rhs_buffers]]
   in
-  assignment ~fresh_ident ~punned ~lhs:setup_l ~rhses:setup_rs ~raw_body ()
+  assignment ~punned ~lhs:setup_l ~rhses:setup_rs ~raw_body ()
 
 (* [accu_op] accumulating [operation] through [Tensor.raw_accum], with the shape logic of
    [logic_annot] (a [~logic] annotation read by [logic_spec]) or else of the operator. *)
@@ -1530,7 +1521,7 @@ let translate ?ident_label (expr : expression) : result =
                But it's needed for code expressions or standalone non-diff tensor expressions. *)
             let vbs =
               [
-                make_vb ~fresh_ident ~loc ~name:tensor_name ~name_expr
+                make_vb ~loc ~name:tensor_name ~name_expr
                   ~hint_label:
                     (Option.map ~f:(fun s -> [%expr Ir.Tnode.Label.of_string [%e s]]) ident_label)
                   ~extra_args;

@@ -226,23 +226,23 @@ files.
   input, embedded or not (gh-ocannl-2023), must be written the same way unless
   `Tnode.zero_valid` declares zero its correct value
   (gh-ocannl-1462): `Tensor` marks every gradient at creation (both sites, `op` and
-  `force_param_diff`), `Tnode.mark_zero_valid` marks any other read-only accumulator, and the mark
+  `force_param_diff`), `Tnode.create ~zero_valid:true` declares any other read-only accumulator, and the mark
   never excuses read-before-write state. Before, a read-only input passed once merely allocated, and
   since `compile` allocates every input a forgotten data input read zeros. A node every routine only
   reads may live in a constant pool of its root that compile siblings SHARE, so a sibling-seeding
-  test makes it `context_owned` to get a buffer per sibling (`chr_read_only_buffer`). Hand-built
+  test creates it with `~kind:Parameter` to get a buffer per sibling (`chr_read_only_buffer`). Hand-built
   tests that accumulate from zero therefore seed the accumulator (`peel_census`) or mark it; state
   meant to start from zero inside a model is an embedded output, excluded from `inputs`, and declares
   so with the mark (`{ sgd_momentum; zero_valid = true }`, gh-ocannl-1966). An SGD step compiled without `Train.init_params` never
   reaches this check: linking already refuses a parameter the prior context lacks.
 - **Constants are cached per root; only host literals are shared across roots** (gh-ocannl-1654,
-  gh-ocannl-1623). Every non-`context_owned` node a compile only reads (data inputs, zero-valid
-  accumulators, `Host_inits` literals: only parameters are `context_owned`) lands in a constant pool
+  gh-ocannl-1623). Every non-parameter node a compile only reads (data inputs, zero-valid
+  accumulators, `Host_inits` literals) lands in a constant pool
   that outlives its contexts, cached in the device's `constant_buffer_cache` under a
   `BI.Constant_key`: a `Host_inits` literal is `Shared` (one buffer per device, uploaded once), any
   other node `Rooted` under the `constant_root` that `Device.make_context` mints and every derived
   context inherits. Compile siblings and descendants of one root therefore share a constant (a
-  sibling-seeding test still needs `context_owned`), while independently created roots each bind
+  sibling-seeding test still needs `~kind:Parameter`), while independently created roots each bind
   their own: a `set_values`, a writer routine or a device copy in one root never reaches another,
   and a copy between roots is a real transfer. Before, every root bound one device-wide buffer for
   every constant while keeping its own ledger, so one root's write was a silent wrong value in the
@@ -285,7 +285,7 @@ files.
   scenario 6 (1000 copies per path, depth and ledger size constant).
 - **Read-only in one routine does not make a parameter a device-wide constant** (gh-ocannl-641).
   A host-backed parameter used only as another parameter's initializer input has no executable
-  write in that routine. Its `Tnode.context_owned` construction marker keeps it in the working
+  write in that routine. Its `Parameter` kind keeps it in the working
   group nevertheless; both allocation and footprint scoring use `partition_layout_groups`, which
   orders each group by the routine's raw code (`Low_level.layout_order`, gh-ocannl-2051), never by
   uid.

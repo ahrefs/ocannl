@@ -291,11 +291,8 @@ let run_cd_projections_skipped_when_none () =
 let run_cd_make_vb_zero_valid __cd_declared =
   Tensor.unsafe_reinitialize ();
   (let r_zv =
-     let __cd_declared_ =
-       (NTDSL.term ~label:["r_zv"] ?fetch_op:None ~output_dims:[1]) () in
-     if __cd_declared
-     then Ir.Tnode.mark_zero_valid __cd_declared_.Tensor.value;
-     __cd_declared_ in
+     (Tensor.zero_valid_term ~label:["r_zv"] ~zero_valid:__cd_declared
+        ~output_dims:[1]) () in
    let cd_zv =
      let open! NTDSL.O in
        let uncommented_comp =
@@ -343,21 +340,15 @@ let run_cd_make_vb_standalone __cd_declared =
   Tensor.unsafe_reinitialize ();
   (let r_standalone =
      let r_standalone =
-       let __cd_declared_ =
-         (NTDSL.term ~label:["r_standalone"] ?fetch_op:None ~output_dims:[1])
-           () in
-       if __cd_declared
-       then Ir.Tnode.mark_zero_valid __cd_declared_.Tensor.value;
-       __cd_declared_ in
+       (Tensor.zero_valid_term ~label:["r_standalone"]
+          ~zero_valid:__cd_declared ~output_dims:[1]) () in
      let open! NTDSL.O in r_standalone in
    Ir.Tnode.is_zero_valid r_standalone.Tensor.value)
 let run_cd_make_vb_non_colliding () =
   Tensor.unsafe_reinitialize ();
   (let r_plain =
-     let __cd_declared =
-       (NTDSL.term ~label:["r_plain"] ?fetch_op:None ~output_dims:[1]) () in
-     if true then Ir.Tnode.mark_zero_valid __cd_declared.Tensor.value;
-     __cd_declared in
+     (Tensor.zero_valid_term ~label:["r_plain"] ~zero_valid:true
+        ~output_dims:[1]) () in
    let cd_zv_plain =
      let open! NTDSL.O in
        let uncommented_comp =
@@ -407,13 +398,16 @@ let run_cd_make_vb_nested_quotation () =
   (let x = mk_val 29.0 in
    let __cd_declared = 4 in
    let captured = ref None in
-   let check t = captured := (Some t); true in
+   let check t =
+     if Option.is_some (!captured) then failwith "zero_valid evaluated twice";
+     captured := (Some t);
+     true in
    let r_nested =
-     let __cd_declared_ =
-       (NTDSL.term ~label:["r_nested"] ?fetch_op:None ~output_dims:[1]) () in
-     if check (let open! NTDSL.O in x + (NTDSL.O.(!..) __cd_declared))
-     then Ir.Tnode.mark_zero_valid __cd_declared_.Tensor.value;
-     __cd_declared_ in
+     (Tensor.zero_valid_term ~label:["r_nested"]
+        ~zero_valid:(check
+                       (let open! NTDSL.O in
+                          x + (NTDSL.O.(!..) __cd_declared)))
+        ~output_dims:[1]) () in
    let cd_zv_nested =
      let open! NTDSL.O in
        let uncommented_comp =

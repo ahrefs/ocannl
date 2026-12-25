@@ -566,14 +566,19 @@ unit_dune_env() { # unit-backend
   esac
   printf 'OCANNL_BACKEND=%s' "$(unit_backend "$1")"
 }
+# Only the plain GPU units take the twin-tile target and RTC diagnostics. A policy variant
+# can run on the same GPU but has its own suite.
+plain_gpu_unit() { ! box_jobs_cpu_backend "$1" && ! unit_is_variant "$1"; }
 # The aliases a full-suite run of the unit builds, and whether --slow adds @slow to it.
 unit_suite() { # unit-backend
   case $1 in
     cc-outlined | cc-gc-backprop) printf '@runtest' ;;
     cc-oracle-widen) printf '@test/operations/slow-virtual_inliner_oracle-widen' ;;
     *-policy-*) printf '@policy-invariance' ;;
-    metal | cuda | hip) printf '@runtest @train%s' "$twin_tile_target" ;;
-    *) printf '@runtest @train' ;;
+    *)
+      if plain_gpu_unit "$1"; then printf '@runtest @train%s' "$twin_tile_target"
+      else printf '@runtest @train'
+      fi ;;
   esac
 }
 # A variant's suite is its own; @slow is the backends' (on Sunday the cc unit's @slow builds the
@@ -2912,11 +2917,9 @@ run_unit() { # machine backend host
   # Diagnosis, strictly after the row and the elapsed time it reports: this phase
   # has its own budget, and nothing it does can reach $outcome or $elapsed. It
   # runs before the fingerprint so that what it appends to the log is carried in.
-  case $outcome:$backend in
-    fail:cuda | fail:hip | fail:metal)
-      collect_rtc_context "$backend" "$host" "$wt" "$log" "${path_prefix:-}"
-      ;;
-  esac
+  if [ "$outcome" = fail ] && plain_gpu_unit "$backend"; then
+    collect_rtc_context "$backend" "$host" "$wt" "$log" "${path_prefix:-}"
+  fi
   # Only a `fail` can be environment-red: a `timeout` had its process group
   # destroyed and may still hold the box, and an `error` never reached dune.
   # Gated inside on the signature table, the collected window and the host

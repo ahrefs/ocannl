@@ -1849,7 +1849,9 @@ let format_unknown_wrapper = function
   | Unknown_wrapper { wrapper; path } ->
       Printf.sprintf
         "unknown library wrapper %s in %s (add to Config_key_scan.library_wrappers if this is a \
-         library wrapper)"
+         library wrapper. If another module re-exports the target module, name it directly as \
+         Wrapper.Target instead of Wrapper.Intermediate.Target, e.g. Ir.Calibration instead of \
+         Ir.Cost_model.Calibration)"
         wrapper (String.concat ~sep:"." path)
   | Unresolved_submodule { wrapper; submodule; path } ->
       Printf.sprintf

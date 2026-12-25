@@ -372,7 +372,7 @@ let () =
    and [Ir.Backend_intf.backend_facts]). Adding a backend on the OCaml side alone used to leave the
    tooling scripts silently refusing or misclassifying it.
 
-   BOUNDARY (closed allowlist of sites and syntactic forms): - Reads only the four shell scripts
+   BOUNDARY (closed allowlist of sites and syntactic forms): - Reads only the six shell scripts
    declared in this test's Dune [deps]: 1. [tools/batch-backends.sh]: the unique top-level
    [BATCH_ALL_BACKENDS="..."] assignment (canonical backends), [batch_known_backend]'s [case] arms
    (accepted names), [batch_canonical]'s [<alias>) printf '<canonical>' ;;] arms (deprecated
@@ -385,15 +385,21 @@ let () =
    /^(?:...)$/;] line following the [invalid backend ... ocannl-backend-default:] diagnostic
    (canonical backends), every line starting with [push @gpu_stanzas] or [has_gpu =>] (requiring a
    [/^(?:...)$/] literal with GPU backends, at least one site), and [sub gpu_source]'s unique
-   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends). - Closed shell [case] grammar
-   (ahrefs/ocannl#2666 decision, issuecomment-7901876118): only two layouts are accepted — (a)
-   single-line [case ... in <arms> esac] with no ['#'] after [in] and [esac] at end of line, or (b)
-   multiline [case ... in] with an empty or comment-only header tail, standalone [esac] closing
-   line, and no inline ['#'] on any non-comment arm line; both split on [";;"] and refuse [';&']
-   fallthrough or unmodeled layouts. - Deliberately does NOT read: leading-[#] comment lines,
-   diagnostic/usage/help text, per-machine or per-driver policy tables ([box_jobs_sweep_cap],
-   [box_jobs_local_hazard]), optional opam library names ([--expect-lib]'s [cudajit | hipjit |
-   metal]), scripts outside those four files, quoted [";;"] inside a wildcard message, or shell
+   [\bon_(?:...)\b] and ["(?:...)"] literals (GPU backends). 5. [tools/machine-verify-far.sh]: two
+   unique, single-line literals (GPU backends): the wildcard arm assigning [gpu_backends="..." ;;]
+   when the Bash helper itself fails, and the [for other in ...; do] header for optional-library
+   negative controls. Only these lines, not their enclosing blocks, are read. 6.
+   [tools/vendor-idents-check.sh]: the unique [case ${1:-} in] block's non-wildcard arm (GPU
+   backends). This wrapper also runs in the isolated sweep leg fixture without the batch helpers. -
+   Closed shell [case] grammar (ahrefs/ocannl#2666 decision, issuecomment-7901876118): only two
+   layouts are accepted — (a) single-line [case ... in <arms> esac] with no ['#'] after [in] and
+   [esac] at end of line, or (b) multiline [case ... in] with an empty or comment-only header tail,
+   standalone [esac] closing line, and no inline ['#'] on any non-comment arm line; both split on
+   [";;"] and refuse [';&'] fallthrough or unmodeled layouts. - Deliberately does NOT read:
+   leading-[#] comment lines, diagnostic/usage/help text, per-machine or per-driver policy tables
+   ([box_jobs_sweep_cap], [box_jobs_local_hazard], sweep unit placement and the CUDA/HIP window-kind
+   rule in [sweep.sh]), optional opam library names ([--expect-lib]'s [cudajit | hipjit | metal]),
+   scripts outside those six files, quoted [";;"] inside a wildcard message, or shell
    expansions/dynamic lists. Any structural change outside these literal shapes fails closed as a
    parse error rather than silently passing. *)
 module Shell_vocab = struct
@@ -592,7 +598,7 @@ module Shell_vocab = struct
         in
         parse_segments [] (split_double_semi body)
 
-  let find_unique_case ~where lines =
+  let find_unique_case ?(header = "case ") ~where lines =
     let rec find_cases acc = function
       | [] -> List.rev acc
       | ((_, line) as cur) :: rest ->
@@ -600,7 +606,7 @@ module Shell_vocab = struct
           let acc =
             if
               (not (is_comment_line line))
-              && String.is_prefix l ~prefix:"case "
+              && String.is_prefix l ~prefix:header
               && Option.is_some (after_case_in l)
             then (cur, rest) :: acc
             else acc
@@ -702,25 +708,30 @@ module Shell_vocab = struct
                   Error (Printf.sprintf "%s: unexpected trailing tokens in %S" where line)
                 else validate_idents ~where (split_ws words)))
 
-  let parse_machine_verify_backend_case content =
-    let where = "machine-verify.sh case $backend" in
-    let lines = lines_with_numbers content in
-    let rec find_starts acc = function
-      | [] -> List.rev acc
-      | ((_, line) as cur) :: rest ->
-          let acc =
-            if
-              (not (is_comment_line line))
-              && String.is_prefix (String.lstrip line) ~prefix:"case $backend in"
-            then (cur :: rest) :: acc
-            else acc
-          in
-          find_starts acc rest
-    in
-    match extract_single ~what:where (find_starts [] lines) with
+  let parse_named_case ~header ~allow_empty_quotes content =
+    match find_unique_case ~header ~where:header (lines_with_numbers content) with
     | Error _ as err -> err
-    | Ok ((_, case_line) :: rest) -> parse_case_block ~where ~allow_empty_quotes:true case_line rest
-    | Ok [] -> Error (where ^ ": site not found")
+    | Ok ((_, line), rest) -> parse_case_block ~where:header ~allow_empty_quotes line rest
+
+  let parse_machine_verify_backend_case =
+    parse_named_case ~header:"case $backend in" ~allow_empty_quotes:true
+
+  let parse_vendor_case = parse_named_case ~header:"case ${1:-} in" ~allow_empty_quotes:false
+
+  let parse_far_words ~prefix ~suffix content =
+    let matches =
+      lines_with_numbers content
+      |> List.filter_map ~f:(fun (_, line) -> String.chop_prefix (String.strip line) ~prefix)
+    in
+    match extract_single ~what:prefix matches with
+    | Error _ as err -> err
+    | Ok rest -> (
+        match String.chop_suffix rest ~suffix with
+        | None -> Error (Printf.sprintf "%s: expected suffix %S" prefix suffix)
+        | Some words -> validate_idents ~where:prefix (split_ws words))
+
+  let parse_far_fallback = parse_far_words ~prefix:{|*) gpu_backends="|} ~suffix:{|" ;;|}
+  let parse_far_others = parse_far_words ~prefix:"for other in " ~suffix:"; do"
 
   let parse_affected_marker_backends content =
     let where = "affected-tests.sh %valid_marker_backend" in
@@ -878,6 +889,8 @@ let () =
   let batch_backends = read_tool "batch-backends.sh" in
   let box_jobs = read_tool "box-jobs.sh" in
   let machine_verify = read_tool "machine-verify.sh" in
+  let far = read_tool "machine-verify-far.sh" in
+  let vendor = read_tool "vendor-idents-check.sh" in
   let affected_tests = read_tool "affected-tests.sh" in
   let batch_all = Shell_vocab.parse_var_words ~var:"BATCH_ALL_BACKENDS" batch_backends in
   let batch_known = Shell_vocab.parse_fn_case_arms ~fn:"batch_known_backend" batch_backends in
@@ -886,6 +899,13 @@ let () =
   let box_gpu = Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_gpu_backend" box_jobs in
   let box_cpu = Shell_vocab.parse_fn_case_arms ~fn:"box_jobs_cpu_backend" box_jobs in
   let mv_backend = Shell_vocab.parse_machine_verify_backend_case machine_verify in
+  let gpu_lists =
+    [
+      ("tools/machine-verify-far.sh resolution fallback", Shell_vocab.parse_far_fallback far);
+      ("tools/machine-verify-far.sh optional-library control", Shell_vocab.parse_far_others far);
+      ("tools/vendor-idents-check.sh backend case", Shell_vocab.parse_vendor_case vendor);
+    ]
+  in
   let aff_marker = Shell_vocab.parse_affected_marker_backends affected_tests in
   let aff_default = Shell_vocab.parse_affected_default_backends affected_tests in
   let aff_gpu_greps = Shell_vocab.parse_affected_gpu_grep_sites affected_tests in
@@ -928,6 +948,10 @@ let () =
     "tools/machine-verify.sh --backend case is exactly empty plus OCANNL's canonical backends"
     (check_shell_words ~site:"tools/machine-verify.sh (case $backend)"
        ~expected:("" :: vocab.canonical) mv_backend);
+  List.iter gpu_lists ~f:(fun (site, parsed) ->
+      Verdict.p
+        (site ^ " lists exactly OCANNL's GPU backends")
+        (check_shell_words ~site ~expected:vocab.gpu parsed));
   Verdict.p
     "tools/affected-tests.sh valid_marker_backend is exactly OCANNL's canonical backends plus none"
     (check_shell_words ~site:"tools/affected-tests.sh (%valid_marker_backend)"
@@ -992,6 +1016,8 @@ let () =
         aff_marker;
       check_shell_words ~quiet:true ~site:"ctl" ~expected:canonical_with_vulkan aff_default;
     ]
+    @ List.map gpu_lists ~f:(fun (site, parsed) ->
+        check_shell_words ~quiet:true ~site ~expected:gpu_with_vulkan parsed)
     @ List.map gpu_grep_sites ~f:(fun (_, found) ->
         check_shell_words ~quiet:true ~site:"ctl" ~expected:gpu_with_vulkan (Ok found))
     @
@@ -1060,6 +1086,9 @@ let () =
                 }\n"
                box_gpu_pipe))
     && Result.is_error (Shell_vocab.parse_machine_verify_backend_case "")
+    && Result.is_error (Shell_vocab.parse_vendor_case "case ${1:-} in $dynamic) ;; esac")
+    && Result.is_error (Shell_vocab.parse_far_fallback {|*) gpu_backends="$dynamic" ;;|})
+    && Result.is_error (Shell_vocab.parse_far_others "for other in $dynamic; do")
     && Result.is_error
          (Shell_vocab.parse_machine_verify_backend_case
             (Printf.sprintf

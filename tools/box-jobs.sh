@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The single source of the dune width caps for a GPU suite: the one behind a
 # WSL2 `/dev/dxg` bridge, and the native ones the three native GPU boxes'
-# measured correctness slots set -- sourced by tools/sweep.sh (whose
+# measured batch widths set -- sourced by tools/sweep.sh (whose
 # `unit_jobs` decides a sweep unit's width) and by tools/test-run.sh (which
 # injects the local one into a manual run that expressed no width at all, the
 # tightest any backend the batch can hold meets) -- and evaluated on the far
@@ -55,7 +55,7 @@ BOX_JOBS_SDMA_CAP=8
 # ladder ran the forced full hip unit green at dune's default (16) and at 8 --
 # test phase 1046 s and 1105 s, no red stanza, no GPU kernel line, at most 6 of
 # its 12 SDMA queues in use (2026-09-24) -- with the box to itself; its sweep
-# unit takes the per-slot width all the same (box_jobs_sweep_cap says why).
+# unit takes the per-token width all the same (box_jobs_sweep_cap says why).
 
 # The GPU backends subject to a width hazard here (the WSL /dev/dxg bridge or
 # native Linux GPU-slot caps). Metal is excluded on purpose -- macOS has neither
@@ -103,7 +103,7 @@ box_jobs_dest_transport() { # <ssh-destination>; prints dxg, native, or nothing
 # has no 5400-second budget riding on the answer.
 #
 # On a native boot, minix's hip unit takes the SDMA cap above instead of the
-# bridge's. tuf's hip unit and rog-nv's cuda unit take their boxes' per-slot
+# bridge's. tuf's hip unit and rog-nv's cuda unit take their boxes' per-token
 # widths (the local view below), because a sweep unit shares the box with
 # whatever batches hold its correctness slots -- rog-nv's cuda unit now as one
 # of them, inside one of the box's two GPU tokens (gh-ocannl-1177,
@@ -113,7 +113,7 @@ box_jobs_dest_transport() { # <ssh-destination>; prints dxg, native, or nothing
 # a default-width unit beside three `-j 8` hip batches on tuf (40 GPU-holding
 # processes where 24 is the measured budget), or beside two `-j 8` cuda batches
 # on rog, whose third concurrent GPU batch is what ran out of device memory.
-# The per-slot width keeps a unit inside the measured budget whatever else
+# The per-token width keeps a unit inside the measured budget whatever else
 # runs, at a cost the ladders put at 6% on tuf (1105 s against 1046 s), and it
 # bounds how many tests a wedged device hangs at once: on 2026-10-14 (sweep
 # 20261014T051751Z) sixteen tuf hip tests hung together until the unit's cap.
@@ -263,7 +263,7 @@ box_jobs_fleet_rog_host() { # 0 iff this is the fleet's rog-nv-linux, natively b
 # measured. Restated here rather than read from the fleet, because a run
 # launched outside `execution slot` -- by hand, or by a worker that skipped
 # the slot -- must get the same width, and the width must be the same number
-# the slot count was measured at. Every width below is a hip or cuda batch's,
+# the concurrent batches were measured at. Every width below is a hip or cuda batch's,
 # except rog-nv-linux's CPU width; a CPU batch elsewhere is never capped.
 # Measured by lukstafi/ludics-lite#316 (2026-09-23) and #344 (2026-09-24), each box under an exclusive reservation,
 # with 1-4 concurrent targeted batches of 26 backend-exercising stanzas; every
@@ -284,14 +284,15 @@ BOX_JOBS_SDMA_SLOTS=4
 BOX_JOBS_SDMA_SLOT_CAP=$((BOX_JOBS_SDMA_BUDGET / BOX_JOBS_SDMA_SLOTS))
 
 # tuf-amd-linux (discrete gfx1102, 8 GiB, 16 threads, a pool of 12): three
-# slots of -j 8. #344 ran three `-j 8` hip batches at once green (22
+# GPU tokens at -j 8 each. The divisor tracks FLEET_BOX_GPU_TOKENS
+# (lukstafi/ludics#1985). In #344 three `-j 8` hip batches ran at once green (22
 # GPU-holding processes, 4.6 GB of VRAM, 132-143 s per batch against 97-106 s
 # alone), and four `-j 4`, with no kernel GPU line and at most 6 SDMA queues
 # in use in any rung. Uncapped, a tuf batch runs 16 wide, and three of those
 # (48) were never run, so the width is injected here as on minix.
 BOX_JOBS_WIDE_SDMA_BUDGET=24
-BOX_JOBS_WIDE_SDMA_SLOTS=3
-BOX_JOBS_WIDE_SDMA_SLOT_CAP=$((BOX_JOBS_WIDE_SDMA_BUDGET / BOX_JOBS_WIDE_SDMA_SLOTS))
+BOX_JOBS_WIDE_SDMA_TOKENS=3
+BOX_JOBS_WIDE_SDMA_TOKEN_CAP=$((BOX_JOBS_WIDE_SDMA_BUDGET / BOX_JOBS_WIDE_SDMA_TOKENS))
 
 # rog-nv-linux (RTX 5070 Ti Laptop, 12 GiB, 24 cores): four slots, two of them
 # GPU tokens, every batch at -j 8. The bound there is the GPU's memory, not the
@@ -326,7 +327,7 @@ BOX_JOBS_NATIVE_CPU_CAP=8
 
 # The local view, for a run on THIS box: which hazard, if any, a batch of the
 # selected backend meets here -- `dxg` (the bridge), `sdma` (a small copy-engine
-# pool: minix's slots, hip only), `wide-sdma` (a larger one: tuf's slots, hip
+# pool: minix's slots, hip only), `wide-sdma` (a larger one: tuf's GPU tokens, hip
 # only), `nvidia` (a native CUDA box's GPU tokens, cuda only) or `nvidia-cpu`
 # (rog-nv-linux's slots, for a CPU backend, where the fleet runs them). The bridge comes first: a WSL boot
 # keeps its own cap whatever else it reports, and a CPU batch there none.
@@ -358,7 +359,7 @@ box_jobs_hazard_cap() { # <hazard>; prints its cap, or nothing
   case ${1:-} in
     dxg) printf '%s' "$BOX_JOBS_DXG_CAP" ;;
     sdma) printf '%s' "$BOX_JOBS_SDMA_SLOT_CAP" ;;
-    wide-sdma) printf '%s' "$BOX_JOBS_WIDE_SDMA_SLOT_CAP" ;;
+    wide-sdma) printf '%s' "$BOX_JOBS_WIDE_SDMA_TOKEN_CAP" ;;
     nvidia) printf '%s' "$BOX_JOBS_NATIVE_CUDA_CAP" ;;
     nvidia-cpu) printf '%s' "$BOX_JOBS_NATIVE_CPU_CAP" ;;
     *) ;;

@@ -280,25 +280,22 @@ let () =
     (compile ~compiler ~include_dirs
        (prelude
       ^ "let read_tn (tn : tnode) =\n\
-        \  tn.id >= 0 && tn.uid >= 0 && tn.observable && tn.context_owned && tn.host_constant\n\
+        \  tn.id >= 0 && tn.uid >= 0 && tn.observable && Ir.Tnode.known_host_constant tn\n\
         \  && tn.zero_valid && Option.is_none tn.memory_mode_intent && Option.is_none tn.alias_of\n\
         \  && Option.is_none tn.slice_of && Option.is_none tn.code_name\n\
-         let match_tn (tn : tnode) = match tn with { observable; bounds = _; backend_info = _; _ } \
-         -> observable\n\
+         let match_tn (tn : tnode) = match tn with { observable; bounds = _; kind_cell = _; _ } -> \
+         observable\n\
          let mutate_tn (tn : tnode) =\n\
-        \  Ir.Tnode.add_backend_info tn (Base.Sexp.Atom \"x\");\n\
         \  Ir.Tnode.register_before_accessibility_snapshot (fun () -> ())\n"));
   List.iter
     [
       "bounds";
       "memory_mode_intent";
       "observable";
-      "context_owned";
-      "host_constant";
+      "kind_cell";
       "zero_valid";
       "alias_of";
       "slice_of";
-      "backend_info";
       "code_name";
     ] ~f:(fun field ->
       rejected
@@ -313,9 +310,9 @@ let () =
     \    precision_from_data = false; layout_at_creation = false;\n\
     \    id = 0; namespace = \"ocannl\"; uid = 0; label = tn.label;\n\
     \    delayed_prec_unsafe = tn.delayed_prec_unsafe; bounds = Ir.Tnode.Bounds_unknown;\n\
-    \    memory_mode_intent = None; observable = false; context_owned = false;\n\
-    \    host_constant = false; zero_valid = false; alias_of = None; slice_of = None;\n\
-    \    backend_info = tn.backend_info; code_name = None }\n"
+    \    memory_mode_intent = None; observable = false; kind_cell = tn.kind_cell;\n\
+    \    zero_valid = false; alias_of = None; slice_of = None;\n\
+    \    code_name = None }\n"
     private_construction;
   rejected "a tensor node's before_accessibility_snapshot ref is hidden"
     "let hook = Ir.Tnode.before_accessibility_snapshot\n"

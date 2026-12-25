@@ -6,6 +6,7 @@ sibling_b (before sealing): seal_node and seal decide what the policy says, and 
 sibling_b (before sealing): source placement entries and peek answers are untouched: true
 sibling_a (before sealing): domain visits legacy state Virtual: true
 sibling_b (before sealing): domain visits legacy state Never_virtual: true
+divergent sibling compiles leave the shared node dumps identical: true
 sibling_a (post-compile): node domain is non-empty: true
 sibling_a (post-compile): seal_node and seal decide what the policy says, and seal records why: true
 sibling_a (post-compile): source placement entries and peek answers are untouched: true

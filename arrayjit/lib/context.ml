@@ -240,7 +240,7 @@ and persist_undo = {
 }
 
 (* gh-ocannl-1623: write tokens for the buffers independently created roots SHARE. A node every
-   routine of a compile only reads (and that is not [context_owned]) is laid out in its device's
+   routine of a compile only reads (and that is not a parameter) is laid out in its device's
    [constant_buffer_cache]. Since gh-ocannl-1654 only a host-initialized literal is cached
    device-wide there, uploaded once and resolved by every root on the device to the same location --
    the same [Buffer_key] -- while each root keeps a ledger of its own; any other constant is cached
@@ -1680,7 +1680,7 @@ let check_lineage_runnable ctx routine =
 
      A READ-ONLY input must have been written the same way, unless allocation-time zero is declared
      a correct value of it ([Tn.is_zero_valid], gh-ocannl-1462): every gradient is marked at
-     creation, being an accumulator, and [Tn.mark_zero_valid] marks any other. Before, a read-only
+     creation, being an accumulator, and [~zero_valid:true] declares any other. Before, a read-only
      input was accepted once merely allocated, and since [compile] allocates every input the check
      accepted nearly anything, so a forgotten data input read zeros. Neither the running context's
      allocation nor its node-level [initialized_nodes] vouches for the buffer either: a compile
@@ -1709,7 +1709,8 @@ let check_lineage_runnable ctx routine =
              "Context.run: routine %s: required input nodes not initialized: %s. Seed them (e.g. \
               Context.set_values, or a routine writing them run first) before running; a read-only \
               input whose allocation-time zeros are its correct value can instead be declared so \
-              with Ir.Tnode.mark_zero_valid."
+              with { x; zero_valid = true } in %%cd or ~zero_valid:true at creation \
+              (Tensor.zero_valid_term or Ir.Tnode.create)."
              routine.name missing_names));
   (* gh-ocannl-1623: a host literal this lineage did write or reads as its host init, but whose
      device-wide buffer another root has written since: the bytes are that root's, not this
@@ -1732,8 +1733,8 @@ let check_lineage_runnable ctx routine =
               device-wide buffer another independently created context wrote after this lineage \
               last wrote or copied it, so they no longer hold this lineage's values. Re-seed them \
               in this lineage (e.g. Context.set_values), copy them from the writer with \
-              Context.copy, or give each context its own buffer with Ir.Tnode.set_context_owned \
-              before compiling."
+              Context.copy, or give each context its own buffer by making the node a parameter \
+              (TDSL.param or Ir.Tnode.create ~kind:Parameter) before compiling."
              routine.name stale_names));
 
   (* Check execution dependencies *)
@@ -2827,13 +2828,13 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
     List.map reads ~f:(fun (tn, nd) ->
         let proxy =
           Tn.create ~namespace:recompute_namespace
+            ~kind:(Minted { role = Minted_device; by = recompute_provenance })
             (Tn.Specified (Lazy.force tn.Tn.storage_prec))
             ~id:(recompute_id ())
             ~label:(Tn.Label.cons "recompute" tn.Tn.label)
             ~unpadded_dims:(lazy (Tn.dims_without_padding tn))
             ~padding:tn.Tn.padding ()
         in
-        Tn.update_memory_mode proxy Tn.On_device recompute_provenance;
         (tn, proxy, nd))
   in
   let comp =

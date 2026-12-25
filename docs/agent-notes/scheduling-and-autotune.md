@@ -2439,6 +2439,12 @@ files.
   candidates the issue reported were serial whole-routine compiles gh-1340 now refuses. The HIP
   kernel code cache (backend-memory.md#hip-kernel-code-cache) answers the rest: a candidate compiles
   only the kernels it changed.
+- Outside those phases, the link floor cost a median 38.08 ms per compiled CUDA candidate
+  (2.14 ms on cc) and 1.357% of CUDA search time (0.018% on cc) including deduplicated attempts
+  and recompiles, mostly from filtering the traced store during CUDA zero elision
+  (gh-ocannl-2348, `c1a09956da51a3fd7c23d2025441782542cd9226`, rog-nv, `gpt2_mini_train` b8,
+  beam 1, zero rounds, search cut after two attempts per placement arm plus any remaining
+  mandatory seeds).
 - The base compile staying unscheduled is a settled decision, not an oversight (gh-ocannl-552): the
   default pipeline is `maybe_default_schedules` — fission then per-segment annotation, so several
   kernels in general, not one `optimized` to rebase candidates on; every candidate family assumes
@@ -3842,8 +3848,8 @@ files.
   are persistent (ahrefs/ocannl#1000 Slice 5), so none of them can change those, and everything
   downstream (sink, transform, zero elision, alias planning, codegen, `from_prior_context`, link)
   runs as on a fresh lowering. Its traps:
-  - The nodes a lowering references are still shared and mutable: codegen adds to
-    `Tn.backend_info`, and a link proposes value bounds on host-initialized nodes (the drift
+  - The nodes a lowering references are still shared and mutable: codegen can register
+    a display name, and a link proposes value bounds on host-initialized nodes (the drift
     below).
   - What a compile settles (codegen's placements, `plan_alias_spans`' `alias_candidates`) is in the
     code it returns, and reaches a later routine only through the linked context.

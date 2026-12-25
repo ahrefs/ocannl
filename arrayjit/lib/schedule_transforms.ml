@@ -1724,8 +1724,10 @@ let fresh_tile_id =
 
 (* A fresh schedule-minted node of precision [prec] with unpadded [dims], labelled [label] ahead of
    [owner]'s label. *)
-let new_tile prec ~label ~owner dims =
-  Tn.create ~namespace:tile_namespace prec ~id:(fresh_tile_id ())
+let new_tile ~role ~site prec ~label ~owner dims =
+  Tn.create ~namespace:tile_namespace
+    ~kind:(Minted { role; by = site })
+    prec ~id:(fresh_tile_id ())
     ~label:(Tn.Label.cons label owner.Tn.label)
     ~unpadded_dims:(lazy dims)
     ~padding:(lazy None)
@@ -1742,7 +1744,9 @@ let place_tile ?data (opt : Low_level.optimized) tile mode site : Low_level.opti
     traced_store = Map.add_exn opt.traced_store ~key:tile ~data;
   }
 
-let place_local_tile opt tile site = place_tile opt tile Tn.Local site
+let new_local_tile opt ~site prec ~label ~owner dims =
+  let tile = new_tile ~role:Minted_local ~site prec ~label ~owner dims in
+  (tile, place_tile opt tile Tn.Local site)
 
 (* The factor a [Stage] tile axis is compacted by (gh-ocannl-502, generalized by gh-ocannl-1148):
    the gcd of its tile part's coefficients, so [1] when the part is empty or any term is
@@ -2839,11 +2843,13 @@ let stage_hoisted ~(site : Tn.provenance) (opt : Low_level.optimized) ~access ~r
       ]
   in
   let prec = stage_prec in
-  let tile = new_tile (Tn.Specified prec) ~label:"packed" ~owner:source packed_dims in
+  let tile =
+    new_tile ~role:Minted_packed_constant ~site (Tn.Specified prec) ~label:"packed" ~owner:source
+      packed_dims
+  in
   (* A host-initialized constant: [Effectively_constant] intent, materialized in this lineage —
      [allocate_delta] routes it (read-only, host-init-backed) into the per-device constant pool, and
      [Host_inits.mem] keeps it out of the routine's required inputs. *)
-  Tn.update_memory_mode tile Effectively_constant site;
   let opt =
     place_tile
       ~data:{ (default_traced_array tile) with read_only = true }
@@ -2936,8 +2942,9 @@ let stage_in_kernel ~(site : Tn.provenance) (opt : Low_level.optimized) (kp : st
     access
   in
   let extent = stage_extent access and tile_terms = stage_tile_terms decomp in
-  let tile = new_tile (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims in
-  let opt = place_local_tile opt tile site in
+  let tile, opt =
+    new_local_tile opt ~site (Tn.Specified prec) ~label:"tile" ~owner:source tile_dims
+  in
   let copy_loops, load_src_idcs, tile_store_idcs =
     match copy.sc_dense_axes with
     | Some dense_axes ->
@@ -4069,21 +4076,22 @@ let privatize_rewrite ~app ~target ~over ~(acc_site : Tn.provenance) ~(touched_s
           pc
         in
         let extent s = Map.find_exn extents s in
-        let tile =
-          new_tile
+        let tile, updated =
+          new_local_tile !placed ~site:acc_site
             (if wide then Tn.Default tile_prec else Tn.Specified tile_prec)
             ~label:"acc" ~owner:target tile_dims
         in
-        placed := place_local_tile !placed tile acc_site;
+        placed := updated;
         if wide then app.wide_tiles := (target, tile) :: !(app.wide_tiles);
         privatized_tiles := (target, tile) :: !privatized_tiles;
         let touched =
           if not needs_touched_flag then None
           else
-            let flag =
-              new_tile (Tn.Specified Ops.byte) ~label:"acc_touched" ~owner:target tile_dims
+            let flag, updated =
+              new_local_tile !placed ~site:touched_site (Tn.Specified Ops.byte) ~label:"acc_touched"
+                ~owner:target tile_dims
             in
-            placed := place_local_tile !placed flag touched_site;
+            placed := updated;
             Some flag
         in
         let tile_read_idcs =
@@ -4644,7 +4652,8 @@ let split_reduce_rewrite ~axis ~target ~num_blocks ~block_index ~inner_index
   let prec = plan.srp_prec in
   let iprec = Ops.index_prec () in
   let partials =
-    new_tile (Tn.Specified prec) ~label:"partials" ~owner:target
+    new_tile ~role:Minted_device ~site:partials_site (Tn.Specified prec) ~label:"partials"
+      ~owner:target
       (Array.append [| num_blocks |] plan.srp_tgt_dims)
   in
   let placed ~data = place_tile ~data opt partials Tn.On_device partials_site in
@@ -4930,8 +4939,10 @@ let contract_tensorized_accumulator ~lane ~(masks : pad_mask list) (opt : Low_le
         in
         let prec = Lazy.force target.Tn.storage_prec in
         let mint ~label ~site =
-          let tn = new_tile (Tn.Specified prec) ~label ~owner:target [| m; n |] in
-          placed := place_local_tile !placed tn site;
+          let tn, updated =
+            new_local_tile !placed ~site (Tn.Specified prec) ~label ~owner:target [| m; n |]
+          in
+          placed := updated;
           tn
         in
         let fragment = mint ~label:"fragment" ~site:(Site "178:mma-fragment") in
@@ -6845,8 +6856,12 @@ let fold_mma_rewrite ~query ~lane ~block ~width ~(tile_site : Tn.provenance)
   let site = plan.fmp_site in
   let placed = ref opt in
   let mint ~label ~like d =
-    let tile = new_tile (Tn.Specified (Lazy.force like.Tn.storage_prec)) ~label ~owner:like d in
-    placed := place_local_tile !placed tile tile_site;
+    let tile, updated =
+      new_local_tile !placed ~site:tile_site
+        (Tn.Specified (Lazy.force like.Tn.storage_prec))
+        ~label ~owner:like d
+    in
+    placed := updated;
     tile
   in
   let s2 = mint ~label:"shared" ~like:site.fs_s [| width; plan.fmp_bk |] in

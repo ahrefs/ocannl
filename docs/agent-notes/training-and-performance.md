@@ -62,7 +62,7 @@ files.
   provenance, not lineage ancestry: the source holds no buffer of it (the round trip reads the
   literal or recomputes it), or the source ledger's `current_writers` names, for that buffer, the
   routine of the source's own lineage carrying the fetch. A source compiled with the forward but not
-  yet run still holds its seed. A copy that moves nothing (one buffer), a `host_constant` literal
+  yet run still holds its seed. A copy that moves nothing (one buffer), a host-constant literal
   (its link-time upload is no run) and a merge fill are let through. The autotuner's timing restore
   reaches no such node: a hosted constant has no written code and a view
   of a fetched parent no assignment (`timing_state_nodes`).
@@ -309,6 +309,9 @@ files.
   `EXPLAIN_ONLY=<run dir>` re-scores a past run's sites at the checkout's revision against that
   run's `rank_<site>.tsv` rows, timing no candidate: a ranking-score change's before/after agreement
   check is two such runs (base, head) on one run dir, a correctness batch, not a measurement.
+  To check that a code change or refit preserves candidate listing order, admission and scored
+  status even if the ranking changes, use `gh1442_agreement.py --compare BEFORE AFTER`, adding
+  `--winner LABEL` for each winner to retain or `--scores` to compare printed scores too.
   When a profile needs its own timing cell, the driver saves the stock rows as
   `rank_<site>.tsv.stock` and marks the main TSV before the profile can append. Keep both files
   for replay. `EXPLAIN_ONLY` takes the snapshot from the archive and names the missing

@@ -50,9 +50,12 @@ let host (t : Tensor.t) = Lazy.force (Option.value_exn (Ir.Host_inits.find t.val
 
 let packing prec id =
   let nd = raw prec ~padded:false in
-  let t = TDSL.rebatch ~l:"pack_literal" nd () in
-  let source = t.Tensor.value in
-  Tn.set_host_constant source;
+  let source, init =
+    Tn.create_from_padded ~mutable_:false ~id
+      ~label:(Tn.Label.of_string "pack_literal")
+      ~ndarray:nd ~padding:None ()
+  in
+  Ir.Host_inits.register source init;
   let target = Ll_test.node_factory ~prec ~first_id:id ~dims () "pack_output" in
   let i = Ll_test.sym () and j = Ll_test.sym () in
   let at = [| Ll_test.iter i; Ll_test.iter j |] in

@@ -566,7 +566,7 @@ struct
             Ir.Tnode.update_memory_mode t.Tensor.value Ir.Tnode.Never_virtual (Site "99:test-setup");
             t)
       ~check_nodes:(fun nodes ->
-        let mode_of t = Option.map t.Tensor.value.memory_mode_intent ~f:fst in
+        let mode_of t = Option.map (Ir.Tnode.declared_mode t.Tensor.value) ~f:fst in
         let has_none = List.exists nodes ~f:(fun t -> Option.is_none (mode_of t)) in
         let has_on_device =
           List.exists nodes ~f:(fun t ->

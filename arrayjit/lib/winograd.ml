@@ -56,7 +56,9 @@ let mint ~site_key ~role ~(like : Tn.t) prec dims =
     match role with `Kernel -> "wino_u" | `Input -> "wino_v" | `Product -> "wino_m"
   in
   let tn =
-    Minted.mint ~memory_mode:(Tn.Never_virtual, provenance) ~like
+    Minted.mint
+      ~kind:(Minted { role = Minted_scratch; by = provenance })
+      ~like
       ~key:(role_label ^ "|" ^ site_key)
       ~label:role_label
       ~dims:(lazy dims)

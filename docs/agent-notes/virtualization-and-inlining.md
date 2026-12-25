@@ -468,7 +468,7 @@ files.
   multi-cell literal read off its own cell stays a buffer read. For intent-constant nodes
   (`Effectively_constant`, such as small `term_init`/`number`), this also keeps permitted seeds
   visible to readers before the fetch-owning routine is compiled (`recompute_on_read`,
-  `test_one_hot_embedding_lookup` pin what that keeps). Marked `host_constant` ndarray literals
+  `test_one_hot_embedding_lookup` pin what that keeps). Persistent ndarray literals
   instead refuse host writes even before compilation (gh-ocannl-2021). Rows: `fixed_component_*` and `declared_virtual_union` in
   `virtual_rejection_boundary.ml`.
 - **A range guard's bounds are emitted exactly or not at all** (gh-ocannl-2800, gh-ocannl-2867).

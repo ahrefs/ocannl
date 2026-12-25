@@ -26,8 +26,6 @@ Site -- arrayjit/lib/low_level.ml, close_replay_read:
   162:cyclic-virtual-replay
 Site -- arrayjit/lib/low_level.ml, decide_materialized:
   31:decide-materialized
-Site -- arrayjit/lib/low_level.ml, footprint_prologue:
-  153:footprint-scratch
 Site -- arrayjit/lib/low_level.ml, loop_proc:
   151:cleanup-dropped-zero-out
   152:cleanup-dropped-set
@@ -41,12 +39,13 @@ Site -- arrayjit/lib/low_level.ml, plc:
   1011:synthetic-read
 Site -- arrayjit/lib/low_level.ml, refuse_mid_write:
   163:shared-loop-mid-write-read
-Site -- arrayjit/lib/low_level.ml, scatter_accum_node:
-  2444:scatter-accum
-Site -- arrayjit/lib/low_level.ml, scatter_index_carrier:
-  2816:scatter-index-carrier
+Site -- arrayjit/lib/low_level.ml, scratch:
+  153:footprint-scratch
 Site -- arrayjit/lib/low_level.ml, settled_by:
   1000:routine-settlement
+Site -- arrayjit/lib/low_level.ml, tn:
+  2444:scatter-accum
+  2816:scatter-index-carrier
 Site -- arrayjit/lib/low_level.ml, traced_store:
   35:read-only-shared
   37:read-only-input
@@ -59,10 +58,10 @@ Site -- arrayjit/lib/prefix_scan.ml, provenance:
   1758:prefix-scan-state
 Site -- arrayjit/lib/schedule.ml, crossing_promotions:
   177:fission-multi-segment
+Site -- arrayjit/lib/schedule.ml, masks:
+  2443:scatter-mask
 Site -- arrayjit/lib/schedule.ml, pr:
   178:fission-live-range-crossing
-Site -- arrayjit/lib/schedule.ml, scatter_packet_nests:
-  2443:scatter-mask
 Site -- arrayjit/lib/schedule_transforms.ml, apply_fold_mma:
   1003:fold-mma-shared-tile
 Site -- arrayjit/lib/schedule_transforms.ml, apply_privatize:
@@ -79,22 +78,19 @@ Site -- arrayjit/lib/schedule_transforms.ml, optimize_ctx:
   486:epilogue-workgroup-shared
 Site -- arrayjit/lib/schedule_transforms.ml, scratch:
   1736:mma-pad-scratch
-Site -- arrayjit/lib/tnode.ml, tn:
+Site -- arrayjit/lib/serial_workgroup.ml, kind:
+  1004:serial-workgroup-local
+Site -- arrayjit/lib/tnode.ml, mode_of_kind:
+  24:literal-constant
   49:ndarray-backed
+Site -- arrayjit/lib/tnode.ml, parameter_mode:
+  241:param-value
 Site -- arrayjit/lib/winograd.ml, provenance:
   505:winograd-transform
 Site -- lib/train.ml, set_materialized:
   28:set-materialized
 Site -- lib/train.ml, set_virtual:
   29:set-virtual
-Site -- tensor/tensor.ml, literal:
-  24:literal-constant
-Site -- tensor/tensor.ml, ndarray:
-  24:literal-constant
-Site -- tensor/tensor.ml, param:
-  241:param-value
-Site -- tensor/tensor.ml, tn:
-  49:ndarray-backed
 Site via Non_virtual -- arrayjit/lib/low_level.ml, check_and_store_virtual:
   4:lhs-idcs-differ
   5:index-not-groundable
@@ -167,15 +163,15 @@ arrayjit/lib/online_softmax_fold.ml -- 148
 arrayjit/lib/prefix_scan.ml -- 1758
 arrayjit/lib/schedule.ml -- 177 178 2443
 arrayjit/lib/schedule_transforms.ml -- 175 176 178 184 185 486 1003 1736 2546
-arrayjit/lib/tnode.ml -- 1 16 17 36 39 41 49 161
-arrayjit/lib/tnode.mli -- 13 39 49 1000
+arrayjit/lib/serial_workgroup.ml -- 1004
+arrayjit/lib/tnode.ml -- 1 16 17 24 36 39 41 49 161 241
+arrayjit/lib/tnode.mli -- 13 39 1000
 arrayjit/lib/winograd.ml -- 505
 arrayjit/lib/winograd.mli -- 505
 benchmarks/report-gh612-hip.md -- 41
 docs/agent-notes/virtualization-and-inlining.md -- 8 9 10 13 19 37 39 40 41 51 52 141 142 143 144 147 148 149 154 155 156 157 158 159 162 163 164 165 166 1000
 docs/lowering_and_inlining.md -- 4 5 7 8 9 10 11 12 13 14 16 18 19 39 41 51 52 140 141 142 143 144 145 146 147 148 149 151 152 154 155 156 157 158 1000
 lib/train.ml -- 28 29
-tensor/tensor.ml -- 24 49 241
 test/operations/capture_pass_side_effects.expected -- 19
 test/operations/capture_pass_side_effects.ml -- 9 12 13 19
 test/operations/checked_range_folds.expected -- 13 145 166
@@ -188,6 +184,7 @@ test/operations/local_host_access.ml -- 39
 test/operations/observability_query.expected -- 39 1000
 test/operations/observability_query.ml -- 39
 test/operations/persistent_state.ml -- 29
+test/operations/placement_policy_equivalence.ml -- 24 49 241
 test/operations/provenance_tag_inventory.ml -- 178
 test/operations/recompute_on_read.ml -- 39
 test/operations/scan_loop.expected -- 148

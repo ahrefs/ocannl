@@ -54,10 +54,7 @@ let () =
 
 let input_case ~zero_valid =
   Tensor.unsafe_reinitialize ();
-  let x =
-    Tensor.term ~label:[ "embedded_input" ] ~grad_spec:Tensor.Prohibit_grad ~output_dims:[ 4 ] ()
-  in
-  if zero_valid then Ir.Tnode.mark_zero_valid x.value;
+  let x = Tensor.zero_valid_term ~zero_valid ~label:[ "embedded_input" ] ~output_dims:[ 4 ] () in
   let y = NTDSL.pointmul x (NTDSL.number 2.) () in
   Train.set_materialized x.value;
   Train.set_materialized y.value;

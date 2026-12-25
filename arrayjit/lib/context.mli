@@ -508,7 +508,7 @@ val run : t -> routine -> t
     computation (a node embedded in the routine, declared zero-valid) or is seeded with
     {!set_values}. A read-only input must have been written the same way -- the buffer the routine
     binds, not merely the node in some context -- unless allocation-time zero is declared its
-    correct value ({!Ir.Tnode.mark_zero_valid}; every gradient is marked at creation, being an
+    correct value ([~zero_valid:true] at creation; every gradient is marked at creation, being an
     accumulator), so a forgotten data input is refused rather than read as zeros (gh-ocannl-1462).
 
     With the [debug_fill_fresh_outputs] configuration key (gh-ocannl-1873, on in the test suite's
@@ -516,7 +516,8 @@ val run : t -> routine -> t
     nothing has written yet starts from {!Ir.Ops.debug_fill_value} instead of allocation's zero, so
     a write the routine owed and did not do shows in its results. Such a node is no more written, to
     the checks above, than it was. State an embedded node really starts from zero is declared with
-    {!Ir.Tnode.mark_zero_valid}, in [%cd] as [{ x; zero_valid = true }].
+    [Tensor.zero_valid_term ~zero_valid:true] or [Ir.Tnode.create ~zero_valid:true], in [%cd] as
+    [{ x; zero_valid = true }].
 
     Before any of that, the routine's {!field-requires} (gh-ocannl-1724): each backprop fragment its
     gradient writes flow into must be owned by a routine of its lineage, or nothing would ever
@@ -528,13 +529,12 @@ val run : t -> routine -> t
     refusal ({!Utils.User_error}) names the fragment and any owner compiled outside the lineage; the
     fix is to compile one routine from the context the other's compile returned.
 
-    A node every routine of a compile only reads (and that is not made context-owned by
-    [Ir.Tnode.set_context_owned]) lives in its device's constant pool, which every independently
-    created context on that device shares (the routine's [shared_reads]). Each such context keeps
-    its own ledger, so a write one of them makes there would silently change what another's routine
-    reads; {!run} therefore also refuses a read of such a buffer that another root wrote after this
-    lineage last wrote it, or adopted it by a {!copy} (gh-ocannl-1623). Within one root its compile
-    siblings share the buffer as before.
+    A node every routine of a compile only reads (and that is not a parameter) lives in its device's
+    constant pool, which every independently created context on that device shares (the routine's
+    [shared_reads]). Each such context keeps its own ledger, so a write one of them makes there
+    would silently change what another's routine reads; {!run} therefore also refuses a read of such
+    a buffer that another root wrote after this lineage last wrote it, or adopted it by a {!copy}
+    (gh-ocannl-1623). Within one root its compile siblings share the buffer as before.
 
     The routine's static-index bindings are read HERE, not when the device gets to the work: the
     dispatch carries the values they hold at this call, so a caller may rebind them for the next run

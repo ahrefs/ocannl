@@ -256,8 +256,8 @@ type ternary_type =
 [@@deriving equal, sexp_of]
 
 (** Terminal fetches accepted by {!Tensor.term}. Excludes {!Ir.Assignments.Slice}, whose only
-    frontend producer is {!Operation.slice} ([\@|]), which records {!Ir.Tnode.set_slice_of} and
-    relates shapes through {!Batch_slice}. *)
+    frontend producer is {!Operation.slice} ([\@|]), which records {!Ir.Tnode.slice_of} and relates
+    shapes through {!Batch_slice}. *)
 type terminal_fetch_op =
   | Constant of float
   | Constant_bits of int64
@@ -430,7 +430,7 @@ val with_construction_window : (unit -> 'a) -> 'a
     the operation has not registered its constraints yet and a finalization there would close its
     operands without them (gh-ocannl-830). *)
 
-type registered_step = private update_step
+type registered_step = private update_step [@@deriving sexp_of]
 (** A step that passed registration. A rewind or reset can still discard it. *)
 
 val propagate_shapes : update_step -> registered_step

@@ -62,6 +62,7 @@
 32, compiled: from_host to a view of a literal: the refusal names Operation.init: true
 32: the literal keeps its registered values: true
 32: the forward of the view reads them: true
+materialization preserves ndarray constancy alone: true
 a number before compilation: the refusal names Context.set_values: true
 a number before compilation: the refusal names num_seed: true
 a number before compilation: the refusal names a literal: true
@@ -98,3 +99,5 @@ the fetch-write refusal names default_reset: true
 the fetch-write refusal names gh-ocannl-2104: true
 the fetch-write refusal names Operation.init ~mutable_:true: true
 a fetch reset of an opted-out init clears the reader's input: true
+a computed batch projection owns its result: true
+batch ReLU reads its selected literal row: true

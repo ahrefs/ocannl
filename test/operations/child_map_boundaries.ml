@@ -631,9 +631,8 @@ let () =
 (* --- (f) hosted_constant_inits_to_link_time does not collapse an emptied Scan_loop --- *)
 let () =
   let make_hosted label value =
-    let tn = mk label in
+    let tn = mk ~kind:(Host_data { mutable_ = false }) label in
     Ll.materialize tn;
-    Tn.set_host_constant tn;
     let nd = Ir.Ndarray.create_array ~debug:label Ops.single ~dims:[| n |] ~padding:None in
     Ir.Ndarray.set_flat_values nd (Array.create ~len:n value);
     Ir.Host_inits.register tn (lazy nd);

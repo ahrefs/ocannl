@@ -91,6 +91,34 @@ val leading_provenance : provenance -> provenance
 (** The decision the later ones refined: the leftmost tag of a {!Refined} chain, which
     {!Placements.seal} builds left-nested. *)
 
+(** Initial placement of a compiler-created node. *)
+type minted_role =
+  | Minted_virtual  (** [Virtual] intermediate. *)
+  | Minted_local  (** [Local] tile or replica. Fission may promote it to [On_device]. *)
+  | Minted_scratch  (** [Never_virtual] scratch. The placement policy chooses its storage. *)
+  | Minted_device  (** [On_device] temporary. *)
+  | Minted_packed_constant  (** [Effectively_constant] panel packed from host data. *)
+[@@deriving sexp_of, equal]
+
+(** Construction facts that supply the starting mode for subsequent requests. *)
+type kind =
+  | Computed  (** No initial placement constraint. *)
+  | Literal_constant of { persistent : bool }
+      (** [Effectively_constant]. A persistent literal retains host constancy after materialization.
+          Numbers and bits are constant only while the declaration remains [Effectively_constant].
+      *)
+  | Host_data of { mutable_ : bool }
+      (** [On_device]. Setting [mutable_ = false] promises values equal to the registered host data
+          until promotion to a parameter. *)
+  | Parameter  (** [On_device]. Only parameters keep a per-context buffer even when read-only. *)
+  | Minted of { role : minted_role; by : provenance }
+      (** A compiler-created node with the placement and provenance of its minting site. *)
+[@@deriving sexp_of, equal]
+
+module Kind_cell : sig
+  type t [@@deriving sexp_of]
+end
+
 type delayed_prec =
   | Default of Ops.prec
   | Inferred of Ops.prec Utils.Lazy.t
@@ -279,13 +307,8 @@ type t = private {
   mutable bounds : bounds_state;
       (** Scalar value bounds summary; see {!bounds_state} for the lifecycle. *)
   mutable memory_mode_intent : (memory_mode * provenance) option;
-      (** The tnode's {e declared intent} -- requests made at graph-construction time (parameter and
-          constant marking, [Train.set_materialized], op-support [Never_virtual]), paired with a
-          {!provenance} tag saying which request it was. Since the context-scoped memory-modes split
-          (docs/design/context-scoped-memory-modes.md) this is monotone, side-effect free to read,
-          and never written by the compilation pipeline: placement {e decisions} are
-          per-compilation-lineage, recorded in {!module-Placements} tables riding
-          [Low_level.optimize_ctx]. *)
+      (** Result of later requests on the initial kind. Use {!declared_mode} for their combined
+          effect, including a node nobody has requested yet. *)
   mutable observable : bool;
       (** Declared host-observation intent (docs/design/context-scoped-memory-modes.md category 2):
           someone intends to read this node's values (printing, persistence, inspection).
@@ -295,40 +318,29 @@ type t = private {
           recomputation -- so the only constraint this imposes on placement is: do not resolve the
           node into the [Local]-dependent unobservable class ({!Placements.seal} resolves
           [Never_virtual] to [On_device] rather than [Local] for observable nodes). *)
-  mutable context_owned : bool;
-      (** The node can be mutated independently in each context (a model parameter). Even when a
-          routine only reads it, it must use working storage rather than a constant pool (cached per
-          root, or per device for a host literal). Set at graph construction and never cleared. *)
-  mutable host_constant : bool;
-      (** Declared value-constancy: the node's values are fixed at construction and always equal its
-          registered host-init data. Set by [Tensor.ndarray], [Operation.init] by default, and
-          eligible loaders. Parameterization clears it when the value becomes mutable. This carries
-          the constancy that [Effectively_constant] intent cannot: ndarray-backed nodes are minted
-          [On_device] (provenance [Site "49:ndarray-backed"]), so the memory-mode lattice has no
-          room left for the constant marking. Consumed by [Schedule.Stage]'s hoisted packing
-          (gh-ocannl-470) to justify materializing a repacked copy once per device. *)
-  mutable zero_valid : bool;
+  kind_cell : Kind_cell.t;
+      (** Fixed at construction except for promotion of an open frontend initializer. *)
+  zero_valid : bool;
       (** Declared accumulator semantics: allocation-time zero is a correct value for this node, so
           [Context.run] may bind it as a READ-ONLY input that nothing has written (gh-ocannl-1462),
           and [debug_fill_fresh_outputs] leaves it at that zero where a routine carrying it as
           embedded state reads it first (gh-ocannl-1966). Set at creation of every gradient node (by
-          [Tensor]) and by {!mark_zero_valid}, never cleared. It is permission to consume the zeros
-          a fresh buffer holds, not evidence that a buffer was written: it does not excuse an
-          unwritten read-before-write input, nor any other node aliasing or slicing this one. *)
+          [Tensor]) and by [~zero_valid:true]. It is permission to consume the zeros a fresh buffer
+          holds, not evidence that a buffer was written: it does not excuse an unwritten
+          read-before-write input, nor any other node aliasing or slicing this one. *)
   mutable alias_of : (t * Indexing.static_symbol) option;
       (** When [Some (parent, batch_idx)], this node is a zero-copy slice-alias *view* of [parent]:
           it owns no buffer of its own, and every read/write of it is redirected (during lowering)
           to [parent] with [batch_idx] prepended as the leading index. Set by [Assignments.lower]
           for alias-eligible [Fetch.Slice]s; orthogonal to {!field-memory_mode_intent}. The strong
           reference to [parent] also keeps it reachable for as long as the alias is. *)
-  mutable slice_of : (t * Indexing.static_symbol) option;
+  slice_of : (t * Indexing.static_symbol) option;
       (** When [Some (parent, batch_idx)], this node is an [\@|] sub-tensor slice of [parent]. Set
           *eagerly at construction* (independent of alias eligibility), so it is a superset of
           {!field-alias_of}: every confirmed alias is a slice, but an ineligible slice (precision-
           converting, padded, virtual parent) is still a slice that falls back to a materializing
           copy. Used to reject direct host access (read/write the parent instead) -- including the
           window before lowering decides eligibility, where {!field-alias_of} is still [None]. *)
-  mutable backend_info : Sexp.t;
   mutable code_name : Debug_name.t option;
 }
 [@@deriving sexp_of]
@@ -440,46 +452,29 @@ val is_slice : t -> bool
     construction, independent of alias eligibility. A superset of {!is_alias}. *)
 
 val slice_of : t -> (t * Indexing.static_symbol) option
+val kind : t -> kind
 
-val set_slice_of : t -> parent:t -> batch_idx:Indexing.static_symbol -> unit
-(** Marks [tn] as an [\@|] slice of [parent] eagerly at construction (before alias eligibility is
-    known). Idempotent. *)
+val declared_mode : t -> (memory_mode * provenance) option
+(** Construction mode refined by subsequent requests, independent of a lineage. *)
+
+val promote_to_parameter : t -> unit
+(** For [Tensor.param] on an open initializer. Preserves an earlier device declaration. Raises
+    [Invalid_argument] for a fixed kind. *)
+
+val seal_kind : t -> unit
+(** Called by the frontend at successful shape closure. *)
 
 val known_constant : t -> bool
 
 val known_host_constant : t -> bool
-(** Whether [tn]'s values are declared fixed at construction, forever equal to its registered
-    host-init data (see {!field-host_constant}). Includes [known_constant] intent: small constants
-    keep the [Effectively_constant] marking (their creation does not pass through the
-    [On_device]-minting ndarray-backed path). *)
-
-val set_context_owned : t -> unit
-(** Declares that [tn] needs independently mutable storage in each context. Monotone: set, never
-    cleared. *)
-
-val set_host_constant : t -> unit
-(** Declares that [tn]'s values are fixed at construction (host-init-backed literal).
-    Parameterization clears this declaration when the value becomes mutable. *)
-
-val clear_host_constant : t -> unit
-(** Withdraws literal constancy when parameterization makes the value mutable. *)
-
-val mark_zero_valid : t -> unit
-(** Declares that allocation-time zero is a correct value of [tn] (see {!field-zero_valid}): a
-    routine may then read it, read-only, before anything writes it, and embedded state the routine
-    reads first stays at that zero under [debug_fill_fresh_outputs]. Gradients are marked at
-    creation; mark any other read-only accumulator or zero-started state the same way, before
-    compiling, in [%cd] with [{ x; zero_valid = true }]. *)
+(** True for immutable host data, persistent ndarray literals and a declaration still
+    [Effectively_constant]. Only the last applies to [number] and [bits]. *)
 
 val is_zero_valid : t -> bool
 val known_non_virtual : t -> bool
 val known_virtual : t -> bool
 val mode_is_unspecified : t -> bool
 val update_memory_mode : t -> memory_mode -> provenance -> unit
-
-val add_backend_info : t -> Sexp.t -> unit
-(** Appends [elem] to [tn]'s {!field-backend_info} diagnostic sexp if not already present. *)
-
 val update_prec : ?only_if:(Ops.prec -> bool) -> t -> Ops.prec -> unit
 val update_infer_prec : ?only_if:(Ops.prec -> bool) -> t -> Ops.prec Utils.Lazy.t -> unit
 val follow_prec : ?only_if:(Ops.prec -> bool) -> t -> Ops.prec Utils.Lazy.t -> unit
@@ -506,6 +501,7 @@ val open_snapshot_settled : open_snapshot -> bool
 (** Whether the node's precision began settling after the snapshot: the rewind cannot reset it. *)
 
 val restore_open : open_snapshot -> unit
+(** Raises [Invalid_argument] if the node is fixed. A snapshot cannot undo shape closure. *)
 
 val open_snapshot_differences : open_snapshot -> string list
 (** The fields of the node that differ from the snapshot (physically), by name: a diagnostic. *)
@@ -560,13 +556,11 @@ type t_set = (t, comparator_witness) Set.t [@@deriving sexp_of]
 (** {2 Per-context placement resolution}
 
     The context-scoped side of the memory-mode split (docs/design/context-scoped-memory-modes.md):
-    {!field-memory_mode_intent} on the tnode is *declared intent* -- requests made at
-    graph-construction time (user [set_materialized], parameter/constant marking, op-support
-    [Never_virtual]) -- while the *decisions* (resolving to [Virtual] / [Local] / [On_device]) are
-    recorded here, per compilation lineage. A persistent {!Placements.open_} rides
-    [Low_level.optimize_ctx]: a pass takes it and returns the updated one, so sibling compiles from
-    the same context are hermetic (a candidate compile cannot poison another's placement
-    resolution), while child contexts inherit the lineage's decisions ({!Placements.commit}).
+    {!declared_mode} combines the node's kind with subsequent requests. Decisions are recorded here,
+    per compilation lineage. A persistent {!Placements.open_} rides [Low_level.optimize_ctx]: a pass
+    takes it and returns the updated one, so sibling compiles from the same context are hermetic (a
+    candidate compile cannot poison another's placement resolution), while child contexts inherit
+    the lineage's decisions ({!Placements.commit}).
 
     Lookups fall back to the tnode's intent when the lineage has not yet decided; updates apply the
     same lattice as {!update_memory_mode} but never write the tnode. Intent strengthened after a
@@ -577,8 +571,7 @@ module Placements : sig
       {!sealed} holds the immutable decisions a lineage's compiled routines depend on; {!open_}
       holds a compile's revisable proposals over an inherited {!sealed} lineage, confining
       [Never_virtual] constraints to {!open_}. {!seal} and {!seal_node} share a single internal
-      default-policy resolver; until Slice 7 adds [Tnode.kind], the resolver reads
-      {!field-memory_mode_intent} and {!field-observable} through an internal adapter. *)
+      default-policy resolver reading {!declared_mode} and {!field-observable}. *)
 
   type node
   type sealed [@@deriving sexp_of]
@@ -780,9 +773,17 @@ val clear_registry : unit -> unit
     constructor, the one site that waives the alert, enters it there. A node a compiler pass, a
     persistence load or a test creates is no open work and stays valid across a rewind. Every
     exported value that creates a node carries the alert ([test/operations/open_node_scan] derives
-    the creators from [fresh_uid] and checks it). *)
+    the creators from [fresh_uid] and checks it).
+
+    Only the recording constructor passes [~frontend:true] to allow parameter promotion until shape
+    closure. Raw nodes default to [Computed] and data-backed creators to mutable host data.
+    [~zero_valid:true] declares allocation-time zero a valid initial value. *)
 
 val create :
+  ?frontend:bool ->
+  ?kind:kind ->
+  ?zero_valid:bool ->
+  ?slice_of:t * Indexing.static_symbol ->
   ?namespace:string ->
   ?stated:Ops.prec option Utils.Lazy.t ->
   delayed_prec ->
@@ -799,6 +800,9 @@ val create :
      -frontend_unrecorded"]
 
 val create_from_padded :
+  ?frontend:bool ->
+  ?mutable_:bool ->
+  ?zero_valid:bool ->
   ?namespace:string ->
   id:int ->
   label:Label.t ->
@@ -813,6 +817,9 @@ val create_from_padded :
      -frontend_unrecorded"]
 
 val create_with_reshape :
+  ?frontend:bool ->
+  ?mutable_:bool ->
+  ?zero_valid:bool ->
   id:int ->
   label:Label.t ->
   base_ndarray:Ndarray.t ->

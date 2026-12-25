@@ -16,8 +16,9 @@
  ; remembers to pin them. Today it imports orchestrate, strict_json, bench_output, display_safe,
  ; gh675_cells, gh998_cells, gh1002_cells, gen_fixtures, bench_venv, cell_group, fixture_digest,
  ; runners.bench_common, test.test_cell_group, test.test_bench_line_scan, test.test_modes,
- ; test.test_fixture_compare and test_cells, runs gh1003_summary.py, gh612_parity.py,
- ; gh728_protocol.py and ab.py by path, and its venv-interpreter scan, like its bench-line reader
+ ; test.test_fixture_compare, test.test_gh1442_agreement and test_cells, runs gh1003_summary.py,
+ ; gh612_parity.py, gh728_protocol.py, gh1442_agreement.py and ab.py by path, and its
+ ; venv-interpreter scan, like its bench-line reader
  ; scan, reads every `*.py` here and under runners/ at any depth -- hence the recursive glob, the
  ; same population as the scan's `runners/**/*.py`. The json.loads inventory and table-row scan
  ; read every `*.py` and `*.sh` here and under runners/ (an unlisted script is invisible to them).

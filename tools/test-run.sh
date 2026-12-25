@@ -745,7 +745,7 @@ targets_splice() { # dune argv -> targets_spliced
 # batches at once on each native GPU box (lukstafi/ludics-lite#316 and ludics-lite#344),
 # measured at a width per batch: minix's small SDMA queue pool is device-wide,
 # so hip batches at dune's default can drain it between them, and tuf's and
-# rog-nv's slots were measured at -j 8, not at their 16 and 24 cores. rog-nv's
+# rog-nv's GPU batches were measured at -j 8, not at their 16 and 24 cores. rog-nv's
 # four slots admit only two batches to its GPU (the fleet's GPU tokens), so the
 # other two are CPU batches', and those were only ever measured at -j 8 too
 # (gh-ocannl-1065). A slot count that holds only while every caller remembers
@@ -847,13 +847,13 @@ hazard_why() { # <hazard>
   tools/box-jobs.sh; the signature is in the native-boot bullets of
   docs/agent-notes/build-and-test.md#gpu-boxes-job-caps-and-runtime-refusals.' \
       "$BOX_JOBS_SDMA_SLOT_CAP" "$BOX_JOBS_SDMA_SLOTS" "$BOX_JOBS_SDMA_BUDGET" ;;
-    wide-sdma) printf 'The fleet'"'"'s %s correctness
-  slots on this box were measured at -j %s each, %s hip-width between them;
-  uncapped, a batch here runs at dune'"'"'s default width, and that many at once
-  were never measured (lukstafi/ludics-lite#344). The cap lives in
+    wide-sdma) printf 'The fleet'"'"'s %s GPU tokens
+  (FLEET_BOX_GPU_TOKENS) admit one hip batch each. Those batches ran together
+  at -j %s each, %s jobs in all (lukstafi/ludics-lite#344). Running them all
+  at dune'"'"'s default width was never measured. The cap lives in
   tools/box-jobs.sh; the evidence is in the native-boot bullets of
   docs/agent-notes/build-and-test.md#gpu-boxes-job-caps-and-runtime-refusals.' \
-      "$BOX_JOBS_WIDE_SDMA_SLOTS" "$BOX_JOBS_WIDE_SDMA_SLOT_CAP" "$BOX_JOBS_WIDE_SDMA_BUDGET" ;;
+      "$BOX_JOBS_WIDE_SDMA_TOKENS" "$BOX_JOBS_WIDE_SDMA_TOKEN_CAP" "$BOX_JOBS_WIDE_SDMA_BUDGET" ;;
     nvidia) printf 'The fleet runs %s GPU tokens of
   %s correctness slots on this box (lukstafi/ludics-lite#391): the %s cuda
   batches the tokens admit were measured at -j %s each, and three or four such

@@ -230,7 +230,7 @@ module type Device_config_common = sig
 end
 
 (** The key of a device's constant cache (gh-ocannl-1654). A node every routine of a compile only
-    reads, and that is not [context_owned], lives in a constant pool that outlives the context that
+    reads, and that is not a parameter, lives in a constant pool that outlives the context that
     allocated it, until the last release unit binding it is released ({!device.constant_owners}). A
     host-initialized literal ({!Host_inits}) is [Shared]: one buffer per device, uploaded once,
     which every root on the device binds while any of them holds it. Any other such node -- a data

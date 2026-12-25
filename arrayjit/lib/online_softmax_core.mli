@@ -29,7 +29,7 @@ val allow_unobserved : rewrite:string -> Tnode.t list -> unit option
 (** The rewrite's one memo and namespace, whichever shape mints. *)
 module Minted : sig
   val mint :
-    ?memory_mode:Tnode.memory_mode * Tnode.provenance ->
+    kind:Tnode.kind ->
     like:Tnode.t ->
     key:string ->
     label:string ->

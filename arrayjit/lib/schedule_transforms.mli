@@ -276,4 +276,12 @@ val map_scalar :
   fidx:(Indexing.axis_index -> Indexing.axis_index) -> Low_level.scalar_t -> Low_level.scalar_t
 
 val range_guard : iprec:Ops.prec -> Indexing.axis_index -> int -> Low_level.scalar_t
-val new_tile : Tn.delayed_prec -> label:string -> owner:Tn.t -> int array -> Tn.t
+
+val new_tile :
+  role:Tn.minted_role ->
+  site:Tn.provenance ->
+  Tn.delayed_prec ->
+  label:string ->
+  owner:Tn.t ->
+  int array ->
+  Tn.t
