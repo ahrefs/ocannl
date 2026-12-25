@@ -21,17 +21,19 @@
 
    No [Untimed] field is read outside [device_description.ml] (record literals SET them; a field
    access or a binding record pattern READS), the accessor [Backend_intf.untimed_limits] is
-   referenced only from [arrayjit/lib/autotune.ml] and [arrayjit/lib/autotune_ranking.ml]. Across
-   those two files no top-level definition [Autotune.tune] reaches references one that
-   (transitively) reaches the accessor -- past two sanctions: the seeded plan, wherever a definition
-   [tune] reaches that names the plan's digest calls it, and the seeded transform only where the
-   search-less fallback spells it, the fallback called only from search-less branches or a path
-   marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its section below states the forms it
-   reads). The codegen-stage modules are thereby covered by the first rule. The same two files may
-   reference the Reporting accessor, with no sanctioned route from the forbidden roots. The graph
-   reads both implementations as one structure, matching top-level bindings and modules by name
-   (including the final component of qualified references). Shadowing can add edges. It does not
-   resolve aliases or trace calls through other compilation units.
+   referenced only from [arrayjit/lib/autotune.ml] and [arrayjit/lib/autotune_ranking.ml]. No
+   top-level definition reachable from [Autotune.tune] may reach that accessor past two sanctions:
+   the seeded plan, wherever a definition [tune] reaches that names the plan's digest calls it, and
+   the seeded transform only where the search-less fallback spells it, the fallback called only from
+   search-less branches or a path marked as not searching (gh-ocannl-1491, gh-ocannl-1570; its
+   section below states the forms it reads). The codegen-stage modules are thereby covered by the
+   first rule. The same two files may reference the Reporting accessor, with no sanctioned route
+   from the forbidden roots. The graph reads the driver, ranking and [autotune_calibration.ml] as
+   one structure so that a call from [tune] through [emit_calibration] into ranking cannot hide a
+   forbidden read. Calibration itself may reference neither accessor directly. The graph matches
+   top-level bindings and modules by name (including the final component of qualified references).
+   Shadowing can add edges. It does not resolve aliases or trace calls through other compilation
+   units.
 
    The scan rules are pure functions over source text, run on synthetic violations and their nearest
    honest neighbours before the repository. *)
@@ -1507,16 +1509,18 @@ let () =
       let ok = not (references ~name:reporting_accessor (read f)) in
       if not ok then eprintf "%s references %s\n" f reporting_accessor;
       ok);
-  let pair = Option.both autotune ranking in
-  p "the scan reads arrayjit/lib/autotune.ml and autotune_ranking.ml" (Option.is_some pair);
-  Option.iter pair ~f:(fun (driver, ranking) ->
+  let calibration = core "autotune_calibration.ml" in
+  let inputs = Option.both autotune (Option.both ranking calibration) in
+  p "the scan reads arrayjit/lib/autotune.ml, autotune_ranking.ml and autotune_calibration.ml"
+    (Option.is_some inputs);
+  Option.iter inputs ~f:(fun (driver, (ranking, calibration)) ->
       let driver = read driver and ranking = read ranking in
       p "autotune.ml references the Untimed accessor" (references ~name:accessor driver);
       p "autotune_ranking.ml references the Reporting accessor"
         (references ~name:reporting_accessor ranking);
-      (* Parse once per walk in a shared offset space: a sanctioned fallback site must not suppress
-         an unrelated edge at the same byte offset in the other file. *)
-      let source = ranking ^ "\n;;\n" ^ driver in
+      (* Shared offsets keep a sanctioned fallback site from suppressing an unrelated edge at the
+         same byte offset in another file. *)
+      let source = String.concat ~sep:"\n;;\n" [ ranking; read calibration; driver ] in
       p "mma_peak_leg reaches the Reporting accessor (the reach is not blind)"
         (List.mem
            (reached_readers ~root:"mma_peak_leg" ~reader:reporting_accessor source)
