@@ -11,11 +11,12 @@
 
    Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
    [apply_classified] in schedule_transforms.ml or [sketch_schedule] in sketch_families.ml, plus
-   that binding itself. In schedule.ml scan only the bindings named in [fission] below, including
-   their local functions. All names are required. We use [Read.pattern_name] after the reader's
-   top-level functor inlining. Other later bindings (including [or_raise_transform]) are outside the
-   scan. We do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert],
-   backtrace rethrows) stay fatal during ordinary search.
+   that binding itself. Scan all of schedule_presets.ml, requiring [plan_nest] to anchor the file.
+   In schedule.ml scan only the bindings named in [fission] below, including their local functions.
+   All names are required. We use [Read.pattern_name] after the reader's top-level functor inlining.
+   Other later bindings (including [or_raise_transform]) are outside the scan. We do not follow
+   callees or resolve aliases. Internal failures ([_exn], bounds, [assert], backtrace rethrows) stay
+   fatal during ordinary search.
 
    Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
    [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
@@ -49,7 +50,7 @@ let untyped_idents =
 let untyped_constructors = [ "Invalid_argument"; "Failure" ]
 
 type site = { line : int; what : string }
-type region = Through of string | Named of string list
+type region = Through of string | Named of string list | Presets
 
 let transforms = Through "apply_classified"
 
@@ -78,8 +79,13 @@ let fission =
     ]
 
 let sketches = Through "sketch_schedule"
-let roots = function Through bound -> [ bound ] | Named names -> names
-let describe = function Through bound -> bound | Named _ -> "fission"
+
+let roots = function
+  | Through bound -> [ bound ]
+  | Named names -> names
+  | Presets -> [ "plan_nest" ]
+
+let describe = function Through bound -> bound | Named _ -> "fission" | Presets -> "presets"
 
 let bindings (item : Ppxlib.structure_item) =
   match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
@@ -93,6 +99,7 @@ let select region structure =
   let required = roots region in
   let prefix, rest =
     match region with
+    | Presets -> (structure, [])
     | Named _ -> ([], structure)
     | Through bound ->
         List.split_while structure ~f:(fun item ->
@@ -162,18 +169,23 @@ let scan ?file label region content =
   let source = Option.value file ~default:label in
   match classify ?file region content with
   | Error e -> fail (source ^ ": " ^ e)
-  | Ok (over, unmarked) ->
-      List.iter unmarked ~f:(fun site ->
-          eprintf
-            "%s:%d: a bare %s: return a typed refusal with [refuse], or mark it (* invariant: why \
-             reaching it is a bug *)\n"
-            source site.line site.what);
-      (* A raise-free region is valid. The population is its bindings, even when it has no sites. *)
-      p_empty
-        (Printf.sprintf "%s: no unmarked raises %s %s" label
-           (match region with Through _ -> "through" | Named _ -> "in")
-           (describe region))
-        ~over unmarked
+  | Ok (over, unmarked) -> (
+      let diagnostic site =
+        Printf.sprintf
+          "%s:%d: a bare %s: return a typed refusal with [refuse], or mark it (* invariant: why \
+           reaching it is a bug *)"
+          source site.line site.what
+      in
+      match region with
+      | Presets ->
+          (* [select] requires [plan_nest] even when the file has no raises. *)
+          List.iter unmarked ~f:(fun site -> fail (diagnostic site))
+      | Through _ | Named _ ->
+          List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
+          let where = match region with Through _ -> "through" | _ -> "in" in
+          p_empty
+            (Printf.sprintf "%s: no unmarked raises %s %s" label where (describe region))
+            ~over unmarked)
 
 (* One expression per source, so a miss cannot be hidden by a second match. *)
 let spellings =
@@ -198,7 +210,7 @@ let controls region =
     ^ String.concat ~sep:"\n"
         (List.map names ~f:(fun name -> Printf.sprintf "let %s cause = %s" name (body name)))
   in
-  let names = match region with Through _ -> "op" :: required | Named _ -> required in
+  let names = match region with Through _ -> "op" :: required | Named _ | Presets -> required in
   let clean _ = "Ok ()" in
   scan ("control: raise-free " ^ describe region) region (fixture names ~body:clean);
   List.iter names ~f:(fun target ->
@@ -253,8 +265,12 @@ let () =
     scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
   in
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; ops; schedule; builders ] ->
+  | [ _; ops; presets; schedule; builders ] ->
       scan_file ops transforms;
+      scan_file presets Presets;
       scan_file schedule fission;
       scan_file builders sketches
-  | _ -> fail "usage: schedule_refusal_scan schedule_transforms.ml schedule.ml sketch_families.ml"
+  | _ ->
+      fail
+        "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml schedule.ml \
+         sketch_families.ml"

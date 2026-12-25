@@ -25,6 +25,7 @@ metal_mma.ml
 metal_runner.ml
 schedule_cache.ml
 schedule_transforms.ml
+schedule_presets.ml
 serial_workgroup.ml
 
 aggregate -- picks the values other keys take; each of those carries its own classification
@@ -123,15 +124,15 @@ keyed: codegen -- it rewrites a GPU routine's kernel list after the transform th
 search-shaping -- it defines the untuned default pipeline -- its schedules and, on GPU backends, its fission segmentation (since gh-ocannl-1126 the merge decision compares the default GPU schedule's per-statement mappings) -- which a search seeds from and reports against; a cached winner carries its own ops, and a fissioned one its segmentation and every segment's schedule, zero expansions included, so it replays without consulting these (gh-ocannl-1164; [Schedule.default_schedule_fingerprint] records them for the [default_ms] diagnostic)
   automatic_cpu_schedule
   automatic_gpu_schedule
-  cpu_schedule_channel_vectors
-  cpu_schedule_min_work
+  cpu_schedule_channel_vectors [read at codegen]
+  cpu_schedule_min_work [read at codegen]
   gpu_fission_keep_mapping
-  gpu_lane_all_reduce_simdgroups
-  gpu_lane_preamble_reduction
-  gpu_schedule_block_size
-  gpu_schedule_min_parallel
-  gpu_schedule_workgroup_fill
-  gpu_serial_lanes
+  gpu_lane_all_reduce_simdgroups [read at codegen]
+  gpu_lane_preamble_reduction [read at codegen]
+  gpu_schedule_block_size [read at codegen]
+  gpu_schedule_min_parallel [read at codegen]
+  gpu_schedule_workgroup_fill [read at codegen]
+  gpu_serial_lanes [read at codegen]
   schedule_fission
 
 search-shaping -- they define the seeded untuned plan -- which large CUDA/HIP contractions the recipes' untuned compile seeds with the matmul family's sketch (Autotune.seeded_default, gh-ocannl-1324), which long reductions it splits before segmenting (gh-ocannl-1325), whether it sinks the reduction loops of the segments it does not seed (gh-ocannl-1348) -- which a search seeds as its FIRST candidate and floor (gh-ocannl-1388), so they decide what it times first; a cached winner carries its own ops and segmentation and replays without consulting them

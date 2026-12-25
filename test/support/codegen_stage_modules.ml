@@ -40,5 +40,6 @@ let modules =
       "metal_runner.ml";
       "schedule_cache.ml";
       "schedule_transforms.ml";
+      "schedule_presets.ml";
       "serial_workgroup.ml";
     ]
