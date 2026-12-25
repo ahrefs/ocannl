@@ -8760,29 +8760,40 @@ let run_ambiguous_remedy_controls () =
             [ true ]) );
   ]
 
+(* The closed set of formatted claims with label advice. Each entry names what stays after the
+   format arguments. Other callees keep the scan site's ordinary remedy. *)
+let claim_label_endings =
+  [
+    ("pf", "the final boolean as the verdict");
+    ("claimf", "the final boolean as the verdict");
+    ("pf_all2", "both arrays and `~f` after the format arguments");
+    ("pf_close", "both arrays and `~tol` after the format arguments");
+    ("in_legf", "the callback (which receives the label) after the format arguments");
+  ]
+
 (* Only the first positional argument is a label. Match its offset, since the same literal can also
    appear in a raw print or as a format argument, even on the same line. Resolve calls only when
    explaining a refusal, never to decide whether to refuse. *)
 let claim_labels content =
   lazy
-    (Scan.claim_calls ~callees:[ "pf"; "claimf" ] content
-    |> List.filter_map ~f:(fun (_, owner, (call : Scan.dialect_site), args) ->
+    (Scan.claim_calls ~callees:(List.map claim_label_endings ~f:fst) content
+    |> List.filter_map ~f:(fun (name, owner, (call : Scan.dialect_site), args) ->
         match (owner, Provenance.unlabelled args) with
         | (Scan.Verdicts | Ambiguous), label :: _ ->
             let loc = (Test_scan.Ocaml_source.peel label).pexp_loc in
             let ambiguous = match owner with Ambiguous -> true | _ -> false in
-            Some (loc.loc_start.pos_cnum, (call.callee, ambiguous))
+            let ending = List.Assoc.find_exn claim_label_endings name ~equal:String.equal in
+            Some (loc.loc_start.pos_cnum, (call.callee, ending, ambiguous))
         | _ -> None))
 
 let claim_advice ~labels (site : Scan.site) =
   match List.Assoc.find (Lazy.force labels) site.position ~equal:Int.equal with
-  | Some (callee, ambiguous) ->
+  | Some (callee, ending, ambiguous) ->
       ( Printf.sprintf " in the label of `%s`" callee,
         Printf.sprintf
           "The boolean in the label does not affect the verdict. Keep `%s` and use a label that \
-           describes the claim. Remove the trailing separator, %%b and its argument, keeping the \
-           final boolean as the verdict%s"
-          callee
+           describes the claim. Remove the trailing separator, %%b and its argument, keeping %s%s"
+          callee ending
           (ambiguity_remedy ~ambiguous ~callee:(Some callee)) )
   | None ->
       let how = Option.value_map site.printer ~default:"" ~f:(Printf.sprintf " through `%s`") in
@@ -8812,31 +8823,49 @@ let run_claim_remedy_controls () =
         String.is_substring advice ~substring:expected
     | _ -> false
   in
-  let keep callee =
+  let keep callee tail =
     Printf.sprintf
       "The boolean in the label does not affect the verdict. Keep `%s` and use a label that \
-       describes the claim"
-      callee
+       describes the claim. Remove the trailing separator, %%b and its argument, keeping %s"
+      callee tail
   in
+  let boolean = "the final boolean as the verdict" in
   [
     ( "directs a raw computed claim to Verdict.pf",
       check {|let () = Stdio.printf "%s aligned=%b" name ok|}
         {|write it as `Verdict.pf "%s aligned" <args> <bool>`|} );
     ( "directs a claim-shaped Verdict.pf label to describe the claim",
-      check {|let () = Verdict.pf "%s aligned=%b" name aligned ok|} (keep "Verdict.pf") );
+      check {|let () = Verdict.pf "%s aligned=%b" name aligned ok|} (keep "Verdict.pf" boolean) );
     ( "keeps an opened pf when correcting its label",
       check {|open Verdict.Claims
-let () = pf "%s aligned=%b" name aligned ok|} (keep "pf") );
+let () = pf "%s aligned=%b" name aligned ok|} (keep "pf" boolean)
+    );
     ( "keeps claimf silent on success when correcting its label",
       check {|open Verdict.Claims
-let () = claimf "%s aligned=%b" name aligned ok|} (keep "claimf")
-      && check {|let () = Verdict.claimf "%s aligned=%b" name aligned ok|} (keep "Verdict.claimf")
-    );
+let () = claimf "%s aligned=%b" name aligned ok|}
+        (keep "claimf" boolean)
+      && check {|let () = Verdict.claimf "%s aligned=%b" name aligned ok|}
+           (keep "Verdict.claimf" boolean) );
     ( "shows the original label for a raw print shadowing pf",
       check {|open Verdict.Claims
 let pf = Stdio.printf
 let () = pf "%s fused: %b\n" name ok|}
         {|write it as `Verdict.pf "%s fused" <args> <bool>`|} );
+    ( "keeps both arrays and the predicate when correcting a pf_all2 label",
+      check {|let () = Verdict.pf_all2 ?min "%s aligned=%b" name aligned got want ~f|}
+        (keep "Verdict.pf_all2" "both arrays and `~f` after the format arguments") );
+    ( "keeps both arrays and the tolerance when correcting a pf_close label",
+      check {|let () = Verdict.pf_close "%s aligned=%b" name aligned got want ~tol|}
+        (keep "Verdict.pf_close" "both arrays and `~tol` after the format arguments") );
+    ( "keeps the callback when correcting an in_legf label",
+      check
+        {|let () = Verdict.in_legf ~leg "%s aligned=%b" name aligned (fun label -> Verdict.p label ok)|}
+        (keep "Verdict.in_legf" "the callback (which receives the label) after the format arguments")
+    );
+    ( "names the qualified remedy for a formatted claim past an open of another module",
+      check {|open Other
+let () = Verdict.pf "%s aligned=%b" name aligned ok|}
+        "if the call is that module's, qualify it" );
   ]
 
 let base_dir = Dune.base_dir

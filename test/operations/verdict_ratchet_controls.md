@@ -1256,3 +1256,7 @@ rather than line suffixes in `test/support/verdict.ml`.
 | Opened claim | Drop bare pf from label advice | `keeps an opened pf when correcting its label` | `20261225T003023Z-1161331` (rog-nv-linux) |
 | Failure-only claim | Drop claimf from label advice | `keeps claimf silent on success when correcting its label` | `20261225T003023Z-1161331` (rog-nv-linux) |
 | Shadowing | Treat a locally bound pf as Verdict's | `shows the original label for a raw print shadowing pf` | `20261225T003132Z-1202177` (rog-nv-linux) |
+| Pairwise comparison | Give pf_all2 the boolean ending | `keeps both arrays and the predicate when correcting a pf_all2 label` | `20261225T213348Z-785760` (minix-amd-linux) |
+| Tolerance comparison | Give pf_close the boolean ending | `keeps both arrays and the tolerance when correcting a pf_close label` | `20261225T213506Z-843346` (minix-amd-linux) |
+| Leg callback | Give in_legf the boolean ending | `keeps the callback when correcting an in_legf label` | `20261225T213624Z-920633` (minix-amd-linux) |
+| Open ambiguity | Drop the ambiguity flag from formatted label advice | `names the qualified remedy for a formatted claim past an open of another module` | `20261225T213738Z-941934` (minix-amd-linux) |
