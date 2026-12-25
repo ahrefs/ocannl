@@ -159,6 +159,7 @@ tools/test-affected-tests-repository.sh	test/operations/scan_case_stubs/*	declar
 tools/test-affected-tests-repository.sh	tools/affected-tests.sh
 tools/test-affected-tests-repository.sh	tools/credential-env.sh
 tools/test-affected-tests-repository.sh	tools/dune-sexp.pl
+tools/test-affected-tests-repository.sh	tools/dune_sexp.py	declares	--only '^harness legs of this repository$'
 tools/test-affected-tests-repository.sh	tools/fleet-worker-candidates.sh
 tools/test-affected-tests-repository.sh	tools/opam-env.sh
 tools/test-affected-tests-repository.sh	tools/test-affected-tests-common.sh
