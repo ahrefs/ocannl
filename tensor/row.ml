@@ -6364,6 +6364,13 @@ let may_become_pair a b =
   in
   match (a, b) with Concat _, _ | _, Concat _ -> flexible a && flexible b | _ -> false
 
+(* A packed draw's total ([Uint4x32_to_prec]): a round-up [Total_elems] over a block counter. *)
+let packed_draw_counter = function
+  | Total_elems { numerator = Strided_var { round_up = true; var; _ }; _ } -> Some var
+  | _ -> None
+
+let is_packed_draw_constr constr = Option.is_some (packed_draw_counter constr)
+
 let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) env :
     constraint_ list * _ =
   validate_valid_windows_in_row ~trace:[ Row_mismatch [ res; opnd ] ] res;
@@ -6426,9 +6433,28 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
       in
       Row_ineq { res = restore res rp rs; opnd = restore opnd op os; origin }
   in
+  (* A trailing comparison parked below can outlive its result's remainder. Let the leading
+     remainder settle in the same Stage6b pass before guessing the draw empty. Only agreeing closed
+     words may pass that guess and reach the ordinary flat join. *)
+  let trailing_draw =
+    match (stage, res, opnd) with
+    | ( Stage6b,
+        { beg_dims = []; dims = _ :: _; _ },
+        { bcast = Row_var v; beg_dims = []; dims = []; _ } ) -> (
+        match find_row env.row_env v with
+        | Some (Bounds_row { glb = Some { beg_dims; dims = []; bcast; _ }; constr; _ })
+          when is_packed_draw_constr constr && l beg_dims = res_dims_l -> (
+            match (bcast, res.bcast) with
+            | Row_var _, _ | _, Row_var _ -> `Wait
+            | Broadcastable, Broadcastable when List.equal equal_dim beg_dims res.dims -> `Join
+            | Broadcastable, Broadcastable -> `Default)
+        | _ -> `Default)
+    | _ -> `Default
+  in
   match (res, opnd) with
-  | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ }) when is_stage6b_up stage
-    ->
+  | _ when Poly.equal trailing_draw `Wait -> ([ retry () ], env)
+  | ({ bcast = Row_var v; prov; _ }, _ | _, { bcast = Row_var v; prov; _ })
+    when is_stage6b_up stage && not (Poly.equal trailing_draw `Join) ->
       (retry () :: close_row_var_empty ~origin v prov :: ineqs, env)
   | res, opnd when equal_row res opnd -> ([], env)
   | { bcast = Row_var res_v; _ }, { bcast = Row_var opnd_v; _ } when equal_row_var res_v opnd_v ->
@@ -6611,7 +6637,8 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
           ( forward_glb_to_operands r_res opnd2 @ ineqs,
             update_row_bounds (mark_inheriting env opnd2) ~key:opnd_v ~glb:(Some r_res) ~origin ()
           )
-      | Some (Bounds_row { opnd = opnd2; glb = Some glb2; closing_flanks; origin = origin2; _ })
+      | Some
+          (Bounds_row { opnd = opnd2; glb = Some glb2; closing_flanks; constr; origin = origin2; _ })
         -> (
           let origin = merge_origins origin origin2 in
           (* Row-level bound merge: prefer generality for broadcasting. The broadcast top
@@ -6776,6 +6803,27 @@ let%debug5_sexp solve_row_ineq ~(stage : stage) origin ~(res : t) ~(opnd : t) en
               | _ ->
                   hold_incoming := true;
                   glb2)
+            else if
+              is_packed_draw_constr constr && List.is_empty opnd.beg_dims && List.is_empty opnd.dims
+              && (not (is_broadcastable r_res.bcast || is_broadcastable glb2.bcast))
+              &&
+              match (glb2.beg_dims, glb2.dims, r_res.beg_dims, r_res.dims) with
+              | (_ :: _ as left), [], [], (_ :: _ as right)
+              | [], (_ :: _ as right), (_ :: _ as left), [] ->
+                  l left = l right
+              | _ -> false
+            then
+              if
+                (* Opposite pointwise templates have no common flanks. Keep both real comparisons
+                   until their middles close. Store the leading one because the trailing one alone
+                   could size the draw by role at Stage6a. *)
+                List.is_empty r_res.beg_dims
+              then (
+                hold_incoming := true;
+                glb2)
+              else (
+                hold_old_glb := true;
+                r_res)
             else
               let len1 = List.length r_res.dims and len2 = List.length glb2.dims in
               let glb_len = min len1 len2 in
@@ -7167,13 +7215,6 @@ let is_safe_to_guess v =
   Set.mem (Session.get safe_to_guess) v
   || Set.mem (Session.get used_in_pointwise) v
      && not (Set.mem (Session.get used_in_spec_or_compose) v)
-
-(* A packed draw's total ([Uint4x32_to_prec]): a round-up [Total_elems] over a block counter. *)
-let packed_draw_counter = function
-  | Total_elems { numerator = Strided_var { round_up = true; var; _ }; _ } -> Some var
-  | _ -> None
-
-let is_packed_draw_constr constr = Option.is_some (packed_draw_counter constr)
 
 let subst_dim_vars env vars =
   Set.fold vars ~init:dim_var_set_empty ~f:(fun vars v ->

@@ -1083,6 +1083,18 @@ files.
   In `row_closure_guess` the bare `uniform ()` already has a stored batch total when
   `Shape_row` reaches the empty shortcut at Stage 4. Closing to the common flanks
   gave one value for six cells.
+  Pointwise addition can lose the axes earlier (gh-ocannl-3084). With only
+  the batch of a uniform draw open, two additions first give opposite open
+  bounds `[6]◇t` and `s◇[6]`. Intersecting their flanks stores just a remainder,
+  so even an uncut bound gives one draw. For opposite single flanks of equal
+  length on a packed row, `solve_row_ineq` stores the leading bound and retries
+  the trailing one. Storing the trailing bound alone could size the draw at
+  Stage 6a. At Stage 6b the result remainders settle before the empty guess,
+  and agreeing closed words reach the packed rule above. Both orders give
+  six distinct values for `[6]` and `[2; 3]`, cellwise equal to either matching
+  marker pair. This needs a packed total on the row at the join. With all
+  three rows open the multi-row total is still separate and the same pointwise
+  probe still repeats one value.
   **Ranges still depend on arrival order.** Only `Rows_constr` gates the range's
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and
