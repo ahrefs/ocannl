@@ -70,23 +70,24 @@ let seeded label =
     (fun _ count _ _ digest -> count > 0 && String.length digest = 8)
   |> Option.value ~default:false
 
+let reported_plan output =
+  Option.filter output.seed ~f:(fun plan ->
+      seeded plan
+      && List.equal String.equal output.gates [ "min_reduction=1" ]
+      && List.equal String.equal output.plans [ plan ])
+
 let () =
   let facts = Context.backend_facts_of_name backend in
   let leg = Verdict.leg ~when_:facts.seeds_untuned_default ~on:backend () in
   let listing = lazy (run ~tune:false) and tuned = lazy (run ~tune:true) in
   in_leg ~leg "the listing names a seeded wgrad plan with its digest" (fun label ->
       let listing = Lazy.force listing in
-      p label
-        (listing.ok && (not listing.searched)
-        && List.equal String.equal listing.gates [ "min_reduction=1" ]
-        && Option.exists listing.seed ~f:(fun plan ->
-            seeded plan && List.equal String.equal listing.plans [ plan ])));
+      p label (listing.ok && (not listing.searched) && Option.is_some (reported_plan listing)));
   in_leg ~leg
     "the tune-only search reports the listing's seed and exactly one matching gate and plan"
     (fun label ->
       let listing = Lazy.force listing and tuned = Lazy.force tuned in
       p label
         (tuned.ok && tuned.searched
-        && Option.equal String.equal tuned.seed listing.seed
-        && List.equal String.equal tuned.gates listing.gates
-        && List.equal String.equal tuned.plans listing.plans))
+        && Option.exists (reported_plan tuned) ~f:(fun plan ->
+            Option.equal String.equal listing.seed (Some plan))))
