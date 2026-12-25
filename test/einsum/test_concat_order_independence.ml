@@ -202,7 +202,7 @@ let equal_outcome o1 o2 = String.equal (outcome_to_string o1) (outcome_to_string
 
 (* Solve [items] in [order]: one constraint per Stage 1 pass ([batched] puts them in one), after
    [pins], each fixing a variable to a value first. *)
-let solve ?(batched = false) ?(pins = []) items order =
+let solve ?(batched = false) ?(pins = []) ?(close_u = true) items order =
   let v = Row.get_var () and u = Row.get_var () and k = Row.get_var () in
   let vars = [ ("v", v); ("u", u); ("k", k) ] in
   let pins =
@@ -218,7 +218,7 @@ let solve ?(batched = false) ?(pins = []) items order =
     run
       (registered
       @ List.map [ Row.Stage2; Stage3 ] ~f:(fun s -> (s, []))
-      @ [ (Row.Stage4, [ close [ v; u; k ] ]) ]
+      @ [ (Row.Stage4, [ close (if close_u then [ v; u; k ] else [ v; k ]) ]) ]
       @ List.map closing ~f:(fun s -> (s, [])))
   with
   | Error _ -> Refused
@@ -232,12 +232,15 @@ let solve ?(batched = false) ?(pins = []) items order =
 
 let store_name items = String.concat ~sep:" ; " (List.map items ~f:(fun i -> i.name))
 let orders items = permutations (List.init (List.length items) ~f:Fn.id)
-let outcomes items = List.map (orders items) ~f:(solve items)
-let batch items = solve ~batched:true items (List.init (List.length items) ~f:Fn.id)
+let outcomes ?close_u items = List.map (orders items) ~f:(solve ?close_u items)
+
+let batch ?close_u items =
+  solve ?close_u ~batched:true items (List.init (List.length items) ~f:Fn.id)
 
 type store = { items : item list; outs : outcome list; batched : outcome Lazy.t }
 
-let store items = { items; outs = outcomes items; batched = lazy (batch items) }
+let store ?close_u items =
+  { items; outs = outcomes ?close_u items; batched = lazy (batch ?close_u items) }
 
 let bounded_outcomes_path () =
   let flag = "--dump-bounded-outcomes" in
@@ -404,7 +407,7 @@ let () =
           || String.is_prefix i.name ~prefix:"w(s1,k1"
           || String.is_prefix i.name ~prefix:"w(s2"))
   in
-  let stores = List.map (choose 2 pool @ choose 3 held) ~f:store in
+  let stores = List.map (choose 2 pool @ choose 3 held) ~f:(fun items -> store items) in
   let original =
     List.filter stores ~f:(fun { items; _ } ->
         List.for_all items ~f:(fun i -> not (String.is_prefix i.name ~prefix:"stride(")))
@@ -478,6 +481,28 @@ let () =
                           String.is_prefix b.name ~prefix:(Printf.sprintf "k >= %d " d)))
                 in
                 (store items, in_reach))))
+  in
+  (* The two impossible zero residuals below need a shared open [k] in the GLB trial. Keep these
+     named stores outside [pool] and the waiting-side bound rule's reach. Only the window has an
+     extent [u] to close; closing a dummy variable would invent a broadcast unit for the symbol. *)
+  let impossible_zero ~close_u name component =
+    let bound parts v k = ineq (Row.Concat ((Row.Var k :: parts) @ [ tagged 3 "rgb" ])) (Var v) in
+    ( store ~close_u
+        [
+          { name = "v >= [k; " ^ name ^ "; 3 rgb]"; mk = (fun v u k -> bound [ component u ] v k) };
+          { name = "v >= [k; 3 rgb]"; mk = (fun v _ k -> bound [] v k) };
+        ],
+      false )
+  in
+  let bounded_stores =
+    bounded_stores
+    @ [
+        impossible_zero ~close_u:false "sym(3)" (fun _ ->
+            let sym, _ = Ir.Indexing.get_static_symbol ~static_range:3 Ir.Indexing.Empty in
+            Row.get_sym_dim sym);
+        impossible_zero ~close_u:true "w(k3 default)(u)" (fun u ->
+            window ~kernel:(tagged 3 Row.default_basis) (Var u));
+      ]
   in
   Option.iter dump_path ~f:(fun path -> dump_bounded_outcomes path bounded_stores);
   let bounded_accepted =
