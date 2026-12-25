@@ -423,7 +423,7 @@ let child ?pin mode =
   let ((status, out, _) as result) = Fresh_process.run ~env [ mode ] in
   let ok = Poly.equal status (Unix.WEXITED 0) in
   if not ok then Fresh_process.report ~label:mode result;
-  eprintf "%s (not part of the golden):\n%s%!" mode (Fresh_process.prefixed out);
+  eprintf "%s (not part of the golden):\n%s\n%!" mode (Fresh_process.prefixed out);
   (ok, field out, Cache_plant.producer_of_output out)
 
 let is key value get = Option.equal String.equal (get key) (Some value)
