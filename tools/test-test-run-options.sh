@@ -43,7 +43,10 @@
 #      asks for a re-run, rather than claiming the group ignored it.
 #   8. a run directory without a `runs` record is refused by `paths`,
 #      `lock-status`, `status` and `stop` (exit 2) without reading or
-#      disturbing an in-tree `.test-run.lock`.
+#      disturbing an in-tree `.test-run.lock`. Hold a scans launch in a
+#      separate subject worktree through those queries. Its own status must
+#      see the ready wrapper as queued (3) before the fixture can pass.
+#      Release by refusal and wait for the wrapper and its guardian.
 #  26. an option written AFTER the dune arguments is refused, having run
 #      nothing -- the misplacement dune would otherwise digest as a red run.
 #  27. the same option in its documented place is consumed, not forwarded.
@@ -524,7 +527,10 @@ fi
 harness_leg_run '5: only a positive decimal integer is a pgid #group-alive' leg_5
 
 
-shared_through stop
+# Use the queued checkout as the original subject both when deriving
+# STOP_SRC and in leg 8. A regression at either site must see the launch.
+shared_queued
+SRC=$q_root/tools/test-run.sh shared_through stop
 leg_6_7() {
 [ -n "$stop_last" ] || { harness_abandon "stop: paths last named no pointer under $STOP_RUNS"; return; }
 if [ -n "$stop_skip" ]; then
@@ -601,6 +607,18 @@ leg_8() {
   local l_refuse="no-runs run dir: paths, lock-status, status and stop refuse without reading in-tree lock"
   local no_runs_dir=$STOP_RUNS/19700101-000000-no-runs no_runs_real
   local bad= ref verb cmd_out cmd_rc cmd_err probe_rc
+  # Stand in for the developer's checkout without advertising a queued
+  # launch there to other workers. Both readers use the same state root.
+  local SRC=$q_root/tools/test-run.sh q_runs=$STOP_RUNS release=$TMP/scans.release
+  q_wrap "$q_root" "$release" refuse "$SRC" run build @test/operations/scans
+  if q_until 30 q_ready "$release" "$q_wrap_pid"; then
+    q_capture "$q_root" status last
+    if [ "$q_rc" != 3 ] || ! grep -q '^queued:' <<<"$q_out"; then
+      bad="subject status last: exit $q_rc (want 3/queued): $q_out"
+    fi
+  else
+    bad="the scans wrapper did not become ready"
+  fi
   rm -rf "$no_runs_dir"
   mkdir -p "$no_runs_dir" "$STOP_WT"
   no_runs_real=$(cd "$no_runs_dir" && pwd -P)
@@ -677,6 +695,7 @@ leg_8() {
   if kill -0 "$legacy_holder" 2>/dev/null; then kill -KILL "$legacy_holder" 2>/dev/null; fi
   wait "$legacy_holder" 2>/dev/null
   legacy_holder=""
+  q_refuse "$release" || bad="${bad:-the scans wrapper or its guardian did not drain}"
   rm -f "$STOP_WT/.test-run.lock" "$STOP_WT/.test-run.lock.owner" "$TMP/no-runs.pid" "$TMP/no-runs.err"
   if [ -z "$bad" ]; then
     report 0 "$l_refuse"

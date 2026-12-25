@@ -1443,7 +1443,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   the one file: the split moved no check (the PASS and SKIP lines of the six are those of the
   one file, plus each member's own extraction lines and closing leg). A fixture only one member
   reads sits in that member; one a second member comes to need moves to the common file as a
-  stage. Leg numbers are the harness's, unchanged, so a member's are not consecutive; leg 70
+  stage. The exception is `shared_queued`, called directly by `options` and `last` so other
+  members need not stage three extra checkouts.
+  Leg numbers are the harness's, unchanged, so a member's are not consecutive; leg 70
   (no device probe leaks from a leg that faked one) closes every member. `tools/test-test-run.sh`
   is now the one command for a person: it runs every member, or with `--only` the members
   whose `--list-legs` shows a leg the selector matches, so `--only '^81:'` needs no member's

@@ -51,7 +51,8 @@
 # (tools/harness-legs-alone.sh held every leg to that already). A member runs
 # no stage past its last leg's. A new leg names the last stage it reads; a
 # fixture a second member comes to need moves here as a stage, in its place
-# in shared_stages.
+# in shared_stages. The exception is shared_queued, called directly by
+# options and last so other members need not stage three extra checkouts.
 #
 # The harness is the sibling of scripts/test-setup-ocaml-env.sh, whose leg 1
 # (f) tests the same predicate in the SessionStart hook. Neither is a dune
@@ -573,6 +574,141 @@ said() { # <label> <the whole line stop must have printed>
       "expected exactly \"$2\"; stop (exit ${stop_rc:-?}) printed: ${stop_out:-<nothing>}"
     [ -n "${stop_diag:-}" ] && printf '      on stderr: %s\n' "$stop_diag"
   fi
+}
+}
+
+shared_queued() {
+q_runs=$TMP/queued-runs
+q_bin=$TMP/queued-bin
+q_root=$TMP/queued-repo
+q_sib=$TMP/queued-sibling
+q_spaced="$TMP/queued spaced/repo"
+q_wraps=()
+mkdir -p "$q_runs" "$q_bin"
+for q_r in "$q_root" "$q_sib" "$q_spaced"; do
+  mkdir -p "$q_r/tools" "$q_r/test/config" "$q_r/arrayjit/test"
+  cp "$SRC" "$q_r/tools/test-run.sh"
+  stage_sourced "$q_r" || report 1 "queued: fixture" "$stage_error"
+done
+cat >"$q_bin/dune" <<'EOF'
+#!/usr/bin/env bash
+case " $* " in
+  *" @red "*) echo 'built red'; exit 1 ;;
+  *" @hold "*)
+    : >"$Q_HOLD.ready"
+    while [ ! -e "$Q_HOLD" ]; do sleep .1; done ;;
+esac
+echo 'built ok'
+EOF
+chmod +x "$q_bin/dune"
+q() { # root subcommand [argv...]: that checkout's script, against the shared state root
+  local root=$1
+  shift
+  OCANNL_TOOL_TEST_RUNS=$q_runs PATH=${Q_PATH_PREFIX:+$Q_PATH_PREFIX:}$q_bin:$PATH "$root/tools/test-run.sh" "$@"
+}
+q_capture() { # root subcommand [argv...]
+  q "$@" >"$TMP/queued.out" 2>&1
+  q_rc=$?
+  q_out=$(cat "$TMP/queued.out")
+}
+# The stand-in for the fleet's slot wrapper, in its shape: `q-slot.sh RELEASE
+# exec|refuse -- CMD...` waits for RELEASE (and takes it: one release, one wrapper), then runs CMD as its child and
+# exits with its status -- or, for `refuse`, exits 75 having run nothing, as a
+# refused slot does. Like the real one it first double-forks a guardian that
+# lives as long as it does, and here a second longer: an orphan of parent 1
+# carrying its very argv, alone once the wrapper is gone. Record its PID so
+# the next fixture can wait for that argv to disappear. The shape control's
+# exec-without-guardian mode retains the command child and omits the guardian.
+q_exited() { # pid: a zombie has no launch argv and cannot record a verdict
+  case $1 in '' | *[!0-9]* | 0) return 1 ;; esac
+  ! kill -0 "$1" 2>/dev/null || [ "$(pstate "$1")" = Z ]
+}
+q_slot=$TMP/q-slot.sh
+{
+  printf '%s\n' '#!/usr/bin/env bash'
+  declare -f pstate q_exited
+  cat <<'EOF'
+release=$1 how=$2
+shift 3
+main=$$
+if [ "$how" != exec-without-guardian ]; then
+  (
+    # PID 1 may leave the detached wrapper as a zombie.
+    (until q_exited "$main"; do sleep .1; done; sleep 1) </dev/null >/dev/null 2>&1 &
+    printf '%s\n' "$!" >"$release.guardian"
+  )
+fi
+printf '%s\n' "$main" >"$release.ready"
+while ! rm "$release" 2>/dev/null; do sleep .1; done
+case $how in
+  exec | exec-without-guardian) "$@" ;;
+  *) exit 75 ;;
+esac
+EOF
+} >"$q_slot"
+chmod +x "$q_slot"
+q_wrap() { # root release mode argv...
+  local root=$1 release=$2 how=$3
+  shift 3
+  (cd "$root" && OCANNL_TOOL_TEST_RUNS=$q_runs PATH=$q_bin:$PATH exec bash "$q_slot" "$release" "$how" -- "$@") \
+    >/dev/null 2>&1 &
+  q_wrap_pid=$!
+  q_wraps+=("$q_wrap_pid:$release")
+}
+# The leg's own processes, for the harness's interrupted exit (cleanup_fixture):
+# a wrapper still waiting would poll a release file the cleanup deletes, forever.
+q_kill_all() {
+  local w bg
+  # Keep the shape parents alive to reap their children after release. Killing
+  # the parents first can orphan a sleeper that misses a short-lived release.
+  touch "$TMP/real.release" "$TMP/shape.release" "$TMP/control.release"
+  for w in ${q_wraps[@]+"${q_wraps[@]}"}; do
+    case ${w#*:} in
+      "$TMP/shape.slot" | "$TMP/control.slot") touch "${w#*:}" ;;
+      *) kill -KILL "${w%%:*}" 2>/dev/null ;;
+    esac
+    wait "${w%%:*}" 2>/dev/null
+  done
+  if [ -s "$TMP/real-launch.out" ] && [ -n "${q_real_waiter:-}" ]; then
+    bg=$(tail -n 1 "$TMP/real-launch.out")
+    case $bg in
+      "$TMP/real-fleet-bg/"*) "$q_real_waiter" wait "$bg" >/dev/null 2>&1 ;;
+    esac
+  fi
+  q_wraps=()
+  if [ -n "${q_follow:-}" ]; then
+    kill -KILL "$q_follow" 2>/dev/null
+    wait "$q_follow" 2>/dev/null
+  fi
+  # The runs this leg holds on a file: let them end on their own.
+  touch "$TMP/queued.hold" "$TMP/queued.hold2" "$TMP/queued.slot" "$TMP/queued.sup" "$TMP/queued.preflight" 2>/dev/null
+  return 0
+}
+q_until() { # seconds command...: 0 once the command succeeds
+  local n=$(( $1 * 10 ))
+  shift
+  while [ "$n" -gt 0 ]; do "$@" && return 0; sleep .1; n=$((n - 1)); done
+  return 1
+}
+q_ready() { # release wrapper-pid: the marker belongs to this launch
+  local pid
+  { read -r pid <"$1.ready"; } 2>/dev/null && [ "$pid" = "$2" ]
+}
+q_drain_guardian() { # release
+  local guardian
+  { read -r guardian <"$1.guardian"; } 2>/dev/null && q_until 30 q_exited "$guardian"
+}
+q_refuse() { # release: end the only outstanding wrapper and drain its guardian
+  local rc=0 released=
+  [ "${q_wraps[0]-}" = "$q_wrap_pid:$1" ] && [ "${#q_wraps[@]}" = 1 ] || return 1
+  if touch "$1" && q_until 30 q_exited "$q_wrap_pid"; then
+    released=1
+  else
+    kill -KILL "$q_wrap_pid" 2>/dev/null || :
+  fi
+  wait "$q_wrap_pid" 2>/dev/null || rc=$?
+  q_wraps=()
+  q_drain_guardian "$1" && [ "$released" = 1 ] && [ "$rc" = 75 ]
 }
 }
 
