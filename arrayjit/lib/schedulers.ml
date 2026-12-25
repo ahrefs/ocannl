@@ -187,7 +187,12 @@ module Multidev (Backend : For_add_scheduler) :
     require_main_domain "all_work";
     let state = device.runner.state in
     let is_done = Atomic.make false in
-    let work () = assert (Atomic.compare_and_set is_done false true) in
+    let work () =
+      (* Run the CAS outside [assert]: under [-noassert] the compiler drops the entire assertion
+         expression, which would leave [is_done] false and cause [sync] to wait forever. *)
+      let transitioned = Atomic.compare_and_set is_done false true in
+      assert transitioned
+    in
     (* The worker broadcasts [progress] right after this task completes, waking any [sync] waiting
        on the returned event. *)
     schedule_task device
