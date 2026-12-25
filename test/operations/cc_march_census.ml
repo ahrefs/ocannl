@@ -974,8 +974,8 @@ let half_bridge_probe_source direction ~lanes =
           macro lanes
   in
   String.concat ~sep:"\n"
-    (Context.Builtins_cc.includes
-     :: Ir.C_syntax.builtin_definitions Context.Builtins_cc.builtins ~keys:[ "HALF_T"; macro ]
+    (Builtins_cc.includes
+     :: Ir.C_syntax.builtin_definitions Builtins_cc.builtins ~keys:[ "HALF_T"; macro ]
     @ [
         Printf.sprintf
           {|#if HAS_NATIVE_FLOAT16
@@ -1843,8 +1843,8 @@ let emitted_claims ~label (emitted : emitted list) =
      its siblings are emitted by {!C_syntax.vec_bridge}'s narrow arms and by nothing else, and
      {!Cc_backend} prepends a builtin only where the kernel calls it (or something it calls does),
      so a kernel carrying the name is a kernel that bridged. The set comes from
-     {!Context.Builtins_cc.builtins}: a bridge added for a fourth format fails this claim until the
-     fixture emits a loop that reaches it. - the scalar codecs, which is where fp8 lives.
+     {!Builtins_cc.builtins}: a bridge added for a fourth format fails this claim until the fixture
+     emits a loop that reaches it. - the scalar codecs, which is where fp8 lives.
      {!C_syntax.vec_bridge} has no vector arm for it and converts per lane through
      [Ops.c_convert_precision] instead, so no [OCANNL_VEC_*] name attests to an fp8 bridge and the
      codec's own spelling is what does. Asked of every loop whose storage and compute precisions
@@ -1852,7 +1852,7 @@ let emitted_claims ~label (emitted : emitted list) =
      separate entries of that table, and a rendering that reached only one of them is a rendering
      this fixture was meant to catch. *)
   let vec_bridges =
-    List.filter_map Context.Builtins_cc.builtins ~f:(fun (key, _, _) ->
+    List.filter_map Builtins_cc.builtins ~f:(fun (key, _, _) ->
         if
           String.is_prefix key ~prefix:"OCANNL_VEC_WIDEN_"
           || String.is_prefix key ~prefix:"OCANNL_VEC_NARROW_"

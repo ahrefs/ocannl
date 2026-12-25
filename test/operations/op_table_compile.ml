@@ -847,7 +847,7 @@ let () =
   let skipped =
     List.concat_map
       [
-        ("cc", Context.Builtins_cc.builtins);
+        ("cc", Builtins_cc.builtins);
         ("metal", Builtins_metal.builtins);
         ("cuda", Builtins_cuda.builtins);
         ("hip", Builtins_hip.builtins);

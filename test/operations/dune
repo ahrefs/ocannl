@@ -4556,6 +4556,7 @@
  (name cc_march_census)
  (modules cc_march_census)
  (libraries
+  arrayjit.builtins_cc
   base
   ocannl
   stdio
@@ -5719,6 +5720,7 @@
  (modules cc_trig_reduction)
  (deps ocannl_config)
  (libraries
+  arrayjit.builtins_cc
   base
   ocannl
   stdio
@@ -7627,6 +7629,7 @@
  (modules cuda_like_builtins_emulation)
  (deps ocannl_config)
  (libraries
+  arrayjit.builtins_cc
   op_table_cases
   ll_test
   integer_rng_probe
@@ -12598,6 +12601,7 @@
  (modules metal_builtins_emulation)
  (deps ocannl_config)
  (libraries
+  arrayjit.builtins_cc
   integer_rng_probe
   arrayjit.context
   arrayjit.ir
@@ -14158,6 +14162,7 @@
   (env_var OCANNL_BACKEND))
  (modules op_table_compile)
  (libraries
+  arrayjit.builtins_cc
   arrayjit.builtins_cuda
   arrayjit.builtins_hip
   op_table_cases
@@ -16945,6 +16950,7 @@
  (modules runtime_power_fast_math_emulation)
  (deps ocannl_config)
  (libraries
+  arrayjit.builtins_cc
   arrayjit.context
   arrayjit.ir
   arrayjit.verdict

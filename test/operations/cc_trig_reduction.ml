@@ -25,7 +25,7 @@ let () = Unix.putenv "OCANNL_CC_BACKEND_FAST_MATH" "false"
 open Base
 open Ocannl.Operation.DSL_modules
 open Verdict.Claims
-module B = Context.Builtins_cc
+module B = Builtins_cc
 module Cc = Context.Cc_backend
 module Generated = Test_utils.Generated
 module LL = Ir.Low_level

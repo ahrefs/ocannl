@@ -29,7 +29,7 @@
    fails the run, except under Windows' mingw toolchain, whose packaging can omit one: there the
    comparison is skipped and says so. *)
 open Verdict.Claims
-module B = Context.Builtins_cc
+module B = Builtins_cc
 module Cc = Context.Cc_backend
 
 let metal = Builtins_metal.builtins
