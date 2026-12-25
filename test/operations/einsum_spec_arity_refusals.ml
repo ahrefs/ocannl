@@ -2,8 +2,8 @@
    Construction of [Shape.einsum_spec] and [Shape.make_update_step] is lazy and neither raises nor
    taints; [Shape.propagate_shapes] forces the parse and arity check before any session write;
    [Shape.product_space_shape] preserves its refusal diagnostics. The compile control in
-   [shape_private_compile_control] covers unregistered steps. Here a reset must refuse even
-   projections published by an unfinished closure (gh-ocannl-3042). *)
+   [shape_private_compile_control] covers unregistered steps. A reset or rewind must invalidate
+   projections published by an unfinished closure (gh-ocannl-3042, gh-ocannl-3079). *)
 
 open Base
 open Ocannl
@@ -17,6 +17,55 @@ let projections_refusal step =
   shape_error (fun () -> ignore (Shape.get_projections step : Ir.Indexing.projections))
 
 let propagate step = ignore (Shape.propagate_shapes step : Shape.registered_step)
+
+let lost_registration (registered : Shape.registered_step) =
+  let step = (registered :> Shape.update_step) in
+  let expected =
+    Printf.sprintf
+      "get_projections: the update step of #%d %s is no longer registered in the current inference \
+       session; re-run its definition"
+      step.shape.id step.shape.debug_name
+  in
+  Option.equal String.equal (projections_refusal registered) (Some expected)
+
+let partial_publication ~label ~checkpoint =
+  Tensor.unsafe_reinitialize ();
+  let vec name id n =
+    Shape.make ~batch_dims:[] ~input_dims:[] ~output_dims:[ n ] ~debug_name:name ~id ()
+  in
+  let x = vec "x" 60 6 and k = vec "k" 61 3 in
+  let make shape logic neutral_elem =
+    Shape.make_update_step ~shape ~logic ~neutral_elem ~result_prec:None
+  in
+  (* Close both shapes before the checkpoint so the copy can be registered again after rewind. Only
+     its registration belongs to the failing closure. *)
+  let result = vec "copy" 62 3 in
+  let copy () = make result (Transpose (Pointwise_un, k)) None in
+  let committed = Shape.propagate_shapes (copy ()) in
+  let step = copy () in
+  let before = Shape.get_projections committed in
+  (* Newest first: the product window claims x's margins, the copy publishes, then the sum window
+     needs a different neutral and aborts the closure. *)
+  let window id neutral =
+    make
+      (Shape.make ~debug_name:"window" ~id ())
+      (Broadcast (Einsum (Shape.einsum_spec "o=+k; k => o", []), x, k))
+      (Some neutral)
+    |> Shape.propagate_shapes
+  in
+  let pending = window 63 0. in
+  let ck = checkpoint () in
+  let published = Shape.propagate_shapes step in
+  ignore (window 64 1. : Shape.registered_step);
+  p
+    (label ^ "closure fails on the older window's padding neutral")
+    (Option.exists
+       (shape_error Shape.finish_inference)
+       ~f:(String.is_prefix ~prefix:"Conflicting padding neutral elements"));
+  p
+    (label ^ "the failed closure published the copy's projections")
+    (Option.is_some (published :> Shape.update_step).unsafe_projections);
+  (ck, committed, before, pending, published)
 
 let () =
   Verdict.case "binary einsum with 3-operand spec" (fun () ->
@@ -109,48 +158,51 @@ let () =
       let registered = Shape.propagate_shapes step in
       Tensor.rewind ck;
       let before = Tensor.checkpoint ~label:"before read" () in
-      let expected =
-        Printf.sprintf
-          "get_projections: the update step of #%d %s is no longer registered in the current \
-           inference session; re-run its definition"
-          x.shape.id x.shape.debug_name
-      in
       p "rewinding registration before publication reports the lost registration"
-        (Option.equal String.equal (projections_refusal registered) (Some expected));
+        (lost_registration registered);
       p "the refused read leaves the frontier shape open" (not x.shape.closed);
       p_empty "the refused read leaves the rewound session unchanged"
         ~over:Tensor.For_testing.restore_categories
         (Tensor.For_testing.checkpoint_differences before));
+  List.iter [ `Explicit; `Last_closure; `Omit_steps ] ~f:(fun mode ->
+      let label =
+        match mode with
+        | `Explicit -> "explicit rewind"
+        | `Last_closure -> "rewind to last closure"
+        | `Omit_steps -> "omitting step restoration"
+      in
+      Verdict.case label (fun () ->
+          let checkpoint () = Tensor.checkpoint ~label () in
+          let ck, committed, before, _, published =
+            partial_publication ~label:(label ^ " - ") ~checkpoint
+          in
+          let step = (published :> Shape.update_step) in
+          let stale = Option.value_exn step.unsafe_projections in
+          (match mode with
+          | `Explicit -> Tensor.rewind ck
+          | `Last_closure -> Tensor.rewind_to_last_closure ()
+          | `Omit_steps -> Tensor.For_testing.rewind_omitting ~omit:"steps" ck);
+          match mode with
+          | `Omit_steps ->
+              p "omitting step restoration exposes the failed closure's projections"
+                (phys_equal stale (Shape.get_projections published))
+          | `Explicit | `Last_closure ->
+              p
+                (label ^ " reports the lost registration after publication")
+                (lost_registration published);
+              p
+                (label ^ " preserves committed projections")
+                (phys_equal before (Shape.get_projections committed));
+              p
+                (label ^ " permits re-registration with fresh projections")
+                (try
+                   let fresh = Shape.get_projections (Shape.propagate_shapes step) in
+                   not (phys_equal stale fresh)
+                 with Row.Shape_error _ -> false)));
   Verdict.case "reset after partial projection publication" (fun () ->
-      Tensor.unsafe_reinitialize ();
-      let vec name id n =
-        Shape.make ~batch_dims:[] ~input_dims:[] ~output_dims:[ n ] ~debug_name:name ~id ()
+      let (), committed, before, pending, published =
+        partial_publication ~label:"" ~checkpoint:Fn.id
       in
-      let x = vec "x" 60 6 and k = vec "k" 61 3 in
-      let register shape logic neutral_elem =
-        let step = Shape.make_update_step ~shape ~logic ~neutral_elem ~result_prec:None in
-        Shape.propagate_shapes step
-      in
-      let copy id = register (vec "copy" id 3) (Transpose (Pointwise_un, k)) None in
-      let committed = copy 62 in
-      let before = Shape.get_projections committed in
-      (* Newest first: the product window claims x's margins, the copy publishes, then the sum
-         window needs a different neutral and aborts the closure. *)
-      let window id neutral =
-        register
-          (Shape.make ~debug_name:"window" ~id ())
-          (Broadcast (Einsum (Shape.einsum_spec "o=+k; k => o", []), x, k))
-          (Some neutral)
-      in
-      let pending = window 63 0. in
-      let published = copy 64 in
-      ignore (window 65 1. : Shape.registered_step);
-      p "closure fails on the older window's padding neutral"
-        (Option.exists
-           (shape_error Shape.finish_inference)
-           ~f:(String.is_prefix ~prefix:"Conflicting padding neutral elements"));
-      p "the failed closure published the copy's projections"
-        (Option.is_some (published :> Shape.update_step).unsafe_projections);
       Tensor.unsafe_reinitialize ();
       p "reset clears the partial publication on the step"
         (Option.is_none (published :> Shape.update_step).unsafe_projections);
