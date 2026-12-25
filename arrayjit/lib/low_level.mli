@@ -1625,8 +1625,8 @@ val describe_operand_precisions : t -> t
 val lane_bounds_violation : ?comp_prec:(Ops.prec -> Ops.prec) -> t -> string option
 (** gh-ocannl-2412: the predicate form of {!validate_lane_bounds} — [None] when no
     [Uint4x32_to_prec_uniform_lane] carries a statically out-of-range fixed modulus, else a
-    description of the first one, naming the node, the modulus, the rendered precision and its lane
-    count. *)
+    description of the first one with the same diagnostic as {!validate_lane_bounds} before the site
+    prefix is added. *)
 
 val validate_lane_bounds : ?site:string -> ?comp_prec:(Ops.prec -> Ops.prec) -> t -> unit
 (** gh-ocannl-2412: static twin of [debug_check_lane_bounds]. Refuses any

@@ -470,13 +470,25 @@ let () =
   Tn.update_prec draw.value Ops.bfloat16;
   let out = TDSL.where draw (Tensor.number 1.) (Tensor.number 0.) () in
   Tn.update_prec out.value Ops.bfloat16;
-  let code = Context.lower ctx (Ocannl.Train.forward out) Ir.Indexing.Empty |> Context.lowered in
+  let lowering = Context.lower ctx (Ocannl.Train.forward out) Ir.Indexing.Empty in
+  let diagnostic msg =
+    String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out.value)
+    && String.is_substring msg ~substring:"renders at single (4 lanes)"
+    && String.is_substring msg ~substring:"fixed modulus 8 > 4"
+    && String.is_substring msg ~substring:"first invalid lane is 4"
+    && String.is_substring msg ~substring:"Train.set_materialized"
+  in
   let comp_prec = function Ops.Bfloat16_prec _ -> Ops.single | p -> p in
-  Verdict.claim "a widened packed uniform condition reports the tensor and first invalid lane"
-    (match LL.validate_lane_bounds ~comp_prec code.llc with
-    | () -> false
+  Verdict.case "explicit widening" (fun () ->
+      Verdict.claim "a widened packed uniform condition reports the tensor and first invalid lane"
+        (match LL.validate_lane_bounds ~comp_prec (Context.lowered lowering).llc with
+        | () -> false
+        | exception Utils.User_error msg -> diagnostic msg));
+  let compute = (Context.codegen_capabilities ctx).Ir.Backend_intf.compute_prec in
+  let widens = Ops.equal_prec (compute Ops.bfloat16) Ops.single in
+  Verdict.claim
+    "compilation refuses the packed uniform condition exactly when the backend widens it"
+    (match Context.compile_lowered ctx lowering with
+    | _ -> not widens
     | exception Utils.User_error msg ->
-        String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out.value)
-        && String.is_substring msg ~substring:"renders at single (4 lanes)"
-        && String.is_substring msg ~substring:"fixed modulus 8 > 4"
-        && String.is_substring msg ~substring:"first invalid lane is 4")
+        widens && String.is_substring msg ~substring:"Raise_backend.compile" && diagnostic msg)
