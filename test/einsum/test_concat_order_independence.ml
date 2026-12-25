@@ -1187,18 +1187,33 @@ let () =
          match run [ (Row.Stage1, [ positive x y ]); (Row.Stage2, []) ] with
          | Ok ([], env) -> Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
          | _ -> false);
-      p_all ~min:4 "cancelling 2 shares empty permission and preserves a forced zero claim"
-        (List.cartesian_product [ Row.default_basis; "rgb" ] [ false; true ])
-        ~f:(fun (basis, batched) ->
-          let x = Row.get_var () and y = Row.get_var () in
-          let init = env_with ~emptiable:[ x ] () in
-          let size = eq (Var x) (tagged 0 basis) in
-          let batches =
-            if batched then [ (Row.Stage1, [ positive x y; size ]) ]
-            else [ (Row.Stage1, [ positive x y ]); (Row.Stage1, [ size ]) ]
-          in
-          match run ~init (batches @ [ (Row.Stage2, []) ]) with
-          | Ok ([], env) -> var_is env y 0 basis
+      let zero_orders = List.cartesian_product [ Row.default_basis; "rgb" ] [ false; true ] in
+      let zero_case ~size_first (basis, batched) =
+        let x = Row.get_var () and y = Row.get_var () in
+        let init = env_with ~emptiable:[ x ] () in
+        let size = eq (Var x) (tagged 0 basis) in
+        let cs = if size_first then [ size; positive x y ] else [ positive x y; size ] in
+        let batches =
+          if batched then [ (Row.Stage1, cs) ] else List.map cs ~f:(fun c -> (Row.Stage1, [ c ]))
+        in
+        (y, run ~init (batches @ [ (Row.Stage2, []) ]))
+      in
+      p_all ~min:4
+        "cancelling 2 shares empty permission and preserves a forced zero claim given the equation \
+         first"
+        zero_orders ~f:(fun ((basis, _) as case) ->
+          match zero_case ~size_first:false case with
+          | y, Ok ([], env) -> var_is env y 0 basis
+          | _ -> false);
+      (* Size first folds [x; 2] before cancellation can expose the pair to permission sharing. *)
+      p_all ~min:4 "with zero first the plain residual waits and a missing named claim conflicts"
+        zero_orders ~f:(fun ((basis, _) as case) ->
+          match zero_case ~size_first:true case with
+          | y, Ok ([ Row.Dim_eq _ ], env) ->
+              String.equal basis Row.default_basis && not (Set.mem (Row.emptiable_vars env) y)
+          | _, Error msg ->
+              String.equal basis "rgb"
+              && String.is_substring msg ~substring:"conflicting dimension bases"
           | _ -> false);
       p "an open common component still refuses mixed units only equation-first"
         (let solve first =

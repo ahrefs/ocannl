@@ -80,7 +80,8 @@ mixed unit tags survive after cancelling 2: true
 different sizes conflict after cancelling 2: true
 different names conflict after cancelling 2: true
 unsized pair links at settlement after cancelling 2: true
-cancelling 2 shares empty permission and preserves a forced zero claim: true
+cancelling 2 shares empty permission and preserves a forced zero claim given the equation first: true
+with zero first the plain residual waits and a missing named claim conflicts: true
 an open common component still refuses mixed units only equation-first: true
 cancelling open k links eagerly even when k later supplies a name: true
 incompatible named and plain bounds demote in every order: true

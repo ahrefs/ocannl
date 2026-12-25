@@ -5087,19 +5087,20 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
     when (not cancelled_open) && List.is_empty solved_x && List.is_empty solved_y ->
       (* Only solved, claim-free summands cancelled. Keep [x] = [y] as sums: unit tags can differ,
          and a named zero must still supply the other side's claim at total zero. An open summand
-         could later supply that claim itself. *)
+         could later supply that claim itself. Use [claim_pair] here so Stage 4 GLB trials link
+         immediately, before a deferred arithmetic equation would be revisited. *)
       let held = Dim_eq { d1 = Concat rest_x; d2 = Concat rest_y; origin } in
       claim_pair ~unify_dim ?settling ~stage origin ~held env x y
   | _, _
     when let is_var = function Var _ -> true | _ -> false in
          (* The pure-nested-stacking case (PR #64): both residuals variables-only, of equal arity,
-            with no solved component on either side. It fires at ANY stage: the nested-stacking
-            concat components are linked ONLY through this equation, and the incremental Stage1
-            solver (propagate_shapes / derive_projections) relies on it resolving early; gating it
-            to stage 4 makes inference loop (Test 5 [[x1;x2];[x1;x2]]). Pairing discharges such an
-            equation whole: no component is left for arithmetic to size, and no solved claim is
-            asked of the variables (pairing across one dropped it: [[u; 2] = [k; 2_rgb]] paired [u =
-            k] and refused [[2] = [2_rgb]], though [k = 3] arriving first gives [u = 3_rgb],
+            with several pairs or a cancelled open component. This arm fires at any stage because
+            the nested-stacking components are linked only through this equation. The incremental
+            Stage1 solver (propagate_shapes / derive_projections) relies on it resolving early;
+            gating it to stage 4 makes inference loop (Test 5 [[x1;x2];[x1;x2]]). Pairing discharges
+            such an equation whole: no component is left for arithmetic to size, and no solved claim
+            is asked of the variables (pairing across one dropped it: [[u; 2] = [k; 2_rgb]] paired
+            [u = k] and refused [[2] = [2_rgb]], though [k = 3] arriving first gives [u = 3_rgb],
             gh-ocannl-2191).
 
             Everything else waits in the arithmetic arm below (gh-ocannl-2368). A residual holding a
@@ -5124,6 +5125,8 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
       let vx = Option.value_exn ~here:[%here] (oldest rest_x) in
       let vy = Option.value_exn ~here:[%here] (oldest rest_y) in
       let eq_constr, env = unify_dim ?settling:None ~stage origin (Var vx, Var vy) env in
+      (* A sole pair here followed open cancellation. The link discharges the residual; re-entering
+         on the original sums would reintroduce the cancelled component. *)
       if List.length rest_x = 1 then (eq_constr, env)
       else
         let more, env = unify_dim ?settling:None ~stage origin (Concat rest_x, Concat rest_y) env in

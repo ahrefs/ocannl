@@ -268,12 +268,16 @@ files.
     stated zero can consume the middle of a chain. Required nonzero variables block propagation.
     Stage 2/3 fixpoints settle individual tags first (a unit residual tries `default`, then
     `bcast_if_1`), then link still-open pairs. Each successful choice binds a variable.
-    After cancelling only solved claim-free components, retain the sole pair as singleton
-    sums (gh-ocannl-3052). This lets `[u; 2] = [w; 2]` admit `1_default` and `1_bcast_if_1`
-    in every order, share empty permission and propagate a forced named zero at total zero.
-    Multiple pairs and cancellation of an open component still link eagerly. In `[k; u] = [k; w]`,
-    `k` may later supply a name, so the residual sums alone cannot decide the claims. Mixed unit
-    tags there remain order-dependent while `k` is open. The bounded dump also includes
+    The eager equal-arity pairing described above applies to multiple pairs or a cancelled
+    open component. Only in the latter case does a sole pair discharge directly. After cancelling
+    only solved claim-free components, retain the sole pair as singleton sums (gh-ocannl-3052).
+    Thus `[u; 2] = [w; 2]` admits `1_default` and `1_bcast_if_1` in every order.
+    With only `u` emptiable, registering the equation first lets `w` inherit permission and
+    a forced zero claim. Registering the zero first folds `[u; 2]` before cancellation.
+    At Stage 2 a plain zero still leaves a pending equation and a named zero conflicts.
+    In `[k; u] = [k; w]`, `k` may later supply a name, so the residual sums alone cannot
+    decide the claims. Mixed unit tags remain order-dependent while `k` is open.
+    The bounded dump also includes
     the rigid and valid-window zero residuals against the shared bound `[k; 3_rgb]` in both
     orders and batched. Only the window has an extent `u` to close.
     The new holds end at the Stage 4 GLB commit threshold. Inspecting a trial's returned
