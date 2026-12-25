@@ -39,6 +39,7 @@ from test.test_gpu_memory_census import GpuMemoryCensusTest  # same unittest dis
 from test.test_bench_line_scan import BenchLineReaderScanTest  # noqa: F401  (likewise)
 from test.test_modes import ModeReportTest, ModeRuleTest  # noqa: F401  (likewise)
 from test.test_fixture_compare import FixtureCompareTest, write_safetensors  # noqa: F401
+from test.test_gh1442_agreement import ListingComparisonTest  # noqa: F401
 from test.test_isolated_kernels import IsolatedKernelsTest  # noqa: F401  (likewise)
 from test_cells import shell_driver_path  # concrete TestCase classes in test_cells are discovered below
 from test.test_cell_group import (

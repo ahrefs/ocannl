@@ -3,6 +3,12 @@
 
 Usage: gh1442_agreement.py TSV NAME=EXPLAIN [NAME=EXPLAIN ...] [--pick NAME=OUT ...] [--band B]
                            [--fit-mma EXPLAIN] [--census TIMING_STDERR ...] [--stock-tsv TSV]
+       gh1442_agreement.py --compare BEFORE AFTER [--scores] [--winner LABEL ...]
+
+Comparison reads only the ordered explain rows through bench_output. Each needs a label,
+admitted=true/false and rank_ms (n/a means unscored). It ignores all other fields and records,
+including seed and pick, and assumes both listings describe the intended site. It checks winner
+labels for presence in AFTER only, without consulting timings or inferring winners.
 
   TSV      the calibration rows the site's tuning cell appended (config autotune_calibration_file:
            backend, digest, routine, label, measured ms, ...), one per timed candidate.
@@ -82,6 +88,7 @@ missing (not an error: the agreement analysis goes on).
 import argparse
 import math
 import sys
+from itertools import zip_longest
 from typing import NamedTuple
 
 import bench_output
@@ -309,6 +316,58 @@ def scores(path):
     return out
 
 
+def _listing(path):
+    rows = _rank_site(path, "explain")
+    if not rows:
+        raise ValueError(f"{path}: no explain rows")
+    for i, row in enumerate(rows, 1):
+        if ("label" not in row or row.get("admitted") not in ("true", "false")
+                or not row.get("rank_ms")):
+            raise ValueError(f"{path}: explain row {i} needs label, admitted and rank_ms")
+    return rows
+
+
+def compare_listings():
+    ap = argparse.ArgumentParser(
+        prog=f"{sys.argv[0]} --compare",
+        description="Compare explain rows in order, including repeats. Equality requires the same "
+                    "label, admission and scored status (rank_ms=n/a is unscored).")
+    ap.add_argument("before")
+    ap.add_argument("after")
+    ap.add_argument("--scores", action="store_true", help="also compare rank_ms exactly as printed")
+    ap.add_argument("--winner", action="append", default=[], metavar="LABEL",
+                    help="require LABEL anywhere in the second listing (repeatable)")
+    args = ap.parse_args(sys.argv[2:])
+    try:
+        before, after = _listing(args.before), _listing(args.after)
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
+
+    def key(row):
+        rank = row["rank_ms"]
+        return row["label"], row["admitted"], rank if args.scores else rank != "n/a"
+
+    def describe(row):
+        if row is None:
+            return "ended"
+        return f"label={row['label']!r} admitted={row['admitted']} rank_ms={row['rank_ms']}"
+
+    for i, (a, b) in enumerate(zip_longest(before, after), 1):
+        if a is None or b is None or key(a) != key(b):
+            print(f"different at position {i}: before {describe(a)}, after {describe(b)}")
+            ok = False
+            break
+    else:
+        print(f"equal ({len(before)} candidates)")
+        ok = True
+    labels = {row["label"] for row in after}
+    for label in args.winner:
+        if label not in labels:
+            print(f"missing winner in second listing: {label!r}")
+            ok = False
+    return 0 if ok else 1
+
+
 def fit_mma(path, times, stock):
     """gh-ocannl-1495: prints the fitted tile-MMA and device-gather rates; False when nothing fits."""
     leaves = []
@@ -369,7 +428,9 @@ def decided_pairs(joined, band):
 
 
 def main():
-    ap = argparse.ArgumentParser()
+    if sys.argv[1:2] == ["--compare"]:
+        return compare_listings()
+    ap = argparse.ArgumentParser(epilog="To compare candidate listings, see --compare --help.")
     ap.add_argument("tsv")
     ap.add_argument("explain", nargs="+")
     ap.add_argument("--pick", action="append", default=[])
