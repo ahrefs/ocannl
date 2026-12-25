@@ -1097,6 +1097,13 @@ let () =
     (stored
        ~mask_dims:(n + 2, n)
        (fun m r q -> B.binop_own Ir.Ops.Min (shifted_r 1 m r q) (shifted_r 2 m r q)));
+  (* Both offsets are one. The last row read is [2 * (n - 1) + 1], so bounds cannot account for the
+     refusal. *)
+  declined "two coefficients of one stored mask (2*r + 1 <= q)"
+    (stored
+       ~mask_dims:(2 * n, n)
+       (fun m r q ->
+         B.binop_own Ir.Ops.Min (shifted_r 1 m r q) (B.get m [| B.aff [ (2, r) ] 1; B.iter q |])));
   declined "a shifted triangle (r <= q + 1)"
     (build
        ~mask:(fun ~row:_ a b -> B.binop_own Ir.Ops.Cmple a (B.add_own b (B.c 1.)))
