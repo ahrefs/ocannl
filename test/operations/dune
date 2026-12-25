@@ -17781,8 +17781,9 @@
  (preprocess
   (pps ppx_here ppx_ocannl)))
 
-; gh-ocannl-3025: scan through apply_classified and sketch_schedule, plus the named fission
-; bindings. Each matched raise needs its own invariant marker (gh-ocannl-1463 §§6.2–6.3).
+; gh-ocannl-3025: scan through apply_classified and sketch_schedule, all of schedule_presets.ml
+; and the named fission bindings. Each matched raise needs its own invariant marker
+; (gh-ocannl-1463 §§6.2–6.3).
 
 (test
  ; ocannl-backend: none -- parses the transform, preset, fission and sketch sources and opens no backend.

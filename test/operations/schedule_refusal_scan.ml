@@ -50,9 +50,10 @@ let untyped_idents =
 let untyped_constructors = [ "Invalid_argument"; "Failure" ]
 
 type site = { line : int; what : string }
-type region = Through of string | Named of string list | Presets
+type region = Through of string | Named of string list | Whole of string
 
 let transforms = Through "apply_classified"
+let presets = Whole "plan_nest"
 
 (* Include [fission_segmented], [fission_replay] and their helpers that return a refusal or build a
    thunk that can return one. Once G11 moves fission into its own module, scan that file in full and
@@ -79,13 +80,8 @@ let fission =
     ]
 
 let sketches = Through "sketch_schedule"
-
-let roots = function
-  | Through bound -> [ bound ]
-  | Named names -> names
-  | Presets -> [ "plan_nest" ]
-
-let describe = function Through bound -> bound | Named _ -> "fission" | Presets -> "presets"
+let roots = function Through bound | Whole bound -> [ bound ] | Named names -> names
+let describe = function Through bound | Whole bound -> bound | Named _ -> "fission"
 
 let bindings (item : Ppxlib.structure_item) =
   match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
@@ -99,7 +95,7 @@ let select region structure =
   let required = roots region in
   let prefix, rest =
     match region with
-    | Presets -> (structure, [])
+    | Whole _ -> (structure, [])
     | Named _ -> ([], structure)
     | Through bound ->
         List.split_while structure ~f:(fun item ->
@@ -177,8 +173,8 @@ let scan ?file label region content =
           source site.line site.what
       in
       match region with
-      | Presets ->
-          (* [select] requires [plan_nest] even when the file has no raises. *)
+      | Whole _ ->
+          (* [select] requires the anchor binding even when the file has no raises. *)
           List.iter unmarked ~f:(fun site -> fail (diagnostic site))
       | Through _ | Named _ ->
           List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
@@ -210,7 +206,7 @@ let controls region =
     ^ String.concat ~sep:"\n"
         (List.map names ~f:(fun name -> Printf.sprintf "let %s cause = %s" name (body name)))
   in
-  let names = match region with Through _ -> "op" :: required | Named _ | Presets -> required in
+  let names = match region with Through _ -> "op" :: required | Named _ | Whole _ -> required in
   let clean _ = "Ok ()" in
   scan ("control: raise-free " ^ describe region) region (fixture names ~body:clean);
   List.iter names ~f:(fun target ->
@@ -250,11 +246,11 @@ let () =
                      let zero_expansion () = invalid_arg "x"|}
   in
   claim "the preset scan reaches beyond plan_nest"
-    (match classify Presets late_raise with
+    (match classify presets late_raise with
     | Ok (_, [ { what = "invalid_arg"; _ } ]) -> true
     | _ -> false);
   claim "the preset scan requires plan_nest"
-    (Result.is_error (classify Presets "let zero_expansion () = ()"));
+    (Result.is_error (classify presets "let zero_expansion () = ()"));
   p "control: refuse must precede the entry point"
     (Result.is_error (classify sketches "let sketch_schedule x = x\nlet refuse x = Error x"));
   p "control: empty source is refused" (Result.is_error (classify transforms ""));
@@ -275,9 +271,9 @@ let () =
     scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
   in
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; ops; presets; schedule; builders ] ->
+  | [ _; ops; preset_file; schedule; builders ] ->
       scan_file ops transforms;
-      scan_file presets Presets;
+      scan_file preset_file presets;
       scan_file schedule fission;
       scan_file builders sketches
   | _ ->
