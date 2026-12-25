@@ -114,6 +114,8 @@ gh2552: parity outproj fixture 16x16x8/4x4 bgrid has zero copy guards: true
 gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on w minor: true
 gh2552: parity outproj fixture 16x16x8/4x4 bgrid maps slot 0 unit-stride on x minor: true
 gh2552: executed 16x16x8/4x4 bgrid parity outproj fixture matches serial reference: true
+gh2578: nopad outproj divides the unit-stride K loop of W across slot 1: true
+gh2578: nopad outproj matches materialized unstaged execution: true
 gh2516: outproj b256 64x64x8/4x4 bgrid launches a 3D (8, 2, 16) workgroup: true
 gh2516: outproj b256 64x64x8/4x4 bgrid has zero copy guards: true
 gh2516: outproj b256 64x64x8/4x4 bgrid partitions both tile stores across 3 WG loops: true
@@ -126,3 +128,5 @@ gh2577: each active thread loads four adjacent spatial cells of x: true
 gh2577: slot 1 has unit stride on the spatial axis of dy: true
 gh2577: both wgrad stores use all three workgroup axes: true
 gh2577: staged wgrad matches materialized unstaged execution: true
+gh2578: equal source strides keep the innermost divide: true
+gh2578: overlapping windows keep the split on independent rows: true

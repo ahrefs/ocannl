@@ -2086,15 +2086,21 @@ let stage_tile_terms decomp a =
   let tp, _, _ = decomp.(a) in
   Option.value (stage_compacted decomp a) ~default:tp
 
-(* Pick a copy loop for a workgroup axis of [width] at hardware [slot]. Always prefer an innermost
-   untouched dividing loop ([e % width = 0]) first so the full workgroup width stays active; when
-   none divides evenly, dense copy allows higher slots to refold an already-folded dividing loop
-   (supporting 3D workgroups folding two axes onto one tile dim, e.g. 64x64x8 with (8,2,16)), while
-   the non-dense fallback drops onto an untouched [e <= width] loop (innermost for slot 0, longest
-   for higher slots). *)
-let stage_copy_candidate ~dense ~slot ~width loops =
+(* Pick a copy loop for a workgroup axis of [width] at hardware [slot]. Prefer an untouched dividing
+   loop ([e % width = 0]) first so the full workgroup width stays active; when none divides evenly,
+   dense copy allows higher slots to refold an already-folded dividing loop (supporting 3D
+   workgroups folding two axes onto one tile dim, e.g. 64x64x8 with (8,2,16)), while the non-dense
+   fallback drops onto an untouched [e <= width] loop (innermost for slot 0, longest for higher
+   slots). *)
+let stage_copy_candidate ~dense ~stride ~slot ~width loops =
   let pick_div pred =
-    List.filter loops ~f:(fun (_, e, f) -> pred f && e % width = 0) |> List.last
+    let divides = List.filter loops ~f:(fun (_, e, f) -> pred f && e % width = 0) in
+    if dense then List.last divides
+    else
+      (* Consumer order need not follow source order. Visit innermost first so equal strides keep
+         the old pick without changing the order used for drops. *)
+      List.min_elt (List.rev divides) ~compare:(fun (i, _, _) (j, _, _) ->
+          Int.compare (stride i) (stride j))
   in
   match pick_div (fun f -> not f) with
   | Some _ as divide -> divide
@@ -2105,10 +2111,37 @@ let stage_copy_candidate ~dense ~slot ~width loops =
         List.filter loops ~f:(fun (_, e, f) -> (not f) && e <= width)
         |> List.max_elt ~compare:(fun (_, e1, _) (_, e2, _) -> Int.compare e1 e2)
 
-(* Workgroup slots consume copy loops innermost first. Dense copies can refold a quotient, but every
-   nontrivial slot must divide. When the greedy choice stalls, restart on the consumer's loops: a
-   guard can be faster than reassigning slot 0 (gh-ocannl-2577). *)
+(* Moving a split from k to j in source[k, i+j] would give different lanes the same shared cell.
+   Keep the old order unless the tile coordinates distinguish every iteration. Outer symbols are
+   fixed in a tile, and compaction divides an entire coordinate by a common factor. *)
+let stage_copy_strides access =
+  let tile = access.st_reused @ access.st_iterated in
+  let symbol_range s =
+    if List.mem tile s ~equal:Indexing.equal_symbol then stage_extent access s else 1
+  in
+  let terms =
+    if not (Indexing.Index_vec.affine_injective ~symbol_range access.st_idcs) then []
+    else
+      (* The flat projection sums all occurrences of each symbol before compaction. An
+         unrepresentable address gives no preference, just like equal strides. *)
+      match
+        Indexing.reflect_projection ~dims:(Tn.dims_array access.st_source)
+          ~projection:access.st_idcs
+        |> Indexing.terms_of_index
+      with
+      | Indexing.Terms (terms, _) -> terms
+      | Indexing.Flattened | Indexing.Concatenated -> []
+      | exception Invalid_argument _ -> []
+  in
+  Array.of_list_map access.st_iterated ~f:(fun s ->
+      List.sum (module Int) terms ~f:(fun (c, t) -> if Indexing.equal_symbol s t then c else 0))
+
+(* Dense copies consume loops innermost first and can refold a quotient, but every nontrivial slot
+   must divide. When the greedy choice stalls, restart on the consumer's loops: a guard can be
+   faster than reassigning slot 0 (gh-ocannl-2577). *)
 let stage_copy_partition ~access ~cooperative ~dense_eligible threads =
+  let strides = lazy (stage_copy_strides access) in
+  let stride i = (Lazy.force strides).(i) in
   let rec assign sc_dense_axes remaining folds = function
     | [] -> { sc_dense_axes; sc_folds = List.rev folds }
     | (t, from_, width, slot) :: rest -> (
@@ -2117,7 +2150,8 @@ let stage_copy_partition ~access ~cooperative ~dense_eligible threads =
           assign sc_dense_axes remaining folds rest
         else
           let candidate =
-            if from_ = 0 && width > 1 then stage_copy_candidate ~dense ~slot ~width remaining
+            if from_ = 0 && width > 1 then
+              stage_copy_candidate ~dense ~stride ~slot ~width remaining
             else None
           in
           match candidate with
