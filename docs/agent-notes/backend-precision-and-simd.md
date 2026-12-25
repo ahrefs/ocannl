@@ -1638,7 +1638,12 @@ files.
   (gh-ocannl-1769). The lane-extract form sizes its lane index for the DRAW's precision (8 lanes per
   block at f16), while a conversion renders at the precision of the store holding it, so
   `simplify_llc`'s scope collapse (`rng_collapsible`, keyed on the store precision it threads as
-  `~render`) keeps an RNG-carrying scope of another precision. Collapsed, an f16 draw in an f32
+  `~render`) keeps an RNG-carrying scope of another precision. A narrow `Where` condition can
+  widen independently of that store (gh-ocannl-3078). Its `~render` is `None` through homogeneous
+  children, so even a matching draw keeps its local and the renderer pins its generator to
+  storage. Lowering is backend-independent, so this holds even on a target that computes narrow.
+  `lane_bounds_static` compares both bare and thresholded conditions with materialized draws.
+  Collapsed, an f16 draw in an f32
   master's initializer read lanes 4..7 of a 4-lane f32 block: undefined behavior that x86/gcc read
   as zeros and `1.4e27` (an infinite loss from step 0) and arm64/clang as other, finite garbage, so
   byte-identical C diverged by platform. It takes a draw narrower than its reader, which
