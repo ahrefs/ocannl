@@ -186,6 +186,7 @@ probabilities: without observation the rewrite removes the writer: true
 probabilities: a slice parent keeps its definition: true
 the optimizer's visit cap materializes the probabilities in its fork: true
 the fold fires with the visit-cap placement in the incoming lineage: true
+lowering an unread slice preserves the probabilities writer: true
 probabilities: the reference has finite values: true
 probabilities: the reference distinguishes a missing write: true
 probabilities: the reference varies along every non-singleton axis: true

@@ -234,14 +234,7 @@ let () =
     | _ -> false);
   let parent = mk ~dims:[| 3; 1 |] "lnur_parent" in
   let batch_idx, _ = Idx.get_static_symbol ~static_range:3 Idx.Empty in
-  let alias plc view parent =
-    match
-      Tn.Placements.propose_alias plc view ~parent ~batch_idx ~provenance:(Site "99:test-setup")
-    with
-    | Ok p -> p
-    | Error _ -> failwith "alias refused"
-  in
-  let placements = alias Tn.Placements.empty singleton parent in
+  let placements = alias_exn ~parent ~batch_idx Tn.Placements.empty singleton in
   p "empty packed projection on a singleton slice writes parent[batch, 0]"
     (match packed ~placements singleton [||] with
     | LL.Set_from_vec { tn; idcs; length = 1; _ } -> (
@@ -253,7 +246,7 @@ let () =
   (* gh-ocannl-2768: scalar [set] and [get] conform at the view too, for both spellings: the empty
      projection on the [1] view, and [0] on a rank-0 view of a [3] parent. *)
   let scalar_view = mk "lnur_scalar_view" and vector_parent = mk ~dims:[| 3 |] "lnur_vec_parent" in
-  let placements = alias placements scalar_view vector_parent in
+  let placements = alias_exn ~parent:vector_parent ~batch_idx placements scalar_view in
   let b = iter batch_idx.static_symbol in
   let through_views =
     Asgns.to_low_level ~placements

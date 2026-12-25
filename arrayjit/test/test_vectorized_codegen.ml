@@ -369,13 +369,9 @@ let () =
   let parent = make_on_device 5 "parent" in
   let view = make_on_device 6 "view" in
   let placements =
-    match
-      Tn.Placements.propose_alias Tn.Placements.empty view ~parent
-        ~batch_idx:(Idx.make_static_symbol ~static_range:1 (Idx.get_symbol ()))
-        ~provenance:(Site "99:test-setup")
-    with
-    | Ok p -> p
-    | Error _ -> failwith "alias refused"
+    B.alias_exn ~parent
+      ~batch_idx:(Idx.make_static_symbol ~static_range:1 (Idx.get_symbol ()))
+      Tn.Placements.empty view
   in
   let make_optimized = make_optimized ~placements in
   (* The refusal message of compiling [optimized], or [""] when nothing was refused. *)

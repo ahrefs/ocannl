@@ -190,6 +190,8 @@ val lower_resolved_assignments :
   'a Ir.Indexing.bindings ->
   Ir.Assignments.resolved ->
   string * Ir.Low_level.optimized
+(** Like {!lower_assignments} with slices already resolved. Optimization uses the context in
+    {!Ir.Assignments.resolved}. *)
 
 val lower_resolved :
   (module Ir.Backend_intf.Backend) ->
@@ -198,6 +200,8 @@ val lower_resolved :
   Ir.Indexing.unit_bindings ->
   Ir.Assignments.comp ->
   Ir.Backend_intf.lowering
+(** Lower an admitted program using its resolved optimization context. Supply the same program for
+    {!prior_demand}. Direct backend clients can use {!lower} to resolve and lower together. *)
 
 val unchecked_lane_bounds_notice :
   facts:Ir.Backend_intf.backend_facts -> requested:bool -> backend:string -> string option

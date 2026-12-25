@@ -275,6 +275,8 @@ val limit_constant_fill_size : unit -> int
     an integer. *)
 
 type resolved
+(** The assignments and their optimization context after slice resolution. Lowering and optimization
+    must use the same view redirects and backing storage as admission. *)
 
 val resolve_slices : Low_level.optimize_ctx -> t -> resolved
 (** Resolve slice storage after frontend admission. Eligibility forces shapes. *)
@@ -331,10 +333,10 @@ val lower :
   Indexing.static_symbol list ->
   t ->
   Low_level.optimized
-(** Lowers and optimizes [t]. [blends_value_selects] is whether the backend charges the union of a
-    speculable select's arms, passed on to {!Low_level.optimize} (gh-ocannl-1775), and [accum_prec]
-    its accumulator-residency resolver (gh-ocannl-2444); [Backends.lower_assignments] always states
-    both. *)
+(** Resolves slices and calls {!lower_resolved}. [blends_value_selects] is whether the backend
+    charges the union of a speculable select's arms, passed on to {!Low_level.optimize}
+    (gh-ocannl-1775), and [accum_prec] its accumulator-residency resolver (gh-ocannl-2444);
+    [Backends.lower_assignments] always states both. *)
 
 val lower_resolved :
   ?rewrite_target:Rewrites.target ->
@@ -347,3 +349,4 @@ val lower_resolved :
   Indexing.static_symbol list ->
   resolved ->
   Low_level.optimized
+(** Lower and optimize in the context carried by {!resolved}, without resolving slices again. *)

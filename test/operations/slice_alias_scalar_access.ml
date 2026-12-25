@@ -73,12 +73,7 @@ let () =
         (vr, vparent, read_sym);
       ]
       ~init:Tn.Placements.empty
-      ~f:(fun plc (view, parent, batch_idx) ->
-        match
-          Tn.Placements.propose_alias plc view ~parent ~batch_idx ~provenance:(Site "99:test-setup")
-        with
-        | Ok p -> p
-        | Error _ -> failwith "alias refused")
+      ~f:(fun plc (view, parent, batch_idx) -> alias_exn ~parent ~batch_idx plc view)
   in
   let asgns =
     List.reduce_exn

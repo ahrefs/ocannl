@@ -967,7 +967,27 @@ let observed_values ?(check_placement = false) ?(materialize = false)
             ~cd_source:None ~name:"osb_with_placement" [] comp.Ir.Assignments.asgns)
     in
     p "the fold fires with the visit-cap placement in the incoming lineage"
-      (rewrites folded.LL.llc && not (Set.mem (written folded.LL.llc) tn)));
+      (rewrites folded.LL.llc && not (Set.mem (written folded.LL.llc) tn));
+    (* The fetch disappears. Without a raw reader only the resolved placement can keep the
+       probabilities alive across the rewrite. Use the same incoming context as the fold above. *)
+    let dims = Tn.dims_array tn in
+    let batch_idx, _ = Ir.Indexing.get_static_symbol ~static_range:dims.(0) Ir.Indexing.Empty in
+    let dims = Array.sub dims ~pos:1 ~len:(Array.length dims - 1) in
+    let array = Ll_test.node_factory ~first_id:100790 ~dims () "unread_probabilities" in
+    let fetch =
+      Ir.Assignments.Leaf
+        (Fetch { array; fetch_op = Slice { batch_idx; sliced = tn }; dims = lazy dims })
+    in
+    let protected =
+      with_rewrite ~on:true (fun () ->
+          Ir.Assignments.lower composed.LL.optimize_ctx ~unoptim_ll_source:None ~ll_source:None
+            ~cd_source:None ~name:"osb_unread_slice" [ batch_idx ]
+            (Seq (comp.asgns, fetch)))
+    in
+    p "lowering an unread slice preserves the probabilities writer"
+      (Tn.Placements.is_alias_parent protected.optimize_ctx.placements tn
+      && (not (Set.mem (written protected.source) array))
+      && Set.mem (written protected.source) tn));
   let run ~on ~suffix ctx =
     with_rewrite ~on (fun () ->
         let captured = ref None in

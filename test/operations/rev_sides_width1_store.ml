@@ -292,12 +292,7 @@ let alias_case () =
   let static_indices = Idx.bound_symbols bindings in
   let views = Array.init 2 ~f:(fun k -> node [| rows; 1 |] ("alias_view" ^ Int.to_string k)) in
   let placements =
-    Array.fold views ~init:Tn.Placements.empty ~f:(fun plc view ->
-        match
-          Tn.Placements.propose_alias plc view ~parent ~batch_idx ~provenance:(Site "99:test-setup")
-        with
-        | Ok p -> p
-        | Error _ -> failwith "alias refused")
+    Array.fold views ~init:Tn.Placements.empty ~f:(Ll_test.alias_exn ~parent ~batch_idx)
   in
   let _, gcat, _, initializing = width1_pair ~targets:(fun ~ga:_ ~gb:_ -> views) in
   let llc = Asgns.to_low_level ~placements ~static_indices initializing in

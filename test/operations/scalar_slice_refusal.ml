@@ -10,9 +10,8 @@ open Verdict.Claims
    forcing lazy dims. - An open-ranked source is constrained at construction to have a leading batch
    axis. - Unstated and partially stated rows inherit the source's rows (leading batch axis
    dropped), matching executed values at both indices of a discriminating source. - [Tnode.is_slice]
-   is a superset of [Context.slice_alias]: true at construction before lowering (refusing direct
-   host access), true alongside [is_alias] for eligible slices after lowering, and still true when
-   [is_alias] stays false for ineligible slices (precision-converting or virtual-parent copies). *)
+   holds before lowering (refusing direct host access) and afterwards, whether [Context.slice_alias]
+   confirms a view or the slice owns a copy. *)
 
 let batch_idx ?static_range () = fst (Ir.Indexing.get_static_symbol ?static_range Ir.Indexing.Empty)
 
@@ -130,8 +129,8 @@ let () =
       Tensor.rewind_to_last_closure ()
 
 (* Unstated or partially stated rows inherit the source's rows (leading batch axis dropped). Checked
-   by value on a discriminating source whose two blocks differ, and pinning the [is_slice] /
-   [is_alias] superset invariant before and after lowering. *)
+   by value on a discriminating source whose two blocks differ, and checking the construction and
+   placement relationships before and after lowering. *)
 let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~batch_dims
     ~output_dims ~input_dims =
   let source =
@@ -210,8 +209,8 @@ let () =
   unspecified "rank3_input_stated" ~stated_input_dims:[] ~batch_dims:[ 2 ] ~output_dims:[ 3; 4 ]
     ~input_dims:[]
 
-(* [is_slice] is a strict superset of [is_alias]: ineligible [@|] slices (precision-converting or
-   virtual-parent) keep [is_slice = true] while [is_alias] remains [false] after lowering. *)
+(* Precision-converting and virtual-parent slices retain [is_slice] without an alias in the compiled
+   context. *)
 let () =
   let idx_prec, _ = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
   let src_prec =

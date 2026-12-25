@@ -37,34 +37,34 @@ precision-converting slice: absent from base context still reports Slice_view: t
 precision-converting slice: host write stays refused as slice view: true
 precision-converting slice: all batch rows have expected length: true
 precision-converting slice: values match exact formula: true
-prefixes store and defer the same parent: true
-slice resolution leaves the shared parent undeclared: true
-only the view inherits the parent and batch index: true
-only the copy has its own readable buffer: true
-interleaved consumer and later reader select every row: true
-a device copy cannot write a detached buffer for the view: true
-a device copy into a fresh sibling supplies its own readable slice: true
-a later alias cannot detach a copied buffer: true
-re-admission sees the buffer copied since lowering: true
-the copy cannot be overwritten: true
-a sibling cannot read an unfetched slice: true
-a sibling cannot write an unfetched slice: true
-a placement alone supplies no slice: true
-the view writes only the selected row: true
-prefixes store and defer the same parent: true
-slice resolution leaves the shared parent undeclared: true
-only the view inherits the parent and batch index: true
-only the copy has its own readable buffer: true
-interleaved consumer and later reader select every row: true
-a device copy cannot write a detached buffer for the view: true
-a device copy into a fresh sibling supplies its own readable slice: true
-a later alias cannot detach a copied buffer: true
-re-admission sees the buffer copied since lowering: true
-the copy cannot be overwritten: true
-a sibling cannot read an unfetched slice: true
-a sibling cannot write an unfetched slice: true
-a placement alone supplies no slice: true
-the view writes only the selected row: true
+view_first prefixes store and defer the same parent: true
+view_first slice resolution leaves the shared parent undeclared: true
+view_first only the view inherits the parent and batch index: true
+view_first only the copy has its own readable buffer: true
+view_first interleaved consumer and later reader select every row: true
+view_first a device copy cannot write a detached buffer for the view: true
+view_first a device copy into a fresh sibling supplies its own readable slice: true
+view_first a later alias cannot detach a copied buffer: true
+view_first re-admission sees the buffer copied since lowering: true
+view_first the copy cannot be overwritten: true
+view_first a sibling cannot read an unfetched slice: true
+view_first a sibling cannot write an unfetched slice: true
+view_first a placement alone supplies no slice: true
+view_first the view writes only the selected row: true
+copy_first prefixes store and defer the same parent: true
+copy_first slice resolution leaves the shared parent undeclared: true
+copy_first only the view inherits the parent and batch index: true
+copy_first only the copy has its own readable buffer: true
+copy_first interleaved consumer and later reader select every row: true
+copy_first a device copy cannot write a detached buffer for the view: true
+copy_first a device copy into a fresh sibling supplies its own readable slice: true
+copy_first a later alias cannot detach a copied buffer: true
+copy_first re-admission sees the buffer copied since lowering: true
+copy_first the copy cannot be overwritten: true
+copy_first a sibling cannot read an unfetched slice: true
+copy_first a sibling cannot write an unfetched slice: true
+copy_first a placement alone supplies no slice: true
+copy_first the view writes only the selected row: true
 the unread view pins the parent in the source key: true
 an unread view commits backing storage without allocating it: true
 the reader requires its missing parent: true

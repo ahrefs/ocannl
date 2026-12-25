@@ -364,6 +364,7 @@ let () =
 let siblings ~copy_first =
   Tensor.unsafe_reinitialize ();
   let tag = if copy_first then "copy_first" else "view_first" in
+  let label claim = tag ^ " " ^ claim in
   let idx, bindings = IDX.get_static_symbol ~static_range:batches IDX.empty in
   let data = make_data "shared_data" in
   let%op parent = (data *. 2) + 3 in
@@ -386,7 +387,8 @@ let siblings ~copy_first =
   in
   let materialized = prepare Context.decide_materialized "device" in
   let deferred = prepare Context.decide_inline "virtual" in
-  p "prefixes store and defer the same parent"
+  p
+    (label "prefixes store and defer the same parent")
     (Context.mem materialized parent
     && Context.inherits_computation deferred parent
     && Tn.Placements.known_virtual (Context.placements deferred) parent);
@@ -404,13 +406,16 @@ let siblings ~copy_first =
       let alias = lower materialized "alias" in
       (alias, lower deferred "copy")
   in
-  p "slice resolution leaves the shared parent undeclared"
+  p
+    (label "slice resolution leaves the shared parent undeclared")
     (Option.is_none parent.memory_mode_intent);
-  p "only the view inherits the parent and batch index"
+  p
+    (label "only the view inherits the parent and batch index")
     (Option.exists (Context.slice_alias a slice) ~f:(fun (p, i) ->
          Tn.equal p parent && Ir.Indexing.equal_static_symbol i idx)
     && Option.is_none (Context.slice_alias b slice));
-  p "only the copy has its own readable buffer"
+  p
+    (label "only the copy has its own readable buffer")
     ((not (Context.mem a slice))
     && is_slice_view_of ~parent (Context.observability a slice)
     && Context.mem b slice
@@ -426,7 +431,7 @@ let siblings ~copy_first =
     matches out.Tensor.value 1. && matches later.Tensor.value 2.
     && ((not (Context.mem ctx slice)) || matches slice 0.)
   in
-  p_all ~min:batches "interleaved consumer and later reader select every row"
+  p_all ~min:batches (label "interleaved consumer and later reader select every row")
     (List.init batches ~f:Fn.id) ~f:(fun row -> run alias row && run copy row);
   let detached f =
     match f () with
@@ -434,17 +439,21 @@ let siblings ~copy_first =
         String.is_substring msg ~substring:"view" && String.is_substring msg ~substring:"parent"
     | _ -> false
   in
-  p "a device copy cannot write a detached buffer for the view"
+  p
+    (label "a device copy cannot write a detached buffer for the view")
     (detached (fun () -> Context.copy ~src:b ~dst:a slice));
   let staged = Context.lower ~name:("svp_" ^ tag ^ "_before_copy") materialized program bindings in
   let seeded = Context.copy ~src:b ~dst:materialized slice in
-  p "a device copy into a fresh sibling supplies its own readable slice"
+  p
+    (label "a device copy into a fresh sibling supplies its own readable slice")
     (Context.mem seeded slice
     && Array.equal Float.equal (Context.get_values seeded slice)
          (expected_row ~offset:0. (batches - 1)));
-  p "a later alias cannot detach a copied buffer"
+  p
+    (label "a later alias cannot detach a copied buffer")
     (detached (fun () -> compile seeded "detach" program bindings));
-  p "re-admission sees the buffer copied since lowering"
+  p
+    (label "re-admission sees the buffer copied since lowering")
     (detached (fun () -> Context.compile_lowered seeded staged));
   let refused ctx name comp fragment =
     match compile ctx name comp bindings with
@@ -452,18 +461,23 @@ let siblings ~copy_first =
     | exception Utils.User_error msg ->
         String.is_substring msg ~substring:"view" && String.is_substring msg ~substring:fragment
   in
-  p "the copy cannot be overwritten" (refused b "copy_write" writer "fetch");
-  p "a sibling cannot read an unfetched slice" (refused materialized "orphan_read" reader "parent");
-  p "a sibling cannot write an unfetched slice"
+  p (label "the copy cannot be overwritten") (refused b "copy_write" writer "fetch");
+  p
+    (label "a sibling cannot read an unfetched slice")
+    (refused materialized "orphan_read" reader "parent");
+  p
+    (label "a sibling cannot write an unfetched slice")
     (refused materialized "orphan_write" writer "parent");
-  p "a placement alone supplies no slice"
+  p
+    (label "a placement alone supplies no slice")
     (refused (Context.decide_materialized materialized [ slice ]) "orphan_decided" reader "parent");
   let ctx, w = compile a "view_write" writer bindings in
   set_binding_if_present w idx 1;
   let ctx = Context.run ctx w in
   p_all2
     ~min:(batches * out_dim * in_dim)
-    "the view writes only the selected row" (Context.get_values ctx parent)
+    (label "the view writes only the selected row")
+    (Context.get_values ctx parent)
     (Array.concat
        (List.init batches ~f:(fun row ->
             if row = 1 then Array.create ~len:(out_dim * in_dim) 99.

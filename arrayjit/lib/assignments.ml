@@ -613,8 +613,8 @@ let resolve_slices (ctx : Low_level.optimize_ctx) code =
   let resolve_slice plc = function
     | Fetch { array; fetch_op = Slice { batch_idx; sliced }; _ }
       when slice_alias_eligible ~array ~sliced -> (
-        (* A sealed virtual parent cannot back a view. Its stored computation can still supply the
-           indexed reads of the ordinary copying loop. *)
+        (* A sealed Virtual or Local parent cannot back a view. The copy loop can inline a virtual
+           parent's stored computation. A cross-routine Local read still fails. *)
         match
           Tn.Placements.propose_alias plc array ~parent:sliced ~batch_idx
             ~provenance:(Site "27:slice-alias-parent")
@@ -630,7 +630,7 @@ let resolve_slices (ctx : Low_level.optimize_ctx) code =
    [with_product_loops], builds loop nests from [Indexing.projections] and names no type of this
    file ([t], [leaf], [buffer], [accum_rhs]) in any signature: it is the projection-to-nest builder
    gh-ocannl-852 can move below the assignments layer. The comp half, from [get] on, lowers the
-   leaves of [t] through it.*)
+   leaves of [t] through it. The stages share [placements] and [static_indices]. *)
 
 (* gh-490 symbolic extents: wrap a loop body in [index < value] when the loop iterates a
    symbolic-extent axis AND the extent's symbol is among the routine's bindings (so the value is a
