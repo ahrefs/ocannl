@@ -1087,9 +1087,24 @@ files.
   `site:55` default. `Terminal_row` and `Shape_row` can spend the upper endpoint
   before a queued bound arrives. A range of 1..4 with mixed bounds `[6]◇[]` and
   `[]◇[6]` gives `[]` with both installed but refuses when they follow `Shape_row`.
+  Waiting for every cap loses terminal solutions. With 5..6 and `[2; 6]`, or
+  1..3 and `[2; x]` with `x` bounded by 3, the queued cap allows the singleton
+  (`[6]` or `[3]`) and the installed cap refuses.
   Reapplying `Rows_constr` with an installed `[2]` leaves room for a later `[3]`
   to force a broadcast unit. Both arrival orders and both `unify_row` retry
   placements are pinned in `test/einsum/test_row_stage3_basis`.
+  A packed draw reaches a range when its block count solves before its shape
+  (gh-ocannl-3051). Three stated blocks at single precision give 9..12. A
+  pointwise use at `[12]` succeeds, but `[9]` and `[3; 4]` leave a row unresolved.
+  Sharing the bits with a second conversion sized to `[12]` gives the same
+  outcomes in either construction order. Inferring the three blocks from
+  the pointwise use alone fills all three shapes. This
+  difference concerns when the count is known. Reversing construction order
+  alone did not reproduce the hand-built order differences in the tensor probes.
+  Taking a fitting closed bound at Stage 7 can be too late to recover a batch
+  axis. With one stated block, batch `[2]` and output `[2]`, that rule admitted a
+  two-cell draw repeated across the batch on cc. Check the whole draw even when
+  the remaining row fits the range and no previously solved store is lost.
 - The packed sampler's round-up total (`Total_elems` over a `Strided_var { round_up = true }`,
   minted by `Uint4x32_to_prec`) has to wait for the same use-site bound, in
   `Row.eliminate_row_constraint`: an arm that settles the counter from the already-closed axes
