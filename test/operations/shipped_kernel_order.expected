@@ -1,0 +1,8 @@
+aliasing off: shipped routine is one segment with source zero order [z_a; z_b]: true
+aliasing off: compile_shipped_kernel preserves lowered IR and zero order: true
+aliasing off: compile_shipped_kernel emits identical generated source: true
+aliasing off: recompiled kernel executes with the discriminating output: true
+aliasing on: initial compile sinks shared-reader zeros to [z_b; z_a] in one shipped segment: true
+aliasing on: compile_shipped_kernel keeps shipped lowered IR and zero order [z_b; z_a]: true
+aliasing on: compile_shipped_kernel emits identical generated source: true
+aliasing on: recompiled kernel executes with the discriminating output: true
