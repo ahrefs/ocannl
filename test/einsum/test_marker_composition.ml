@@ -245,7 +245,6 @@ let () =
     inner;
   run "stride_batch"
     (fun () ->
-      let open Base in
       let a = literal () and stride = 1 in
       let%op b = a ++ "b|stride*c => ~,b|c" in
       b)

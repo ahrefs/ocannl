@@ -408,8 +408,8 @@ let stride_unschemed =
       fun stride x ->
         einsum ?label:(Some ["stride_unschemed"])
           ~spec_source:"stride*o<+k; k => o"
-          (String.concat ~sep:""
-             [Int.to_string stride;
+          (Stdlib.String.concat ""
+             [Stdlib.Int.to_string stride;
              "*";
              "o";
              "<";
@@ -473,15 +473,15 @@ let named_labelled =
   let open! TDSL.O in
     fun ~stride x ->
       einsum1 ~spec_source:"stride*o => o"
-        (String.concat ~sep:"" [Int.to_string stride; "*"; "o"; " => "; "o"])
-        x
+        (Stdlib.String.concat ""
+           [Stdlib.Int.to_string stride; "*"; "o"; " => "; "o"]) x
 let named_before_unit =
   let open! TDSL.O in
     fun stride () ->
       let __ocannl_body x =
         einsum1 ~spec_source:"stride*o => o"
-          (String.concat ~sep:""
-             [Int.to_string stride; "*"; "o"; " => "; "o"]) x in
+          (Stdlib.String.concat ""
+             [Stdlib.Int.to_string stride; "*"; "o"; " => "; "o"]) x in
       let __ocannl_scheme =
         Tensor.Scheme.For_ppx.closure ~name:"named_before_unit" ~arity:1
           (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -493,8 +493,8 @@ let named_unschemed =
     fun () ->
       fun stride x ->
         einsum1 ~spec_source:"stride*o => o"
-          (String.concat ~sep:""
-             [Int.to_string stride; "*"; "o"; " => "; "o"]) x
+          (Stdlib.String.concat ""
+             [Stdlib.Int.to_string stride; "*"; "o"; " => "; "o"]) x
 let named_axis_label =
   let open! TDSL.O in
     let __ocannl_body o x =

@@ -208,7 +208,7 @@ let is_int_literal s =
     This function parses the einsum spec using the Einsum_parser, then reconstructs a runtime string
     expression, handling:
     - stride and dilation values: if they look like integer literals, emit them directly; otherwise
-      emit [Int.to_string identifier] to convert at runtime
+      emit [Stdlib.Int.to_string identifier] to convert at runtime
     - use_padding: if unspecified (legacy syntax), emit [if use_padding then "=" else "<"] to read
       the value from [Row.use_padding] at runtime
 
@@ -221,7 +221,7 @@ let rebuild_einsum_spec ~loc str_input =
   let int_value_expr ~kind s =
     if is_int_literal s then estring ~loc s
     else if is_ocaml_value_ident s then
-      [%expr Int.to_string [%e pexp_ident ~loc (Located.mk ~loc (Lident s))]]
+      [%expr Stdlib.Int.to_string [%e pexp_ident ~loc (Located.mk ~loc (Lident s))]]
     else raise (Invalid_coefficient (kind, s))
   in
   (* Convert use_padding_spec to a string expression *)
@@ -339,7 +339,7 @@ let rebuild_einsum_spec ~loc str_input =
   let concat_segments segments =
     match Option.all (List.map segments ~f:string_literal) with
     | Some _ -> estring ~loc str_input
-    | None -> [%expr String.concat ~sep:"" [%e elist ~loc segments]]
+    | None -> [%expr Stdlib.String.concat "" [%e elist ~loc segments]]
   in
   let build () =
     try

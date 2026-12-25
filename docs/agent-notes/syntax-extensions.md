@@ -367,3 +367,6 @@ files.
   Before rebuilding, the PPX checks that a parsed stride or dilation name is an OCaml value
   identifier (gh-ocannl-2756). The operator and named forms report invalid names at the spec
   literal. `test/ppx/test_capture_errors.ml` pins these errors and the lexer-gated hint.
+- Generated code names library functions by full path (e.g. `Stdlib.String.concat`,
+  `Stdlib.Int.to_string`) so expansions do not depend on `open Base` or user bindings in scope
+  (gh-ocannl-3028).

@@ -222,13 +222,13 @@ let window =
                           [Ir.Tnode.Label.of_list ["window"];
                           (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[o; k] ~spec_source:"stride*o<+dilation*k => o"
-        (String.concat ~sep:""
-           [Int.to_string stride;
+        (Stdlib.String.concat ""
+           [Stdlib.Int.to_string stride;
            "*";
            "o";
            "<";
            "+";
-           Int.to_string dilation;
+           Stdlib.Int.to_string dilation;
            "*";
            "k";
            " => ";
@@ -300,8 +300,15 @@ let coefficient =
                           [Ir.Tnode.Label.of_list ["coefficient"];
                           (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[stride] ~spec_source:"stride*o<+k => o"
-        (String.concat ~sep:""
-           [Int.to_string stride; "*"; "o"; "<"; "+"; "k"; " => "; "o"]) x in
+        (Stdlib.String.concat ""
+           [Stdlib.Int.to_string stride;
+           "*";
+           "o";
+           "<";
+           "+";
+           "k";
+           " => ";
+           "o"]) x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"coefficient" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
@@ -320,8 +327,15 @@ let dilation_coefficient =
                           [Ir.Tnode.Label.of_list ["dilation_coefficient"];
                           (x.Tensor.value).Ir.Tnode.label]))
         ~capture_dims:[dilation] ~spec_source:"o<+dilation*k => o"
-        (String.concat ~sep:""
-           ["o"; "<"; "+"; Int.to_string dilation; "*"; "k"; " => "; "o"]) x in
+        (Stdlib.String.concat ""
+           ["o";
+           "<";
+           "+";
+           Stdlib.Int.to_string dilation;
+           "*";
+           "k";
+           " => ";
+           "o"]) x in
     let __ocannl_scheme =
       Tensor.Scheme.For_ppx.deferred ~name:"dilation_coefficient" ~arity:1
         (function | x::[] -> __ocannl_body x | _ -> assert false) in
