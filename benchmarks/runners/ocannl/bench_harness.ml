@@ -1377,11 +1377,10 @@ let volatility_field (summary : Ir.C_syntax.volatility_summary) =
     {!time_hermetic} ([calls] timing calls per segment, default {!kernel_calls}). Run the full step
     once before calling so segment inputs are populated; timing mutates segment outputs (and
     re-accumulates accumulators), so restore any state that matters afterwards. [bind] binds the
-    routine's static indices (e.g. the batch index). Used by the [bench_*_diag] runners; the
-    benchmark protocol's counterpart, over the kernels a cell actually shipped, is
-    {!dominant_kernel}. *)
-let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~comp ~bindings ~bind
-    opt =
+    routine's static indices (e.g. the batch index). These reconstructed segments retain zeros that
+    GPU compilation may elide from the shipped kernels. The [bench_*_diag] runners use this
+    diagnostic. For the kernels a benchmark cell actually shipped, see {!dominant_kernel}. *)
+let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~bindings ~bind opt =
   let calls = kernel_calls calls in
   let module LL = Ir.Low_level in
   let module Sched = Ir.Schedule in
@@ -1411,12 +1410,17 @@ let time_segments ?promote_locals ?calls ~backend ~limits ~static_indices ~ctx ~
           (List.map (writes_of pre.LL.llc) ~f:(fun tn ->
                Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn)))
       in
-      (* Substituted for the compile's fresh lowering of [comp] through the [lowered_transform]
-         seam, autotune-style: the analysis layer still reads that lowering. *)
+      (* The full step already owns its fragments in [ctx]. Compile just this segment, keeping its
+         scheduled order even when buffer aliasing sinks zeros on the way to the transform. *)
       let compile () =
-        Context.compile_outcome
-          ~lowered_transform:(fun _ -> Ok [ post ])
-          ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings
+        let name = Printf.sprintf "bench_segment_%d" i in
+        let provenance = Ir.Schedule_outcome.User_schedule in
+        Result.bind
+          (Context.compile_lowered_outcome
+             ~lowered_transform:(fun o -> Ok [ { o with LL.llc = post.LL.llc } ])
+             ~provenance ctx
+             (Context.lowering_as_written ~name ~bindings post))
+          ~f:(Context.link_outcome ~provenance)
       in
       match time_hermetic ~calls ~bind compile with
       | Error failure ->

@@ -32,6 +32,10 @@ the fold-back fixture has several segments and two lowerings that share no sourc
 a segment that changes an entry is refused on the lowering: true
 a segment that changes an entry is refused on a rebased lowering: true
 a segment that changes an entry is refused when its transform replaced the source: true
+compile_lowered refuses a single segment that changes an entry: true
+link_delta refuses a single segment that changes an entry: true
+a single segment can add a node to both the link and its plan: true
+the link and its plan leave a single segment's dropped entry absent: true
 two segments that add a node under two records are refused: true
 the base's segments are refused on an independent lowering: true
 the base's segments compile and compute on a lowering rebased on it: true

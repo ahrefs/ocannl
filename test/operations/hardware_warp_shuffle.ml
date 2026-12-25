@@ -3,13 +3,12 @@
    OCaml-computed references, plus structural checks on the generated source.
 
    Unlike test/operations/hardware_workgroup_reduce.ml, which stages the tree reduction explicitly
-   (shared tile + barriers), here the [?lowered_transform] replaces the lowered serial reduction
-   with a single [Workgroup_reduce]-typed loop whose body stays the plain accumulation statement
-   [acc = op(acc, contrib(i))] — the renderer owns the communication. On GPU backends (Metal
-   locally, CUDA in CI) that renders as the two-phase warp-shuffle pattern ([ocannl_shfl_xor] tree
-   within each warp, one shared slot per warp, barrier, first-warp combine); on the C backends the
-   same body legally renders as the ordinary serial loop, so every printed boolean holds on every
-   backend.
+   (shared tile + barriers), here a hand-built lowering replaces the lowered serial reduction with a
+   single [Workgroup_reduce]-typed loop whose body stays the plain accumulation statement [acc =
+   op(acc, contrib(i))] — the renderer owns the communication. On GPU backends (Metal locally, CUDA
+   in CI) that renders as the two-phase warp-shuffle pattern ([ocannl_shfl_xor] tree within each
+   warp, one shared slot per warp, barrier, first-warp combine); on the C backends the same body
+   legally renders as the ordinary serial loop, so every printed boolean holds on every backend.
 
    Covered: a 4-warp sum (two-phase, with the shared per-warp staging), a single-warp FMA
    dot-product (pure shuffles, no staging), a 2-warp max-reduce (non-Add combine), and the clean
@@ -169,14 +168,15 @@ let record_zero s transform opt =
 
 let reduce_transform ~n ~body_of s = record_zero s (reduce_lowering ~n ~body_of s)
 
-let run_comp ~transform comp t =
+let run_comp_values ~transform comp t =
   let ctx = Context.auto () in
-  let ctx, routine =
-    Context.compile ~lowered_transform:(fun o -> [ transform o ]) ctx comp Ir.Indexing.Empty
-  in
-  let ctx = Context.run (Ll_test.state_dropped_zeros dropped_zeros ctx routine) routine in
-  (Context.get_values ctx t.Tensor.value).(0)
+  let lowered = Context.lowered_for_decisions ctx comp Ir.Indexing.Empty in
+  let name = Asgns.get_name_exn comp.asgns in
+  let ctx, routine = L.link ~ctx ~name ~program:comp (transform lowered) in
+  let ctx = Context.run (L.state_dropped_zeros dropped_zeros ctx routine) routine in
+  Context.get_values ctx t.Tensor.value
 
+let run_comp ~transform comp t = (run_comp_values ~transform comp t).(0)
 let run ~name ~transform t = run_comp ~transform (named name (Train.forward t)) t
 let it = L.iter
 let f0 = L.fixed 0
@@ -391,10 +391,11 @@ let () =
      refused loudly where a lane index is bound (GPU) or localized whole as a serial nest (CPU)"
   in
   if on_gpu then (
+    let ctx = Context.auto () in
+    let lowered = Context.lowered_for_decisions ctx comp Ir.Indexing.Empty in
     match
-      Context.compile_outcome ~provenance:Outcome.User_schedule
-        ~lowered_transform:(fun opt -> Ok [ transform opt ])
-        (Context.auto ()) comp Ir.Indexing.Empty
+      L.link_outcome ~ctx ~name:"nested_wshfl" ~program:comp ~provenance:Outcome.User_schedule
+        (transform lowered)
     with
     | Error (Outcome.Classified { phase; cause; _ }) -> p claim (is_nested_accumulation phase cause)
     | Error failure -> Outcome.raise_failure failure
@@ -1106,15 +1107,7 @@ let () =
   let comp_of ~name t =
     Hashtbl.find_or_add comps t.Tensor.value ~default:(fun () -> named name (Train.forward t))
   in
-  let run_values ~name ~transform t =
-    let comp = comp_of ~name t in
-    let ctx = Context.auto () in
-    let ctx, routine =
-      Context.compile ~lowered_transform:(fun o -> [ transform o ]) ctx comp Ir.Indexing.Empty
-    in
-    let ctx = Context.run (Ll_test.state_dropped_zeros dropped_zeros ctx routine) routine in
-    Context.get_values ctx t.Tensor.value
-  in
+  let run_values ~name ~transform t = run_comp_values ~transform (comp_of ~name t) t in
   let refused ~name ~transform t =
     try
       ignore (run_values ~name ~transform t : float array);

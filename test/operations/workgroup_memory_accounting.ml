@@ -75,11 +75,13 @@ let reduce_leg lanes =
     ~f:(Ll_test.exact_partials ~any_sign:true ~sig_bits:(Ir.Ops.significand_bits Ir.Ops.single));
   let v = TDSL.ndarray vv ~label:[ name ^ "_v" ] ~output_dims:[ lanes ] () in
   let%op s = v ++ "i=>0" in
-  let captured = ref None in
+  let ctx = Context.auto () in
+  let program = Train.forward s in
+  let opt = Context.lowered_for_decisions ~name ctx program Ir.Indexing.Empty in
   (* The lowered serial reduction replaced by one [Workgroup_reduce] accumulation loop: the renderer
      owns the communication. The transform drops the lowered [Zero_out], so [Context.run] below
      starts from a stated zero: allocation's is not one to rely on (gh-ocannl-1873). *)
-  let transform (opt : LL.optimized) =
+  let scheduled =
     let traced_store =
       Map.update opt.traced_store s.Tensor.value ~f:(fun prev ->
           {
@@ -89,30 +91,21 @@ let reduce_leg lanes =
     in
     let i = L.sym () in
     let f0 = L.fixed 0 in
-    let opt =
-      {
-        opt with
-        traced_store;
-        llc =
-          L.loop_n ~axis:LL.Workgroup_reduce i lanes
-            (L.set_at s.Tensor.value f0
-               (L.add (L.get s.Tensor.value [| f0 |]) (L.get v.Tensor.value [| L.iter i |])));
-      }
-    in
-    captured := Some opt;
-    opt
+    {
+      opt with
+      traced_store;
+      llc =
+        L.loop_n ~axis:LL.Workgroup_reduce i lanes
+          (L.set_at s.Tensor.value f0
+             (L.add (L.get s.Tensor.value [| f0 |]) (L.get v.Tensor.value [| L.iter i |])));
+    }
   in
-  let ctx = Context.auto () in
-  let ctx, routine =
-    Context.compile ~name
-      ~lowered_transform:(fun o -> [ transform o ])
-      ctx (Train.forward s) Ir.Indexing.Empty
-  in
+  let ctx, routine = L.link ~ctx ~name ~program scheduled in
   let ctx = Context.run (Context.set_values ctx s.Tensor.value [| 0. |]) routine in
   {
     name;
     lanes;
-    scheduled = Option.value_exn !captured;
+    scheduled;
     sum = (Context.get_values ctx s.Tensor.value).(0);
     expected = Array.fold vv ~init:0. ~f:( +. );
   }

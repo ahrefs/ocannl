@@ -3858,6 +3858,11 @@ files.
     other code than the search canonicalized under `buffer_aliasing`. A hand-built
     `lowered_transform` over segments optimized one by one takes them through
     `Ll_test.stitch_segments`, which gives a shared node one record.
+  - `compile_lowered` and `link_delta` check even one segment through `fold_segment_stores`
+    after zero elision (gh-ocannl-3046). Keep that segment's own store afterwards. The union would
+    restore entries elision dropped. For a standalone kernel prepared separately, use
+    `Context.lowering_as_written` on the kernel itself (`Bench_harness.time_segments`), so the
+    check compares it with its own lowering. `analysis_cache` pins refusal and node addition.
   - A lowering belongs to the context that admitted it: `Context.compile_lowered` refuses another
     compilation lineage, and admits the program again under another frontier of the same lineage
     state (a hand-built lowering's link keeps its record's table). A winner compiled into another

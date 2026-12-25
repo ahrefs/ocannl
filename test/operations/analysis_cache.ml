@@ -413,8 +413,8 @@ let phase2 () =
   p "decision_surface matches the capture compile's flip candidates"
     (Poly.equal (List.map surface ~f:render) (List.map !captured ~f:render));
   p "decision_surface reports a nonempty surface here" (not (List.is_empty surface));
-  (* Fissioned fold-back ([Backends.fold_segment_stores]): a segment may add nodes to the store of
-     the lowering being compiled and may not change an entry, whatever [source] it carries
+  (* Store fold-back ([Backends.fold_segment_stores]): a segment may add nodes to the store of the
+     lowering being compiled and may not change an entry, whatever [source] it carries
      (gh-ocannl-3012). [fb_l1] and [fb_l2] are two lowerings of one program with no analysis shared
      between them, so their stores hold distinct records. *)
   let fb_x = NTDSL.init ~l:"ac_fb_x" ~prec:Ir.Ops.single ~o:[ 4 ] ~f:(fun _ -> 1.) () in
@@ -438,31 +438,59 @@ let phase2 () =
     let tn = fb_y.Tensor.value in
     let entry = Map.find_exn o.LL.traced_store tn in
     let changed = { entry with LL.read_only = not entry.LL.read_only } in
-    slices { o with LL.traced_store = Map.set o.LL.traced_store ~key:tn ~data:changed }
+    { o with LL.traced_store = Map.set o.LL.traced_store ~key:tn ~data:changed }
   in
-  let refused lowering lowered_transform =
-    match Context.compile_lowered ~lowered_transform fb_root lowering with
+  let changed_slices o = slices (with_changed_entry o) in
+  let refuses_change f =
+    match f () with
     | _ -> false
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"fold_segment_stores"
   in
+  let refused lowering lowered_transform =
+    refuses_change (fun () -> Context.compile_lowered ~lowered_transform fb_root lowering)
+  in
   p "the fold-back fixture has several segments and two lowerings that share no source"
     (List.length (slices fb_o1) >= 2 && not (phys_equal fb_o1.LL.source fb_o2.LL.source));
-  p "a segment that changes an entry is refused on the lowering" (refused fb_l1 with_changed_entry);
+  p "a segment that changes an entry is refused on the lowering" (refused fb_l1 changed_slices);
   p "a segment that changes an entry is refused on a rebased lowering"
-    (refused rebased with_changed_entry);
+    (refused rebased changed_slices);
   p "a segment that changes an entry is refused when its transform replaced the source"
     (refused fb_l1 (fun o ->
-         List.map (with_changed_entry o) ~f:(fun seg -> { seg with LL.source = fb_o2.LL.source })));
+         List.map (changed_slices o) ~f:(fun seg -> { seg with LL.source = fb_o2.LL.source })));
+  p "compile_lowered refuses a single segment that changes an entry"
+    (refused fb_l1 (fun o -> [ with_changed_entry o ]));
+  p "link_delta refuses a single segment that changes an entry"
+    (refuses_change (fun () -> Context.link_delta fb_root fb_o1 [ with_changed_entry fb_o1 ]));
   let minted = mk "ac_fb_minted" in
   materialize minted;
+  let add_node (seg : LL.optimized) =
+    {
+      seg with
+      LL.traced_store =
+        Map.set seg.LL.traced_store ~key:minted ~data:(LL.default_traced_array minted);
+    }
+  in
+  (* The extra node has no code references, so removing its entry models a projected store without
+     leaving a dangling access. Observe the link itself, after the segment census. *)
+  let singleton lowering transform =
+    let lowered = Context.lowered lowering in
+    let lowered_transform o = [ transform o ] in
+    let delta = Context.link_delta fb_root lowered (lowered_transform lowered) in
+    let ctx, _ = Context.link (Context.compile_lowered ~lowered_transform fb_root lowering) in
+    (Context.mem ctx minted, delta.ld_working_bytes)
+  in
+  let baseline = Context.link_delta fb_root fb_o1 [ fb_o1 ] in
+  let allocated, added_bytes = singleton fb_l1 add_node in
+  p "a single segment can add a node to both the link and its plan"
+    (allocated && added_bytes > baseline.ld_working_bytes);
+  let expanded = Context.rebase_lowering ~base:(add_node fb_o1) fb_l2 in
+  let retained, dropped_bytes =
+    singleton expanded (fun o -> { o with LL.traced_store = Map.remove o.LL.traced_store minted })
+  in
+  p "the link and its plan leave a single segment's dropped entry absent"
+    ((not retained) && dropped_bytes = baseline.ld_working_bytes);
   p "two segments that add a node under two records are refused"
-    (refused fb_l1 (fun o ->
-         List.map (slices o) ~f:(fun seg ->
-             {
-               seg with
-               LL.traced_store =
-                 Map.set seg.LL.traced_store ~key:minted ~data:(LL.default_traced_array minted);
-             })));
+    (refused fb_l1 (fun o -> List.map (slices o) ~f:add_node));
   let base_segments (o : LL.optimized) =
     slices { fb_o1 with LL.optimize_ctx = o.LL.optimize_ctx }
   in
