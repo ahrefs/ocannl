@@ -1096,7 +1096,9 @@ files.
   A packed draw reaches a range when its block count solves before its shape
   (gh-ocannl-3051). Three stated blocks at single precision give 9..12. A
   pointwise use at `[12]` succeeds, but `[9]` and `[3; 4]` leave a row unresolved.
-  Inferring the same three blocks from the use fills all three shapes. This
+  Sharing the bits with a second conversion sized to `[12]` gives the same
+  outcomes in either construction order. Inferring the three blocks from
+  the pointwise use alone fills all three shapes. This
   difference concerns when the count is known. Reversing construction order
   alone did not reproduce the hand-built order differences in the tensor probes.
   Taking a fitting closed bound at Stage 7 can be too late to recover a batch

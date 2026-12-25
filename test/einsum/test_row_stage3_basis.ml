@@ -948,8 +948,7 @@ let () =
       Tensor.unsafe_reinitialize ();
       let offsets = NTDSL.term ~fetch_op:Range_over_offsets ?output_dims () in
       let bits =
-        TDSL.threefry4x32 ~spec:"..p..|..q..->..r..; ..b.. => ..b.." (TDSL.embed_self_id ()) offsets
-          ()
+        TDSL.threefry4x32 ~spec:Ocannl.Operation.pin_counter_spec (TDSL.embed_self_id ()) offsets ()
       in
       let draw = TDSL.uint4x32_to_prec_uniform bits () in
       Ir.Tnode.update_prec draw.Tensor.value Ir.Ops.single;
