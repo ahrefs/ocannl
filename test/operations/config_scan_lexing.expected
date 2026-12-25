@@ -120,6 +120,7 @@ ok: process-lifetime -- an eager read at initialization is another class
 ok: process-lifetime -- a value of another module is not followed
 ok: library_reach -- key read through known wrapper Context is credited
 ok: library_reach -- key read through known Dune wrapper Ir is credited
+ok: library_reach -- a facade's direct same-name re-export reaches the defining unit
 ok: library_reach -- key read through an unknown wrapper is reported rather than silently dropped
 ok: library_reach -- path through a known wrapper without top-level include whose next module is unknown is reported
 ok: library_reach -- path through nested known wrappers whose next module is unknown reports the inner wrapper and full path

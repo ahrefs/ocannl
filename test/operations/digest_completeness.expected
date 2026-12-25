@@ -26,6 +26,7 @@ metal_runner.ml
 schedule_cache.ml
 schedule_transforms.ml
 schedule_presets.ml
+canonical_render.ml
 serial_workgroup.ml
 
 aggregate -- picks the values other keys take; each of those carries its own classification

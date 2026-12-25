@@ -654,6 +654,15 @@ let library_reach_cases =
       [ "Caller"; "g" ],
       [ "ir_key" ],
       [] );
+    ( "a facade's direct same-name re-export reaches the defining unit",
+      [
+        ("target.ml", "let f () = get ~arg_name:\"facade_key\" ~default:\"\"\n");
+        ("facade.ml", "module Target = Target\n");
+        ("caller.ml", "let g () = Facade.Target.f ()\n");
+      ],
+      [ "Caller"; "g" ],
+      [ "facade_key" ],
+      [] );
     ( "key read through an unknown wrapper is reported rather than silently dropped",
       [
         ("target.ml", "let f () = Utils.get_global_arg ~arg_name:\"hidden_key\" ~default:\"\"\n");

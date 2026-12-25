@@ -31,7 +31,9 @@
       when the next module is neither a library module, nor a wrapper, nor an inline submodule of
       that wrapper.
 
-    {b Boundary (closed).} {!library_reach} reads direct re-exports under the module's own name. An
+    {b Boundary (closed).} {!library_reach} reads direct re-exports under the module's own name.
+    This includes a facade's single top-level [module M = M] binding of [M] to a compilation unit.
+    Resolution through opens, shadowing includes or recursive modules is outside this syntax. An
     alias that renames a module, chains through another alias, or shares its name with an unrelated
     compilation unit is outside it. Known wrappers with a top-level [include] (currently [Utils],
     which exposes [Utils.Tree_map.*] via [include Datatypes] in [arrayjit/lib/utils.ml]) are exempt
@@ -1924,6 +1926,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
   let top_level_includes on_disk =
     Hashtbl.find_or_add file_includes_cache on_disk ~default:(fun () ->
         let mods = ref [] and functors = ref [] in
+        let bindings = Hashtbl.create (module String) in
         List.iter
           (structure_with_inlined_functors ~file:on_disk (Stdio.In_channel.read_all on_disk))
           ~f:(fun item ->
@@ -1935,8 +1938,20 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
                     Option.iter (applied_functor_path pincl_mod) ~f:(fun path ->
                         functors := path :: !functors)
                 | _ -> ())
+            | Pstr_module { pmb_name = { txt = Some name; _ }; pmb_expr; _ } ->
+                Hashtbl.add_multi bindings ~key:name ~data:pmb_expr
             | _ -> ());
-        (List.rev !mods, List.rev !functors))
+        let reexports =
+          Hashtbl.fold bindings
+            ~init:(Set.empty (module String))
+            ~f:(fun ~key ~data acc ->
+              match data with
+              | [ { pmod_desc = Pmod_ident { txt = Lident target; _ }; _ } ]
+                when String.equal key target ->
+                  Set.add acc key
+              | _ -> acc)
+        in
+        (List.rev !mods, List.rev !functors, reexports))
   in
   let module_reaches = Hashtbl.create (module String) in
   let observed_unresolved = ref (Set.empty (module String)) in
@@ -1966,7 +1981,7 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
       match List.Assoc.find (module_reach ~functor_bodies on_disk) dotted ~equal:String.equal with
       | Some _ as found -> found
       | None -> (
-          let included_modules, included_functors = top_level_includes on_disk in
+          let included_modules, included_functors, reexports = top_level_includes on_disk in
           let from_functor =
             if functor_bodies then None
             else
@@ -1981,9 +1996,13 @@ let library_reach ?(opaque = fun (_ : string) -> Set.empty (module String)) ~lib
                           lookup_in_path ~visiting ~functor_bodies:true target (rest @ value))
                   | [] -> None)
           in
-          match from_functor with
-          | Some _ as found -> found
-          | None ->
+          match (from_functor, value) with
+          | (Some _ as found), _ -> found
+          | None, name :: (_ :: _ as rest) when Set.mem reexports name ->
+              Option.bind
+                (find_module ~prefer_dir:(dir_of on_disk) name)
+                ~f:(fun target -> lookup_in_path ~visiting ~functor_bodies target rest)
+          | None, _ ->
               List.find_map included_modules ~f:(fun inc_mod ->
                   Option.bind
                     (find_module ~prefer_dir:(dir_of on_disk) inc_mod)

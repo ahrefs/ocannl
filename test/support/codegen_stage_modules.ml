@@ -41,5 +41,6 @@ let modules =
       "schedule_cache.ml";
       "schedule_transforms.ml";
       "schedule_presets.ml";
+      "canonical_render.ml";
       "serial_workgroup.ml";
     ]

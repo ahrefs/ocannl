@@ -128,13 +128,13 @@ let normalise_library_alias ~libraries path_name =
 
 (** The keys a type path could name, innermost scope first.
 
-    [scope] is where the type is USED, as a path prefix ["Ir__Low_level.Canonical_render."]. A bare
-    name is in scope, so every enclosing module is a candidate -- [policy] inside [Canonical_render]
-    and [t] inside [Low_level] are both spelled bare where they are used. A dotted path can be
-    relative to an enclosing scope ([Outer.t]), spelled with a member-interface prefix
-    ([Ir__Low_level.rendered]), or spelled through a scanned library's wrapper alias
-    ([Ir.C_syntax.mma_emission], [Utils__.Cpu_topology.t]), which {!normalise_library_alias} maps to
-    the member-interface prefix ([Ir__C_syntax.mma_emission], [Utils__Cpu_topology.t]).
+    [scope] is where the type is USED, as a path prefix ["Ir__Canonical_render."]. A bare name is in
+    scope, so every enclosing module is a candidate -- [policy] inside [Canonical_render] is spelled
+    bare where it is used. A dotted path can be relative to an enclosing scope ([Outer.t]), spelled
+    with a member-interface prefix ([Ir__Low_level.rendered]), or spelled through a scanned
+    library's wrapper alias ([Ir.C_syntax.mma_emission], [Utils__.Cpu_topology.t]), which
+    {!normalise_library_alias} maps to the member-interface prefix ([Ir__C_syntax.mma_emission],
+    [Utils__Cpu_topology.t]).
 
     Boundary -- what this deliberately does NOT resolve: paths through local or renamed module
     aliases ([module Tn = Tnode] recording [Tn.t], or a hand-written wrapper alias to a differently
@@ -282,8 +282,8 @@ let foreign_roots =
 
 (** Whether the type is one of the values being RENDERED rather than a general-purpose one: an IR
     node, a precision, an operator. Anything not predefined and not from {!foreign_roots}, including
-    a type an interface spells unqualified -- [Canonical_render.emit] takes a [t] and a [policy],
-    both bare identifiers inside [Low_level]'s own interface. *)
+    a type an interface spells unqualified -- [Canonical_render.emit] takes a [Ll_ir.t] and a bare
+    [policy] in its own interface. *)
 let is_rendered_type path =
   match path with
   | Path.Pident id -> not (Ident.is_predef id)
@@ -367,8 +367,7 @@ type collected = {
   mutable values : (string * string * string * Types.type_expr) list;
       (** Origin, lexical scope, name and type of every exported value, in reading order. The scope
           is the module path where the value's signature was defined, as the interfaces spell it
-          ([Ir__Low_level.Canonical_render.]), which is what a bare type name in its type resolves
-          against. *)
+          ([Ir__Canonical_render.]), which is what a bare type name in its type resolves against. *)
   mutable manifests : (string * string * Types.type_expr) list;
       (** Every transparent type declaration, by the name it declares. Collected in the same walk as
           the values and consumed before them: whether a value produces a document can depend on an
