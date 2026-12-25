@@ -54,30 +54,29 @@ end
 let mk_input () =
   NTDSL.ndarray [| 1.0; 2.0; 3.0; 4.0; 5.0; 6.0 |] ~batch_dims:[ 1 ] ~output_dims:[ 6 ] ()
 
+let check_output label ~stride ~expected ctx (out : Tensor.t) =
+  let dims = Ir.Tnode.dims_array out.Tensor.value in
+  let n = Stdlib.Array.length expected in
+  let actual = Context.get_values ctx out.Tensor.value in
+  p (Stdlib.Printf.sprintf "%s (stride=%d): output dims are 1x%d" label stride n) (dims = [| 1; n |]);
+  p (Stdlib.Printf.sprintf "%s (stride=%d): strided values match" label stride) (actual = expected)
+
 let check_tensor label ~stride ~expected build =
   Tensor.unsafe_reinitialize ();
   let a = mk_input () in
   let out = build a stride in
   let ctx = Ocannl.Train.forward_once (Context.cpu ()) out in
-  let dims = Ir.Tnode.dims_array out.Tensor.value in
-  let n = Stdlib.Array.length expected in
-  let actual = Stdlib.Array.init n (fun i -> Context.get_value ctx out.Tensor.value [| 0; i |]) in
-  p (Stdlib.Printf.sprintf "%s (stride=%d): output dims are 1x%d" label stride n) (dims = [| 1; n |]);
-  p (Stdlib.Printf.sprintf "%s (stride=%d): strided values match" label stride) (actual = expected)
+  check_output label ~stride ~expected ctx out
 
 let check_cd_assign label ~stride ~expected build =
   Tensor.unsafe_reinitialize ();
   let a = mk_input () in
-  let n = Stdlib.Array.length expected in
   let out = NTDSL.term ~label:[ "out" ] () in
   Ocannl.Train.set_materialized out.Tensor.value;
   let comp = build out a stride in
   let ctx, routine = Ocannl.Train.to_routine (Context.cpu ()) Ir.Indexing.Empty comp in
   Ocannl.Train.run ctx routine;
-  let dims = Ir.Tnode.dims_array out.Tensor.value in
-  let actual = Stdlib.Array.init n (fun i -> Context.get_value ctx out.Tensor.value [| 0; i |]) in
-  p (Stdlib.Printf.sprintf "%s (stride=%d): output dims are 1x%d" label stride n) (dims = [| 1; n |]);
-  p (Stdlib.Printf.sprintf "%s (stride=%d): strided values match" label stride) (actual = expected)
+  check_output label ~stride ~expected ctx out
 
 let () =
   let cases = [ (2, [| 1.0; 3.0; 5.0 |]); (3, [| 1.0; 4.0 |]) ] in
