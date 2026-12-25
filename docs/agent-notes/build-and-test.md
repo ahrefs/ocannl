@@ -124,9 +124,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   coincidence: an unchecked default is the one name no call site spells.
 - **The `scans` family is derived, with targeted exceptions.** `env_var_deps` recognises a
   repo-wide scan by its corpus: a `(rule)` whose deps glob the repository recursively, take its
-  source tree, or name a root document. `schedule_refusal_scan` is a `(test)` over three named
-  sources (`schedule_transforms.ml`, `schedule.ml`, `sketch_families.ml`), so the stanza lists it
-  by hand (its comment says why). Before that, an unmarked raise
+  source tree, or name a root document. `schedule_refusal_scan` is a `(test)` over four named
+  sources (`schedule_transforms.ml`, `schedule_presets.ml`, `schedule.ml`, `sketch_families.ml`),
+  so the stanza lists it by hand (its comment says why). Before that, an unmarked raise
   added to `schedule.ml` passed `tools/fmt-check.sh`'s scans and went red in CI
   (lukstafi/ocannl-staging#1766). A scan reading named library sources is in the same position:
   list it by hand, or widen the derivation to cover that corpus shape.

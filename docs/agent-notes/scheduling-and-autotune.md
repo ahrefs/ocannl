@@ -2328,8 +2328,9 @@ files.
   tuner's seeded replay, `pinned_sketch_transform` and `model_explain_of`. An untyped
   exception escaping a transform or finalization is a transform bug (fatal under
   `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
-  remains active and requires every untyped raise bound before `apply_classified` to carry its own
-  `(* invariant: ... *)` comment. `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
+  checks transforms through `apply_classified`, all of `schedule_presets.ml` and the named fission
+  bindings in `schedule.ml`. Each matched raise needs its own `(* invariant: ... *)` comment.
+  `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
   so tests can inject either a typed refusal (`Error`) or an untyped bug (`invalid_arg`)
   (`schedule_refusal_classification`, `schedule_result_refusal_order`).
 - **Materializing `Unroll` drops a dead loop before inspecting its body** (gh-ocannl-2031).
