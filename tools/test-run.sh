@@ -53,9 +53,11 @@
 # Quiet output without a command marker (such as pre-existing logs),
 # locationless errors without a failed command report, and text before the first
 # recognized block have no action owner. Diagnostic-looking lines there or in
-# passing blocks are batch context. Each section displays up to 40 lines. The
-# raw log holds the rest. A child replaying complete Dune report syntax is
-# indistinguishable from Dune in a flat log.
+# passing blocks are batch context. Each section displays up to 2,000 bare
+# FAIL/FAILED diagnostics and 40 other lines, plus any header needed to locate
+# a displayed claim. It counts distinct omissions and points to the full log.
+# A child replaying complete Dune report syntax is indistinguishable from
+# Dune in a flat log.
 #
 # Usage:
 #   tools/test-run.sh run   [--cap N] [--test-cap N] [--expect-backend B]... [--targets-file FILE]...
@@ -4267,6 +4269,8 @@ failure_diagnostics() {
       short_target = "(alias )?[^[:space:]]+"
       short_status = " \\((exit -?[0-9]+|got signal [[:alnum:]]+|had unexpected output on [^)]+)\\)$"
       line_limit = 40
+      claim_limit = 2000
+      claim_head = "^FAIL(ED)?([ :]|$)"
     }
     function advance_sq(s, state,   i, n, c) {
       n = length(s)
@@ -4282,18 +4286,42 @@ failure_diagnostics() {
       }
       return state
     }
-    function add(line, force_fp,   in_fp, owner) {
+    function add(line, force_fp,   in_fp, owner, claim) {
       in_fp = force_fp || active
       owner = in_fp ? block : 0
-      if ((in_fp && nf >= line_limit) || (!in_fp && nc >= line_limit)) return
       line = substr(line, 1, 300)
       if (seen[owner, line]++) return
+      claim = line ~ claim_head
+      if (claim ? claims[in_fp] >= claim_limit : ordinary[in_fp] >= line_limit) {
+        omitted[in_fp]++
+        return
+      }
+      if (claim) {
+        claims[in_fp]++
+        # Ordinary lines can only have been dropped since this header, so
+        # restoring it here keeps the log order as well as the claim location.
+        if (in_fp && omitted_site != "") {
+          fingerprint[++nf] = omitted_site
+          omitted_site = ""
+          omitted[1]--
+        }
+      } else ordinary[in_fp]++
       if (in_fp) fingerprint[++nf] = "    " line
       else context[++nc] = "  " line
     }
     function start_failure(site) {
       block++
-      if (nf < line_limit) fingerprint[++nf] = "  " substr(site, 1, 300)
+      site = "  " substr(site, 1, 300)
+      if (ordinary[1] < line_limit) {
+        ordinary[1]++
+        fingerprint[++nf] = site
+      } else {
+        omitted_site = site
+        omitted[1]++
+      }
+    }
+    function omission_notice(count) {
+      if (count) printf "  Omitted %d distinct lines. See the full log.\n", count
     }
     {
       gsub(sgr, "")
@@ -4309,7 +4337,7 @@ failure_diagnostics() {
       }
       located = $0 ~ (location "(, characters [0-9]+-[0-9]+)?:$")
       error = $0 ~ error_head
-      diagnostic = error || /^(Fatal error:|Exception([ :]|$)|FAIL(ED)?([ :]|$)|AssertionError([ :]|$))/ ||
+      diagnostic = error || $0 ~ claim_head || /^(Fatal error:|Exception([ :]|$)|AssertionError([ :]|$))/ ||
                    $0 ~ script_fail
 
       # Dune pads the short display program to at least twelve columns.
@@ -4418,8 +4446,10 @@ failure_diagnostics() {
       if (site != "") start_failure(site)
       if (nf) print "fingerprint:"
       for (i = 1; i <= nf; i++) print fingerprint[i]
+      omission_notice(omitted[1])
       if (nc) print "batch context (outside recognized failed actions):"
       for (i = 1; i <= nc; i++) print context[i]
+      omission_notice(omitted[0])
     }
   '
 }

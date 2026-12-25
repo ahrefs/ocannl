@@ -1875,7 +1875,12 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   archive-refusal control's fatal error, gh-ocannl-2299). Legs 36b, 36c and 36d of
   `tools/test-test-run-digest.sh` pin the parser forms, option injection/suppression and real
   quiet Dune runs (leg 36e pins `AssertionError` lines; leg 36f pins golden-diff paths and
-  script-rule failure lines against the documented `--red` pattern below). Because
+  script-rule failure lines against the documented `--red` pattern below). Leg 36g pins the
+  display budgets. Each section keeps up to 2,000 `FAIL`/`FAILED` diagnostics and 40 other
+  lines, with a failing action's header retained whenever its claim is shown. The claim budget
+  applies to the existing column-zero heads in the raw log. Diagnostics are cut at 300 characters
+  and deduplicated within an action or within batch context. Each section counts its distinct
+  omissions using the same scopes and points to the full log. Because
   `failure_diagnostics()` indents every echoed diagnostic line (`FAIL`/`FAILED` followed by space,
   `:`, or EOL, `Fatal error:`, `Exception`, `AssertionError`, script-rule `<name>: FAIL(ED)` and
   `<name>: line <N> failed`, confirmed `--- `/`------ ` golden-diff header lines directly followed
