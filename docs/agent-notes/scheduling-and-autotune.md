@@ -4296,7 +4296,8 @@ files.
   rather than relying on Dune's empty main-module `.mli`, which misses both library/helper drivers
   without an `.mli` and members referenced by the test (as in `schedule_cache_device`).
 - **The boundary check is structural (gh-ocannl-2929)**: `arrayjit.autotune_core` (which holds
-  `autotune.ml`, `autotune_timing.ml`, `autotune_types.ml`, `seeded_memo.ml` and `sketch_families.ml`) does not list
+  `autotune.ml`, `autotune_menu.ml`, `autotune_settings.ml`, `autotune_spec.ml`, `autotune_timing.ml`,
+  `autotune_types.ml`, `seeded_memo.ml` and `sketch_families.ml`) does not list
   `context` in its `(libraries ...)`, so any direct `Context.` reference inside `Make` or its
   helpers fails `dune build @check` with `Unbound module Context`. Only `arrayjit.autotune`
   (`arrayjit/autotune/`, holding `Context_driver` and `include Make (Context_driver)`) depends on
@@ -4305,4 +4306,5 @@ files.
   policy, admission, the observers, the `Seam` type, the diagnostic streams and `exclusive_search`,
   with a device present only as a `batch` function. `Autotune` includes it, so callers spell
   `Autotune.x`. What only the search consumes is exported below its interface's `(**/**)`. A seam on
-  the search rather than on a timing window is made in `autotune.ml`.
+  the search call lives with its settings and report in `autotune_settings.ml`. The candidate types
+  and labels live in `autotune_spec.ml` and the action menu in `autotune_menu.ml`.
