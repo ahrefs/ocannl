@@ -664,14 +664,13 @@ FAKEOWED
     report 0 '--plan --base upstream/master fails closed even with OCANNL_TOOL_LOOP_REPO set'
   else report 1 '--plan --base upstream/master fails closed even with OCANNL_TOOL_LOOP_REPO set' "exit $rc; $(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Remote-prefixed SHIP_PR_MERGE_BASE_REF (gh-ocannl-2963): shared helper with --plan --base.
+  # Whole-name SHIP_PR_MERGE_BASE_REF and `--plan --base` remote resolution (gh-ocannl-3069).
   fixture ls-remote-base
   first x.ml && commit_on base
   ls_rb_base=$(git -C "$R" rev-parse HEAD)
   git -C "$R" checkout -q side && last r.txt && commit_on side
   ls_rb_side=$(git -C "$R" rev-parse HEAD)
   merge_side
-  ls_rb_merge=$(git -C "$R" rev-parse HEAD)
   # Create a distinct commit for the foreign-vs-local ambiguity fixture below.
   ls_rb_local=$(git -C "$R" commit-tree "$ls_rb_base^{tree}" -p "$ls_rb_base" -m 'distinct local head')
   git -C "$R" remote add origin https://github.com/lukstafi/ocannl-staging.git
@@ -679,61 +678,68 @@ FAKEOWED
   git -C "$R" remote add local /tmp/not-github/bare.git
   git -C "$R" update-ref refs/heads/master "$ls_rb_base"
   git -C "$R" update-ref refs/remotes/origin/master "$ls_rb_base"
+  git -C "$R" update-ref refs/remotes/origin/x "$ls_rb_base"
   git -C "$R" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/master
   git -C "$R" update-ref refs/remotes/upstream/master "$ls_rb_base"
   git -C "$R" update-ref refs/remotes/local/master "$ls_rb_base"
   LS_RB=$R
 
+  # SHIP_PR_MERGE_BASE_REF=origin/x asks the loop about branch origin/x even when
+  # refs/remotes/origin/x exists (with no local refs/heads/origin/x).
+  write_stmt branch=origin/x
+  LS_BRANCH=origin/x LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc origin/x' "$ls_calls" &&
+     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
+    report 0 'SHIP_PR_MERGE_BASE_REF=origin/x queries branch origin/x even when refs/remotes/origin/x exists'
+  else report 1 'SHIP_PR_MERGE_BASE_REF=origin/x queries branch origin/x even when refs/remotes/origin/x exists' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  write_stmt branch=x
+  LS_BRANCH=origin/x LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc origin/x' "$ls_calls" &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
+    report 0 'SHIP_PR_MERGE_BASE_REF=origin/x is not admitted by a loop on branch x'
+  else report 1 'SHIP_PR_MERGE_BASE_REF=origin/x is not admitted by a loop on branch x' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  # An older ship-pr passing SHIP_PR_MERGE_BASE_REF=origin/master asks about branch origin/master
+  # (which has no loop) and fails closed to unadmitted.
   write_stmt
   LS_BRANCH=origin/master LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'SHIP_PR_MERGE_BASE_REF=origin/master strips matching remote prefix and admits like master'
-  else report 1 'SHIP_PR_MERGE_BASE_REF=origin/master strips matching remote prefix and admits like master' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc origin/master' "$ls_calls" &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
+    report 0 'older ship-pr SHIP_PR_MERGE_BASE_REF=origin/master queries origin/master and reads unadmitted'
+  else report 1 'older ship-pr SHIP_PR_MERGE_BASE_REF=origin/master queries origin/master and reads unadmitted' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  LS_BRANCH=upstream/master LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
-     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
-     has "remote 'upstream' points to 'ahrefs/ocannl', expected 'lukstafi/ocannl-staging'"; then
-    report 0 'SHIP_PR_MERGE_BASE_REF=upstream/master fails closed without querying reader and names foreign remote'
-  else report 1 'SHIP_PR_MERGE_BASE_REF=upstream/master fails closed without querying reader and names foreign remote' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-
-  LS_BRANCH=local/master LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
-     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
-     has "remote 'local' URL is not a GitHub repository matching 'lukstafi/ocannl-staging'"; then
-    report 0 'SHIP_PR_MERGE_BASE_REF=local/master with non-GitHub remote URL fails closed and names remote'
-  else report 1 'SHIP_PR_MERGE_BASE_REF=local/master with non-GitHub remote URL fails closed and names remote' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-
-  # Detached ship-pr-style scratch checkout (`git init --template=` + `objects/info/alternates`,
-  # no remotes or refs of its own): resolves remotes and refs from the source clone's git dir.
-  LS_SCRATCH=$TMP/ls-ship-pr-scratch
-  git init --quiet --template= "$LS_SCRATCH"
-  mkdir -p "$LS_SCRATCH/.git/objects/info"
-  printf '%s\n' "$LS_RB/.git/objects" >"$LS_SCRATCH/.git/objects/info/alternates"
-  git -C "$LS_SCRATCH" checkout --quiet --detach "$ls_rb_merge"
-  LS_BRANCH=origin/master LS_REPO=$LS_SCRATCH FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'detached alternates-only scratch repo strips SHIP_PR_MERGE_BASE_REF=origin/master via source clone'
-  else report 1 'detached alternates-only scratch repo strips SHIP_PR_MERGE_BASE_REF=origin/master via source clone' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-
-  LS_BRANCH=upstream/master LS_REPO=$LS_SCRATCH FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
-     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
-     has "remote 'upstream' points to 'ahrefs/ocannl', expected 'lukstafi/ocannl-staging'"; then
-    report 0 'detached alternates-only scratch repo refuses foreign SHIP_PR_MERGE_BASE_REF=upstream/master'
-  else report 1 'detached alternates-only scratch repo refuses foreign SHIP_PR_MERGE_BASE_REF=upstream/master' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  # Invalid SHIP_PR_MERGE_BASE_REF values fail closed without querying the reader.
+  for bad_br in '' -bad a..b; do
+    LS_BRANCH=$bad_br LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+    if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+       has "invalid SHIP_PR_MERGE_BASE_REF '$bad_br'"; then
+      report 0 "invalid SHIP_PR_MERGE_BASE_REF='$bad_br' fails closed without querying reader"
+    else report 1 "invalid SHIP_PR_MERGE_BASE_REF='$bad_br' fails closed without querying reader" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  done
 
   # Authoritative SHIP_PR_MERGE_BASE_REF must not expand git revision shorthands or symrefs
   # (`origin`, `origin/HEAD`, `heads/master`, `remotes/origin/master`) to `master`.
   for lit_ref in origin origin/HEAD heads/master remotes/origin/master; do
-    LS_BRANCH=$lit_ref LS_REPO=$LS_SCRATCH FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
+    LS_BRANCH=$lit_ref LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
     if [ "$rc" = 0 ] && grep -qxF "execution loop-statement lukstafi/ocannl-staging cc $lit_ref" "$ls_calls" &&
        grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
-      report 0 "detached scratch repo preserves authoritative SHIP_PR_MERGE_BASE_REF=$lit_ref without shorthand expansion"
-    else report 1 "detached scratch repo preserves authoritative SHIP_PR_MERGE_BASE_REF=$lit_ref without shorthand expansion" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+      report 0 "authoritative SHIP_PR_MERGE_BASE_REF=$lit_ref is preserved without shorthand expansion"
+    else report 1 "authoritative SHIP_PR_MERGE_BASE_REF=$lit_ref is preserved without shorthand expansion" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
   done
+
+  # `--plan --base origin/master` still resolves refs/remotes/origin/master and asks about master.
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_RB \
+    run "$TMP/dunebin" --plan --base origin/master
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
+     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
+    report 0 '--plan --base origin/master still resolves refs/remotes/origin/master and asks about master'
+  else report 1 '--plan --base origin/master still resolves refs/remotes/origin/master and asks about master' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
   # Direct `--plan --base REV` in a checkout with no remotes (and an alternate object store)
   # must never fall through to the alternate repo when a short refname is ambiguous locally:
@@ -772,25 +778,8 @@ FAKEOWED
     report 0 'ambiguous --plan --base master (tag vs branch) in alternates-only checkout fails closed without reading alternate repo'
   else report 1 'ambiguous --plan --base master (tag vs branch) in alternates-only checkout fails closed without reading alternate repo' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Symlinked `objects/info/alternates` is ignored (fail-closed boundary).
-  LS_SYM_ALT=$TMP/ls-sym-alt-scratch
-  git init --quiet --template= "$LS_SYM_ALT"
-  mkdir -p "$LS_SYM_ALT/.git/objects/info"
-  printf '%s\n' "$LS_RB/.git/objects" >"$TMP/ls-alt-target"
-  ln -s "$TMP/ls-alt-target" "$LS_SYM_ALT/.git/objects/info/alternates"
-  if [ ! -L "$LS_SYM_ALT/.git/objects/info/alternates" ]; then
-    skip 'symlinked objects/info/alternates is not followed' 'host ln -s did not create a symlink'
-  else
-    git -C "$LS_SYM_ALT" checkout --quiet --detach "$ls_rb_merge"
-    LS_BRANCH=origin/master LS_REPO=$LS_SYM_ALT FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-    if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc origin/master' "$ls_calls" &&
-       grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
-      report 0 'symlinked objects/info/alternates is not followed'
-    else report 1 'symlinked objects/info/alternates is not followed' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-  fi
-
   # Ambiguous `--plan --base` revnames fail closed with `base branch not identified` without
-  # querying the reader (design decision on gh-ocannl-2963).
+  # querying the reader.
   git -C "$LS_RB" update-ref refs/heads/remotes/upstream/master "$ls_rb_local"
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
@@ -812,13 +801,8 @@ FAKEOWED
     report 0 'local branch origin/master alongside refs/remotes/origin/master is not stripped'
   else report 1 'local branch origin/master alongside refs/remotes/origin/master is not stripped' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  LS_BRANCH=origin/master LS_REPO=$LS_SCRATCH FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc origin/master' "$ls_calls" &&
-     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
-    report 0 'detached alternates-only scratch repo preserves local branch origin/master unstripped'
-  else report 1 'detached alternates-only scratch repo preserves local branch origin/master unstripped' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-
-  # Ambiguous `--plan --base origin/master` (both local and remote exist) fails closed without querying reader.
+  # Ambiguous `--plan --base origin/master` (both local and remote exist) fails closed without querying reader;
+  # explicit full `refs/heads/...` and `refs/remotes/...` names resolve unambiguously.
   : >"$ls_calls"
   OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
     OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
@@ -830,6 +814,28 @@ FAKEOWED
      has 'base branch not identified'; then
     report 0 'ambiguous --plan --base origin/master fails closed with base branch not identified'
   else report 1 'ambiguous --plan --base origin/master fails closed with base branch not identified' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_RB \
+    run "$TMP/dunebin" --plan --base refs/remotes/origin/master
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
+     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
+    report 0 'explicit --plan --base refs/remotes/origin/master resolves unambiguously to master'
+  else report 1 'explicit --plan --base refs/remotes/origin/master resolves unambiguously to master' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+
+  : >"$ls_calls"
+  OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+    OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+    FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+    FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_RB \
+    run "$TMP/dunebin" --plan --base refs/heads/origin/master
+  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc origin/master' "$ls_calls" &&
+     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out"; then
+    report 0 'explicit --plan --base refs/heads/origin/master resolves unambiguously to local branch origin/master'
+  else report 1 'explicit --plan --base refs/heads/origin/master resolves unambiguously to local branch origin/master' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
   # Local branch origin/master alone (no refs/remotes/origin/master) is not stripped in either path.
   git -C "$LS_RB" update-ref -d refs/remotes/origin/master
@@ -850,32 +856,27 @@ FAKEOWED
     report 0 'unambiguous --plan --base origin/master preserves local branch origin/master unstripped'
   else report 1 'unambiguous --plan --base origin/master preserves local branch origin/master unstripped' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
 
-  # Configured remote literally named `refs` resolves concrete `refs/remotes/refs/master` for both matching and foreign URLs.
-  git -C "$LS_RB" remote add refs https://github.com/lukstafi/ocannl-staging.git
-  git -C "$LS_RB" update-ref refs/remotes/refs/master "$ls_rb_base"
-  LS_BRANCH=refs/master LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'configured remote named refs strips SHIP_PR_MERGE_BASE_REF=refs/master when URL matches'
-  else report 1 'configured remote named refs strips SHIP_PR_MERGE_BASE_REF=refs/master when URL matches' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-
-  git -C "$LS_RB" remote set-url refs https://github.com/ahrefs/ocannl.git
-  LS_BRANCH=refs/master LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
-     grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
-     has "remote 'refs' points to 'ahrefs/ocannl', expected 'lukstafi/ocannl-staging'"; then
-    report 0 'configured remote named refs fails closed for foreign URL and names remote'
-  else report 1 'configured remote named refs fails closed for foreign URL and names remote' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
-
-  # Longest configured remote match when one remote name prefixes another.
-  git -C "$LS_RB" remote set-url origin https://github.com/ahrefs/ocannl.git
-  git -C "$LS_RB" config remote.origin/staging.url https://github.com/lukstafi/ocannl-staging.git
-  git -C "$LS_RB" update-ref refs/remotes/origin/staging/master "$ls_rb_base"
-  LS_BRANCH=origin/staging/master LS_REPO=$LS_RB FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier ls_run --plan-merge
-  if [ "$rc" = 0 ] && grep -qxF 'execution loop-statement lukstafi/ocannl-staging cc master' "$ls_calls" &&
-     grep -qxF "ship-pr-merge-plan: admitted runtest (loop=cc commit=$ls_commit valid-until=$ls_until)" "$TMP/out"; then
-    report 0 'SHIP_PR_MERGE_BASE_REF selects longest matching remote (origin/staging over origin)'
-  else report 1 'SHIP_PR_MERGE_BASE_REF selects longest matching remote (origin/staging over origin)' "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  # `--plan --base` refuses a remote-tracking ref that two configured remotes both fit
+  # (remotes `a` and `a/b`, ref `a/b/x`), naming both instead of taking the longest.
+  git -C "$LS_RB" remote add a https://github.com/ahrefs/ocannl.git
+  git -C "$LS_RB" config remote.a/b.url https://github.com/lukstafi/ocannl-staging.git
+  git -C "$LS_RB" update-ref refs/remotes/a/b/x "$ls_rb_base"
+  write_stmt branch=x
+  for ambig_ref in a/b/x refs/remotes/a/b/x; do
+    : >"$ls_calls"
+    OCANNL_TOOL_FLEET_WORKER=$ls_fw OCANNL_TOOL_LOOP_REPO=lukstafi/ocannl-staging \
+      OCANNL_TOOL_OWED_RUN_URL=$OWED_EMPTY \
+      FAKE_LOOP_CALLS=$ls_calls FAKE_LOOP_OUT=$ls_out FAKE_LOOP_ERR=$ls_err FAKE_LOOP_RC=0 \
+      FAKE_PREPUSH_RC=2 FAKE_VERDICT=cross-cutting FAKE_TIER_LIST=$TMP/ls-tier R=$LS_RB \
+      run "$TMP/dunebin" --plan --base "$ambig_ref"
+    if [ "$rc" = 0 ] && [ ! -s "$ls_calls" ] &&
+       grep -qxF 'ship-pr-merge-plan: unadmitted runtest' "$TMP/out" &&
+       has 'base branch not identified' &&
+       has "'a'" && has "'a/b'"; then
+      report 0 "--plan --base $ambig_ref refuses ambiguous two-remote ref and names both remotes"
+    else report 1 "--plan --base $ambig_ref refuses ambiguous two-remote ref and names both remotes" "exit $rc; calls=$(cat "$ls_calls"); $(cat "$TMP/out")"; fi
+  done
+  write_stmt
 
   # 15. Loop diagnostics stay separate from $tests_dir/owed so empty exit-1 record check still fails the plan.
   fixture ls-empty-owed

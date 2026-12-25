@@ -48,7 +48,8 @@ AGENTS.md's dependency-pin guidance.
   tier **only if narrow**, plus tests exercising the change, then inspect
   `tools/merge-build-check.sh --plan --base origin/@@MAIN@@` (re-plan after any head or base
   change). Automatic live-loop admission at the merge gate starts once this box's `ship-pr` sets
-  both `SHIP_PR_MERGE_BASE_REF` and `SHIP_PR_MERGE_REFRESH` (lukstafi/ludics#1854); check which
+  both `SHIP_PR_MERGE_BASE_REF` (as the bare branch name, lukstafi/ludics#1972) and
+  `SHIP_PR_MERGE_REFRESH` (lukstafi/ludics#1854); check which
   case holds from the plan's own line (`pr-review.sh merge-build --plan-only
   --config .github/ship-pr-merge-build --base origin/@@MAIN@@ --head HEAD` or `pr-review.sh merge`'s
   plan; `tools/merge-build-check.sh --plan --base` labels
