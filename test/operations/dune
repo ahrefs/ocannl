@@ -17818,6 +17818,7 @@
   ../../arrayjit/lib/schedule_transforms.ml
   ../../arrayjit/lib/schedule_presets.ml
   ../../arrayjit/lib/schedule_fission.ml
+  ../../arrayjit/lib/sketch_sites.ml
   ../../arrayjit/lib/sketch_families.ml)
  (action
   (run
@@ -17825,6 +17826,7 @@
    ../../arrayjit/lib/schedule_transforms.ml
    ../../arrayjit/lib/schedule_presets.ml
    ../../arrayjit/lib/schedule_fission.ml
+   ../../arrayjit/lib/sketch_sites.ml
    ../../arrayjit/lib/sketch_families.ml))
  (modules schedule_refusal_scan)
  (libraries base stdio ppxlib test_scan arrayjit.verdict))

@@ -51,13 +51,14 @@ let untyped_idents =
 let untyped_constructors = [ "Invalid_argument"; "Failure" ]
 
 type site = { line : int; what : string }
-type region = Through of string | Whole of string
+type region = Through of { bound : string; require_refuse : bool } | Whole of string
 
-let transforms = Through "apply_classified"
+let transforms = Through { bound = "apply_classified"; require_refuse = true }
 let presets = Whole "plan_nest"
 let fission = Whole "fission_segmented"
-let sketches = Through "sketch_schedule"
-let anchor = function Through bound | Whole bound -> bound
+let sketch_sites = Whole "detect_matmul"
+let sketches = Through { bound = "sketch_schedule"; require_refuse = false }
+let anchor = function Through { bound; _ } | Whole bound -> bound
 
 let bindings (item : Ppxlib.structure_item) =
   match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
@@ -72,7 +73,7 @@ let select region structure =
   let prefix, rest =
     match region with
     | Whole _ -> (structure, [])
-    | Through bound ->
+    | Through { bound; _ } ->
         List.split_while structure ~f:(fun item ->
             not (List.exists (bindings item) ~f:(binds bound)))
   in
@@ -82,7 +83,7 @@ let select region structure =
   if not (List.exists over ~f:(binds required)) then Error ("the source binds no " ^ required)
   else
     match region with
-    | Through bound when not (List.exists before ~f:(binds "refuse")) ->
+    | Through { bound; require_refuse = true } when not (List.exists before ~f:(binds "refuse")) ->
         Error ("the source must bind refuse before " ^ bound)
     | _ -> Ok (prefix, named, over)
 
@@ -146,8 +147,9 @@ let scan ?file label region content =
       match region with
       | Whole _ ->
           (* [select] requires the anchor binding even when the file has no raises. *)
-          List.iter unmarked ~f:(fun site -> fail (diagnostic site))
-      | Through bound ->
+          List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
+          p_empty (Printf.sprintf "%s: no unmarked raises" label) ~over unmarked
+      | Through { bound; _ } ->
           List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
           p_empty (Printf.sprintf "%s: no unmarked raises through %s" label bound) ~over unmarked)
 
@@ -204,14 +206,24 @@ let marker_cases =
     ("a comment naming invalid_arg", "(* invalid_arg \"x\" *)\nlet f () = ()", 0);
   ]
 
+let scan_files targets =
+  match targets with
+  | [] -> Error "no source files to scan"
+  | _ ->
+      Ok
+        (List.iter targets ~f:(fun (file, region) ->
+             scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)))
+
 let () =
   controls transforms;
   controls presets;
   controls fission;
+  controls sketch_sites;
   controls sketches;
   p "control: refuse must precede the entry point"
-    (Result.is_error (classify sketches "let sketch_schedule x = x\nlet refuse x = Error x"));
+    (Result.is_error (classify transforms "let apply_classified x = x\nlet refuse x = Error x"));
   p "control: empty source is refused" (Result.is_error (classify transforms ""));
+  p "control: empty file list is refused" (Result.is_error (scan_files []));
   List.iter marker_cases ~f:(fun (label, prefix, expected) ->
       let content = prefix ^ "\nlet refuse x = Error x\nlet sketch_schedule x = x\n" in
       pf "control: %s leaves %d unmarked site(s)" label expected
@@ -222,16 +234,21 @@ let () =
     {|let refuse x = Error x
       let apply_classified x = x
       let or_raise_transform cause = Schedule_outcome.raise_cause cause|};
-  let scan_file file region =
-    scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
-  in
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; ops; preset_file; fission_file; builders ] ->
-      scan_file ops transforms;
-      scan_file preset_file presets;
-      scan_file fission_file fission;
-      scan_file builders sketches
+  | [ _; ops; preset_file; fission_file; sites; builders ] -> (
+      match
+        scan_files
+          [
+            (ops, transforms);
+            (preset_file, presets);
+            (fission_file, fission);
+            (sites, sketch_sites);
+            (builders, sketches);
+          ]
+      with
+      | Ok () -> ()
+      | Error msg -> fail msg)
   | _ ->
       fail
         "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml \
-         schedule_fission.ml sketch_families.ml"
+         schedule_fission.ml sketch_sites.ml sketch_families.ml"
