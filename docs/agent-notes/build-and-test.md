@@ -136,7 +136,7 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   corpus is no reason to let their startup races return.
   Its unittest runner omits only the exact elapsed-time summary (gh-ocannl-2217): compile-tier
   logs participate in ship-pr's base-alone comparison, which compares literal lines, including
-  absolute paths. `tools/test-merge-build-check.sh`'s `#compile-output` leg runs the actual Dune
+  absolute paths. `tools/test-merge-build-check-compile.sh`'s `#compile-output` leg runs the actual Dune
   rule twice in an isolated project and plants a failing case to retain traceback, FAILED summary
   and nonzero status. It exercises output rather than recognizing source forms; the fake-dune
   tier fixtures cannot see diagnostics from the real compile tier.
@@ -478,9 +478,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   REV` settles it). What the mapping answers is the policy: `scripts/harness-support.sh`, which
   every member
   loads, reaches the whole tier, and a manifest edit reaches the members naming
-  `tools/test-harnesses.sh` (four members), which is why `tools/test-test-run.sh` compares the
+  `tools/test-harnesses.sh`, which is why `tools/test-test-run.sh` compares the
   closing line of `prepush` without spelling that name. A harness named only in another's literal
-  buys the slow member every edit of the named file; `tools/test-merge-build-check.sh` pins both
+  buys the slow member every edit of the named file; `tools/test-merge-build-check-scope.sh` pins both
   answers. The nested slot needs nothing: `--list` takes none, and a run inside ship-pr's slot reuses
   it. The base-alone build `merge` compares a failure with carries the merge's two parents on the
   base's tree, so it selects and narrows the same way. A reach the two trees answer differently
@@ -1610,9 +1610,17 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   ordinary `FAIL  leg naming: ...`. Gated and alone-clean so far: the six members of
   `tools/test-test-run.sh`,
   `tools/test-mutation-run.sh`, `tools/test-promote.sh`, `tools/test-machine-verify.sh`,
-  `scripts/test-setup-ocaml-env.sh`, `tools/test-merge-build-check.sh`,
+  `scripts/test-setup-ocaml-env.sh`, the members of `tools/test-merge-build-check.sh`,
   `tools/test-merge-build-replay.sh`, `tools/test-row-trace-compact.sh`,
   the members of `tools/test-affected-tests.sh` and the two `benchmarks/test-*box*.sh`.
+- `tools/test-merge-build-check.sh` dispatches its six members through the same manifest.
+  `scope` holds selection, run order, timing and harness reach. `plan` holds branch plans,
+  locale and reach cache, and format and test tier lists. `owed` holds records and prune.
+  `linux` holds scoped and whole-manifest Linux receipts and sweep-driver coverage.
+  `loop` holds live-loop admission. `compile` holds toolchain, config and compile-only,
+  including both real-Dune legs. The sourced common file builds both sample merges and the
+  local owed-run repositories per member. The scope and Linux members each start with their
+  own empty fake reach mapping.
 - **A leg that cannot go on ends itself, never the harness** (gh-ocannl-1374). Each leg of
   `tools/test-test-run.sh` is a function run by `harness_leg_run 'NAME' leg_N`; a check it cannot
   get past (an extraction or mutant that matched nothing, a fixture repository that will not
@@ -6746,7 +6754,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   decision and who made it>'`: it admits exactly that head and is printed into the merge log.
   ship-pr's `--override` does not pass the refusal: its line names the merged tree, which the
   build of the base alone never prints, so the failure is always the merge's own
-  (`tools/test-merge-build-check.sh` pins both, and the one case where the two logs match: a
+  (`tools/test-merge-build-check-owed.sh` pins both, and the one case where the two logs match: a
   merge whose tree is the base's, which changes nothing).
 - **Live integration-loop admission (gh-ocannl-2766).** Under a live `cc` integration loop covering
   the PR's base branch, `tools/merge-build-check.sh` (both `--plan-merge` and the full merge
@@ -6884,7 +6892,7 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   taking a fleet slot or running any member, and never falls back to macOS's BWK `/usr/bin/awk`
   (which hides Linux mawk constructs such as `in`-inside-assignment). Non-Darwin hosts are
   unaffected. Harnesses that reset `PATH` to system directories (such as
-  `tools/test-merge-build-check.sh`'s `SYS_PATH`) carry the caller's active `bash` and `awk`
+  `tools/test-merge-build-check-common.sh`'s `SYS_PATH`) carry the caller's active `bash` and `awk`
   shims in a private two-tool directory so isolated sub-calls stay under those pins without
   leaking toolchain binaries (gh-ocannl-2496).
 - On macOS, `runtest-sweep_mawk_pin_probe` puts system awk first in the driver's input PATH. Its

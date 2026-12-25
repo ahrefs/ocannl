@@ -33,7 +33,7 @@ if harness_leg 'source-only reach'; then
   while IFS= read -r path; do
     raffected --files "$path"
     case $path in
-      benchmarks/*.py) printf '%s\n' "tools/test-merge-build-check.sh --only '#compile-output'" >"$TMP/want" ;;
+      benchmarks/*.py) printf '%s\n' "tools/test-merge-build-check-compile.sh --only '#compile-output'" >"$TMP/want" ;;
       *) : >"$TMP/want" ;;
     esac
     if [ "$rc" = 0 ] && cmp -s "$TMP/want" "$out"; then report 0 "$path alone selects only the harnesses reading it"
