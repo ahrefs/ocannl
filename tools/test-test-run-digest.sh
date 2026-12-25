@@ -79,7 +79,8 @@
 #      while a compile error (`BUILD FAILED` / `Error:`) does not (gh-ocannl-2964).
 #  36g. failed claims have a separate display budget in both sections, and
 #      keep their action header even when ordinary lines exhaust their budget.
-#      Both limits count distinct omissions, and a passing run has no digest.
+#      Both limits count distinct omissions, the notice is outside the
+#      documented --red pattern, and a passing run has no digest.
 #  38. `repeat` stops after a refused first iteration and exits 2 under the
 #      same verdict, while a merely red iteration is still repeated in full.
 #  83. `repeat` has both bounds (gh-ocannl-1252): a test past the per-test cap
@@ -1098,15 +1099,9 @@ DUNE
 }
 harness_leg_run '36e: AssertionError lines are captured in the failure fingerprint #digest' leg_36_assertion_error
 
-# Leg 36f (gh-ocannl-2964): golden-diff-only kills and script-rule kills stay in
-# the failure fingerprint and match the documented RUN_AGAINST_BASE_RED pattern,
-# while compile errors (BUILD FAILED / Error:) do not match.
-leg_36_golden_and_script_kills() {
-  local label="golden-diff and script-rule kills stay in the fingerprint and match RUN_AGAINST_BASE_RED; compile errors do not"
+documented_digest_red() {
   local doc=$HERE/../docs/agent-notes/build-and-test.md
-  local doc_red
-  [ -r "$doc" ] || { harness_abandon "missing $doc"; return; }
-  doc_red=$(LC_ALL=C awk '
+  LC_ALL=C awk '
     BEGIN { open = "`--red " sprintf("%c", 39); close_tok = sprintf("%c", 39) "`" }
     index($0, open) {
       i = index($0, open)
@@ -1117,12 +1112,20 @@ leg_36_golden_and_script_kills() {
         pat = substr(rest, 1, j - 1)
       }
     }
-    END { if (count == 1 && pat != "") print pat }
-  ' "$doc")
-  if [ -z "$doc_red" ]; then
-    harness_abandon "could not extract unique documented --red pattern from $doc"
-    return
-  fi
+    END {
+      if (count != 1 || pat == "") exit 1
+      print pat
+    }
+  ' "$doc"
+}
+
+# Leg 36f (gh-ocannl-2964): golden-diff-only kills and script-rule kills stay in
+# the failure fingerprint and match the documented RUN_AGAINST_BASE_RED pattern,
+# while compile errors (BUILD FAILED / Error:) do not match.
+leg_36_golden_and_script_kills() {
+  local label="golden-diff and script-rule kills stay in the fingerprint and match RUN_AGAINST_BASE_RED; compile errors do not"
+  local doc_red
+  doc_red=$(documented_digest_red) || { harness_abandon "could not extract unique documented --red pattern"; return; }
   local kbin=$TMP/kill-bin kruns=$TMP/kill-runs mode kout krc actual expected red_hits failed=0
   mkdir -p "$kbin" "$kruns"
   cat >"$kbin/dune" <<'DUNE'
@@ -1342,13 +1345,14 @@ DUNE
 harness_leg_run '36f: golden-diff and script-rule kills match RUN_AGAINST_BASE_RED #digest' leg_36_golden_and_script_kills
 
 leg_36_claim_budget() {
-  local claim_tools=$TMP/claim-budget-bin mode rc out actual expected
+  local claim_tools=$TMP/claim-budget-bin mode rc out actual expected doc_red notice
   local expected_output=$TMP/claim-budget-expected
   local site='  File "fixture/claims/dune", line 1'
   local later_site='  File "fixture/claims/dune", line 9'
   local fingerprint='fingerprint:'
   local context='batch context (outside recognized failed actions):'
   local omitted='  Omitted %s distinct lines. See the full log.\n'
+  doc_red=$(documented_digest_red) || { harness_abandon "could not extract unique documented --red pattern"; return; }
   mkdir -p "$claim_tools"
   cat >"$claim_tools/dune" <<'DUNE'
 #!/usr/bin/env bash
@@ -1426,6 +1430,16 @@ DUNE
     if { [ "$mode" = pass ] && [ "$rc" = 0 ]; } || { [ "$mode" != pass ] && [ "$rc" = 1 ]; }; then
       if [ "$actual" = "$expected" ]; then
         report 0 "digest display budgets ($mode)"
+        if [ "$mode" = ordinary ]; then
+          notice=$(tail -n 1 <<<"$actual")
+          rc=0
+          grep -a -E -e "$doc_red" >/dev/null <<<"$notice" || rc=$?
+          if [ "$rc" = 1 ]; then
+            report 0 "digest omission notice is outside the documented --red pattern"
+          else
+            report 1 "digest omission notice is outside the documented --red pattern" "grep exit $rc: $notice"
+          fi
+        fi
         continue
       fi
     fi
