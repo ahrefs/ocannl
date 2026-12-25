@@ -428,6 +428,7 @@
   autotune_core
   autotune
   autotune_menu
+  autotune_spec
   autotune_timing
   autotune_types
   seeded_memo
