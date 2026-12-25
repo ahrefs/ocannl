@@ -2,10 +2,9 @@ name: Lean proofs
 
 # This workflow's push runs are path-filtered, so most master commits have no run of it. The
 # launch gate (ludics `pr-review.sh base --snapshot`) carries its last push run's verdict forward
-# by proving that no commit since that run touches these paths. The proof gives up past 250
-# commits, about 65 merges (lukstafi/ludics#1950), and a `workflow_dispatch` run does not restart
-# the count, since the gate reads push runs only. Until ludics#1950 lands, a commit that touches
-# this file or `lean/` does.
+# by proving that no commit since that run touches these paths. The proof stops past 1000
+# commits (lukstafi/ludics#1988). A push to master touching this file or `lean/` starts a new
+# push run and resets the count. The gate ignores `workflow_dispatch` runs.
 on:
   pull_request:
     paths:
