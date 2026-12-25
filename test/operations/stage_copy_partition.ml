@@ -1013,15 +1013,10 @@ let () =
   let%op d_par = w_par * x_par in
   Train.set_materialized d_par.Tensor.value;
   let comp_par = named "scp_res_parity" (Train.forward d_par) in
-  let run_sibling ~routine_name p =
+  let run_transform ~routine_name transform =
     let ctx, routine =
       Context.compile ~name:routine_name
-        ~lowered_transform:(fun o ->
-          [
-            Sched.apply
-              (Ir.Schedule.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p o))
-              o;
-          ])
+        ~lowered_transform:(fun o -> [ transform o ])
         (Context.auto ()) comp_par Ir.Indexing.Empty
     in
     let prefill = Array.init (nb * ns * nj) ~f:(fun c -> Float.of_int (2000 + c)) in
@@ -1029,6 +1024,10 @@ let () =
     let ctx = Context.run ctx routine in
     Context.get_values ctx d_par.Tensor.value
   in
+  let apply_sibling p o =
+    Sched.apply (Sched.or_raise_transform (Autotune.sketch_schedule ~accum_prec:Fn.id ~p o)) o
+  in
+  let run_sibling ~routine_name p = run_transform ~routine_name (apply_sibling p) in
   let gpu_leg = Verdict.leg ~when_:has_shared ~on:backend_name () in
   in_leg ~leg:gpu_leg "residency: executed 64x64x32 padded matches serial reference" (fun label ->
       p_close label (run_sibling ~routine_name:"scp_res_par_pad" pad_p) want ~tol:(fun _ -> 1e-3));
@@ -1167,6 +1166,16 @@ let () =
     (fun label ->
       p_close label (run_sibling ~routine_name:"scp_2552_par_16x16" p_16_out) want ~tol:(fun _ ->
           1e-3));
+  (* Forcing nopad declines dense remapping. W reuses slot 0, leaving slot 1 (width 4) to divide
+     either k_i (8 steps, stride 1) or the inner j_t (4 steps, stride 64). *)
+  let nopad = { p_16_out with sk_no_bank_pad = true } in
+  let post = apply_sibling nopad (Ll_test.captured_lowering ~name:"scp_2578_cap" comp_par) in
+  p_all "gh2578: nopad outproj divides the unit-stride K loop of W across slot 1"
+    (wg_unit_on_src_minor_reads ~slot:1 ~source:w_par.Tensor.value post)
+    ~f:Fn.id;
+  in_leg ~leg:gpu_leg "gh2578: nopad outproj matches materialized unstaged execution" (fun label ->
+      let serial = run_transform ~routine_name:"scp_2578_serial" Fn.id in
+      p_close label (run_sibling ~routine_name:"scp_2578_nopad" nopad) serial ~tol:(fun _ -> 0.));
   (* Section 7 (gh-ocannl-2516): multi-axis contraction (outproj) 64x64x8/4x4 bgrid now takes the 3D
      (8, 2, 16) workgroup split with zero copy guards and matches the serial reference on GPU. *)
   let p_64x8_out =
@@ -1291,3 +1300,31 @@ let () =
       in
       let want = run "scp_2577_serial" Fn.id in
       p_close label (run "scp_2577_staged" transform) want ~tol:(fun _ -> 0.))
+
+(* With a width of four, only dividing the last (12-trip) loop leaves three copy steps. *)
+let () =
+  let open Ll_test in
+  let node = node_factory ~first_id:257800 ~dims:[| 8; 8 |] () in
+  let check name label source loops read =
+    let t = sym () in
+    let dims = Array.of_list (4 :: List.map loops ~f:snd) in
+    let dst = node ~dims (name ^ "_out") in
+    let tile_loops = List.map loops ~f:fst in
+    let store = set dst (Array.of_list_map (t :: tile_loops) ~f:iter) read in
+    let llc =
+      loop_n ~axis:Workgroup t 4 (List.fold_right loops ~init:store ~f:(fun (s, n) -> loop_n s n))
+    in
+    let base = optimize ~materialized:[ source; dst ] ~name llc in
+    let post = Sched.apply [ Sched.stage ~shared:true ~source ~tile_loops () ] base in
+    p_exists label (loop_sites post.llc) ~f:(fun site -> site.ls_extent = 3)
+  in
+  (* The guarded fringe gives i and j equal flat strides of eight before compaction. *)
+  let x = node "fringe" and i = sym () and j = sym () in
+  check "scp_2578_equal" "gh2578: equal source strides keep the innermost divide" x
+    [ (i, 8); (j, 12) ]
+    (where_ (lt (embed j) (ic 1)) (get x [| iter i; aff [ (8, j) ] 0 |]) (ic 0));
+  (* Adjacent windows overlap. Only splitting k keeps their shared writes on one lane. *)
+  let x = node ~dims:[| 12; 15 |] "window" and i = sym () and j = sym () and k = sym () in
+  check "scp_2578_overlap" "gh2578: overlapping windows keep the split on independent rows" x
+    [ (i, 8); (j, 8); (k, 12) ]
+    (get x [| iter k; aff [ (1, i); (1, j) ] 0 |])

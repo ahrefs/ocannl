@@ -960,8 +960,9 @@ type entry = {
    32: gh-ocannl-2518 -- GPU scalar blocktiles emit a nopad sibling when bank padding drops a saturated residency tier
    33: gh-ocannl-2576 -- narrow discrete GPU blocktiles lose low-gain nopad siblings
    34: gh-ocannl-1000 -- the winner's final identity, checked by every replay before the link
+   35: gh-ocannl-2578 -- fallback Stage copies divide the smallest-stride source loop first
 *)
-let entry_version = 34
+let entry_version = 35
 
 let sanitize name =
   String.map name ~f:(fun c ->
