@@ -15729,8 +15729,10 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
                   (Lane_bounds_malformed
                      (Printf.sprintf
                         "Uint4x32_to_prec_uniform_lane in %s renders at %s (%d lanes), but its \
-                         lane operand has fixed modulus %s > %d"
-                        (where_str ~tn ~scope) (Ops.prec_string prec) lanes k_str lanes))
+                         lane operand has fixed modulus %s > %d (first invalid lane is %d). If \
+                         this is an inlined uniform draw, try materializing the draw with \
+                         Train.set_materialized before compiling."
+                        (where_str ~tn ~scope) (Ops.prec_string prec) lanes k_str lanes lanes))
             | None -> ())
         | _ -> ())
   in
@@ -15807,7 +15809,12 @@ let lane_bounds_violation ?(comp_prec = Fn.id) (llc : t) : string option =
   match stmt ~within:None llc with () -> None | exception Lane_bounds_malformed msg -> Some msg
 
 let validate_lane_bounds ?(site = "Low_level.validate_lane_bounds") ?comp_prec (llc : t) : unit =
-  Option.iter (lane_bounds_violation ?comp_prec llc) ~f:(fun msg -> invalid_arg (site ^ ": " ^ msg))
+  (* gh-ocannl-2661: this compiler limitation can reject valid tensor code.
+     [instantiate_lane_extract] sizes the modulus for the draw's storage precision. Even when
+     [rng_collapsible] sees a matching store, a widened [Where] condition has fewer lanes unless the
+     draw keeps its own precision. *)
+  Option.iter (lane_bounds_violation ?comp_prec llc) ~f:(fun msg ->
+      raise (Utils.User_error (site ^ ": " ^ msg)))
 
 let guard_symbols (cond : scalar_t) =
   match cond with
