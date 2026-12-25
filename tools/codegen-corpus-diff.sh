@@ -3,10 +3,16 @@
 # behaviour-preserving codegen refactor owes that emitted text did not move, beyond the sample the
 # goldens pin.
 # Usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR]
-#                                     [--targets FILE]
+#                                     [--targets FILE | --rewrites]
 #                                     [(--logged | --logged-only) [--allow-gpu-logged]]
-#                                     BASE [HEAD]
-#        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE] --list BASE [HEAD]
+#                                     [--merge-base | --allow-non-ancestor] BASE [HEAD]
+#        tools/codegen-corpus-diff.sh [-C REPO] [--targets FILE | --rewrites] --list
+#                                     [--merge-base | --allow-non-ancestor] BASE [HEAD]
+#
+# BASE must be an ancestor of HEAD, including for --list (otherwise exit 2). When a branch
+# has diverged from master, --merge-base uses their common fork for everything including the
+# inventory and reuse key, and reports a changed BASE. It requires a common ancestor. Use
+# --allow-non-ancestor instead to compare arbitrary tips directly, including unrelated histories.
 #
 # Each revision is checked out in a throwaway `git worktree add --detach` (no checkout of REPO
 # moves, no hook runs), both at the SAME path one after the other, so a path the emitters embed
@@ -17,7 +23,11 @@
 # the last writer would hide the others. The aliases are the inventory's codegen list: the lines
 # of `test/operations/codegen_text_inventory.expected`'s section `== the aliases a codegen change
 # runs ==`, read at BASE and at HEAD each on its own (a revision without the file, the section or
-# an alias in it refuses the run) and then united. --targets FILE replaces the inventory with its
+# an alias in it refuses the run) and then united. --rewrites selects the inventory section
+# `== the aliases a rewrite change runs ==` instead, with the same rules. It covers direct test
+# references to rewrite functions and enable switches, not every configuration that can turn
+# them on. Use --list --rewrites HEAD to prepare a --targets file for an older BASE without that
+# section. --targets FILE replaces the inventory with its
 # `@ALIAS` lines (blank and `#` lines skipped). Every alias is built as dune builds it (recursive
 # aliases, aliases of directories dune creates and aliases enabled only under a mode's settings
 # included). Every alias's exit status is compared on every row, so an alias one side does not
@@ -107,7 +117,10 @@
 # and the nonce, which no two runs share, written `_pidX_nX_`. Two files of one alias left with one
 # name (two processes compiling one kernel at one run id) are all renamed by their content's
 # object id (`git hash-object`), `.<hash>`, so they pair by content whatever order they were found
-# in; equal hashes are confirmed byte for byte.
+# in. Equal hashes are confirmed byte for byte. For a name present on both sides, the remaining
+# copies are compared as a multiset after normalization, including duplicates. A different
+# number of copies counts as one DIFFERS group. Its unmatched paths appear as Only in lines.
+# Only a name absent on the other side contributes ADDED or REMOVED files.
 #
 # The verdict is byte identity: exit 0 says every corpus file has a byte-identical counterpart on
 # the other side (paired by alias, mode and path), every alias's build status agrees, and the
@@ -122,13 +135,20 @@
 #               a leading zero. The renaming is textual: a label printed verbatim that happens to
 #               spell a counter (an `Embed_dim` label, a tensor label) is renamed with it, so
 #               RENUMBERED is a hint for reading the diff, never a pass;
-#   DIFFERS     every other difference;
+#   DIFFERS     a changed common file whose normalized forms differ or cannot be produced,
+#               or a common masked name with a different number of copies;
 #   ADDED / REMOVED  a file one side alone emits;
 #   STATUS      an alias whose `dune build` exit status differs between the sides (a test
 #               failing on one side only, an alias one side does not define), followed by the last
 #               20 lines of each failing side's dune log on stderr (with or without --out);
 #   INVENTORY   an alias the inventory lists at one revision only;
-# then a closing `codegen-corpus-diff:` verdict line with the counts. stdout is `diff -u` of every
+# the closing verdict gives the counts and the strongest claim the comparison supports:
+#   no difference  byte identity over the harvested corpus and matching statuses and inventories
+#   DIFFERS        a change beyond renumbering, a copy count change, STATUS or INVENTORY
+#   RENUMBERED     all changed common files match after normalization. If files also came or
+#                  went, the verdict adds + ADDED/REMOVED. Neither proves equivalence.
+#   ADDED/REMOVED  only the file set changed. Every common file is byte-identical.
+# Only "no difference" passes. stdout is `diff -u` of every
 # file that is not identical (its raw text, labelled base/PATH and head/PATH) and an `Only in
 # base|head: PATH` line for each file one side lacks. PATH is `MODE/ALIAS/PATH-UNDER-_build/default`
 # (MODE `plain` or `logged`). A test's own verdict is otherwise not read: the environment above can
@@ -167,7 +187,8 @@ set -u
 me=codegen-corpus-diff
 die() { echo "$me: $*" >&2; exit 2; }
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 2
-jobs= out= base_corpus= targets= logged=0 logged_only=0 allow_gpu_logged=0 list=0 revs=()
+jobs= out= base_corpus= targets= rewrites=0 logged=0 logged_only=0 allow_gpu_logged=0 list=0 revs=()
+merge_base=0 allow_non_ancestor=0
 while [ $# -gt 0 ]; do
   case $1 in
     -C) [ $# -ge 2 ] && [ -n "$2" ] || die "-C needs a repository"; repo=$2; shift ;;
@@ -177,6 +198,9 @@ while [ $# -gt 0 ]; do
     --out) [ $# -ge 2 ] && [ -n "$2" ] || die "--out needs a directory"; out=$2; shift ;;
     --base-corpus) [ $# -ge 2 ] && [ -n "$2" ] || die "--base-corpus needs a directory"; base_corpus=$2; shift ;;
     --targets) [ $# -ge 2 ] && [ -n "$2" ] || die "--targets needs a file"; targets=$2; shift ;;
+    --merge-base) merge_base=1 ;;
+    --allow-non-ancestor) allow_non_ancestor=1 ;;
+    --rewrites) rewrites=1 ;;
     --logged) logged=1 ;;
     --logged-only) logged_only=1 ;;
     --allow-gpu-logged) allow_gpu_logged=1 ;;
@@ -188,8 +212,12 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ "${#revs[@]}" -ge 1 ] && [ "${#revs[@]}" -le 2 ] ||
-  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE] [(--logged | --logged-only) [--allow-gpu-logged] | --list] BASE [HEAD]"
+  die "usage: tools/codegen-corpus-diff.sh [-C REPO] [-j N] [--out DIR] [--base-corpus DIR] [--targets FILE | --rewrites] [(--logged | --logged-only) [--allow-gpu-logged] | --list] [--merge-base | --allow-non-ancestor] BASE [HEAD]"
 [ "${#revs[@]}" = 2 ] || revs+=(HEAD)
+if [ "$merge_base" = 1 ] && [ "$allow_non_ancestor" = 1 ]; then
+  die "--merge-base and --allow-non-ancestor are mutually exclusive"
+fi
+[ "$rewrites" = 0 ] || [ -z "$targets" ] || die "--rewrites and --targets are mutually exclusive"
 [ "$logged" = 0 ] || [ "$logged_only" = 0 ] || die "--logged and --logged-only are mutually exclusive"
 [ "$allow_gpu_logged" = 0 ] || [ "$logged" = 1 ] || [ "$logged_only" = 1 ] ||
   die "--allow-gpu-logged requires --logged or --logged-only"
@@ -212,8 +240,30 @@ eval "$(credential_env_scrub_text)" || die "cannot remove credential variables:$
 # read: an exported DUNE_BUILD_DIR would send it elsewhere.
 unset DUNE_BUILD_DIR
 repo=$(git -C "$repo" rev-parse --show-toplevel 2>/dev/null) || die "not a git repository: $repo"
-base=$(git -C "$repo" rev-parse --verify --quiet "${revs[0]}^{commit}") || die "BASE does not resolve to a commit: ${revs[0]}"
-head=$(git -C "$repo" rev-parse --verify --quiet "${revs[1]}^{commit}") || die "HEAD does not resolve to a commit: ${revs[1]}"
+base_rev=${revs[0]} head_rev=${revs[1]}
+base=$(git -C "$repo" rev-parse --verify --quiet "${base_rev}^{commit}") || die "BASE does not resolve to a commit: $base_rev"
+head=$(git -C "$repo" rev-parse --verify --quiet "${head_rev}^{commit}") || die "HEAD does not resolve to a commit: $head_rev"
+if [ "$merge_base" = 1 ]; then
+  mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) ||
+    die "--merge-base: $base_rev (${base:0:12}) and $head_rev (${head:0:12}) share no common ancestor"
+  if [ "$mb" != "$base" ]; then
+    echo "$me: --merge-base: comparing with merge-base ${mb:0:12} (of $base_rev ${base:0:12} and $head_rev ${head:0:12})" >&2
+  fi
+  base=$mb
+elif [ "$allow_non_ancestor" = 0 ]; then
+  anc_rc=0
+  git -C "$repo" merge-base --is-ancestor "$base" "$head" 2>/dev/null || anc_rc=$?
+  if [ "$anc_rc" = 1 ]; then
+    mb=$(git -C "$repo" merge-base "$base" "$head" 2>/dev/null) || mb=
+    if [ -n "$mb" ]; then
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}); pass --merge-base to compare against their merge-base ${mb:0:12}, or --allow-non-ancestor to compare directly"
+    else
+      die "BASE $base_rev (${base:0:12}) is not an ancestor of HEAD $head_rev (${head:0:12}) (no common ancestor); pass --allow-non-ancestor to compare directly"
+    fi
+  elif [ "$anc_rc" != 0 ]; then
+    die "git merge-base --is-ancestor failed (exit $anc_rc) for ${base:0:12} and ${head:0:12}"
+  fi
+fi
 if [ -n "$targets" ]; then
   [ -f "$targets" ] || die "--targets $targets is not a file"
 fi
@@ -306,6 +356,7 @@ nl='
 '
 inventory=test/operations/codegen_text_inventory.expected
 section='== the aliases a codegen change runs =='
+if [ "$rewrites" = 1 ]; then section='== the aliases a rewrite change runs =='; fi
 # inventory_aliases SHA: the section's alias lines at SHA. Read fail-closed, each revision on its
 # own before the union: the section runs to its first empty line, prose first, then nothing but
 # aliases. A revision without the file, without the section, with a section listing no alias or of
@@ -335,6 +386,7 @@ else
   inventory_aliases "$head" >"$tmp/inventory.head" || exit 2
   cat "$tmp/inventory.base" "$tmp/inventory.head" >"$tmp/aliases.raw" || die "cannot unite the inventories"
   source_desc="$inventory at both revisions"
+  if [ "$rewrites" = 1 ]; then source_desc="--rewrites $source_desc"; fi
 fi
 env LC_ALL=C sort -u "$tmp/aliases.raw" >"$tmp/aliases" || die "cannot sort the aliases"
 while IFS= read -r alias; do
@@ -771,29 +823,104 @@ same_bytes() {
   [ "$st" -le 1 ] || die "cmp failed (exit $st) on $1 and $2"
   return "$st"
 }
-while IFS= read -r p; do
-  if same_bytes "$base_root/$p" "$out/head/$p"; then same=$((same + 1)); continue; fi
-  canon "$base_root/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" || die "cannot canonicalize $p"
-  if same_bytes "$tmp/cb" "$tmp/ch"; then
-    echo "$me: RENUMBERED $p" >&2
+changed_pair() {
+  local base_path=$1 head_path=$2
+  if [ "$3" = RENUMBERED ]; then
+    echo "$me: RENUMBERED $base_path" >&2
     renumbered=$((renumbered + 1))
   else
-    echo "$me: DIFFERS    $p" >&2
+    echo "$me: DIFFERS    $base_path" >&2
     differs=$((differs + 1))
   fi
-  diff -u --label "base/$p" --label "head/$p" "$base_root/$p" "$out/head/$p" >>"$out/corpus.diff"
-  [ $? -le 1 ] || die "diff failed on $p"
+  diff -u --label "base/$base_path" --label "head/$head_path" "$base_root/$base_path" "$out/head/$head_path" >>"$out/corpus.diff"
+  [ $? -le 1 ] || die "diff failed on $base_path"
+}
+while IFS= read -r p; do
+  if same_bytes "$base_root/$p" "$out/head/$p"; then same=$((same + 1)); continue; fi
+  # The bytes already differ. A failed normalization cannot establish even a renumbering.
+  if canon "$base_root/$p" >"$tmp/cb" && canon "$out/head/$p" >"$tmp/ch" &&
+    same_bytes "$tmp/cb" "$tmp/ch"; then
+    changed_pair "$p" "$p" RENUMBERED
+  else
+    changed_pair "$p" "$p" DIFFERS
+  fi
 done <"$tmp/both"
 [ $((same + renumbered + differs)) = "$nboth" ] ||
   die "compared $((same + renumbered + differs)) of $nboth common file(s)"
-while IFS= read -r p; do
-  echo "$me: REMOVED    $p" >&2
-  echo "Only in base: $p" >>"$out/corpus.diff"
-done <"$tmp/removed"
-while IFS= read -r p; do
-  echo "$me: ADDED      $p" >&2
-  echo "Only in head: $p" >>"$out/corpus.diff"
-done <"$tmp/added"
+
+# A hash is a pairing aid, not part of the emitted name. Regroup the leftovers of comm by
+# stripping harvest's hash and duplicate suffix. A singleton on one side has no suffix.
+# Keep paths on lines of their own: only newlines are excluded by harvest.
+awk '
+  {
+    name = $0
+    if (name !~ /\.(c|h|cu|hip|metal|ll|cd)$/) sub(/\.[0-9a-f]+[+]*$/, "", name)
+    if (FILENAME == ARGV[1]) { common[name] = 1; next }
+    if (!(name in id)) { id[name] = ++n; names[n] = name }
+    k = id[name]
+    if (FILENAME == ARGV[2]) left[k, ++l[k]] = $0
+    else right[k, ++r[k]] = $0
+  }
+  END {
+    for (k = 1; k <= n; k++) {
+      print l[k]+0, r[k]+0, common[names[k]]+0
+      print names[k]
+      for (i = 1; i <= l[k]; i++) print left[k,i]
+      for (i = 1; i <= r[k]; i++) print right[k,i]
+    }
+  }
+' "$tmp/both" "$tmp/removed" "$tmp/added" >"$tmp/groups" || die "cannot group unmatched files"
+
+# Equal normalized copies are interchangeable. Consume each at most once, then diff any
+# unmatched pairs in hash order. Hash order alone can cross two different renumberings.
+compare_copies() {
+  local n=$1 i j
+  local used=() unmatched=()
+  for ((j=0; j<n; j++)); do
+    if canon "$out/head/${right[j]}" >"$tmp/ch.$j"; then used[j]=0; else used[j]=failed; fi
+  done
+  for ((i=0; i<n; i++)); do
+    if canon "$base_root/${left[i]}" >"$tmp/cb"; then
+      for ((j=0; j<n; j++)); do
+        if [ "${used[j]}" = 0 ] && same_bytes "$tmp/cb" "$tmp/ch.$j"; then
+          changed_pair "${left[i]}" "${right[j]}" RENUMBERED
+          used[j]=1
+          continue 2
+        fi
+      done
+    fi
+    unmatched+=("${left[i]}")
+  done
+  i=0
+  for ((j=0; j<n; j++)); do
+    [ "${used[j]}" = 1 ] && continue
+    changed_pair "${unmatched[i]}" "${right[j]}" DIFFERS
+    i=$((i + 1))
+  done
+}
+
+added=0 removed=0 seen_base=$nboth seen_head=$nboth
+while read -r l r common; do
+  IFS= read -r name || die "missing group name"
+  for ((i=0; i<l; i++)); do IFS= read -r "left[$i]" || die "missing base copy"; done
+  for ((i=0; i<r; i++)); do IFS= read -r "right[$i]" || die "missing head copy"; done
+  seen_base=$((seen_base + l)) seen_head=$((seen_head + r))
+  if [ "$l" = "$r" ]; then
+    compare_copies "$l"
+    continue
+  fi
+  if [ "$common" = 1 ] || { [ "$l" -gt 0 ] && [ "$r" -gt 0 ]; }; then
+    echo "$me: DIFFERS    $name (unmatched copies: $l base, $r head)" >&2
+    differs=$((differs + 1))
+  else
+    removed=$((removed + l)) added=$((added + r))
+    for ((i=0; i<l; i++)); do echo "$me: REMOVED    ${left[i]}" >&2; done
+    for ((i=0; i<r; i++)); do echo "$me: ADDED      ${right[i]}" >&2; done
+  fi
+  for ((i=0; i<l; i++)); do echo "Only in base: ${left[i]}" >>"$out/corpus.diff"; done
+  for ((i=0; i<r; i++)); do echo "Only in head: ${right[i]}" >>"$out/corpus.diff"; done
+done <"$tmp/groups"
+[ "$seen_base" = "$nbase" ] && [ "$seen_head" = "$nhead" ] || die "unmatched file counts do not add up"
 cat "$out/corpus.diff"
 if [ -s "$tmp/other" ]; then
   echo "$me: not compared (outside the corpus's extensions): $(env LC_ALL=C sort "$tmp/other" | uniq -c | awk '{ printf "%s%s .%s", (NR > 1 ? ", " : ""), $1, $2 }')" >&2
@@ -812,9 +939,16 @@ if [ "$nocorpus" -gt 0 ]; then
     counts="$counts; $nocorpus alias build(s) with NO CORPUS"
   fi
 fi
-if [ $((renumbered + differs + added + removed + statuses + inventory)) = 0 ]; then
+if [ $((differs + statuses + inventory)) -gt 0 ]; then
+  verdict=DIFFERS
+elif [ "$renumbered" -gt 0 ]; then
+  verdict=RENUMBERED
+  if [ $((added + removed)) -gt 0 ]; then verdict="$verdict + ADDED/REMOVED"; fi
+elif [ $((added + removed)) -gt 0 ]; then
+  verdict=ADDED/REMOVED
+else
   echo "$me: no difference between ${base:0:12} and ${head:0:12} over $same file(s) from $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
   exit 0
 fi
-echo "$me: emitted code differs between ${base:0:12} and ${head:0:12} over $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
+echo "$me: $verdict between ${base:0:12} and ${head:0:12} over $n_aliases alias(es) ($source_desc), modes: $modes: $counts" >&2
 exit 1

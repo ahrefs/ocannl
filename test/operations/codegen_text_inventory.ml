@@ -73,6 +73,15 @@
     [Metal]) are outside the always-built [.cmi] set and covered via [compiler_entries]'s
     {!Test_scan.Kernel_exec_scan.entries_named} check instead.
 
+    {1 The rewrite corpus}
+
+    The default text pins miss most tests that enable a rewrite (gh-ocannl-3060). For the separate
+    rewrite list, take [Ir] modules exporting [rewrite] from the same compiled interfaces. Select
+    test sources referring to their [rewrite] or [set_enabled] via
+    {!Test_scan.Config_key_scan.module_references_in_source}, including module aliases, then take
+    their Dune routes, variants included. This is a source selection. It does not infer activation
+    from settings alone, trace helper calls or guarantee a match at runtime.
+
     {1 Slow HIP batches}
 
     The batch recipes cover the [slow-*] aliases in the derived text and kernel-execution lists. A
@@ -276,6 +285,25 @@ let after_marker_exempt =
   ]
 
 let read path = Stdlib.In_channel.with_open_bin path Stdlib.In_channel.input_all
+
+let rewrite_aliases ~frontier ~interfaces ~stanzas sources =
+  let members =
+    List.concat_map frontier.Emitter_frontier.interfaces ~f:(fun i ->
+        if String.equal i.library "Ir" then i.declared else [])
+  in
+  let paths =
+    List.concat_map members ~f:(fun unit_name ->
+        let member = String.chop_prefix_exn unit_name ~prefix:"Ir__" in
+        let rewrite = [ "Ir"; member; "rewrite" ] in
+        if Result.is_ok (Cmi_exports.resolve_value interfaces rewrite) then
+          [ rewrite; [ "Ir"; member; "set_enabled" ] ]
+        else [])
+  in
+  List.concat_map sources ~f:(fun (path, on_disk) ->
+      match Test_scan.Config_key_scan.module_references_in_source (read on_disk) ~paths with
+      | [] -> []
+      | _ -> Rerun.for_source stanzas ~path |> alias_names)
+  |> sort_aliases
 
 let stale_exclusions ~excluded ~handed_over =
   List.filter excluded ~f:(fun (path, _) -> not (List.mem handed_over path ~equal:String.equal))
@@ -1317,6 +1345,14 @@ let () =
     |> sort_aliases
   in
   List.iter kernel_aliases ~f:print_endline;
+  printf
+    "\n\
+     == the aliases a rewrite change runs ==\n\
+     Tests naming a rewrite or its enable switch, including their Dune variants.\n";
+  rewrite_aliases ~frontier ~interfaces:entry_interfaces ~stanzas
+    (List.filter source_files ~f:(fun (name, _) ->
+         not (is_excluded name || List.mem !unparsed name ~equal:String.equal)))
+  |> List.iter ~f:print_endline;
   print_hip_slow_batches ~stanzas ~aliases:(text_aliases @ kernel_aliases);
   printf
     "\n\

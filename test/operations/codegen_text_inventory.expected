@@ -1310,6 +1310,31 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/slow-virtual_inliner_oracle-widen-3
 @test/operations/slow-where_scope_generator-widen
 
+== the aliases a rewrite change runs ==
+Tests naming a rewrite or its enable switch, including their Dune variants.
+@test/operations/runtest-fold_llc_types
+@test/operations/runtest-fp_licence_values
+@test/operations/runtest-fp_licences
+@test/operations/runtest-gpu_fission_mapping
+@test/operations/runtest-gpu_serial_lanes
+@test/operations/runtest-integer_power_domain
+@test/operations/runtest-lowered_nests_unfold_rank
+@test/operations/runtest-online_softmax
+@test/operations/runtest-online_softmax_block
+@test/operations/runtest-online_softmax_block_fast_math
+@test/operations/runtest-online_softmax_block_mma
+@test/operations/runtest-online_softmax_fast_math
+@test/operations/runtest-online_softmax_fp_licences
+@test/operations/runtest-prefix_scan
+@test/operations/runtest-prefix_scan_fp_licences
+@test/operations/runtest-rewrite_unfold_depth
+@test/operations/runtest-scan_companion_coverage
+@test/operations/runtest-schedule_refusal_mints
+@test/operations/runtest-session_growth
+@test/operations/runtest-simplify_const_left_sub
+@test/operations/runtest-simplify_fma_precision
+@test/operations/runtest-winograd_conv
+
 == slow HIP batches on minix-amd-linux ==
 Run each command as its own batch on minix-amd-linux (unified memory). Omit these aliases
 from combined HIP batches. The comments estimate test action time. Allow extra time for

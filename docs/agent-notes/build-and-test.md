@@ -4579,15 +4579,29 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   `tools/test-ppx-output-diff.sh`.
 - **A behaviour-preserving codegen refactor proves its emitted text unchanged with
   `tools/codegen-corpus-diff.sh BASE [HEAD]`** (gh-ocannl-2798), since goldens pin only a sample of
-  that text. In a throwaway worktree per revision, at one path, it builds each alias of the
+  that text. BASE must be an ancestor of HEAD. Use `--merge-base origin/master HEAD` to compare
+  from the branch fork when master has moved, or `--allow-non-ancestor` for a deliberate direct
+  comparison. This choice applies to `--list` and the `--base-corpus` key too.
+  In a throwaway worktree per revision, at one path, it builds each alias of the
   inventory's codegen list (the section `== the aliases a codegen change runs ==` of
   `codegen_text_inventory.expected`, at both revisions; `--targets FILE` replaces it) by its own
   `dune build`, with debug files on and `autotune_search=false`. It moves that alias's
   `build_files/` sources out before the next alias runs, since variants of one executable share
   `build_files/<exe>/` and `Generated.init` sweeps it. Then it compares the two corpora file by
-  file. The verdict is byte identity: exit 0 only when every file has a byte-identical
+  file. For a change to `Rewrites.tier`, also run `tools/codegen-corpus-diff.sh --rewrites BASE HEAD`.
+  This selects a separate inventory section derived from tests referencing `rewrite` or
+  `set_enabled` on an `Ir` module exporting `rewrite`, including each test's Dune variants.
+  It cannot tell whether a rewrite fired or find every route enabled through configuration.
+  Both revisions need the section. For an older base, save the output of
+  `tools/codegen-corpus-diff.sh --rewrites --list HEAD` and use it with `--targets FILE`
+  (head selection only).
+  The verdict is byte identity: exit 0 only when every file has a byte-identical
   counterpart, every alias's status agrees, and the files compared add up to those harvested.
-  Every other file is a difference that exits 1. stderr labels it `RENUMBERED` when it is equal
+  Every difference exits 1. The last line says `DIFFERS` for a status or inventory difference
+  or a common file that still differs after normalization. Otherwise it says `RENUMBERED` for
+  changes that normalize away (with `+ ADDED/REMOVED` if the file set also changed), or
+  `ADDED/REMOVED` alone when all common files match byte for byte.
+  stderr labels a changed file `RENUMBERED` when it is equal
   after the minted counters (`i<N>`, `i<N>_chunk/_lo/_hi`, `lred_v_i<N>__`/`lred_partials_i<N>__`,
   `wred_v_i<N>__`/`wred_partials_i<N>__`, `vred_total_i<N>__`, `vred_i<N>_<r>_<c>__`, `v<N>_`, and
   `ocannl_acc_touched_<N>`) are renamed by first
@@ -4625,7 +4639,9 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
   side on macbook-pro, with `--logged` doubling that. A file named after its process
   (`Utils.owned_artifact_name`'s `_pid<N>_n<nonce>_`) is paired across runs by that name with the
   pid and nonce masked. Several such files with one name are named by their content's object id
-  (`git hash-object`), confirmed byte for byte.
+  (`git hash-object`), confirmed byte for byte. After exact pairing, remaining copies under
+  the same masked name are compared as a multiset using the same counter normalization.
+  A changed copy count for a shared name counts as one `DIFFERS` group.
   It drives dune directly, with no device-health probe and no per-test cap: on a GPU backend a
   hung device stalls it.
   Harness: `tools/test-codegen-corpus-diff.sh`.

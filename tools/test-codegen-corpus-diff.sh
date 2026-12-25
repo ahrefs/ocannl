@@ -36,7 +36,9 @@
 # tolerated unlogged-golden under --targets; leg 15 --logged-only mode (no plain build, GPU guard,
 # --base-corpus modes key, and --targets unlogged-golden tolerance); leg 16 canon minted-counter
 # derivations (lred_, wred_, vred_, ocannl_acc_touched_, t2852's Metal files) and negative controls;
-# leg 17 bounded STATUS failing-side dune log tails with and without --out.
+# leg 17 bounded STATUS failing-side dune log tails with and without --out. Leg 1 also pins
+# file-set-only changes, leg 8 the rewrite corpus, leg 16 an operator changed amid renumbering.
+# Leg 18 compares siblings directly and from their fork and checks the default refusal.
 #
 # It needs git, dune and perl; without them every leg is a counted skip.
 # affected-reads: tools/codegen-corpus-diff.pl
@@ -80,9 +82,9 @@ inventory @emit/runtest-emit @emit/runtest-emit-variant
 # after its process as Utils.owned_artifact_name names a kept artifact (pid and nonce change from
 # run to run), and another process's artifact of that name; and a file outside the corpus's
 # extensions. It records the settings it ran under. PREFIX, shell text, runs first.
-emit_rule() { # ALIAS INPUT [PREFIX]
-  printf '(rule\n (alias %s)\n (deps %s)\n (action\n  (system\n   "%smkdir -p build_files/emit && { cat %s; echo debug=$OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY search=$OCANNL_AUTOTUNE_SEARCH log=$OCANNL_DEBUG_LOG_FROM_ROUTINES; } > build_files/emit/k.c && cp build_files/emit/k.c build_files/emit/k_pid$$_n$(printf %%08x $$)_run3.c && sed s/i3/i9/g build_files/emit/k.c > build_files/emit/k_pid1_n00000001_run3.c && echo binary > build_files/emit/k.so")))\n' \
-    "$1" "$2" "${3:-}" "$2"
+emit_rule() { # ALIAS INPUT [PREFIX [SECOND-COPY-SED]]
+  printf '(rule\n (alias %s)\n (deps %s)\n (action\n  (system\n   "%smkdir -p build_files/emit && { cat %s; echo debug=$OCANNL_OUTPUT_DEBUG_FILES_IN_BUILD_DIRECTORY search=$OCANNL_AUTOTUNE_SEARCH log=$OCANNL_DEBUG_LOG_FROM_ROUTINES; } > build_files/emit/k.c && cp build_files/emit/k.c build_files/emit/k_pid$$_n$(printf %%08x $$)_run3.c && sed %s build_files/emit/k.c > build_files/emit/k_pid1_n00000001_run3.c && echo binary > build_files/emit/k.so")))\n' \
+    "$1" "$2" "${3:-}" "$2" "${4:-s/i3/i9/g}"
 }
 { emit_rule runtest-emit kernel.txt; emit_rule runtest-emit-variant variant.txt
   # An alias whose action prints dune's own unknown-alias diagnostic, naming itself, and fails, as
@@ -108,6 +110,24 @@ fixture_ok=1
 kernel renumbered 'the minted counters renumbered' \
   'for (int i5 = 0; i5 < 4; ++i5) { int i5_lo = i5; float v2_acc = n12[i5]; log("i5 = %d", i5); }
 for (int i9 = 0; i9 < 4; ++i9) { v2_acc += n12[i9]; log("lane i7"); /* i8 */ }' || fixture_ok=0
+{ { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/extra.c && '
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit mixed 'renumbering plus a new file'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt '' '-e s/i3/i9/g -e s/+=/-=/'
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit copy_operator 'only an earlier process subtracts'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/k_pid2_n00000002_run3.c && '
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit copy_extra 'one more process emits the same masked name'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  { emit_rule runtest-emit kernel.txt 'mkdir -p build_files/emit && echo extra > build_files/emit/extra.c && '
+    emit_rule runtest-emit-variant variant.txt
+  } >"$R/emit/dune" && commit extra 'one extra file under an existing alias'; } || fixture_ok=0
+{ git -C "$R" checkout -q base &&
+  cp "$script_dir/../test/operations/codegen_text_inventory.expected" "$R/test/operations/" &&
+  commit real_inventory 'the working tree inventory'; } || fixture_ok=0
 kernel merged 'two loop symbols merged' \
   'for (int i5 = 0; i5 < 4; ++i5) { int i5_lo = i5; float v2_acc = n12[i5]; log("i5 = %d", i5); }
 for (int i5 = 0; i5 < 4; ++i5) { v2_acc += n12[i5]; log("lane i7"); /* i8 */ }' || fixture_ok=0
@@ -250,6 +270,9 @@ float vred_total_i29__ = vred_i29_0_0__[0] + vred_i29_0_1__[0];
 int ocannl_acc_touched_2 = 0; float v2_acc = vred_total_i29__;
 EOF
   commit mrenum 'shifted lred_, wred_, vred_, and ocannl_acc_touched_ counters'; } || fixture_ok=0
+{ sed 's/ + / - /' "$R/emit/kernel.txt" >"$R/emit/kernel.tmp" &&
+  mv "$R/emit/kernel.tmp" "$R/emit/kernel.txt" &&
+  commit operator 'subtract instead of add amid shifted counters'; } || fixture_ok=0
 { git -C "$R" checkout -q mbase &&
   sed 's/lred_v_i17__/wred_v_i21__/g' "$R/emit/osbm_step__seg.part0.metal" >"$R/emit/osbm_step__seg.part0.metal.tmp" &&
   mv "$R/emit/osbm_step__seg.part0.metal.tmp" "$R/emit/osbm_step__seg.part0.metal" &&
@@ -301,6 +324,12 @@ lacks() { # LABEL FILE FIXED-TEXT: no line of FILE contains the text
   else report 0 "$1"
   fi
 }
+verdict_is() { # WORD LABEL
+  case $(tail -n 1 "$err") in
+    "codegen-corpus-diff: $1 between "*) report 0 "$2 gives $1" ;;
+    *) report 1 "$2 gives $1" "$(tail -n 1 "$err")" ;;
+  esac
+}
 untouched() { # the planted repository as the fixture left it, the subject's scratch removed
   snapshot >"$TMP/after" 2>&1
   if cmp -s "$TMP/before" "$TMP/after"; then report 0 "the planted repository is left as it was"
@@ -324,8 +353,25 @@ leg1() {
   expect_rc "counters renumbered by a bijection, a difference all the same" 1
   has "the file is labelled RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $kfile"
   has "and its raw diff is printed" "$out" "+++ head/$kfile"
-  has "the verdict counts it" "$err" \
-    "codegen-corpus-diff: emitted code differs between $(short base) and $(short renumbered) over 2 alias(es) ($src at both revisions), modes: plain: 3 identical, 1 RENUMBERED, 0 DIFFERS, 2 ADDED, 2 REMOVED, 0 STATUS"
+  has "renumbered copies pair across hashes, including duplicate content" "$err" \
+    "codegen-corpus-diff: RENUMBERED between $(short base) and $(short renumbered) over 2 alias(es) ($src at both revisions), modes: plain: 3 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  run base mixed
+  expect_rc "a renumbering and a new file" 1
+  verdict_is "RENUMBERED + ADDED/REMOVED" "renumbering with a genuine addition"
+  run base copy_operator
+  expect_rc "a changed operator in one process-owned copy" 1
+  lacks "the plain file is unchanged" "$err" "$kfile"
+  has "an earlier writer cannot hide behind a new hash" "$err" \
+    "codegen-corpus-diff: DIFFERS between $(short base) and $(short copy_operator) over 2 alias(es) ($src at both revisions), modes: plain: 5 identical, 0 RENUMBERED, 1 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  has "the raw copy diff shows the operator" "$out" \
+    '+for (int i4 = 0; i4 < 4; ++i4) { v7_acc -= n12[i4]; log("lane i7"); /* i8 */ }'
+  run base copy_extra
+  expect_rc "a third copy beside two identical pairs" 1
+  verdict_is DIFFERS "a changed copy count for a shared name"
+  run base extra
+  expect_rc "a file added under an unchanged alias" 1
+  has "only the file set differs" "$err" \
+    "codegen-corpus-diff: ADDED/REMOVED between $(short base) and $(short extra) over 2 alias(es) ($src at both revisions), modes: plain: 6 identical, 0 RENUMBERED, 0 DIFFERS, 1 ADDED, 0 REMOVED, 0 STATUS"
   untouched
 }
 harness_leg_run '1: a renumbering is labelled RENUMBERED and exits 1: the verdict is byte identity' leg1
@@ -492,6 +538,18 @@ leg8() {
   untouched
   run --list --out "$TMP/never" base
   expect_rc "--list with --out" 2 "codegen-corpus-diff: --list builds nothing: --out has nothing to keep"
+  run --rewrites --list base real_inventory
+  expect_rc "a revision without the rewrite section" 2 "NO SECTION"
+  run --rewrites --targets "$src" --list real_inventory
+  expect_rc "two sources of aliases" 2 "--rewrites and --targets are mutually exclusive"
+  run --rewrites --list real_inventory real_inventory
+  expect_rc "the rewrite section of the working inventory" 0
+  local name
+  for name in online_softmax online_softmax_block_mma online_softmax_fast_math prefix_scan \
+    prefix_scan_fp_licences winograd_conv fp_licence_values; do
+    has "rewrite route $name" "$out" "@test/operations/runtest-$name"
+  done
+  untouched
   # This repository's own inventory, committed at HEAD: the section the subject reads by default.
   rc=0
   TMPDIR="$TMP/subject-tmp" "$subject" --list HEAD >"$out" 2>"$err" || rc=$?
@@ -588,6 +646,7 @@ leg10() {
     "codegen-corpus-diff: head: a build did not run to its end (exit 126 or more: not executable, not found, a signal): plain @emit/runtest-misspelt exit 127"
   run hostonly dropped
   expect_rc "an alias the head's inventory drops, failing alike on both sides" 1
+  verdict_is DIFFERS "an inventory change alone"
   has "is an INVENTORY difference" "$err" \
     'codegen-corpus-diff: INVENTORY  @emit/runtest-elsewhere: listed at base only'
   untouched
@@ -964,7 +1023,19 @@ leg16() {
   has "osbm_step__seg.part0.metal reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $part0"
   has "vred_ + ocannl_acc_touched_ file reads RENUMBERED" "$err" "codegen-corpus-diff: RENUMBERED $kfile"
   has "verdict counts 3 RENUMBERED and 0 DIFFERS" "$err" \
-    "codegen-corpus-diff: emitted code differs between $(short mbase) and $(short mrenum) over 2 alias(es) ($src at both revisions), modes: plain: 1 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+    "codegen-corpus-diff: RENUMBERED between $(short mbase) and $(short mrenum) over 2 alias(es) ($src at both revisions), modes: plain: 1 identical, 3 RENUMBERED, 0 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
+  local stub="$TMP/no-canon"
+  mkdir -p "$stub"
+  printf '#!/bin/sh\n[ "$3" != canon ] || exit 1\nexec "%s" "$@"\n' "$(command -v perl)" >"$stub/perl"
+  chmod +x "$stub/perl"
+  PATH="$stub:$PATH" run mbase mrenum
+  expect_rc "normalization unavailable on different bytes" 1
+  verdict_is DIFFERS "failed normalization"
+  run mbase operator
+  expect_rc "one changed operator amid renumbering" 1
+  has "the changed operator survives normalization" "$err" "codegen-corpus-diff: DIFFERS    $kfile"
+  has "a changed operator outweighs two renumbered files" "$err" \
+    "codegen-corpus-diff: DIFFERS between $(short mbase) and $(short operator) over 2 alias(es) ($src at both revisions), modes: plain: 1 identical, 2 RENUMBERED, 1 DIFFERS, 0 ADDED, 0 REMOVED, 0 STATUS"
   run mbase mbad_kind
   expect_rc "negative control: lred_v changed to wred_v" 1
   has "is DIFFERS: derivation prefix changed" "$err" "codegen-corpus-diff: DIFFERS    $part0"
@@ -986,6 +1057,7 @@ leg17() {
   # Without --out: head fails, stderr carries bounded last 20 lines of head's dune log.
   run base statusfail
   expect_rc "STATUS when head alias fails (without --out)" 1
+  verdict_is DIFFERS "a changed status outweighs removed files"
   has "STATUS line names the differing exit codes" "$err" \
     "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 0, head exit 1"
   if grep -qE '^codegen-corpus-diff:   head log \(last 20 of [0-9]+ line\(s\)\):$' "$err"; then
@@ -1006,14 +1078,14 @@ leg17() {
   else report 1 "full log is still retained under --out/logs" "$(head -n 8 "$TMP/kept17/logs/head.2.log")"
   fi
   # Reverse direction (base fails, head passes) without --out, and reusing a kept base corpus.
-  OCANNL_BACKEND=cc run --out "$TMP/kept17b" statusfail base
+  OCANNL_BACKEND=cc run --allow-non-ancestor --out "$TMP/kept17b" statusfail base
   expect_rc "STATUS when base alias fails" 1
   has "STATUS base failure names exit codes" "$err" \
     "codegen-corpus-diff: STATUS     plain @emit/runtest-emit-variant: base exit 1, head exit 0"
   has "STATUS base failure prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
   lacks "STATUS base failure drops early lines" "$err" "status-line-01"
   lacks "STATUS base failure omits passing head log" "$err" "codegen-corpus-diff:   head log"
-  OCANNL_BACKEND=cc run --base-corpus "$TMP/kept17b" statusfail base
+  OCANNL_BACKEND=cc run --allow-non-ancestor --base-corpus "$TMP/kept17b" statusfail base
   expect_rc "STATUS base failure with --base-corpus also prints base log tail" 1
   has "reused base STATUS prints failing marker" "$err" "codegen-corpus-diff:     | FAIL_REASON_MARKER"
   # Both sides fail with different nonzero statuses: both failing sides' tails print.
@@ -1040,5 +1112,35 @@ codegen-corpus-diff:     | HEAD_EXIT2_MARKER'
   untouched
 }
 harness_leg_run '17: STATUS prints bounded failing-side dune log tails with and without --out' leg17
+
+leg18() {
+  fixture || return
+  local root
+  # Only the sibling changed the variant. The other tip added a file.
+  run changed extra
+  expect_rc "sibling base refused" 2 \
+    "is not an ancestor of HEAD extra ($(short extra)); pass --merge-base to compare against their merge-base $(short base)"
+  run --merge-base changed extra
+  expect_rc "from the fork only the extra file changed" 1
+  has "the resolution names the tips and their fork" "$err" \
+    "codegen-corpus-diff: --merge-base: comparing with merge-base $(short base) (of changed $(short changed) and extra $(short extra))"
+  verdict_is ADDED/REMOVED "the fork comparison"
+  run --allow-non-ancestor changed extra
+  expect_rc "direct comparison of siblings" 1
+  verdict_is DIFFERS "the direct comparison"
+  has "the direct comparison sees the sibling's edit" "$err" "codegen-corpus-diff: DIFFERS    $vfile"
+  run --list --merge-base --allow-non-ancestor changed extra
+  expect_rc "both ancestry options" 2 "--merge-base and --allow-non-ancestor are mutually exclusive"
+  root=$(git -C "$R" commit-tree 'base^{tree}' -m 'unrelated root') ||
+    { harness_abandon "cannot create an unrelated root"; return; }
+  run --list "$root" extra
+  expect_rc "unrelated histories by default" 2 "(no common ancestor)"
+  run --list --merge-base "$root" extra
+  expect_rc "unrelated histories under --merge-base" 2 "share no common ancestor"
+  run --list --allow-non-ancestor "$root" extra
+  expect_rc "unrelated histories by explicit request" 0
+  untouched
+}
+harness_leg_run '18: a sibling base requires the merge base or an explicit direct comparison' leg18
 
 finish
