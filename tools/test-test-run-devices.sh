@@ -308,8 +308,8 @@ if [ -z "$dxg_detail" ]; then
   # hip unit over each of minix's boots (and with no destination, or one the
   # table does not know), rog's cuda unit over each of its boots (uncapped over
   # the bridge, its slot width natively), a CPU unit on a native boot, tuf's
-  # native hip unit at its slot width (leg 48 pins both slot widths to the ones
-  # test-run.sh injects on such a box), the override that must still win over
+  # native hip unit at its width per GPU token (leg 48 pins both widths to
+  # the ones test-run.sh injects), the override that must still win over
   # both transports, the local probe, and the two constants.
   sweep_cap=$(
     . "$JOBS_SRC"
@@ -365,10 +365,10 @@ leg_48() {
 native_detail=
 native_fleet=$fleet_rog
 # The last field is the sweep unit the same box runs, as `<machine>/<lab box>`:
-# a sweep unit takes no correctness slot, so on tuf and rog it must run at the
-# slot width injected here, and its width is compared with the injected one
-# rather than with a number (gh-ocannl-1211's 2026-10-14 sweep ran tuf's unit 16
-# wide). minix's unit is the deliberate exception: one unit's SDMA cap, not its
+# on tuf and rog the sweep must use the same width per GPU token as a local
+# batch. Compare it with the injected width directly (gh-ocannl-1211's
+# 2026-10-14 sweep ran tuf's unit 16 wide).
+# minix's unit is the deliberate exception: one unit's SDMA cap, not its
 # slot width (tools/box-jobs.sh, box_jobs_sweep_cap).
 for probe in "sdma:$kfd_small:$nv_absent:hip:4:SDMA:-" \
              "wide-sdma:$kfd_large:$nv_absent:hip:8:AMD GPU reports 12 allocatable SDMA:tuf/tuf" \

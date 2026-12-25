@@ -7359,8 +7359,8 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   the binding's error check, and it cannot help a process whose `hip_init` was refused
   (gh-ocannl-927).
 - **On a native boot the limit is minix's copy-engine queues, not a bridge: the hip unit runs
-  at `-j 8`; tuf's hip and rog-nv's cuda units run at their boxes' per-slot widths** (gh-ocannl-1029;
-  the slot widths are the next bullet's). Each of those two ran one unit green at dune's default
+  at `-j 8`; tuf's hip and rog-nv's cuda units run at their per-token widths** (gh-ocannl-1029;
+  see the next bullet). Each of those two ran one unit green at dune's default
   width with the box to itself, but a sweep unit shares the box with the batches holding its
   correctness slots -- rog-nv's cuda unit now as one of them, inside one of its two GPU tokens
   (gh-ocannl-1177, the sweep bullet above), the others holding none -- and a default-width unit
@@ -7400,13 +7400,15 @@ merged whether or not anyone ran it. `tools/owed-run.sh`'s header is the boundar
   them GPU tokens (three or more concurrent cuda batches hit `CUDA_ERROR_OUT_OF_MEMORY` in
   `fused_classifier` in 2 of 6 rungs, at 10.0-10.2 GiB of 12 in use; two cuda beside two cc ran
   green, lukstafi/ludics-lite#391). The hip divisor counts concurrent GPU batches.
-  On minix, `BOX_JOBS_SDMA_BUDGET / BOX_JOBS_SDMA_SLOTS` uses the fleet's
-  `FLEET_BOX_CORRECTNESS_SLOTS` default. That default gives tuf five slots
-  (lukstafi/ludics#1985), of which three carry GPU tokens. So tuf uses
+  Minix uses `BOX_JOBS_SDMA_BUDGET / BOX_JOBS_SDMA_SLOTS`. The fleet's
+  `FLEET_BOX_CORRECTNESS_SLOTS` default gives tuf five slots (lukstafi/ludics#1985).
+  Three carry GPU tokens, so tuf uses
   `BOX_JOBS_WIDE_SDMA_BUDGET / BOX_JOBS_WIDE_SDMA_TOKENS` (24 / 3 = 8).
-  Tuf's `BOX_JOBS_WIDE_SDMA_TOKENS` and rog's `BOX_JOBS_NATIVE_CUDA_TOKENS` must agree
-  with the fleet's `FLEET_BOX_GPU_TOKENS` defaults. The cuda width is
-  `BOX_JOBS_NATIVE_CUDA_CAP`. On rog a CPU batch is
+  The cuda width is `BOX_JOBS_NATIVE_CUDA_CAP`. The counts in `tools/box-jobs.sh` are
+  local copies of the defaults in `fleet-worker.sh` (lukstafi/ludics).
+  Minix's `BOX_JOBS_SDMA_SLOTS` must agree with `FLEET_BOX_CORRECTNESS_SLOTS`,
+  and tuf's `BOX_JOBS_WIDE_SDMA_TOKENS` and rog's `BOX_JOBS_NATIVE_CUDA_TOKENS`
+  must agree with `FLEET_BOX_GPU_TOKENS`. On rog a CPU batch is
   capped too, at `BOX_JOBS_NATIVE_CPU_CAP` (`-j 8`, the only width cc ran at in those rungs;
   gh-ocannl-1065): four uncapped cc batches would run 96 jobs on 24 cores. That cap is fleet
   policy, not a device hazard, so it is keyed on the fleet's own name for the box —
