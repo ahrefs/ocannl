@@ -7,22 +7,24 @@ module Idx = Indexing
 open Lowered_nests
 open Rewrite_kit
 
-type root = Declared of Tn.provenance | Observable | Reader of int
+type root = Declared of Tn.provenance | Slice_parent | Observable | Reader of int
 
 (* This runs before optimization. A placement chosen for a lineage cannot protect a definition. *)
-let intent_root (tn : Tn.t) =
+let intent_root ~is_alias_parent (tn : Tn.t) =
   match Tn.declared_mode tn with
   | Some (_, provenance) when Tn.known_non_virtual tn -> Some (tn, Declared provenance)
+  | _ when is_alias_parent tn -> Some (tn, Slice_parent)
   | _ when Tn.is_observable tn -> Some (tn, Observable)
   | _ -> None
 
-let is_unobserved tn = Option.is_none (intent_root tn)
+let is_unobserved ~is_alias_parent tn = Option.is_none (intent_root ~is_alias_parent tn)
 
 let report_refusal ~rewrite (tn, root) =
   if Utils.settings.log_level > 1 then
     let why =
       match root with
       | Declared provenance -> "declared memory mode at " ^ Tn.provenance_to_string provenance
+      | Slice_parent -> "slice backing storage"
       | Observable -> "observable flag"
       | Reader pos -> Printf.sprintf "raw reader at statement %d" pos
     in
@@ -38,8 +40,8 @@ let report_reader_shape ~expected tn positions =
        %!"
       Tn.Debug_name.output (Tn.debug_name tn) (Tn.id tn) expected statements
 
-let allow_unobserved ~rewrite nodes =
-  match List.find_map nodes ~f:intent_root with
+let allow_unobserved ~is_alias_parent ~rewrite nodes =
+  match List.find_map nodes ~f:(intent_root ~is_alias_parent) with
   | None -> Some ()
   | Some root ->
       report_refusal ~rewrite root;

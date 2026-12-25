@@ -390,7 +390,8 @@ let view_of_persistent_parent () =
   let ctx, routine =
     Train.to_routine (Context.auto ()) bindings (Asgns.sequence [ Train.grad_update l; step ])
   in
-  Verdict.p "that view is an alias" (Tn.is_alias kept_view.Tensor.value);
+  Verdict.p "that view is an alias"
+    (Option.is_some (Context.slice_alias ctx kept_view.Tensor.value));
   IDX.find_exn routine.Context.bindings batch_n := 0;
   (* Row 0 takes the step; both rows accumulate. *)
   tracks "a step through a view of a persistent parent lasts"
@@ -458,7 +459,8 @@ let computed_once () =
   let step = Train.sgd_update ~learning_rate:(learning_rate ()) ~params:(one late_view) l in
   Verdict.p "a view of a parent computed once: accepted" true;
   let ctx, routine = Train.to_routine ctx bindings (Asgns.sequence [ Train.grad_update l; step ]) in
-  Verdict.p "that view is an alias" (Tn.is_alias late_view.Tensor.value);
+  Verdict.p "that view is an alias"
+    (Option.is_some (Context.slice_alias ctx late_view.Tensor.value));
   IDX.find_exn routine.Context.bindings batch_n := 0;
   tracks "a step through a view of a parent computed once lasts" ~ctx
     ~run:(fun ctx -> Context.run ctx routine)
@@ -536,7 +538,7 @@ let separate_forward_rerun () =
       (Asgns.sequence [ Train.grad_update l; sgd ~params:(one late_view) l ])
   in
   Verdict.p "a late view of a re-run forward's node is an alias"
-    (Tn.is_alias late_view.Tensor.value);
+    (Option.is_some (Context.slice_alias ctx late_view.Tensor.value));
   IDX.find_exn routine.Context.bindings batch_n := 0;
   let ctx = List.fold [ 1; 2; 3 ] ~init:ctx ~f:(fun ctx _ -> Context.run ctx routine) in
   let row0 =
@@ -747,7 +749,8 @@ let partial_replacement () =
   let%op part = hz @| batch_n in
   let y = leaf ~l:"yz" ~grad_spec:Tensor.Prohibit_grad [| 5.; 7. |] in
   let ctx, replace = Context.compile ~name:"replace_part" ctx [%cd part =: y] bindings in
-  Verdict.p "the replaced part is an alias" (Tn.is_alias part.Tensor.value);
+  Verdict.p "the replaced part is an alias"
+    (Option.is_some (Context.slice_alias ctx part.Tensor.value));
   IDX.find_exn replace.Context.bindings batch_n := 0;
   let ctx = Context.run ctx replace in
   (* Three steps of 1 - 2 lr on the second row, (6, 8): 0.75^3 = 0.421875. *)

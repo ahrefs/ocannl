@@ -780,6 +780,13 @@ type, seal, and digest contracts are validated before churning ~300 test files.
      (`context.ml:1365–1381`, `assignments.ml:257–268`; identical gate-first order in
      `Context.lowered_for_decisions`), threading that same `open_` through lowering and linking;
      delete `alias_of` from `Tnode.t`; resolve RW-3 (lowering-time alias isolation).
+   - *As landed:* The resolved program carries its optimization context. Re-admission checks
+     that same resolution. A sealed virtual parent refuses the device proposal, so the slice
+     copies from the inherited computation. Later routines need a defining fetch, a confirmed
+     view or a copy established in their own lineage. `Context.slice_alias` queries that lineage.
+     Raw lowering and display only consult supplied placements. The source cache and online
+     softmax recognize alias parents as requiring storage before specialization. Eligibility
+     and `guess_materialized` retain their declaration-based policy until Slice 9.
 9. **Slice 9 (Y1f): unified `Tnode.request` API, `strict_observation_requests` switch, and non-test migration.**
    - *Goal:* Replace `Low_level.reading`, `partition_readings`, `lowered_for_decisions`'s three lists,
      and `decide_reading(s)` with `Tnode.request`; add `Assignments.comp.placement_requests`

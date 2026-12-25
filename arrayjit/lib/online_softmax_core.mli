@@ -9,11 +9,12 @@ open Lowered_nests
 (** Why a node's composed writers must stay. *)
 type root =
   | Declared of Tnode.provenance
+  | Slice_parent
   | Observable
   | Reader of int  (** The position of a statement reading it. *)
 
-val intent_root : Tnode.t -> (Tnode.t * root) option
-val is_unobserved : Tnode.t -> bool
+val intent_root : is_alias_parent:(Tnode.t -> bool) -> Tnode.t -> (Tnode.t * root) option
+val is_unobserved : is_alias_parent:(Tnode.t -> bool) -> Tnode.t -> bool
 
 val report_refusal : rewrite:string -> Tnode.t * root -> unit
 (** Logs, above [log_level] 1, that the named rewrite declined for the node. *)
@@ -21,7 +22,8 @@ val report_refusal : rewrite:string -> Tnode.t * root -> unit
 val report_reader_shape : expected:string -> Tnode.t -> int list -> unit
 (** Logs, above [log_level] 1, that the backward fusion declined on a node's readers. *)
 
-val allow_unobserved : rewrite:string -> Tnode.t list -> unit option
+val allow_unobserved :
+  is_alias_parent:(Tnode.t -> bool) -> rewrite:string -> Tnode.t list -> unit option
 (** [None], with the refusal reported, when one of the nodes is observed. *)
 
 (** {1 Minted nodes} *)

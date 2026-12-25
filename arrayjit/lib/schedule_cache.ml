@@ -442,6 +442,9 @@ let check_final_identity ~recorded ~found =
          measured on"
 
 let lineage_tag (plc : Tn.Placements.open_) (octx : LL.optimize_ctx) tn =
+  (* Slice storage is an input to optimization, even when the fetch itself vanished. No other
+     decision of this specialization belongs in the key. *)
+  let plc = if Tn.Placements.is_alias_parent octx.placements tn then octx.placements else plc in
   (match Tn.Placements.get plc tn with
     | None -> ";u>" ^ decision_tag plc tn
     | Some (m, p) -> (

@@ -888,12 +888,14 @@ val validate_scan_loops : is_virtual:(Tnode.t -> bool) -> t -> unit
     scan and the clause. Like {!validate_scope_bodies} it runs at both ends of the pipeline:
     {!optimize} on the way in, backend codegen on the way out. *)
 
-val slice_alias_violation : t -> string option
+val slice_alias_violation :
+  alias_of:(Tnode.t -> (Tnode.t * Indexing.static_symbol) option) -> t -> string option
 (** gh-ocannl-1485: the predicate form of {!validate_no_slice_aliases} — [None] when no storage
-    access in the code names a slice-alias view ({!Tnode.is_alias}), else a description of the first
-    one, naming the construct, the view and its parent. *)
+    access in the code names a slice-alias view ({!Tnode.Placements.alias_of}), else a description
+    of the first one, naming the construct, the view and its parent. *)
 
-val validate_no_slice_aliases : ?site:string -> t -> unit
+val validate_no_slice_aliases :
+  alias_of:(Tnode.t -> (Tnode.t * Indexing.static_symbol) option) -> ?site:string -> t -> unit
 (** gh-ocannl-1485: a slice-alias view owns no buffer, so every access of one must be rewritten to
     its parent ([Assignments.resolve_alias]); a path that forgets the rewrite reads or writes
     nothing, silently (gh-ocannl-1475). Raises [Invalid_argument], prefixed with [site], when any

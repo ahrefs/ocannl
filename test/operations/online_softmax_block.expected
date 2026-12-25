@@ -308,3 +308,12 @@ substituted_byte_const_zero: w_v_attn0.grad is not identically zero: true
 substituted_byte_const_zero: w_o_attn0.grad matches materialized composed: true
 substituted_byte_const_zero: w_o_attn0.grad is not identically zero: true
 one observed attention leaves a sibling fold eligible through the tier fixpoint: true
+row_max: a slice parent keeps its definition: true
+row_sum: a slice parent keeps its definition: true
+probabilities: a slice parent keeps its definition: true
+masked_scores: a slice parent keeps its definition: true
+scaled_scores: a slice parent keeps its definition: true
+lowering an unread slice preserves the probabilities writer: true
+probability_gradient: a slice parent keeps its definition: true
+denominator_square: a slice parent keeps its definition: true
+denominator_square_folded: a slice parent keeps its definition: true

@@ -166,14 +166,15 @@ val check_final_identity :
 
 val lineage_tag : Tnode.Placements.open_ -> Low_level.optimize_ctx -> Tnode.t -> string
 (** What one compilation lineage brings to a node's placement decision, as {!canonicalize_source}
-    renders it for its own [lineage]: the node's effective placement (a prior decision, or the
-    declared intent {!Tnode.Placements.get} falls back to), what an undecided one would be sealed
-    as, whether that placement is a heuristic cap's — flippable back by [Context.decide_inline],
-    where the same mode imposed by legality or intent is not, so two lineages agreeing on the mode
-    can still pose different refinement surfaces — and the inline / footprint preferences recorded
-    in the lineage's [optimize_ctx]. Exposed so a caller can tag a further lineage that shapes its
-    decision through [node_tag]: [Train.tune_placements] tags the timing context's, whose lineage
-    the arms are measured in. *)
+    renders it for its own [lineage]: the node's effective placement (including required backing
+    storage for slice aliases resolved before specialization, a prior decision, or the declared
+    intent {!Tnode.Placements.get} falls back to), what an undecided one would be sealed as, whether
+    that placement is a heuristic cap's — flippable back by [Context.decide_inline], where the same
+    mode imposed by legality or intent is not, so two lineages agreeing on the mode can still pose
+    different refinement surfaces — and the inline / footprint preferences recorded in the lineage's
+    [optimize_ctx]. Exposed so a caller can tag a further lineage that shapes its decision through
+    [node_tag]: [Train.tune_placements] tags the timing context's, whose lineage the arms are
+    measured in. *)
 
 val canonicalize_source :
   ?static_indices:Indexing.static_symbol list ->

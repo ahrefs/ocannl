@@ -281,7 +281,7 @@ let () =
        (prelude
       ^ "let read_tn (tn : tnode) =\n\
         \  tn.id >= 0 && tn.uid >= 0 && tn.observable && Ir.Tnode.known_host_constant tn\n\
-        \  && tn.zero_valid && Option.is_none tn.memory_mode_intent && Option.is_none tn.alias_of\n\
+        \  && tn.zero_valid && Option.is_none tn.memory_mode_intent\n\
         \  && Option.is_none tn.slice_of && Option.is_none tn.code_name\n\
          let match_tn (tn : tnode) = match tn with { observable; bounds = _; kind_cell = _; _ } -> \
          observable\n\
@@ -294,7 +294,6 @@ let () =
       "observable";
       "kind_cell";
       "zero_valid";
-      "alias_of";
       "slice_of";
       "code_name";
     ] ~f:(fun field ->
@@ -313,7 +312,7 @@ let () =
     \    id = 0; namespace = \"ocannl\"; uid = 0; label = tn.label;\n\
     \    delayed_prec_unsafe = tn.delayed_prec_unsafe; bounds = Ir.Tnode.Bounds_unknown;\n\
     \    memory_mode_intent = None; observable = false; kind_cell = tn.kind_cell;\n\
-    \    zero_valid = false; alias_of = None; slice_of = None;\n\
+    \    zero_valid = false; slice_of = None;\n\
     \    code_name = None }\n"
     private_construction;
   rejected "a tensor node's before_accessibility_snapshot ref is hidden"

@@ -358,7 +358,7 @@ let () =
     pf "%s: copying slice %s the later writer's storage" name
       (if aliasing then "shares" else "is separate from")
       (Tn.is_slice slice
-      && (not (Tn.is_alias slice))
+      && (not (Option.is_some (Context.slice_alias ctx slice)))
       &&
       match (location slice, location slice_late.Tensor.value) with
       | Some (pool, offset), Some (late_pool, late_offset) ->

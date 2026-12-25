@@ -753,8 +753,9 @@ module Add_buffer_retrieval_and_syncing (Backend : No_buffer_retrieval_or_syncin
     { r with schedule = Task.(append ~work:post r.schedule) }
 end
 
-let%track6_sexp lower_assignments ~(facts : backend_facts) ~limits ~accum_prec optim_ctx ?name
-    bindings asgns =
+let%track6_sexp lower_resolved_assignments ~(facts : backend_facts) ~limits ~accum_prec ?name
+    bindings resolved =
+  let asgns = Assignments.resolved_code resolved in
   (* The lineage state is a value: this compile's decisions extend it in the code returned, which
      carries them to the child context at link time, and reach neither the incoming context nor its
      sibling compiles (docs/design/context-scoped-memory-modes.md). *)
@@ -765,11 +766,15 @@ let%track6_sexp lower_assignments ~(facts : backend_facts) ~limits ~accum_prec o
   let ll_source = Utils.output_to_build_file ~extension:".ll" name in
   let cd_source = Utils.output_to_build_file ~extension:".cd" name in
   ( name,
-    Assignments.lower
+    Assignments.lower_resolved
       ~rewrite_target:{ online_softmax_auto_block = limits.online_softmax_auto_block }
       ~blends_value_selects:(Backend_intf.charges_select_arm_union facts)
-      ~accum_prec optim_ctx ~unoptim_ll_source ~ll_source ~cd_source ~name
-      (Indexing.bound_symbols bindings) asgns )
+      ~accum_prec ~unoptim_ll_source ~ll_source ~cd_source ~name (Indexing.bound_symbols bindings)
+      resolved )
+
+let lower_assignments ~facts ~limits ~accum_prec ctx ?name bindings code =
+  lower_resolved_assignments ~facts ~limits ~accum_prec ?name bindings
+    (Assignments.resolve_slices ctx code)
 
 (* What [comp] asks of the context its routine is linked on, read off the program alone
    ([Raise_backend.compile_lowered] narrows it once placements are settled). [from_prior_context] is
@@ -787,13 +792,14 @@ let prior_demand (comp : Assignments.comp) : prior_demand option =
 
 (* The first compile stage, on the frontend's side of the backend interface: a program in, a
    lowering out, for [Backend.compile_lowered]. *)
-let lower (module B : Backend) optim_ctx ?name bindings (comp : Assignments.comp) : lowering =
+let lower_resolved (module B : Backend) resolved ?name bindings (comp : Assignments.comp) : lowering
+    =
   let lw_name, lw_lowered =
     Compile_cost.time_lower (fun () ->
-        lower_assignments
+        lower_resolved_assignments
           ~facts:(Backend_intf.effective_facts B.backend_facts)
-          ~limits:(B.hardware_limits ()) ~accum_prec:(B.codegen_capabilities ()).accum_prec
-          optim_ctx ?name bindings comp.asgns)
+          ~limits:(B.hardware_limits ()) ~accum_prec:(B.codegen_capabilities ()).accum_prec ?name
+          bindings resolved)
   in
   {
     lw_name;
@@ -802,6 +808,9 @@ let lower (module B : Backend) optim_ctx ?name bindings (comp : Assignments.comp
     lw_demand = prior_demand comp;
     lw_as_written = false;
   }
+
+let lower backend optim_ctx ?name bindings (comp : Assignments.comp) =
+  lower_resolved backend (Assignments.resolve_slices optim_ctx comp.asgns) ?name bindings comp
 
 (* A node the code needs from a prior context that the linked context does not hold. Structured, so
    that [Context] -- the one caller of [link] -- can name the node in its lineage's terms

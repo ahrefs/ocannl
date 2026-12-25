@@ -23,6 +23,13 @@ let node_factory ?(prec = single) ~first_id ~dims () =
       ~padding:(lazy None)
       ()
 
+let alias_exn ~parent ~batch_idx plc view =
+  match
+    Tn.Placements.propose_alias plc view ~parent ~batch_idx ~provenance:(Site "99:test-setup")
+  with
+  | Ok next -> next
+  | Error refusal -> failwith (Sexp.to_string_hum (Tn.Placements.sexp_of_refusal refusal))
+
 (** The sealed form of a hand-built record, for code that renders it or validates its annotations
     without a compile: every node its store holds or its code touches is decided ({!LL.val-seal}
     covers the store alone, which such a record may leave empty). *)

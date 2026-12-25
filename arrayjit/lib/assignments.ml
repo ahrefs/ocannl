@@ -240,14 +240,7 @@ let slice_alias_eligible ~(array : Tn.t) ~(sliced : Tn.t) : bool =
   Indexing.Dims.length pdims = Indexing.Dims.length cdims + 1
   && Indexing.Dims.for_alli cdims ~f:(fun i d -> Indexing.Dims.get pdims (i + 1) = d)
   && Ops.equal_prec (Lazy.force array.Tn.storage_prec) (Lazy.force sliced.Tn.storage_prec)
-  (* Alias-ness is a semantic fact settled deterministically at assignments lowering, BEFORE
-     per-lineage placement decisions diverge (context-scoped memory modes, category 1). So
-     eligibility may consult only lineage-independent facts -- shapes, precision, padding, and the
-     parent's DECLARED INTENT -- never a lineage's placements: the alias mark is cached globally on
-     the tnode, and a lineage-dependent eligibility input would let one lineage's alias redirect
-     accesses to a parent that another lineage virtualized (PR #93 review). Conversely, confirming
-     an alias declares [On_device] intent on the parent (see [mark_aliases]), so no lineage can
-     resolve the backing buffer away from under the view. *)
+  (* Declaration-level eligibility is necessary. A sealed parent can still refuse storage. *)
   && (not (Tn.known_virtual sliced))
   && (not (Tn.known_constant sliced))
   && Option.is_none (Tn.get_padding sliced)
@@ -611,31 +604,33 @@ let describe_leaf : leaf -> string = function
       in
       Stdlib.Format.asprintf "Fetch (%s) into %a" op Tn.Debug_name.pp (Tn.debug_name array)
 
-type aliases_marked = Aliases_marked of t [@@unboxed]
+type resolved = { code : t; optim_ctx : Low_level.optimize_ctx } [@@deriving sexp_of]
 
-(* Eligibility needs forced shapes: shape inference is forced before [lower]/[to_low_level].
-   (gh-ocannl-293 subtask 293a.) *)
-let mark_aliases (c : t) : aliases_marked =
-  iter_leaves c ~f:(function
-    | Fetch { array; fetch_op = Slice { batch_idx; sliced }; dims = _ } ->
-        if slice_alias_eligible ~array ~sliced then (
-          (* The view's write semantics (a write through [array] is a write to [sliced]'s sub-range,
-             potentially observed by a later routine) require the parent to own a persistent buffer
-             in EVERY lineage that lowers this alias. Declare the intent globally, like the alias
-             mark itself -- monotone and idempotent; mirrors [guess_materialized]'s materialization
-             of slice parents. The dependency side is recorded by [collect_value_reads], whether the
-             slice aliases or copies. *)
-          Tn.update_memory_mode sliced On_device (Site "27:slice-alias-parent");
-          Tn.set_alias_of array ~parent:sliced ~batch_idx)
-    | Fetch _ | Accum_op _ | Set_vec_unop _ -> ());
-  Aliases_marked c
+let resolved_placements r = r.optim_ctx.placements
+let resolved_code r = r.code
+
+let resolve_slices (ctx : Low_level.optimize_ctx) code =
+  let resolve_slice plc = function
+    | Fetch { array; fetch_op = Slice { batch_idx; sliced }; _ }
+      when slice_alias_eligible ~array ~sliced -> (
+        (* A sealed Virtual or Local parent cannot back a view. The copy loop can inline a virtual
+           parent's stored computation. A cross-routine Local read still fails. *)
+        match
+          Tn.Placements.propose_alias plc array ~parent:sliced ~batch_idx
+            ~provenance:(Site "27:slice-alias-parent")
+        with
+        | Ok next -> next
+        | Error _ -> plc)
+    | Fetch _ | Accum_op _ | Set_vec_unop _ -> plc
+  in
+  let placements = fold_leaves code ~init:ctx.placements ~f:resolve_slice in
+  { code; optim_ctx = { ctx with placements } }
 
 (* The lowering of {!to_low_level}, as named stages. The loop-nest half, from here to
    [with_product_loops], builds loop nests from [Indexing.projections] and names no type of this
    file ([t], [leaf], [buffer], [accum_rhs]) in any signature: it is the projection-to-nest builder
    gh-ocannl-852 can move below the assignments layer. The comp half, from [get] on, lowers the
-   leaves of [t] through it. [static_indices] -- the routine's bindings -- is the one parameter the
-   stages share. *)
+   leaves of [t] through it. The stages share [placements] and [static_indices]. *)
 
 (* gh-490 symbolic extents: wrap a loop body in [index < value] when the loop iterates a
    symbolic-extent axis AND the extent's symbol is among the routine's bindings (so the value is a
@@ -808,10 +803,11 @@ let and_all (conds : Low_level.scalar_arg list) : Low_level.scalar_arg =
    used to build for its RHS. Recursive to cover (currently impossible) alias chains. The parent is
    unpadded by alias eligibility, so the downstream padding logic runs correctly against it
    (gh-ocannl-293 293a). *)
-let rec resolve_alias (tn : Tn.t) (idcs : Indexing.Index_vec.t) : Tn.t * Indexing.Index_vec.t =
-  match Tn.alias_of tn with
+let rec resolve_alias ~placements (tn : Tn.t) (idcs : Indexing.Index_vec.t) :
+    Tn.t * Indexing.Index_vec.t =
+  match Tn.Placements.alias_of_open placements tn with
   | Some (parent, { static_symbol; _ }) ->
-      resolve_alias parent
+      resolve_alias ~placements parent
         (Indexing.Index_vec.append
            (Indexing.Index_vec.singleton (Indexing.Iterator static_symbol))
            idcs)
@@ -840,12 +836,13 @@ let conform_rank (tn : Tn.t) (idcs : Indexing.Index_vec.t) =
    view's plus one ([slice_alias_eligible]), so the empty projection on a [1] view of a [3; 1]
    parent addresses parent[batch, 0], and [0] on a rank-0 view of a [3] parent addresses
    parent[batch]. On a node that is no view this is [conform_rank] alone. *)
-let resolve_view (tn : Tn.t) (idcs : Indexing.Index_vec.t) = resolve_alias tn (conform_rank tn idcs)
+let resolve_view ~placements (tn : Tn.t) (idcs : Indexing.Index_vec.t) =
+  resolve_alias ~placements tn (conform_rank tn idcs)
 
-let set ?clamp ?margin_writes (tn : Tn.t) (idcs : Indexing.Index_vec.t) (llsc : Low_level.scalar_t)
-    : Low_level.t =
+let set ~placements ?clamp ?margin_writes (tn : Tn.t) (idcs : Indexing.Index_vec.t)
+    (llsc : Low_level.scalar_t) : Low_level.t =
   (* Write-through a slice-alias view goes to the parent buffer (gh-ocannl-293 293a). *)
-  let tn, idcs = resolve_view tn idcs in
+  let tn, idcs = resolve_view ~placements tn idcs in
   Option.iter clamp ~f:(fun (accum, sizes, conds) ->
       let covered_write = ref false in
       conds := clamp_conds ~covered_write ~accum ~sizes tn idcs @ !conds;
@@ -898,17 +895,17 @@ let with_margin_fills ~padding_resets ~margin_writes for_loops =
 let default_padding_before array llc = Low_level.unflat_lines @@ margin_fill array @ [ llc ]
 
 (* [fill array dims value] stores [value idcs] at every cell of [array], after its margin fill. *)
-let fill array dims value =
+let fill ~placements array dims value =
   default_padding_before array
-  @@ Low_level.loop_over_dims dims ~body:(fun idcs -> set array idcs (value idcs))
+  @@ Low_level.loop_over_dims dims ~body:(fun idcs -> set ~placements array idcs (value idcs))
 
 (* The two accumulation walkers' statement, [loop_accum]'s and [loop_accum_rev]'s alike. A read
    clamped out of range ([rhs_conds]) contributes the accumulation identity: exactly the semantics
    of a padded window spec, so clamping is semantically exact (gh-504). The target [tn] is stored to
    when [store_only], else read ([current]) and accumulated into; an out-of-range write target
    ([lhs_conds], the transposed clamp of a backward scatter) skips the whole statement. *)
-let accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes ~store_only tn idcs ~current
-    value : Low_level.t =
+let accumulate ~placements ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes ~store_only tn
+    idcs ~current value : Low_level.t =
   let value =
     match !rhs_conds with
     | [] -> value
@@ -919,9 +916,9 @@ let accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes ~store_o
   in
   let clamp = (accum, fresh_sizes, lhs_conds) in
   let stmt =
-    if store_only then set ~clamp ~margin_writes tn idcs value
+    if store_only then set ~placements ~clamp ~margin_writes tn idcs value
     else
-      set ~clamp ~margin_writes tn idcs
+      set ~placements ~clamp ~margin_writes tn idcs
       @@ Low_level.apply_op (Ops.Binop accum) [| current (); value |]
   in
   match !lhs_conds with [] -> stmt | conds -> Low_level.If { cond = and_all conds; body = stmt }
@@ -1188,12 +1185,12 @@ let%track4_sexp with_product_loops ~static_indices ~(projections : Indexing.proj
 
 (* [clamp] (gh-504): when [Some (accum, sizes, conds)], prepend to [conds] the clamp range guards of
    this access, computed on the semantic (pre-padding-shift) indices. *)
-let get ?clamp (buffer : buffer) (idcs : Indexing.Index_vec.t) : Low_level.scalar_t =
+let get ~placements ?clamp (buffer : buffer) (idcs : Indexing.Index_vec.t) : Low_level.scalar_t =
   (* Only [Node] buffers can be slice-alias views; [Merge_buffer] is never redirected. *)
   let buffer, idcs =
     match buffer with
     | Node tn ->
-        let parent, idcs = resolve_view tn idcs in
+        let parent, idcs = resolve_view ~placements tn idcs in
         (Node parent, idcs)
     | Merge_buffer tn -> (buffer, conform_rank tn idcs)
   in
@@ -1206,9 +1203,9 @@ let get ?clamp (buffer : buffer) (idcs : Indexing.Index_vec.t) : Low_level.scala
   | Node tn -> Low_level.Get (tn, idcs)
   | Merge_buffer tn -> Low_level.Get_merge_buffer (tn, idcs)
 
-let%track4_sexp lower_fetch ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
+let%track4_sexp lower_fetch ~placements ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
   match fetch_op with
-  | Constant 0.0 when not (Tn.is_alias array) ->
+  | Constant 0.0 when not (Option.is_some (Tn.Placements.alias_of_open placements array)) ->
       (* [Zero_out] covers the whole buffer including the margins, so a nonzero committed neutral
          element must be re-established after it (a zero neutral is already correct). A slice-alias
          view owns no buffer, so a [Zero_out] of it would write nothing: it takes the [set] nest
@@ -1220,21 +1217,23 @@ let%track4_sexp lower_fetch ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
         | _ -> []
       in
       Low_level.unflat_lines (Low_level.Zero_out array :: padding_after)
-  | Constant c -> fill array (Lazy.force dims) (fun _ -> Low_level.Constant c)
-  | Constant_bits i -> fill array (Lazy.force dims) (fun _ -> Low_level.Constant_bits i)
+  | Constant c -> fill ~placements array (Lazy.force dims) (fun _ -> Low_level.Constant c)
+  | Constant_bits i -> fill ~placements array (Lazy.force dims) (fun _ -> Low_level.Constant_bits i)
   | Slice { batch_idx = { static_symbol = idx; _ }; sliced } ->
-      if Tn.is_alias array then
+      if Option.is_some (Tn.Placements.alias_of_open placements array) then
         (* Zero-copy alias view: no materialization. Reads/writes of [array] are redirected to
            [sliced] (with [idx] prepended) by [get]/[set] (gh-ocannl-293 293a). *)
         Low_level.Noop
       else
-        fill array (Lazy.force dims) (fun idcs ->
-            get (Node sliced)
+        fill ~placements array (Lazy.force dims) (fun idcs ->
+            get ~placements (Node sliced)
             @@ Indexing.Index_vec.append (Indexing.Index_vec.singleton (Indexing.Iterator idx)) idcs)
   | Embed_symbol s ->
-      fill array (Lazy.force dims) (fun _ -> Low_level.Embed_index (Iterator s.static_symbol))
+      fill ~placements array (Lazy.force dims) (fun _ ->
+          Low_level.Embed_index (Iterator s.static_symbol))
   | Embed_self_id ->
-      fill array (Lazy.force dims) (fun _ -> Low_level.Constant_bits (Int64.of_int array.id))
+      fill ~placements array (Lazy.force dims) (fun _ ->
+          Low_level.Constant_bits (Int64.of_int array.id))
   | Embed_dim variable_ref ->
       (* Forcing [dims] first forces shape inference to complete, which is what fills in
          [variable_ref]: it must happen before reading the solved dimension (this fetch may be the
@@ -1252,10 +1251,10 @@ let%track4_sexp lower_fetch ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
                  ("Embed_dim: variable reference " ^ variable_ref.Indexing.ref_label
                 ^ " has no solved dimension")
       in
-      fill array dims (fun _ -> Low_level.Constant (Float.of_int dim_value))
+      fill ~placements array dims (fun _ -> Low_level.Constant (Float.of_int dim_value))
   | Range_over_offsets ->
       let dims = Lazy.force dims in
-      fill array dims (fun idcs ->
+      fill ~placements array dims (fun idcs ->
           Low_level.Embed_index (Indexing.reflect_projection ~dims ~projection:idcs))
   | Constant_fill values ->
       let dims = Lazy.force dims in
@@ -1274,14 +1273,16 @@ let%track4_sexp lower_fetch ~array ~(fetch_op : fetch_op) ~dims : Low_level.t =
                 Tn.Debug_name.pp (Tn.debug_name array) size limit_constant_fill_size);
       default_padding_before array
       @@ Low_level.unroll_dims dims ~body:(fun idcs ~offset ->
-          set array idcs @@ Low_level.Constant values.(offset % size))
+          set ~placements array idcs @@ Low_level.Constant values.(offset % size))
 
 (* gh-ocannl-1485: each assignment's lowering is held to the slice-alias invariant where it is
    produced, so a write or read path that forgets [resolve_alias] is refused naming the assignment,
    rather than lowering to an access of a bufferless view (gh-ocannl-1475).
    [Low_level.optimize_proc] repeats the check on the whole routine for code built elsewhere. *)
-let check_lowered (leaf : leaf) (llc : Low_level.t) : Low_level.t =
-  Option.iter (Low_level.slice_alias_violation llc) ~f:(fun msg ->
+let check_lowered ~placements (leaf : leaf) (llc : Low_level.t) : Low_level.t =
+  Option.iter
+    (Low_level.slice_alias_violation ~alias_of:(Tn.Placements.alias_of_open placements) llc)
+    ~f:(fun msg ->
       invalid_arg ("Assignments.to_low_level: in the lowering of " ^ describe_leaf leaf ^ ", " ^ msg));
   llc
 
@@ -1303,8 +1304,8 @@ let check_lowered (leaf : leaf) (llc : Low_level.t) : Low_level.t =
    [loop_accum_rev]'s targets). The [Fetch] is lowered and checked as a leaf of its own, by
    [lower_fetch] directly: an initialization is never an accumulation, so it needs no way back into
    [lower_leaf]. *)
-let%track4_sexp neutral_init ~static_indices ~(projections : Indexing.projections) (tn : Tn.t) accum
-    : Low_level.t =
+let%track4_sexp neutral_init ~placements ~static_indices ~(projections : Indexing.projections)
+    (tn : Tn.t) accum : Low_level.t =
   let prec = Lazy.force tn.storage_prec in
   let extents =
     Array.map projections.project_lhs ~f:(function
@@ -1318,10 +1319,15 @@ let%track4_sexp neutral_init ~static_indices ~(projections : Indexing.projection
         ~first:(fun c -> Constant c)
         ~second:(fun bits -> Constant_bits bits)
     in
-    check_lowered (Fetch { array = tn; fetch_op; dims }) (lower_fetch ~array:tn ~fetch_op ~dims)
+    check_lowered ~placements
+      (Fetch { array = tn; fetch_op; dims })
+      (lower_fetch ~placements ~array:tn ~fetch_op ~dims)
   else
     let rec init_loop rev_idcs = function
-      | [] -> set tn (Indexing.Index_vec.of_list_rev rev_idcs) (Low_level.neutral_scalar prec accum)
+      | [] ->
+          set ~placements tn
+            (Indexing.Index_vec.of_list_rev rev_idcs)
+            (Low_level.neutral_scalar prec accum)
       | (d, _) :: axes when not (Indexing.iterated d) ->
           init_loop (Indexing.Fixed_idx 0 :: rev_idcs) axes
       | (d, extent) :: axes ->
@@ -1340,8 +1346,8 @@ let%track4_sexp neutral_init ~static_indices ~(projections : Indexing.projection
     in
     init_loop [] (List.zip_exn (Array.to_list projections.lhs_dims) (Array.to_list extents))
 
-let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops.op) ~lhs ~rhses
-    projections : Low_level.t =
+let%track4_sexp loop_accum ~placements ~static_indices ~initialize_neutral ~accum ~(op : Ops.op)
+    ~lhs ~rhses projections : Low_level.t =
   let projections : Indexing.projections = Lazy.force projections in
   let margin_writes = ref [] in
   let reached = Array.create ~len:(Array.length rhses) false in
@@ -1353,7 +1359,7 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
         in
         let open Low_level in
         let lhs_conds = ref [] and rhs_conds = ref [] in
-        let lhs_ll = get (Node lhs) lhs_idcs in
+        let lhs_ll = get ~placements (Node lhs) lhs_idcs in
         let present = Array.create ~len:(Array.length rhses) false in
         let rhses_ll =
           Array.filter_mapi projections.project_rhs ~f:(fun i rhs_idcs ->
@@ -1363,7 +1369,7 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
                   let rhs_idcs = Indexing.Index_vec.of_array_map ~f:subst_index rhs_idcs in
                   reached.(i) <- true;
                   present.(i) <- true;
-                  Some (get ~clamp:(accum, fresh_sizes, rhs_conds) rhses.(i) rhs_idcs)
+                  Some (get ~placements ~clamp:(accum, fresh_sizes, rhs_conds) rhses.(i) rhs_idcs)
               with Empty_block -> None)
         in
         if Array.is_empty rhses_ll then raise Empty_block;
@@ -1399,7 +1405,7 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
                  "Ambiguous indices in concatenation: multiple blocks viable for same position"
           else apply_op op rhses_ll
         in
-        accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+        accumulate ~placements ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
           ~store_only:(initialize_neutral && can_skip_accumulation ~projections)
           lhs lhs_idcs
           ~current:(fun () -> lhs_ll)
@@ -1443,7 +1449,7 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
     with_margin_fills ~padding_resets:(margin_fill lhs) ~margin_writes for_loops
   in
   if needs_init then
-    let init = neutral_init ~static_indices ~projections lhs accum in
+    let init = neutral_init ~placements ~static_indices ~projections lhs accum in
     Low_level.Seq (init, for_loops_with_resets)
   else for_loops_with_resets
 
@@ -1451,7 +1457,7 @@ let%track4_sexp loop_accum ~static_indices ~initialize_neutral ~accum ~(op : Ops
    decide its initialization and accumulation: [None] for an absent target, and for a target whose
    writes cannot be attributed to it alone ([attributed] below), which keeps the read-add-write form
    (and, when initializing, its init). *)
-let rev_target_projections ~(projections : Indexing.projections) ~lhses =
+let rev_target_projections ~placements ~(projections : Indexing.projections) ~lhses =
   let selector = block_selector ~arity:(Array.length lhses) projections in
   Array.mapi projections.project_rhs ~f:(fun i project_lhs ->
       Option.bind lhses.(i) ~f:(fun target ->
@@ -1465,7 +1471,8 @@ let rev_target_projections ~(projections : Indexing.projections) ~lhses =
              views of one parent count as one. A storage named by more than one target keeps the
              read-add-write form and its init. *)
           let storage = function
-            | Node tn | Merge_buffer tn -> fst (resolve_alias tn Indexing.Index_vec.empty)
+            | Node tn | Merge_buffer tn ->
+                fst (resolve_alias ~placements tn Indexing.Index_vec.empty)
           in
           let shared =
             Array.existsi lhses ~f:(fun j buf ->
@@ -1516,10 +1523,10 @@ let rev_target_projections ~(projections : Indexing.projections) ~lhses =
                 project_rhs = [| projections.project_lhs |];
               })))
 
-let%track4_sexp loop_accum_rev ~static_indices ~initialize_neutral ~accum ~(op : Ops.op) ~lhs ~lhses
-    projections : Low_level.t =
+let%track4_sexp loop_accum_rev ~placements ~static_indices ~initialize_neutral ~accum ~(op : Ops.op)
+    ~lhs ~lhses projections : Low_level.t =
   let projections : Indexing.projections = Lazy.force projections in
-  let target_projections = rev_target_projections ~projections ~lhses in
+  let target_projections = rev_target_projections ~placements ~projections ~lhses in
   let target_can_skip =
     Array.map target_projections ~f:(fun proj ->
         Option.value_map proj ~default:false ~f:(fun projections ->
@@ -1546,7 +1553,7 @@ let%track4_sexp loop_accum_rev ~static_indices ~initialize_neutral ~accum ~(op :
         in
         let open Low_level in
         let lhs_conds = ref [] and rhs_conds = ref [] in
-        let rhs_ll = get ~clamp:(accum, fresh_sizes, rhs_conds) (Node lhs) rhs_idcs in
+        let rhs_ll = get ~placements ~clamp:(accum, fresh_sizes, rhs_conds) (Node lhs) rhs_idcs in
         let targets =
           Array.filter_mapi projections.project_rhs ~f:(fun i lhs_idcs ->
               try
@@ -1567,10 +1574,10 @@ let%track4_sexp loop_accum_rev ~static_indices ~initialize_neutral ~accum ~(op :
         let i, target_buf, lhs_idcs = targets.(0) in
         let rhs2 = apply_op op [| rhs_ll |] in
         let target_tn = target_tn_exn target_buf in
-        accumulate ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
+        accumulate ~placements ~accum ~fresh_sizes ~lhs_conds ~rhs_conds ~margin_writes
           ~store_only:(initialize_neutral && target_can_skip.(i))
           target_tn lhs_idcs
-          ~current:(fun () -> get target_buf lhs_idcs)
+          ~current:(fun () -> get ~placements target_buf lhs_idcs)
           rhs2)
   in
   (* The padding contract, as [loop_accum] keeps it for its [lhs]: every writer of a padded node
@@ -1616,7 +1623,7 @@ let%track4_sexp loop_accum_rev ~static_indices ~initialize_neutral ~accum ~(op :
                 project_lhs = projections.project_rhs.(i);
               }
             in
-            Some (neutral_init ~static_indices ~projections array accum))
+            Some (neutral_init ~placements ~static_indices ~projections array accum))
     |> Array.to_list
   in
   if List.is_empty init_ops then for_loops_with_resets
@@ -1709,7 +1716,7 @@ let refuse_unclippable_vec_target ~static_indices ~(lhs : Tn.t)
             Tn.Debug_name.pp (Tn.debug_name lhs)
             (String.concat ~sep:", " bound_extent_symbols))
 
-let%track4_sexp lower_set_vec_unop ~static_indices ~(op : Ops.vec_unop) ~(lhs : Tn.t)
+let%track4_sexp lower_set_vec_unop ~placements ~static_indices ~(op : Ops.vec_unop) ~(lhs : Tn.t)
     ~(rhs : buffer) (projections : Indexing.projections Lazy.t) : Low_level.t =
   let projections = Lazy.force projections in
   let full_length =
@@ -1747,13 +1754,13 @@ let%track4_sexp lower_set_vec_unop ~static_indices ~(op : Ops.vec_unop) ~(lhs : 
     let lhs_idcs = Indexing.Index_vec.of_array_map projections.project_lhs ~f:subst_index in
     let rhs_idcs = Indexing.Index_vec.of_array_map projections.project_rhs.(0) ~f:subst_index in
     let open Low_level in
-    let rhs_ll = get rhs rhs_idcs in
+    let rhs_ll = get ~placements rhs rhs_idcs in
     (* Redirect a vector store through a slice-alias view to the parent, mirroring [set] for scalar
        stores (gh-ocannl-293 293a). Without this the alias [lhs] -- which owns no buffer and is
        excluded from [ctx_buffers] -- would be a write target the backend cannot link. The parent is
        unpadded by alias eligibility, and its precision matches the slice's, so [length] (computed
        from [lhs.storage_prec] above) stays correct. *)
-    let lhs, lhs_idcs = resolve_view lhs lhs_idcs in
+    let lhs, lhs_idcs = resolve_view ~placements lhs lhs_idcs in
     Set_from_vec
       {
         tn = lhs;
@@ -1801,52 +1808,50 @@ let%track4_sexp lower_set_vec_unop ~static_indices ~(op : Ops.vec_unop) ~(lhs : 
     [] []
     (List.mapi ~f:(fun i comp -> (i, comp)) (Array.to_list projections.components))
 
-let%track4_sexp lower_leaf ~static_indices (leaf : leaf) : Low_level.t =
-  check_lowered leaf
+let%track4_sexp lower_leaf ~placements ~static_indices (leaf : leaf) : Low_level.t =
+  check_lowered ~placements leaf
   @@
   match leaf with
   | Accum_op { initialize_neutral; accum; lhs; rhs; projections; _ } -> (
       match rhs with
       | Rev_sides { op; lhses } ->
-          loop_accum_rev ~static_indices ~initialize_neutral ~accum ~op:(Ops.Unop op) ~lhs ~lhses
-            projections
+          loop_accum_rev ~placements ~static_indices ~initialize_neutral ~accum ~op:(Ops.Unop op)
+            ~lhs ~lhses projections
       | Unop { op; rhs } ->
-          loop_accum ~static_indices ~initialize_neutral ~accum ~op:(Ops.Unop op) ~lhs
+          loop_accum ~placements ~static_indices ~initialize_neutral ~accum ~op:(Ops.Unop op) ~lhs
             ~rhses:[| rhs |] projections
       | Binop { op; rhs1; rhs2 } ->
-          loop_accum ~static_indices ~initialize_neutral ~accum ~op:(Ops.Binop op) ~lhs
+          loop_accum ~placements ~static_indices ~initialize_neutral ~accum ~op:(Ops.Binop op) ~lhs
             ~rhses:[| rhs1; rhs2 |] projections
       | Ternop { op; rhs1; rhs2; rhs3 } ->
-          loop_accum ~static_indices ~initialize_neutral ~accum ~op:(Ops.Ternop op) ~lhs
+          loop_accum ~placements ~static_indices ~initialize_neutral ~accum ~op:(Ops.Ternop op) ~lhs
             ~rhses:[| rhs1; rhs2; rhs3 |] projections
       | Block { op; rhses } ->
-          loop_accum ~static_indices ~initialize_neutral ~accum ~op:(Ops.Unop op) ~lhs ~rhses
-            projections)
+          loop_accum ~placements ~static_indices ~initialize_neutral ~accum ~op:(Ops.Unop op) ~lhs
+            ~rhses projections)
   | Set_vec_unop { op; lhs; rhs; projections; _ } ->
-      lower_set_vec_unop ~static_indices ~op ~lhs ~rhs projections
-  | Fetch { array; fetch_op; dims } -> lower_fetch ~array ~fetch_op ~dims
+      lower_set_vec_unop ~placements ~static_indices ~op ~lhs ~rhs projections
+  | Fetch { array; fetch_op; dims } -> lower_fetch ~placements ~array ~fetch_op ~dims
 
-let rec lower_code ~static_indices (code : t) : Low_level.t =
+let rec lower_code ~placements ~static_indices (code : t) : Low_level.t =
   match code with
   | Noop -> Low_level.Noop
   | Block_comment (s, c) ->
-      Low_level.unflat_lines [ Comment s; lower_code ~static_indices c; Comment "end" ]
+      Low_level.unflat_lines [ Comment s; lower_code ~placements ~static_indices c; Comment "end" ]
   | Seq (c1, c2) ->
-      let c1 = lower_code ~static_indices c1 in
-      let c2 = lower_code ~static_indices c2 in
+      let c1 = lower_code ~placements ~static_indices c1 in
+      let c2 = lower_code ~placements ~static_indices c2 in
       Low_level.Seq (c1, c2)
-  | Leaf leaf -> lower_leaf ~static_indices leaf
+  | Leaf leaf -> lower_leaf ~placements ~static_indices leaf
 
-let%track4_sexp lower_marked ?(static_indices = []) (Aliases_marked code) =
-  lower_code ~static_indices code
+let%track4_sexp to_low_level ?(placements = Tn.Placements.empty) ?(static_indices = []) code =
+  lower_code ~placements ~static_indices code
 
-let to_low_level ?static_indices code = lower_marked ?static_indices (mark_aliases code)
-
-let force_shapes_for_display (c : t) =
+let force_shapes_for_display ~placements (c : t) =
   let rec force_tn (tn : Tn.t) =
     ignore (Lazy.force tn.dims : Indexing.Dims.t);
     ignore (Tn.get_padding tn : (Ops.axis_padding array * float) option);
-    Option.iter (Tn.alias_of tn) ~f:(fun (parent, _) -> force_tn parent)
+    Option.iter (Tn.Placements.alias_of_open placements tn) ~f:(fun (parent, _) -> force_tn parent)
   in
   let force_buf = function Node tn | Merge_buffer tn -> force_tn tn in
   iter_leaves c ~f:(function
@@ -1863,12 +1868,12 @@ let force_shapes_for_display (c : t) =
         (match fetch_op with Slice { sliced; _ } -> force_tn sliced | _ -> ());
         ignore (Lazy.force dims : int array))
 
-let to_low_level_doc code =
+let to_low_level_doc ?(placements = Tn.Placements.empty) code =
   (* Force all lazy shapes and projections before rewinding the symbol counter, so iterator symbols
      memoized inside [projections] are preserved while ephemeral display-lowering loop symbols are
      discarded. *)
-  force_shapes_for_display code;
-  Indexing.discarding_symbols (fun () -> Low_level.to_doc () (lower_code ~static_indices:[] code))
+  force_shapes_for_display ~placements code;
+  Indexing.discarding_symbols (fun () -> Low_level.to_doc () (to_low_level ~placements code))
 
 let mint_idents ?no_dots c =
   let ident_style = Tn.get_style ~arg_name:"cd_ident_style" ?no_dots () in
@@ -2056,15 +2061,24 @@ let get_name_exn asgns =
           in a comment naming the routine), or pass [~name] to the compile.\n\
           The code:\n" ^ nameless_code_excerpt asgns)
 
-let%track6_sexp lower ?(rewrite_target = Rewrites.conservative_target) ?blends_value_selects
-    ?accum_prec optim_ctx ~unoptim_ll_source ~ll_source ~cd_source ~name static_indices (proc : t) :
-    Low_level.optimized =
+let%track6_sexp lower_resolved ?(rewrite_target = Rewrites.conservative_target)
+    ?blends_value_selects ?accum_prec ~unoptim_ll_source ~ll_source ~cd_source ~name static_indices
+    { code = proc; optim_ctx } : Low_level.optimized =
   (match cd_source with
   | None -> ()
   | Some callback -> callback (to_doc ~name ~static_indices () proc));
-  let llc : Low_level.t = lower_marked ~static_indices (mark_aliases proc) in
+  let llc : Low_level.t = to_low_level ~placements:optim_ctx.placements ~static_indices proc in
   (* The algebraic-rewrite tier over raw lowered code (gh-ocannl-483): ahead of the analyses, so the
      traced store and the placements see the rewritten routine. *)
-  let llc = Rewrites.apply ~target:rewrite_target llc in
+  let llc =
+    Rewrites.apply ~target:rewrite_target
+      ~is_alias_parent:(Tn.Placements.is_alias_parent optim_ctx.placements)
+      llc
+  in
   Low_level.optimize ?blends_value_selects ?accum_prec optim_ctx ~unoptim_ll_source ~ll_source ~name
     static_indices llc
+
+let lower ?rewrite_target ?blends_value_selects ?accum_prec optim_ctx ~unoptim_ll_source ~ll_source
+    ~cd_source ~name static_indices proc =
+  lower_resolved ?rewrite_target ?blends_value_selects ?accum_prec ~unoptim_ll_source ~ll_source
+    ~cd_source ~name static_indices (resolve_slices optim_ctx proc)

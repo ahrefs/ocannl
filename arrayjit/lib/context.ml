@@ -664,12 +664,26 @@ type code = {
    device compile it defers to link time. *)
 let backend_compiles = Utils.backend_compiles
 
+(** Whether [tn] has a device buffer allocated in this context. *)
+let mem ctx (tn : Tn.t) : bool =
+  Backends.query ctx.wrapped { q = (fun _ c -> Map.mem c.BI.ctx_buffers tn) }
+
+let placements ctx =
+  Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx.Ir.Low_level.placements) }
+
+let inherits_computation ctx tn =
+  Backends.query ctx.wrapped
+    { q = (fun _ c -> Map.mem c.BI.optimize_ctx.Ir.Low_level.computations tn) }
+
 (* gh-ocannl-1876: {!Asgns.forward_fetched} over a lineage: [frontier] answers for a parent another
    routine of it fetches. Shapes are settled here, lowering being the next step. *)
-let forward_fetched frontier comp =
+let forward_fetched plc frontier comp =
   Asgns.forward_fetched
     ~fetched_elsewhere:(fun tn -> Map.mem frontier.fetch_defined tn.Tn.uid)
-    ~view_aliases:Asgns.slice_alias_eligible comp
+    ~view_aliases:(fun ~array ~sliced ->
+      Option.exists (Tn.Placements.alias_of_open plc array) ~f:(fun (parent, _) ->
+          Tn.equal parent sliced))
+    comp
 
 (* The nodes [comp] writes other than by a [Fetch]: [Rev_sides]' buffers, any other [Accum_op]'s and
    [Set_vec_unop]'s [lhs]. The literal guard also counts fetches into ndarray-backed nodes. Their
@@ -688,14 +702,17 @@ let overwritten ?(include_ndarray_fetches = false) (comp : Asgns.comp) =
       | Asgns.Fetch _ -> acc)
 
 (* gh-ocannl-2027: the buffer a write to [tn] reaches -- a confirmed slice alias's parent's. *)
-let rec persist_storage tn =
-  match Tn.alias_of tn with Some (parent, _) -> persist_storage parent | None -> tn
+let rec persist_storage plc tn =
+  match Tn.Placements.alias_of_open plc tn with
+  | Some (parent, _) -> persist_storage plc parent
+  | None -> tn
 
 (* gh-ocannl-2027: the buffers [comp] writes meaning the value to last, and the ones its forward
    code re-establishes without reading them ({!Asgns.forward_recomputed} over a node whose [Fwd]
    fragment [comp] owns), the recomputation [run] refuses over a persisting write's value. A node
    with no buffer in [ctx] -- virtual, [Local] -- holds nothing across runs. *)
 let record_persist_roles ctx id (comp : Asgns.comp) =
+  let persist_storage = persist_storage (placements ctx) in
   let buffers nodes =
     Set.to_list (Set.map (module Tn) nodes ~f:persist_storage)
     |> List.filter_map ~f:(fun tn ->
@@ -761,7 +778,7 @@ let link_dependencies frontier
       | Some readers -> Set.union deps readers
       | None -> deps)
 
-let register_fragments_and_advance ctx comp ~id
+let register_fragments_and_advance ~plc ctx comp ~id
     { lp_name = name; lp_inputs = backend_inputs; lp_outputs = backend_outputs; _ } =
   let frontier = ctx.frontier in
   let empty_int_set = Set.empty (module Int) in
@@ -814,7 +831,7 @@ let register_fragments_and_advance ctx comp ~id
     owners;
     lineage_routines = Set.add frontier.lineage_routines id;
     grad_roles;
-    fetch_defined = record (forward_fetched frontier comp) frontier.fetch_defined;
+    fetch_defined = record (forward_fetched plc frontier comp) frontier.fetch_defined;
     overwriters = record (overwritten comp) frontier.overwriters;
   }
 
@@ -871,7 +888,8 @@ let finish_link ctx comp wrapped
      writer. *)
   let deps = link_dependencies ctx.frontier payload in
 
-  let new_frontier = register_fragments_and_advance ctx comp ~id payload in
+  let plc = Backends.query wrapped { q = (fun _ c -> c.BI.optimize_ctx.Ir.Low_level.placements) } in
+  let new_frontier = register_fragments_and_advance ~plc ctx comp ~id payload in
 
   (* Register in shared ledger *)
   Hashtbl.set ctx.ledger.routine_names ~key:id ~data:name;
@@ -997,8 +1015,8 @@ let check_node_valid tn = Tn.check_valid tn
    runs, or at once when the write precedes the fetch. Refused in either compile order, and within
    one routine, before lowering. Siblings are alternatives and never collide. A host write, which no
    routine carries, is {!check_host_write_lasts}'s (gh-ocannl-1959). *)
-let check_no_fetch_overwrite ?name ctx (comp : Asgns.comp) =
-  let fetched = forward_fetched ctx.frontier comp and written = overwritten comp in
+let check_no_fetch_overwrite ?name ~plc ctx (comp : Asgns.comp) =
+  let fetched = forward_fetched plc ctx.frontier comp and written = overwritten comp in
   let routine (id, name) = Printf.sprintf "routine %s (id=%d)" name id in
   let conflicts =
     Set.to_list (Set.union fetched written)
@@ -1377,15 +1395,58 @@ let backend_classifier ctx =
    returned as an outcome: these are the caller's errors, not a property of any candidate, and no
    search over the program can succeed. Decided over the whole program, before anything is
    lowered. *)
-let admit ?name ?as_written ctx comp =
+let check_program ?name ?as_written ctx comp =
   frontend_gate ?as_written comp;
   check_no_duplicate_fragments ?name ctx comp;
   check_shared_gradient_reset ?name ctx comp;
-  check_no_literal_write ?name comp;
-  check_no_fetch_overwrite ?name ctx comp;
-  check_persists_kept ?name comp
+  check_no_literal_write ?name comp
 
-let lower_admitted ?name ctx comp bindings =
+(* A view and a separate device buffer for the same slice cannot coexist. A transfer may introduce
+   the buffer either before or after the routine that would redirect its users. *)
+let check_slice_buffer ~fn plc tn =
+  Option.iter (Tn.Placements.alias_of_open plc tn) ~f:(fun (parent, _) ->
+      raise
+        (Utils.User_error
+           (Stdlib.Format.asprintf
+              "Context.%s: slice %a cannot have its own buffer and be a view of parent %a. \
+               Transfer the parent instead."
+              fn Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name parent))))
+
+let check_storage ?name ctx comp plc =
+  check_no_fetch_overwrite ?name ~plc ctx comp;
+  check_persists_kept ?name comp;
+  (* A write-only use may disappear before link. A placement alone produces no value. *)
+  let defined =
+    Asgns.fold_leaves comp.asgns
+      ~init:(Set.empty (module Tn))
+      ~f:(fun acc -> function
+        | Fetch { array; fetch_op = Slice _; _ } -> Set.add acc array | _ -> acc)
+  in
+  Set.iter (Asgns.context_candidates comp.asgns) ~f:(fun tn ->
+      match Tn.slice_of tn with
+      | Some _ when mem ctx tn -> check_slice_buffer ~fn:"compile" plc tn
+      | Some (parent, _)
+        when not
+               (Set.mem defined tn
+               || Option.is_some (Tn.Placements.alias_of_open plc tn)
+               || Map.mem ctx.frontier.fetch_defined tn.uid
+               || inherits_computation ctx tn) ->
+          raise
+            (Utils.User_error
+               (Stdlib.Format.asprintf
+                  "Context.compile: slice %a of parent %a has no defining fetch in this lineage. \
+                   Compile the slice's forward first and compile this routine from the context it \
+                   returned."
+                  Tn.Debug_name.pp (Tn.debug_name tn) Tn.Debug_name.pp (Tn.debug_name parent)))
+      | _ -> ())
+
+let admit ?name ctx comp =
+  check_program ?name ctx comp;
+  let resolved = Asgns.resolve_slices (lineage_state ctx) comp.Asgns.asgns in
+  check_storage ?name ctx comp (Asgns.resolved_placements resolved);
+  resolved
+
+let lower_admitted ?name ctx comp bindings resolved =
   match Backends.unwrap ctx.wrapped with
   | Backends.Unwrapped (impl, bctx) ->
       let module Backend = (val impl.Backends.bi_module) in
@@ -1393,7 +1454,7 @@ let lower_admitted ?name ctx comp bindings =
       {
         lw_program = comp;
         lw_admitted = Some (lineage, ctx.frontier);
-        lw_stage = Backends.lower (module Backend) lineage ?name bindings comp;
+        lw_stage = Backends.lower_resolved (module Backend) resolved ?name bindings comp;
       }
 
 (* Compile on the backend context, or the transform's refusal; only backend-independent components
@@ -1518,13 +1579,13 @@ let compile_outcome ?name ?lowered_transform ~provenance ?candidate ctx comp bin
   (* Raised, not returned as an outcome: a dead handle is the caller's error, not a property of any
      candidate, and no search over it can succeed. *)
   check_live ~fn:"compile" ctx;
-  admit ?name ctx comp;
+  let resolved = admit ?name ctx comp in
   let classify_backend = backend_classifier ctx in
   match
     protect_compile ~classify_backend ~provenance ?candidate (fun () ->
         compile_admitted ?lowered_transform ~provenance ctx
           (Ir.Schedule_outcome.tag Ir.Schedule_outcome.Lowering (fun () ->
-               lower_admitted ?name ctx comp bindings)))
+               lower_admitted ?name ctx comp bindings resolved)))
   with
   | Error failure -> Error failure
   | Ok code ->
@@ -1551,9 +1612,9 @@ let compile ?name ?lowered_transform ?kernels_transform ctx comp bindings =
 
 let lower_outcome ?name ~provenance ?candidate ctx comp bindings =
   check_live ~fn:"lower" ctx;
-  admit ?name ctx comp;
+  let resolved = admit ?name ctx comp in
   protect_stage ~classify_backend:(backend_classifier ctx) ~provenance ?candidate
-    Ir.Schedule_outcome.Lowering (fun () -> lower_admitted ?name ctx comp bindings)
+    Ir.Schedule_outcome.Lowering (fun () -> lower_admitted ?name ctx comp bindings resolved)
 
 let lower ?name ctx comp bindings =
   raise_failed (lower_outcome ?name ~provenance:Ir.Schedule_outcome.User_schedule ctx comp bindings)
@@ -1581,6 +1642,11 @@ let lowered (lowering : lowering) = lowering.lw_stage.BI.lw_lowered
 
 let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lowering : lowering) =
   check_live ~fn:"compile_lowered" ctx;
+  let readmit ?as_written () =
+    let name = lowering.lw_stage.BI.lw_name in
+    check_program ~name ?as_written ctx lowering.lw_program;
+    check_storage ~name ctx lowering.lw_program (lowered lowering).optimize_ctx.placements
+  in
   (match lowering.lw_admitted with
   | Some (lineage, frontier) ->
       if not (same_lineage_state lineage (lineage_state ctx)) then
@@ -1594,10 +1660,8 @@ let compile_lowered_outcome ?lowered_transform ~provenance ?candidate ctx (lower
       else
         (* The same lineage state under another frontier: what [lower] decided is not about the
            routines this context's lineage has since linked. *)
-        admit ~name:lowering.lw_stage.BI.lw_name ctx lowering.lw_program
-  | None ->
-      admit ~name:lowering.lw_stage.BI.lw_name ~as_written:lowering.lw_stage.BI.lw_lowered ctx
-        lowering.lw_program);
+        readmit ()
+  | None -> readmit ~as_written:(lowered lowering) ());
   protect_compile ~classify_backend:(backend_classifier ctx) ~provenance ?candidate (fun () ->
       compile_admitted ?lowered_transform ~provenance ctx lowering)
 
@@ -2149,7 +2213,7 @@ let record_external_writes ?persist ctx nodes =
           ctx.ledger.written_buffers <- Set.add ctx.ledger.written_buffers key);
       Option.iter persist ~f:(fun fn ->
           Option.iter
-            (buffer_key ctx (persist_storage tn))
+            (buffer_key ctx (persist_storage (placements ctx) tn))
             ~f:(fun key ->
               ctx.ledger.persisted <- Map.set ctx.ledger.persisted ~key ~data:(Host_mark fn)));
       Option.iter (shared_constant_key ctx tn) ~f:(fun key ->
@@ -2170,17 +2234,6 @@ let record_external_writes ?persist ctx nodes =
    stored on the tensor node, and there is no cache: each call allocates a fresh temporary host
    buffer and performs a device-to-host (or host-to-device) transfer. This is intentionally
    expensive on non-unified-memory backends — callers should batch access rather than poll. *)
-
-(** Whether [tn] has a device buffer allocated in this context. *)
-let mem ctx (tn : Tn.t) : bool =
-  Backends.query ctx.wrapped { q = (fun _ c -> Map.mem c.BI.ctx_buffers tn) }
-
-let placements ctx =
-  Backends.query ctx.wrapped { q = (fun _ c -> c.BI.optimize_ctx.Ir.Low_level.placements) }
-
-let inherits_computation ctx tn =
-  Backends.query ctx.wrapped
-    { q = (fun _ c -> Map.mem c.BI.optimize_ctx.Ir.Low_level.computations tn) }
 
 let stored_components ctx tn =
   Backends.query ctx.wrapped
@@ -2398,17 +2451,19 @@ let walk_virtual ctx (root : Tn.t) : walk_verdict =
   in
   walk root
 
+let slice_alias ctx tn =
+  check_live ~fn:"slice_alias" ctx;
+  check_node_valid tn;
+  Tn.Placements.alias_of_open (placements ctx) tn
+
 let observability ctx (tn : Tn.t) : observability =
   check_live ~fn:"observability" ctx;
   check_node_valid tn;
-  (* gh-ocannl-2955: an [@|] slice that lowered to its own buffer (a copying slice under e.g. a
-     virtual or different-precision parent, so [not (Tn.is_alias tn)] and [mem ctx tn]) falls
-     through to the usual placement, aliasing, and buffer checks and reads back as [Stored]; an
-     aliased view or an unmaterialized/pre-lowering slice still refuses with [Slice_view parent].
-     Keyed on [Tn.is_alias] so moving [alias_of] into [Placements] (gh-ocannl-1000 Slice 8) keeps
-     the alias-vs-copy distinction per lineage. *)
+  (* A copying slice with a buffer follows the usual storage and liveness checks. *)
   match Tn.slice_of tn with
-  | Some (parent, _) when Tn.is_alias tn || not (mem ctx tn) -> Slice_view parent
+  | Some (parent, _)
+    when Option.is_some (Tn.Placements.alias_of_open (placements ctx) tn) || not (mem ctx tn) ->
+      Slice_view parent
   | Some _ | None -> (
       let replay () =
         match walk_virtual ctx tn with
@@ -3157,7 +3212,7 @@ let upload ?persist ctx (tn : Tn.t) (nd : Nd.t) : t =
   check_not_poisoned ctx;
   (* Reject direct host writes to an [\@|] slice view (gh-ocannl-293 293a). Critically, [slice_of]
      is set eagerly at construction, so this fires even when the slice has not been lowered yet and
-     [alias_of] is still [None] -- without it the [init_from_host] fallback below would allocate a
+     the lineage has no mapping -- without it the [init_from_host] fallback below would allocate a
      fresh detached buffer for the slice that later alias lowering orphans (the host write would
      update neither the parent nor any buffer the kernels read). Write the parent instead. *)
   (match Tn.slice_of tn with
@@ -3301,7 +3356,9 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
   (* gh-ocannl-2022: before [pair_contexts] and any transfer construction, which may allocate. A
      merge-buffer fill writes the transient slab, not the node. *)
   (match into_merge_buffer with
-  | BI.No -> check_copy_lasts ~src ~dst tn
+  | BI.No ->
+      check_copy_lasts ~src ~dst tn;
+      check_slice_buffer ~fn:"copy" (placements dst) tn
   | BI.Copy -> ());
   (* The fallback also serves nodes with no device buffer in [src]: [to_host] reads host-init
      literals and recomputes virtual nodes. A merge buffer cannot be filled host-side, so [Copy]
@@ -3545,12 +3602,13 @@ let lowered_for_decisions ?name ?(materialized = []) ?(inline = []) ?(footprint 
   (* The decisions [decide_readings] records in a child context, for this one lowering. *)
   let optim_ctx = record_readings optim_ctx (materialized, inline, footprint) in
   let _name, (lowered : Ir.Low_level.optimized) =
-    Backends.lower_assignments
+    Backends.lower_resolved_assignments
       ~facts:(Option.value_or_thunk facts ~default:(fun () -> backend_facts ctx))
       ~limits:(Option.value_or_thunk limits ~default:(fun () -> hardware_limits ctx))
       ~accum_prec:
         (Option.value_or_thunk accum_prec ~default:(fun () -> (codegen_capabilities ctx).accum_prec))
-      optim_ctx ?name bindings comp.Asgns.asgns
+      ?name bindings
+      (Asgns.resolve_slices optim_ctx comp.Asgns.asgns)
   in
   lowered
 

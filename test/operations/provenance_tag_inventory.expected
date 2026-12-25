@@ -18,7 +18,7 @@ Constructors -- arrayjit/lib/tnode.ml, provenance_to_string:
   39:inline-reduction-cap (Inline_reduction_cap)
   41:inline-fanin-cap (Inline_fanin_cap)
   161:observed-reader-reads-local (Observed_reader_reads_local)
-Site -- arrayjit/lib/assignments.ml, mark_aliases:
+Site -- arrayjit/lib/assignments.ml, resolve_slice:
   27:slice-alias-parent
 Site -- arrayjit/lib/context.ml, recompute_provenance:
   777:recompute-on-read

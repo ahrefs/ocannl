@@ -899,8 +899,7 @@ let minus_exp raw =
 let has_zero_out llc tn =
   Ll_test.count_stmt llc ~f:(function LL.Zero_out tn' -> Tn.equal tn tn' | _ -> false) = 1
 
-let observed_values ?(check_placement = false) ?(materialize = false)
-    ?(check_rewritten = fun ~raw:_ ~rewritten:_ -> ()) ~name ~backward ~block ~expect target =
+let observation_model ~backward =
   Tensor.unsafe_reinitialize ();
   let y = model ~mask_fill:(-2.) ~seq:12 ~layers:1 ~d_k:8 ~prefix:2 () in
   let params =
@@ -920,6 +919,20 @@ let observed_values ?(check_placement = false) ?(materialize = false)
       Train.set_materialized y.Tensor.value;
       (y.Tensor.forward, y.Tensor.value))
   in
+  (y, params, comp, primary)
+
+let with_visit_cap f =
+  let settings = LL.virtualize_settings () in
+  let max_reduction = settings.max_inline_reduction and max_visits = settings.max_visits in
+  settings.max_inline_reduction <- -1;
+  settings.max_visits <- 1;
+  Exn.protect ~f ~finally:(fun () ->
+      settings.max_inline_reduction <- max_reduction;
+      settings.max_visits <- max_visits)
+
+let observed_values ?(check_placement = false) ?(materialize = false)
+    ?(check_rewritten = fun ~raw:_ ~rewritten:_ -> ()) ~name ~backward ~block ~expect target =
+  let y, params, comp, primary = observation_model ~backward in
   let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty y in
   let raw = Ir.Assignments.to_low_level comp.Ir.Assignments.asgns in
   let tn = target raw in
@@ -939,17 +952,9 @@ let observed_values ?(check_placement = false) ?(materialize = false)
   if check_placement then (
     let composed =
       with_rewrite ~on:false (fun () ->
-          let settings = LL.virtualize_settings () in
-          let max_reduction = settings.max_inline_reduction and max_visits = settings.max_visits in
-          settings.max_inline_reduction <- -1;
-          settings.max_visits <- 1;
-          Exn.protect
-            ~f:(fun () ->
+          with_visit_cap (fun () ->
               Context.lowered_for_decisions ~name:"osb_placement_composed" ctx comp
-                Ir.Indexing.Empty)
-            ~finally:(fun () ->
-              settings.max_inline_reduction <- max_reduction;
-              settings.max_visits <- max_visits))
+                Ir.Indexing.Empty))
     in
     p "the optimizer's visit cap materializes the probabilities in its fork"
       (Ll_test.known_non_virtual composed tn
@@ -1051,9 +1056,10 @@ let observed_values ?(check_placement = false) ?(materialize = false)
             (Printf.sprintf "%s: %s.grad is not identically zero" name pname)
             (Array.exists want_grad ~f:(fun v -> Float.(v <> 0.))))
 
+let labelled label raw = Option.value_exn (Set.find (written raw) ~f:(label_is label))
+
 let () =
   printf "--- leg 9: observation intent across refusal sites and retained cleanup producers ---\n";
-  let labelled label raw = Option.value_exn (Set.find (written raw) ~f:(label_is label)) in
   observed_values ~name:"row_max" ~backward:false ~block:4 ~expect:`Decline (labelled "max_vals");
   observed_values ~name:"row_sum" ~backward:false ~block:4 ~expect:`Decline sum_node;
   observed_values ~check_placement:true ~name:"probabilities" ~backward:false ~block:4
@@ -1482,3 +1488,56 @@ let () =
     (Set.length (tiles rewritten) = 2
     && scans_of rewritten = 1
     && Set.mem (written rewritten) first_max)
+
+(* Keep these structural probes after all emitted routines. Rewriting mints loop symbols and nodes,
+   and the latter's process-wide uids also name recomputation kernels. *)
+let () =
+  let check raw ~name tn =
+    let folded = Ir.Rewrites.apply raw in
+    let protected = Ir.Rewrites.apply ~is_alias_parent:(Tn.equal tn) raw in
+    p
+      (name ^ ": a slice parent keeps its definition")
+      ((not (Set.mem (written folded) tn)) && Set.mem (written protected) tn)
+  in
+  let _, _, comp, _ = observation_model ~backward:false in
+  let raw = Ir.Assignments.to_low_level comp.asgns in
+  let tn = labelled "softmax" raw in
+  let composed =
+    with_gates ~on:false ~block:4 (fun () -> with_visit_cap (fun () -> inspect comp.asgns))
+  in
+  with_gates ~on:true ~block:4 (fun () ->
+      check raw ~name:"row_max" (labelled "max_vals" raw);
+      check raw ~name:"row_sum" (sum_node raw);
+      check raw ~name:"probabilities" tn;
+      check raw ~name:"masked_scores" (labelled "where" raw);
+      check raw ~name:"scaled_scores" (scaled_scores raw);
+      let lower indices asgns =
+        Ir.Assignments.lower composed.LL.optimize_ctx ~unoptim_ll_source:None ~ll_source:None
+          ~cd_source:None ~name:"osb_unread_slice" indices asgns
+      in
+      let folded = lower [] comp.asgns in
+      (* Once the fetch disappears, only the resolved placement protects the probabilities. *)
+      let dims = Tn.dims_array tn in
+      let batch_idx, _ = Ir.Indexing.get_static_symbol ~static_range:dims.(0) Ir.Indexing.Empty in
+      let dims = Array.sub dims ~pos:1 ~len:(Array.length dims - 1) in
+      let array = Ll_test.node_factory ~first_id:100790 ~dims () "unread_probabilities" in
+      let fetch =
+        Ir.Assignments.Leaf
+          (Fetch { array; fetch_op = Slice { batch_idx; sliced = tn }; dims = lazy dims })
+      in
+      let protected = lower [ batch_idx ] (Seq (comp.asgns, fetch)) in
+      p "lowering an unread slice preserves the probabilities writer"
+        (Option.equal Tn.equal_provenance (Ll_test.rejection_code composed tn) (Some Tn.Visit_cap)
+        && (not (Set.mem (written folded.source) tn))
+        && Tn.Placements.is_alias_parent protected.optimize_ctx.placements tn
+        && (not (Set.mem (written protected.source) array))
+        && Set.mem (written protected.source) tn));
+  let _, _, comp, _ = observation_model ~backward:true in
+  let raw = Ir.Assignments.to_low_level comp.asgns in
+  with_gates ~on:true ~block:0 (fun () ->
+      Online_softmax.set_backward_enabled (Some true);
+      check raw ~name:"probability_gradient" (labelled "softmax.grad" raw);
+      check raw ~name:"denominator_square" (denominator_square raw));
+  with_gates ~on:true ~block:4 (fun () ->
+      Online_softmax.set_backward_enabled (Some true);
+      check raw ~name:"denominator_square_folded" (denominator_square raw))

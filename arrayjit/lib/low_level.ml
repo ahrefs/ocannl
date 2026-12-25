@@ -15291,8 +15291,10 @@ let widen_narrow_scatters ~(accum_prec : Ops.prec -> Ops.prec) ?(static_indices 
         | None -> None
         | Some (site, enclosing_loops, tn, idcs, dyn_axis, ((iv, iprec) as dyn_value), llsc, debug)
           ->
-            if Option.is_some (Tn.alias_of tn) || Tn.Placements.known_virtual plc tn then
-              raise Decline;
+            if
+              Option.is_some (Tn.Placements.alias_of_open plc tn)
+              || Tn.Placements.known_virtual plc tn
+            then raise Decline;
             let store_prec = Lazy.force tn.Tn.storage_prec in
             (* Restrict to IEEE narrow floats whose widening and write-back round-trip every bit
                pattern losslessly (CUDA's saturating FP8 E5M2 cast turns untouched ±inf into
@@ -16388,19 +16390,19 @@ let validate_loop_binders static_indices (llc : t) : unit =
   Option.iter (loop_binder_violation static_indices llc) ~f:(fun msg ->
       invalid_arg ("Low_level.validate_loop_binders: " ^ msg))
 
-(* gh-ocannl-1485: a slice-alias view ([Tnode.alias_of], gh-ocannl-293 293a) owns no buffer, so
-   lowering redirects every access of one to its parent through [Assignments.resolve_alias]. A path
-   that forgets the redirect fails silently or far from the cause: a [Zero_out] of a view wrote
-   nothing and left the parent's cells as they were (gh-ocannl-1475), and the one check that could
-   notice, [C_syntax.compile_proc]'s kernel-parameter refusal, fires only where the view becomes a
-   parameter -- loud on the cc path, silent on the as-written one. This walk covers every construct
-   that addresses a node's buffer instead. Scope ids ([Set_local], [Get_local], [Declare_local], a
-   [Local_scope]'s or a scan's carried id) are not checked: a local is a register, and addresses no
-   buffer. *)
-let slice_alias_violation (root : t) : string option =
+(* gh-ocannl-1485: a slice-alias view ([Tnode.Placements.alias_of], gh-ocannl-293 293a) owns no
+   buffer, so lowering redirects every access of one to its parent through
+   [Assignments.resolve_alias]. A path that forgets the redirect fails silently or far from the
+   cause: a [Zero_out] of a view wrote nothing and left the parent's cells as they were
+   (gh-ocannl-1475), and the one check that could notice, [C_syntax.compile_proc]'s kernel-parameter
+   refusal, fires only where the view becomes a parameter -- loud on the cc path, silent on the
+   as-written one. This walk covers every construct that addresses a node's buffer instead. Scope
+   ids ([Set_local], [Get_local], [Declare_local], a [Local_scope]'s or a scan's carried id) are not
+   checked: a local is a register, and addresses no buffer. *)
+let slice_alias_violation ~alias_of (root : t) : string option =
   let exception Malformed of string in
   let check ~what tn =
-    match Tn.alias_of tn with
+    match alias_of tn with
     | None -> ()
     | Some (parent, _) ->
         raise
@@ -16435,8 +16437,9 @@ let slice_alias_violation (root : t) : string option =
   in
   match proc root with () -> None | exception Malformed msg -> Some msg
 
-let validate_no_slice_aliases ?(site = "Low_level.validate_no_slice_aliases") (llc : t) : unit =
-  Option.iter (slice_alias_violation llc) ~f:(fun msg -> invalid_arg (site ^ ": " ^ msg))
+let validate_no_slice_aliases ~alias_of ?(site = "Low_level.validate_no_slice_aliases") (llc : t) :
+    unit =
+  Option.iter (slice_alias_violation ~alias_of llc) ~f:(fun msg -> invalid_arg (site ^ ": " ^ msg))
 
 (* gh-ocannl-2542: canonicalize float subtractive self-accumulations inside reduction loops so the
    rest of the compiler sees a standard associative-commutative [Add] reduction.
@@ -16584,7 +16587,9 @@ let optimize_proc ~blends_value_selects ~accum_prec (input_ctx : optimize_ctx) s
   validate_loop_binders static_indices llc;
   (* gh-ocannl-1485: no access of a bufferless slice-alias view, whoever built the code -- the
      assignments lowering, the rewrite tier, or a hand-built routine. *)
-  validate_no_slice_aliases ~site:"Low_level.optimize_proc" llc;
+  validate_no_slice_aliases
+    ~alias_of:(Tn.Placements.alias_of_open input_ctx.placements)
+    ~site:"Low_level.optimize_proc" llc;
   (* gh-ocannl-1709: an operand annotation a homogeneous operator would ignore is a request, not a
      description, refused while it is still the builder's shape. *)
   validate_operand_precisions ~site:"Low_level.optimize_proc" llc;

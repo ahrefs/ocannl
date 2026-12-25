@@ -3,8 +3,8 @@
     applies the tier between [to_low_level] and [Low_level.optimize], ahead of the analyses, so the
     traced store and the placements see the rewritten routine. A member declines at a site where its
     replacement would leave an observed node without its definition. A node's declared non-virtual
-    memory-mode intent or observable flag protects that definition. Optimization decisions in a
-    lineage's placement table are outside this check.
+    memory-mode intent, slice backing obligation or observable flag protects that definition.
+    Optimization decisions in a lineage's placement table are outside this check.
 
     Each member is gated by config keys of its own (the [approximate] profile is the umbrella that
     turns them all on), classified [Code_borne]: the rewritten code carries the decision, so no
@@ -28,7 +28,7 @@ val conservative_target : target
 type rewrite = {
   name : string;  (** The config key that gates it, or the keys when several do. *)
   enabled : unit -> bool;
-  apply : target -> Low_level.t -> Low_level.t;
+  apply : is_alias_parent:(Tnode.t -> bool) -> target -> Low_level.t -> Low_level.t;
   retained : unit -> int;
       (** How many entries the member's tables hold now. Whatever a member keeps about a node is
           keyed by that node ({!Tnode.Weak_table}), so a session's rewrite state goes with the
@@ -52,5 +52,5 @@ val reset : unit -> unit
 val retained : unit -> (string * int) list
 (** Every member's [retained], by name: a diagnostic. *)
 
-val apply : ?target:target -> Low_level.t -> Low_level.t
+val apply : ?is_alias_parent:(Tnode.t -> bool) -> ?target:target -> Low_level.t -> Low_level.t
 (** The enabled members to a fixpoint; the identity when none is enabled. *)

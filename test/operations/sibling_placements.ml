@@ -441,14 +441,43 @@ let () =
      holds of one no routine has decided. *)
   let owner = y1b "owner" and view = y1b "view" and stray = y1b "stray" in
   let batch_idx, _ = Idx.get_static_symbol ~static_range:2 Idx.Empty in
-  List.iter [ view; stray ] ~f:(fun tn -> Tn.set_alias_of tn ~parent:owner ~batch_idx);
-  let held =
-    Tn.Placements.seal
-      (List.fold [ owner; view ] ~init:Tn.Placements.empty ~f:(fun plc tn ->
-           Tn.Placements.update plc tn Tn.On_device prov_a))
-      ~nodes:(store [ owner; view ])
-      ~provenance:prov_b
+  let devices =
+    List.fold [ owner; view ] ~init:Tn.Placements.empty ~f:(fun plc tn ->
+        Tn.Placements.update plc tn Tn.On_device prov_a)
   in
+  let alias plc tn =
+    Tn.Placements.propose_alias plc tn ~parent:owner ~batch_idx ~provenance:prov_b |> ok_exn
+  in
+  let views_plc = alias (alias devices view) stray in
+  let held = Tn.Placements.seal views_plc ~nodes:(store [ owner; view ]) ~provenance:prov_b in
+  let maps_view plc =
+    Option.exists (Tn.Placements.alias_of_open plc view) ~f:(fun (p, i) ->
+        Tn.equal p owner && Idx.equal_static_symbol i batch_idx)
+  in
+  p "a view distinguishes placements with identical device decisions"
+    ((not (Tn.Placements.equal devices views_plc))
+    && Tn.Placements.equal views_plc (alias views_plc view));
+  p "commit and seal/start carry the mapping"
+    (maps_view (Tn.Placements.commit views_plc) && maps_view (Tn.Placements.start held));
+  p "a view pins its backing proposal"
+    (Result.is_error (Tn.Placements.propose views_plc owner Virtual prov_b)
+    && Result.is_error (Tn.Placements.propose views_plc owner Local prov_b));
+  p "a local proposal can back a view only before sealing"
+    (let local = Tn.Placements.update Tn.Placements.empty owner Local prov_a in
+     Option.equal Tn.equal_decision (Tn.Placements.peek (alias local view) owner) (Some On_device)
+     && is_already_sealed
+          (Tn.Placements.propose_alias (Tn.Placements.commit local) view ~parent:owner ~batch_idx
+             ~provenance:prov_b));
+  p "conflicting alias targets are refused"
+    (match
+       Tn.Placements.propose_alias views_plc view ~parent:b_nv ~batch_idx ~provenance:prov_b
+     with
+    | exception Invalid_argument _ -> true
+    | _ -> false);
+  p "an inherited virtual parent refuses atomically"
+    (is_already_sealed
+       (Tn.Placements.propose_alias sib_a stray ~parent:p_inh_virt ~batch_idx ~provenance:prov_b)
+    && Option.is_none (Tn.Placements.alias_of_open sib_a stray));
   p "Y1c: (premise) a slice view and its parent are both decided On_device"
     (Tn.equal_decision (Tn.Placements.decided_exn held owner) Tn.On_device
     && Tn.equal_decision (Tn.Placements.decided_exn held view) Tn.On_device);

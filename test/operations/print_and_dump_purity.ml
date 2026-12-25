@@ -9,10 +9,9 @@
    and staged-callback preservation). 3. Compiling identical twin programs with dumps on vs off
    yields the same [Tn.debug_name]s, [Tn.code_name]s, settled precisions, and executed outputs. 4.
    [Tensor.print ~with_low_level:true] on a tensor holding an unmarked slice renders its copy loop
-   while leaving [Tn.alias_of], the computed parent's [memory_mode_intent], [Tn.code_name], and
+   while leaving the input lineage, the computed parent's [memory_mode_intent], [Tn.code_name], and
    [Tn.debug_name] untouched; compiling afterwards marks the alias and computes the same values as
-   an unprinted twin (and exact host reference); printing after compile renders the already-marked
-   slice as an alias. *)
+   an unprinted twin (and exact host reference); only an explicit placement renders the alias. *)
 
 open Base
 open Ocannl
@@ -480,9 +479,10 @@ let () =
 
   (* 4a: Tensor.print ~with_code:false ~with_low_level:true before compile. *)
   let batch_n, bindings, raw_in, parent, bv, out = build_slice_fixture ~suffix:"printed" in
+  let root = Context.auto () in
   let tracked = [ raw_in.Tensor.value; parent.Tensor.value; bv.Tensor.value; out.Tensor.value ] in
   p "precondition: slice is_slice but not yet aliased"
-    (Tn.is_slice bv.value && Option.is_none (Tn.alias_of bv.value));
+    (Tn.is_slice bv.value && Option.is_none (Context.slice_alias root bv.value));
   p "precondition: computed parent starts with memory_mode_intent = None"
     (Option.is_none parent.value.Tn.memory_mode_intent);
   p_none "precondition: no node has a code_name before printing" tracked ~f:(fun tn ->
@@ -498,8 +498,8 @@ let () =
   p "Tensor.print ~with_low_level:true before compile shows the copy loop into the unmarked slice"
     (String.is_substring printed_ll ~substring:"Current forward low-level body:"
     && has_slice_copy_assignment printed_ll);
-  p "Tensor.print ~with_low_level:true leaves Tn.alias_of None on the unmarked slice"
-    (Option.is_none (Tn.alias_of bv.value));
+  p "Tensor.print ~with_low_level:true leaves the lineage alias None on the unmarked slice"
+    (Option.is_none (Context.slice_alias root bv.value));
   p "Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent None"
     (Option.is_none parent.value.Tn.memory_mode_intent);
   p_none "Tensor.print ~with_low_level:true registers no code_name" tracked ~f:(fun tn ->
@@ -540,21 +540,24 @@ let () =
     (String.is_substring printed_both ~substring:"Current forward body:"
     && String.is_substring printed_both ~substring:"Current forward low-level body:");
   p "Tensor.print ~with_code:true ~with_low_level:true leaves alias_of None and parent intent None"
-    (Option.is_none (Tn.alias_of bv2.value) && Option.is_none parent2.value.Tn.memory_mode_intent);
+    (Option.is_none (Context.slice_alias root bv2.value)
+    && Option.is_none parent2.value.Tn.memory_mode_intent);
   p_none "Tensor.print ~with_code:true ~with_low_level:true registers no code_name under name_only"
     tracked2 ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print ~with_code:true ~with_low_level:true leaves debug_name at label_name" tracked2
     ~f:(fun tn -> String.equal (shown tn) (Test_utils.Node_lookup.stable_name tn));
 
   (* 4c: Compile the printed graph vs an independent unprinted twin; run both at batch 0 and 1. *)
-  let ctx = Context.auto () in
+  let ctx = root in
   let printed_fwd =
     let comp = Train.forward out in
     { comp with Asgns.asgns = Asgns.Block_comment ("pdp_slice_printed", comp.Asgns.asgns) }
   in
   let ctx, routine = Train.to_routine ctx bindings printed_fwd in
   p "after compiling the printed graph, the slice is marked as an alias of parent"
-    (match Tn.alias_of bv.value with Some (p_tn, _) -> Tn.equal p_tn parent.value | None -> false);
+    (match Context.slice_alias ctx bv.value with
+    | Some (p_tn, _) -> Tn.equal p_tn parent.value
+    | None -> false);
   p "after compiling, the alias owns no context buffer while the parent does"
     ((not (Context.mem ctx bv.value)) && Context.mem ctx parent.value);
   let bref = IDX.find_exn routine.Context.bindings batch_n in
@@ -591,12 +594,12 @@ let () =
   p_all2 "printed-then-compiled routine matches exact host reference at batch 1" printed_out1
     [| 16.; 20.; 24. |] ~f:Float.equal;
 
-  (* 4d: After compile, an already-marked slice prints as an alias (no copy loop, accesses
-     parent). *)
+  (* 4d: Only the explicit placement can redirect the slice after compile. *)
   let post_compile_doc =
     Utils.with_stated_config
       [ ("output_prec_in_ll_files", "false"); ("ll_ident_style", "heuristic") ]
-      (fun () -> render (Asgns.to_low_level_doc saved_fwd_asgns))
+      (fun () ->
+        render (Asgns.to_low_level_doc ~placements:(Context.placements ctx) saved_fwd_asgns))
   in
   let%op after_consumer = bv *. 3 in
   let (), printed_after =
@@ -610,10 +613,10 @@ let () =
   p "Asgns.to_low_level_doc on already-marked slice lowers Fetch.Slice to Noop and reads parent"
     ((not (String.is_substring post_compile_doc ~substring:"bv["))
     && String.is_substring post_compile_doc ~substring:"parent[");
-  p "Tensor.print ~with_low_level:true after compile renders the already-marked slice as an alias"
+  p "Tensor.print ~with_low_level:true without a placement still reads the slice after compile"
     (String.is_substring printed_after ~substring:"Current forward low-level body:"
-    && (not (String.is_substring printed_after ~substring:"bv["))
-    && String.is_substring printed_after ~substring:"parent[");
+    && String.is_substring printed_after ~substring:"bv["
+    && not (String.is_substring printed_after ~substring:"parent["));
 
   (* 4e: Differentiable graph exercising both forward and backprop bodies under ~with_code:true
      ~with_low_level:true. *)
@@ -654,7 +657,8 @@ let () =
     (String.is_substring printed_bwd ~substring:"Current forward low-level body:"
     && String.is_substring printed_bwd ~substring:"Current backprop low-level body:");
   p "Tensor.print with gradients leaves slice unmarked and parent memory_mode_intent None"
-    (Option.is_none (Tn.alias_of bv_d.value) && Option.is_none parent_d.value.Tn.memory_mode_intent);
+    (Option.is_none (Context.slice_alias root bv_d.value)
+    && Option.is_none parent_d.value.Tn.memory_mode_intent);
   p_none "Tensor.print with gradients registers no code_name on any value or grad node" diff_nodes
     ~f:(fun tn -> Option.is_some tn.Tn.code_name);
   p_all "Tensor.print with gradients leaves debug_name at label_name on every value and grad node"

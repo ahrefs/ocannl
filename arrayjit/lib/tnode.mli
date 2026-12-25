@@ -330,19 +330,10 @@ type t = private {
           [Tensor]) and by [~zero_valid:true]. It is permission to consume the zeros a fresh buffer
           holds, not evidence that a buffer was written: it does not excuse an unwritten
           read-before-write input, nor any other node aliasing or slicing this one. *)
-  mutable alias_of : (t * Indexing.static_symbol) option;
-      (** When [Some (parent, batch_idx)], this node is a zero-copy slice-alias *view* of [parent]:
-          it owns no buffer of its own, and every read/write of it is redirected (during lowering)
-          to [parent] with [batch_idx] prepended as the leading index. Set by [Assignments.lower]
-          for alias-eligible [Fetch.Slice]s; orthogonal to {!field-memory_mode_intent}. The strong
-          reference to [parent] also keeps it reachable for as long as the alias is. *)
   slice_of : (t * Indexing.static_symbol) option;
       (** When [Some (parent, batch_idx)], this node is an [\@|] sub-tensor slice of [parent]. Set
-          *eagerly at construction* (independent of alias eligibility), so it is a superset of
-          {!field-alias_of}: every confirmed alias is a slice, but an ineligible slice (precision-
-          converting, padded, virtual parent) is still a slice that falls back to a materializing
-          copy. Used to reject direct host access (read/write the parent instead) -- including the
-          window before lowering decides eligibility, where {!field-alias_of} is still [None]. *)
+          at construction, even when lowering copies the slice. Direct host writes are refused
+          before any placement has decided whether the slice aliases its parent. *)
   mutable code_name : Debug_name.t option;
 }
 [@@deriving sexp_of]
@@ -444,19 +435,9 @@ val unsafe_clear_observable : t -> unit
     fixtures that opt out of [Tensor.param]'s default gradient observation intent before compiling.
 *)
 
-val is_alias : t -> bool
-(** A slice-alias view (see {!field-alias_of}). Such a node owns no buffer of its own; its accesses
-    are redirected to its parent during lowering. *)
-
-val alias_of : t -> (t * Indexing.static_symbol) option
-
-val set_alias_of : t -> parent:t -> batch_idx:Indexing.static_symbol -> unit
-(** Marks [tn] as a zero-copy slice-alias view of [parent] with leading index [batch_idx].
-    Idempotent when re-marked with the same parent. *)
-
 val is_slice : t -> bool
 (** Whether [tn] is an [\@|] sub-tensor slice (see {!field-slice_of}) -- set eagerly at
-    construction, independent of alias eligibility. A superset of {!is_alias}. *)
+    construction, independent of alias eligibility. *)
 
 val slice_of : t -> (t * Indexing.static_symbol) option
 val kind : t -> kind
@@ -658,6 +639,22 @@ module Placements : sig
 
   val decided_exn : sealed -> node -> decision
   (** Raises [Invalid_argument] naming the node when [node] has no entry in {!sealed}. *)
+
+  val propose_alias :
+    open_ ->
+    node ->
+    parent:node ->
+    batch_idx:Indexing.static_symbol ->
+    provenance:provenance ->
+    (open_, refusal) Result.t
+  (** Secure device storage for the parent and redirect the view atomically. Repeating the proposal
+      is harmless. A conflicting parent or batch index raises [Invalid_argument]. *)
+
+  val alias_of_open : open_ -> node -> (node * Indexing.static_symbol) option
+  val alias_of : sealed -> node -> (node * Indexing.static_symbol) option
+
+  val is_alias_parent : open_ -> node -> bool
+  (** Whether a slice requires this node's definition and device storage. *)
 
   val in_context : sealed -> node -> bool
   (** Whether the node owns a buffer in the context: it is decided [On_device] and is not a slice

@@ -182,6 +182,27 @@ val lower :
     {!Ir.Backend_intf.Backend.compile_lowered} takes. [name] names the routine; if omitted, it is
     derived via {!Ir.Assignments.get_name_exn}. *)
 
+val lower_resolved_assignments :
+  facts:Ir.Backend_intf.backend_facts ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  accum_prec:(Ir.Ops.prec -> Ir.Ops.prec) ->
+  ?name:string ->
+  'a Ir.Indexing.bindings ->
+  Ir.Assignments.resolved ->
+  string * Ir.Low_level.optimized
+(** Like {!lower_assignments} with slices already resolved. Optimization uses the context in
+    {!Ir.Assignments.resolved}. *)
+
+val lower_resolved :
+  (module Ir.Backend_intf.Backend) ->
+  Ir.Assignments.resolved ->
+  ?name:string ->
+  Ir.Indexing.unit_bindings ->
+  Ir.Assignments.comp ->
+  Ir.Backend_intf.lowering
+(** Lower an admitted program using its resolved optimization context. Supply the same program for
+    {!prior_demand}. Direct backend clients can use {!lower} to resolve and lower together. *)
+
 val unchecked_lane_bounds_notice :
   facts:Ir.Backend_intf.backend_facts -> requested:bool -> backend:string -> string option
 (** The stderr line a compile on [backend] owes when [debug_check_lane_bounds] is [requested] there

@@ -222,6 +222,10 @@ val compile :
       routines. Use [Operation.init ~mutable_:true] or a parameter. Parameter initializers and
       gradient resets do not count as forward fetches. After compilation {!from_host} enforces the
       same rule.
+    - {b Slice without a producer.} A routine using an [\@|] slice without its defining fetch must
+      inherit a view or a copy from its own lineage. Compile the slice's forward first and pass the
+      returned context to the consumer. A placement preference alone supplies no value. A slice that
+      already has a buffer from {!copy} cannot become a view in that context.
     - {b Write to a constant literal.} Hoisted packing and link-time initialization use the
       registered values of [Tnode.known_host_constant] nodes, including [Tensor.ndarray] literals,
       default [Operation.init] tensors and numbers. Writes through a slice or directly to the
@@ -333,6 +337,9 @@ val copy : ?into_merge_buffer:Ir.Backend_intf.merge_buffer_use -> src:t -> dst:t
     transfer copies the buffer, including a host seed. Use {!to_host} to read the node's value
     according to its placement.
 
+    An ordinary copy into a confirmed slice view in [dst] raises [Utils.User_error]. Transfer the
+    parent instead. A merge-buffer fill writes separate storage and is unaffected.
+
     A copy into a node that a routine of [dst]'s lineage fetch-defines (a [Tensor.term_init] or
     literal with at most [limit_constant_fill_size] values, a range, an embedded symbol: every run
     of that routine fetches it again) raises [Utils.User_error] before anything of the copy happens,
@@ -419,25 +426,28 @@ type observability =
           of this context's lineage (e.g. the context does not descend from the compile that
           computes it). *)
 
+val slice_alias : t -> Ir.Tnode.t -> (Ir.Tnode.t * Ir.Indexing.static_symbol) option
+(** The parent and batch index of a confirmed view in this lineage. Checks node validity without
+    forcing shapes. *)
+
 val observability : t -> Ir.Tnode.t -> observability
 (** Classifies a host read of the node from this context without compiling, from the lineage's
     {!placements}, the context's buffers, the host initialization registry and the stored
-    computations. An [\@|] slice returns [Slice_view] when it aliases its parent
-    ({!Ir.Tnode.is_alias}) or has no buffer in this context; a materialized copying slice owning its
-    own buffer falls through to the usual placement, aliasing, and buffer checks and reads back as
-    [Stored] (gh-ocannl-2955). A [Virtual] node is classified from its stored computations or its
-    immutable host-init data, even when a host upload allocated a device buffer for it. For a
-    mutable [Virtual] node, the query returns [Not_computed] until the context inherits its
-    computation. The walk follows each stored computation exactly as a replay would read it — the
-    statements the inliner keeps, every operand — into other virtual nodes, and stops at
-    materialized ones. A path ends at the first offending node in program order; when several
-    reasons apply, [Unobservable_local] is reported over [Unobservable_aliased], over
-    [Unobservable_merge], over [Launch_bound], over [Needs_context]. Pure: no placement is decided,
-    nothing is compiled. A [Recomputable] answer describes structure and availability; the
-    recompute's own compile and run keep their checks (e.g. an input no routine of the lineage wrote
-    is refused by {!run}). Refuses a {!release}d context and a discarded node like {!to_host}.
-    Raises [Failure] (an internal error) if a stored computation reads a node this lineage left
-    undecided. *)
+    computations. An [\@|] slice returns [Slice_view] when it aliases its parent ({!slice_alias}) or
+    has no buffer in this context; a materialized copying slice owning its own buffer falls through
+    to the usual placement, aliasing, and buffer checks and reads back as [Stored] (gh-ocannl-2955).
+    A [Virtual] node is classified from its stored computations or its immutable host-init data,
+    even when a host upload allocated a device buffer for it. For a mutable [Virtual] node, the
+    query returns [Not_computed] until the context inherits its computation. The walk follows each
+    stored computation exactly as a replay would read it — the statements the inliner keeps, every
+    operand — into other virtual nodes, and stops at materialized ones. A path ends at the first
+    offending node in program order; when several reasons apply, [Unobservable_local] is reported
+    over [Unobservable_aliased], over [Unobservable_merge], over [Launch_bound], over
+    [Needs_context]. Pure: no placement is decided, nothing is compiled. A [Recomputable] answer
+    describes structure and availability; the recompute's own compile and run keep their checks
+    (e.g. an input no routine of the lineage wrote is refused by {!run}). Refuses a {!release}d
+    context and a discarded node like {!to_host}. Raises [Failure] (an internal error) if a stored
+    computation reads a node this lineage left undecided. *)
 
 val observability_tag : observability -> string option
 (** A short placeholder for printers, such as [<unobservable: reads Local #7 h>]; [None] for the

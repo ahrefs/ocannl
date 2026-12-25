@@ -21,7 +21,7 @@ module Idx = Ir.Indexing
 module LL = Ir.Low_level
 module B = Ll_builders
 
-let make_optimized llc tns =
+let make_optimized ?(placements = Tn.Placements.empty) llc tns =
   let traced_store =
     List.fold tns
       ~init:(Base.Map.empty (module Tn))
@@ -30,7 +30,7 @@ let make_optimized llc tns =
   B.sealed
     {
       LL.traced_store;
-      optimize_ctx = Ir.Low_level.empty_optimize_ctx ();
+      optimize_ctx = { (Ir.Low_level.empty_optimize_ctx ()) with placements };
       llc;
       merge_node = None;
       workgroup_shared = Base.Set.empty (module Tn);
@@ -368,8 +368,12 @@ let () =
   (* --- An alias view as a would-be kernel parameter must be rejected loudly. --- *)
   let parent = make_on_device 5 "parent" in
   let view = make_on_device 6 "view" in
-  Tn.set_alias_of view ~parent
-    ~batch_idx:(Idx.make_static_symbol ~static_range:1 (Idx.get_symbol ()));
+  let placements =
+    B.alias_exn ~parent
+      ~batch_idx:(Idx.make_static_symbol ~static_range:1 (Idx.get_symbol ()))
+      Tn.Placements.empty view
+  in
+  let make_optimized = make_optimized ~placements in
   (* The refusal message of compiling [optimized], or [""] when nothing was refused. *)
   let refusal ~name optimized =
     try

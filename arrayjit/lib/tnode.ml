@@ -346,7 +346,6 @@ type t = {
   mutable observable : bool;
   kind_cell : Kind_cell.t;
   zero_valid : (bool[@sexp_drop_if not]);
-  mutable alias_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
   slice_of : ((t * Indexing.static_symbol) option[@sexp.opaque]);
   mutable code_name : Debug_name.t option;
 }
@@ -530,9 +529,6 @@ let most_local_materialized_mode tn =
 let is_observable tn = tn.observable
 let set_observable tn = tn.observable <- true
 let unsafe_clear_observable tn = tn.observable <- false
-let is_alias tn = Option.is_some tn.alias_of
-let alias_of tn = tn.alias_of
-let set_alias_of tn ~parent ~batch_idx = tn.alias_of <- Some (parent, batch_idx)
 let is_slice tn = Option.is_some tn.slice_of
 let slice_of tn = tn.slice_of
 let kind tn = Kind_cell.get tn.kind_cell
@@ -663,7 +659,6 @@ type open_snapshot = {
   snap_memory_mode_intent : (memory_mode * provenance) option;
   snap_observable : bool;
   snap_kind : kind;
-  snap_alias_of : (t * Indexing.static_symbol) option;
   snap_code_name : string option;
 }
 (* The record is destructured exhaustively below, so a new field of [t] is a compile error here
@@ -687,7 +682,6 @@ let snapshot_open
        observable;
        kind_cell;
        zero_valid = _;
-       alias_of;
        slice_of = _;
        code_name;
      } as tn) =
@@ -698,7 +692,6 @@ let snapshot_open
     snap_memory_mode_intent = memory_mode_intent;
     snap_observable = observable;
     snap_kind = Kind_cell.get kind_cell;
-    snap_alias_of = alias_of;
     snap_code_name = code_name;
   }
 
@@ -713,7 +706,6 @@ let restore_open
       snap_memory_mode_intent;
       snap_observable;
       snap_kind;
-      snap_alias_of;
       snap_code_name;
     } =
   Kind_cell.restore ~name:(fun () -> debug_name tn) tn.kind_cell snap_kind;
@@ -721,7 +713,6 @@ let restore_open
   tn.bounds <- snap_bounds;
   tn.memory_mode_intent <- snap_memory_mode_intent;
   tn.observable <- snap_observable;
-  tn.alias_of <- snap_alias_of;
   tn.code_name <- snap_code_name
 
 let open_snapshot_differences
@@ -732,7 +723,6 @@ let open_snapshot_differences
       snap_memory_mode_intent;
       snap_observable;
       snap_kind;
-      snap_alias_of;
       snap_code_name;
     } =
   List.filter_map
@@ -742,7 +732,6 @@ let open_snapshot_differences
       ("memory_mode_intent", phys_equal tn.memory_mode_intent snap_memory_mode_intent);
       ("observable", Bool.equal tn.observable snap_observable);
       ("kind", equal_kind (kind tn) snap_kind);
-      ("alias_of", phys_equal tn.alias_of snap_alias_of);
       ("code_name", phys_equal tn.code_name snap_code_name);
     ]
     ~f:(fun (field, same) -> if same then None else Some (debug_name tn ^ "." ^ field))
@@ -880,8 +869,15 @@ module Placements = struct
 
   (* Two-phase persistent placements (docs/design/gh-ocannl-1000.md §2.1). *)
   type nv_origin = Fresh | Updated [@@deriving sexp_of]
+  type aliases = { views : (tn * Indexing.static_symbol) Map.M(Comp).t; parents : t_set }
+
+  let sexp_of_aliases a =
+    [%sexp_of: (Debug_name.t * Debug_name.t * Indexing.static_symbol) list]
+      (List.map (Map.to_alist a.views) ~f:(fun (view, (parent, idx)) ->
+           (debug_name view, debug_name parent, idx)))
 
   type sealed = {
+    aliases : aliases;
     decisions : (decision * provenance) Map.M(Comp).t;
     pending : (provenance * nv_origin) Map.M(Comp).t;
         (** [Never_virtual] constraints on nodes the seal decided nothing for: {!decided} does not
@@ -890,25 +886,28 @@ module Placements = struct
 
   type open_ = {
     inherited : sealed;
+    aliases : aliases;
     proposals : (decision * provenance) Map.M(Comp).t;
     never_virtual : (provenance * nv_origin) Map.M(Comp).t;
     hypothetical : bool;
   }
 
   let sexp_of_sealed (s : sealed) =
-    [%sexp_of: (Debug_name.t * (decision * provenance)) list]
-      (List.map (Map.to_alist s.decisions) ~f:(fun (tn, d) -> (debug_name tn, d)))
+    [%sexp_of: (Debug_name.t * (decision * provenance)) list * aliases]
+      (List.map (Map.to_alist s.decisions) ~f:(fun (tn, d) -> (debug_name tn, d)), s.aliases)
 
   let sexp_of_open_ (o : open_) =
     [%sexp_of:
       [ `Inherited of sealed ]
       * [ `Proposals of (Debug_name.t * (decision * provenance)) list ]
       * [ `Never_virtual of (Debug_name.t * (provenance * nv_origin)) list ]
+      * aliases
       * [ `Hypothetical of bool ]]
       ( `Inherited o.inherited,
         `Proposals (List.map (Map.to_alist o.proposals) ~f:(fun (tn, p) -> (debug_name tn, p))),
         `Never_virtual
           (List.map (Map.to_alist o.never_virtual) ~f:(fun (tn, p) -> (debug_name tn, p))),
+        o.aliases,
         `Hypothetical o.hypothetical )
 
   type refusal =
@@ -951,7 +950,11 @@ module Placements = struct
     | Virtual | Never_virtual | Effectively_constant -> assert false
 
   let empty_sealed : sealed =
-    { decisions = Map.empty (module Comp); pending = Map.empty (module Comp) }
+    {
+      aliases = { views = Map.empty (module Comp); parents = Set.empty (module Comp) };
+      decisions = Map.empty (module Comp);
+      pending = Map.empty (module Comp);
+    }
 
   let start (sealed : sealed) : open_ =
     let no_pending = Map.empty (module Comp) in
@@ -959,6 +962,7 @@ module Placements = struct
       inherited =
         (if Map.is_empty sealed.pending then sealed else { sealed with pending = no_pending });
       proposals = Map.empty (module Comp);
+      aliases = sealed.aliases;
       never_virtual = sealed.pending;
       hypothetical = false;
     }
@@ -975,6 +979,10 @@ module Placements = struct
     match Map.find o.inherited.decisions tn with
     | Some (d, _) -> Some d
     | None -> Option.map (Map.find o.proposals tn) ~f:fst
+
+  let alias_of_open (o : open_) = Map.find o.aliases.views
+  let alias_of (s : sealed) = Map.find s.aliases.views
+  let is_alias_parent (o : open_) = Set.mem o.aliases.parents
 
   (* Single compatibility check shared by [propose] and [propose_never_virtual]. *)
   let apply_proposal (o : open_) (tn : tn) (proposed : [ `Decision of decision | `Never_virtual ])
@@ -1010,7 +1018,13 @@ module Placements = struct
               Error (Observable_cannot_be_local { node = tn; proposed_by = prov })
           | _ -> (
               let intent_violation =
-                match (intent_of_node tn, proposed) with
+                let intent =
+                  (* A confirmed view's storage must survive subsequent revisions. *)
+                  match Map.find o.proposals tn with
+                  | Some (On_device, p) when is_alias_parent o tn -> Intent_fixed (On_device, p)
+                  | _ -> intent_of_node tn
+                in
+                match (intent, proposed) with
                 | Intent_fixed ((On_device : decision), p), `Decision ((Virtual : decision) | Local)
                   ->
                     Some (`Fixed_intent (On_device : decision), p)
@@ -1128,7 +1142,7 @@ module Placements = struct
           add_resolved acc tn)
     in
     let decisions = Set.fold nodes ~init:decisions ~f:add_resolved in
-    { decisions; pending = undecided_constraints o decisions }
+    { decisions; aliases = o.aliases; pending = undecided_constraints o decisions }
 
   let decided (s : sealed) (tn : tn) : (decision * provenance) option = Map.find s.decisions tn
 
@@ -1140,8 +1154,8 @@ module Placements = struct
           ("Tnode.Placements.decided_exn: node " ^ debug_name tn ^ " is not present in sealed")
 
   let in_context (s : sealed) (tn : tn) : bool =
-    (* A slice-alias view ([is_alias]) owns no buffer, so it is never in context. *)
-    (not (is_alias tn)) && equal_decision (decided_exn s tn) On_device
+    (* A slice-alias view owns no buffer, so it is never in context. *)
+    (not (Map.mem s.aliases.views tn)) && equal_decision (decided_exn s tn) On_device
 
   let mode_of_decision (d : decision) : memory_mode =
     match d with Virtual -> Virtual | Local -> Local | On_device -> On_device
@@ -1168,6 +1182,24 @@ module Placements = struct
         | Some (_, Fresh), Intent_constant _ -> Some (On_device, prov)
         | _ -> constrained)
     | decided -> decided
+
+  let same_alias (a, i) (b, j) = equal a b && Indexing.equal_static_symbol i j
+
+  let propose_alias (o : open_) view ~parent ~batch_idx ~provenance =
+    let target = (parent, batch_idx) in
+    match alias_of_open o view with
+    | Some prior when same_alias prior target -> Ok o
+    | Some _ -> invalid_arg ("conflicting slice aliases for " ^ debug_name view)
+    | None ->
+        let by = match get o parent with Some (On_device, by) -> by | _ -> provenance in
+        Result.map (propose o parent On_device by) ~f:(fun o ->
+            let aliases =
+              {
+                views = Map.set o.aliases.views ~key:view ~data:target;
+                parents = Set.add o.aliases.parents parent;
+              }
+            in
+            { o with aliases })
 
   let debug o tn = debug_memory_mode (get o tn)
 
@@ -1210,7 +1242,8 @@ module Placements = struct
             Map.set acc ~key ~data)
       in
       {
-        inherited = { decisions; pending = Map.empty (module Comp) };
+        aliases = o.aliases;
+        inherited = { decisions; aliases = o.aliases; pending = Map.empty (module Comp) };
         proposals = Map.empty (module Comp);
         never_virtual = undecided_constraints o decisions;
         hypothetical = false;
@@ -1226,6 +1259,7 @@ module Placements = struct
   let equal (a : open_) (b : open_) =
     phys_equal a b
     || Bool.equal a.hypothetical b.hypothetical
+       && Map.equal same_alias a.aliases.views b.aliases.views
        && Map.equal equal_entry a.inherited.decisions b.inherited.decisions
        && Map.equal equal_entry a.proposals b.proposals
        && Map.equal equal_constraint a.never_virtual b.never_virtual
@@ -1478,7 +1512,6 @@ let make ~prec_cell ~dims ~padding ~precision_from_data ~layout_at_creation ~fro
     observable = false;
     kind_cell = Kind_cell.make ~frontend kind;
     zero_valid;
-    alias_of = None;
     slice_of;
     code_name = None;
   }

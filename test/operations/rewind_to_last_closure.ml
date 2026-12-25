@@ -413,6 +413,21 @@ let context_entry_points () =
   let ctx = Context.auto () in
   let live = leaf "rw_live" [| 1.; 2. |] in
   let ctx = Train.forward_once ctx live in
+  let idx, bindings = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
+  let batch = TDSL.uniform () ~batch_dims:[ 2 ] ~output_dims:[ 2 ] () in
+  let%op discarded_slice = batch @| idx in
+  let slice_code = discarded_slice.Tensor.forward in
+  let slice = discarded_slice.Tensor.value in
+  Tensor.rewind_to_last_closure ~reason:"rw: discarded slice" ();
+  let refuses f = refused_with f ~substrings:[ discarded; "rw: discarded slice" ] in
+  p "a discarded slice lookup reports the rewind"
+    (refuses (fun () -> Context.slice_alias ctx slice));
+  p "slice admission reports the rewind before resolving storage"
+    (refuses (fun () -> Context.compile ~name:"rw_slice" ctx slice_code bindings));
+  p "decision-only slice resolution also gates first"
+    (refuses (fun () ->
+         Context.lowered_for_decisions ~name:"rw_slice_decisions" ctx slice_code bindings));
+  p "neither gate nor lookup forced the discarded slice" (not (Lazy.is_val slice.dims));
   let open_draw = TDSL.uniform () () in
   let%cd open_code = live =: open_draw in
   Tensor.rewind_to_last_closure ~reason:"rw: discarding an open draw" ();

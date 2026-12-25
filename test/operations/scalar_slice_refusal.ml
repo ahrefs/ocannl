@@ -10,9 +10,8 @@ open Verdict.Claims
    forcing lazy dims. - An open-ranked source is constrained at construction to have a leading batch
    axis. - Unstated and partially stated rows inherit the source's rows (leading batch axis
    dropped), matching executed values at both indices of a discriminating source. - [Tnode.is_slice]
-   is a superset of [Tnode.is_alias]: true at construction before lowering (refusing direct host
-   access), true alongside [is_alias] for eligible slices after lowering, and still true when
-   [is_alias] stays false for ineligible slices (precision-converting or virtual-parent copies). *)
+   holds before lowering (refusing direct host access) and afterwards, whether [Context.slice_alias]
+   confirms a view or the slice owns a copy. *)
 
 let batch_idx ?static_range () = fst (Ir.Indexing.get_static_symbol ?static_range Ir.Indexing.Empty)
 
@@ -130,8 +129,8 @@ let () =
       Tensor.rewind_to_last_closure ()
 
 (* Unstated or partially stated rows inherit the source's rows (leading batch axis dropped). Checked
-   by value on a discriminating source whose two blocks differ, and pinning the [is_slice] /
-   [is_alias] superset invariant before and after lowering. *)
+   by value on a discriminating source whose two blocks differ, and checking the construction and
+   placement relationships before and after lowering. *)
 let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~batch_dims
     ~output_dims ~input_dims =
   let source =
@@ -148,14 +147,16 @@ let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~
   in
   p (case ^ ": the source's dims were still unforced at the slice") (dims_lazy source);
   p (case ^ ": is_slice holds eagerly at construction") (Ir.Tnode.is_slice slice.Tensor.value);
-  p (case ^ ": is_alias is false before lowering") (not (Ir.Tnode.is_alias slice.Tensor.value));
+  let ctx = Context.auto () in
+  p
+    (case ^ ": is_alias is false before lowering")
+    (not (Option.is_some (Context.slice_alias ctx slice.Tensor.value)));
   p
     (case ^ ": slice_of points to the source and batch index")
     (same_slice_target (Ir.Tnode.slice_of slice.Tensor.value) (Some (source.Tensor.value, idx)));
   let dims = Ir.Tnode.dims_array slice.Tensor.value in
   Stdio.printf "%s: slice dims [%s], shape %s\n" case (fmt_dims dims)
     (Shape.to_string_hum slice.Tensor.shape);
-  let ctx = Context.auto () in
   let pre_lowering_slice_view =
     match Context.observability ctx slice.Tensor.value with
     | Context.Slice_view parent -> Ir.Tnode.equal parent source.Tensor.value
@@ -179,12 +180,14 @@ let unspecified ?stated_batch_dims ?stated_output_dims ?stated_input_dims case ~
   p (case ^ ": pre-lowering host set_values on slice is refused as a slice view") host_set_refused;
   let copy = NTDSL.cast ~label:[ case ^ "_copy" ] slice () in
   let ctx, routine = Ocannl.Train.to_routine ctx bindings (Ocannl.Train.forward copy) in
-  p (case ^ ": eligible slice is aliased after lowering") (Ir.Tnode.is_alias slice.Tensor.value);
+  p
+    (case ^ ": eligible slice is aliased after lowering")
+    (Option.is_some (Context.slice_alias ctx slice.Tensor.value));
   p (case ^ ": is_slice remains true when is_alias holds") (Ir.Tnode.is_slice slice.Tensor.value);
   p
     (case ^ ": alias_of agrees with slice_of")
     (same_slice_target
-       (Ir.Tnode.alias_of slice.Tensor.value)
+       (Context.slice_alias ctx slice.Tensor.value)
        (Ir.Tnode.slice_of slice.Tensor.value));
   let bound = Ir.Indexing.find_exn routine.Context.bindings idx in
   bound := 0;
@@ -206,8 +209,8 @@ let () =
   unspecified "rank3_input_stated" ~stated_input_dims:[] ~batch_dims:[ 2 ] ~output_dims:[ 3; 4 ]
     ~input_dims:[]
 
-(* [is_slice] is a strict superset of [is_alias]: ineligible [@|] slices (precision-converting or
-   virtual-parent) keep [is_slice = true] while [is_alias] remains [false] after lowering. *)
+(* Precision-converting and virtual-parent slices retain [is_slice] without an alias in the compiled
+   context. *)
 let () =
   let idx_prec, _ = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
   let src_prec =
@@ -220,9 +223,15 @@ let () =
   p "ineligible precision slice: is_slice before lowering"
     (Ir.Tnode.is_slice slice_prec.Tensor.value);
   let fwd_prec = Ocannl.Train.forward slice_prec in
-  ignore (Ir.Assignments.to_low_level fwd_prec.Ir.Assignments.asgns : Ir.Low_level.t);
+  let plc =
+    Ir.Assignments.resolved_placements
+      (Ir.Assignments.resolve_slices
+         (Ir.Low_level.empty_optimize_ctx ())
+         fwd_prec.Ir.Assignments.asgns)
+  in
   p "ineligible precision slice: is_slice holds while is_alias stays false"
-    (Ir.Tnode.is_slice slice_prec.Tensor.value && not (Ir.Tnode.is_alias slice_prec.Tensor.value));
+    (Ir.Tnode.is_slice slice_prec.Tensor.value
+    && Option.is_none (Ir.Tnode.Placements.alias_of_open plc slice_prec.Tensor.value));
   let idx_virt, _ = Ir.Indexing.get_static_symbol ~static_range:2 Ir.Indexing.Empty in
   let vbase =
     Ocannl.Operation.range_of_shape ~label:[ "virt_slice_base" ] ~batch_dims:[ 2 ]
@@ -234,9 +243,15 @@ let () =
   p "ineligible virtual-parent slice: is_slice before lowering"
     (Ir.Tnode.is_slice vslice.Tensor.value);
   let fwd_virt = Ocannl.Train.forward vslice in
-  ignore (Ir.Assignments.to_low_level fwd_virt.Ir.Assignments.asgns : Ir.Low_level.t);
+  let plc =
+    Ir.Assignments.resolved_placements
+      (Ir.Assignments.resolve_slices
+         (Ir.Low_level.empty_optimize_ctx ())
+         fwd_virt.Ir.Assignments.asgns)
+  in
   p "ineligible virtual-parent slice: is_slice holds while is_alias stays false"
-    (Ir.Tnode.is_slice vslice.Tensor.value && not (Ir.Tnode.is_alias vslice.Tensor.value))
+    (Ir.Tnode.is_slice vslice.Tensor.value
+    && Option.is_none (Ir.Tnode.Placements.alias_of_open plc vslice.Tensor.value))
 
 (* [@|] preserves dimension bases: an unstated slice inherits a named basis, a matching named basis
    succeeds (lazy or forced source), and a conflicting default-basis claim is refused. *)

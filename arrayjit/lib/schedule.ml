@@ -1096,7 +1096,9 @@ let scatter_packet_size = 16
 let scatter_packet_site ~plc ~min_parallel (stmt : Low_level.t) : scatter_packet_site option =
   let open Low_level in
   let exception Decline in
-  let independent tn = Option.is_none (Tn.slice_of tn) && Option.is_none (Tn.alias_of tn) in
+  let independent tn =
+    Option.is_none (Tn.slice_of tn) && Option.is_none (Tn.Placements.alias_of_open plc tn)
+  in
   try
     let rec peel loops = function
       | For_loop { index; from_ = 0; to_; axis = Serial; body } when to_ >= 0 && to_ < 4096 ->

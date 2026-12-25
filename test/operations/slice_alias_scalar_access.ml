@@ -53,21 +53,28 @@ let () =
   let write_sym, bindings = Idx.get_static_symbol ~static_range:3 Idx.Empty in
   let read_sym, bindings = Idx.get_static_symbol ~static_range:3 bindings in
   let static_indices = Idx.bound_symbols bindings in
-  let view parent label sym =
-    let v = mk ~dims:(Array.subo (Tn.dims_array parent) ~pos:1) label in
-    Tn.set_alias_of v ~parent ~batch_idx:sym;
-    v
-  in
+  let view parent label = mk ~dims:(Array.subo (Tn.dims_array parent) ~pos:1) label in
   (* The empty projection on [1] views of a [3; 1] parent. *)
   let parent = mk ~dims:[| 3; 1 |] "sasa_parent" in
   let src = mk "sasa_src" and through_write = mk "sasa_through_write" in
   let read_back = mk "sasa_read_back" in
-  let w = view parent "sasa_w" write_sym and r = view parent "sasa_r" read_sym in
+  let w = view parent "sasa_w" and r = view parent "sasa_r" in
   (* [0] on rank-0 views of a [3] parent. *)
   let vparent = mk ~dims:[| 3 |] "sasa_vparent" in
   let vsrc = mk "sasa_vsrc" and vthrough_write = mk "sasa_vthrough_write" in
   let vread_back = mk "sasa_vread_back" in
-  let vw = view vparent "sasa_vw" write_sym and vr = view vparent "sasa_vr" read_sym in
+  let vw = view vparent "sasa_vw" and vr = view vparent "sasa_vr" in
+  let placements =
+    List.fold
+      [
+        (w, parent, write_sym);
+        (r, parent, read_sym);
+        (vw, vparent, write_sym);
+        (vr, vparent, read_sym);
+      ]
+      ~init:Tn.Placements.empty
+      ~f:(fun plc (view, parent, batch_idx) -> alias_exn ~parent ~batch_idx plc view)
+  in
   let asgns =
     List.reduce_exn
       ~f:(fun a b -> Asgns.Seq (a, b))
@@ -80,8 +87,10 @@ let () =
         copy ~lhs:vread_back ~rhs:vr ~project_lhs:[||] ~project_rhs:[| fixed 0 |];
       ]
   in
-  let llc = Asgns.to_low_level ~static_indices asgns in
-  p "no lowered access names a slice view itself" (Option.is_none (LL.slice_alias_violation llc));
+  let llc = Asgns.to_low_level ~placements ~static_indices asgns in
+  p "no lowered access names a slice view itself"
+    (Option.is_none
+       (LL.slice_alias_violation ~alias_of:(Tn.Placements.alias_of_open placements) llc));
   let materialized =
     [ parent; src; through_write; read_back; vparent; vsrc; vthrough_write; vread_back ]
   in
@@ -92,7 +101,9 @@ let () =
     Ll_test.run ~bindings
       ~launch:[ (write_sym, write_row); (read_sym, read_row) ]
       ~name
-      (Ll_test.optimize ~materialized ~static_indices ~name llc)
+      (Ll_test.optimize_in
+         { (LL.empty_optimize_ctx ()) with placements }
+         ~materialized ~static_indices ~name llc)
       ~seed:[ (parent, rows 10.); (src, [| 7.5 |]); (vparent, rows 20.); (vsrc, [| 9.25 |]) ]
   in
   let got tn = Context.get_values ctx tn in
