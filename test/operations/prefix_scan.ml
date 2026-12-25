@@ -527,6 +527,12 @@ let shift s k = B.aff [ (1, s) ] k
 let shifted_r k m r q = B.get m [| shift r k; B.iter q |]
 let shifted_q m r q = B.get m [| B.iter r; shift q 1 |]
 
+let sliced_mask index =
+  let step = Idx.make_static_symbol ~static_range:2 ~used_as:`Slice (B.sym ()) in
+  build ~rws:2 ~mask_reads_row:true ~mask:le
+    ~read_mask:(fun m r q -> B.get m [| index step.static_symbol; B.iter r; B.iter q |])
+    ~op:Ir.Ops.Add ~fill:0. ~operand:product ()
+
 (* Discriminating payload: varies with the row and the position, changes direction, repeats. *)
 let payload ~rws ~len =
   Array.init (rws * len) ~f:(fun cell ->
@@ -578,6 +584,8 @@ let () =
     build ~mask_reads_row:true ~mask:le ~op:Ir.Ops.Add ~fill:0. ~operand:product ()
   in
   p "a stored mask broadcast over rows still scans" (scans (Prefix_scan.rewrite broadcast) = 1);
+  let sliced, _, _ = sliced_mask B.iter in
+  p "a static slice of a broadcast mask still scans" (scans (Prefix_scan.rewrite sliced) = 1);
   (* gh-ocannl-3058: shifting the smaller side of [<=] makes the triangle strict. Distinct small
      positive integers make every boundary change observable and all sums exact. *)
   let shifted name ~mask ~mask_dims ~read_mask ~inline ~direction =
@@ -1075,6 +1083,12 @@ let () =
   in
   declined "a stored shifted triangle (r <= q + 1)" (stored ~mask_dims:(n, n + 1) shifted_q);
   declined "a shifted mask past the last row" (stored (shifted_r 1));
+  (* [r - 1 < q] is an inclusive triangle, so only the negative address rules it out. *)
+  declined "a shifted mask before the first row"
+    (build ~read_mask:(shifted_r (-1))
+       ~mask:(fun ~row:_ a b -> B.binop_own Ir.Ops.Cmplt a b)
+       ~op:add ~fill ~operand:product ());
+  declined "a shifted static slice with unknown bounds" (sliced_mask (fun s -> shift s 1));
   declined "a shifted mask with padding"
     (stored ~mask_dims:(n + 1, n) ~padded_mask:true (shifted_r 1));
   (* The intersection is [r + 2 <= q]. Reusing the first read for the second would turn it into the

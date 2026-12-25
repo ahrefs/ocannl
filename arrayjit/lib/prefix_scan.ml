@@ -244,25 +244,28 @@ let unify (target : Idx.Index_vec.t) (read : Idx.Index_vec.t) =
 module Eval_key = struct
   type arg = (int * Idx.symbol) list * int [@@deriving compare, hash, sexp_of]
   type t = int * arg list [@@deriving compare, hash, sexp_of]
-
-  (* The same writer at different offsets can select different triangles. Check the composed
-     subscripts over the whole square before following even a constant body. *)
-  let arguments dom tn idcs =
-    let dims = Lazy.force tn.Tn.dims in
-    let range s =
-      List.find_map dom.loops ~f:(fun lp ->
-          Option.some_if (Idx.equal_symbol s lp.index) (lp.from_, lp.to_))
-    in
-    if Array.length dims <> Idx.Index_vec.length idcs then None
-    else
-      Idx.Index_vec.to_list idcs
-      |> List.mapi ~f:(fun axis i ->
-          let* form = Idx.affine_terms i in
-          match Idx.affine_range ~range form with
-          | Idx.Bounded (lo, hi) -> Option.some_if (lo >= 0 && hi < dims.(axis)) form
-          | Idx.Unbounded | Idx.Overflow -> None)
-      |> Option.all
 end
+
+(* Check composed subscripts before following even a constant body. A bare iterator outside the nest
+   can be a static slice index, whose declared range is checked at launch. Keep that unshifted read
+   as before. [lin_of_index] still rejects a slice index reaching the value, and an affine
+   expression involving it needs a range proof here. *)
+let checked_read_terms dom tn idcs =
+  let dims = Lazy.force tn.Tn.dims in
+  let range s =
+    List.find_map dom.loops ~f:(fun lp ->
+        Option.some_if (Idx.equal_symbol s lp.index) (lp.from_, lp.to_))
+  in
+  if Array.length dims <> Idx.Index_vec.length idcs then None
+  else
+    Idx.Index_vec.to_list idcs
+    |> List.mapi ~f:(fun axis i ->
+        let* form = Idx.affine_terms i in
+        match (i, Idx.affine_range ~range form) with
+        | _, Idx.Bounded (lo, hi) -> Option.some_if (lo >= 0 && hi < dims.(axis)) form
+        | Idx.Iterator _, Idx.Unbounded -> Some form
+        | _, (Idx.Unbounded | Idx.Overflow) -> None)
+    |> Option.all
 
 (* [eval rt dom ~before sub s]: the value of [s], read at a statement at position [before] whose
    loop symbols [sub] maps to indices over [r] and [q]. A read follows the read node's one
@@ -307,7 +310,7 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
             |> Option.all
             |> Option.map ~f:Idx.Index_vec.of_list
           in
-          let* args = Eval_key.arguments dom tn idcs in
+          let* args = checked_read_terms dom tn idcs in
           match writers rt tn with
           | [ pos ] when pos < before -> (
               match rt.nests.(pos) with
@@ -317,6 +320,7 @@ let eval (rt : routine) dom ~before sub (s : LL.scalar_t) : value option =
                   note (Lin { cr = 0; cq = 0; c = 0. })
               | Some n when pointwise n && covers_whole n -> (
                   let* sub' = unify n.idcs idcs in
+                  (* The same writer at different offsets can select different triangles. *)
                   let key = (pos, args) in
                   match Hashtbl.find memo key with
                   | Some res -> res
