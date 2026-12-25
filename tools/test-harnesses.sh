@@ -283,7 +283,12 @@ shell tools/test-action-durations.sh
 shell test/operations/apt_fallback.sh
 shell test/operations/ci_matrix.sh
 shell tools/test-machine-verify.sh
-shell tools/test-merge-build-check.sh
+shell tools/test-merge-build-check-scope.sh
+shell tools/test-merge-build-check-plan.sh
+shell tools/test-merge-build-check-owed.sh
+shell tools/test-merge-build-check-linux.sh
+shell tools/test-merge-build-check-loop.sh
+shell tools/test-merge-build-check-compile.sh
 shell tools/test-owed-run-tty.sh
 shell tools/test-leg-run-report.sh
 shell tools/test-leg-plan.sh
@@ -324,7 +329,7 @@ real_dune_legs() {
   printf '%s\t%s\n' tools/test-test-run-options.sh '^(89|107|120):'
   printf '%s\t%s\n' tools/test-test-run-digest.sh '^(36d|80b|80c|84|92b):'
   printf '%s\t%s\n' tools/test-test-run-bisect.sh '^(79|121):'
-  printf '%s\t%s\n' tools/test-merge-build-check.sh '#compile-output|#compile-only-real'
+  printf '%s\t%s\n' tools/test-merge-build-check-compile.sh '#compile-output|#compile-only-real'
 }
 members() {
   local tier script

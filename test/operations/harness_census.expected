@@ -334,59 +334,174 @@ tools/test-machine-verify.sh	tools/opam-env.sh
 tools/test-machine-verify.sh	tools/per-test-cap.sh
 tools/test-machine-verify.sh	tools/sweep-supervisor.sh
 tools/test-machine-verify.sh	tools/test-machine-verify.sh
-tools/test-merge-build-check.sh	.github/fleet-leg
-tools/test-merge-build-check.sh	.github/fleet-leg	declares	--only '#owed-record|#linux-shell'
-tools/test-merge-build-check.sh	.github/ship-pr-merge-build
-tools/test-merge-build-check.sh	benchmarks/*.py	declares	--only '#compile-output'
-tools/test-merge-build-check.sh	benchmarks/bench_output.py
-tools/test-merge-build-check.sh	benchmarks/bench_venv.py
-tools/test-merge-build-check.sh	benchmarks/box_gate.py
-tools/test-merge-build-check.sh	benchmarks/cell_group.py
-tools/test-merge-build-check.sh	benchmarks/cells.py
-tools/test-merge-build-check.sh	benchmarks/config_records.py
-tools/test-merge-build-check.sh	benchmarks/display_safe.py
-tools/test-merge-build-check.sh	benchmarks/dune	declares	--only '#compile-output'
-tools/test-merge-build-check.sh	benchmarks/fixture_digest.py
-tools/test-merge-build-check.sh	benchmarks/gh1002_cells.py
-tools/test-merge-build-check.sh	benchmarks/gh675_cells.py
-tools/test-merge-build-check.sh	benchmarks/ocannl_config	declares	--only '#compile-output'
-tools/test-merge-build-check.sh	benchmarks/orchestrate.py
-tools/test-merge-build-check.sh	benchmarks/runners/*.py	declares	--only '#compile-output'
-tools/test-merge-build-check.sh	benchmarks/runners/*/*.py	declares	--only '#compile-output'
-tools/test-merge-build-check.sh	benchmarks/runners/bench_common.py
-tools/test-merge-build-check.sh	benchmarks/strict_json.py
-tools/test-merge-build-check.sh	benchmarks/test/*.py	declares	--only '#compile-output'
-tools/test-merge-build-check.sh	benchmarks/test/test_cell_group.py
-tools/test-merge-build-check.sh	scripts/harness-support.sh
-tools/test-merge-build-check.sh	scripts/process-group.sh
-tools/test-merge-build-check.sh	tools/affected-tests.sh
-tools/test-merge-build-check.sh	tools/batch-backends.sh
-tools/test-merge-build-check.sh	tools/bisect-steps.sh
-tools/test-merge-build-check.sh	tools/box-jobs.sh
-tools/test-merge-build-check.sh	tools/credential-env.sh
-tools/test-merge-build-check.sh	tools/device-probe.sh
-tools/test-merge-build-check.sh	tools/dune-golden-families.sh
-tools/test-merge-build-check.sh	tools/fleet-worker-candidates.sh
-tools/test-merge-build-check.sh	tools/fmt-check.sh
-tools/test-merge-build-check.sh	tools/linux-shell-leg.sh
-tools/test-merge-build-check.sh	tools/merge-build-check-cache-io.pl
-tools/test-merge-build-check.sh	tools/merge-build-check-cache-io.pl	declares	-
-tools/test-merge-build-check.sh	tools/merge-build-check-cache-key.pl
-tools/test-merge-build-check.sh	tools/merge-build-check-cache-key.pl	declares	-
-tools/test-merge-build-check.sh	tools/merge-build-check-linux-scripts.pl
-tools/test-merge-build-check.sh	tools/merge-build-check-linux-scripts.pl	declares	-
-tools/test-merge-build-check.sh	tools/merge-build-check.sh
-tools/test-merge-build-check.sh	tools/opam-env.sh
-tools/test-merge-build-check.sh	tools/owed-run-report.sh
-tools/test-merge-build-check.sh	tools/owed-run-report.sh	declares	--only '#owed-record|#linux-shell'
-tools/test-merge-build-check.sh	tools/owed-run.sh
-tools/test-merge-build-check.sh	tools/owed-run.sh	declares	-
-tools/test-merge-build-check.sh	tools/per-test-cap.sh
-tools/test-merge-build-check.sh	tools/prepush-rewrite.sh
-tools/test-merge-build-check.sh	tools/repeat-steps.sh
-tools/test-merge-build-check.sh	tools/test-harnesses.sh
-tools/test-merge-build-check.sh	tools/test-merge-build-check.sh
-tools/test-merge-build-check.sh	tools/test-run.sh
+tools/test-merge-build-check-compile.sh	.github/ship-pr-merge-build
+tools/test-merge-build-check-compile.sh	benchmarks/*.py	declares	--only '#compile-output'
+tools/test-merge-build-check-compile.sh	benchmarks/bench_output.py
+tools/test-merge-build-check-compile.sh	benchmarks/bench_venv.py
+tools/test-merge-build-check-compile.sh	benchmarks/box_gate.py
+tools/test-merge-build-check-compile.sh	benchmarks/cell_group.py
+tools/test-merge-build-check-compile.sh	benchmarks/cells.py
+tools/test-merge-build-check-compile.sh	benchmarks/config_records.py
+tools/test-merge-build-check-compile.sh	benchmarks/display_safe.py
+tools/test-merge-build-check-compile.sh	benchmarks/dune	declares	--only '#compile-output'
+tools/test-merge-build-check-compile.sh	benchmarks/fixture_digest.py
+tools/test-merge-build-check-compile.sh	benchmarks/gh1002_cells.py
+tools/test-merge-build-check-compile.sh	benchmarks/gh675_cells.py
+tools/test-merge-build-check-compile.sh	benchmarks/ocannl_config	declares	--only '#compile-output'
+tools/test-merge-build-check-compile.sh	benchmarks/orchestrate.py
+tools/test-merge-build-check-compile.sh	benchmarks/runners/*.py	declares	--only '#compile-output'
+tools/test-merge-build-check-compile.sh	benchmarks/runners/*/*.py	declares	--only '#compile-output'
+tools/test-merge-build-check-compile.sh	benchmarks/runners/bench_common.py
+tools/test-merge-build-check-compile.sh	benchmarks/strict_json.py
+tools/test-merge-build-check-compile.sh	benchmarks/test/*.py	declares	--only '#compile-output'
+tools/test-merge-build-check-compile.sh	benchmarks/test/test_cell_group.py
+tools/test-merge-build-check-compile.sh	scripts/harness-support.sh
+tools/test-merge-build-check-compile.sh	scripts/process-group.sh
+tools/test-merge-build-check-compile.sh	tools/batch-backends.sh
+tools/test-merge-build-check-compile.sh	tools/bisect-steps.sh
+tools/test-merge-build-check-compile.sh	tools/box-jobs.sh
+tools/test-merge-build-check-compile.sh	tools/credential-env.sh
+tools/test-merge-build-check-compile.sh	tools/device-probe.sh
+tools/test-merge-build-check-compile.sh	tools/dune-golden-families.sh
+tools/test-merge-build-check-compile.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-check-compile.sh	tools/fmt-check.sh
+tools/test-merge-build-check-compile.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check-compile.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check-compile.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check-compile.sh	tools/merge-build-check.sh
+tools/test-merge-build-check-compile.sh	tools/opam-env.sh
+tools/test-merge-build-check-compile.sh	tools/owed-run.sh
+tools/test-merge-build-check-compile.sh	tools/per-test-cap.sh
+tools/test-merge-build-check-compile.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check-compile.sh	tools/repeat-steps.sh
+tools/test-merge-build-check-compile.sh	tools/test-harnesses.sh
+tools/test-merge-build-check-compile.sh	tools/test-merge-build-check-common.sh
+tools/test-merge-build-check-compile.sh	tools/test-merge-build-check-compile.sh
+tools/test-merge-build-check-compile.sh	tools/test-run.sh
+tools/test-merge-build-check-linux.sh	.github/fleet-leg
+tools/test-merge-build-check-linux.sh	.github/fleet-leg	declares	--only '#linux-shell'
+tools/test-merge-build-check-linux.sh	scripts/harness-support.sh
+tools/test-merge-build-check-linux.sh	scripts/process-group.sh
+tools/test-merge-build-check-linux.sh	tools/batch-backends.sh
+tools/test-merge-build-check-linux.sh	tools/bisect-steps.sh
+tools/test-merge-build-check-linux.sh	tools/box-jobs.sh
+tools/test-merge-build-check-linux.sh	tools/credential-env.sh
+tools/test-merge-build-check-linux.sh	tools/device-probe.sh
+tools/test-merge-build-check-linux.sh	tools/dune-golden-families.sh
+tools/test-merge-build-check-linux.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-check-linux.sh	tools/fmt-check.sh
+tools/test-merge-build-check-linux.sh	tools/linux-shell-leg.sh
+tools/test-merge-build-check-linux.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check-linux.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check-linux.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check-linux.sh	tools/merge-build-check.sh
+tools/test-merge-build-check-linux.sh	tools/opam-env.sh
+tools/test-merge-build-check-linux.sh	tools/owed-run-report.sh
+tools/test-merge-build-check-linux.sh	tools/owed-run-report.sh	declares	--only '#linux-shell'
+tools/test-merge-build-check-linux.sh	tools/owed-run.sh
+tools/test-merge-build-check-linux.sh	tools/per-test-cap.sh
+tools/test-merge-build-check-linux.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check-linux.sh	tools/repeat-steps.sh
+tools/test-merge-build-check-linux.sh	tools/test-harnesses.sh
+tools/test-merge-build-check-linux.sh	tools/test-merge-build-check-common.sh
+tools/test-merge-build-check-linux.sh	tools/test-merge-build-check-linux.sh
+tools/test-merge-build-check-linux.sh	tools/test-run.sh
+tools/test-merge-build-check-loop.sh	scripts/harness-support.sh
+tools/test-merge-build-check-loop.sh	scripts/process-group.sh
+tools/test-merge-build-check-loop.sh	tools/batch-backends.sh
+tools/test-merge-build-check-loop.sh	tools/bisect-steps.sh
+tools/test-merge-build-check-loop.sh	tools/box-jobs.sh
+tools/test-merge-build-check-loop.sh	tools/credential-env.sh
+tools/test-merge-build-check-loop.sh	tools/device-probe.sh
+tools/test-merge-build-check-loop.sh	tools/dune-golden-families.sh
+tools/test-merge-build-check-loop.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-check-loop.sh	tools/fmt-check.sh
+tools/test-merge-build-check-loop.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check-loop.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check-loop.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check-loop.sh	tools/merge-build-check.sh
+tools/test-merge-build-check-loop.sh	tools/opam-env.sh
+tools/test-merge-build-check-loop.sh	tools/owed-run.sh
+tools/test-merge-build-check-loop.sh	tools/per-test-cap.sh
+tools/test-merge-build-check-loop.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check-loop.sh	tools/repeat-steps.sh
+tools/test-merge-build-check-loop.sh	tools/test-harnesses.sh
+tools/test-merge-build-check-loop.sh	tools/test-merge-build-check-common.sh
+tools/test-merge-build-check-loop.sh	tools/test-merge-build-check-loop.sh
+tools/test-merge-build-check-loop.sh	tools/test-run.sh
+tools/test-merge-build-check-owed.sh	.github/fleet-leg
+tools/test-merge-build-check-owed.sh	.github/fleet-leg	declares	--only '#owed-record'
+tools/test-merge-build-check-owed.sh	scripts/harness-support.sh
+tools/test-merge-build-check-owed.sh	scripts/process-group.sh
+tools/test-merge-build-check-owed.sh	tools/batch-backends.sh
+tools/test-merge-build-check-owed.sh	tools/bisect-steps.sh
+tools/test-merge-build-check-owed.sh	tools/box-jobs.sh
+tools/test-merge-build-check-owed.sh	tools/credential-env.sh
+tools/test-merge-build-check-owed.sh	tools/device-probe.sh
+tools/test-merge-build-check-owed.sh	tools/dune-golden-families.sh
+tools/test-merge-build-check-owed.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-check-owed.sh	tools/fmt-check.sh
+tools/test-merge-build-check-owed.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check-owed.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check-owed.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check-owed.sh	tools/merge-build-check.sh
+tools/test-merge-build-check-owed.sh	tools/opam-env.sh
+tools/test-merge-build-check-owed.sh	tools/owed-run-report.sh	declares	--only '#owed-record'
+tools/test-merge-build-check-owed.sh	tools/owed-run.sh
+tools/test-merge-build-check-owed.sh	tools/per-test-cap.sh
+tools/test-merge-build-check-owed.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check-owed.sh	tools/repeat-steps.sh
+tools/test-merge-build-check-owed.sh	tools/test-harnesses.sh
+tools/test-merge-build-check-owed.sh	tools/test-merge-build-check-common.sh
+tools/test-merge-build-check-owed.sh	tools/test-merge-build-check-owed.sh
+tools/test-merge-build-check-owed.sh	tools/test-run.sh
+tools/test-merge-build-check-plan.sh	scripts/harness-support.sh
+tools/test-merge-build-check-plan.sh	scripts/process-group.sh
+tools/test-merge-build-check-plan.sh	tools/batch-backends.sh
+tools/test-merge-build-check-plan.sh	tools/bisect-steps.sh
+tools/test-merge-build-check-plan.sh	tools/box-jobs.sh
+tools/test-merge-build-check-plan.sh	tools/credential-env.sh
+tools/test-merge-build-check-plan.sh	tools/device-probe.sh
+tools/test-merge-build-check-plan.sh	tools/dune-golden-families.sh
+tools/test-merge-build-check-plan.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-check-plan.sh	tools/fmt-check.sh
+tools/test-merge-build-check-plan.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check-plan.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check-plan.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check-plan.sh	tools/merge-build-check.sh
+tools/test-merge-build-check-plan.sh	tools/opam-env.sh
+tools/test-merge-build-check-plan.sh	tools/owed-run.sh
+tools/test-merge-build-check-plan.sh	tools/per-test-cap.sh
+tools/test-merge-build-check-plan.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check-plan.sh	tools/repeat-steps.sh
+tools/test-merge-build-check-plan.sh	tools/test-harnesses.sh
+tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-common.sh
+tools/test-merge-build-check-plan.sh	tools/test-merge-build-check-plan.sh
+tools/test-merge-build-check-plan.sh	tools/test-run.sh
+tools/test-merge-build-check-scope.sh	scripts/harness-support.sh
+tools/test-merge-build-check-scope.sh	scripts/process-group.sh
+tools/test-merge-build-check-scope.sh	tools/affected-tests.sh
+tools/test-merge-build-check-scope.sh	tools/batch-backends.sh
+tools/test-merge-build-check-scope.sh	tools/bisect-steps.sh
+tools/test-merge-build-check-scope.sh	tools/box-jobs.sh
+tools/test-merge-build-check-scope.sh	tools/credential-env.sh
+tools/test-merge-build-check-scope.sh	tools/device-probe.sh
+tools/test-merge-build-check-scope.sh	tools/dune-golden-families.sh
+tools/test-merge-build-check-scope.sh	tools/fleet-worker-candidates.sh
+tools/test-merge-build-check-scope.sh	tools/fmt-check.sh
+tools/test-merge-build-check-scope.sh	tools/merge-build-check-cache-io.pl
+tools/test-merge-build-check-scope.sh	tools/merge-build-check-cache-key.pl
+tools/test-merge-build-check-scope.sh	tools/merge-build-check-linux-scripts.pl
+tools/test-merge-build-check-scope.sh	tools/merge-build-check.sh
+tools/test-merge-build-check-scope.sh	tools/opam-env.sh
+tools/test-merge-build-check-scope.sh	tools/owed-run.sh
+tools/test-merge-build-check-scope.sh	tools/per-test-cap.sh
+tools/test-merge-build-check-scope.sh	tools/prepush-rewrite.sh
+tools/test-merge-build-check-scope.sh	tools/repeat-steps.sh
+tools/test-merge-build-check-scope.sh	tools/test-harnesses.sh
+tools/test-merge-build-check-scope.sh	tools/test-merge-build-check-common.sh
+tools/test-merge-build-check-scope.sh	tools/test-merge-build-check-scope.sh
+tools/test-merge-build-check-scope.sh	tools/test-run.sh
 tools/test-merge-build-replay.sh	.github/ship-pr-merge-build
 tools/test-merge-build-replay.sh	scripts/harness-support.sh
 tools/test-merge-build-replay.sh	tools/fleet-worker-candidates.sh
@@ -475,7 +590,8 @@ tools/test-real-dune-registrations.sh	tools/harness-skips-ci-shell-dune.txt
 tools/test-real-dune-registrations.sh	tools/opam-env.sh
 tools/test-real-dune-registrations.sh	tools/test-*.sh	declares	--only '^1:'
 tools/test-real-dune-registrations.sh	tools/test-harnesses.sh
-tools/test-real-dune-registrations.sh	tools/test-merge-build-check.sh	declares	--only '^2:'
+tools/test-real-dune-registrations.sh	tools/test-merge-build-check-common.sh	declares	--only '^2:'
+tools/test-real-dune-registrations.sh	tools/test-merge-build-check-compile.sh	declares	--only '^2:'
 tools/test-real-dune-registrations.sh	tools/test-real-dune-registrations.sh
 tools/test-real-dune-registrations.sh	tools/test-test-run-bisect.sh	declares	--only '^2:'
 tools/test-real-dune-registrations.sh	tools/test-test-run-digest.sh	declares	--only '^2:'

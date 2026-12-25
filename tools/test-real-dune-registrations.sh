@@ -8,7 +8,7 @@
 # Leg 1 compares the live registry with the independently generated
 # discovery output. Leg 2 runs the discovered legs with NO_DUNE=1.
 # affected-reads: scripts/test-*.sh tools/test-*.sh benchmarks/test-*.sh test/operations/apt_fallback.sh test/operations/ci_matrix.sh --only '^1:'
-# affected-reads: tools/test-test-run-options.sh tools/test-test-run-digest.sh tools/test-test-run-bisect.sh tools/test-merge-build-check.sh --only '^2:'
+# affected-reads: tools/test-test-run-options.sh tools/test-test-run-digest.sh tools/test-test-run-bisect.sh tools/test-merge-build-check-compile.sh tools/test-merge-build-check-common.sh --only '^2:'
 # affected-reads: test/operations/harness_real_dune_legs.expected
 #
 # Boundary (fail-closed):

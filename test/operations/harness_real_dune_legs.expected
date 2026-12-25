@@ -33,8 +33,13 @@ tools/test-leg-fail-lines.sh
 tools/test-leg-plan.sh
 tools/test-leg-run-report.sh
 tools/test-machine-verify.sh
-tools/test-merge-build-check.sh	--compile-only models #2170 x #2173 through real Dune #compile-only-real
-tools/test-merge-build-check.sh	the real compile-tier fixture rule has stable output and retains failures #compile-output
+tools/test-merge-build-check-compile.sh	--compile-only models #2170 x #2173 through real Dune #compile-only-real
+tools/test-merge-build-check-compile.sh	the real compile-tier fixture rule has stable output and retains failures #compile-output
+tools/test-merge-build-check-linux.sh
+tools/test-merge-build-check-loop.sh
+tools/test-merge-build-check-owed.sh
+tools/test-merge-build-check-plan.sh
+tools/test-merge-build-check-scope.sh
 tools/test-merge-build-replay.sh
 tools/test-mutation-run.sh
 tools/test-owed-run-tty.sh
