@@ -600,7 +600,7 @@
   arrayjit.utils))
 
 (test
- ; ocannl-backend: none -- pure layout of a synthetic working group.
+ ; ocannl-backend: none -- pure layout of synthetic working and constant groups.
  (name test_link_layout)
  (package arrayjit)
  (deps ocannl_config ocannl_ambient)

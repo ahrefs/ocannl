@@ -3310,6 +3310,24 @@
    %{dep:../../benchmarks/runners/ocannl/bench_conv_diag.exe})))
 
 (test
+ (name bench_rank_seed)
+ (package neural_nets_lib)
+ (deps
+  ocannl_config
+  (env_var OCANNL_BACKEND))
+ (modules bench_rank_seed)
+ (libraries
+  base
+  unix
+  fresh_process
+  arrayjit.autotune
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict)
+ (action
+  (run %{test} %{dep:../../benchmarks/runners/ocannl/bench_rank_site.exe})))
+
+(test
  ; ocannl-backend: none -- links no backend: it formats and re-parses JSON strings.
  (name bench_result_line)
  (package neural_nets_lib)

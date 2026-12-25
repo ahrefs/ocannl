@@ -262,6 +262,15 @@ let () =
       reached);
   p_all ~min:1 "each exempted placement-shaping or untimed-model key is still within tune's reach"
     reached_unread_exemptions ~f:(fun (key, _) -> Set.mem tune_reach key);
+  (* [include Ll_print] makes an unqualified [For_optimize.dump] type-check, but the source walk
+     only follows the explicitly qualified calls across this boundary. *)
+  let optimize_keys = Set.of_list (module String) (external_keys [ "Low_level"; "optimize" ]) in
+  p_all "Low_level.optimize reaches every key read by the IR dump"
+    (external_keys [ "Ll_print"; "For_optimize"; "dump" ])
+    ~f:(fun key ->
+      let reached = Set.mem optimize_keys key in
+      if not reached then eprintf "%s is outside Low_level.optimize's reach\n" key;
+      reached);
   (* Which directories the census came from is part of the golden, so that a glob which stops
      matching -- a renamed directory, a source layout change -- reads as a diff rather than as a
      quietly smaller census (gh-ocannl-592). By NAME: the file count was a tally of the repository,
