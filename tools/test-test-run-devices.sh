@@ -38,7 +38,7 @@
 #      (gh-ocannl-1033), against faked KFD topologies and a faked NVIDIA
 #      device.
 #  48. hip on a small SDMA pool (minix's recorded topology) and on a larger one
-#      (tuf's) is capped at that box's per-slot width, announced and recorded;
+#      (tuf's) is capped at that box's measured width, announced and recorded;
 #      cuda on a native NVIDIA boot is capped at its own, and so is a CPU
 #      backend on the fleet's rog-nv-linux (named by a faked FLEET_LOCAL_BOX,
 #      or by the hostname through FLEET_HOSTNAME_MAP; gh-ocannl-1065), with
@@ -56,7 +56,7 @@
 #      or an unread answer gets hip's width; cc on the fleet's rog gets the CPU
 #      width; hip and cc beside a small pool on rog take the tighter.
 #  52. the native widths derive from one place: each hip cap is its measured
-#      budget over its slot count, and the numbers are the measured ones.
+#      budget divided by the number of concurrent hip batches.
 #  75-77 sit just before leg 70: a wedged device cannot hold a batch
 #      (gh-ocannl-1211).
 #  75. a test past --test-cap ends the run as TIMEOUT (142) naming it, the test
@@ -652,16 +652,15 @@ fi
 }
 harness_leg_run '64: plan prints what run would do #width' leg_64
 
-# Leg 52: one place for the numbers. A hip cap is not a literal of its own
-# but its measured budget over its box's slot count, so a change to either
-# moves it; and the values are the measured ones (lukstafi/ludics-lite#316,
-# #344, #391), pinned here so an edit to box-jobs.sh has to say what it measured.
+# Leg 52: each hip cap divides the measured budget by the number of batches
+# that can hold the GPU (minix's slots, tuf's GPU tokens). Pin both the
+# derivation and the measurements (lukstafi/ludics-lite#316, #344, #391).
 leg_52() {
 native_consts=$(
   . "$JOBS_SRC"
   printf '%s/%s/%s/%s/%s/%s/%s/%s/%s/%s/%s/%s' "$BOX_JOBS_SDMA_CAP" \
     "$BOX_JOBS_SDMA_BUDGET" "$BOX_JOBS_SDMA_SLOTS" "$BOX_JOBS_SDMA_SLOT_CAP" \
-    "$BOX_JOBS_WIDE_SDMA_BUDGET" "$BOX_JOBS_WIDE_SDMA_SLOTS" "$BOX_JOBS_WIDE_SDMA_SLOT_CAP" \
+    "$BOX_JOBS_WIDE_SDMA_BUDGET" "$BOX_JOBS_WIDE_SDMA_TOKENS" "$BOX_JOBS_WIDE_SDMA_TOKEN_CAP" \
     "$BOX_JOBS_NATIVE_NVIDIA_SLOTS" "$BOX_JOBS_NATIVE_CUDA_TOKENS" "$BOX_JOBS_NATIVE_CUDA_CAP" \
     "$BOX_JOBS_NATIVE_CPU_CAP" "$BOX_JOBS_SDMA_MEASURED_POOL"
 )
@@ -672,12 +671,12 @@ native_detail=
   grep -q '^BOX_JOBS_SDMA_SLOT_CAP=\$((BOX_JOBS_SDMA_BUDGET / BOX_JOBS_SDMA_SLOTS))$' "$JOBS_SRC" ||
   native_detail="BOX_JOBS_SDMA_SLOT_CAP is not derived from the SDMA budget and the slot count"
 [ -n "$native_detail" ] ||
-  grep -q '^BOX_JOBS_WIDE_SDMA_SLOT_CAP=\$((BOX_JOBS_WIDE_SDMA_BUDGET / BOX_JOBS_WIDE_SDMA_SLOTS))$' "$JOBS_SRC" ||
-  native_detail="BOX_JOBS_WIDE_SDMA_SLOT_CAP is not derived from the wide-pool budget and the slot count"
+  grep -q '^BOX_JOBS_WIDE_SDMA_TOKEN_CAP=\$((BOX_JOBS_WIDE_SDMA_BUDGET / BOX_JOBS_WIDE_SDMA_TOKENS))$' "$JOBS_SRC" ||
+  native_detail="BOX_JOBS_WIDE_SDMA_TOKEN_CAP is not derived from the wide-pool budget and the GPU token count"
 if [ -z "$native_detail" ]; then
-  report 0 "native: the per-slot widths derive from box-jobs.sh's measured numbers"
+  report 0 "native: the batch widths derive from box-jobs.sh's measured numbers"
 else
-  report 1 "native: the per-slot widths derive from box-jobs.sh's measured numbers" "$native_detail"
+  report 1 "native: the batch widths derive from box-jobs.sh's measured numbers" "$native_detail"
 fi
 }
 harness_leg_run '52: the native widths come from one place #width' leg_52
