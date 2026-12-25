@@ -32,12 +32,33 @@ let run_case ~ctx ~prefix ~expect_swapped =
       ~label:[ prefix ^ "_x" ]
       ~batch_dims:[] ~input_dims:[] ~output_dims:[ 4 ] ()
   in
-  let z_a = NTDSL.term ~fetch_op:(Constant 0.) ~label:[ prefix ^ "_za" ] ~output_dims:[ 4 ] () in
-  let z_b = NTDSL.term ~fetch_op:(Constant 0.) ~label:[ prefix ^ "_zb" ] ~output_dims:[ 4 ] () in
-  let%op out = z_a + z_b + x in
-  List.iter [ z_a; z_b; out ] ~f:(fun t -> Train.set_materialized t.Tensor.value);
+  let a =
+    Tensor.term ~grad_spec:Tensor.Require_grad ~label:[ prefix ^ "_a" ] ~output_dims:[ 4 ] ()
+  in
+  let b =
+    Tensor.term ~grad_spec:Tensor.Require_grad ~label:[ prefix ^ "_b" ] ~output_dims:[ 4 ] ()
+  in
+  let z_a = (Option.value_exn a.Tensor.diff).Tensor.grad in
+  let z_b = (Option.value_exn b.Tensor.diff).Tensor.grad in
+  let out = NTDSL.term ~label:[ prefix ^ "_out" ] ~output_dims:[ 4 ] () in
+  List.iter [ z_a; z_b; out.Tensor.value ] ~f:Train.set_materialized;
   Tn.set_observable out.Tensor.value;
-  let comp = Train.forward out in
+  let zero tn shape =
+    Ir.Assignments.comp
+      ~embedded:(Set.singleton (module Tn) tn)
+      (Ir.Assignments.Leaf
+         (Fetch { array = tn; fetch_op = Constant 0.; dims = lazy (Shape.to_dims shape) }))
+  in
+  let comp =
+    Ir.Assignments.sequence
+      [
+        zero z_a a.Tensor.shape;
+        zero z_b b.Tensor.shape;
+        [%cd
+          out =: a.grad + b.grad;
+          out =+ x];
+      ]
+  in
   let ctx, shipped = Context.compile ~name:prefix ctx comp Ir.Indexing.Empty in
   let shipped_src = Test_utils.Generated.read prefix in
   Train.run ctx shipped;
@@ -45,10 +66,7 @@ let run_case ~ctx ~prefix ~expect_swapped =
   let segs = H.open_segments shipped in
   let shipped_seg = List.hd_exn segs in
   let shipped_zeros = zeros_of shipped_seg.LL.llc in
-  let expected_shipped_zeros =
-    if expect_swapped then [ z_b.Tensor.value; z_a.Tensor.value ]
-    else [ z_a.Tensor.value; z_b.Tensor.value ]
-  in
+  let expected_shipped_zeros = if expect_swapped then [ z_b; z_a ] else [ z_a; z_b ] in
   let recompiled_name = Printf.sprintf "%s__kernel0" prefix in
   let bind, compile =
     H.compile_shipped_kernel ~ctx ~bindings:Ir.Indexing.Empty ~i:0 shipped shipped_seg
@@ -77,6 +95,8 @@ let run_case ~ctx ~prefix ~expect_swapped =
        %s\n\
        %!"
       prefix shipped_src recompiled_src;
+  let ctx = Context.set_values ctx z_a [| 100.; 100.; 100.; 100. |] in
+  let ctx = Context.set_values ctx z_b [| 200.; 200.; 200.; 200. |] in
   let ctx = Context.set_values ctx out.Tensor.value [| -99.; -99.; -99.; -99. |] in
   bind recompiled;
   Train.run ctx recompiled;
@@ -96,8 +116,10 @@ let () =
   let backend = Context.backend_name ctx in
   eprintf "shipped_kernel_order: on the %s backend (not part of the golden)\n%!" backend;
   Test_utils.Generated.init ~backend_name:backend;
-  (* Leg 1: buffer_aliasing off (default) -- zero order stays [z_a; z_b] and recompilation emits the
-     same IR and generated source. *)
+  (* Leg 1: explicitly disable buffer_aliasing so an inherited OCANNL_BUFFER_ALIASING=true cannot
+     sink zeros on this leg -- zero order stays [z_a; z_b] and recompilation emits the same IR and
+     generated source. *)
+  Unix.putenv "OCANNL_BUFFER_ALIASING" "false";
   let ( ctx,
         off_one_seg,
         off_shipped_order,
