@@ -1330,6 +1330,7 @@ type fission = private {
   tuples : fission_segment list;
   scheduled : Low_level.Scheduled.open_;
 }
+(** Compile [scheduled]. The [tuples] pair its kernel views with their kind, input and schedule. *)
 
 val fission_result :
   ?scatter_packets:bool ->
@@ -1342,6 +1343,7 @@ val fission_result :
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   (fission, refusal) Result.t
+(** Like {!fission_segmented}, retaining the scheduled routine for compilation. *)
 
 val replay_result :
   ?scatter_packets:bool ->
@@ -1353,6 +1355,7 @@ val replay_result :
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   (fission, refusal) Result.t
+(** Like {!fission_replay}, retaining the replayed routine for compilation. *)
 
 val fission :
   ?promote_locals:bool ->
@@ -1364,6 +1367,7 @@ val fission :
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   fission
+(** Like {!fission_scheduled}, retaining the plan and scheduled routine for compilation. *)
 
 val default_schedule :
   facts:Device_description.backend_facts ->
@@ -1371,6 +1375,7 @@ val default_schedule :
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
   Low_level.Scheduled.open_
+(** The scheduled routine whose kernel views {!maybe_default_schedules} returns. *)
 
 val maybe_default_schedules_classified :
   facts:Device_description.backend_facts ->

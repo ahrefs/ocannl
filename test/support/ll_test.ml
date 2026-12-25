@@ -794,7 +794,8 @@ let link ?ctx ?program ?bindings ?default_schedule ~name o =
   | Error failure -> Ir.Schedule_outcome.raise_failure failure
 
 (** Build hand-written kernels in order. Independent analyses of shared nodes make fresh records, so
-    reuse the routine's record at their next occurrence. *)
+    reuse the routine's record at their next occurrence. Each builder optimizes in its supplied
+    context as required by {!LL.Scheduled.build}. *)
 let stitch_segments (first : LL.optimized) builders =
   LL.Scheduled.build_exn first.optimize_ctx
     ((fun _ -> first) :: builders)

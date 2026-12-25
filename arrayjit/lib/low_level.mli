@@ -2316,7 +2316,8 @@ module Scheduled : sig
     f:(optimize_ctx -> traced_store -> 'a -> (optimized * 'b, 'e) Result.t) ->
     (open_ * 'b list, 'e) Result.t
   (** Apply steps in order, each receiving the preceding state and the records already registered. A
-      step may add records but may not replace one. *)
+      step must derive its returned [optimize_ctx] from the one it receives, since that result
+      becomes the state of the entire routine. It may add records but may not replace one. *)
 
   val build_exn :
     optimize_ctx -> 'a list -> f:(optimize_ctx -> traced_store -> 'a -> optimized) -> open_
@@ -2332,6 +2333,8 @@ module Scheduled : sig
   (** Rewrite code and narrow membership. Keep the original if all kernels disappear. *)
 
   val seal : lowered:optimized -> open_ -> sealed_routine * sealed * traced_store
+  (** Return the lowering and schedule sealed with the same placement, followed by the lowering's
+      store extended with the schedule's additions. The lowering itself keeps its original store. *)
 end
 
 type footprint = {
