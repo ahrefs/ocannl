@@ -28,10 +28,20 @@ module Hip =
 let a = PPrint.string "a"
 let b = PPrint.string "b"
 
-let render doc =
+let render ?(width = 110) doc =
   let buffer = Buffer.create 128 in
-  PPrint.ToBuffer.pretty 1.0 110 buffer doc;
+  PPrint.ToBuffer.pretty 1.0 width buffer doc;
   Buffer.contents buffer
+
+(* One representative per shared Relu_gate arm, forcing both layouts even for the shortest integer
+   predicate and the longest half intrinsic. *)
+let () =
+  List.iter
+    Ops.[ int32; bfloat16; half; single; double; uint4x32; uint32; uint64 ]
+    ~f:(fun prec ->
+      let gate = Cuda.binop_syntax prec Ops.Relu_gate a b in
+      Stdlib.Printf.printf "Relu_gate %s\n%s\n%s\n" (Ops.prec_string prec) (render ~width:12 gate)
+        (render ~width:120 gate))
 
 let () =
   p "CUDA bfloat16 addition keeps its intrinsic"

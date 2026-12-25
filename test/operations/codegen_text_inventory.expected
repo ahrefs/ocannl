@@ -49,6 +49,7 @@ vec_splat [Ir.Vector_spelling.vec_splat]
 == goldens holding emitted kernel or IR text ==
 roots scanned: arrayjit/test, test
 arrayjit/test/test_cross_cse.expected [c ll] markers c-for c-prec-cast ll-assign ll-loop; re-run by @arrayjit/test/runtest-test_cross_cse
+arrayjit/test/test_cuda_like_config.expected [derived] beside arrayjit/test/test_cuda_like_config.ml; re-run by @arrayjit/test/runtest-test_cuda_like_config
 arrayjit/test/test_local_scope_init.expected [c] markers c-for c-prec-cast; re-run by @arrayjit/test/runtest-test_local_scope_init
 arrayjit/test/test_vectorized_codegen.expected [c] markers c-align-attr c-decl-banner c-for c-logic-banner c-prec-cast c-restrict; re-run by @arrayjit/test/runtest-test_vectorized_codegen
 arrayjit/test/test_zero_out_codegen.expected [c] markers c-align-attr c-decl-banner c-for c-logic-banner c-prec-cast; re-run by @arrayjit/test/runtest-test_zero_out_codegen
