@@ -169,9 +169,9 @@ let compile_and_estimate ?(probe = false) ~what ~form ctx comp =
     if probe then floor := Some (floor_of ~what ctx o);
     let segments =
       match form with
-      | Unscheduled -> [ o ]
+      | Unscheduled -> Ir.Low_level.Scheduled.whole o
       | Default ->
-          Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+          Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
             ~limits:(Context.hardware_limits ctx) ~static_indices:[] o
     in
     let before = AC.snapshot () in
@@ -379,7 +379,7 @@ let fusion () =
   let ctx = Context.auto () in
   let floor = ref None and seeded = ref None and unscheduled = ref None in
   let lowered_transform o =
-    unscheduled := Some (Context.link_delta ctx o [ o ]);
+    unscheduled := Some (Context.link_delta ctx o (Ir.Low_level.Scheduled.whole o));
     floor := Some (floor_of ~what:"fusion" ctx o);
     seeded := Some (Context.link_floor ~domain:Seeded_search ctx o);
     let can_seed limits = Sched.seedable_shared_target ~limits o prod.Tensor.value in
@@ -400,7 +400,7 @@ let fusion () =
     in
     p "a rounded half read keeps mixed-input f32 fusion possible"
       (Sched.seedable_shared_target ~limits:Ll_test.f16_mma_limits rounded prod.Tensor.value);
-    Ok [ fused prod o ]
+    Ok (Ir.Low_level.Scheduled.whole (fused prod o))
   in
   let before = AC.snapshot () in
   let ctx', routine =
@@ -504,7 +504,7 @@ let straight_line () =
         | Ok placements -> placements
         | Error refusal -> failwith (Sexp.to_string (Tn.Placements.sexp_of_refusal refusal))
       in
-      Ok [ { post with optimize_ctx = { post.optimize_ctx with placements } } ]
+      Ok (LL.Scheduled.whole { post with optimize_ctx = { post.optimize_ctx with placements } })
     in
     let result, hits =
       count_hits (fun () ->
@@ -531,7 +531,7 @@ let straight_line () =
      while the mutated planner reuses bytes between successive kernels. *)
   let enable_aliasing (base : LL.optimized) =
     Unix.putenv "OCANNL_BUFFER_ALIASING" "true";
-    Ok (List.map (LL.flat_lines [ base.llc ]) ~f:(fun llc -> { base with llc }))
+    Ok (LL.Scheduled.cut base (LL.flat_lines [ base.llc ]))
   in
   let result, hits =
     Exn.protect

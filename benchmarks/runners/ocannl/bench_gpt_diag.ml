@@ -135,7 +135,7 @@ let () =
     (match Autotune.seeded_transform ~on_choice:(fun c -> choice := Some c) ctx bindings with
     | None -> Stdio.printf "seeded default: inactive here\n"
     | Some transform ->
-        ignore (Ir.Schedule.or_raise_transform (transform opt) : Ir.Low_level.optimized list));
+        ignore (Ir.Schedule.or_raise_transform (transform opt) : Ir.Low_level.Scheduled.open_));
     Option.iter !choice ~f:(fun (c : Autotune.seeded_choice) ->
         Stdio.printf
           "seeded default: %d segments seeded, %d default segments refined, %d reductions split%s\n"

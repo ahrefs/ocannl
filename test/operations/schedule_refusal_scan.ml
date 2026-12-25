@@ -75,6 +75,8 @@ let fission =
       "finalize_segments";
       "resolve_derived_segments";
       "resolve_replayed_segments";
+      "fission_result";
+      "replay_result";
       "fission_segmented";
       "fission_replay";
     ]

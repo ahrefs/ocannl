@@ -112,7 +112,7 @@ let execute ~name ~transform =
   let o = L.optimize ~name (program ()) in
   let ctx, routine =
     Context.link
-      (Context.compile_lowered ~lowered_transform:transform (Lazy.force L.base_ctx)
+      (Context.compile_lowered ~kernels_transform:transform (Lazy.force L.base_ctx)
          (Context.lowering_as_written ~name o))
   in
   let ctx = L.run_linked (ctx, routine) ~seed:prefill in
@@ -128,13 +128,12 @@ let check_values ~what got =
 type arm = {
   arm : string;
   folds : bool;  (** The arm folds the reduction's zero, which the sort made adjacent to it. *)
-  fission :
-    LL.optimized -> ([ `Normal | `Zeros | `Solo ] * LL.optimized * S.schedule * LL.optimized) list;
+  fission : LL.optimized -> S.fission;
 }
 
 let gpu_fission ~keep o =
   let keep_mapping = if keep then S.fission_keep_mapping ~is_gpu:true ~limits else None in
-  S.fission_scheduled ~promote_locals:true ?keep_mapping ~preset:(S.default_gpu ~limits)
+  S.fission ~promote_locals:true ?keep_mapping ~preset:(S.default_gpu ~limits)
     ~zero_sched:(S.zero_expansion ~limits) ~static_indices:[] o
 
 (* The folded zeros are the per-segment sketch candidates' pipeline: the tuner's own segmentation
@@ -143,7 +142,7 @@ let gpu_fission ~keep o =
 let tuner_fission o =
   let target = L.synthetic_gpu ~limits () in
   let plan, _ = L.tuner_segments ~target o in
-  snd (L.tuner_replay ~target ~plan ~schedule:(fun _ _ -> None) o)
+  L.tuner_replay_result ~target ~plan ~schedule:(fun _ _ -> None) o
 
 let arms =
   [
@@ -154,9 +153,7 @@ let arms =
       arm = "CPU pipeline";
       folds = false;
       fission =
-        S.fission_scheduled ~preset:(S.default_cpu ~min_work:0)
-          ~zero_sched:(fun _ -> [])
-          ~static_indices:[];
+        S.fission ~preset:(S.default_cpu ~min_work:0) ~zero_sched:(fun _ -> []) ~static_indices:[];
     };
   ]
 
@@ -167,7 +164,7 @@ let () =
     ~f:(fun (tn, values) ->
       Array.for_alli values ~f:(fun k v -> not (Float.equal v (expected tn).(k))));
   printf "--- reference: no transform, the original statement order ---\n";
-  let o, reference = execute ~name:"zrr_reference" ~transform:(fun o -> [ o ]) in
+  let o, reference = execute ~name:"zrr_reference" ~transform:LL.Scheduled.whole in
   p "reference: the optimized code keeps every zero, the repeated one included"
     (List.equal Tn.equal (zero_order (LL.flat_lines [ o.LL.llc ])) original_order);
   check_values ~what:"reference" reference;
@@ -177,8 +174,8 @@ let () =
       let _, got =
         execute ~name:(Printf.sprintf "zrr_arm%d" n) ~transform:(fun o ->
             let segs = fission o in
-            segments := segs;
-            List.map segs ~f:(fun (_, _, _, post) -> post))
+            segments := segs.tuples;
+            segs.scheduled)
       in
       let order =
         List.concat_map !segments ~f:(fun (_, pre, _, _) ->

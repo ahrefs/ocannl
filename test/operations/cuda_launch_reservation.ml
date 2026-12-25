@@ -147,16 +147,16 @@ let serial_frame_program ?index ~first_id ~name ~graph n =
    segmentation is applied as given, never coalesced, so the cut is the test's. *)
 let two_segments ~static_indices (o : Ir.Low_level.optimized) =
   let frame_statements = List.length (Ir.Low_level.flat_lines [ o.llc ]) - 1 in
-  let _, tuples =
+  let result =
     Ir.Schedule.or_raise_transform
-      (Ir.Schedule.fission_replay
+      (Ir.Schedule.replay_result
          ~plan:[ (`Solo, frame_statements); (`Solo, 1) ]
          ~schedule:(fun _ _ -> Ok None)
          ~preset:(fun _ -> Ok [])
          ~zero_sched:(fun _ -> [])
          ~static_indices o)
   in
-  List.map tuples ~f:(fun (_, _, _, post) -> post)
+  result.scheduled
 
 let link_program ?ctx ?(bindings = Idx.Empty) ~name ~graph (o, out) =
   let linked =
@@ -165,7 +165,7 @@ let link_program ?ctx ?(bindings = Idx.Empty) ~name ~graph (o, out) =
       let ctx = match ctx with Some ctx -> ctx | None -> Lazy.force base_ctx in
       let static_indices = Idx.bound_symbols bindings in
       Context.link
-        (Context.compile_lowered ~lowered_transform:(two_segments ~static_indices) ctx
+        (Context.compile_lowered ~kernels_transform:(two_segments ~static_indices) ctx
            (Context.lowering_as_written ~name ~bindings o))
   in
   (linked, out)

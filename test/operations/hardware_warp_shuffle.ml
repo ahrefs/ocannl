@@ -538,7 +538,7 @@ let () =
   let outcome =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun x -> Ok [ x ])
+         ~lowered_transform:(fun x -> Ok (Ir.Low_level.Scheduled.whole x))
          ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx)
          (Context.lowering_as_written ~name o))
       ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.Candidate)
@@ -689,7 +689,7 @@ let () =
   let outcome =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun x -> Ok [ x ])
+         ~lowered_transform:(fun x -> Ok (Ir.Low_level.Scheduled.whole x))
          ~provenance:Ir.Schedule_outcome.Candidate (Lazy.force L.base_ctx)
          (Context.lowering_as_written ~name o))
       ~f:(Context.link_outcome ~provenance:Ir.Schedule_outcome.Candidate)
@@ -1697,7 +1697,7 @@ let () =
      p gpu_claim
        (match
           Context.compile_lowered_outcome
-            ~lowered_transform:(fun x -> Ok [ x ])
+            ~lowered_transform:(fun x -> Ok (Ir.Low_level.Scheduled.whole x))
             ~provenance:Outcome.User_schedule (Lazy.force L.base_ctx)
             (Context.lowering_as_written ~name:"v1463_partial_x_gpu" o)
         with

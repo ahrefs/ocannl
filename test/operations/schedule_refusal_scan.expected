@@ -17,6 +17,8 @@ control: fission detects every spelling in promote_and_schedule: true
 control: fission detects every spelling in finalize_segments: true
 control: fission detects every spelling in resolve_derived_segments: true
 control: fission detects every spelling in resolve_replayed_segments: true
+control: fission detects every spelling in fission_result: true
+control: fission detects every spelling in replay_result: true
 control: fission detects every spelling in fission_segmented: true
 control: fission detects every spelling in fission_replay: true
 control: missing collect_units is refused: true
@@ -33,6 +35,8 @@ control: missing promote_and_schedule is refused: true
 control: missing finalize_segments is refused: true
 control: missing resolve_derived_segments is refused: true
 control: missing resolve_replayed_segments is refused: true
+control: missing fission_result is refused: true
+control: missing replay_result is refused: true
 control: missing fission_segmented is refused: true
 control: missing fission_replay is refused: true
 control: raise-free sketch_schedule: no unmarked raises through sketch_schedule: true

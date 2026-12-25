@@ -223,28 +223,28 @@ let () =
             (* As a per-segment candidate compiles: the site's segment takes the seed, every other
                segment its kind's [`Search] preset. *)
             let plan, ci, _ = segmentation o in
-            List.map
-              (snd
-                 (Ir.Schedule.or_raise_transform
-                    (Autotune.tuner_fission_replay ~plan
-                       ~schedule:(fun i pre ->
-                         if i = ci then Result.map (seed_schedule enum pre) ~f:Option.some
-                         else Ok None)
-                       ~is_gpu:false ~limits
-                       ~preset:(fun seg ->
-                         Ok
-                           (Autotune.segment_preset ~presets:`Search ~is_gpu:false ~is_cpu:true
-                              ~limits seg))
-                       ~static_indices:[] o)))
-              ~f:(fun (_, _, _, post) -> post)
-          else [ Sched.apply (Ir.Schedule.or_raise_transform (seed_schedule enum o)) o ])
+            (Ir.Schedule.or_raise_transform
+               (Autotune.tuner_replay_result ~plan
+                  ~schedule:(fun i pre ->
+                    if i = ci then Result.map (seed_schedule enum pre) ~f:Option.some else Ok None)
+                  ~is_gpu:false ~limits
+                  ~preset:(fun seg ->
+                    Ok
+                      (Autotune.segment_preset ~presets:`Search ~is_gpu:false ~is_cpu:true ~limits
+                         seg))
+                  ~static_indices:[] o))
+              .scheduled
+          else
+            LL.Scheduled.whole
+              (Sched.apply (Ir.Schedule.or_raise_transform (seed_schedule enum o)) o))
     in
     match
       let ctx, routine =
         match transform with
         | None -> Context.compile w.w_ctx (named variant w.w_comp) Ir.Indexing.Empty
         | Some lowered_transform ->
-            Context.compile ~lowered_transform w.w_ctx (named variant w.w_comp) Ir.Indexing.Empty
+            Context.compile ~kernels_transform:lowered_transform w.w_ctx (named variant w.w_comp)
+              Ir.Indexing.Empty
       in
       let ctx = Context.run ctx routine in
       let values = Context.get_values ctx w.w_out.Tensor.value in

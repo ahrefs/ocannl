@@ -145,9 +145,9 @@ let untuned () =
     | None -> Context.compile ctx comp Ir.Indexing.Empty
     | Some transform ->
         Context.compile
-          ~lowered_transform:(fun opt ->
+          ~kernels_transform:(fun opt ->
             let posts = Ir.Schedule.or_raise_transform (transform opt) in
-            digest := Some (digest_of posts);
+            digest := Some (digest_of (Ir.Low_level.Scheduled.segments posts));
             posts)
           ctx comp Ir.Indexing.Empty
   in

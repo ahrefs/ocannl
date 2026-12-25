@@ -138,7 +138,7 @@ let () =
   let root = Context.decide_materialized (Context.auto ()) [ mid ] in
   let root_nodes = Tn.Placements.nodes (Context.placements root) in
   let lower name = Context.lower ~name root forward empty in
-  let candidate name ~f = Context.compile_lowered ~lowered_transform:f root (lower name) in
+  let candidate name ~f = Context.compile_lowered ~kernels_transform:f root (lower name) in
   let failed = "injected transform failure" in
   let held = ref None in
   p "a candidate failing after it placed a node is reported"
@@ -156,11 +156,10 @@ let () =
         let statement = function LL.Comment _ -> false | _ -> true in
         match List.filter (LL.flat_lines [ o.LL.llc ]) ~f:statement with
         | first :: rest ->
-            [
-              { o with LL.llc = first };
-              hold declared (mint tile_b { o with LL.llc = LL.unflat_lines rest });
-            ]
-        | [] -> [ o ])
+            LL.Scheduled.build_exn o.optimize_ctx
+              [ (first, Fn.id); (LL.unflat_lines rest, fun seg -> hold declared (mint tile_b seg)) ]
+              ~f:(fun optimize_ctx _ (llc, prepare) -> prepare { o with llc; optimize_ctx })
+        | [] -> LL.Scheduled.whole o)
   in
   (* Every kernel declares such a node and the hardware gate counts it, though no code names it: a
      cache key has to say where it lives. *)
@@ -178,7 +177,7 @@ let () =
           (digest true, digest false, Ir.Schedule.thread_private_bytes held)
         in
         keys := Some (facts declared, facts declared_on_device);
-        [ o ])
+        LL.Scheduled.whole o)
   in
   p "a node a segment only declares keys the program by where it lives, not its structure"
     (Option.exists !keys ~f:(fun ((key, structure, bytes), (key', structure', bytes')) ->

@@ -115,7 +115,7 @@ let run_forward ?(transform = fun opt -> opt) ?(prefill = []) comp =
   let ctx, routine =
     match
       Context.compile_outcome ~provenance:Ir.Schedule_outcome.Candidate
-        ~lowered_transform:(fun o -> Ok [ transform o ])
+        ~lowered_transform:(fun o -> Ok (Ir.Low_level.Scheduled.whole (transform o)))
         ctx comp Ir.Indexing.Empty
     with
     | Ok result -> result

@@ -117,7 +117,8 @@ let forward ?(model = model) ?lowered_transform ?(execute = true) ~name ~on ~blo
       let ctx = Train.init_params (Context.auto ()) Ir.Indexing.Empty t in
       Generated.arm (name ^ "__seg");
       let ctx, routine =
-        Context.compile ?lowered_transform ~name ctx t.Tensor.forward Ir.Indexing.Empty
+        Context.compile ?kernels_transform:lowered_transform ~name ctx t.Tensor.forward
+          Ir.Indexing.Empty
       in
       (* Run twice (the forward is idempotent): fresh buffers are already zero, so a zero that never
          runs shows only over the first run's sums (gh-ocannl-1625). *)
@@ -143,14 +144,14 @@ let pipeline
     let preset seg = if gpu then Sched.default_gpu ~limits seg else Sched.default_cpu seg in
     let zero_sched tns = if gpu then Sched.zero_expansion ~limits tns else [] in
     let segments =
-      Sched.fission_scheduled ~promote_locals:gpu
+      Sched.fission ~promote_locals:gpu
         ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:gpu ~limits)
         ~preset ~zero_sched ~static_indices:[] o
     in
-    List.iter segments ~f:(fun (_, _, sched, _) ->
+    List.iter segments.tuples ~f:(fun (_, _, sched, _) ->
         if List.exists sched ~f:(function Sched.Fold_mma _ -> true | _ -> false) then
           emitted := true);
-    List.map segments ~f:(fun (_, _, _, post) -> post)
+    segments.scheduled
   in
   (transform, emitted)
 
@@ -262,13 +263,13 @@ let () =
     (forward
        ~lowered_transform:(fun o ->
          captured := Some o;
-         [ o ])
+         LL.Scheduled.whole o)
        ~execute:false ~name:"osbm_cap_capture" ~on:true ~block ~seq ~d_k ()
       : run);
   let captured = Option.value_exn ~here:[%here] !captured in
   let synthetic_emits ?(program = captured) limits =
     let transform, emitted = pipeline ~gpu:true ~limits () in
-    ignore (transform program : LL.optimized list);
+    ignore (transform program : LL.Scheduled.open_);
     !emitted
   in
   let synthetic = { BI.no_hardware_limits with mma = Some Ir.Metal_mma.capability } in

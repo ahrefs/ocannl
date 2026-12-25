@@ -183,7 +183,7 @@ val canonicalize_source :
   canonical
 (** The identity of the placement {e decision problem} the lowering answered (gh-ocannl-786): the
     same walk as {!canonicalize}, over the raw program the specialization was decided over
-    ({!Ir.Low_level.optimized_over.source}) rather than the decided code, with each node tagged by
+    ({!Ir.Low_level.routine_over.source}) rather than the decided code, with each node tagged by
     what the lineage brought to the decision ({!lineage_tag}: effective placement, cap flippability,
     and the inline / footprint preferences of [opt]'s [optimize_ctx]). [lineage] is the placements
     of the CONTEXT the lowering was decided from ({!Context.placements}) — [opt]'s own table holds

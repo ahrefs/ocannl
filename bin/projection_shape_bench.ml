@@ -926,7 +926,7 @@ let () =
         compiled ~fatal_seen
           ~lowered_transform:(fun o ->
             Result.map (Autotune.sketch_schedule ~accum_prec ~p:q o) ~f:(fun sched ->
-                [ Sched.apply sched o ]))
+                Ir.Low_level.Scheduled.whole (Sched.apply sched o)))
           ~name (Context.auto ()) fwd)
   in
   (* One round per geometry, over the sites whose seed list offers it: that is the comparison the

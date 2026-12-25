@@ -871,9 +871,9 @@ let () =
     let captured = ref None in
     let ctx, routine =
       Context.compile
-        ~lowered_transform:(fun o ->
+        ~kernels_transform:(fun o ->
           captured := Some o;
-          Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+          Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
             ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
         ctx
         (Ir.Assignments.sequence [ update; sgd ])
@@ -1012,9 +1012,9 @@ let leaf ?(prec = Ir.Ops.single) ?(fill = Float.neg_infinity) ?(tied = false)
       let ctx = Context.auto () in
       let ctx, routine =
         Context.compile
-          ~lowered_transform:(fun o ->
+          ~kernels_transform:(fun o ->
             captured := Some o;
-            Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+            Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
           ctx update Ir.Indexing.Empty
       in

@@ -141,8 +141,7 @@ let preset opt =
    launch geometry, and the runtime event chain provides the grid-wide synchronization the combine
    needs. *)
 let fission_annotate opt =
-  Sched.fission_scheduled ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt
-  |> List.map ~f:(fun (_, _, _, scheduled) -> scheduled)
+  (Sched.fission ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt).scheduled
 
 (* Non-empty by construction (gh-ocannl-746): [Array.for_all2_exn] answers [true] on two empty
    arrays, and a readback and the reference it is compared against go empty TOGETHER -- the
@@ -183,7 +182,7 @@ let run_forward ?(transform = fun (opt : LL.optimized) -> opt) ?transforms ~name
           (named name (Train.forward t))
           Idx.Empty
     | Some transforms ->
-        Context.compile ~lowered_transform:transforms ctx (named name (Train.forward t)) Idx.Empty
+        Context.compile ~kernels_transform:transforms ctx (named name (Train.forward t)) Idx.Empty
   in
   (* Twice: the partials a split mints have no host handle to prefill, and fresh buffers are zero,
      so only a second run can see a partials init that never ran (gh-ocannl-1625). *)
@@ -255,20 +254,20 @@ let () =
     let axis = Option.value_exn ~here:[%here] (find_loop_with_extent ~n:k_ext opt.LL.llc) in
     let op, _, _, _ = Sched.split_reduce ~axis ~target:y2.Tensor.value ~num_blocks:7 in
     let opt' = Sched.apply [ op ] opt in
-    let segs = Sched.fission_scheduled ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt' in
+    let segs = Sched.fission ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt' in
     let pass1_annotated =
-      List.exists segs ~f:(fun (_, pre, sched, _) ->
+      List.exists segs.tuples ~f:(fun (_, pre, sched, _) ->
           let _, _, l = census ~label:"partials" pre.LL.llc in
           l > 0 && l < 7 && not (List.is_empty sched))
     in
     let combine_separate =
-      List.exists segs ~f:(fun (_, pre, _, _) ->
+      List.exists segs.tuples ~f:(fun (_, pre, _, _) ->
           let _, _, l = census ~label:"partials" pre.LL.llc in
           (* The combine reads all blocks and nothing else of partials. *)
           l = 7)
     in
     seg_pins := (pass1_annotated, combine_separate);
-    List.map segs ~f:(fun (_, _, _, scheduled) -> scheduled)
+    segs.scheduled
   in
   let par = run_forward ~transforms:par_transforms ~name:"sr_par7" y2 in
   let pass1_annotated, combine_separate = !seg_pins in
@@ -388,7 +387,7 @@ let run_update ?(transform = fun (opt : LL.optimized) -> opt) ?transforms ~name 
           ~lowered_transform:(fun o -> [ transform o ])
           ctx (named name update) Idx.Empty
     | Some transforms ->
-        Context.compile ~lowered_transform:transforms ctx (named name update) Idx.Empty
+        Context.compile ~kernels_transform:transforms ctx (named name update) Idx.Empty
   in
   (* Twice, as in [run_forward] (gh-ocannl-1625): the update re-zeroes the gradients and takes no
      SGD step, so a correct routine is idempotent while a dropped partials zero doubles the sum. *)
@@ -422,10 +421,8 @@ let () =
   let unbailed =
     run_update
       ~transforms:(fun opt ->
-        let segs =
-          Sched.fission_scheduled ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt
-        in
-        List.iter segs ~f:(fun (_, pre, sched, _) ->
+        let segs = Sched.fission ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt in
+        List.iter segs.tuples ~f:(fun (_, pre, sched, _) ->
             let rec has_dyn (llc : LL.t) =
               match llc with
               | LL.Set_dynamic { tn; _ } -> Tn.equal tn grad1
@@ -434,7 +431,7 @@ let () =
               | _ -> false
             in
             if has_dyn pre.LL.llc && not (List.is_empty sched) then scatter_annotated := true);
-        List.map segs ~f:(fun (_, _, _, scheduled) -> scheduled))
+        segs.scheduled)
       ~name:"sr_emb_unbailed" g1
   in
   p "default preset annotates the un-split scatter segment (gh-466 unbail)" !scatter_annotated;
@@ -486,10 +483,8 @@ let () =
         let axis = Option.value_exn ~here:[%here] (find_loop_with_extent ~n:positions stmt) in
         let op, _, _, _ = Sched.split_reduce ~axis ~target:grad3 ~num_blocks:4 in
         let opt' = Sched.apply [ op ] opt in
-        let segs =
-          Sched.fission_scheduled ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt'
-        in
-        List.iter segs ~f:(fun (_, pre, sched, _) ->
+        let segs = Sched.fission ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] opt' in
+        List.iter segs.tuples ~f:(fun (_, pre, sched, _) ->
             let rec dyn_partials (llc : LL.t) =
               match llc with
               | LL.Set_dynamic { tn; _ } -> Test_utils.Node_lookup.has_component tn "partials"
@@ -498,7 +493,7 @@ let () =
               | _ -> false
             in
             if dyn_partials pre.LL.llc && not (List.is_empty sched) then pass1_annotated := true);
-        List.map segs ~f:(fun (_, _, _, scheduled) -> scheduled))
+        segs.scheduled)
       ~name:"sr_emb_par" g3
   in
   p "default preset annotates the split-scatter pass-1 segment" !pass1_annotated;

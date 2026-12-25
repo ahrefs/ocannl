@@ -222,7 +222,7 @@ let () =
   let ctx, routine =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(Ll_test.tuner_transform ~target:synthetic)
+         ~kernels_transform:(Ll_test.tuner_transform ~target:synthetic)
          (Context.auto ())
          (Context.lowering_as_written ~name:"zi_default" opt))
   in
@@ -361,7 +361,7 @@ let () =
   let ctx, routine =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(Ll_test.tuner_transform ~target:synthetic)
+         ~kernels_transform:(Ll_test.tuner_transform ~target:synthetic)
          (Context.auto ())
          (Context.lowering_as_written ~name:"zs_fission" opt))
   in

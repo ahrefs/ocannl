@@ -1540,7 +1540,7 @@ type render_ctx = {
           declares the scratch only an emitted scope reads. *)
   current_swizzled : Low_level.swizzle_kind Map.M(Tn).t;
       (** Set by [create_render_ctx]: nodes stored XOR-swizzled ([Schedule.Stage ~swizzle], see
-          {!Low_level.optimized_over.swizzled}). Scalar element accesses go through [pp_tn_offset]
+          {!Low_level.routine_over.swizzled}). Scalar element accesses go through [pp_tn_offset]
           below; renderings that assume row-major storage (contiguous vector loads/stores,
           [Tile_mma] intrinsic / register-tiled / fragment paths) must decline these nodes. *)
   widest_vector_bytes : int ref;
@@ -1548,8 +1548,8 @@ type render_ctx = {
           32 carries [OCANNL_WIDE_VECTOR_KERNEL] (gh-ocannl-1103, [Builtins_cc] says why). *)
   current_pipelined : Low_level.pipelined_tile Map.M(Tn).t;
       (** Set by [create_render_ctx]: software-pipelined staged tiles
-          ([Schedule.Stage ~pipeline_depth], see {!Low_level.optimized_over.pipelined}), allocated
-          as [pt_depth] rotating copies with every element access offset by a buffer-selection term
+          ([Schedule.Stage ~pipeline_depth], see {!Low_level.routine_over.pipelined}), allocated as
+          [pt_depth] rotating copies with every element access offset by a buffer-selection term
           ([pp_pipelined_rotation] below). Renderings that assume single-copy storage (contiguous
           vector loads/stores, the register-tiled [Tile_mma] path) must decline these nodes; the
           intrinsic [Tile_mma] arms are fine — their operand pointers carry the rotation term. *)

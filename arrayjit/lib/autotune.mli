@@ -215,6 +215,18 @@ val segment_preset :
     ones — with no [block_size] the untuned default pipeline's own presets, and what that
     substitution ships on the segments it leaves unsketched. *)
 
+val tuner_fission_result :
+  ?arity_cuts:bool ->
+  ?fold_zeros:bool ->
+  ?scatter_packets:bool ->
+  is_gpu:bool ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
+  static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  (Ir.Schedule.fission, Ir.Schedule.refusal) Result.t
+(** Like {!tuner_fission}, retaining the scheduled routine for compilation. *)
+
 val tuner_fission :
   ?arity_cuts:bool ->
   ?fold_zeros:bool ->
@@ -231,6 +243,19 @@ val tuner_fission :
     ([promote_locals] on GPU), its schedule-aware merge probes ({!Ir.Schedule.fission_keep_mapping})
     and its zero policy ({!Ir.Schedule.zero_expansion} on GPU, none otherwise). *)
 
+val tuner_replay_result :
+  ?scatter_packets:bool ->
+  is_gpu:bool ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  plan:Ir.Schedule.segmentation ->
+  schedule:
+    (int -> Ir.Low_level.optimized -> (Ir.Schedule.schedule option, Ir.Schedule.refusal) Result.t) ->
+  preset:(Ir.Low_level.optimized -> (Ir.Schedule.schedule, Ir.Schedule.refusal) Result.t) ->
+  static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  (Ir.Schedule.fission, Ir.Schedule.refusal) Result.t
+(** Like {!tuner_fission_replay}, retaining the scheduled routine for compilation. *)
+
 val tuner_fission_replay :
   ?scatter_packets:bool ->
   is_gpu:bool ->
@@ -245,6 +270,18 @@ val tuner_fission_replay :
 (** The replay twin of {!tuner_fission}: {!Ir.Schedule.fission_replay} {e in place} on the argument
     with the same GPU local promotion and zero policy, applying [plan] and [schedule] without
     re-deriving cuts or coalescing. *)
+
+val sketch_fission :
+  ?arity_cuts:bool ->
+  ?scatter_packets:bool ->
+  presets:[ `Search | `Config ] ->
+  is_gpu:bool ->
+  is_cpu:bool ->
+  limits:Ir.Backend_intf.hardware_limits ->
+  static_indices:Ir.Indexing.static_symbol list ->
+  Ir.Low_level.optimized ->
+  (Ir.Schedule.fission, Ir.Schedule.refusal) Result.t
+(** Like {!sketch_segmentation}, retaining the scheduled routine for compilation. *)
 
 val sketch_segmentation :
   ?arity_cuts:bool ->

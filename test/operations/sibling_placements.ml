@@ -312,13 +312,6 @@ let () =
      a placement value. *)
   let y1b label = mk ~dims:[| n |] ("y1b_" ^ label) in
   let decided_as plc tn d = Option.equal Tn.equal_decision (Tn.Placements.peek plc tn) (Some d) in
-  let refused_naming tn f =
-    match f () with
-    | (_ : Tn.Placements.open_) -> false
-    | exception Invalid_argument msg ->
-        String.is_substring msg
-          ~substring:(Stdlib.Format.asprintf "%a" Tn.Debug_name.pp (Tn.debug_name tn))
-  in
   let b_loc = y1b "loc" and b_nv = y1b "nv" and b_other = y1b "other" in
   let u0 = Tn.Placements.update Tn.Placements.empty b_loc Tn.Local prov_a in
   let u1 = Tn.Placements.update u0 b_nv Tn.Never_virtual prov_a in
@@ -340,6 +333,27 @@ let () =
     (Tn.Placements.known_non_virtual linked b_nv
     && Option.is_none (Tn.Placements.peek linked b_nv)
     && Result.is_ok (Tn.Placements.propose linked b_nv Tn.On_device prov_b));
+  let module LL = Ir.Low_level in
+  let schedule plc steps =
+    LL.Scheduled.build_exn { opt_a.optimize_ctx with placements = plc } steps
+      ~f:(fun ctx known (nodes, step) ->
+        let traced_store =
+          List.fold nodes
+            ~init:(Map.empty (module Tn))
+            ~f:(fun acc key ->
+              Map.add_exn acc ~key
+                ~data:
+                  (Option.value_or_thunk (Map.find known key) ~default:(fun () ->
+                       LL.default_traced_array key)))
+        in
+        {
+          opt_a with
+          llc = LL.Noop;
+          traced_store;
+          optimize_ctx = { ctx with placements = step ctx.placements };
+        })
+  in
+  let views s = List.map (LL.Scheduled.segments s) ~f:(fun o -> o.LL.optimize_ctx.LL.placements) in
   let world = Tn.Placements.withdraw u2 b_loc in
   let refuses_world f = match f () with () -> false | exception Invalid_argument _ -> true in
   p "Y1b: a world with a decision withdrawn cannot become a routine's placement"
@@ -347,85 +361,42 @@ let () =
     && decided_as u2 b_loc Tn.Local
     && refuses_world (fun () -> ignore (Tn.Placements.commit world : Tn.Placements.open_))
     && refuses_world (fun () ->
-        ignore (Tn.Placements.join_segments ~into:u2 [ (world, dom_a) ] : Tn.Placements.open_))
+        let _, _, _ = LL.Scheduled.seal ~lowered:opt_a (schedule world [ ([ b_loc ], Fn.id) ]) in
+        ())
     && refuses_world (fun () ->
         ignore (Tn.Placements.seal world ~nodes:dom_a ~provenance:prov_a : Tn.Placements.sealed)));
-  (* Segments of one routine: [into] is the routine as lowered, a store is what a segment's code
-     mentions. *)
   let store = Set.of_list (module Tn) in
   let tile = y1b "tile" in
-  let seg_minting =
+  let promote plc =
     Tn.Placements.update
-      (ok_exn (Tn.Placements.propose u2 b_loc Tn.On_device prov_b))
+      (ok_exn (Tn.Placements.propose plc b_loc Tn.On_device prov_b))
       tile Tn.Local prov_b
   in
-  let seg_deciding = ok_exn (Tn.Placements.propose u2 b_nv Tn.Local prov_b) in
-  let joined =
-    Tn.Placements.join_segments ~into:u2
-      [ (seg_minting, store [ b_loc; tile ]); (seg_deciding, store [ b_nv; b_other ]) ]
-  in
-  p "Y1b: joined segments keep what each decided of the nodes it holds"
-    (decided_as joined tile Tn.Local
-    && decided_as joined b_loc Tn.On_device
-    && decided_as joined b_nv Tn.Local
-    && decided_as joined b_other Tn.On_device);
-  p "Y1b: segments placing a node they both hold differently are refused by name"
-    (refused_naming b_loc (fun () ->
-         Tn.Placements.join_segments ~into:u2
-           [ (seg_minting, store [ b_loc; tile ]); (seg_deciding, store [ b_loc; b_nv ]) ]));
-  let inlined = y1b "inlined" in
-  let seg_virtual = Tn.Placements.update u2 inlined Tn.Virtual prov_b in
-  let seg_storing = Tn.Placements.update u2 inlined Tn.Never_virtual prov_b in
-  p_all "Y1b: a segment inlining a node another one requires stored is refused, in either order"
-    [ [ seg_virtual; seg_storing ]; [ seg_storing; seg_virtual ] ]
-    ~f:(fun segs ->
-      refused_naming inlined (fun () ->
-          Tn.Placements.join_segments ~into:u2
-            (List.map segs ~f:(fun seg -> (seg, store [ inlined ])))));
-  (* One node can carry a constraint and a decision: the join takes both, and never combines them
-     from two segments. *)
+  let decide plc = ok_exn (Tn.Placements.propose plc b_nv Tn.Local prov_b) in
+  let steps = [ ([ b_loc; tile ], promote); ([ b_loc; b_nv ], decide); ([], Fn.id) ] in
+  p_all "Y1b: both holders and the nonholder see one promotion, tile and decision in either order"
+    [ steps; List.rev steps ]
+    ~f:(fun order ->
+      match views (schedule u2 order) with
+      | [ first; second; third ] ->
+          phys_equal first second && phys_equal second third && decided_as first tile Tn.Local
+          && decided_as first b_loc Tn.On_device
+          && decided_as first b_nv Tn.Local
+          && decided_as first b_other Tn.On_device
+      | _ -> false);
   let both = y1b "both" in
   let constrained = ok_exn (Tn.Placements.propose_never_virtual u2 both prov_a) in
-  let constrained_local = ok_exn (Tn.Placements.propose constrained both Tn.Local prov_b) in
-  let seg_local = Tn.Placements.update u2 both Tn.Local prov_b in
-  p_all "Y1b: a joined Never_virtual still refuses Virtual after the concrete placement beside it"
-    [
-      (u2, [ constrained_local ]);
-      (u2, [ constrained_local; constrained_local ]);
-      (constrained, [ constrained_local ]);
-    ]
-    ~f:(fun (into, segs) ->
-      let joined =
-        Tn.Placements.join_segments ~into (List.map segs ~f:(fun seg -> (seg, store [ both ])))
-      in
-      decided_as joined both Tn.Local
-      && is_incompat_nv (Tn.Placements.propose joined both Tn.Virtual prov_b)
-      && Result.is_ok (Tn.Placements.propose joined both Tn.On_device prov_b));
-  let seg_inlining = Tn.Placements.update u2 both Tn.Virtual prov_b in
-  let joins ~into segs = Tn.Placements.join_segments ~into segs in
-  p_all "Y1b: segments bringing different entries for a node they hold are refused, in either order"
-    [ (constrained_local, seg_inlining); (constrained, seg_local); (constrained_local, seg_local) ]
-    ~f:(fun (a, b) ->
-      List.for_all
-        [ [ a; b ]; [ b; a ] ]
-        ~f:(fun segs ->
-          refused_naming both (fun () ->
-              joins ~into:u2 (List.map segs ~f:(fun seg -> (seg, store [ both ]))))));
-  p "Y1b: a segment that lost the routine's constraint is refused"
-    (refused_naming both (fun () -> joins ~into:constrained [ (seg_local, store [ both ]) ]));
-  p_all "Y1b: a change to a node the segment does not hold is refused, not dropped"
-    [
-      [ (seg_local, store []) ];
-      [ (seg_local, store []); (seg_inlining, store [ both ]) ];
-      [ (seg_inlining, store [ both ]); (seg_local, store []) ];
-    ]
-    ~f:(fun segs -> refused_naming both (fun () -> joins ~into:u2 segs));
-  p
-    "Y1b: a segment that does not hold a node may carry what the holder decided, or what it was \
-     given"
-    (decided_as
-       (joins ~into:u2 [ (seg_local, store []); (seg_local, store [ both ]); (u2, store []) ])
-       both Tn.Local);
+  let inlined = ok_exn (Tn.Placements.propose u2 both Tn.Virtual prov_b) in
+  p "Y1b: inlining and requiring storage conflict in either order"
+    (is_incompat_nv (Tn.Placements.propose constrained both Tn.Virtual prov_b)
+    && is_incompat (Tn.Placements.propose_never_virtual inlined both prov_a));
+  let place plc = ok_exn (Tn.Placements.propose plc both Tn.Local prov_b) in
+  p_all "Y1b: every view retains the routine's Never_virtual constraint beside a decision"
+    (views (schedule constrained [ ([ both ], place); ([ both ], Fn.id) ]))
+    ~f:(fun plc ->
+      decided_as plc both Tn.Local
+      && is_incompat_nv (Tn.Placements.propose plc both Tn.Virtual prov_b)
+      && Result.is_ok (Tn.Placements.propose plc both Tn.On_device prov_b));
   (* Sealing records what a node only declares, so that the lineage started from it holds it as
      final. *)
   let declared d label =
@@ -485,11 +456,11 @@ let () =
     (Tn.Placements.in_context held owner
     && (not (Tn.Placements.in_context held view))
     && not (Tn.Placements.in_context held stray));
-  p "Y1b: a segment of another lineage is refused"
-    (refuses_world (fun () ->
-         ignore
-           (Tn.Placements.join_segments ~into:u2 [ (linked, store [ b_loc ]) ]
-             : Tn.Placements.open_)));
+  p_all "Y1b: inherited scratch remains pinned in every kernel"
+    (views (schedule linked [ ([ b_loc ], Fn.id); ([ b_loc ], Fn.id) ]))
+    ~f:(fun plc ->
+      decided_as plc b_loc Tn.Local
+      && is_already_sealed (Tn.Placements.propose plc b_loc On_device prov_b));
 
   (* ahrefs/ocannl#1000 Slice 3 (Y5b): persistent optimize_ctx.computations sibling isolation. *)
   let module LL = Ir.Low_level in

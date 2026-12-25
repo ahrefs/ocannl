@@ -87,23 +87,25 @@ let transform ?target ~pipeline_depth ~a ~b ~prod opt =
     in
     Some ops
   in
-  let _, segments = Ll_test.tuner_replay ?target ~plan:segmentation ~schedule opt in
-  List.map segments ~f:(fun (_, _, _, post) -> post)
+  let result = Ll_test.tuner_replay_result ?target ~plan:segmentation ~schedule opt in
+  result.scheduled
 
 let () =
   Unix.putenv "OCANNL_BUFFER_ALIASING" "false";
   let a, b, prod, out = make_graph () in
   let opt = Ll_test.captured_lowering ~name:"tf32_ep_capture" (Train.forward out) in
   let segments = transform ~target:(Ll_test.synthetic_gpu ()) ~pipeline_depth:2 ~a ~b ~prod opt in
+  let holds_device (o : LL.optimized) =
+    LL.code_mentions_tn ~merge_buffer:false prod o.llc
+    &&
+    match Tn.Placements.get o.optimize_ctx.placements prod with
+    | Some (Tn.On_device, _) -> true
+    | _ -> false
+  in
   p "the two scheduled kernels share the device accumulator"
-    (match segments with
+    (match LL.Scheduled.segments segments with
     | [ zero; fused ] ->
-        LL.code_mentions_tn ~merge_buffer:false prod zero.llc
-        && LL.code_mentions_tn ~merge_buffer:false prod fused.llc
-        && (match Tn.Placements.get fused.optimize_ctx.placements prod with
-          | Some (Tn.On_device, _) -> true
-          | _ -> false)
-        && not (Set.mem fused.workgroup_shared prod)
+        holds_device zero && holds_device fused && not (Set.mem fused.workgroup_shared prod)
     | _ -> false)
 
 let compile ?pipeline_depth name =
@@ -111,11 +113,12 @@ let compile ?pipeline_depth name =
   let ctx = Context.auto () in
   let ctx, lowered_transform =
     match pipeline_depth with
-    | None -> (Context.decide_materialized ctx [ prod ], fun opt -> [ opt ])
+    | None -> (Context.decide_materialized ctx [ prod ], LL.Scheduled.whole)
     | Some pipeline_depth -> (ctx, fun opt -> transform ~pipeline_depth ~a ~b ~prod opt)
   in
   let ctx, routine =
-    Context.compile ~name ~lowered_transform ctx (Train.forward out) Ir.Indexing.Empty
+    Context.compile ~name ~kernels_transform:lowered_transform ctx (Train.forward out)
+      Ir.Indexing.Empty
   in
   Stdio.eprintf "%s: shipped %d segments, mma %s (not part of the golden)\n%!" name
     (List.length routine.Context.segments)

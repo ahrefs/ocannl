@@ -253,7 +253,7 @@ let () =
   let sctx = Context.auto () in
   let _sctx, _sroutine =
     Context.compile
-      ~lowered_transform:(fun opt ->
+      ~kernels_transform:(fun opt ->
         let sites = Autotune.split_reduce_sites opt in
         let s = List.hd_exn sites in
         let op, _, _, _ =
@@ -263,15 +263,15 @@ let () =
           fst
             (Sched.or_raise_transform (SC.to_saved (SC.base_registry (SC.canonicalize opt)) [ op ]));
         let opt' = Sched.apply [ op ] opt in
-        let segmentation, tuples =
+        let result =
           Sched.or_raise_transform
-            (Sched.fission_segmented
+            (Sched.fission_result
                ~preset:(fun o -> Ok (preset o))
                ~zero_sched ~static_indices:[] opt')
         in
         saved_segments :=
-          List.map (Sched.or_raise_transform (SC.save_segments segmentation tuples)) ~f:fst;
-        List.map tuples ~f:(fun (_, _, _, post) -> post))
+          List.map (Sched.or_raise_transform (SC.save_segments result.plan result.tuples)) ~f:fst;
+        result.scheduled)
       sctx hc_comp Ir.Indexing.Empty
   in
   p "the hand-crafted entry has a prelude and per-segment schedules"

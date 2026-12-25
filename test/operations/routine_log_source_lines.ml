@@ -443,10 +443,9 @@ let () =
                      [| Ll_test.iter s0 |]
                      (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter s0 |]) (Ll_test.c k_b0))))))
     in
-    let seg_only_b =
+    let seg_only_b ctx =
       opt (fun () ->
-          Ll_test.optimize_in seg_both.LL.optimize_ctx ~materialized:[ seg_src; dup_b ]
-            ~name:seg1_name
+          Ll_test.optimize_in ctx ~materialized:[ seg_src; dup_b ] ~name:seg1_name
             (Ll_test.loop_n s1 n
                (Ll_test.set dup_b
                   [| Ll_test.iter s1 |]
@@ -460,7 +459,7 @@ let () =
               [ ("ll_ident_style", "heuristic") ]
               (fun () ->
                 Context.compile_lowered
-                  ~lowered_transform:(fun _ -> Ll_test.stitch_segments [ seg_both; seg_only_b ])
+                  ~kernels_transform:(fun _ -> Ll_test.stitch_segments seg_both [ seg_only_b ])
                   root
                   (Context.lowering_as_written ~name:routine_name seg_both))
           in
@@ -504,10 +503,9 @@ let () =
                 [| Ll_test.iter sp0 |]
                 (Ll_test.add (Ll_test.get seg_src [| Ll_test.iter sp0 |]) (Ll_test.c 11.)))))
   in
-  let seg_split_b =
+  let seg_split_b ctx =
     with_routine_logging false (fun () ->
-        Ll_test.optimize_in seg_split_a.LL.optimize_ctx ~materialized:[ seg_src; split_b ]
-          ~name:"rlsl_split_b"
+        Ll_test.optimize_in ctx ~materialized:[ seg_src; split_b ] ~name:"rlsl_split_b"
           (Ll_test.loop_n sp1 n
              (Ll_test.set split_b
                 [| Ll_test.iter sp1 |]
@@ -521,7 +519,7 @@ let () =
             [ ("ll_ident_style", "heuristic") ]
             (fun () ->
               Context.compile_lowered
-                ~lowered_transform:(fun _ -> Ll_test.stitch_segments [ seg_split_a; seg_split_b ])
+                ~kernels_transform:(fun _ -> Ll_test.stitch_segments seg_split_a [ seg_split_b ])
                 root
                 (Context.lowering_as_written ~name:"rlsl_seg_split" seg_split_a))
         in
@@ -607,10 +605,9 @@ let () =
          in
          { opt with LL.workgroup_shared = Set.singleton (module Tn) wg_tile }
        in
-       let seg1 =
+       let seg1 ctx =
          with_routine_logging false (fun () ->
-             Ll_test.optimize_in seg0.LL.optimize_ctx ~materialized:[ wg_out ]
-               ~name:"rlsl_wg_sibling"
+             Ll_test.optimize_in ctx ~materialized:[ wg_out ] ~name:"rlsl_wg_sibling"
                (Ll_test.loop_n wg_i n
                   (Ll_test.set_at wg_out (Ll_test.iter wg_i)
                      (Ll_test.add (Ll_test.get wg_out [| Ll_test.iter wg_i |]) (Ll_test.c 17.)))))
@@ -623,7 +620,7 @@ let () =
                  [ ("ll_ident_style", "heuristic") ]
                  (fun () ->
                    Context.compile_lowered
-                     ~lowered_transform:(fun _ -> Ll_test.stitch_segments [ seg0; seg1 ])
+                     ~kernels_transform:(fun _ -> Ll_test.stitch_segments seg0 [ seg1 ])
                      root
                      (Context.lowering_as_written ~name:"rlsl_wg_collision" seg0))
              in

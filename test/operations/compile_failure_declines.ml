@@ -47,7 +47,7 @@ let compile_staged ~id ~name staged =
   let outcome =
     Result.bind
       (Context.compile_lowered_outcome
-         ~lowered_transform:(fun x -> Ok [ x ])
+         ~lowered_transform:(fun x -> Ok (Ir.Low_level.Scheduled.whole x))
          ~provenance:Outcome.User_schedule (Lazy.force Ll_test.base_ctx)
          (Context.lowering_as_written ~name o))
       ~f:(Context.link_outcome ~provenance:Outcome.User_schedule)

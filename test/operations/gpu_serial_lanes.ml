@@ -467,14 +467,16 @@ let train_step ~bwd =
   let captured = ref None and executed = ref [] in
   let ctx, routine =
     Context.compile
-      ~lowered_transform:(fun o ->
+      ~kernels_transform:(fun o ->
         captured := Some o;
         let segments =
-          S.maybe_default_schedules
+          S.default_schedule
             ~facts:(Context.backend_facts_of_name backend_name)
             ~limits ~static_indices:[] o
         in
-        executed := List.map segments ~f:(fun (seg : LL.optimized) -> LL.flat_lines [ seg.llc ]);
+        executed :=
+          List.map (LL.Scheduled.segments segments) ~f:(fun (seg : LL.optimized) ->
+              LL.flat_lines [ seg.llc ]);
         segments)
       ctx update Ir.Indexing.Empty
   in
@@ -712,13 +714,15 @@ let execute_pipeline case =
   let ctx, routine =
     Context.link
       (Context.compile_lowered
-         ~lowered_transform:(fun o ->
+         ~kernels_transform:(fun o ->
            let segments =
-             S.maybe_default_schedules
+             S.default_schedule
                ~facts:(Context.backend_facts_of_name backend_name)
                ~limits ~static_indices:[] o
            in
-           executed := List.map segments ~f:(fun (seg : LL.optimized) -> LL.flat_lines [ seg.llc ]);
+           executed :=
+             List.map (LL.Scheduled.segments segments) ~f:(fun (seg : LL.optimized) ->
+                 LL.flat_lines [ seg.llc ]);
            segments)
          ctx
          (Context.lowering_as_written ~name:case.name case.opt))

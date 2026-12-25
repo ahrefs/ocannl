@@ -118,7 +118,9 @@ let same a b = Array.equal Int64.equal (bits a) (bits b)
 let run ?lowered_transform ~name t =
   let ctx = Context.cpu () in
   let comp = named name (Train.forward t) in
-  let ctx, routine = Context.compile ?lowered_transform ~name ctx comp Idx.Empty in
+  let ctx, routine =
+    Context.compile ?kernels_transform:lowered_transform ~name ctx comp Idx.Empty
+  in
   let ctx = Context.run ctx routine in
   Context.get_values ctx t.Tensor.value
 
@@ -212,7 +214,7 @@ let optimized_of ~name (t : Tensor.t) =
     (run ~name
        ~lowered_transform:(fun o ->
          captured := Some o;
-         Sched.maybe_default_schedules ~facts ~static_indices:[] o)
+         Sched.default_schedule ~facts ~static_indices:[] o)
        t);
   Option.value_exn ~here:[%here] !captured
 
@@ -230,7 +232,8 @@ let () =
       ~lowered_transform:(fun o ->
         match swaps_of (Sched.channel_vectors ~base:[] o) with
         | r1 :: r2 :: _ ->
-            [ Sched.apply (Sched.default_cpu o @ [ Sched.Swap { outer = r1; inner = r2 } ]) o ]
+            LL.Scheduled.whole
+              (Sched.apply (Sched.default_cpu o @ [ Sched.Swap { outer = r1; inner = r2 } ]) o)
         | _ -> failwith "cv_reorder: no conv site with two reduction loops")
       (fst (build s))
   in
@@ -282,8 +285,7 @@ let () =
   let go key name =
     with_key "cpu_schedule_channel_vectors" key (fun () ->
         run ~name
-          ~lowered_transform:(fun o ->
-            Sched.maybe_default_schedules ~facts ~static_indices:[] (prefill o))
+          ~lowered_transform:(fun o -> Sched.default_schedule ~facts ~static_indices:[] (prefill o))
           (fst (build s)))
   in
   let on = go "true" "cv_acc_on" and off = go "false" "cv_acc_off" in

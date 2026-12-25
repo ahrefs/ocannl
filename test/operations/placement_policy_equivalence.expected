@@ -29,7 +29,7 @@ synthetic matrix (threshold=0): node domain is non-empty: true
 synthetic matrix (threshold=0): seal_node and seal decide what the policy says, and seal records why: true
 synthetic matrix (threshold=0): source placement entries and peek answers are untouched: true
 direct open_: Proposed_never_virtual on small Effectively_constant resolves On_device with Refined provenance: true
-direct open_: a join of segments resolves it On_device too, whichever holds the node: true
+direct open_: both kernels resolve the proposal On_device whichever holds the node: true
 premise: a recorded Never_virtual and a proposed one place the same node differently: true
-a join refuses the pair by name, in either order and against the routine's own entry: true
+each routine preserves its own constraint origin in both kernel orders: true
 update rejects an Effectively_constant entry: true

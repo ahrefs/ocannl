@@ -65,9 +65,9 @@ module Expiry_driver : module type of Autotune.Context_driver = struct
     | _ -> ());
     outcome
 
-  let compile ?name ?lowered_transform ctx comp bindings =
+  let compile ?name ?lowered_transform ?kernels_transform ctx comp bindings =
     let ((compiled_ctx, routine) as compiled) =
-      Autotune.Context_driver.compile ?name ?lowered_transform ctx comp bindings
+      Autotune.Context_driver.compile ?name ?lowered_transform ?kernels_transform ctx comp bindings
     in
     if !at_control && Option.is_none !target then (
       target := Some "untuned control";

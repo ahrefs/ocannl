@@ -771,11 +771,10 @@ let () =
         match Autotune.detect_conv seg.LL.llc with Some site -> conv_sched site seg | None -> []
       in
       let zero_sched tns = if on_cpu then [] else Sched.zero_expansion ~limits tns in
-      Sched.fission_scheduled ~preset ~zero_sched ~static_indices:[] opt
-      |> List.map ~f:(fun (_, _, _, post) -> post)
+      (Sched.fission ~preset ~zero_sched ~static_indices:[] opt).scheduled
     in
     let ctx, routine =
-      Context.compile ~lowered_transform:transforms ctx
+      Context.compile ~kernels_transform:transforms ctx
         (named name (Train.forward y))
         Ir.Indexing.Empty
     in
@@ -1023,7 +1022,7 @@ let () =
      in
      ignore
        (Context.compile
-          ~lowered_transform:(Ll_test.tuner_transform ?target ~schedule)
+          ~kernels_transform:(Ll_test.tuner_transform ?target ~schedule)
           (Context.auto ())
           (named (tag ^ "_probe") (Train.forward y))
           Ir.Indexing.Empty));
@@ -1039,7 +1038,7 @@ let () =
       let result =
         match
           Context.compile
-            ~lowered_transform:(Ll_test.tuner_transform ?target ~schedule)
+            ~kernels_transform:(Ll_test.tuner_transform ?target ~schedule)
             (Context.auto ())
             (named name (Train.forward y))
             Ir.Indexing.Empty

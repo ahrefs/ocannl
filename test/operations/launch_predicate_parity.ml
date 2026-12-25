@@ -334,18 +334,18 @@ let () =
     let limits = Context.hardware_limits ctx in
     let _ctx, _routine =
       Context.compile
-        ~lowered_transform:(fun opt ->
+        ~kernels_transform:(fun opt ->
           let preset seg = Sched.default_gpu ~min_parallel:1 ~limits seg in
           let zero_sched tns = Sched.zero_expansion ~limits tns in
           (* The sketch candidates' segmentation: the zero fold ships with them (gh-ocannl-1175). *)
           let segments =
-            Sched.fission_scheduled ~fold_zeros:true ~preset ~zero_sched ~static_indices:[] opt
+            Sched.fission ~fold_zeros:true ~preset ~zero_sched ~static_indices:[] opt
           in
-          List.iter segments ~f:(fun (_, pre, _, _) ->
+          List.iter segments.tuples ~f:(fun (_, pre, _, _) ->
               match Autotune.detect_conv pre.LL.llc with
               | Some _ -> captured := Some pre
               | None -> ());
-          List.map segments ~f:(fun (_, _, _, post) -> post))
+          segments.scheduled)
         ctx
         (named name (Train.forward y))
         Ir.Indexing.Empty

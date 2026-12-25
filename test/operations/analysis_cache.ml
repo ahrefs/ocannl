@@ -413,10 +413,10 @@ let phase2 () =
   p "decision_surface matches the capture compile's flip candidates"
     (Poly.equal (List.map surface ~f:render) (List.map !captured ~f:render));
   p "decision_surface reports a nonempty surface here" (not (List.is_empty surface));
-  (* Store fold-back ([Backends.fold_segment_stores]): a segment may add nodes to the store of the
-     lowering being compiled and may not change an entry, whatever [source] it carries
-     (gh-ocannl-3012). [fb_l1] and [fb_l2] are two lowerings of one program with no analysis shared
-     between them, so their stores hold distinct records. *)
+  (* Scheduled registry: a segment may add nodes to the store of the lowering being compiled and may
+     not change an entry, whatever [source] it carries (gh-ocannl-3012). [fb_l1] and [fb_l2] are two
+     lowerings of one program with no analysis shared between them, so their stores hold distinct
+     records. *)
   let fb_x = NTDSL.init ~l:"ac_fb_x" ~prec:Ir.Ops.single ~o:[ 4 ] ~f:(fun _ -> 1.) () in
   let%op fb_h = fb_x + 1. in
   let%op fb_y = fb_h + 2. in
@@ -431,9 +431,7 @@ let phase2 () =
   let fb_l1 = fb_lower "ac_fb_1" and fb_l2 = fb_lower "ac_fb_2" in
   let fb_o1 = Context.lowered fb_l1 and fb_o2 = Context.lowered fb_l2 in
   let rebased = Context.rebase_lowering ~base:fb_o1 fb_l2 in
-  let slices (o : LL.optimized) =
-    List.map (LL.flat_lines [ o.LL.llc ]) ~f:(fun stmt -> { o with LL.llc = stmt })
-  in
+  let slices (o : LL.optimized) = LL.Scheduled.cut o (LL.flat_lines [ o.LL.llc ]) in
   let with_changed_entry o =
     let tn = fb_y.Tensor.value in
     let entry = Map.find_exn o.LL.traced_store tn in
@@ -441,26 +439,50 @@ let phase2 () =
     { o with LL.traced_store = Map.set o.LL.traced_store ~key:tn ~data:changed }
   in
   let changed_slices o = slices (with_changed_entry o) in
-  let refuses_change f =
+  let refuses_change ?(nodes = [ fb_y.Tensor.value ]) f =
     match f () with
     | _ -> false
-    | exception Invalid_argument msg -> String.is_substring msg ~substring:"fold_segment_stores"
+    | exception Invalid_argument msg ->
+        List.exists nodes ~f:(fun tn ->
+            String.is_substring msg
+              ~substring:
+                (Stdlib.Format.asprintf "modified existing traced_array record for %a"
+                   Tn.Debug_name.pp (Tn.debug_name tn)))
   in
-  let refused lowering lowered_transform =
-    refuses_change (fun () -> Context.compile_lowered ~lowered_transform fb_root lowering)
+  let refused ?nodes lowering lowered_transform =
+    refuses_change ?nodes (fun () ->
+        Context.compile_lowered ~kernels_transform:lowered_transform fb_root lowering)
   in
   p "the fold-back fixture has several segments and two lowerings that share no source"
-    (List.length (slices fb_o1) >= 2 && not (phys_equal fb_o1.LL.source fb_o2.LL.source));
+    (List.length (LL.Scheduled.kernels (slices fb_o1)) >= 2
+    && not (phys_equal fb_o1.LL.source fb_o2.LL.source));
   p "a segment that changes an entry is refused on the lowering" (refused fb_l1 changed_slices);
   p "a segment that changes an entry is refused on a rebased lowering"
     (refused rebased changed_slices);
   p "a segment that changes an entry is refused when its transform replaced the source"
-    (refused fb_l1 (fun o ->
-         List.map (changed_slices o) ~f:(fun seg -> { seg with LL.source = fb_o2.LL.source })));
+    (refused fb_l1 (fun o -> changed_slices { o with LL.source = fb_o2.LL.source }));
   p "compile_lowered refuses a single segment that changes an entry"
-    (refused fb_l1 (fun o -> [ with_changed_entry o ]));
+    (refuses_change (fun () ->
+         Context.compile_lowered
+           ~lowered_transform:(fun o -> [ with_changed_entry o ])
+           fb_root fb_l1));
   p "link_delta refuses a single segment that changes an entry"
-    (refuses_change (fun () -> Context.link_delta fb_root fb_o1 [ with_changed_entry fb_o1 ]));
+    (refuses_change (fun () ->
+         Context.link_delta fb_root fb_o1 (LL.Scheduled.whole (with_changed_entry fb_o1))));
+  let arity f =
+    match f () with
+    | _ -> false
+    | exception Invalid_argument msg -> String.is_substring msg ~substring:"kernels_transform"
+  in
+  p_all "the singleton adapter rejects empty and multiple kernels"
+    [ []; [ fb_o1; fb_o1 ] ]
+    ~f:(fun outputs ->
+      arity (fun () -> Context.compile_lowered ~lowered_transform:(fun _ -> outputs) fb_root fb_l1));
+  p "the raising API refuses simultaneous transform arguments"
+    (arity (fun () ->
+         Context.compile_lowered
+           ~lowered_transform:(fun o -> [ o ])
+           ~kernels_transform:LL.Scheduled.whole fb_root fb_l1));
   let minted = mk "ac_fb_minted" in
   materialize minted;
   let add_node (seg : LL.optimized) =
@@ -475,11 +497,11 @@ let phase2 () =
   let singleton lowering transform =
     let lowered = Context.lowered lowering in
     let lowered_transform o = [ transform o ] in
-    let delta = Context.link_delta fb_root lowered (lowered_transform lowered) in
+    let delta = Context.link_delta fb_root lowered (LL.Scheduled.whole (transform lowered)) in
     let ctx, _ = Context.link (Context.compile_lowered ~lowered_transform fb_root lowering) in
     (Context.mem ctx minted, delta.ld_working_bytes)
   in
-  let baseline = Context.link_delta fb_root fb_o1 [ fb_o1 ] in
+  let baseline = Context.link_delta fb_root fb_o1 (LL.Scheduled.whole fb_o1) in
   let allocated, added_bytes = singleton fb_l1 add_node in
   p "a single segment can add a node to both the link and its plan"
     (allocated && added_bytes > baseline.ld_working_bytes);
@@ -490,13 +512,16 @@ let phase2 () =
   p "the link and its plan leave a single segment's dropped entry absent"
     ((not retained) && dropped_bytes = baseline.ld_working_bytes);
   p "two segments that add a node under two records are refused"
-    (refused fb_l1 (fun o -> List.map (slices o) ~f:add_node));
+    (refused ~nodes:[ minted ] fb_l1 (fun o ->
+         LL.Scheduled.build_exn o.LL.optimize_ctx (LL.flat_lines [ o.llc ])
+           ~f:(fun optimize_ctx _ llc -> add_node { o with llc; optimize_ctx })));
   let base_segments (o : LL.optimized) =
     slices { fb_o1 with LL.optimize_ctx = o.LL.optimize_ctx }
   in
-  p "the base's segments are refused on an independent lowering" (refused fb_l2 base_segments);
+  p "the base's segments are refused on an independent lowering"
+    (refused ~nodes:(Map.keys fb_o1.traced_store) fb_l2 base_segments);
   let fb_ctx, fb_routine =
-    Context.link (Context.compile_lowered ~lowered_transform:base_segments fb_root rebased)
+    Context.link (Context.compile_lowered ~kernels_transform:base_segments fb_root rebased)
   in
   p_all2 "the base's segments compile and compute on a lowering rebased on it"
     (Context.get_values (Context.run fb_ctx fb_routine) fb_y.Tensor.value)

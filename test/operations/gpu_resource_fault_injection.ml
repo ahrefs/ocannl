@@ -32,16 +32,16 @@ let two_segments ~static_indices (o : Ir.Low_level.optimized) =
   in
   let n = List.length stmts in
   let first = Int.max 1 (n / 2) in
-  let _, tuples =
+  let result =
     Ir.Schedule.or_raise_transform
-      (Ir.Schedule.fission_replay
+      (Ir.Schedule.replay_result
          ~plan:[ (`Solo, first); (`Solo, n - first) ]
          ~schedule:(fun _ _ -> Ok None)
          ~preset:(fun _ -> Ok [])
          ~zero_sched:(fun _ -> [])
          ~static_indices o)
   in
-  List.map tuples ~f:(fun (_, _, _, post) -> post)
+  result.scheduled
 
 let counter ctx field = Ll_test.debug_counter ctx field
 let count ctx field = Option.value ~default:0 (counter ctx field)
@@ -55,7 +55,7 @@ let make_graph_teardown_case () =
   Train.set_materialized seg_out.Tensor.value;
   let seg_comp = Train.forward seg_out in
   let ctx, routine =
-    Context.compile ~name:"grfi_gc_interrupt" ~lowered_transform:(two_segments ~static_indices:[])
+    Context.compile ~name:"grfi_gc_interrupt" ~kernels_transform:(two_segments ~static_indices:[])
       (Context.auto ()) seg_comp Idx.Empty
   in
   let reached = ref false in
@@ -298,7 +298,7 @@ let () =
           | _ -> ())
         ~f:(fun () ->
           Context.compile ~name:"grfi_partial_batch"
-            ~lowered_transform:(two_segments ~static_indices:[]) (Context.auto ()) seg_comp
+            ~kernels_transform:(two_segments ~static_indices:[]) (Context.auto ()) seg_comp
             Idx.Empty)
     with
     | _ -> false
@@ -317,7 +317,7 @@ let () =
   let before = AC.snapshot () in
   let b_ctx, b_routine =
     Context.compile ~name:"grfi_partial_batch_ok"
-      ~lowered_transform:(two_segments ~static_indices:[]) (Context.auto ()) seg_comp Idx.Empty
+      ~kernels_transform:(two_segments ~static_indices:[]) (Context.auto ()) seg_comp Idx.Empty
   in
   let b_ctx = Context.run b_ctx b_routine in
   p_close "partial-batch control runs and computes exact values"
@@ -357,7 +357,7 @@ let () =
             let got_oom =
               match
                 Context.probe_link_delta ~name:"grfi_metal_huge" ~as_written:true ctx0 huge_ll
-                  [ huge_ll ]
+                  (Ir.Low_level.Scheduled.whole huge_ll)
               with
               | _ -> false
               | exception SO.Device_memory_exhausted { backend = b; requested; _ } ->
@@ -481,7 +481,7 @@ let () =
 
   let make_graph_routine ?(bindings = Idx.Empty) ~name comp =
     let static_indices = Idx.bound_symbols bindings in
-    Context.compile ~name ~lowered_transform:(two_segments ~static_indices) (Context.auto ()) comp
+    Context.compile ~name ~kernels_transform:(two_segments ~static_indices) (Context.auto ()) comp
       bindings
   in
 
@@ -727,7 +727,7 @@ let () =
       let created0 = count ctx0 "graph_execs_created" in
       let destroyed0 = count ctx0 "graph_execs_destroyed" in
       let dst_ctx, mg_routine =
-        Context.compile ~name:"grfi_mg_graph" ~lowered_transform:(two_segments ~static_indices:[])
+        Context.compile ~name:"grfi_mg_graph" ~kernels_transform:(two_segments ~static_indices:[])
           dst_ctx mg_consumer Idx.Empty
       in
       let dst_ctx = Context.run dst_ctx mg_routine in
@@ -814,7 +814,7 @@ let () =
             let ctx, routine =
               Context.link
                 (Context.compile_lowered
-                   ~lowered_transform:(two_segments ~static_indices:[ idx_sym ])
+                   ~kernels_transform:(two_segments ~static_indices:[ idx_sym ])
                    (Context.auto ())
                    (Context.lowering_as_written ~name:"grfi_td_two_execs" ~bindings pre))
             in

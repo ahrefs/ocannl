@@ -229,7 +229,7 @@ let () =
         in
         (opt, a))
   in
-  let materializes (opt, a) = Tn.Placements.known_non_virtual opt.LL.optimize_ctx.placements a in
+  let materializes (opt, a) = Tn.Placements.known_non_virtual opt.LL.optimize_ctx.LL.placements a in
   p "one visit still inlines" (not (materializes (visits ~cap:1 Fn.id)));
   let wrapped =
     visits ~cap:1 (fun read ->

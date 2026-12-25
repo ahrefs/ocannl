@@ -122,6 +122,6 @@ val replay_exn :
   ?static_indices:Ir.Indexing.static_symbol list ->
   t ->
   Ir.Low_level.optimized ->
-  Ir.Low_level.optimized list
+  Ir.Low_level.Scheduled.open_
 (** {!replay}, raising [Invalid_argument] with {!error_to_string} on refusal. Useful directly as a
-    [Context.compile ~lowered_transform] callback. *)
+    [Context.compile ~kernels_transform] callback. *)

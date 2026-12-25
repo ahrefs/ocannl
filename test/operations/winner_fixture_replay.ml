@@ -204,7 +204,7 @@ let compile_gh2347 ~scheduled name =
   let _a, _b, prod, out = make_gh2347_graph () in
   let ctx = Context.auto () in
   let ctx, lowered_transform =
-    if not scheduled then (Context.decide_materialized ctx [ prod ], fun opt -> [ opt ])
+    if not scheduled then (Context.decide_materialized ctx [ prod ], Ir.Low_level.Scheduled.whole)
     else
       let facts = Context.backend_facts ctx in
       let is_gpu = Ir.Backend_intf.binds_hardware_grid facts in
@@ -212,7 +212,8 @@ let compile_gh2347 ~scheduled name =
       (ctx, WF.replay_exn ~is_gpu ~limits gh2347_fixture)
   in
   let ctx, routine =
-    Context.compile ~name ~lowered_transform ctx (Train.forward out) Ir.Indexing.Empty
+    Context.compile ~name ~kernels_transform:lowered_transform ctx (Train.forward out)
+      Ir.Indexing.Empty
   in
   Stdio.eprintf "%s: shipped %d segments, mma %s (not part of the golden)\n%!" name
     (List.length routine.Context.segments)
@@ -315,7 +316,7 @@ let () =
   let c_ref = make_whole () in
   let ctx_ref, r_ref =
     Context.compile ~name:"wf_whole_ref"
-      ~lowered_transform:(fun opt -> [ opt ])
+      ~lowered_transform:(fun o -> [ o ])
       (Context.cpu ()) (Train.forward c_ref) Ir.Indexing.Empty
   in
   let expected = Context.get_values (Context.run ctx_ref r_ref) c_ref.Tensor.value in
@@ -325,7 +326,7 @@ let () =
   let limits_cpu = Context.hardware_limits ctx_rep in
   let ctx_rep, r_rep =
     Context.compile ~name:"wf_whole_replay"
-      ~lowered_transform:(WF.replay_exn ~is_gpu:false ~limits:limits_cpu whole_fixture)
+      ~kernels_transform:(WF.replay_exn ~is_gpu:false ~limits:limits_cpu whole_fixture)
       ctx_rep (Train.forward c_rep) Ir.Indexing.Empty
   in
   let got = Context.get_values (Context.run ctx_rep r_rep) c_rep.Tensor.value in
@@ -387,7 +388,7 @@ let () =
   let s_ref = make_sr () in
   let ctx_sr_ref, r_sr_ref =
     Context.compile ~name:"wf_sr_ref"
-      ~lowered_transform:(fun opt -> [ opt ])
+      ~lowered_transform:(fun o -> [ o ])
       (Context.cpu ()) (Train.forward s_ref) Ir.Indexing.Empty
   in
   let expected_sr = Context.get_values (Context.run ctx_sr_ref r_sr_ref) s_ref.Tensor.value in
@@ -396,7 +397,7 @@ let () =
   let ctx_sr_rep = Context.cpu () in
   let ctx_sr_rep, r_sr_rep =
     Context.compile ~name:"wf_sr_replay"
-      ~lowered_transform:(WF.replay_exn ~is_gpu:false ~limits:limits_cpu sr_fixture)
+      ~kernels_transform:(WF.replay_exn ~is_gpu:false ~limits:limits_cpu sr_fixture)
       ctx_sr_rep (Train.forward s_rep) Ir.Indexing.Empty
   in
   let shipped_sr_segments = List.length r_sr_rep.Context.segments in

@@ -102,7 +102,7 @@ let () =
         in
         List.iter (Ir.Low_level.flat_lines [ opt.Ir.Low_level.llc ]) ~f:(fun stmt ->
             if List.is_empty !loops && writes stmt then loops := nest [] stmt);
-        Ok [ opt ])
+        Ok (Ir.Low_level.Scheduled.whole opt))
       ~provenance:Ir.Schedule_outcome.User_schedule ctx comp Ir.Indexing.Empty
   in
   let backend = Context.backend_name ctx in
@@ -155,7 +155,7 @@ let () =
   in
   predict "default" (fun opt ->
       Ok
-        (Ir.Schedule.maybe_default_schedules
+        (Ir.Schedule.default_schedule
            ~facts:(Context.backend_facts_of_name backend)
            ~limits ~static_indices:[] opt));
   Option.iter (Autotune.seeded_transform ctx Ir.Indexing.Empty) ~f:(predict "seeded");

@@ -160,9 +160,9 @@ let run_attn_fwd ~name ~mask_not_pairs ~extra_score_ops ~on ~block () =
       let ctx = Context.auto () in
       let ctx, routine =
         Context.compile ~name
-          ~lowered_transform:(fun o ->
+          ~kernels_transform:(fun o ->
             captured := Some o;
-            Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+            Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
           ctx (Train.forward out) Ir.Indexing.Empty
       in
@@ -217,9 +217,9 @@ let run_attn_bwd ~name ~extra_score_ops ~on ~bwd () =
       let ctx = Context.auto () in
       let ctx, routine =
         Context.compile ~name
-          ~lowered_transform:(fun o ->
+          ~kernels_transform:(fun o ->
             captured := Some o;
-            Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+            Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
           ctx update Ir.Indexing.Empty
       in
@@ -507,9 +507,9 @@ let run_prefix_fwd ~name ~on build =
       let ctx = Context.auto () in
       let ctx, routine =
         Context.compile ~name
-          ~lowered_transform:(fun o ->
+          ~kernels_transform:(fun o ->
             captured := Some o;
-            Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+            Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
               ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
           ctx (Train.forward y) Ir.Indexing.Empty
       in
@@ -731,9 +731,9 @@ let () =
         let ctx = Context.auto () in
         let ctx, routine =
           Context.compile ~name
-            ~lowered_transform:(fun o ->
+            ~kernels_transform:(fun o ->
               captured := Some o;
-              Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+              Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
                 ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
             ctx (Train.forward out) Ir.Indexing.Empty
         in
@@ -805,9 +805,9 @@ let () =
         let ctx = Context.auto () in
         let ctx, routine =
           Context.compile ~name
-            ~lowered_transform:(fun o ->
+            ~kernels_transform:(fun o ->
               captured := Some o;
-              Ir.Schedule.maybe_default_schedules ~facts:(Context.backend_facts ctx)
+              Ir.Schedule.default_schedule ~facts:(Context.backend_facts ctx)
                 ~limits:(Context.hardware_limits ctx) ~static_indices:[] o)
             ctx update Ir.Indexing.Empty
         in

@@ -69,16 +69,16 @@ let two_segments ~static_indices (o : Ir.Low_level.optimized) =
   in
   let n = List.length stmts in
   let first = Int.max 1 (n / 2) in
-  let _, tuples =
+  let result =
     Ir.Schedule.or_raise_transform
-      (Ir.Schedule.fission_replay
+      (Ir.Schedule.replay_result
          ~plan:[ (`Solo, first); (`Solo, n - first) ]
          ~schedule:(fun _ _ -> Ok None)
          ~preset:(fun _ -> Ok [])
          ~zero_sched:(fun _ -> [])
          ~static_indices o)
   in
-  List.map tuples ~f:(fun (_, _, _, post) -> post)
+  result.scheduled
 
 type gate_state = Pending | Entered | Exited
 
@@ -1289,7 +1289,7 @@ let () =
       let ctx, routine =
         Context.link
           (Context.compile_lowered
-             ~lowered_transform:(two_segments ~static_indices:[ idx_sym ])
+             ~kernels_transform:(two_segments ~static_indices:[ idx_sym ])
              ctx0
              (Context.lowering_as_written ~name ~bindings pre))
       in

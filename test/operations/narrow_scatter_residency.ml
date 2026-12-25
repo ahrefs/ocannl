@@ -58,7 +58,7 @@ let ids_tensor_2d ~label (rows : int array array) =
   TDSL.wrap ~l:label ~b:[ batch; seq ] ~o:[] (Ir.Ndarray.as_array Ops.Uint32 g) ()
 
 let compile_routine ~name ?lowered_transform ctx comp =
-  Context.compile ~name ?lowered_transform ctx comp Idx.Empty
+  Context.compile ~name ?kernels_transform:lowered_transform ctx comp Idx.Empty
 
 let scatter_targets_of_ll (llc : LL.t) : Tn.t list =
   let acc = ref [] in
@@ -231,7 +231,10 @@ let () =
               ("virtual twin", "nsr_c1_virt", MP.Twin_virtual, None);
               ("materialized twin", "nsr_c1_mat", MP.Twin_materialized, None);
               (* gh-ocannl-2473: the unfissioned twin keeps bf16 scratch in thread memory. *)
-              ("unfissioned virtual twin", "nsr_c1_private", MP.Twin_virtual, Some (fun o -> [ o ]));
+              ( "unfissioned virtual twin",
+                "nsr_c1_private",
+                MP.Twin_virtual,
+                Some LL.Scheduled.whole );
             ]
             ~f:(fun (label, rname, placement, lowered_transform) ->
               let bf_grad, routine =
@@ -490,8 +493,8 @@ let () =
                 Ll_test.walk applied.LL.llc ~on_stmt:(function
                   | LL.Set_dynamic { tn; _ } -> partials_target := Some tn
                   | _ -> ());
-                Sched.fission_scheduled ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] applied
-                |> List.map ~f:(fun (_, _, _, scheduled) -> scheduled))
+                (Sched.fission ~preset ~zero_sched:(fun _ -> []) ~static_indices:[] applied)
+                  .scheduled)
               ()
           in
           p "Split_reduce over widened scatter redirects Set_dynamic to an f32 partials buffer"
@@ -1030,10 +1033,10 @@ let original_scatter_schedule ctx =
   let preset opt = if gpu then Sched.default_gpu ~limits opt else Sched.cpu_preset opt in
   let zero_sched tns = if gpu then Sched.zero_expansion ~limits tns else [] in
   fun opt ->
-    Sched.fission_scheduled ~promote_locals:gpu
-      ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:gpu ~limits)
-      ~preset ~zero_sched ~static_indices:[] opt
-    |> List.map ~f:(fun (_, _, _, post) -> post)
+    (Sched.fission ~promote_locals:gpu
+       ?keep_mapping:(Sched.fission_keep_mapping ~is_gpu:gpu ~limits)
+       ~preset ~zero_sched ~static_indices:[] opt)
+      .scheduled
 
 let row_owned_kernels routine =
   List.filter routine.Context.segments ~f:(fun seg ->
@@ -1117,7 +1120,7 @@ let () =
             (Context.get_values ctx grad, routine)
           in
           let original = original_scatter_schedule ctx in
-          let check_retired_mask_placement opt =
+          let check_retired_mask_placement (opt : LL.optimized) =
             let before =
               Sexp.to_string (Tn.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)
             in
@@ -1245,7 +1248,7 @@ let () =
             in
             let pair =
               Context.link
-                (Context.compile_lowered ?lowered_transform ctx
+                (Context.compile_lowered ?kernels_transform:lowered_transform ctx
                    (Context.lowering_as_written ~name prelowered))
             in
             Context.get_values (run_linked pair ~seed) table

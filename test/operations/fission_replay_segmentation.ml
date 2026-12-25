@@ -752,12 +752,12 @@ let () =
       (Ll_test.seq s1 (Ll_test.seq s2 s3))
   in
   let is_on_device opt tn =
-    match Ll_test.placement_entry opt.LL.optimize_ctx.placements tn with
+    match Ll_test.placement_entry opt.LL.optimize_ctx.LL.placements tn with
     | Some (Ir.Tnode.On_device, _) -> true
     | _ -> false
   in
   let placements_text opt =
-    Sexp.to_string (Ir.Tnode.Placements.sexp_of_open_ opt.LL.optimize_ctx.placements)
+    Sexp.to_string (Ir.Tnode.Placements.sexp_of_open_ opt.LL.optimize_ctx.LL.placements)
   in
   let two_solo = [ (`Solo, 2); (`Solo, 1) ] in
   let before_replays = placements_text base_opt in

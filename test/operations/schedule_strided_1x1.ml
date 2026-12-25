@@ -199,7 +199,9 @@ let run_with ?(should_run = fun () -> true) name s ~lowered_transform =
   let _, y = make s name in
   let init = init_params (Context.auto ()) s y in
   let ctx, routine =
-    Context.compile ~lowered_transform init (named name (Train.forward y)) Ir.Indexing.Empty
+    Context.compile ~kernels_transform:lowered_transform init
+      (named name (Train.forward y))
+      Ir.Indexing.Empty
   in
   (* Run twice (the forward is idempotent): fresh buffers are already zero, so a seed's zero
      companion or zero segment that misses cells shows only over the first run's sums
@@ -215,7 +217,7 @@ let run_with ?(should_run = fun () -> true) name s ~lowered_transform =
   got
 
 let run_plain name s =
-  fst (Option.value_exn (run_with name s ~lowered_transform:(fun opt -> [ opt ])))
+  fst (Option.value_exn (run_with name s ~lowered_transform:LL.Scheduled.whole))
 
 (* The tuner's per-segment flavor, mirrored ([Autotune.tune]'s [enum_fiss_entries] and its
    [F_sketch] candidates): the routine is fissioned with the default preset and the pipeline's own
@@ -235,13 +237,13 @@ let fission ?(target = device_target) ~arity_cuts ~preset opt =
   let zero_sched tns =
     if target.Ll_test.is_cpu then [] else Sched.zero_expansion ~limits:target.limits tns
   in
-  Sched.fission_scheduled ~promote_locals:(not target.is_cpu) ~arity_cuts ~preset ~zero_sched
+  Sched.fission ~promote_locals:(not target.is_cpu) ~arity_cuts ~preset ~zero_sched
     ~static_indices:[] opt
 
 (* The keyed segments of one segmentation of the lowering; [None] when the routine does not fission
    (the tuner then runs no per-segment flavor). *)
 let segment_seeds ?target ~seeds_of ~arity_cuts (opt : LL.optimized) =
-  match fission ?target ~arity_cuts ~preset:(default_preset ?target) opt with
+  match (fission ?target ~arity_cuts ~preset:(default_preset ?target) opt).tuples with
   | [] | [ _ ] -> None
   | tuples ->
       Some
@@ -271,7 +273,7 @@ let candidate name s transform =
         | opts -> opts
         | exception Ir.Schedule_outcome.Cause_at (phase, cause) ->
             declined := Some (phase, cause);
-            [ opt ])
+            LL.Scheduled.whole opt)
   in
   match !declined with
   | None -> got
@@ -284,11 +286,10 @@ let candidate name s transform =
 
 let run_whole_candidate name s q =
   candidate name s (fun opt ->
-      [
-        Sched.or_raise_transform
-          (Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q opt) ~f:(fun sched ->
-               Sched.apply_classified sched opt));
-      ])
+      LL.Scheduled.whole
+        (Sched.or_raise_transform
+           (Result.bind (Autotune.sketch_schedule ~accum_prec ~p:q opt) ~f:(fun sched ->
+                Sched.apply_classified sched opt))))
 
 (* The [F_sketch] candidate scheduling the segment keyed [key] by [q]; also whether a final
    [`Normal] segment carried that key, so a segmentation that drifted from the enumerated one cannot
@@ -304,9 +305,9 @@ let run_seg_candidate name s ~arity_cuts ~key q =
          in
          let tuples = fission ~arity_cuts ~preset opt in
          hit :=
-           List.exists tuples ~f:(fun (kind, pre, _, _) ->
+           List.exists tuples.tuples ~f:(fun (kind, pre, _, _) ->
                Poly.equal kind `Normal && String.equal (seg_key pre) key);
-         List.map tuples ~f:(fun (_, _, _, post) -> post)))
+         tuples.scheduled))
     ~f:(fun got -> (!hit, got))
 
 (* The same segmentation with every segment on the default preset: what a per-segment candidate
@@ -315,8 +316,7 @@ let run_seg_candidate name s ~arity_cuts ~key q =
    other segments, which round differently once the values are inexact. *)
 let run_default_fission name s ~arity_cuts =
   Option.map ~f:fst
-    (candidate name s (fun opt ->
-         List.map (fission ~arity_cuts ~preset:default_preset opt) ~f:(fun (_, _, _, post) -> post)))
+    (candidate name s (fun opt -> (fission ~arity_cuts ~preset:default_preset opt).scheduled))
 
 (* The accumulation's read map on the input [x], and its write map: the one read of [x] that shares
    its statement with a read-modify-write — of the matmul site's output when there is a site (the

@@ -530,7 +530,8 @@ let compile_step ?(name = "sel_step") ?min_serial ?lowered_transform ~policy ste
     Metal_backend.with_select_rendering_policy ~policy (fun () ->
         match (lowered_transform, min_serial) with
         | Some lowered_transform, _ ->
-            Context.compile ~name ~lowered_transform step.init_ctx step.comp Ir.Indexing.Empty
+            Context.compile ~name ~kernels_transform:lowered_transform step.init_ctx step.comp
+              Ir.Indexing.Empty
         | None, None -> Autotune.untuned_compile ~name step.init_ctx step.comp Ir.Indexing.Empty
         | None, Some min_serial ->
             Autotune.seeded_default ~name ~min_serial step.init_ctx step.comp Ir.Indexing.Empty)
@@ -660,8 +661,7 @@ let check_unsplit_serial_control ~label ~want step =
       let keep_mapping = Ir.Schedule.mapping_probe preset in
       Some
         (fun opt ->
-          Ir.Schedule.fission_scheduled ~keep_mapping ~preset ~zero_sched ~static_indices:[] opt
-          |> List.map ~f:(fun (_, _, _, seg) -> seg))
+          (Ir.Schedule.fission ~keep_mapping ~preset ~zero_sched ~static_indices:[] opt).scheduled)
   in
   Exn.protect
     ~finally:(fun () -> List.iter !linked ~f:Context.release)

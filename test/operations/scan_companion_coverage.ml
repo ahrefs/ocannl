@@ -75,14 +75,14 @@ let fission ?(keep_mapping = true) ?(arity_cuts = false) ?preset ~limits opt =
   let preset =
     Option.value preset ~default:(fun seg -> Sched.default_gpu ~min_parallel:1 ~limits seg)
   in
-  Sched.fission_scheduled ~promote_locals:true ~fold_zeros:true ~arity_cuts
+  Sched.fission ~promote_locals:true ~fold_zeros:true ~arity_cuts
     ?keep_mapping:(if keep_mapping then Sched.fission_keep_mapping ~is_gpu:true ~limits else None)
     ~preset ~zero_sched:(Sched.zero_expansion ~limits) ~static_indices:[] opt
 
 (* The [`Normal] segments' pre-schedule slices. *)
 let normal_segments ?keep_mapping ?arity_cuts ~limits opt =
-  List.filter_map (fission ?keep_mapping ?arity_cuts ~limits opt) ~f:(fun (kind, pre, _, _) ->
-      match kind with `Normal -> Some pre | `Zeros | `Solo -> None)
+  List.filter_map (fission ?keep_mapping ?arity_cuts ~limits opt).tuples
+    ~f:(fun (kind, pre, _, _) -> match kind with `Normal -> Some pre | `Zeros | `Solo -> None)
 
 let gpu_seeds ~limits seg = Autotune.sketch_seed_params ~is_gpu:true ~is_cpu:false ~limits seg
 
@@ -140,7 +140,7 @@ let execute ?transform ~name ~init comp outs =
   let ctx, routine =
     match transform with
     | None -> Context.compile ~name ctx comp Ir.Indexing.Empty
-    | Some f -> Context.compile ~name ~lowered_transform:f ctx comp Ir.Indexing.Empty
+    | Some f -> Context.compile ~name ~kernels_transform:f ctx comp Ir.Indexing.Empty
   in
   (* Run twice (the forward is idempotent): fresh buffers are already zero, so a folded or expanded
      zero that misses cells shows only over the first run's sums (gh-ocannl-1625). *)
@@ -161,7 +161,7 @@ let run_seed ~label ~idx ~limits ~keep_mapping ~is_target ~build ~reference =
         | None -> failwith (Printf.sprintf "%s: seed %d is gone from the target segment" label idx)
       else Sched.default_gpu ~min_parallel:1 ~limits seg
     in
-    List.map (fission ~keep_mapping ~preset ~limits opt) ~f:(fun (_, _, _, post) -> post)
+    (fission ~keep_mapping ~preset ~limits opt).scheduled
   in
   match build ~transform with
   | got, census ->

@@ -29,7 +29,7 @@ let named name (comp : Asgns.comp) : Asgns.comp =
 (* Every top-level nest annotated Grid, with the FIRST one's inner loop additionally Workgroup and a
    whole-node [Zero_out] of the node it writes ([zero], the pair's first output) at the head of its
    [Grid] loop's body. *)
-let annotate_mixed ~(zero : Ir.Tnode.t) (opt : LL.optimized) : LL.optimized list =
+let annotate_mixed ~(zero : Ir.Tnode.t) (opt : LL.optimized) : LL.Scheduled.open_ =
   let first = ref true in
   let rec map_inner (llc : LL.t) : LL.t =
     match llc with
@@ -46,7 +46,7 @@ let annotate_mixed ~(zero : Ir.Tnode.t) (opt : LL.optimized) : LL.optimized list
         LL.For_loop { fc with axis = LL.Grid; body }
     | other -> other
   in
-  [ { opt with llc = map_outer opt.llc } ]
+  LL.Scheduled.whole { opt with llc = map_outer opt.llc }
 
 let av = Array.init 32 ~f:(fun i -> Float.of_int i *. 0.5)
 let bv = Array.init 32 ~f:(fun i -> Float.of_int (i % 7) -. 3.)
@@ -81,7 +81,7 @@ let () =
     try
       ignore
         (Context.compile
-           ~lowered_transform:(annotate_mixed ~zero:c.Tensor.value)
+           ~kernels_transform:(annotate_mixed ~zero:c.Tensor.value)
            (Context.auto ()) comp Ir.Indexing.Empty
           : Context.t * Context.routine);
       None
@@ -194,7 +194,7 @@ let () =
   let ctx, routine =
     Autotune.compile_advisory
       ~on_fallback:(fun exn -> fell_back := Some (Exn.to_string exn))
-      (fun opt -> Ok [ opt ])
+      (fun opt -> Ok (LL.Scheduled.whole opt))
       (Context.auto ()) comp Ir.Indexing.Empty
   in
   let ctx = Context.run ctx routine in

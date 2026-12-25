@@ -148,12 +148,12 @@ type optop =
           iterated under fresh symbols. Per-axis edge guards are constructed then folded — in
           [Where] form storing 0 (the add-reduce accumulation identity) to out-of-range slots, so
           edge tiles of a non-dividing or padded staging are safe to read over their whole index
-          space; every minted tile is recorded in {!Low_level.optimized_over.zero_fringe}
-          accordingly (gh-ocannl-485) — and each in-scope workgroup axis not already reused by the
-          copy is folded into a serial copy loop of its own (gh-ocannl-1661), slot 0 first: over
-          [e / w] steps of [w * s + t] where its extent [w] divides the loop's [e], else replacing a
-          loop with [e <= w] under [t < e]; only an axis no remaining loop admits restricts the copy
-          to one representative thread ([t == 0]). Shared stages sharing an anchor compose into ONE
+          space; every minted tile is recorded in {!Low_level.routine_over.zero_fringe} accordingly
+          (gh-ocannl-485) — and each in-scope workgroup axis not already reused by the copy is
+          folded into a serial copy loop of its own (gh-ocannl-1661), slot 0 first: over [e / w]
+          steps of [w * s + t] where its extent [w] divides the loop's [e], else replacing a loop
+          with [e <= w] under [t < e]; only an axis no remaining loop admits restricts the copy to
+          one representative thread ([t == 0]). Shared stages sharing an anchor compose into ONE
           phase per iteration of it: a later stage's load nest is grouped in front of the phase
           barrier the earlier one left, back to back with its loads (gh-ocannl-567 — the loads write
           distinct tiles and depend on nothing of each other's, so a barrier between them would only
@@ -830,7 +830,7 @@ val apply :
     hardware loop the entry already holds inside a scope is left to the ops, which can repair it,
     and to the compile gates. Likewise when a [Privatize] tile minted earlier in the same
     application gets a hardware-typed loop inside its per-thread lifetime (see [Privatize] in
-    {!optop}); tiles persisted on {!Low_level.optimized_over.privatized_tiles} from earlier
+    {!optop}); tiles persisted on {!Low_level.routine_over.privatized_tiles} from earlier
     applications are enforced as well (gh-ocannl-1463).
 
     The barrier elision (gh-ocannl-487, widened to every staged anchor by gh-ocannl-567) is a
@@ -965,7 +965,7 @@ type privatize_tile_violation =
 [@@deriving sexp_of, variants, equal]
 
 val privatize_tile_violation : _ Low_level.optimized_over -> privatize_tile_violation option
-(** The first lifetime violation over {!Low_level.optimized_over.privatized_tiles} in [opt.llc];
+(** The first lifetime violation over {!Low_level.routine_over.privatized_tiles} in [opt.llc];
     [None] when [opt] records no privatized tiles or every tile's lifetime stays serial. *)
 
 val privatize_tile_violation_message : ?op:optop -> privatize_tile_violation -> string
@@ -1046,7 +1046,7 @@ val op_legality :
     [Local_scope] body holds a loop: an op whose application adds a scope-grammar violation
     (gh-ocannl-1467, see {!apply}) is [Op_illegal] with the refusal {!apply} would raise — the race
     queries alone call a [Grid] retype of a scope-nested loop legal. Likewise, on code recording
-    {!Low_level.optimized_over.privatized_tiles} (gh-ocannl-1463): an op whose application leaves a
+    {!Low_level.routine_over.privatized_tiles} (gh-ocannl-1463): an op whose application leaves a
     {!type-privatize_tile_violation} is [Op_illegal] with the refusal {!apply} would raise, for bare
     [op_legality] and multi-[apply] chains alike.
 
@@ -1325,12 +1325,64 @@ val fission_replay :
     (including asynchronous interrupts) escapes, every promotion registered so far is restored
     before returning or re-raising. *)
 
+type fission = private {
+  plan : segmentation;
+  tuples : fission_segment list;
+  scheduled : Low_level.Scheduled.open_;
+}
+(** Compile [scheduled]. The [tuples] pair its kernel views with their kind, input and schedule. *)
+
+val fission_result :
+  ?scatter_packets:bool ->
+  ?promote_locals:bool ->
+  ?arity_cuts:bool ->
+  ?fold_zeros:bool ->
+  ?keep_mapping:mapping_probe ->
+  preset:(Low_level.optimized -> (schedule, refusal) Result.t) ->
+  zero_sched:(Tnode.t list -> schedule) ->
+  static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  (fission, refusal) Result.t
+(** Like {!fission_segmented}, retaining the scheduled routine for compilation. *)
+
+val replay_result :
+  ?scatter_packets:bool ->
+  ?promote_locals:bool ->
+  plan:segmentation ->
+  schedule:(int -> Low_level.optimized -> (schedule option, refusal) Result.t) ->
+  preset:(Low_level.optimized -> (schedule, refusal) Result.t) ->
+  zero_sched:(Tnode.t list -> schedule) ->
+  static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  (fission, refusal) Result.t
+(** Like {!fission_replay}, retaining the replayed routine for compilation. *)
+
+val fission :
+  ?promote_locals:bool ->
+  ?arity_cuts:bool ->
+  ?fold_zeros:bool ->
+  ?keep_mapping:mapping_probe ->
+  preset:(Low_level.optimized -> schedule) ->
+  zero_sched:(Tnode.t list -> schedule) ->
+  static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  fission
+(** Like {!fission_scheduled}, retaining the plan and scheduled routine for compilation. *)
+
+val default_schedule :
+  facts:Device_description.backend_facts ->
+  ?limits:Device_description.hardware_limits ->
+  static_indices:Indexing.static_symbol list ->
+  Low_level.optimized ->
+  Low_level.Scheduled.open_
+(** The scheduled routine whose kernel views {!maybe_default_schedules} returns. *)
+
 val maybe_default_schedules_classified :
   facts:Device_description.backend_facts ->
   ?limits:Device_description.hardware_limits ->
   static_indices:Indexing.static_symbol list ->
   Low_level.optimized ->
-  (Low_level.optimized list, refusal) Result.t
+  (Low_level.Scheduled.open_, refusal) Result.t
 (** Candidate-facing [Result.t] counterpart of {!maybe_default_schedules}: returns transform and
     fission declines as [Error refusal] rather than raising {!Schedule_outcome.Cause_at}. *)
 

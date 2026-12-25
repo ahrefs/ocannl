@@ -293,6 +293,16 @@ let () =
   let segs =
     Sched.maybe_default_schedules ~facts:Ir.Backend_intf.metal_facts ~static_indices:[] opt
   in
+  let serial =
+    Sched.fission ~promote_locals:true
+      ~preset:(fun _ -> [])
+      ~zero_sched:(fun _ -> [])
+      ~static_indices:[] opt
+  in
+  p "promotion: coalescing to one serial kernel leaves the original placements"
+    (match LL.Scheduled.segments serial.scheduled with
+    | [ single ] -> Tn.Placements.equal plc single.optimize_ctx.placements
+    | _ -> false);
   p "promotion: two segments, both annotated"
     (List.length segs = 2 && List.for_all segs ~f:annotated);
   p_all "promotion: stranded Local scratch promoted to On_device" segs ~f:(fun seg ->
