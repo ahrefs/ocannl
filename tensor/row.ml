@@ -5016,8 +5016,8 @@ let neutral_concat_pair xs ys =
   Option.both (endpoint xs) (endpoint ys)
 
 (* Equal sums need equal claims, but [default] and [bcast_if_1] fold alike at 0 and 1. Let each
-   variable take its own tag first. The [merge_pairs] tier links both open window outputs and
-   neutral concat pairs only after the individual tag choices are exhausted. *)
+   variable take its own tag first. The [merge_pairs] tier links both open window outputs and concat
+   pairs only after the individual tag choices are exhausted. *)
 let claim_pair ~unify_dim ?settling ~stage origin ~held env x y =
   if equal_dim_var x y then ([], env)
   else
@@ -5032,10 +5032,8 @@ let claim_pair ~unify_dim ?settling ~stage origin ~held env x y =
 
 (* Arithmetic equality of two concatenated axes in [unify_dim]. Cancel structurally-equal
    components, then reconcile the residual sums: a fully-solved side reduces to a [Dim] comparison;
-   mixed solved/unsolved subtracts the solved part; an all-unsolved equal-length residual (the pure
-   nested-stacking case) pairs the oldest (lowest-id) residual variable from each side, discharging
-   a sole residual pair directly and otherwise recursing on the residual lists; anything still
-   ambiguous is deferred until substitution resolves more. *)
+   mixed solved/unsolved subtracts the solved part. A sole variable pair after cancelling only
+   solved components waits for tag settlement. Nested stacking links the oldest variables first. *)
 let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mismatch env
     (xs : dim list) (ys : dim list) : constraint_ list * _ =
   let xs = flatten_concat xs and ys = flatten_concat ys in
@@ -5085,6 +5083,13 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
   | _, [] ->
       if sum_y < sum_x then exceed ();
       one_side xs sum_y basis_y
+  | [ Var x ], [ Var y ]
+    when (not cancelled_open) && List.is_empty solved_x && List.is_empty solved_y ->
+      (* Only solved, claim-free summands cancelled. Keep [x] = [y] as sums: unit tags can differ,
+         and a named zero must still supply the other side's claim at total zero. An open summand
+         could later supply that claim itself. *)
+      let held = Dim_eq { d1 = Concat rest_x; d2 = Concat rest_y; origin } in
+      claim_pair ~unify_dim ?settling ~stage origin ~held env x y
   | _, _
     when let is_var = function Var _ -> true | _ -> false in
          (* The pure-nested-stacking case (PR #64): both residuals variables-only, of equal arity,
@@ -5110,14 +5115,8 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
          List.for_all rest_x ~f:is_var && List.for_all rest_y ~f:is_var && List.is_empty solved_x
          && List.is_empty solved_y
          && List.length rest_x = List.length rest_y ->
-      (* Link the two concat axes by equating their oldest (lowest-id) residual variables,
-         discharging a sole residual pair directly and otherwise recursing on the residual lists
-         under the resulting env so [cancel_common_dims] drops the freshly-equated pair on the next
-         entry. This takes precedence over the arithmetic-cancellation arm below. Both residuals are
-         non-empty here (the empty cases are handled by the earlier arms), so each side has an
-         oldest variable. Termination: post-cancellation no variable appears on both sides, so the
-         two oldest variables are distinct, and each re-entry equates one more pair — strictly
-         shrinking the free-variable count. *)
+      (* After cancellation no variable appears on both sides, so linking the oldest pair strictly
+         shrinks the free-variable count. Re-enter on the residual lists only. *)
       let oldest rest =
         List.filter_map rest ~f:(function Var v -> Some v | _ -> None)
         |> List.min_elt ~compare:compare_dim_var
@@ -5125,10 +5124,6 @@ let%track6_sexp unify_concat_concat ~unify_dim ?settling ~stage origin ~held ~mi
       let vx = Option.value_exn ~here:[%here] (oldest rest_x) in
       let vy = Option.value_exn ~here:[%here] (oldest rest_y) in
       let eq_constr, env = unify_dim ?settling:None ~stage origin (Var vx, Var vy) env in
-      (* Every cancelled component is claim-free and structurally identical on both sides, so when
-         this was the sole residual pair the equation is already discharged without re-running on
-         [(dim1, dim2)] (gh-ocannl-2916, gh-ocannl-2948). For longer residuals, recurse on the
-         residual lists only. *)
       if List.length rest_x = 1 then (eq_constr, env)
       else
         let more, env = unify_dim ?settling:None ~stage origin (Concat rest_x, Concat rest_y) env in

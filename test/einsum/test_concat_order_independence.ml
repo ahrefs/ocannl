@@ -1166,20 +1166,68 @@ let () =
         (impossible_zero (fun () ->
              let o = Row.get_var () in
              (window ~kernel:(plain 3) (Var o), [ o ])));
-      (* Positive padding still takes the eager nested-stacking path after cancellation. *)
-      p "a residual pair after cancelling 2 still links eagerly"
-        (let solve ~first =
+      (* gh-ocannl-3052: cancelling a claim-free size preserves equality of sums, which is weaker
+         than equality of the components' unit tags. *)
+      let equation c x y = eq (Row.Concat [ Var x; c ]) (Row.Concat [ Var y; c ]) in
+      let positive = equation (plain 2) in
+      let stated a b check () =
+        let x = Row.get_var () and y = Row.get_var () in
+        (Row.empty_env, [ positive x y; eq (Var x) a; eq (Var y) b ], check x y)
+      in
+      every ~min:7 "mixed unit tags survive after cancelling 2"
+        (stated (plain 1) bcast1 (fun x y -> function
+          | Ok ([], env) -> var_is env x 1 Row.default_basis && var_is env y 1 Row.bcast_if_1
+          | _ -> false));
+      every ~min:7 "different sizes conflict after cancelling 2"
+        (stated (plain 1) (plain 2) (fun _ _ -> refused));
+      every ~min:7 "different names conflict after cancelling 2"
+        (stated (tagged 3 "a") (tagged 3 "h") (fun _ _ -> refused));
+      p "unsized pair links at settlement after cancelling 2"
+        (let x = Row.get_var () and y = Row.get_var () in
+         match run [ (Row.Stage1, [ positive x y ]); (Row.Stage2, []) ] with
+         | Ok ([], env) -> Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
+         | _ -> false);
+      p_all ~min:4 "cancelling 2 shares empty permission and preserves a forced zero claim"
+        (List.cartesian_product [ Row.default_basis; "rgb" ] [ false; true ])
+        ~f:(fun (basis, batched) ->
+          let x = Row.get_var () and y = Row.get_var () in
+          let init = env_with ~emptiable:[ x ] () in
+          let size = eq (Var x) (tagged 0 basis) in
+          let batches =
+            if batched then [ (Row.Stage1, [ positive x y; size ]) ]
+            else [ (Row.Stage1, [ positive x y ]); (Row.Stage1, [ size ]) ]
+          in
+          match run ~init (batches @ [ (Row.Stage2, []) ]) with
+          | Ok ([], env) -> var_is env y 0 basis
+          | _ -> false);
+      p "an open common component still refuses mixed units only equation-first"
+        (let solve first =
            let x = Row.get_var () and y = Row.get_var () in
-           let sum v = Row.Concat [ Var v; plain 2 ] in
-           let c = eq (sum x) (sum y) in
+           let pair = equation (Var (Row.get_var ())) x y in
            let sizes = [ eq (Var x) (plain 1); eq (Var y) bcast1 ] in
            run
              (List.map
-                (if first then c :: sizes else sizes @ [ c ])
+                (if first then pair :: sizes else sizes @ [ pair ])
                 ~f:(fun c -> (Row.Stage1, [ c ])))
          in
-         refused (solve ~first:true)
-         && match solve ~first:false with Ok ([], _) -> true | _ -> false);
+         refused (solve true) && match solve false with Ok ([], _) -> true | _ -> false);
+      p "cancelling open k links eagerly even when k later supplies a name"
+        (let x = Row.get_var () and y = Row.get_var () and k = Row.get_var () in
+         match run [ (Row.Stage1, [ equation (Var k) x y ]) ] with
+         | Ok ([], env) -> (
+             Row.equal_dim (subst_axis env (Var x)) (subst_axis env (Var y))
+             &&
+             match
+               run ~init:env
+                 [
+                   (Row.Stage1, [ eq (Var k) (tagged 2 "rgb") ]);
+                   (Row.Stage1, [ eq (Var x) (plain 1) ]);
+                   (Row.Stage1, [ eq (Var y) (plain 1) ]);
+                 ]
+             with
+             | Ok ([], _) -> true
+             | _ -> false)
+         | _ -> false);
       every ~min:7 "incompatible named and plain bounds demote in every order" (fun () ->
           let k = Row.get_var () and v = Row.get_var () in
           ( Row.empty_env,
