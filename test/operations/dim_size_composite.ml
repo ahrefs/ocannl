@@ -2020,6 +2020,75 @@ let () =
         | Some (Row.Bounds_dim { origin = [ o ]; constr = At_least_dim { d_min = 3; _ }; _ }) ->
             String.equal o.lhs_name source.lhs_name
         | _ -> false);
+      (* A solved zero leaves the other component responsible for the entire minimum
+         (gh-ocannl-3053). An empty guess is not a solved zero. *)
+      let a = Row.get_var ~name:"a" ()
+      and w = Row.get_var ~name:"w" ()
+      and y = Row.get_var ~name:"y" ()
+      and z = Row.get_var ~name:"z" () in
+      let window_orders sum ~f =
+        let alias = eq (Row.Var w) (Row.Concat sum) in
+        let sites : Row.fixed_index_site list = [ { spec = source.lhs_name; kind = `Output } ] in
+        let whole =
+          [
+            eq (Row.Var y) (stride_dim 3 (Row.Var w));
+            Row.Dim_constr
+              { d = Row.Var y; constr = At_least_dim { d_min = 7; sites }; origin = [ source ] };
+          ]
+        in
+        f "alias first" [ [ alias ]; whole ];
+        f "minimum first" [ whole; [ alias ] ];
+        f "batched" [ alias :: whole ]
+      in
+      let emptiable_z =
+        Row.add_zero_permissions ~emptiable_vars:(Set.add Row.dim_var_set_empty z) Row.empty_env
+      in
+      let check_survivor ?env ?(later = []) label sum expected_a expected_y =
+        window_orders sum ~f:(fun order before ->
+            check_pair_solved ?env ~before:(before @ later)
+              (Printf.sprintf "y = 3*%s, y >= 7 (%s) gives a=%s, y=%s" label order expected_a
+                 expected_y)
+              [ shape_row_of_dims [ Row.Var a; Row.Var y ] ]
+              (fun env -> has_dim env a expected_a && has_dim env y expected_y))
+      in
+      check_survivor "[a; 0]" [ Row.Var a; plain 0 ] "3_default" "9_default";
+      check_survivor "[0; a]" [ plain 0; Row.Var a ] "3_default" "9_default";
+      check_survivor ~env:emptiable_z
+        ~later:[ [ eq (Row.Var z) (plain 0) ] ]
+        "[a; z] then z=0" [ Row.Var a; Row.Var z ] "3_default" "9_default";
+      check_survivor "[2*a; 0]" [ stride_dim 2 (Row.Var a); plain 0 ] "2_default" "12_default";
+      let no_minimum env v =
+        match Row.find_dim_entry env v with
+        | None | Some (Row.Bounds_dim { constr = Unconstrained_dim; _ }) -> true
+        | _ -> false
+      in
+      let _, env =
+        run_stage1 ~env:(discardable_env a)
+          [ minimum (stride_dim 3 (Row.Concat [ Row.Var a; plain 0 ])) 2 ]
+      in
+      p "3*[a; 0] >= 2 protects discardable a without an explicit minimum"
+        (Set.mem (Row.non_zero_vars env) a && no_minimum env a);
+      let check_sum ?(env = Row.empty_env) label sum =
+        window_orders sum ~f:(fun order batches ->
+            let pending, env =
+              List.fold batches ~init:([], env) ~f:(fun (pending, env) batch ->
+                  run_stage1 ~env (pending @ batch))
+            in
+            let label = Printf.sprintf "3*%s >= 7 (%s)" label order in
+            p_all (label ^ " leaves component minima open") sum ~f:(function
+              | Row.Var v -> no_minimum env v && not (Set.mem (Row.non_zero_vars env) v)
+              | _ -> true);
+            p_exists (label ^ " retains the whole minimum and site") pending ~f:(function
+              | Row.Dim_constr
+                  { d; constr = At_least_dim { d_min = 7; sites = [ site ] }; origin = [ o ] } ->
+                  Row.equal_dim d (stride_dim 3 (Row.Concat sum))
+                  && String.equal site.spec source.lhs_name
+                  && String.equal o.lhs_name source.lhs_name
+              | _ -> false))
+      in
+      check_sum "[a; z]" [ Row.Var a; Row.Var z ];
+      check_sum ~env:emptiable_z "[a; emptiable z; 0]" [ Row.Var a; Row.Var z; plain 0 ];
+      check_sum "[a; 2]" [ Row.Var a; plain 2 ];
       check_refused_msg "a dependent fixed index adds its spec to an equal parameter bound"
         ~needles:[ "einsum spec \"i => 2\""; "einsum spec \"j => 4\""; "at least 5" ] (fun () ->
           let x = Row.Var (Row.get_var ~name:"x" ()) and y = Row.Var (Row.get_var ~name:"y" ()) in

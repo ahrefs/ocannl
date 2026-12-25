@@ -289,6 +289,37 @@ a minimum of one preserves use-site sizing of discardable x in y = 3*x (minimum 
 a minimum of one preserves use-site sizing of discardable x in y = 3*x (later GLB): true
 the last constraint of stage 6b protects the first row from an empty guess: true
 a derived minimum retains the whole constraint's origin: true
+y = 3*[a; 0], y >= 7 (alias first) gives a=3_default, y=9_default: true
+y = 3*[a; 0], y >= 7 (minimum first) gives a=3_default, y=9_default: true
+y = 3*[a; 0], y >= 7 (batched) gives a=3_default, y=9_default: true
+y = 3*[0; a], y >= 7 (alias first) gives a=3_default, y=9_default: true
+y = 3*[0; a], y >= 7 (minimum first) gives a=3_default, y=9_default: true
+y = 3*[0; a], y >= 7 (batched) gives a=3_default, y=9_default: true
+y = 3*[a; z] then z=0, y >= 7 (alias first) gives a=3_default, y=9_default: true
+y = 3*[a; z] then z=0, y >= 7 (minimum first) gives a=3_default, y=9_default: true
+y = 3*[a; z] then z=0, y >= 7 (batched) gives a=3_default, y=9_default: true
+y = 3*[2*a; 0], y >= 7 (alias first) gives a=2_default, y=12_default: true
+y = 3*[2*a; 0], y >= 7 (minimum first) gives a=2_default, y=12_default: true
+y = 3*[2*a; 0], y >= 7 (batched) gives a=2_default, y=12_default: true
+3*[a; 0] >= 2 protects discardable a without an explicit minimum: true
+3*[a; z] >= 7 (alias first) leaves component minima open: true
+3*[a; z] >= 7 (alias first) retains the whole minimum and site: true
+3*[a; z] >= 7 (minimum first) leaves component minima open: true
+3*[a; z] >= 7 (minimum first) retains the whole minimum and site: true
+3*[a; z] >= 7 (batched) leaves component minima open: true
+3*[a; z] >= 7 (batched) retains the whole minimum and site: true
+3*[a; emptiable z; 0] >= 7 (alias first) leaves component minima open: true
+3*[a; emptiable z; 0] >= 7 (alias first) retains the whole minimum and site: true
+3*[a; emptiable z; 0] >= 7 (minimum first) leaves component minima open: true
+3*[a; emptiable z; 0] >= 7 (minimum first) retains the whole minimum and site: true
+3*[a; emptiable z; 0] >= 7 (batched) leaves component minima open: true
+3*[a; emptiable z; 0] >= 7 (batched) retains the whole minimum and site: true
+3*[a; 2] >= 7 (alias first) leaves component minima open: true
+3*[a; 2] >= 7 (alias first) retains the whole minimum and site: true
+3*[a; 2] >= 7 (minimum first) leaves component minima open: true
+3*[a; 2] >= 7 (minimum first) retains the whole minimum and site: true
+3*[a; 2] >= 7 (batched) leaves component minima open: true
+3*[a; 2] >= 7 (batched) retains the whole minimum and site: true
 a dependent fixed index adds its spec to an equal parameter bound: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o1 then o2): o1=5, o2=3: true
 equal-stride pair 2*o1 = 2*(o2-1)+6 with At_least_dim 5 on o1 (o2 then o1): o1=5, o2=3: true
