@@ -52,6 +52,7 @@ Keys read in a codegen-stage module that compile_probe does not trace (resolved 
   metal_kernel_cache_mib -- resolved once by the module-level lazy Metal_backend.kernel_cache_capacity_bytes; bounds in-process compiled-kernel cache capacity without altering emitted source
   hip_scratch_validation -- resolved once by the module-level lazy Hip_backend.hip_scratch_validation; gates pre-launch scratch-size validation without altering emitted source
   schedule_log_declines -- resolved once by the module-level lazy C_syntax.log_declines; logs rendering declines to stderr without altering emitted source
+  schedule_log_launches -- resolved once by the module-level lazy Schedule.log_launches; logs launch geometry to stderr without altering emitted source
   cuda_printf_fifo_size -- read once at device initialization under debug_log_from_routines; sets the device printf FIFO size without altering emitted source
   hip_printf_fifo_size -- read once at device initialization under debug_log_from_routines; sets the device printf FIFO size without altering emitted source
 
