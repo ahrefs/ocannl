@@ -1638,12 +1638,7 @@ files.
   (gh-ocannl-1769). The lane-extract form sizes its lane index for the DRAW's precision (8 lanes per
   block at f16), while a conversion renders at the precision of the store holding it, so
   `simplify_llc`'s scope collapse (`rng_collapsible`, keyed on the store precision it threads as
-  `~render`) keeps an RNG-carrying scope of another precision. A narrow `Where` condition can
-  widen independently of that store (gh-ocannl-3078). Its `~render` is `None` through homogeneous
-  children, so even a matching draw keeps its local and the renderer pins its generator to
-  storage. Lowering is backend-independent, so this holds even on a target that computes narrow.
-  `lane_bounds_static` compares both bare and thresholded conditions with materialized draws.
-  Collapsed, an f16 draw in an f32
+  `~render`) keeps an RNG-carrying scope of another precision. Collapsed, an f16 draw in an f32
   master's initializer read lanes 4..7 of a 4-lane f32 block: undefined behavior that x86/gcc read
   as zeros and `1.4e27` (an infinite loss from step 0) and arm64/clang as other, finite garbage, so
   byte-identical C diverged by platform. It takes a draw narrower than its reader, which
@@ -1677,6 +1672,14 @@ files.
   stores and the lane check share `Low_level.rendered_store_prec` (gh-ocannl-2437). For a local with
   an RNG write, the renderer's scope census pins the declaration, reads and writes to storage
   precision.
+  A narrow `Where` condition can widen independently of the enclosing store (gh-ocannl-3078).
+  Its `~render` is `None` through homogeneous children, so even a matching draw keeps its local.
+  Lowering is backend-independent, so this holds even on a target that computes narrow.
+  `lane_bounds_static` compares bare and thresholded packed draws with materialized draws and
+  checks the diagnostic on hand-built IR missing the scope. The same rule protects `uniform1`
+  and `uniform_at1`. They have no lane index to check, but selecting the single generator
+  skips truncation and can change a comparison. For example, a single draw of 0.5625 fails
+  `<= 0.5`, while its fp8 draw truncates to 0.5 and passes.
   `scope_collapse_rounding` fixes a packed draw's `Where` condition at single while varying the
   store between single and half. When cc computes half in single, disabling `rng_collapsible`
   drops the scope and loses the subtraction residual. Removing the shared RNG storage pin lets
