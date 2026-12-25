@@ -97,11 +97,45 @@ AGENTS.md's dependency-pin guidance.
 
 ### Formatting and committing
 
-Follow AGENTS.md's *Format before the first push*: `dune fmt` as its own completed, slot-wrapped
-step, then tests, then promotion using the project's promotion rules, and **last**
-`tools/fmt-check.sh` in a CPU slot. Commit only after that batch's published status is zero, with
-no edit between the check and commit, using the common brief's commit-gate form. Never pipe the
-check or chain the commit after it with `;`. A failed gate requires a fix and another check.
+**Before the commit.** Follow AGENTS.md's *Format before the first push*: `dune fmt` as its own
+completed, slot-wrapped step, then iteration tests, then promotion using the project's promotion
+rules, and **last** `tools/fmt-check.sh` in a CPU slot. Commit only after that batch's published
+status is zero, with no edit between the check and commit, using the common brief's commit-gate
+form. Never pipe the check or chain the commit after it with `;`. A failed gate requires a fix
+and another check.
+
+**After the commit.** Run the checks you will cite in the PR body on the clean committed head.
+Follow the [run record rule](https://github.com/lukstafi/ocannl-staging/blob/master/docs/agent-notes/build-and-test.md#the-harness-shells-and-processes)
+and the common brief's *Which green counts*. Rerun checks made with uncommitted edits. If you
+tested a clean WIP commit before squashing or rewording it, record both SHAs and show that
+`git diff --name-only --no-renames <launch-sha> <pushed-sha>` is empty. For carry-over from
+an earlier head, record the input and base comparisons the common brief asks for.
+
+Before opening the PR, check each cited run's record against the full SHA it claims to have
+tested. Use the pushed SHA for a run cited at that head and the launch SHA for a carried run.
+`tools/test-run.sh paths run last` prints the record directory for its latest batch.
+Check the batch's verdict and any carry-over comparison separately.
+
+```sh
+(
+  run=/absolute/path/to/run-record
+  sha=FULL_TESTED_SHA
+  if [ -f "$run/head" ] && head=$(cat "$run/head") && [ "$head" = "$sha" ] &&
+     [ -f "$run/dirty" ] && [ -r "$run/dirty" ] && [ ! -s "$run/dirty" ]; then
+    printf '%s: head=%s, dirty empty\n' "$run" "$head"
+  else
+    printf '%s: does not count as a clean run at %s\n' "$run" "$sha" >&2
+    exit 1
+  fi
+)
+```
+
+For a cited command such as `dune build @check` or `tools/fmt-check.sh`, run
+`fleet-worker.sh execution hold --record <new-dir> -- <command>` inside its slot, from the
+checkout you intend to test. The hold records `head` and `dirty` for the command.
+The [`--worktree` form](https://github.com/lukstafi/ludics/blob/f6e36c764dbfb3768fbb9c495c421c4815668509/lib/ludics/fleetworker/slot.py#L2640-L2655)
+uses the leg's record and refuses `--record`, as noted in the
+[hand-back for staging#3096](https://github.com/ahrefs/ocannl/issues/3090#evidence).
 
 AGENTS.md owns commit scope, per-commit compilation, co-author credit, ignored ppx expectations
 and the changelog policy. For this native-Claude template the trailer is
