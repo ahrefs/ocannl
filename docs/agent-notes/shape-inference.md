@@ -1613,7 +1613,9 @@ files.
   variable non-zero if closure could guess it empty. An explicit `At_least_dim 1` would
   override use-site sizing. A larger minimum carries the original sites and origin to the
   variable only if the bound increases or gains sites. An unknown valid kernel or a sum
-  waits for substitution. Never distribute the minimum over a sum.
+  waits for substitution. Never distribute the minimum over a sum. When all but one
+  flattened component are solved zeros, pass the minimum unchanged through the sum to
+  that component, even if it is another window (gh-ocannl-3053).
   A stride-1 valid window of span 1 over an unsolved extent is the identity and collapses in
   `unify_dim`'s stride-1 arm and in `s_dim_one` (`is_identity_window`); kept, a residual add
   equating its `over` with it reads as an occurs-check cycle. Collapsed, nothing constrains the

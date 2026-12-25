@@ -2166,19 +2166,20 @@ let pair_window = function
    truncates towards zero, already the ceiling for a negative difference. Never put intermediate
    windows on the worklist. *)
 let rec window_minimum dim ~d_min =
-  match pair_window dim with
-  | Some (stride, span, over) when stride > 0 -> (
-      let minimum =
-        let open Int64 in
-        let delta = of_int d_min - of_int span and stride = of_int stride in
-        let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
-        to_int (steps + 1L)
-      in
-      match (minimum, over) with
-      | Some n, Var v -> Some (v, n)
-      | Some d_min, (Affine _ | Window_pair_offset _) -> window_minimum over ~d_min
+  match dim with
+  | Var v -> Some (v, d_min)
+  | Concat dims -> Option.bind (zero_padded_single_of_concat dims) ~f:(window_minimum ~d_min)
+  | _ -> (
+      match pair_window dim with
+      | Some (stride, span, over) when stride > 0 ->
+          let minimum =
+            let open Int64 in
+            let delta = of_int d_min - of_int span and stride = of_int stride in
+            let steps = if delta > 0L then ((delta - 1L) / stride) + 1L else delta / stride in
+            to_int (steps + 1L)
+          in
+          Option.bind minimum ~f:(fun d_min -> window_minimum over ~d_min)
       | _ -> None)
-  | _ -> None
 
 (* {2 Session bookkeeping (gh-ocannl-1301)}
 
