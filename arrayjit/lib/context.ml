@@ -2009,7 +2009,7 @@ let record_accumulations ledger routine_id gb =
 let host_buffer (tn : Tn.t) =
   Nd.create_array
     ~debug:(Stdlib.Format.asprintf "Context host buffer for %a" Tn.Debug_name.pp (Tn.debug_name tn))
-    (Lazy.force tn.Tn.storage_prec) ~dims:(Tn.dims_array tn) ~padding:(Lazy.force tn.Tn.padding)
+    (Lazy.force tn.Tn.storage_prec) ~dims:(Tn.dims_array tn) ~padding:(Tn.get_padding tn)
 
 let debug_fill_fresh_outputs =
   lazy (Utils.get_global_flag ~default:false ~arg_name:"debug_fill_fresh_outputs")
@@ -2060,7 +2060,7 @@ let fill_fresh_outputs ctx routine =
                 match Ir.Ops.debug_fill_value prec with
                 | Some v ->
                     let nd = host_buffer tn in
-                    let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+                    let padding = Option.map ~f:fst (Tn.get_padding tn) in
                     Nd.set_flat_values ?padding ~cycle:true nd [| v |];
                     ignore (Backend.overwrite_from_host c tn nd : bool)
                 | _ -> ());
@@ -2919,7 +2919,8 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
             ~id:(recompute_id ())
             ~label:(Tn.Label.cons "recompute" tn.Tn.label)
             ~unpadded_dims:(lazy (Tn.dims_without_padding tn))
-            ~padding:tn.Tn.padding ()
+            ~padding:(lazy (Tn.get_padding tn))
+            ()
         in
         (tn, proxy, nd))
   in
@@ -2967,7 +2968,7 @@ let recompute_all_to_host ctx (reads : (Tn.t * Nd.t) list) : Nd.t list =
         (* The fringe of a padded node holds its committed padding value, whatever the scratch
            buffer's fringe held: the interior is moved into a freshly allocated buffer, which
            [host_buffer] fills with that value. *)
-        match Lazy.force tn.Tn.padding with
+        match Tn.get_padding tn with
         | None -> nd
         | Some (padding, _) ->
             let fresh = host_buffer tn in
@@ -3443,7 +3444,7 @@ let copy ?(into_merge_buffer = BI.No) ~src ~dst tn =
 
 let get_values ctx (tn : Tn.t) : float array =
   let nd = to_host ctx tn in
-  let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+  let padding = Option.map ~f:fst (Tn.get_padding tn) in
   Nd.retrieve_flat_values ?padding nd
 
 let set_values ?(persist = false) ctx (tn : Tn.t) (values : float array) : t =
@@ -3452,13 +3453,13 @@ let set_values ?(persist = false) ctx (tn : Tn.t) (values : float array) : t =
   check_node_valid tn;
   check_host_write_lasts ~fn:"set_values" ctx tn;
   let nd = host_buffer tn in
-  let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+  let padding = Option.map ~f:fst (Tn.get_padding tn) in
   Nd.set_flat_values ?padding nd values;
   upload ?persist:(Option.some_if persist "set_values") ctx tn nd
 
 let get_value ctx (tn : Tn.t) (idx : int array) : float =
   let nd = to_host ctx tn in
-  let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+  let padding = Option.map ~f:fst (Tn.get_padding tn) in
   let idx =
     if Ir.Indexing.Dims.length (Lazy.force tn.Tn.dims) = 0 && Array.length idx = 1 then
       if idx.(0) = 0 then [||] else invalid_arg "Context.get_value: index out of bounds"
@@ -3472,18 +3473,18 @@ let set_value ctx (tn : Tn.t) (idx : int array) (v : float) : t =
   check_live ~fn:"set_value" ctx;
   check_host_write_lasts ~fn:"set_value" ctx tn;
   let nd = to_host ctx tn in
-  let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+  let padding = Option.map ~f:fst (Tn.get_padding tn) in
   Nd.set_from_float ?padding nd idx v;
   upload ctx tn nd
 
 let points_1d ?from_axis ~xdim ctx (tn : Tn.t) =
   let nd = to_host ctx tn in
-  let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+  let padding = Option.map ~f:fst (Tn.get_padding tn) in
   Nd.retrieve_1d_points ?from_axis ?padding ~xdim nd
 
 let points_2d ?from_axis ~xdim ~ydim ctx (tn : Tn.t) =
   let nd = to_host ctx tn in
-  let padding = Option.map ~f:fst (Lazy.force tn.Tn.padding) in
+  let padding = Option.map ~f:fst (Tn.get_padding tn) in
   Nd.retrieve_2d_points ?from_axis ?padding ~xdim ~ydim nd
 
 let is_initialized ctx node = Set.mem ctx.initialized_nodes node

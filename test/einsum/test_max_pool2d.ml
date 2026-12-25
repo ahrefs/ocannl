@@ -189,7 +189,7 @@ let make_wrapped_negative_input () =
 let padding_to_string (tn : Ir.Tnode.t) =
   if not (Lazy.is_val tn.Ir.Tnode.padding) then "UNFORCED"
   else
-    match Lazy.force tn.Ir.Tnode.padding with
+    match Ir.Tnode.get_padding tn with
     | None -> "None"
     | Some (arr, elem) ->
         Printf.sprintf "[%s] elem=%s"
@@ -250,7 +250,7 @@ let test_max_pool2d_padded_locked_data () =
   Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
   Verdict.p "clamped pool on a locked-layout data node accepted, stays unpadded"
-    (match Lazy.force input.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
   check_padded_values ctx output
 
 let test_max_pool2d_padded_locked_data_copy () =
@@ -263,7 +263,7 @@ let test_max_pool2d_padded_locked_data_copy () =
   Train.set_materialized output.value;
   let ctx = Train.forward_once ctx output in
   Verdict.p "max_pool2d_copy: data node stays unpadded"
-    (match Lazy.force input.value.Ir.Tnode.padding with None -> true | Some _ -> false);
+    (match Ir.Tnode.get_padding input.value with None -> true | Some _ -> false);
   check_padded_values ctx output
 
 (** Inception-style sharing: one tensor feeding both a padded 0-neutral conv and a padded max-pool.

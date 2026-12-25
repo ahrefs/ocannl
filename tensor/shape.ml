@@ -3366,7 +3366,7 @@ let fresh_proj_ids update =
         (* [Lazy.is_val] can be true for a lazy currently being forced (forcing it raises
            [Lazy.Undefined]) — mid-force means this very derivation is part of committing the
            tnode's layout, so the padding is not settled yet: treat as not locked. *)
-        match Lazy.force tn.Ir.Tnode.padding with
+        match Ir.Tnode.get_padding tn with
         | exception Lazy.Undefined -> ()
         | p ->
             (* Reconcile the committed neutral element into the shape: nodes created with an

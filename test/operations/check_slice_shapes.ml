@@ -37,7 +37,7 @@ let () =
   printf "images.value dims: %s\n" (Ir.Tnode.dims_to_string images.value);
   printf "batch_images.value dims: %s\n" (Ir.Tnode.dims_to_string batch_images.value);
   printf "images.value padding: %s\n"
-    (match Lazy.force images.value.Ir.Tnode.padding with None -> "None" | Some _ -> "Some");
+    (match Ir.Tnode.get_padding images.value with None -> "None" | Some _ -> "Some");
   printf "batch_images.value padding: %s\n"
-    (match Lazy.force batch_images.value.Ir.Tnode.padding with None -> "None" | Some _ -> "Some");
+    (match Ir.Tnode.get_padding batch_images.value with None -> "None" | Some _ -> "Some");
   ()

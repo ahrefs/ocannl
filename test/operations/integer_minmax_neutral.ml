@@ -229,7 +229,7 @@ let run_case case =
       check case "window max" (run ~label:"wmax" [ y ] y)
         [| at_low 4; at_low 6; at_low 7; at_low 7 |];
       pf "%s the clamped window leaves its operand unpadded" case.name
-        (Option.is_none (Lazy.force x.Tensor.value.Ir.Tnode.padding));
+        (Option.is_none (Ir.Tnode.get_padding x.Tensor.value));
       let x = leaf ~prec ~label:"x" high in
       let k = filled ~prec ~label:"k" ~n:5 zero in
       let y = window2 min2_asn spec x k () in
