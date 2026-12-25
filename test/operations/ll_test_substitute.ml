@@ -93,7 +93,7 @@ let () =
     (String.equal lookalike.Tn.namespace real.Tn.namespace
     && Test_utils.Node_lookup.same_label lookalike real
     && Ir.Ops.equal_prec (Lazy.force lookalike.Tn.storage_prec) (Lazy.force real.Tn.storage_prec)
-    && Array.equal Int.equal (Lazy.force lookalike.Tn.dims) (Lazy.force real.Tn.dims)
+    && Array.equal Int.equal (Tn.dims_array lookalike) (Tn.dims_array real)
     && not (Tn.equal lookalike real));
   p_all "every case names the node: its builds over the subject and the look-alike differ" cases
     ~f:(fun (_, build) -> not (LL.equal (build real) (build lookalike)));

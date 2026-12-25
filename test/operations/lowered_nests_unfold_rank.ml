@@ -188,8 +188,8 @@ let () =
   let copy lhs rhs lhs_idcs rhs_idcs =
     accum_leaf ~accum:Ops.Arg2 ~lhs
       ~rhs:(Unop { op = Ops.Identity; rhs = Node rhs })
-      ~components:[||] ~lhs_dims:(Lazy.force lhs.dims)
-      ~rhs_dims:[| Lazy.force rhs.dims |]
+      ~components:[||] ~lhs_dims:(Ir.Tnode.dims_array lhs)
+      ~rhs_dims:[| Ir.Tnode.dims_array rhs |]
       ~project_lhs:lhs_idcs ~project_rhs:[| rhs_idcs |] "scalar_copy"
   in
   let raw =
@@ -203,7 +203,7 @@ let () =
     (has_write_with_idcs singleton [| fixed 0 |] raw
     && has_read_with_idcs singleton [| fixed 0 |] raw);
   p_all "every lowered copy access has the rank of its buffer" (LL.affine_accesses raw) ~f:(fun a ->
-      Idx.Index_vec.length a.a_map = Array.length (Lazy.force a.a_tn.dims));
+      Idx.Index_vec.length a.a_map = Array.length (Ir.Tnode.dims_array a.a_tn));
   p "a nonzero subscript on a rank-0 node still raises the indexing mismatch"
     (match Asgns.to_low_level (copy singleton scalar [||] [| fixed 1 |]) with
     | exception Invalid_argument msg -> String.is_substring msg ~substring:"indexing mismatch for"
@@ -211,8 +211,7 @@ let () =
   let bits = (node_factory ~prec:Ops.uint4x32 ~first_id:27310 ~dims:[||] ()) "lnur_bits" in
   let packed lhs project_lhs =
     let projections =
-      projections ~components:[||] ~lhs_dims:(Lazy.force lhs.Tn.dims) ~rhs_dims:[| [||] |]
-        ~project_lhs
+      projections ~components:[||] ~lhs_dims:(Tn.dims_array lhs) ~rhs_dims:[| [||] |] ~project_lhs
         ~project_rhs:[| [| fixed 0 |] |]
         "scalar_packed"
     in

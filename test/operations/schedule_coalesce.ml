@@ -56,7 +56,7 @@ let on_gpu = Ir.Backend_intf.binds_hardware_grid (Context.backend_facts_of_name 
 
 (* A hand-built leg's seeded value of [tn] at [idcs]. *)
 let seeded seed tn ~dims idcs =
-  let actual = Lazy.force tn.Ir.Tnode.dims in
+  let actual = Ir.Tnode.dims_array tn in
   if not (Array.equal Int.equal dims actual) then invalid_arg "seeded: operand layout mismatch";
   L.operand ~b:[] ~o:(Array.to_list actual) ~i:[]
     (fun ix -> (List.Assoc.find_exn seed ~equal:Ir.Tnode.equal tn).(L.flat ~dims ix))
@@ -494,7 +494,7 @@ let () =
     && List.exists !flat_reads ~f:(fun (tn, _) -> Ir.Tnode.equal tn x));
   p_all "contraction: every staged read spans the merged extent on its flattened axis" !flat_reads
     ~f:(fun (tn, idcs) ->
-      let dims = Lazy.force tn.Ir.Tnode.dims in
+      let dims = Ir.Tnode.dims_array tn in
       (Ir.Affine.axis_extents ~dims idcs).(2) = kk);
   p "contraction: the unrelated second reader keeps reading the activation axis by axis"
     (List.exists !plain_x_reads ~f:(fun idcs ->
@@ -1114,7 +1114,7 @@ let contraction_leg ~tag ~bb ~ss ~jj ~hh ~ee =
             let mine = List.filter !reads ~f:(fun (t, _) -> Ir.Tnode.equal t tn) in
             (not (List.is_empty mine))
             && List.for_all mine ~f:(fun (t, idcs) ->
-                let dims = Lazy.force t.Ir.Tnode.dims in
+                let dims = Ir.Tnode.dims_array t in
                 let n = Ir.Indexing.Index_vec.length idcs in
                 n = Array.length dims
                 && Ir.Indexing.equal_axis_index
@@ -1358,7 +1358,7 @@ let () =
             Ir.Indexing.equal_axis_index
               (Ir.Indexing.Index_vec.get idcs (n - 2))
               Ir.Indexing.Sub_axis
-            && (Ir.Affine.axis_extents ~dims:(Lazy.force t.Ir.Tnode.dims) idcs).(n - 1) = hh * ee)
+            && (Ir.Affine.axis_extents ~dims:(Ir.Tnode.dims_array t) idcs).(n - 1) = hh * ee)
       in
       flat_ok w.Tensor.value && flat_ok att.Tensor.value);
   (* The boundary the menu keeps: the unstaged full-K form would read the flattened operands in

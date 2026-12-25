@@ -31,7 +31,7 @@ let fix t sizes =
   let axes = match labels with [ l ] -> l ^ "," | _ -> String.concat ~sep:", " labels in
   ignore (NTDSL.einsum1 ~capture_dims:refs (axes ^ " => " ^ axes) t () : Tensor.t)
 
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 let dims_str t = String.concat ~sep:"x" (List.map (dims t) ~f:Int.to_string)
 let show name ts = List.iter ts ~f:(fun (l, t) -> Stdio.printf "%s: %s is %s\n" name l (dims_str t))
 

@@ -36,7 +36,7 @@ let () =
   in
   let%op y = x *. 2. in
   let dims =
-    match Lazy.force y.Tensor.value.Ir.Tnode.dims with
+    match Ir.Tnode.dims_array y.Tensor.value with
     | dims -> Some dims
     | exception exn ->
         Stdio.eprintf "the unrelated operation failed: %s (not part of the golden)\n%!"

@@ -45,7 +45,7 @@ let () =
   in
   p "einsum: exactly one scratch, of the diagonal's extent"
     (List.equal (List.equal Int.equal)
-       (List.map scratches ~f:(fun tn -> Array.to_list (Lazy.force tn.Tn.dims)))
+       (List.map scratches ~f:(fun tn -> Array.to_list (Tn.dims_array tn)))
        [ [ n ] ]);
   (* x[i, kk] = k i + kk and y[kk, j] = n kk + j, both row-major ranges. *)
   let expected =

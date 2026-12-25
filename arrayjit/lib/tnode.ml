@@ -401,6 +401,8 @@ let num_elems tn =
         (Printf.sprintf "Tnode.num_elems: element count for dims %s overflows int or is negative"
            (Indexing.dims_to_string dims))
 
+let dims_array tn = Array.copy (Lazy.force tn.dims)
+
 let dims_without_padding tn =
   match Lazy.force tn.padding with
   | None -> Lazy.force tn.dims

@@ -17,7 +17,7 @@ open Verdict.Claims
    [multi_head_att_workshop]'s output projection from its use), the case pins it the way a caller
    would, with a spec'd add of a fixed-shape tensor (a plain [+] would broadcast instead). *)
 
-let dims_of t = Array.to_list (Lazy.force t.Tensor.value.Ir.Tnode.dims)
+let dims_of t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 let dims_string dims = String.concat ~sep:"x" (List.map dims ~f:Int.to_string)
 
 (* [outputs] builds the demo and returns the tensors to forward ([roots]: no root embeds another,

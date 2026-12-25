@@ -204,7 +204,10 @@ let () =
         ()
     in
     let array = x.Tensor.value in
-    let reset = to_comp (Leaf (Fetch { array; fetch_op = Constant 0.; dims = array.dims })) in
+    let reset =
+      to_comp
+        (Leaf (Fetch { array; fetch_op = Constant 0.; dims = lazy (Ir.Tnode.dims_array array) }))
+    in
     let y = double x in
     let ctx, routine =
       Context.compile ~name (Context.auto ()) (sequence [ reset; Train.forward y ]) IDX.empty

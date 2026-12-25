@@ -63,7 +63,7 @@ let () =
     let ctx = Ocannl.Train.forward_once ctx w in
     let yv = Context.get_values ctx y.value and zv = Context.get_values ctx z.value in
     pf "%s: the uniform node is 2x9x1 (a trailing unit axis beside the flattened run)" leg
-      (Array.equal Int.equal (Lazy.force r.value.dims) [| 2; 9; 1 |]);
+      (Array.equal Int.equal (Ir.Tnode.dims_array r.value) [| 2; 9; 1 |]);
     let want_y = Array.init n_cells ~f:(fun i -> r_ref.(i) +. xv.(i))
     and want_z = Array.init n_cells ~f:(fun i -> 2. *. r_ref.(i)) in
     p_close (leg ^ ": y = r + x in every cell, against the materialized reference") yv want_y ~tol;

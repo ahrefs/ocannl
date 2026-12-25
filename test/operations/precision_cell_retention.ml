@@ -20,7 +20,7 @@ let[@inline never] settled_chain () =
   in
   let node = virtual_node result in
   (* Closing shapes releases the open inference session independently of precision cells. *)
-  ignore (Lazy.force node.dims : int array);
+  ignore (Lazy.force node.dims);
   ignore (Lazy.force node.storage_prec : Ir.Ops.prec);
   (node, Gc_witness.witness node, ancestors, cells)
 
@@ -37,7 +37,7 @@ let[@inline never] unsettled ~keep () =
   let operand = NTDSL.O.relu (NTDSL.number 1.) in
   let other = NTDSL.number 2. in
   let result = NTDSL.add operand other () in
-  ignore (Lazy.force result.value.dims : int array);
+  ignore (Lazy.force result.value.dims);
   p "operand storage remains unsettled" (not (Lazy.is_val operand.value.storage_prec));
   ((if keep then Some operand else None), Gc_witness.witness result, Gc_witness.witness other.value)
 
@@ -55,7 +55,7 @@ let[@inline never] live_consumer () =
   let operand = NTDSL.O.relu (NTDSL.number 1.) in
   let result = NTDSL.add operand (NTDSL.number 2.) () in
   Ir.Tnode.update_prec result.value Ir.Ops.double;
-  ignore (Lazy.force result.value.dims : int array);
+  ignore (Lazy.force result.value.dims);
   (operand.value, result.value, Gc_witness.witness result)
 
 let () =
@@ -71,7 +71,7 @@ let[@inline never] rebuild operand prec =
   let other = NTDSL.number 2. in
   let result = NTDSL.add operand other () in
   Ir.Tnode.update_prec result.value prec;
-  ignore (Lazy.force result.value.dims : int array);
+  ignore (Lazy.force result.value.dims);
   Gc_witness.witness other.value
 
 let () =
@@ -94,7 +94,7 @@ let[@inline never] dropped_widening_consumer ~specified_result =
   let other = NTDSL.number 2. in
   let result = NTDSL.add operand other () in
   Ir.Tnode.update_prec (if specified_result then result.value else other.value) Ir.Ops.double;
-  ignore (Lazy.force result.value.dims : int array);
+  ignore (Lazy.force result.value.dims);
   (operand.value, Gc_witness.witness result.value, Gc_witness.witness other.value)
 
 let () =
@@ -119,7 +119,7 @@ let[@inline never] dropped_gradient_consumer () =
   let other = TDSL.O.relu (leaf ()) in
   let result = TDSL.add operand other () in
   Ir.Tnode.update_prec (grad result) Ir.Ops.double;
-  ignore (Lazy.force result.value.dims : int array);
+  ignore (Lazy.force result.value.dims);
   (grad operand, Gc_witness.witness (grad result), Gc_witness.witness (grad other))
 
 let () =

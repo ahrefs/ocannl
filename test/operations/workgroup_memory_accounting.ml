@@ -326,7 +326,7 @@ let () =
       match scratch_tiles o with
       | [ tn ] ->
           let bytes =
-            Array.fold (Lazy.force tn.Tn.dims) ~init:1 ~f:( * )
+            Array.fold (Tn.dims_array tn) ~init:1 ~f:( * )
             * Ir.Ops.prec_in_bytes (Lazy.force tn.Tn.storage_prec)
           in
           let without =

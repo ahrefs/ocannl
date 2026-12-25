@@ -389,6 +389,9 @@ val size_in_bytes_peek : t -> int
     transfers, of a node both contexts compiled, where there is no byte-size suspension for a second
     domain to be forcing at once ([Lazy.Undefined], gh-ocannl-2791). *)
 
+val dims_array : t -> int array
+(** Force the physical dimensions, including padding, and return an independent copy. *)
+
 val dims_without_padding : t -> int array
 val get_padding : t -> (Ops.axis_padding array * float) option
 

@@ -30,8 +30,7 @@ let ints_str ids = String.concat ~sep:"; " (Array.to_list (Array.map ids ~f:Int.
 let vals_str vals = ints_str (Array.map vals ~f:Float.to_int)
 
 let dims_str t =
-  String.concat ~sep:"x"
-    (Array.to_list (Array.map (Lazy.force t.Tensor.value.Tn.dims) ~f:Int.to_string))
+  String.concat ~sep:"x" (Array.to_list (Array.map (Tn.dims_array t.Tensor.value) ~f:Int.to_string))
 
 let prec_str t = Ir.Ops.prec_string (Lazy.force t.Tensor.value.Tn.storage_prec)
 

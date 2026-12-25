@@ -17,7 +17,7 @@ open Ocannl
 open Operation.DSL_modules
 open Verdict.Claims
 
-let dims t = Array.to_list (Lazy.force t.Tensor.value.dims)
+let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 
 let values t =
   Train.set_materialized t.Tensor.value;

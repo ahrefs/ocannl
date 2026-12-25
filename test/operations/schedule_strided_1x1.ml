@@ -164,7 +164,7 @@ let init_params ctx s (y : Tensor.t) =
       let ctx = Train.init_params ctx Ir.Indexing.Empty y in
       Set.fold y.Tensor.params ~init:ctx ~f:(fun ctx p ->
           let tn = p.Tensor.value in
-          let dims = Lazy.force tn.Ir.Tnode.dims in
+          let dims = Ir.Tnode.dims_array tn in
           let n = Array.fold dims ~init:1 ~f:( * ) in
           Context.set_values ctx tn
             (Array.init n ~f:(Ll_test.cycle_flat ~dims ~modulus:7 ~offset:1. ~stride:0.125)))

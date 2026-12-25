@@ -8,7 +8,7 @@ module Tn = Ir.Tnode
    materialized at its maximum extent (the range) for Tnode dims and projections. *)
 
 let dims_to_string tn =
-  Lazy.force tn.Tn.dims |> Array.to_list |> List.map ~f:Int.to_string |> String.concat ~sep:"x"
+  Tn.dims_array tn |> Array.to_list |> List.map ~f:Int.to_string |> String.concat ~sep:"x"
 
 let test_symbolic_axis_forward () =
   let open Nn_blocks.DSL_modules in

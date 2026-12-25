@@ -17,7 +17,7 @@ let known_dims (tn : Tn.t) =
       (Tn.Prec_cell.get tn.delayed_prec_unsafe)
       ~id ~label:tn.label ~unpadded_dims:(Lazy.from_val [| 2 |]) ~padding:(Lazy.from_val None) ()
   in
-  ignore (Lazy.force tn'.dims : int array);
+  ignore (Lazy.force tn'.dims);
   tn'
 
 let is_double tn = Ir.Ops.equal_prec (Lazy.force tn.Tn.storage_prec) Ir.Ops.double
@@ -58,7 +58,7 @@ let () =
       let a =
         Ocannl.Operation.range_of_shape ~grad_spec:Tensor.Require_grad ~output_dims:[ 2 ] ()
       in
-      let (_ : int array) = Lazy.force a.value.dims in
+      let (_ : int array) = Ir.Tnode.dims_array a.value in
       p "forcing frontend dimensions closes the shape" a.shape.Shape.closed;
       (* Keep precision unread so only the shape-closure guard can block the link. *)
       let before = !Tensor.default_value_prec in

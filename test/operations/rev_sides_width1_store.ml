@@ -146,7 +146,8 @@ let case ~label ~rows ~symbolic =
     Ll_test.link ~bindings ~name (Ll_test.optimize ~materialized ~static_indices ~name llc)
   in
   let zero tn =
-    Asgns.Leaf (Fetch { array = tn; fetch_op = Asgns.Constant 0.; dims = tn.Tn.dims })
+    Asgns.Leaf
+      (Fetch { array = tn; fetch_op = Asgns.Constant 0.; dims = lazy (Ir.Tnode.dims_array tn) })
   in
   let reference =
     link ~name:(label ^ "_reference") (Asgns.Seq (zero gu, Asgns.Seq (zero gv, non_initializing)))
@@ -254,7 +255,10 @@ let shared_case () =
   let link ~name asgns =
     Ll_test.link ~name (Ll_test.optimize ~materialized ~name (Asgns.to_low_level asgns))
   in
-  let zero = Asgns.Leaf (Fetch { array = ga; fetch_op = Asgns.Constant 0.; dims = ga.Tn.dims }) in
+  let zero =
+    Asgns.Leaf
+      (Fetch { array = ga; fetch_op = Asgns.Constant 0.; dims = lazy (Ir.Tnode.dims_array ga) })
+  in
   let run linked =
     let ctx =
       Ll_test.run_linked linked

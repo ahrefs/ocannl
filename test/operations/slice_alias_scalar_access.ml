@@ -27,8 +27,8 @@ let copy ~lhs ~rhs ~project_lhs ~project_rhs =
       Idx.
         {
           components = [||];
-          lhs_dims = Lazy.force lhs.Tn.dims;
-          rhs_dims = [| Lazy.force rhs.Tn.dims |];
+          lhs_dims = Tn.dims_array lhs;
+          rhs_dims = [| Tn.dims_array rhs |];
           project_lhs;
           project_rhs = [| project_rhs |];
           extent_syms = [];
@@ -54,7 +54,7 @@ let () =
   let read_sym, bindings = Idx.get_static_symbol ~static_range:3 bindings in
   let static_indices = Idx.bound_symbols bindings in
   let view parent label sym =
-    let v = mk ~dims:(Array.subo (Lazy.force parent.Tn.dims) ~pos:1) label in
+    let v = mk ~dims:(Array.subo (Tn.dims_array parent) ~pos:1) label in
     Tn.set_alias_of v ~parent ~batch_idx:sym;
     v
   in

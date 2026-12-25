@@ -579,7 +579,7 @@ let fused_claim ~tag ~limits ~make ~geometry ~scope_leg =
     (List.length twins) (List.length seeds);
   p_exists (tag ^ ": the fused twin covers the intended column geometry") twins ~f:(fun s ->
       match classify (Option.value_exn s.applied) with
-      | Loop_site r -> geometry (Lazy.force r.fr_target.dims).(1) s.sp.sk_simd
+      | Loop_site r -> geometry (Ir.Tnode.dims_array r.fr_target).(1) s.sp.sk_simd
       | _ -> false);
   p_all
     (tag ^ ": each fused tail reads its own lane's store inside the masks")

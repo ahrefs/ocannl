@@ -316,7 +316,9 @@ let () =
   Ll_test.materialize array;
   let comp =
     Ir.Assignments.(
-      to_comp (Leaf (Fetch { array; fetch_op = Range_over_offsets; dims = array.dims })))
+      to_comp
+        (Leaf
+           (Fetch { array; fetch_op = Range_over_offsets; dims = lazy (Ir.Tnode.dims_array array) })))
   in
   let ctx = Context.cpu () in
   let lowering =

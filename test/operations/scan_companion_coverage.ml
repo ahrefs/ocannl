@@ -237,7 +237,7 @@ let attention () =
   let%op y = x + block ~train_step:None ~mask x in
   y
 
-let is_scores tn = Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = seq) >= 2
+let is_scores tn = Array.count (Tn.dims_array tn) ~f:(fun d -> d = seq) >= 2
 
 let () =
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" backend_name;

@@ -109,7 +109,7 @@ let square_buffers ?(extent = seq) (o : LL.optimized) =
   LL.affine_accesses o.LL.llc
   |> List.filter_map ~f:(fun (a : Tn.t Ir.Affine.access) -> Option.some_if a.a_write a.a_tn)
   |> Set.of_list (module Tn)
-  |> Set.filter ~f:(fun tn -> Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = extent) >= 2)
+  |> Set.filter ~f:(fun tn -> Array.count (Tn.dims_array tn) ~f:(fun d -> d = extent) >= 2)
 
 type run = { values : float array; optimized : LL.optimized; raw : LL.t }
 
@@ -778,7 +778,7 @@ let () =
     "under the recompute cap the fused step writes no seq^2-sized node at all (masked key prefixes \
      included)"
     (Set.is_empty (square_buffers fused.optimized));
-  let square tn = Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = seq) >= 2 in
+  let square tn = Array.count (Tn.dims_array tn) ~f:(fun d -> d = seq) >= 2 in
   p_none "no argument of the fused routine is seq^2-sized" (Set.to_list fused.interface) ~f:square;
   (* The tier's member contract on the whole step: the pass consumes its instance, and its output
      has no normalizer left to anchor a second match. *)
@@ -848,7 +848,7 @@ let () =
     | [ scores ] ->
         List.mem (names (square_buffers forward_only.optimized)) scores ~equal:String.equal
     | _ -> false);
-  let square tn = Array.count (Lazy.force tn.Tn.dims) ~f:(fun d -> d = seq) >= 2 in
+  let square tn = Array.count (Tn.dims_array tn) ~f:(fun d -> d = seq) >= 2 in
   p_none "no argument of the fused routine is seq^2-sized: the stored scores are routine scratch"
     (Set.to_list fused.interface) ~f:square;
   let cap = (LL.virtualize_settings ()).LL.max_inline_reduction in
@@ -1175,7 +1175,7 @@ let () =
         llsc =
           LL.Get
             ( dp,
-              Ir.Indexing.Index_vec.of_array_map (Lazy.force dp.Tn.dims) ~f:(fun _ ->
+              Ir.Indexing.Index_vec.of_array_map (Tn.dims_array dp) ~f:(fun _ ->
                   Ir.Indexing.Fixed_idx 0) );
         debug = "";
       }

@@ -21,7 +21,7 @@ module Tn = Ir.Tnode
 let batch = 8
 let din = 4
 let dout = 3
-let dims_of t = Lazy.force t.Tensor.value.Tn.dims
+let dims_of t = Tn.dims_array t.Tensor.value
 let show_dims d = "[" ^ String.concat ~sep:"x" (Array.to_list d |> List.map ~f:Int.to_string) ^ "]"
 
 (* Find the unique tensor in [root]'s subgraph whose debug name contains [sub]. *)

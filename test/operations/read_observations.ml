@@ -20,7 +20,7 @@ let require condition = if not condition then raise Unsupported
 
 let cell (tn : Tn.t) i =
   require (Option.is_none (Tn.alias_of tn) && Option.is_none (Tn.slice_of tn));
-  match Lazy.force tn.dims with
+  match Ir.Tnode.dims_array tn with
   | [| n |] when 0 <= i && i < n -> ((tn.namespace, tn.id), i)
   | _ -> raise Unsupported
 

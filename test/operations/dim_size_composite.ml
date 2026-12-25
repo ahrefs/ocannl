@@ -693,7 +693,7 @@ let () =
       ~output_axes:[ (basis, n) ]
       ~fetch_op:(Constant 1.) ()
   in
-  let dims t = Array.to_list (Lazy.force t.Tensor.value.dims) in
+  let dims t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value) in
   let bases t = Array.to_list (Shape.to_bases t.Tensor.shape) in
   let reset () = Tensor.unsafe_reinitialize () in
   Verdict.case "Shape.set_dim limits and workaround on named composite axes" (fun () ->

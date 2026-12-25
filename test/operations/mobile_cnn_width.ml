@@ -63,7 +63,7 @@ let () =
 
 let num_classes = 5
 let in_channels = 3
-let dims_of t = Array.to_list (Lazy.force t.Tensor.value.Ir.Tnode.dims)
+let dims_of t = Array.to_list (Ir.Tnode.dims_array t.Tensor.value)
 
 (* The parameter of [model] whose label is [name] followed by the model's label. *)
 let param model name =
