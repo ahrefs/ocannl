@@ -6957,7 +6957,7 @@ module C_syntax (Raw : C_syntax_config) = struct
                untouched store entry, which a staged-compilation routine keeps as a parameter. With
                [restrict_keyword] an aliased parameter pair is a miscompile rather than a redundant
                pointer. Fail loudly (gh-ocannl-164). *)
-            if Tn.is_alias tn then
+            if Option.is_some (Tn.Placements.alias_of ctx.current_placements tn) then
               invalid_arg
                 (Stdlib.Format.asprintf
                    "C_syntax.compile_proc: alias view %a as a kernel parameter: accesses must be \
@@ -7103,7 +7103,9 @@ module C_syntax (Raw : C_syntax_config) = struct
        one), for what a schedule transform constructs and for an as-written routine that never went
        through [optimize]. Covers every access, not only the kernel parameters below, which noticed
        a [Zero_out] of a view only where the view became a parameter (gh-ocannl-1475). *)
-    Low_level.validate_no_slice_aliases ~site:"C_syntax.compile_proc" llc;
+    Low_level.validate_no_slice_aliases
+      ~alias_of:(Tn.Placements.alias_of proc.Low_level.optimize_ctx.placements)
+      ~site:"C_syntax.compile_proc" llc;
     (* gh-ocannl-1739: the exit gate of the operand-precision invariant ([optimize_proc] holds the
        entry one, gh-ocannl-1709), for the optimizer's own output, what a schedule transform
        constructs, and an as-written routine that never went through [optimize]. *)

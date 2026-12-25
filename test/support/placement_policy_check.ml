@@ -85,7 +85,7 @@ let check_node ~label ~threshold ~(plc : Tn.Placements.open_) ~(sealed : Tn.Plac
     && Tn.equal_provenance sealed_prov want_prov
     && Bool.equal
          (Tn.Placements.in_context sealed tn)
-         ((not (Tn.is_alias tn)) && Tn.equal_decision want On_device)
+         (Option.is_none (Tn.Placements.alias_of_open plc tn) && Tn.equal_decision want On_device)
   in
   if not ok then
     Stdio.eprintf

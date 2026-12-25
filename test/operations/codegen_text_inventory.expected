@@ -1079,6 +1079,7 @@ test/operations/simplify_const_left_sub.ml [through Ll_test.execute; run by @tes
 test/operations/simplify_fma_precision.ml [through Ll_test.execute; run by @test/operations/runtest-simplify_fma_precision]
 test/operations/simplify_rng_operands.ml [through Ll_test.execute; run by @test/operations/runtest-simplify_rng_operands]
 test/operations/slice_alias_scalar_access.ml [through Ll_test.run; run by @test/operations/runtest-slice_alias_scalar_access]
+test/operations/slice_virtual_parent.ml [as-written lowering; run by @test/operations/runtest-slice_virtual_parent]
 test/operations/splice_semantics.ml [through Ll_test.execute; through Ll_test.link_finalized; through Ll_test.run; run by @test/operations/runtest-splice_semantics]
 test/operations/split_reduce_copy_values.ml [through Ll_test.execute; through Ll_test.link; run by @test/operations/runtest-split_reduce_copy_values]
 test/operations/stage_scope_anchor.ml [through Ll_test.execute; run by @test/operations/runtest-stage_scope_anchor]
@@ -1281,6 +1282,7 @@ test/operations/zero_run_reorder.ml [as-written lowering; run by @test/operation
 @test/operations/runtest-simplify_fma_precision
 @test/operations/runtest-simplify_rng_operands
 @test/operations/runtest-slice_alias_scalar_access
+@test/operations/runtest-slice_virtual_parent
 @test/operations/runtest-splice_semantics
 @test/operations/runtest-split_reduce_copy_values
 @test/operations/runtest-stage_scope_anchor

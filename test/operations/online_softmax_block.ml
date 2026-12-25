@@ -936,6 +936,10 @@ let observed_values ?(check_placement = false) ?(materialize = false)
   p
     (name ^ ": without observation the rewrite removes the writer")
     (rewrites unobserved && not (Set.mem (written unobserved) tn));
+  let protected =
+    with_rewrite ~on:true (fun () -> Ir.Rewrites.apply ~is_alias_parent:(Tn.equal tn) raw)
+  in
+  p (name ^ ": a slice parent keeps its definition") (Set.mem (written protected) tn);
   if check_placement then (
     let composed =
       with_rewrite ~on:false (fun () ->

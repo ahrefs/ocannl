@@ -605,7 +605,7 @@ Construction-time writes on operands' tensor nodes, audited for this contract:
 | `uint4x32` precision on operands (`Operation`) | refused when it would change a closed operand |
 | promotion to `Parameter`, device request, gradient observability (`Tensor.param`) | `param` over a closed tensor is refused |
 | initial kind, `zero_valid`, `slice_of` (`@\|`) | written on the new node only |
-| `alias_of` | written at lowering, not at construction |
+| confirmed slice alias | recorded only in the compile’s placement after the frontend gate |
 | `observable` (Train's loss) | only ever turned on; can pessimise placement, and so change a value only as [placement can](precision_inference.md#storage-compute-and-placement) |
 | static-symbol roles (`used_as_extent` / `used_as_slice`) | claims are deferred to a successful closure, dropped by a rewind; only `Shape` can write the flags |
 | any write to a node the open work allocated (precision, memory mode, ownership, observability, ...) | undone by an explicit rewind: the checkpoint snapshots every mutable field of the open nodes |

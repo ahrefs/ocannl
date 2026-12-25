@@ -80,7 +80,7 @@ files.
   fact tells it from a re-run. `Context.run` refuses, before launch, a routine whose forward code
   (it owns the node's `Fwd` fragment) re-establishes a buffer holding a persisting write's value
   (the ledger's `persisted`, keyed by concrete buffer, a slice alias by its parent's via
-  `alias_of`). Only a write from outside a run (`set_values`, `from_host`, `copy`) clears the mark:
+  the linked placement). Only a write from outside a run (`set_values`, `from_host`, `copy`) clears the mark:
   a routine's write may cover only a part of the buffer (a view, a concat projection), so a run
   never supersedes it; `rollback_execution` undoes a run's marks, and the autotuner's timing
   restore restores them with the accumulation history. Host writes and copies are NOT persisting

@@ -84,13 +84,12 @@ What remains on `Tnode.t` is a deliberately small residue, in two categories:
 
 1. **Semantic facts that define program meaning** — same category as shapes and
    precision, out of scope for context-scoping entirely:
-   - `alias_of` / `is_alias`: defines the *write semantics* (a write through the view is
-     a write to the parent's sub-range). Not a placement decision; settled
-     deterministically at assignments lowering, before schedule-level candidates diverge.
+   - **Superseded by [gh-ocannl-1000, Slice 8](gh-ocannl-1000.md).** Construction records
+     `slice_of`. Placement confirms whether writes reach the parent in this lineage.
    - Op-support constraints: a primitive that cannot consume or produce an inlined
      operand states a fact about the operation, not about any lineage's preference.
    - Global constancy (semantic-adjacent): "no routine in the program writes this node"
-     is a fact about the program's use of the node, like alias-ness, and it anchors
+     is a fact about the program's use of the node, and it anchors
      shared infrastructure — `constant_buffer_cache` dedups constant pools **per device
      across contexts**, so per-lineage divergence on read-only-ness would let one lineage
      write a buffer another lineage registered as shared-constant. Keep it on `Tnode.t`.
@@ -174,7 +173,7 @@ compiles honor the stronger intent.
   per-kernel with fresh ids, so global `Local` mode is correct for them).
 - **gh-ocannl-164 raised the stakes at the c_syntax site** (landed 2026-07-05, PR #92):
   the `ptr_params` force-site cluster now also emits the `restrict` qualifier and asserts
-  `not (Tn.is_alias tn)` per parameter. Both must ride along with the migrated lookup,
+  absence of a confirmed slice alias per parameter (now checked in the sealed placement),
   and a placement-resolution bug that ever produced overlapping kernel parameters is now
   miscompile-grade (restrict makes it UB) rather than a redundant pointer. Also one more
   hand-built-IR test pins global-mode behavior and joins the refactor's sweep:

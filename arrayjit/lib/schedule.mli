@@ -483,7 +483,7 @@ type optop =
           local scope, a dynamic read or a merge-buffer read refuses. The tail must read [target];
           the reduction statement must not mention the tail's output, nor write any other node the
           tail reads. Sole consumption is judged by node identity: nodes related through buffer
-          aliasing ([Tnode.alias_of]) are not analyzed.
+          aliasing ([Tnode.Placements.alias_of]) are not analyzed.
 
           At every site the relocated tail is to write each output element exactly once, from the
           completed accumulation. Each axis of the site's index must be an exact mixed radix over

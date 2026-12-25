@@ -29,7 +29,7 @@ precondition: slice is_slice but not yet aliased: true
 precondition: computed parent starts with memory_mode_intent = None: true
 precondition: no node has a code_name before printing: true
 Tensor.print ~with_low_level:true before compile shows the copy loop into the unmarked slice: true
-Tensor.print ~with_low_level:true leaves Tn.alias_of None on the unmarked slice: true
+Tensor.print ~with_low_level:true leaves the lineage alias None on the unmarked slice: true
 Tensor.print ~with_low_level:true leaves the computed parent's memory_mode_intent None: true
 Tensor.print ~with_low_level:true registers no code_name: true
 Tensor.print ~with_low_level:true leaves debug_name at label_name: true
@@ -46,7 +46,7 @@ printed-then-compiled routine matches unprinted twin at batch 1: true
 printed-then-compiled routine matches exact host reference at batch 0: true
 printed-then-compiled routine matches exact host reference at batch 1: true
 Asgns.to_low_level_doc on already-marked slice lowers Fetch.Slice to Noop and reads parent: true
-Tensor.print ~with_low_level:true after compile renders the already-marked slice as an alias: true
+Tensor.print ~with_low_level:true without a placement still reads the slice after compile: true
 precondition: gradient fixture parent starts with memory_mode_intent = None: true
 Tensor.print with gradients renders both forward and backprop low-level bodies: true
 Tensor.print with gradients leaves slice unmarked and parent memory_mode_intent None: true

@@ -99,7 +99,7 @@ let () =
   let bref = IDX.find_exn routine.Context.bindings batch_n in
 
   (* --- AC1: the alias view owns no buffer; the parent does. --- *)
-  Verdict.p "slice is an alias view" (Ir.Tnode.is_alias bv.value);
+  Verdict.p "slice is an alias view" (Option.is_some (Context.slice_alias ctx bv.value));
   Verdict.p "slice absent from ctx_buffers (no fresh alloc)" (not (Context.mem ctx bv.value));
   Verdict.p "parent present in ctx_buffers" (Context.mem ctx images.value);
 
@@ -136,9 +136,8 @@ let () =
     (not (Context.mem ctx bv.value));
 
   (* --- AC2 write-through: a kernel write THROUGH the slice mutates the parent's buffer. The
-     slice's [alias_of] is already set (persisted on the tnode from the forward lowering above), so
-     this write routine redirects to the parent. We write row [batch_n=0] to 99 and observe it via
-     the parent. --- *)
+     slice's alias is inherited from the forward context above, so this write routine redirects to
+     the parent. We write row [batch_n=0] to 99 and observe it via the parent. --- *)
   let%cd writer = bv =: !.99.0 in
   let ctx, wroutine = Train.to_routine ctx bindings writer in
   let wref = IDX.find_exn wroutine.Context.bindings batch_n in
@@ -159,7 +158,7 @@ let () =
       (Ir.Assignments.Fetch
          { array = bv.value; fetch_op = Constant c; dims = lazy (Ir.Tnode.dims_array bv.value) })
   in
-  let zero_llc = Ir.Assignments.to_low_level (fill_view 0.) in
+  let zero_llc = Ir.Assignments.to_low_level ~placements:(Context.placements ctx) (fill_view 0.) in
   Verdict.p "zero fill of the view: 0 writes to the view itself"
     (count_writes_to zero_llc bv.value.Ir.Tnode.id = 0);
   Verdict.p "zero fill of the view: the parent receives the writes (>0)"
@@ -189,8 +188,13 @@ let () =
   let parent2 = make_parent "parent2" [| 1.; 2.; 3.; 4.; 5.; 6. |] ~batch:2 ~out:3 in
   let%op elig = parent2 @| elig_n in
   let elig_fwd = Train.forward elig in
-  let elig_llc = Ir.Assignments.to_low_level elig_fwd.Ir.Assignments.asgns in
-  Verdict.p "eligible slice is aliased" (Ir.Tnode.is_alias elig.value);
+  let raw code =
+    let resolved = Ir.Assignments.resolve_slices (Ir.Low_level.empty_optimize_ctx ()) code in
+    let placements = Ir.Assignments.resolved_placements resolved in
+    (Ir.Assignments.to_low_level ~placements code, Ir.Tnode.Placements.alias_of_open placements)
+  in
+  let elig_llc, alias = raw elig_fwd.Ir.Assignments.asgns in
+  Verdict.p "eligible slice is aliased" (Option.is_some (alias elig.value));
   Verdict.p "eligible slice lowered with NO copy loop (0 writes to slice)"
     (count_writes_to elig_llc elig.value.Ir.Tnode.id = 0);
 
@@ -203,9 +207,9 @@ let () =
   Train.set_virtual vparent.value;
   let%op vslice = vparent @| virt_n in
   let virt_fwd = Train.forward vslice in
-  let virt_llc = Ir.Assignments.to_low_level virt_fwd.Ir.Assignments.asgns in
+  let virt_llc, alias = raw virt_fwd.Ir.Assignments.asgns in
   Verdict.p "virtual-parent known_virtual" (Ir.Tnode.known_virtual vparent.value);
-  Verdict.p "virtual-parent slice NOT aliased" (not (Ir.Tnode.is_alias vslice.value));
+  Verdict.p "virtual-parent slice NOT aliased" (not (Option.is_some (alias vslice.value)));
   Verdict.p "virtual-parent slice falls back to copy loop (writes to slice > 0)"
     (count_writes_to virt_llc vslice.value.Ir.Tnode.id > 0);
 
@@ -222,10 +226,8 @@ let () =
      self-referential vector write, so [vs] is still a forward root here. *)
   let vec_fwd = Train.forward vs in
   let%cd vecwrite = vs =: uniform () in
-  let vec_llc =
-    Ir.Assignments.to_low_level (Ir.Assignments.sequence [ vec_fwd; vecwrite ]).Ir.Assignments.asgns
-  in
-  Verdict.p "vec-store slice is aliased" (Ir.Tnode.is_alias vs.value);
+  let vec_llc, alias = raw (Ir.Assignments.sequence [ vec_fwd; vecwrite ]).Ir.Assignments.asgns in
+  Verdict.p "vec-store slice is aliased" (Option.is_some (alias vs.value));
   Verdict.p "vec-store redirected: 0 vector writes to slice"
     (count_writes_to vec_llc vs.value.Ir.Tnode.id = 0);
   Verdict.p "vec-store redirected: parent receives the vector write (>0)"
@@ -239,7 +241,8 @@ let () =
   let%op fresh_s = freshp @| fresh_n in
   let fresh_ctx = Context.auto () in
   Verdict.p "fresh slice marked is_slice before lowering" (Ir.Tnode.is_slice fresh_s.value);
-  Verdict.p "fresh slice has no alias_of yet (pre-lowering)" (not (Ir.Tnode.is_alias fresh_s.value));
+  Verdict.p "fresh slice has no alias_of yet (pre-lowering)"
+    (Option.is_none (Context.slice_alias fresh_ctx fresh_s.value));
   let fresh_set_raises =
     try
       ignore (Context.set_values fresh_ctx fresh_s.value [| 0.; 0.; 0. |] : Context.t);
@@ -274,7 +277,10 @@ let () =
   let%cd merge_read = { merged } =: bv.merge in
   let merge_refusal =
     refusal (fun () ->
-        ignore (Ir.Assignments.to_low_level merge_read.Ir.Assignments.asgns : Ir.Low_level.t))
+        ignore
+          (Ir.Assignments.to_low_level ~placements:(Context.placements ctx)
+             merge_read.Ir.Assignments.asgns
+            : Ir.Low_level.t))
   in
   Verdict.p "to_low_level refuses a merge-buffer read of the view, naming the assignment"
     (Option.exists merge_refusal ~f:(fun msg ->
@@ -286,7 +292,7 @@ let () =
     refusal (fun () ->
         ignore
           (Ir.Low_level.optimize
-             (Ir.Low_level.empty_optimize_ctx ())
+             { (Ir.Low_level.empty_optimize_ctx ()) with placements = Context.placements ctx }
              ~unoptim_ll_source:None ~ll_source:None ~name [] llc
             : Ir.Low_level.optimized))
   in

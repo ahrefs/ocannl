@@ -682,8 +682,14 @@ files.
 - A `Fetch.Slice` (`@|`) alias is not a view of any shape-compatible parent. The materializing copy
   loop it replaces goes through scalar precision CONVERSION, so a slice legitimately has a different
   precision from its parent (`primitive_ops` slices a float `x_flat` into a uint4x32 `x`), and shared
-  storage cannot convert — `Tnode.alias_of` eligibility requires `Ops.equal_prec` alongside the
-  leading-axis rank drop and an unpadded, materializable parent. Host access of an alias view raises:
+  storage cannot convert — `Assignments.slice_alias_eligible` requires `Ops.equal_prec` alongside the
+  leading-axis rank drop and an unpadded, materializable parent. After the frontend gate,
+  `Assignments.resolve_slices` proposes the alias and its parent's device storage together.
+  A parent already virtual in the lineage forces a copy. The linked context carries the answer
+  (`Context.slice_alias`) to later routines. A sibling using the slice without its defining fetch
+  needs its own alias or evidence of a copy. A materialization preference alone is insufficient.
+  Raw `to_low_level` and display lowering only use aliases in the supplied placement.
+  Host access of an alias view raises:
   read and write the parent, since `from_host` would otherwise allocate a detached buffer and break
   write-through. The alias never enters `ctx_buffers`, so finalization and pool resolution never see it.
   For the same reason every write through a view goes through `set` and `resolve_alias`, a zero

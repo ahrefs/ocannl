@@ -108,7 +108,7 @@ type backward_match = {
 
 (* {2 The match} *)
 
-let find_backward r (nz : normalizer) : backward_match option =
+let find_backward ~is_alias_parent r (nz : normalizer) : backward_match option =
   let all_pos = List.range 0 (Array.length r.stmts) in
   let nests_where f =
     List.filter_map all_pos ~f:(fun pos -> Option.bind r.nests.(pos) ~f:(f pos))
@@ -475,7 +475,7 @@ let find_backward r (nz : normalizer) : backward_match option =
   in
   let* () = Option.some_if contract () in
   (* The fusion has no writer for the gradients it represents as locals. *)
-  let* () = allow_unobserved ~rewrite:"backward fusion" intermediates in
+  let* () = allow_unobserved ~is_alias_parent ~rewrite:"backward fusion" intermediates in
   (* The definitions only the replaced nests read -- [l ** 2], [-1 * e] and their constants, the
      masked branch's zero -- go with them unless observed, in which case they and any auxiliary
      dependencies they read stay in place. *)
@@ -490,7 +490,7 @@ let find_backward r (nz : normalizer) : backward_match option =
           &&
           match target_of r pos with
           | Some tn ->
-              is_unobserved tn
+              is_unobserved ~is_alias_parent tn
               && List.equal Int.equal (writers r tn) [ pos ]
               && List.for_all (readers r tn) ~f:(Set.mem consumed)
               && not (List.mem read_inputs tn ~equal:Tn.equal)

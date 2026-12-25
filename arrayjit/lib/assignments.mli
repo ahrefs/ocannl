@@ -201,9 +201,9 @@ val collect_value_reads : t -> Tnode.t_set
 val collect_written : t -> Tnode.t_set
 
 val slice_alias_eligible : array:Tnode.t -> sliced:Tnode.t -> bool
-(** Whether the [Slice] of [sliced] into [array] lowers to an alias view of its parent rather than
-    to a copy (gh-ocannl-293). Lineage-independent; forces both nodes' shapes, so it belongs where
-    lowering follows, not where shape inference may still be open. *)
+(** Whether the [Slice] of [sliced] into [array] may propose an alias (gh-ocannl-293).
+    Lineage-independent; forces both nodes' shapes, so it belongs where lowering follows, not where
+    shape inference may still be open. *)
 
 val forward_fetched :
   ?fetched_elsewhere:(Tnode.t -> bool) ->
@@ -222,8 +222,8 @@ val forward_fetched :
     a parent this [comp] does not fetch and [fetched_elsewhere] (by default, none) does not name.
     Forward code orders the parent first. A write through an alias reaches the parent and stays over
     data, and over a fetched parent is undone when the parent is fetched again; a copy is copied
-    again whatever its parent. Pass {!slice_alias_eligible} once shapes are settled; a caller before
-    that leaves the copies to one after. *)
+    again whatever its parent. Pass the resolved alias lookup at admission; a caller before that
+    leaves the copies to one after. *)
 
 val accumulates_from_zero : comp -> Set.M(Tnode).t
 (** The nodes [comp] first touches with an accumulation whose neutral element is zero and which
@@ -274,37 +274,28 @@ val limit_constant_fill_size : unit -> int
     and a longer literal is host data. Raises [Utils.Invalid_config_value] when the setting is not
     an integer. *)
 
-type aliases_marked
-(** Code that {!mark_aliases} has passed over: the input {!lower_marked} requires, so lowering
-    cannot run on code whose slices were not marked. *)
+type resolved
 
-val mark_aliases : t -> aliases_marked
-(** The alias-marking stage of lowering (gh-ocannl-293): for each [Fetch] of a [Slice] that
-    {!slice_alias_eligible} admits, marks the fetched node as an alias of the sliced parent
-    ([Tn.set_alias_of]) and declares the parent's [On_device] intent. Both marks are global on the
-    nodes, not scoped to a lineage, and idempotent across re-lowerings: a view node is the target of
-    exactly one [Slice] fetch, so every marking of it writes the same parent and batch index, the
-    mapping {!lower_marked} reads back from the node. Eligibility forces the nodes' shapes, so shape
-    inference must be complete. *)
+val resolve_slices : Low_level.optimize_ctx -> t -> resolved
+(** Resolve slice storage after frontend admission. Eligibility forces shapes. *)
 
-val lower_marked : ?static_indices:Indexing.static_symbol list -> aliases_marked -> Low_level.t
-(** The lowering stage after {!mark_aliases}: an access to a node marked as an alias reads or writes
-    its parent at the slice's index, and the [Slice] fetch defining it lowers to no code; an
-    unmarked [Slice] fetch lowers to a copy loop. *)
+val resolved_placements : resolved -> Tnode.Placements.open_
+val resolved_code : resolved -> t
 
-val to_low_level : ?static_indices:Indexing.static_symbol list -> t -> Low_level.t
-(** [lower_marked ?static_indices (mark_aliases code)]: the two compilation stages {!lower} runs,
-    committing alias marks and parent [On_device] intent before lowering. For display without
-    committing alias marks, use {!to_low_level_doc}. *)
+val to_low_level :
+  ?placements:Tnode.Placements.open_ ->
+  ?static_indices:Indexing.static_symbol list ->
+  t ->
+  Low_level.t
+(** Raw lowering only. Confirmed views in [placements] redirect to their parents. Without a
+    placement every slice fetch copies. *)
 
-val to_low_level_doc : t -> PPrint.document
-(** Renders [t] as lowered low-level code ({!Low_level.to_doc}) without running {!mark_aliases}: an
-    unmarked [Slice] fetch renders as its copy loop, while a slice already marked by an earlier
-    compile still renders as an alias, no code names are registered, and ephemeral loop symbols
-    allocated for display lowering are discarded via {!Indexing.discarding_symbols} after lazy
-    shapes and projections are forced. Forces shapes (projections and dims) and any storage
-    precisions lowering itself reads (such as operand precisions for ops, neutral initializations,
-    and vector unops). *)
+val to_low_level_doc : ?placements:Tnode.Placements.open_ -> t -> PPrint.document
+(** Renders the same raw lowering as {!to_low_level}. During rendering, no code names are
+    registered, and ephemeral loop symbols allocated for display lowering are discarded via
+    {!Indexing.discarding_symbols} after lazy shapes and projections are forced. Forces shapes
+    (projections and dims) and any storage precisions lowering itself reads (such as operand
+    precisions for ops, neutral initializations, and vector unops). *)
 
 val to_doc :
   ?name:string -> ?static_indices:Indexing.static_symbol list -> unit -> t -> PPrint.document
@@ -344,3 +335,15 @@ val lower :
     speculable select's arms, passed on to {!Low_level.optimize} (gh-ocannl-1775), and [accum_prec]
     its accumulator-residency resolver (gh-ocannl-2444); [Backends.lower_assignments] always states
     both. *)
+
+val lower_resolved :
+  ?rewrite_target:Rewrites.target ->
+  ?blends_value_selects:bool ->
+  ?accum_prec:(Ops.prec -> Ops.prec) ->
+  unoptim_ll_source:(PPrint.document -> unit) option ->
+  ll_source:(PPrint.document -> unit) option ->
+  cd_source:(PPrint.document -> unit) option ->
+  name:string ->
+  Indexing.static_symbol list ->
+  resolved ->
+  Low_level.optimized

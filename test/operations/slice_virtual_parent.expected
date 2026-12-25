@@ -21,6 +21,7 @@ fused consumer: virtual-parent values match materialized reference: true
 fused consumer: virtual-parent values match exact formula: true
 init_params: virtual-parent slice lowers via copy and owns a buffer: true
 init_params: virtual-parent slice observability is Stored: true
+a copied parameter can be read and updated without another fetch: true
 init_params: materialized-parent slice aliases its parent: true
 init_params: aliased param slice observability is Slice_view of parent: true
 init_params: aliased param slice get_values refused as slice view: true
@@ -36,3 +37,29 @@ precision-converting slice: absent from base context still reports Slice_view: t
 precision-converting slice: host write stays refused as slice view: true
 precision-converting slice: all batch rows have expected length: true
 precision-converting slice: values match exact formula: true
+prefixes store and defer the same parent: true
+slice resolution leaves the shared parent undeclared: true
+only the view inherits the parent and batch index: true
+only the copy has its own readable buffer: true
+interleaved consumer and later reader select every row: true
+the copy cannot be overwritten: true
+a sibling cannot read an unfetched slice: true
+a sibling cannot write an unfetched slice: true
+a placement alone supplies no slice: true
+the view writes only the selected row: true
+prefixes store and defer the same parent: true
+slice resolution leaves the shared parent undeclared: true
+only the view inherits the parent and batch index: true
+only the copy has its own readable buffer: true
+interleaved consumer and later reader select every row: true
+the copy cannot be overwritten: true
+a sibling cannot read an unfetched slice: true
+a sibling cannot write an unfetched slice: true
+a placement alone supplies no slice: true
+the view writes only the selected row: true
+the unread view pins the parent in the source key: true
+an unread view commits backing storage without allocating it: true
+the reader requires its missing parent: true
+a later producer supplies the inherited view: true
+fresh admission would refuse the write through a copy: true
+as-written admission keeps the lowering's original redirect: true

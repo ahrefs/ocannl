@@ -290,14 +290,17 @@ let alias_case () =
   let parent = node [| 2; rows; 1 |] "alias_parent" in
   let batch_idx, bindings = Idx.get_static_symbol ~static_range:2 Idx.Empty in
   let static_indices = Idx.bound_symbols bindings in
-  let views =
-    Array.init 2 ~f:(fun k ->
-        let view = node [| rows; 1 |] ("alias_view" ^ Int.to_string k) in
-        Tn.set_alias_of view ~parent ~batch_idx;
-        view)
+  let views = Array.init 2 ~f:(fun k -> node [| rows; 1 |] ("alias_view" ^ Int.to_string k)) in
+  let placements =
+    Array.fold views ~init:Tn.Placements.empty ~f:(fun plc view ->
+        match
+          Tn.Placements.propose_alias plc view ~parent ~batch_idx ~provenance:(Site "99:test-setup")
+        with
+        | Ok p -> p
+        | Error _ -> failwith "alias refused")
   in
   let _, gcat, _, initializing = width1_pair ~targets:(fun ~ga:_ ~gb:_ -> views) in
-  let llc = Asgns.to_low_level ~static_indices initializing in
+  let llc = Asgns.to_low_level ~placements ~static_indices initializing in
   let wr = writes_of ~tn:parent llc in
   p
     (label ^ ": the initializing scatter accumulates into the shared parent, with no plain store")
@@ -308,7 +311,9 @@ let alias_case () =
   let name = "alias_unscheduled" in
   let ctx, routine =
     Ll_test.link ~bindings ~name
-      (Ll_test.optimize ~materialized:[ parent; gcat ] ~static_indices ~name llc)
+      (Ll_test.optimize_in
+         { (LL.empty_optimize_ctx ()) with placements }
+         ~materialized:[ parent; gcat ] ~static_indices ~name llc)
   in
   Idx.find_exn routine.Context.bindings batch_idx := 1;
   let ctx =

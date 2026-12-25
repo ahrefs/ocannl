@@ -42,6 +42,12 @@ Y1b: every view retains the routine's Never_virtual constraint beside a decision
 Y1c: seal records a declared placement with the provenance of the declaration: true
 Y1c: a declared Local is promotable until it is sealed: true
 Y1c: seal leaves a constraint on a node outside the routine undecided, and start reinstates it: true
+a view distinguishes placements with identical device decisions: true
+commit and seal/start carry the mapping: true
+a view pins its backing proposal: true
+a local proposal can back a view only before sealing: true
+conflicting alias targets are refused: true
+an inherited virtual parent refuses atomically: true
 Y1c: (premise) a slice view and its parent are both decided On_device: true
 Y1c: the parent owns a context buffer and a view never does, decided or not: true
 Y1b: inherited scratch remains pinned in every kernel: true

@@ -136,7 +136,7 @@ val fold_tile_role : Tnode.t -> [ `Scores | `Numerator ] option
     role recorded at the minting (gh-ocannl-1722) -- not the node's namespace or label, which are
     display names any client could reproduce, like {!reassociable_local}'s. *)
 
-val rewrite : ?auto_block:int -> Low_level.t -> Low_level.t
+val rewrite : ?is_alias_parent:(Tnode.t -> bool) -> ?auto_block:int -> Low_level.t -> Low_level.t
 (** The pass over raw lowered code (no gate: the tier consults {!enabled}). Eligible normalizer
     patterns are rewritten; an observation refusal keeps its site composed. The minted scope-local
     nodes carry memory-mode provenance ["483:online-softmax-state"], the fused backward's per-row

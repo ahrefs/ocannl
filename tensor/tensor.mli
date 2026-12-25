@@ -925,9 +925,9 @@ val print :
     as a placeholder. Rendering the code sections ([~with_code:true] and [~with_low_level:true])
     registers no code names and commits no slice-alias marks; when [?ctx] is supplied, reading a
     virtual tensor's values still compiles an on-demand recomputation routine whose emitter
-    registers code names normally. With [~with_low_level:true], an unmarked slice displays as its
-    copy loop while an already-marked slice still displays as an alias, and lowering still forces
-    shapes (closed projections) and any storage precisions lowering itself reads. *)
+    registers code names normally. With [~with_low_level:true], slice fetches display as copy loops
+    independently of any compiled lineage. Lowering still forces shapes (closed projections) and any
+    storage precisions lowering itself reads. *)
 
 val print_tree :
   ?here:Ppx_here_lib.position ->

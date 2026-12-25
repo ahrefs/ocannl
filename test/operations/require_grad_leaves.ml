@@ -275,7 +275,8 @@ let fetch_defined_leaf () =
       let ctx, routine =
         Train.to_routine (Context.auto ()) bindings (Asgns.sequence [ Train.grad_update l; step ])
       in
-      Verdict.p "the stepped view is an alias" (Ir.Tnode.is_alias data_view.Tensor.value);
+      Verdict.p "the stepped view is an alias"
+        (Option.is_some (Context.slice_alias ctx data_view.Tensor.value));
       IDX.find_exn routine.Context.bindings batch_n := 0;
       Train.run ctx routine;
       close "view of data: step 1 reaches the selected row of the parent"

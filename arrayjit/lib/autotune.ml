@@ -6482,12 +6482,16 @@ module Make (D : Driver) = struct
       ~f:(fun ~key:_ ~data:(traced : LL.traced_array) acc ->
         if not (traced.has_assignment || traced.zeroed_out) then acc
         else
-          (* A confirmed slice alias owns no buffer: its writes land in its parent's. An ineligible
-             (copy) slice owns its own buffer, recomputed from its parent on every run -- no state,
-             and host access refuses it -- so it stands for nothing here; mapping it to its parent
-             would copy a read-only dataset in and out per window. *)
+          (* Ordinary lowering already redirects to the parent. In hand-built records, a confirmed
+             slice alias owns no buffer: its writes land in its parent's. An ineligible (copy) slice
+             owns its own buffer, recomputed from its parent on every run -- no state, and host
+             access refuses it -- so it stands for nothing here; mapping it to its parent would copy
+             a read-only dataset in and out per window. *)
           let tn =
-            match (Ir.Tnode.alias_of traced.tn, Ir.Tnode.slice_of traced.tn) with
+            match
+              ( Ir.Tnode.Placements.alias_of_open opt.optimize_ctx.placements traced.tn,
+                Ir.Tnode.slice_of traced.tn )
+            with
             | Some (parent, _), _ -> Some parent
             | None, Some _ -> None
             | None, None -> Some traced.tn
