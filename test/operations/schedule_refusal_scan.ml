@@ -57,6 +57,7 @@ let transforms = Through { bound = "apply_classified"; require_refuse = true }
 let presets = Whole "plan_nest"
 let fission = Whole "fission_segmented"
 let sketch_sites = Whole "detect_matmul"
+let sketch_geometry = Whole "zero_geometry"
 let sketches = Through { bound = "sketch_schedule"; require_refuse = false }
 let anchor = function Through { bound; _ } | Whole bound -> bound
 
@@ -219,6 +220,7 @@ let () =
   controls presets;
   controls fission;
   controls sketch_sites;
+  controls sketch_geometry;
   controls sketches;
   p "control: refuse must precede the entry point"
     (Result.is_error (classify transforms "let apply_classified x = x\nlet refuse x = Error x"));
@@ -235,7 +237,7 @@ let () =
       let apply_classified x = x
       let or_raise_transform cause = Schedule_outcome.raise_cause cause|};
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; ops; preset_file; fission_file; sites; builders ] -> (
+  | [ _; ops; preset_file; fission_file; sites; geometry; builders ] -> (
       match
         scan_files
           [
@@ -243,6 +245,7 @@ let () =
             (preset_file, presets);
             (fission_file, fission);
             (sites, sketch_sites);
+            (geometry, sketch_geometry);
             (builders, sketches);
           ]
       with
@@ -251,4 +254,4 @@ let () =
   | _ ->
       fail
         "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml \
-         schedule_fission.ml sketch_sites.ml sketch_families.ml"
+         schedule_fission.ml sketch_sites.ml sketch_geometry.ml sketch_families.ml"

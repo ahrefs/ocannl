@@ -14,6 +14,10 @@ control: raise-free detect_matmul: no unmarked raises: true
 control: detect_matmul detects every spelling in detect_matmul: true
 control: detect_matmul detects every spelling in later: true
 control: missing detect_matmul is refused: true
+control: raise-free zero_geometry: no unmarked raises: true
+control: zero_geometry detects every spelling in zero_geometry: true
+control: zero_geometry detects every spelling in later: true
+control: missing zero_geometry is refused: true
 control: raise-free sketch_schedule: no unmarked raises through sketch_schedule: true
 control: sketch_schedule detects every spelling in op: true
 control: sketch_schedule detects every spelling in sketch_schedule: true
@@ -30,4 +34,5 @@ schedule_transforms.ml: no unmarked raises through apply_classified: true
 schedule_presets.ml: no unmarked raises: true
 schedule_fission.ml: no unmarked raises: true
 sketch_sites.ml: no unmarked raises: true
+sketch_geometry.ml: no unmarked raises: true
 sketch_families.ml: no unmarked raises through sketch_schedule: true
