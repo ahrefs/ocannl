@@ -56,11 +56,11 @@ Site -- arrayjit/lib/online_softmax_core.ml, provenance:
   483:online-softmax-state
 Site -- arrayjit/lib/prefix_scan.ml, provenance:
   1758:prefix-scan-state
-Site -- arrayjit/lib/schedule.ml, crossing_promotions:
+Site -- arrayjit/lib/schedule_fission.ml, crossing_promotions:
   177:fission-multi-segment
-Site -- arrayjit/lib/schedule.ml, masks:
+Site -- arrayjit/lib/schedule_fission.ml, masks:
   2443:scatter-mask
-Site -- arrayjit/lib/schedule.ml, pr:
+Site -- arrayjit/lib/schedule_fission.ml, pr:
   178:fission-live-range-crossing
 Site -- arrayjit/lib/schedule_transforms.ml, apply_fold_mma:
   1003:fold-mma-shared-tile
@@ -162,7 +162,7 @@ arrayjit/lib/online_softmax_backward.ml -- 1002
 arrayjit/lib/online_softmax_core.ml -- 483
 arrayjit/lib/online_softmax_fold.ml -- 148
 arrayjit/lib/prefix_scan.ml -- 1758
-arrayjit/lib/schedule.ml -- 177 178 2443
+arrayjit/lib/schedule_fission.ml -- 177 178 2443
 arrayjit/lib/schedule_transforms.ml -- 175 176 178 184 185 486 1003 1736 2546
 arrayjit/lib/serial_workgroup.ml -- 1004
 arrayjit/lib/tnode.ml -- 1 16 17 24 36 39 41 49 161 241

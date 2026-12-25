@@ -426,10 +426,10 @@ let () =
   (* --- 8. Interrupt sweep over the promotion steps of an Error path (gh-ocannl-1463) --- *)
   let rollback_frames =
     [
-      "Ir__Schedule.promote";
-      "Ir__Schedule.promoted_placements";
-      "Ir__Schedule.fission_state";
-      "Ir__Schedule.promote_and_schedule";
+      "Ir__Schedule_fission.promote";
+      "Ir__Schedule_fission.promoted_placements";
+      "Ir__Schedule_fission.fission_state";
+      "Ir__Schedule_fission.promote_and_schedule";
     ]
   in
   let cur = ref base_opt in

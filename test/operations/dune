@@ -124,7 +124,7 @@
 ; that: it derives the family from rules that either glob the repository recursively or declare its
 ; source tree -- which is what makes a scan repo-wide -- rather than from a second copy of this list.
 ; The following members are listed by hand. `schedule_refusal_scan` reads four named
-; library sources (schedule_transforms.ml, schedule_presets.ml, schedule.ml, sketch_families.ml),
+; library sources (schedule_transforms.ml, schedule_presets.ml, schedule_fission.ml, sketch_families.ml),
 ; and it is a `(test)`. It is listed by hand because an edit to those sources trips it exactly as a
 ; config key trips `test_config_consistency`, and a push whose last step ran `@scans` without it went
 ; red in CI on an unmarked raise (lukstafi/ocannl-staging#1766).
@@ -17806,7 +17806,7 @@
   (pps ppx_here ppx_ocannl)))
 
 ; gh-ocannl-3025: scan through apply_classified and sketch_schedule, all of schedule_presets.ml
-; and the named fission bindings. Each matched raise needs its own invariant marker
+; and schedule_fission.ml. Each matched raise needs its own invariant marker
 ; (gh-ocannl-1463 §§6.2–6.3).
 
 (test
@@ -17817,14 +17817,14 @@
   ocannl_config
   ../../arrayjit/lib/schedule_transforms.ml
   ../../arrayjit/lib/schedule_presets.ml
-  ../../arrayjit/lib/schedule.ml
+  ../../arrayjit/lib/schedule_fission.ml
   ../../arrayjit/lib/sketch_families.ml)
  (action
   (run
    %{test}
    ../../arrayjit/lib/schedule_transforms.ml
    ../../arrayjit/lib/schedule_presets.ml
-   ../../arrayjit/lib/schedule.ml
+   ../../arrayjit/lib/schedule_fission.ml
    ../../arrayjit/lib/sketch_families.ml))
  (modules schedule_refusal_scan)
  (libraries base stdio ppxlib test_scan arrayjit.verdict))

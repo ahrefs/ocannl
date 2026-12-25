@@ -125,7 +125,8 @@ in the `tools/*.sh` scripts (gh-ocannl-1111) and in the string literals of the O
 - **The `scans` family is derived, with targeted exceptions.** `env_var_deps` recognises a
   repo-wide scan by its corpus: a `(rule)` whose deps glob the repository recursively, take its
   source tree, or name a root document. `schedule_refusal_scan` is a `(test)` over four named
-  sources (`schedule_transforms.ml`, `schedule_presets.ml`, `schedule.ml`, `sketch_families.ml`),
+  sources (`schedule_transforms.ml`, `schedule_presets.ml`, `schedule_fission.ml`,
+  `sketch_families.ml`),
   so the stanza lists it by hand (its comment says why). Before that, an unmarked raise
   added to `schedule.ml` passed `tools/fmt-check.sh`'s scans and went red in CI
   (lukstafi/ocannl-staging#1766). A scan reading named library sources is in the same position:
@@ -8840,8 +8841,9 @@ box.
 - `persistence.ml`: `checkpoint_load_mmap`.
 - `row.ml`: `debug_check_retired_solver_vars`, `max_shape_error_origins`,
   `shape_substitution_cross_check`.
-- `schedule.ml`: `automatic_cpu_schedule`, `automatic_gpu_schedule`, `gpu_fission_keep_mapping`,
-  `schedule_fission`, `schedule_log_launches`.
+- `schedule.ml`: `automatic_cpu_schedule`, `automatic_gpu_schedule`, `schedule_fission`,
+  `schedule_log_launches`.
+- `schedule_fission.ml`: `gpu_fission_keep_mapping`.
 - `schedule_outcome.ml`: `strict_failure_classification`.
 - `schedulers.ml`: `cc_backend_arch_flags`, `cc_backend_compiler_command`,
   `cc_backend_probe_cache`, `cc_backend_simd_flags`, `cc_parallel_grid`, `cc_pool_core_class`,

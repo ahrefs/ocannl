@@ -29,6 +29,7 @@ schedule.ml
 schedule_cache.ml
 schedule_transforms.ml
 schedule_presets.ml
+schedule_fission.ml
 canonical_render.ml
 ll_print.ml
 serial_workgroup.ml

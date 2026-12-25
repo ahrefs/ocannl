@@ -50,7 +50,7 @@ files.
   the logits nest's `(b, s, v)` to `(b, s)` -- an alignment trim fission's no-loss guard let through
   comparing at a `max_chain` of 2; the schedule-aware merge rule below cuts it. `test/operations/gpu_parallel_prefix`;
   measured by `benchmarks/gh1133_cells.sh`; the tables are on lukstafi/ocannl-staging#909 and ahrefs/ocannl#1133.
-- Fission's merge decision is schedule-aware on GPU backends (gh-ocannl-1126, `Schedule.keeps_mapping`,
+- Fission's merge decision is schedule-aware on GPU backends (gh-ocannl-1126, `Schedule_fission.keeps_mapping`,
   config `gpu_fission_keep_mapping`): a merge the race analysis admits -- an aligned dependent merge,
   and a conflict-free one, which it admits unconditionally -- is still refused when some statement
   gets less of its OWN mapping merged than alone (fewer groups or active threads of its own loops,
@@ -325,7 +325,7 @@ files.
   candidate then zeroed thread-local storage in one kernel and loaded uninitialized shared
   storage into its WMMA accumulator in the next. The pinned depth-two replay failed on rog;
   the same transforms with the product explicitly on-device matched the unscheduled reference.
-  Fission (`Schedule.crossing_promotions`) now settles the device placement before per-segment
+  Fission (`Schedule_fission.crossing_promotions`) now settles the device placement before per-segment
   schedules run, including during replay. A product initialized and used within one kernel can
   still stay shared. `tf32_fissioned_epilogue` pins both the crossing's placement and the executed
   values.
@@ -2328,8 +2328,8 @@ files.
   tuner's seeded replay, `pinned_sketch_transform` and `model_explain_of`. An untyped
   exception escaping a transform or finalization is a transform bug (fatal under
   `strict_failure_classification`). Because OCaml has no checked exceptions, `schedule_refusal_scan`
-  checks transforms through `apply_classified`, all of `schedule_presets.ml` and the named fission
-  bindings in `schedule.ml`. Each matched raise needs its own `(* invariant: ... *)` comment.
+  checks transforms through `apply_classified` and all of `schedule_presets.ml` and
+  `schedule_fission.ml`. Each matched raise needs its own `(* invariant: ... *)` comment.
   `Schedule.with_transform_fault` returns `(unit, refusal) Result.t`
   so tests can inject either a typed refusal (`Error`) or an untyped bug (`invalid_arg`)
   (`schedule_refusal_classification`, `schedule_result_refusal_order`).
