@@ -597,3 +597,11 @@
   arrayjit.builtins_hip
   arrayjit.verdict
   arrayjit.utils))
+
+(test
+ ; ocannl-backend: none -- pure layout of a synthetic working group.
+ (name test_link_layout)
+ (package arrayjit)
+ (deps ocannl_config ocannl_ambient)
+ (modules test_link_layout)
+ (libraries base arrayjit.ir arrayjit.verdict link_layout))

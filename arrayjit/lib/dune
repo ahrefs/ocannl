@@ -331,6 +331,16 @@
  (modules builtins_metal)
  (libraries builtins_cc))
 
+; Internal to arrayjit. The planner tests link it without initializing a backend.
+
+(library
+ (name link_layout)
+ (package arrayjit)
+ (modules link_layout)
+ (libraries base ir utils)
+ (preprocess
+  (pps ppx_sexp_conv)))
+
 (library
  (name context)
  (public_name arrayjit.context)
@@ -350,6 +360,7 @@
   utils
   ir
   builtins_cc
+  link_layout
   (select
    cuda_backend_impl.ml
    from
