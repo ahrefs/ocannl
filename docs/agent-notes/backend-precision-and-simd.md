@@ -3188,8 +3188,8 @@ files.
   and bf16 128-lane collisions remain executable witnesses beside the discriminating mod11 cases.
 
 - Shared host/kernel C builtins live in `builtins_cc.ml` (gh-ocannl-656). The stdlib-only
-  table is its own dependency-free library, `arrayjit.builtins_cc` (re-exported as
-  `Context.Builtins_cc`), so the `arrayjit/lib/gen_builtins` generator links it without `context`
+  table has its own dependency-free library, `arrayjit.builtins_cc`. Tests link it directly,
+  and the `arrayjit/lib/gen_builtins` generator links it without `context`
   (ir's stubs need the header first) and emits the header included by `builtins.c`; the `OCANNL_` SIMD namespace and platform includes remain cc-only.
   The CUDA and HIP tables are stdlib-only libraries beside it (`arrayjit.builtins_cuda`,
   `arrayjit.builtins_hip`, gh-ocannl-1353), not modules of the optional backend libraries, so

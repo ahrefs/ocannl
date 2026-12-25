@@ -6,7 +6,6 @@ module Idx = Ir.Indexing
 module BI = Ir.Backend_intf
 module Backends = Backends
 module Cc_backend = Cc_backend
-module Builtins_cc = Builtins_cc
 
 (* gh-ocannl-1038: every backend's host-side probes, in one record. Device-free by construction:
    each arm is a function its backend exposes for exactly this, and none of them opens a driver. *)

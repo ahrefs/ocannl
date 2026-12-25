@@ -15,7 +15,7 @@
    add *)
 
 open Verdict.Claims
-module B = Context.Builtins_cc
+module B = Builtins_cc
 module Cc = Context.Cc_backend
 
 let shims =

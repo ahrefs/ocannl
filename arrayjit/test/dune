@@ -501,6 +501,7 @@
  (modules test_shared_builtins)
  (deps ocannl_config ocannl_ambient)
  (libraries
+  arrayjit.builtins_cc
   arrayjit.context
   arrayjit.ir
   arrayjit.verdict
