@@ -7321,7 +7321,7 @@ let fold_llc static_indices llc =
        statement's slot is also evaluated there, and a heterogeneous slot (a guard, a dynamic index,
        a vector argument) at its own annotation (gh-ocannl-1788). *)
     let loop_scalar ((_, prec) as arg) =
-      loop_scalar ~ienv ~render:prec ~eval:prec ~divided:false ~preserve_c_type:false arg
+      loop_scalar ~ienv ~render:(Some prec) ~eval:prec ~divided:false ~preserve_c_type:false arg
     in
     match llc with
     | Noop -> Noop
@@ -7407,12 +7407,13 @@ let fold_llc static_indices llc =
     (* [prec] is the operand's annotation, [eval] the precision its slot evaluates it at: the
        enclosing homogeneous operator's evaluation precision, or a heterogeneous slot's own
        annotation (gh-ocannl-1788). A homogeneous child keeps [eval]; a heterogeneous one is
-       evaluated at its own annotation. [render] is the enclosing store's precision, whatever the
-       slot (gh-ocannl-1769). [divided]: the slot is under a [Div] with no conversion between
-       (gh-ocannl-1958). [preserve_c_type]: an enclosing operator or sibling can observe the
-       difference between a narrower C type ({!c_int_typed} / non-[renders_no_wider_at_slot]) and a
-       slot-typed [Constant] at [eval] (gh-ocannl-2946). *)
-    let own ?(preserve_c_type = false) ((_, p) as arg) =
+       evaluated at its own annotation. [render] is the enclosing store's precision
+       (gh-ocannl-1769), or [None] inside a condition that may widen independently (gh-ocannl-3078).
+       [divided]: the slot is under a [Div] with no conversion between (gh-ocannl-1958).
+       [preserve_c_type]: an enclosing operator or sibling can observe the difference between a
+       narrower C type ({!c_int_typed} / non-[renders_no_wider_at_slot]) and a slot-typed [Constant]
+       at [eval] (gh-ocannl-2946). *)
+    let own ?(render = render) ?(preserve_c_type = false) ((_, p) as arg) =
       loop_scalar ~ienv ~render ~eval:p ~divided:false ~preserve_c_type arg
     in
     let divided = divided || match llsc with Binop (Div, _, _) -> true | _ -> false in
@@ -7503,7 +7504,8 @@ let fold_llc static_indices llc =
        (8 lanes) collapsed into an f32 store read lanes 4..7 of a 4-lane block, garbage that x86/gcc
        turned into infinite losses. *)
     let rng_collapsible (id : scope_id) v =
-      (not (mentions_rng_conversion v)) || Ops.equal_prec (Lazy.force id.tn.Tn.storage_prec) render
+      (not (mentions_rng_conversion v))
+      || Option.exists render ~f:(Ops.equal_prec (Lazy.force id.tn.Tn.storage_prec))
     in
     let preserves_where_fold ~cond ~kept ~dropped =
       preserves_elision_types ~prec:eval kept dropped
@@ -7749,7 +7751,12 @@ let fold_llc static_indices llc =
           | Ops.Where ->
               (* A condition is independent of an enclosing division, even at the same precision. *)
               let v1 =
-                let simp = own (fst llv1, ps.(0)) in
+                (* The store's RNG pin does not reach through [Where] into its condition. A backend
+                   may widen even a matching narrow annotation to single, changing the generator and
+                   leaving only four lanes. Keep the draw's own store through homogeneous children
+                   such as [draw < 0.5] (gh-ocannl-3078). *)
+                let render = if Ops.is_narrow_float ps.(0) then None else render in
+                let simp = own ~render (fst llv1, ps.(0)) in
                 if mentions_rng_conversion (fst llv1) && not (mentions_rng_conversion (fst simp))
                 then llv1
                 else simp

@@ -1672,6 +1672,14 @@ files.
   stores and the lane check share `Low_level.rendered_store_prec` (gh-ocannl-2437). For a local with
   an RNG write, the renderer's scope census pins the declaration, reads and writes to storage
   precision.
+  A narrow `Where` condition can widen independently of the enclosing store (gh-ocannl-3078).
+  Its `~render` is `None` through homogeneous children, so even a matching draw keeps its local.
+  Lowering is backend-independent, so this holds even on a target that computes narrow.
+  `lane_bounds_static` compares bare and thresholded packed draws with materialized draws and
+  checks the diagnostic on hand-built IR missing the scope. The same rule protects `uniform1`
+  and `uniform_at1`. They have no lane index to check, but selecting the single generator
+  skips truncation and can change a comparison. For example, a single draw of 0.5625 fails
+  `<= 0.5`, while its fp8 draw truncates to 0.5 and passes.
   `scope_collapse_rounding` fixes a packed draw's `Where` condition at single while varying the
   store between single and half. When cc computes half in single, disabling `rng_collapsible`
   drops the scope and loses the subtraction residual. Removing the shared RNG storage pin lets

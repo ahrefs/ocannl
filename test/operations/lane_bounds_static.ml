@@ -462,36 +462,72 @@ let () =
         && Array.for_all vec_vals ~f:(fun v -> Float.(v >= 1. && v < 10.)))
   | _ -> assert false
 
-(* gh-ocannl-2661: the draw and store agree, so [rng_collapsible] permits the packed draw in the
-   condition. Only the condition widens. Supply that backend policy explicitly so the same tensor
-   program exercises the refusal even on devices that compute at storage width. *)
+(* A bare lane extract in hand-built IR has no draw scope to preserve. *)
 let () =
-  let open Ocannl.Operation.DSL_modules in
-  Tensor.unsafe_reinitialize ();
-  let ctx = Context.auto () in
-  let draw = TDSL.uniform () ~output_dims:[ 33 ] () in
-  Tn.update_prec draw.value Ops.bfloat16;
-  let out = TDSL.where draw (Tensor.number 1.) (Tensor.number 0.) () in
-  Tn.update_prec out.value Ops.bfloat16;
-  let lowering = Context.lower ctx (Ocannl.Train.forward out) Ir.Indexing.Empty in
-  let diagnostic msg =
-    String.is_substring msg ~substring:(Test_utils.Node_lookup.stable_name out.value)
-    && String.is_substring msg ~substring:"renders at single (4 lanes)"
-    && String.is_substring msg ~substring:"fixed modulus 8 > 4"
-    && String.is_substring msg ~substring:"first invalid lane is 4"
-    && String.is_substring msg ~substring:"Train.set_materialized"
-  in
+  let out = mk_node Ops.bfloat16 [| 8 |] "lbs_widen_out" in
+  let i = Ll_test.sym () in
+  let bf = Ops.bfloat16 in
+  let cond = (lane_extract (mod_lane i 8), bf) in
+  let rhs = LL.Ternop (Ops.Where, cond, (LL.Constant 1., bf), (LL.Constant 0., bf)) in
+  let llc = Ll_test.loop_n i 8 (Ll_test.set_at out (Ll_test.iter i) rhs) in
   let comp_prec = function Ops.Bfloat16_prec _ -> Ops.single | p -> p in
   Verdict.case "explicit widening" (fun () ->
-      Verdict.claim "a widened packed uniform condition reports the tensor and first invalid lane"
-        (match LL.validate_lane_bounds ~comp_prec (Context.lowered lowering).llc with
-        | () -> false
-        | exception Utils.User_error msg -> diagnostic msg));
-  let compute = (Context.codegen_capabilities ctx).Ir.Backend_intf.compute_prec in
-  let widens = Ops.equal_prec (compute Ops.bfloat16) Ops.single in
-  Verdict.claim
-    "compilation refuses the packed uniform condition exactly when the backend widens it"
-    (match Context.compile_lowered ctx lowering with
-    | _ -> not widens
-    | exception Utils.User_error msg ->
-        widens && String.is_substring msg ~substring:"Raise_backend.compile" && diagnostic msg)
+      check_refused "a widened packed uniform condition reports the tensor and first invalid lane"
+        ~needles:
+          [
+            Test_utils.Node_lookup.stable_name out;
+            "renders at single (4 lanes)";
+            "fixed modulus 8 > 4";
+            "first invalid lane is 4";
+            "Train.set_materialized";
+          ]
+        (match LL.validate_lane_bounds ~comp_prec llc with
+        | () -> `Accepted
+        | exception Utils.User_error msg -> `Refused msg))
+
+(* gh-ocannl-3078: reset the tensor ids so the two runs use the same Threefry key. Opposite signs
+   mark the arms and distinct positive fp8 values mark all 33 cells even at fp8. *)
+let () =
+  let open Ocannl.Operation.DSL_modules in
+  let tags = Array.init 33 ~f:(fun i -> Ops.fp8_to_single (32 + i)) in
+  let run ~prec ~compare_draw ~materialized ~name =
+    Tensor.unsafe_reinitialize ();
+    let ctx = Context.auto () in
+    let draw = TDSL.uniform () ~output_dims:[ Array.length tags ] () in
+    Tn.update_prec draw.value prec;
+    if materialized then Ocannl.Train.set_materialized draw.value;
+    let cond =
+      if compare_draw then (
+        let cmp = TDSL.lt draw (Tensor.number 0.5) () in
+        Tn.update_prec cmp.value prec;
+        cmp)
+      else draw
+    in
+    let yes = Tensor.term_init ~prec tags () in
+    let no = Tensor.term_init ~prec (Array.map tags ~f:Float.neg) () in
+    let out = TDSL.where ~label:[ name ] cond yes no () in
+    Tn.update_prec out.value prec;
+    let ctx = Ocannl.Train.forward_once ctx out in
+    let virtual_ = Tn.Placements.known_virtual (Context.placements ctx) draw.value in
+    (virtual_, Context.get_values ctx out.value)
+  in
+  List.iter [ Ops.bfloat16; Ops.half; Ops.fp8 ] ~f:(fun prec ->
+      List.iter [ false; true ] ~f:(fun compare_draw ->
+          let label = Ops.prec_string prec ^ if compare_draw then "_lt" else "_bare" in
+          Verdict.case label @@ fun () ->
+          let run materialized =
+            let name = "lbs_" ^ label ^ if materialized then "_mat" else "_virt" in
+            run ~prec ~compare_draw ~materialized ~name
+          in
+          let ref_virtual, reference = run true in
+          let virtual_, actual = run false in
+          p
+            (label ^ ": virtual and materialized draws select identical cells bitwise")
+            (virtual_ && (not ref_virtual)
+            && Array.equal bits_equal reference actual
+            && Array.equal bits_equal tags (Array.map actual ~f:Float.abs));
+          if compare_draw then (
+            p_exists (label ^ ": comparison takes the true arm") (Array.to_list actual) ~f:(fun v ->
+                Float.(v > 0.));
+            p_exists (label ^ ": comparison takes the false arm") (Array.to_list actual)
+              ~f:(fun v -> Float.(v < 0.)))))
