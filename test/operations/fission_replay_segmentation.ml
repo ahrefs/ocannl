@@ -892,14 +892,18 @@ let () =
   sweep_promotion
     ~label:"8: interrupt while collecting the statement-crossing promotions leaves placements"
     ~promote_locals:true
-    ~functions:[ "Ir__Schedule.statement_crossing_promotions"; "Ir__Schedule.promoted_placements" ];
+    ~functions:
+      [
+        "Ir__Schedule_fission.statement_crossing_promotions";
+        "Ir__Schedule_fission.promoted_placements";
+      ];
   sweep_promotion ~label:"8: interrupt during the crossing promotions leaves placements"
     ~promote_locals:false
     ~functions:
       [
-        "Ir__Schedule.crossing_promotions";
-        "Ir__Schedule.promote_and_schedule";
-        "Ir__Schedule.promoted_placements";
+        "Ir__Schedule_fission.crossing_promotions";
+        "Ir__Schedule_fission.promote_and_schedule";
+        "Ir__Schedule_fission.promoted_placements";
       ]
 
 (* --- 9. Replay skips [analyze_parallel_chains] on every unit, including folded zero expansions,

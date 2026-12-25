@@ -42,6 +42,7 @@ let modules =
       "schedule_cache.ml";
       "schedule_transforms.ml";
       "schedule_presets.ml";
+      "schedule_fission.ml";
       (* The analysis cache uses this walk during lowering too. A key read only while rendering the
          digest cannot be carried by the code being digested. *)
       "canonical_render.ml";

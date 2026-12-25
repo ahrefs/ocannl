@@ -11,18 +11,19 @@
 
    Boundary (gh-ocannl-3025): scan the parsed structure before the first top-level binding of
    [apply_classified] in schedule_transforms.ml or [sketch_schedule] in sketch_families.ml, plus
-   that binding itself. Scan all of schedule_presets.ml, requiring [plan_nest] to anchor the file.
-   In schedule.ml scan only the bindings named in [fission] below, including their local functions.
-   All names are required. We use [Read.pattern_name] after the reader's top-level functor inlining.
-   Other later bindings (including [or_raise_transform]) are outside the scan. We do not follow
-   callees or resolve aliases. Internal failures ([_exn], bounds, [assert], backtrace rethrows) stay
-   fatal during ordinary search.
+   that binding itself. Scan all of schedule_presets.ml and schedule_fission.ml, requiring
+   [plan_nest] and [fission_segmented] respectively. We use [Read.pattern_name] after the reader's
+   top-level functor inlining. Other later bindings (including [or_raise_transform]) are outside the
+   scan. We do not follow callees or resolve aliases. Internal failures ([_exn], bounds, [assert],
+   backtrace rethrows) stay fatal during ordinary search.
 
    Match expression identifiers ending in [invalid_arg], [invalid_argf], [failwith], [failwithf],
    [failwiths], [raise_s] or [raise_cause], and constructor expressions ending in [Invalid_argument]
-   or [Failure], however qualified. Other exceptions are outside this list. Comments and strings
-   naming raises are not sites. Markers alone are textual: the literal prefix [marker] on the site's
-   line or up to four lines above, one site per marker line, nearest first in source order.
+   or [Failure], however qualified. Other exceptions are outside this list, including fission's
+   private control flow: [Opaque_stmt] and [Decline] become [None], [Unfissionable] triggers a
+   single segment or a replay refusal. Comments and strings naming raises are not sites. Markers
+   alone are textual: the literal prefix [marker] on the site's line or up to four lines above, one
+   site per marker line, nearest first in source order.
 
    Why this scan stays active (gh-ocannl-2923 stage b, [docs/design/gh-ocannl-1463.md] §§6.2–6.3):
    OCaml has no checked exceptions or typed effects; [-nopervasives -open] leaves qualified and
@@ -50,40 +51,13 @@ let untyped_idents =
 let untyped_constructors = [ "Invalid_argument"; "Failure" ]
 
 type site = { line : int; what : string }
-type region = Through of string | Named of string list | Whole of string
+type region = Through of string | Whole of string
 
 let transforms = Through "apply_classified"
 let presets = Whole "plan_nest"
-
-(* Include [fission_segmented], [fission_replay] and their helpers that return a refusal or build a
-   thunk that can return one. Once G11 moves fission into its own module, scan that file in full and
-   drop this list. *)
-let fission =
-  Named
-    [
-      "collect_units";
-      "group_units";
-      "promoted_placements";
-      "promote";
-      "reduction_zero_fold";
-      "misfit_segmentation";
-      "segments_of_plan";
-      "fission_state";
-      "schedule_by_kind";
-      "fallback_single";
-      "promote_and_schedule";
-      "finalize_segments";
-      "resolve_derived_segments";
-      "resolve_replayed_segments";
-      "fission_result";
-      "replay_result";
-      "fission_segmented";
-      "fission_replay";
-    ]
-
+let fission = Whole "fission_segmented"
 let sketches = Through "sketch_schedule"
-let roots = function Through bound | Whole bound -> [ bound ] | Named names -> names
-let describe = function Through bound | Whole bound -> bound | Named _ -> "fission"
+let anchor = function Through bound | Whole bound -> bound
 
 let bindings (item : Ppxlib.structure_item) =
   match item.pstr_desc with Pstr_value (_, values) -> values | _ -> []
@@ -94,28 +68,23 @@ let binds name (vb : Ppxlib.value_binding) =
 (* Keep the whole prefix, including nested modules. From the boundary onwards select individual
    bindings, so neither a raising wrapper nor an unrelated [and] sibling comes into scope. *)
 let select region structure =
-  let required = roots region in
+  let required = anchor region in
   let prefix, rest =
     match region with
     | Whole _ -> (structure, [])
-    | Named _ -> ([], structure)
     | Through bound ->
         List.split_while structure ~f:(fun item ->
             not (List.exists (bindings item) ~f:(binds bound)))
   in
   let before = List.concat_map prefix ~f:bindings in
-  let named =
-    List.concat_map rest ~f:bindings
-    |> List.filter ~f:(fun vb -> List.exists required ~f:(fun name -> binds name vb))
-  in
+  let named = List.concat_map rest ~f:bindings |> List.filter ~f:(binds required) in
   let over = before @ named in
-  match List.find required ~f:(fun name -> not (List.exists over ~f:(binds name))) with
-  | Some name -> Error ("the source binds no " ^ name)
-  | None -> (
-      match region with
-      | Through bound when not (List.exists before ~f:(binds "refuse")) ->
-          Error ("the source must bind refuse before " ^ bound)
-      | _ -> Ok (prefix, named, over))
+  if not (List.exists over ~f:(binds required)) then Error ("the source binds no " ^ required)
+  else
+    match region with
+    | Through bound when not (List.exists before ~f:(binds "refuse")) ->
+        Error ("the source must bind refuse before " ^ bound)
+    | _ -> Ok (prefix, named, over)
 
 let untyped_sites prefix named =
   let found = ref [] in
@@ -178,12 +147,9 @@ let scan ?file label region content =
       | Whole _ ->
           (* [select] requires the anchor binding even when the file has no raises. *)
           List.iter unmarked ~f:(fun site -> fail (diagnostic site))
-      | Through _ | Named _ ->
+      | Through bound ->
           List.iter unmarked ~f:(fun site -> eprintf "%s\n" (diagnostic site));
-          let where = match region with Through _ -> "through" | _ -> "in" in
-          p_empty
-            (Printf.sprintf "%s: no unmarked raises %s %s" label where (describe region))
-            ~over unmarked)
+          p_empty (Printf.sprintf "%s: no unmarked raises through %s" label bound) ~over unmarked)
 
 (* One expression per source, so a miss cannot be hidden by a second match. *)
 let spellings =
@@ -202,19 +168,19 @@ let spellings =
   ]
 
 let controls region =
-  let required = roots region in
+  let required = anchor region in
   let fixture names ~body =
     "let refuse x = Error x\n"
     ^ String.concat ~sep:"\n"
         (List.map names ~f:(fun name -> Printf.sprintf "let %s cause = %s" name (body name)))
   in
-  let names = match region with Through _ -> "op" :: required | Named _ | Whole _ -> required in
+  let names =
+    match region with Through _ -> [ "op"; required ] | Whole _ -> [ required; "later" ]
+  in
   let clean _ = "Ok ()" in
-  scan ("control: raise-free " ^ describe region) region (fixture names ~body:clean);
+  scan ("control: raise-free " ^ required) region (fixture names ~body:clean);
   List.iter names ~f:(fun target ->
-      p_all
-        (Printf.sprintf "control: %s detects every spelling in %s" (describe region) target)
-        spellings
+      p_all (Printf.sprintf "control: %s detects every spelling in %s" required target) spellings
         ~f:(fun expr ->
           let body name = if String.equal target name then expr else clean name in
           match classify region (fixture names ~body) with
@@ -222,10 +188,9 @@ let controls region =
           | _ ->
               eprintf "expected one unmarked site in %s for %s\n" target expr;
               false));
-  List.iter required ~f:(fun missing ->
-      let remaining = List.filter names ~f:(fun name -> not (String.equal name missing)) in
-      pf "control: missing %s is refused" missing
-        (Result.is_error (classify region (fixture remaining ~body:clean))))
+  let remaining = List.filter names ~f:(fun name -> not (String.equal name required)) in
+  pf "control: missing %s is refused" required
+    (Result.is_error (classify region (fixture remaining ~body:clean)))
 
 let marker_cases =
   [
@@ -241,18 +206,9 @@ let marker_cases =
 
 let () =
   controls transforms;
+  controls presets;
   controls fission;
   controls sketches;
-  let late_raise =
-    {|let plan_nest () = ()
-                     let zero_expansion () = invalid_arg "x"|}
-  in
-  claim "the preset scan reaches beyond plan_nest"
-    (match classify presets late_raise with
-    | Ok (_, [ { what = "invalid_arg"; _ } ]) -> true
-    | _ -> false);
-  claim "the preset scan requires plan_nest"
-    (Result.is_error (classify presets "let zero_expansion () = ()"));
   p "control: refuse must precede the entry point"
     (Result.is_error (classify sketches "let sketch_schedule x = x\nlet refuse x = Error x"));
   p "control: empty source is refused" (Result.is_error (classify transforms ""));
@@ -266,19 +222,16 @@ let () =
     {|let refuse x = Error x
       let apply_classified x = x
       let or_raise_transform cause = Schedule_outcome.raise_cause cause|};
-  scan "control: only named fission bindings" fission
-    ("let unrelated () = invalid_arg \"x\"\n"
-    ^ String.concat ~sep:"\n" (List.map (roots fission) ~f:(fun name -> "let " ^ name ^ " x = x")));
   let scan_file file region =
     scan ~file (Stdlib.Filename.basename file) region (In_channel.read_all file)
   in
   match Array.to_list Stdlib.Sys.argv with
-  | [ _; ops; preset_file; schedule; builders ] ->
+  | [ _; ops; preset_file; fission_file; builders ] ->
       scan_file ops transforms;
       scan_file preset_file presets;
-      scan_file schedule fission;
+      scan_file fission_file fission;
       scan_file builders sketches
   | _ ->
       fail
-        "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml schedule.ml \
-         sketch_families.ml"
+        "usage: schedule_refusal_scan schedule_transforms.ml schedule_presets.ml \
+         schedule_fission.ml sketch_families.ml"
