@@ -12385,7 +12385,9 @@
   ../../tools/affected-tests.sh
   ../../tools/batch-backends.sh
   ../../tools/box-jobs.sh
-  ../../tools/machine-verify.sh)
+  ../../tools/machine-verify-far.sh
+  ../../tools/machine-verify.sh
+  ../../tools/vendor-idents-check.sh)
  (modules marker_backend_vocabulary)
  (libraries
   base
