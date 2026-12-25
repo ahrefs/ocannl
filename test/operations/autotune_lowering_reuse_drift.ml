@@ -21,6 +21,10 @@
    (gh-ocannl-1614) and must hold the blind lowering from then on: what the warm replay's compile is
    handed is the blind lowering too, and the replayed routine computes the reference.
 
+   The schedule itself can fold the guard again. Compare the sealed kernels timed and shipped, then
+   replay on fresh ids too: on cc the baseline links before the first scheduled candidate, so only
+   the fresh ids expose a fold that the recorded candidate got from that link.
+
    A last search times on a scratch lineage and ships into the caller's (gh-ocannl-3012). The
    winner's lineage state then comes from a lowering taken after the drift, but what its compile is
    handed is still the base's code ([Context.rebase_lowering]), which every reader of the lowering
@@ -105,13 +109,17 @@ let reference =
       done;
       !acc)
 
-let ids = Nn_blocks.class_ids_of_int_list ~label:"lrd_ids" (List.init tokens ~f:id_of)
+let inputs label =
+  let ids = Nn_blocks.class_ids_of_int_list ~label:(label ^ "_ids") (List.init tokens ~f:id_of) in
+  let table =
+    TDSL.ndarray
+      (Array.init (embed * vocab) ~f:table_value)
+      ~label:[ label ^ "_table" ]
+      ~input_dims:[ vocab ] ~output_dims:[ embed ] ()
+  in
+  (ids, table)
 
-let table =
-  TDSL.ndarray
-    (Array.init (embed * vocab) ~f:table_value)
-    ~label:[ "lrd_table" ] ~input_dims:[ vocab ] ~output_dims:[ embed ] ()
-
+let ids, table = inputs "lrd"
 let%op lrd_emb = table * Nn_blocks.one_hot_of_ids ~num_classes:vocab ids
 let%op lrd_out = lrd_emb ++ "b|o => o"
 let gather = Train.forward lrd_out
@@ -125,9 +133,14 @@ let measure (w : Scripted_search.window) =
 
 type searched = { report : Autotune.report; output : float array }
 
+let show_refusal tag (report : Autotune.report) =
+  Option.iter report.cache_replay_refusal ~f:(fun c ->
+      Stdio.eprintf "%s replay refusal (not part of the golden): %s\n%!" tag
+        (Ir.Schedule_outcome.detail_of_cause c.cause))
+
 (* One search, observing its lowerings and what each compile is handed; with [~audit], each handed
    copy beside the lowering that compile would have made then and there. *)
-let search ?(audit = false) tag =
+let search ?(audit = false) tag gather out =
   let o = { lowerings = []; handed = []; received = []; linked = [] }
   and audits = ref []
   and report = ref None in
@@ -148,7 +161,7 @@ let search ?(audit = false) tag =
                 (Context.auto ()) gather Ir.Indexing.Empty
             in
             let ctx = Context.run ctx routine in
-            let values = Context.get_values ctx lrd_out.Tensor.value in
+            let values = Context.get_values ctx out.Tensor.value in
             Context.release ctx;
             values))
       ~finally:(fun () ->
@@ -166,6 +179,7 @@ let search ?(audit = false) tag =
     (Autotune.outcome_name report.Autotune.outcome)
     report.Autotune.best_label (List.length o.lowerings) (List.length o.handed)
     (List.length !audits);
+  show_refusal tag report;
   ({ report; output }, o, List.rev !audits)
 
 (* The routine as a fresh compile would lower it now, with the node bounds read or not. *)
@@ -176,13 +190,22 @@ let lowered_now ~blind =
 (* What the search's first compile was handed. *)
 let first_handed (o : observed) = List.last o.handed
 
+(* The last link ships the winner. Its earlier link under the crowned label was timed. *)
+let winner_links (o : observed) crowned =
+  let shipped = snd (List.hd_exn o.linked) in
+  let searched =
+    List.find_map (List.tl_exn o.linked) ~f:(fun (label, compiled) ->
+        Option.some_if (Option.equal String.equal label (Some crowned)) compiled)
+  in
+  (shipped, searched)
+
 let () =
   Stdio.eprintf "backend: %s (not part of the golden)\n%!" (Context.backend_name (Context.auto ()));
   p "setup: nothing had proposed the ids' bounds before the cold search"
     (Option.is_none (Ir.Tnode.bounds_candidate ids.Tensor.value));
   (* The routine lowered under the base's inputs: before anything of the search linked. *)
   let before = lowered_now ~blind:false in
-  let cold, observed, audits = search ~audit:true "cold" in
+  let cold, observed, audits = search ~audit:true "cold" gather lrd_out in
   p "cold: the call searched"
     (match cold.report.Autotune.outcome with Autotune.Searched -> true | _ -> false);
   p "cold: a link proposed the ids' bounds during the search"
@@ -211,13 +234,32 @@ let () =
     ~f:(fun s -> List.mem (FP.differing s bounded) "llc" ~equal:String.equal);
   p "cold: the shipped routine computes the host reference bit for bit"
     (Array.equal Float.equal cold.output reference);
-  let warm, observed, _ = search "warm" in
+  let (_, shipped), timed = winner_links observed cold.report.best_label in
+  let identity (r : Context.routine) =
+    Ir.Schedule_cache.final_identity ~static_indices:[] r.segments
+  in
+  Verdict.claim "cold: the shipped kernels are the ones the winner was timed on"
+    (Option.exists timed ~f:(fun (_, r) ->
+         Ir.Schedule_cache.equal_final_identity (identity r) (identity shipped)));
+  let warm, observed, _ = search "warm" gather lrd_out in
   p "warm: the call replayed the cold winner"
     (match warm.report.Autotune.outcome with Autotune.Cache_replay -> true | _ -> false);
   p_all "warm: every compile was handed the blind lowering, not the base lowered after the drift"
     observed.handed ~f:(fun s -> List.is_empty (FP.differing s blind));
   p "warm: the shipped routine computes the host reference bit for bit"
-    (Array.equal Float.equal warm.output reference)
+    (Array.equal Float.equal warm.output reference);
+  let twin_ids, twin_table = inputs "lrd_twin" in
+  let%op twin_emb = twin_table * Nn_blocks.one_hot_of_ids ~num_classes:vocab twin_ids in
+  let%op twin_out = twin_emb ++ "b|o => o" in
+  Verdict.claim "twin: the ids have no proposed bounds"
+    (Option.is_none (Ir.Tnode.bounds_candidate twin_ids.Tensor.value));
+  let twin, _, _ = search "twin" (Train.forward twin_out) twin_out in
+  Verdict.claim "twin: the same base program under fresh names"
+    (String.equal cold.report.source_digest twin.report.source_digest);
+  Verdict.claim "twin: the winner replays before the first upload of these ids"
+    (match twin.report.outcome with Autotune.Cache_replay -> true | _ -> false);
+  Verdict.claim "twin: the replay computes the host reference bit for bit"
+    (Array.equal Float.equal twin.output reference)
 
 (* The cross-lineage search, on a gather of ids of its own that nothing has uploaded. [zero_a] and
    [zero_b] are zeroed together ahead of the one statement that reads both. *)
@@ -307,11 +349,7 @@ let () =
     o.received ~f:(fun opt -> String.equal (llc opt) (llc (sink base)));
   (* The same candidate twice: compiled in the search lineage from the held lowering, and shipped
      into the caller's. *)
-  let shipped_from, shipped = snd (List.hd_exn o.linked) in
-  let searched =
-    List.find_map (List.tl_exn o.linked) ~f:(fun (label, compiled) ->
-        Option.some_if (Option.equal String.equal label (Some crowned)) compiled)
-  in
+  let (shipped_from, shipped), searched = winner_links o crowned in
   let stmt_serial =
     Option.is_none (Context.hardware_limits caller).Ir.Backend_intf.max_threads_per_workgroup
   in
@@ -365,6 +403,7 @@ let () =
              ~report:(fun r -> warm := Some r)
              warm_caller comp Ir.Indexing.Empty))
   in
+  Option.iter !warm ~f:(show_refusal "cross-lineage");
   p "cross-lineage: a warm call after the drift replays the winner stored for the sunk blind base"
     (match !warm with
     | Some { Autotune.outcome = Autotune.Cache_replay; _ } -> true

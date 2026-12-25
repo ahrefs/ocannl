@@ -1979,9 +1979,8 @@ let not_dispatched_origin = function
    segments fission cuts from the result are what a replay's digests check, and a bounds candidate
    proposed by a link between a candidate's compile and the winner's replay (on GPU the search's
    first candidate compiles before anything has linked) used to fold a gather guard in the replay
-   only -- the saved segmentation "no longer applied" and the untuned default shipped. The
-   per-segment schedules still fold against the bounds as they stand: nothing checks their
-   output. *)
+   only -- the saved segmentation "no longer applied" and the untuned default shipped. Plan
+   derivation also calls this outside the scope of {!candidate_transform}. *)
 let apply_before_fission ~static_indices prelude (opt : LL.optimized) :
     (LL.optimized, Sched.refusal) Result.t =
   if List.is_empty prelude then Ok opt
@@ -2074,9 +2073,10 @@ let strict_replay_refusal ~static_indices ~canon ~limits ~scatter_packets ~is_gp
           | Whole_saved _ | Fiss_saved _ -> Ok pristine
         in
         let plan, schedule = saved_fission_replay ~static_indices segs in
-        tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
-          ~preset:(fun _ -> Ok [])
-          ~static_indices opt
+        LL.without_node_bounds (fun () ->
+            tuner_fission_replay ~scatter_packets ~is_gpu ~limits ~plan ~schedule
+              ~preset:(fun _ -> Ok [])
+              ~static_indices opt)
       with
       | Ok (_ : Sched.segmentation * _) -> None
       | Error cause -> Some (Outcome.detail_of_cause cause))
@@ -4923,7 +4923,7 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
       ~is_gpu ~is_cpu ~limits opt
   in
   let pristine = ref None in
-  let ct_transform =
+  let transform =
     let open Result_syntax in
     match spec with
     | Whole flavor ->
@@ -5068,6 +5068,11 @@ let candidate_transform ?seen ?(on_privatize_drops = fun _ -> ()) ~static_indice
           in
           finish form units posts scheduled ~digest_after
   in
+  (* A schedule's trailing simplification can fold a gather guard even after fission. Only the base
+     lowering may use live node bounds: a link can supply them between timing and replay, or before
+     timing on a CPU while a replay on fresh nodes has none. Both must produce the same kernels for
+     [SC.final_identity] (gh-ocannl-3091). *)
+  let ct_transform opt = LL.without_node_bounds (fun () -> transform opt) in
   { ct_transform; ct_duplicate = duplicate; ct_captured = captured; ct_pristine = pristine }
 
 (* The replay of a stored entry's schedules. A fissioned entry with a non-empty [saved] is a
