@@ -8760,30 +8760,83 @@ let run_ambiguous_remedy_controls () =
             [ true ]) );
   ]
 
-(* The printer is a syntactic path. Only a direct Verdict.pf call identifies the extra boolean as
-   part of a label rather than the verdict argument. *)
-let claim_remedy (site : Scan.site) =
-  match (site.printer, site.kind) with
-  | Some "Verdict.pf", _ ->
-      "keep `Verdict.pf` and use a label that describes the claim without the trailing separator \
-       and %b. Pass the verdict as the final boolean argument"
-  | _, Computed_label ->
-      "write it as `Verdict.pf \"<label format>\" <args> <bool>` without the trailing separator \
-       and %b in the label (or `Verdict.claimf`, if the surrounding row must keep its shape)"
-  | _, Literal_label -> Printf.sprintf "write it as `Verdict.p \"%s\" <bool>`" site.label
+(* Only the first positional argument is a label. Match its offset, since the same literal can also
+   appear in a raw print or as a format argument, even on the same line. Resolve calls only when
+   explaining a refusal, never to decide whether to refuse. *)
+let claim_labels content =
+  lazy
+    (Scan.claim_calls ~callees:[ "pf"; "claimf" ] content
+    |> List.filter_map ~f:(fun (_, owner, (call : Scan.dialect_site), args) ->
+        match (owner, Provenance.unlabelled args) with
+        | (Scan.Verdicts | Ambiguous), label :: _ ->
+            let loc = (Test_scan.Ocaml_source.peel label).pexp_loc in
+            let ambiguous = match owner with Ambiguous -> true | _ -> false in
+            Some (loc.loc_start.pos_cnum, (call.callee, ambiguous))
+        | _ -> None))
+
+let claim_advice ~labels (site : Scan.site) =
+  match List.Assoc.find (Lazy.force labels) site.position ~equal:Int.equal with
+  | Some (callee, ambiguous) ->
+      ( Printf.sprintf " in the label of `%s`" callee,
+        Printf.sprintf
+          "The boolean in the label does not affect the verdict. Keep `%s` and use a label that \
+           describes the claim. Remove the trailing separator, %%b and its argument, keeping the \
+           final boolean as the verdict%s"
+          callee
+          (ambiguity_remedy ~ambiguous ~callee:(Some callee)) )
+  | None ->
+      let how = Option.value_map site.printer ~default:"" ~f:(Printf.sprintf " through `%s`") in
+      let remedy =
+        match site.kind with
+        | Computed_label ->
+            let head = String.rstrip site.head in
+            let label =
+              List.find_map Scan.separators ~f:(fun suffix -> String.chop_suffix head ~suffix)
+              |> Option.value_map ~default:head ~f:String.rstrip
+            in
+            Printf.sprintf
+              "write it as `Verdict.pf %S <args> <bool>` (or `Verdict.claimf`, if the surrounding \
+               row must keep its shape)"
+              label
+        | Literal_label -> Printf.sprintf "write it as `Verdict.p %S <bool>`" site.label
+      in
+      ( how,
+        Printf.sprintf "A raw print does not fail the run on false. To check the verdict, %s" remedy
+      )
 
 let run_claim_remedy_controls () =
   let check fixture expected =
     match (Scan.scan fixture).sites with
-    | [ site ] -> String.is_substring (claim_remedy site) ~substring:expected
+    | [ site ] ->
+        let _, advice = claim_advice ~labels:(claim_labels fixture) site in
+        String.is_substring advice ~substring:expected
     | _ -> false
+  in
+  let keep callee =
+    Printf.sprintf
+      "The boolean in the label does not affect the verdict. Keep `%s` and use a label that \
+       describes the claim"
+      callee
   in
   [
     ( "directs a raw computed claim to Verdict.pf",
-      check {|let () = Stdio.printf "%s aligned=%b" name ok|} "write it as `Verdict.pf" );
+      check {|let () = Stdio.printf "%s aligned=%b" name ok|}
+        {|write it as `Verdict.pf "%s aligned" <args> <bool>`|} );
     ( "directs a claim-shaped Verdict.pf label to describe the claim",
-      check {|let () = Verdict.pf "%s aligned=%b" name aligned ok|}
-        "a label that describes the claim" );
+      check {|let () = Verdict.pf "%s aligned=%b" name aligned ok|} (keep "Verdict.pf") );
+    ( "keeps an opened pf when correcting its label",
+      check {|open Verdict.Claims
+let () = pf "%s aligned=%b" name aligned ok|} (keep "pf") );
+    ( "keeps claimf silent on success when correcting its label",
+      check {|open Verdict.Claims
+let () = claimf "%s aligned=%b" name aligned ok|} (keep "claimf")
+      && check {|let () = Verdict.claimf "%s aligned=%b" name aligned ok|} (keep "Verdict.claimf")
+    );
+    ( "shows the original label for a raw print shadowing pf",
+      check {|open Verdict.Claims
+let pf = Stdio.printf
+let () = pf "%s fused: %b\n" name ok|}
+        {|write it as `Verdict.pf "%s fused" <args> <bool>`|} );
   ]
 
 let base_dir = Dune.base_dir
@@ -9042,6 +9095,7 @@ let () =
       Hashtbl.update per_directory (Stdlib.Filename.dirname source) ~f:(fun previous ->
           let files, found = Option.value previous ~default:(0, 0) in
           (files + 1, found + List.length scanned.Scan.sites));
+      let labels = claim_labels content in
       List.iter scanned.Scan.sites ~f:(fun site ->
           (* A literal-label site is named by its label, which IS what the format says; a computed
              one by the whole format, because its label is only what survived rendering a head this
@@ -9050,13 +9104,6 @@ let () =
             Scan.(match site.kind with Computed_label -> true | Literal_label -> false)
           in
           let key = scan_exemption_key ~source site in
-          let where = Printf.sprintf "%s:%d:%d" source site.Scan.line site.Scan.column in
-          let how =
-            match site.Scan.printer with
-            | Some "Verdict.pf" -> " in the label of `Verdict.pf`"
-            | Some printer -> Printf.sprintf " through `%s`" printer
-            | None -> ""
-          in
           let canary_key = source ^ ":" ^ site.Scan.label in
           if Map.mem canaries canary_key then (
             canaries_found := Set.add !canaries_found canary_key;
@@ -9070,15 +9117,12 @@ let () =
             computed_definitions := record_scan_definition ~source !computed_definitions site)
           else (
             Int.incr offenders;
-            let remedy = claim_remedy site in
+            let how, advice = claim_advice ~labels site in
             fail
               (Printf.sprintf
-                 "%s prints the claim `%s`%s, deciding its own verdict outside `Verdict` -- %s, so \
-                  that a false exits the run instead of being `dune promote`d into %s. If the line \
-                  describes rather than asserts, exempt it by name in verdict_ratchet.ml with the \
-                  reason it is not an assertion"
-                 where site.Scan.label how remedy
-                 (Stdlib.Filename.remove_extension (Stdlib.Filename.basename source) ^ ".expected"))));
+                 "%s:%d:%d prints the claim `%s`%s. %s. If the line describes rather than asserts, \
+                  exempt it by name in verdict_ratchet.ml with the reason it is not an assertion"
+                 source site.line site.column site.label how advice)));
       List.iter helper_claims ~f:(fun claim ->
           let key = quantified_exemption_key ~source claim in
           if Map.mem quantified_exemptions key then (

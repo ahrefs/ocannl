@@ -1253,3 +1253,6 @@ rather than line suffixes in `test/support/verdict.ml`.
 |---|---|---|---|
 | Raw printer | Treat every printer as Verdict.pf | `directs a raw computed claim to Verdict.pf` | `20261224T233825Z-3894913` (rog-nv-linux) |
 | Verdict.pf label | Give every printer the raw print remedy | `directs a claim-shaped Verdict.pf label to describe the claim` | `20261224T233956Z-3917382` (rog-nv-linux) |
+| Opened claim | Drop bare pf from label advice | `keeps an opened pf when correcting its label` | `20261225T003023Z-1161331` (rog-nv-linux) |
+| Failure-only claim | Drop claimf from label advice | `keeps claimf silent on success when correcting its label` | `20261225T003023Z-1161331` (rog-nv-linux) |
+| Shadowing | Treat a locally bound pf as Verdict's | `shows the original label for a raw print shadowing pf` | `20261225T003132Z-1202177` (rog-nv-linux) |
