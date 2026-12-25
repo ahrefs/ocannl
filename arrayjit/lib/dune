@@ -427,6 +427,7 @@
  (modules
   autotune_core
   autotune
+  autotune_menu
   autotune_timing
   autotune_types
   seeded_memo
