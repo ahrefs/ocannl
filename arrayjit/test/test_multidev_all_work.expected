@@ -1,0 +1,4 @@
+all_work event stays pending while earlier work is blocked: true
+preceding task ran before all_work completes: true
+all_work event completes within bound: true
+sync on all_work event returns within bound: true

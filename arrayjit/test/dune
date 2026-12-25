@@ -482,6 +482,20 @@
  (libraries base stdio arrayjit.ir arrayjit.context arrayjit.verdict))
 
 (test
+ ; ocannl-backend: none -- instantiates Context.Backends.Schedulers.Multidev directly over a mock
+ ; raw backend; selects no runtime backend.
+ (name test_multidev_all_work)
+ (package arrayjit)
+ (modules test_multidev_all_work)
+ (deps ocannl_config ocannl_ambient)
+ (libraries
+  base
+  arrayjit.ir
+  arrayjit.context
+  arrayjit.utils
+  arrayjit.verdict))
+
+(test
  ; ocannl-backend: none -- pure renderer reentrancy and domain-local census controls.
  (name test_render_context)
  (package arrayjit)
