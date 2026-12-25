@@ -1347,10 +1347,10 @@ files.
   that list and stay readable. Propagation refuses to put a discarded or already published step
   back on the list. `einsum_spec_arity_refusals` pins both sides and the refusal when a rewind
   undoes registration before publication (gh-ocannl-3042).
-  Keep creation and registration together as `Tensor.register_update_step` does. A step made
-  before the checkpoint but registered after it is too old for discard and absent from the
-  checkpoint's step snapshots. If a closure publishes on it and then fails, a rewind can leave
-  those projections readable when the dimensions agree.
+  A step made before the checkpoint but registered later survives discard and has no snapshot.
+  Both rewinds clear active steps' projections before restoring snapshots (gh-ocannl-3079).
+  This restores the empty projections required at registration, so the caller can register the
+  step again with live shapes. The same test omits `steps` to expose the stale publication.
   The carried-row control installs `Shape.For_testing.with_closure_publication_hook`
   and throws after reading the captured axes, before the closure commits. A normal rewind clears
   those axes, and skipping reference restoration leaves them behind. The earlier `closed_kind`

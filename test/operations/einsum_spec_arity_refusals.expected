@@ -14,6 +14,19 @@ a pending registered step is then refused with the taint: true
 rewinding registration before publication reports the lost registration: true
 the refused read leaves the frontier shape open: true
 the refused read leaves the rewound session unchanged: true
+explicit rewind - closure fails on the older window's padding neutral: true
+explicit rewind - the failed closure published the copy's projections: true
+explicit rewind reports the lost registration after publication: true
+explicit rewind preserves committed projections: true
+explicit rewind permits re-registration with fresh projections: true
+rewind to last closure - closure fails on the older window's padding neutral: true
+rewind to last closure - the failed closure published the copy's projections: true
+rewind to last closure reports the lost registration after publication: true
+rewind to last closure preserves committed projections: true
+rewind to last closure permits re-registration with fresh projections: true
+omitting step restoration - closure fails on the older window's padding neutral: true
+omitting step restoration - the failed closure published the copy's projections: true
+omitting step restoration exposes the failed closure's projections: true
 closure fails on the older window's padding neutral: true
 the failed closure published the copy's projections: true
 reset clears the partial publication on the step: true

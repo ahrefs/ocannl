@@ -946,6 +946,9 @@ module Update_step_record : sig
   (** Marks every live step made since the last closure with an id above [update_mark] discarded, by
       [provenance], unless an earlier rewind did. *)
 
+  val clear_projections : update_step -> unit
+  (** Undo any publication on an active step, keeping the step itself live. *)
+
   val discard_on_reset : update_step -> unit
   (** Invalidate an active step, including any projections a failed closure published. *)
 
@@ -1025,9 +1028,11 @@ end = struct
     Made.add made step;
     step
 
+  let clear_projections step = step.unsafe_projections <- None
+
   let discard_on_reset step =
     if Option.is_none step.discarded_by then step.discarded_by <- Some "the session reset";
-    step.unsafe_projections <- None
+    clear_projections step
 
   let discard_since ~update_mark ~provenance =
     let reason = "the rewind after " ^ provenance in
@@ -2574,7 +2579,12 @@ end = struct
           Update_step_record.discard_since ~update_mark:ck.update_mark ~provenance;
         Delayed_ref.discard ~uids:(Session.get open_refs) ~keep:ck.ref_uids ~provenance);
       if not (skip "shapes") then List.iter ck.shapes ~f:Shape_record.restore;
-      if not (skip "steps") then List.iter ck.steps ~f:Update_step_record.restore;
+      if not (skip "steps") then (
+        (* A step made before the checkpoint but registered later has no snapshot. Registration
+           requires empty projections, so clear the active list's publications before restoring the
+           snapshots. Earlier commits are already off the list (gh-ocannl-3079). *)
+        List.iter (Session.get active_update_steps) ~f:Update_step_record.clear_projections;
+        List.iter ck.steps ~f:Update_step_record.restore);
       if not (skip "refs") then List.iter ck.refs ~f:Delayed_ref.restore;
       if not (skip "shape globals") then Session.restore ck.globals;
       if not (skip "row globals") then Row.restore_globals ck.row_globals;
@@ -4298,10 +4308,7 @@ let get_projections (update_step : registered_step) : Idx.projections =
   let active = List.mem (Session.get active_update_steps) update_step ~equal:phys_equal in
   let projections =
     match update_step.unsafe_projections with
-    | Some projections when not active ->
-        (* Normally committed. A step made before a checkpoint but registered afterwards can escape
-           both discard and restoration on rewind (see [get_projections] in the interface). *)
-        projections
+    | Some projections when not active -> projections
     | None when not active ->
         (* A rewind can undo the registration of a step created before its checkpoint. Never derive
            projections outside the closure (gh-ocannl-3010). *)
